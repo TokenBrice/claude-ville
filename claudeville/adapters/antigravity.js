@@ -931,7 +931,7 @@ function reduceAntigravityTranscript(steps, {
   };
 }
 
-function presentReducedEntry(reduced, { now = Date.now(), lineage = null, backgroundPending = null, t3Title = null } = {}) {
+function presentReducedEntry(reduced, { now = Date.now(), lineage = null, backgroundPending = null, crewProgress = null, t3Title = null } = {}) {
   const tokenUsage = reduced.session.tokenUsage ? { ...reduced.session.tokenUsage } : null;
   const dialogue = pickDialogue(reduced.dialogueCandidates, { now });
   const parentConvId = lineage?.parentConvId || null;
@@ -954,6 +954,7 @@ function presentReducedEntry(reduced, { now = Date.now(), lineage = null, backgr
       parentSessionId,
       rootSessionId,
       backgroundPending: backgroundPending || reduced.session.backgroundPending || null,
+      crewProgress,
       tokenUsage,
       workingSet: reduced.session.workingSet.map(item => ({ ...item })),
       lastResults: reduced.session.lastResults.map(item => ({ ...item })),
@@ -1732,6 +1733,7 @@ class AntigravityAdapter {
         now,
         lineage: lineageByChild.get(id) || null,
         backgroundPending,
+        crewProgress: t3DelegateGroup?.crewProgress || null,
         t3Title: t3Titles.get(id) || null,
       });
       sessions.push(sessionFromFiles(presented.session, transcriptByConvId.get(id)));

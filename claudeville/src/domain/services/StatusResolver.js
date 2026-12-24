@@ -73,7 +73,7 @@ export function isWaitingOnCrew(session) {
     const { pendingTool, backgroundPending } = session;
     return isBlockingMcpDelegationTool(pendingTool)
         || (pendingTool === 'Poll' && Array.isArray(backgroundPending?.kinds)
-            && backgroundPending.kinds.some(kind => kind === 'teammate' || kind === 'agent'));
+            && backgroundPending.kinds.some(kind => kind === 'teammate' || kind === 'agent' || kind === 'workflow'));
 }
 
 export function isWatchingOnPoll(session) {

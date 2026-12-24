@@ -12,7 +12,8 @@
  *   - a lead that opened a turn and went silent, up to OPEN_TURN_TTL_MS, long
  *     enough for a long think.
  *
- * Everything else is dropped: a finished subagent answered its lead, a headless
+ * Everything else is dropped: a finished subagent answered its lead, a stopped
+ * one is released by the registry or its workflow (`registrySettled`), a headless
  * run has nobody attached, and silence from a provider with no turn state says
  * nothing. Those leave through the browser's shorter departed-villager grace.
  */

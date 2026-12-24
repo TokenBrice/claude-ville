@@ -161,8 +161,10 @@ function childStatus(child) {
   return normalizeTaskStatus(child?.status);
 }
 
+// Claude lists every live session as 'active': a helper is done when its turn is.
 function childIsDone(child) {
-  return !child?.isDeparted && TASK_DONE_STATUSES.has(childStatus(child));
+  return !child?.isDeparted && (TASK_DONE_STATUSES.has(childStatus(child))
+    || (child?.turnState === 'awaiting_input' && !child.apiError && !child.backgroundPending));
 }
 
 function childIsUnknown(child) {
@@ -446,6 +448,10 @@ function createTranscriptProjection() {
     _taskItems: [],
     _taskSeq: 0,
     _pendingTaskCreates: new Map(),
+    // What the transcript's own requests cost at list rates, and whether the
+    // last reported total left part of that out.
+    _ownUsd: 0,
+    _costShort: false,
   };
 }
 
@@ -599,17 +605,24 @@ function syncProjectionTaskTodos(projection) {
   }));
 }
 
+// List-rate estimates run up to 2% above a sound reported total.
+const COST_TOLERANCE = 0.98;
+
 function addTranscriptProjectionEntry(projection, entry, msg, prompt) {
   if (!entry || typeof entry !== 'object') return;
   const at = toEpochMs(entry.timestamp ?? entry.created_at);
 
   if (entry.type === 'cost-state') {
-    const usd = finiteNumber(entry.totalCostUSD);
-    if (usd !== null && usd >= 0) {
+    const total = finiteNumber(entry.totalCostUSD);
+    if (total !== null && total >= 0) {
+      // A process that died before writing its total leaves its spend out of
+      // the next one, so a total can only raise the running figure.
+      const running = Math.max(projection.cost?.usd ?? 0, projection._ownUsd);
+      projection._costShort = total < running * COST_TOLERANCE;
       projection.cost = {
-        usd,
-        source: 'provider',
-        rateMatch: null,
+        usd: Math.max(total, running),
+        source: projection._costShort ? 'mixed' : 'provider',
+        rateMatch: projection._costShort ? projection.cost?.rateMatch ?? null : null,
         rateRevision: MODEL_REVISION,
         unknownModel: entry.hasUnknownModelCost === true,
       };
@@ -1081,7 +1094,8 @@ function readRegistryFile(file, stat, filename, now) {
     || typeof procStart !== 'string' || !/^\d{1,20}$/.test(procStart)
     || !Number.isSafeInteger(at) || at <= 0 || at > now
     || !['busy', 'waiting', 'idle'].includes(status) || (status === 'waiting' && !waitReason)) return record;
-  return { ...record, pid, procStart, status, at, waitReason };
+  const startedAt = Number.isSafeInteger(meta.startedAt) && meta.startedAt <= now ? meta.startedAt : null;
+  return { ...record, pid, procStart, startedAt, status, at, waitReason };
 }
 
 // A session T3 Code runs whose thread the operator renamed takes the thread's
@@ -1142,6 +1156,17 @@ function readSessionRegistry(previousFiles, previousSessions, readProcess, now, 
     }
   } catch (error) { noteReadFailure(error, SESSIONS_DIR); }
   finally { dir?.closeSync(); }
+  // Claude Code removes its file as it quits. A file that is gone, or caught
+  // half written, leaves it to the process whether the session still runs.
+  for (const [file, { key, record, live }] of previousFiles) {
+    if (!live || files.has(file)) continue;
+    const proc = readProcess(record.pid);
+    const gone = proc ? proc.dead === true || proc.start !== record.procStart : !fs.existsSync(file);
+    const endedAt = gone ? now : null;
+    files.set(file, { key, record, live: !gone, endedAt, endEvidenceAt: endedAt });
+    if (byId.get(record.sessionId)?.status) continue;
+    byId.set(record.sessionId, { ...record, file, status: gone ? null : record.status, endedAt, endEvidenceAt: endedAt });
+  }
   return { files, byId };
 }
 
@@ -1471,13 +1496,15 @@ function emptyTokenUsage() {
 }
 
 // PV-2 — background work a session started and has not heard back from:
-// async `Agent` launches (and `SendMessage` resumes), teammates,
-// `run_in_background` Bash and Monitor watches. Each start carries ids the
+// async `Agent` launches (and `SendMessage` resumes), `Workflow` runs,
+// teammates, `run_in_background` Bash and Monitor watches. Each start carries ids the
 // harness later quotes in a `<task-notification>` (`<task-id>`,
 // `<tool-use-id>`); a notification with a status, or a `TaskStop`, ends it.
 // Folded over the whole transcript with the aggregate, so a launch far
-// behind the tail window still counts. The list is replaced, never mutated,
-// so clones and provisional folds share it safely.
+// behind the tail window still counts. An ended agent or workflow keeps its
+// item with `endedAt`, the proof that releases a helper stopped mid-call. The
+// list is replaced, never mutated, so clones and provisional folds share it
+// safely.
 const BACKGROUND_ITEM_LIMIT = 64;
 // A background shell with no notification counts at most this long, and so
 // does a crew member silent inside one tool call.
@@ -1529,13 +1556,19 @@ function foldBackgroundWork(items, entry) {
   let next = items;
   const at = toEpochMs(entry.timestamp ?? entry.created_at);
   const end = (ids) => {
-    if (!ids.length || !next.length) return;
-    const kept = next.filter(item => !item.ids.some(id => ids.includes(id)));
-    if (kept.length !== next.length) next = kept;
+    const named = item => item.endedAt == null && item.ids.some(id => ids.includes(id));
+    if (!next.some(named)) return;
+    next = next.flatMap((item) => {
+      if (!named(item)) return [item];
+      return item.agentId || item.runId ? [{ ...item, endedAt: at ?? 0 }] : [];
+    });
   };
   const start = (item) => {
-    next = [...next.filter(other => !other.ids.some(id => item.ids.includes(id))), item]
-      .slice(-BACKGROUND_ITEM_LIMIT);
+    const others = next.filter(other => !other.ids.some(id => item.ids.includes(id)));
+    next = [
+      ...others.filter(other => other.endedAt != null).slice(-BACKGROUND_ITEM_LIMIT),
+      ...[...others.filter(other => other.endedAt == null), item].slice(-BACKGROUND_ITEM_LIMIT),
+    ];
   };
 
   if (entry.type === 'assistant' && Array.isArray(entry.message?.content)) {
@@ -1561,7 +1594,10 @@ function foldBackgroundWork(items, entry) {
     const teammate = result?.status === 'teammate_spawned';
     const agentId = backgroundId(result?.isAsync === true || teammate ? result.agentId : null)
       || backgroundId(result?.resumedAgentId);
-    if (bashId) {
+    const runId = result?.status === 'async_launched' && backgroundId(result.taskId) ? backgroundId(result.runId) : null;
+    if (runId) {
+      start({ kind: 'workflow', ids: [backgroundId(result.taskId), toolUseId].filter(Boolean), agentId: null, runId, at });
+    } else if (bashId) {
       start({ kind: 'bash', ids: [bashId, toolUseId].filter(Boolean), agentId: null, at });
     } else if (agentId) {
       start({ kind: teammate ? 'teammate' : 'agent', ids: [agentId, toolUseId].filter(Boolean), agentId, at });
@@ -1640,6 +1676,7 @@ function addTranscriptEntry(aggregate, entry) {
   const prompt = msg && foldClaudeActivity(aggregate.activity, entry, msg);
   addTranscriptProjectionEntry(aggregate.projection, entry, msg, prompt);
   aggregate.background = foldBackgroundWork(aggregate.background || [], entry);
+  if (entry.type === 'call-started') foldStartedCall(aggregate.activity, entry);
   if (!msg) return;
 
   if (msg.usage && !entry.isVirtual && !isClaudeModelStub(msg.model || entry.model)) {
@@ -1676,9 +1713,10 @@ function addTranscriptEntry(aggregate, entry) {
     };
     // A cost-state already covers earlier blocks, even repeats of this message.
     const cost = aggregate.projection.cost;
-    if (cost) {
-      const estimate = estimateCost(delta, msg.model || aggregate.projection.modelHistory.at(-1)?.model, 'claude');
-      if (estimate.usd) {
+    const estimate = estimateCost(delta, msg.model || aggregate.projection.modelHistory.at(-1)?.model, 'claude');
+    if (estimate.usd) {
+      aggregate.projection._ownUsd += estimate.usd;
+      if (cost) {
         cost.usd += estimate.usd;
         cost.rateMatch = cost.source === 'provider' || cost.rateMatch === estimate.rateMatch ? estimate.rateMatch : null;
         cost.source = 'mixed';
@@ -1725,6 +1763,7 @@ function addTranscriptEntry(aggregate, entry) {
 }
 
 function parseTranscriptLine(aggregate, lineBuffer) {
+  if (aggregate.usageOnly && !lineBuffer.includes('"usage"')) return;
   if (aggregate.headLines <= 200) {
     aggregate.headLines++;
     aggregate.headBytes += lineBuffer.length + 1;
@@ -2388,30 +2427,137 @@ function crewMemberWorking(subagentsDir, agentId, activeThresholdMs, now) {
   }
 }
 
-/**
- * PV-2 — `{ count, kinds, since }` for the background work this session
- * still waits on, else null. An agent or teammate counts while it works
- * (`crewMemberWorking`); a shell or watch counts for at most 30 minutes.
- * `since` is when the oldest counted item started.
- */
-function readBackgroundPending(sessionFilePath, { subagentsDir = null, activeThresholdMs = 0, now = Date.now() } = {}) {
-  if (!sessionFilePath) return null;
-  let items;
+// `<runDir>/journal.jsonl` is Claude Code's append-only log of a workflow run:
+// a `started` row per agent, naming its phase, and a `result` row per agent
+// that answered. Rows are read once, as they are appended.
+const WORKFLOW_JOURNAL_READ_BYTES = 4 * 1024 * 1024;
+const WORKFLOW_JOURNAL_CACHE_MAX = 128;
+const _workflowJournals = new Map();
+
+function readWorkflowJournal(runPath) {
+  const file = path.join(runPath, 'journal.jsonl');
+  let stat = null;
+  try { stat = transcriptStat(file); } catch { /* not written yet */ }
+  if (!stat?.isFile()) return null;
+  let journal = _workflowJournals.get(file);
+  if (!journal || journal.ino !== stat.ino || stat.size < journal.offset) {
+    journal = { ino: stat.ino, offset: 0, size: 0, mtimeMs: 0, agents: new Map(), phase: null };
+  }
+  _workflowJournals.delete(file);
+  _workflowJournals.set(file, journal);
+  trimCache(_workflowJournals, WORKFLOW_JOURNAL_CACHE_MAX);
+  journal.mtimeMs = stat.mtimeMs;
+  if (stat.size === journal.size) return journal;
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const bytes = Buffer.allocUnsafe(Math.min(stat.size - journal.offset, WORKFLOW_JOURNAL_READ_BYTES));
+    const length = fs.readSync(fd, bytes, 0, bytes.length, journal.offset);
+    const complete = bytes.subarray(0, length).lastIndexOf(10) + 1;
+    for (const line of bytes.toString('utf8', 0, complete).split('\n')) {
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      const agentId = backgroundId(row?.agentId);
+      if (!agentId) continue;
+      if (row.type === 'started') {
+        if (!journal.agents.has(agentId)) journal.agents.set(agentId, false);
+        journal.phase = boundedMetaText(row.phase, 128) || journal.phase;
+      } else if (row.type === 'result') {
+        journal.agents.set(agentId, true);
+      }
+    }
+    // A row longer than the window is skipped; a torn last one waits.
+    journal.offset += complete || (length === WORKFLOW_JOURNAL_READ_BYTES ? length : 0);
+    journal.size = length < WORKFLOW_JOURNAL_READ_BYTES ? stat.size : journal.offset;
+  } catch (error) {
+    noteReadFailure(error, file);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  return journal;
+}
+
+// A workflow run whose process still runs (`hosted`) works until its end notice:
+// its agents can think or build in silence for long. Without a process to ask,
+// it works while its journal or an agent without a result does, and is given
+// the active window to write its first row.
+function readWorkflowRun(subagentsDir, item, { ended, hosted }, activeThresholdMs, now) {
+  if (!subagentsDir || path.basename(item.runId) !== item.runId) return null;
+  const runPath = path.join(subagentsDir, 'workflows', item.runId);
+  const journal = readWorkflowJournal(runPath);
+  const open = [...journal?.agents || []].flatMap(([id, done]) => (done ? [] : [id]));
+  const recent = Boolean(journal) && now - journal.mtimeMs <= activeThresholdMs;
+  const working = !ended && (hosted || recent || now - item.at <= activeThresholdMs
+    || open.some(id => crewMemberWorking(runPath, id, activeThresholdMs, now)));
+  if (!journal?.agents.size) return { working, progress: null };
+  // An agent stopped, or closed by a provider error, never answers.
+  const failed = ended ? open : open.filter((id) => {
+    const turn = path.basename(id) === id ? getTranscriptTurn(path.join(runPath, `agent-${id}.jsonl`)) : null;
+    return turn?.interrupted === true || Boolean(turn?.apiError);
+  });
+  return {
+    working,
+    progress: working || recent ? {
+      started: journal.agents.size,
+      done: journal.agents.size - open.length,
+      failed: failed.length,
+      phase: journal.phase,
+      at: journal.mtimeMs,
+    } : null,
+  };
+}
+
+function backgroundItems(sessionFilePath) {
   try {
     const aggregate = getTranscriptAggregate(sessionFilePath);
-    items = aggregate?.displayBackground || aggregate?.background || [];
+    return aggregate?.displayBackground || aggregate?.background || [];
   } catch {
-    return null;
+    return [];
   }
-  const counted = items.filter(item => (item.agentId
-    ? crewMemberWorking(subagentsDir, item.agentId, activeThresholdMs, now)
-    : Number.isFinite(item.at) && now - item.at < BACKGROUND_SHELL_MAX_MS));
-  if (!counted.length) return null;
+}
+
+/**
+ * PV-2 — `backgroundPending` is `{ count, kinds, since }` for the background
+ * work this session still waits on, else null. An agent or teammate counts
+ * while it works (`crewMemberWorking`), a workflow while its run does; a shell
+ * or watch counts for at most 30 minutes. `since` is when the oldest counted
+ * item started. Agents and workflows run inside their lead's process, so those
+ * launched before `processFloor` (see `crewProcessFloor`) died with it, and a
+ * workflow launched since then runs on.
+ *
+ * `crewProgress` adds up the running workflows, or shows the one that ended
+ * last for as long as its journal is recent.
+ */
+function readCrew(sessionFilePath, { subagentsDir = null, activeThresholdMs = 0, now = Date.now(), processFloor = 0 } = {}) {
+  if (!sessionFilePath) return { backgroundPending: null, crewProgress: null };
+  const runs = [];
+  const counted = backgroundItems(sessionFilePath).filter((item) => {
+    const ended = item.endedAt != null
+      || ((item.kind === 'agent' || item.kind === 'workflow') && item.at < processFloor);
+    if (item.runId) {
+      if (item.endedAt != null && now - item.endedAt > activeThresholdMs) return false;
+      const run = readWorkflowRun(subagentsDir, item, { ended, hosted: processFloor > 0 }, activeThresholdMs, now);
+      if (run?.progress) runs.push(run);
+      return run?.working === true;
+    }
+    if (item.agentId) return !ended && crewMemberWorking(subagentsDir, item.agentId, activeThresholdMs, now);
+    return Number.isFinite(item.at) && now - item.at < BACKGROUND_SHELL_MAX_MS;
+  });
+  runs.sort((a, b) => b.progress.at - a.progress.at);
+  const working = runs.filter(run => run.working);
+  const shown = working.length ? working : runs.slice(0, 1);
+  const total = field => shown.reduce((sum, run) => sum + run.progress[field], 0);
   const starts = counted.map(item => item.at).filter(Number.isFinite);
   return {
-    count: counted.length,
-    kinds: [...new Set(counted.map(item => item.kind))],
-    since: starts.length ? Math.min(...starts) : null,
+    backgroundPending: counted.length ? {
+      count: counted.length,
+      kinds: [...new Set(counted.map(item => item.kind))],
+      since: starts.length ? Math.min(...starts) : null,
+    } : null,
+    crewProgress: shown.length ? {
+      started: total('started'), done: total('done'), failed: total('failed'),
+      phase: shown[0].progress.phase, source: 'workflow',
+    } : null,
   };
 }
 
@@ -2435,15 +2581,19 @@ function getClaudeTranscriptSummary(filePath, tailCount, project = null) {
       cacheable: aggregateSettledOn(filePath, identity),
     }))
     : readClaudeTranscriptSummary(null, tailCount, project);
-  // A whole tail may consist of virtual pairs or wrappers.
-  const turn = filePath && !summary.detail.lastTool ? getTranscriptTurn(filePath) : null;
+  const turn = filePath ? getTranscriptTurn(filePath) : null;
+  // A started call has no tool row yet, and a whole tail may consist of
+  // virtual pairs or wrappers.
+  const started = turn?.pending.findLast(call => call.started && !isClaudeWrapper(call.name));
+  const latest = started ? { lastTool: started.name, lastToolInput: started.input }
+    : summary.detail.lastTool ? summary.detail : turn;
   const model = summary.detail.model || (filePath && latestTranscriptModel(getTranscriptAggregate(filePath))) || summary.earlierModel;
   // Dialogue freshness is clock-derived, so only the candidates are memoized.
   return {
     ...summary.detail,
     model,
-    lastTool: summary.detail.lastTool || turn?.lastTool || null,
-    lastToolInput: summary.detail.lastTool ? summary.detail.lastToolInput : turn?.lastToolInput ?? null,
+    lastTool: latest?.lastTool || null,
+    lastToolInput: latest?.lastToolInput ?? null,
     dialogue: pickDialogue(summary.candidates, { now: Date.now() }),
   };
 }
@@ -2663,6 +2813,8 @@ function stripInternalProjectionFields(projection) {
     _taskItems,
     _taskSeq,
     _pendingTaskCreates,
+    _ownUsd,
+    _costShort,
     ...publicFields
   } = projection;
   return publicFields;
@@ -2785,7 +2937,54 @@ function recordMcpLaunch(turn, fleet, ids) {
 }
 
 function turnClosed(turn) {
-  return turn?.stopReason === 'end_turn' || Boolean(turn?.apiError);
+  return turn?.stopReason === 'end_turn' || Boolean(turn?.apiError) || turn?.closedAt != null;
+}
+
+// Two turns end without an `end_turn` message: an agent that answers through a
+// `StructuredOutput` call, and one the user (or a stopped run) cut short.
+function closeTurn(turn, at) {
+  turn.closedAt = at ?? turn.lastMessageAt ?? 0;
+  turn.pending = [];
+  turn.earlyResults = [];
+  turn.replDescription = null;
+}
+
+function isInterruption(content) {
+  const text = typeof content === 'string' ? content
+    : (Array.isArray(content) ? content : []).flatMap(block => (block?.type === 'text' && block.text) || []).join('\n');
+  return /^\[Request interrupted by user[^\]]*\]$/.test(text.trim());
+}
+
+function noteCalledTool(turn, name, input, project) {
+  if (name === 'REPL') {
+    const raw = input?.description;
+    turn.replDescription = typeof raw === 'string'
+      ? sanitizeDialogueText(raw, { project }).text.slice(0, 120) || null : null;
+  } else if (name && name !== 'Poll') {
+    turn.lastTool = name;
+    turn.lastToolInput = summarizeToolInput(input);
+  }
+}
+
+function pushPendingCall(turn, call) {
+  turn.pending.push({ ...call, description: isClaudeWrapper(call.name) ? turn.replDescription : null });
+  if (turn.pending.length > PENDING_CALL_LIMIT) turn.pending.shift();
+}
+
+// Interactive sessions can log a `call-started` row when a call begins and its
+// tool row only when it ends. The started call is pending until then.
+function foldStartedCall(activity, entry) {
+  const turn = activity.main;
+  if (!turn || entry.isSidechain || turnClosed(turn) || typeof entry.toolUseId !== 'string' || !entry.toolUseId) return;
+  const id = entry.toolUseId.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
+  if (turn.pending.some(call => call.id === id) || turn.earlyResults.some(result => result.id === id)) return;
+  const name = typeof entry.name === 'string' ? entry.name.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES) : null;
+  const at = toEpochMs(entry.timestamp);
+  if (at != null) turn.lastMessageAt = Math.max(turn.lastMessageAt || 0, at);
+  turn.hasAssistant = true;
+  delete activity.whole;
+  noteCalledTool(turn, name, entry.input, entry.cwd);
+  pushPendingCall(turn, { id, name, at, started: true, input: summarizeToolInput(entry.input) });
 }
 
 function foldClaudeTurn(turn, entry, msg) {
@@ -2794,6 +2993,14 @@ function foldClaudeTurn(turn, entry, msg) {
   const at = toEpochMs(entry.timestamp ?? entry.created_at);
   if (at != null) turn.lastMessageAt = Math.max(turn.lastMessageAt || 0, at);
   if (msg.role === 'user') {
+    if (isInterruption(msg.content)) {
+      if (turnClosed(turn)) return false;
+      closeTurn(turn, at);
+      turn.interrupted = true;
+      // Text cut short is not a closing message.
+      turn.text = turn.finalText ?? null;
+      return false;
+    }
     if (!isToolResultOnly(msg.content)) {
       if (entry.isMeta && at !== null && turn.assistantAt != null && at < turn.assistantAt) return false;
       if (turnClosed(turn)) turn.finalText = turn.text;
@@ -2801,6 +3008,8 @@ function foldClaudeTurn(turn, entry, msg) {
       turn.startedAt = at;
       turn.stopReason = null;
       turn.apiError = null;
+      turn.closedAt = null;
+      turn.interrupted = false;
       turn.replDescription = null;
       turn.pending = [];
       turn.earlyResults = [];
@@ -2810,13 +3019,16 @@ function foldClaudeTurn(turn, entry, msg) {
       if (typeof block.tool_use_id !== 'string') continue;
       const id = block.tool_use_id.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
       const index = turn.pending.findIndex(call => call.id === id);
-      if (index >= 0) {
-        const fleet = !entry.isSidechain && FLEET_LAUNCH.exec(turn.pending[index].name)?.[1];
+      const [call] = index >= 0 ? turn.pending.splice(index, 1) : [];
+      const answered = block.is_error !== true;
+      if (call) {
+        const fleet = !entry.isSidechain && FLEET_LAUNCH.exec(call.name)?.[1];
         if (fleet) recordMcpLaunch(turn, fleet, resultJobIds(block, entry.toolUseResult));
-        turn.pending.splice(index, 1);
-      } else {
+        if (call.name === 'StructuredOutput' && answered) closeTurn(turn, at);
+      }
+      if (!call || call.started) {
         // A buffered result can be written before the corresponding call.
-        turn.earlyResults.push({ id, jobIds: entry.isSidechain ? [] : resultJobIds(block, entry.toolUseResult) });
+        turn.earlyResults.push({ id, answered, at, jobIds: entry.isSidechain ? [] : resultJobIds(block, entry.toolUseResult) });
         if (turn.earlyResults.length > PENDING_CALL_LIMIT) turn.earlyResults.shift();
       }
     }
@@ -2825,6 +3037,8 @@ function foldClaudeTurn(turn, entry, msg) {
   if (msg.role !== 'assistant') return false;
   turn.hasAssistant = true;
   turn.assistantAt = at;
+  turn.closedAt = null;
+  turn.interrupted = false;
   turn.stopReason = msg.stop_reason === 'end_turn' || msg.stop_reason === 'rate_limited' ? msg.stop_reason : null;
   turn.apiError = entry.isApiErrorMessage ? {
     kind: typeof entry.error === 'string' && entry.error ? entry.error.slice(0, 64) : 'api_error',
@@ -2844,14 +3058,7 @@ function foldClaudeTurn(turn, entry, msg) {
   for (const block of msg.content) {
     if (block?.type !== 'tool_use') continue;
     const name = typeof block.name === 'string' ? block.name.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES) : null;
-    if (name === 'REPL') {
-      const raw = block.input?.description;
-      turn.replDescription = typeof raw === 'string'
-        ? sanitizeDialogueText(raw, { project: entry.cwd }).text.slice(0, 120) || null : null;
-    } else if (name && name !== 'Poll') {
-      turn.lastTool = name;
-      turn.lastToolInput = summarizeToolInput(block.input);
-    }
+    noteCalledTool(turn, name, block.input, entry.cwd);
     if (typeof block.id !== 'string' || !block.id) continue;
     const id = block.id.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
     const early = turn.earlyResults.findIndex(result => result.id === id);
@@ -2859,11 +3066,13 @@ function foldClaudeTurn(turn, entry, msg) {
       const [result] = turn.earlyResults.splice(early, 1);
       const fleet = !entry.isSidechain && FLEET_LAUNCH.exec(name)?.[1];
       if (fleet) recordMcpLaunch(turn, fleet, result.jobIds);
+      if (name === 'StructuredOutput' && result.answered) closeTurn(turn, result.at);
       continue;
     }
-    if (turn.pending.some(call => call.id === id)) continue;
-    turn.pending.push({ id, name, at, description: isClaudeWrapper(name) ? turn.replDescription : null });
-    if (turn.pending.length > PENDING_CALL_LIMIT) turn.pending.shift();
+    const known = turn.pending.findIndex(call => call.id === id);
+    if (known < 0) pushPendingCall(turn, { id, name, at });
+    // The tool row takes over from its `call-started` row.
+    else if (turn.pending[known].started) turn.pending[known] = { ...turn.pending[known], started: false };
   }
   return false;
 }
@@ -2883,6 +3092,7 @@ function provisionalTranscript(filePath) {
       try { entry = JSON.parse(line); } catch { continue; }
       foldTranscriptList(list, entry);
       if (isClaudeConversationRecord(entry) && entry.message) foldClaudeActivity(activity, entry, entry.message);
+      else if (entry?.type === 'call-started') foldStartedCall(activity, entry);
     }
     return { value: { list, activity } };
   });
@@ -2903,11 +3113,11 @@ function getClaudeTurnState(sessionFilePath, permissionMode = null, now = Date.n
   const apiError = pending ? null : turn?.apiError ?? null;
   return {
     ...deriveTurnState({
-      known: turn?.hasAssistant === true,
+      known: turn?.hasAssistant === true || turn?.closedAt != null,
       pendingTool: pending ? pending.name || 'unknown' : null,
       pendingSince: pending?.at,
-      turnEnded: turn?.stopReason === 'end_turn' || Boolean(apiError),
-      turnEndedAt: turn?.assistantAt,
+      turnEnded: turnClosed(turn),
+      turnEndedAt: turn?.closedAt ?? turn?.assistantAt,
       permissionMode,
     }, now),
     rateLimit: { enforced: turn?.stopReason === 'rate_limited' },
@@ -3491,7 +3701,8 @@ function boundedMetaText(value, maxLength) {
 // a subagent transcript (`name`, `description`, `agentType`, and for
 // teammates `teamName`, `color`, `spawnedAgentType`), plus its lineage
 // (PV-15): `toolUseId` names the launching `Agent` call, and `parentAgentId`
-// the agent that made it when that is not the main thread. Read
+// the agent that made it when that is not the main thread. A workflow agent's
+// `description` is its label, beside its `workflowPhase`. Read
 // defensively: size capped, unknown shapes ignored, cached by file stamp.
 function readSubAgentMeta(transcriptPath) {
   const metaPath = transcriptPath.replace(/\.jsonl$/, '.meta.json');
@@ -3519,6 +3730,7 @@ function readSubAgentMeta(transcriptPath) {
         color: boundedMetaText(raw.color, 32),
         parentAgentId: boundedMetaText(raw.parentAgentId, 256),
         toolUseId: boundedMetaText(raw.toolUseId, 256),
+        workflowPhase: boundedMetaText(raw.workflowPhase, 128),
         spawnDepth: Number.isInteger(raw.spawnDepth) && raw.spawnDepth >= 0 ? raw.spawnDepth : null,
       };
     }
@@ -3531,13 +3743,40 @@ function readSubAgentMeta(transcriptPath) {
   return meta;
 }
 
+// What one helper's transcript cost at list rates, read outside the shared
+// caches: only the rows that carry usage are parsed, in short slices.
+async function readHelperUsd(filePath, size) {
+  const aggregate = createTranscriptAggregate(filePath);
+  aggregate.usageOnly = true;
+  const file = await fs.promises.open(filePath);
+  try {
+    for (let position = 0; position < size && !_adapterShutdown;) {
+      const { bytesRead, buffer } = await file.read(Buffer.allocUnsafe(Math.min(HELPER_READ_CHUNK_BYTES, size - position)), 0, undefined, position);
+      if (!bytesRead) break;
+      position += bytesRead;
+      const chunk = buffer.subarray(0, bytesRead);
+      for (let offset = 0; offset < chunk.length;) {
+        offset = processTranscriptChunk(aggregate, chunk, offset, performance.now() + TRANSCRIPT_SLICE_MS);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    }
+  } finally {
+    await file.close();
+  }
+  return finishTranscriptAggregate(aggregate, { size }).displayProjection._ownUsd;
+}
+
 // Claude Code's own session total also counts its subagents, which the village
-// prices as rows of their own.
+// prices as rows of their own. A total below the lead's own spend plus that of
+// its subagents (`crewUsd`) missed some of it: partial.
 const _crewedSessions = new Set();
 
-function withCrewCost(projection, sessionFilePath) {
-  if (!projection.cost || !hasSubagentTranscripts(sessionFilePath.replace(/\.jsonl$/, ''))) return projection;
-  return { ...projection, cost: { ...projection.cost, includesSubagents: true } };
+function withCrewCost(projection, sessionFilePath, crewUsd) {
+  const { cost } = projection;
+  if (!cost || !hasSubagentTranscripts(sessionFilePath.replace(/\.jsonl$/, ''))) return projection;
+  const own = getTranscriptAggregate(sessionFilePath)?.displayProjection;
+  const short = own?._costShort || cost.usd < ((own?._ownUsd || 0) + crewUsd) * COST_TOLERANCE;
+  return { ...projection, cost: { ...cost, ...(short ? { availability: 'partial' } : { includesSubagents: true }) } };
 }
 
 function hasSubagentTranscripts(sessionDir) {
@@ -3558,19 +3797,20 @@ function mainSubagentsDir(sessionFilePath) {
   return path.join(sessionFilePath.replace(/\.jsonl$/, ''), 'subagents');
 }
 
-function buildSubAgentSession({ filePath, agentId, decodedProject, parentSessionId, rootSessionId, name, agentType, subagentKind = null, teamName = null, agentColor = null, workflowId = null, workflowName = null, lastActivity, activeThresholdMs = 0 }) {
+function buildSubAgentSession({ filePath, agentId, decodedProject, parentSessionId, rootSessionId, name, agentType, subagentKind = null, teamName = null, agentColor = null, workflowId = null, workflowName = null, workflowPhase = null, lastActivity, activeThresholdMs = 0, ended = false }) {
   const detail = getSubAgentDetail(filePath, decodedProject);
   const sessionId = `subagent-${agentId}`;
   const permissionMode = getPermissionMode(filePath);
   const model = detail.model || null;
+  const state = getClaudeTurnState(filePath, permissionMode);
   return sessionFromFiles({
-    ...getClaudeTurnState(filePath, permissionMode),
+    ...state,
+    // Stopped mid-call, with nothing in its transcript to say so.
+    ...(ended && state.turnState !== 'awaiting_input'
+      ? { ...deriveTurnState({ turnEnded: true, turnEndedAt: lastActivity }), script: null } : {}),
     ...getTranscriptProjection(filePath, decodedProject, model, 'claude', { isSubagent: true }),
     // A nested crew lives in the same flat `subagents/` directory.
-    backgroundPending: readBackgroundPending(filePath, {
-      subagentsDir: path.dirname(filePath),
-      activeThresholdMs,
-    }),
+    ...readCrew(filePath, { subagentsDir: path.dirname(filePath), activeThresholdMs }),
     sessionId,
     provider: 'claude',
     agentId,
@@ -3597,6 +3837,7 @@ function buildSubAgentSession({ filePath, agentId, decodedProject, parentSession
     rootSessionId,
     workflowId,
     workflowName,
+    workflowPhase,
   }, filePath);
 }
 
@@ -3662,6 +3903,13 @@ function mergeT3BackgroundPending(local, t3Delegates) {
   };
 }
 
+function withT3Crew(crew, t3Delegates) {
+  return {
+    backgroundPending: mergeT3BackgroundPending(crew.backgroundPending, t3Delegates),
+    crewProgress: crew.crewProgress || t3Delegates?.crewProgress || null,
+  };
+}
+
 function applyT3LineageToClaudeSessions(sessions) {
   const candidates = sessions.filter(session => session?.sessionId && !session.parentSessionId);
   if (candidates.length === 0) return sessions;
@@ -3698,6 +3946,14 @@ function createListScan() {
   };
 }
 
+// A `TaskStop` is logged just before the agent it stops writes its last row.
+const CREW_STOP_GRACE_MS = 5000;
+const CREW_CACHE_MAX = 512;
+const HELPER_CACHE_MAX = 16_384;
+const HELPER_READ_CHUNK_BYTES = 1024 * 1024;
+// A crew with more than this still to read back stays partial (3 GB take about 5 s).
+const CREW_READ_MAX_BYTES = 4 * 1024 ** 3;
+
 class ClaudeAdapter {
   constructor({ readProcess = readLinuxProcess } = {}) {
     this.readProcess = readProcess;
@@ -3705,6 +3961,12 @@ class ClaudeAdapter {
     this.registry = new Map();
     this.processLeads = new Map();
     this.jobLeads = new Map();
+    // Per launching session: its background items and what its crew has cost.
+    this.crews = new Map();
+    this.crewCosts = new Map();
+    // Helper transcript → what it had cost at that size, kept once it is quiet.
+    this.helperSpend = new Map();
+    this.readingHelpers = false;
   }
 
   registryProcessChanged() {
@@ -3716,8 +3978,77 @@ class ClaudeAdapter {
     return false;
   }
 
+  // When the process that runs a session's crew started, or was seen gone.
+  // Nothing launched or last heard from before then still runs.
+  crewProcessFloor(sessionId, turnStartedAt = 0) {
+    const record = this.registry.get(sessionId);
+    if (record?.endedAt) return record.endEvidenceAt >= (turnStartedAt || 0) ? record.endedAt : 0;
+    return record?.status ? record.startedAt || 0 : 0;
+  }
+
+  // Positive evidence that a subagent stopped: the session that launched it was
+  // told so, or the process they shared is gone. Silence alone is never proof.
+  crewEnded({ agentId, workflowId, parentSessionId, rootSessionId, teamName, lastActivity }) {
+    const item = this.crews.get(parentSessionId)?.items
+      .findLast(launch => (workflowId ? launch.runId === workflowId : launch.agentId === agentId));
+    if (item?.endedAt != null && (workflowId || lastActivity <= item.endedAt + CREW_STOP_GRACE_MS)) return true;
+    return !teamName && lastActivity < this.crewProcessFloor(rootSessionId, this.crews.get(rootSessionId)?.turnStartedAt);
+  }
+
+  noteCrew(sessionId, filePath) {
+    this.crews.delete(sessionId);
+    this.crews.set(sessionId, {
+      items: backgroundItems(filePath),
+      turnStartedAt: getTranscriptTurn(filePath)?.startedAt || 0,
+    });
+    trimCache(this.crews, CREW_CACHE_MAX);
+  }
+
+  // `{ usd, agents, availability }` for every subagent a session ever had, those
+  // that left the list included. Each transcript's spend is remembered; one that
+  // went quiet before this server saw it whole is read back in the background,
+  // and the sum is partial until then.
+  noteCrewCost(sessionId, transcripts) {
+    const crew = { usd: 0, agents: 0, availability: 'observed' };
+    const unread = [];
+    for (const { filePath, size, listed } of transcripts) {
+      const folded = listed ? getTranscriptAggregate(filePath) : null;
+      const spend = folded ? { usd: folded.displayProjection._ownUsd, size: folded.size } : this.helperSpend.get(filePath);
+      if (spend) {
+        this.helperSpend.delete(filePath);
+        this.helperSpend.set(filePath, spend);
+      }
+      if (spend?.usd != null) {
+        crew.usd += spend.usd;
+        crew.agents++;
+      }
+      const stale = !listed && spend?.size !== size;
+      if (stale) unread.push({ filePath, size });
+      if (stale || spend?.usd == null) crew.availability = 'partial';
+    }
+    trimCache(this.helperSpend, HELPER_CACHE_MAX);
+    this.crewCosts.delete(sessionId);
+    this.crewCosts.set(sessionId, crew.agents ? crew : null);
+    trimCache(this.crewCosts, CREW_CACHE_MAX);
+    if (unread.length && !this.readingHelpers
+      && unread.reduce((sum, { size }) => sum + size, 0) <= CREW_READ_MAX_BYTES) void this.readHelpers(unread);
+  }
+
+  async readHelpers(unread) {
+    this.readingHelpers = true;
+    for (const { filePath, size } of unread) {
+      // An unreadable one is not tried again until it changes.
+      const usd = await readHelperUsd(filePath, size).catch(() => null);
+      if (_adapterShutdown) return;
+      this.helperSpend.set(filePath, { usd, size });
+    }
+    this.readingHelpers = false;
+    notifyTranscriptDataReady(unread[0].filePath, 'crew-cost-complete');
+  }
+
   registrySettled(session) {
-    if (session.provider !== 'claude' || session.agentType !== 'main') return false;
+    if (session.provider !== 'claude') return false;
+    if (session.agentType !== 'main') return session.sessionId === `subagent-${session.agentId}` && this.crewEnded(session);
     const record = this.registry.get(session.sessionId);
     const since = session.pendingSince || session.turnStartedAt || 0;
     if (record?.endedAt) return !keepsThreadOpen(record, session) && record.endEvidenceAt >= since;
@@ -3748,8 +4079,11 @@ class ClaudeAdapter {
       return { ...state, ...observed, turnState: 'tool_pending', waitReason: state.waitReason || record.waitReason,
         awaitingSince: record.at };
     }
-    if (state.pendingTool || state.turnState === 'awaiting_input') return state;
-    return { ...state, ...deriveTurnState({ turnEnded: true, turnEndedAt: record.at }), ...observed };
+    // An idle process is in no call that only logged its start, nor in one older
+    // than itself: whoever made those calls died in them.
+    const inCall = turn?.pending.some(call => !call.started && !(call.at < record.startedAt));
+    if (inCall || state.turnState === 'awaiting_input') return state;
+    return { ...state, ...deriveTurnState({ turnEnded: true, turnEndedAt: record.at }), ...observed, script: null };
   }
 
   get name() { return 'Claude Code'; }
@@ -3863,19 +4197,20 @@ class ClaudeAdapter {
       const state = session.agentType === 'main'
         ? this.mainTurn(sessionFilePath, permissionMode, now, session.sessionId, record)
         : getClaudeTurnState(sessionFilePath, permissionMode, now);
-      if (quiet && state.signalSource !== 'registry' && !record?.status && !t3Delegates) continue;
+      // A thread that outlives its process is listed once more, so that residency
+      // does not keep the crew that died with it.
+      if (quiet && state.signalSource !== 'registry' && !record?.status && !t3Delegates
+        && !(record && keepsThreadOpen(record, state))) continue;
       mainSessions.push(sessionFromFiles({
         ...session,
         ...state,
-        ...withCrewCost(getTranscriptProjection(sessionFilePath, session.project, model), sessionFilePath),
-        backgroundPending: mergeT3BackgroundPending(
-          readBackgroundPending(sessionFilePath, {
-            subagentsDir: mainSubagentsDir(sessionFilePath),
-            activeThresholdMs,
-            now,
-          }),
-          t3Delegates,
-        ),
+        ...withCrewCost(getTranscriptProjection(sessionFilePath, session.project, model), sessionFilePath, this.crewCosts.get(session.sessionId)?.usd || 0),
+        ...withT3Crew(readCrew(sessionFilePath, {
+          subagentsDir: mainSubagentsDir(sessionFilePath),
+          activeThresholdMs,
+          now,
+          processFloor: this.crewProcessFloor(session.sessionId, state.turnStartedAt),
+        }), t3Delegates),
         name: naming.name,
         agentName: naming.name,
         userNamed: naming.userNamed,
@@ -3919,6 +4254,7 @@ class ClaudeAdapter {
     }
 
     const subAgents = this._getActiveSubAgents(activeThresholdMs, activeSessionIdsByProject, projectPathMap);
+    for (const lead of [...mainSessions, ...orphans]) lead.crewCost = this.crewCosts.get(lead.sessionId) || null;
 
     const discovered = [...mainSessions, ...subAgents, ...orphans];
     const sessions = applyT3LineageToClaudeSessions(discovered);
@@ -3949,6 +4285,8 @@ class ClaudeAdapter {
           const sessionDir = path.join(projPath, sessionId);
           const parentSessionFile = path.join(projPath, `${sessionId}.jsonl`);
           const agentLaunches = getAgentLaunches(parentSessionFile);
+          this.noteCrew(sessionId, parentSessionFile);
+          const crewTranscripts = [];
           const decodedProject = resolveProjectPathFromMap(projectPathMap, encodedProject, parentSessionFile);
 
           // Ordinary Task sub-agents live directly under subagents/.
@@ -3963,7 +4301,9 @@ class ClaudeAdapter {
             const stat = transcriptStat(filePath);
             if (!stat) continue;
 
-            if (now - stat.mtimeMs > activeThresholdMs) continue;
+            const listed = now - stat.mtimeMs <= activeThresholdMs;
+            crewTranscripts.push({ filePath, size: stat.size, listed });
+            if (!listed) continue;
 
             const agentId = agentFile.replace('agent-', '').replace('.jsonl', '');
             // Claude writes the launch's own identity beside the transcript.
@@ -3989,19 +4329,24 @@ class ClaudeAdapter {
               launch = hash ? agentLaunches.find(item => item.promptHash === hash) || null : null;
             }
 
-            results.push(buildSubAgentSession({
-              filePath,
+            if (backgroundItems(filePath).length) this.noteCrew(`subagent-${agentId}`, filePath);
+            const lineage = {
               agentId,
-              decodedProject,
               parentSessionId: parentAgentId ? `subagent-${parentAgentId}` : sessionId,
               rootSessionId: sessionId,
+              teamName: meta?.teamName || null,
+              lastActivity: stat.mtimeMs,
+            };
+            results.push(buildSubAgentSession({
+              ...lineage,
+              filePath,
+              decodedProject,
               name: meta?.name || launch?.name || meta?.description || null,
               agentType: launch?.agentType || 'sub-agent',
               subagentKind: launch?.subagentKind || meta?.kind || null,
-              teamName: meta?.teamName || null,
               agentColor: meta?.color || null,
-              lastActivity: stat.mtimeMs,
               activeThresholdMs,
+              ended: this.crewEnded(lineage),
             }));
           }
 
@@ -4029,24 +4374,29 @@ class ClaudeAdapter {
               const stat = transcriptStat(filePath);
               if (!stat) continue;
 
-              if (now - stat.mtimeMs > activeThresholdMs) continue;
+              const listed = now - stat.mtimeMs <= activeThresholdMs;
+              crewTranscripts.push({ filePath, size: stat.size, listed });
+              if (!listed) continue;
 
               const agentId = agentFile.replace('agent-', '').replace('.jsonl', '');
+              const meta = readSubAgentMeta(filePath);
+              const lineage = {
+                agentId, workflowId, parentSessionId: sessionId, rootSessionId: sessionId, lastActivity: stat.mtimeMs,
+              };
               results.push(buildSubAgentSession({
+                ...lineage,
                 filePath,
-                agentId,
                 decodedProject,
-                parentSessionId: sessionId,
-                rootSessionId: sessionId,
-                name: null,
+                name: meta?.name || meta?.description || null,
                 agentType: 'workflow-subagent',
-                workflowId,
                 workflowName,
-                lastActivity: stat.mtimeMs,
+                workflowPhase: meta?.workflowPhase || null,
                 activeThresholdMs,
+                ended: this.crewEnded(lineage),
               }));
             }
           }
+          this.noteCrewCost(sessionId, crewTranscripts);
         }
       }
     } catch { /* ignore */ }
@@ -4121,18 +4471,17 @@ class ClaudeAdapter {
           const state = agentType === 'main' || (!teamName && !identity)
             ? this.mainTurn(filePath, permissionMode, now, sessionId, agentType === 'main' ? record : null)
             : getClaudeTurnState(filePath, permissionMode, now);
-          if (quiet && state.signalSource !== 'registry' && !record?.status && !t3Delegates) continue;
+          if (quiet && state.signalSource !== 'registry' && !record?.status && !t3Delegates
+            && !(record && keepsThreadOpen(record, state))) continue;
           results.push(sessionFromFiles({
             ...state,
-            ...withCrewCost(getTranscriptProjection(filePath, project, model), filePath),
-            backgroundPending: mergeT3BackgroundPending(
-              readBackgroundPending(filePath, {
-                subagentsDir: mainSubagentsDir(filePath),
-                activeThresholdMs,
-                now,
-              }),
-              t3Delegates,
-            ),
+            ...withCrewCost(getTranscriptProjection(filePath, project, model), filePath, this.crewCosts.get(sessionId)?.usd || 0),
+            ...withT3Crew(readCrew(filePath, {
+              subagentsDir: mainSubagentsDir(filePath),
+              activeThresholdMs,
+              now,
+              processFloor: this.crewProcessFloor(sessionId, state.turnStartedAt),
+            }), t3Delegates),
             sessionId,
             provider: 'claude',
             agentId: agentType === 'main' ? null : sessionId,

@@ -2,7 +2,10 @@
  * Google Gemini CLI adapter
  * Data source: ~/.gemini/
  *
- * Session format (JSON object):
+ * Session format: `session-*.jsonl` (current CLI) is a record log: a metadata
+ * line ({sessionId, projectHash, ...}), then message records (a repeated `id`
+ * replaces the message) and `$set`, `$rewindTo` and `$patch` records. User
+ * `content` is a parts array. Older CLIs wrote one JSON object (`.json`):
  *   {
  *     "sessionId": "...",
  *     "projectHash": "...",      // cwd SHA-256 hash
@@ -40,6 +43,7 @@ const MAX_GEMINI_JSON_BYTES = 16 * 1024 * 1024;
 const SESSION_CACHE_MAX_BYTES = 2 * MAX_GEMINI_JSON_BYTES;
 const HASH_TO_PATH_CACHE_MAX = 512;
 const GEMINI_TOOL_INPUT_FIELDS = Object.freeze(['command', 'file_path']);
+const SESSION_FILE_RE = /^session-(.+?)\.jsonl?$/;
 
 const _parsedSessionCache = new Map();
 const _sessionFileById = new Map();
@@ -161,6 +165,54 @@ function readSessionJson(filePath, size) {
   }
 }
 
+// Folds a .jsonl record log into the legacy object shape, the way the CLI's own
+// loader does. A line still being written is skipped.
+function foldSessionRecords(content) {
+  let metadata = {};
+  const messages = new Map();
+  const add = list => {
+    for (const msg of list) if (typeof msg?.id === 'string') messages.set(msg.id, msg);
+  };
+  for (const line of content.split('\n')) {
+    let record;
+    try { record = JSON.parse(line); } catch { continue; }
+    if (!record || typeof record !== 'object') continue;
+    if (typeof record.$rewindTo === 'string') {
+      const ids = [...messages.keys()];
+      const from = ids.indexOf(record.$rewindTo);
+      for (const id of ids.slice(Math.max(from, 0))) messages.delete(id);
+    } else if (record.$patch) {
+      const patch = record.$patch;
+      for (const update of [patch, ...(Array.isArray(patch.updates) ? patch.updates : [])]) {
+        const msg = messages.get(update?.id);
+        if (!msg) continue;
+        if (update.content !== undefined) msg.content = update.content;
+        for (const call of Array.isArray(update.toolCalls) ? update.toolCalls : []) {
+          const target = msg.toolCalls?.find(tc => tc.id === call.id);
+          if (target && 'result' in call) target.result = call.result;
+        }
+      }
+      for (const id of Array.isArray(patch.removeIds) ? patch.removeIds : []) messages.delete(id);
+    } else if (typeof record.id === 'string') {
+      add([record]);
+    } else {
+      const update = record.$set || record;
+      if (Array.isArray(update.messages)) {
+        if (record.$set) messages.clear();
+        add(update.messages);
+      }
+      metadata = { ...metadata, ...update };
+    }
+  }
+  return { ...metadata, messages: [...messages.values()] };
+}
+
+function messageText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map(part => (typeof part?.text === 'string' && !part.thought ? part.text : '')).join('');
+}
+
 function getParsedSession(filePath) {
   try {
     const stat = fs.statSync(filePath);
@@ -180,7 +232,7 @@ function getParsedSession(filePath) {
     } else {
       const content = readSessionJson(filePath, stat.size);
       if (content === null) return null;
-      session = JSON.parse(content);
+      session = filePath.endsWith('.jsonl') ? foldSessionRecords(content) : JSON.parse(content);
       estimatedBytes = stat.size * 2;
     }
     deleteParsedSessionCache(filePath);
@@ -345,12 +397,15 @@ function geminiTurnState(session) {
   const messages = Array.isArray(session?.messages) ? session.messages : [];
   const last = messages.findLast(msg => msg?.type !== 'info');
   if (!last || !['user', 'gemini'].includes(last.type)) return deriveTurnState({ known: false });
-  const pending = Array.isArray(last.toolCalls)
-    ? last.toolCalls.findLast(tool => tool && tool.result == null && !['success', 'error', 'cancelled'].includes(tool.status))
-    : null;
-  if (pending) return deriveTurnState({ pendingTool: pending.name, pendingSince: parseGeminiTimestamp(last.timestamp) });
-  // Text alone is not a recorded end-of-turn marker.
-  return deriveTurnState({ turnEnded: last.finishReason === 'STOP', turnEndedAt: parseGeminiTimestamp(last.timestamp) });
+  const calls = Array.isArray(last.toolCalls) ? last.toolCalls.filter(Boolean) : [];
+  const open = calls.filter(tool => tool.result == null && !['success', 'error', 'cancelled'].includes(tool.status));
+  // A question blocks the whole batch, so it names the wait over its siblings.
+  const pending = open.find(tool => tool.name === 'ask_user') || open.at(-1);
+  if (pending) return deriveTurnState({ provider: 'gemini', pendingTool: pending.name, pendingSince: parseGeminiTimestamp(last.timestamp) });
+  // When every call is cancelled the CLI hands the turn back without asking the
+  // model again. Text alone is not a recorded end-of-turn marker.
+  const interrupted = calls.length > 0 && calls.every(tool => tool.status === 'cancelled');
+  return deriveTurnState({ turnEnded: interrupted || last.finishReason === 'STOP', turnEndedAt: parseGeminiTimestamp(last.timestamp) });
 }
 
 // ─── Session parsing ────────────────────────────────────────
@@ -410,13 +465,14 @@ function parseSession(filePath, parsedSession, project = null) {
         }
 
         // Text message
-        const text = typeof msg.content === 'string' ? msg.content.trim() : '';
+        const content = messageText(msg.content);
+        const text = content.trim();
         if (!detail.lastMessage && text.length > 0) {
           detail.lastMessage = text.substring(0, 80);
         }
         if (text.length > 0) {
           addDialogueCandidate({
-            text: msg.content,
+            text: content,
             kind: 'assistant',
             source: 'gemini.message',
             observedAt: parseGeminiTimestamp(msg.timestamp),
@@ -520,7 +576,7 @@ function getRecentMessages(filePath, maxItems = 5, parsedSession) {
     for (const msg of messages) {
       if (msg.type === 'info') continue; // skip info messages
 
-      const text = typeof msg.content === 'string' ? msg.content.trim() : '';
+      const text = messageText(msg.content).trim();
       if (text.length === 0) continue;
 
       msgList.push({
@@ -570,7 +626,7 @@ function getGitEvents(filePath, context, parsedSession) {
 
 /**
  * Scan active session files
- * ~/.gemini/tmp/<project_hash>/chats/session-*.json
+ * ~/.gemini/tmp/<project_hash>/chats/session-*.{jsonl,json}
  */
 function scanActiveSessions(activeThresholdMs) {
   const results = [];
@@ -585,7 +641,7 @@ function scanActiveSessions(activeThresholdMs) {
       let sessionFiles;
       try {
         sessionFiles = fs.readdirSync(chatsDir)
-          .filter(f => f.startsWith('session-') && f.endsWith('.json'));
+          .filter(f => SESSION_FILE_RE.test(f));
       } catch (error) { noteReadFailure(error, chatsDir); continue; }
 
       for (const file of sessionFiles) {
@@ -620,13 +676,15 @@ class GeminiAdapter {
   }
 
   getActiveSessions(activeThresholdMs) {
-    const sessionFiles = scanActiveSessions(activeThresholdMs);
+    // Resuming a legacy .json chat writes a .jsonl beside it: newest file wins.
+    const sessionFiles = scanActiveSessions(activeThresholdMs).sort((a, b) => b.mtime - a.mtime);
     const sessions = [];
     const activeSessionIds = new Set();
 
     for (const { filePath, mtime, fileName, projectHash } of sessionFiles) {
-      const sessionId = fileName.replace('session-', '').replace('.json', '');
+      const sessionId = SESSION_FILE_RE.exec(fileName)[1];
       const fullSessionId = `gemini-${sessionId}`;
+      if (activeSessionIds.has(fullSessionId)) continue;
       activeSessionIds.add(fullSessionId);
       _sessionFileById.set(fullSessionId, filePath);
       const parsedSession = getParsedSession(filePath);
@@ -677,9 +735,9 @@ class GeminiAdapter {
       });
     }
 
-    const sessionFiles = scanActiveSessions(30 * 60 * 1000);
+    const sessionFiles = scanActiveSessions(30 * 60 * 1000).sort((a, b) => b.mtime - a.mtime);
     for (const { filePath, fileName } of sessionFiles) {
-      const fileId = fileName.replace('session-', '').replace('.json', '');
+      const fileId = SESSION_FILE_RE.exec(fileName)[1];
       if (fileId === cleanId) {
         _sessionFileById.set(sessionId, filePath);
         const parsedSession = getParsedSession(filePath);
@@ -715,7 +773,7 @@ class GeminiAdapter {
       paths.push({
         type: 'directory',
         path: chatsDir,
-        filters: ['.json'],
+        filters: ['.json', '.jsonl'],
         scope: 'active',
         kind: 'transcript',
         probe: true,

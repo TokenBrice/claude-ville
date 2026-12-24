@@ -314,11 +314,48 @@ function recentPartsQuery() {
   `;
 }
 
+// A failed or aborted reply may have no parts at all; the error sits on the
+// message. Only the newest message of a session can still be the turn's end.
+const FAILED_MESSAGE_SQL = `
+  WITH ranked AS (
+    SELECT m.rowid AS rid,
+           ROW_NUMBER() OVER (PARTITION BY m.session_id ORDER BY m.time_created DESC, m.id DESC) AS rn
+    FROM message m
+    WHERE m.session_id IN (SELECT value FROM json_each(:ids))
+      AND m.time_created >= :cutoff
+  )
+  SELECT m.session_id, m.time_created,
+         json_extract(m.data, '$.error.name') AS name,
+         json_extract(m.data, '$.error.data.statusCode') AS status,
+         json_extract(m.data, '$.time.completed') AS completed
+  FROM ranked r JOIN message m ON m.rowid = r.rid
+  WHERE r.rn = 1 AND json_extract(m.data, '$.error.name') IS NOT NULL
+`;
+
+function messageColumns(db) {
+  if (!db.messageColumns) {
+    db.messageColumns = new Set(db.prepare('PRAGMA table_info(message)').all().map(col => col?.name));
+  }
+  return db.messageColumns;
+}
+
 function getRecentPartsForSessions(db, ids, cutoff) {
   const parts = new Map(ids.map(id => [id, []]));
   if (!ids.length) return parts;
   const rows = db.prepare(recentPartsQuery()).all({ ids: JSON.stringify(ids), cutoff, limit: RECENT_PART_LIMIT });
   for (const row of rows) parts.get(row.session_id).push(normalizePartRow(row));
+  if (!messageColumns(db).has('time_created')) return parts;
+  for (const failed of db.prepare(FAILED_MESSAGE_SQL).all({ ids: JSON.stringify(ids), cutoff })) {
+    parts.get(failed.session_id).push({
+      type: 'message-error',
+      timeCreated: Number(failed.time_created),
+      data: {
+        name: String(failed.name),
+        status: Number(failed.status) || null,
+        completedAt: Number(failed.completed) || null,
+      },
+    });
+  }
   return parts;
 }
 
@@ -363,6 +400,7 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
   if (!projectedParts.length) {
     return {
       ...deriveTurnState({ known: false }, now),
+      apiError: null,
       turnStartedAt: null,
     };
   }
@@ -389,6 +427,9 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
     break;
   }
 
+  const failure = currentTurn.find(part => part?.type === 'message-error') || null;
+  if (failure) pendingTool = pendingSince = null;
+
   let lastFinish = null;
   let lastAssistantText = null;
   for (const part of currentTurn) {
@@ -398,11 +439,17 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
     }
   }
   const finishReason = String(lastFinish?.data?.reason || '').toLowerCase();
-  const turnEnded = !pendingTool && (
+  const turnEnded = !!failure || !pendingTool && (
     (lastFinish && finishReason && finishReason !== 'tool-calls')
     || (!finishReason && !!lastAssistantText)
   );
-  const turnEndedAt = observedAtForPart(lastFinish) || observedAtForPart(lastAssistantText);
+  const turnEndedAt = failure
+    ? failure.data.completedAt || observedAtForPart(failure)
+    : observedAtForPart(lastFinish) || observedAtForPart(lastAssistantText);
+  // An abort is the operator's own doing: the turn is over, nothing errored.
+  const apiError = failure && failure.data.name !== 'MessageAbortedError'
+    ? { kind: failure.data.name, status: failure.data.status, at: turnEndedAt }
+    : null;
 
   return {
     ...deriveTurnState({
@@ -410,8 +457,10 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
       pendingSince,
       turnEnded,
       turnEndedAt,
+      provider: 'opencode',
       permissionMode: 'bypassPermissions',
     }, now),
+    apiError,
     turnStartedAt,
   };
 }
@@ -716,13 +765,6 @@ function changedSessions(db, previous) {
   return { marks, dirty, rebuild };
 }
 
-function hasMessageTimeUpdated(db) {
-  if (db.hasMessageTimeUpdated === undefined) {
-    db.hasMessageTimeUpdated = db.prepare('PRAGMA table_info(message)').all().some(col => col?.name === 'time_updated');
-  }
-  return db.hasMessageTimeUpdated;
-}
-
 function sessionClockMap(db, table, ids) {
   if (!ids.length) return new Map();
   const rows = db.prepare(`SELECT session_id, MAX(time_updated) AS t FROM ${table}
@@ -743,7 +785,7 @@ function activeSessions(db, threshold) {
   misses++;
   const previous = prior && prior.threshold === threshold && prior.cutoff <= cutoff ? prior : null;
   const { marks, dirty, rebuild } = changedSessions(db, previous);
-  const trackMsgClock = hasMessageTimeUpdated(db);
+  const trackMsgClock = messageColumns(db).has('time_updated');
   // Session metadata is authoritative for eligibility, including archive and
   // project changes. On a delta, skip the correlated history probe for all
   // unchanged candidates and retain the previous top-N ordering.

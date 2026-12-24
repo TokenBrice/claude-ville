@@ -241,6 +241,7 @@ function reduceOmpTranscript(records, {
   let turnEnded = false;
   let turnEndedAt = null;
   let sessionEndedAt = null;
+  let apiError = null;
   let latestTool = null;
   let latestToolInput = null;
   const pendingTools = new Map();
@@ -310,6 +311,7 @@ function reduceOmpTranscript(records, {
     if (record?.type === 'custom' && record.customType === 'session_exit') {
       turnEnded = true;
       turnEndedAt = recordTs || customTs || turnEndedAt;
+      apiError = null;
       sessionEndedAt = recordTs || customTs || null;
       pendingTools.clear();
       continue;
@@ -326,6 +328,7 @@ function reduceOmpTranscript(records, {
     const role = String(message.role || '');
     if (role === 'assistant') {
       sessionEndedAt = null;
+      apiError = null;
       const text = extractText(message.content);
       if (text) {
         latestAssistantText = compactText(text);
@@ -389,10 +392,20 @@ function reduceOmpTranscript(records, {
         turnEnded = false;
         turnEndedAt = null;
       }
+      // A failed or interrupted turn runs none of its tool calls.
+      if (message.stopReason === 'error' || message.stopReason === 'aborted') {
+        pendingTools.clear();
+        turnEnded = true;
+        turnEndedAt = messageTs || turnEndedAt;
+        if (message.stopReason === 'error') {
+          apiError = { kind: 'api_error', status: Number(message.errorStatus) || null, at: turnEndedAt };
+        }
+      }
       continue;
     }
     if (role === 'user') {
       sessionEndedAt = null;
+      apiError = null;
       const text = extractText(message.content);
       const prompt = projectPrompt(message.content);
       if (prompt) lastPrompt = prompt;
@@ -467,6 +480,7 @@ function reduceOmpTranscript(records, {
     pendingSince: sessionEndedAt ? null : pending?.ts || null,
     turnEnded,
     turnEndedAt,
+    provider: 'omp',
     permissionMode: 'bypassPermissions',
   };
   const resolvedModel = model || 'omp';
@@ -503,6 +517,7 @@ function reduceOmpTranscript(records, {
       todos: todos.slice(0, 64).map(({ subject, status, phase }) => ({ subject, status, phase })),
       gitBranch,
       signalSource: 'transcript',
+      apiError,
       turnStartedAt,
       sessionEndedAt,
       workingSet: newestPaths,

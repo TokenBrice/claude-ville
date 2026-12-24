@@ -8,6 +8,7 @@ import { makeTempDir } from './support/tmp.mjs';
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
+import { ambientFileKnots } from '../../claudeville/src/presentation/character-mode/RelationshipState.js';
 import { formatElapsed } from '../../claudeville/src/presentation/shared/Formatters.js';
 
 const require = createRequire(import.meta.url);
@@ -67,6 +68,50 @@ test('read/write overlap is advisory and read/read overlap is silent', () => {
         session('reader-a', project, [file('src/router.ts', 'read')]),
         session('reader-b', project, [file('src/router.ts', 'read')]),
     ]), []);
+});
+
+test('a helper reading what its lead wrote is a handoff, not an overlap', () => {
+    const project = '/work/project';
+    const lead = session('lead', project, [file('brief.md', 'write')]);
+    const helper = session('subagent-a', project, [file('brief.md', 'read')], { parentSessionId: 'lead', rootSessionId: 'lead' });
+    const nested = session('subagent-b', project, [file('brief.md', 'read')], { parentSessionId: 'subagent-a' });
+    const crew = Array.from({ length: 20 }, (_, index) => session(`crew-${index}`, project, [file('brief.md', 'read')], { parentSessionId: 'lead' }));
+    assert.deepEqual(detectCollisions([lead, helper, nested, ...crew]), []);
+
+    const outsider = session('outsider', project, [file('brief.md', 'read')]);
+    const [overlap] = detectCollisions([lead, helper, outsider]);
+    assert.equal(overlap.kind, 'read-write');
+    assert.deepEqual(overlap.agents, ['lead', 'outsider']);
+    // A lead reading its helper's file, and two writers, still overlap.
+    assert.equal(detectCollisions([{ ...lead, workingSet: [file('brief.md', 'read')] },
+        { ...helper, workingSet: [file('brief.md', 'write')] }])[0].kind, 'read-write');
+    assert.equal(detectCollisions([lead, { ...helper, workingSet: [file('brief.md', 'write')] }])[0].kind, 'write-write');
+});
+
+test('one repository file written in two worktrees meets at merge', () => {
+    const at = (id, checkout, workingSet, cwd = checkout) => session(id, cwd, workingSet, {
+        repoRoot: '/work/repo', worktree: { name: path.basename(checkout), path: checkout, isMain: checkout === '/work/repo' },
+    });
+    const main = at('main', '/work/repo', [file('src/a.js', 'write', 5)]);
+    const linked = at('linked', '/work/trees/fix', [file('src/a.js', 'write', 9)]);
+    const expected = [{
+        path: 'src/a.js',
+        project: '/work/repo',
+        agents: ['linked', 'main'],
+        kind: 'write-write-worktree',
+        overlapKind: 'recent',
+        observations: [{ agentId: 'linked', op: 'write', at: 9 }, { agentId: 'main', op: 'write', at: 5 }],
+    }];
+    assert.deepEqual(detectCollisions([main, linked]), expected);
+    assert.deepEqual(ambientFileKnots(['main', 'linked'].map(id => ({ agent: { id, collisions: expected } }))), [], 'no knot in the World');
+    assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('a.js', 'write', 9)], '/work/trees/fix/src')]), expected,
+        'a subdirectory session writes the same repository file');
+    assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('/work/trees/fix/src/a.js', 'write', 9)], '/work/trees/fix/src')]), expected);
+
+    assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('src/a.js', 'read')])]), [], 'reads stay silent');
+    assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('/elsewhere/src/a.js', 'write')])]), []);
+    assert.deepEqual(detectCollisions([main, { ...linked, repoRoot: '/work/other' }]), []);
+    assert.deepEqual(detectCollisions([main, at('second', '/work/repo', [file('src/a.js', 'write')])]).map(item => item.kind), ['write-write']);
 });
 
 test('an overlap is concurrent only when every observation lands inside one minute', () => {

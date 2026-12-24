@@ -2535,6 +2535,7 @@ class CodexAdapter {
             kinds: ['agent'],
             since: t3Delegates.since,
           },
+          crewProgress: t3Delegates.crewProgress,
         } : {}),
         ...(finished ? {
           ...deriveTurnState({ turnEnded: true, turnEndedAt: job.endedAt }),

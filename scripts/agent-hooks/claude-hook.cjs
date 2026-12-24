@@ -415,7 +415,9 @@ function runCheckJs(input) {
     const message = result.stderr || result.error?.message || `node --check failed for ${filePath}`;
     process.stderr.write(message.endsWith('\n') ? message : `${message}\n`);
   }
-  return 0;
+  // PostToolUse stderr reaches the agent only on exit 2. A timeout or a
+  // missing file is not the edit's fault, so those stay 0.
+  return !result.error && /SyntaxError/.test(result.stderr || '') ? 2 : 0;
 }
 
 function runSession(input) {

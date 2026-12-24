@@ -36,6 +36,19 @@ const PLAN_TOOLS = new Set([
   'EnterPlanMode',
 ]);
 
+// Names too generic to trust from every provider: they count only for the CLI
+// that defines them.
+const PROVIDER_ASK_TOOLS = {
+  gemini: ['ask_user'],
+  grok: ['ask_user_question'],
+  omp: ['ask'],
+  opencode: ['question'],
+};
+const PROVIDER_PLAN_TOOLS = {
+  gemini: ['exit_plan_mode'],
+  grok: ['exit_plan_mode'],
+};
+
 /**
  * Decide whether a pending tool call is blocked on the user or just running.
  *
@@ -44,10 +57,13 @@ const PLAN_TOOLS = new Set([
  *
  * @returns {{ blocked: boolean, reason: string|null }}
  */
-function classifyPendingTool({ tool = null } = {}) {
+function classifyPendingTool({ tool = null, provider = null } = {}) {
   const name = typeof tool === 'string' && tool ? tool : null;
 
-  if (name && ASK_TOOLS.has(name)) return { blocked: true, reason: WaitReason.QUESTION };
+  if (name && (ASK_TOOLS.has(name) || PROVIDER_ASK_TOOLS[provider]?.includes(name))) {
+    return { blocked: true, reason: WaitReason.QUESTION };
+  }
+  if (name && PROVIDER_PLAN_TOOLS[provider]?.includes(name)) return { blocked: true, reason: WaitReason.PLAN_REVIEW };
   if (name && PLAN_TOOLS.has(name)) return { blocked: true, reason: WaitReason.PLAN_REVIEW };
 
   // Elapsed time alone cannot distinguish a build from an approval prompt.
@@ -62,6 +78,7 @@ function classifyPendingTool({ tool = null } = {}) {
  * @param {number}  descriptor.turnEndedAt  ms epoch of that close
  * @param {string}  descriptor.pendingTool  name of an unanswered tool call
  * @param {number}  descriptor.pendingSince ms epoch the call was issued
+ * @param {string}  descriptor.provider     adapter id, for its own ask-tool names
  * @returns {{ turnState: string, pendingTool: string|null, pendingSince: number|null,
  *             awaitingSince: number|null, waitReason: string|null }}
  */
@@ -71,6 +88,7 @@ function deriveTurnState(descriptor = {}) {
     turnEndedAt = null,
     pendingTool = null,
     pendingSince = null,
+    provider = null,
     known = true,
   } = descriptor;
 
@@ -89,6 +107,7 @@ function deriveTurnState(descriptor = {}) {
     const since = pendingSince != null && Number.isFinite(Number(pendingSince)) ? Number(pendingSince) : null;
     const { blocked, reason } = classifyPendingTool({
       tool: pendingTool,
+      provider,
     });
     return {
       signalCertainty: 'observed',

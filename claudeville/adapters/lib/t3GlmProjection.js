@@ -74,8 +74,18 @@ function queryT3AcpGlmRecords(db, schema, {
   detailTarget = null,
   dirty = null,
 } = {}) {
+  // A harness that has not created its tables yet has no threads.
+  if (schema.tables.size === 0) return [];
+  // T3 Code names a thread's agent in `default_provider`. Hobotnica dropped that
+  // column and `active_provider_thread_id`, and keeps the latter in the payload.
   const threadCols = schema.columns.get('orchestration_v2_projection_threads');
-  if (!threadCols || !threadCols.has('default_provider')) return [];
+  const providerCol = ['default_provider', 'provider_instance_id'].find(name => threadCols?.has(name));
+  if (!providerCol) {
+    throw Object.assign(new Error('Unrecognized harness thread schema'), { code: 'UNRECOGNIZED_SCHEMA' });
+  }
+  const activeProviderThread = threadCols.has('active_provider_thread_id')
+    ? 't.active_provider_thread_id'
+    : "json_extract(t.payload_json, '$.activeProviderThreadId')";
 
   const hasProviderThreads = schema.tables.has('orchestration_v2_projection_provider_threads');
   const ptCols = schema.columns.get('orchestration_v2_projection_provider_threads') || new Set();
@@ -90,19 +100,19 @@ function queryT3AcpGlmRecords(db, schema, {
 
   const ptJoin = hasProviderThreads
     ? `LEFT JOIN orchestration_v2_projection_provider_threads pt
-         ON pt.provider_thread_id = t.active_provider_thread_id
-         OR (t.active_provider_thread_id IS NULL AND pt.thread_id = t.thread_id)`
+         ON pt.provider_thread_id = ${activeProviderThread}
+         OR (${activeProviderThread} IS NULL AND pt.thread_id = t.thread_id)`
     : '';
   const projJoin = hasProjects
     ? 'LEFT JOIN projection_projects proj ON proj.project_id = t.project_id'
     : '';
   const glmFilter = hasProviderThreads && ptCols.has('driver')
-    ? `(t.default_provider = 'acpRegistry_glm_agent'
-        OR lower(t.default_provider) LIKE '%glm%'
+    ? `(t.${providerCol} = 'acpRegistry_glm_agent'
+        OR lower(t.${providerCol}) LIKE '%glm%'
         OR (pt.driver = 'acpRegistry' AND lower(COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), '')) LIKE '%glm%'))`
-    : `(t.default_provider = 'acpRegistry_glm_agent'
-        OR lower(t.default_provider) LIKE '%glm%'
-        OR (t.default_provider LIKE 'acpRegistry%' AND lower(COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), '')) LIKE '%glm%'))`;
+    : `(t.${providerCol} = 'acpRegistry_glm_agent'
+        OR lower(t.${providerCol}) LIKE '%glm%'
+        OR (t.${providerCol} LIKE 'acpRegistry%' AND lower(COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), '')) LIKE '%glm%'))`;
 
   const baseWhereParts = [glmFilter];
   if (dirty) baseWhereParts.unshift('t.thread_id IN (SELECT value FROM json_each(?))');
@@ -121,7 +131,7 @@ function queryT3AcpGlmRecords(db, schema, {
     glm_threads AS (
       SELECT t.thread_id AS threadId,
              t.title AS title,
-             t.default_provider AS defaultProvider,
+             t.${providerCol} AS defaultProvider,
              ${threadCols.has('updated_at') ? 't.updated_at' : 'NULL'} AS threadUpdatedAt,
              ${threadCols.has('created_at') ? 't.created_at' : 'NULL'} AS threadCreatedAt,
              ${threadCols.has('archived_at') ? 't.archived_at' : 'NULL'} AS archivedAt,

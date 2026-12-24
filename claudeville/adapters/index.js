@@ -224,6 +224,33 @@ function normalizeTaskProgress(value) {
   };
 }
 
+const CREW_PROGRESS_SOURCES = new Set(['workflow', 'hobotnica']);
+
+function normalizeCrewProgress(value) {
+  if (!CREW_PROGRESS_SOURCES.has(value?.source)) return null;
+  const count = field => Math.max(0, Math.trunc(Number(value[field])) || 0);
+  const started = count('started');
+  if (!started) return null;
+  const done = Math.min(started, count('done'));
+  return {
+    started,
+    done,
+    failed: Math.min(started - done, count('failed')),
+    phase: normalizeWorkflowPhase(value.phase),
+    source: value.source,
+  };
+}
+
+function normalizeCrewCost(value) {
+  const { usd, agents } = value || {};
+  if (!Number.isFinite(usd) || usd < 0 || !Number.isInteger(agents) || agents < 1) return null;
+  return { usd, agents, availability: value.availability === 'observed' ? 'observed' : 'partial' };
+}
+
+function normalizeWorkflowPhase(value) {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 80) : null;
+}
+
 function normalizeTasks(value) {
   if (!Array.isArray(value)) return [];
   return value.slice(0, SESSION_TASK_LIMIT).flatMap((task) => {
@@ -379,6 +406,9 @@ function normalizeSession(rawSession, context = {}) {
     reasoningEffort: session?.reasoningEffort ?? null,
     workflowId: session?.workflowId ?? null,
     workflowName: session?.workflowName ?? null,
+    workflowPhase: normalizeWorkflowPhase(session?.workflowPhase),
+    crewProgress: normalizeCrewProgress(session?.crewProgress),
+    crewCost: normalizeCrewCost(session?.crewCost),
     compactions,
     compactionCount,
     permissionMode: session?.permissionMode ?? null,

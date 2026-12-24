@@ -194,7 +194,7 @@ test('all modes fail open on malformed input', () => {
   }
 });
 
-test('check-js reports syntax failures without blocking', () => {
+test('check-js exits 2 on a syntax error so the agent sees it', () => {
   const result = run('check-js', {
     cwd: repoRoot,
     tool_input: { file_path: 'scripts/tests/agent-hooks.test.mjs' }
@@ -209,8 +209,16 @@ test('check-js reports syntax failures without blocking', () => {
       cwd: fixtureDir,
       tool_input: { file_path: 'invalid.js' }
     });
-    assert.equal(invalid.status, 0);
+    assert.equal(invalid.status, 2);
     assert.match(invalid.stderr, /SyntaxError/);
+
+    // A check that outlives the hook's budget never blocks the edit.
+    writeFileSync(path.join(fixtureDir, 'slow.cjs'), "if (process.execArgv.includes('--check')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);\n");
+    const slow = run('check-js', { cwd: fixtureDir, tool_input: { file_path: 'invalid.js' } }, {
+      env: { ...process.env, NODE_OPTIONS: `--require=${JSON.stringify(path.join(fixtureDir, 'slow.cjs'))}` },
+    });
+    assert.equal(slow.status, 0);
+    assert.match(slow.stderr, /ETIMEDOUT/);
   } finally {
     rmSync(fixtureDir, { recursive: true, force: true });
   }

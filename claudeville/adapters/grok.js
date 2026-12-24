@@ -14,7 +14,7 @@
  *   ~/.grok/active_sessions.json → [{ session_id, pid, cwd, opened_at }]
  */
 const fs = require('fs');
-const { deriveTurnState } = require('./turnState');
+const { deriveTurnState, WaitReason } = require('./turnState');
 const path = require('path');
 const os = require('os');
 const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
@@ -50,6 +50,7 @@ const MAX_TAIL_BYTES = 8 * 1024 * 1024;
 const SESSION_CACHE_MAX = 256;
 const DETAIL_SCAN_LINES = 400;
 const GIT_EVENT_SCAN_LINES = 2000;
+const EVENTS_SCAN_LINES = 200;
 const GROK_CACHE_FIELD_MAP = Object.freeze({
   // Grok's ACP stream currently exposes only a cumulative context total.
   cacheRead: [],
@@ -447,7 +448,7 @@ function parseLiveDetail(entry, project = null) {
       }
       if (kind === 'tool_call_update' && ['completed', 'failed'].includes(update.status)) pending.delete(update.toolCallId);
     }
-    detail.lifecycle = deriveTurnState({ known, turnEnded, turnEndedAt, ...[...pending.values()].at(-1) });
+    detail.lifecycle = deriveTurnState({ provider: 'grok', known, turnEnded, turnEndedAt, ...[...pending.values()].at(-1) });
     detail.finalMessage = finalMessage(finalText, { project });
     for (let i = records.length - 1; i >= 0; i--) {
       const record = records[i];
@@ -531,7 +532,7 @@ function parseLiveDetail(entry, project = null) {
         }
         if (record?.type === 'tool_result') pending.delete(record.tool_call_id);
       }
-      detail.lifecycle = deriveTurnState({ known, ...[...pending.values()].at(-1) });
+      detail.lifecycle = deriveTurnState({ provider: 'grok', known, ...[...pending.values()].at(-1) });
     }
     for (let i = records.length - 1; i >= 0; i--) {
       const record = records[i];
@@ -655,6 +656,40 @@ function liveFold(entry, sessionId, project) {
     trimCache(_tailParseCache, SESSION_CACHE_MAX);
   }
   return fold;
+}
+
+// events.jsonl alone records permission prompts and how a turn ended. It is read
+// outside liveFold: it grows on every phase change, which must not reparse the rest.
+function withTurnEvents(entry, lifecycle) {
+  if (!fs.existsSync(entry.eventsPath)) return lifecycle;
+  const waiting = [];
+  let failed = null;
+  let closedAt = null;
+  for (const record of readJsonLines(entry.eventsPath, { from: 'end', count: EVENTS_SCAN_LINES })) {
+    const type = record?.type;
+    const at = parseTimestampMs(record?.ts) || null;
+    if (type === 'turn_started' || type === 'turn_ended') {
+      waiting.length = 0;
+      closedAt = type === 'turn_ended' ? at : null;
+      failed = type === 'turn_ended' && record.outcome === 'error' ? { kind: 'turn_error', status: null, at } : null;
+    } else if (type === 'permission_requested') {
+      waiting.push({ tool: record.tool_name || 'tool', at });
+    } else if (type === 'permission_resolved') {
+      const index = waiting.findIndex(request => request.tool === (record.tool_name || 'tool'));
+      if (index >= 0) waiting.splice(index, 1);
+    }
+  }
+  if (waiting.length) {
+    return {
+      ...deriveTurnState({ pendingTool: waiting[0].tool, pendingSince: waiting[0].at }),
+      awaitingSince: waiting[0].at,
+      waitReason: WaitReason.APPROVAL,
+    };
+  }
+  if (closedAt === null) return lifecycle;
+  const ended = lifecycle.turnState === 'awaiting_input'
+    ? lifecycle : deriveTurnState({ turnEnded: true, turnEndedAt: closedAt });
+  return failed ? { ...ended, apiError: failed } : ended;
 }
 
 function getGitEvents(entry, context) {
@@ -878,7 +913,8 @@ class GrokAdapter {
         lastToolInput: live.lastToolInput,
         lastMessage: live.lastMessage,
         dialogue: pickDialogue(live.dialogueCandidates, { now: Date.now() }),
-        ...live.lifecycle,
+        apiError: null,
+        ...withTurnEvents(entry, live.lifecycle),
         tokenUsage: buildTokenUsage(summary, live),
         parentSessionId: parentUuid ? `grok-${parentUuid}` : link?.parentSessionId || null,
         reasoningEffort: summary.reasoning_effort || null,

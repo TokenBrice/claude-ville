@@ -1,6 +1,6 @@
 const { T3_PARENT_PREFIXES: T3_PARENT_PREFIX } = require('../shared');
 const { toEpochMs } = require('../turnState');
-const { cachedStateQuery, resolveSourceDbPaths } = require('./t3StateDb');
+const { cachedStateQuery, hobotnicaStateDbPath, resolveSourceDbPaths } = require('./t3StateDb');
 
 const T3_ACTIVE_RUN_STATUSES = Object.freeze([
   'queued',
@@ -249,13 +249,51 @@ function readT3Lineage(provider, nativeIds, { source = 'all' } = {}) {
 
 // ─── 3. Active delegates grouped by parent session ID ─────
 
+const CREW_BATCH_GAP_MS = 2 * 60 * 1000;
+const CREW_RUN_OUTCOMES = Object.freeze({ completed: 'done', failed: 'failed', interrupted: 'failed' });
+// Hobotnica indexes this exact expression; the plain path would read every thread.
+const ROOT_THREAD_SQL = "CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.lineage.rootThreadId') END";
+
+/**
+ * `{ started, done, failed, phase, source }` for the delegates a lead has out:
+ * those still active and every other one of the same batch, which a quiet gap
+ * of two minutes ends. A delegate counts once, by its latest run; a cancelled
+ * one does not count.
+ */
+function readHobotnicaCrewProgress(db, schema, parentThreadId, rootThreadId) {
+  const batch = new Map();
+  let busyUntil = 0;
+  for (const run of db.prepare(`
+    SELECT r.thread_id AS childThreadId, r.status AS status, r.requested_at AS requestedAt, r.completed_at AS completedAt
+    FROM orchestration_v2_projection_threads c
+    JOIN orchestration_v2_projection_runs r ON r.thread_id = c.thread_id
+    WHERE ${ROOT_THREAD_SQL} = ?
+      AND json_extract(c.payload_json, '$.lineage.parentThreadId') = ?
+      AND COALESCE(json_extract(c.payload_json, '$.lineage.relationshipToParent'), 'subagent') = 'subagent'
+      ${schema.columns.get('orchestration_v2_projection_threads').has('deleted_at') ? 'AND c.deleted_at IS NULL' : ''}
+    ORDER BY r.requested_at
+  `).all(rootThreadId, parentThreadId)) {
+    const active = T3_ACTIVE_RUN_STATUSES.includes(run.status);
+    const start = parseTs(run.requestedAt);
+    if (start > busyUntil + CREW_BATCH_GAP_MS) batch.clear();
+    busyUntil = Math.max(busyUntil, active ? Infinity : parseTs(run.completedAt) || start);
+    batch.delete(run.childThreadId);
+    if (active || CREW_RUN_OUTCOMES[run.status]) batch.set(run.childThreadId, CREW_RUN_OUTCOMES[run.status]);
+  }
+  const count = outcome => [...batch.values()].filter(value => value === outcome).length;
+  return batch.size
+    ? { started: batch.size, done: count('done'), failed: count('failed'), phase: null, source: 'hobotnica' }
+    : null;
+}
+
 /**
  * Query indexed `orchestration_v2_projection_runs` for active child runs
  * (`status IN ('queued','preparing','starting','running','waiting')`),
  * grouped by parent session ID so parents waiting on cross-provider T3
  * delegates stay alive and get accurate `backgroundPending`.
  *
- * Returns Map<parentSessionId, { count, since, parentProvider, parentNative, children }>.
+ * Returns Map<parentSessionId, { count, since, parentProvider, parentNative, children, crewProgress }>;
+ * `crewProgress` is null outside Hobotnica.
  */
 function readT3ActiveDelegates({ source = 'all' } = {}) {
   const key = 'activeDelegates';
@@ -313,6 +351,8 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
              ${childProviderExpr} AS childProvider,
              ${ptNativeExpr} AS childNative,
              json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationshipToParent,
+             json_extract(t.payload_json, '$.lineage.parentThreadId') AS parentThreadId,
+             json_extract(t.payload_json, '$.lineage.rootThreadId') AS rootThreadId,
              parent.provider AS parentProvider,
              parent.native AS parentNative
       FROM orchestration_v2_projection_runs r
@@ -325,6 +365,9 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
         ${childDeletedFilter}
     `;
 
+      const countsCrews = dbPath === hobotnicaStateDbPath() && runCols.has('requested_at') && runCols.has('completed_at')
+        && db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'index'
+          AND tbl_name = 'orchestration_v2_projection_threads' AND sql LIKE '%lineage.rootThreadId%'`).all().length > 0;
       const seenChildrenByParent = new Map();
       for (const row of db.prepare(sql).all()) {
         const rel = typeof row.relationshipToParent === 'string' ? row.relationshipToParent.trim().toLowerCase() : '';
@@ -362,6 +405,9 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
             count: 0,
             since: null,
             children: [],
+            crewProgress: countsCrews && row.rootThreadId
+              ? readHobotnicaCrewProgress(db, schema, row.parentThreadId, row.rootThreadId)
+              : null,
           });
         }
       }
@@ -396,6 +442,7 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
           children,
           count: children.length,
           since: starts.length > 0 ? Math.min(...starts) : null,
+          crewProgress: entry.crewProgress || existing.crewProgress,
         });
       }
     }

@@ -743,6 +743,7 @@ class GlmAdapter {
           kinds: ['agent'],
           since: delegates.since,
         };
+        session.crewProgress = delegates.crewProgress;
       }
       sessions.push(session);
     }

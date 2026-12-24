@@ -31,7 +31,8 @@ function createGitWorker(repo, parser, wire) {
   );
   // Branches scanned per repository: every checked-out branch, then the most
   // recently committed ones, bounded so a repository with hundreds of stale
-  // branches costs one `git log`.
+  // branches costs one `git log`. Past the cap, branches with nothing unpushed
+  // are dropped first, so they never crowd out ones that have work.
   const MAX_SCANNED_BRANCHES = 24;
   // Ambiguous branch memberships settled per log re-read.
   const MAX_MEMBERSHIP_RESOLUTIONS = 32;
@@ -552,6 +553,7 @@ function createGitWorker(repo, parser, wire) {
       workerShedCount: worker.shedCount,
       workerActiveJobs: worker.activeJobs,
       repositoryScanCount: _repoScans.size,
+      truncatedBranches: [..._repoScans.values()].reduce((sum, state) => sum + (state.truncatedBranches || 0), 0),
       unpushedEventCacheSize: [..._repoScans.values()].filter((state) => state.snapshot).length,
       repoIdentityCacheSize: _repoIdentityCache.size,
       frozenEventCount: _frozenGitEventFields.size,
@@ -1163,7 +1165,24 @@ function createGitWorker(repo, parser, wire) {
       ...[...observedBranches].filter(Boolean),
       ...recentBranches,
     ])];
-    const eligibleSet = new Set(ordered.filter(eligible));
+    let eligibleSet = new Set(ordered.filter(eligible));
+    const landed = [];
+    if (eligibleSet.size > MAX_SCANNED_BRANCHES) {
+      // A branch holds unpushed commits exactly when its tip is one of them.
+      const names = [...eligibleSet];
+      const tips = names.map((name) => heads.get(name).tip);
+      const tipKey = stableHash(JSON.stringify([tips, hasRemotes ? [...remotes.values()] : heads.get(defaultLocal)?.tip]));
+      if (tipKey !== state.tipKey) {
+        const output = yield ['rev-list', ...tips, ...(hasRemotes ? ['--not', '--remotes'] : [`^refs/heads/${defaultLocal}`]), '--'];
+        if (output === null) return { ok: false };
+        const unpushedShas = new Set(output.split('\n'));
+        state.unpushedTips = new Set(tips.filter((tip) => unpushedShas.has(tip)));
+        state.tipKey = tipKey;
+      }
+      landed.push(...names.filter((name) => !state.unpushedTips.has(heads.get(name).tip)));
+      eligibleSet = new Set(names.filter((name) => state.unpushedTips.has(heads.get(name).tip)));
+    }
+    state.truncatedBranches = Math.max(0, eligibleSet.size - MAX_SCANNED_BRANCHES);
     const candidates = [...eligibleSet].slice(0, MAX_SCANNED_BRANCHES);
     const candidateSet = new Set(candidates);
     // Detached checkouts carry cargo on no branch; their HEAD is a scan root.
@@ -1377,7 +1396,7 @@ function createGitWorker(repo, parser, wire) {
     state.scanSeq = scanStamp.scanSeq;
     // Branches whose unpushed commits this scan knows completely: the scanned
     // ones, and those a remote already contains (nothing unpushed).
-    state.scannedBranches = new Set([...candidateSet, ...[...heads.keys()].filter((name) => !eligible(name))]);
+    state.scannedBranches = new Set([...candidateSet, ...landed, ...[...heads.keys()].filter((name) => !eligible(name))]);
     state.headNames = new Set(heads.keys());
     state.commits = commits;
     state.logKey = logKey;

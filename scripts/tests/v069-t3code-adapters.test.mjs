@@ -30,7 +30,7 @@ import { AgentBiography } from '../../claudeville/src/domain/value-objects/Agent
 const require = createRequire(import.meta.url);
 const { dedupeGitEvents } = require('../../claudeville/adapters/gitEvents.js');
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
-const { normalizeSession } = require('../../claudeville/adapters/index.js');
+const { getAllSessions, getProviderHealth, normalizeSession } = require('../../claudeville/adapters/index.js');
 const { readFailures } = require('../../claudeville/adapters/shared.js');
 const {
   AntigravityAdapter,
@@ -148,6 +148,21 @@ function createFullT3Db(dbPath) {
       updated_at TEXT NOT NULL,
       payload_json TEXT NOT NULL
     );
+  `);
+  return db;
+}
+
+// Hobotnica's columns since its migration 16 (DropRetiredStorage, 4 December).
+// T3 Code still has both provider columns, so `createFullT3Db` stays a real layout.
+function createHobotnicaDb(dbPath) {
+  const db = createFullT3Db(dbPath);
+  db.exec(`
+    ALTER TABLE orchestration_v2_projection_threads DROP COLUMN default_provider;
+    ALTER TABLE orchestration_v2_projection_threads DROP COLUMN active_provider_thread_id;
+    ALTER TABLE orchestration_v2_projection_threads DROP COLUMN runtime_mode;
+    ALTER TABLE orchestration_v2_projection_threads DROP COLUMN interaction_mode;
+    ALTER TABLE orchestration_v2_projection_threads ADD COLUMN provider_instance_id TEXT;
+    ALTER TABLE orchestration_v2_projection_threads ADD COLUMN fork_run_ids_json TEXT;
   `);
   return db;
 }
@@ -779,6 +794,132 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
   }
 });
 
+// One lead and four GLM helpers, in either layout. `provider` is what the
+// harness calls its GLM agent.
+function seedGlmThreads(db, { provider, hobotnica, now }) {
+  const iso = msAgo => new Date(now - msAgo).toISOString();
+  db.prepare('INSERT INTO projection_projects VALUES (?, ?, ?)').run('proj-1', 'Town', '/work/town');
+  const addThread = (id, threadProvider, payload) => {
+    const row = {
+      thread_id: `th-${id}`, project_id: 'proj-1', title: `Thread ${id}`, created_at: iso(90_000), updated_at: iso(5_000),
+      payload_json: JSON.stringify({ ...payload, activeProviderThreadId: `pt-${id}` }),
+      ...(hobotnica
+        ? { provider_instance_id: threadProvider }
+        : { default_provider: threadProvider, active_provider_thread_id: `pt-${id}` }),
+    };
+    const columns = Object.keys(row);
+    db.prepare(`INSERT INTO orchestration_v2_projection_threads (${columns}) VALUES (${columns.map(() => '?')})`)
+      .run(...Object.values(row));
+  };
+  const addAttempt = (id, threadProvider) => db.prepare(`INSERT INTO orchestration_v2_projection_run_attempts
+    (attempt_id, thread_id, run_id, attempt_ordinal, provider, payload_json) VALUES (?, ?, ?, 1, ?, ?)`)
+    .run(`att-${id}`, `th-${id}`, `run-${id}`, threadProvider, JSON.stringify({ nativeThreadId: `native-${id}` }));
+  const addRun = (id, threadProvider, status) => db.prepare(`INSERT INTO orchestration_v2_projection_runs
+    (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json)
+    VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(
+    `run-${id}`, `th-${id}`, threadProvider, `pt-${id}`, status, iso(60_000),
+    status === 'running' ? null : iso(10_000), JSON.stringify({ startedAt: iso(59_000) }),
+  );
+  const addProviderThread = (key, id, native, status, updatedAt) => db.prepare(`INSERT INTO orchestration_v2_projection_provider_threads
+    (provider_thread_id, thread_id, provider, status, updated_at, payload_json, driver)
+    VALUES (?, ?, ?, ?, ?, ?, 'acpRegistry')`).run(
+    key, `th-${id}`, provider, status, updatedAt,
+    JSON.stringify({ nativeThreadRef: { nativeId: native }, contextUsage: { usedTokens: 50_000, maxTokens: 1_000_000 } }),
+  );
+
+  addThread('lead', 'claudeAgent', {});
+  addRun('lead', 'claudeAgent', 'completed');
+  addAttempt('lead', 'claudeAgent');
+  for (const status of ['completed', 'failed', 'interrupted', 'running']) {
+    addThread(status, provider, {
+      modelSelection: { instanceId: provider, model: 'glm-5.4', options: [{ id: 'thought_level', value: 'high' }] },
+      lineage: { parentThreadId: 'th-lead', relationshipToParent: 'subagent' },
+    });
+    addRun(status, provider, status);
+    addAttempt(status, provider);
+    addProviderThread(`pt-${status}`, status, `native-${status}`, 'idle', iso(10_000));
+    db.prepare(`INSERT INTO orchestration_v2_projection_provider_turns
+      (provider_turn_id, thread_id, provider_thread_id, ordinal, status, payload_json) VALUES (?, ?, ?, 1, ?, ?)`).run(
+      `turn-${status}`, `th-${status}`, `pt-${status}`, status,
+      JSON.stringify({ turnTokenUsage: { inputTokens: 1_000_000, cachedInputTokens: 900_000, outputTokens: 10_000, reasoningTokens: 4_000 } }),
+    );
+  }
+  // A replaced provider thread, touched later than the active one.
+  addProviderThread('pt-completed-old', 'completed', 'native-replaced', 'idle', iso(1_000));
+  db.prepare(`INSERT INTO orchestration_v2_projection_turn_items
+    (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+    VALUES ('item-error', 'th-failed', 'run-failed', 1, 'error', 'failed', ?, ?)`)
+    .run(iso(10_000), JSON.stringify({ failure: { class: 'usage_limit', code: 429 } }));
+}
+
+test('GLM threads carry tokens, cost and ended states from both the T3 Code and the Hobotnica layout', {
+  skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
+}, () => {
+  for (const [source, provider, create] of [
+    ['t3', 'acpRegistry_glm_agent', createFullT3Db],
+    ['hobotnica', 'glm-acp', createHobotnicaDb],
+  ]) {
+    withTempHome(`cv-glm-layout-${source}-`, (tmp) => {
+      process.env.HOBOTNICA_HOME = path.join(tmp, 'hobotnica');
+      const root = source === 't3' ? path.join(tmp, '.t3') : process.env.HOBOTNICA_HOME;
+      const now = Date.now();
+      const db = create(path.join(root, 'userdata', 'statev2.sqlite'));
+      seedGlmThreads(db, { provider, hobotnica: source === 'hobotnica', now });
+      db.close();
+
+      const sessions = new Map(t3code.readT3AcpGlmSessions(120_000, { now, source })
+        .map(session => [session.sessionId, normalizeSession(session)]));
+      assert.deepEqual([...sessions.keys()].sort(), [
+        'zai-native-completed', 'zai-native-failed', 'zai-native-interrupted', 'zai-native-running',
+      ], `${source}: only the GLM threads, each under its active provider thread`);
+      for (const session of sessions.values()) {
+        assert.equal(session.model, 'glm-5.4');
+        assert.equal(session.parentSessionId, 'native-lead');
+        assert.equal(session.tokenUsage.input, 100_000);
+        assert.equal(session.tokenUsage.cacheRead, 900_000);
+        assert.equal(session.tokenUsage.output, 10_000);
+        assert.equal(session.tokenUsage.contextWindow, 50_000);
+        assert.ok(session.cost.usd > 0, `${source}: the registry prices the tokens`);
+      }
+      const state = id => [sessions.get(`zai-native-${id}`).turnState, sessions.get(`zai-native-${id}`).apiError?.kind ?? null];
+      assert.deepEqual(state('completed'), ['awaiting_input', null]);
+      assert.deepEqual(state('failed'), ['awaiting_input', 'usage_limit']);
+      assert.deepEqual(state('interrupted'), ['awaiting_input', null]);
+      assert.deepEqual(state('running'), ['working', null]);
+
+      assert.equal(t3code.readT3AcpGlmSessionDetail('native-failed', null, { source }).tokenUsage.output, 10_000);
+    });
+  }
+});
+
+test('an unrecognized harness database is a provider health error, a new empty one is not', {
+  skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
+}, () => {
+  withTempHome('cv-glm-unknown-layout-', (tmp) => {
+    process.env.HOBOTNICA_HOME = path.join(tmp, 'hobotnica');
+    const dbPath = path.join(tmp, 'hobotnica', 'userdata', 'statev2.sqlite');
+    const scan = () => {
+      getAllSessions(120_000, { force: true });
+      const { health, errorCode } = getProviderHealth().find(row => row.id === 'zai');
+      return { health, errorCode };
+    };
+    const db = createHobotnicaDb(dbPath);
+    db.exec('ALTER TABLE orchestration_v2_projection_threads RENAME COLUMN provider_instance_id TO agent_ref');
+    db.close();
+    for (let i = 0; i < 2; i++) assert.deepEqual(scan(), { health: 'degraded', errorCode: 'UNRECOGNIZED_SCHEMA' });
+
+    fs.rmSync(dbPath);
+    const renamed = new nodeSqlite.DatabaseSync(dbPath);
+    renamed.exec('CREATE TABLE orchestration_v3_threads (thread_id TEXT)');
+    renamed.close();
+    assert.deepEqual(scan(), { health: 'degraded', errorCode: 'UNRECOGNIZED_SCHEMA' });
+
+    fs.rmSync(dbPath);
+    new nodeSqlite.DatabaseSync(dbPath).close();
+    assert.deepEqual(scan(), { health: 'empty', errorCode: null });
+  });
+});
+
 // ─── 3. Antigravity .db lock root-vs-subagent, T3 delegates, update_steps ─
 
 test('a GLM helper Hobotnica started belongs to its lead, though its session file names no parent', {
@@ -1241,6 +1382,71 @@ test('CodexAdapter tethers T3 delegates and keeps quiet Codex parents alive with
 });
 
 // ─── 6. Taskboard normalization + ToolIdentity + CarriedArtifact + RitualConductor ─
+
+test('Codex, GLM and Antigravity leads carry the crew count Hobotnica keeps for them', {
+  skip: !nodeSqlite?.DatabaseSync && 'node:sqlite unavailable',
+}, () => {
+  const tmp = makeTempDir('cv-crew-progress-');
+  try {
+    const now = Date.now();
+    const iso = msAgo => new Date(now - msAgo).toISOString();
+    const hobotnica = path.join(tmp, 'hobotnica');
+    const leads = {
+      codex: '019a0000-0000-7000-8000-00000000000a',
+      'glm-acp': 'aaaaaaaa-0000-4000-8000-00000000000b',
+      antigravity: 'bbbbbbbb-0000-4000-8000-00000000000c',
+    };
+    writeFile(path.join(tmp, '.codex', 'sessions', '2026', '12', '20', `rollout-2026-12-20T10-00-00-${leads.codex}.jsonl`), `${[
+      { timestamp: iso(20_000), type: 'session_meta', payload: { id: leads.codex, cwd: tmp, model: 'gpt-5.4' } },
+      { timestamp: iso(10_000), type: 'event_msg', payload: { type: 'task_complete' } },
+    ].map(row => JSON.stringify(row)).join('\n')}\n`);
+    writeFile(path.join(tmp, '.local', 'state', 'glm-acp-agent', 'sessions', `${leads['glm-acp']}.json`), JSON.stringify({
+      sessionId: leads['glm-acp'], cwd: tmp, model: 'glm-5.4', updatedAt: iso(0),
+      messages: [{ role: 'user', content: 'Delegate' }, { role: 'assistant', content: 'Delegated.' }],
+    }));
+    writeFile(path.join(hobotnica, 'userdata', 'providers', 'antigravity', 'one', 'antigravity-acp', 'brain', leads.antigravity,
+      '.system_generated', 'logs', 'transcript.jsonl'), `${JSON.stringify(
+      { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: iso(10_000), model: 'gemini-4-neon-xhigh', content: 'Delegated.' },
+    )}\n`);
+
+    const db = createHobotnicaDb(path.join(hobotnica, 'userdata', 'statev2.sqlite'));
+    db.exec(`CREATE INDEX threads_root ON orchestration_v2_projection_threads (
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END)`);
+    const add = (id, provider, native, status, lineage) => {
+      db.prepare(`INSERT INTO orchestration_v2_projection_threads (thread_id, project_id, title, created_at, updated_at, payload_json)
+        VALUES (?, 'p', ?, ?, ?, ?)`).run(id, id, iso(60_000), iso(5_000), JSON.stringify({ lineage }));
+      db.prepare(`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+        VALUES (?, ?, 1, ?, ?, ?, ?, '{}')`).run(`run-${id}`, id, provider, status, iso(50_000), status === 'running' ? null : iso(5_000));
+      db.prepare(`INSERT INTO orchestration_v2_projection_run_attempts (attempt_id, thread_id, run_id, attempt_ordinal, provider, payload_json)
+        VALUES (?, ?, ?, 1, ?, ?)`).run(`try-${id}`, id, `run-${id}`, provider, JSON.stringify({ nativeThreadId: native }));
+    };
+    for (const [provider, native] of Object.entries(leads)) {
+      const lineage = { parentThreadId: provider, rootThreadId: provider, relationshipToParent: 'subagent' };
+      add(provider, provider, native, 'completed', { rootThreadId: provider });
+      add(`${provider}-done`, 'claudeAgent', `${provider}-done`, 'completed', lineage);
+      add(`${provider}-busy`, 'claudeAgent', `${provider}-busy`, 'running', lineage);
+    }
+    db.close();
+
+    const script = `
+      const { normalizeSession } = require('./claudeville/adapters');
+      const { CodexAdapter } = require('./claudeville/adapters/codex');
+      const { GlmAdapter } = require('./claudeville/adapters/glm');
+      const { AntigravityAdapter } = require('./claudeville/adapters/antigravity');
+      const sessions = [CodexAdapter, GlmAdapter, AntigravityAdapter]
+        .flatMap(Adapter => new Adapter().getActiveSessions(120000, { force: true })).map(session => normalizeSession(session));
+      process.stdout.write(JSON.stringify(sessions.map(({ provider, backgroundPending, crewProgress }) => ({ provider, count: backgroundPending?.count, crewProgress }))));
+    `;
+    const sessions = JSON.parse(execFileSync(process.execPath, ['-e', script], {
+      cwd: REPO_ROOT, encoding: 'utf8',
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp, HOBOTNICA_HOME: hobotnica, CLAUDEVILLE_ANTIGRAVITY_DIR: '' },
+    }));
+    const crewProgress = { started: 2, done: 1, failed: 0, phase: null, source: 'hobotnica' };
+    assert.deepEqual(sessions, ['codex', 'zai', 'antigravity'].map(provider => ({ provider, count: 1, crewProgress })));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test('normalizeSession normalizes todos server-side across all provider formats', () => {
   const normalized = normalizeSession({

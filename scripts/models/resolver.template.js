@@ -56,6 +56,38 @@ function isNewerThanRow(model, row, alias) {
     return false;
 }
 
+function versionTokens(text) {
+    const [run = ''] = text.match(/(?<![a-z0-9])\d{1,3}(?:-\d{1,3}(?![a-z0-9]))*(?![a-z0-9])/) || [];
+    return run.split('-').filter(Boolean).map(Number);
+}
+
+function isLaterVersion(seen, known) {
+    for (let i = 0; i < seen.length; i++) {
+        if (seen[i] !== known[i]) return seen[i] > (known[i] ?? -1);
+    }
+    return false;
+}
+
+// A family is an alias without its version numbers: `opus`, `gpt-sol`, `glm-flash`.
+// `claude-5` is a catch-all, not a family.
+const versionedRows = MODEL_REGISTRY.map(row => ({
+    row,
+    words: row.match[0].split('-').filter(word => !/^\d+$/.test(word)),
+    version: versionTokens(row.match[0]),
+})).filter(entry => entry.version.length && entry.words.join('-') !== 'claude');
+
+// The newest versioned row of the model's family (the registry lists a family
+// newest first), most specific family first.
+function newestInFamily(model, providerKey) {
+    const words = new Set(normalizeModel(model).split(/[^a-z0-9]+/));
+    let best = null;
+    for (const entry of versionedRows) {
+        if (entry.row.provider !== providerKey || !entry.words.every(word => words.has(word))) continue;
+        if (!best || entry.words.length > best.words.length) best = entry;
+    }
+    return best;
+}
+
 function pricingProvider(model, provider) {
     const candidates = pricingModelCandidates(model);
     const normalizedProvider = registryProvider(provider);
@@ -74,6 +106,14 @@ function ratesForModel(model, provider = '') {
     const providerKey = registryProvider(provider);
     const pricingKey = pricingProvider(model, providerKey);
     const selected = findModelRow(model, pricingKey);
+    const newerThanRow = !selected.isDefault && isNewerThanRow(model, selected.row, selected.match);
+    // A model without a row of its own is priced like its newest known sibling.
+    const sibling = newestInFamily(model, pricingKey);
+    if (sibling && (newerThanRow
+        || (selected.isDefault && isLaterVersion(versionTokens(normalizeModel(model)), sibling.version)))) {
+        const match = sibling.row.match[0];
+        return { rate: { match, ...sibling.row.pricing }, match, isDefault: selected.isDefault, isGuess: true };
+    }
     if (selected.isDefault && pricingKey === 'claude' && (providerKey === 'omp' || providerKey === 'opencode')) {
         return { rate: null, match: selected.match, isDefault: true };
     }
@@ -83,7 +123,7 @@ function ratesForModel(model, provider = '') {
             : selected.row?.pricing || null,
         match: selected.match,
         isDefault: selected.isDefault,
-        ...(!selected.isDefault && isNewerThanRow(model, selected.row, selected.match) ? { isGuess: true } : {}),
+        ...(newerThanRow ? { isGuess: true } : {}),
     };
 }
 
