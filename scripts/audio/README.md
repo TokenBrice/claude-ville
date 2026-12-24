@@ -53,7 +53,7 @@ virtual clock, and `awakening` (7.4's first onset after a real click) and `capti
 fresh profile that never turns sound on) in the live app. The live-app enable is the real UI: a
 profile's first-ever click on the note opens the SOUND panel's presets (7.1), so the probe picks the
 preset there (`#soundPresets [role=radio][data-preset]`) and closes the panel. The render smoke
-(`npm run verify:render`, `scripts/smoke/README.md`) carries 7.1's and 7.6's UI acceptance: the sound
+(`npm run verify:render -- --sound`, `scripts/smoke/README.md`) carries 7.1's and 7.6's UI acceptance: the sound
 states at 1280 and 1440 with screenshots, the 0 px toggle shift and the keyboard walk.
 
 ### The virtual clock (HAR-1)

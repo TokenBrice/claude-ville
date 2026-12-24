@@ -35,3 +35,22 @@ jobs:
         run: npm run validate:full
       - name: Run art and visual gates
         run: npm run art:gate && npm run visual:gate
+
+  # Boot only, on the Canvas World: runners have no GPU.
+  browser-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: npm
+      - name: Install dev dependencies
+        run: npm ci --ignore-scripts
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Boot the World, Dashboard and panel
+        run: npm run verify:render -- --boot

@@ -37,6 +37,34 @@ function isMissingExecutable(error) {
   return /Executable doesn't exist|browserType\.launch: .*not found/i.test(String(error?.message || error));
 }
 
+/**
+ * Wait until the GPU process keeps a WebGL2 context. Headless Chrome with the
+ * Vulkan flags can fail its first window surface ("Failed to initialize vulkan
+ * surface") and drop every context made just before, which a harness then
+ * reads as "GPU world framebuffer is incomplete". Call once after launching.
+ */
+export async function settleGpu(browser, { attempts = 6 } = {}) {
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<canvas></canvas>');
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const held = await page.evaluate(async () => {
+        const gl = document.querySelector('canvas').cloneNode();
+        document.body.replaceChildren(gl);
+        const context = gl.getContext('webgl2');
+        if (!context) return null;
+        context.clear(context.COLOR_BUFFER_BIT);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return !context.isContextLost();
+      });
+      if (held !== false) return;
+    }
+    throw new Error(`the GPU process lost ${attempts} WebGL2 contexts in a row`);
+  } finally {
+    await page.close();
+  }
+}
+
 let bundledMissingFallback = null;
 
 /** `chromium.launch(options)` with the executable resolution above. */

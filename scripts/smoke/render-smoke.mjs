@@ -5,15 +5,19 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PNG } from 'pngjs';
-import { analyzeFrameReadback } from '../visual/capture.mjs';
-import { launchChromium } from './support/chromium.mjs';
+import { analyzeFrameReadback, captureVisualRun, parseArgs as captureArgs } from '../visual/capture.mjs';
+import { gpuLaunchArgs, launchChromium, settleGpu } from './support/chromium.mjs';
 import { runDprChecks } from './support/dpr-checks.mjs';
 import { startIsolatedServer } from './support/isolated-server.mjs';
 import { prepareNightCapture } from './support/night-capture.mjs';
 import { makeTempDir } from '../tests/support/tmp.mjs';
 
+// Flags: `--boot` (CI) stops after the Canvas World, Dashboard and panel;
+// `--sound` adds the sound-control matrix, minutes on a software renderer;
+// `--shots=<dir>` also copies its screenshots there (implies `--sound`).
 const VIEWPORT = { width: 1440, height: 900 };
-const STEP_TIMEOUT_MS = 8_000;
+const STEP_TIMEOUT_MS = process.env.CI ? 30_000 : 8_000;
+const BOOT_ONLY = process.argv.includes('--boot');
 
 const artifactDir = makeTempDir('claudeville-render-');
 const diagnostics = {
@@ -28,6 +32,7 @@ const diagnostics = {
   pageErrors: [],
   failedRequests: [],
   fpsSample: null,
+  backends: {},
   modeTimings: {},
   failure: null,
 };
@@ -82,6 +87,7 @@ const CENTER_OVERFLOW_1280_HEAD_PX = 130;
 const SOUND_GROUP_GROWTH_PX = 44 - 28;
 const shotsArg = process.argv.find(arg => arg.startsWith('--shots='));
 const SOUND_SHOTS_DIR = shotsArg ? path.resolve(shotsArg.slice('--shots='.length)) : null;
+const RUN_SOUND = process.argv.includes('--sound') || SOUND_SHOTS_DIR !== null;
 
 async function soundPage(browser, baseUrl, width, { scenario = null, storage = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
@@ -445,6 +451,40 @@ async function mobileTouch(browser, baseUrl) {
   }
 }
 
+// The World the owner sees. `#worldStack` screenshots black under headless
+// WebGPU, so this goes through the visual capture's GPU readback, which also
+// throws when the backend is not WebGPU.
+async function webgpuWorld(baseUrl) {
+  const browser = await launchChromium({ headless: true, args: gpuLaunchArgs() });
+  let adapter;
+  try {
+    await settleGpu(browser);
+    const page = await browser.newPage();
+    await page.route('**/__gpu-probe', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+    await page.goto(`${baseUrl}/__gpu-probe`);
+    adapter = await page.evaluate(async () => {
+      const found = await navigator.gpu?.requestAdapter();
+      return Boolean(found) && !(found.info?.isFallbackAdapter ?? found.isFallbackAdapter);
+    });
+  } finally {
+    await browser.close();
+  }
+  if (!adapter) {
+    console.log('render smoke: no hardware WebGPU adapter here; the World is checked on Canvas only');
+    diagnostics.backends.webgpu = 'no adapter';
+    return;
+  }
+  const out = path.join(artifactDir, 'webgpu');
+  const { cases } = await captureVisualRun(captureArgs([
+    '--case=readme-showcase:12:clear:1', `--sizes=${VIEWPORT.width}x${VIEWPORT.height}`, `--url=${baseUrl}`, `--out=${out}`,
+  ]));
+  const [{ caseId, backend }] = cases;
+  const meta = JSON.parse(fs.readFileSync(path.join(out, caseId, 'meta.json'), 'utf8'));
+  diagnostics.pageErrors.push(...meta.pageErrors.map(message => `[webgpu] ${message}`));
+  fs.copyFileSync(path.join(out, caseId, 'composite.png'), path.join(artifactDir, 'world-webgpu.png'));
+  diagnostics.backends.webgpu = backend;
+}
+
 async function run() {
   let server = null;
   let browser = null;
@@ -518,8 +558,9 @@ async function run() {
       assert.equal(await page.locator('#statQuotaWrap').count(), 0);
     }
 
+    // The explicit Canvas pass: the fallback World, then the shell around it.
     await timedStep('world', async () => {
-      await page.goto(`${server.baseUrl}/?sim=1`, {
+      await page.goto(`${server.baseUrl}/?sim=1&renderer=canvas`, {
         waitUntil: 'domcontentloaded',
         timeout: 12_000,
       });
@@ -538,9 +579,11 @@ async function run() {
       await page.waitForFunction(() => Number.isFinite(window.__claudeVilleRenderSmokeFps));
       diagnostics.fpsSample = await page.evaluate(() => window.__claudeVilleRenderSmokeFps);
       await assertFpsCounter();
+      diagnostics.backends.canvas = await page.evaluate(() => window.__claudeVilleApp.renderer.worldRendererMode);
+      assert.equal(diagnostics.backends.canvas, 'canvas');
       assert.equal(await page.evaluate(() => document.getElementById('statFps').textContent === `${window.__claudeVilleRenderSmokeFps} FPS`), true);
       await recordCaptureState('world', page);
-      await page.screenshot({ path: path.join(artifactDir, 'world.png') });
+      await worldShot(page, 'world.png');
     });
 
     await timedStep('dashboard', async () => {
@@ -577,85 +620,90 @@ async function run() {
       });
       await assertFpsCounter();
       await recordCaptureState('panel', page);
-      await page.screenshot({ path: path.join(artifactDir, 'panel.png') });
+      await worldShot(page, 'panel.png');
     });
 
-    await timedStep('deselect', async () => {
-      await page.locator('#panelClose').click();
-      await page.waitForFunction(() => document.getElementById('activityPanel')?.style.display === 'none');
-      await page.waitForFunction(() => !document.body.hasAttribute('data-cv-selected'));
-      await page.locator('#worldCanvas').waitFor({ state: 'visible' });
-    });
-
-    await timedStep('simulation-isolation', async () => {
-      await page.evaluate(async () => {
-        const { AgentBiography } = await import('/src/domain/value-objects/AgentBiography.js');
-        const app = window.__claudeVilleApp;
-        const store = app.chronicleStore;
-        if (!app.simMode || store.dbName === 'claudeville-chronicle' || app.latestUsage != null) {
-          throw new Error('Simulator acquired live storage or usage');
-        }
-        // Drive the actual observers with nonzero counters, then inspect their
-        // persisted output while another tab holds live history and leases.
-        const agent = app.world.agents.values().next().value;
-        const ledger = app.spendLedger;
-        ledger.sample();
-        const before = { ...ledger.today };
-        app.world.updateAgent(agent.id, {
-          tokens: { ...agent.tokens, input: agent.tokens.input + 1234, totalInput: agent.tokens.totalInput + 1234 },
-          cost: { ...agent.cost, usd: (Number(agent.cost) || 0) + 2.5 },
-        });
-        await ledger.flush();
-        const saved = await store.getMeta(`usageLedger:${ledger.date}`);
-        if (!(saved?.tokens >= before.tokens + 1234 && saved?.cost >= before.cost + 2.5)) {
-          throw new Error('Simulator did not persist nonzero observed spend');
-        }
-        await app.biographyService._foundingPromise;
-        await app.biographyService._drainMutations();
-        await app.biographyService.flush();
-        const founding = await store.getFounding();
-        const biography = await store.getBiography(AgentBiography.identityKeyFor(agent));
-        if (!founding || founding.identityKey === 'live:founder' || !(biography?.lifetimeTokens >= 1234)) {
-          throw new Error('Simulator did not persist its own founding and token biography');
-        }
-        await store.putAffinities([{ pairKey: 'sim:a|sim:b', score: 999 }]);
+    if (!BOOT_ONLY) {
+      await timedStep('deselect', async () => {
+        await page.locator('#panelClose').click();
+        await page.waitForFunction(() => document.getElementById('activityPanel')?.style.display === 'none');
+        await page.waitForFunction(() => !document.body.hasAttribute('data-cv-selected'));
+        await page.locator('#worldCanvas').waitFor({ state: 'visible' });
       });
-      assert.deepEqual(await history.evaluate(() => window.readLiveHistory()), liveBefore);
-      assert.deepEqual(await history.evaluate(() => window.liveMessages), []);
-      assert.deepEqual(usageRequests, []);
-      diagnostics.simulationIsolation = 'live history, leases, broadcast and usage preserved';
-    });
 
-    await timedStep('settings-watchtowers', async () => {
-      await settledClick(page, 'button[aria-label="Open settings"]');
-      const watchtowers = page.locator('.settings-section--watchtowers');
-      await watchtowers.waitFor({ state: 'visible' });
-      await page.locator('.settings-section--watchtowers .settings-provider').first().waitFor({ state: 'visible' });
-      const info = await watchtowers.evaluate((section) => ({
-        providerCount: section.querySelectorAll('.settings-provider').length,
-        text: section.textContent || '',
-      }));
-      assert.ok(info.providerCount > 0, `Watchtowers rendered ${info.providerCount} providers`);
-      assert.equal(info.text.includes('No providers were reported.'), false, 'Watchtowers reported empty providers');
-      assert.equal(info.text.includes('Provider health is unavailable.'), false, 'Watchtowers reported unavailable health');
-      await page.keyboard.press('Escape');
-      await watchtowers.waitFor({ state: 'hidden' });
-      diagnostics.watchtowers = { providerCount: info.providerCount };
-    });
+      await timedStep('simulation-isolation', async () => {
+        await page.evaluate(async () => {
+          const { AgentBiography } = await import('/src/domain/value-objects/AgentBiography.js');
+          const app = window.__claudeVilleApp;
+          const store = app.chronicleStore;
+          if (!app.simMode || store.dbName === 'claudeville-chronicle' || app.latestUsage != null) {
+            throw new Error('Simulator acquired live storage or usage');
+          }
+          // Drive the actual observers with nonzero counters, then inspect their
+          // persisted output while another tab holds live history and leases.
+          const agent = app.world.agents.values().next().value;
+          const ledger = app.spendLedger;
+          ledger.sample();
+          const before = { ...ledger.today };
+          app.world.updateAgent(agent.id, {
+            tokens: { ...agent.tokens, input: agent.tokens.input + 1234, totalInput: agent.tokens.totalInput + 1234 },
+            cost: { ...agent.cost, usd: (Number(agent.cost) || 0) + 2.5 },
+          });
+          await ledger.flush();
+          const saved = await store.getMeta(`usageLedger:${ledger.date}`);
+          if (!(saved?.tokens >= before.tokens + 1234 && saved?.cost >= before.cost + 2.5)) {
+            throw new Error('Simulator did not persist nonzero observed spend');
+          }
+          await app.biographyService._foundingPromise;
+          await app.biographyService._drainMutations();
+          await app.biographyService.flush();
+          const founding = await store.getFounding();
+          const biography = await store.getBiography(AgentBiography.identityKeyFor(agent));
+          if (!founding || founding.identityKey === 'live:founder' || !(biography?.lifetimeTokens >= 1234)) {
+            throw new Error('Simulator did not persist its own founding and token biography');
+          }
+          await store.putAffinities([{ pairKey: 'sim:a|sim:b', score: 999 }]);
+        });
+        assert.deepEqual(await history.evaluate(() => window.readLiveHistory()), liveBefore);
+        assert.deepEqual(await history.evaluate(() => window.liveMessages), []);
+        assert.deepEqual(usageRequests, []);
+        diagnostics.simulationIsolation = 'live history, leases, broadcast and usage preserved';
+      });
 
-    await timedStep('sound-states', async () => {
-      const soundBrowser = await launchChromium({ headless: true, args: SOUND_GESTURE_ARGS });
-      try {
-        diagnostics.soundStates = {};
-        for (const width of SOUND_VIEWPORTS) diagnostics.soundStates[width] = await soundStates(soundBrowser, server.baseUrl, width);
-        diagnostics.keyboardWalk = await keyboardWalk(soundBrowser, server.baseUrl);
-      } finally {
-        await soundBrowser.close();
+      await timedStep('settings-watchtowers', async () => {
+        await settledClick(page, 'button[aria-label="Open settings"]');
+        const watchtowers = page.locator('.settings-section--watchtowers');
+        await watchtowers.waitFor({ state: 'visible' });
+        await page.locator('.settings-section--watchtowers .settings-provider').first().waitFor({ state: 'visible' });
+        const info = await watchtowers.evaluate((section) => ({
+          providerCount: section.querySelectorAll('.settings-provider').length,
+          text: section.textContent || '',
+        }));
+        assert.ok(info.providerCount > 0, `Watchtowers rendered ${info.providerCount} providers`);
+        assert.equal(info.text.includes('No providers were reported.'), false, 'Watchtowers reported empty providers');
+        assert.equal(info.text.includes('Provider health is unavailable.'), false, 'Watchtowers reported unavailable health');
+        await page.keyboard.press('Escape');
+        await watchtowers.waitFor({ state: 'hidden' });
+        diagnostics.watchtowers = { providerCount: info.providerCount };
+      });
+
+      if (RUN_SOUND) {
+        await timedStep('sound-states', async () => {
+          const soundBrowser = await launchChromium({ headless: true, args: SOUND_GESTURE_ARGS });
+          try {
+            diagnostics.soundStates = {};
+            for (const width of SOUND_VIEWPORTS) diagnostics.soundStates[width] = await soundStates(soundBrowser, server.baseUrl, width);
+            diagnostics.keyboardWalk = await keyboardWalk(soundBrowser, server.baseUrl);
+          } finally {
+            await soundBrowser.close();
+          }
+        });
       }
-    });
 
-    await timedStep('mobile-touch', () => mobileTouch(browser, server.baseUrl));
-    await timedStep('dpr-scaling', () => runDprChecks({ browser, baseUrl: server.baseUrl }));
+      await timedStep('mobile-touch', () => mobileTouch(browser, server.baseUrl));
+      await timedStep('dpr-scaling', () => runDprChecks({ browser, baseUrl: server.baseUrl }));
+      await timedStep('webgpu-world', () => webgpuWorld(server.baseUrl));
+    }
 
     const browserFailures = [
       ...diagnostics.consoleErrors.map(message => `console error: ${message}`),

@@ -39,13 +39,13 @@ The runtime does not need installed packages. For development checks, install th
 npm ci
 ```
 
-Browser checks such as `verify:render` and `audio:probe` also need Playwright's Chromium:
+Browser checks such as `verify:browser` and `audio:probe` also need Playwright's Chromium:
 
 ```bash
 npx playwright install chromium
 ```
 
-The [CI matrix](.github/workflows/ci.yml) tests the exact minimum Node version (`22.13.0`) alongside `22.x`, `24.x` and `26.x`. Each job runs `npm ci --ignore-scripts`, `npm run validate:full`, `npm run art:gate` and `npm run visual:gate` in order. The visual gate checks the integrity of the tracked golden images without a browser.
+The [CI matrix](.github/workflows/ci.yml) tests the exact minimum Node version (`22.13.0`) alongside `22.x`, `24.x` and `26.x`. Each job runs `npm ci --ignore-scripts`, `npm run validate:full`, `npm run art:gate` and `npm run visual:gate` in order. The visual gate checks the integrity of the tracked golden images without a browser. A separate `browser-boot` job runs `npm run verify:render -- --boot` on Node 22: World, Dashboard and panel on Canvas, failing on console errors.
 
 ## Validation
 
@@ -57,9 +57,14 @@ npm run validate:full
 npm run verify:architecture
 npm run verify:server
 npm run verify:render
+npm run verify:browser
+npm run truth:check
+npm run smoke:cold-load
 ```
 
-For UI or canvas changes, keep the screenshot and console evidence from `verify:render`, then use the operator-maintained server for visual judgment in World and Dashboard modes. Sound changes also need `npm run audio:probe`, a local gate that CI does not run. The canonical routing table is in [`AGENTS.md`](AGENTS.md#validation).
+`verify:browser` runs `verify:render`, a short lifecycle leak check and the GPU emission check. `truth:check` compares the adapters with your own CLI logs, and `smoke:cold-load` times a cold World load on a hardware GPU. All three are local.
+
+For UI or canvas changes, keep the screenshot and console evidence from `verify:render`, then use the operator-maintained server for visual judgment in World and Dashboard modes. Sound changes also need `npm run verify:render -- --sound` and `npm run audio:probe`, a local gate that CI does not run. The canonical routing table is in [`AGENTS.md`](AGENTS.md#validation).
 
 ## Pull Requests
 
@@ -83,9 +88,12 @@ Choose the changelog tier and header grammar from [`AGENTS.md`](AGENTS.md#change
 npm run release:check -- <version>
 npm run release:prepare -- <version> --write
 npm run gate:release
+npm run verify:browser
+npm run truth:check
+npm run smoke:cold-load
 ```
 
-`gate:release` runs `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI's remaining gates.
+`gate:release` runs `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI's remaining gates. The last three commands are local checks on the release machine; an exit 2 from `smoke:cold-load` means no GPU, so nothing was measured.
 
 When publication is explicitly requested:
 

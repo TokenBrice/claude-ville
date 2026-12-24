@@ -12,7 +12,7 @@ ClaudeVille uses static HTML/CSS, vanilla ES modules and Node `>=22.13.0` built-
 
 | Owner | Responsibilities |
 | --- | --- |
-| `server.js` | GET `/api/sessions`, `/api/session-detail`, `/api/teams`, `/api/tasks`, `/api/usage` and `/api/weather`, plus POST `/api/session-details`. The UI leaves `/api/tasks` to external clients. |
+| `server.js` | GET `/api/sessions`, `/api/session-detail`, `/api/teams`, `/api/tasks`, `/api/usage`, `/api/spend` and `/api/weather`, plus POST `/api/session-details`. The UI leaves `/api/tasks` to external clients. |
 | `httpStatic.js` | GET `/api/changelog`, static allowlists, compression and HTTP helpers. Only the shell, manifests, icons and client roots `src/`, `css/`, `assets/` and `vendor/` are public. Keep server sources and this file private. |
 | `watchManager.js` | GET `/api/providers` at boot, adapter watch paths, scan scheduling, client snapshots and broadcast sequencing. |
 | `broadcastState.js` | Full frames, keyed state, JSON Patch and delta size limits. |
@@ -24,11 +24,13 @@ ClaudeVille uses static HTML/CSS, vanilla ES modules and Node `>=22.13.0` built-
 
 `services/villageWeather.js` fetches the timezone city’s Open-Meteo forecast at most hourly when a live browser opts in. See [the weather API contract](../docs/local-api.md#village-weather).
 
+`services/spendJournal.js` runs the browser's `SpendLedger` over every session collection and keeps 14 days in `~/.claudeville/spend.json` (`CLAUDEVILLE_SPEND_DIR` moves it). It answers GET `/api/spend`. See [daily spend](../docs/local-api.md#daily-spend).
+
 Client session collection runs through `collectSessionsForClients()`, which folds residents from `services/sessionResidency.js` into the live list: unresolved `tool_pending` calls and open questions, finished leads until they are answered or their Hobotnica/T3 Code thread is settled, and leads silent mid-turn for up to five minutes. Finished subagents and headless runs get only the browser’s 90-second data grace after roster removal. See [“A finished lead is your move”](../docs/design-decisions.md#a-finished-lead-is-your-move-not-idle). `watchManager.js` passes `ACTIVE_THRESHOLD_MS` (two minutes) to ordinary discovery. Process evidence and active push-only sessions can outlive that window. Retention does not widen the watch topology.
 
 Explicit `sessionEndedAt` evidence (OMP `session_exit`, or an opt-in Claude `SessionEnd` hook) bypasses roster-absence grace and removes village presence immediately via the existing gate departure. A completed turn is not a session end; a resumed session clears the marker and arrives normally.
 
-`server/watchManager.js` debounces file-watch broadcasts by 100 ms with a 250 ms maximum wait. Its two-second scheduler checks for changes and reconciles watch topology every 30 seconds. Broadcasts skip work without clients. The client fallback poll (`src/config/constants.js`) and session-list cache TTL (`adapters/index.js`) are both two seconds. Never lower the poll below half the TTL. `server/wsTransport.js` sends a protocol heartbeat every 30 seconds. `WebSocketClient.js` sends a JSON ping every 20 seconds and marks the link stale after 10 seconds of silence following a ping.
+`server/watchManager.js` debounces file-watch broadcasts by 100 ms with a 250 ms maximum wait. Its two-second scheduler checks for changes and reconciles watch topology every 30 seconds. Broadcasts skip work without clients, but that reconciliation then still collects sessions once, so finished leads and daily spend are kept while no page is open. The client fallback poll (`src/config/constants.js`) and session-list cache TTL (`adapters/index.js`) are both two seconds. Never lower the poll below half the TTL. `server/wsTransport.js` sends a protocol heartbeat every 30 seconds. `WebSocketClient.js` sends a JSON ping every 20 seconds and marks the link stale after 10 seconds of silence following a ping.
 
 WebSocket updates use the keyed v2 delta contract only after `{ type: 'hello', deltas: true, deltaVersion: 2 }`; cached tabs with an older hello receive full updates. Full snapshots and REST retain activity-ordered `sessions` arrays. Keyed baselines separate session identity from activity order; guards, full-update fallbacks, and canonical resync sequencing are documented in [`docs/design-decisions.md#hand-written-websocket-framing`](../docs/design-decisions.md#hand-written-websocket-framing).
 

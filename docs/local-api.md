@@ -16,6 +16,7 @@ The server is hardcoded to port `4000` and the IPv4 loopback interface. Requests
 | `GET /api/tasks` | Claude Code task groups from `~/.claude/tasks/`. Diagnostic; the UI does not fetch it. |
 | `GET /api/providers` | Detected providers, home directories, and per-provider health. |
 | `GET /api/usage` | Claude subscription, activity and quota, plus optional Codex, GLM (z.AI), and Antigravity account limits ([fields](#usage-and-quota)). |
+| `GET /api/spend` | One day's observed spend by provider, project and job, today without `date=YYYY-MM-DD` ([fields](#daily-spend)). |
 | `GET /api/weather` | Optional hourly forecast for the server’s timezone city ([request and response](#village-weather)). |
 | `GET /api/perf` | [Runtime diagnostics](#runtime-diagnostics) for watchers, scans, broadcasts, memory and the event loop. |
 | `/api/illuminator/*` | [Six Illuminated Chronicle routes](#chronicle-illuminator-opt-in-local-byok) for configuration, generation and local plates. |
@@ -28,7 +29,7 @@ A Linux Claude main can report `signalSource: 'registry'` and `signalCertainty: 
 
 Codex, GLM and DeepSeek fleet threads carry `subagentKind: 'mcp'`, their recorded job label in `agentName`, and `parentSessionId` when launch evidence identifies a lead. For GLM and DeepSeek, both detail endpoints return `jobs`, newest first, capped at three. Each row has `kind` (ask or continue), `model`, `effort`, `startedAt`, `endedAt`, `status` and `durationMs`. Times are epoch milliseconds and missing fields are null. Duration covers only the recorded job.
 
-Claude's `turnStartedAt`, `model`, `reasoningEffort`, and `tokenUsage.contextWindow` survive virtual tool bursts. `cost.source` is `estimate` before a provider total, `provider` at that total, and `mixed` when `cost.usd` and `estimatedCost` both include the provider total plus estimated usage after resume. `cost.includesSubagents: true` marks a provider total that already covers the subagents listed as their own sessions, so do not add their cost to it; the key is absent otherwise. One-hour cache writes cost twice the model's input rate.
+Claude's `turnStartedAt`, `model`, `reasoningEffort`, and `tokenUsage.contextWindow` survive virtual tool bursts. `cost.source` is `estimate` before a provider total, `provider` at that total, and `mixed` when `cost.usd` and `estimatedCost` both include the provider total plus estimated usage after resume. `cost.includesSubagents: true` marks a provider total that already covers the subagents listed as their own sessions, so do not add their cost to it; the key is absent otherwise. `cost.availability: 'partial'` replaces it when that total misses spend the transcripts show. A Claude lead's `crewCost` (`{ usd, agents, availability }`) is what its subagents cost, those that left the list included. Add it to `cost.usd` only when `cost.includesSubagents` is absent and `cost.availability` is not `partial`: a partial total already holds an unknown part of it. One-hour cache writes cost twice the model's input rate.
 
 Git identity on `/api/sessions` (all fields optional; a client keys a repository on `repoRoot || project`, so older servers still work):
 
@@ -89,7 +90,18 @@ On `GET /api/perf`, compare `runtime.eventLoop.processUtilization` (process CPU 
   - With an absent or stale (over six hours) cache, `source: 'oauth-api'` can use `~/.gemini/antigravity-cli/antigravity-oauth-token` or `providers/antigravity/<instance>/antigravity-acp/antigravity-oauth-token` under T3 `userdata/`, the Hobotnica root (`HOBOTNICA_HOME`, default `~/.local/share/hobotnica`) or its `userdata/`. The latest-expiring `access_token` with over 60 seconds left wins. The server never refreshes OAuth. It sends `POST /v1internal:retrieveUserQuotaSummary` to `daily-cloudcode-pa.googleapis.com` by default. The allowlist also includes `cloudcode-pa.googleapis.com`.
   - Each window (`geminiWeekly`, `geminiFiveHour`, `sharedWeekly`, `sharedFiveHour`) is `{ usedPercent, resetsAt, windowMinutes, label }` or `null`. Windows whose `resetsAt` is already in the past are `null` (unknown, never `0%`).
 
-The Chronicle's spend ledger lives in the browser's IndexedDB. The panel reads the selected local date's `usageLedger:YYYY-MM-DD` record on demand and uses the displayed snapshot in Markdown and CSV. Historical rows contain observed new tokens, cache reads, recorded cost and the largest project by new tokens, with a provider fallback when no project is attributed. The coverage start is included when known (epoch ms in CSV). The record covers activity ClaudeVille observed while open in that browser. Recorded cost can mix provider-reported values and API estimates. Per-model totals are unavailable for past days. A missing date, a recorded zero, and a ledger read error each have distinct output. The timeline remains available when its read succeeds.
+The Chronicle reads the selected local date from [`GET /api/spend`](#daily-spend) and from the browser's own IndexedDB record (`usageLedger:YYYY-MM-DD`), and shows the one with more tokens. Markdown and CSV use the displayed snapshot. The page lists the day's jobs with name, project, helpers and cost. Historical rows contain observed new tokens, cache reads, recorded cost and the largest project by new tokens, with a provider fallback when no project is attributed. The coverage start is included when known (epoch ms in CSV). A browser record covers activity ClaudeVille observed while open in that browser. Recorded cost can mix provider-reported values and API estimates. Per-model totals are unavailable for past days. A missing date, a recorded zero, and a ledger read error each have distinct output. The timeline remains available when its read succeeds.
+
+## Daily spend
+
+`GET /api/spend` returns `{ date, day, dates }`. `day` is null when nothing was kept for that date, and `dates` lists the days that were. A malformed `date` returns 400.
+
+- `day` carries `tokens` (new tokens), `cacheRead`, `cost` (USD), an optional `unpricedTokens`, `coverageSince` (epoch ms) and the `projects`, `providers` and `jobs` rows. Today also has `sessions` and `helpers`, the IDs behind the `crew` counts.
+- A job is a lead with everything it started: `key` (the lead's session ID), `name` (null when the session has none), `project`, `provider`, `crew`, `crewCost` and its totals. The 50 costliest are kept.
+- `claudeville/services/spendJournal.js` counts the growth between session collections with the browser ledger's own rules (`SpendLedger`), about every 30 seconds while no page is open. A session that made its first request since the last collection, by the time in its transcript, counts in full. Other usage from before the server first saw a session is not counted.
+- `~/.claudeville/spend.json` (mode `0600`, atomic writes at most once a minute and at shutdown) keeps 14 days and each session's last counters. A restart on the same day continues from them. Growth while the server was down across midnight is not counted. A file that cannot be read is kept beside the new one as `spend.json.unreadable-<time>`. `CLAUDEVILLE_SPEND_DIR` moves the file.
+
+The page takes over the server's day once it holds at least as many tokens as its own, then rereads it every 30 seconds. Without the route it counts alone.
 
 ## Village weather
 
@@ -121,6 +133,8 @@ Only generation sends the compiled prompt and local image references to `https:/
 ## WebSocket messages
 
 `/ws` sends JSON text frames. A full frame, `init` (on connect and on resync) or `update`, carries `sessions`, the git-event tables, `collisions`, `teams`, `usage`, `seq`, `scanning`, `staleAt` and `timestamp`. A client that sent `{ type: 'hello', deltas: true, deltaVersion: 2 }` also receives `update-delta` patches between full frames ([framing and sequencing](design-decisions.md#hand-written-websocket-framing)).
+
+A collision's `kind` is `write-write` (two sessions wrote one file, the only alarm), `read-write` (a session read what another wrote; a helper reading its own lead's file is a handoff and is left out) or `write-write-worktree` (one repository file written in two worktrees, which meets at merge). For the last one `project` is the repository root, `path` is relative to the checkout and `overlapKind` is always `recent`.
 
 Each session's `gitEvents` array holds short aliases for keys in `gitEventsById`. The table stores compact positional rows. Each row starts with presence masks for the sorted `gitEventFields`, followed by the values for its present fields. `gitEventStringTables` maps selected field indexes to dictionaries for repeated strings. This encoding also appears in `GET /api/sessions`. The client decoder also accepts keyed event objects as table rows.
 

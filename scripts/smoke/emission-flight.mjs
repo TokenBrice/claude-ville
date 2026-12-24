@@ -1,6 +1,6 @@
 // EN-1. Read the scene attachment while the same pane crosses a backing pixel.
 import assert from 'node:assert/strict';
-import { gpuLaunchArgs, launchChromium } from './support/chromium.mjs';
+import { gpuLaunchArgs, launchChromium, settleGpu } from './support/chromium.mjs';
 import { startIsolatedServer } from './support/isolated-server.mjs';
 
 async function sweep({ backend, reference }) {
@@ -118,6 +118,7 @@ const server = await startIsolatedServer();
 let browser;
 try {
   browser = await launchChromium({ args: gpuLaunchArgs() });
+  await settleGpu(browser);
   // Compile the previous one-fetch expression as an independent resting-frame reference.
   const referencePage = await browser.newPage();
   for (const [file, call, nearest] of [

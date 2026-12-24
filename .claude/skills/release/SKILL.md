@@ -32,7 +32,8 @@ with `--tag`, a local Git tag.
 4. Apply the version edits and write release notes: `npm run release:prepare -- <version> --write`.
 5. Run `npm run gate:release` for `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI's remaining gates.
    - CI runs `visual:gate` in browser-free golden-integrity mode. For a checkout pixel comparison on a real WebGPU host, run `npm run visual:capture -- --out=<dir>` followed by `npm run visual:gate -- --candidate-dir <dir>`.
-   - When the release touches rendering, also run the manual render pins on a WebGPU-capable host: `npm run smoke:webgpu-parity -- --case=git-harbor:12:clear:1` and `npm run smoke:v3-truth -- --renderers=webgl --timelines=partly-noon`. An exit 2 from `smoke:webgpu-parity` means n/a (no WebGPU adapter), not a pass. These stay manual; CI and `gate:release` are browser-free.
+   - On the release machine, also run `npm run verify:browser` (browser checks), `npm run truth:check` (adapters against real logs) and `npm run smoke:cold-load` (needs a hardware GPU; exit 2 means n/a, not a pass).
+   - When the release touches rendering, also run the manual render pins on a WebGPU-capable host: `npm run smoke:webgpu-parity -- --case=git-harbor:12:clear:1` and `npm run smoke:v3-truth -- --renderers=webgl --timelines=partly-noon`. An exit 2 from `smoke:webgpu-parity` means n/a (no WebGPU adapter), not a pass. These stay manual; `gate:release` is browser-free, and CI only boots the app on Canvas.
 6. Review status and commit only the intended release files.
 7. If publication was requested, push the release commit to `main`.
 8. From the clean committed tree, create the local tag: `npm run release:prepare -- <version> --tag`.

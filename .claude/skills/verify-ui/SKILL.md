@@ -21,7 +21,9 @@ The changed behavior and review target. Run commands from the repository root.
 npm run verify:render
 ```
 
-Review the printed screenshots and diagnostics. For judgment-heavy review, open the operator-maintained `http://localhost:4000` read-only and inspect the changed behavior in World and Dashboard as relevant.
+On a machine with a GPU it also loads the World on WebGPU and saves `world-webgpu.png`, read back from the GPU; it fails if the backend falls back. The other screenshots are the Canvas World. Add `-- --sound` (a few minutes) for top-bar or audio changes. `npm run verify:browser` adds the lifecycle and GPU emission checks.
+
+Review the printed screenshots and diagnostics. The WebGPU image omits the text overlay. For judgment-heavy review, open the operator-maintained `http://localhost:4000` read-only and inspect the changed behavior in World and Dashboard as relevant.
 
 ## Verification
 

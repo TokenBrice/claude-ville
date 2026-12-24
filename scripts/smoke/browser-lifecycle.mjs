@@ -48,6 +48,9 @@ const STATIC_OWNER_TARGETS = new Set([
 const PERSISTENT_EVENT_BUS_LISTENERS = {
   'agent:deselected': 1,
   'agent:selected': 1,
+  // application/TabWriteLease.js: one module-level listener that runs the
+  // queued lease work after each update batch.
+  'batch:end': 1,
 };
 
 function usage() {
@@ -976,6 +979,12 @@ async function primeInteractiveState(page) {
     const panel = await app?._loadActivityPanel?.();
     if (firstAgent) panel?.show?.(firstAgent);
     document.getElementById('btnModeCharacter')?.click();
+  });
+  // Some World listeners (the edge-cue markers) subscribe on the first full
+  // frame, which a loaded machine reaches late.
+  await page.waitForFunction(() => {
+    const renderer = window.__claudeVilleApp?.renderer;
+    return renderer?.presentGeneration > 0 && !renderer._firstFrameReason && !renderer._revealSnapshotPending;
   });
   await page.waitForTimeout(100);
 }

@@ -27,7 +27,7 @@ Start the maintained local server with `npm run dev` at `http://localhost:4000`.
 | Codex config | `.codex/config.toml` | Project-scoped PixelLab MCP |
 | Model registry | `claudeville/src/config/models.json` (+ generated `.js`) | [`.claude/skills/add-model/SKILL.md`](.claude/skills/add-model/SKILL.md) |
 | Tests / smoke | `scripts/tests/`, `scripts/smoke/` | [test README](scripts/tests/README.md), [smoke README](scripts/smoke/README.md) |
-| CI | `.github/workflows/ci.yml` | `npm ci --ignore-scripts`, `validate:full`, `art:gate` and browser-free `visual:gate` (golden integrity) on Node 22.13.0, 22, 24 and 26 |
+| CI | `.github/workflows/ci.yml` | `npm ci --ignore-scripts`, `validate:full`, `art:gate` and browser-free `visual:gate` (golden integrity) on Node 22.13.0, 22, 24 and 26; a separate `browser-boot` job (Node 22) boots World, Dashboard and panel on Canvas and fails on console errors |
 | Documentation | `docs/` | [`docs/README.md`](docs/README.md) |
 
 `/agents/` is gitignored local scratch for agent plans, research, and handovers: never commit it, and never link to it from tracked files.
@@ -39,7 +39,10 @@ Match the command to the change:
 | Change | Command |
 | --- | --- |
 | Models | `npm run models:resolve -- <provider> <model>`; `npm run models:check`; `node --test scripts/tests/model-registry.test.mjs` |
-| Anything under `src/` | `npm run verify:render` for screenshot and console evidence, then judgment on the maintained server |
+| Anything under `src/` | `npm run verify:render` for screenshot and console evidence (World on WebGPU where there is a GPU, plus a Canvas pass; add `-- --sound` for top-bar or audio changes), then judgment on the maintained server |
+| App lifecycle / teardown, GPU emission | `npm run verify:browser` (`verify:render`, a short `browser-lifecycle`, `emission-flight`; local, not in CI) |
+| Adapter formats against real logs | `npm run truth:check` (local, read-only; not in CI) |
+| World boot / terrain bake time | `npm run smoke:cold-load` (hardware GPU; exit 2 means nothing was measured) |
 | Server / adapters | `npm run verify:server` |
 | Structure / docs | `npm run verify:architecture` (includes root-doc parity) |
 | Agent scratch | `npm run check:artifacts` (`/agents/` stays ignored and untracked) |
@@ -50,7 +53,7 @@ Match the command to the change:
 | World buildings / terrain config | `npm run world:validate-buildings`; `npm run world:validate-terrain` |
 | Sound / audio | `npm run audio:probe` (local gate; not in CI) |
 | Broad regression | `npm run validate:quick` (fast); `npm run validate:full` (CI) |
-| Release gate | `npm run gate:release` runs `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI’s remaining gates. |
+| Release gate | `npm run gate:release` runs `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI’s remaining gates, then `npm run verify:browser`, `npm run truth:check` and `npm run smoke:cold-load` on the release machine. |
 
 Set `CLAUDEVILLE_TEST_TMPDIR` to a writable directory when a sandbox cannot write to its default temp directory. Browser judgment remains manual; `verify:render` automates evidence capture.
 
