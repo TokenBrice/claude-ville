@@ -38,7 +38,8 @@ jobs:
 
   # Boot only, on the Canvas World: runners have no GPU.
   browser-boot:
-    runs-on: ubuntu-latest
+    # Playwright 1.59 has no Chromium for Ubuntu 26.04, now ubuntu-latest.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Check out repository
