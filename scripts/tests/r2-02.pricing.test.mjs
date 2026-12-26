@@ -274,3 +274,29 @@ test('unpriced model usage and missing usage cannot become observed zero-dollar 
   assert.equal(observed.cost.usd, 0);
   assert.equal(observed.cost.availability, 'observed');
 });
+
+test('adapter per-request pricing survives repeated decoration and serialization', () => {
+  const model = 'claude-haiku-5-5';
+  const tokenUsage = { input: 110_000, output: 1000, cacheRead: 0, cacheCreate: 0 };
+  const estimatedCost = estimateServerCost(tokenUsage, model, 'claude').usd * 5;
+  const first = decorateSessionPresentation({ provider: 'claude', model, tokenUsage, estimatedCost });
+  assert.equal(first.cost.source, 'estimate');
+  assert.equal(first.cost.estimateSource, 'adapter');
+  assert.equal(first.cost.usd, estimatedCost);
+  const next = decorateSessionPresentation(JSON.parse(JSON.stringify(first)));
+  assert.deepEqual(next.cost, first.cost);
+  assert.equal(next.estimatedCost, estimatedCost);
+});
+
+test('per-model totals that overrun any aggregate field cannot be billed', () => {
+  const usage = { input: 40, output: 20, cacheRead: 10, cacheCreate: 4, reasoningTokens: 2 };
+  for (const field of Object.keys(usage)) {
+    const tokenUsage = { ...usage, reasoningInOutput: true, byModel: {
+      'gpt-5.4': usage, 'gpt-6.3-astra': { input: 0, output: 0, [field]: 1 },
+    } };
+    const row = decorateSessionPresentation({ provider: 'codex', model: 'gpt-5.4', tokenUsage });
+    assert.equal(row.estimatedCost, null, field);
+    assert.equal(row.cost.availability, 'unavailable');
+    assert.equal(decorateSessionPresentation(row).cost.usd, null);
+  }
+});

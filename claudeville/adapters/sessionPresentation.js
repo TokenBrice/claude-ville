@@ -123,20 +123,26 @@ function estimateByModel(usage, model, provider) {
 
   const remaining = normalizeTokenUsage(usage);
   const fields = ['input', 'output', 'cacheRead', 'cacheCreate', 'reasoningTokens'];
+  let inconsistent = false;
   const estimates = parts.map(([name, part]) => {
     const normalized = normalizeTokenUsage(part);
-    for (const field of fields) remaining[field] -= normalized[field];
+    for (const field of fields) {
+      remaining[field] -= normalized[field];
+      if (normalized[field] < 0 || remaining[field] < 0) inconsistent = true;
+    }
     return estimateCost({
       ...part,
       reasoningInOutput: part?.reasoningInOutput ?? usage.reasoningInOutput,
     }, name, provider);
   });
+  if (inconsistent) {
+    return { usd: null, availability: 'unavailable', rateMatch: null, unknownModel: estimates.some(row => row.unknownModel) };
+  }
 
   // Older Codex records can contribute to the thread total without naming
   // a model. Only the unattributed remainder uses the session's rate.
   if (remaining.reasoningInOutput) remaining.reasoningTokens = 0;
   if (remaining.availability !== 'unavailable' && fields.some(field => remaining[field] > 0)) {
-    for (const field of fields) remaining[field] = Math.max(0, remaining[field]);
     estimates.push(estimateCost(remaining, model, provider));
   }
 
@@ -163,14 +169,19 @@ function sessionCost(session) {
   const usage = session.tokenUsage ?? session.tokens ?? session.usage;
   const breakdown = estimateByModel(usage, session.model, session.provider);
   const estimate = breakdown ?? estimateCost(usage, session.model, session.provider);
-  const explicit = session.estimatedCost == null || cost?.source === 'estimate' ? NaN : Number(session.estimatedCost);
-  const hasExplicit = !breakdown && !estimate.unknownModel && Number.isFinite(explicit)
+  // The adapter can price individual requests at different context tiers.
+  // Keep that provenance across repeated normalization and push folds.
+  const adapterUsd = cost?.estimateSource === 'adapter' ? cost.usd
+    : cost?.source === 'estimate' ? null : session.estimatedCost;
+  const explicit = adapterUsd == null ? NaN : Number(adapterUsd);
+  const hasExplicit = (!breakdown || breakdown.usd != null) && !estimate.unknownModel && Number.isFinite(explicit)
     && (explicit > 0 || (explicit === 0 && estimate.usd === 0));
   const usd = hasExplicit ? explicit : estimate.unknownModel ? null : estimate.usd;
   return {
     usd,
     availability: usd == null ? 'unavailable' : hasExplicit ? cost?.availability || 'observed' : estimate.availability,
     source: 'estimate',
+    ...(hasExplicit ? { estimateSource: 'adapter' } : {}),
     rateMatch: estimate.rateMatch,
     rateRevision: MODEL_REVISION,
     unknownModel: estimate.unknownModel,

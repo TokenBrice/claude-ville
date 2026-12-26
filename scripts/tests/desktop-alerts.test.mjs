@@ -169,3 +169,33 @@ test('focus rotation visits the oldest remaining wait after each answer', () => 
         service.destroy();
     }
 });
+
+test('one non-blocking question stays quiet through tool changes and reloads', () => {
+    FakeNotification.instances = [];
+    const agent = { ...waiting('codex', 5000), waitReason: 'question', statusInputs: { openQuestion: true } };
+    const { service, session } = harness({ agents: [agent] });
+    const alerts = [];
+    service.toast = { show: message => alerts.push(message) };
+    try {
+        service.refresh();
+        for (const [i, tool] of ['Bash', 'Read', 'Edit'].entries()) {
+            Object.assign(agent, { waitReason: null, pendingTool: tool, lastTool: tool,
+                lastToolInput: String(i), pendingSince: 6000 + i, lastSessionActivity: 7000 + i });
+            service.refresh();
+        }
+        assert.equal(alerts.length, 1);
+        assert.equal(FakeNotification.instances.length, 1);
+    } finally {
+        service.destroy();
+    }
+    const reload = harness({ session, agents: [agent] });
+    try {
+        reload.service.refresh();
+        assert.equal(FakeNotification.instances.length, 1);
+        agent.awaitingSince = 8000;
+        reload.service.refresh();
+        assert.equal(FakeNotification.instances.length, 2);
+    } finally {
+        reload.service.destroy();
+    }
+});

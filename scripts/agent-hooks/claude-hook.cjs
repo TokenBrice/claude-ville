@@ -458,15 +458,17 @@ function mapClaudeHookEvent(input, now = Date.now()) {
   if (kind === 'Notification' && input.notification_type !== 'permission_prompt') return null;
   const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : '';
   if (!sessionId) return null;
+  const childId = typeof input.agent_id === 'string' ? input.agent_id.trim() : '';
+  const child = ['PreToolUse', 'PostToolUse', 'Stop', 'SubagentStop', 'PermissionRequest', 'Notification'].includes(kind)
+    && (input.fromSubagent === true || childId);
 
   return {
     provider: 'claude',
     sessionId,
     kind,
-    // Only the child marker is needed. Keep the private agent id local.
-    ...((kind === 'PreToolUse' || kind === 'PostToolUse' || kind === 'Stop')
-      && (input.fromSubagent === true || (typeof input.agent_id === 'string' && input.agent_id.trim()))
-      ? { fromSubagent: true } : {}),
+    // Correlate siblings within this session without forwarding private ids.
+    ...(child ? { fromSubagent: true } : {}),
+    ...(child && childId ? { childRef: require('node:crypto').hash('sha256', sessionId + '\0' + childId) } : {}),
     tool: redactToolName(input.tool_name),
     input: pickIngestInput(input.tool_input, INPUT_KEYS),
     cwd: typeof input.cwd === 'string' ? input.cwd.slice(0, 4096) : '',

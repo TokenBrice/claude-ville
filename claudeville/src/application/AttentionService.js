@@ -88,16 +88,29 @@ function attentionNotificationKey(value) {
     return `${agentId}\u0000${kind}`;
 }
 
+// A non-blocking question survives unrelated tools. AgentManager projects
+// its presence into statusInputs and its timestamp into awaitingSince.
+function hasOpenQuestion(agent) {
+    return (!agent.waitReason || agent.waitReason === 'question')
+        && (agent.openQuestion || agent.statusInputs?.openQuestion);
+}
+
+function announcementAnchor(agent) {
+    if (hasOpenQuestion(agent)) return agent.openQuestion?.since || agent.awaitingSince || null;
+    return agent.awaitingSince || agent.pendingSince || waitAnchor(agent);
+}
+
 function waitIdentity(agent) {
+    if (hasOpenQuestion(agent)) return JSON.stringify(['openQuestion', announcementAnchor(agent)]);
     return JSON.stringify([agent.waitReason, agent.pendingTool || agent.lastTool,
-        agent.promptDetail || agent.lastToolInput || '', agent.awaitingSince || agent.pendingSince || waitAnchor(agent)]);
+        agent.promptDetail || agent.lastToolInput || '', announcementAnchor(agent)]);
 }
 
 // One wait, as a reload sees it again. An unknown anchor is never deduped:
 // it cannot tell a standing wait from a new one.
 function desktopAnnouncementKey(agent) {
     const kind = attentionEventKind(agent);
-    const anchor = agent?.awaitingSince || agent?.pendingSince || waitAnchor(agent);
+    const anchor = announcementAnchor(agent);
     if (!agent?.id || !kind || !(anchor > 0)) return null;
     const key = `${agent.id}|${kind}|${anchor}`;
     // Keep command and question text out of sessionStorage.

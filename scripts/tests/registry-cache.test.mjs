@@ -41,6 +41,10 @@ test('scoped refreshes cannot postpone reconciliation or revive a globally inval
     assert.equal(scans.codex, tick === 4 ? 2 : 1);
   }
   assert.equal(scans.claude, 5);
+  registry.invalidateSessionCaches({ dirty: { kind: 'reconcile', reason: 'first-websocket-client' } });
+  const stale = registry.getCachedSessionsWithOverlays(threshold);
+  assert.equal(stale.find(session => session.provider === 'codex').lastMessage, '2');
+  assert.deepEqual(scans, { claude: 5, codex: 2 });
   registry.invalidateSessionCaches();
   assert.equal(registry.getCachedSessionsWithOverlays(threshold), null);
   registry.getAllSessions(threshold, { overlayOnly: true });

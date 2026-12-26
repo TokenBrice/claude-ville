@@ -892,8 +892,13 @@ function invalidateSessionCaches({ details = true, provider = null, dirty = null
     _sessionListCache.at = 0;
     _sessionListCache.threshold = null;
     _sessionListCache.sessions = [];
-    _sessionListCache.normalizedSessions = null;
-    _sessionListCache.normalizedThreshold = null;
+    // A scheduled reconciliation can be in backoff. Keep its last snapshot
+    // for stale REST and WebSocket hook folds until the provider scan runs.
+    // A direct cache reset still discards that snapshot immediately.
+    if (dirty?.kind !== 'reconcile' || !dirty.reason) {
+      _sessionListCache.normalizedSessions = null;
+      _sessionListCache.normalizedThreshold = null;
+    }
     _dirtySessionProviders.clear();
   }
 

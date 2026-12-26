@@ -298,7 +298,9 @@ test('ingest maps Claude lifecycle fixtures to allowlisted normalized payloads',
       message: 'private notification prose',
       agent_id: 'private child identity'
     }, 123459);
-    assert.deepEqual(mapped, { ...pre, kind, ts: 123459 });
+    const child = ['SubagentStop', 'PermissionRequest', 'Notification'].includes(kind);
+    if (child) assert.match(mapped.childRef, /^[a-f0-9]{64}$/);
+    assert.deepEqual(mapped, { ...pre, kind, ts: 123459, ...(child ? { fromSubagent: true, childRef: mapped.childRef } : {}) });
     assert.equal(JSON.stringify(mapped).includes('private'), false);
   }
 });
@@ -491,9 +493,13 @@ test('added hook mappings and enabled sender fit the latency budget over bare no
   );
 });
 
-test('Claude child tool hooks forward only the subagent marker', () => {
-  for (const hook_event_name of ['PreToolUse', 'PostToolUse', 'Stop']) {
-    const mapped = mapClaudeHookEvent({ hook_event_name, session_id: 'lead', agent_id: 'private child' });
+test('Claude child approvals and completions share a session-local reference without private ids', () => {
+  const child = { session_id: 'lead', agent_id: 'private child', notification_type: 'permission_prompt' };
+  const ref = mapClaudeHookEvent({ ...child, hook_event_name: 'PermissionRequest' }).childRef;
+  assert.notEqual(ref, mapClaudeHookEvent({ ...child, hook_event_name: 'Stop', agent_id: 'sibling' }).childRef);
+  for (const hook_event_name of ['PreToolUse', 'PostToolUse', 'Stop', 'SubagentStop', 'PermissionRequest', 'Notification']) {
+    const mapped = mapClaudeHookEvent({ ...child, hook_event_name });
+    assert.equal(mapped.childRef, ref);
     assert.equal(mapped.fromSubagent, true);
     assert.equal(JSON.stringify(mapped).includes('private child'), false);
   }
