@@ -921,3 +921,61 @@ test('4 fix: a release sloop settles after a sleep through its crown, and on a l
     assert.equal(drift.harbor._releaseSails.size, 0);
     drift.harbor.dispose();
 });
+
+test('recorded rewind clears future ships and replays identical slices without disposing the renderer', t => {
+    const project = '/w/retold';
+    const sprites = {};
+    const harbor = new HarborTraffic({ sprites });
+    t.after(() => harbor.dispose());
+    const bannerProbe = () => false;
+    harbor.setActiveBannerProbe(bannerProbe);
+    const first = [agentFor(project, [commit(project, 'early', 1, T)])];
+    const future = [agentFor(project, [
+        push(project, 'future-push', T + S, { landedShas: [sha(1)] }),
+        pr(project, 'create', 42, T + 2 * S),
+        { id: 'future-check', type: 'checks', project, pr: 42, outcome: 'pass', ts: T + 3 * S },
+    ])];
+    const replay = (agents, at) => harbor.reconcile(agents, at, { incremental: true });
+    replay(first, T);
+    replay(future, T + 4 * S);
+    harbor.launchReleaseSail({ key: 'future-release', project, now: T + 4 * S });
+    harbor.enumerateDrawables(T + 4 * S);
+    harbor.setHoveredShip('early');
+    assert.equal(harbor.state.ships.get('early').status, 'departing');
+    assert.ok(shipsOf(harbor.state, ship => ship.prShip).length);
+    assert.ok(harbor.state.batches.size);
+    assert.ok(harbor._seenChecksIds.has('future-check'));
+    const version = harbor.getDiagnostics().stateVersion;
+
+    harbor.reset();
+    assert.deepEqual(harbor.state, cloneState());
+    assert.ok(harbor.getDiagnostics().stateVersion > version);
+    assert.equal(harbor.hoveredShipId, null);
+    assert.deepEqual(harbor.getPendingRepoSummaries(), []);
+    assert.equal(harbor.consumeChecksPassFlash(), false);
+    assert.equal(harbor._checksSnapshotAt, null);
+    assert.equal(harbor._seenChecksIds.size, 0);
+    assert.equal(harbor._motion.size, 0);
+    assert.equal(harbor._releaseSails.size, 0);
+    assert.equal(harbor.enumerateHullDrawables(T).length, 0);
+    assert.equal(harbor.sprites, sprites);
+    assert.equal(harbor._activeBannerProbe, bannerProbe);
+
+    replay(first, T);
+    assert.deepEqual([...harbor.state.ships.keys()], ['early']);
+    assert.equal(harbor.state.ships.get('early').status, 'docked');
+    harbor.setMotionScale(0);
+    harbor.setTheatreMode(true);
+    harbor.reset();
+    harbor.reset();
+    replay(first, T);
+    assert.equal(harbor.state.ships.get('early').status, 'docked', 'same source and event IDs are accepted again');
+    assert.equal(harbor.motionScale, 0);
+    assert.equal(harbor._theatreMode, true);
+    replay(future, T + 4 * S);
+    assert.equal(harbor.consumeChecksPassFlash(), true);
+    harbor.dispose();
+    harbor.reset();
+    replay(first, T);
+    assert.equal(harbor.state.ships.size, 0, 'reset never revives a disposed Harbor');
+});

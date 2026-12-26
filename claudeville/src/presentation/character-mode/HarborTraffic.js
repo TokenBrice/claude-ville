@@ -2339,17 +2339,55 @@ export class HarborTraffic {
         };
     }
 
+    // A recorded day can seek backwards. Forget the old timeline, including
+    // its source snapshot, so even an identical first slice is ingested again.
+    reset() {
+        if (this._disposed) return;
+        this._clearTraffic();
+        this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayoutState = this.state;
+        this._stateVersion++;
+    }
+
     dispose() {
         if (this._disposed) return;
         this._disposed = true;
-        setHarborRepos(this._colorOwner, []);
+        this._clearTraffic();
         if (typeof window !== 'undefined' && window.__harbor === this) {
             if (this._previousDebugHarbor && !this._previousDebugHarbor._disposed) window.__harbor = this._previousDebugHarbor;
             else delete window.__harbor;
         }
         this._previousDebugHarbor = null;
+        this._activeBannerProbe = null;
+        this._grade = null;
+        this.sprites = null;
+        shieldStamps.clear();
+        monogramStamps.clear();
+        badgeStamps.clear();
+        pennantStamps.clear();
+        lampStamps.clear();
+        mooringStamps.clear();
+    }
+
+    _clearTraffic() {
+        setHarborRepos(this._colorOwner, []);
         this.state = cloneState();
         this._pendingRepoSummaries = [];
+        this._lastEventsVersion = '';
+        this._nextMaintenanceAt = 0;
+        this._peakWindow = null;
+        this.frame = 0;
+        this._motion.clear();
+        this._motionPrimed = false;
+        this._dockTargets.clear();
+        this._previousDockPositions.clear();
+        this._markerFades.clear();
+        this._fleetAnchorLast = null;
+        this._batchMarks.clear();
+        this._farewells.clear();
+        // Keep the Chronicle's persistent repo history, clear the replay's batches.
+        this._maidenVoyageBatches.clear();
+        this._maidenVoyageDecided.clear();
         this.harborCrates.clear();
         this.storageTransfers.clear();
         this._releaseSails.clear();
@@ -2362,7 +2400,6 @@ export class HarborTraffic {
         this._christeningQueue.length = 0;
         this._activeChristenings.length = 0;
         this._lastChristeningEmitAt = -Infinity;
-        this._activeBannerProbe = null;
         this._eventSourceSnapshot = null;
         this._lastRawEventCount = 0;
         this._lastNormalizedEventCount = 0;
@@ -2391,24 +2428,22 @@ export class HarborTraffic {
         this._drawableBuffer.length = 0;
         this._hullItems.length = 0;
         this._hullItemPool.clear();
-        shieldStamps.clear();
-        monogramStamps.clear();
-        badgeStamps.clear();
-        pennantStamps.clear();
-        lampStamps.clear();
-        mooringStamps.clear();
+        this._hullFrameSerial = 0;
+        this._hullFrameNow = null;
+        this._hullOcclusionSerial = null;
+        this._dissolvePrebuildFrame = -1;
+        this._plateFrame = -1;
         this._departingBuffer.length = 0;
         this._convoyGroups.clear();
         this._enumeratedFrame = -1;
-        this._grade = null;
         this._failureBrackets.clear();
         this._checksByShipId.clear();
         this._jettyChecks.clear();
         this._bumpChecksVersion();
         this._seenChecksIds.clear();
+        this._checksSnapshotAt = null;
         this._pendingChecksPassFlash = false;
         releaseSuccessGrammar(this);
-        this.sprites = null;
     }
 
     /**
