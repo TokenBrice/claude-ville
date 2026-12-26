@@ -53,7 +53,7 @@ import { captureCoastArtifact, restoreCoastArtifact, validCoastArtifact, coastAr
 // v3.5: the Archive bluff, spring, court and stone crossing.
 // v3.6: the raised headlands, tidal stonework and seasonal coastal gardens.
 // v3.7: Harbor-only planar ownership, spring pools and seasonal stonework.
-export const TERRAIN_BAKE_ALGORITHM_VERSION = 'visual-terrain-v3.7';
+export const TERRAIN_BAKE_ALGORITHM_VERSION = 'visual-terrain-v3.8';
 const TERRAIN_ARTIFACT_DB = 'claudeville-terrain-artifacts';
 // The ceiling of one entry, and (schema 3) of all stored entries together:
 // at most ENTRY_LIMIT entries whose bytes sum to TERRAIN_ARTIFACT_AGGREGATE_BYTES.

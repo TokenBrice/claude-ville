@@ -409,14 +409,39 @@ export function civicVaultMask(image) {
 // flat shadow out of the shared image and let the coast paint the return.
 function openVault(canvas, ctx) {
     if (!ctx.getImageData) return;
-    const image = ctx.getImageData(114, 110, 85, 54);
+    const w = 85, h = 54;
+    const image = ctx.getImageData(114, 110, w, h);
     const data = image.data;
+    // The same ink outlines individual stones. Only the largest connected
+    // patch is the underside of the arch.
+    const ink = new Uint8Array(w * h);
+    for (let i = 0; i < ink.length; i++) {
+        const o = i * 4;
+        if (data[o] === 25 && data[o + 1] === 23 && data[o + 2] === 34 && data[o + 3]) ink[i] = 1;
+    }
+    let vault = [];
+    for (let i = 0; i < ink.length; i++) {
+        if (!ink[i]) continue;
+        const patch = [i];
+        ink[i] = 0;
+        const visit = n => {
+            if (!ink[n]) return;
+            ink[n] = 0;
+            patch.push(n);
+        };
+        for (let k = 0; k < patch.length; k++) {
+            const at = patch[k];
+            if (at % w) visit(at - 1);
+            if (at % w < w - 1) visit(at + 1);
+            visit(at - w);
+            visit(at + w);
+        }
+        if (patch.length > vault.length) vault = patch;
+    }
     const mask = new Uint8Array(canvas.width * canvas.height);
-    for (let y = 0; y < 54; y++) for (let x = 0; x < 85; x++) {
-        const i = (y * 85 + x) * 4;
-        if (data[i] !== 25 || data[i + 1] !== 23 || data[i + 2] !== 34 || !data[i + 3]) continue;
-        mask[(y + 110) * canvas.width + x + 114] = 1;
-        data[i + 3] = 0;
+    for (const at of vault) {
+        mask[(Math.floor(at / w) + 110) * canvas.width + at % w + 114] = 1;
+        data[at * 4 + 3] = 0;
     }
     vaultMasks.set(canvas, mask);
     ctx.putImageData(image, 114, 110);
@@ -537,13 +562,9 @@ function crossing(p, season, bucket) {
     hangingGarden(p, 202, 78, 7, 18, season, bucket);
 }
 
-export function civicSpanImage(source, season = 'summer', bucket = season === 'winter' || season === true ? 2 : 0) {
+export function civicSpanImage(source, season = 'summer', bucket = season === 'winter' ? 2 : 0) {
     if (!source || source.width !== 256 || source.height !== 208 || typeof document === 'undefined') return source;
     const entry = spanCache.get(source);
-    // The depth-sliced parapet still supplies a winter flag. Reuse the
-    // season selected by the full span when it shares the same source.
-    if (season === true) season = 'winter';
-    if (season === false) season = entry && entry.season !== 'winter' ? entry.season : 'summer';
     if (entry?.season === season && entry.bucket === bucket) return entry.canvas;
     const canvas = document.createElement('canvas');
     canvas.width = source.width;

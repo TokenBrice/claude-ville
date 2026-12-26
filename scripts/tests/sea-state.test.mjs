@@ -79,16 +79,31 @@ test('the two GPU paths share the packet, chop and low-sun math', () => {
     for (const fn of ['swellRun', 'chopPhase', 'goldRoad']) {
         assert.deepEqual(body(SEA_SWELL_GLSL, fn), body(WATER_WGSL, fn), fn);
     }
-    assertShaderUses(SEA_SWELL_GLSL, 'swellHeight(along, floor(s)) * swellRun(p, along, floor(s))');
-    assertShaderUses(SEA_SWELL_GLSL, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c))');
-    assertShaderUses(WATER_WGSL, 'let wave = floor(s + 0.5)');
-    assertShaderUses(WATER_WGSL, 'swellHeight(along, wave) * swellRun(p, along, wave)');
-    assertShaderUses(WATER_WGSL, 'let chop = floor(c + 0.5)');
-    assertShaderUses(WATER_WGSL, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, chop)');
     for (const src of [SEA_SWELL_GLSL, WATER_WGSL]) {
         assertShaderUses(src, 'dx >= halfLen || swellRun(p, along, floor(s)) < 0.5');
         assertShaderUses(src, 'glint.z > 1.5 || goldRoad(p) > 0.5');
     }
+});
+
+test('wave and chop envelopes use the same crest for height, noise and packet gaps', () => {
+    const canvas = read('CanvasWaterState.js');
+    assertShaderUses(canvas, 'const wave = Math.floor(s + 0.5)');
+    assertShaderUses(canvas, 'swellHeight(height, packet, along, wave) * swellRun(x, y, along, wave)');
+    assertShaderUses(canvas, 'seaNoise(along / 82, wave + 5)');
+    assertShaderUses(canvas, 'Math.floor(c + 0.5) * 5.1');
+    assertShaderUses(canvas, 'swellRun(x, y, along * 1.4, Math.floor(c + 0.5))');
+    function assertNearestCrest(src) {
+        assertShaderUses(src, 'wave = floor(s + 0.5)');
+        assertShaderUses(src, 'swellHeight(along, wave) * swellRun(p, along, wave)');
+        assertShaderUses(src, 'along / 82.0, wave + 5.0');
+        assertShaderUses(src, 'chop = floor(c + 0.5)');
+        assertShaderUses(src, 'chop * 5.1');
+        assertShaderUses(src, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, chop)');
+    }
+    assertNearestCrest(WATER_WGSL);
+    // Until the WebGL2 update lands, its body still uses the preceding crest.
+    assertShaderUses(SEA_SWELL_GLSL, 'swellHeight(along, floor(s)) * swellRun(p, along, floor(s))');
+    assertShaderUses(SEA_SWELL_GLSL, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c))');
 });
 
 test('SEA-3: the knot wind sets calm, breeze, fresh and storm, with hysteresis', () => {

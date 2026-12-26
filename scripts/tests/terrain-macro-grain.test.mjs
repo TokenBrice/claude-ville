@@ -561,7 +561,7 @@ test('civic frontages ease joints, glints and turf grain locally, preserving the
 });
 
 test('TerrainArtifactStore: cached terrain predating the civic frontages expires', () => {
-    assert.equal(TERRAIN_BAKE_ALGORITHM_VERSION, 'visual-terrain-v3.7');
+    assert.equal(TERRAIN_BAKE_ALGORITHM_VERSION, 'visual-terrain-v3.8');
 });
 
 // v0.76 B4 — the ashlar plate inside the coast bake's dressed quay faces.

@@ -2521,6 +2521,34 @@ function* paintCoast(ctx, coast, field, renderer, staged) {
     ctx.drawImage(coast.layer, coast.x, coast.y);
 }
 
+// The transparent overlay cannot multiply against the retained terrain.
+// Scan the ribbon at pixel centres, preserving the bed's alpha and roles.
+export function multiplyCoastRibbon(coast, points, rgb, alpha) {
+    const { image: { data }, w, h } = coast.baked;
+    const scale = rgb.map(c => 1 - alpha + alpha * c / 255);
+    const top = Math.max(coast.y, Math.floor(Math.min(...points.map(p => p.y))));
+    const bottom = Math.min(coast.y + h, Math.ceil(Math.max(...points.map(p => p.y))));
+    for (let y = top; y < bottom; y++) {
+        const cuts = [];
+        let a = points.at(-1);
+        for (const b of points) {
+            if ((a.y > y + 0.5) !== (b.y > y + 0.5)) {
+                const x = a.x + (b.x - a.x) * (y + 0.5 - a.y) / (b.y - a.y);
+                cuts.push(Math.ceil(x - 0.5));
+            }
+            a = b;
+        }
+        cuts.sort((a, b) => a - b);
+        for (let i = 0; i < cuts.length; i += 2) {
+            const end = Math.min(coast.x + w, cuts[i + 1]);
+            for (let x = Math.max(coast.x, cuts[i]); x < end; x++) {
+                const o = ((y - coast.y) * w + x - coast.x) * 4;
+                for (let c = 0; c < 3; c++) data[o + c] *= scale[c];
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Contact reflections flip about the first exposed water row in each column.
 // Terrain geometry, cutout sprites and light ribbons share that foot.
@@ -3063,7 +3091,7 @@ function* reflectionSources(renderer, field) {
     for (const sprite of renderer.treePropSprites || []) {
         yield;
         if (!near(sprite.x, sprite.y)) continue;
-        const frame = foliage?._frame?.(sprite.tree, 0);
+        const frame = foliage?._frame?.(sprite.tree, 0, false, true);
         const pixels = imagePixels(frame?.canvas, cache);
         if (!pixels) continue;
         const baseY = Math.round(sprite.y);
@@ -3320,6 +3348,8 @@ function* staticReflections(ctx, renderer, banded) {
     // the water under it, pre-clustered so 1px plank/stone ink never smears.
     const dockShape = { reach: MIRROR_REACH_MIN, squash: 1, tall: 0 };
     const writeNow = (x, y, at, hit, course, d, wet, keep) => {
+        // walk has already skipped any gap or intervening cover.
+        if (d === 0) recordFoot(coast, x, y);
         if (keep) write(x, y, at, hit[0], hit[1], course, 0.85, wet < MIRROR_REACH_MIN * MIRROR_NEAR_SHARE ? MIRROR_STOP_DROP.near : MIRROR_STOP_DROP.far);
     };
     for (let i = 0; i < w; i++) {
@@ -3910,7 +3940,7 @@ function* captureTideCourse(ctx, renderer, staged) {
 }
 
 function reflectionSourcesKey(renderer) {
-    const trees = renderer.treePropSprites?.length && renderer.foliageRenderer?._frame?.(renderer.treePropSprites[0].tree, 0) ? 1 : 0;
+    const trees = renderer.treePropSprites?.length && renderer.foliageRenderer?._frame?.(renderer.treePropSprites[0].tree, 0, false, true) ? 1 : 0;
     let buildings = 0;
     let glows = 0;
     let lamps = 0;

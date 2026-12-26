@@ -14,7 +14,7 @@ import { SpriteRenderer } from './SpriteRenderer.js';
 import { WALL_BRAZIER, WALL_IVY_SPRITE, WALL_SPEC, WALL_STAIR, drawWallLantern, paintWallRun, wallRunLayout } from './VillageWall.js';
 import { phenologyForAtmosphere } from './SeasonalAmbience.js';
 import { TERRAIN_HAZE_COURSES, drawRaisedCoast, groundWeatherWanted } from './GroundBake.js';
-import { terrainSubstrateRevision } from './CoastBake.js';
+import { multiplyCoastRibbon, terrainSubstrateRevision } from './CoastBake.js';
 import { frostQuarterOf, frostRisingOf, snowBucketOf } from './GroundState.js';
 import {
     TerrainArtifactStore, terrainArtifactConfiguration, terrainArtifactInputsSettled, terrainArtifactKey, terrainContentHash, winterPreviewMatches,
@@ -2693,14 +2693,18 @@ export const terrainSceneBuild = {
     // Baked with the span; no motion.
     _drawBridgeUnderDeckWaterShadow(ctx, span) {
         if (span.underDeckShadow === false) return;
+        const left = this._bridgeSidePoints(span, -span.halfWidth - 2, 0, 20, 10);
+        const right = this._bridgeSidePoints(span, span.halfWidth + 2, 0, 20, 10);
+        const rgb = [52, 74, 86], alpha = 0.42;
+        const coast = this._coastBake?.coast;
+        if (coast?.baked?.overlay) {
+            multiplyCoastRibbon(coast, left.concat(right.reverse()), rgb, alpha);
+            return;
+        }
         ctx.save();
         ctx.globalCompositeOperation = 'multiply';
-        this._traceBridgeRibbon(
-            ctx,
-            this._bridgeSidePoints(span, -span.halfWidth - 2, 0, 20, 10),
-            this._bridgeSidePoints(span, span.halfWidth + 2, 0, 20, 10)
-        );
-        ctx.fillStyle = 'rgba(52, 74, 86, 0.42)';
+        this._traceBridgeRibbon(ctx, left, right);
+        ctx.fillStyle = `rgba(${rgb.join(', ')}, ${alpha})`;
         ctx.fill();
         ctx.restore();
     },
