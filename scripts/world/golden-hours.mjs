@@ -219,7 +219,12 @@ async function measureScene(page, renderer, scene, framesDir, hour) {
   const attempts = SETTLE_FRAMES ? MAX_CAPTURES * 3 : MAX_CAPTURES;
   for (let attempt = 0; attempt < attempts; attempt++) {
     await page.waitForTimeout(SETTLE_MS);
-    const restaging = SETTLE_FRAMES && await page.evaluate(() => Boolean(window.__claudeVilleApp.renderer._terrainRestage));
+    const restaging = SETTLE_FRAMES && await page.evaluate(async () => {
+      const r = window.__claudeVilleApp.renderer;
+      if (r._terrainRestage) return true;
+      const { shadeFieldPending } = await import('/src/presentation/character-mode/ShadeField.js');
+      return shadeFieldPending(r);
+    });
     const frame = await captureFrame(page, renderer);
     const metrics = frameMetrics(frame, ISLAND_REGION);
     const frameSettled = !SETTLE_FRAMES || (!restaging && sameBytes(previousFrame, frame));
@@ -320,6 +325,10 @@ async function main() {
       writeFileSync(CURVE_PATH, `${JSON.stringify(curve, null, 2)}\n`);
       console.log(`\nwrote ${path.relative(process.cwd(), CURVE_PATH)}`);
     }
+  } else if (Object.keys(LOOK_OVERRIDES).length > 0) {
+    // Look overrides purposefully diverge from the committed default curve;
+    // still enforce frame settling and zero page errors.
+    failures = [...unsettled];
   } else {
     const curve = JSON.parse(readFileSync(CURVE_PATH, 'utf8'));
     failures = [...unsettled, ...checkGoldenRun(run, curve, { scenes })];
