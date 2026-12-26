@@ -346,11 +346,13 @@ export class BgmDirector extends SignalRoute {
         return details;
     }
 
-    // The release cue is caption-only. The band takes the next free bar.
-    _beforeOutcome(outcome) {
-        if (outcome.kind === 'release' && this._ownsSignals() && this._cuesEnabled) {
+    // The caption and its fanfare share the governor's admission decision.
+    _playOutcomeCue(kind, details) {
+        const admitted = super._playOutcomeCue(kind, details);
+        if (admitted && kind === 'release' && this._ownsSignals() && this._cuesEnabled) {
             this.player?.playOccasion('release', { reason: 'release', at: this.engine.now() });
         }
+        return admitted;
     }
 
     _cueDefaults() {

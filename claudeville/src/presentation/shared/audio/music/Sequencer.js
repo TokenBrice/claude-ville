@@ -866,9 +866,8 @@ export class Sequencer extends BaseLayer {
     // Truncates `seg` at the first bar at or after `atLeast` (audio time)
     // that is not yet committed; returns that bar.
     _cut(seg, atLeast) {
-        const bar = Math.max(seg.bar === seg.openBar ? seg.openBar : seg.bar,
-            Math.ceil((Math.max(atLeast, this._committedTo) - seg.t0) / seg.barSec - EPS));
-        const cutBar = Math.min(seg.toBar, Math.max(seg.fromBar, bar));
+        let cutBar = Math.max(seg.bar, seg.fromBar, Math.floor((atLeast - seg.t0) / seg.barSec));
+        if (seg.t0 + cutBar * seg.barSec < atLeast) cutBar++;
         const cutBeat = cutBar * seg.bpb;
         if (seg.openBar >= 0 && cutBar < seg.chunkEnd) {
             seg.events = seg.events.slice(0, seg.index).concat(seg.events.slice(seg.index).filter(ev => ev.beat < cutBeat - EPS));
@@ -884,6 +883,11 @@ export class Sequencer extends BaseLayer {
         const seg = this._seg;
         const piece = seg?.piece ?? PIECES.find(p => p.name === this._visit?.piece);
         if (!piece || (!seg && this._nextAt == null)) return { ok: false, why: 'between' };
+        const earliest = Math.max(Number(at) || 0, this.engine.now(), this._committedTo);
+        // Later visits have no fixed grid yet. Reject before changing the
+        // current segment or queue if no known boundary can meet the request.
+        const latest = seg ? seg.t0 + seg.toBar * seg.barSec : this._nextAt;
+        if (earliest > latest) return { ok: false, why: 'beyondSegment' };
         const written = RELEASE_FANFARE[piece.family];
         const tonality = musicKey(piece.key);
         const shift = pcOf(tonality.tonicPc - A4_PC + 6) - 6;
@@ -896,7 +900,6 @@ export class Sequencer extends BaseLayer {
         };
         const beatSec = 60 / cell.bpm;
         const fanfareSec = cell.chords.length * cell.beatsPerBar * beatSec;
-        const earliest = Math.max(Number(at) || 0, this.engine.now(), this._committedTo);
         let startsAt = this._nextAt;
         if (seg) {
             const originalTo = seg.toBar;

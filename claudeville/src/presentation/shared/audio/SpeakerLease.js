@@ -1,4 +1,4 @@
-// One same-origin speaker across World, Dashboard and strip windows. A
+// One same-origin speaker across live windows, another for simulations. A
 // focused window can take over immediately. When all pages go away the last
 // speaker stays responsible for bells, even under minute-long timer clamps.
 import { storageGet, storageSet } from '../SafeStorage.js';
@@ -8,14 +8,15 @@ const ACTIVE_MS = 6000;
 const AWAY_MS = 90000;
 
 export class SpeakerLease {
-    constructor(storage) {
+    constructor(storage, { simulation = false } = {}) {
         this.storage = storage;
+        this.key = simulation ? SPEAKER_KEY + '.simulation' : SPEAKER_KEY;
         this.id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
     }
 
     _read() {
         try {
-            const lease = JSON.parse(storageGet(this.storage, SPEAKER_KEY));
+            const lease = JSON.parse(storageGet(this.storage, this.key));
             return lease?.id && lease.until > Date.now() ? lease : null;
         } catch {
             return null;
@@ -38,11 +39,11 @@ export class SpeakerLease {
             return false;
         }
         const lease = { id: this.id, rank, until: Date.now() + ttl };
-        if (!storageSet(this.storage, SPEAKER_KEY, JSON.stringify(lease))) return true;
+        if (!storageSet(this.storage, this.key, JSON.stringify(lease))) return true;
         return this.owns();
     }
 
     release() {
-        if (this._read()?.id === this.id) storageSet(this.storage, SPEAKER_KEY, '');
+        if (this._read()?.id === this.id) storageSet(this.storage, this.key, '');
     }
 }

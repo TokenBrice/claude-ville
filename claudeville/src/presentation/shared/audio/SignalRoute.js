@@ -238,7 +238,6 @@ export class SignalRoute {
 
     _playOutcome(outcome) {
         const agentId = outcome.agentId ?? null;
-        this._beforeOutcome?.(outcome);
         return this._playOutcomeCue(outcome.kind, {
             agentId,
             label: agentId != null ? this._agentLabel(null, agentId) : null,

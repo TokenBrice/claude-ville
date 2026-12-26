@@ -386,6 +386,27 @@ test('releases survive a breath and a pickup, and the resting duet has no counte
     }
 });
 
+test('a release beyond the known breath, pickup or pass leaves the schedule untouched', () => {
+    const { seq, marks } = startSequencer('townBand', { piece: 'maypole' });
+    for (const stage of ['breath', 'pickup', 'pass']) {
+        const seg = seq._seg;
+        assert.equal(seg?.kind ?? 'breath', stage);
+        const boundary = seg ? seg.t0 + seg.toBar * seg.barSec : seq._nextAt;
+        const queue = [...seq._queue];
+        assert.equal(seq.playOccasion('release', { at: boundary + 0.01 }).ok, false);
+        assert.deepEqual(seq._queue, queue);
+        assert.ok(!marks.some(mark => mark.kind === 'stinger'));
+        if (stage === 'pass') {
+            const at = seg.t0 + seg.barSec + 1e-8;
+            const release = seq.playOccasion('release', { at });
+            assert.ok(release.ok && release.startsAt >= at, 'even a request just past a bar waits');
+        } else {
+            seq.schedule(seq._committedTo, boundary + 0.01);
+        }
+    }
+    seq.stop();
+});
+
 test('unbaked kit strikes emit no percussion marks and a vacated bow lane stops', () => {
     const { seq, ctx, marks } = startSequencer('townBand', { piece: 'saltwindJig', band: 3 });
     seq.setWorkshopDensity({ forge: 1 });

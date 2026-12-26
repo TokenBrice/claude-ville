@@ -3,6 +3,8 @@ import test from 'node:test';
 import { OUTCOME_AGGREGATE_MS } from '../../claudeville/src/application/OutcomeSignals.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { BgmDirector } from '../../claudeville/src/presentation/shared/audio/BgmDirector.js';
+import { CueGovernor } from '../../claudeville/src/presentation/shared/audio/CueGovernor.js';
+import { CueKit } from '../../claudeville/src/presentation/shared/audio/cues/CueKit.js';
 import { SignalDirector } from '../../claudeville/src/presentation/shared/audio/SignalDirector.js';
 import { SignalRoute } from '../../claudeville/src/presentation/shared/audio/SignalRoute.js';
 
@@ -175,8 +177,12 @@ test('a paused Town band leaves attention and its cooldown to the hidden wake', 
 
 test('a disconnected band rests, clears waiting and percussion, and schedules releases without a peal delay', t => {
     const a = { id: 'one', status: 'working', building: 'forge', lastSessionActivity: Date.now() };
+    const engine = { now: () => 4, setAttention() {} };
+    const governor = new CueGovernor();
+    t.after(() => governor.destroy());
     const bgm = new BgmDirector({
-        engine: { now: () => 4, setAttention() {} },
+        engine,
+        cues: { governor, kit: new CueKit(engine, governor) },
         world: { agents: new Map([[a.id, a]]) },
         linkOk: () => false,
     });
@@ -189,7 +195,8 @@ test('a disconnected band rests, clears waiting and percussion, and schedules re
         playOccasion: (kind, options) => events.push([kind, options.at]),
     };
     bgm._applyWorkingSection();
-    bgm._beforeOutcome({ kind: 'release' });
+    assert.equal(bgm._playOutcome({ kind: 'release' }), true);
+    assert.equal(bgm._playOutcome({ kind: 'release' }), false, 'a second release on cooldown gets no fanfare');
     assert.deepEqual(events, [0, false, {}, ['release', 4]]);
     assert.equal(bgm.countsSnapshot().working, 0);
 });

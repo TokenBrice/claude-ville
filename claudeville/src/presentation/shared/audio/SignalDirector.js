@@ -88,6 +88,7 @@ function spatialFields(payload) {
 export class SignalDirector extends SignalRoute {
     constructor(options) {
         super(options);
+        this._deferUrgent = options?.deferUrgent;
         this.running = false;
         this.paused = false;
         this._interval = null;
@@ -203,6 +204,12 @@ export class SignalDirector extends SignalRoute {
 
     setHiddenSummonsHandler(handler) {
         this._hiddenSummonsHandler = typeof handler === 'function' ? handler : null;
+    }
+
+    cue(kind, extra = {}) {
+        if (this._cuesEnabled && !extra.announceOnly && URGENT_SOUNDING.has(kind)
+            && this._deferUrgent?.(kind, extra)) return true;
+        return super.cue(kind, extra);
     }
 
     /**
