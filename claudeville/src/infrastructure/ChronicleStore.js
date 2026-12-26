@@ -457,6 +457,20 @@ export class ChronicleStore {
         return record;
     }
 
+    // Enrich a recorded commit in place without resurrecting a cleared row.
+    async updateCommitIdentity(id, { gitRepo, sha, gitToolKey }) {
+        await this.open();
+        const tx = this.db.transaction('events', 'readwrite');
+        const done = txDone(tx);
+        const events = tx.objectStore('events');
+        const row = events.get(id);
+        row.onsuccess = () => {
+            if (row.result?.kind !== 'commit') return;
+            events.put({ ...row.result, gitRepo, sha, gitToolKey });
+        };
+        await done;
+    }
+
     async bulkPut(storeName, records = []) {
         if (!records.length) return 0;
         await this.open();
@@ -738,8 +752,15 @@ export class ChronicleStore {
                 projects: out,
                 recentCommitIds: [...(this._recentCommitIds || [])],
             });
+        } catch (error) {
+            // Discard the uncommitted counters and let the next poll retry.
+            this._lifetimeCounts = null;
+            this._recentCommitIds = null;
+            throw error;
+        }
+        try {
             this.channel?.postMessage?.({ type: 'lifetime-counts-updated' });
-        } catch { /* persist is best-effort */ }
+        } catch { /* the counts are already durable */ }
     }
 
     async recordCommit(projectId, now = nowMs()) {

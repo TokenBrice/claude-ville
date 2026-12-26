@@ -672,11 +672,20 @@ export class ChronicleMonuments {
             this._seenCommitIds = new Set([...this._seenCommitIds].slice(-MAX_COMMIT_SEEN));
         }
         if (typeof this.chronicleStore.recordCommitEvents === 'function' && fresh.length) {
-            const results = await this.chronicleStore.recordCommitEvents(fresh.map(event => ({
+            const batch = fresh.map(event => ({
                 projectId: event.project,
                 commitId: commitIdentity(event),
                 observedAt: commitTimestamp(event, now),
-            })));
+            }));
+            let results;
+            try {
+                results = await this.chronicleStore.recordCommitEvents(batch);
+            } catch (error) {
+                // IDs reserve in-flight observations against overlapping polls.
+                // A failed read or atomic write must release the whole batch.
+                for (const { commitId } of batch) this._seenCommitIds.delete(commitId);
+                throw error;
+            }
             if (this._disposed || generation !== this._lifecycleGeneration) return;
             for (let index = 0; index < fresh.length; index++) {
                 const result = results[index];
@@ -689,17 +698,22 @@ export class ChronicleMonuments {
 
         for (const event of fresh) {
             if (this._disposed || generation !== this._lifecycleGeneration) return;
+            const id = commitIdentity(event);
+            let result;
             try {
                 const store = this.chronicleStore;
                 if (!store) return;
-                const result = typeof store.recordCommitEvent === 'function'
-                    ? await store.recordCommitEvent(event.project, commitIdentity(event), commitTimestamp(event, now))
+                result = typeof store.recordCommitEvent === 'function'
+                    ? await store.recordCommitEvent(event.project, id, commitTimestamp(event, now))
                     : { count: await store.recordCommit(event.project, now), recorded: true };
-                if (this._disposed || generation !== this._lifecycleGeneration) return;
-                if (!result.recorded) continue;
-                const tier = this.rules?.classifyMilestone?.(result.count) ?? null;
-                if (tier) this._spawnMilestone(tier, event, result.count, now);
-            } catch { /* lifetime persistence is best-effort */ }
+            } catch {
+                this._seenCommitIds.delete(id);
+                continue;
+            }
+            if (this._disposed || generation !== this._lifecycleGeneration) return;
+            if (!result.recorded) continue;
+            const tier = this.rules?.classifyMilestone?.(result.count) ?? null;
+            if (tier) this._spawnMilestone(tier, event, result.count, now);
         }
     }
 

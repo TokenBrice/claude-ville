@@ -132,7 +132,7 @@ export async function loadAuthoredScenario(input) {
 }
 
 export default class AgentSimulator {
-    constructor({ world, agentManager = null, eventBus = null, scenario = null, recordedDay = null, timelapse = false } = {}) {
+    constructor({ world, agentManager = null, eventBus = null, scenario = null, recordedDay = null, timelapse = false, onRewind = null } = {}) {
         if (!world || typeof world.addAgent !== 'function') {
             throw new Error('AgentSimulator requires a World with addAgent()');
         }
@@ -140,6 +140,8 @@ export default class AgentSimulator {
         this.agentManager = agentManager;
         this.eventBus = eventBus;
         this.recorded = Boolean(recordedDay);
+        this.onRewind = onRewind;
+        this._rewindPending = false;
         this.replayClock = timelapse || recordedDay ? new ReplayClock(recordedDay) : null;
         this.pendingGit = [];
         this._scenarioInput = recordedDay ? recordedDay.scenario : scenario;
@@ -171,6 +173,12 @@ export default class AgentSimulator {
             throw new Error('AgentSimulator.start() requires a materialized scenario');
         }
         const scenario = this.recorded ? source : clonePlain(source);
+        // Both a backward scrub in App and a negative delta restart the day.
+        // Reset the renderer's consumed Harbor history before seeding any steps.
+        if (this._rewindPending) {
+            this.onRewind?.();
+            this._rewindPending = false;
+        }
         this._active = true;
         this._scenario = scenario;
         const configuredTimeBase = Number(scenario.timeBase);
@@ -239,6 +247,7 @@ export default class AgentSimulator {
         if (this.recorded) {
             this._nextStep = 0;
             this.replayClock.reset();
+            this._rewindPending = true;
         }
         this._timeline = null;
         this._scenario = null;

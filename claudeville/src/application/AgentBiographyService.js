@@ -269,10 +269,13 @@ export class AgentBiographyService {
             if (records.length) await this.store.putBiographies(records);
             this._writeFailed = false;
         } catch (err) {
-            // The transaction is atomic; retry the entire snapshot. Mutations
-            // made while it was in flight already remain in the dirty set.
+            // Retry in mutation order so the cap evicts the oldest snapshot
+            // entries first, including when a key was touched again mid-write.
             this._writeFailed = true;
+            const newer = this._dirty;
+            this._dirty = new Set();
             for (const identityKey of keys) this._markDirty(identityKey);
+            for (const identityKey of newer) this._markDirty(identityKey);
             console.warn('[AgentBiographyService] flush failed:', err?.message || err);
         } finally {
             for (const identityKey of keys) this._flushingKeys.delete(identityKey);

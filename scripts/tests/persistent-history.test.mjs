@@ -946,3 +946,61 @@ test('channel notifications check lease ownership without acquiring an expired l
         await service.stop();
     }
 });
+
+test('a full biography retry queue keeps new and re-edited keys from the failed transaction', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const store = biographyStore();
+    const service = new AgentBiographyService({ store }).start();
+    service._scheduleFlush = () => {};
+    const mutate = key => service._mutate(key, bio => bio.addLifetimeTokens(1, Date.now()));
+    for (let i = 0; i < BIOGRAPHY_CACHE_LIMIT; i++) mutate('resident-' + i);
+    await service._drainMutations();
+
+    const save = store.putBiographies;
+    store.putBiographies = async () => {
+        mutate('newcomer');
+        await service._drainMutations();
+        mutate('resident-0');
+        await service._drainMutations();
+        throw new Error('transaction aborted');
+    };
+    await service.flush();
+    assert.equal(service._dirty.size, BIOGRAPHY_CACHE_LIMIT);
+    assert.deepEqual([...service._dirty].slice(-2), ['newcomer', 'resident-0']);
+    assert.ok(!service._dirty.has('resident-1'));
+    store.putBiographies = save;
+    await service.stop();
+    assert.equal(store.biographies.get('newcomer').lifetimeTokens, 1);
+    assert.equal(store.biographies.get('resident-0').lifetimeTokens, 2);
+});
+
+test('milestones retry failed lifetime reads and writes without double-counting the batch', async t => {
+    const { ChronicleMonuments } = await import('../../claudeville/src/presentation/character-mode/ChronicleMonuments.js');
+    let saved = { version: 2, projects: { app: { commits: 9 } } };
+    let reads = 0;
+    let writes = 0;
+    const store = Object.assign(Object.create(ChronicleStore.prototype), {
+        _lifetimeWriteTail: Promise.resolve(),
+        getMeta: async () => {
+            if (++reads === 1) throw new Error('read aborted');
+            return saved;
+        },
+        setMeta: async (_, value) => {
+            if (++writes === 1) throw new Error('write aborted');
+            saved = value;
+        },
+    });
+    const monuments = new ChronicleMonuments({ chronicleStore: store, eventTarget: null });
+    t.after(() => monuments.dispose());
+    const events = ['one', 'two'].map(id => ({ id, project: 'app', type: 'commit', ts: 100 }));
+    const poll = () => monuments._processCommitMilestones(events, 100);
+    await assert.rejects(poll(), /read aborted/);
+    assert.equal(writes, 0);
+    await assert.rejects(poll(), /write aborted/);
+    assert.equal(await store.getLifetimeCommitCount('app'), 9);
+    await Promise.all([poll(), poll()]);
+    await poll();
+    assert.equal(saved.projects.app.commits, 11);
+    assert.equal(writes, 2);
+    assert.equal(monuments.getDiagnostics().seenCommitIds, 2);
+});

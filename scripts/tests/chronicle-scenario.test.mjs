@@ -257,3 +257,39 @@ test('Retold loads the solar curve for the recorded local date via either inject
         assert.deepEqual(result.pins, expected.pins);
     }
 });
+
+test('recorded restarts clear consumed Harbor history before replay, including App stop/start seeks', t => {
+    const scenario = buildChronicleScenario(bounds, { samples: [], events: [
+        { ts: time(1), kind: 'commit', id: 'early', sha: 'abcd123', project: 'dock' },
+        { ts: time(3), kind: 'commit', id: 'late', sha: 'def4567', project: 'dock' },
+    ] });
+    let harbor = new HarborTraffic();
+    t.after(() => harbor.dispose());
+    const resets = [];
+    const sim = new AgentSimulator({
+        world: new World(), recordedDay: { ...bounds, scenario },
+        onRewind() {
+            resets.push([sim.replayClock.elapsed, sim.pendingGit.length, harbor.state.ships.size]);
+            harbor.dispose();
+            harbor = new HarborTraffic();
+        },
+    });
+    const minute = sim.replayClock.duration * 60_000 / (bounds.upper - bounds.lower);
+    const advance = minutes => {
+        sim.advanceReplay(minutes * minute, false);
+        if (sim.pendingGit.length) {
+            harbor.reconcile([{ gitEvents: sim.pendingGit.splice(0) }], Date.now(), { incremental: true });
+        }
+        return [...harbor.state.ships.values()].map(ship => ship.sha).sort();
+    };
+    sim.start();
+    assert.deepEqual(advance(4), ['abcd123', 'def4567']);
+    assert.deepEqual(advance(-2), ['abcd123']);
+    sim.stop();
+    sim.start();
+    assert.deepEqual(advance(0), []);
+    assert.equal(harbor.state.seenEventIds.size, 0);
+    assert.deepEqual(advance(4), ['abcd123', 'def4567']);
+    sim.stop();
+    assert.deepEqual(resets, [[0, 0, 2], [0, 0, 1]]);
+});
