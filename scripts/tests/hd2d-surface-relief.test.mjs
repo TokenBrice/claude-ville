@@ -509,7 +509,7 @@ test('DisplaySettings Surface Relief constants, storage round-trip, SettingsPane
         const emitted = [];
         const off = eventBus.on(SURFACE_RELIEF_EVENT, (payload) => emitted.push(payload));
         try {
-            publishDisplayStatus({ backend: 'webgl', hdrMode: 'subtle' });
+            publishDisplayStatus({ backend: 'webgl', hdrMode: 'subtle', surfaceDepthSupported: false });
             const panel = new SettingsPanel({
                 storage,
                 readSettings: () => ({ hdrHighlights: 'subtle', surfaceRelief: readSurfaceRelief(storage) }),
@@ -529,10 +529,21 @@ test('DisplaySettings Surface Relief constants, storage round-trip, SettingsPane
                 ['subtle', 'Subtle'],
                 ['rich', 'Rich'],
             ]);
-            // Disabled on WebGL2 with crisp WebGPU note.
-            assert.equal(select.getAttribute('aria-disabled'), 'true');
             const detail = select.closest('.settings-control').querySelector('.settings-control__detail');
-            assert.match(detail.textContent, /WebGPU/i);
+            assert.equal(select.getAttribute('aria-disabled'), null);
+            assert.match(detail.textContent, /WebGL2.*ground only/i);
+            select.value = 'off';
+            select.dispatch('change');
+            assert.equal(readSurfaceRelief(storage), 'off');
+            assert.deepEqual(emitted, [{ mode: 'off' }]);
+
+            publishDisplayStatus({ backend: 'canvas', hdrMode: 'subtle', surfaceDepthSupported: false });
+            assert.equal(select.getAttribute('aria-disabled'), 'true');
+            assert.match(detail.textContent, /off on Canvas/i);
+            select.value = 'rich';
+            select.dispatch('change');
+            assert.equal(readSurfaceRelief(storage), 'off');
+            assert.deepEqual(emitted, [{ mode: 'off' }]);
 
             // WebGPU with surfaceDepth disabled (e.g., mobile, ?frontier=0, reduced quality): disabled cleanly.
             publishDisplayStatus({ backend: 'webgpu', hdrMode: 'subtle', surfaceDepthSupported: false });
@@ -545,7 +556,7 @@ test('DisplaySettings Surface Relief constants, storage round-trip, SettingsPane
             select.value = 'rich';
             select.dispatch('change');
             assert.equal(readSurfaceRelief(storage), 'rich');
-            assert.deepEqual(emitted, [{ mode: 'rich' }]);
+            assert.deepEqual(emitted, [{ mode: 'off' }, { mode: 'rich' }]);
 
             panel.destroy();
         } finally {

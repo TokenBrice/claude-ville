@@ -103,8 +103,11 @@ const WEATHER_CHOICES = Object.freeze([
 ]);
 
 function surfaceReliefAvailability(status) {
+    if (status?.backend === 'webgl') {
+        return { disabled: false, detail: 'With Frontier enabled, WebGL2 applies relief to the ground only.' };
+    }
     if (status && status.backend !== 'webgpu') {
-        return { disabled: true, detail: 'Needs the WebGPU renderer. Surface relief stays off on WebGL2 and Canvas.' };
+        return { disabled: true, detail: 'Surface relief needs WebGL2 or WebGPU. It stays off on Canvas.' };
     }
     if (status && status.surfaceDepthSupported === false) {
         return { disabled: true, detail: 'Needs WebGPU Frontier surface depth (disabled on mobile, ?frontier=0, or reduced quality).' };
