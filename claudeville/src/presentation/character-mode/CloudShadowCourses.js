@@ -3,7 +3,8 @@
 
 import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import {
-    buildCloudShadowTile,
+    cloudNoiseIntAt,
+    CLOUD_INT_CONSTANTS,
     cloudCoveredShare,
     cumulusCount,
     CLOUD_FIELD_PERIOD,
@@ -11,19 +12,18 @@ import {
     CLOUD_TILE_SIZE,
     CLOUD_TILE_WORLD_SCALE,
 } from './gpu/GpuWorldPolicy.js';
+import { cloudThreshold, cloudTile } from './gpu/GpuFrameState.js';
 import { baseWindX, cloudCourseDrift, cloudDriftSpeed } from './Wind.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { lookStrength } from './LookStrengths.js';
 
-// SEA-1 (look `sea1` > 0) — the Canvas field on the ground plane, as the
-// shaders read it (GpuWorldPolicy CLOUD_PLANE): a world point reads the tile
-// at (x × sx, y × sy), so the course tile spans PERIOD / sx × PERIOD / sy
-// world px (3200 × 1280, whole 2-px texels) and the drift moves in plane
-// units. Off: sx = sy = 1, today's 1024 px square tile.
+// The sea field repeats after both octaves wrap. Its world bounds depend
+// on the plane scale, independently of the authored land stamps.
 export function cloudPlane() {
     const strength = Math.max(0, Math.min(1, Number(lookStrength('sea1')) || 0));
     const [sx, sy] = cloudPlaneScale(strength);
-    return { on: strength > 0, strength, sx, sy, width: Math.round(PERIOD / sx), height: Math.round(PERIOD / sy) };
+    const [width, height] = strength > 0 ? CLOUD_INT_CONSTANTS.planePeriod : [CLOUD_FIELD_PERIOD, CLOUD_FIELD_PERIOD];
+    return { on: strength > 0, strength, sx, sy, width, height };
 }
 
 // W6.3 — the lone fair-weather cumulus. On a fair sky (the field casts no
@@ -83,25 +83,7 @@ function loneCanvas(pose) {
 }
 
 const WORLD_PX_PER_TEXEL = 2;
-const PERIOD = CLOUD_TILE_SIZE * CLOUD_TILE_WORLD_SCALE;
-
-let _field = null;
-function field() {
-    if (_field) return _field;
-    const data = buildCloudShadowTile(CLOUD_TILE_SIZE);
-    const values = new Float32Array(CLOUD_TILE_SIZE * CLOUD_TILE_SIZE);
-    for (let index = 0; index < values.length; index++) values[index] = data[index * 4] / 255;
-    const sorted = Float32Array.from(values).sort();
-    _field = { values, sorted, data };
-    return _field;
-}
-
-function threshold(coveredShare) {
-    const { sorted } = field();
-    const share = Math.max(0, Math.min(1, coveredShare));
-    return sorted[Math.round((1 - share) * (sorted.length - 1))];
-}
-
+let _values = null;
 function sample(values, u, v) {
     const size = CLOUD_TILE_SIZE;
     const x = u - 0.5;
@@ -120,7 +102,7 @@ let _courseCanvas = null;
 let _courseKey = '';
 
 function stampCourse(x, y, count, lone, bx, by) {
-    const data = field().data;
+    const { data } = cloudTile();
     const u = fract(x / 3200) * CLOUD_TILE_SIZE, v = fract(y / 1280) * CLOUD_TILE_SIZE;
     const index = (cx, cy) => 4 * ((cy & 255) * 256 + (cx & 255));
     const id = data[index(Math.floor(u), Math.floor(v)) + 1];
@@ -181,89 +163,116 @@ function cloudLandClip(bake) {
     return path;
 }
 
-/** The course field's world offset (whole world px) at `timeMs`: the pattern
- * shift the courses draw with (frozen under reduced motion). */
+// Match the wrapped float32 plane drift uploaded by resolveAtmosphereCourses.
+function planeDrift(timeMs, weather, plane) {
+    const drift = cloudCourseDrift(timeMs, weather);
+    const wrap = v => Math.fround(((v % CLOUD_FIELD_PERIOD) + CLOUD_FIELD_PERIOD) % CLOUD_FIELD_PERIOD);
+    return { x: wrap(-drift.x * plane.sx), y: wrap(-drift.y * plane.sy) };
+}
+
+/** Whole world-pixel offset for callers translating a pre-baked pattern. */
 export function cloudCourseOffset(timeMs, weather, reducedMotion = false) {
     const plane = cloudPlane();
-    const { x, y } = planeDriftOffset(reducedMotion ? null : (Number(timeMs) || 0), weather, plane);
-    return { x: Math.round(x) % plane.width, y: Math.round(y) % plane.height };
+    const drift = planeDrift(reducedMotion ? null : (Number(timeMs) || 0), weather, plane);
+    return { x: Math.round(drift.x / plane.sx) % plane.width, y: Math.round(drift.y / plane.sy) % plane.height };
 }
 
-// The drift as a world offset into the plane tile (unrounded): wrapped in
-// plane units on PERIOD, as the shaders' u_cloud.xy, then back to world px.
-function planeDriftOffset(timeMs, weather, plane) {
-    const drift = cloudCourseDrift(timeMs, weather);
-    if (!plane.on) {
-        return { x: ((-drift.x % PERIOD) + PERIOD) % PERIOD, y: ((-drift.y % PERIOD) + PERIOD) % PERIOD };
-    }
-    return {
-        x: (((-drift.x * plane.sx) % PERIOD) + PERIOD) % PERIOD / plane.sx,
-        y: (((-drift.y * plane.sy) % PERIOD) + PERIOD) % PERIOD / plane.sy,
-    };
-}
-
-/** The cloud tile at tile-texel coords (u, v), bilinear with wrap: the
- * resident LINEAR sampler on `u_cloudTile` (3.4's paw ruffle reads it). */
+/** The paw ruffle reads the single LINEAR texture, independently of sea shade. */
 export function cloudTileSample(u, v) {
-    return sample(field().values, u, v);
+    if (!_values) {
+        const { data } = cloudTile();
+        _values = new Float32Array(CLOUD_TILE_SIZE * CLOUD_TILE_SIZE);
+        for (let i = 0; i < _values.length; i++) _values[i] = data[i * 4] / 255;
+    }
+    return sample(_values, u, v);
+}
+
+const CLOUD_MAX = 255 * 65536;
+
+// A bilinear step travels at most 1/4 texel along one axis. The second
+// octave is slower and dimmer, and max() preserves the larger slope bound.
+// Include the wrap edges and one byte of slack for fixed-point rounding.
+let _maxStep = 0;
+function maxCloudStep(data) {
+    if (_maxStep) return _maxStep;
+    let delta = 0;
+    for (let y = 0; y < CLOUD_TILE_SIZE; y++) for (let x = 0; x < CLOUD_TILE_SIZE; x++) {
+        const n = data[4 * (y * CLOUD_TILE_SIZE + x)];
+        const right = data[4 * (y * CLOUD_TILE_SIZE + (x + 1) % CLOUD_TILE_SIZE)];
+        const down = data[4 * (((y + 1) % CLOUD_TILE_SIZE) * CLOUD_TILE_SIZE + x)];
+        delta = Math.max(delta, Math.abs(n - right), Math.abs(n - down));
+    }
+    _maxStep = (delta + 1) / (255 * CLOUD_TILE_WORLD_SCALE);
+    return _maxStep;
+}
+
+// The sea branch of cloudSeamField. Bayer order stays anchored to the
+// world cell even as the noise drifts through a fractional plane offset.
+function seaSeamAt(data, x, y, dx, dy, n, rim, core) {
+    if (Math.min(Math.abs(n - rim), Math.abs(n - core), n) > 0.03) return n;
+    const n0 = Math.floor(Math.fround(Math.fround(n * CLOUD_MAX) + 0.5));
+    const slope = Math.max(Math.abs(cloudNoiseIntAt(data, x + 1, y, dx, dy, true) - n0),
+        Math.abs(cloudNoiseIntAt(data, x, y + 1, dx, dy, true) - n0));
+    const order = BAYER4[(y & 3) * 4 + (x & 3)] - 8;
+    return Math.fround((n0 + Math.trunc(order * slope / 8)) / CLOUD_MAX);
 }
 
 let _sunlit = null;
 /**
- * 3.4 — the sea's sunlit course on Canvas: the field's clearest share (0.8 of
- * the covered share, the resident `u_seaSunlit` rule) as a world-locked tile
- * of PERIOD world px, one world texel per mask texel, its edge solid with the
- * courses' 1-2 texel ordered seam. `mask` is 1 where the sea takes one stop
- * lighter; `canvas` the same as an alpha mask. Offset it by
- * `cloudCourseOffset`, as the courses are.
+ * Sample a visible world rect at one pixel per cell. A full plane period
+ * would allocate 80 million cells. The offset places this bounded mask in
+ * world space for both the Canvas pattern and CPU water marks. Pass a null
+ * clock to hold drift. Without a rect, return a static origin patch for
+ * callers that translate the pattern themselves.
  */
-// SEA-1 (plane on) — the mask is instead every texel outside the shade (the
-// field under the rim's threshold; all of it with no courses), on the plane
-// tile (`width` × `height`), and the sea there lifts by the lift's stops.
-export function cloudSunlitTile(covered) {
+export function cloudSunlitTile(covered, rect = null, timeMs = null, weather = null) {
     const plane = cloudPlane();
-    const share = Math.round(Math.max(0, Math.min(1, covered)) * 40);
-    const key = plane.on ? `plane:${share}:${plane.width}x${plane.height}` : share;
-    if (_sunlit?.key === key) return _sunlit;
-    // Uniform sun needs no noise samples, mask scan or drifting texture.
+    const share = Math.max(0, Math.min(1, covered));
     const canvas = _sunlit?.canvas || document.createElement('canvas');
-    if (plane.on && share === 0) {
+    if (!share) {
+        const key = plane.on ? 'clear' : 'off';
+        if (_sunlit?.key === key) return _sunlit;
         canvas.width = canvas.height = 1;
-        canvas.getContext('2d').fillRect(0, 0, 1, 1);
-        _sunlit = { key, mask: Uint8Array.of(1), canvas, size: 1, width: 1, height: 1, texel: WORLD_PX_PER_TEXEL };
+        if (plane.on) canvas.getContext('2d').fillRect(0, 0, 1, 1);
+        _sunlit = { key, mask: Uint8Array.of(Number(plane.on)), canvas, size: 1, width: 1, height: 1, texel: 1, offset: { x: 0, y: 0 } };
         return _sunlit;
     }
-    const { values } = field();
-    const t = threshold(plane.on ? share / 40 : 1 - (share / 40) * 0.8);
-    // On the plane the mask holds whole 2-px texels (the course tile's grid),
-    // so its 3200 × 1280 world px stay a 1600 × 640 mask.
-    const texel = plane.on ? WORLD_PX_PER_TEXEL : 1;
-    const width = plane.width / texel;
-    const height = plane.height / texel;
+    const span = CLOUD_TILE_SIZE * CLOUD_TILE_WORLD_SCALE;
+    const { x0, y0, w: width, h: height } = rect ?? { x0: 0, y0: 0, w: span / plane.sx, h: span / plane.sy };
+    const { x: dx, y: dy } = rect ? planeDrift(timeMs, weather, plane) : { x: 0, y: 0 };
+    const rim = cloudThreshold(share);
+    const core = plane.on ? cloudThreshold(share * 0.55) : 0;
+    const sunlit = plane.on ? 0 : cloudThreshold(1 - share * 0.8);
+    const key = [plane.on, rim, core, sunlit, dx, dy, x0, y0, width, height].join('|');
+    if (_sunlit?.key === key) return _sunlit;
+    const { data } = cloudTile();
     const mask = new Uint8Array(width * height);
-    canvas.width = width;
-    canvas.height = height;
+    const sameSize = _sunlit?.width === width && _sunlit?.height === height;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     const ctx = canvas.getContext('2d');
-    const image = ctx.createImageData(width, height);
-    const stepU = (plane.sx * texel) / CLOUD_TILE_WORLD_SCALE;
-    const stepV = (plane.sy * texel) / CLOUD_TILE_WORLD_SCALE;
+    const image = (sameSize && _sunlit.image) || ctx.createImageData(width, height);
+    const step = maxCloudStep(data);
+    const threshold = plane.on ? rim : sunlit;
     for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const u = (x + 0.5) * stepU;
-            const v = (y + 0.5) * stepV;
-            let n = sample(values, u, v);
-            if (Math.abs(n - t) < 0.03) {
-                const slope = Math.max(Math.abs(sample(values, u + stepU, v) - n), Math.abs(sample(values, u, v + stepV) - n));
-                n += (BAYER4[(y % 4) * 4 + (x % 4)] / 16 - 0.5) * 2 * slope;
+        for (let x = 0; x < width;) {
+            const n = Math.fround(cloudNoiseIntAt(data, x0 + x, y0 + y, dx, dy, plane.on) / CLOUD_MAX);
+            // Skip only cells that cannot reach the threshold, reserving
+            // the last step for the seam's one-cell Bayer displacement.
+            const run = Math.floor(Math.abs(n - threshold) / step);
+            const end = Math.min(width, x + Math.max(1, run));
+            const m = plane.on ? (run ? n : seaSeamAt(data, x0 + x, y0 + y, dx, dy, n, rim, core))
+                : Math.min(n, Math.fround(rim - 0.001));
+            const lit = Number(m < threshold);
+            for (; x < end; x++) {
+                const i = y * width + x;
+                mask[i] = lit;
+                image.data[i * 4 + 3] = lit * 255;
             }
-            if (n >= t) continue;
-            const i = y * width + x;
-            mask[i] = 1;
-            image.data[i * 4 + 3] = 255;
         }
     }
     ctx.putImageData(image, 0, 0);
-    _sunlit = { key, mask, canvas, size: width, width, height, texel };
+    _sunlit = { key, mask, canvas, image, size: width, width, height, texel: 1, offset: { x: -x0, y: -y0 } };
     return _sunlit;
 }
 

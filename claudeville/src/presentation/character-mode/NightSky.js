@@ -435,14 +435,15 @@ export class NightSky {
         ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = this.strength;
         ctx.drawImage(this.air, 0, top);
-        if (timeMs != null && twinkle?.count > 0) {
-            const time = Math.floor(timeMs / 125) / 8 * twinkle.rateScale;
-            for (let n = 0; n < Math.min(this.sparks.length, twinkle.count); n++) {
-                const { x, y, phase, warm } = this.sparks[n];
-                ctx.globalAlpha = this.strength * Math.round(3 + 3 * Math.sin(phase + time * (1.6 + n % 3))) / 8;
-                ctx.fillStyle = warm ? '#ffe3bc' : '#c9ddff';
-                ctx.fillRect(x, y + top, 1, 1);
-            }
+        // Every spark has a dim baked centre. The budget limits motion only.
+        const count = timeMs == null ? 0 : twinkle?.count ?? 0;
+        const time = count ? Math.floor(timeMs / 125) / 8 * twinkle.rateScale : 0;
+        for (let n = 0; n < this.sparks.length; n++) {
+            const { x, y, phase, warm } = this.sparks[n];
+            const alpha = n < count ? Math.round(3 + 3 * Math.sin(phase + time * (1.6 + n % 3))) / 8 : 0.9;
+            ctx.globalAlpha = this.strength * alpha;
+            ctx.fillStyle = warm ? '#ffe3bc' : '#c9ddff';
+            ctx.fillRect(x, y + top, 1, 1);
         }
         if (aurora && this.curtain && this.echo) {
             const t = (timeMs || 0) / 1000;

@@ -115,13 +115,17 @@ function drawLantern(ctx, lantern, now, motionScale, zoom, lit) {
     const pulse = animated ? pulseValueMs('harbor', now, motionScale, lantern.phase) : 1;
     const alpha = Math.max(0.2, Math.min(1, lantern.tier * pulse));
     const scale = normalizedZoom(zoom);
-    const glassSize = Math.round(lanternScreenSize(scale));
+    // The camera transform already includes zoom, backing DPR and pan.
+    // Snap once in backing pixels so even a fractional DPR leaves solid rows.
+    const m = ctx.getTransform();
+    const dpr = Math.abs(m.a) / scale;
+    const glassSize = Math.round(lanternScreenSize(scale) * dpr);
     const glassHalf = Math.floor(glassSize / 2);
-    const haloRadius = Math.round(lanternHaloScreenRadius(scale));
-
+    const haloRadius = lanternHaloScreenRadius(scale) * dpr;
+    const x = Math.round(m.a * world.x + m.c * (world.y - 12) + m.e);
+    const y = Math.round(m.b * world.x + m.d * (world.y - 12) + m.f);
     ctx.save();
-    ctx.scale(1 / scale, 1 / scale);
-    ctx.translate(Math.round(world.x * scale), Math.round((world.y - 12) * scale));
+    ctx.setTransform(1, 0, 0, 1, x, y);
 
     // Nested solid pixel discs give the glass three flat halo courses.
     if (lit) {
@@ -136,18 +140,23 @@ function drawLantern(ctx, lantern, now, motionScale, zoom, lit) {
         }
     }
 
+    const rim = Math.max(1, Math.round(2 * dpr));
+    const bar = Math.max(1, Math.round(3 * dpr));
+    const top = -glassHalf - Math.round(5 * dpr);
+    const handle = Math.round(6 * dpr);
+    const core = Math.max(rim, glassSize - Math.round(7 * dpr));
     ctx.globalAlpha = alpha;
     ctx.fillStyle = '#563820';
-    ctx.fillRect(-glassHalf, -glassHalf - 5, glassSize, 2);
-    ctx.fillRect(-glassHalf, -glassHalf - 5, 3, 6);
-    ctx.fillRect(glassSize - glassHalf - 3, -glassHalf - 5, 3, 6);
+    ctx.fillRect(-glassHalf, top, glassSize, rim);
+    ctx.fillRect(-glassHalf, top, bar, handle);
+    ctx.fillRect(glassSize - glassHalf - bar, top, bar, handle);
     ctx.fillRect(-glassHalf, -glassHalf, glassSize, glassSize);
     ctx.globalAlpha = alpha * 0.9;
     ctx.fillStyle = lantern.accent;
-    ctx.fillRect(-glassHalf + 2, -glassHalf + 2, glassSize - 4, glassSize - 4);
+    ctx.fillRect(-glassHalf + rim, -glassHalf + rim, glassSize - 2 * rim, glassSize - 2 * rim);
     ctx.globalAlpha = alpha;
     ctx.fillStyle = lit ? LANTERN_COLOR : '#8c795e';
-    ctx.fillRect(-glassHalf + 3, -glassHalf + 3, Math.max(2, glassSize - 7), Math.max(2, glassSize - 7));
+    ctx.fillRect(-glassHalf + bar, -glassHalf + bar, core, core);
     ctx.restore();
 }
 

@@ -133,3 +133,45 @@ test('wall lanterns, sentry fire and the gate glass share a solar round step', a
     assert.deepEqual(at(window.dawnEnd - step + 0.1), []);
     assert.equal(at(window.duskStart, 0).length, 2);
 });
+
+test('wall fixtures catch independently and repaint their own glass and pool together', async () => {
+    const { lanternLit, wallLanternLight, drawWallLantern } = await import('../../claudeville/src/presentation/character-mode/VillageWall.js');
+    const renderer = Object.create(IsometricRenderer.prototype);
+    const fixture = (id, dx) => ({
+        id, tileX: LIGHTHOUSE_TILE.tileX - dx, tileY: LIGHTHOUSE_TILE.tileY,
+        lanternFoot: { x: 20 + dx, y: 60, height: 16 },
+        invalidations: 0, invalidateCache() { this.invalidations++; },
+    });
+    const near = fixture('lantern', 2), far = fixture('brazier', 23), tower = fixture('tower', 10);
+    delete tower.lanternFoot;
+    renderer._wallLanternSprites = [near];
+    renderer._wallBrazierSprites = [far];
+    renderer._lampGlassSprites = [tower];
+    const frame = (minuteOfDay, expected, motionScale = 1) => {
+        renderer.motionScale = motionScale;
+        const lighting = renderer._lastAtmosphere = { clock: { minuteOfDay } };
+        const pools = renderer._villageWallLanternLightSources();
+        assert.equal(renderer._wallLanternsLit, lanternLit(lighting, motionScale));
+        for (const [i, sprite] of [near, far, tower].entries()) {
+            const { id, tileX, tileY, lanternFoot } = sprite;
+            const lit = sprite.lanternLit;
+            assert.equal(lit, expected[i]);
+            assert.equal(lanternLit(lighting, motionScale, tileX, tileY), lit);
+            if (!lanternFoot) continue;
+            const { x: fx, y: fy, height } = lanternFoot;
+            assert.equal(Boolean(wallLanternLight({ id, fx, fy, height, lighting, tileX, tileY, motionScale })), lit);
+            assert.equal(pools.some(pool => pool.id === id), lit);
+            let glass = 0;
+            drawWallLantern({ fillRect() { glass++; } }, fx, fy - height, { lit, emissive: true });
+            assert.equal(glass > 0, lit);
+        }
+    };
+    frame(W.duskStart + 1, [true, false, false]);
+    frame(W.duskStart + 3, [true, false, true]);
+    frame(W.duskStart + 3, [true, false, true]);
+    assert.deepEqual([near, far, tower].map(s => s.invalidations), [1, 1, 2]);
+    frame(W.duskEnd, [true, true, true]);
+    frame(W.dawnEnd - 3, [true, false, true]);
+    frame(W.dawnEnd - 1, [true, false, false]);
+    frame(W.duskStart, [true, true, true], 0);
+});

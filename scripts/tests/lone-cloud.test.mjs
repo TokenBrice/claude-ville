@@ -155,3 +155,65 @@ test('a dawn ramp changes the multiply opacity without rebaking the cloud stamps
     }
     assert.equal(bakes, 2);
 });
+
+test('bounded Canvas sea masks match shader cells through drift, seams and both octave periods', async t => {
+    const { cloudSunlitTile, cloudPlane } = await import('../../claudeville/src/presentation/character-mode/CloudShadowCourses.js');
+    const { cloudTile } = await import('../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js');
+    const { CLOUD_FIELD_PERIOD, CLOUD_INT_CONSTANTS, cloudCoveredShare, cloudNoiseIntAt } =
+        await import('../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js');
+    const { setLookStrength, resetLookStrengths } = await import('../../claudeville/src/presentation/character-mode/LookStrengths.js');
+    const previous = globalThis.document;
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        putImageData() {}, createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    }) }) };
+    t.after(() => { globalThis.document = previous; resetLookStrengths(); });
+    const weather = { ...FAIR, cloudCover: 0.2137 };
+    const covered = cloudCoveredShare(weather.cloudCover);
+    const { data } = cloudTile();
+    const bayer2 = (x, y) => {
+        const v = Math.floor(x) * 0.5 + Math.floor(y) ** 2 * 0.75;
+        return v - Math.floor(v);
+    };
+    for (const on of [false, true]) {
+        setLookStrength('sea1', Number(on));
+        const { width, height } = cloudPlane();
+        assert.deepEqual([width, height], on ? CLOUD_INT_CONSTANTS.planePeriod : [CLOUD_FIELD_PERIOD, CLOUD_FIELD_PERIOD]);
+        let bright = 0, dark = 0, seamChanges = 0;
+        for (const timeMs of [10500, 11123]) {
+            const frame = resolveAtmosphereCourses(POST_FX_LEVELS.FULL, { zoom: 1 },
+                { atmosphere: { weather }, timeMs }, { cloudShadow: 1, sunBand: 1 });
+            const [rim, core] = frame.thresholds;
+            const sample = (x, y) => cloudNoiseIntAt(data, x, y, frame.cloud[0], frame.cloud[1], on);
+            for (const [x0, y0] of [[-157, -83], [980, 1744], [width - 63, -height - 79]]) {
+                const rect = { x0, y0, w: 203, h: 149 };
+                const tile = cloudSunlitTile(covered, rect, timeMs, weather);
+                assert.equal(tile.mask.length, rect.w * rect.h);
+                assert.deepEqual(tile.offset, { x: -x0, y: -y0 });
+                assert.equal(cloudSunlitTile(covered, rect, null, weather), tile, 'a held clock keeps the mask');
+                for (let i = 0; i < tile.mask.length; i++) {
+                    const x = x0 + i % rect.w, y = y0 + Math.floor(i / rect.w);
+                    const n = Math.fround(sample(x, y) / 16711680);
+                    let field = Math.min(n, Math.fround(rim - 0.001));
+                    if (on) {
+                        field = n;
+                        if (Math.min(Math.abs(n - rim), Math.abs(n - core), n) <= 0.03) {
+                            const n0 = Math.floor(Math.fround(Math.fround(n * 16711680) + 0.5));
+                            const slope = Math.max(Math.abs(sample(x + 1, y) - n0), Math.abs(sample(x, y + 1) - n0));
+                            const order = bayer2(x / 2, y / 2) * 0.25 + bayer2(x, y);
+                            field = Math.fround((n0 + Math.trunc((order * 16 - 8) * slope / 8)) / 16711680);
+                            if ((field < rim) !== (n < rim)) seamChanges++;
+                        }
+                    }
+                    const lit = field < (on ? rim : frame.sunlit);
+                    if (lit) bright++;
+                    else dark++;
+                    assert.equal(tile.mask[i], Number(lit), `cell ${x},${y} at ${timeMs}, plane ${on}`);
+                }
+                const wrapped = cloudSunlitTile(covered, { ...rect, x0: x0 + width, y0: y0 + height }, timeMs, weather);
+                assert.deepEqual(wrapped.mask, tile.mask);
+            }
+        }
+        assert.ok(bright > 0 && dark > 0);
+        if (on) assert.ok(seamChanges > 0, 'ordered seams change some shade decisions');
+    }
+});

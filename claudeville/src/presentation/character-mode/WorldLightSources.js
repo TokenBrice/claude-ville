@@ -6,7 +6,8 @@ import { drawFamiliarMotes, familiarMoteLightSources } from './AgentSprite.js';
 import { SOURCE_HALO_RADIUS_CAP, lampsLitAt } from './BuildingSprite.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
-import { WALL_BRAZIER, lanternLit, wallLanternLight } from './VillageWall.js';
+import { WALL_BRAZIER, wallLanternLight } from './VillageWall.js';
+import { VILLAGE_GATE } from '../../config/townPlan.js';
 import { fireBreath, fireBreathDepth, fixturePoolReach, groundCourseHeight, HEARTH_FIXTURES, hearthLightSources, lightStampCacheKey, normalizeLightSource } from './LightSourceRegistry.js';
 import { lampRoundFor } from './LamplighterRound.js';
 import { buckets as signalBuckets } from '../../domain/services/SignalLedger.js';
@@ -81,40 +82,36 @@ const BRIDGE_LIGHT_COLOR = '#ffcf7a';
 
 const WINDMILL = DISTRICT_PROPS.find(prop => prop.id === 'prop.windmill');
 
+// The gatehouse composite has no fixture argument.
+function wallFixtureLit(round, { tileX = VILLAGE_GATE.tileX, tileY = VILLAGE_GATE.tileY } = {}) {
+    return round(tileX, tileY);
+}
+
 export const worldLightSources = {
-    // The wall lanterns' and sentry braziers' fixture lights while the
-    // village's lamps are lit; a change of state repaints the lantern and
-    // brazier props (glass or fire lit or cold) and the gatehouse and sea
-    // tower, whose lamp glass is lit with them.
+    // The sprite, its emissive channel and its pool share one round result.
+    // Only fixtures whose result changed need a new cached sheet.
     _villageWallLanternLightSources(lighting = null) {
-        const lit = lanternLit(this._lastAtmosphere, this.motionScale);
-        if (lit !== this._wallLanternsLit) {
-            this._wallLanternsLit = lit;
-            for (const sprite of this._wallLanternSprites || []) sprite.invalidateCache();
-            for (const sprite of this._wallBrazierSprites || []) sprite.invalidateCache();
-            for (const sprite of this._lampGlassSprites || []) sprite.invalidateCache();
-        }
-        if (!lit) return [];
-        for (const sprite of this._wallBrazierSprites || []) {
-            if (sprite.flamePending && this.assets?.getCompanion?.(WALL_BRAZIER.litId, 'emissive')) {
-                sprite.flamePending = false;
-                sprite.invalidateCache();
-            }
-        }
+        const round = this.lampRoundLit();
+        this._wallLanternsLit = wallFixtureLit(round);
         const core = sourceEnergyFor(lighting).core;
-        const record = (sprite, fire) => wallLanternLight({
-            id: sprite.id,
-            fx: sprite.lanternFoot.x,
-            fy: sprite.lanternFoot.y,
-            height: sprite.lanternFoot.height,
-            lit,
-            core,
-            fire,
-        });
-        return [
-            ...(this._wallLanternSprites || []).map((sprite) => record(sprite, false)),
-            ...(this._wallBrazierSprites || []).map((sprite) => record(sprite, true)),
-        ];
+        const lights = [];
+        const update = (sprite, fire) => {
+            const lit = wallFixtureLit(round, sprite);
+            const changed = sprite.lanternLit !== lit;
+            sprite.lanternLit = lit;
+            const flameReady = lit && fire && sprite.flamePending
+                && this.assets?.getCompanion?.(WALL_BRAZIER.litId, 'emissive');
+            if (flameReady) sprite.flamePending = false;
+            if (changed || flameReady) sprite.invalidateCache();
+            // The gatehouse and tower glass have their own emitters.
+            if (!lit || fire === undefined) return;
+            const { x, y, height } = sprite.lanternFoot;
+            lights.push(wallLanternLight({ id: sprite.id, fx: x, fy: y, height, lit, core, fire }));
+        };
+        for (const sprite of this._wallLanternSprites || []) update(sprite, false);
+        for (const sprite of this._wallBrazierSprites || []) update(sprite, true);
+        for (const sprite of this._lampGlassSprites || []) update(sprite);
+        return lights;
     },
 
     _familiarMoteLightSources(lighting = null) {

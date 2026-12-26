@@ -1217,10 +1217,9 @@ const LANTERN_ROWS = [
     '...i...',
 ];
 
-// The gatehouse, tower glass, rails and battlements share one cached
-// switch. Their flames and pools catch together when the round reaches it.
-export function lanternLit(atmosphere, motionScale = 1) {
-    return lampRoundFor(atmosphere, { motionScale })(VILLAGE_GATE.tileX, VILLAGE_GATE.tileY);
+// Callers without a fixture position read the gatehouse glass.
+export function lanternLit(atmosphere, motionScale = 1, tileX = VILLAGE_GATE.tileX, tileY = VILLAGE_GATE.tileY) {
+    return lampRoundFor(atmosphere, { motionScale })(tileX, tileY);
 }
 
 /**
@@ -1302,7 +1301,10 @@ export const WALL_BRAZIER = Object.freeze({
  * small pool at its foot, never the brazier's flood. `fire`: the sentry
  * brazier's flame instead (WALL_BRAZIER).
  */
-export function wallLanternLight({ id, fx, fy, height, lighting, lit = lanternLit(lighting), core = 1, fire = false }) {
+export function wallLanternLight({
+    id, fx, fy, height, lighting, tileX, tileY, motionScale = 1,
+    lit = lanternLit(lighting, motionScale, tileX, tileY), core = 1, fire = false,
+}) {
     if (!lit) return null;
     return normalizeLightSource({
         id,

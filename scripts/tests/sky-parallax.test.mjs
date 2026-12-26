@@ -8,6 +8,7 @@ import {
     HORIZON_RIDGE_LAYERS,
     SkyRenderer,
     authoredDeckLayerAlpha,
+    liveTwinkleBudget,
 } from '../../claudeville/src/presentation/character-mode/SkyRenderer.js';
 import {
     HORIZON_FAUNA_SPRITES,
@@ -528,6 +529,37 @@ test('midnight preserves star and constellation positions, live centres pulse ov
     assert.equal(draws.mock.callCount(), 2);
 });
 
+test('calm and reduced motion keep every bright star centre in both live passes', t => {
+    t.after(installPixelDocument());
+    const sky = new SkyRenderer();
+    const canvas = { width: 1920, height: 1080 };
+    const snapshot = { sky: { starsAlpha: 0.9 }, weather: { cloudCover: 0 } };
+    sky._horizonY = 300;
+    sky._drawStars(makeRecordingCtx(), canvas, snapshot);
+    const air = sky._nightSky;
+    air.prepare(canvas, 300, snapshot, false);
+    for (const [motionScale, time] of [[1, 0], [1, 1000], [1, null], [0, 1000]]) {
+        const budget = liveTwinkleBudget({ calm: true, motionScale });
+        const moving = time == null ? 0 : budget.count;
+        if (time != null && motionScale) assert.ok(moving > 0);
+        for (const night of [false, true]) {
+            const ctx = makeRecordingCtx();
+            if (night) air.drawAir(ctx, canvas, 300, null, false, time, budget);
+            else sky._drawLiveStarTwinkle(ctx, canvas, snapshot, motionScale, time, budget);
+            const marks = ctx.ops.filter(o => o.op === 'fillRect');
+            const stars = night ? air.sparks : sky._hotStars;
+            assert.ok(stars.length > moving);
+            assert.equal(marks.length, stars.length);
+            for (const [i, star] of stars.entries()) {
+                const strength = night ? air.strength : snapshot.sky.starsAlpha * star.fade;
+                assert.deepEqual([marks[i].x, marks[i].y], [star.x, star.y + (night ? 300 - air.air.height : 0)]);
+                const alpha = marks[i].alpha / strength;
+                assert.ok(i < moving ? alpha <= 0.751 : alpha >= 0.85 && alpha <= 1);
+            }
+        }
+    }
+});
+
 test('night air stays on the grid, takes calendar colours and sends the reach behind shipping', t => {
     t.after(installPixelDocument());
     const sky = new SkyRenderer();
@@ -551,7 +583,7 @@ test('night air stays on the grid, takes calendar colours and sends the reach be
     for (const [ops, y] of [[a, 32], [b, 132]]) assert.deepEqual(ops.find(op => op.op === 'drawImage').args, [air, 0, y]);
     const pulse = ops => ops.filter(op => op.op === 'fillRect').map(op => op.alpha);
     assert.notDeepEqual(pulse(a), pulse(b));
-    assert.equal(pulse(airOps(240, null)).length, 0);
+    assert.equal(pulse(airOps(240, null)).length, layer.sparks.length);
     const [reach] = sky.farSeaLayers({ atmosphere });
     assert.equal(reach.canvas, layer.reach);
     assert.equal(reach.x * camera.zoom, layer.nearX);

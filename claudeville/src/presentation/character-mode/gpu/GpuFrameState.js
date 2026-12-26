@@ -97,7 +97,7 @@ export function cloudTile() {
     return _cloudTile;
 }
 
-function cloudThreshold(coveredShare) {
+export function cloudThreshold(coveredShare) {
     const { sorted } = cloudTile();
     const index = Math.round(clamp(1 - coveredShare, 0, 1) * (sorted.length - 1));
     return sorted[index];

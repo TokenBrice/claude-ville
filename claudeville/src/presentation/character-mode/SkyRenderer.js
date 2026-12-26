@@ -1919,16 +1919,16 @@ export class SkyRenderer {
     // Read the actual baked centres, including their snapped drift.
     _drawLiveStarTwinkle(ctx, canvas, atmosphere, motionScale = 1, timeMs = null, budget = null) {
         const starsAlpha = atmosphere.sky?.starsAlpha ?? 0;
-        if (motionScale <= 0 || starsAlpha <= 0.01 || this._starCeilingY(canvas) <= 4) return;
+        if (!this._hotStars?.length || starsAlpha <= 0.01 || this._starCeilingY(canvas) <= 4) return;
         const { count, rateScale } = budget || liveTwinkleBudget({ calm: resolveCalmGate(), motionScale });
-        if (!count) return;
-        const time = Math.floor((timeMs ?? performance.now()) / 125) / 8;
+        const moving = motionScale > 0 && timeMs != null ? count : 0;
+        const time = moving ? Math.floor(timeMs / 125) / 8 : 0;
         ctx.save();
         ctx.fillStyle = atmosphere.sky?.palette?.starHot || '#f2f7ff';
-        for (let n = 0; n < Math.min(this._hotStars?.length || 0, count); n++) {
+        for (let n = 0; n < this._hotStars.length; n++) {
             const { x, y, fade, i } = this._hotStars[n];
             const rate = (1.6 + (i % 4) * 0.55) * rateScale;
-            const pulse = Math.round(3 + 3 * Math.sin(time * rate + i * 1.7)) / 8;
+            const pulse = n < moving ? Math.round(3 + 3 * Math.sin(time * rate + i * 1.7)) / 8 : 1;
             ctx.globalAlpha = starsAlpha * fade * pulse;
             ctx.fillRect(x, y, 1, 1);
         }

@@ -362,6 +362,7 @@ function releaseCanvases(keep) {
 
 /** Drops every cached silhouette and mask (the look or the zoom gate is off). */
 export function releaseLampSilhouettes() {
+    _blockCache = null;
     if (_rasters.size) frameMasks = new WeakMap();
     _rasters.clear();
     releaseCanvases(0);

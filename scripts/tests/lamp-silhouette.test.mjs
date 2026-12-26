@@ -171,6 +171,11 @@ test('a stationary lamp shadow repaints when the footprint or coast changes and 
     water.revision++;
     assert.equal(render(field, { signedDistanceAtWorld: () => 1 }).opaque, before.opaque, 'a deck receives the standing shadow');
     assert.equal(bodyReads, 1);
+    releaseLampSilhouettes();
+    // A new scene may reuse the same field object and revision.
+    field.data.fill(255);
+    assert.equal(render().opaque, 0, 'release discards cached clear cells');
+    assert.equal(bodyReads, 2);
 });
 
 test('aperture casts respect the window normal in the isometric ground plane', () => {

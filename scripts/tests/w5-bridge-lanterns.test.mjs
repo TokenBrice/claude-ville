@@ -177,14 +177,22 @@ test('bridge halos and pools follow the same round and draw only whole pixel run
         const lights = lanterns.getLightSources({ beaconIntensity: lit ? 0 : 1 });
         assert.equal(lights.length, Number(lit));
         const marks = [];
+        const zoom = 1.75, dpr = 1.25;
+        const m = { a: zoom * dpr, b: 0, c: 0, d: zoom * dpr, e: 0.375, f: -9.75 };
+        let transform;
         item.draw({
-            save() {}, restore() {}, scale() {},
-            translate(x, y) { assert.ok(Number.isInteger(x) && Number.isInteger(y)); },
+            save() {}, restore() {},
+            getTransform: () => m,
+            setTransform(...args) { transform = args; },
             fillRect(...args) {
                 assert.ok(args.every(Number.isInteger));
-                marks.push({ h: args[3], alpha: this.globalAlpha, color: this.fillStyle });
+                assert.deepEqual(transform, [1, 0, 0, 1,
+                    Math.round(item.payload.world.x * m.a + m.e), Math.round((item.payload.world.y - 12) * m.d + m.f)]);
+                marks.push({ w: args[2], h: args[3], alpha: this.globalAlpha, color: this.fillStyle });
             },
-        }, 1.75);
+        }, zoom);
+        assert.equal(marks.at(-3).w, Math.round(lanternScreenSize(zoom) * dpr));
+        if (lit) assert.equal(Math.max(...marks.map(m => m.w)), 2 * Math.round(7 * zoom * dpr) + 1);
         assert.equal(marks.length > 10, lit);
         assert.equal(new Set(marks.filter(m => m.h === 1).map(m => m.alpha)).size, lit ? 3 : 0);
         assert.equal(marks.at(-1).color === '#ffd56a', lit);
