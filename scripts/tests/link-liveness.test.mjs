@@ -296,6 +296,52 @@ test('VB-8: a server snapshot-error reconnects instead of waiting', async (t) =>
     assert.equal(client.state.lastErrorCode, 'snapshot-unavailable');
 });
 
+test('visibility return retries immediately and disconnect removes the retry listener', async t => {
+    const previousDocument = globalThis.document;
+    const page = new EventTarget();
+    globalThis.document = page;
+    t.after(() => {
+        if (previousDocument === undefined) delete globalThis.document;
+        else globalThis.document = previousDocument;
+    });
+    const { client, connect, advance } = await harness(t);
+    const socket = connect();
+    client.reconnectAttempts = 5;
+    socket.closeFromServer();
+    page.visibilityState = 'hidden';
+    page.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(client.ws, null);
+    page.visibilityState = 'visible';
+    page.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(client.state.attempts, 0);
+    assert.equal(client.state.nextRetryAt, null);
+    assert.equal(FakeWebSocket.instances.length, 2);
+    client.ws.closeFromServer();
+    client.disconnect();
+    page.dispatchEvent(new Event('visibilitychange'));
+    advance(20_000);
+    assert.equal(FakeWebSocket.instances.length, 2);
+});
+
+test('an overdue pong deadline after sleep gives the link another chance', async t => {
+    const clock = await harness(t);
+    const socket = clock.connect();
+    socket.message({ type: 'init', seq: 1, sessions: [] });
+    clock.advance(40_000);
+    assert.equal(clock.client.state.stale, true);
+    const beforeSleep = Date.now;
+    try {
+        Date.now = () => clock.now + 3_600_000;
+        clock.advance(10_000);
+        assert.equal(socket.closed, false);
+        clock.advance(10_000);
+        socket.message({ type: 'pong' });
+        assert.equal(clock.client.state.stale, false);
+    } finally {
+        Date.now = beforeSleep;
+    }
+});
+
 test('EN-2: the client pings every 20 s and flags a link silent for 10 s after a ping', async (t) => {
     const { client, advance, connect } = await harness(t);
     const socket = connect();

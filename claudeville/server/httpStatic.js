@@ -99,32 +99,60 @@ function readJsonBody(req, res, callback) {
     const chunks = [];
     let byteLength = 0;
 
-    req.on('data', (chunk) => {
+    function cleanup() {
+      chunks.length = 0;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('aborted', onAbort);
+      req.off('close', onAbort);
+    }
+    function onAbort() {
+      cleanup();
+      reject(Object.assign(new Error('Request aborted'), { code: 'ABORT_ERR' }));
+    }
+    function tooLarge() {
+      cleanup();
+      req.pause?.();
+      reject(Object.assign(new Error('Payload Too Large'), { statusCode: 413 }));
+    }
+    function onData(chunk) {
       byteLength += chunk.length;
-      if (byteLength > JSON_BODY_LIMIT_BYTES) chunks.length = 0;
-      else chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (byteLength > JSON_BODY_LIMIT_BYTES) {
-        const err = new Error('Payload Too Large');
-        err.statusCode = 413;
-        return reject(err);
-      }
+      if (byteLength > JSON_BODY_LIMIT_BYTES) return tooLarge();
+      chunks.push(chunk);
+    }
+    function onEnd() {
       try {
         // Decode once: a UTF-8 character can be split across two chunks.
         const body = Buffer.concat(chunks).toString('utf8');
         resolve(body ? JSON.parse(body) : {});
       } catch (err) {
         reject(err);
+      } finally {
+        cleanup();
       }
+    }
+    // An aborted IncomingMessage can emit an error after the abort event.
+    req.once('error', err => {
+      cleanup();
+      reject(err);
     });
-    req.on('error', reject);
+    if (req.aborted || req.destroyed) return onAbort();
+    if (Number(req.headers?.['content-length']) > JSON_BODY_LIMIT_BYTES) return tooLarge();
+    req.once('aborted', onAbort);
+    req.once('close', onAbort);
+    req.once('end', onEnd);
+    req.on('data', onData);
   });
-  return parsed.then(callback, err => (
-    err.statusCode === 413
-      ? sendError(res, 413, 'Payload Too Large')
-      : sendError(res, 400, 'invalid JSON body')
-  ));
+  return parsed.then(callback, err => {
+    if (res.destroyed || res.writableEnded || req.aborted || err.code === 'ABORT_ERR') return;
+    if (err.statusCode === 413) {
+      // End the connection after the response, even if the upload never ends.
+      res.setHeader('Connection', 'close');
+      res.once?.('finish', () => req.destroy?.());
+      return sendError(res, 413, 'Payload Too Large');
+    }
+    return sendError(res, 400, 'invalid JSON body');
+  });
 }
 
 function ifNoneMatchMatches(value, etag) {
@@ -183,50 +211,46 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
     return 'no-cache';
   }
 
-  const staticEtagCache = new Map();
+  // The sprite set alone exceeds the entry cap. Evict other assets before
+  // modules so a World load leaves the module graph warm for the next tab.
+  const modules = new Map();
+  const assets = new Map();
   const STATIC_ETAG_CACHE_MAX_ENTRIES = 512;
   const STATIC_ETAG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
   let staticEtagCacheBytes = 0;
 
-  function strongStaticEtag(filePath, stat, data, { gzip = false } = {}) {
-    const cacheKey = `${stat.mtimeMs}:${stat.size}`;
-    let cached = staticEtagCache.get(filePath);
-    // Metadata indexes the cache, but byte equality protects strong validators
-    // from same-size edits on filesystems with coarse mtime resolution.
-    const byteIdentical = cached
-      && cached.key === cacheKey
-      && cached.data.length === data.length
-      && cached.data.equals(data);
-    if (!byteIdentical) {
-      if (cached) {
-        staticEtagCacheBytes -= cached.data.length;
-        staticEtagCache.delete(filePath);
-      }
-      const digest = crypto.createHash('sha256').update(data).digest('base64url');
-      cached = {
-        key: cacheKey,
-        data,
-        identity: `"sha256-${digest}"`,
-        gzip: `"sha256-${digest}-gzip"`,
-      };
-      if (data.length <= STATIC_ETAG_CACHE_MAX_BYTES) {
-        staticEtagCache.set(filePath, cached);
-        staticEtagCacheBytes += data.length;
-      }
-      while (
-        staticEtagCache.size > STATIC_ETAG_CACHE_MAX_ENTRIES
-        || staticEtagCacheBytes > STATIC_ETAG_CACHE_MAX_BYTES
-      ) {
-        const oldestPath = staticEtagCache.keys().next().value;
-        const oldest = staticEtagCache.get(oldestPath);
-        staticEtagCache.delete(oldestPath);
-        staticEtagCacheBytes -= oldest?.data.length || 0;
-      }
-    } else {
-      staticEtagCache.delete(filePath);
-      staticEtagCache.set(filePath, cached);
+  function cacheStaticFile(cache, filePath, entry) {
+    const previous = cache.get(filePath);
+    if (previous) {
+      staticEtagCacheBytes -= previous.bytes;
+      cache.delete(filePath);
     }
-    return gzip ? cached.gzip : cached.identity;
+    entry.bytes = entry.data.length + (entry.compressed?.length || 0);
+    if (entry.bytes > STATIC_ETAG_CACHE_MAX_BYTES) return;
+    cache.set(filePath, entry);
+    staticEtagCacheBytes += entry.bytes;
+    while (modules.size + assets.size > STATIC_ETAG_CACHE_MAX_ENTRIES
+      || staticEtagCacheBytes > STATIC_ETAG_CACHE_MAX_BYTES) {
+      const victims = assets.size ? assets : modules;
+      const oldest = victims.keys().next().value;
+      staticEtagCacheBytes -= victims.get(oldest).bytes;
+      victims.delete(oldest);
+    }
+  }
+
+  function compressedStaticFile(cache, filePath, entry) {
+    // Concurrent tabs share compression. A late completion must never restore
+    // a replaced or evicted entry.
+    entry.compressing ??= new Promise(resolve => {
+      zlib.gzip(entry.data, (err, data) => {
+        entry.compressing = null;
+        if (err) return resolve(null);
+        entry.compressed = data;
+        if (cache.get(filePath) === entry) cacheStaticFile(cache, filePath, entry);
+        resolve(data);
+      });
+    });
+    return entry.compressing;
   }
 
   let changelogCache = null;
@@ -290,19 +314,16 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
         return sendError(res, 404, 'Not Found');
       }
 
-      if (!fs.existsSync(filePath)) {
-        return sendError(res, 404, 'Not Found');
-      }
-
-      const stat = fs.statSync(filePath);
+      const statOptions = { bigint: true, throwIfNoEntry: false };
+      let stat = fs.statSync(filePath, statOptions);
+      if (!stat) return sendError(res, 404, 'Not Found');
       if (stat.isDirectory()) {
         filePath = path.resolve(filePath, 'index.html');
         if (!isContainedPath(root, filePath)) {
           return sendError(res, 403, 'Forbidden');
         }
-        if (!fs.existsSync(filePath)) {
-          return sendError(res, 404, 'Not Found');
-        }
+        stat = fs.statSync(filePath, statOptions);
+        if (!stat) return sendError(res, 404, 'Not Found');
       }
 
       const realFilePath = realpathExistingPath(filePath);
@@ -313,57 +334,69 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
       if (allow && !allow(path.relative(realRoot, realFilePath))) {
         return sendError(res, 404, 'Not Found');
       }
+      const cacheControl = cacheControlFor(parsedUrl, filePath);
       filePath = realFilePath;
-      const fileStat = fs.statSync(filePath);
-
+      // ctime and inode also catch same-size rewrites with a restored mtime.
+      const key = `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
       const ext = path.extname(filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const canGzip = ['.css', '.js', '.mjs', '.json', '.html', '.yaml', '.yml', '.svg', '.webmanifest'].includes(ext);
+      const useGzip = canGzip && acceptsGzip(req);
+      const cache = ext === '.js' || ext === '.mjs' ? modules : assets;
 
-      if (process.env.DEBUG_STATIC) {
-        console.log(`[${label}] resolved`, filePath, 'type', contentType);
-      }
-
-      fs.readFile(filePath, (err, data) => {
+      async function serve(entry) {
+        if (res.destroyed || res.writableEnded) return;
         if (process.env.DEBUG_STATIC) {
-          console.log(`[${label}] read callback for`, filePath, 'err?', Boolean(err));
+          console.log(`[${label}] serving`, filePath, 'bytes', entry.data.length, 'type', contentType);
         }
-        if (err) {
-          console.error('File read error:', err.message);
-          return sendError(res, 500, 'Internal Server Error');
-        }
-
-        if (process.env.DEBUG_STATIC) {
-          const byteLength = data.length;
-          console.log(`[${label}] serving`, filePath, 'bytes', byteLength, 'type', contentType);
-        }
-
-        const canGzip = ['.css', '.js', '.mjs', '.json', '.html', '.yaml', '.yml', '.svg', '.webmanifest'].includes(ext);
-        const useGzip = canGzip && acceptsGzip(req);
-        const etag = strongStaticEtag(filePath, fileStat, data, { gzip: useGzip });
         const headers = {
           'Content-Type': contentType,
-          'Cache-Control': cacheControlFor(parsedUrl, filePath),
-          ETag: etag,
+          'Cache-Control': cacheControl,
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "frame-ancestors 'self'",
+          ETag: useGzip ? entry.gzip : entry.identity,
         };
         if (canGzip) headers.Vary = 'Accept-Encoding';
-
-        if (
-          (req.method === 'GET' || req.method === 'HEAD')
-          && ifNoneMatchMatches(req.headers['if-none-match'], etag)
-        ) {
-          if (useGzip) headers['Content-Encoding'] = 'gzip';
+        if (useGzip) headers['Content-Encoding'] = 'gzip';
+        if ((req.method === 'GET' || req.method === 'HEAD')
+          && ifNoneMatchMatches(req.headers['if-none-match'], headers.ETag)) {
           res.writeHead(304, headers);
-          res.end();
-          return;
+          return res.end();
         }
 
-        if (canGzip) {
-          gzipResponse(req, res, 200, data, headers);
-          return;
+        let body = entry.data;
+        if (useGzip) {
+          const compressed = entry.compressed || await compressedStaticFile(cache, filePath, entry);
+          if (compressed) body = compressed;
+          else {
+            delete headers['Content-Encoding'];
+            headers.ETag = entry.identity;
+          }
         }
-        headers['Content-Length'] = data.length;
+        if (res.destroyed || res.writableEnded) return;
+        headers['Content-Length'] = body.length;
         res.writeHead(200, headers);
-        res.end(req.method === 'HEAD' ? undefined : data);
+        res.end(req.method === 'HEAD' ? undefined : body);
+      }
+
+      const cached = cache.get(filePath);
+      if (cached?.key === key) {
+        cache.delete(filePath);
+        cache.set(filePath, cached);
+        return serve(cached);
+      }
+      return fs.promises.readFile(filePath).then(data => {
+        const digest = crypto.createHash('sha256').update(data).digest('base64url');
+        const entry = {
+          key, data,
+          identity: `"sha256-${digest}"`,
+          gzip: `"sha256-${digest}-gzip"`,
+        };
+        cacheStaticFile(cache, filePath, entry);
+        return serve(entry);
+      }, err => {
+        console.error('File read error:', err.message);
+        if (!res.destroyed) sendError(res, 500, 'Internal Server Error');
       });
     } catch (err) {
       console.error('Static file serving failed:', err.message);
@@ -383,7 +416,8 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
   }
 
   function clearStaticEtagCache() {
-    staticEtagCache.clear();
+    modules.clear();
+    assets.clear();
     staticEtagCacheBytes = 0;
   }
 

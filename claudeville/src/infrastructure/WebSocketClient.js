@@ -130,6 +130,13 @@ export class WebSocketClient {
         this.connected = false;
         this.reconnectTimer = null;
         this.reconnectAttempts = 0;
+        this._retryWhenVisible = () => {
+            if (!this.reconnectTimer || document.visibilityState !== 'visible') return;
+            this._clearReconnect();
+            this.reconnectAttempts = 0;
+            this._publishState({ attempts: 0, nextRetryAt: null });
+            this.connect();
+        };
         this.performanceMetrics = performanceMetrics;
         this._publishUsage = publishUsage;
         this.state = Object.freeze({
@@ -461,6 +468,11 @@ export class WebSocketClient {
             sessions,
             changes,
             seq: data.seq,
+            // Older v2 servers only announce scan changes in full frames.
+            ...(typeof data.scanning === 'boolean' && {
+                scanning: data.scanning,
+                staleAt: data.staleAt ?? null,
+            }),
             gitEventFields: next.gitEventFields,
             gitEventStringTables: next.gitEventStringTables,
             gitEventsById: next.gitEventsById,
@@ -512,6 +524,7 @@ export class WebSocketClient {
 
     _startLiveness(socket) {
         this._stopLiveness();
+        this._lastPingAt = Date.now();
         this._pingTimer = setInterval(() => this._sendLivenessPing(socket), LINK_PING_INTERVAL_MS);
         this._pingTimer?.unref?.();
     }
@@ -519,12 +532,20 @@ export class WebSocketClient {
     _sendLivenessPing(socket) {
         if (this.ws !== socket || socket.readyState !== WebSocket.OPEN) return;
         const sentAt = Date.now();
+        const elapsed = sentAt - this._lastPingAt;
+        if (elapsed < 0 || elapsed > 2 * LINK_PING_INTERVAL_MS) this._missedPings = 0;
+        this._lastPingAt = sentAt;
         this.send({ type: 'ping' });
         if (this._pongTimer) clearTimeout(this._pongTimer);
         this._pongTimer = setTimeout(() => {
             this._pongTimer = null;
-            // Any message since the ping (a pong, a delta) proves the link.
-            if (this.ws !== socket || (this.state.lastMessageAt || 0) >= sentAt) return;
+            if (this.ws !== socket) return;
+            // A suspended tab may run overdue timers before queued messages.
+            const elapsed = Date.now() - sentAt;
+            if (elapsed < 0 || elapsed > 2 * LINK_PONG_TIMEOUT_MS) {
+                this._missedPings = 0;
+                return;
+            }
             this._missedPings++;
             if (this._missedPings >= LINK_MAX_MISSED_PINGS) {
                 this._abandonSocket(socket, 'link-silent');
@@ -561,7 +582,9 @@ export class WebSocketClient {
             lastErrorCode: errorCode,
             stale: false,
         });
+        globalThis.document?.addEventListener?.('visibilitychange', this._retryWhenVisible);
         this.reconnectTimer = setTimeout(() => {
+            this._clearReconnect();
             if (this.reconnectAttempts > 3) {
                 console.log(`[WS] Reconnect attempt... (retrying in ${Math.round(delay / 1000)} seconds)`);
             }
@@ -570,6 +593,7 @@ export class WebSocketClient {
     }
 
     _clearReconnect() {
+        globalThis.document?.removeEventListener?.('visibilitychange', this._retryWhenVisible);
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
@@ -577,6 +601,9 @@ export class WebSocketClient {
     }
 
     _publishMessage(receivedAt, updates = {}) {
+        // Any message proves the link, even across a wall-clock adjustment.
+        if (this._pongTimer) clearTimeout(this._pongTimer);
+        this._pongTimer = null;
         this._missedPings = 0;
         this._publishState({
             lastMessageAt: receivedAt,

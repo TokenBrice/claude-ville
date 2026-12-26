@@ -171,6 +171,42 @@ test('local HTTP route contracts', async (t) => {
     assert.equal((await read([Buffer.from('{')])).status, 400);
   });
 
+  await t.test('oversize uploads return 413 before EOF and aborted readers settle', async () => {
+    const { readJsonBody } = require('../../claudeville/server/httpStatic.js');
+    for (const event of ['aborted', 'close', 'error']) {
+      const req = new EventEmitter();
+      const res = { destroyed: true };
+      const done = readJsonBody(req, res, () => assert.fail('accepted a partial body'));
+      req.emit('data', Buffer.from('{'));
+      req.emit(event, new Error('disconnected'));
+      await done;
+      assert.equal(req.listenerCount('data'), 0);
+      assert.equal(req.listenerCount('end'), 0);
+    }
+    for (const declared of [true, false]) {
+      const response = await new Promise((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1', port, path: '/api/session-details', method: 'POST',
+          headers: declared ? { 'Content-Length': 300_000 } : {},
+        }, res => {
+          res.resume();
+          res.on('end', () => { resolve(res); req.destroy(); });
+        });
+        req.on('error', reject);
+        req.setTimeout(2000, () => req.destroy(new Error('waited for EOF')));
+        req.write(Buffer.alloc(declared ? 1 : 256 * 1024 + 1));
+      });
+      assert.equal(response.statusCode, 413);
+      assert.equal(response.headers.connection, 'close');
+    }
+  });
+
+  await t.test('session details reject a null JSON body', async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/session-details`, { method: 'POST', body: 'null' });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid JSON body' });
+  });
+
   await t.test('a throw in the focus JSON callback returns a 500 without stopping the server', async (tt) => {
     const tokenPath = path.join(home, 'focus-token');
     fs.writeFileSync(tokenPath, 'focus-fixture-token', { mode: 0o600 });

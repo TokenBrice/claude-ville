@@ -52,6 +52,11 @@ function createWsTransport({
 
   function handleWebSocketUpgrade(req, socket, head = Buffer.alloc(0)) {
     if (socket.destroyed) return;
+    // The peer can reset while even a rejected upgrade is being written.
+    socket.on('error', () => {
+      closeWebSocket(socket, null, { sendFrame: false });
+      socket.destroy();
+    });
     const localRequest = validateLocalRequest(req, { requireOrigin: true });
     if (!localRequest.ok) {
       rejectWebSocketUpgrade(socket, localRequest.statusCode, localRequest.message);
@@ -88,40 +93,39 @@ function createWsTransport({
       'Sec-WebSocket-Accept: ' + acceptKey + '\r\n' +
       '\r\n';
 
-    socket.write(responseStr, (err) => {
-      if (socket.destroyed) return;
-      if (err) {
-        socket.destroy();
-        return;
-      }
-      socket._cvLastSeen = Date.now();
-      socket._cvDraining = false;
-      socket._cvDeltaVersion = null;
-      socket._cvFrameBuffer = Buffer.alloc(0);
-      const wasEmpty = wsClients.size === 0;
-      wsClients.add(socket);
-      sendUpgradeSnapshot(socket, wasEmpty);
-      if (wasEmpty) onFirstWebSocketClient();
-      if (head.length > 0) {
-        processWebSocketData(socket, head);
-      }
-    });
-
-    socket.on('data', (buffer) => {
-      try {
-        processWebSocketData(socket, buffer);
-      } catch (err) {
-        closeWebSocket(socket, 1002);
-      }
-    });
-
+    socket._cvLastSeen = Date.now();
+    socket._cvDraining = false;
+    socket._cvNeedsFullUpdate = false;
+    socket._cvPendingControls = null;
+    socket._cvDeltaVersion = null;
+    socket._cvFrameBuffer = Buffer.alloc(0);
     socket.on('close', () => {
       closeWebSocket(socket, null, { sendFrame: false });
     });
 
-    socket.on('error', () => {
-      closeWebSocket(socket, null, { sendFrame: false });
+    function receive(buffer) {
+      try {
+        processWebSocketData(socket, buffer);
+      } catch {
+        closeWebSocket(socket, 1002);
+      }
+    }
+
+    socket.write(responseStr, (err) => {
+      if (socket.destroyed || !socket.writable) return;
+      if (err) {
+        socket.destroy();
+        return;
+      }
+      const wasEmpty = wsClients.size === 0;
+      wsClients.add(socket);
+      sendUpgradeSnapshot(socket, wasEmpty);
+      if (wasEmpty && wsClients.has(socket)) onFirstWebSocketClient();
     });
+
+    // The upgrade head precedes any data events, including a split hello.
+    if (head.length > 0) receive(head);
+    socket.on('data', receive);
   }
 
   function processWebSocketData(socket, buffer) {
@@ -357,6 +361,8 @@ function createWsTransport({
 
   function flushWebSocket(socket) {
     socket._cvDraining = false;
+    // Recovery already includes the latest complete baseline and scan status.
+    if (socket._cvNeedsFullUpdate) socket._cvPendingControls?.delete('init');
     for (const [kind, frame] of socket._cvPendingControls || []) {
       socket._cvPendingControls.delete(kind);
       if (!writeWebSocketFrame(socket, frame)) return;

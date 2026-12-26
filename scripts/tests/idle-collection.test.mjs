@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { makeTempDir } from './support/tmp.mjs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 
@@ -9,7 +12,7 @@ const START = 1_800_000_000_000;
 // A watch manager over a fixed roster, with the scheduler on a mocked clock.
 function fixture(t) {
   const adapters = require('../../claudeville/adapters');
-  const state = { now: START, live: [], scans: 0, clients: 0, broadcasts: [], sent: [], collected: [] };
+  const state = { now: START, live: [], scans: 0, clients: 0, broadcasts: [], deltas: [], sent: [], collected: [], samples: 0 };
   t.mock.method(Date, 'now', () => state.now);
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   t.mock.method(adapters, 'getAllWatchPaths', () => []);
@@ -25,14 +28,18 @@ function fixture(t) {
     getClientCount: () => state.clients,
     isShuttingDown: () => false,
     claudeAdapter: { registryProcessChanged: () => false, registrySettled: () => false, getTeams: () => [] },
-    serverPerf: { dirtyMarks: 0, reconciliations: 0 },
-    wsBroadcast: message => state.broadcasts.push(message),
+    serverPerf: { dirtyMarks: 0, reconciliations: 0, watchFailures: 0, watchFailureDetails: [] },
+    wsBroadcast(message, delta) {
+      state.broadcasts.push(message);
+      state.deltas.push(delta && JSON.parse(delta));
+    },
     wsSend: (_socket, message) => state.sent.push(message),
     recordBroadcast() {},
-    sampleLinuxWatcherCount() {},
+    sampleLinuxWatcherCount() { state.samples++; },
+    recordWatchFailureDetail() {},
     onSessionsCollected: sessions => state.collected.push(sessions.map(session => session.sessionId)),
   });
-  t.after(() => watch.stopWatchTimers());
+  t.after(() => { watch.stopWatchTimers(); watch.clearWatchers(); });
   const wait = (ms) => {
     for (let passed = 0; passed < ms; passed += 2_000) {
       state.now += 2_000;
@@ -80,4 +87,140 @@ test('the first client gets a fresh collection, later ones share it', (t) => {
   watch.sendUpgradeSnapshot({}, false);
   assert.equal(state.sent.at(-1).seq, seq);
   assert.equal(state.scans, scans);
+});
+
+test('cold connect collects once and a genuinely empty reopen retires the old roster', t => {
+  const { state, watch, wait } = fixture(t);
+  state.live = [{ sessionId: 'gone', lastActivity: START }];
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  wait(2_000);
+  watch.broadcastUpdate();
+  assert.equal(state.scans, 1);
+  assert.equal(state.sent.length, 1);
+  assert.equal(state.sent[0].scanning, false);
+  assert.equal(state.sent[0].staleAt, null);
+  assert.deepEqual(state.broadcasts, []);
+  state.clients = 0;
+  watch.onLastWebSocketClient();
+  state.live = [];
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  assert.deepEqual(state.sent.at(-1).sessions, []);
+  assert.equal(state.sent.at(-1).scanning, false);
+  assert.equal(state.scans, 2);
+});
+
+test('a REST collection between nearby appends leaves the second mark eligible', t => {
+  const { state, watch } = fixture(t);
+  const dirty = { provider: 'codex', kind: 'transcript', path: '/fixture/session.jsonl' };
+  state.live = [{ sessionId: 'one', lastMessage: 'before' }];
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  state.now += 300;
+  watch.markProviderDataDirty(dirty);
+  state.live = [{ sessionId: 'one', lastMessage: 'first' }];
+  assert.equal(watch.collectSessionsForClients({ reason: 'api', allowStale: true }).sessions[0].lastMessage, 'first');
+  state.now += 5;
+  state.live = [{ sessionId: 'one', lastMessage: 'second' }];
+  assert.equal(watch.markProviderDataDirty(dirty), true);
+  assert.equal(watch.markProviderDataDirty(dirty), false, 'a still-pending mark coalesces');
+  state.now += 300;
+  watch.broadcastUpdate();
+  assert.equal(state.broadcasts.at(-1).sessions[0].lastMessage, 'second');
+});
+
+test('scan flags alone advance v2 sequences without sending the roster', t => {
+  const { state, watch } = fixture(t);
+  state.clients = 1;
+  state.live = [{ sessionId: 'one', lastMessage: 'x'.repeat(680_000) }];
+  watch.sendUpgradeSnapshot({}, true);
+  watch.markProviderDataDirty({ kind: 'transcript' });
+  watch.broadcastUpdate({ overlayOnly: true });
+  state.now += 300;
+  watch.broadcastUpdate();
+  assert.equal(state.deltas.length, 2);
+  for (const [index, delta] of state.deltas.entries()) {
+    assert.equal(delta.type, 'update-delta');
+    assert.equal(delta.scanning, index === 0);
+    assert.equal(delta.staleAt, index === 0 ? START : null);
+    assert.deepEqual(delta.patch, []);
+    assert.equal(delta.seq, state.sent[0].seq + index + 1);
+    assert.equal(state.broadcasts[index].scanning, delta.scanning);
+    assert.ok(JSON.stringify(delta).length < 200);
+  }
+});
+
+test('retained sessions receive hooks and push while the provider scan is deferred', t => {
+  const { state, watch } = fixture(t);
+  const { hookOverlay } = require('../../claudeville/adapters/hooks');
+  const { hobotnicaPush } = require('../../claudeville/adapters/hobotnicaPush');
+  t.after(() => hobotnicaPush.clear());
+  state.clients = 1;
+  state.live = [
+    { ...finishedLead(), sessionId: 'codex-retained' },
+    { ...finishedLead(), provider: 'claude', sessionId: 'claude-retained' },
+  ];
+  watch.sendUpgradeSnapshot({}, true);
+  state.now += 300;
+  state.live = [];
+  watch.markProviderDataDirty({ kind: 'reconcile' });
+  watch.broadcastUpdate();
+  assert.equal(watch.collectSessionsForClients().sessions.length, 2);
+  state.now += 10;
+  hookOverlay.ingest({ provider: 'codex', sessionId: 'retained', kind: 'PermissionRequest', tool: 'Bash' });
+  hobotnicaPush.ingest({
+    protocol: 'hobotnica-telemetry.v1', type: 'snapshot', instanceId: 'residency', bootId: 'boot',
+    seq: 1, mode: 'dev', snapshotId: 'snap', chunkIndex: 0, totalChunks: 1, serverTimeMs: state.now,
+    agents: [{
+      key: 'agent', owningThreadId: 'thread', origin: 'root', providerDriver: 'claudeAgent',
+      nativeSessionId: 'claude-retained', turnState: 'working', updatedAtMs: state.now,
+    }],
+  }, state.now);
+  watch.markProviderDataDirty({ kind: 'transcript', provider: 'claude' });
+  watch.markProviderDataDirty({ kind: 'overlay', urgent: true });
+  t.mock.timers.tick(0);
+  for (const rows of [state.broadcasts.at(-1).sessions, watch.collectSessionsForClients({ allowStale: true }).sessions,
+    watch.getLiveSessionsForPortrait()]) {
+    assert.equal(rows.length, 2);
+    assert.equal(rows.find(row => row.provider === 'codex').waitReason, 'approval');
+    assert.equal(rows.find(row => row.provider === 'claude').signalSource, 'push');
+  }
+  assert.equal(state.scans, 2);
+  assert.equal(watch.getSessionScanStatus().scanning, true);
+});
+
+test('ENOSPC retries scale with failed paths, retain backoff, and stop on retirement', t => {
+  const { state, watch } = fixture(t);
+  const root = makeTempDir('watch-retry-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = Array.from({ length: 20 }, (_, i) => {
+    const file = path.join(root, i + '.jsonl');
+    fs.writeFileSync(file, '');
+    return { type: 'file', path: file };
+  });
+  let attempts = 0;
+  let available = false;
+  t.mock.method(fs, 'watch', () => {
+    attempts++;
+    if (available) return { close() {} };
+    throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+  });
+  watch.refreshWatchPaths(paths);
+  assert.equal(attempts, paths.length);
+  t.mock.timers.tick(200);
+  assert.equal(attempts, paths.length * 2);
+  t.mock.timers.tick(399);
+  assert.equal(attempts, paths.length * 2);
+  assert.equal(state.samples, 1);
+  assert.equal(watch.watcherTopologySnapshot().fallbacks, paths.length);
+  watch.refreshWatchPaths(paths.slice(0, 1));
+  available = true;
+  t.mock.timers.tick(1);
+  assert.equal(attempts, paths.length * 2 + 1);
+  assert.equal(watch.watcherTopologySnapshot().installed, 1);
+  assert.equal(watch.watcherTopologySnapshot().fallbacks, 0);
+  assert.equal(watch.getWatchPerf().cacheSizes.watchRetries.entries, 0);
 });

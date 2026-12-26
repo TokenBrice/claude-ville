@@ -222,6 +222,7 @@ function handleGetSessionDetail(req, res, parsedUrl) {
  */
 function handlePostSessionDetails(req, res) {
   return readJsonBody(req, res, (body = {}) => {
+    if (body === null) return sendError(res, 400, 'invalid JSON body');
     const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
     const valid = [];
     for (const item of items) {
@@ -365,13 +366,7 @@ const server = http.createServer((req, res) => {
     });
 });
 
-server.on('upgrade', (req, socket, head) => {
-  if (req.headers.upgrade && req.headers.upgrade.toLowerCase() === 'websocket') {
-    ws.handleWebSocketUpgrade(req, socket, head);
-  } else {
-    socket.destroy();
-  }
-});
+server.on('upgrade', ws.handleWebSocketUpgrade);
 
 // ─── Start server ──────────────────────────────────────────
 
@@ -456,7 +451,7 @@ server.on('error', (err) => {
   }
 });
 
-function shutdownRuntime({ reason = 'shutdown', exitCode = 0, exitProcess = true } = {}) {
+async function shutdownRuntime({ reason = 'shutdown', exitCode = 0, exitProcess = true } = {}) {
   if (shutdownStarted) return;
   shutdownStarted = true;
   console.log(`\nShutting down server (${reason})...`);
@@ -469,7 +464,6 @@ function shutdownRuntime({ reason = 'shutdown', exitCode = 0, exitProcess = true
   startupTimer = null;
   shutdownGitEnrichmentWorker();
   usageQuota.shutdown?.();
-  void spend.stop();
 
   watch.clearWatchers();
   staticFiles.clearStaticEtagCache();
@@ -487,24 +481,24 @@ function shutdownRuntime({ reason = 'shutdown', exitCode = 0, exitProcess = true
   perf.disableEventLoopDelayMonitor();
   ws.closeWebSocketClients();
 
-  let finished = false;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    console.log('Server shutdown complete');
-    if (exitProcess) process.exit(exitCode);
-  };
-  const forceTimer = setTimeout(finish, 2000);
-  forceTimer.unref?.();
-  if (server.listening) {
+  // Bound waiting for open connections independently of the journal flush.
+  const closed = new Promise(resolve => {
+    if (!server.listening) return resolve();
+    const forceTimer = setTimeout(resolve, 2000);
+    forceTimer.unref?.();
     server.close(() => {
       clearTimeout(forceTimer);
-      finish();
+      resolve();
     });
-  } else {
-    clearTimeout(forceTimer);
-    finish();
+  });
+  try {
+    await spend.stop();
+  } catch (err) {
+    console.warn('[Shutdown] Spend journal flush failed:', err?.message || err);
   }
+  await closed;
+  console.log('Server shutdown complete');
+  if (exitProcess) process.exit(exitCode);
 }
 
 function installProcessHandlers() {

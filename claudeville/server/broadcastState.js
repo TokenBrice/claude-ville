@@ -160,13 +160,13 @@ function appendJsonPatchOps(prev, next, basePath, ops) {
     if (appendKeyedArrayOps(prev, next, basePath, ops)) return;
     const shared = Math.min(prev.length, next.length);
     for (let i = 0; i < shared; i++) {
-      appendJsonPatchOps(prev[i], next[i], `${basePath}/${i}`, ops);
+      appendJsonPatchOps(prev[i] ?? null, next[i] ?? null, `${basePath}/${i}`, ops);
     }
     for (let i = prev.length - 1; i >= next.length; i--) {
       ops.push({ op: 'remove', path: `${basePath}/${i}` });
     }
     for (let i = prev.length; i < next.length; i++) {
-      ops.push({ op: 'add', path: `${basePath}/${i}`, value: next[i] });
+      ops.push({ op: 'add', path: `${basePath}/${i}`, value: next[i] ?? null });
     }
     return;
   }
@@ -174,11 +174,15 @@ function appendJsonPatchOps(prev, next, basePath, ops) {
   const nextIsObject = !nextIsArray && next !== null && typeof next === 'object';
   if (prevIsObject && nextIsObject) {
     for (const key of Object.keys(prev)) {
-      if (!Object.hasOwn(next, key)) ops.push({ op: 'remove', path: `${basePath}/${escapeJsonPointerToken(key)}` });
+      // JSON omits undefined properties on the wire.
+      if (prev[key] !== undefined && (!Object.hasOwn(next, key) || next[key] === undefined)) {
+        ops.push({ op: 'remove', path: `${basePath}/${escapeJsonPointerToken(key)}` });
+      }
     }
     for (const key of Object.keys(next)) {
+      if (next[key] === undefined) continue;
       const childPath = `${basePath}/${escapeJsonPointerToken(key)}`;
-      if (!Object.hasOwn(prev, key)) {
+      if (!Object.hasOwn(prev, key) || prev[key] === undefined) {
         ops.push({ op: 'add', path: childPath, value: next[key] });
       } else if (basePath === '' && GIT_EVENT_TABLE_KEYS.has(key)) {
         appendCompactSubtreeOps(prev[key], next[key], childPath, ops, 1);
@@ -203,7 +207,7 @@ function createJsonPatch(prevState, nextState) {
   }
 }
 
-function serializeDelta(patch, serializedState, broadcastSeq, timestamp) {
+function serializeDelta(patch, serializedState, broadcastSeq, timestamp, { scanning = false, staleAt = null } = {}) {
   let serializedDelta = null;
   if (patch && patch.length <= DELTA_MAX_PATCH_OPS) {
     const serializedPatch = JSON.stringify(patch);
@@ -211,7 +215,7 @@ function serializeDelta(patch, serializedState, broadcastSeq, timestamp) {
     const fullBytes = typeof serializedState === 'string' ? Buffer.byteLength(serializedState) : serializedState;
     if (patchBytes <= DELTA_MAX_PATCH_BYTES && patchBytes < fullBytes) {
       const nextSeq = broadcastSeq + 1;
-      serializedDelta = `{"type":"update-delta","deltaVersion":2,"baseSeq":${broadcastSeq},"seq":${nextSeq},"patch":${serializedPatch},"timestamp":${timestamp}}`;
+      serializedDelta = `{"type":"update-delta","deltaVersion":2,"baseSeq":${broadcastSeq},"seq":${nextSeq},"patch":${serializedPatch},"scanning":${scanning},"staleAt":${staleAt},"timestamp":${timestamp}}`;
     }
   }
   return serializedDelta;
