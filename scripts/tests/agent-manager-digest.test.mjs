@@ -175,3 +175,30 @@ test('VB-16: a new observation minute still updates every villager', () => {
     assert.deepEqual(counts, [20]);
     assert.equal(world.agents.get('s-0').freshness.observedAt, T + 2_000);
 });
+
+test('a final child preceding its parent in the same roster counts before removal', t => {
+    t.mock.method(Date, 'now', () => T);
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => T });
+    t.after(() => manager.stop());
+    const base = { project: REPO, provider: 'claude', lastActivity: T };
+    const lead = { ...base, sessionId: 'parent', turnState: 'working' };
+    const child = { ...base, sessionId: 'child', parentSessionId: 'parent', turnState: 'awaiting_input', sessionEndedAt: T };
+    manager.handleWebSocketMessage({ sessions: [child, lead] });
+    assert.equal(world.agents.has(child.sessionId), false);
+    assert.equal(world.agents.get(lead.sessionId).seenChildren.get(child.sessionId), true);
+    const batch = t.mock.method(eventBus, 'runBatch');
+    manager._tickStatuses();
+    assert.equal(batch.mock.callCount(), 1);
+});
+
+test('shared git scans issue one project outcome without crediting each session', t => {
+    const manager = new AgentManager(new World(), null, { clock: () => T + 200 });
+    t.after(() => manager.stop());
+    const outcomes = [];
+    t.after(eventBus.on('outcome:verified', outcome => outcomes.push(outcome.agentId)));
+    for (const sessionId of ['first', 'second']) {
+        manager._noteVerifiedGitOutcomes({ sessionId, project: REPO, gitEvents: [scanned(1)] });
+    }
+    assert.deepEqual(outcomes, [null]);
+});

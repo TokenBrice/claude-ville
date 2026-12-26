@@ -1,3 +1,4 @@
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { tileWorldX, tileWorldY } from './Projection.js';
 import { BAYER4 as HAZE_BAYER4 } from '../../domain/utils/ColorMath.js';
 import { CALM_WATER_FAUNA } from '../../config/scenery.js';
@@ -1632,7 +1633,7 @@ function retainedGroundState(renderer, snapshot) {
     // Fading recoveries, the parade and replay ageing animate with motion on;
     // crowd auras only change when a cluster does.
     const animated = (recoveries.length || replay || parade) && renderer.motionScale > 0;
-    return { active: Boolean(active), animated: Boolean(animated), signature: JSON.stringify([clusters, recoveries, replay, parade]) };
+    return { active: Boolean(active), animated: Boolean(animated), signature: active ? [clusters, recoveries, replay, parade].join('\0') : '' };
 }
 
 export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) {
@@ -2191,6 +2192,17 @@ function drawGroundFog(ctx, renderer, atmosphere, viewport) {
 // the field.
 let fretLandFields = null;
 let fretLandCanvas = null;
+export function releaseWorldFrameCaches(renderer) {
+    for (const key of ['_hazeField', '_canvasPuddleLayer', '_seaFretBanks']) {
+        releaseCanvasBackingStore(renderer[key]?.canvas);
+        renderer[key] = null;
+    }
+    renderer._groundFogPattern = null;
+    releaseCanvasBackingStore(fretLandCanvas);
+    fretLandCanvas = fretLandFields = null;
+    _steppedReflections = new WeakMap();
+}
+
 function seaFretLandMask(fields) {
     if (fretLandFields === fields && fretLandCanvas) return fretLandCanvas;
     const { cols, rows, coastField } = fields;
@@ -2421,7 +2433,7 @@ function drawCloudShadows(renderer, ctx, atmosphere, perfNow) {
 // flat courses with a 4x4 ordered dither across the course edges (the
 // CanvasGrade pool thresholds), keeping its colour, so the wash lands on the
 // art grid like every other pool.
-const _steppedReflections = new WeakMap();
+let _steppedReflections = new WeakMap();
 
 function steppedReflection(image) {
     if (_steppedReflections.has(image)) return _steppedReflections.get(image);

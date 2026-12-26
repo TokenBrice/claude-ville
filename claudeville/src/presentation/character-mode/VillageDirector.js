@@ -401,15 +401,14 @@ export class VillageDirector {
         for (const agent of agents || []) {
             const type = agent.building;
             if (!type || !Number.isFinite(agent.x) || !Number.isFinite(agent.y)) continue;
-            const group = groups.get(type) || {
-                type,
-                members: [],
-                working: 0,
-                waiting: 0,
-                errored: 0,
-                tools: new Set(),
-                teams: new Set(),
-            };
+            let group = groups.get(type);
+            if (!group) {
+                group = {
+                    type, members: [], working: 0, waiting: 0, errored: 0,
+                    tools: new Set(), teams: new Set(),
+                };
+                groups.set(type, group);
+            }
             group.members.push(agent);
             if (agent.status === AgentStatus.WORKING) group.working += 1;
             else if (agent.status === AgentStatus.WAITING || agent.status === AgentStatus.WAITING_ON_USER) group.waiting += 1;
@@ -417,7 +416,6 @@ export class VillageDirector {
             if (agent.currentTool) group.tools.add(agent.currentTool);
             const team = agent.teamName || (agent.parentSessionId ? `parent:${agent.parentSessionId}` : null);
             if (team) group.teams.add(team);
-            groups.set(type, group);
         }
 
         const out = [];
@@ -757,7 +755,7 @@ export class VillageDirector {
         });
 
         const lifecycle = record.commandLifecycle || null;
-        if (lifecycle?.kind && lifecycle.kind !== 'spawn') {
+        if (lifecycle?.kind === 'send_input' || lifecycle?.kind === 'resume') {
             this._addScene({
                 type: 'social',
                 kind: 'handoff',
@@ -1022,6 +1020,7 @@ export class VillageDirector {
                 teamName: agent.teamName || null,
                 parentSessionId: agent.parentSessionId || null,
                 currentTool: compactToolName(agent.currentTool),
+                awaitingSince: agent.awaitingSince || agent.lastSessionActivity || null,
                 building: agentBuilding(agent) || null,
                 x: Number(sprite.x) || 0,
                 y: Number(sprite.y) || 0,
@@ -1392,7 +1391,7 @@ export function narrativeFeedEntries(snapshot) {
     }
 
     for (const scene of snapshot.handoffs || []) {
-        if (scene.kind !== 'handoff') continue;
+        if (scene.kind !== 'handoff' || scene.label === 'wait' || scene.label === 'close') continue;
         const from = narrativeLabelPair(scene.from?.label);
         const to = narrativeLabelPair(scene.to?.label);
         out.push({

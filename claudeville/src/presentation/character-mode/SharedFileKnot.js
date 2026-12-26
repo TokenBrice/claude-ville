@@ -1,4 +1,5 @@
 import { TILE_HALF_WIDTH, TILE_HALF_HEIGHT } from './Projection.js';
+import { pixelLine, dottedCurve } from './EffectStamps.js';
 import { gradeColor } from './AtmosphereState.js';
 import { drawEventShape } from '../shared/EventShapes.js';
 import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
@@ -113,26 +114,22 @@ function drawThreadAndKnot(ctx, pair, write, { zoom, lighting, grade }) {
     const thread = gradeColor(write ? THREAD_WRITE : THREAD_READ, grade);
     const knot = gradeColor(write ? KNOT_WRITE : KNOT_READ, grade);
     const alpha = Math.min(0.7, (write ? 0.52 : 0.34) * boost);
-    const unit = 1 / (zoom || 1);
-
+    const color = rgba(thread, alpha);
     ctx.save();
-    ctx.strokeStyle = rgba(thread, alpha);
-    ctx.lineWidth = (write ? 1.4 : 1) * unit;
-    // The advisory read/write thread is a broken line; two writers get a solid
-    // one. Both dash patterns are fixed — no travelling offset.
-    ctx.setLineDash(write ? [] : [3 * unit, 5 * unit]);
-    ctx.beginPath();
-    ctx.moveTo(geometry.start.x, geometry.start.y);
-    ctx.lineTo(geometry.bend.x, geometry.bend.y);
-    ctx.lineTo(geometry.end.x, geometry.end.y);
-    ctx.stroke();
+    ctx.fillStyle = color;
+    for (const end of [geometry.start, geometry.end]) {
+        const bend = geometry.bend;
+        if (write) pixelLine(ctx, bend.x, bend.y, end.x, end.y);
+        else dottedCurve(ctx, bend.x, bend.y, (bend.x + end.x) / 2, (bend.y + end.y) / 2,
+            end.x, end.y, { color, step: 5, dot: 2 });
+    }
     ctx.restore();
 
     drawEventShape(
         ctx,
         write ? 'pencil-double' : 'pencil-single',
-        geometry.bend.x - KNOT_CELL / 2,
-        geometry.bend.y - KNOT_CELL / 2,
+        Math.round(geometry.bend.x - KNOT_CELL / 2),
+        Math.round(geometry.bend.y - KNOT_CELL / 2),
         1,
         rgba(knot, Math.min(0.95, alpha + 0.3)),
     );

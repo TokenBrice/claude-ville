@@ -227,11 +227,11 @@ export function stillWorkRoutine(agent, nowMs, building, { station, previousPose
 }
 
 const archiveCloister = BUILDING_DEFS.find(building => building.type === 'archive')
-    .visitTiles.find(tile => tile.queueGroup === 'archive-alcove');
+    .visitTiles.filter(tile => tile.queueGroup === 'archive-alcove');
 const SHELTERS = [
-    { building: 'tavern', target: REST_STANDS.tavern.tiles[0] },
-    { building: 'gate', target: { tileX: VILLAGE_GATE.tileX, tileY: VILLAGE_GATE.tileY } },
-    { building: 'archive', target: archiveCloister },
+    { building: 'tavern', tiles: REST_STANDS.tavern.tiles },
+    { building: 'gate', tiles: [0, -1].map(dy => ({ tileX: VILLAGE_GATE.tileX, tileY: VILLAGE_GATE.tileY + dy })) },
+    { building: 'archive', tiles: archiveCloister },
 ];
 
 // The month (0..11) a `date` option names: a Date, or a month index.
@@ -261,7 +261,9 @@ export function squallShelter(agent, weather, position = agent?.position, { date
     if (agent?.status !== AgentStatus.IDLE || agent.isDeparted || !position) return null;
     if (weather?.type !== 'storm' && !(weather?.type === 'rain' && weather.intensity >= 0.72)) return null;
     if (precipitationFrozenFor(weather, { date, frozen })) return null;
-    const distance = ({ target }) => Math.hypot(target.tileX - position.tileX, target.tileY - position.tileY);
-    const shelter = SHELTERS.reduce((near, next) => distance(next) < distance(near) ? next : near);
-    return { ...shelter, visitRole: 'shelter', gait: 'run' };
+    const distance = tile => Math.hypot(tile.tileX - position.tileX, tile.tileY - position.tileY);
+    const ranked = SHELTERS.map(({ building, tiles }) => ({ building, tiles, target: tiles[0] }))
+        .sort((a, b) => distance(a.target) - distance(b.target));
+    const { building, target } = ranked[0];
+    return { building, target, tiles: ranked.flatMap(site => site.tiles), visitRole: 'shelter', gait: 'run' };
 }

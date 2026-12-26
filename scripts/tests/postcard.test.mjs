@@ -58,7 +58,6 @@ const WORLD_TEXT_SITES = {
         'IsometricRenderer.js#_drawAtmosphereDebug': 1,
         'SharedFileKnot.js#drawPlate': 1,
         'VillageDirectorOverlay.js#drawVillageDirectorScreen': 1,
-        'VillageDirectorOverlay.js#drawOffscreenCueEdges': 1,
         'WorldFrameRenderer.js#drawAmbientCaption': 2,
     },
     'postcard-safe': { 'Postcard.js#composePostcard': 1 },

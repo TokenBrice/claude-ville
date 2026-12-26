@@ -24,7 +24,6 @@ import {
     attentionScreenRects,
     layoutAttentionPlates,
 } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
-import { InspectionGlass } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
 import { MarkGovernor } from '../../claudeville/src/presentation/character-mode/MarkGovernor.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 
@@ -412,50 +411,11 @@ test('W5-C ORCA never rewinds a walking sprite or shoves it backwards on wall ed
 });
 
 // ---------------------------------------------------------------------------
-// 2. Glass 300ms Dwell Cutaway Hook & W5-A substrateRevision
+// 2. W5-A substrateRevision
 // ---------------------------------------------------------------------------
 
-test('W5-C Glass 300ms dwell cutaway forwards target to buildingRenderer.setGlassCutawayTarget and clears on exit', () => {
+test('W5-A terrain inputs retain the substrate revision', () => {
     const renderer = Object.create(IsometricRenderer.prototype);
-    const glass = new InspectionGlass({ enabled: true });
-    glass.isActive = () => glass.enabled;
-    glass.getCenter = () => ({ x: 400, y: 300 });
-    renderer.inspectionGlass = glass;
-    renderer.camera = { zoom: 2.5, screenToWorld: (x, y) => ({ x, y }) };
-
-    const targetLog = [];
-    let hoveredBuilding = { type: 'forge' };
-    renderer.buildingRenderer = {
-        _selectedBuildingType: null,
-        _zoom: 2.5,
-        hitTest: () => hoveredBuilding,
-        supportsCutaway: (type) => type === 'forge' || type === 'harbor',
-        getApertureModel: () => null,
-        _updateInspection: () => {},
-        setGlassCutawayTarget: (buildingType, opts) => {
-            targetLog.push({ buildingType, opts });
-        },
-    };
-
-    // Frame 1 (t = 1000): starts dwell timer — cutaway not open yet.
-    renderer._updateGlassCutaway(1000);
-    assert.equal(targetLog.at(-1).buildingType, null);
-    assert.equal(targetLog.at(-1).opts?.resolved, true);
-
-    // Frame 2 (t = 1250, 250 ms < 300 ms): still dwelling.
-    renderer._updateGlassCutaway(1250);
-    assert.equal(targetLog.at(-1).buildingType, null);
-
-    // Frame 3 (t = 1350, 350 ms >= 300 ms): dwell reached -> triggers 'forge'.
-    renderer._updateGlassCutaway(1350);
-    assert.equal(targetLog.at(-1).buildingType, 'forge');
-    assert.equal(targetLog.at(-1).opts?.resolved, true);
-
-    // Frame 4 (t = 1500, glass disabled): cleanly clears target to null.
-    glass.setEnabled(false);
-    renderer._updateGlassCutaway(1500);
-    assert.equal(targetLog.at(-1).buildingType, null);
-
     // W5-A coordination check: `_persistedTerrainInputs` safely exposes `substrateRevision`.
     renderer._lastAtmosphere = null;
     renderer.atmosphereState = null;
@@ -857,96 +817,6 @@ test('W5-Fix-C P0-1: IsometricRenderer._updateVisitSystems dispatches VisitTileA
     // Second slow tick on dwell end exercises 15% hysteresis hold live through _updateVisitSystems.
     renderer._updateVisitSystems(baseNow + 1000);
     assert.ok(allocator.metrics.hysteresisHolds >= 1, 'live slow-tick batch must exercise 15% hysteresis');
-});
-
-test('W5-Fix-C P1-1: 2-second joint Glass cutaway test opens once at 300ms, 0 blinks for 2000ms, yields immediately to selection', () => {
-    const renderer = Object.create(IsometricRenderer.prototype);
-    const glass = new InspectionGlass({ enabled: true });
-    glass.onPointerMove(400, 300);
-    glass.onKeyDown('KeyG');
-    renderer.inspectionGlass = glass;
-    renderer.camera = { zoom: 2.5, screenToWorld: (x, y) => ({ x, y }) };
-
-    let lensOverBuilding = 'forge';
-    const statefulBuildings = {
-        _selectedBuildingType: null,
-        _glassCutawayTarget: null,
-        _apertureModel: null,
-        _zoom: 2.5,
-        hitTest: () => (lensOverBuilding ? { type: lensOverBuilding } : null),
-        supportsCutaway: (type) => type === 'forge' || type === 'archive',
-        setGlassCutawayTarget(type, opts) {
-            this._glassCutawayTarget = type ? { type, resolved: Boolean(opts?.resolved) } : null;
-        },
-        _updateInspection() {
-            if (this._selectedBuildingType) {
-                this._apertureModel = { buildingType: this._selectedBuildingType, trigger: 'selection', source: 'visit' };
-                return;
-            }
-            if (this._glassCutawayTarget?.type && this._glassCutawayTarget.resolved) {
-                this._apertureModel = { buildingType: this._glassCutawayTarget.type, trigger: 'glass', source: 'glass' };
-                return;
-            }
-            this._apertureModel = null;
-        },
-        getApertureModel() {
-            return this._apertureModel;
-        },
-    };
-    renderer.buildingRenderer = statefulBuildings;
-
-    let openTransitions = 0;
-    let closeTransitions = 0;
-    let openedAtMs = null;
-    let wasOpen = false;
-    const stepMs = 16.67;
-
-    // Run 0..2350ms (full 2000ms after opening at 300ms).
-    for (let t = 0; t <= 2350; t += stepMs) {
-        const now = Math.round(t);
-        statefulBuildings._updateInspection();
-        renderer._updateGlassCutaway(now);
-        const model = statefulBuildings.getApertureModel();
-        const isOpen = Boolean(model && model.buildingType === 'forge' && model.trigger === 'glass');
-
-        // `_selectedBuildingType` must NEVER be overwritten by Glass.
-        assert.equal(statefulBuildings._selectedBuildingType, null);
-
-        if (isOpen && !wasOpen) {
-            openTransitions++;
-            if (openedAtMs === null) openedAtMs = now;
-        } else if (!isOpen && wasOpen) {
-            closeTransitions++;
-        }
-        wasOpen = isOpen;
-    }
-
-    assert.ok(openedAtMs !== null && openedAtMs >= 300 && openedAtMs <= 320, `expected open at ~300ms, got ${openedAtMs}ms`);
-    assert.equal(openTransitions, 1, 'cutaway must open exactly once');
-    assert.equal(closeTransitions, 0, 'cutaway must have 0 blinks over the entire 2000ms hold');
-    assert.equal(statefulBuildings.getApertureModel()?.trigger, 'glass');
-
-    // Real user selection immediately takes priority and resets Glass cutaway!
-    statefulBuildings._selectedBuildingType = 'archive';
-    statefulBuildings._updateInspection();
-    renderer._updateGlassCutaway(2400);
-    assert.equal(statefulBuildings.getApertureModel()?.buildingType, 'archive');
-    assert.equal(statefulBuildings.getApertureModel()?.trigger, 'selection');
-    assert.equal(glass.cutawayBuildingId, null, 'Glass must yield immediately when real selection opens');
-    assert.equal(statefulBuildings._glassCutawayTarget, null);
-
-    // Clear selection, re-dwell 300ms, then move lens off and verify 400ms exit dwell.
-    statefulBuildings._selectedBuildingType = null;
-    statefulBuildings._updateInspection();
-    renderer._updateGlassCutaway(2500);
-    renderer._updateGlassCutaway(2800);
-    assert.equal(statefulBuildings.getApertureModel()?.buildingType, 'forge');
-    lensOverBuilding = null;
-    renderer._updateGlassCutaway(2810);
-    renderer._updateGlassCutaway(3190); // 380ms < 400ms -> still open
-    assert.equal(statefulBuildings.getApertureModel()?.buildingType, 'forge');
-    renderer._updateGlassCutaway(3220); // 410ms >= 400ms -> cleanly closed
-    assert.equal(statefulBuildings.getApertureModel(), null);
 });
 
 test('W5-Fix-C P1-2 & P1-4: live-path AgentSprite stepping across open crossings, narrow corridors, bridge landing, and gate mouth', () => {

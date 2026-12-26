@@ -83,43 +83,10 @@ test('momentary READ, persistent lock and physical Glass keys honour focus, repe
     assert.equal(press(r, 'KeyH'), false);
 });
 
-test('Glass dwell opens the existing aperture, leaves selection intact and yields to a selected building', t => {
+test('Inspection Glass magnifies without a renderer cutaway controller', t => {
     const r = surface(t);
-    let now = 0, inside = true;
-    t.mock.method(Date, 'now', () => now);
-    r.camera = { zoom: 2, screenToWorld: (x, y) => ({ x, y }) };
-    const buildings = r.buildingRenderer = {
-        _zoom: 2, _selectedBuildingType: null,
-        hitTest: () => inside ? { type: 'command' } : null,
-        _updateInspection() { this.model = this._selectedBuildingType ? { buildingType: this._selectedBuildingType } : null; },
-        getApertureModel() { return this.model; },
-    };
-    r.inspectionGlass.setEnabled(true);
-    r.inspectionGlass.onPointerMove(30, 40);
-    press(r, 'KeyG');
-    const frame = time => {
-        now = time;
-        buildings._updateInspection();
-        r._updateGlassCutaway();
-        return buildings.model;
-    };
-    assert.equal(frame(0), null);
-    assert.equal(frame(299), null);
-    assert.deepEqual(frame(300), { buildingType: 'command', source: 'glass' });
-    assert.equal(buildings._selectedBuildingType, null);
-    inside = false;
-    assert.equal(frame(301)?.source, 'glass');
-    assert.equal(frame(700)?.source, 'glass');
-    assert.equal(frame(701), null);
-    inside = true;
-    frame(702);
-    assert.equal(frame(1002)?.source, 'glass');
-    buildings._selectedBuildingType = 'command';
-    assert.deepEqual(frame(1003), { buildingType: 'command' });
-    buildings._selectedBuildingType = null;
-    r.camera.zoom = 1.9;
-    assert.equal(frame(1500), null);
-    assert.equal(frame(1800), null);
+    assert.equal(r._updateGlassCutaway, undefined);
+    assert.equal(r._cutawayContext, undefined);
 });
 
 test('wall display boot, stepped Theatre entry, reduced-motion exit, and mode change cleanup', async t => {

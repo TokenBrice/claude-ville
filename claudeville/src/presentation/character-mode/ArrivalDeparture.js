@@ -480,7 +480,7 @@ export class ArrivalDepartureController {
     }
 
     beginSubagentDispatch(parentSprite, childSprite, { now = nowMs(), onLanded = null } = {}) {
-        if (!parentSprite || !childSprite) return null;
+        if (!parentSprite || !childSprite || parentSprite.isArrivalPending?.() || this.isArrivalPending(parentSprite.agent?.id)) return null;
         const childId = childSprite.agent?.id;
         if (!childId) return null;
         if (this.motionScale === 0) {
@@ -1207,7 +1207,8 @@ export class ArrivalDepartureController {
 }
 
 function cometLightSource(item, id, now) {
-    const phase = cometPhase(now - item.startedAt, item.flightMs);
+    const age = cueGatedAge(item.cue, now - item.startedAt, COMET_GATHER_MS + item.flightMs, null);
+    const phase = cometPhase(age, item.flightMs);
     if (phase.phase !== 'flight' && phase.phase !== 'impact') return null;
     const point = phase.phase === 'impact' ? item.end : pointOnArc(item.start, item.end, phase.t, COMET_LIFT);
     return {

@@ -352,3 +352,51 @@ test('co-located unrelated idle villagers never form a chat or a gossip cluster'
     drawTalkArcs(ctx, { relationship, agentSprites, motionScale: 0 });
     assert.deepEqual(ctx.calls, [], 'proximity alone paints no talk arc');
 });
+
+test('a chat alias stays local to its team, times out in approach, and cleans up on removal', t => {
+    let now = 100;
+    t.mock.method(Date, 'now', () => now);
+    const sender = sprite({ id: 'caller', teamName: 'red', status: AgentStatus.WORKING, currentTool: 'SendMessage', currentToolInput: '{"to":"Lead"}' });
+    sender.startChat = target => { sender.chatPartner = target; };
+    const lead = sprite({ id: 'red-lead', teamName: 'red', agentName: 'Lead' });
+    const other = sprite({ id: 'blue-lead', teamName: 'blue', agentName: 'Lead' });
+    const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        agentSprites: new Map([sender, other, lead].map(s => [s.agent.id, s])),
+        gateTransits: new Map(), _markSpritesDirty() {},
+    });
+    renderer._updateChatMatching();
+    assert.equal(sender.chatPartner, lead);
+    now += MUTUAL_CHAT_MAX_MS + 1;
+    renderer._updateChatMatching();
+    renderer._updateChatMatching();
+    assert.equal(sender.chatPartner, null);
+    sender.chatPartner = lead;
+    lead.chatPartner = sender;
+    renderer._removeAgentSprite(lead.agent.id, { fade: false });
+    assert.equal(sender.chatPartner, null);
+    assert.equal(lead.chatPartner, null);
+});
+
+test('a seated recipient keeps the Tavern seat and tankard during and after a chat', t => {
+    const allocator = new VisitTileAllocator();
+    const lead = new AgentSprite({ id: 'lead', status: AgentStatus.COMPLETED, turnState: 'awaiting_input' }, {
+        allocateVisitTile: req => allocator.allocate({ ...req, restAt: 'tavern' }),
+        releaseVisitReservation: id => allocator.release(id),
+    });
+    lead.settleAtDestination();
+    const seat = lead._seatedSeat();
+    assert.ok(seat);
+    const reservation = lead._lastReservationId;
+    lead.chatPartner = { x: lead.x + 6, y: lead.y };
+    lead.chatting = true;
+    lead.update(null, 16);
+    assert.equal(lead._seatedSeat(), seat);
+    const original = globalThis.document;
+    t.after(() => { globalThis.document = original; });
+    globalThis.document = { createElement: () => ({ getContext: () => ({ fillRect() {} }) }) };
+    assert.equal(lead._tankardMark()?.kind, 'tavern-tankard');
+    lead.endChat();
+    assert.equal(lead._lastReservationId, reservation);
+    assert.equal(lead.moving, false);
+    assert.equal(lead._seatedSeat(), seat);
+});

@@ -107,12 +107,16 @@ test('a full door keeps its FIFO line until a vacancy or a change of rank', () =
     assert.equal(reservation('first').queueIndex, 0);
     assert.equal(reservation('second').queueIndex, 1);
     assert.equal(renderer._dispatchVisitSlotBatches(agents, now + 250), 0);
+    for (const sprite of renderer.agentSprites.values()) sprite._lineAdvance = null;
     allocator.release('inside');
     const waiting = agents.slice(1).reverse();
     assert.equal(renderer._dispatchVisitSlotBatches(waiting, now + 500), 1);
     assert.equal(reservation('first').line, false, 'the head takes the vacancy immediately');
+    assert.equal(renderer.agentSprites.get('first')._lineAdvance?.buildingType, 'forge');
+    assert.equal(renderer.agentSprites.get('second')._lineAdvance, null);
     assert.equal(renderer._dispatchVisitSlotBatches(waiting, now + 750), 1);
     assert.equal(reservation('second').queueIndex, 0, 'the next visitor advances at the full door');
+    assert.equal(renderer.agentSprites.get('second')._lineAdvance?.buildingType, 'forge');
     assert.equal(renderer._dispatchVisitSlotBatches(waiting, now + 1000), 1);
     assert.equal(reservation('third').queueIndex, 1);
     assert.equal(renderer._dispatchVisitSlotBatches(waiting, now + 1250), 0);

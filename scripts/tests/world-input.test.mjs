@@ -199,3 +199,84 @@ test('an errored agent raises attention again when it then needs approval, once 
     assert.deepEqual(crowded.notes, ['2 agents need you']);
     crowded.done();
 });
+
+test('a press freezes drift in place and preserves inspection until a real pan', t => {
+    const { renderer } = clickHarness(t);
+    const { camera, press, release } = cameraHarness();
+    renderer.camera = camera;
+    camera._clampToBounds = () => {};
+    camera.x = 8;
+    camera._idleDrift = { baseX: 0, baseY: 0 };
+    const restored = [];
+    camera.restorePose = pose => restored.push(pose);
+    press(50, 50);
+    release();
+    assert.equal(camera.x, 8);
+    assert.equal(camera._idleDrift, null);
+    renderer.selectAgentById('ada');
+    const pose = renderer._inspectionPose;
+    press(100, 200);
+    release();
+    renderer.selectAgentById(null);
+    assert.deepEqual(restored, [pose]);
+    camera.setPanKey('ArrowRight', true);
+    const x = camera.x;
+    camera.update(25);
+    assert.equal(camera.x, x - 15 / camera.zoom);
+    camera._onTouchBlur();
+    assert.equal(camera._panKeys.size, 0);
+});
+
+test('wheel accumulates notches but groups trackpad pixels, and a drag owns the camera until blur', () => {
+    const { camera, press, drag } = cameraHarness();
+    camera.zoomSteps = [1, 2, 3];
+    camera.zoom = 1;
+    const wheel = deltaY => camera._onWheel({ deltaY, clientX: 200, clientY: 150, preventDefault() {} });
+    for (let i = 0; i < 19; i++) wheel(-2);
+    assert.equal(camera._zoomAnimation.toZoom, 2);
+    wheel(-100);
+    assert.equal(camera._zoomAnimation.toZoom, 3);
+    wheel(100);
+    assert.equal(camera._zoomAnimation.toZoom, 2);
+    press(50, 50);
+    drag(100, 100);
+    wheel(-100);
+    camera.followAgent({ x: 2, y: 4 });
+    assert.equal(camera.followTarget, null);
+    assert.equal(camera._zoomAnimation, null);
+    camera._onTouchBlur();
+    assert.equal(camera.dragging, false);
+});
+
+test('an attention hit suppresses scenery and points at the same agent as a click', t => {
+    const { renderer, click } = clickHarness(t);
+    renderer.canvas = { style: {} };
+    renderer._hoverPoint = { x: 8, y: 8 };
+    renderer._worldHoverInfo = () => assert.fail('lore behind attention');
+    renderer._sampleHoverPlate();
+    assert.equal(renderer.canvas.style.cursor, 'pointer');
+    assert.equal(click(8, 8), 'ada');
+});
+
+test('ambient wakeup and frame profiling have separate storage', t => {
+    t.mock.method(globalThis, 'setTimeout', () => 17);
+    const profile = {};
+    const renderer = {
+        running: true, frameId: null, _worldModeActive: true, _frameFailureStats: {},
+        _frameTimer: profile, _ambientTick: () => true,
+        _framePacing: { lastRenderMs: performance.now(), refreshMs: 8, carryMs: 0 },
+    };
+    IsometricRenderer.prototype._startLoop.call(renderer);
+    assert.equal(renderer._frameSleepTimer, 17);
+    assert.equal(renderer._frameTimer, profile);
+});
+
+test('body Tab leaves the keyboard focus order alone', t => {
+    const original = globalThis.document;
+    t.after(() => { globalThis.document = original; });
+    globalThis.document = { body: {}, documentElement: {} };
+    const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        canvas: {}, _cycleAgentSelection: () => assert.fail('Tab trapped'),
+    });
+    renderer._handleCameraKeyboardCommand({ code: 'Tab' }, document.body);
+});

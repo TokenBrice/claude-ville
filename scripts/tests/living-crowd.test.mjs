@@ -504,3 +504,35 @@ test('a Claude Code orchestrator closed on background subagents drinks instead o
     const stop = sprite._restPlaceForState();
     assert.equal(sprite._restAtFor(stop), stop.restSeats ? 'tavern' : null, 'AG-2: a Tavern wind-down rests at the Tavern only');
 });
+
+test('a quay stop advances to a distinct gate route after the dwell', t => {
+    let now = NOW;
+    t.mock.method(Date, 'now', () => now);
+    const id = Array.from({ length: 16 }, (_, i) => 'done-quay-' + i).find(value => windDownStop(value) === 'quay');
+    const agent = { id, status: AgentStatus.COMPLETED };
+    const allocator = new VisitTileAllocator();
+    const sprite = new AgentSprite(agent, { deferInitialTarget: true, allocateVisitTile: r => allocator.allocate(r) });
+    sprite._advanceCrowdRoutine(now);
+    sprite._pickTarget();
+    assert.equal(sprite.visitRole, 'winddown');
+    const quay = sprite._placeKey;
+    sprite._markCrowdArrival(now);
+    now += windDownDwellMs(id);
+    sprite._advanceCrowdRoutine(now);
+    sprite._syncRestPlace(now);
+    assert.notEqual(sprite._placeKey, quay);
+    assert.match(sprite._placeKey, /gate-winddown/);
+});
+
+test('an idle or YOUR MOVE villager lacking a seat holds position and snow replaces grass motes', () => {
+    for (const status of [AgentStatus.IDLE, AgentStatus.COMPLETED]) {
+        const sprite = new AgentSprite({ id: 'lead', status, turnState: 'awaiting_input' }, {
+            allocateVisitTile: () => null, getTileType: () => 'grass', getSnowBucket: () => 2,
+        });
+        assert.equal(sprite.visitRole, 'rest');
+        assert.equal(sprite.moving, false);
+        assert.equal(sprite._footfallPresetForSurface(), 'snow');
+        sprite.getSnowBucket = () => 0;
+        assert.equal(sprite._footfallPresetForSurface(), 'grassMote');
+    }
+});

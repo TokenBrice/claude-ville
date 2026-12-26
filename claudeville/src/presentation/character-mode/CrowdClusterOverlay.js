@@ -224,7 +224,7 @@ const _badgeClear = { y: 0 };
 // count stays visible. Scratch arrays are reused (hot path).
 function badgeClearX(cx, cy, bw, bh, s, reach, agentSprites) {
     const spans = _badgeSpans;
-    spans.length = 0;
+    let count = 0;
     const top = cy - bh / 2;
     const bottom = cy + bh / 2;
     let highest = top;
@@ -238,23 +238,28 @@ function badgeClearX(cx, cy, bw, bh, s, reach, agentSprites) {
         if (columnTop >= bottom || columnBottom <= top) continue;
         const half = Math.max(CHIP_SLOT_SCREEN_HALF_W * s, box ? Math.max(-box.left, box.right) : 17);
         const pad = bw / 2 + BADGE_BODY_GAP * s;
-        spans.push(sprite.x - half - pad, sprite.x + half + pad);
+        const span = spans[count++] ||= { left: 0, right: 0 };
+        span.left = sprite.x - half - pad;
+        span.right = sprite.x + half + pad;
         if (columnTop < highest) highest = columnTop;
     }
     _badgeClear.y = cy;
-    if (!spans.length) return cx;
-    let best = NaN;
-    for (let c = -1; c < spans.length; c++) {
-        const x = c < 0 ? cx : spans[c];
-        if (Math.abs(x - cx) > reach) continue;
-        if (Number.isFinite(best) && Math.abs(x - cx) >= Math.abs(best - cx)) continue;
-        let free = true;
-        for (let i = 0; i < spans.length; i += 2) {
-            if (x > spans[i] && x < spans[i + 1]) { free = false; break; }
+    spans.length = count;
+    // Only the connected interval containing the centre can displace it.
+    spans.sort((a, b) => a.left - b.left);
+    let left = -Infinity;
+    let right = -Infinity;
+    for (const span of spans) {
+        if (span.left >= cx && right <= cx) return cx;
+        if (span.left >= right) {
+            if (right > cx) break;
+            left = span.left;
         }
-        if (free) best = x;
+        right = Math.max(right, span.right);
     }
-    if (Number.isFinite(best)) return best;
+    if (right <= cx) return cx;
+    const best = cx - left <= right - cx ? left : right;
+    if (Math.abs(best - cx) <= reach) return best;
     _badgeClear.y = highest - bh / 2 - BADGE_BODY_GAP * s;
     return cx;
 }

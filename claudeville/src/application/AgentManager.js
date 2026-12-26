@@ -459,6 +459,7 @@ export class AgentManager {
         const currentIds = new Set();
         const repositorySources = new Map();
         const supersessions = [];
+        const ended = [];
         const gitEventWire = this._gitEventWireFrom(data, sessions);
         const collisionsByAgent = this._collisionsByAgent(data.collisions || sessions.collisions);
         let failures = 0;
@@ -510,12 +511,13 @@ export class AgentManager {
                 if (invalidIdentities?.has(session)) throw invalidIdentities.get(session);
                 const wireId = String(id);
                 if (changedIds && !changedIds.has(wireId) && this._refreshUnchangedSession(session)) continue;
-                this._upsertAgent(
+                const closed = this._upsertAgent(
                     session,
                     this._teamMembers,
                     gitEventWire,
                     collisionsByAgent.get(wireId) || [],
                 );
+                if (closed) ended.push(closed);
             } catch (err) {
                 failures++;
                 firstError ??= err;
@@ -543,6 +545,13 @@ export class AgentManager {
         }
 
         this._rememberChildren();
+        // A parent can arrive later in the same roster than its final child.
+        for (const child of ended) {
+            if (child.parentSessionId) {
+                this.world.agents.get(child.parentSessionId)?.seenChildren?.set(child.id, child.status === AgentStatus.COMPLETED);
+            }
+            if (this.world.agents.has(child.id)) this.world.removeAgent(child.id);
+        }
         this._sweepDepartedAgents(currentIds);
     }
 
@@ -639,6 +648,10 @@ export class AgentManager {
     }
 
     _tickStatuses() {
+        eventBus.runBatch(() => this._refreshStatuses());
+    }
+
+    _refreshStatuses() {
         const now = this._now();
         for (const agent of this.world.agents.values()) {
             if (!agent.statusInputs || agent.isDeparted) continue;
@@ -715,9 +728,8 @@ export class AgentManager {
                     gitEvents: payload.gitEvents,
                     lastResults: payload.lastResults,
                 });
-                this.world.removeAgent(id);
             }
-            return;
+            return { id, parentSessionId: payload.parentSessionId || existing?.parentSessionId, status: payload.status };
         }
         const signature = this._agentSignature(payload);
 
@@ -786,7 +798,12 @@ export class AgentManager {
         const evictions = this._outcomeEvictions;
         let recheckAt = Infinity;
         for (const event of gitEvents) {
+            // A repository scan can be attached to every session in a checkout.
+            // Only a witnessed command attributes success to a particular body.
+            const scanned = event?.attribution === 'scanned' || isRepositorySession(session)
+                || event?.sourceId === 'git-upstream-status' || event?.sourceId === 'git-upstream-transition';
             const outcome = verifiedOutcomeFromGitEvent(event, { project, agentId, at: now });
+            if (scanned && outcome) outcome.agentId = null;
             if (!outcome) continue;
             // Future timestamps become live without a wire edit. An untimed
             // success uses the observation clock, so it needs each new tick.

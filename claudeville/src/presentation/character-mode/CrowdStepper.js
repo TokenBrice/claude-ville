@@ -25,6 +25,16 @@ import { supportHeight } from './SurfaceProjection.js';
 import { tileToWorld, worldToTile, worldTileX, worldTileY } from './Projection.js';
 import { summarizeCrowdClusterEntries } from './CrowdClusters.js';
 
+// A held step was already animated by AgentMotionController this frame.
+function undoHeldStride(sprite) {
+    if (!(sprite._stepLength > 0) || sprite._preStepFrame == null) return;
+    sprite.frame = sprite.walkFrame = sprite._preStepFrame;
+    sprite._strideDistance = sprite._preStepDistance;
+    sprite._stridePhase = sprite._preStepPhase;
+    sprite._stepLength = 0;
+    sprite._stridePhaseStale = true;
+}
+
 const LANE_STEERING = Object.freeze({
     correctionPx: 0.55,
     denseCorrectionPx: 0.42,
@@ -191,7 +201,7 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
     if (sprite._stopLookActiveMs > 0) return null;
     if (typeof sprite.steeredPosition === 'function') {
         const blocker = renderer._findNarrowCorridorBlocker(desc, pools.agents, pools.activeCount, pools.scratchBlocker);
-        const inWalkOut = (sprite._followYieldMs || 0) < 0;
+        const inWalkOut = (sprite._followYieldMs || 0) < 0 || sprite._steeringStallMs >= 1500;
         const onBridgeDeck = Boolean(desc.bridgeSpanId)
             && desc.bridgeZone === 'deck'
             && desc.bridgeDir !== 0;
@@ -582,12 +592,13 @@ export const crowdStepper = {
         if (!sprite || !this.arrivalDeparture) return false;
         const parentSprite = this._parentSpriteFor(agent);
         const now = performance.now();
-        if (parentSprite) {
+        if (parentSprite && !parentSprite.isArrivalPending?.() && !this.arrivalDeparture.isArrivalPending?.(parentSprite.agent?.id)) {
             // 6.3 — the dispatch comet flies 2–3 tiles from the parent to a
             // free visit tile, so the arc reads and the bodies never stack.
             // Reduced motion lands the child on the same tile without a comet.
             const landing = this._subagentLandingTile(agent, parentSprite);
-            if (landing) sprite.setTilePosition?.(landing.tileX, landing.tileY);
+            if (!landing) return false;
+            sprite.setTilePosition?.(landing.tileX, landing.tileY);
             const started = this.arrivalDeparture.beginSubagentDispatch(parentSprite, sprite, {
                 now,
                 onLanded: () => this._resolveLandingOverlap(sprite),
@@ -644,7 +655,10 @@ export const crowdStepper = {
         }
         const reservations = this.visitTileAllocator?.reservations;
         const clearance = this._ensureWalkClearance?.();
+        const crossings = bridgeCrossingTiles(this.bridgeTiles);
         const isFree = (tileX, tileY) => {
+            const point = tileToWorld(tileX, tileY);
+            if (standsOnFixture(point.x, point.y) || crossings.has(`${Math.round(tileX)},${Math.round(tileY)}`)) return false;
             if (clearance) {
                 if (!clearance.isTileClear(tileX, tileY)) return false;
             } else if (this.pathfinder && (!this.pathfinder.isWalkable(Math.round(tileX), Math.round(tileY)) || inVillageMasonry(tileX, tileY))) {
@@ -1694,12 +1708,6 @@ export const crowdStepper = {
         };
         const isWalkable = (desc, x, y) => {
             const sprite = desc.sprite;
-            // If a stepped sprite fell back to its own `origX/origY` (e.g.
-            // stepping out of a wall edge or crossing a narrow bridge), do not
-            // reject it back to `_stepStartX/_stepStartY`.
-            if (desc.hasStep && Math.abs(x - desc.origX) < 1e-6 && Math.abs(y - desc.origY) < 1e-6) {
-                return true;
-            }
             return !sprite || this._isSpritePositionWalkable(sprite, x, y);
         };
         pools.stepOptions = {
@@ -2093,6 +2101,7 @@ export const crowdStepper = {
                 if ((sprite._followYieldMs || 0) < 0) sprite._followYieldMs = 0;
                 desc.yieldHold = true;
                 desc.yieldKind = 'bridge';
+                undoHeldStride(sprite);
                 if (!desc.planted) {
                     sprite.x = desc.startX;
                     sprite.y = desc.startY;
@@ -2202,6 +2211,18 @@ export const crowdStepper = {
                 const desc = agents[i];
                 const sprite = desc.sprite;
                 if (!sprite) continue;
+                // If steering keeps returning a walker to the same
+                // narrow bank, follow its legal route until it clears
+                // the bend. Traffic holds above always take precedence.
+                const goal = sprite.waypoints?.[0];
+                const distance = Math.hypot(sprite.targetX - desc.origX, sprite.targetY - desc.origY);
+                if (sprite._steeringGoal !== goal || distance < sprite._steeringBest - 2) {
+                    sprite._steeringGoal = goal;
+                    sprite._steeringBest = distance;
+                    sprite._steeringStallMs = 0;
+                } else if (goal && (desc.hasStep || desc.wasYielding)) {
+                    sprite._steeringStallMs = (sprite._steeringStallMs || 0) + dtMs;
+                }
                 if (desc.planted || isAgentPlanted(desc)) {
                     sprite._orcaVx = 0;
                     sprite._orcaVy = 0;
@@ -2217,6 +2238,7 @@ export const crowdStepper = {
                     // and pause AgentSprite's walk stride cleanly via `_followYield`.
                     finalX = desc.startX;
                     finalY = desc.startY;
+                    undoHeldStride(sprite);
                     sprite._followYield = desc.yieldKind || 'knot';
                 } else {
                     // Never rewind a sprite that already stepped in AgentSprite.update()
@@ -2224,8 +2246,10 @@ export const crowdStepper = {
                     const stepMoved = desc.hasStep && Number.isFinite(sprite._stepStartX)
                         ? Math.hypot(desc.x - sprite._stepStartX, desc.y - sprite._stepStartY)
                         : 1;
-                    finalX = desc.hasStep && stepMoved < 1e-5 ? desc.origX : desc.x;
-                    finalY = desc.hasStep && stepMoved < 1e-5 ? desc.origY : desc.y;
+                    const keepStep = desc.hasStep && (stepMoved < 1e-5 || sprite._steeringStallMs >= 500)
+                        && this._isSpritePositionWalkable(sprite, desc.origX, desc.origY);
+                    finalX = keepStep ? desc.origX : desc.x;
+                    finalY = keepStep ? desc.origY : desc.y;
                 }
 
                 // Store actual realized velocity rather than raw unclamped solver velocity.
