@@ -73,7 +73,7 @@ test('Gemini prices only observed token fields and preserves incomplete turn cov
     cache: [{ cached: 100 }],
     thinking: [{ thoughts: 2 }],
     aliases: [{
-      input_tokens: null, promptTokenCount: '10', output_tokens: '', candidatesTokenCount: 4,
+      input_tokens: null, promptTokenCount: '110', output_tokens: '', candidatesTokenCount: 4,
       cached_input_tokens: null, cachedContentTokenCount: 100, cache_creation_input_tokens: null, cache_write: 3,
       reasoning_tokens: null, thoughtsTokenCount: 2, totalTokenCount: null, total: 150,
     }],
@@ -101,8 +101,27 @@ test('Gemini prices only observed token fields and preserves incomplete turn cov
   check('cache', 'partial', 3e-6);
   check('thinking', 'partial', 5e-6);
   const aliases = check('aliases', 'observed', 21e-6);
+  assert.equal(aliases.totalInput, 10);
   assert.equal(aliases.cacheCreate, 3);
   assert.equal(aliases.reasoningTokens, 2);
   assert.equal(aliases.reasoningInOutput, false);
   assert.equal(aliases.contextWindow, 150);
+});
+
+test('Gemini ignores unknown rewind targets and prices cached prompt input only once', t => {
+  const { adapter, filePath } = geminiFixture(t);
+  const records = [
+    { sessionId: 'probe' },
+    { id: 'start', type: 'user', content: 'Start' },
+    { id: 'answer', type: 'gemini', content: 'First', tokens: { promptTokenCount: 50, cachedContentTokenCount: 30, candidatesTokenCount: 5 } },
+    { $rewindTo: 'missing' },
+    { id: 'discard', type: 'gemini', content: 'Remove', tokens: { input: 100 } },
+    { $rewindTo: 'discard' },
+  ];
+  fs.writeFileSync(filePath + 'l', records.map(row => JSON.stringify(row)).join('\n'));
+  const { tokenUsage } = adapter.getActiveSessions(60000)[0];
+  assert.equal(tokenUsage.totalInput, 20);
+  assert.equal(tokenUsage.cacheRead, 30);
+  assert.equal(tokenUsage.contextWindow, 55);
+  assert.equal(tokenUsage.turnCount, 1);
 });

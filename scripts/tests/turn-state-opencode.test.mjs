@@ -42,9 +42,10 @@ function userTurn(created = NOW - 10_000) {
   });
 }
 
-test('OpenCode list queries bound both sessions and parts by the activity cutoff', () => {
+test('OpenCode bounds active sessions by time and parts by rank so long waits survive', () => {
   assert.match(ACTIVE_SESSION_CANDIDATE_SQL, /s\.time_updated\s*>=\s*:cutoff/);
-  assert.match(recentPartsQuery("'ses_fixture'"), /p\.time_created\s*>=\s*:cutoff/);
+  assert.match(recentPartsQuery(), /r\.rn\s*<=\s*:limit/);
+  assert.doesNotMatch(recentPartsQuery("'ses_fixture'"), /p\.time_created\s*>=\s*:cutoff/);
 });
 
 test('OpenCode pending and running tools derive tool_pending without an unknown gap', () => {

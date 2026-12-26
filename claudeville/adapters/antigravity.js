@@ -17,11 +17,11 @@
  * parent transcript's tool-call / tool-result steps.
  */
 const fs = require('fs');
+const { stateDbWatchPaths } = require('./lib/t3StateDb');
 const os = require('os');
 const path = require('path');
 const {
   createDetailResponse,
-  deleteTailState,
   fileSignature,
   noteReadFailure,
   sessionFileReadFailed,
@@ -380,6 +380,55 @@ function readAnnotationTitle(rootDir, convId) {
   return unescaped || null;
 }
 
+// The transcript only grows, so its usage is summed once per appended byte
+// and survives cache invalidation. A replaced or shortened file starts over.
+// While the sum is behind the file it answers with the last complete one
+// (null at first): a growing partial total would read as new spend.
+function readTranscriptUsage(cache, transcriptPath, stat, initial, addLine, limit) {
+  const fresh = () => ({ dev: stat.dev, ino: stat.ino, offset: 0, guard: Buffer.alloc(0), sum: initial(), usage: null });
+  let bytesRead = 0;
+  const read = ({ offset, guard }) => {
+    const { buffer } = readByteRangeText(transcriptPath, offset - guard.length,
+      Math.min(stat.size - offset, USAGE_SCAN_BYTES) + guard.length);
+    bytesRead += buffer.length;
+    return buffer;
+  };
+  let state = cache.get(transcriptPath);
+  const key = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+  if (state?.key === key) return { usage: state.usage, complete: true, bytesRead };
+  if (state?.dev !== stat.dev || state.ino !== stat.ino || stat.size < state.offset
+    || (state.key && stat.size <= state.size)) state = fresh();
+  let complete = false;
+  try {
+    let bytes = read(state);
+    if (!bytes.subarray(0, state.guard.length).equals(state.guard)) {
+      state = fresh();
+      bytes = read(state);
+    }
+    const from = state.guard.length;
+    complete = state.offset + bytes.length - from >= stat.size;
+    // Without a newline in the whole window, skip it: no step is that long.
+    const newline = bytes.lastIndexOf(10) + 1;
+    const end = newline > from ? newline : complete ? from : bytes.length;
+    for (const line of bytes.toString('utf8', from, end).split('\n')) addLine(state.sum, line);
+    state.offset += end - from;
+    state.guard = tailGuard(bytes.subarray(0, end));
+    if (complete) {
+      state.key = key;
+      state.size = stat.size;
+      state.usage = { ...state.sum };
+      // A last step still without its newline counts, but is read again.
+      addLine(state.usage, bytes.toString('utf8', end));
+    }
+  } catch (error) {
+    noteReadFailure(error, transcriptPath);
+  }
+  cache.delete(transcriptPath);
+  cache.set(transcriptPath, state);
+  trimCache(cache, limit);
+  return { usage: state.usage, complete, bytesRead };
+}
+
 function emptyUsage() {
   return { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, turnCount: 0, latestContextTokens: 0 };
 }
@@ -654,7 +703,9 @@ function reduceAntigravityTranscript(steps, {
     if (step.type === 'GENERIC') {
       const taskId = step.status === 'RUNNING' ? String(step.content || '').match(BACKGROUND_TASK_START_RE)?.[1] : null;
       if (taskId) openTasks.set(taskId, stepTs || latestActivity);
-      const call = pendingQueue.shift() || null;
+      // Only a completed step or a handoff to a named background task
+      // releases the foreground call. Progress records can repeat.
+      const call = step.status === 'RUNNING' && !taskId ? pendingQueue[0] : pendingQueue.shift();
       if (!call) continue;
       const content = typeof step.content === 'string' ? step.content : '';
 
@@ -1053,6 +1104,7 @@ class AntigravityAdapter {
     this._parsedCache = new Map();
     this._usageTotals = new Map();
     this._convFileIndex = new Map();
+    this._transcriptPaths = new Map();
     this._metadataCache = new Map();
     this._t3Links = new Map();
     this._perf = {
@@ -1306,68 +1358,27 @@ class AntigravityAdapter {
 
   _resolveTranscriptPath(brainDir, convId) {
     const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
-    let firstError = null;
-    for (const filename of ['transcript.jsonl', 'transcript_full.jsonl']) {
-      const candidate = path.join(logsDir, filename);
-      try {
-        fs.statSync(candidate);
-        return candidate;
-      } catch (error) {
-        if (error?.code && error.code !== 'ENOENT') {
-          firstError ||= { error, candidate };
-        }
-      }
-    }
-    if (firstError) {
-      noteReadFailure(firstError.error, firstError.candidate);
-      noteReadFailure(firstError.error, logsDir);
+    try {
+      const dir = fs.statSync(logsDir, { throwIfNoEntry: false });
+      if (!dir?.isDirectory()) return null;
+      const key = [dir.dev, dir.ino, dir.mtimeMs, dir.ctimeMs].join(':');
+      const cached = this._transcriptPaths.get(logsDir);
+      if (cached?.key === key) return cached.path;
+      const names = fs.readdirSync(logsDir);
+      const name = ['transcript.jsonl', 'transcript_full.jsonl'].find(candidate => names.includes(candidate));
+      const file = name ? path.join(logsDir, name) : null;
+      this._transcriptPaths.set(logsDir, { key, path: file });
+      trimCache(this._transcriptPaths, MAX_BRAIN_CONVERSATIONS);
+      return file;
+    } catch (error) {
+      noteReadFailure(error, logsDir);
     }
     return null;
   }
 
-  // The transcript only grows, so its usage is summed once per appended byte
-  // and survives cache invalidation. A replaced or shortened file starts over.
-  // While the sum is behind the file it answers with the last complete one
-  // (null at first): a growing partial total would read as new spend.
-  _readUsage(transcriptPath, stat) {
-    const fresh = () => ({ dev: stat.dev, ino: stat.ino, offset: 0, guard: Buffer.alloc(0), sum: emptyUsage(), usage: null });
-    const read = ({ offset, guard }) => readByteRangeText(transcriptPath, offset - guard.length,
-      Math.min(stat.size - offset, USAGE_SCAN_BYTES) + guard.length).buffer;
-    let state = this._usageTotals.get(transcriptPath);
-    if (state?.dev !== stat.dev || state.ino !== stat.ino || stat.size < state.offset) state = fresh();
-    let complete = false;
+  _readConversation(convId, transcriptPath, meta, { detail = false, stat = null } = {}) {
     try {
-      let bytes = read(state);
-      if (!bytes.subarray(0, state.guard.length).equals(state.guard)) {
-        state = fresh();
-        bytes = read(state);
-      }
-      const from = state.guard.length;
-      complete = state.offset + bytes.length - from >= stat.size;
-      // Without a newline in the whole window, skip it: no step is that long.
-      const newline = bytes.lastIndexOf(10) + 1;
-      const end = newline > from ? newline : complete ? from : bytes.length;
-      for (const line of bytes.toString('utf8', from, end).split('\n')) addUsageLine(state.sum, line);
-      state.offset += end - from;
-      state.guard = tailGuard(bytes.subarray(0, end));
-      if (complete) {
-        state.usage = { ...state.sum };
-        // A last step still without its newline counts, but is read again.
-        addUsageLine(state.usage, bytes.toString('utf8', end));
-      }
-    } catch (error) {
-      noteReadFailure(error, transcriptPath);
-    }
-    this._usageTotals.delete(transcriptPath);
-    this._usageTotals.set(transcriptPath, state);
-    trimCache(this._usageTotals, MAX_BRAIN_CONVERSATIONS);
-    return { usage: state.usage, complete };
-  }
-
-  _readConversation(convId, transcriptPath, meta, { detail = false } = {}) {
-    let stat;
-    try {
-      stat = fs.statSync(transcriptPath);
+      stat ||= fs.statSync(transcriptPath);
     } catch (error) {
       noteReadFailure(error, transcriptPath);
       return null;
@@ -1407,7 +1418,7 @@ class AntigravityAdapter {
       source: 'antigravity',
       withByteOffsets: true,
     });
-    const { usage, complete } = this._readUsage(transcriptPath, stat);
+    const { usage, complete } = readTranscriptUsage(this._usageTotals, transcriptPath, stat, emptyUsage, addUsageLine, MAX_BRAIN_CONVERSATIONS);
     if (sessionFileReadFailed(transcriptPath)) return null;
     const steps = mergeStepWindows({ head, tail });
     const reduced = reduceAntigravityTranscript(steps, {
@@ -1517,6 +1528,7 @@ class AntigravityAdapter {
           lowerId,
           convMeta,
           transcriptPath,
+          stat,
           effectiveMtime,
         });
       }
@@ -1544,7 +1556,7 @@ class AntigravityAdapter {
         metaModifiedMs: convMeta?.metaModifiedMs || 0,
         defaultModel: surfaceMeta.defaultModel,
         defaultEffort: surfaceMeta.defaultEffort,
-      });
+      }, { stat: candidate.stat });
       if (reduced && reduced.session.lastActivity > 0) {
         const prev = reducedByConvId.get(lowerId);
         if (!prev || reduced.session.lastActivity >= prev.session.lastActivity) {
@@ -1694,10 +1706,15 @@ class AntigravityAdapter {
     }
 
     const activeChildrenByParent = new Map();
+    const idleWorkers = new Set();
     for (const childId of activeIds) {
       const lineage = lineageByChild.get(childId);
       const childReduced = reducedByConvId.get(childId);
       if (!lineage?.parentConvId || !childReduced || childReduced.session.sessionEndedAt) continue;
+      if (lineage.killed || childReduced.parked) {
+        idleWorkers.add(childReduced.session.sessionId);
+        continue;
+      }
       const childTurnState = deriveTurnState(childReduced.turnDescriptor).turnState;
       if (childTurnState === 'awaiting_input' && !isActiveOrchestratorRun(childId)) continue;
       if (!activeChildrenByParent.has(lineage.parentConvId)) {
@@ -1714,7 +1731,7 @@ class AntigravityAdapter {
       const localChildSessionIds = new Set(liveChildren.map(c => c.session.sessionId));
       const t3DelegateGroup = delegateGroupFor(id);
       const extraT3Delegates = (t3DelegateGroup?.children || []).filter(
-        child => !child.childSessionId || !localChildSessionIds.has(child.childSessionId),
+        child => !child.childSessionId || (!localChildSessionIds.has(child.childSessionId) && !idleWorkers.has(child.childSessionId)),
       );
       const taskStarts = taskStartsById.get(id) || [];
       const agentStarts = [
@@ -1811,7 +1828,7 @@ class AntigravityAdapter {
   }
 
   getWatchPaths({ sessions = [] } = {}) {
-    const paths = [];
+    const paths = stateDbWatchPaths();
     for (const rootDir of this._surfaceDirs()) {
       if (!fs.existsSync(rootDir)) continue;
       paths.push({
@@ -1888,6 +1905,7 @@ class AntigravityAdapter {
   invalidateCaches() {
     this._parsedCache.clear();
     this._metadataCache.clear();
+    this._transcriptPaths.clear();
   }
 
   invalidateCachesForDirty(dirty = {}) {
@@ -1903,7 +1921,6 @@ class AntigravityAdapter {
       const filePath = key.split('::')[0];
       if (filePath === target || filePath.startsWith(`${target}${path.sep}`)) {
         this._parsedCache.delete(key);
-        deleteTailState(filePath);
       }
     }
   }
@@ -1923,4 +1940,5 @@ module.exports = {
   cleanUserPrompt,
   parseAntigravityModel,
   reduceAntigravityTranscript,
+  readTranscriptUsage,
 };

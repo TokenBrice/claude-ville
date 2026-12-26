@@ -788,7 +788,9 @@ test('GlmAdapter merges T3 acpRegistry_glm_agent and standalone JSON, filters 4.
     assert.ok(out.detailT3.toolHistory.length >= 4);
     assert.ok(out.detailSa.toolHistory.some(t => t.tool === 'todowrite'));
     assert.ok(out.watchPaths.some(p => p.path === acpDir && p.kind === 'discovery'), 'watches ~/.local/state/glm-acp-agent/sessions');
-    assert.ok(!out.watchPaths.some(p => p.path.includes('statev2.sqlite')), 'never fs.watch on statev2.sqlite to avoid watch storms');
+    for (const file of [dbPath, dbPath + '-wal']) {
+      assert.ok(out.watchPaths.some(p => p.path === file && p.type === 'file' && p.probe));
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -944,6 +946,7 @@ test('a GLM helper Hobotnica started belongs to its lead, though its session fil
     add(lead, 'antigravity', 'Lead');
     add(helper, 'glm-acp', 'code-health', { parentThreadId: `thread-${lead}`, relationshipToParent: 'subagent' });
     add(own, 'glm-acp', 'My own GLM thread');
+    db.prepare("UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json, '$.titleRenamed', json('true')) WHERE thread_id=?").run(`thread-${helper}`);
     db.close();
     for (const id of [helper, own]) {
       writeFile(path.join(tmp, '.local', 'state', 'glm-acp-agent', 'sessions', `${id}.json`), JSON.stringify({
@@ -959,6 +962,7 @@ test('a GLM helper Hobotnica started belongs to its lead, though its session fil
       parentSessionId: `antigravity-${lead}`, agentType: 'sub-agent', subagentKind: 'delegate', headless: true,
     });
     assert.equal(byId.get(helper).agentName, 'code-health');
+    assert.equal(byId.get(helper).userNamed, true);
     assert.deepEqual(view(byId.get(own)), { parentSessionId: null, agentType: 'main', subagentKind: null, headless: false });
   });
 });

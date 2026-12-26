@@ -685,3 +685,12 @@ test('an invalidated queued transcript scan is never started for the re-created 
         'only the replacement record\'s scan runs; the invalidated task never starts');
     assert.equal(result.published, 999, 'the replacement record publishes its own scan');
 });
+
+test('GLM opens thread metadata without following links', { skip: !fs.constants.O_NOFOLLOW }, t => {
+    const file = threadFileOf();
+    fs.utimesSync(file, new Date(), new Date());
+    const spy = t.mock.method(fs, 'openSync');
+    liveThread();
+    const observed = spy.mock.calls.find(call => call.arguments[0] === file);
+    assert.ok(observed?.arguments[1] & fs.constants.O_NOFOLLOW);
+});

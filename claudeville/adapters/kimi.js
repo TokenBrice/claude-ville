@@ -15,6 +15,7 @@
  *   {"timestamp": <unix_ts>, "message": {"type": "StatusUpdate", "payload": {"token_usage": {"input_other": N, "output": N, "input_cache_read": N, "input_cache_creation": N}, "context_tokens": N, "max_context_tokens": N}}}
  */
 const fs = require('fs');
+const { readTranscriptUsage } = require('./antigravity');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
@@ -29,6 +30,7 @@ const {
   statCacheKey,
   trimCache,
   sessionFileReadFailed,
+  safeJsonParse,
   normalizeCacheTokens,
   createJsonlReader,
   summarizeToolInput: summarizeSharedToolInput,
@@ -201,7 +203,7 @@ function activeWire(filePath, stat, projectHint, sessionId, code, now) {
   return {
     // A sibling wire may supply the project. Keep entries only for this pass.
     key, detail, sessionId, projectHint, code, entries,
-    tokenUsage: code ? getTokenUsageV2(filePath, 0, entries) : getTokenUsage(filePath, entries),
+    ...wireUsage(filePath, code, stat),
     turn: code ? deriveKimiCodeTurnState(entries, now) : null,
     results: code ? kimiCodeToolResults(entries, sessionId) : null,
   };
@@ -212,7 +214,7 @@ function wireGitEvents(filePath, fold, project) {
   const context = { provider: 'kimi', sessionId: fold.sessionId, project };
   const events = (fold.code ? getGitEventsV2 : getGitEvents)(filePath, context, fold.entries);
   const { entries, ...summary } = fold;
-  if (!sessionFileReadFailed(filePath) && fold.key === fileSignature(filePath) && !events.some(event => event.unresolved)) {
+  if (fold.complete && !sessionFileReadFailed(filePath) && fold.key === fileSignature(filePath) && !events.some(event => event.unresolved)) {
     _wireFolds.set(filePath, {
       ...summary, project, events, frozen: events.map(event => [event.id, frozenGitEventFields(event.id)]),
     });
@@ -812,69 +814,51 @@ function getRecentMessages(filePath, maxItems = 5) {
   return messages.slice(-maxItems);
 }
 
-function getTokenUsage(filePath, wireEntries = null) {
-  const emptyUsage = {
-    availability: 'unavailable',
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheCreate: 0,
-    contextWindow: 0,
-    contextWindowMax: 0,
-    turnCount: 0,
+const usageTotals = new Map();
+
+function addWireUsage(total, line) {
+  if (!line.includes('StatusUpdate')) return;
+  const message = safeJsonParse(line)?.message;
+  if (message?.type !== 'StatusUpdate' || !message.payload) return;
+  const { token_usage: usage, context_tokens: context, max_context_tokens: max } = message.payload;
+  if (usage && typeof usage === 'object') {
+    const cache = normalizeCacheTokens(usage, KIMI_LEGACY_CACHE_FIELD_MAP);
+    total.input += Number(usage.input_other) || 0;
+    total.output += Number(usage.output) || 0;
+    total.cacheRead += cache.cacheRead;
+    total.cacheCreate += cache.cacheCreate;
+    total.turnCount++;
+  }
+  if (Number.isFinite(context)) total.contextWindow = context;
+  if (Number.isFinite(max)) total.contextWindowMax = max;
+}
+
+function addCodeUsage(total, line) {
+  if (!line.includes('usage.record')) return;
+  const entry = safeJsonParse(line);
+  if (entry?.type !== 'usage.record' || !entry.usage) return;
+  const input = kimiCodeUsageNumber(entry.usage, 'inputOther', 'input_other');
+  const { cacheRead, cacheCreate } = normalizeCacheTokens(entry.usage, KIMI_CODE_CACHE_FIELD_MAP);
+  total.input += input;
+  total.output += kimiCodeUsageNumber(entry.usage, 'output', 'output_tokens');
+  total.cacheRead += cacheRead;
+  total.cacheCreate += cacheCreate;
+  total.turnCount++;
+  total.contextWindow = input + cacheRead + cacheCreate;
+}
+
+function wireUsage(file, code, stat = fs.statSync(file), contextWindowMax = 0) {
+  const { usage, complete } = readTranscriptUsage(usageTotals, file, stat, emptyKimiCodeUsage,
+    code ? addCodeUsage : addWireUsage, 256);
+  const total = usage || emptyKimiCodeUsage();
+  return {
+    complete,
+    tokenUsage: {
+      ...total, totalInput: total.input, totalOutput: total.output,
+      availability: total.turnCount ? 'observed' : 'unavailable',
+      contextWindowMax: contextWindowMax || total.contextWindowMax,
+    },
   };
-
-  try {
-    const entries = wireEntries
-      ? tailEntries(wireEntries, 500)
-      : readJsonLines(filePath, { from: 'end', count: 500 });
-    let totalInput = 0;
-    let totalOutput = 0;
-    let totalCacheRead = 0;
-    let totalCacheCreate = 0;
-    let lastContextTokens = 0;
-    let lastMaxContext = 0;
-    let turnCount = 0;
-
-    for (const entry of entries) {
-      const msg = entry.message;
-      if (!msg || msg.type !== 'StatusUpdate') continue;
-      const payload = msg.payload;
-      if (!payload) continue;
-
-      const usage = payload.token_usage;
-      if (usage && typeof usage === 'object') {
-        totalInput += Number(usage.input_other) || 0;
-        totalOutput += Number(usage.output) || 0;
-        const cacheTokens = normalizeCacheTokens(usage, KIMI_LEGACY_CACHE_FIELD_MAP);
-        totalCacheRead += cacheTokens.cacheRead;
-        totalCacheCreate += cacheTokens.cacheCreate;
-        turnCount++;
-      }
-
-      if (Number.isFinite(payload.context_tokens)) {
-        lastContextTokens = payload.context_tokens;
-      }
-      if (Number.isFinite(payload.max_context_tokens)) {
-        lastMaxContext = payload.max_context_tokens;
-      }
-    }
-
-    return {
-      availability: turnCount > 0 ? 'observed' : 'unavailable',
-      input: totalInput,
-      output: totalOutput,
-      cacheRead: totalCacheRead,
-      cacheCreate: totalCacheCreate,
-      contextWindow: lastContextTokens,
-      contextWindowMax: lastMaxContext,
-      turnCount,
-      totalInput,
-      totalOutput,
-    };
-  } catch { /* ignore */ }
-
-  return emptyUsage;
 }
 
 function getGitEvents(filePath, context, wireEntries = null) {
@@ -1364,51 +1348,6 @@ function emptyKimiCodeUsage(contextWindowMax = 0) {
   };
 }
 
-function getTokenUsageV2(filePath, contextWindowMax = 0, wireEntries = null) {
-  const emptyUsage = emptyKimiCodeUsage(contextWindowMax);
-
-  try {
-    const entries = wireEntries
-      ? tailEntries(wireEntries, 500)
-      : readJsonLines(filePath, { from: 'end', count: 500 });
-    let totalInput = 0;
-    let totalOutput = 0;
-    let totalCacheRead = 0;
-    let totalCacheCreate = 0;
-    let lastContextTokens = 0;
-    let turnCount = 0;
-
-    for (const entry of entries) {
-      if (!entry || entry.type !== 'usage.record' || !entry.usage) continue;
-      const u = entry.usage;
-      const inputOther = kimiCodeUsageNumber(u, 'inputOther', 'input_other');
-      const { cacheRead, cacheCreate } = normalizeCacheTokens(u, KIMI_CODE_CACHE_FIELD_MAP);
-      totalInput += inputOther;
-      totalOutput += kimiCodeUsageNumber(u, 'output', 'output_tokens');
-      totalCacheRead += cacheRead;
-      totalCacheCreate += cacheCreate;
-      turnCount++;
-      // Most recent turn's input tokens ≈ current context occupancy
-      lastContextTokens = inputOther + cacheRead + cacheCreate;
-    }
-
-    return {
-      availability: turnCount > 0 ? 'observed' : 'unavailable',
-      input: totalInput,
-      output: totalOutput,
-      cacheRead: totalCacheRead,
-      cacheCreate: totalCacheCreate,
-      contextWindow: lastContextTokens,
-      contextWindowMax,
-      turnCount,
-      totalInput,
-      totalOutput,
-    };
-  } catch { /* ignore */ }
-
-  return emptyUsage;
-}
-
 function kimiCodeSessionDirFromWire(wirePath) {
   return safeExistingDirectory(path.dirname(path.dirname(path.dirname(wirePath))), KIMI_CODE_SESSIONS_DIR);
 }
@@ -1608,6 +1547,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         agentId: 'main',
         name: title,
         agentName: title,
+        userNamed: Boolean(title),
         agentType: 'main',
         model,
         status: 'active',
@@ -1645,6 +1585,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         agentId: agentName,
         name: agentLabel,
         agentName: agentLabel,
+        userNamed: isMain && Boolean(title),
         agentType: isMain ? 'main' : 'sub-agent',
         model,
         status: 'active',
@@ -1829,6 +1770,7 @@ class KimiAdapter {
             agentId: sessionId,
             name: title,
             agentName: title,
+            userNamed: Boolean(title),
             agentType: 'main',
             model: detail.model || modelInfo.displayName || modelInfo.model || 'kimi',
             status: 'active',
@@ -1862,7 +1804,7 @@ class KimiAdapter {
         project: codeContext.project,
         toolHistory: getToolHistoryV2(codeWire),
         messages: getRecentMessagesV2(codeWire),
-        tokenUsage: getTokenUsageV2(codeWire, codeContext.contextWindowMax),
+        tokenUsage: wireUsage(codeWire, true, undefined, codeContext.contextWindowMax).tokenUsage,
         sessionId,
       });
     }
@@ -1885,7 +1827,7 @@ class KimiAdapter {
           return createDetailResponse({
             toolHistory: getToolHistory(wirePath),
             messages: getRecentMessages(wirePath),
-            tokenUsage: getTokenUsage(wirePath),
+            tokenUsage: wireUsage(wirePath, false).tokenUsage,
             sessionId,
           });
         }

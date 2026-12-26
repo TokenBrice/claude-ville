@@ -28,6 +28,7 @@
  * only, local, and it must beat both checks of that one bracket).
  */
 const fs = require('fs');
+const { stateDbWatchPaths } = require('./lib/t3StateDb');
 const { createClaudeMcpRecordApplier, createMcpJournal, groupStartedJobs } = require('./lib/mcpJournal');
 const path = require('path');
 const os = require('os');
@@ -42,6 +43,7 @@ const {
   readT3AcpGlmSessions,
   readT3ActiveDelegates,
   readT3Lineage,
+  readT3RenamedTitles,
   t3StateDbExists,
 } = require('./t3code');
 const {
@@ -139,9 +141,9 @@ function readThreadMetadata(threadFile, lstat) {
   if (!lstat.isFile() || lstat.size > METADATA_MAX_BYTES) return null;
   let fd;
   try {
-    fd = fs.openSync(threadFile, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    fd = fs.openSync(threadFile, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return null;
+    if (!stat.isFile() || !sameStateVersion(lstat, stat)) return null;
     const length = Math.min(stat.size, METADATA_MAX_BYTES);
     const buffer = Buffer.allocUnsafe(length);
     const bytesRead = fs.readSync(fd, buffer, 0, length, 0);
@@ -369,7 +371,7 @@ function readStandaloneAcpJsonFile(filePath, lstat, detail = false) {
   let data = null;
   let fd;
   try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || !sameStateVersion(lstat, stat)) return null;
     const buffer = Buffer.allocUnsafe(stat.size);
@@ -567,7 +569,7 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous, detail) {
       agentId: nativeId,
       agentType: 'main',
       agentName,
-      userNamed: false,
+      userNamed: Boolean(agentName && (data.titleRenamed === true || data.userNamed === true)),
       headless: false,
       model,
       reasoningEffort,
@@ -647,15 +649,22 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
     }, filePath));
   }
   // The files name no parent. Hobotnica knows which lead started each one.
-  const lineage = readT3Lineage(HOBOTNICA_GLM_PROVIDER, sessions.map(session => session.agentId));
+  const ids = sessions.map(session => session.agentId);
+  const lineage = readT3Lineage(HOBOTNICA_GLM_PROVIDER, ids);
+  const titles = readT3RenamedTitles(HOBOTNICA_GLM_PROVIDER, ids);
   for (const session of sessions) {
-    const link = lineage.get(session.agentId.toLowerCase());
+    const id = session.agentId.toLowerCase();
+    const link = lineage.get(id);
+    if (titles.has(id)) {
+      session.agentName = titles.get(id);
+      session.userNamed = true;
+    }
     if (!link) continue;
     session.parentSessionId = link.parentSessionId;
     session.agentType = 'sub-agent';
     session.subagentKind = 'delegate';
     session.headless = true;
-    session.agentName = link.title || session.agentName;
+    if (!session.userNamed) session.agentName = link.title || session.agentName;
   }
   return sessions;
 }
@@ -777,7 +786,7 @@ class GlmAdapter {
   }
 
   getWatchPaths({ sessions = [] } = {}) {
-    const paths = [];
+    const paths = stateDbWatchPaths();
     if (fs.existsSync(STATE_DIR)) {
       paths.push({ type: 'directory', path: STATE_DIR, filters: ['journal.jsonl'], scope: 'discovery', kind: 'discovery' });
     }
