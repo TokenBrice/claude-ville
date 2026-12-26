@@ -61,7 +61,7 @@ test('only an edit clash is red and lifts its row; a merge meeting says so', t =
     assert.deepEqual(show('write-write'), ['bca', 'bc', '1 overlap · shared.js']);
 });
 
-test('a row running a script shows its description, not the wrapper state', t => {
+test('a row running a script shows its description, not the wrapper state', async t => {
     const agent = {
         id: 'a', name: 'a', status: 'working', turnState: 'tool_pending', projectPath: '/fixture',
         currentTool: null, script: { tool: 'REPL', description: 'Check the raised key cap' },
@@ -72,6 +72,7 @@ test('a row running a script shows its description, not the wrapper state', t =>
     assert.equal(phaseDetail.textContent, 'Check the raised key cap');
     agent.script = { tool: 'REPL', description: 'Read the frame times' };
     eventBus.emit('agent:updated', agent);
+    await Promise.resolve();
     assert.equal(phaseDetail.textContent, 'Read the frame times');
 });
 
@@ -251,6 +252,7 @@ test('checkout and file-search text refresh on the same Dashboard row', async (t
     agent.gitBranch = 'fix-light';
     agent.worktree = { name: 'one', path: '/fixture/one', isMain: false };
     eventBus.emit('agent:updated', agent);
+    await Promise.resolve();
     assert.equal(branch.textContent, 'on fix-light · wt one');
     assert.equal(branch.title, 'branch fix-light - worktree /fixture/one');
     eventBus.emit('dashboard:filter-changed', { query: 'fixture.js', matches: index.search('fixture.js', [agent.id]) });

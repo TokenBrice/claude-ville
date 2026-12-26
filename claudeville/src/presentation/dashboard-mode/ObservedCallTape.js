@@ -468,6 +468,7 @@ export class ProjectHoursLedger {
         this._projects = new Map();
         this._observations = new Map();
         this._seenOutcomes = new Set();
+        this._pendingOutcomes = new Set();
         this._revision = 0;
         this.cover(start);
     }
@@ -481,6 +482,7 @@ export class ProjectHoursLedger {
         this._covered.fill(false);
         this._projects.clear();
         this._seenOutcomes.clear();
+        this._pendingOutcomes.clear();
         this._revision++;
     }
 
@@ -543,7 +545,7 @@ export class ProjectHoursLedger {
             for (let i = 0; i < events.length; i++) {
                 const event = events[i];
                 if (!isVerifiedGitEvent(event)) continue;
-                const eventTs = Number(event.ts || event.completedAt || event.timestamp);
+                const eventTs = Number(event.completedAt || event.ts || event.timestamp);
                 if (!(eventTs > 0 && eventTs >= this._dayStart && eventTs < this._dayEnd)) continue;
                 const key = event.id || event.sha || eventTs;
                 const cached = previous.events[i];
@@ -555,6 +557,13 @@ export class ProjectHoursLedger {
                 const eventHour = this._clock.getHours();
                 if (!this._covered[eventHour]) continue;
                 this._seenOutcomes.add(dedupeId);
+                // The live signal has no git id and may arrive before the
+                // snapshot. Match it once, preserving distinct simultaneous ids.
+                const signal = `${projectKey}|${event.type}|${eventTs}|${id}`;
+                const anonymous = `${projectKey}|${event.type}|${eventTs}|`;
+                this._seenOutcomes.add(signal);
+                this._seenOutcomes.add(anonymous);
+                if (this._pendingOutcomes.delete(signal) || this._pendingOutcomes.delete(anonymous)) continue;
                 const record = this._projectBucket(projectKey);
                 if (event.type === 'commit') record.hours[eventHour].commits++;
                 else if (event.type === 'push') record.hours[eventHour].pushes++;
@@ -566,7 +575,7 @@ export class ProjectHoursLedger {
     }
 
     /** Record a verified commit or push directly (e.g. from `outcome:verified`). */
-    recordOutcome(projectKey, kind, at = this._now(), outcomeId = null) {
+    recordOutcome(projectKey, kind, at = this._now(), outcomeId = null, agentId = null) {
         const ts = Number(at);
         if (!Number.isFinite(ts) || (kind !== 'commit' && kind !== 'push')) return false;
         const hour = this.cover(ts);
@@ -575,6 +584,11 @@ export class ProjectHoursLedger {
             const dedupeId = `${key}|${kind}|${outcomeId}`;
             if (this._seenOutcomes.has(dedupeId)) return false;
             this._seenOutcomes.add(dedupeId);
+        } else {
+            const signal = `${key}|${kind}|${ts}|${agentId || ''}`;
+            if (this._seenOutcomes.has(signal)) return false;
+            this._seenOutcomes.add(signal);
+            this._pendingOutcomes.add(signal);
         }
         const record = this._projectBucket(key);
         if (kind === 'commit') record.hours[hour].commits++;
