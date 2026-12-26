@@ -976,3 +976,56 @@ test('unpriced spend rows and rates render an absent amount, while known zero re
     assert.deepEqual([rate.costPerHour, rate.costState], [0, 'unavailable']);
     assert.equal(formatCost(0), '$0.00');
 });
+
+test('provider invoices survive model and registry changes across a restart', () => {
+    const one = { ...agent('invoice', { input: 10 }), provider: 'opencode', model: 'old',
+        cost: { usd: 3, source: 'provider', rateRevision: 'a' } };
+    const world = worldOf([one]);
+    const ledger = new SpendLedger(world);
+    ledger.sample(T);
+    const resumed = new SpendLedger(world);
+    resumed.baselines = JSON.parse(JSON.stringify(ledger.baselines));
+    assert.equal(resumed.baselines[0][1].costSource, 'provider');
+    one.model = 'new';
+    one.cost.usd += 4;
+    one.tokens.input += 100;
+    resumed.sample(T + 1);
+    one.cost.rateRevision = 'b';
+    one.cost.usd += 2;
+    resumed.sample(T + 2);
+    assert.deepEqual({ ...resumed.today }, { tokens: 100, cacheRead: 0, cost: 6 });
+});
+
+test('a provider tariff revision still settles an inclusive crew invoice', () => {
+    const lead = crewLead(10, true);
+    lead.cost.source = 'provider';
+    const child = crewChild();
+    const ledger = new SpendLedger(worldOf([lead, child]));
+    ledger.sample(T);
+    child.cost += 2;
+    ledger.sample(T + 1);
+    lead.cost.rateRevision = 'changed';
+    lead.cost.usd += 2;
+    ledger.sample(T + 2);
+    assert.equal(ledger.today.cost, 2);
+    assert.equal(ledger.rollups(T + 2).jobs[0].crewCostDue, 0);
+    lead.model = 'unknown';
+    lead.cost.usd += 3;
+    ledger.sample(T + 3);
+    assert.equal(ledger.today.cost, 5);
+});
+
+test('clock corrections beyond the previous calendar day start a clean day', () => {
+    const one = agent('a', { input: 100 });
+    const ledger = new SpendLedger(worldOf([one]));
+    const morning = new Date(2027, 0, 1, 0, 1).getTime();
+    ledger.sample(morning);
+    one.tokens.input += 25;
+    ledger.sample(morning + 1000);
+    ledger.current(new Date(2026, 11, 31, 1).getTime());
+    assert.equal(ledger.date, '2027-01-01');
+    one.tokens.input += 5;
+    ledger.sample(new Date(2026, 11, 30, 23, 59).getTime());
+    assert.equal(ledger.date, '2026-12-30');
+    assert.equal(ledger.today.tokens, 5);
+});

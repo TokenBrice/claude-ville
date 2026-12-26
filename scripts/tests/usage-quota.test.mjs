@@ -1252,3 +1252,55 @@ test('an invalid Claude transport backs off and a rotated token supersedes an in
   sendQuotaResponse(pending.pop(), 401);
   assert.equal(usageQuota.fetchUsage().quota.sevenDay, 0.88);
 });
+
+test('limits-only Claude responses preserve weekly usage independently of the highest active limit', () => {
+  resetQuotaCache();
+  const { limits: [session, weekly] } = JSON.parse(LIMITS_RESPONSE);
+  const limits = [{ ...session, is_active: true, percent: 100 }, { ...weekly, percent: 100 }];
+  recordQuotaSuccess({ limits }, NOW);
+  const { quota } = usageAt(NOW);
+  assert.equal(quota.highestActiveLimit.kind, 'session');
+  assert.deepEqual([quota.fiveHour, quota.sevenDay], [1, 1]);
+  assert.equal(quota.sevenDayResetsAt, Date.parse(weekly.resets_at));
+  recordQuotaSuccess({ limits, seven_day: { utilization: 0 } }, NOW);
+  assert.equal(usageAt(NOW).quota.sevenDay, 0);
+  for (const extra of [{ is_active: false }, { scope: { model: 'opus' } }]) {
+    recordQuotaSuccess({ limits: [limits[0], { ...weekly, ...extra }] }, NOW);
+    assert.equal(usageAt(NOW).quota.sevenDay, null);
+  }
+});
+
+test('Claude Retry-After survives expiry, invalid credentials, rotation, and switching away and back', t => {
+  const dir = quotaFixture(t);
+  const file = path.join(dir, '.claude', '.credentials.json');
+  fs.mkdirSync(path.dirname(file));
+  const calls = [];
+  let now = NOW;
+  t.mock.method(Date, 'now', () => now);
+  setHooks({ homeDir: dir, claudeRequest: (options, callback) => {
+    calls.push(options.headers.Authorization);
+    return new FakeHttpRequest(() => calls.length === 1
+      ? sendQuotaResponse(callback, 429, null, { 'retry-after': '1200' })
+      : sendQuotaResponse(callback, 200, WINDOWS));
+  } });
+  writeClaudeCredentials(file, 'first', { accountUuid: 'a', expiresAt: NOW + 1000 });
+  const throttle = usageQuota.fetchUsage().quotaError;
+  assert.equal(throttle.status, 429);
+  now += 1001;
+  assert.equal(usageQuota.fetchUsage().quotaError.status, 401);
+  writeClaudeCredentials(file, 'rotated', { accountUuid: 'a' });
+  assert.deepEqual(usageQuota.fetchUsage().quotaError, throttle);
+  writeClaudeCredentials(file, 'bad\ntoken', { accountUuid: 'a' });
+  assert.equal(usageQuota.fetchUsage().quotaError.status, 'invalid-credential');
+  writeClaudeCredentials(file, 'valid-again', { accountUuid: 'a' });
+  assert.deepEqual(usageQuota.fetchUsage().quotaError, throttle);
+  writeClaudeCredentials(file, 'other', { accountUuid: 'b' });
+  assert.equal(usageQuota.fetchUsage().quota.sevenDay, 0.88);
+  writeClaudeCredentials(file, 'returned', { accountUuid: 'a' });
+  now = NOW + 1_200_000 - 1;
+  assert.deepEqual(usageQuota.fetchUsage().quotaError, throttle);
+  assert.deepEqual(calls, ['Bearer first', 'Bearer other']);
+  now++;
+  assert.equal(usageQuota.fetchUsage().quotaError, null);
+  assert.deepEqual(calls, ['Bearer first', 'Bearer other', 'Bearer returned']);
+});

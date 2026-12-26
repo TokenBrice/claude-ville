@@ -364,7 +364,8 @@ function quotaRetryDelayMs(retryAfter, now = Date.now()) {
 
 function parseClaudeQuota(data, now) {
   const limits = Array.isArray(data?.limits) ? data.limits : [];
-  const highestActiveLimit = limits.map(activeQuotaLimit).filter(Boolean).reduce((best, limit) => (
+  const active = limits.map(activeQuotaLimit).filter(Boolean);
+  const highestActiveLimit = active.reduce((best, limit) => (
     !best || limit.usedPercent > best.usedPercent ? limit : best
   ), null);
   const sessionLimits = limits.filter(limit => limit?.kind === 'session' && limit.scope == null);
@@ -372,7 +373,9 @@ function parseClaudeQuota(data, now) {
   const legacyFiveHour = quotaRatio(data?.five_hour);
   const useSessionLimit = legacyFiveHour === null && Number.isFinite(sessionLimit?.percent) && sessionLimit.percent >= 0;
   const fiveHour = useSessionLimit ? Math.min(1, sessionLimit.percent / 100) : legacyFiveHour;
-  const sevenDay = quotaRatio(data?.seven_day);
+  const legacySevenDay = quotaRatio(data?.seven_day);
+  const weekly = legacySevenDay === null && active.find(limit => limit.kind === 'weekly_all' && !limit.scope);
+  const sevenDay = weekly ? Math.min(1, weekly.usedPercent / 100) : legacySevenDay;
   if (fiveHour === null && sevenDay === null && highestActiveLimit === null) return null;
   return {
     provider: 'claude',
@@ -380,7 +383,7 @@ function parseClaudeQuota(data, now) {
     fiveHour,
     sevenDay,
     fiveHourResetsAt: resetsAtMs(useSessionLimit ? sessionLimit.resets_at : data.five_hour?.resets_at),
-    sevenDayResetsAt: resetsAtMs(data.seven_day?.resets_at),
+    sevenDayResetsAt: weekly ? weekly.resetsAt : resetsAtMs(data.seven_day?.resets_at),
     ...(useSessionLimit && { fiveHourSource: 'limits' }),
     ...(highestActiveLimit && { highestActiveLimit }),
   };
@@ -439,6 +442,9 @@ function createQuotaChannel({
     return { data: null, nextAttemptAt, lastSuccessTs: 0, error: null, fingerprint, backingOff: false };
   }
   let state = emptyState();
+  // Retry-After belongs to the account, even while its credentials are
+  // expired, unreadable, or temporarily replaced by another account's.
+  const throttles = new Map();
 
   function recordFailure(statusCode, headers = {}, now = Date.now()) {
     state.backingOff = true;
@@ -447,7 +453,9 @@ function createQuotaChannel({
     // A repeat of the same status keeps the start time of the failure.
     state.error = previous?.status === statusCode ? previous : { status: statusCode, at: now };
     if (statusCode === 429) {
-      state.nextAttemptAt = Math.max(state.nextAttemptAt, now + quotaRetryDelayMs(headers?.['retry-after'], now));
+      const until = Math.max(throttles.get(state.fingerprint)?.until || 0, now + quotaRetryDelayMs(headers?.['retry-after'], now));
+      throttles.set(state.fingerprint, { until, error: state.error });
+      state.nextAttemptAt = Math.max(state.nextAttemptAt, until);
     } else {
       if (previous?.status !== statusCode) {
         const message = statusCode === 'invalid-credential' ? malformedMessage : `${rejectedMessage} (${statusCode})`;
@@ -491,10 +499,19 @@ function createQuotaChannel({
     // made with the previous token. Account throttles still apply.
     const failure = credentialError?.(credential, now);
     if (credentialError && state.credential !== credential) {
-      const retry = !failure && state.error?.status !== 429 && (!state.data || state.backingOff);
+      const retry = !failure && (!state.data || state.backingOff);
       state = { ...state, credential, ...(retry && { nextAttemptAt: 0 }) };
     }
     if (failure && state.error?.status !== failure) state.nextAttemptAt = 0;
+    for (const [key, throttle] of throttles) {
+      if (now >= throttle.until) throttles.delete(key);
+    }
+    const throttle = throttles.get(account);
+    if (!failure && throttle) {
+      state.error = throttle.error;
+      state.nextAttemptAt = throttle.until;
+      return;
+    }
     if (now < state.nextAttemptAt) return;
     if (failure || (token && !isValidHeaderCredential(token))) {
       recordFailure(failure || 'invalid-credential', {}, now);
@@ -556,7 +573,10 @@ function createQuotaChannel({
     isFresh(now) {
       return state.data !== null && now - state.lastSuccessTs <= QUOTA_MAX_STALE_MS;
     },
-    reset(nextAttemptAt) { state = emptyState(null, nextAttemptAt); },
+    reset(nextAttemptAt) {
+      state = emptyState(null, nextAttemptAt);
+      throttles.clear();
+    },
   };
 }
 

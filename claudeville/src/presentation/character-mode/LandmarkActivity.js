@@ -861,7 +861,10 @@ export class LandmarkActivity {
                 available: classes.available,
                 coveredFrom: null,
                 cost: {
-                    ring: createRing(ASSAY_BUCKETS),
+                    // Keep exact change times. The first inclusive lead
+                    // observation can split a helper's one-second bucket.
+                    deltas: new Map(),
+                    intervals: [],
                     lastUsd: null,
                     provenance: null,
                     source: null,
@@ -874,7 +877,6 @@ export class LandmarkActivity {
         record.project = assayProjectKey(agent);
         record.parent = isClaudeSubagent(agent) ? agent.parentSessionId : null;
         record.root = record.parent ? agent.rootSessionId : null;
-        record.includesSubagents = agent.cost?.includesSubagents === true;
         record.available = classes.available;
 
         if (!classes.available) {
@@ -904,6 +906,15 @@ export class LandmarkActivity {
         }
 
         this._observeAssayCost(agent, record, now);
+        const window = record.cost;
+        const inclusive = agent.cost?.includesSubagents === true && window.coveredFrom !== null;
+        if (inclusive) {
+            const intervals = window.intervals;
+            if (window.inclusive && intervals.length) intervals.at(-1).end = now;
+            else intervals.push({ start: now, end: now });
+            while (intervals.length && now - intervals[0].end >= ASSAY_BUCKETS * 1000) intervals.shift();
+        }
+        window.inclusive = inclusive;
     }
 
     _observeAssayCost(agent, record, now) {
@@ -925,7 +936,8 @@ export class LandmarkActivity {
             // Provenance or pricing revision changed: the window restarts and
             // the discontinuity is disclosed rather than absorbed.
             if (window.provenance !== null) window.gapAt = now;
-            ringClear(window.ring);
+            window.deltas.clear();
+            window.intervals.length = 0;
             window.provenance = provenance;
             window.lastUsd = usd;
             window.coveredFrom = now;
@@ -941,24 +953,34 @@ export class LandmarkActivity {
         const delta = usd - window.lastUsd;
         window.lastUsd = usd;
         if (delta < 0) {
-            ringClear(window.ring);
+            window.deltas.clear();
+            window.intervals.length = 0;
             window.gapAt = now;
             window.coveredFrom = now;
             return;
         }
-        ringAdd(window.ring, now, delta);
+        if (delta > 0) {
+            for (const at of window.deltas.keys()) {
+                if (now - at < ASSAY_BUCKETS * 1000) break;
+                window.deltas.delete(at);
+            }
+            window.deltas.set(now, (window.deltas.get(now) || 0) + delta);
+        }
     }
 
     // A session figure can cover nested Claude helpers, but not a separate
     // delegate or MCP job. Only a usable figure in this scope replaces them.
-    _assayCostIncluded(record, project, now) {
+    _assayCrewIntervals(record, project, now) {
+        let intervals = null;
         for (let depth = 0; record?.parent && depth < 8; depth++) {
             record = this._assayByAgent.get(record.parent) || this._assayByAgent.get(record.root);
-            if (!record?.includesSubagents || (project && record.project !== project)) continue;
-            const { coveredFrom, gapAt } = record.cost;
-            if (coveredFrom !== null && (gapAt === null || now - gapAt >= ASSAY_BUCKETS * 1000)) return true;
+            if (!record?.cost.inclusive || (project && record.project !== project)) continue;
+            const { gapAt } = record.cost;
+            if (gapAt === null || now - gapAt >= ASSAY_BUCKETS * 1000) {
+                intervals = intervals ? intervals.concat(record.cost.intervals) : record.cost.intervals;
+            }
         }
-        return false;
+        return intervals;
     }
 
     // The bench's reported state. Scope is the selected session's project when
@@ -985,8 +1007,14 @@ export class LandmarkActivity {
             } else {
                 unknown += 1;
             }
-            if (this._assayCostIncluded(record, project, now)) continue;
             const window = record.cost;
+            const intervals = this._assayCrewIntervals(record, project, now);
+            let amount = 0;
+            for (const [at, delta] of window.deltas) {
+                if (now - at >= ASSAY_BUCKETS * 1000) continue;
+                if (!intervals?.some(({ start, end }) => start < at && at <= end)) amount += delta;
+            }
+            if (intervals && !amount) continue;
             const windowGap = window.gapAt !== null && now - window.gapAt < ASSAY_BUCKETS * 1000;
             if (windowGap) gap = true;
             if (window.coveredFrom === null || windowGap) {
@@ -994,7 +1022,7 @@ export class LandmarkActivity {
                 continue;
             }
             costCovered += 1;
-            usd += ringSum(window.ring, now);
+            usd += amount;
             const source = normalizeCostSource(window.source);
             if (source === 'mixed') mixed = true;
             if (stamps.length < ASSAY_COST_STAMP_LIMIT) {

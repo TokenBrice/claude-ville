@@ -19,9 +19,11 @@ const path = require('path');
 const { readHeadText } = require('../adapters/shared');
 const { SpendLedger } = require('../src/application/SpendLedger.js');
 const { TurnState } = require('../src/domain/services/StatusResolver.js');
+const { TokenUsage } = require('../src/domain/value-objects/TokenUsage.js');
 
 const FILE_NAME = 'spend.json';
 const FILE_VERSION = 1;
+const BASELINE_VERSION = 2; // Separate reasoning now contributes to new tokens.
 // As long as the Chronicle keeps its days.
 const KEEP_DAYS = 14;
 const MAX_BASELINES = 1000;
@@ -115,7 +117,7 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       fs.writeFileSync(temp, JSON.stringify({
-        version: FILE_VERSION, date: ledger.date, days: Object.fromEntries(days), baselines,
+        version: FILE_VERSION, date: ledger.date, days: Object.fromEntries(days), baselineVersion: BASELINE_VERSION, baselines,
       }), { mode: 0o600 });
       // What could not be read may still hold days worth recovering.
       if (unreadable) fs.renameSync(file, `${file}.unreadable-${now}`);
@@ -140,7 +142,16 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
     await ledger.start();
     if (saved.date === ledger.date && Array.isArray(saved.baselines)) {
       ledger.baselines = saved.baselines
-        .filter(row => Array.isArray(row) && typeof row[0] === 'string' && row[1] && typeof row[1] === 'object');
+        .filter(row => Array.isArray(row) && typeof row[0] === 'string' && row[1] && typeof row[1] === 'object')
+        .map(([id, seen]) => {
+          // Claude's counters are unchanged. Older adapters without a rate
+          // revision may omit lifetime reasoning from the saved token count.
+          // Keep their ids so even a late reappearance starts at a baseline.
+          if (saved.baselineVersion !== BASELINE_VERSION && !seen.rateRevision && seen.provider !== 'claude') {
+            return [id, { awaitingUsage: true }];
+          }
+          return [id, seen];
+        });
     }
     ready = true;
   }
@@ -163,7 +174,8 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
     const since = Math.max(midnight, observedAt - NEW_SESSION_WINDOW_MS);
     const first = session.forkedFromId || session.forked_from_id ? -Infinity : firstRequestAt(transcriptOf(session));
     // Usage without a request in the file: not a format this reads.
-    if (first !== null && !(first === Infinity && agent.tokens)) {
+    const usage = first === Infinity ? new TokenUsage(agent.tokens) : null;
+    if (first !== null && !(usage && (TokenUsage.newTokens(usage) > 0 || usage.cacheRead > 0))) {
       if (first >= since && (first === Infinity || first <= now)) ledger.expectFromZero(agent, true);
       else ledger.expectBaseline(agent);
       return;

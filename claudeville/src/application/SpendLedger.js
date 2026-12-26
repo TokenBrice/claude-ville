@@ -1,6 +1,6 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { EVENTS } from '../domain/events/eventNames.js';
-import { TokenUsage } from '../domain/value-objects/TokenUsage.js';
+import { normalizeCostSource, TokenUsage } from '../domain/value-objects/TokenUsage.js';
 
 // What the topbar used to show was the sum of every resident session's
 // lifetime cost. It lurched whenever a session appeared or aged out, it was
@@ -27,6 +27,7 @@ const LEDGER_KEY_PREFIX = 'usageLedger:';
 // day's totals.
 const SESSION_PERSIST_LIMIT = 50;
 const SERVER_READ_INTERVAL_MS = 30_000;
+const COUNTERS = ['tokens', 'cacheRead', 'cost'];
 // Usage that first appears with more turns than this is an old session whose
 // transcript was still being read, not a new session's first requests.
 const FIRST_USAGE_TURNS = 3;
@@ -78,6 +79,21 @@ function costUsd(agent) {
     if (value === null || value === undefined || value === '') return null;
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
+}
+
+function sameIdentity(a, b) {
+    return a.project === b.project && a.provider === b.provider;
+}
+
+// The HTTP day and session stream can lead one another on different
+// counters. Keep only the floors the stream has yet to reach. Pricing and
+// settlement metadata belong to the observation that supplied the cost.
+function reconcileCounters(seen, baseline, keys) {
+    const ahead = keys.filter(key => baseline[key] > seen[key]);
+    if (!ahead.length) return seen;
+    const result = { ...(ahead.includes('cost') ? baseline : seen), ahead };
+    for (const key of COUNTERS) result[key] = ahead.includes(key) ? baseline[key] : seen[key];
+    return result;
 }
 
 /**
@@ -389,13 +405,13 @@ export class SpendLedger {
         const previous = this._lastSeen.get(agent.id);
         // Usage that goes missing (a transcript being re-read) is no
         // observation. Keep the baseline, or its return would bank a lifetime.
-        if (!tokens && !cacheRead && (previous?.tokens || previous?.cacheRead)) return null;
-        // An HTTP snapshot may lead the session stream by several updates.
-        if (previous?.ahead && previous.project === project && previous.provider === provider
-            && (tokens < previous.tokens || cacheRead < previous.cacheRead
-                || (tokens === previous.tokens && cacheRead === previous.cacheRead && cost < previous.cost))) return null;
-        const seen = {
+        if (!tokens && !cacheRead && (previous?.tokens || previous?.cacheRead)) {
+            if (previous.ahead) this._updateActive(agent.id, { project, provider });
+            return null;
+        }
+        let seen = {
             tokens, cacheRead, cost, priced, project, provider, usage,
+            costSource: normalizeCostSource(agent.cost?.source),
             model: agent.model || null, rateRevision: agent.cost?.rateRevision || TokenUsage.rateRevision,
         };
         if (previous?.awaitingUsage && !tokens && !cacheRead) seen.awaitingUsage = true;
@@ -404,10 +420,11 @@ export class SpendLedger {
             seen.crewSettled = previous?.crewSettled === true;
         }
         if (previous?.certain && !tokens && !cacheRead) seen.certain = true;
+        if (previous?.ahead && sameIdentity(previous, seen)) seen = reconcileCounters(seen, previous, previous.ahead);
         this._lastSeen.set(agent.id, seen);
         this._updateActive(agent.id, { project, provider });
         // First sight and identity changes are baselines, never backfill.
-        if (!previous || previous.awaitingUsage || previous.project !== project || previous.provider !== provider) return null;
+        if (!previous || previous.awaitingUsage || !sameIdentity(previous, seen)) return null;
         const firstUsage = !previous.tokens && !previous.cacheRead;
         if (firstUsage && !previous.certain && usage.turnCount > FIRST_USAGE_TURNS) return null;
         // A recount re-baselines each counter independently, as before.
@@ -422,9 +439,9 @@ export class SpendLedger {
         if (priced && (previous.priced || firstUsage)) {
             // A new model or tariff can reprice every token since the session
             // began. Only price the individual counters that grew this time.
-            const repriced = !firstUsage && previous.usage && (
-                previous.model !== seen.model || previous.rateRevision !== seen.rateRevision
-            );
+            const repriced = !firstUsage && previous.usage
+                && seen.costSource === 'estimate' && previous.costSource === 'estimate'
+                && (previous.model !== seen.model || previous.rateRevision !== seen.rateRevision);
             if (repriced) {
                 const delta = growthCost(agent, usage, previous.usage);
                 if (delta === null) observed.unpricedTokens = observed.tokens + observed.cacheRead;
@@ -757,11 +774,12 @@ export class SpendLedger {
     _rollOver(date) {
         // A westward timezone change or clock correction must not discard a
         // day already in progress. An unsampled ledger can start at any date.
-        if (date < this.date && (this._loaded || this._lastSeen.size || this.coverageSince !== null)) return;
+        const [year, month, day] = date.split('-').map(Number);
+        if (date < this.date && localDateKey(new Date(year, month - 1, day + 1)) === this.date
+            && (this._loaded || this._lastSeen.size || this.coverageSince !== null)) return;
         // Snapshot the old day before clearing it, even within one cohort.
         this._finishCohort();
         this.date = date;
-        const [year, month, day] = date.split('-').map(Number);
         this.coverageSince = new Date(year, month - 1, day).getTime();
         this.today = todayTotal();
         this.fromServer = false;
@@ -829,27 +847,40 @@ export class SpendLedger {
         }
     }
 
-    // The server also counts while no page is open, so its day replaces this
-    // page's only when it covers at least as much of each counter. A stale
-    // response must not erase browser growth or add that growth twice.
+    // After the first adoption, matching live counters let the server correct
+    // a page overcount. A lagging response must not erase streamed growth.
     async _adoptServerDay() {
         const day = await this._serverDay();
         this.current();
         if (!this.running || day?.date !== this.date) return;
-        const counters = ['tokens', 'cacheRead', 'cost'];
-        if (counters.some(key => !Number.isFinite(day[key] ?? 0) || (day[key] ?? 0) < this.today[key])) return;
-        if (this.fromServer && counters.every(key => (day[key] ?? 0) === this.today[key])
-            && (day.unpricedTokens || 0) === (this.today.unpricedTokens || 0)) return;
+        if (COUNTERS.some(key => !Number.isFinite(day[key] ?? 0) || day[key] < 0)) return;
+        const live = new Map();
         for (const pair of Array.isArray(day.baselines) ? day.baselines : []) {
-            if (!Array.isArray(pair) || !pair[1]) continue;
+            if (!Array.isArray(pair) || typeof pair[0] !== 'string') continue;
             const [id, server] = pair;
-            const local = this._lastSeen.get(id);
-            if (!local || local.project !== server.project || local.provider !== server.provider) continue;
-            if (server.tokens < local.tokens || server.cacheRead < local.cacheRead) continue;
-            if (server.tokens > local.tokens || server.cacheRead > local.cacheRead || server.cost > local.cost) {
-                this._lastSeen.set(id, { ...server, ahead: true });
+            if (COUNTERS.every(key => Number.isFinite(server?.[key]) && server[key] >= 0)) live.set(id, server);
+        }
+        if (COUNTERS.some(key => (day[key] ?? 0) < this.today[key])) {
+            if (!this.fromServer || !this._activeAgents.size) return;
+            for (const id of this._activeAgents.keys()) {
+                const local = this._lastSeen.get(id);
+                const server = live.get(id);
+                if (!local || !server || !sameIdentity(local, server) || COUNTERS.some(key => server[key] < local[key])) return;
             }
         }
+        for (const [id, server] of live) {
+            const local = this._lastSeen.get(id);
+            if (!local) {
+                this._lastSeen.set(id, { ...server, ahead: COUNTERS });
+            } else if (sameIdentity(local, server)) {
+                const merged = reconcileCounters(local, server, COUNTERS);
+                if (merged === local) continue;
+                if (local.ahead) merged.ahead = [...new Set([...local.ahead, ...merged.ahead])];
+                this._lastSeen.set(id, merged);
+            }
+        }
+        if (this.fromServer && COUNTERS.every(key => (day[key] ?? 0) === this.today[key])
+            && (day.unpricedTokens || 0) === (this.today.unpricedTokens || 0)) return;
         // Only the browser knows the names the village gave to unnamed sessions.
         const names = [this._todayBySession, this._todayByJob];
         this._restoreDay(day);
