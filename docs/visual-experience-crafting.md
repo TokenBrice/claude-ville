@@ -155,7 +155,7 @@ For each building define:
 - core colors
 - roof or silhouette
 - one or two semantic decorations
-- optional interior
+- optional open front with depth-sorted pillars
 - optional activity effects
 
 Examples of transferable landmark metaphors:

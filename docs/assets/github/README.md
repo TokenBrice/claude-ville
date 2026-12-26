@@ -49,7 +49,7 @@ controls, accurate copy, and absence of personal data before publishing.
 | `world-day.png` | README hero: Three Waters village in WebGPU + Frontier, 37 agents, and attention indicators |
 | `world-night.png` | Deep-blue night lighting, lit guild rooms, firelight pools, and planar Harbor reflections |
 | `world-winter-aurora.png` | Mid-winter snow overlays, frozen spring pools, and continuous northern aurora above alpine peaks |
-| `building-sheet.png` | Zoomed Grand Lore Archive cutaway interior alongside its brass-medallion Building Sheet |
+| `building-sheet.png` | Grand Lore Archive exterior and walnut Building Sheet with reading, search and file counts, the roster and the most consulted files |
 | `dashboard.png` | Approval call cards with reactive alert portraits and agents grouped by project |
 | `activity-panel.png` | Selected agent (`6.3 Astra`) at the Forge, showing LIVE tool history, messages, context, and cost |
 | `sound-popover.png` | Sound presets, playing tune, volume, and hush controls |

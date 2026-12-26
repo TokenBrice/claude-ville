@@ -220,7 +220,7 @@ Check `cost.source` before comparing totals. For Claude, `provider` uses a repor
 
 DeepSeek-backed OpenCode sessions still use `provider: "opencode"` but resolve DeepSeek rates from the model string. OMP sessions backed by z.AI keep `provider: "omp"` but resolve GLM 5.3 / GLM 5.3 Flash rates and the `zai` identity from the model string, which surfaces as `zai/glm-*` from the `model_change` record or as the bare `glm-*` id once assistant messages arrive. Grok sessions currently surface cumulative `contextWindow` occupancy from ACP metadata rather than a full input/output split, so estimated cost often stays near zero until richer usage is written on disk. An unmatched model uses its provider's `defaults` entry.
 
-Claude Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, and Haiku 5.5 have dedicated rates. The Haiku 5.5 estimate uses the rate for prompts of up to 100,000 tokens. [Static pricing estimates](design-decisions.md#static-pricing-estimates)
+Claude Opus 5.6 and 5.5, Sonnet 5.6 and 5.5, and Haiku 5.5 have dedicated rates. For Haiku 5.5, check each request separately. Add input tokens, cache reads and cache writes. At 100,000 prompt tokens the base rate still applies. Above 100,000 the Claude adapter estimates the whole request at five times the base rate, including output. A session can exceed 100,000 tokens across many short requests without triggering that tier. [Static pricing estimates](design-decisions.md#static-pricing-estimates)
 
 If a model is missing or its price has changed, update one row in `claudeville/src/config/models.json`, run `npm run models:generate`, inspect it with `npm run models:resolve -- <provider> <model>`, and run the model registry and pricing tests before verifying browser and `/api/sessions` cost displays.
 
@@ -228,7 +228,13 @@ If a model is missing or its price has changed, update one row in `claudeville/s
 
 On desktop, ClaudeVille prefers hardware WebGPU in Chromium and uses WebGL2 in Safari and Firefox by default. WebGL2 may also present the first frames while WebGPU compiles.
 
-**Settings → Surface Relief** controls HD-2D lighting on WebGPU with Frontier surface depth. Off, Subtle (default) and Rich set strength to 0, 1 and 1.65 respectively. WebGL2 and Canvas leave relief off. On WebGPU check the mobile profile, `?frontier=0` and reduced quality if the control is disabled.
+In **Settings → Surface Relief**, try Off, Subtle (default) and Rich while looking at sunlit paving. Check the active backend with **Shift+D**.
+
+- **WebGPU** needs Frontier surface depth for full relief on terrain and landmarks. If the control is disabled, check for the mobile profile, `?frontier=0` or reduced quality.
+- **WebGL2** lets you change the setting, but only the ground responds and only with Frontier enabled. Remove `?frontier=0` and reload before comparing modes.
+- **Canvas** keeps relief off and disables the control.
+
+On desktop, `?sim=1` leaves Frontier relief off by default on both GPU backends. Use `?sim=1&frontier=1` to compare relief modes in a simulation.
 
 ClaudeVille draws a GPU world only on a hardware rasterizer. When the browser's WebGL2 runs on a software rasterizer, or its only WebGPU adapter is a fallback (software) one, the World uses the Canvas renderer instead. Software rasterizers include SwiftShader (hardware acceleration off, a blocklisted GPU, headless Chromium, many VMs and remote desktops), llvmpipe/lavapipe (Linux without a GPU driver) and the Microsoft Basic Render Driver. On a software rasterizer the resident shaders stall the first frame for seconds and then hold the page at a few frames per second. To check which backend is active and why:
 
