@@ -387,14 +387,17 @@ seamless `x=0`/`x=w-1` wrap with 2–4 stepped luminance courses.
 The 46 characters have 138 reactive portraits. Each trio consists of `64x64`
 binary-alpha PNGs named `portrait.png`, `portrait.alert.png`, and
 `portrait.celebrate.png`. Declare them in the manifest as `portrait`,
-`portraitAlert`, and `portraitCelebrate`. Use `portraitCrop` and optional
-`portraitFace` to frame avatars. Finish each source with
+`portraitAlert`, and `portraitCelebrate`. Finish each source with
 `--mode=portrait --character=<sprite-id> --size=64` so pixels
 quantize strictly onto that character's `sheet.png` palette (0 new colours).
 `manifest-validator.mjs` checks each declared portrait path, `64x64` dimensions,
-and binary alpha; `AvatarCanvas.js` swaps default/alert/celebrate busts in
-`64px+` slots (`sheet`, `nicheRoomy`, `hero`) while keeping `portraitCrop` for
-compact `niche`/`chip` slots.
+and binary alpha.
+
+`AvatarCanvas.js` selects the default, alert or celebration bust in every
+portrait slot. The `sheet`, `nicheRoomy` and `hero` slots show the full bust.
+Compact `niche` and `chip` slots show a 1:1 face window from the same reactive
+bust. If no bust is available, `portraitCrop` frames the south-facing idle
+sprite on the character sheet, with optional `portraitFace` for alignment.
 
 ## Deterministic Bakers And Art Gates (v0.73–v0.78)
 
@@ -411,10 +414,10 @@ compact `niche`/`chip` slots.
   landmark `base.occluder.png` surface codes.
 - `scripts/sprites/art-analyze.mjs` is the offline analyzer and ratcheted CI
   gate; `scripts/sprites/art-budget.json` holds the global rules and legacy
-  allowlist (22 entries as of v0.79; `prop.fauna.cat` retired). `npm run art:gate` runs
-  `art-analyze.mjs --gate` in CI and fails on colour, semi-alpha, Tier-A,
-  terrain-ramp, grain, and feet-audit regressions; use `--json`/`--flagged` for
-  inspection, `--update-budget` to ratchet on reviewed improvements, and
+  allowlist. In CI, `npm run art:gate` runs `art-analyze.mjs --gate` and
+  fails on colour, semi-alpha, Tier-A, terrain-ramp, grain, and feet-audit
+  regressions. Use `--json`/`--flagged` for inspection, `--update-budget`
+  to ratchet on reviewed improvements, and
   `--allow-loosen` only with explicit review.
 - `scripts/sprites/emissive-sidecars.mjs` deterministically derives and ramps
   emissive sidecars for world emitters that declare `emissiveSidecar`,
@@ -478,9 +481,12 @@ the ratcheted `art-budget.json` budget.
 `npm run sprites:validate` (included in `sprites:audit-refresh`) checks expected
 paths, orphan PNGs, duplicate PNGs, palette mirror parity, character-sheet
 shape/motion, equipment PNG dimensions, atmosphere PNG dimensions, and
-unreferenced IDs in runtime inventory groups. Dimension drift and the
-corner-alpha/fill-ratio cube heuristic produce advisory warnings. Review
-regenerated assets in the browser or with `scripts/sprites/contact-sheet.mjs`.
+unreferenced IDs in runtime inventory groups. Unreferenced IDs outside the
+allowlist and incorrect character sheet, portrait, building base or equipment
+dimensions fail validation. The corner-alpha and fill-ratio cube checks are
+advisory, as are dimension checks for props, vegetation, accessories, status
+overlays, bridges and non-base building layers. Review regenerated assets in
+the browser or with `scripts/sprites/contact-sheet.mjs`.
 
 For visual regression checks:
 

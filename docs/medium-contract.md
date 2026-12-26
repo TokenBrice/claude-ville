@@ -49,10 +49,10 @@ face). A metronome is a defect.
 
 ### Enforced today by `npm run art:gate`
 - **Grid (1).** Check missing and unreadable assets, integer display scales and a 0.2% semi-alpha cap outside atmosphere. For present `.surface.png` companions, check dimensions, zero height and clear validity outside albedo alpha, and normal IDs ≤ 63 on valid pixels.
-- **Stepped colour (2).** Apply per-class colour caps. Terrain defaults to ≥ 97% on-ramp (OKLab ΔE ≤ 0.04) and ≥ 99% continuous edge comparisons (ΔE ≤ 0.03). The 4×4 Wang sheets use cell borders. The seven `terrain.grain.*` plates use only the outer toroidal seams, right to left and bottom to top. When water exceeds 5% of an asset, check its median water saturation (default cap 0.50). Also check seasonal ramps, canopy remaps and pooled ground median saturation for the selected season.
-- **(3) brightest-thing rule:** per-asset Tier-A share outside reserved status/emissive/snow roles (`≤ 5 %` new assets; ratcheted allowlist for pre-Wave-0 assets).
+- **Stepped colour (2).** Apply per-class colour caps. Terrain defaults to ≥ 97% on-ramp (OKLab ΔE ≤ 0.04) and ≥ 99% continuous edge comparisons (ΔE ≤ 0.03). The 4×4 Wang sheets use cell borders. The seven `terrain.grain.*` plates use only the outer toroidal seams, right to left and bottom to top. When water exceeds 5% of an asset, check its median water saturation (default cap 0.50). Check seasonal ramps and canopy remaps. For each of the four seasons, check the baked ground for median turf saturation, opaque land and colour variation between adjacent paving pixels on roads and plazas.
+- **Brightest-thing rule (3).** Cap the Tier-A share of each asset at 5% outside reserved status, emissive and snow roles, subject to legacy limits. Each portrait expression (default, alert or celebration) has its own Tier-A cap.
 - **Grain (6).** Only props, vegetation, bridges and terrain are gated. Count interior texels whose mean four-neighbour OKLab ΔE reaches 0.14, normalized to 32×32. A ratio requires at least 64 interior texels. The default range is 0.70–1.30 times the Tavern benchmark. Building grain is reported for comparison.
-- **Character strip alignment (V7).** Run `node scripts/sprites/feet-audit.mjs` without a direction filter to check all eight directions (`s`, `se`, `e`, `ne`, `n`, `nw`, `w`, `sw`). `art:gate` also runs a feet audit by default and ratchets legacy failures by group. See `scripts/sprites/art-analyze.mjs` for the gate invocation.
+- **Character strip alignment (V7).** `art:gate` runs `scripts/sprites/feet-audit.mjs` across all eight directions (`s,se,e,ne,n,nw,w,sw`) by default and ratchets legacy failures by group.
 
 ### Planned (`Wave 1 bake export` / `Wave 2`)
 

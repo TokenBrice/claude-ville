@@ -165,7 +165,7 @@ Canonical in `STATUS_VISUALS` (`claudeville/src/config/theme.js`), stamped onto 
 ### Hierarchy (tokens in `reset.css`)
 - **Display** `--fs-display` (PS2P 16px / 16px): the `ClaudeVille` wordmark, the activity-panel agent name, modal titles.
 - **Label** `--fs-label` (PS2P 8px / 8px, letter-spacing 1px, UPPERCASE): eyebrows, section titles, Chronicle KPI captions, mode tabs, short buttons.
-- **Body** `--fs-body` (DM 11px / 16px): prose, data, paths, names, toasts, inputs. Desktop top-bar KPI captions use the same face at 11px with a 10px line-height.
+- **Body** `--fs-body` (DM 11px / 16px): prose, data, paths, names, toasts, inputs. Desktop top-bar KPI captions use the same face at 11px with a 12px line-height.
 - **Numeral** `--fs-numeral` (DM 22px / 22px, tabular): hero numbers only (top-bar KPIs, token and cost totals, Chronicle stats).
 
 ### Named Rules

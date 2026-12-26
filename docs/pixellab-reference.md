@@ -278,7 +278,7 @@ Keep negative descriptions short and concrete: `"no text, no logo, no UI"` works
 | `scripts/sprites/bake-surface-channel.mjs` | None (filesystem) | n/a | Author landmark `base.occluder.png` surface-code sidecars (face + height); `--check` verifies on-disk bytes. |
 | `scripts/sprites/bake-harbor-hulls.mjs` | PixelLab REST pixflux / `generate-8-rotations-v3` for `generate`/`rotate`; filesystem for `legacy`/`author`/`rebake`/`normalize`/`composite`/`sheet`/`flowercart` | same | Author and rebake Harbor rolled hull strips, two-view SW/NW directional strips, mastheads, and emissive lamp sidecars. |
 | `scripts/sprites/art-analyze.mjs` | None (filesystem) | n/a | Offline art analyzer and ratcheted `art:gate` over manifest sprites and terrain PNGs; `--json`, `--ids`, `--flagged`, `--gate`, `--update-budget`; budget in `scripts/sprites/art-budget.json`. |
-| `scripts/sprites/manifest-validator.mjs` | None (filesystem) | n/a | After any sprite change. `npm run sprites:validate`. Also warns on dimension drift, block-cube fill heuristics, and unreferenced ids. |
+| `scripts/sprites/manifest-validator.mjs` | None (filesystem) | n/a | After any sprite change. `npm run sprites:validate`. Fails on unreferenced runtime IDs outside the allowlist and wrong character sheet, portrait, building base or equipment dimensions. Cube heuristics and dimension checks for props, vegetation, accessories, status overlays, bridges and non-base building layers are advisory. |
 
 ## Smoke recipes
 

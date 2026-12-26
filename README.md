@@ -70,7 +70,7 @@ Use the World dock to choose **FREE**, **AUTO**, or **AMBIENT** camera behavior.
 <details>
 <summary>See the Grand Lore Archive’s Building Sheet</summary>
 
-![Grand Lore Archive Building Sheet showing nine readers, one search, seven files, the roster, and the most consulted files](./docs/assets/github/building-sheet.png)
+![Grand Lore Archive beside its walnut Building Sheet showing reading and search counts, the roster and the most consulted files](./docs/assets/github/building-sheet.png)
 
 </details>
 

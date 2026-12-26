@@ -171,7 +171,7 @@ A room's glass and its street pool use separate gates.
 
 - **Room masks** come from the emissive sidecar: `base.rooms.png` (room index in R) segments `base.emissive.png` into connected glass components (see Sidecars). The validator checks that each room rect (`rooms.slots`, else `windowRects`) sits ≥ 60% on one mask room, that `rooms.slots[k]` is room k + 1, that indices run 1..N with every room named by a rect, and that every mask texel lies on the closed emissive glass.
 - **Assignment.** `BuildingSprite.js` preserves room assignments for arrived workers and Tavern patrons. Routing sessions take remaining slots. Overflow adds no windows.
-- **Glass.** `roomGlassGate` gives an arrived occupant warm amber at 0.75 by day and up to 1.0 at night. Night-only targets are 0.6 for a routing session and 0.40 for the keeper in room 0 once the lamp round permits it. Other empty rooms, hall panes and panes inside an open aperture stay dark. `RoomGlass.js` steps glass in quarters by day and tenths at night.
+- **Glass.** `roomGlassGate` gives an arrived occupant warm amber at 0.75 by day and up to 1.0 at night. Night-only targets are 0.6 for a routing session and 0.40 for the keeper in room 0 once the lamp round permits it. Other empty rooms and hall panes stay dark. `RoomGlass.js` steps glass in quarters by day and tenths at night.
 - **Pools.** `roomGate` applies the night gate. `_roomApertureGate` admits only values strictly above 0.5, so routing and arrived rooms can cast street pools. The keeper lights glass alone. Daytime amber adds no pool or bloom.
 
 ## Aperture lights (2.4)

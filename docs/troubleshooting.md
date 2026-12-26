@@ -230,9 +230,11 @@ On desktop, ClaudeVille prefers hardware WebGPU in Chromium and uses WebGL2 in S
 
 In **Settings → Surface Relief**, try Off, Subtle (default) and Rich while looking at sunlit paving. Check the active backend with **Shift+D**.
 
-- **WebGPU** needs Frontier surface depth for full relief on terrain and landmarks. If the control is disabled, check for `?frontier=0` or reduced quality.
+- **WebGPU** needs Frontier surface depth for full relief on terrain and landmarks. If the control is disabled, check for the mobile profile, `?frontier=0` or reduced quality.
 - **WebGL2** lets you change the setting, but only the ground responds and only with Frontier enabled. Remove `?frontier=0` and reload before comparing modes.
 - **Canvas** keeps relief off and disables the control.
+
+On desktop, `?sim=1` leaves Frontier relief off by default on both GPU backends. Use `?sim=1&frontier=1` to compare relief modes in a simulation.
 
 ClaudeVille draws a GPU world only on a hardware rasterizer. When the browser's WebGL2 runs on a software rasterizer, or its only WebGPU adapter is a fallback (software) one, the World uses the Canvas renderer instead. Software rasterizers include SwiftShader (hardware acceleration off, a blocklisted GPU, headless Chromium, many VMs and remote desktops), llvmpipe/lavapipe (Linux without a GPU driver) and the Microsoft Basic Render Driver. On a software rasterizer the resident shaders stall the first frame for seconds and then hold the page at a few frames per second. To check which backend is active and why:
 
