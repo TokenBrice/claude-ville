@@ -339,20 +339,29 @@ function createWatchManager({
     }
   }
 
-  function mergeResidents(live) {
+  function sessionsDuringBackoff() {
+    const cached = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
+    if (cached) return mergeResidents(cached);
+    // A global invalidation clears the adapter cache. Reapply current hooks
+    // and push data to the last observation without advancing its generation.
+    if (!sessionCollectionSnapshot) return null;
+    return mergeResidents(sessionCollectionSnapshot.live, { refoldLive: true });
+  }
+
+  function mergeResidents(live, { refoldLive = false } = {}) {
     const now = Date.now();
     const merged = sessionResidency.merge(live, now);
-    if (merged.length === live.length) return merged;
+    if (!refoldLive && merged.length === live.length) return merged;
     // Push folding rebuilds focus aliases and cross-provider links for the
     // entire roster. Regenerate synthetic rows once from the disk-backed set.
     const disk = merged.filter(row => !row.hobotnica?.pushOnly);
     if (foldSessionOverlays) return foldSessionOverlays(disk, now, ACTIVE_THRESHOLD_MS);
 
-    // Older registries expose the individual overlay stores only. Live rows
-    // already include their hooks, so only the retained suffix needs them.
-    const retained = new Set(merged.slice(live.length));
+    // Older registries expose the individual overlay stores only. A cache hit
+    // already includes live hooks, leaving just the retained suffix to fold.
+    const retained = refoldLive ? null : new Set(merged.slice(live.length));
     const hooked = disk.map(row => {
-      if (!retained.has(row)) return row;
+      if (retained && !retained.has(row)) return row;
       const prefix = row.provider + '-';
       const ids = [row.sessionId, row.sourceSessionId, row.agentId];
       if (row.sessionId.startsWith(prefix)) ids.push(row.sessionId.slice(prefix.length));
@@ -427,22 +436,9 @@ function createWatchManager({
     const snapshot = collectSessionSnapshot({ force, reason });
     if (snapshot) return { sessions: snapshot.sessions, collisions: snapshot.collisions };
     if (allowStale && sessionCollectionSnapshot) {
-      const live = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
-      if (live) {
-        const sessions = mergeResidents(live);
-        // Keep the old generation and scan timing: the pending transcript pass
-        // still owns those, even though hooks are visible immediately.
-        sessionCollectionSnapshot = {
-          ...sessionCollectionSnapshot,
-          live,
-          sessions,
-          collisions: detectCollisions(sessions),
-        };
-      }
-      return {
-        sessions: sessionCollectionSnapshot.sessions,
-        collisions: sessionCollectionSnapshot.collisions,
-      };
+      // Keep the original observation intact so a temporary hook can expire.
+      const sessions = sessionsDuringBackoff();
+      return { sessions, collisions: detectCollisions(sessions) };
     }
     return { sessions: [], collisions: [] };
   }
@@ -464,11 +460,7 @@ function createWatchManager({
   function getLiveSessionsForPortrait() {
     const snapshot = collectSessionSnapshot({ reason: 'portrait' });
     if (snapshot && Array.isArray(snapshot.sessions)) return snapshot.sessions;
-    if (sessionCollectionSnapshot) {
-      const overlaid = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
-      if (Array.isArray(overlaid)) return mergeResidents(overlaid);
-      if (Array.isArray(sessionCollectionSnapshot.sessions)) return sessionCollectionSnapshot.sessions;
-    }
+    if (sessionCollectionSnapshot) return sessionsDuringBackoff();
     if (Array.isArray(lastBroadcastState?.sessions)) return lastBroadcastState.sessions;
     return [];
   }
@@ -597,9 +589,8 @@ function createWatchManager({
     const pendingTranscript = overlayOnly && !force && providerSessionsDirty;
     const sessionSnapshot = stage('sessions', () => {
       if (!pendingTranscript) return collectSessionSnapshot({ force, reason: 'broadcast' });
-      const live = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
-      if (!live) return null;
-      const sessions = mergeResidents(live);
+      const sessions = sessionsDuringBackoff();
+      if (!sessions) return null;
       return { sessions, collisions: detectCollisions(sessions), generation: sessionDirtyGeneration };
     });
     if (!sessionSnapshot || sessionSnapshot.generation !== sessionDirtyGeneration) {

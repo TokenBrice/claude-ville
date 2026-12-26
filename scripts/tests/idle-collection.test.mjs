@@ -16,7 +16,7 @@ function fixture(t) {
   t.mock.method(Date, 'now', () => state.now);
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   t.mock.method(adapters, 'getAllWatchPaths', () => []);
-  t.mock.method(adapters, 'getCachedSessionsWithOverlays', () => state.live);
+  t.mock.method(adapters, 'getCachedSessionsWithOverlays', () => state.cacheCleared ? null : state.live);
   t.mock.method(adapters, 'getAllSessions', () => { state.scans++; return state.live; });
   t.mock.method(adapters, 'invalidateSessionCaches', () => {});
   t.mock.method(adapters, 'orchestratedThreadState', () => null);
@@ -151,6 +151,43 @@ test('scan flags alone advance v2 sequences without sending the roster', t => {
     assert.equal(state.broadcasts[index].scanning, delta.scanning);
     assert.ok(JSON.stringify(delta).length < 200);
   }
+});
+
+test('a cleared adapter cache still delivers live hooks during global scan backoff', t => {
+  const { state, watch } = fixture(t);
+  const { hookOverlay } = require('../../claudeville/adapters/hooks');
+  state.clients = 1;
+  const observed = { sessionId: 'codex-backoff', provider: 'codex', lastActivity: START, turnState: 'working',
+    lastMessage: 'original transcript', freshness: { state: 'fresh', observedAt: START } };
+  state.live = [observed];
+  watch.sendUpgradeSnapshot({}, true);
+  state.cacheCleared = true;
+  state.live = [{ ...observed, lastMessage: 'new transcript' }];
+  watch.markProviderDataDirty({ kind: 'reconcile' });
+  const pending = watch.getWatchPerf().dirty;
+  for (const [kind, wait] of [['PermissionRequest', 'approval'], ['PostToolUse', null]]) {
+    state.now += 10;
+    hookOverlay.ingest({ provider: 'codex', sessionId: 'backoff', kind, tool: 'Bash' });
+    watch.markProviderDataDirty({ kind: 'overlay', urgent: true });
+    t.mock.timers.tick(0);
+    const broadcast = state.broadcasts.at(-1);
+    assert.equal(broadcast.scanning, true);
+    assert.equal(broadcast.staleAt, pending.staleAt);
+    const rest = watch.collectSessionsForClients({ reason: 'api', allowStale: true });
+    for (const [row] of [broadcast.sessions, rest.sessions, watch.getLiveSessionsForPortrait()]) {
+      assert.equal(row.waitReason, wait);
+      assert.equal(row.lastMessage, observed.lastMessage);
+      assert.deepEqual(row.freshness, observed.freshness);
+    }
+    assert.equal(watch.getWatchPerf().dirty.snapshotGeneration, pending.snapshotGeneration);
+    assert.equal(watch.getWatchPerf().dirty.nextScanAt, pending.nextScanAt);
+    assert.equal(state.scans, 1);
+  }
+  state.now = pending.nextScanAt;
+  t.mock.timers.tick(250);
+  assert.equal(state.scans, 2);
+  assert.equal(state.broadcasts.at(-1).scanning, false);
+  assert.equal(state.broadcasts.at(-1).sessions[0].lastMessage, 'new transcript');
 });
 
 test('retained sessions receive hooks and push while the provider scan is deferred', t => {
