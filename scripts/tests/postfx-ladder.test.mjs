@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { initializeWorldRenderer } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererShared.js';
 import assert from 'node:assert/strict';
 
 import {
@@ -351,4 +352,17 @@ test('MINIMAL admits no optional GPU pass and no optional resident bytes', () =>
 
 test('an unknown effect is a programming error, never a silent pass-through', () => {
     assert.throws(() => effectBudgetMode('window-spill', POST_FX_LEVELS.FULL), /unknown effect budget/);
+});
+
+test('resident GPU quality starts full through sparse presents and still sheds under sustained load', () => {
+    const renderer = {};
+    initializeWorldRenderer(renderer);
+    const ladder = renderer.qualityLadder;
+    assert.equal(ladder.getLevel(), FULL);
+    const idleEnd = drive(ladder, steady(500, 1), 90_000);
+    assert.equal(ladder.getState().periodMs, null);
+    assert.equal(ladder.resume().effectiveLevel, FULL);
+    const active = drive(ladder, steady(P60, 1), 3000, idleEnd);
+    drive(ladder, sheddable(P60), 5000, active);
+    assert.equal(ladder.getLevel(), REDUCED);
 });

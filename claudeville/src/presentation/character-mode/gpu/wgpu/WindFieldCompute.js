@@ -799,12 +799,17 @@ export class WindFieldCompute {
         });
         resources.push(obstacleTexture);
 
-        const paramsBuffer = device.createBuffer({
-            label: 'w5d-wind-params',
-            size: WIND_PARAMS_LAYOUT.size,
-            usage: gpuUsage('UNIFORM', 64) | gpuUsage('COPY_DST', 8),
+        // queue.writeBuffer precedes submission of both catch-up steps. Give
+        // each ping-pong direction its own step index, shared with its embers.
+        const paramsBuffer = [0, 1].map(index => {
+            const buffer = device.createBuffer({
+                label: 'w5d-wind-params-' + index,
+                size: WIND_PARAMS_LAYOUT.size,
+                usage: gpuUsage('UNIFORM', 64) | gpuUsage('COPY_DST', 8),
+            });
+            resources.push(buffer);
+            return buffer;
         });
-        resources.push(paramsBuffer);
         const emitterBuffer = device.createBuffer({
             label: 'w5d-wind-emitters',
             size: WIND_EMITTER_BUFFER_BYTES,
@@ -827,7 +832,7 @@ export class WindFieldCompute {
             label: `w5d-wind-bg-${readIdx}`,
             layout: windLayout,
             entries: [
-                { binding: WIND_COMPUTE_BINDINGS.params, resource: { buffer: paramsBuffer } },
+                { binding: WIND_COMPUTE_BINDINGS.params, resource: { buffer: paramsBuffer[readIdx] } },
                 { binding: WIND_COMPUTE_BINDINGS.prevField, resource: fieldViews[readIdx] },
                 { binding: WIND_COMPUTE_BINDINGS.nextField, resource: fieldViews[readIdx ^ 1] },
                 { binding: WIND_COMPUTE_BINDINGS.obstacleField, resource: obstacleView },
@@ -839,7 +844,7 @@ export class WindFieldCompute {
             label: `w5d-wind-ember-bg-${readIdx}`,
             layout: emberLayout,
             entries: [
-                { binding: WIND_EMBER_BINDINGS.params, resource: { buffer: paramsBuffer } },
+                { binding: WIND_EMBER_BINDINGS.params, resource: { buffer: paramsBuffer[readIdx ^ 1] } },
                 { binding: WIND_EMBER_BINDINGS.windField, resource: fieldViews[readIdx] },
                 { binding: WIND_EMBER_BINDINGS.embers, resource: { buffer: emberBuffer } },
                 { binding: WIND_EMBER_BINDINGS.emitters, resource: { buffer: emitterBuffer } },
@@ -914,7 +919,7 @@ export class WindFieldCompute {
             reducedMotion: this._reducedMotion ? 1 : 0,
             flags: WIND_FRONTIER_MASK_BIT,
         }, 0);
-        this._device.queue.writeBuffer(this._paramsBuffer, 0, this._paramsViews.buffer);
+        this._device.queue.writeBuffer(this._paramsBuffer[this._readIndex], 0, this._paramsViews.buffer);
     }
 
     getCurrentFieldView() {
@@ -959,10 +964,14 @@ export class WindFieldCompute {
         visibilityReturned = false,
         documentHidden = false,
         enabled = true,
+        fieldNeeded = true,
         embers = true,
         timestampWrites = undefined,
     } = {}) {
-        if (!this._prepared || !encoder || !enabled) {
+        if (forcing && enabled) this.setWindForcing(forcing);
+        const dormant = !fieldNeeded && !this.hasLiveEmbers();
+        if (dormant || !enabled) this.resetAccumulator();
+        if (!this._prepared || !encoder || !enabled || dormant) {
             this._lastDispatchedSteps = 0;
             return {
                 dispatchedSteps: 0,
@@ -975,9 +984,6 @@ export class WindFieldCompute {
             };
         }
 
-        if (forcing) this.setWindForcing(forcing);
-        this._uploadDirtyResources();
-
         const steps = this.stepAccumulator(dtSeconds, {
             reducedMotion,
             visibilityReturned,
@@ -988,6 +994,7 @@ export class WindFieldCompute {
         const hearthActive = this.hasActiveHearthEmitter();
         let emberDispatched = false;
         if (steps > 0) {
+            this._uploadDirtyResources();
             const groups = Math.ceil(this.gridSize / WIND_WORKGROUP_SIZE);
             for (let s = 0; s < steps; s++) {
                 this._writeStepUniforms();
@@ -1001,21 +1008,21 @@ export class WindFieldCompute {
                 this._readIndex ^= 1;
                 this._stepCount++;
                 this._revision++;
-            }
 
-            const shouldRunEmbers = embers === 'auto'
-                ? (hearthActive || this._emberCooldownDispatches > 0)
-                : Boolean(embers);
-            if (shouldRunEmbers && this.emberCapacity > 0 && this._emberPipeline) {
-                const emberGroups = Math.ceil(this.emberCapacity / WIND_EMBER_WORKGROUP_SIZE);
-                const pass = encoder.beginComputePass({ label: 'w5d-wind-embers' });
-                pass.setPipeline(this._emberPipeline);
-                pass.setBindGroup(0, this._emberBindGroups[this._readIndex]);
-                pass.dispatchWorkgroups(emberGroups, 1, 1);
-                pass.end();
-                emberDispatched = true;
-                if (hearthActive) this._emberCooldownDispatches = WIND_EMBER_COOLDOWN_DISPATCHES;
-                else if (this._emberCooldownDispatches > 0) this._emberCooldownDispatches--;
+                const shouldRunEmbers = embers === 'auto'
+                    ? (hearthActive || this._emberCooldownDispatches > 0)
+                    : Boolean(embers);
+                if (shouldRunEmbers && this.emberCapacity > 0 && this._emberPipeline) {
+                    const emberGroups = Math.ceil(this.emberCapacity / WIND_EMBER_WORKGROUP_SIZE);
+                    const pass = encoder.beginComputePass({ label: 'w5d-wind-embers' });
+                    pass.setPipeline(this._emberPipeline);
+                    pass.setBindGroup(0, this._emberBindGroups[this._readIndex]);
+                    pass.dispatchWorkgroups(emberGroups, 1, 1);
+                    pass.end();
+                    emberDispatched = true;
+                    if (hearthActive) this._emberCooldownDispatches = WIND_EMBER_COOLDOWN_DISPATCHES;
+                    else if (this._emberCooldownDispatches > 0) this._emberCooldownDispatches--;
+                }
             }
         }
 
@@ -1059,7 +1066,7 @@ export class WindFieldCompute {
         const obstacle = this.gridSize * this.gridSize * WIND_OBSTACLE_TEXEL_BYTES;
         const embers = this.emberCapacity * WIND_EMBER_STRIDE_BYTES;
         const emitters = WIND_EMITTER_BUFFER_BYTES;
-        const uniforms = WIND_PARAMS_LAYOUT.size;
+        const uniforms = 2 * WIND_PARAMS_LAYOUT.size;
         return {
             ready: this._prepared,
             gridSize: this.gridSize,

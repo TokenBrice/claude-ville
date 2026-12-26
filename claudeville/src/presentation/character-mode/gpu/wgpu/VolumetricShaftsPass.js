@@ -301,7 +301,14 @@ fn evaluateShaftFragment(in: ShaftVsOut) -> vec4f {
   let mistBoost = 1.0 + s.gateMeta.w * mistDensity;
   let rawEnergy = clamp(s.gateMeta.x * longAtten * (0.45 + 0.55 * edgeRatio) * mistBoost, 0.0, 1.0);
 
-  let threshold = bayerThresholdAt(texel);
+  // Keep slice interiors solid. Only the single art row crossing a
+  // longitudinal slice seam may choose between adjacent courses.
+  let along = u * SHAFT_SLICES_F;
+  let seam = abs(along - round(along)) * reachLen / SHAFT_SLICES_F;
+  var threshold = 0.5;
+  if (seam < 0.5 && along > 0.5 && along < SHAFT_SLICES_F - 0.5) {
+    threshold = bayerThresholdAt(texel);
+  }
   let qLevel = min(SHAFT_SLICES, u32(max(0.0, floor(rawEnergy * SHAFT_SLICES_F + threshold))));
   if (qLevel == 0u) {
     discard;
@@ -412,12 +419,14 @@ function resolveDaylightAndSolar(sceneState = {}) {
     }
 
     const hour = sceneState.hour ?? sceneState.atmosphere?.clock?.hour;
-    const hasElevation = Number.isFinite(Number(sceneState.sunElevation));
+    const sun = sceneState.atmosphere?.sky?.sun;
+    const elevationDeg = sceneState.atmosphere?.solar?.elevationDeg ?? sun?.elevationDeg;
+    const elevation = sceneState.sunElevation ?? (Number(elevationDeg) * Math.PI / 180);
     const hasDaylight = Number.isFinite(Number(sceneState.daylight));
 
     let sunElevation;
-    if (hasElevation) {
-        sunElevation = Number(sceneState.sunElevation);
+    if (Number.isFinite(Number(elevation))) {
+        sunElevation = Number(elevation);
     } else if (Number.isFinite(Number(hour))) {
         const h = Number(hour);
         if (h <= 5.5 || h >= 20.0) {
@@ -442,7 +451,7 @@ function resolveDaylightAndSolar(sceneState = {}) {
         daylight = clamp(Math.sin(clamp(sunElevation, 0, Math.PI * 0.5)) * 1.15, 0, 1);
     }
 
-    const sunAlpha = sceneState.sunAlpha !== undefined ? clamp(finite(sceneState.sunAlpha, 1), 0, 1) : 1;
+    const sunAlpha = clamp(finite(sceneState.sunAlpha ?? (sun?.visible === false ? 0 : sun?.alpha), 1), 0, 1);
     if (sunAlpha <= 0.04) daylight = 0;
 
     let sunAzimuth;
@@ -450,6 +459,9 @@ function resolveDaylightAndSolar(sceneState = {}) {
         sunAzimuth = Number(sceneState.sunAzimuth);
     } else if (Number.isFinite(Number(sceneState.sunAngleRad))) {
         sunAzimuth = Number(sceneState.sunAngleRad);
+    } else if (Number.isFinite(sun?.xFrac)) {
+        // The seasonal disc travels from 0.08 to 0.92 between rise and set.
+        sunAzimuth = 0.45 - clamp((sun.xFrac - 0.08) / 0.84, 0, 1) * 0.70;
     } else if (Number.isFinite(Number(hour))) {
         // Morning (+0.45 rad SE) -> noon (0.20 rad) -> late afternoon (-0.25 rad SW).
         const t = clamp((Number(hour) - 6) / 13, 0, 1);
@@ -511,7 +523,7 @@ export function buildShaftInstances(sceneState = {}) {
 
     const instances = [];
     const { daylight, sunElevation, sunAzimuth, warmth, nightShare } = resolveDaylightAndSolar(sceneState);
-    const cloudCover = clamp(finite(sceneState.cloudCover, finite(sceneState.weather?.cloudCover, 0)), 0, 1);
+    const cloudCover = clamp(finite(sceneState.cloudCover, finite(sceneState.weather?.cloudCover ?? sceneState.atmosphere?.weather?.cloudCover, 0)), 0, 1);
     const overcast = clamp(finite(sceneState.overcast, 0), 0, 1);
     const weatherClearShare = clamp(1 - Math.max(cloudCover, overcast), 0, 1);
 

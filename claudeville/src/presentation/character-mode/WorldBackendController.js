@@ -172,7 +172,7 @@ export const worldBackendController = {
             this.gpuWorld = createGpuWorldRenderer({ canvas: this.fxCanvas, enabled: true });
         }
         this.worldRendererMode = this.gpuWorld?.isActive?.() ? (this.gpuWorld.backend || 'webgl') : 'canvas';
-        const switchLater = Boolean(pendingWebGpu) && this.worldRendererMode === 'webgl';
+        const switchLater = Boolean(pendingWebGpu && postFxEnabled && this.fxCanvas && !forced && !raster.softwareRaster);
         if (pendingWebGpu && !switchLater) releaseWebGpuWorld(pendingWebGpu);
         // §8.1 — one console line naming the backend and why (field reports).
         let webgpuNote = chromium ? 'not requested' : 'not requested (not Chromium)';
@@ -291,7 +291,9 @@ export const worldBackendController = {
         return entry.promise.then((prepared) => {
             if (this._pendingWebGpu !== entry) return;
             this._pendingWebGpu = null;
-            if (!prepared?.available || !this.running || this._disposed || this.worldRendererMode !== 'webgl' || !this.fxCanvas) {
+            const canPromote = this.worldRendererMode === 'webgl'
+                || (this.worldRendererMode === 'canvas' && !this._backendSessionNote);
+            if (!prepared?.available || !this.running || this._disposed || !canPromote || !this.fxCanvas) {
                 prepared?.device?.destroy?.();
                 if (this.running && this.worldRendererMode === 'webgl') this._noteWorldBackend(`unavailable: ${prepared?.reason || 'renderer changed'}`);
                 return;
@@ -308,31 +310,34 @@ export const worldBackendController = {
         });
     },
 
-    // The swap waits for a healthy WebGL2 world and no armed first-frame
-    // signal (the reveal samples the fx canvas it presented). The frame then
-    // renders on the WebGPU world; `_endWorldSwap` keeps it only if it drew.
-    // The WebGPU ladder starts at the level WebGL2 shows (and any override):
-    // a fresh ladder would open at MINIMAL while it latches, a visible drop.
+    // A healthy WebGL2 frame finishes its reveal first. A failed WebGL2
+    // context cannot present that frame, so let the ready WebGPU world try.
+    // Keep the current quality and override through either direction.
     // A fallback swap (`_fallBackFromWebGpu`) runs the other way, from a
     // failed (inactive) WebGPU world to a fresh WebGL2 one, and runs on an
     // armed first frame too: that frame's reveal then samples the WebGL2
     // canvas it drew, never a Canvas-world frame of the failed one.
     _beginWorldSwap() {
         const swap = this._worldSwap;
-        if (!swap || (this._firstFrameReason && !swap.fallback) || !this.gpuWorld) return null;
-        if (!swap.fallback && !this.gpuWorld.isActive?.()) return null;
+        if (!swap || (!this.gpuWorld && (swap.fallback || this.worldRendererMode !== 'canvas'))) return null;
+        if (this._firstFrameReason && !swap.fallback && this.gpuWorld?.isActive?.()) return null;
         this._worldSwap = null;
         swap.previous = this.gpuWorld;
-        swap.gpuWorld.resize?.(swap.previous.width, swap.previous.height);
+        swap.previousMode = this.worldRendererMode;
+        swap.gpuWorld.resize?.(swap.previous?.width ?? this.fxCanvas.width, swap.previous?.height ?? this.fxCanvas.height);
         // Both backends keep the same fall history even if the swap frame is retried.
-        if (swap.previous._rain && swap.gpuWorld._rain) swap.gpuWorld._rain.motion = swap.previous._rain.motion;
-        const ladder = swap.previous.qualityLadder?.getState?.();
+        if (swap.previous?._rain && swap.gpuWorld._rain) swap.gpuWorld._rain.motion = swap.previous._rain.motion;
+        if (swap.previous?._seaState && swap.gpuWorld._seaState) swap.gpuWorld._seaState = swap.previous._seaState;
+        const ladder = swap.previous?.qualityLadder?.getState?.();
         if (ladder && swap.gpuWorld.qualityLadder) {
             swap.gpuWorld.qualityLadder.reset(ladder.level);
             if (ladder.override != null) swap.gpuWorld.qualityLadder.setOverride(ladder.override);
         }
-        if (swap.previous.surfaceReliefMode != null) {
+        if (swap.previous?.surfaceReliefMode != null) {
             swap.gpuWorld.setSurfaceRelief?.(swap.previous.surfaceReliefMode);
+        }
+        if (swap.previousMode === 'canvas') {
+            for (const sprite of this.agentSprites?.values() || []) sprite.setGpuWorldEnabled?.(true);
         }
         this.gpuWorld = swap.gpuWorld;
         this.worldRendererMode = swap.gpuWorld.backend || 'webgl';
@@ -348,8 +353,12 @@ export const worldBackendController = {
             this._replaceFxCanvas(swap.canvas);
             this._postFxCanvasVisible = null;
             this._setPostFxCanvasVisible(true);
-            swap.previous.dispose?.();
-            this._noteWorldBackend(swap.fallback || 'ready (switched from WebGL2 after compiling)');
+            swap.previous?.dispose?.();
+            if (swap.previousMode === 'canvas') {
+                this.postFx?.dispose?.();
+                this.postFx = null;
+            }
+            this._noteWorldBackend(swap.fallback || 'ready (switched after compiling)');
             return;
         }
         // Not drawn (a Canvas-required frame, or a failure): this frame's
@@ -358,7 +367,10 @@ export const worldBackendController = {
         // retries on the next frame.
         if (this.gpuWorld === next) {
             this.gpuWorld = swap.previous;
-            this.worldRendererMode = swap.previous.backend || 'webgl';
+            this.worldRendererMode = swap.previousMode || swap.previous?.backend || 'webgl';
+            if (swap.previousMode === 'canvas') {
+                for (const sprite of this.agentSprites?.values() || []) sprite.setGpuWorldEnabled?.(false);
+            }
             this._applyDisplayColor();
         }
         if (next.isActive?.() && this.running && this.gpuWorld === swap.previous) {
@@ -675,6 +687,7 @@ export const worldBackendController = {
         this._gpuAgentFrameAtlasSignature = '';
         this._gpuAgentFrameAtlasRevision = 0;
         this._gpuAgentAtlasSlots?.clear?.();
+        this._gpuAgentAtlasFreeSlots = null;
         this._gpuAgentAtlasFrameKeys?.clear?.();
         this._gpuAgentAtlasPoses?.clear?.();
         this._gpuAgentAtlasNextSlot = 0;

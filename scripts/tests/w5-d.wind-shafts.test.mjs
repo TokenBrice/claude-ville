@@ -374,7 +374,7 @@ test('200-step storm stability, reducedMotion freeze, catch-up cap <= 2, visibil
     assert.equal(diag.memoryBytes.obstacle, 65_536);
     assert.equal(diag.memoryBytes.embers, 8_192);
     assert.equal(diag.memoryBytes.emitters, WIND_EMITTER_BUFFER_BYTES);
-    assert.equal(diag.memoryBytes.uniforms, WIND_PARAMS_LAYOUT.size);
+    assert.equal(diag.memoryBytes.uniforms, 2 * WIND_PARAMS_LAYOUT.size);
 });
 
 test('WindFieldCompute WebGPU lifecycle: prepare, encode ping-pong, diagnostics, release', async () => {
@@ -404,9 +404,13 @@ test('WindFieldCompute WebGPU lifecycle: prepare, encode ping-pong, diagnostics,
     assert.equal(first.dispatchedSteps, 2);
     assert.equal(first.revision, 2);
     assert.equal(first.readIndex, 0, '2 ping-pong steps return readIndex to 0');
-    assert.equal(encoder.passes.length, 3, '2 wind passes + 1 decorative ember pass');
+    assert.deepEqual(encoder.passes.map(p => p.label), ['w5d-wind-field', 'w5d-wind-embers', 'w5d-wind-field', 'w5d-wind-embers']);
+    const params = encoder.passes.map(p => p.bindGroups[0].bg.entries[0].resource.buffer);
+    assert.equal(params[0], params[1]);
+    assert.equal(params[2], params[3]);
+    assert.notEqual(params[0], params[2], 'the second step cannot overwrite the first step index');
     assert.deepEqual(encoder.passes[0].dispatches[0], [16, 16, 1]);
-    assert.deepEqual(encoder.passes[2].dispatches[0], [4, 1, 1]);
+    assert.deepEqual(encoder.passes[3].dispatches[0], [4, 1, 1]);
 
     const second = pass.encode(encoder, { dtSeconds: 0.05 }); // 1 step
     assert.equal(second.dispatchedSteps, 1);
@@ -831,4 +835,30 @@ test('WindFieldCompute embers:auto suspends only after the last live ember expir
     pass.setWindForcing({ emitters: [] });
     assert.equal(pass.hasLiveEmbers(), false);
     pass.release();
+});
+
+test('unused wind skips all work until the field or live embers need a step', async () => {
+    const wind = new WindFieldCompute();
+    await wind.prepare(createMockWebGpuDevice());
+    const encoder = createMockEncoder();
+    assert.equal(wind.encode(encoder, { dtSeconds: 1, fieldNeeded: false, embers: 'auto' }).dispatchedSteps, 0);
+    assert.equal(encoder.passes.length, 0);
+    assert.equal(wind.encode(encoder, { dtSeconds: 0.05, fieldNeeded: true, embers: 'auto' }).dispatchedSteps, 1);
+    assert.equal(encoder.passes.length, 1);
+    wind.release();
+});
+
+test('seasonal disc elevation, visibility, travel and weather control the Archive beams', () => {
+    const shafts = (elevationDeg, alpha, xFrac, cloudCover = 0) => buildShaftInstances({
+        hour: 18, forgeEnabled: false,
+        atmosphere: { solar: { elevationDeg }, sky: { sun: { xFrac, alpha } }, weather: { cloudCover } },
+    });
+    assert.equal(shafts(-2, 1, 0.5).length, 0);
+    assert.equal(shafts(35, 0, 0.5).length, 0);
+    assert.equal(shafts(35, 1, 0.5, 1).length, 0);
+    const [early] = shafts(35, 1, 0.2);
+    const [late] = shafts(35, 0.5, 0.8);
+    assert.ok(early.reachX > late.reachX);
+    assert.equal(late.intensity, early.intensity * 0.5);
+    assert.match(VOLUMETRIC_SHAFTS_WGSL, /if \(seam < 0\.5 .*\{\s*threshold = bayerThresholdAt/);
 });

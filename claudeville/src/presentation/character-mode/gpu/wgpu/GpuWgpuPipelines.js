@@ -319,7 +319,10 @@ export async function prepareSurfacePipelines(device, layouts, roles = null) {
             for (const emitter of roles && !cue && !add ? [false, true] : [false]) {
                 for (const registered of depth ? [false, true] : [false]) {
                     const desc = sceneDescriptor(layouts, scene, { attachment, roles, depth, cue, add });
-                    if (emitter) desc.fragment.targets[1].blend = BLEND_NORMAL;
+                    // Role alpha marks emission, not coverage. A solid wall must
+                    // replace the hidden lamp even when its own role is zero.
+                    if (depth && emitter) delete desc.fragment.targets[1].blend;
+                    else if (emitter) desc.fragment.targets[1].blend = BLEND_NORMAL;
                     // Flat sprite layers share a foot plane and retain their authored paint order.
                     prepare([attachment, depth, cue, add, emitter, registered].join(), desc,
                         registered ? 'less' : 'less-equal', emitter ? 'surfaceRolesFs' : 'surfaceFs');

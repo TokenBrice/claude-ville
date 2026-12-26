@@ -2116,31 +2116,43 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
         hasMaterialSource ||= Boolean(record.materialSource);
         hasEmissiveSource ||= Boolean(record.emissiveSource);
     }
-    let slots = renderer._gpuAgentAtlasSlots ||= new Map();
+    const slots = renderer._gpuAgentAtlasSlots ||= new Map();
     const roster = [...(renderer?.agentSprites?.keys?.() || [])].sort();
     const rosterSignature = roster.join('|');
     let nextSlot = renderer._gpuAgentAtlasNextSlot || 0;
     let newSlot = false;
     const rosterChanged = rosterSignature !== renderer._gpuAgentAtlasRosterSignature;
-    const oldSlots = slots;
     if (rosterChanged) {
-        slots = renderer._gpuAgentAtlasSlots = new Map();
-        roster.forEach((id, index) => slots.set(`agent:${id}`, index));
-        nextSlot = roster.length;
-        renderer._gpuAgentAtlasRosterSignature = rosterSignature;
-        newSlot = true;
-    }
-    for (const record of agentRecords) {
-        if (slots.has(record.id)) continue;
-        slots.set(record.id, nextSlot++);
-        newSlot = true;
-    }
-    if (rosterChanged) {
-        for (const [id, index] of oldSlots) {
-            if (slots.get(id) === index) continue;
+        // Keep surviving bands in place. A new body or attachment takes a
+        // departed slot before the atlas grows, even if it sorts first.
+        const live = new Set(roster.map(id => `agent:${id}`));
+        for (const record of agentRecords) live.add(record.id);
+        const occupied = new Set();
+        nextSlot = 0;
+        for (const [id, index] of slots) {
+            if (live.has(id)) {
+                occupied.add(index);
+                nextSlot = Math.max(nextSlot, index + 1);
+                continue;
+            }
+            slots.delete(id);
             renderer._gpuAgentAtlasFrameKeys?.delete(id);
             renderer._gpuAgentAtlasBands?.delete(id);
             renderer._gpuAgentAtlasPoses?.delete(id);
+        }
+        const free = renderer._gpuAgentAtlasFreeSlots = [];
+        for (let i = nextSlot - 1; i >= 0; i--) if (!occupied.has(i)) free.push(i);
+        for (const id of live) {
+            if (slots.has(id)) continue;
+            slots.set(id, free.pop() ?? nextSlot++);
+            newSlot = true;
+        }
+        renderer._gpuAgentAtlasRosterSignature = rosterSignature;
+    } else {
+        for (const record of agentRecords) {
+            if (slots.has(record.id)) continue;
+            slots.set(record.id, renderer._gpuAgentAtlasFreeSlots?.pop() ?? nextSlot++);
+            newSlot = true;
         }
     }
     renderer._gpuAgentAtlasNextSlot = nextSlot;

@@ -339,7 +339,7 @@ function normalizePending(pending) {
 
 function normalizeState(state = {}, options = {}) {
     const config = normalizeOptions({ ...(state.options || {}), ...options });
-    const level = clampLevel(state.level) ?? 0;
+    const level = clampLevel(state.level) ?? POST_FX_LEVELS.FULL;
     const periodMs = positiveOrNull(state.periodMs);
     return {
         level,
@@ -606,7 +606,7 @@ export function createPostFxLadder(options = {}) {
             clearPacingFields(state);
             return this.getState();
         },
-        reset(level = 0) {
+        reset(level = POST_FX_LEVELS.FULL) {
             state = normalizeState({ level, override: null }, state.options);
             return this.getState();
         },

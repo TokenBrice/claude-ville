@@ -207,3 +207,22 @@ test('a clipped half-resolution pose uploads every touched texel', t => {
         { x: frame.sx, y: frame.sy, sx: frame.sx, sy: frame.sy, width: 8, height: 6, source: frame.source },
     ]);
 });
+
+test('an earlier-sorting arrival and a middle departure leave resident bands in place', t => {
+    globalThis.document = { createElement: () => fakeCanvas() };
+    t.after(() => { delete globalThis.document; });
+    const renderer = { agentSprites: new Map([['b', {}], ['c', {}], ['d', {}], ['e', {}], ['f', {}]]) };
+    const pack = () => packGpuAgentFrameAtlas(renderer, [...renderer.agentSprites.keys()].map(id => record('agent:' + id)));
+    const before = pack();
+    renderer.agentSprites.set('a', {});
+    const arrived = pack();
+    assert.equal(arrived[0].source, before[0].source);
+    assert.equal(arrived[0].textureUpdates.length, 1);
+    renderer.agentSprites.delete('c');
+    const remaining = pack();
+    assert.equal(remaining[0].textureUpdates.length, 0);
+    renderer.agentSprites.set('z', {});
+    const replacement = pack();
+    assert.equal(replacement[0].textureUpdates.length, 1);
+    assert.deepEqual([...renderer._gpuAgentAtlasSlots.values()], [0, 2, 3, 4, 5, 1]);
+});

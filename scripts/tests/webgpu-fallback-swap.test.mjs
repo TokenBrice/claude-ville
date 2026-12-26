@@ -89,3 +89,41 @@ for (const [from, to] of [['webgl', 'webgpu'], ['webgpu', 'webgl']]) {
         assert.deepEqual(next._rain.uniforms.slice(8, 11), previous._rain.uniforms.slice(8, 11));
     });
 }
+
+test('an inactive WebGL2 world cannot block a ready WebGPU swap or reset sea history', () => {
+    const next = world('webgpu');
+    const failed = world('webgl', { active: false });
+    failed._seaState = { shift: 91, state: 2, tick: 34 };
+    next._seaState = {};
+    const renderer = host({ firstFrameReason: 'boot', swap: { gpuWorld: next, canvas: {} } });
+    renderer.gpuWorld = failed;
+    renderer.worldRendererMode = 'canvas';
+    const swap = renderer._beginWorldSwap();
+    assert.equal(renderer.gpuWorld, next);
+    assert.equal(next._seaState, failed._seaState);
+    renderer._endWorldSwap(swap);
+    assert.equal(renderer.worldRendererMode, 'canvas', 'a failed swap restores its original mode');
+});
+
+test('a pending WebGPU compile can replace Canvas after WebGL2 returns no world', async t => {
+    const next = world('webgpu');
+    const fxCanvas = { width: 1280, height: 720, cloneNode: () => ({}) };
+    const sprite = { setGpuWorldEnabled: t.mock.fn() };
+    const postFx = { dispose: t.mock.fn() };
+    const renderer = Object.assign(host({ firstFrameReason: 'boot' }), {
+        fxCanvas, postFx, agentSprites: new Map([['a', sprite]]),
+        worldRendererMode: 'canvas', gpuWorld: null, running: true,
+        _invalidateIdleFrame() {}, _noteWorldBackend() {}, _replaceFxCanvas() {}, _setPostFxCanvasVisible() {},
+    });
+    await renderer._queueWebGpuSwitch({ promise: Promise.resolve({ available: true, create: () => next }) });
+    const swap = renderer._beginWorldSwap();
+    assert.ok(swap);
+    assert.deepEqual(next.resized, [1280, 720]);
+    assert.equal(sprite.setGpuWorldEnabled.mock.calls[0].arguments[0], true);
+    assert.equal(postFx.dispose.mock.callCount(), 0);
+    next.frames = 1;
+    renderer._endWorldSwap(swap);
+    assert.equal(renderer.worldRendererMode, 'webgpu');
+    assert.equal(postFx.dispose.mock.callCount(), 1);
+    assert.equal(renderer.postFx, null);
+});

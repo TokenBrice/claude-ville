@@ -154,3 +154,15 @@ for (const exit of ['null', 'inactive', 'cancelled']) {
         assert.equal(create.mock.callCount(), exit === 'cancelled' ? 0 : 1);
     });
 }
+
+test('a queued device-loss recovery cannot replace a newer device', t => {
+    const renderer = new GpuWorldRendererWebGPU(null);
+    renderer.device = {};
+    let fired;
+    t.mock.method(globalThis, 'setTimeout', fn => { fired = fn; });
+    const rebuild = t.mock.method(renderer, '_rebuildDevice', async () => true);
+    renderer._onDeviceLost(renderer.device, { reason: 'unknown' });
+    renderer.device = {};
+    fired();
+    assert.equal(rebuild.mock.callCount(), 0);
+});

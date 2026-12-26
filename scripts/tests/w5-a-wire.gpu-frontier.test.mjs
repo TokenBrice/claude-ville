@@ -145,7 +145,18 @@ test('Harbor planar water keeps unified sea sky continuity and smooths coarse ti
     });
     assert.deepEqual(withSpring.planarRect, inputs.planarRect, 'the west spring cannot displace the Harbor mirror');
     assert.deepEqual(withSpring.mask, inputs.mask, 'the Harbor keeps every previously reflective cell');
+    assert.deepEqual(withSpring.rippleOrigin, inputs.rippleOrigin);
+    assert.equal(withSpring.rippleScale, inputs.rippleScale);
+    assert.deepEqual(withSpring.boundary, inputs.boundary);
     const [rx, ry, rw, rh] = inputs.planarRect;
+    assert.equal(inputs.rippleScale, 256 / Math.max(rw, rh));
+    const baked = (416 - coast.x) / 2 + (816 - coast.y) / 2 * coast.cols;
+    coast.reflect = new Uint8Array(exposure.length);
+    coast.reflect[baked] = 2;
+    const protectedBed = waterInputs({ frontierCoast: { coast, contacts: new Uint8Array(0), exposure }, waterMeta, harborTiles });
+    const at = (816 - ry) * rw + 416 - rx;
+    assert.ok(inputs.mask[at] > 0);
+    assert.equal(protectedBed.mask[at], 0, 'the planar collar leaves baked reflections alone');
     assert.ok(rw > 0 && rw <= 1024 && rw % 2 === 0, `planarRect width ${rw} must be even and <= 1024`);
     assert.ok(rh > 0 && rh <= 512 && rh % 2 === 0, `planarRect height ${rh} must be even and <= 512`);
     assert.ok(rx >= coast.x && ry >= coast.y && rx + rw <= coast.x + coast.cols * 2 && ry + rh <= coast.y + coast.rows * 2);
@@ -498,7 +509,7 @@ test('Harbor mirror, clean bed, two-step ripple and shaft occlusion on hardware'
             assert.ok(metrics.unoccluded.behind > 0 && metrics.unoccluded.beside > 0);
             assert.equal(metrics.clipped.behind, 0);
             assert.equal(metrics.clipped.beside, metrics.unoccluded.beside);
-            assert.equal(metrics.emberCapacity, 4096);
+            assert.equal(metrics.emberCapacity, 256);
             assert.equal(metrics.shed, 'shafts');
             assert.equal(metrics.shedMask & 20, 4);
             assert.ok(metrics.ultraLedgerDelta > 0 && metrics.ultraLedgerDelta < 28.07 * 1024 ** 2);

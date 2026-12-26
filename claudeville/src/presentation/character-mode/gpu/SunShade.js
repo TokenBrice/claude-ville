@@ -165,7 +165,12 @@ float shadeSurfaceAt(vec2 artPoint, out float kind) {
 // shade, 1 lit or turned from the sun. \`lit\` is the texel's own emission
 // share.
 float sunShadeStep(vec4 geometry, bool surfaceCoded, float lit) {
-    if (v_receiver.x < -0.5 || (v_flags & ${SKIP_FLAGS}u) != 0u) return 1.0;
+    if ((v_flags & ${SKIP_FLAGS}u) != 0u) return 1.0;
+    // ground:shade owns the value step. Keep the verdict for face tint and relief.
+    if (v_receiver.x < -0.5) {
+        if (u_terrainBatch) sunVerdict = shadeGroundAt(v_world) ? 2.0 : 1.0;
+        return 1.0;
+    }
     vec2 artPoint = floor(v_world - v_originFrac) + v_originFrac + 0.5;
     bool landmark = v_identity.y != 0u;
     bool cornered = v_receiver.z > -0.5;
@@ -262,7 +267,7 @@ vec3 sunLift(vec3 color, bool ground, float lift, float lit) {
     bool body = !ground && v_identity.x != 0u;
     bool sunlit = false;
     if (ground) {
-        sunlit = !shadeGroundAt(v_world);
+        sunlit = sunVerdict == 1.0;
     } else {
         sunlit = sunVerdict > -0.5 && sunVerdict < 1.5;
     }
@@ -294,7 +299,7 @@ vec3 sunLiftGraded(vec3 lifted, vec3 base) {
     float rise = dot(delta, GRADE_LUMA);
     if (rise <= 0.0) return base;
     vec3 held = base + delta * min(1.0, (${GRADED_CEILING} - baseLuma) / rise);
-    sunLiftDelta = held - base;
+    sunLiftDelta += held - base;
     return held;
 }
 
@@ -367,7 +372,12 @@ fn shadeSurfaceAt(artPoint: vec2f, kind: ptr<function, f32>) -> f32 {
 // shade, 1 lit or turned from the sun. \`lit\` is the texel's own emission
 // share.
 fn sunShadeStep(geometry: vec4f, surfaceCoded: bool, lit: f32) -> f32 {
-  if (v_receiver.x < -0.5 || (v_flags & ${SKIP_FLAGS}u) != 0u) { return 1.0; }
+  if ((v_flags & ${SKIP_FLAGS}u) != 0u) { return 1.0; }
+  // ground:shade owns the value step. Keep the verdict for face tint and relief.
+  if (v_receiver.x < -0.5) {
+    if (bool(batch.terrainBatch)) { sunVerdict = select(2.0, 1.0, !shadeGroundAt(v_world)); }
+    return 1.0;
+  }
   let artPoint = floor(v_world - v_originFrac) + v_originFrac + 0.5;
   let landmark = v_identity.y != 0u;
   let cornered = v_receiver.z > -0.5;
@@ -464,7 +474,7 @@ fn sunLift(color: vec3f, ground: bool, lift: f32, lit: f32) -> vec3f {
   let body = !ground && v_identity.x != 0u;
   var sunlit = false;
   if (ground) {
-    sunlit = !shadeGroundAt(v_world);
+    sunlit = sunVerdict == 1.0;
   } else {
     sunlit = sunVerdict > -0.5 && sunVerdict < 1.5;
   }
@@ -496,7 +506,7 @@ fn sunLiftGraded(lifted: vec3f, base: vec3f) -> vec3f {
   let rise = dot(delta, GRADE_LUMA);
   if (rise <= 0.0) { return base; }
   let held = base + delta * min(1.0, (${GRADED_CEILING} - baseLuma) / rise);
-  sunLiftDelta = held - base;
+  sunLiftDelta += held - base;
   return held;
 }
 

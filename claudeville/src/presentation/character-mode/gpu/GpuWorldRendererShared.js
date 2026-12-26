@@ -71,8 +71,9 @@ export function initializeWorldRenderer(renderer, canvas) {
     renderer.textureBytes = 0;
     renderer.textureEvictions = 0;
     // DISABLED uses the MINIMAL resident composition, so pacing stops at MINIMAL.
+    // Start at full quality. Reduced motion and reused frames may never
+    // supply enough display intervals to finish even one probe.
     renderer.qualityLadder = createPostFxLadder({ maxLevel: POST_FX_LEVELS.MINIMAL });
-    renderer.qualityLadder.reset(POST_FX_LEVELS.MINIMAL);
     renderer.gpuMsP25 = null;
     renderer._gpuTimerRing = null;
     renderer._gpuTimerEvery = GPU_TIMER_EVERY;

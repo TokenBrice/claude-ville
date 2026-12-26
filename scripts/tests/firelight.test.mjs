@@ -112,8 +112,8 @@ const TWINS = [
         'if (recvClass == 2 && !reflectRecord && albedo.a >= 0.75 && nightCarry > 0.15 && recvH > 8.0) {',
         'if (recvClass == 2 && !reflectRecord && albedoRgba.a >= 0.75 && nightCarry > 0.15 && recvH > 8.0) {'],
     ['NE P3.4: villager moonlight rim colour mix and 0.50 luma cap',
-        'vec3 moonRimColor = mix(color, vec3(0.70, 0.82, 1.0), 0.34 * nightCarry); float rimY = dot(moonRimColor, GRADE_LUMA); if (rimY > 0.50) moonRimColor *= 0.50 / rimY; if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) color = moonRimColor;',
-        'var moonRimColor = mix(color, vec3f(0.70, 0.82, 1.0), 0.34 * nightCarry); let rimY = dot(moonRimColor, GRADE_LUMA); if (rimY > 0.50) { moonRimColor *= 0.50 / rimY; } if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) { color = moonRimColor; }'],
+        'vec3 moonRimColor = mix(color, vec3(0.70, 0.82, 1.0), 0.34 * nightCarry * u_moonFill); float rimY = dot(moonRimColor, GRADE_LUMA); if (rimY > 0.50) moonRimColor *= 0.50 / rimY; if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) color = moonRimColor;',
+        'var moonRimColor = mix(color, vec3f(0.70, 0.82, 1.0), 0.34 * nightCarry * frame.glintStops[0].w); let rimY = dot(moonRimColor, GRADE_LUMA); if (rimY > 0.50) { moonRimColor *= 0.50 / rimY; } if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) { color = moonRimColor; }'],
     ['2.6 / 3.5: ramp course selection decodes steady intensity before step cliffs',
         'uint breathQ = (lightFlags >> ${LIGHT_BREATH_SHIFT}u) & ${LIGHT_BREATH_MASK}u; float lightBreath = breathQ > 0u ? float(breathQ) / ${LIGHT_BREATH_SCALE.toFixed(1)} : 1.0; float rampShare = steps * 0.15 * (light.w / lightBreath) * lightColor.a;',
         'let breathQ = (lightFlags >> ${LIGHT_BREATH_SHIFT}u) & ${LIGHT_BREATH_MASK}u; let lightBreath = select(1.0, f32(breathQ) / ${LIGHT_BREATH_SCALE.toFixed(1)}, breathQ > 0u); let rampShare = steps * 0.15 * (light.w / lightBreath) * lightColor.a;'],
@@ -178,8 +178,8 @@ test('NE P3.4: villager moonlight rim is absent by day and capped at 0.50 luma a
     const nightCarry = emitterNightCarry(night);
     assert.ok(nightCarry > 0.15, 'night activates moonlight rim');
 
-    const applyMoonRim = (color) => {
-        const mixT = 0.34 * nightCarry;
+    const applyMoonRim = (color, moonFill = 1) => {
+        const mixT = 0.34 * nightCarry * moonFill;
         let rim = [0.70, 0.82, 1.0].map((target, ch) => color[ch] * (1 - mixT) + target * mixT);
         const rimY = luma(rim);
         if (rimY > 0.50) rim = rim.map(v => v * (0.50 / rimY));
@@ -187,6 +187,8 @@ test('NE P3.4: villager moonlight rim is absent by day and capped at 0.50 luma a
     };
     const darkContour = [0.08, 0.09, 0.13];
     const lifted = applyMoonRim(darkContour);
+    assert.deepEqual(applyMoonRim(darkContour, 0), darkContour);
+    assert.ok(luma(applyMoonRim(darkContour, 0.25)) < luma(lifted));
     assert.ok(luma(lifted) > luma(darkContour) + 0.15, 'dark contour separates cleanly at night');
     assert.ok(luma(lifted) <= 0.50 + 1e-9);
     const brightContour = [0.55, 0.48, 0.36];

@@ -231,8 +231,8 @@ test('attention loses nothing in shade: an action-needed body and a candle are n
     assert.equal(assignGpuRecordV9Fields({}, {}, 1, 'normal').flags & 8192, 0);
     // Both twins leave such a record (and marks, and reflections) before any read.
     const skip = GPU_RECORD_FLAGS.screenSpace | GPU_RECORD_FLAGS.reflect | GPU_RECORD_FLAGS.shadeExempt;
-    assert.ok(SUN_SHADE_GLSL.includes(`float sunShadeStep(vec4 geometry, bool surfaceCoded, float lit) {\n    if (v_receiver.x < -0.5 || (v_flags & ${skip}u) != 0u) return 1.0;`));
-    assert.ok(SUN_SHADE_WGSL.includes(`fn sunShadeStep(geometry: vec4f, surfaceCoded: bool, lit: f32) -> f32 {\n  if (v_receiver.x < -0.5 || (v_flags & ${skip}u) != 0u) { return 1.0; }`));
+    assert.ok(SUN_SHADE_GLSL.includes(`float sunShadeStep(vec4 geometry, bool surfaceCoded, float lit) {\n    if ((v_flags & ${skip}u) != 0u) return 1.0;`));
+    assert.ok(SUN_SHADE_WGSL.includes(`fn sunShadeStep(geometry: vec4f, surfaceCoded: bool, lit: f32) -> f32 {\n  if ((v_flags & ${skip}u) != 0u) { return 1.0; }`));
     // The body's record carries the flag for the three action-needed statuses alone.
     const source = { width: 16, height: 16 };
     const bodyFor = (status, isDeparted = false) => {
@@ -448,7 +448,8 @@ test('both scene shaders lift after the step and before the grade, off at 0, nev
         assert.ok(/sunlit = sunVerdict > -0\.5 && sunVerdict < 1\.5;/.test(source));
         assert.ok(source.includes('!ground && v_identity.x != 0u'), 'body lift branch');
         assert.ok(source.includes('1.12, 0.99, 0.76'), 'warm sunlit lift tint');
-        assert.ok(source.includes('!shadeGroundAt(v_world)'));
+        assert.match(source, /terrainBatch.*sunVerdict = .*shadeGroundAt\(v_world\)/);
+        assert.ok(source.includes('sunlit = sunVerdict == 1.0;'));
         assert.ok(source.includes(SUN_LIFT_CEILING.toFixed(4)), 'the ceiling');
         assert.equal(source.split('sunVerdict = 0.0;').length, 3, 'two receiver branches');
     }
@@ -580,9 +581,10 @@ test('the lit mask is the sea fret\'s land: an unclassified cell off the map gri
 test('both scene shaders hold a lifted texel after the grade, and a bright one keeps its unlifted value', () => {
     const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
     for (const [source, grade, hold] of [
-        [read('gpu/GpuWorldRenderer.js'), 'color = applyTimeGradeFaced(color, !u_additive, k, snow, refN);', 'if (sunLifted) color = sunLiftGraded(color, applyTimeGrade(sunBase, true));'],
-        [read('gpu/wgsl/scene.js'), 'color = applyTimeGradeFaced(color, batch.additive == 0u, k, snow, &refN);', 'if (sunLifted) { color = sunLiftGraded(color, applyTimeGrade(sunBase, true)); }'],
+        [read('gpu/GpuWorldRenderer.js'), 'color = applyTimeGradeFaced(color, !u_additive, k, snow, refN);', 'color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, baseRef));'],
+        [read('gpu/wgsl/scene.js'), 'color = applyTimeGradeFaced(color, batch.additive == 0u, k, snow, &refN);', 'color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, &baseRef));'],
     ]) {
+        assert.match(source, /(?:faceExtra\.x.*sunVerdict == 2\.0|sunVerdict == 2\.0.*faceExtra\.x)/);
         const at = source.indexOf(grade);
         assert.ok(at > 0 && source.indexOf(hold) > at && source.indexOf(hold) - at < 200, 'right after the grade');
     }

@@ -828,12 +828,15 @@ fn sceneSurface() -> SurfaceSample {
   var k = NO_FACE;
   if (faced) { k = frame.faceKey[face]; }
   else if (batch.terrainBatch != 0u && !waterMaterial && frame.shadeRect.w > 0.0) {
-    k = select(frame.faceKey.x, frame.faceExtra.x, shadeStep < 0.995);
+    k = select(frame.faceKey.x, frame.faceExtra.x, sunVerdict == 2.0);
   }
   var refN: vec3f;
   let snow = frame.snowLit > 0.0 && !waterMaterial && batch.additive == 0u && isSnowAlbedo(albedoRgba.rgb);
   color = applyTimeGradeFaced(color, batch.additive == 0u, k, snow, &refN);
-  if (sunLifted) { color = sunLiftGraded(color, applyTimeGrade(sunBase, true)); }
+  if (sunLifted) {
+    var baseRef: vec3f;
+    color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, &baseRef));
+  }
   if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) { color = bodyNightHue(color, sunBase, frame.waterMood.x); }
   if (faced && (v_flags & RECORD_FLAG_GOLDEN_RIM) != 0u && frame.faceExtra.z > 0.0 && (face == 1 || face == 3) && albedoRgba.a >= 0.5) {
     let delta = 1.0 / vec2f(albedoSize());
@@ -918,8 +921,7 @@ fn lightRecord(i: i32, row: i32) -> vec4f {
 }
 
 // v0.74 — shared surface-v1 oct64 normal decoder and guarded sampler used by
-// both sceneLight (dynamic local light relief) and SURFACE_DEPTH_WGSL (H16
-// depth + directional sun relief).
+// both sceneLight (local and directional relief) and SURFACE_DEPTH_WGSL (H16 depth).
 fn oct64Normal(id: u32) -> vec3f {
   let p = vec2f(f32(id & 7u), f32(id >> 3u)) * (2.0 / 7.0) - 1.0;
   let z = 1.0 - abs(p.x) - abs(p.y);
@@ -970,7 +972,11 @@ fn sampleGroundMicroRelief(uv: vec2f, material: f32, receiverLuma: f32) -> Groun
   if ((v_flags & RECORD_FLAG_RELIEF) == 0u || (frame.frontier.x & 4u) == 0u) { return empty; }
   if (materialNear(material, 8.0) > 0.5 || receiverLuma <= 0.05) { return empty; }
   let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
-  if (reliefStrength <= 0.0 || batch.albedoPaged != 0u) { return empty; }
+  if (reliefStrength <= 0.0 || batch.albedoPaged != 0u || fatOn || terraceHit.y == 2.0) { return empty; }
+  if (batch.puddleGround != 0u && frame.puddles > 0.0 && terraceHit.y != 1.0) {
+    let local = v_world - frame.puddleRect.xy;
+    if (puddleAt(vec2i(floor(local * vec2f(0.5, 1.0)))) > 0.5) { return empty; }
+  }
   let dims = vec2i(textureDimensions(albedo));
   if (dims.x < 3 || dims.y < 3) { return empty; }
   var matWeight = 0.35;
@@ -1018,15 +1024,33 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   // local light relief coupling (strictly skipped on protectInk or when off).
   let surfV1 = sampleSurfaceV1(uv);
   let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
-  let surfReliefActive = surfV1.valid && !surfV1.protectInk && reliefStrength > 0.0;
+  let diffuse = !fatOn && !reflectRecord && batch.additive == 0u && (*surf).emitterWeight == 0.0;
+  let surfReliefActive = diffuse && surfV1.valid && !surfV1.protectInk && reliefStrength > 0.0;
+  let sunlit = frame.sun.w > 0.0 && (frame.shadeRect.w <= 0.0 || (sunVerdict > -0.5 && sunVerdict < 1.5));
+  if (surfReliefActive && sunlit) {
+    let sunZ = mix(0.95, 0.45, frame.sun.z);
+    let ndots = dot(surfV1.normal, normalize(vec3f(frame.sun.xy, sunZ)));
+    let sunGain = 0.16 * reliefStrength;
+    let aoGain = min(0.21, 0.14 * reliefStrength);
+    let curvTerm = select(
+      select(select(0.0, -0.02 * reliefStrength, surfV1.curvature == 2u), -0.04 * reliefStrength, surfV1.curvature == 3u),
+      0.04 * reliefStrength * max(0.0, ndots),
+      surfV1.curvature == 1u
+    );
+    let rawCourse = (sunGain * ndots - aoGain * surfV1.ao + curvTerm) * frame.sun.w;
+    let course = clamp(round(rawCourse * 16.0) / 16.0, -0.375, 0.375);
+    let warmLift = mix(vec3f(1.0), vec3f(1.06, 1.01, 0.92), frame.sun.z * clamp(course * 3.0, 0.0, 1.0));
+    let relieved = clamp(color * (1.0 + course) * warmLift, vec3f(0.0), vec3f(1.0));
+    if (course > 0.0) { color = sunLiftGraded(relieved, color); } else { color = relieved; }
+  }
   // v0.75 P1-D — zero-VRAM analytic micro-relief on terrain:static (strictly
   // skipped on surface-v1 pages, water, dark ink crevices, or reliefStrength == 0).
   var groundRelief = GroundReliefSample(vec3f(0.0, 0.0, 1.0), 0.0, 0.0, false);
-  if (!surfV1.valid && !waterMaterial && reliefStrength > 0.0) {
+  if (diffuse && !surfV1.valid && !waterMaterial && reliefStrength > 0.0) {
     groundRelief = sampleGroundMicroRelief(uv, material, receiverLuma);
   }
   let groundReliefActive = groundRelief.valid;
-  if (groundReliefActive && frame.sun.w > 0.0) {
+  if (groundReliefActive && sunlit) {
     let sunZ = mix(0.95, 0.45, frame.sun.z);
     let sunDir = normalize(vec3f(frame.sun.xy, sunZ));
     // Relative slope response against flat ground (0, 0, 1) preserves the
@@ -1042,7 +1066,8 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       mix(vec3f(1.0), vec3f(1.06, 1.01, 0.92), clamp(course * 3.5, 0.0, 1.0) * mix(0.35, 1.0, frame.sun.z)),
       course > 0.0
     );
-    color = clamp(color * (1.0 + course) * reliefTint, vec3f(0.0), vec3f(1.0));
+    let relieved = clamp(color * (1.0 + course) * reliefTint, vec3f(0.0), vec3f(1.0));
+    if (course > 0.0) { color = sunLiftGraded(relieved, color); } else { color = relieved; }
   }
   // 3.2 — the wet receiver is classified lazily.
   var wetReceiver = -1.0;
@@ -1673,7 +1698,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     let topOuter = any(topUv < v_uvClamp.xy) || any(topUv > v_uvClamp.zw)
       || rimAlpha(topUv, &haveTop, &topAlpha) < 0.75;
     if (leftOuter || topOuter) {
-      var moonRimColor = mix(color, vec3f(0.70, 0.82, 1.0), 0.34 * nightCarry);
+      var moonRimColor = mix(color, vec3f(0.70, 0.82, 1.0), 0.34 * nightCarry * frame.glintStops[0].w);
       let rimY = dot(moonRimColor, GRADE_LUMA);
       if (rimY > 0.50) { moonRimColor *= 0.50 / rimY; }
       if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) { color = moonRimColor; }
@@ -1822,7 +1847,7 @@ fn surfaceFragment(in: VsOut, roles: bool) -> SurfaceOut {
   if (batch.terrainBatch == 0u && batch.writesDepth == 0u && in.receiver.x < -0.5) {
     return SurfaceOut(shaded.color, shaded.emission, 0.0);
   }
-  var color = shaded.color;
+  let color = shaded.color;
   let screenSpace = (v_flags & RECORD_FLAG_SCREEN_SPACE) != 0u;
   // Reconstruct world Y from glFragCoord and frame uniforms rather than the
   // quad-interpolated varying so quads of different sizes agree bit-for-bit at
@@ -1839,22 +1864,6 @@ fn surfaceFragment(in: VsOut, roles: bool) -> SurfaceOut {
   let surfV1 = sampleSurfaceV1(surfUv);
   if (surfV1.valid) {
     h = batch.supportH + surfV1.heightPx;
-    let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
-    if (!surfV1.protectInk && reliefStrength > 0.0) {
-      let sunZ = mix(0.95, 0.45, frame.sun.z);
-      let ndots = dot(surfV1.normal, normalize(vec3f(frame.sun.xy, sunZ)));
-      let sunGain = 0.16 * reliefStrength;
-      let aoGain = min(0.21, 0.14 * reliefStrength);
-      let curvTerm = select(
-        select(select(0.0, -0.02 * reliefStrength, surfV1.curvature == 2u), -0.04 * reliefStrength, surfV1.curvature == 3u),
-        0.04 * reliefStrength * max(0.0, ndots) * frame.sun.w,
-        surfV1.curvature == 1u
-      );
-      let rawCourse = sunGain * ndots * frame.sun.w - aoGain * surfV1.ao + curvTerm;
-      let course = clamp(round(rawCourse * 16.0) / 16.0, -0.375, 0.375);
-      let warmLift = select(vec3f(1.0), mix(vec3f(1.0), vec3f(1.06, 1.01, 0.92), frame.sun.z * clamp(course * 3.0, 0.0, 1.0)), course > 0.0);
-      color = vec4f(clamp(color.rgb * (1.0 + course) * warmLift, vec3f(0.0), vec3f(color.a)), color.a);
-    }
   }
   let Y = 2.0 * (depthY + h);
   // Keep standing sprites strictly in front of coplanar terrain (h = 0, rank 0)

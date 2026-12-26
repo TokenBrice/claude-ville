@@ -318,17 +318,25 @@ test('WGSL defines oct64Normal once in SCENE_WGSL, guards sampleSurfaceV1, prote
     // Dynamic local light normal coupling inside sceneLight with ink protection & discrete steps.
     assert.match(sceneCode, /let surfV1 = sampleSurfaceV1\(uv\);/);
     assert.match(sceneCode, /let reliefStrength = clamp\(frame\.surfaceReliefStrength, 0\.0, 2\.0\);/);
-    assert.match(sceneCode, /let surfReliefActive = surfV1\.valid && !surfV1\.protectInk && reliefStrength > 0\.0;/);
+    assert.match(sceneCode, /let surfReliefActive = diffuse && surfV1\.valid && !surfV1\.protectInk && reliefStrength > 0\.0;/);
     assert.match(sceneCode, /if \(nxyLen > 0\.05\)/);
     assert.match(sceneCode, /let ndotlStep = floor\(clamp\(ndotl \* 0\.5 \+ 0\.5, 0\.0, 1\.0\) \* 4\.0 \+ 0\.5\) \* 0\.25;/);
     assert.match(sceneCode, /surfV1\.curvature == 1u/);
     assert.match(sceneCode, /surfV1\.curvature == 3u/);
 
-    // Sun & golden-hour relief in SURFACE_DEPTH_WGSL preserves H16 depth even when reliefStrength == 0.
+    // Depth stays independent of directional shading and the relief setting.
     assert.match(SURFACE_DEPTH_WGSL, /let surfV1 = sampleSurfaceV1\(surfUv\);/);
     assert.match(SURFACE_DEPTH_WGSL, /h = batch\.supportH \+ surfV1\.heightPx;/);
-    assert.match(SURFACE_DEPTH_WGSL, /if \(!surfV1\.protectInk && reliefStrength > 0\.0\)/);
-    assert.match(SURFACE_DEPTH_WGSL, /round\(rawCourse \* 16\.0\) \/ 16\.0/);
+    assert.doesNotMatch(SURFACE_DEPTH_WGSL, /reliefStrength|rawCourse|warmLift/);
+    const light = sceneCode.slice(sceneCode.indexOf('fn sceneLight('));
+    assert.match(light, /if \(surfReliefActive && sunlit\)/);
+    assert.match(light, /let diffuse = !fatOn .*emitterWeight == 0\.0/);
+    assert.match(light, /let rawCourse = \(sunGain \* ndots - aoGain \* surfV1\.ao \+ curvTerm\) \* frame\.sun\.w;/);
+    assert.match(light, /round\(rawCourse \* 16\.0\) \/ 16\.0/);
+    const hold = light.indexOf('sunLiftGraded(relieved, color)');
+    for (const after of ['footprintBlocked(', 'applyMist(', 'color += emission', 'applySeaCourses(', 'sunLiftFinal(sceneLight(']) {
+        assert.ok(hold >= 0 && hold < light.indexOf(after), after);
+    }
 
     // Numeric calibration check for subtle (1.0) and rich (1.65) sun & AO gains.
     const sunGainSubtle = 0.16 * SURFACE_RELIEF_STRENGTH.subtle;

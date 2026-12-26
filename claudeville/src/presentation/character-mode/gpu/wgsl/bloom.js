@@ -1,14 +1,5 @@
-// Wave 10 — the WGSL twin of GpuWorldRenderer BLOOM_FRAGMENT: pass 1 a 3x3
-// box downsample of the scene's emission target, pass 2 a 5-tap diagonal
-// blur. The whole bloom chain runs in GL's row order (row 0 = the frame's
-// bottom), like the scene targets it reads (scene.js draws them mirrored):
-// WebGL2 samples bottom-up targets, and a nearest tap that lands exactly on a
-// texel seam (every third bloom row at the 0.375 scale) resolves to the texel
-// above the seam in GL's space, so only the same coordinates on the same row
-// order pick the same texels. The bloom passes draw the triangle mirrored
-// (`bloomVs`), so their target rows are GL's and their uv interpolates exactly
-// as GL's v_uv; the composite samples the result with the unmirrored GL uv
-// (common.js FULLSCREEN_WGSL).
+// Same GL row order as the scene and WebGL2 bloom target. Four linear
+// taps cover the source footprint, then a separable [1, 2, 1] tent blurs it.
 
 export const BLOOM_BINDING = Object.freeze({ input: 0, sampler: 1, params: 2 });
 
@@ -38,19 +29,14 @@ fn sampleAt(uv: vec2f) -> vec4f {
 }
 @fragment fn bloomFs(in: BloomOut) -> @location(0) vec4f {
   if (bloom.blur == 0u) {
-    var sum = vec4f(0.0);
-    for (var x = -1; x <= 1; x++) {
-      for (var y = -1; y <= 1; y++) {
-        sum += sampleAt(in.uv + vec2f(f32(x), f32(y)) * bloom.texel * 2.0);
-      }
-    }
-    return sum / 9.0;
+    let d = bloom.texel * 0.75;
+    return (sampleAt(in.uv + d) + sampleAt(in.uv - d)
+          + sampleAt(in.uv + vec2f(d.x, -d.y)) + sampleAt(in.uv + vec2f(-d.x, d.y))) * 0.25;
   }
-  var sum = sampleAt(in.uv) * 0.20;
-  sum += sampleAt(in.uv + vec2f( 1.0, 1.0) * bloom.texel * 2.0) * 0.20;
-  sum += sampleAt(in.uv + vec2f(-1.0, 1.0) * bloom.texel * 2.0) * 0.20;
-  sum += sampleAt(in.uv + vec2f( 1.0,-1.0) * bloom.texel * 2.0) * 0.20;
-  sum += sampleAt(in.uv + vec2f(-1.0,-1.0) * bloom.texel * 2.0) * 0.20;
-  return sum;
+  let x = vec2f(bloom.texel.x, 0.0);
+  let y = vec2f(0.0, bloom.texel.y);
+  let crossTaps = sampleAt(in.uv + x) + sampleAt(in.uv - x) + sampleAt(in.uv + y) + sampleAt(in.uv - y);
+  let corners = sampleAt(in.uv + x + y) + sampleAt(in.uv + x - y) + sampleAt(in.uv - x + y) + sampleAt(in.uv - x - y);
+  return (sampleAt(in.uv) * 4.0 + crossTaps * 2.0 + corners) / 16.0;
 }
 `;

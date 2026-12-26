@@ -123,7 +123,7 @@ import {
     collectRainRippleImpulses,
     computeWetRippleBounds,
 } from './wgpu/WaterRippleCompute.js';
-import { WindFieldCompute, normalizeEmitters, WIND_EMBER_MAX_CAPACITY, WIND_WORLD_BOUNDS } from './wgpu/WindFieldCompute.js';
+import { WindFieldCompute, normalizeEmitters, WIND_WORLD_BOUNDS } from './wgpu/WindFieldCompute.js';
 import { baseWindX } from '../Wind.js';
 import { VolumetricShaftsPass } from './wgpu/VolumetricShaftsPass.js';
 import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../../config/constants.js';
@@ -210,16 +210,12 @@ export function waterInputs(terrain) {
     const { coast, contacts } = terrain.frontierCoast;
     const basinSeed = new Uint8Array(coast.cols * coast.rows);
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
-    let wetLeft = Infinity, wetRight = -Infinity, wetTop = Infinity, wetBottom = -Infinity;
     for (let ty = 0; ty < MAP_SIZE; ty++) for (let tx = 0; tx < MAP_SIZE; tx++) {
         const key = tx + ',' + ty;
         const meta = terrain.waterMeta?.get(key);
         const harbor = terrain.harborTiles?.has(key) || meta?.region === 'harbor';
-        if (!meta && !harbor) continue;
-        const cx = (tx - ty) * TILE_WIDTH / 2, cy = (tx + ty) * TILE_HEIGHT / 2;
-        wetLeft = Math.min(wetLeft, cx - TILE_WIDTH / 2); wetRight = Math.max(wetRight, cx + TILE_WIDTH / 2);
-        wetTop = Math.min(wetTop, cy - TILE_HEIGHT / 2); wetBottom = Math.max(wetBottom, cy + TILE_HEIGHT / 2);
         if (!harbor) continue;
+        const cx = (tx - ty) * TILE_WIDTH / 2, cy = (tx + ty) * TILE_HEIGHT / 2;
         for (let y = cy - TILE_HEIGHT / 2; y < cy + TILE_HEIGHT / 2; y += 2) {
             for (let x = cx - TILE_WIDTH / 2; x < cx + TILE_WIDTH / 2; x += 2) {
                 if (Math.abs((x + 1 - cx) / (TILE_WIDTH / 2)) + Math.abs((y + 1 - cy) / (TILE_HEIGHT / 2)) > 1) continue;
@@ -296,15 +292,10 @@ export function waterInputs(terrain) {
     const rectW = right < left ? 0 : Math.min(1024, Math.min(coastMaxX - rectX, Math.ceil((right + 10 - rectX) / 2) * 2));
     const rectH = right < left ? 0 : Math.min(512, Math.min(coastMaxY - rectY, Math.ceil((bottom + 10 - rectY) / 2) * 2));
     const rect = right < left ? [0, 0, 0, 0] : [rectX, rectY, rectW, rectH];
-    // A single field covers the duck ponds and Harbor. Only the Harbor owns planar color.
-    // A spring can be higher and farther west than any sea tile. Give it
-    // ripple cells without expanding (and clipping) Harbor's fixed mirror.
-    for (const { x, y } of terrain.spillwaySplashes || []) {
-        wetLeft = Math.min(wetLeft, x - 10); wetRight = Math.max(wetRight, x + 10);
-        wetTop = Math.min(wetTop, y - 6); wetBottom = Math.max(wetBottom, y + 14);
-    }
-    const rippleScale = Math.min(RIPPLE_GRID_WIDTH / Math.max(1, wetRight - wetLeft), RIPPLE_GRID_HEIGHT / Math.max(1, wetBottom - wetTop));
-    const rippleOrigin = Number.isFinite(wetLeft) ? [wetLeft, wetTop] : [0, 0];
+    // Only the planar resolve samples the solver. Keep its isotropic
+    // grid on the Harbor, independent of distant rivers and spillways.
+    const rippleScale = Math.min(RIPPLE_GRID_WIDTH / Math.max(1, rectW), RIPPLE_GRID_HEIGHT / Math.max(1, rectH));
+    const rippleOrigin = [rectX, rectY];
     const boundary = new Uint8Array(RIPPLE_GRID_WIDTH * RIPPLE_GRID_HEIGHT * 4);
     for (let y = 0; y < RIPPLE_GRID_HEIGHT; y++) for (let x = 0; x < RIPPLE_GRID_WIDTH; x++) {
         const px = Math.floor(rippleOrigin[0] + (x + 0.5) / rippleScale) - coast.x;
@@ -312,7 +303,7 @@ export function waterInputs(terrain) {
         if (px < 0 || py < 0 || px >= coast.cols * 2 || py >= coast.rows * 2) continue;
         const cell = (py >> 1) * coast.cols + (px >> 1);
         const wet = terrain.frontierCoast.exposure[cell] & (1 << ((px & 1) + 2 * (py & 1)));
-        if (wet) boundary.set([255, 128, 128, 255], (y * RIPPLE_GRID_WIDTH + x) * 4);
+        if (wet && basin[cell] && !coast.reflect?.[cell]) boundary.set([255, 128, 128, 255], (y * RIPPLE_GRID_WIDTH + x) * 4);
     }
     const [ox, oy, w, h] = rect;
     const mask = new Uint8Array(w * h);
@@ -324,9 +315,11 @@ export function waterInputs(terrain) {
         const px = x + ox - coast.x, py = y + oy - coast.y;
         const cell = (py >> 1) * coast.cols + (px >> 1);
         const local = (y >> 1) * (w / 2) + (x >> 1);
-        localBasin[local] = basin[cell] || 0;
+        // The smoothed Harbor collar can overlap an existing baked mirror.
+        // Only clean water may be displaced or receive a planar reflection.
+        if (!basin[cell] || coast.reflect?.[cell]) continue;
+        localBasin[local] = 1;
         exposure[local] = terrain.frontierCoast.exposure[cell] || 0;
-        if (!localBasin[local]) continue;
         const i = y * w + x;
         edge[i] = Math.min(9, 1 + (edge[i - 1] || 0), 1 + (edge[i - w] || 0));
         if (exposure[local] & (1 << ((px & 1) + 2 * (py & 1)))) mask[i] = 4;
@@ -337,6 +330,7 @@ export function waterInputs(terrain) {
         const x = at % (coast.cols * 2) + coast.x - ox;
         const y = Math.floor(at / (coast.cols * 2)) + coast.y - oy;
         if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        if (!mask[y * w + x]) continue;
         contact.set(contacts.subarray(offset + 4, offset + 8), (y * w + x) * 4);
     }
     for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
@@ -354,9 +348,13 @@ export function waterInputs(terrain) {
             if (contactStarts || !wetAbove) { mask[i] = d + 1; break; }
         }
     }
-    // Wet the footprint of each falling sheet on the shared ripple grid.
+    // Wet only falling sheets that reach the Harbor basin.
     // The receiving basins are drawn by the terrain and the spill sprites.
-    for (const p of terrain.spillwaySplashes || []) {
+    const spillwaySplashes = terrain.spillwaySplashes?.filter(p => {
+        const x = Math.floor(p.x - ox), y = Math.floor(p.y - oy);
+        return x >= 0 && y >= 0 && x < w && y < h && localBasin[(y >> 1) * (w / 2) + (x >> 1)];
+    });
+    for (const p of spillwaySplashes || []) {
         for (let dx = -9; dx < 9; dx++) for (let depth = 0; depth < 8; depth++) {
             const y = p.y + Math.floor((p.slope ?? -1) * dx / 2) + depth;
             const rx = Math.floor((p.x + dx - rippleOrigin[0]) * rippleScale);
@@ -368,7 +366,7 @@ export function waterInputs(terrain) {
     return {
         bake: terrain.frontierCoast, mask, contact, exposure, basin: localBasin, planarRect: rect,
         rippleScale, rippleOrigin, boundary, wetBounds: computeWetRippleBounds(boundary),
-        spillwaySplashes: terrain.spillwaySplashes,
+        spillwaySplashes,
     };
 }
 
@@ -406,7 +404,8 @@ function halfFloatsToFloat32(halves) {
 
 export const MAX_SURFACE_PAGES = 96;
 const MAX_FRAME_GROUPS = 4;
-const MAX_SURFACE_GROUPS = 64;
+// Both wind phases fit all pages plus the water mask and empty view.
+const MAX_SURFACE_GROUPS = 2 * (MAX_SURFACE_PAGES + 2);
 const MAX_BATCH_ALBEDOS = 1024;
 const MAX_BATCH_VARIANTS = 8;
 
@@ -421,7 +420,7 @@ export class GpuWorldRendererWebGPU {
         this._surfaceGroups = new Map();
         this._surfaceGroupCount = 0;
         this._surfaceClock = 0;
-        this._surfacePages = new Set();
+        this._surfacePages = new Map();
         this.canvas = canvas || null;
         this.enabled = Boolean(enabled);
         this.supported = false;
@@ -644,7 +643,7 @@ export class GpuWorldRendererWebGPU {
     _closeFrameScope(device) {
         for (const filter of ['validation', 'out-of-memory']) {
             device.popErrorScope().then((error) => {
-                if (error && device === this.device) this._fail(filter, error);
+                if (error && device === this.device && this.contextHealthy) this._fail(filter, error);
             }, () => {});
         }
     }
@@ -763,7 +762,7 @@ export class GpuWorldRendererWebGPU {
     // an extension), is unrecoverable (`_fail`): the app takes WebGL2. A
     // caller may still `_rebuildDevice()` a standalone world.
     _onDeviceLost(device, info) {
-        if (device !== this.device) return;
+        if (this.disposed || !device || device !== this.device || this.failure) return;
         this.deviceLost = { reason: info?.reason || 'unknown', message: String(info?.message || ''), atMs: performance.now() };
         this.contextHealthy = false;
         this._abandonGpuResources();
@@ -773,9 +772,9 @@ export class GpuWorldRendererWebGPU {
             return;
         }
         setTimeout(() => {
-            if (this.disposed || this.contextHealthy) return;
+            if (this.disposed || this.contextHealthy || device !== this.device || this.failure) return;
             this._rebuildDevice().then((rebuilt) => {
-                if (!rebuilt && !this.contextHealthy) this._fail('device', `lost; rebuild failed: ${this.deviceRebuildError || 'unknown'}`);
+                if (!rebuilt && !this.contextHealthy && (!this.device || device === this.device)) this._fail('device', `lost; rebuild failed: ${this.deviceRebuildError || 'unknown'}`);
             });
         }, 250);
     }
@@ -1034,10 +1033,9 @@ export class GpuWorldRendererWebGPU {
                 { binding: BLOOM_BINDING.params, resource: { buffer: this._bloomParamBuffer, offset, size: 16 } },
             ],
         });
-        // Pass 1 reads the NEAREST emission target, pass 2 the LINEAR bloomA
-        // (the WebGL2 targets' own filters), all in GL row order (bloom.js).
+        // Both passes filter linearly in GL row order (bloom.js).
         this._bloomBindGroups = needsBloom ? [
-            bloomGroup(emission.view, this._samplers.nearest, 0),
+            bloomGroup(emission.view, this._samplers.linear, 0),
             bloomGroup(this.bloomA.view, this._samplers.linear, 256),
         ] : null;
         const f32 = this._bloomParams.f32;
@@ -1139,7 +1137,7 @@ export class GpuWorldRendererWebGPU {
         this._frameBindKey = '';
         this._frameBindGroup = null;
         this._frameDescriptor = null;
-        this._surfacePages = new Set();
+        this._surfacePages = new Map();
         this._mirrorBuffer?.destroy();
         this._mirrorBuffer = null;
         this._mirrorBufferBytes = 0;
@@ -1183,7 +1181,7 @@ export class GpuWorldRendererWebGPU {
         for (const name of ['surfaceDepth', 'mirror', 'ripples', 'wind', 'shafts']) {
             if (!this.frontierConfig[name] || this._frontierPasses.has(name)) continue;
             if (name === 'shafts' && !this.frontierConfig.surfaceDepth) continue;
-            const pass = FRONTIER_PASSES[name] ? new FRONTIER_PASSES[name](name === 'wind' ? { emberCapacity: WIND_EMBER_MAX_CAPACITY } : {}) : null;
+            const pass = FRONTIER_PASSES[name] ? new FRONTIER_PASSES[name]() : null;
             const entry = { pass, ready: false, error: null };
             this._frontierPasses.set(name, entry);
             const prepare = async () => {
@@ -1570,6 +1568,11 @@ export class GpuWorldRendererWebGPU {
     }
 
     _trimTextureCache(protectedFrame = this.frames + 1) {
+        // Retire cold seasonal variants even below the general pressure limit.
+        for (const [key, used] of this._surfacePages || []) {
+            if (this.frames - used < 120) break;
+            this._retireSurface(key);
+        }
         this._flushDeferredTextureDestroys();
         trimTextureCache(this, protectedFrame, destroySourceTexture, isFrontierTexture);
     }
@@ -1701,7 +1704,7 @@ export class GpuWorldRendererWebGPU {
             courses: this._atmosphereCourses, width: this.width, height: this.height,
         }, this._seaWeather);
         // The compute field's gust channel is driven by local emitters.
-        const windField = (this._frontierMask & 8) && (windEmitters.length || !sea.gust)
+        const windField = (this._frontierMask & 8) && windEmitters.length
             ? this._frontierPasses.get('wind').pass.getCurrentFieldView()
             : null;
         if (windField) s.frontier[3] = 1;
@@ -1736,6 +1739,8 @@ export class GpuWorldRendererWebGPU {
         s.surfGlow = water.surfGlow;
         s.glint = water.glint;
         s.glintStops = vec3Pair(water.stops);
+        // Spare W carries illumination × visibility × cloud transmission, even with the road off.
+        s.glintStops[3] = moonFill;
         // 3.1 / 3.6 — the coast lattice fields (MINIMAL: absent).
         const fields = feed.coastWater;
         let cycle = null;
@@ -1926,14 +1931,46 @@ export class GpuWorldRendererWebGPU {
         const source = (record.flags & GPU_RECORD_FLAGS.surfacePage) && record.surfaceSource;
         if (!source) return this._frameBindGroup;
         const key = 'frontier:surface:' + (record.surfaceKey || record.textureKey);
-        if (!this._surfacePages.has(key)) {
-            if (source.width > 512 || source.height > 512 || this._surfacePages.size >= MAX_SURFACE_PAGES) return this._surfaceViewGroup(this.emptyMaterialView);
-            this._surfacePages.add(key);
+        if (source.width > 512 || source.height > 512) return this._surfaceViewGroup(this.emptyMaterialView);
+        const pages = this._surfacePages;
+        if (!pages.has(key) && pages.size >= MAX_SURFACE_PAGES) {
+            const [oldest, used] = pages.entries().next().value;
+            if (used === this.frames) return this._surfaceViewGroup(this.emptyMaterialView);
+            this._retireSurface(oldest);
         }
+        // Refresh insertion order once per page per frame, irrespective of
+        // how many visible trees or landmark parts share the page.
+        if (pages.get(key) !== this.frames) {
+            pages.delete(key);
+            pages.set(key, this.frames);
+        }
+        const previous = this._textureEntries.get(key)?.view;
         const surface = source.data
             ? this.uploadTypedTexture(key, { ...source, format: 'rgba8', revision: source })
             : this._textureFor(key, source, source);
+        if (previous && surface !== previous) this._forgetSurfaceView(previous);
         return this._surfaceViewGroup(surface || this.emptyMaterialView);
+    }
+
+    _forgetSurfaceView(view) {
+        for (const frame of this._surfaceGroups.values()) {
+            if (frame.views.delete(view)) this._surfaceGroupCount--;
+        }
+    }
+
+    _retireSurface(key) {
+        this._surfacePages.delete(key);
+        const entry = this._textureEntries.get(key);
+        if (!entry) return;
+        this._forgetSurfaceView(entry.view);
+        const cache = this._textureCache();
+        const { freedBytes, destroyedTexture } = cache.detachEntry(key, entry, { removeEntry: true });
+        this._textureEntries.delete(key);
+        this._cachedTextureBytes -= freedBytes;
+        this.textureEvictions++;
+        cache.recordEviction(key, freedBytes, { isLive: false });
+        if (destroyedTexture) (this._deferredDestroyTextures ||= []).push(destroyedTexture);
+        this._updateTextureBytes();
     }
 
     _surfaceViewGroup(surface) {
@@ -2207,7 +2244,12 @@ export class GpuWorldRendererWebGPU {
         return this._rainBindGroup;
     }
 
-    _encodeRipples(encoder, records, feed, motion, dtSec) {
+    _encodeRipples(encoder, records, feed, motion, dtSec, basinVisible = true) {
+        if (!basinVisible) {
+            this._rainPhases = null;
+            this._hullPositions.clear();
+            return null;
+        }
         const ripple = this._frontierPasses.get('ripples').pass;
         const water = this._waterInputs;
         if (water) {
@@ -2444,6 +2486,11 @@ export class GpuWorldRendererWebGPU {
         if (shaftScene) {
             reuse.scalar(feed.timeMs);
             reuse.scalar(shaftScene.hour);
+            const sun = shaftScene.atmosphere?.sky?.sun;
+            reuse.scalar(shaftScene.atmosphere?.solar?.elevationDeg ?? sun?.elevationDeg);
+            reuse.scalar(sun?.visible);
+            reuse.scalar(sun?.xFrac);
+            reuse.scalar(sun?.alpha);
             reuse.scalar(shaftScene.weather?.cloudCover);
             reuse.scalar(shaftScene.forgeActive);
             reuse.scalar(shaftScene.forgeEnabled);
@@ -2559,7 +2606,7 @@ export class GpuWorldRendererWebGPU {
             if (mask & FRONTIER_BITS.shafts) {
                 const forge = records.find(r => r.shaftReceiver && r.id?.startsWith('building.forge'));
                 shaftScene = { atmosphere: feed.atmosphere, hour: feed.atmosphere?.clock?.minuteOfDay / 60,
-                    weather: feed.weather, forgeActive: forge?.daytimeEmitter, forgeEnabled: Boolean(forge),
+                    weather: feed.weather ?? feed.atmosphere?.weather, forgeActive: forge?.daytimeEmitter, forgeEnabled: Boolean(forge),
                     archiveEnabled: records.some(r => r.shaftReceiver && r.id?.startsWith('building.archive')) };
             }
             const shaderTimeMs = this._frameState.timeMs;
@@ -2632,11 +2679,13 @@ export class GpuWorldRendererWebGPU {
             // A timed empty pass marks the first command even on a zero-step frame.
             if (computeTime) encoder.beginComputePass({ timestampWrites: computeTime }).end();
             const density = this._frontierPolicy?.frontierFlags.windRippleDensity === false ? 0.5 : 1;
+            const shafts = shaftScene ? this._frontierPasses.get('shafts').pass.buildShaftInstances(shaftScene) : null;
             const wind = mask & 8 ? this._frontierPasses.get('wind').pass.encode(encoder, { ...motion,
                 dtSeconds: density * frameGapMs / 1000, forcing: { weather: feed.weather || feed.atmosphere?.weather,
                     emitters: windEmitters, timeSec: feed.timeMs / 1000 },
+                fieldNeeded: windEmitters.length > 0 || Boolean(shafts?.length),
                 embers: 'auto', documentHidden: globalThis.document?.hidden }) : null;
-            const ripple = mask & 2 ? this._encodeRipples(encoder, records, feed, motion, density * frameGapMs / 1000) : null;
+            const ripple = mask & 2 ? this._encodeRipples(encoder, records, feed, motion, density * frameGapMs / 1000, basinVisible) : null;
             this._frontierVisibilityReset = false;
             const revision = ripple?.revision ?? wind?.revision ?? this._frontierRevision ?? 0;
             if (mask && revision !== this._frameState.frontier[2]) {
@@ -2751,7 +2800,7 @@ export class GpuWorldRendererWebGPU {
             scene.end();
             if (shaftScene) {
                 this._frontierPasses.get('shafts').pass.encode(encoder, { ...this._frameState,
-                    sceneState: shaftScene,
+                    shafts,
                     reducedMotion: feed.reducedMotion, timeSec: feed.timeMs / 1000, windFieldView: wind?.fieldView,
                     depthView: target.depth.view, sceneDepthView: target.depth.view, colorView: target.color.view,
                     emissionView: writeEmission && target.emission.view, hasEmissionAttachment: writeEmission });

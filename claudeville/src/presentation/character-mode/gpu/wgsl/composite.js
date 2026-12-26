@@ -141,12 +141,14 @@ const P3_LUMA = vec3f(${P3_LUMA.map(value => value.toFixed(9)).join(', ')});
     return vec4f(round(clamp(rgb, vec3f(0.0), vec3f(1.0)) * 255.0) / 255.0, round(clamp(alpha, 0.0, 1.0) * 255.0) / 255.0);
   }
   let a = clamp(alpha, 0.0, 1.0);
-  var lin = srgbEotf(clamp(rgb, vec3f(0.0), vec3f(1.0)) / max(a, 1.0 / 255.0));
+  // Bloom is additive even over transparent sky. Only unpremultiply covered colour.
+  let scale = select(1.0, a, a > 0.0 && all(rgb <= vec3f(a)));
+  var lin = srgbEotf(clamp(rgb, vec3f(0.0), vec3f(1.0)) / scale);
   if (frame.p3Enabled != 0u) {
     if (role) { lin = p3RoleChroma(lin); } else { lin = SRGB_TO_P3 * lin; }
   }
   if (hdr) { lin *= min(gain, frame.hdrEmitterCap / max(dot(lin, select(SRGB_LUMA, P3_LUMA, frame.p3Enabled != 0u)), 1e-6)); }
-  return vec4f(srgbOetf(lin) * a, a);
+  return vec4f(srgbOetf(lin) * scale, a);
 }
 `;
 

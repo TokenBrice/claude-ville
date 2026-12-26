@@ -101,8 +101,8 @@ test('WGSL ground micro-relief guards RECORD_FLAG_RELIEF, frontier bit 4, !surfV
         assert.match(code, /fn sampleGroundMicroRelief\(uv: vec2f, material: f32, receiverLuma: f32\) -> GroundReliefSample/);
         assert.match(code, /\(v_flags & RECORD_FLAG_RELIEF\) == 0u \|\| \(frame\.frontier\.x & 4u\) == 0u/);
         assert.match(code, /materialNear\(material, 8\.0\) > 0\.5 \|\| receiverLuma <= 0\.05/);
-        assert.match(code, /if \(reliefStrength <= 0\.0 \|\| batch\.albedoPaged != 0u\) \{ return empty; \}/);
-        assert.match(code, /if \(!surfV1\.valid && !waterMaterial && reliefStrength > 0\.0\)/);
+        assert.match(code, /if \(reliefStrength <= 0\.0 \|\| batch\.albedoPaged != 0u \|\| fatOn \|\| terraceHit\.y == 2\.0\) \{ return empty; \}/);
+        assert.match(code, /if \(diffuse && !surfV1\.valid && !waterMaterial && reliefStrength > 0\.0\)/);
         assert.match(code, /let hC = dot\(textureLoad\(albedo, p, 0\)\.rgb, GRADE_LUMA\);\s*if \(hC <= 0\.05\) \{ return empty; \}/);
 
         // Exact clamped 4-tap central-difference gradient directly from albedo.
@@ -119,7 +119,7 @@ test('WGSL ground micro-relief guards RECORD_FLAG_RELIEF, frontier bit 4, !surfV
         assert.ok(code.includes(`materialNear(material, ${MATERIAL_CLASS_IDS.foliage}.0) > 0.5`));
 
         // Directional sun relief + local-light grazing incidence coupling.
-        assert.match(code, /if \(groundReliefActive && frame\.sun\.w > 0\.0\)/);
+        assert.match(code, /if \(groundReliefActive && sunlit\)/);
         assert.match(code, /let slopeDot = dot\(groundRelief\.normal, sunDir\) - sunDir\.z;/);
         assert.match(code, /else if \(groundReliefActive && !attention && !backlitRim && shape > 0\.0\)/);
         assert.match(code, /grazing = dot\(groundRelief\.normal\.xy, normalize\(lightDir2D\)\);/);

@@ -5,7 +5,7 @@ import test from 'node:test';
 import { releaseLampSilhouettes } from '../../claudeville/src/presentation/character-mode/LampSilhouette.js';
 import { pointCastFor, setFramePointCastLights, setLampSilhouetteMode } from '../../claudeville/src/presentation/character-mode/RakingLight.js';
 import { buildGpuWorldRecords, terrainSurfaceRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
-import { buildStableGpuBatches, gpuRecordPageable, normalizeGpuRecord } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
+import { GPU_RECORD_FLAGS, buildStableGpuBatches, gpuRecordPageable, normalizeGpuRecord } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { createRecordStaging, stageGpuRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuRecordLayout.js';
 import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
 
@@ -114,11 +114,18 @@ test('alternating wind views reuse frame and surface groups under both LRU limit
     bind(a);
     assert.equal(gpu._frameBindGroup, frameA);
     assert.equal(gpu._surfaceViewGroup(surface), groupA);
-    for (let i = 0; i < 63; i++) gpu._surfaceViewGroup({});
-    assert.equal(gpu._surfaceGroupCount, 64);
+    const pages = Array.from({ length: 97 }, () => ({}));
+    for (const wind of [a, b]) {
+        bind(wind);
+        for (const page of pages) gpu._surfaceViewGroup(page);
+    }
+    assert.equal(gpu._surfaceGroupCount, 196);
+    bind(a);
     assert.equal(gpu._surfaceViewGroup(surface), groupA);
     bind(b);
-    assert.notEqual(gpu._surfaceViewGroup(surface), groupB);
+    assert.equal(gpu._surfaceViewGroup(surface), groupB);
+    gpu._surfaceViewGroup({});
+    assert.equal(gpu._surfaceGroupCount, 196, 'the LRU stays bounded');
     for (let i = 0; i < 4; i++) bind({});
     assert.equal(gpu._surfaceGroups.size, 4);
     assert.equal(gpu._surfaceGroupCount, 0);
@@ -199,4 +206,25 @@ test('shared layers skip atlas packing and reuse lamp coverage until a relative 
     render();
     assert.equal(draws, 4);
     assert.equal(body.depthSortY, undefined);
+});
+
+test('cold seasonal surfaces release both wind groups, page slots and texture storage', () => {
+    const gpu = gpuFixture();
+    const view = {}, key = 'frontier:surface:oak.snow';
+    let destroyed = false;
+    gpu._textureFor = () => view;
+    gpu._textureEntries.set(key, { view, bytes: 400, texture: { destroy() { destroyed = true; } } });
+    gpu._cachedTextureBytes = 400;
+    for (const seaGust of [{}, {}]) {
+        gpu._bindFrameGroup({ seaGust, lightTiles: {} });
+        gpu._surfaceGroup({ flags: GPU_RECORD_FLAGS.surfacePage, surfaceKey: 'oak.snow', surfaceSource: image() });
+    }
+    assert.equal(gpu._surfaceGroupCount, 2);
+    gpu.frames += 120;
+    gpu._trimTextureCache();
+    assert.equal(gpu._surfaceGroupCount, 0);
+    assert.equal(gpu._surfacePages.size, 0);
+    assert.equal(gpu._textureEntries.has(key), false);
+    assert.equal(gpu._cachedTextureBytes, 0);
+    assert.equal(destroyed, true);
 });

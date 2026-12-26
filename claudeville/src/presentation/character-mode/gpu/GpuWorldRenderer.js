@@ -1,4 +1,9 @@
 import {
+    SURFACE_RELIEF_DEFAULT,
+    normalizeSurfaceRelief,
+    surfaceReliefStrengthFor,
+} from '../../shared/DisplaySettings.js';
+import {
     accountSourceTextures, BLOOM_SCALE, captureRecordWords, ema, GPU_PASS_NAMES, GPU_TIMER_DENSE_MISS_SHARE,
     GPU_TIMER_EVERY, initializeWorldRenderer, MAX_CACHED_TEXTURE_BYTES, notePresentInterval, RAIN_LAYER_TABLE,
     rainF, rainFrameChoice, rainLayerChoice, RAIN_SPLASH_BITS,
@@ -1648,6 +1653,8 @@ uniform vec4 u_weather;
 // xy: iso sun direction, z: warmth, w: C2 sun-band share (0 at night and
 // under overcast, so lit faces stop reading sunny).
 uniform vec4 u_sun;
+uniform float u_moonFill;
+uniform float u_surfaceReliefStrength;
 // C2 overcast flattening (cloudCover 0.7 -> 0.9): calms water shimmer.
 uniform float u_overcast;
 // Additive batches (the ground haze field) are graded without the lift so a
@@ -2543,6 +2550,39 @@ vec3 fatTerrainSurface(vec4 centerBlock, inout float material, out bool waterHue
     waterHue = anyWater && !(pre.b < pre.r + 0.02 || pre.g < pre.r);
     return before.a > 0.0 ? applyAuthoredSunBand(surface / before.a, baseMaterial) + sandKeyed / before.a : pre;
 }
+
+// Match the WebGPU stone bevels directly from the existing terrain albedo.
+struct GroundReliefSample {
+    vec3 normal;
+    float weight;
+    float crevice;
+    bool valid;
+};
+GroundReliefSample sampleGroundMicroRelief(vec2 uv, float material, float receiverLuma, float terraceKind) {
+    GroundReliefSample empty = GroundReliefSample(vec3(0.0, 0.0, 1.0), 0.0, 0.0, false);
+    if (!u_terrainBatch || u_albedoPaged || fatOn || terraceKind == 2.0 || u_surfaceReliefStrength <= 0.0
+        || materialNear(material, 8.0) > 0.5 || receiverLuma <= 0.05) return empty;
+    if (u_puddleGround && u_puddles > 0.0 && terraceKind != 1.0) {
+        vec2 local = v_world - u_puddleRect.xy;
+        if (puddleAt(ivec2(floor(local * vec2(0.5, 1.0)))) > 0.5) return empty;
+    }
+    ivec2 dims = textureSize(u_albedo, 0);
+    if (dims.x < 3 || dims.y < 3) return empty;
+    float weight = 0.35;
+    if (materialNear(material, ${MATERIAL_CLASS_IDS.stone}.0) > 0.5 || materialNear(material, ${MATERIAL_CLASS_IDS.cobble}.0) > 0.5) weight = 1.0;
+    else if (materialNear(material, ${MATERIAL_CLASS_IDS.earth}.0) > 0.5 || materialNear(material, ${MATERIAL_CLASS_IDS.timber}.0) > 0.5) weight = 0.55;
+    ivec2 lo = ivec2(0), hi = dims - ivec2(1);
+    ivec2 p = clamp(ivec2(uv * vec2(dims)), lo, hi);
+    float hC = dot(texelFetch(u_albedo, p, 0).rgb, GRADE_LUMA);
+    if (hC <= 0.05) return empty;
+    float hL = dot(texelFetch(u_albedo, clamp(p + ivec2(-1, 0), lo, hi), 0).rgb, GRADE_LUMA);
+    float hR = dot(texelFetch(u_albedo, clamp(p + ivec2(1, 0), lo, hi), 0).rgb, GRADE_LUMA);
+    float hU = dot(texelFetch(u_albedo, clamp(p + ivec2(0, -1), lo, hi), 0).rgb, GRADE_LUMA);
+    float hD = dot(texelFetch(u_albedo, clamp(p + ivec2(0, 1), lo, hi), 0).rgb, GRADE_LUMA);
+    vec3 n = normalize(vec3(vec2(hL - hR, hU - hD) * (4.5 * weight), 1.0));
+    float crevice = clamp((0.25 * (hL + hR + hU + hD) - hC) * 3.5, 0.0, 1.0);
+    return GroundReliefSample(n, weight, crevice, true);
+}
 ${SUN_SHADE_GLSL}
 vec3 applyAuthoredSunBand(vec3 color, float material) {
     float response = 0.36;
@@ -2921,12 +2961,15 @@ void main() {
     float k = NO_FACE;
     if (faced) { k = u_faceKey[face]; }
     else if (u_terrainBatch && !waterMaterial && u_shadeRect.w > 0.0) {
-      k = shadeStep < 0.995 ? u_faceExtra.x : u_faceKey.x;
+      k = sunVerdict == 2.0 ? u_faceExtra.x : u_faceKey.x;
     }
     vec3 refN;
     bool snow = u_snowLit > 0.0 && !waterMaterial && !u_additive && isSnowAlbedo(albedo.rgb);
     color = applyTimeGradeFaced(color, !u_additive, k, snow, refN);
-    if (sunLifted) color = sunLiftGraded(color, applyTimeGrade(sunBase, true));
+    if (sunLifted) {
+        vec3 baseRef;
+        color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, baseRef));
+    }
     if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) color = bodyNightHue(color, sunBase, u_waterMood.x);
     if (faced && (v_flags & ${GPU_RECORD_FLAGS.goldenRim}u) != 0u && u_faceExtra.z > 0.0 && (face == 1 || face == 3) && albedo.a >= 0.5) {
       vec2 delta = 1.0 / vec2(albedoSize());
@@ -2991,6 +3034,27 @@ void main() {
     color = mix(color, emitterBase, emitterWeight);
     // V5 — the receiver knee's floor: the graded value before any local light.
     float receiverLuma = dot(color, GRADE_LUMA);
+    float reliefStrength = clamp(u_surfaceReliefStrength, 0.0, 2.0);
+    GroundReliefSample groundRelief = GroundReliefSample(vec3(0.0, 0.0, 1.0), 0.0, 0.0, false);
+    if (u_terrainBatch && !waterMaterial && !reflectRecord && !u_additive && emitterWeight == 0.0) {
+        groundRelief = sampleGroundMicroRelief(uv, material, receiverLuma, terraceHit.y);
+    }
+    float groundRimPeak = 0.0;
+    vec3 groundRimLight = vec3(0.0);
+    bool sunlit = u_sun.w > 0.0 && (u_shadeRect.w <= 0.0 || (sunVerdict > -0.5 && sunVerdict < 1.5));
+    if (groundRelief.valid && sunlit) {
+        vec3 sunDir = normalize(vec3(u_sun.xy, mix(0.95, 0.45, u_sun.z)));
+        float slopeDot = dot(groundRelief.normal, sunDir) - sunDir.z;
+        float angleBoost = mix(0.60, 1.35, u_sun.z);
+        float sunTerm = slopeDot * 0.22 * angleBoost * groundRelief.weight * reliefStrength * u_sun.w;
+        float creviceTerm = -groundRelief.crevice * 0.08 * mix(0.75, 1.15, u_sun.z) * groundRelief.weight * reliefStrength * u_sun.w;
+        float course = clamp(round((sunTerm + creviceTerm) * 32.0) / 32.0, -0.22, 0.22);
+        vec3 reliefTint = course > 0.0
+            ? mix(vec3(1.0), vec3(1.06, 1.01, 0.92), clamp(course * 3.5, 0.0, 1.0) * mix(0.35, 1.0, u_sun.z))
+            : mix(vec3(1.0), vec3(0.94, 0.96, 1.05), clamp(-course * 3.0, 0.0, 1.0) * mix(0.45, 0.90, u_sun.z));
+        vec3 relieved = clamp(color * (1.0 + course) * reliefTint, vec3(0.0), vec3(1.0));
+        color = course > 0.0 ? sunLiftGraded(relieved, color) : relieved;
+    }
 
     // 3.2 — the approved wet receiver is classified lazily: only a fragment
     // that a reflecting source actually reaches pays for the classification,
@@ -3420,6 +3484,24 @@ void main() {
         }
         shape *= 1.0 - blocked * 0.92;
         tapShape *= 1.0 - blocked * 0.92;
+        if (groundRelief.valid && !attention && !backlitRim && shape > 0.0) {
+            vec2 lightDir2D = -toReceiver.xy;
+            float grazing = length(lightDir2D) > 0.5 ? dot(groundRelief.normal.xy, normalize(lightDir2D)) : 0.0;
+            float grazeStep = round(clamp(grazing, -1.0, 1.0) * 4.0) * 0.25;
+            float strengthClamped = clamp(reliefStrength, 0.0, 1.65);
+            float grazeGain = 1.0 + grazeStep * 0.36 * groundRelief.weight * strengthClamped;
+            float mortarAtten = 1.0 - groundRelief.crevice * 0.28 * groundRelief.weight * strengthClamped;
+            shape = clamp(shape * clamp(grazeGain * mortarAtten, 0.55, 1.35), 0.0, 1.25);
+            if (grazeStep > 0.20) {
+                float localPeak = grazeStep * groundRelief.weight * clamp(shape, 0.0, 1.0);
+                vec3 contrib = lightColor.rgb * light.w * lightColor.a * localPeak;
+                float contribLuma = dot(contrib, GRADE_LUMA);
+                if (contribLuma > groundRimPeak) {
+                    groundRimPeak = contribLuma;
+                    groundRimLight = contrib;
+                }
+            }
+        }
         if (backlitRim) {
             rimReach = falloff;
             // One course for the whole rim (no Bayer order): dithered along
@@ -3651,6 +3733,13 @@ void main() {
     }
     // GW-2 — a lamp mirror lands over the lit ground as its own course.
     if (groundMirror != vec3(0.0)) color = applyGroundMirror(color, groundMirror);
+    if (groundRimPeak > 0.01) {
+        float rimStep = floor(clamp(groundRimPeak * 0.22 * reliefStrength, 0.0, 0.15625) * 32.0 + 0.5) / 32.0;
+        if (rimStep > 0.0) {
+            vec3 rimHue = groundRimLight / max(groundRimPeak, 0.001);
+            color = okCeiling(lumaKnee(color + rimHue * rimStep, receiverLuma), color, RECEIVER_OKL_CEILING);
+        }
+    }
     // 2.1 — a lit rim texel is the silhouette's 1-px outer contour on the
     // lamp's side (true opaque texels only, never the half-alpha bakedRim halo):
     // a multiply would leave the dark outline dark, so the rim takes the
@@ -3698,7 +3787,7 @@ void main() {
         bool topOuter = any(lessThan(topUv, v_uvClamp.xy)) || any(greaterThan(topUv, v_uvClamp.zw))
             || rimAlpha(topUv, haveTop, topAlpha) < 0.75;
         if (leftOuter || topOuter) {
-            vec3 moonRimColor = mix(color, vec3(0.70, 0.82, 1.0), 0.34 * nightCarry);
+            vec3 moonRimColor = mix(color, vec3(0.70, 0.82, 1.0), 0.34 * nightCarry * u_moonFill);
             float rimY = dot(moonRimColor, GRADE_LUMA);
             if (rimY > 0.50) moonRimColor *= 0.50 / rimY;
             if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) color = moonRimColor;
@@ -3796,21 +3885,16 @@ uniform bool u_blur;
 vec4 sampleAt(vec2 uv) { return texture(u_input, clamp(uv, vec2(0.0), vec2(1.0))); }
 void main() {
     if (!u_blur) {
-        vec4 sum = vec4(0.0);
-        for (int x = -1; x <= 1; x++) {
-            for (int y = -1; y <= 1; y++) {
-                sum += sampleAt(v_uv + vec2(float(x), float(y)) * u_texel * 2.0);
-            }
-        }
-        outColor = sum / 9.0;
+        vec2 d = u_texel * 0.75;
+        outColor = (sampleAt(v_uv + d) + sampleAt(v_uv - d)
+                    + sampleAt(v_uv + vec2(d.x, -d.y)) + sampleAt(v_uv + vec2(-d.x, d.y))) * 0.25;
         return;
     }
-    vec4 sum = sampleAt(v_uv) * 0.20;
-    sum += sampleAt(v_uv + vec2( 1.0, 1.0) * u_texel * 2.0) * 0.20;
-    sum += sampleAt(v_uv + vec2(-1.0, 1.0) * u_texel * 2.0) * 0.20;
-    sum += sampleAt(v_uv + vec2( 1.0,-1.0) * u_texel * 2.0) * 0.20;
-    sum += sampleAt(v_uv + vec2(-1.0,-1.0) * u_texel * 2.0) * 0.20;
-    outColor = sum;
+    vec2 x = vec2(u_texel.x, 0.0);
+    vec2 y = vec2(0.0, u_texel.y);
+    vec4 crossTaps = sampleAt(v_uv + x) + sampleAt(v_uv - x) + sampleAt(v_uv + y) + sampleAt(v_uv - y);
+    vec4 corners = sampleAt(v_uv + x + y) + sampleAt(v_uv + x - y) + sampleAt(v_uv - x + y) + sampleAt(v_uv - x - y);
+    outColor = (sampleAt(v_uv) * 4.0 + crossTaps * 2.0 + corners) / 16.0;
 }`;
 
 // 3.3 / 3.4 / 3.2 (outer) — the open sea. Every scene.a < 1 pixel below the
@@ -4154,11 +4238,13 @@ const COMPOSITE_P3_FRAGMENT = p3Twin(COMPOSITE_FRAGMENT,
     '    outColor = vec4(color + bloom * u_bloomStrength, alpha);',
     `    vec3 rgb = clamp(color + bloom * u_bloomStrength, 0.0, 1.0);
     float a = clamp(alpha, 0.0, 1.0);
-    vec3 lin = srgbEotf(rgb / max(a, 1.0 / 255.0));
-    vec4 emission = texture(u_emission, clamp(v_uv, vec2(0.0), vec2(1.0)));
+    // Additive bloom can exceed coverage, including over transparent sky.
+    float scale = a > 0.0 && all(lessThanEqual(rgb, vec3(a))) ? a : 1.0;
+    vec3 lin = srgbEotf(rgb / scale);
+    vec4 emission = texelFetch(u_emission, ivec2(gl_FragCoord.xy), 0);
     bool role = u_roles && emission.a >= 0.5 && dot(emission.rgb, EMISSION_LUMA) >= EMISSION_COURSE_LUMA;
     lin = role ? p3RoleChroma(lin) : SRGB_TO_P3 * lin;
-    outColor = vec4(srgbOetf(lin) * a, a);`);
+    outColor = vec4(srgbOetf(lin) * scale, a);`);
 
 const MARK_P3_FRAGMENT = p3Twin(MARK_FRAGMENT,
     'flat in uint v_flags;\n',
@@ -4514,6 +4600,7 @@ export class GpuWorldRenderer {
         this.disposed = false;
         this.suspended = false;
         initializeWorldRenderer(this, canvas);
+        this.setSurfaceRelief();
         this.timerExtension = null;
         this.pendingGpuQueries = [];
         this._activePassQuery = null;
@@ -4634,7 +4721,7 @@ export class GpuWorldRenderer {
             'u_hasMaterialMap', 'u_occluderMap', 'u_hasOccluderMap', 'u_surfaceOffset', 'u_packedGeometry', 'u_hasEmissiveMap', 'u_emitterRoles',
             ...GRADE_UNIFORM_NAMES,
             'u_fogColor', 'u_weather', 'u_time', 'u_motionScale',
-            'u_sun', 'u_overcast', 'u_additive',
+            'u_sun', 'u_moonFill', 'u_surfaceReliefStrength', 'u_overcast', 'u_additive',
             'u_lightCount', 'u_lightData', 'u_lightTiles', 'u_lightTileGrid',
             'u_footprint', 'u_footprintRect', 'u_footprintSize', 'u_marchSteps',
             'u_shadeField', 'u_shadeRect', 'u_shade',
@@ -4731,7 +4818,10 @@ export class GpuWorldRenderer {
         gl.bindTexture(gl.TEXTURE_2D, null);
         // B.1b — the page reallocates on demand; its 1x1x1 stand-in keeps
         // unit 14 complete for batches drawn before any page exists.
-        this._albedoPage = new GpuAlbedoPage(gl, SCENE_SAMPLER_UNITS.albedoPage);
+        // Page uploads run before scene binding, with the default read
+        // framebuffer. Avoid a synchronous driver query on every dirty page.
+        const pageGl = new GlBindMirror(gl, { pageUpload: true }).gl;
+        this._albedoPage = new GpuAlbedoPage(pageGl, SCENE_SAMPLER_UNITS.albedoPage);
         this.emptyAlbedoPage = gl.createTexture();
         gl.activeTexture(gl.TEXTURE0 + SCENE_SAMPLER_UNITS.albedoPage);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.emptyAlbedoPage);
@@ -4881,7 +4971,7 @@ export class GpuWorldRenderer {
         const textures = [];
         const drawBuffers = [];
         for (let index = 0; index < attachments; index++) {
-            const texture = this._createTexture(width, height, { filter });
+            const texture = this._createTexture(width, height, { filter: index === 1 ? gl.LINEAR : filter });
             textures.push(texture);
             const attachment = gl.COLOR_ATTACHMENT0 + index;
             gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, texture, 0);
@@ -5072,7 +5162,7 @@ export class GpuWorldRenderer {
             gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
             gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
             if (keepEmission) {
-                target.textures[1] = this._createTexture(this.width, this.height, { filter: gl.NEAREST });
+                target.textures[1] = this._createTexture(this.width, this.height, { filter: gl.LINEAR });
                 gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, target.textures[1], 0);
             } else {
                 gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
@@ -5790,6 +5880,8 @@ export class GpuWorldRenderer {
         // 3.1 / 3.2 / 3.6 / 3.9 / 3.10 — the water clock, rings, caustics,
         // swash and the sun/moon path, then the coast lattice fields.
         const moonFill = clamp(finite(feed.lighting?.moonFill, 0), 0, 1);
+        gl.uniform1f(uniforms.u_moonFill, moonFill);
+        gl.uniform1f(uniforms.u_surfaceReliefStrength, this.surfaceReliefStrength);
         const water = resolveWaterFx(feed, camera, qualityLevel, grade, moonFill, this.width, this._waterFx);
         gl.uniform4fv(uniforms.u_waterFx, water.fx);
         gl.uniform1f(uniforms.u_starlight, water.starlight);
@@ -6102,6 +6194,12 @@ export class GpuWorldRenderer {
             this._uniformGl = null;
         } else this._bloomCommandsB.replay(this._bindMirror);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    setSurfaceRelief(mode = SURFACE_RELIEF_DEFAULT) {
+        this.surfaceReliefMode = normalizeSurfaceRelief(mode);
+        this.surfaceReliefStrength = surfaceReliefStrengthFor(this.surfaceReliefMode);
+        return this.surfaceReliefMode;
     }
 
     /**
@@ -7080,7 +7178,7 @@ function shaderClockMs(feed) {
 // uploads, typed-texture restores, the marks pass) either restores the
 // binding it read from the raw GL or runs before the frame re-seeds it.
 class GlBindMirror {
-    constructor(gl) {
+    constructor(gl, { pageUpload = false } = {}) {
         this._gl = gl;
         this._unit = null;
         this._bound = new Map();
@@ -7088,8 +7186,12 @@ class GlBindMirror {
         const mirror = this;
         this.gl = new Proxy(gl, {
             get(target, name) {
-                if (name === 'activeTexture') return unit => mirror.active(unit);
-                if (name === 'bindTexture') return (bindTarget, texture) => mirror.bind(bindTarget, texture);
+                if (pageUpload) {
+                    if (name === 'getParameter') return key => key === gl.READ_FRAMEBUFFER_BINDING ? null : gl.getParameter(key);
+                } else {
+                    if (name === 'activeTexture') return unit => mirror.active(unit);
+                    if (name === 'bindTexture') return (bindTarget, texture) => mirror.bind(bindTarget, texture);
+                }
                 let fn = functions.get(name);
                 if (!fn) {
                     const value = target[name];

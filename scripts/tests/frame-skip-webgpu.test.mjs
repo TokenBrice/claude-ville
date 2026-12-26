@@ -580,3 +580,18 @@ test('reopening the WebGPU occluder gate uploads only changed versioned sources'
     assert.equal(d.sceneTextureBindings.records.other, 1);
     assert.equal(Object.values(d.uploadBytesByKind).reduce((a, b) => a + b, 0), d.uploadBytes);
 });
+
+test('Harbor dispatches a 256-ember budget and suspends the ripple solver offscreen', async t => {
+    const { renderer, input, render } = await frontierFixture(t);
+    const ripple = renderer._frontierPasses.get('ripples').pass;
+    const encode = t.mock.method(ripple, 'encode');
+    assert.equal(renderer._frontierPasses.get('wind').pass.emberCapacity, 256);
+    render();
+    assert.equal(encode.mock.callCount(), 1);
+    input.camera.x = 2000;
+    render();
+    assert.equal(encode.mock.callCount(), 1);
+    input.camera.x = 0;
+    render();
+    assert.equal(encode.mock.callCount(), 2);
+});

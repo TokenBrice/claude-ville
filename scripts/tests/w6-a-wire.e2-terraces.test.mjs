@@ -298,7 +298,7 @@ test('static obstacles below a terrace affect only walkers on their elevation', 
     assert.ok(solve() > 0);
 });
 
-test('Frontier resolves a walker crossing the Archive face in either draw order and samples the real spillway',
+test('Frontier resolves a walker crossing the Archive face in either draw order and leaves distant spillways off the Harbor grid',
     { skip: !process.env.CLAUDEVILLE_TEST_FRONTIER_GPU, timeout: 180000 }, async () => {
         const { launchBenchBrowser, openWorld, resolveServer } = await import('../smoke/support/world-bench.mjs');
         const server = await resolveServer();
@@ -308,22 +308,13 @@ test('Frontier resolves a walker crossing the Archive face in either draw order 
             const { page, errors } = await openWorld(browser, { baseUrl: server.baseUrl, scenario: 'readme-showcase',
                 width: 1440, height: 900, query: { renderer: 'webgpu', frontier: 1 } });
             await page.evaluate(() => window.__claudeVilleApp.renderer.gpuWorld.qualityLadder.setOverride(0));
-            await page.waitForFunction(() => window.__claudeVilleApp.renderer.gpuWorld._waterInputs?.boundaryUploaded,
+            await page.waitForFunction(() => window.__claudeVilleApp.renderer.gpuWorld._waterInputs?.boundary?.length,
                 null, { timeout: 60000 });
             const result = await page.evaluate(async () => {
                 const { prepareGpuWorldWebGPU, createGpuWorldRendererWebGPU } = await import('/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js');
                 const { terrainPlaneTexture } = await import('/src/presentation/character-mode/gpu/GpuSceneBuilder.js');
                 const { projectSurface, VILLAGE_SURFACES } = await import('/src/presentation/character-mode/SurfaceProjection.js');
-                const { RIPPLE_GRID_WIDTH } = await import('/src/presentation/character-mode/gpu/wgpu/WaterRippleCompute.js');
-                const water = window.__claudeVilleApp.renderer.gpuWorld._waterInputs;
-                const impacts = water.spillwaySplashes.map(impact => {
-                    const cells = [-8, 0, 8].map(dx => {
-                        const rx = Math.floor((impact.x + dx - water.rippleOrigin[0]) * water.rippleScale);
-                        const ry = Math.floor((impact.y + dx / 2 - water.rippleOrigin[1]) * water.rippleScale);
-                        return water.boundary[4 * (ry * RIPPLE_GRID_WIDTH + rx)];
-                    });
-                    return { x: impact.x, y: impact.y, cells };
-                });
+                const impacts = window.__claudeVilleApp.renderer.gpuWorld._waterInputs.spillwaySplashes;
                 const prepared = await prepareGpuWorldWebGPU();
                 const canvas = document.createElement('canvas');
                 canvas.width = canvas.height = 8;
@@ -404,8 +395,7 @@ test('Frontier resolves a walker crossing the Archive face in either draw order 
                     return { colors, tides, impacts, face: await pixel([face]), walker: await pixel([raisedWalker]), zoomChecks };
                 } finally { w.dispose(); }
             });
-            assert.equal(result.impacts.length, 3);
-            for (const impact of result.impacts) assert.deepEqual(impact.cells, [255, 255, 255], JSON.stringify(impact));
+            assert.deepEqual(result.impacts, [], 'the Archive spillway lies outside the Harbor solver');
             assert.deepEqual(result.tides, [-2, 0, 2]);
             assert.notDeepEqual(result.face, result.walker);
             assert.deepEqual(result.colors, [result.face, result.face, result.walker, result.walker]);
