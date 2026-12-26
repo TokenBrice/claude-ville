@@ -340,3 +340,22 @@ test('a pulled contact on the admission frame gives both readers the same phase'
         conductor.dispose();
     }
 });
+
+test('the beat keeps its subscription and upcoming strikes through a breath', () => {
+    const f = band();
+    const audio = Object.assign(controller(f), { enabled: true, mode: 'bgm' });
+    const beat = audio.getVisualBeat();
+    f.engine.musicClock.clear('townBand');
+    assert.equal(audio.getVisualBeat(), beat);
+    assert.equal(beat.active(), false);
+    assert.equal(f.listeners.size, 1);
+    f.emit(2.5);
+    f.ctx.currentTime = 2.4;
+    f.engine.musicClock.publish({
+        source: 'townBand', originTime: 2.4, beatSec: 0.5, beatsPerBar: 4,
+        until: 10, chords: [{ time: 2.4, rootPc: 0, pcs: [0, 4, 7] }],
+    });
+    assert.equal(audio.getVisualBeat(), beat);
+    assert.equal(beat.stats().hits, 1);
+    audio._setVisualBeat(null);
+});

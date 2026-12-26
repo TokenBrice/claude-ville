@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { AmbientAudioController, autoplayAllowed } from '../../claudeville/src/presentation/shared/AmbientAudioController.js';
 import { SOUND_RECALIBRATED_MESSAGE } from '../../claudeville/src/presentation/shared/SoundSettings.js';
 import { AudioEngine } from '../../claudeville/src/presentation/shared/audio/AudioEngine.js';
+import { SpeakerLease } from '../../claudeville/src/presentation/shared/audio/SpeakerLease.js';
 import { STANDARD_VOLUME_STEP } from '../../claudeville/src/presentation/shared/audio/Loudness.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
@@ -381,7 +382,9 @@ function wakeHarness(events, { enabled = true, gestureSeen = true, owns = true }
 }
 
 async function settle() {
-    await new Promise(resolve => setTimeout(resolve, 10));
+    // Let wake() enqueue its release timer before queuing our own turn.
+    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
 }
 
 test('a hidden-tab summons wakes the cue path, holds past the tail, then suspends', async () => {
@@ -516,3 +519,329 @@ test('a session answered in its terminal rings its next call in the looking voic
         await controller.destroy();
     });
 });
+
+test('armed preview starts once, hush uses the Signals slot on re-enable, and zero unmutes OS bells', async t => {
+    const storage = memoryStorage({ ...CALIBRATED, 'claudeville.sound.enabled': 'true',
+        'claudeville.sound.volumes': '{"signals":3,"bgm":8}' });
+    await withWindow(browserWindow(storage), async () => {
+        const audio = new AmbientAudioController();
+        try {
+            const engine = audio.engine;
+            t.mock.method(engine, 'ensureContext', async () => {
+                engine.context = { currentTime: 0, state: 'running' };
+                return true;
+            });
+            t.mock.method(engine, 'start', () => { engine.started = true; });
+            t.mock.method(engine, 'fadeDirector', () => 0);
+            t.mock.method(audio.cues.kit, 'playAwaken', () => false);
+            t.mock.method(audio.directors.bgm, 'start', function () { this.running = true; });
+            const play = t.mock.method(audio.cues.kit, 'play', () => true);
+            assert.equal(audio.soundView().soundState, 'armed');
+            assert.ok(await audio.playPreviewBell());
+            assert.equal(play.mock.callCount(), 1);
+            assert.equal(audio._bellRings, true);
+            audio.setVolumeStep(0);
+            assert.equal(audio._bellRings, false);
+            audio.setPreset('off');
+            audio.hush(60000);
+            audio.setPreset('townBand', { fromUser: true });
+            await audio._activation;
+            assert.equal(audio._playingMode, 'signals');
+            assert.equal(audio.volumeStep, 3);
+            assert.equal(audio._bellRings, true);
+        } finally {
+            await audio.destroy();
+        }
+    });
+});
+
+test('storage updates sync preset, levels, output, hush and off without echoing a write', async () => {
+    const storage = memoryStorage(CALIBRATED);
+    const browser = Object.assign(new EventTarget(), { localStorage: storage, AudioContext: class {} });
+    await withWindow(browser, async () => {
+        const audio = new AmbientAudioController();
+        const changed = key => browser.dispatchEvent(Object.assign(new Event('storage'), { key }));
+        try {
+            for (const [field, value] of Object.entries({
+                mode: 'bgm', enabled: 'true', volumes: '{"bgm":5,"signals":1}', output: 'headphones',
+                soften: 'on', background: 'signals', hushUntil: Date.now() + 60000,
+            })) storage.setItem('claudeville.sound.' + field, value);
+            changed('claudeville.sound.enabled');
+            assert.equal(audio.preset, 'townBand');
+            assert.equal(audio.background, 'signals');
+            assert.equal(audio.volumeStep, 1);
+            assert.equal(audio.engine.outputMode, 'headphones');
+            assert.ok(audio.engine.softened);
+            assert.equal(audio.hushed, true);
+            storage.setItem('claudeville.sound.hushUntil', 0);
+            changed('claudeville.sound.hushUntil');
+            assert.equal(audio.volumeStep, 5);
+            storage.setItem('claudeville.sound.enabled', 'false');
+            changed('claudeville.sound.enabled');
+            assert.equal(audio.preset, 'off');
+        } finally {
+            await audio.destroy();
+        }
+        storage.setItem('claudeville.sound.enabled', 'true');
+        changed('claudeville.sound.enabled');
+        assert.equal(audio.preset, 'off');
+    });
+});
+
+test('the focused tab takes the speaker, only one hidden page wakes, and a stale lease expires', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+    const storage = memoryStorage();
+    const first = new SpeakerLease(storage);
+    const second = new SpeakerLease(storage);
+    const away = { focused: false, hidden: true };
+    assert.ok(first.sync({ focused: true }));
+    assert.equal(second.sync({ focused: false }), false);
+    assert.ok(second.sync({ focused: true, claim: true }));
+    assert.equal(first.owns(), false);
+    assert.ok(second.sync(away));
+    assert.equal(first.sync(away), false);
+    t.mock.timers.tick(61000);
+    assert.equal(first.sync(away), false);
+    t.mock.timers.tick(30000);
+    assert.ok(first.sync(away));
+    second.release();
+    assert.equal(second.owns(), false);
+    first.release();
+    assert.ok(second.sync(away));
+    assert.ok(new SpeakerLease({ setItem() { throw new Error('blocked'); } }).sync(away));
+});
+
+test('a speaker handoff pauses the old mix, silences duplicate OS alerts and wakes only the owner', async t => {
+    const storage = memoryStorage({ ...CALIBRATED, 'claudeville.sound.enabled': 'true',
+        'claudeville.sound.mode': 'signals' });
+    await withWindow(browserWindow(storage), async () => {
+        const tabs = [new AmbientAudioController(), new AmbientAudioController()];
+        const wakes = [];
+        try {
+            for (const tab of tabs) {
+                const { engine } = tab;
+                t.mock.method(engine, 'ensureContext', async () => {
+                    engine.context = { currentTime: 1, state: 'running' };
+                    return true;
+                });
+                t.mock.method(engine, 'start', () => { engine.started = true; });
+                t.mock.method(engine, 'fadeDirector', () => 1);
+                t.mock.method(engine, 'wake', async () => { wakes.push(tab); return false; });
+                t.mock.method(tab.cues.kit, 'playAwaken', () => false);
+                t.mock.method(tab.cues.kit, 'play', () => true);
+            }
+            const [world, strip] = tabs;
+            world.startFromUser();
+            await world._activation;
+            assert.ok(world.isRunning());
+            strip._syncPresence();
+            assert.ok(strip._otherSpeaker && strip._bellRings);
+            strip.startFromUser();
+            await strip._activation;
+            world._syncPresence();
+            assert.ok(strip.isRunning());
+            assert.equal(world.isRunning(), false);
+            assert.equal(world.directors.signals.paused, true);
+            for (const tab of tabs) {
+                tab.background = 'signals';
+                tab._windowBlurred = true;
+                tab._syncPresence();
+                tab._handleHiddenSummons({ agentId: 'one' });
+            }
+            await settle();
+            assert.deepEqual(wakes, [strip]);
+        } finally {
+            for (const tab of tabs) await tab.destroy();
+        }
+    });
+});
+
+test('blocked storage and location getters still allow sound to boot with defaults', async () => {
+    const browser = browserWindow();
+    const blocked = { get() { throw new Error('blocked'); } };
+    Object.defineProperties(browser, { localStorage: blocked, location: blocked });
+    await withWindow(browser, async () => {
+        const audio = new AmbientAudioController();
+        try {
+            assert.equal(audio.preset, 'off');
+            assert.equal(audio.volumeStep, STANDARD_VOLUME_STEP);
+            assert.ok(audio._speaker.sync({ focused: true }));
+        } finally {
+            await audio.destroy();
+        }
+    });
+});
+
+test('simulated and Retold windows never claim the live lease or mute a live bell', async t => {
+    const storage = memoryStorage({ ...CALIBRATED, 'claudeville.sound.enabled': 'true',
+        'claudeville.sound.mode': 'signals' });
+    const browser = browserWindow(storage);
+    await withWindow(browser, async () => {
+        const live = new AmbientAudioController();
+        const key = 'claudeville.sound.speaker';
+        try {
+            t.mock.method(live.engine, 'ensureContext', async () => {
+                live.engine.context = { state: 'running', currentTime: 1 };
+                return true;
+            });
+            t.mock.method(live.engine, 'start', () => { live.engine.started = true; });
+            t.mock.method(live.engine, 'fadeDirector', () => 1);
+            t.mock.method(live.cues.kit, 'playAwaken', () => false);
+            live.startFromUser();
+            await live._activation;
+            const lease = storage.getItem(key);
+            assert.ok(lease);
+            for (const [search, options] of [['?sim=1'], ['?retold=2026-12-25'], ['', { simulation: true }]]) {
+                browser.location = { search };
+                const sim = new AmbientAudioController(options);
+                try {
+                    sim._gestureSeen = true;
+                    sim._syncPresence(true);
+                    const sync = t.mock.method(sim, '_syncPresence');
+                    sim._onStorage({ key });
+                    assert.equal(sync.mock.callCount(), 0);
+                    sim._onStorage({ key: key + '.simulation' });
+                    assert.equal(sync.mock.callCount(), 1);
+                    assert.ok(storage.getItem(key + '.simulation'));
+                    live._onStorage({ key: key + '.simulation' });
+                    live._signalTick();
+                    assert.equal(storage.getItem(key), lease);
+                    assert.ok(live.isRunning() && live._signalsAudible() && live._bellRings);
+                } finally {
+                    await sim.destroy();
+                }
+                assert.equal(storage.getItem(key + '.simulation'), '');
+                assert.equal(storage.getItem(key), lease);
+            }
+        } finally {
+            await live.destroy();
+        }
+    });
+});
+
+test('a hush that starts and expires while paused returns muted Town band bells to the OS', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+    const storage = memoryStorage({ ...CALIBRATED, 'claudeville.sound.enabled': 'true',
+        'claudeville.sound.volumes': '{"signals":8,"bgm":0}' });
+    await withWindow(browserWindow(storage), async () => {
+        const audio = new AmbientAudioController();
+        try {
+            audio._gestureSeen = true;
+            audio._playingMode = 'bgm';
+            audio.directors.bgm.running = true;
+            audio._windowBlurred = true;
+            audio.setBackground('signals');
+            assert.ok(audio.directors.bgm.paused);
+            audio.hush(1000);
+            assert.ok(audio._bellRings && audio.directors.signals._cuesEnabled);
+            t.mock.timers.tick(1001);
+            audio._signalTick();
+            assert.equal(audio.volumeStep, 0);
+            assert.equal(audio.directors.signals._cuesEnabled, false);
+            assert.equal(audio._bellRings, false);
+        } finally {
+            await audio.destroy();
+        }
+    });
+});
+
+test('visible non-speakers keep event captions, including after returning without the lease', async t => {
+    const storage = memoryStorage({ ...CALIBRATED, 'claudeville.sound.enabled': 'true' });
+    await withWindow(browserWindow(storage), async () => {
+        const owner = new SpeakerLease(storage);
+        owner.sync({ focused: true });
+        const audio = new AmbientAudioController();
+        try {
+            const play = t.mock.method(audio.cues.kit, 'play', () => true);
+            const arrival = () => eventBus.emit('village:scene', { kind: 'arrival', agentId: 'ada' });
+            assert.ok(audio._otherSpeaker);
+            arrival();
+            audio._onPageHide();
+            arrival();
+            audio._onPageShow();
+            arrival();
+            assert.deepEqual(play.mock.calls.map(({ arguments: [kind, cue] }) => [kind, cue.announceOnly]),
+                [['arrival', true], ['arrival', true]]);
+        } finally {
+            await audio.destroy();
+        }
+    });
+});
+
+for (const change of ['none', 'lease lost', 'muted']) {
+    test('handoff defers summons until resume, then rechecks sound and lease: ' + change, async t => {
+        const storage = memoryStorage({ ...CALIBRATED, 'claudeville.sound.enabled': 'true',
+            'claudeville.sound.mode': 'signals' });
+        await withWindow(browserWindow(storage), async () => {
+            const owner = new SpeakerLease(storage);
+            owner.sync({ focused: true });
+            const audio = new AmbientAudioController();
+            try {
+                const { engine } = audio;
+                const ready = Promise.withResolvers();
+                t.mock.method(engine, 'ensureContext', () => ready.promise);
+                t.mock.method(engine, 'start', () => { engine.started = true; });
+                t.mock.method(engine, 'fadeDirector', () => 0);
+                t.mock.method(audio.cues.kit, 'playAwaken', () => false);
+                const accepted = t.mock.method(audio.cues.kit, '_playAccepted', () => true);
+                audio.startFromUser();
+                eventBus.emit('attention:raised', { agentId: 'ada' });
+                assert.equal(accepted.mock.callCount(), 0, 'no silent entry during resume');
+                if (change === 'lease lost') owner.sync({ focused: true, claim: true });
+                if (change === 'muted') audio.setVolumeStep(0);
+                engine.context = { currentTime: 1, state: 'running' };
+                ready.resolve(true);
+                await audio._activation;
+                assert.equal(accepted.mock.callCount(), 1);
+                const [cue] = accepted.mock.calls[0].arguments;
+                assert.equal(cue.kind, 'summons');
+                assert.equal(Boolean(cue.announceOnly), change !== 'none');
+                if (change === 'none') assert.ok(engine.started);
+            } finally {
+                await audio.destroy();
+            }
+        });
+    });
+}
+
+for (const newer of ['none', 'activation', 'wake']) {
+    test('late hidden resume after lease loss respects newer playback: ' + newer, async t => {
+        const storage = memoryStorage({ ...CALIBRATED, 'claudeville.sound.enabled': 'true' });
+        await withWindow(browserWindow(storage), async () => {
+            const audio = new AmbientAudioController();
+            const owner = new SpeakerLease(storage);
+            try {
+                audio._gestureSeen = true;
+                audio._windowBlurred = true;
+                audio.setBackground('signals');
+                const { engine } = audio;
+                const suspend = t.mock.method(engine, 'suspend', async () => {});
+                const play = t.mock.method(audio.cues.kit, 'play', () => true);
+                const first = Promise.withResolvers();
+                const next = Promise.withResolvers();
+                const ensure = t.mock.method(engine, 'ensureContext', () => next.promise);
+                ensure.mock.mockImplementationOnce(() => first.promise);
+                audio._handleHiddenSummons({ agentId: 'ada' });
+                owner.sync({ focused: true, claim: true });
+                audio._syncPresence();
+                assert.ok(audio._otherSpeaker);
+                const before = suspend.mock.callCount();
+                if (newer === 'activation') audio._handleWindowFocus();
+                if (newer === 'wake') {
+                    owner.release();
+                    audio._syncPresence();
+                    audio._handleHiddenSummons({ agentId: 'bea' });
+                }
+                assert.equal(ensure.mock.callCount(), newer === 'none' ? 1 : 2);
+                first.resolve(true);
+                await settle();
+                assert.equal(suspend.mock.callCount() - before, newer === 'none' ? 1 : 0);
+                if (newer === 'none') assert.equal(play.mock.calls.at(-1).arguments[1].announceOnly, true);
+                next.resolve(false);
+                await settle();
+            } finally {
+                await audio.destroy();
+            }
+        });
+    });
+}

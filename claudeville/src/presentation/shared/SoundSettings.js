@@ -13,7 +13,9 @@
 import { storageGet, storageSet } from './SafeStorage.js';
 import { STANDARD_VOLUME_STEP } from './audio/Loudness.js';
 
-const defaultStorage = () => globalThis.window?.localStorage;
+export function defaultStorage() {
+    try { return globalThis.window?.localStorage ?? null; } catch { return null; }
+}
 
 export const SOUND_ENABLED_KEY = 'claudeville.sound.enabled';
 // The single volume step of profiles before 7.8: read once, to seed every

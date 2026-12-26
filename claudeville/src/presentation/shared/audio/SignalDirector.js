@@ -88,6 +88,7 @@ function spatialFields(payload) {
 export class SignalDirector extends SignalRoute {
     constructor(options) {
         super(options);
+        this._deferUrgent = options?.deferUrgent;
         this.running = false;
         this.paused = false;
         this._interval = null;
@@ -203,6 +204,12 @@ export class SignalDirector extends SignalRoute {
 
     setHiddenSummonsHandler(handler) {
         this._hiddenSummonsHandler = typeof handler === 'function' ? handler : null;
+    }
+
+    cue(kind, extra = {}) {
+        if (this._cuesEnabled && !extra.announceOnly && URGENT_SOUNDING.has(kind)
+            && this._deferUrgent?.(kind, extra)) return true;
+        return super.cue(kind, extra);
     }
 
     /**
@@ -331,10 +338,6 @@ export class SignalDirector extends SignalRoute {
     // the band's ducks and its bed window.
     _presetDetails() {
         return this._signalRouting ? {} : { preset: 'townBand', bed: 'music' };
-    }
-
-    _expectsOutcomeScore() {
-        return this.cueKit && super._expectsOutcomeScore();
     }
 
     // An already-admitted batch still closes after a preset switch.

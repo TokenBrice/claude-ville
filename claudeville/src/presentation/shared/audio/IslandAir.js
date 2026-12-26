@@ -235,6 +235,7 @@ export class IslandAir {
         this._applyMix(ctx.currentTime, 0);
         this._applyColour(ctx.currentTime, 0);
 
+        this.bank.setAirSampleRate?.(ctx.sampleRate);
         this.ready = Promise.all(['day', 'night'].map(mood => this._bake(mood)))
             .then(results => results.every(Boolean));
     }

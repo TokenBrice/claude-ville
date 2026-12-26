@@ -16,6 +16,7 @@
 // and quiet hours and the popover's line; nothing here runs per frame.
 
 import { createVisualBeat } from './audio/VisualBeat.js';
+import { SpeakerLease } from './audio/SpeakerLease.js';
 import { AudioEngine } from './audio/AudioEngine.js';
 import { SignalDirector } from './audio/SignalDirector.js';
 import { BgmDirector } from './audio/BgmDirector.js';
@@ -36,8 +37,10 @@ import {
     HUSH_DURATION_MS,
     SOUND_BACKGROUNDS,
     SOUND_PRESETS,
+    SOUND_SETTING_DEFAULTS,
     SOUND_PRESET_LABELS,
     SOUND_RECALIBRATED_MESSAGE,
+    defaultStorage,
     hushActive,
     inQuietHours,
     isTownBandMode,
@@ -139,6 +142,15 @@ function phaseFamily(phase) {
     return phase === 'night' ? 'night' : 'day';
 }
 
+function simulationPage() {
+    try {
+        const params = new URLSearchParams(globalThis.window?.location?.search);
+        return params.get('sim') === '1' || params.has('retold');
+    } catch {
+        return false;
+    }
+}
+
 // The popover's line for what the band plays (7.3, C6): the piece's title
 // and its two players by their display names — one name when the lead and
 // the counter read alike (the same instrument),
@@ -168,12 +180,15 @@ export class AmbientAudioController {
     // the sound control itself (the chip or its popover), which decides on
     // its own; `reducedMotion()` is the effective Reduce motion, which
     // *Soften sudden sounds* follows on `auto`.
-    constructor({ world, ownsGesture, reducedMotion, onVisualBeatChange } = {}) {
+    constructor({ world, ownsGesture, reducedMotion, onVisualBeatChange, simulation = simulationPage() } = {}) {
         this.world = world || null;
         this._ownsGesture = typeof ownsGesture === 'function' ? ownsGesture : null;
         this._reducedMotion = typeof reducedMotion === 'function' ? reducedMotion : null;
         this.available = this._hasAudioSupport();
         this.enabled = readStoredSoundEnabled();
+        this._speaker = new SpeakerLease(defaultStorage(), { simulation });
+        this._otherSpeaker = false;
+        this._pageAway = false;
         // D5 (1.2): a profile from before the calibrated master is reset once
         // to the standard level; the caption follows once the route exists.
         // Then each preset's volume slot is seeded once from the old step.
@@ -243,8 +258,15 @@ export class AmbientAudioController {
         const governor = new CueGovernor();
         this.cues = { kit: new CueKit(this.engine, governor), governor };
         this.directors = {
-            signals: new SignalDirector({ engine: this.engine, world: this.world, cues: this.cues }),
-            bgm: new BgmDirector({ engine: this.engine, world: this.world, cues: this.cues }),
+            signals: new SignalDirector({
+                engine: this.engine, world: this.world, cues: this.cues,
+                deferUrgent: (kind, details) => this._deferUrgent(kind, details),
+            }),
+            bgm: new BgmDirector({
+                engine: this.engine, world: this.world, cues: this.cues,
+                linkOk: () => !this.directors.signals.linkLost,
+                ownsSignals: () => isTownBandMode(this._playingMode) && !this._otherSpeaker,
+            }),
         };
         this.directors.signals.setHiddenSummonsHandler((payload) => {
             this._handleHiddenSummons(payload);
@@ -267,13 +289,27 @@ export class AmbientAudioController {
         eventBus.on(EVENTS.AGENT_ADDED, this._onAgentObserved);
         eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentObserved);
         eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
+        this._syncSpeaker();
         this._inactive = this._pageInactive();
-        this.directors.signals.setHidden(this._inactive);
+        this.directors.signals.setHidden(this._signalsHidden());
         this.directors.bgm.setCuesEnabled(this.mode === 'bgm');
         this._syncSignalRouting();
 
         this._onUnlockGesture = (event) => this._handleUnlockGesture(event);
-        this._onVisibility = () => this._syncPresence();
+        this._onVisibility = () => this._syncPresence(!document.hidden);
+        this._onStorage = ({ key }) => {
+            if (key === this._speaker.key) this._syncPresence();
+            else if (key == null || Object.hasOwn(SOUND_SETTING_DEFAULTS, key)) this._readSoundSettings();
+        };
+        this._onPageHide = () => {
+            this._pageAway = true;
+            this._syncPresence();
+        };
+        this._onPageShow = () => {
+            if (!this._pageAway) return;
+            this._pageAway = false;
+            this._readSoundSettings();
+        };
         this._onWindowBlur = () => this._handleWindowBlur();
         this._onWindowFocus = () => this._handleWindowFocus();
         if (typeof document !== 'undefined') {
@@ -282,6 +318,9 @@ export class AmbientAudioController {
         if (typeof window !== 'undefined') {
             window.addEventListener('blur', this._onWindowBlur);
             window.addEventListener('focus', this._onWindowFocus);
+            window.addEventListener('storage', this._onStorage);
+            window.addEventListener('pagehide', this._onPageHide);
+            window.addEventListener('pageshow', this._onPageShow);
         }
         this._onPresenceInput = () => { this._lastInputAt = Date.now(); };
         if (typeof document !== 'undefined') {
@@ -360,6 +399,7 @@ export class AmbientAudioController {
     toggleFromUser() {
         if (!this.available || this._destroyed) return this.preset;
         this._gestureSeen = true;
+        this._syncSpeaker(true);
         if (this.enabled && !this.isRunning() && !this._pageInactive()) {
             this._startActivation();
             return this.preset;
@@ -373,6 +413,7 @@ export class AmbientAudioController {
     startFromUser() {
         if (!this.available || this._destroyed) return this.preset;
         this._gestureSeen = true;
+        this._syncSpeaker(true);
         if (this.enabled && !this.isRunning() && !this._activation && !this._pageInactive()) {
             this._startActivation();
         }
@@ -391,6 +432,7 @@ export class AmbientAudioController {
             if (this.enabled) {
                 this.enabled = false;
                 writeStoredSoundEnabled(false);
+                this._syncSpeaker();
                 this._enablePending = false;
                 this.cues.kit.armFamilyLine(null);
                 this._removeUnlockListeners();
@@ -408,13 +450,16 @@ export class AmbientAudioController {
         if (!this.enabled) {
             this.enabled = true;
             writeStoredSoundEnabled(true);
+            this._applyVolume();
             // 7.4: the first real urgent cue after this enable names its family.
             this._enablePending = true;
             this._armUnlockListeners();
+            if (fromUser) this._syncSpeaker(true);
             this._startActivation();
         } else if (this.isRunning()) {
             this._applyEffectiveMode();
         } else if (fromUser) {
+            this._syncSpeaker(true);
             this._startActivation();
         }
         this._emitBellState();
@@ -463,7 +508,7 @@ export class AmbientAudioController {
     getVisualBeat() {
         const band = this.directors.bgm;
         if (!this._visualBeatEnabled() || this.engine.context?.state !== 'running'
-            || !band.player || !this.engine.musicClock.playing(this.engine.now())) {
+            || !band.player) {
             this._setVisualBeat(null);
         } else if (!this._visualBeat) {
             this._setVisualBeat(createVisualBeat({
@@ -471,7 +516,9 @@ export class AmbientAudioController {
                 isEnabled: () => this._visualBeatEnabled(),
             }));
         }
-        return this._visualBeat?.active() ? this._visualBeat : null;
+        // A renderer attached during a breath still needs this observer
+        // when the next tune starts. Its active() follows the clock.
+        return this._visualBeat ?? null;
     }
 
     // Master volume as a whole step 0–10 (1.2) for the preset now heard
@@ -481,6 +528,8 @@ export class AmbientAudioController {
         if (this._destroyed) return this.volumeStep;
         this.volumeStep = writePresetVolumeStep(this._effectiveMode(), soundStep(step, this.volumeStep));
         this.engine.setVolumeStep(this.volumeStep);
+        this._syncSignalRouting();
+        this._emitBellState();
         this._publishView();
         return this.volumeStep;
     }
@@ -565,8 +614,9 @@ export class AmbientAudioController {
      */
     async testCall(kind = 'summons') {
         if (this._destroyed || !TEST_CALL_KINDS.has(kind)) return false;
+        if (this.enabled && !this.isRunning() && !this._activation) this.startFromUser();
         if (this._activation) await this._activation;
-        if (this._destroyed || !this.engine.started || this.engine.context?.state !== 'running') return false;
+        if (this._destroyed || !this.enabled || this._otherSpeaker || !this.engine.started || this.engine.context?.state !== 'running') return false;
         return this.cues.kit.play(kind, { test: true, phase: this.directors.signals.currentPhase() });
     }
 
@@ -595,9 +645,13 @@ export class AmbientAudioController {
         return this.mode;
     }
 
-    _signalsAudible() {
+    _bellsEnabled() {
         const effective = this._effectiveMode();
-        return Boolean(this.enabled && effective !== null && effective !== 'bgmOnly');
+        return Boolean(this.enabled && this.volumeStep !== 0 && effective !== null && effective !== 'bgmOnly');
+    }
+
+    _signalsAudible() {
+        return this._bellsEnabled() && !this._otherSpeaker && !this._pageAway;
     }
 
     get director() {
@@ -620,13 +674,19 @@ export class AmbientAudioController {
         const next = this._effectiveMode();
         const previous = this._playingMode;
         const wasSilenced = this._silenced;
-        if (!wasSilenced && previous === null) return;
-        if (next === previous && !wasSilenced) return;
-        if (next === null && wasSilenced) return;
+        // A paused band keeps its playing mode through a whole hush, but
+        // returning to its volume slot can still change who rings the bell.
+        if (next === previous || (!wasSilenced && previous === null)) {
+            this._syncSignalRouting();
+            this._emitBellState();
+            return;
+        }
         const prevDir = directorFor(previous);
         const active = this.enabled && !this._pageInactive() && this.engine.context?.state === 'running'
             && (wasSilenced || (prevDir !== null && this.directors[prevDir].running === true && !this.directors[prevDir].paused));
         if (!active) {
+            this._syncSignalRouting();
+            this._emitBellState();
             // Paused or stopping: the next start builds `next` from scratch.
             if (!this._paused) {
                 this._playingMode = null;
@@ -762,6 +822,7 @@ export class AmbientAudioController {
     _startActivation() {
         const activation = this._activate().finally(() => {
             if (this._activation === activation) this._activation = null;
+            this._syncSignalRouting();
             this._emitBellState();
             this._publishView();
         });
@@ -770,16 +831,20 @@ export class AmbientAudioController {
     }
 
     async _activate() {
+        this._syncSpeaker();
         if (!this.enabled || !this.available || this._destroyed || this._pageInactive()) return;
         if (this._suspendTimer) {
             clearTimeout(this._suspendTimer);
             this._suspendTimer = null;
         }
+        this._inactive = false;
+        this._applyVolume();
         // A pending hidden-tab wake no longer owns the release.
         this._wakeToken++;
         this._wakeHoldUntil = 0;
         this.directors.signals.setHidden(false);
-        this.directors.signals.setSignalRouting(!isTownBandMode(this._effectiveMode()));
+        // Keep the boot route until the band has actually resumed.
+        this._syncSignalRouting();
         const activationGeneration = ++this._activationGeneration;
         const visibilityGeneration = this._visibilityGeneration;
         let ready = false;
@@ -792,10 +857,11 @@ export class AmbientAudioController {
             !this.enabled
             || this._destroyed
             || this._pageInactive()
+            || !this._speaker.owns()
             || activationGeneration !== this._activationGeneration
             || visibilityGeneration !== this._visibilityGeneration
         ) {
-            if (this._pageInactive()) await this.engine.suspend();
+            await this._suspendIfIdle();
             return;
         }
 
@@ -860,6 +926,8 @@ export class AmbientAudioController {
 
     _deactivate({ forceSuspend = false, visibilityGeneration = this._visibilityGeneration } = {}) {
         this._activationGeneration++;
+        this._wakeToken++;
+        this._wakeHoldUntil = 0;
         this._paused = null;
         this._stopDirectors();
         // Pending routine cues describe a moment the listener has left.
@@ -886,27 +954,88 @@ export class AmbientAudioController {
         if (event?.target && this._ownsGesture?.(event.target)) return;
 
         this._gestureSeen = true;
+        this._syncSpeaker(true);
         this._startActivation();
+    }
+
+    // Storage events are notifications. Read the complete current settings
+    // together so rapid preset/volume changes cannot replay an older value.
+    _readSoundSettings() {
+        if (this._destroyed) return;
+        const enabled = this.enabled;
+        this.enabled = readStoredSoundEnabled();
+        this.mode = readStoredSoundMode();
+        this.background = readSoundBackground();
+        this.output = readSoundOutput();
+        this.soften = readSoundSoften();
+        this.hushedUntil = readHushUntil();
+        this.quietHours = readQuietHours();
+        this._quietActive = this._quietHoursNow();
+        this.engine.setCueTrim(this._quietActive ? QUIET_HOURS_CUE_DB : 0);
+        this.engine.setOutput(this.output);
+        this._applySoften();
+        this._applyVolume();
+        if (enabled !== this.enabled) {
+            this._enablePending = this.enabled;
+            if (this.enabled) this._armUnlockListeners();
+            else {
+                this.cues.kit.armFamilyLine(null);
+                this._removeUnlockListeners();
+                this._deactivate();
+            }
+        }
+        this._syncPresence();
+        if (this.enabled && !enabled && this.mayStart && !this._pageInactive() && !this._activation) this._startActivation();
+        if (this.enabled) this._applyEffectiveMode();
+        this._syncSignalRouting();
+        this._emitBellState();
+        this._publishView();
+    }
+
+    _syncSpeaker(claim = false) {
+        if (!this._speaker) return;
+        const wasOther = this._otherSpeaker;
+        if (!this.enabled || !this.available || this._pageAway || !this.mayStart) {
+            this._speaker.release();
+            this._otherSpeaker = this.enabled && !this._pageAway && !this._speaker.owns();
+        } else {
+            const hidden = Boolean(globalThis.document?.hidden);
+            const focused = !hidden && !this._windowBlurred && (globalThis.document?.hasFocus?.() ?? true);
+            this._otherSpeaker = !this._speaker.sync({ focused, hidden, claim });
+        }
+        if (wasOther === this._otherSpeaker) return;
+        if (this._otherSpeaker) {
+            // The cue bus bypasses the paused director gains. Close it too,
+            // including a wake that was still waiting for context.resume().
+            this._wakeToken++;
+            this._wakeHoldUntil = 0;
+            this.engine.stop();
+            if (this._inactive) void this.engine.suspend();
+        }
+        this._syncSignalRouting();
+        this._emitBellState();
     }
 
     // One presence transition for tab visibility, window focus and the
     // background setting. Hidden (or blurred with "Signals only") pauses
     // playing sound in place and routes urgent cues through the wake;
     // returning resumes it. Blurred with "Keep playing" is the quiet mix.
-    _syncPresence() {
+    _syncPresence(claim = false) {
         if (this._destroyed) return;
+        this._syncSpeaker(claim);
         this._syncQuietMix();
+        // Visibility can change while another tab keeps the lease.
+        const hidden = this._signalsHidden();
+        if (hidden !== this.directors.signals.hidden) this.directors.signals.setHidden(hidden);
         const inactive = this._pageInactive();
         if (inactive === this._inactive) return;
         this._inactive = inactive;
         const visibilityGeneration = ++this._visibilityGeneration;
         if (inactive) {
-            this.directors.signals.setHidden(true);
             if (DIRECTOR_IDS.some((id) => this.directors[id].running)) this._pause(visibilityGeneration);
             else this._deactivate({ forceSuspend: true, visibilityGeneration });
             return;
         }
-        this.directors.signals.setHidden(false);
         if (this.enabled && this.mayStart) this._startActivation();
         else this.directors.signals.setSignalRouting(true);
         this._publishView();
@@ -953,22 +1082,53 @@ export class AmbientAudioController {
     }
 
     _handleWindowFocus() {
-        if (this._destroyed || !this._windowBlurred) return;
+        if (this._destroyed) return;
         this._windowBlurred = false;
-        this._syncPresence();
+        this._syncPresence(true);
+    }
+
+    _signalsHidden() {
+        // Only the speaker needs a wake path on blur. A visible listener
+        // in another window still receives event captions.
+        return this._pageAway || Boolean(globalThis.document?.hidden)
+            || (!this._otherSpeaker && this._windowBlurred && this.background === 'signals');
     }
 
     _pageInactive() {
-        return (typeof document !== 'undefined' && document.hidden)
-            || (this._windowBlurred && this.background === 'signals');
+        return this._otherSpeaker || this._signalsHidden();
     }
 
     _syncSignalRouting() {
         const hidden = this._pageInactive();
         const bgmOwnsSignals = this.enabled && !hidden
-            && directorFor(this._playingMode) === 'bgm' && this.directors.bgm.running;
+            && directorFor(this._playingMode) === 'bgm' && this.directors.bgm.running && !this.directors.bgm.paused;
         this.directors.signals.setSignalRouting(!bgmOwnsSignals);
         this.directors.signals.setCuesEnabled(this._signalsAudible());
+    }
+
+    // While a foreground speaker is resuming, submitting to the governor
+    // would spend the entry cooldown on a silent score. Recheck the lease
+    // even if the other window's storage event has not arrived yet.
+    _deferUrgent(kind, details) {
+        if (!this._activation || this._pageInactive()) return false;
+        void this._activation.then(() => {
+            if (this._destroyed) return;
+            if (this._pageInactive()) {
+                this._handleHiddenSummons({ ...details, audioCueKind: kind });
+                return;
+            }
+            // A second handoff may have started while the first was pending.
+            if (this._deferUrgent(kind, details)) return;
+            const audible = this._signalsAudible() && this._speaker.owns() && this.engine.running && this.engine.started;
+            this.directors.signals.cue(kind, audible ? details : { ...details, announceOnly: true });
+        });
+        return true;
+    }
+
+    async _suspendIfIdle() {
+        if (this._pageInactive() && !this._hiddenSummonsPending.size && !this._wakeHoldUntil) {
+            await this.engine.suspend();
+        }
     }
 
     // An urgent cue while sound is away: wake the cue path at full level
@@ -984,7 +1144,7 @@ export class AmbientAudioController {
 
         const generation = this._visibilityGeneration;
         const finish = () => this._hiddenSummonsPending.delete(pendingKey);
-        if (!this._signalsAudible() || !this.available || !this.mayStart) {
+        if (!this._signalsAudible() || !this.available || !this.mayStart || this._speaker?.owns() === false) {
             this._playHiddenUrgent({ ...payload, announceOnly: true });
             finish();
             return;
@@ -1010,9 +1170,15 @@ export class AmbientAudioController {
             // If the user returned while resume was in flight, the cue still
             // plays through whichever path now owns the audio, for its caption.
             const kind = this._urgentKind(payload);
-            this._playHiddenUrgent(payload);
+            const audible = this._signalsAudible() && this._speaker?.owns() !== false;
+            this._playHiddenUrgent(audible ? payload : { ...payload, announceOnly: true });
             finish();
-            if (!woke || generation !== this._visibilityGeneration) return;
+            if (!woke || !audible || generation !== this._visibilityGeneration) {
+                // stop() can invalidate the wake while resume() is pending.
+                // Its late completion can leave a non-speaker running.
+                await this._suspendIfIdle();
+                return;
+            }
 
             this._wakeCount++;
             this._wakeHoldUntil = Math.max(this._wakeHoldUntil, this._urgentReleaseTime(kind, agentId));
@@ -1164,11 +1330,10 @@ export class AmbientAudioController {
         }
     }
 
-    // Whether the page itself rings urgent signal bells (including via a hidden-tab
-    // wake once activated); OS desktop alerts go silent only when it will, so alerts
-    // stay unmuted in Off and Town band only (3.A) without double-sounding while hidden.
+    // OS alerts in every tab stay quiet when the elected speaker carries
+    // the bell. Muting the effective preset hands sound back to the OS.
     _emitBellState() {
-        const rings = Boolean(this.available && this._signalsAudible() && this.mayStart);
+        const rings = Boolean(this.available && this._bellsEnabled() && (this._otherSpeaker || this.mayStart));
         if (rings === this._bellRings) return;
         this._bellRings = rings;
         eventBus.emit(EVENTS.AUDIO_BELL_STATE, { rings });
@@ -1214,8 +1379,11 @@ export class AmbientAudioController {
     // is re-read and emitted only when it changed.
     _signalTick() {
         if (this._destroyed) return;
+        if (this.enabled) this._syncPresence();
         if (this.hushedUntil && !hushActive(this.hushedUntil, Date.now())) {
-            this.hushedUntil = writeHushUntil(0);
+            // Another tab may already have renewed this hush.
+            const stored = readHushUntil();
+            this.hushedUntil = hushActive(stored, Date.now()) ? stored : 0;
             this._applyEffectiveMode();
         }
         this._syncQuietHours();
@@ -1241,7 +1409,8 @@ export class AmbientAudioController {
         if (state === 'off') return '';
         if (state === 'armed') return 'Waiting for a click — browsers start sound on your first click';
         if (state === 'away') {
-            return this.mode === 'bgmOnly'
+            if (this._otherSpeaker) return 'Sound is playing in another tab';
+            return this.mode === 'bgmOnly' || this.volumeStep === 0
                 ? 'Paused while you\'re away'
                 : 'Paused while you\'re away · signals still ring';
         }
@@ -1251,7 +1420,7 @@ export class AmbientAudioController {
             return ends ? `Quiet hours until ${clockHour(ends)}` : (this.mode === 'bgmOnly' ? 'Music paused' : 'Listening for agents that need you');
         }
         const mode = this._playingMode ?? this._effectiveMode();
-        if (isTownBandMode(mode)) return nowPlayingLine(this.directors.bgm.player?.nowPlaying ?? null);
+        if (isTownBandMode(mode)) return nowPlayingLine(this.directors.bgm.nowPlaying ?? this.directors.bgm.player?.nowPlaying);
         return 'Listening for agents that need you';
     }
 
@@ -1425,6 +1594,10 @@ export class AmbientAudioController {
         if (typeof window !== 'undefined') {
             window.removeEventListener('blur', this._onWindowBlur);
             window.removeEventListener('focus', this._onWindowFocus);
+            window.removeEventListener('storage', this._onStorage);
+            window.removeEventListener('pagehide', this._onPageHide);
+            window.removeEventListener('pageshow', this._onPageShow);
+            this._speaker.release();
         }
 
         if (typeof window !== 'undefined' && window.__claudevilleAudio === this._debugHelper) {

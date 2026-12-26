@@ -11,10 +11,8 @@
 //
 // NoisePool: long, co-prime, stereo noise buffers that every noise lane
 // reads from its own seeded offset. Each colour is stored at the rate its
-// consumers need (white 32 kHz, brown 8 kHz), which is what lets both loop
-// periods exceed the 20 s the repetition check looks at inside the 8 MiB
-// budget. The pool is built in idle slices after unlock and finished
-// synchronously if a lane asks first.
+// consumers need. Only white is in use, so it alone is prebuilt at unlock.
+// Other colours remain available on demand.
 
 import { MEMORY_BUDGET } from './Loudness.js';
 
@@ -162,6 +160,14 @@ export class SampleBank {
         return buffer;
     }
 
+    // Convolver buffers must match the context rate. Scale the IR share
+    // alone, keeping the overall cap and any caller-supplied budget.
+    setAirSampleRate(rate) {
+        if (this.ledger.budget === MEMORY_BUDGET && rate > 48000) {
+            this.ledger.budget = { ...MEMORY_BUDGET, air: Math.ceil(MEMORY_BUDGET.air * rate / 48000) };
+        }
+    }
+
     // Queue a bake. Resolves true once `key` is resident, false when it
     // cannot fit, fails or the bank is destroyed. Never awaited by sound.
     bake(key, { client, seconds, channels = 1, sampleRate = 48000, render, finish = null, pinned = false } = {}) {
@@ -272,33 +278,33 @@ export class SampleBank {
 
     // One job per slice: plan the budget, build the offline graph, start the
     // render; the result is stored when the render resolves.
-    _pump() {
+    async _pump() {
         if (this._destroyed || this._rendering) return;
         const job = this._queue.shift();
         if (!job) return;
         job.startedAt = this._now();
-        let rendering = null;
-        this.timed(() => {
-            if (!this.ledger.plan(job.client, bufferBytes(job.length, job.channels), job.key)) return;
-            const offline = this._createOffline(job.channels, job.length, job.sampleRate);
-            job.render(offline);
-            rendering = offline.startRendering();
-        });
-        if (!rendering) {
-            this._finishJob(job, false);
-            return;
-        }
         this._rendering = true;
-        Promise.resolve(rendering).then((buffer) => {
-            if (this._destroyed) return false;
-            return this.timed(() => {
+        let ok = false;
+        try {
+            const rendering = this.timed(() => {
+                if (!this.ledger.plan(job.client, bufferBytes(job.length, job.channels), job.key)) return null;
+                const offline = this._createOffline(job.channels, job.length, job.sampleRate);
+                job.render(offline);
+                return offline.startRendering();
+            });
+            if (!rendering) return;
+            const buffer = await rendering;
+            if (this._destroyed) return;
+            ok = this.timed(() => {
                 if (job.finish) job.finish(buffer);
                 return this._store(job.key, job.client, buffer, job.pinned);
             });
-        }, () => false).then((ok) => {
+        } catch {
+            // A failed graph, render or postprocess costs only this take.
+        } finally {
             this._rendering = false;
             this._finishJob(job, ok);
-        });
+        }
     }
 
     _finishJob(job, ok) {
@@ -558,10 +564,10 @@ export class NoisePool {
         this._destroyed = false;
     }
 
-    // Build every pool buffer in idle slices (from unlock on).
+    // The band and cues use white. Keep the unused brown pool unallocated.
     prebuild() {
         if (this._destroyed || this._cancel) return;
-        const keys = Object.entries(NOISE_POOL).flatMap(([color, spec]) => spec.frames.map((_, i) => `${color}:${i}`));
+        const keys = NOISE_POOL.white.frames.map((_, i) => `white:${i}`);
         const next = () => {
             this._cancel = null;
             const key = keys.find(k => !this._buffers.has(k));

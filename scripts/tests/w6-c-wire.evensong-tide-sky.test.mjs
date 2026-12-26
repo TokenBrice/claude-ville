@@ -33,6 +33,7 @@ import {
     solsticeAlignmentAt,
     solsticeAlignmentDay,
 } from '../../claudeville/src/config/villageCalendar.js';
+import { AmbientAudioController } from '../../claudeville/src/presentation/shared/AmbientAudioController.js';
 import { BgmDirector } from '../../claudeville/src/presentation/shared/audio/BgmDirector.js';
 import { MusicClock } from '../../claudeville/src/presentation/shared/audio/MusicClock.js';
 import { setRngSeed } from '../../claudeville/src/presentation/shared/audio/Rng.js';
@@ -365,6 +366,62 @@ test('Evensong waits for the soft 21:00 chime, then plays in the breath after th
         band.step(1);
         assert.equal(director.snapshot().evensong.state, 'done');
         assert.equal(emitted.length, 2);
+    } finally {
+        band.close();
+    }
+});
+
+test('a late first sounding tick arms Evensong, with a named clock through the slower close', () => {
+    const band = bandAt21({ events: WORK_DAY });
+    try {
+        const { director, sim } = band;
+        const audio = Object.assign(Object.create(AmbientAudioController.prototype), {
+            _playingMode: 'bgm', directors: { bgm: director },
+        });
+        band.setClock(21, 58);
+        sim.engine.volumeStep = 0;
+        band.step();
+        assert.equal(director.snapshot().evensong.state, 'idle');
+        sim.engine.volumeStep = 6;
+        band.setClock(21, 59);
+        band.step();
+        assert.equal(director.snapshot().evensong.state, 'queued');
+        for (let i = 0; i < 250 && !director._evensongBand?.nowPlaying; i++) band.step();
+        assert.equal(audio._nowLine('playing'), 'Now · Evensong');
+        const { startsAt, endsAt, score } = director._evensong;
+        const first = sim.engine.musicClock.snapshot(startsAt);
+        assert.equal(first.source, 'evensong');
+        assert.equal(first.bar, 1);
+        const last = sim.engine.musicClock.snapshot(endsAt - 0.01);
+        assert.equal(last.bar, 16);
+        assert.equal(last.beatSec, first.beatSec * score.close.ritard);
+        assert.equal(sim.engine.musicClock.playing(endsAt), false);
+        director.stop();
+        assert.equal(sim.engine.musicClock.playing(startsAt), false);
+    } finally {
+        band.close();
+    }
+});
+
+test('headphones narrow existing Town band and Evensong seats and speakers restore them', () => {
+    const band = bandAt21({ events: WORK_DAY });
+    try {
+        const { director, sim } = band;
+        band.setClock(21, 30);
+        sim.engine.panScale = 0.6;
+        band.step();
+        const ceremony = director._evensongBand;
+        for (const player of [director.player, ceremony]) {
+            const side = Object.values(player._seats).find(seat => seat.rawPan);
+            assert.ok(side);
+            assert.equal(side.pan.pan.target, side.rawPan * 0.6);
+        }
+        sim.engine.panScale = 1;
+        for (let i = 0; i < 250 && !ceremony.nowPlaying; i++) band.step();
+        for (const player of [director.player, ceremony]) {
+            const side = Object.values(player._seats).find(seat => seat.rawPan);
+            assert.equal(side.pan.pan.target, side.rawPan);
+        }
     } finally {
         band.close();
     }

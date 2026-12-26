@@ -59,6 +59,27 @@ export class BaseLayer {
         return Math.max(MIN_GAIN, this.level * this.trim);
     }
 
+    // The band keeps its panners across notes and output changes. Refresh
+    // on the next transport window, including a change during a pause.
+    setSeatPan(seat, pan, t, immediate = false) {
+        seat.rawPan = Math.max(-1, Math.min(1, Number(pan) || 0));
+        if (!seat.pan.pan) return;
+        const target = seat.rawPan * (this.engine.panScale ?? 1);
+        if (immediate) seat.pan.pan.value = target;
+        else seat.pan.pan.setTargetAtTime(target, t, 0.05);
+    }
+
+    syncSeatPans(seats) {
+        const scale = this.engine.panScale ?? 1;
+        if (scale === this._panScale) return;
+        this._panScale = scale;
+        const now = this.engine.now();
+        for (const seat of Object.values(seats)) {
+            seat.pan.pan?.cancelScheduledValues(now);
+            this.setSeatPan(seat, seat.rawPan, now);
+        }
+    }
+
     track(...nodes) {
         for (const node of nodes) if (node) this._nodes.push(node);
     }

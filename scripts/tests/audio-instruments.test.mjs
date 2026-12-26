@@ -284,3 +284,37 @@ test('the fiddle\'s vibrato joins after the bow bites; the concertina\'s two ree
     assert.equal(reeds.length, 2);
     assert.ok(reeds[0] < 0 && reeds[1] > 0 && reeds[1] - reeds[0] >= 10 && reeds[1] - reeds[0] <= 18, `reeds at ${reeds}`);
 });
+
+test('Firefox breath and bow lanes retrigger from their scheduled decay, even ahead of now', () => {
+    for (const name of ['whistle', 'fiddle']) {
+        const ctx = fakeContext();
+        const engine = { context: ctx, noiseSource: () => ctx.createBufferSource() };
+        const player = createInstrument(engine, name, { dest: ctx.createGain() });
+        player.note(1, 440, 0.5);
+        const gain = player._lane.env.gain;
+        gain.cancelAndHoldAtTime = undefined;
+        gain.value = 1;
+        player.note(1.5, 440, 0.5);
+        const held = gain.events.find(([op, , time]) => op === 'set' && time === 1.5);
+        assert.ok(held[1] > 0 && held[1] < 0.01, name);
+        player.dispose();
+    }
+});
+
+test('a failed instrument buffer does not strand later takes or their waiters', async () => {
+    const ctx = fakeContext();
+    const idle = [];
+    const resident = new Set();
+    const bank = {
+        engine: { context: ctx }, slice: fn => idle.push(fn),
+        has: key => resident.has(key), adopt: key => Boolean(resident.add(key)),
+    };
+    const createBuffer = ctx.createBuffer;
+    ctx.createBuffer = () => { ctx.createBuffer = createBuffer; throw new Error('allocation failed'); };
+    const make = name => createInstrument({ context: ctx, bank }, name, { dest: ctx.createGain() });
+    const first = make('brush');
+    const last = make('rim');
+    while (idle.length) idle.shift()();
+    assert.equal(await first.ready, false);
+    assert.equal(await last.ready, true);
+});

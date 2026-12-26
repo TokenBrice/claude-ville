@@ -223,21 +223,21 @@ export class SignalRoute {
         return this.cue(kind, details);
     }
 
-    _expectsOutcomeScore() {
-        return this.engine?.started;
+    _expectsOutcomeScore(kind) {
+        // Caption-only batches never hold the visual moment for their score.
+        return this._cuesEnabled && URGENT_SOUNDING.has(kind) && Boolean(this.cueKit && this.engine?.started);
     }
 
     _submitOutcomes(facts) {
         if (!this._ownsSignals() || !this._outcomes) return;
         for (const fact of facts) {
             const admitted = this._outcomes.submit(fact);
-            if (admitted && this._expectsOutcomeScore()) expectOutcomeScore(fact);
+            if (admitted && this._expectsOutcomeScore(fact.kind)) expectOutcomeScore(fact);
         }
     }
 
     _playOutcome(outcome) {
         const agentId = outcome.agentId ?? null;
-        this._beforeOutcome?.(outcome);
         return this._playOutcomeCue(outcome.kind, {
             agentId,
             label: agentId != null ? this._agentLabel(null, agentId) : null,

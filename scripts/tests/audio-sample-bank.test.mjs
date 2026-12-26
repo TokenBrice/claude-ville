@@ -252,3 +252,37 @@ test('a pool build is deterministic per seed, seamless at the loop and carries t
     for (const v of bL) sum += v * v;
     assert.ok(Math.abs(Math.sqrt(sum / bL.length) - NOISE_POOL.brown.rms) < 0.02, 'brown keeps today\'s RMS');
 });
+
+test('graph errors, render rejection and postprocess errors release the next bake', async () => {
+    const idle = [];
+    const bank = new SampleBank(null, {
+        idle: fn => idle.push(fn),
+        createOffline: fakeOffline,
+    });
+    const fails = () => { throw new Error('bad take'); };
+    const recipes = [
+        { render: fails },
+        { render(offline) { offline.startRendering = () => Promise.reject(new Error('render')); } },
+        { render() {}, finish: fails },
+        { render() {} },
+    ];
+    const jobs = recipes.map((recipe, i) => bank.bake(i, { client: 'music', seconds: 0.1, ...recipe }));
+    for (const [i, job] of jobs.entries()) {
+        assert.equal(idle.length, 1);
+        idle.shift()();
+        assert.equal(await job, i === 3);
+    }
+    assert.equal(bank.stats().pending, 0);
+    assert.equal(bank.stats().failed, 3);
+});
+
+test('unlock prebuilds only white noise', () => {
+    const idle = [];
+    const pool = new NoisePool({ slice: fn => idle.push(fn) });
+    const requested = [];
+    pool._build = key => ({ step: () => { requested.push(key); return true; } });
+    pool._complete = key => pool._buffers.set(key, {});
+    pool.prebuild();
+    while (idle.length) idle.shift()();
+    assert.deepEqual(requested, ['white:0']);
+});

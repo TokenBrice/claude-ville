@@ -24,14 +24,14 @@
 // a wait in its own cadence (D4). The feed's link cues and the return digest
 // stay with the signals director, alive from boot.
 //
-// W6.3 (spec 04 §5.5) — Evensong. At the soft 21:00 chime, once a local day,
+// W6.3 (spec 04 §5.5) — Evensong. During the 21:00 hour, once a local day,
 // while the Town band sounds and the day holds verified work (a commit, a
 // push or a release), the director composes the day's 16 bars
 // (`composeEvensong`, keyed by the hour's `phaseKey`) and queues them like
 // the nightfall and fanfare stingers: the band finishes the visit it is in,
 // takes its breath, and the Evensong band (`bgm/BandEngine.js`: lead, bass
 // and comp, 3 dB under the band, no percussion) plays before the next visit.
-// If that breath comes more than four minutes after the chime, the day has
+// If that breath comes more than four minutes after arming, the day has
 // no Evensong. A day without verified work stays silent. `audio:evensong`
 // `{ active: true, durationMs }` marks its start (villagers turn toward the
 // Archive bell) and `{ active: false }` its end or cancellation. The day's
@@ -73,8 +73,6 @@ const SECTION_NAMES = Object.freeze(SECTION_BANDS.map(entry => entry.section));
 // A building's percussion density (6.9): a working building plays a sparse
 // floor, and its tool-start accent rate fills the groove up to 1.
 const PERCUSSION_FLOOR = 0.3;
-// The release fanfare waits for the gold peal (a Major outcome, ≤ 2.5 s).
-const RELEASE_AFTER_PEAL_SEC = 2.5;
 // Entering the resting section takes a 30s quiet hold; every other change
 // takes 4s, so a poll-to-poll flutter can never rewrite the arrangement.
 const SECTION_ENTER_REST_MS = 30000;
@@ -170,6 +168,8 @@ export function updateWorkingSection(state = {}, { counts = null, now = 0 } = {}
 export class BgmDirector extends SignalRoute {
     constructor(options) {
         super(options);
+        this._linkOk = options?.linkOk ?? (() => true);
+        this._selected = options?.ownsSignals ?? (() => true);
         this.player = null;
         this.running = false;
         this.paused = false;
@@ -248,7 +248,7 @@ export class BgmDirector extends SignalRoute {
         // the sky, and the band the counts want now (the hysteresis is for
         // changes, not for the start).
         this._applyAtmosphere(this._currentAtmosphere());
-        const counts = workingSectionCounts(audibleAgents(this.world, Date.now()));
+        const counts = workingSectionCounts(this._linkOk() ? audibleAgents(this.world, Date.now()) : []);
         const sectionCounts = this._cuesEnabled ? counts : { ...counts, actionable: 0 };
         this._section = { applied: sectionForCounts(sectionCounts), pending: null, pendingSince: 0 };
         this._applyWorkingSection();
@@ -333,13 +333,7 @@ export class BgmDirector extends SignalRoute {
     // Paused (a hidden page), the signals director's route carries
     // every signal; the band speaks only while it is heard.
     _ownsSignals() {
-        return this.running && !this.paused;
-    }
-
-    // Scene and attention events keep their cue path for the band's run,
-    // including a pause. Outcome batches and reminders need the active band.
-    _routesEventCues() {
-        return this.running;
+        return this.running && !this.paused && this._selected();
     }
 
     _eventCueDetails(kind, payload) {
@@ -352,11 +346,13 @@ export class BgmDirector extends SignalRoute {
         return details;
     }
 
-    // The band's release fanfare follows the gold peal at a bar (6.8).
-    _beforeOutcome(outcome) {
-        if (outcome.kind === 'release' && this._ownsSignals() && this._cuesEnabled) {
-            this.player?.playOccasion('release', { reason: 'release', at: this.engine.now() + RELEASE_AFTER_PEAL_SEC });
+    // The caption and its fanfare share the governor's admission decision.
+    _playOutcomeCue(kind, details) {
+        const admitted = super._playOutcomeCue(kind, details);
+        if (admitted && kind === 'release' && this._ownsSignals() && this._cuesEnabled) {
+            this.player?.playOccasion('release', { reason: 'release', at: this.engine.now() });
         }
+        return admitted;
     }
 
     _cueDefaults() {
@@ -380,8 +376,8 @@ export class BgmDirector extends SignalRoute {
                 this._lastBellHour = chime.hour;
             }
         }
-        // W6.3 — the soft chime calls Evensong in, once a local day.
-        if (chime?.soft) this._armEvensong(atmosphere);
+        // A listener may first open the village partway through the hour.
+        if (Number(atmosphere.clock?.hours) === 21) this._armEvensong(atmosphere);
         this._evensongTick();
     }
 
@@ -390,13 +386,14 @@ export class BgmDirector extends SignalRoute {
     // The Town band is sounding: this director runs, is not paused, and its
     // band is playing.
     _townBandSounding() {
-        return this._ownsSignals() && Boolean(this.player?.running) && Boolean(this.engine?.context);
+        return this._ownsSignals() && Boolean(this.player?.running) && Boolean(this.engine?.context)
+            && this.engine.context.state === 'running' && this.engine.volumeStep !== 0;
     }
 
     _armEvensong(atmosphere) {
         const day = atmosphere?.clock?.localDate || evensongDayKey(atmosphere?.clock?.date ?? new Date());
         if (!day || this._evensong.day === day) return false;
-        // Not sounding: not this day's turn yet (the chime minute retries).
+        // Not sounding: not this day's turn yet (the rest of the hour retries).
         if (!this._townBandSounding()) return false;
         const evensong = {
             day,
@@ -546,13 +543,16 @@ export class BgmDirector extends SignalRoute {
     // one immediate move is the attention stage an actionable agent earns.
     // Only audible (non-stale) agents move the band (S6).
     _applyWorkingSection(now = Date.now()) {
-        this._counts = workingSectionCounts(audibleAgents(this.world, now));
+        const linkOk = this._linkOk();
+        this._counts = workingSectionCounts(linkOk ? audibleAgents(this.world, now) : []);
         const sectionCounts = this._cuesEnabled ? this._counts : { ...this._counts, actionable: 0 };
-        this._section = updateWorkingSection(this._section, { counts: sectionCounts, now });
+        this._section = linkOk ? updateWorkingSection(this._section, { counts: sectionCounts, now })
+            : { applied: 'rest', pending: null, pendingSince: 0 };
         this.player?.setBand(SECTION_NAMES.indexOf(this._section.applied));
         this.player?.setWaiting(this._cuesEnabled && this._counts.actionable > 0);
         this._densities = percussionDensities(buildWorkshopState({
             agents: this.world?.agents ?? [],
+            linkOk,
             now,
             memory: this._workshopMemory,
         }));
@@ -586,6 +586,10 @@ export class BgmDirector extends SignalRoute {
         this.engine.setAttention(db);
     }
 
+    get nowPlaying() {
+        return this._evensongBand?.nowPlaying ?? this.player?.nowPlaying ?? null;
+    }
+
     countsSnapshot() {
         return { ...this._counts };
     }
@@ -597,7 +601,7 @@ export class BgmDirector extends SignalRoute {
             atmosphereSource: this._atmosphereSource,
             levels: { bgm: this.player?.level ?? 0 },
             lastCue: this.cueKit?.lastCue || null,
-            nowPlaying: this.player?.nowPlaying || null,
+            nowPlaying: this.nowPlaying,
             music: this.player?.snapshot() ?? null,
             voice: 'isle',
             cuesEnabled: this._cuesEnabled,

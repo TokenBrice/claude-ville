@@ -8,11 +8,8 @@
 // and courses change: every painted texel is the foam or crest tone at an
 // ALPHA_QUANTA alpha, and a full wake (taper omitted or 3) is byte-identical.
 //
-// The cue: both directors declare an admitted aggregated outcome's score
-// before its batch closes, so the harbor's cast-off peak (a `push` gate keyed
-// `null`) waits for the push score instead of peaking ~1.3 s ahead of it. A
-// push is expected under `null`, which a single-agent (agent-keyed) score and
-// a multi-agent (`agentId: null`) score both clear.
+// The urgent-only mix captions pushes after aggregation. A cast-off must
+// proceed while the batch is still open. Explicit score gates still work.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -287,28 +284,28 @@ test('CueScore: a null expectation is cleared by an agent-keyed and by a null-ke
 });
 
 for (const [preset, make] of PRESETS) {
-    test(`${preset}: a single-agent push holds the cast-off gate until its score publishes`, () => {
+    test(`${preset}: a single-agent push casts off immediately`, () => {
         resetCueScore();
         const { director, advance } = make();
         director._submitOutcomes([{ kind: 'push', agentId: 'a', repo: 'claude-ville' }]);
-        assert.equal(cueNoteDue('push', null, 0), false, 'held while the batch is open');
+        assert.equal(cueNoteDue('push', null, 0), true, 'no delay while the batch is open');
         advance(OUTCOME_AGGREGATE_MS - 1);
-        assert.equal(cueNoteDue('push', null, 0), false, 'still held one ms before it closes');
+        assert.equal(cueNoteDue('push', null, 0), true, 'still free before it closes');
         advance(1);
-        assert.equal(cueNoteDue('push', null, 0), true, 'the published score releases it');
+        assert.equal(cueNoteDue('push', null, 0), true, 'the muted score leaves it free');
         assert.equal(cueNoteDue('push', 'a', 0), true);
         director._outcomes.destroy();
         resetCueScore();
     });
 
-    test(`${preset}: a multi-agent push batch (agentId null) releases the gate`, () => {
+    test(`${preset}: a multi-agent push batch (agentId null) never holds the gate`, () => {
         resetCueScore();
         const { director, advance } = make();
         director._submitOutcomes([
             { kind: 'push', agentId: 'a', repo: 'claude-ville' },
             { kind: 'push', agentId: 'b', repo: 'claude-ville' },
         ]);
-        assert.equal(cueNoteDue('push', null, 0), false);
+        assert.equal(cueNoteDue('push', null, 0), true);
         advance(OUTCOME_AGGREGATE_MS);
         assert.equal(cueNoteDue('push', null, 0), true);
         director._outcomes.destroy();
@@ -333,11 +330,11 @@ for (const [preset, make] of PRESETS) {
         resetCueScore();
     });
 
-    test(`${preset}: a dispatch is still expected under its parent agent`, () => {
+    test(`${preset}: a silent dispatch never holds its parent agent`, () => {
         resetCueScore();
         const { director } = make();
         director._submitOutcomes([{ kind: 'dispatch', agentId: 'p', childId: 'c' }]);
-        assert.equal(cueNoteDue('dispatch', 'p', 0), false);
+        assert.equal(cueNoteDue('dispatch', 'p', 0), true);
         assert.equal(cueNoteDue('dispatch', 'q', 0), true, 'another parent\'s comet is not held');
         director._outcomes.destroy();
         resetCueScore();
