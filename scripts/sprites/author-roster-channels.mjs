@@ -349,7 +349,7 @@ function waitGripFor(entry, base, actions, cell) {
 // A staff or raised hand can win the top-six-row silhouette scan. Recheck
 // suspect cells against the same facing's idle head, including its colours
 // (a solid gauntlet can match a hood's alpha alone). Keep genuine run leans.
-function checkHeadApex(base, actions, cell, col, row, idle, point, group) {
+function checkHeadApex(base, image, cell, col, row, idle, point, group) {
     if (!idle || !point) return point;
     const [cx, top] = idle;
     const raised = group === 'wait' || group === 'strike' || group === 'celebrate';
@@ -365,8 +365,8 @@ function checkHeadApex(base, actions, cell, col, row, idle, point, group) {
             for (let y = top - 2; y < top + 18; y++) {
                 for (let x = cx - 10; x <= cx + 10; x++) {
                     const i = ((WALK_FRAMES * cell + y) * base.width + col * cell + x) * 4;
-                    const j = ((row * cell + y + dy) * actions.width + col * cell + x + dx) * 4;
-                    const a = base.data, b = actions.data;
+                    const j = ((row * cell + y + dy) * image.width + col * cell + x + dx) * 4;
+                    const a = base.data, b = image.data;
                     if (a[i + 3] < 16) score -= b[j + 3] >= 16 ? 1 : 0;
                     else if (b[j + 3] < 16) score -= 2;
                     else if (a[i] === b[j] && a[i+1] === b[j+1] && a[i+2] === b[j+2]) score += 3;
@@ -388,12 +388,16 @@ function anchorsFor(entry, [base, actions]) {
     const scan = Compositor.prototype;
     const columns = HEAD_APEX_COLUMNS[entry.id];
     const templates = STRIP_HEAD_MATCHED.has(entry.id) ? scan._headTemplates(base, cell, columns) : null;
-    const groups = { walk: [base, 0, WALK_FRAMES-1], idle: [base, WALK_FRAMES, base.height/cell-1] };
+    // Measure idle first so the same template can reject stray gear on both sheets.
+    const groups = { idle: [base, WALK_FRAMES, base.height/cell-1], walk: [base, 0, WALK_FRAMES-1] };
     for (const [name, group] of Object.entries(entry.actionStrip?.groups || {})) groups[name] = [actions, ...group.rows];
-    const headApex = {};
+    const headApex = { walk: {}, idle: {} };
     for (const [name, [image, first, last]] of Object.entries(groups)) {
         headApex[name] = {};
         for (const [col, direction] of DIRECTIONS.entries()) {
+            // Neon’s raised blade tips alternate sides outside the hairline.
+            const scanColumns = entry.id === 'agent.gemini.neon' && name === 'run' && direction === 's'
+                ? [41, 52] : columns;
             const points = [];
             for (let row = first; row <= last; row++) {
                 const x = col * cell, y = row * cell;
@@ -402,10 +406,13 @@ function anchorsFor(entry, [base, actions]) {
                 const profileRun = entry.id === 'agent.claude.mythos' && name === 'run' && direction === 'e';
                 const apex = image === actions && templates?.[col] && !profileRun
                     ? scan._matchHead(image.data, image.width, x, y, cell, templates[col])
-                    : scan._cellHeadApex(image.data, image.width, x, y, cell, columns);
+                    : scan._cellHeadApex(image.data, image.width, x, y, cell, scanColumns);
                 const point = apex.found ? [Math.round(apex.centroidX - x), apex.topY - y] : null;
-                if (image === actions && point && !templates) {
-                    points.push(checkHeadApex(base, actions, cell, col, row, headApex.idle[direction][0], point, name));
+                if (entry.id === 'agent.codex.gpt56luna.b' && name === 'walk' && direction === 'ne') {
+                    // The glow ring blinks on rows 1, 2, 4 and 5. Follow the two outlined ears.
+                    points.push([row < 3 ? 42 : 41, 19]);
+                } else if (name === 'walk' || (image === actions && !templates)) {
+                    points.push(checkHeadApex(base, image, cell, col, row, headApex.idle[direction][0], point, name));
                 } else points.push(point);
             }
             headApex[name][direction] = points;

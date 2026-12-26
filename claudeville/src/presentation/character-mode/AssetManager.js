@@ -324,6 +324,7 @@ export class AssetManager {
         this._actionStripLoads = new Map();
         this._stripFailures = new Map();
         this._stripAlbedoBytes = 0;
+        this._stripSizes = new Map();
         this._warmStrip = null;
         this._useStripGroups = options.useStripGroups === true;
         this._stripGroups = new Map();
@@ -776,6 +777,7 @@ export class AssetManager {
         const meta = entry?.actionStrip;
         const path = actionStripPathFor(meta);
         if (!path || this.actionStrips.has(entry.id) || this._stripCooling(entry.id)) return null;
+        if (!this._stripVictims(entry.id, this._stripSize(entry))) return null;
         const { img, ok, reason } = await this._loadOptionalImage(path, { signal });
         if (!this._canCommitLoad(signal, generation)) {
             if (img) this._releaseImage(img);
@@ -790,6 +792,7 @@ export class AssetManager {
                 misses: [{ id: entry.id, channel: 'actionStrip', path, reason: invalid }],
             };
         }
+        this._stripSizes.set(entry.id, img.width * img.height * 4);
         const strip = {
             image: img, meta, path,
             channels: { albedo: img, material: null, emissive: null, occluder: null },
@@ -811,37 +814,55 @@ export class AssetManager {
         return { id: entry.id, strip, misses };
     }
 
+    _recordOptionalMiss(miss, misses = this._optionalLoadMisses) {
+        const prior = misses.find(item => item.id === miss.id && item.channel === miss.channel);
+        if (prior) Object.assign(prior, miss);
+        else misses.push(miss);
+    }
+
     async _loadStripCompanions(entry, strip, { signal, generation, misses = this._optionalLoadMisses }) {
         const { image, path, channels } = strip;
-        let incomplete = false;
+        let retryAt = 0;
         const companions = await Promise.allSettled(MATERIAL_CHANNELS.map(async channel => {
             if (channel === 'albedo' || channels[channel]) return;
             const companionPath = companionPathFor(entry, channel, path);
             if (!companionPath) return;
-            const { img, ok, reason } = await this._loadOptionalImage(companionPath, { signal });
+            // Full strips and cropped groups share the retry budget, even
+            // if the warm images or the entire strip leave the cache.
+            const key = entry.id + ':' + channel;
+            if (this._stripFailures.get(key)?.retryAt === Infinity) return;
+            let result;
+            try {
+                result = await this._loadOptionalImage(companionPath, { signal });
+            } catch (error) {
+                result = { ok: false, reason: String(error) };
+            }
+            const { img, ok, reason } = result;
             if (!this._canCommitLoad(signal, generation)) {
                 this._releaseImage(img);
                 return;
             }
             if (!ok || !img || img.width !== image.width || img.height !== image.height) {
-                incomplete = true;
-                misses.push({
+                const next = this._recordStripFailure(key);
+                if (next !== Infinity) retryAt = Math.max(retryAt, next);
+                this._recordOptionalMiss({
                     id: entry.id,
                     channel: `actionStrip:${channel}`,
                     path: companionPath,
                     reason: reason || (!img ? 'load failed'
                         : `dimension ${img.width}x${img.height} != ${image.width}x${image.height}`),
-                });
+                }, misses);
                 this._releaseImage(img);
                 return;
             }
+            this._stripFailures.delete(key);
             channels[channel] = img;
         }));
         const failed = companions.find(result => result.status === 'rejected');
         if (failed) throw failed.reason;
         if (this._canCommitLoad(signal, generation)) {
-            strip.companionsPending = incomplete;
-            strip.retryAt = incomplete ? Date.now() + CHARACTER_RETRY_BASE_MS : 0;
+            strip.companionsPending = retryAt > 0;
+            strip.retryAt = retryAt;
         }
     }
 
@@ -858,7 +879,7 @@ export class AssetManager {
             this._discardFetchedActionStrip(fetched);
             return;
         }
-        if (fetched.misses?.length) this._optionalLoadMisses.push(...fetched.misses);
+        for (const miss of fetched.misses || []) this._recordOptionalMiss(miss);
         if (!fetched.strip) {
             this._recordStripFailure(fetched.id);
             return;
@@ -868,10 +889,17 @@ export class AssetManager {
             this._discardFetchedActionStrip(fetched);
             return;
         }
-        this.actionStrips.set(fetched.id, fetched.strip);
+        // The working set or pins may have changed while decoding.
         const { width, height } = fetched.strip.image;
-        this._stripAlbedoBytes += width * height * 4;
-        this._trimStripAlbedo();
+        const bytes = width * height * 4;
+        const victims = this._stripVictims(fetched.id, bytes);
+        if (!victims) {
+            this._discardFetchedActionStrip(fetched);
+            return;
+        }
+        for (const id of victims) this._releaseActionStrip(id);
+        this.actionStrips.set(fetched.id, fetched.strip);
+        this._stripAlbedoBytes += bytes;
     }
 
     // Retry transient fetch errors on demand. A missing optional file must
@@ -880,26 +908,47 @@ export class AssetManager {
         const attempts = (this._stripFailures.get(id)?.attempts || 0) + 1;
         const retryAt = attempts >= 3 ? Infinity : Date.now() + CHARACTER_RETRY_BASE_MS * attempts;
         this._stripFailures.set(id, { attempts, retryAt });
+        return retryAt;
     }
 
     _stripCooling(id) {
         return Date.now() < (this._stripFailures.get(id)?.retryAt || 0);
     }
 
-    _trimStripAlbedo() {
-        if (this._stripAlbedoBytes <= STRIP_ALBEDO_BUDGET) return;
-        // Map order is least recently drawn first. Prefer visible models
-        // over speculative loads, and protect the selected villager last.
+    _stripSize({ id, actionStrip }) {
+        if (!this._stripSizes.has(id)) {
+            const rows = Object.values(actionStrip.groups || {}).reduce(
+                (count, group) => Math.max(count, (group.rows?.[1] ?? -1) + 1), 0);
+            const bytes = rows * AGENT_CELL_DIRECTIONS.length * actionStrip.cell ** 2 * 4;
+            this._stripSizes.set(id, bytes || 0);
+        }
+        return this._stripSizes.get(id);
+    }
+
+    // Use the same admission decision before decode and at commit. Within a
+    // priority class prefer the least recently drawn strip, but keep a hot
+    // working set stable. A promotion always wins over a lower-ranked strip.
+    _stripVictims(incoming, bytes) {
+        let excess = this._stripAlbedoBytes + bytes - STRIP_ALBEDO_BUDGET;
+        if (excess <= 0) return [];
         const priority = new Map();
         for (const pin of this._activeProfilePins.values()) {
             const rank = pin.selected ? 3 : pin.primary ? 2 : 1;
             for (const id of pin.assetIds) priority.set(id, Math.max(priority.get(id) || 0, rank));
         }
-        const ids = [...this.actionStrips.keys()].sort((a, b) => (priority.get(a) || 0) - (priority.get(b) || 0));
-        for (const id of ids) {
-            if (this._stripAlbedoBytes <= STRIP_ALBEDO_BUDGET) break;
-            this._releaseActionStrip(id);
+        const rank = priority.get(incoming) || 0;
+        const victims = [];
+        const now = performance.now();
+        for (let level = 0; level <= rank; level++) {
+            for (const [id, strip] of this.actionStrips) {
+                if ((priority.get(id) || 0) !== level) continue;
+                if (level === rank && now - strip.lastUse < 1000) return null;
+                victims.push(id);
+                excess -= strip.image.width * strip.image.height * 4;
+                if (excess <= 0) return victims;
+            }
         }
+        return null;
     }
 
     // Lazily resident per demanded character. A missing, malformed, or
@@ -922,6 +971,11 @@ export class AssetManager {
             this._stripGroupBytes -= group.bytes;
             this._stripGroups.delete(key);
             this._releaseGroup(group);
+        }
+        // Off-screen sprites may never redraw before the cache turns over.
+        if (strip.onEvict) {
+            for (const invalidate of strip.onEvict) invalidate();
+            strip.onEvict.clear();
         }
         for (const image of Object.values(strip.channels)) if (image) this._releaseImage(image);
         this.actionStrips.delete(id);
@@ -1256,13 +1310,13 @@ export class AssetManager {
             return;
         }
         if (!ok || !img) {
-            this._optionalLoadMisses.push({ id: entry.id, channel, path, reason });
+            this._recordOptionalMiss({ id: entry.id, channel, path, reason });
             return;
         }
         const albedoDims = dimensions || this.dimensions.get(entry.id);
         if (albedoDims && (img.width !== albedoDims.w || img.height !== albedoDims.h)) {
             this._releaseImage(img);
-            this._optionalLoadMisses.push({
+            this._recordOptionalMiss({
                 id: entry.id,
                 channel,
                 path,
@@ -1283,7 +1337,7 @@ export class AssetManager {
             }
         } catch (err) {
             if (signal?.aborted) return;
-            this._optionalLoadMisses.push({
+            this._recordOptionalMiss({
                 id: atlas.id,
                 channel: 'metadata',
                 path: atlas.metadata,
@@ -1732,7 +1786,7 @@ export class AssetManager {
             this._decodeStripGroups(id, strip, controller.signal).catch(error => {
                 if (controller.signal.aborted) return;
                 strip.retryAt = Date.now() + CHARACTER_RETRY_BASE_MS;
-                this._optionalLoadMisses.push({ id, channel: 'actionStrip:group', reason: String(error) });
+                this._recordOptionalMiss({ id, channel: 'actionStrip:group', reason: String(error) });
                 for (const [key, job] of this._stripGroupQueue) {
                     if (job.strip === strip) this._stripGroupQueue.delete(key);
                 }
@@ -1818,19 +1872,6 @@ export class AssetManager {
             strip.companionsPending = this._warmStrip.companionsPending;
             this._warmStrip = null;
             if (!strip.companionsPending) return Promise.resolve();
-        }
-        if (!strip) {
-            // Give a saturated working set time to cool instead of repeatedly
-            // re-decoding and evicting the same active models on every draw.
-            const oldest = this.actionStrips.values().next().value;
-            if (oldest && performance.now() - oldest.lastUse < 1000
-                && this._stripAlbedoBytes + oldest.image.width * oldest.image.height * 4 > STRIP_ALBEDO_BUDGET) {
-                let selected = false;
-                for (const pin of this._activeProfilePins.values()) {
-                    if (pin.selected && pin.assetIds.has(id)) { selected = true; break; }
-                }
-                if (!selected) return Promise.resolve();
-            }
         }
         const controller = new AbortController();
         this._actionStripLoadControllers.set(id, controller);
@@ -2413,7 +2454,7 @@ export class AssetManager {
             || Number(metadata.height) !== img.height
         ) {
             if (img) this._releaseImage(img);
-            this._optionalLoadMisses.push({
+            this._recordOptionalMiss({
                 id: atlas.id,
                 channel,
                 path,
@@ -2453,6 +2494,7 @@ export class AssetManager {
         this._stripGroups.clear();
         this._releaseWarmStrip();
         this._stripFailures.clear();
+        this._stripSizes.clear();
         this._stripGroupBytes = 0;
         for (const id of [...this.actionStrips.keys()]) this._releaseActionStrip(id);
         this._actionStripLoads.clear();

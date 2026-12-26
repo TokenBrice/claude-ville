@@ -41,7 +41,9 @@ export class AgentGpuOverlayRenderer {
         this.host.gpuWorldEnabled = next;
         if (!next) {
             this.host._gpuFrameRecord = null;
-            this.host._ritualDownbeatGpuOwned = false;
+            // A Canvas redraw can switch strips and unsubscribe the old pose.
+            // No pooled GPU record may keep that old source alive.
+            this.releaseRenderResources();
         }
     }
 

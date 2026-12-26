@@ -67,7 +67,7 @@ import {
     routineStatusGate,
     selectionChevronClearance,
 } from './AgentGroundMarks.js';
-import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyPlacementMoving, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
+import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyPlacementMoving, clearBodyFrame, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
 import { AgentBehaviorState } from './AgentBehaviorState.js';
 import { classifyTool } from '../../domain/services/ToolIdentity.js';
 import { dialogueSourceLabel } from '../../config/dialogue.js';
@@ -1492,7 +1492,7 @@ export class AgentSprite {
         this._spriteIdentity = null;
         this._drawProfile = null;
         this._committedDrawProfile = null;
-        this._gpuFrameRecord = null;
+        clearBodyFrame(this);
         this._gpuBaseSpriteCanvas = null;
         this._layerProfile = null;
         this._layerFrame = null;
@@ -1513,7 +1513,6 @@ export class AgentSprite {
         this._ritualDownbeatGpuRecord = null;
         this._forgeContact = null;
         this._lowZoomImpostor = false;
-        this.gpuOverlayRenderer?.releaseRenderResources?.();
         this._bubbleLayoutCacheKey = '';
         this._bubbleLayoutCache = null;
         this._releaseProfileOwnership();
@@ -2807,7 +2806,7 @@ export class AgentSprite {
     // Neon's apex effort cue (xhigh/max/ultra): a crisp floating starlight-cyan
     // prism diamond centred above the head, riding the head layer (layer 3) on
     // both Canvas 2D and GPU backends so the body silhouette stays untouched.
-    _layoutNeonPrismMark(identity, dx, dy, bounds, cellSize, group, direction, frame, spriteId = identity?.spriteId) {
+    _layoutNeonPrismMark(identity, dx, dy, bounds, cellSize, group, direction, frame, spriteId = identity?.spriteId, hat = this._layerFrame?.hat) {
         if (
             identity?.modelClass !== 'neon'
             || departedTableau(this)
@@ -2824,7 +2823,7 @@ export class AgentSprite {
             this._neonPrismMark = null;
             return;
         }
-        const [x, y] = neonPrismApex(spriteId, group, direction, frame, cellSize, bounds);
+        const [x, y] = neonPrismApex(spriteId, group, direction, frame, cellSize, bounds, hat);
         const centerX = Math.round(dx + x);
         const baseY = Math.round(dy + y) - stamp.height - NEON_PRISM_GAP;
         const hover = neonPrismHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
@@ -3659,7 +3658,7 @@ export class AgentSprite {
                 const cell = pose?.cell || record.cell;
                 this._layerFrame = {
                     canvas: canvasPoseCell(this.assets, profile.palette, pose?.source || this.spriteCanvas, cell, pose?.strip, scrub),
-                    hat: this._cellHead(cell, pose, record.drawScale, true),
+                    hat: record.hat,
                 };
             }
         }
@@ -3676,7 +3675,7 @@ export class AgentSprite {
                 cell.sw /= 2;
                 cell.sh = Math.ceil(cell.sh / 2);
             }
-            const hat = this._cellHead(original, pose, record.drawScale, false);
+            const hat = record.hat;
             const lf = this._layerFrameObj || (this._layerFrameObj = { hat: null, sheathed: false });
             lf.hat = hat;
             lf.sheathed = Boolean(pose?.strip?.meta?.grip?.sheathe && !(record.frameGeometry.poseFrame >= 0));

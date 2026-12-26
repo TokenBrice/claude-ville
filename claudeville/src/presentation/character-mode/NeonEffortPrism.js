@@ -13,10 +13,13 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 export const NEON_PRISM_ID_PREFIX = 'neon-prism:';
 export const NEON_PRISM_GAP = 2;
 
-// The prism clears the head, even if a raised hand is higher.
-export function neonPrismApex(spriteId, group, direction, frame, cellSize, bounds) {
+// Track the head horizontally even when a raised hand is higher. Only the
+// equipped hat can lift the prism above the tracked apex.
+export function neonPrismApex(spriteId, group, direction, frame, cellSize, bounds, hat = null) {
     const apex = effortHeadApex(spriteId, group, direction, frame);
-    return apex ? [apex[0] * cellSize / 92, apex[1] * cellSize / 92] : [cellSize / 2, bounds.minY];
+    const x = apex ? apex[0] * cellSize / 92 : cellSize / 2;
+    const y = apex ? apex[1] * cellSize / 92 : bounds.minY;
+    return [x, hat ? Math.min(y, hat.opaqueTop ?? hat.y) : y];
 }
 
 const NEON_EMISSIVE_GATE_BY_TIER = Object.freeze({

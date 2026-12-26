@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AgentSprite, drawFamiliarMotes } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
 import { AgentGpuOverlayRenderer } from '../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js';
 import { codexEquipmentCache } from '../../claudeville/src/presentation/character-mode/CodexEquipmentRenderer.js';
 import { clearLayerCaches } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
@@ -59,7 +60,7 @@ test('motes, sparkles, retry and portal rings and departure plaque paint integer
     assert.ok(ctx.rects.every(rect => rect.every(Number.isInteger)));
 });
 
-test('the drawn strip frame reaches each effort layout and night compensation covers all marks', t => {
+function stripSprite(t) {
     installCanvas(t);
     const sheet = { width: 736, height: 920 };
     const sprite = new AgentSprite({
@@ -92,6 +93,11 @@ test('the drawn strip frame reaches each effort layout and night compensation co
             this._neonPrismMark = { stamp: mark, x: 1, y: 2, baseY: 2 };
         },
     });
+    return { sprite, mark, frames, sheet };
+}
+
+test('the drawn strip frame reaches each effort layout and night compensation covers all marks', t => {
+    const { sprite, mark, frames, sheet } = stripSprite(t);
     const ctx = context();
     sprite._drawAtScreenPosition(ctx, 2);
     assert.deepEqual(frames, Array(3).fill(['read', 2, 3]));
@@ -102,4 +108,50 @@ test('the drawn strip frame reaches each effort layout and night compensation co
     assert.equal(night.stamps.length, 4);
     assert.ok(night.stamps.every(source => source !== sheet && source !== mark));
     assert.equal(night.stamps[0], night.stamps[3]);
+});
+
+test('impostors, overview and off-screen eviction drop all borrowed strip references', t => {
+    const { sprite } = stripSprite(t);
+    const assets = new AssetManager();
+    t.after(() => assets.dispose());
+    const ctx = context();
+    const makeStrip = id => {
+        const image = { width: 736, height: 5060 };
+        const strip = { image, channels: { albedo: image }, meta: {} };
+        assets._commitActionStrip({ id, strip }, { generation: assets._loadGeneration });
+        return strip;
+    };
+    let current = makeStrip('agent.first');
+    sprite._actionStripPose = () => ({ source: current.image, group: 'read', frameIndex: 3,
+        strip: current, cell: { sx: 184, sy: 276, sw: 92, sh: 92 } });
+    sprite._drawBudgetImpostor = sprite._drawLowZoomImpostor = () => {};
+    const verifyRelease = transition => {
+        sprite.draw(ctx, 2);
+        const cell = sprite.currentPoseCell();
+        assert.equal(cell.canvas, current.image);
+        assert.equal(sprite._frameGeometry.markPose.strip, current);
+        assert.equal(sprite._gpuRecordArgs.pose.source, current.image);
+        transition();
+        assert.equal(cell.canvas, null);
+        assert.equal(sprite.currentPoseCell(), null);
+        assert.equal(sprite._frameGeometry.markPose, null);
+        assert.equal(sprite._gpuRecordArgs.pose, null);
+        assert.equal(sprite._gpuFrameRecord, null);
+        assert.equal(sprite.gpuOverlayRenderer._liveFrameRecord, null);
+    };
+    verifyRelease(() => sprite.draw(ctx, 2, 'compact'));
+    verifyRelease(() => sprite.draw(ctx, 0.5));
+    sprite.setGpuWorldEnabled(true);
+    sprite.draw(ctx, 2);
+    assert.equal(sprite.gpuOverlayRenderer._liveFrameRecord.source, current.image);
+    sprite.setGpuWorldEnabled(false);
+    assert.equal(sprite.gpuOverlayRenderer._liveFrameRecord, null);
+    sprite.setGpuWorldEnabled(true);
+    current = makeStrip('agent.second');
+    verifyRelease(() => {
+        assets._releaseActionStrip('agent.first');
+        assert.equal(sprite.currentPoseCell().canvas, current.image, 'old eviction spares the replacement pose');
+        assert.equal(sprite.gpuOverlayRenderer._liveFrameRecord.source, current.image);
+        assets._releaseActionStrip('agent.second');
+    });
 });

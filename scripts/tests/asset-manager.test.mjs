@@ -390,3 +390,78 @@ test('strip albedo stays byte bounded, favors selected and recently drawn models
     manager.dispose();
     assert.equal(close.mock.callCount(), 46);
 });
+
+test('saturated strip demand checks the real victim before decode and admits a waiting primary', async t => {
+    const manager = managerFor(t);
+    const image = () => ({ width: 736, height: 5060 });
+    const meta = { path: 'actions.png', cell: 92, groups: { run: { rows: [49, 54] } } };
+    const incoming = 'agent.waiting';
+    manager._entryById.set(incoming, { id: incoming, actionStrip: meta });
+    manager.bitmaps.set(incoming, {});
+    const load = manager._loadOptionalImage = t.mock.fn(async () => ({ ok: true, img: image() }));
+    for (let i = 0; i < 11; i++) {
+        const id = 'agent.' + i;
+        const albedo = image();
+        manager._commitActionStrip({ id, strip: { image: albedo, channels: { albedo } } },
+            { generation: manager._loadGeneration });
+        manager.retainProfileAssets(id, [id], { selected: i === 0 });
+    }
+    // The oldest strip is a cold selected model. All ordinary models outrank
+    // an unpinned speculative load, even when they too are cold.
+    for (let i = 0; i < 120; i++) {
+        manager.getActionStrip(incoming);
+        await manager._actionStripLoads.get(incoming);
+    }
+    assert.equal(load.mock.callCount(), 0);
+    for (let i = 1; i < 11; i++) manager.getActionStrip('agent.' + i);
+    manager.retainProfileAssets(incoming, [incoming]);
+    await manager._ensureActionStrip(incoming);
+    assert.equal(load.mock.callCount(), 0, 'equal priority cannot displace the hot ordinary victim');
+    manager.retainProfileAssets(incoming, [incoming], { primary: true });
+    await manager._ensureActionStrip(incoming);
+    assert.equal(load.mock.callCount(), 1);
+    assert.ok(manager.actionStrips.has(incoming));
+    assert.ok(manager.actionStrips.has('agent.0'));
+    assert.equal(manager.actionStrips.has('agent.1'), false);
+});
+
+test('permanent strip channel failures settle independently and publish surviving lighting rows', async t => {
+    captureCrops(t);
+    const manager = new AssetManager({ useStripGroups: true });
+    t.after(() => manager.dispose());
+    manager._materialDecodedLoaded = true;
+    let now = 100;
+    t.mock.method(Date, 'now', () => now);
+    const id = 'agent.partial';
+    const meta = { path: 'actions.png', cell: 10, groups: { wait: { rows: [1, 2] }, read: { rows: [3, 4] } } };
+    manager._entryById.set(id, { id, actionStrip: meta, materialSidecar: true, occluderSidecar: true, emissiveSidecar: true });
+    const calls = [];
+    manager._loadOptionalImage = async path => {
+        calls.push(path);
+        if (path.endsWith('occluder.png')) return { ok: false, reason: 'missing' };
+        if (path.endsWith('emissive.png')) throw new Error('decode error');
+        return { ok: true, img: { width: 80, height: 50 } };
+    };
+    await manager._ensureActionStrip(id);
+    const strip = manager.actionStrips.get(id);
+    const group = name => manager.actionGroupChannels(id, strip, name);
+    for (let i = 0; i < 8; i++) {
+        group('wait');
+        await new Promise(resolve => setImmediate(resolve));
+        if (i < 2) assert.equal(group('wait'), null);
+        else assert.deepEqual(group('wait').channels.material.rect, [0, 10, 80, 20, 0, 0, 80, 20]);
+        now += 120000;
+    }
+    manager._releaseWarmStrip();
+    group('read');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(group('read').channels.material);
+    manager.getActionStrip(id);
+    await manager._actionStripLoads.get(id);
+    assert.equal(strip.companionsPending, false);
+    assert.ok(strip.channels.material);
+    for (const channel of ['occluder', 'emissive']) {
+        assert.equal(calls.filter(path => path.endsWith(channel + '.png')).length, 3);
+    }
+    assert.equal(manager.materialDebugSnapshot().optionalMisses.length, 2);
+});

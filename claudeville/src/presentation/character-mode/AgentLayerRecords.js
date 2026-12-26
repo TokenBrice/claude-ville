@@ -445,6 +445,10 @@ export function headLayer(compositor, model, accessory, palette, group, frame, d
         const pixels = ctx.getImageData(0, 0, width, height);
         outlineHat(pixels.data, width, height, day ? DAY_RIM_ALPHA : scale === 1 ? OUTLINE_ALPHA : LOD_OUTLINE_ALPHA);
         ctx.putImageData(pixels, 0, 0);
+        // Include the rim and skip transparent padding. Measure once per stamp.
+        let top = 0;
+        while (top < width * height && !pixels.data[top * 4 + 3]) top++;
+        ctx.canvas.__cvHatTop = Math.floor(top / width);
         if (!day) ctx.canvas.__cvLampCoverage = lampCoverage(pixels, width, height);
         return markImmutable(ctx.canvas);
     });
@@ -458,7 +462,8 @@ export function headLayer(compositor, model, accessory, palette, group, frame, d
     const sx = Math.max(0, -x), sy = Math.max(0, -y);
     const sw = Math.min(width - sx, size - Math.max(0, x));
     const sh = Math.min(height - sy, size - Math.max(0, y));
-    return sw > 0 && sh > 0 ? { source, key, sx, sy, sw, sh, x: Math.max(0, x), y: Math.max(0, y) } : null;
+    const opaqueTop = Math.max(0, y + source.__cvHatTop);
+    return sw > 0 && sh > 0 ? { source, key, sx, sy, sw, sh, x: Math.max(0, x), y: Math.max(0, y), opaqueTop } : null;
 }
 
 function halfWeaponStamp(full, wrist, key) {
