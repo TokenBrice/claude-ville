@@ -309,8 +309,8 @@ function readGeminiToolIntent(args) {
 
 const GEMINI_TOKEN_ALIASES = Object.freeze({
   input: ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens'],
-  prompt: ['promptTokenCount'],
-  fallbackInput: ['total_input_tokens', 'input'],
+  prompt: ['promptTokenCount', 'input'],
+  fallbackInput: ['total_input_tokens'],
   output: ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens', 'candidatesTokenCount', 'total_output_tokens', 'output'],
   cacheRead: ['cached_input_tokens', 'cache_read_input_tokens', 'cacheReadInputTokens', 'cachedContentTokenCount', 'cached'],
   cacheCreate: ['cache_creation_input_tokens', 'cacheCreationInputTokens', 'cache_write'],
@@ -373,7 +373,7 @@ function getTokenUsage(filePath, parsedSession) {
       const cacheRead = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.cacheRead);
       const cacheCreate = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.cacheCreate);
       const reasoning = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.reasoning);
-      // The API's promptTokenCount includes cached input. CLI split fields do not.
+      // Gemini CLI records the API's inclusive promptTokenCount as tokens.input.
       const input = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.input)
         ?? (prompt == null ? readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.fallbackInput) : Math.max(0, prompt - (cacheRead ?? 0)));
       const total = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.total)

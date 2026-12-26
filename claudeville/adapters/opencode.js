@@ -331,7 +331,6 @@ const FAILED_MESSAGE_SQL = `
            ROW_NUMBER() OVER (PARTITION BY m.session_id ORDER BY m.time_created DESC, m.id DESC) AS rn
     FROM message m
     WHERE m.session_id IN (SELECT value FROM json_each(:ids))
-      AND m.time_created >= :cutoff
   )
   SELECT m.session_id, m.time_created,
          json_extract(m.data, '$.error.name') AS name,
@@ -348,13 +347,13 @@ function messageColumns(db) {
   return db.messageColumns;
 }
 
-function getRecentPartsForSessions(db, ids, cutoff) {
+function getRecentPartsForSessions(db, ids) {
   const parts = new Map(ids.map(id => [id, []]));
   if (!ids.length) return parts;
   const rows = db.prepare(recentPartsQuery()).all({ ids: JSON.stringify(ids), limit: RECENT_PART_LIMIT });
   for (const row of rows) parts.get(row.session_id).push(normalizePartRow(row));
   if (!messageColumns(db).has('time_created')) return parts;
-  for (const failed of db.prepare(FAILED_MESSAGE_SQL).all({ ids: JSON.stringify(ids), cutoff })) {
+  for (const failed of db.prepare(FAILED_MESSAGE_SQL).all({ ids: JSON.stringify(ids) })) {
     parts.get(failed.session_id).push({
       type: 'message-error',
       timeCreated: Number(failed.time_created),
@@ -842,7 +841,7 @@ function activeSessions(db, threshold) {
   if (!partClocks) partClocks = sessionClockMap(db, 'part', rowIds);
   if (trackMsgClock && !msgClocks) msgClocks = sessionClockMap(db, 'message', rowIds);
   const ids = rows.filter(row => cold || dirty.has(row.id)).map(row => row.id);
-  const refreshed = getRecentPartsForSessions(db, ids, cutoff);
+  const refreshed = getRecentPartsForSessions(db, ids);
   const byId = new Map();
   let expires = Infinity;
   const sessions = rows.map(row => {

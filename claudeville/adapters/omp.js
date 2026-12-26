@@ -337,6 +337,7 @@ function reduceOmpTranscript(records, {
 
     const role = String(message.role || '');
     if (role === 'assistant') {
+      const interrupted = message.stopReason === 'error' || message.stopReason === 'aborted';
       sessionEndedAt = null;
       apiError = null;
       const text = extractText(message.content);
@@ -399,7 +400,7 @@ function reduceOmpTranscript(records, {
         latestToolInput = entry.detail || null;
         if (detail) toolHistory.push(entry);
         let command = null;
-        if (/^(bash|shell|terminal)$/i.test(tool)) {
+        if (!interrupted && /^(bash|shell|terminal)$/i.test(tool)) {
           const input = typeof args === 'string' ? safeJsonParse(args) || args : args;
           command = { input, sourceId: toolCallId, ts: messageTs };
           commands.push(command);
@@ -409,7 +410,7 @@ function reduceOmpTranscript(records, {
         turnEndedAt = null;
       }
       // A failed or interrupted turn runs none of its tool calls.
-      if (message.stopReason === 'error' || message.stopReason === 'aborted') {
+      if (interrupted) {
         pendingTools.clear();
         turnEnded = true;
         turnEndedAt = messageTs || turnEndedAt;

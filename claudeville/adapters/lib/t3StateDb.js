@@ -226,12 +226,13 @@ function readSchemaInfo(db) {
   return { tables, columns };
 }
 
-// Only reduced mirrors lack an event journal. Compare individual row clocks:
+// Mirrors without an applied cursor need individual row clocks:
 // a writer can edit an older thread while another advances the table maximum.
-function projectionRowChanges(db, schema) {
+function projectionRowChanges(db, schema, journal) {
   const previous = db.marks;
   const marks = new Map();
-  const dirty = new Set();
+  const dirty = new Set(journal);
+  let unexplainedDeletion = false;
   db.marks = null;
   const clocks = new Map();
   let remaining = T3_MIRROR_ROW_LIMIT;
@@ -247,7 +248,7 @@ function projectionRowChanges(db, schema) {
     clocks.set(table, clock);
   }
   for (const [table, clock] of clocks) {
-    // Keep the fallback bounded on large journal-free exports.
+    // Keep the fallback bounded on large exports.
     remaining -= db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
     if (remaining < 0) return null;
     const old = previous?.get(table);
@@ -261,12 +262,18 @@ function projectionRowChanges(db, schema) {
       }
     }
     if (old) {
-      for (const [rid, row] of old) if (!rows.has(rid)) dirty.add(row.thread_id);
+      for (const [rid, row] of old) {
+        if (rows.get(rid)?.thread_id === row.thread_id) continue;
+        dirty.add(row.thread_id);
+        if (journal && table === 'orchestration_v2_projection_threads' && !journal.has(row.thread_id)) {
+          unexplainedDeletion = true;
+        }
+      }
     }
     marks.set(table, rows);
   }
   db.marks = marks;
-  return previous && dirty.size && dirty.size <= 512 ? dirty : null;
+  return previous && !unexplainedDeletion && dirty.size && dirty.size <= 512 ? dirty : null;
 }
 
 // Sequence numbers are shared with other streams. Only the applied upper
@@ -283,20 +290,30 @@ function projectionChanges(db, schema) {
     ? db.prepare("SELECT last_sequence AS seq FROM orchestration_v2_projection_metadata WHERE projection_name = 'thread-projections'").get()
     : null;
   const sequence = applied?.seq ?? db.prepare(`SELECT MAX(sequence) AS seq FROM ${table}`).get().seq;
+  const hasCursor = applied?.seq != null;
+  // A newly published cursor can match the journal head while applying delayed writes.
+  let rebuild = db.hasCursor !== hasCursor || previous == null || sequence == null || sequence < previous;
+  db.hasCursor = hasCursor;
   db.sequence = sequence;
-  if (!applied && schema.columns.has('orchestration_v2_projection_threads')) {
-    // Some mirrors delete threads directly, without recording an event.
-    const count = db.prepare('SELECT COUNT(*) AS n FROM orchestration_v2_projection_threads').get().n;
-    const deleted = count < db.threadCount;
-    db.threadCount = count;
-    if (deleted && sequence === previous) return null;
+  const journal = new Set();
+  if (!rebuild && sequence > previous) {
+    const rows = db.prepare(`SELECT DISTINCT ${unified ? 'stream_id, aggregate_kind' : 'thread_id AS stream_id'}
+      FROM ${table} WHERE sequence > ? AND sequence <= ?
+      ${unified ? "AND aggregate_kind IN ('thread', 'project')" : ''}`).all(previous, sequence);
+    for (const row of rows) {
+      // A project event can change the workspace root of every thread in that project.
+      if (row.aggregate_kind === 'project' || !row.stream_id) rebuild = true;
+      else journal.add(row.stream_id);
+    }
   }
-  if (previous == null || sequence == null || sequence < previous) return null;
-  if (sequence === previous) return new Set();
-  const rows = db.prepare(`SELECT DISTINCT ${unified ? 'stream_id' : 'thread_id'} AS threadId
-    FROM ${table} WHERE sequence > ? AND sequence <= ? ${unified ? "AND aggregate_kind = 'thread'" : ''}`).all(previous, sequence);
-  if (rows.some(row => !row.threadId)) return null;
-  return new Set(rows.map(row => row.threadId));
+  // Journal writes can precede projection writes. Keep the row baseline current
+  // even on a full rebuild, so the next poll can still refresh incrementally.
+  if (hasCursor) {
+    db.marks = null;
+    return rebuild ? null : journal;
+  }
+  const changes = projectionRowChanges(db, schema, journal);
+  return rebuild ? null : changes;
 }
 
 // The mirror indexes attempts by thread but native ids are buried in JSON.
@@ -348,19 +365,12 @@ function scopeLineage(db, schema, key) {
   // Scope the existing lineage SQL with a read-only CTE. Preserve rowid for
   // its ordinal tie break and bind the ids so statement text stays constant.
   const scope = JSON.stringify([...ids]);
-  // On Hobotnica the active provider reference lives in the thread payload.
-  const threads = schema.columns.get('orchestration_v2_projection_threads');
-  const threadView = key === 'activeDelegates' && threads?.has('payload_json') && !threads.has('active_provider_thread_id')
-    ? `, orchestration_v2_projection_threads AS (
-        SELECT *, json_extract(payload_json, '$.activeProviderThreadId') AS active_provider_thread_id
-        FROM main.orchestration_v2_projection_threads
-      )` : '';
   return {
     prepare(sql) {
       const cte = `WITH orchestration_v2_projection_run_attempts AS (
         SELECT rowid AS rowid, * FROM main.orchestration_v2_projection_run_attempts
         WHERE thread_id IN (SELECT value FROM json_each(?))
-      )${threadView}`;
+      )`;
       const statement = db.prepare(cte + (/^\s*WITH\s/i.test(sql) ? sql.replace(/^\s*WITH\s/i, ', ') : ' ' + sql));
       return { all: (...args) => statement.all(scope, ...args) };
     },

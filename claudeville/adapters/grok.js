@@ -712,7 +712,8 @@ function getToolOutcomes(entry, context) {
       const ts = recordTimestampMs(record, { includeMeta: true });
       const sourceId = update.toolCallId || `${stableHash(JSON.stringify(record))}:${index}`;
       const call = calls.get(sourceId) || { sourceId, ts };
-      call.input ||= toolInputFromUpdate(update);
+      const input = toolInputFromUpdate(update);
+      if (input) call.input = { ...call.input, ...input };
       call.tool ||= toolNameFromUpdate(update);
       call.execute ||= update.kind === 'execute';
       calls.set(sourceId, call);

@@ -799,6 +799,21 @@ test('OMP every collected session remains directly detail-resolvable after aging
   }
 });
 
+test('OMP skips Git commands from failed or aborted assistant messages', () => {
+  const now = Date.now();
+  for (const stopReason of ['error', 'aborted']) {
+    const reply = assistantMessage('reply', now, [
+      { type: 'toolCall', id: 'push', name: 'bash', arguments: { command: 'git push origin main' } },
+    ]);
+    reply.message.stopReason = stopReason;
+    const { session, detail } = parseOmpTranscript([
+      { type: 'session', id: stopReason, cwd: '/workspace/fixture' }, reply,
+    ], { now, fileMtimeMs: now });
+    assert.deepEqual(session.gitEvents, [], stopReason);
+    assert.deepEqual(detail.gitEvents, [], stopReason);
+  }
+});
+
 test('OMP merges overlapping ID-less rows, pairs git outcomes and accumulates usage beyond both windows', t => {
   const root = makeTempDir('cv-omp-windows-');
   const file = path.join(root, 'project', 'session.jsonl');

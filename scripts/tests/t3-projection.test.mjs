@@ -96,6 +96,57 @@ test('projection mirrors observe edits below the high clock during concurrent up
   assert.deepEqual(list().map(row => row.agentName).sort(), ['A2', 'B2']);
 });
 
+test('T3 without a projection cursor observes delayed edits, deletions and unrelated journal advances', t => {
+  const { db } = fixture(t);
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT, last_sequence INTEGER);
+    CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, stream_id TEXT, aggregate_kind TEXT);
+    INSERT INTO orchestration_events VALUES (1,'a','thread');
+  `);
+  const first = () => list().find(row => row.agentId === 'a');
+  assert.equal(first().lastPrompt, 'Hello');
+  db.exec("UPDATE orchestration_v2_projection_messages SET updated_at=11, payload_json='{\"text\":\"Edited\"}'");
+  assert.equal(first().lastPrompt, 'Edited');
+  db.exec('DELETE FROM orchestration_v2_projection_messages');
+  assert.ok(!first().lastPrompt);
+  db.exec(`
+    UPDATE orchestration_v2_projection_threads SET title='Changed', updated_at=12 WHERE thread_id='a';
+    INSERT INTO orchestration_events VALUES (2,'b','thread');
+  `);
+  assert.equal(first().agentName, 'Changed');
+  db.exec(`
+    DELETE FROM orchestration_v2_projection_threads WHERE thread_id='a';
+    INSERT INTO orchestration_events VALUES (3,'b','thread');
+  `);
+  assert.deepEqual(list().map(row => row.agentId), ['b']);
+  db.exec(`
+    UPDATE orchestration_v2_projection_threads SET title='Applied' WHERE thread_id='b';
+    INSERT INTO orchestration_v2_projection_metadata VALUES ('thread-projections',3);
+  `);
+  assert.equal(list()[0].agentName, 'Applied');
+});
+
+test('T3 refreshes GLM workspace roots when a project event reaches the applied cursor', t => {
+  const { db } = fixture(t);
+  db.exec(`
+    ALTER TABLE orchestration_v2_projection_threads ADD COLUMN project_id TEXT DEFAULT 'p';
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT);
+    INSERT INTO projection_projects VALUES ('p','/srv/old');
+    CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, stream_id TEXT, aggregate_kind TEXT);
+    INSERT INTO orchestration_events VALUES (1,'a','thread');
+    CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT, last_sequence INTEGER);
+    INSERT INTO orchestration_v2_projection_metadata VALUES ('thread-projections',1);
+  `);
+  assert.deepEqual(list().map(row => row.project), ['/srv/old', '/srv/old']);
+  db.exec(`
+    INSERT INTO orchestration_events VALUES (2,'p','project'), (3,'a','thread');
+    UPDATE projection_projects SET workspace_root='/srv/new';
+    UPDATE orchestration_v2_projection_metadata SET last_sequence=3;
+  `);
+  assert.deepEqual(list().map(row => row.project), ['/srv/new', '/srv/new']);
+  assert.equal(t3.readT3AcpGlmSessionDetail('a').project, '/srv/new');
+});
+
 test('Hobotnica delegates use payload provider references and context alone has no price', t => {
   const { db } = fixture(t);
   db.exec(`
@@ -108,8 +159,20 @@ test('Hobotnica delegates use payload provider references and context alone has 
     CREATE TABLE orchestration_v2_projection_runs (run_id TEXT, thread_id TEXT, ordinal INTEGER, provider TEXT, status TEXT, payload_json TEXT);
     INSERT INTO orchestration_v2_projection_runs VALUES ('run','a',1,'glm-acp','running','{}');
   `);
-  const group = t3.readT3ActiveDelegates({ source: 'hobotnica' }).get('antigravity-lead');
-  assert.equal(group.children[0].childSessionId, 'zai-child');
+  const checkProvider = native => {
+    const group = t3.readT3ActiveDelegates({ source: 'hobotnica' }).get('antigravity-lead');
+    assert.equal(group.children[0].childSessionId, `zai-${native}`);
+    assert.deepEqual([...t3.readT3ActiveRunNativeIds('glm-acp', { source: 'hobotnica' })], [native]);
+  };
+  checkProvider('child');
+  db.exec('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN provider_thread_id TEXT');
+  checkProvider('child');
+  db.exec(`
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES
+      ('override','a','active','{"nativeThreadRef":{"nativeId":"override"}}');
+    UPDATE orchestration_v2_projection_runs SET provider_thread_id='override';
+  `);
+  checkProvider('override');
   const child = decorateSessionPresentation(list().find(row => row.agentId === 'child'));
   assert.equal(child.tokenUsage.contextWindow, 99);
   assert.equal(child.cost.usd, null);

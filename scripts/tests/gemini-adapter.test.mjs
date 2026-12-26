@@ -71,6 +71,7 @@ test('Gemini prices only observed token fields and preserves incomplete turn cov
     mixed: [{ output: 4 }, { input: 10, output: 0 }],
     missing: [{ input: 10, output: 0 }, {}],
     cache: [{ cached: 100 }],
+    cli: [{ input: 100_000, cached: 90_000, output: 0 }],
     thinking: [{ thoughts: 2 }],
     aliases: [{
       input_tokens: null, promptTokenCount: '110', output_tokens: '', candidatesTokenCount: 4,
@@ -99,6 +100,10 @@ test('Gemini prices only observed token fields and preserves incomplete turn cov
   check('mixed', 'partial', 13e-6);
   check('missing', 'partial', 3e-6);
   check('cache', 'partial', 3e-6);
+  const cli = check('cli', 'observed', 0.0057);
+  assert.equal(cli.totalInput, 10_000);
+  assert.equal(cli.cacheRead, 90_000);
+  assert.equal(cli.contextWindow, 100_000);
   check('thinking', 'partial', 5e-6);
   const aliases = check('aliases', 'observed', 21e-6);
   assert.equal(aliases.totalInput, 10);

@@ -97,6 +97,16 @@ test('only a main session offers a resume command', () => {
   assert.equal(session('child', { session_kind: 'subagent' }).detail().resumeCommand, null);
 });
 
+test('Grok pairs a failed push with input streamed after an empty tool call', () => {
+  const grok = session('streamed-push');
+  grok.write('tool_call', { title: 'run_terminal_command', toolCallId: 'push', rawInput: {} });
+  grok.write('tool_call_update', { toolCallId: 'push', rawInput: { command: 'git push origin main' } });
+  grok.write('tool_call_update', { toolCallId: 'push', rawInput: {}, status: 'failed', rawOutput: { exit_code: 7 } });
+  const row = grok.row();
+  assert.equal(row.lastResults[0].detail, 'git push origin main');
+  assert.deepEqual(row.gitEvents.map(event => [event.type, event.success, event.exitCode]), [['push', false, 7]]);
+});
+
 test('Grok assembles speech, pairs recorded command exits and probes streams once on warm scans', t => {
   const grok = session('outcomes', { custom_title: 'Builder' });
   grok.write('tool_call', { title: 'run_terminal_command', toolCallId: 'push', rawInput: { command: 'git push origin main' } });

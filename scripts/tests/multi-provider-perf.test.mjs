@@ -150,6 +150,21 @@ test('OpenCode only projects dirty parts, refreshes streamed output, and release
     assert.equal(adapter.getSessionDetail('opencode-s1').toolHistory[1].toolStderr, 'bad');
     db.exec("UPDATE session SET title='changed' WHERE id='s3'");
     assert.equal(blocked().pendingTool, 'question', 'unchanged session retains its old wait across another write');
+    db.exec(`
+      ALTER TABLE message ADD COLUMN time_created INTEGER;
+      ALTER TABLE message ADD COLUMN time_updated INTEGER;
+      INSERT INTO message VALUES ('reply','s1','{"role":"assistant"}',${old},${old});
+      UPDATE part SET message_id='reply' WHERE id='blocked';
+    `);
+    assert.equal(blocked().pendingTool, 'question');
+    db.prepare('UPDATE message SET data=?, time_updated=? WHERE id=?').run(JSON.stringify({
+      role: 'assistant', error: { name: 'MessageAbortedError' }, time: { completed: now },
+    }), now, 'reply');
+    assert.equal(blocked().turnState, 'awaiting_input');
+    assert.equal(blocked().awaitingSince, now);
+    assert.equal(blocked().pendingTool, null);
+    db.exec(`INSERT INTO message VALUES ('next','s1','{"role":"assistant"}',${now},${now})`);
+    assert.equal(blocked().pendingTool, 'question', 'only an error on the newest message can end the turn');
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     assert.equal(list().length, 104);
   } finally { db.close(); }
