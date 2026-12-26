@@ -199,7 +199,7 @@ test('OMP adapter discovers parent and nested agent transcripts with details and
     assert.equal(parent.lastToolInput, 'Review the fixture');
     assert.equal(parent.lastMessage, 'Parent completed the task.');
     assert.deepEqual(parent.tokenUsage, {
-      input: 100, output: 20, cacheRead: 30, cacheCreate: 4, cacheWrite: 4,
+      input: 100, output: 20, cacheRead: 30, cacheCreate: 4, cacheWrite: 4, contextWindow: 134,
       totalInput: 100, totalOutput: 20, reasoningTokens: 5, reasoningInOutput: false, turnCount: 1,
     });
 
@@ -558,7 +558,7 @@ test('OMP keeps a repeatedly changing transcript eligible and serves stale cache
     fs.appendFileSync(filePath, `${JSON.stringify(assistantMessage('before-race', new Date(now).toISOString(), 'Before race.'))}\n`);
     adapter.invalidateCachesForDirty({ kind: 'transcript', path: filePath });
     const busy = captureFileIo(() => adapter.getActiveSessions(120_000), { onRead: appendDuringRead });
-    assert.deepEqual(busy.value, []);
+    assert.deepEqual(busy.value.map(session => session.sessionId), ['omp-busy-race']);
     assert.equal(readFailures.count, failuresBefore);
     // No further dirty event or reconciliation is needed after the writer settles.
     const settled = adapter.getActiveSessions(120_000);
@@ -797,4 +797,52 @@ test('OMP every collected session remains directly detail-resolvable after aging
     adapter.shutdown();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('OMP skips Git commands from failed or aborted assistant messages', () => {
+  const now = Date.now();
+  for (const stopReason of ['error', 'aborted']) {
+    const reply = assistantMessage('reply', now, [
+      { type: 'toolCall', id: 'push', name: 'bash', arguments: { command: 'git push origin main' } },
+    ]);
+    reply.message.stopReason = stopReason;
+    const { session, detail } = parseOmpTranscript([
+      { type: 'session', id: stopReason, cwd: '/workspace/fixture' }, reply,
+    ], { now, fileMtimeMs: now });
+    assert.deepEqual(session.gitEvents, [], stopReason);
+    assert.deepEqual(detail.gitEvents, [], stopReason);
+  }
+});
+
+test('OMP merges overlapping ID-less rows, pairs git outcomes and accumulates usage beyond both windows', t => {
+  const root = makeTempDir('cv-omp-windows-');
+  const file = path.join(root, 'project', 'session.jsonl');
+  const adapter = new OmpAdapter({ rootDir: root });
+  t.after(() => {
+    adapter.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const now = Date.now();
+  const usage = { input: 4, cacheRead: 2, output: 1 };
+  const rows = [
+    { type: 'session', id: 'long', cwd: root },
+    assistantMessage(undefined, now, [{ type: 'toolCall', id: 'commit', name: 'bash', arguments: { command: 'git commit -m hello' } }], usage),
+    { type: 'message', timestamp: now, message: { role: 'toolResult', toolCallId: 'commit', isError: false, content: '[main abc1234] hello' } },
+    assistantMessage(undefined, now, [{ type: 'toolCall', id: 'open', name: 'read' }], usage),
+    { type: 'message', timestamp: now, message: { role: 'user', content: 'Continue.' } },
+  ];
+  writeJsonl(file, rows);
+  const list = () => adapter.getActiveSessions(120000)[0];
+  const detail = () => adapter.getSessionDetail('omp-long');
+  assert.equal(list().tokenUsage.input, 8);
+  assert.equal(list().pendingTool, null);
+  assert.equal(detail().toolHistory.length, 2);
+  assert.equal(list().gitEvents[0].sha, 'abc1234');
+  assert.equal(list().gitEvents[0].success, true);
+  const line = JSON.stringify(assistantMessage(undefined, now, 'Done', usage));
+  fs.appendFileSync(file, (line + '\n').repeat(5010));
+  assert.equal(list().tokenUsage.turnCount, 5012);
+  fs.appendFileSync(file, line);
+  assert.equal(list().tokenUsage.totalInput, 5013 * 4);
+  assert.deepEqual(detail().tokenUsage, list().tokenUsage);
 });

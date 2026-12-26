@@ -132,6 +132,39 @@ test('OpenCode only projects dirty parts, refreshes streamed output, and release
     db.exec("DELETE FROM part WHERE id='new'; DELETE FROM session WHERE id='s2'");
     assert.equal(list().find(row => row.agentId === 's1').lastMessage, 'first');
     assert.equal(list().length, 104);
+    const add = db.prepare("INSERT INTO part VALUES (?, 's1', NULL, ?, ?, ?)");
+    const old = now - 300000;
+    const tool = (name, state) => JSON.stringify({ type: 'tool', tool: name, state });
+    add.run('commit', old, old, tool('bash', {
+      status: 'completed', input: { command: 'git commit -m hello', workdir: home },
+      output: '[main abc1234] hello', metadata: { exit: 0 },
+    }));
+    add.run('failed', old + 1, old + 1, tool('bash', { status: 'error', metadata: { exit: 5, stderr: 'bad' } }));
+    add.run('running', old + 2, old + 2, tool('bash', { status: 'running' }));
+    add.run('blocked', old + 3, old + 3, tool('question', { status: 'pending' }));
+    const blocked = () => list().find(row => row.agentId === 's1');
+    assert.equal(blocked().waitReason, 'question');
+    assert.equal(blocked().pendingSince, old + 3);
+    assert.equal(blocked().gitEvents[0].sha, 'abc1234');
+    assert.equal(blocked().gitEvents[0].cwd, home);
+    assert.equal(adapter.getSessionDetail('opencode-s1').toolHistory[1].toolStderr, 'bad');
+    db.exec("UPDATE session SET title='changed' WHERE id='s3'");
+    assert.equal(blocked().pendingTool, 'question', 'unchanged session retains its old wait across another write');
+    db.exec(`
+      ALTER TABLE message ADD COLUMN time_created INTEGER;
+      ALTER TABLE message ADD COLUMN time_updated INTEGER;
+      INSERT INTO message VALUES ('reply','s1','{"role":"assistant"}',${old},${old});
+      UPDATE part SET message_id='reply' WHERE id='blocked';
+    `);
+    assert.equal(blocked().pendingTool, 'question');
+    db.prepare('UPDATE message SET data=?, time_updated=? WHERE id=?').run(JSON.stringify({
+      role: 'assistant', error: { name: 'MessageAbortedError' }, time: { completed: now },
+    }), now, 'reply');
+    assert.equal(blocked().turnState, 'awaiting_input');
+    assert.equal(blocked().awaitingSince, now);
+    assert.equal(blocked().pendingTool, null);
+    db.exec(`INSERT INTO message VALUES ('next','s1','{"role":"assistant"}',${now},${now})`);
+    assert.equal(blocked().pendingTool, 'question', 'only an error on the newest message can end the turn');
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     assert.equal(list().length, 104);
   } finally { db.close(); }
@@ -167,7 +200,7 @@ test('unchanged Kimi folds survive shared tail eviction and refresh on append, r
   const wire = path.join(dir, 'wire.jsonl');
   const usage = n => JSON.stringify({ message: { type: 'StatusUpdate', payload: { token_usage: { output: n } } } }) + '\n';
   fs.writeFileSync(wire, usage(1));
-  fs.writeFileSync(path.join(dir, 'state.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'state.json'), '{"custom_title":"Archivist"}');
   const { KimiAdapter } = require('../../claudeville/adapters/kimi');
   const { clearTailCache, getTailCacheDiagnostics } = require('../../claudeville/adapters/shared');
   const adapter = new KimiAdapter();
@@ -186,6 +219,10 @@ test('unchanged Kimi folds survive shared tail eviction and refresh on append, r
   fs.renameSync(wire, wire + '.old');
   fs.writeFileSync(wire, usage(8));
   assert.equal(total(), 8);
+  fs.appendFileSync(wire, '{}\n'.repeat(6000) + usage(9));
+  assert.equal(total(), 17);
+  assert.equal(adapter.getActiveSessions(120_000)[0].userNamed, true);
+  assert.equal(adapter.getSessionDetail('kimi-session').tokenUsage.output, 17);
 });
 
 test('Codex folds reuse stable rollouts and only parse the appended session name', t => {
@@ -237,7 +274,7 @@ test('GLM lists reuse the snapshot and defer detail messages until requested', t
   const dir = path.join(home, '.local', 'state', 'glm-acp-agent', 'sessions');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'sample.json');
-  const write = text => fs.writeFileSync(file, JSON.stringify({ messages: [{ role: 'assistant', content: text }] }));
+  const write = text => fs.writeFileSync(file, JSON.stringify({ title: 'Scout', titleRenamed: true, messages: [{ role: 'assistant', content: text }] }));
   write('before');
   const { GlmAdapter } = require('../../claudeville/adapters/glm');
   const adapter = new GlmAdapter();
@@ -249,7 +286,7 @@ test('GLM lists reuse the snapshot and defer detail messages until requested', t
   });
   const list = () => adapter.getActiveSessions(120_000);
   assert.equal(list()[0].lastMessage, 'before');
-  assert.equal(list()[0].lastMessage, 'before');
+  assert.equal(list()[0].userNamed, true);
   assert.equal(opens, 1);
   assert.equal(adapter.getSessionDetail('zai-sample').messages[0].text, 'before');
   assert.equal(opens, 2);

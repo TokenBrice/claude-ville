@@ -14,6 +14,7 @@
  *   ~/.grok/active_sessions.json → [{ session_id, pid, cwd, opened_at }]
  */
 const fs = require('fs');
+const { stateDbWatchPaths } = require('./lib/t3StateDb');
 const { deriveTurnState, WaitReason } = require('./turnState');
 const path = require('path');
 const os = require('os');
@@ -28,6 +29,7 @@ const {
   trimCache,
   statCacheKey,
   fileSignature,
+  safeJsonParse,
   noteReadFailure,
   sessionFileReadFailed,
   sessionFromFiles,
@@ -35,7 +37,8 @@ const {
 } = require('./shared');
 const { finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
-const { readT3Lineage } = require('./t3code');
+const { readT3Lineage, readT3RenamedTitles } = require('./t3code');
+const { normalizeToolResults, toolResultId } = require('./toolResults');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const MAX_DIALOGUE_CANDIDATES_PER_KIND = 8;
@@ -358,23 +361,20 @@ function buildSubagentParentIndex(entries, wantedChildIds = null) {
   return childToParent;
 }
 
-function sessionActivityMs(entry, summary, { sessionStat = null, summaryStat = null } = {}) {
-  const candidates = [
-    parseTimestampMs(summary?.last_active_at),
-    parseTimestampMs(summary?.updated_at),
-    parseTimestampMs(summary?.created_at),
-  ];
-  if (sessionStat) candidates.push(sessionStat.mtimeMs);
-  for (const filePath of [entry.updatesPath, entry.chatPath, entry.eventsPath, entry.summaryPath]) {
+// Probe each stream once per discovery pass. A directory mtime alone cannot
+// detect appends, but the same stats can serve both eligibility and liveFold.
+function sessionActivity(entry, sessionStat, summaryStat) {
+  let latest = Math.max(sessionStat.mtimeMs, summaryStat.mtimeMs);
+  const signatures = [];
+  for (const file of [entry.updatesPath, entry.chatPath, entry.eventsPath]) {
+    let stat;
     try {
-      if (filePath === entry.summaryPath && summaryStat) {
-        candidates.push(summaryStat.mtimeMs);
-      } else if (fs.existsSync(filePath)) {
-        candidates.push(fs.statSync(filePath).mtimeMs);
-      }
-    } catch (error) { noteReadFailure(error, filePath); }
+      stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (stat) latest = Math.max(latest, stat.mtimeMs);
+    } catch (error) { noteReadFailure(error, file); }
+    signatures.push(stat ? statCacheKey(file, stat) : 'missing');
   }
-  return Math.max(0, ...candidates.filter((n) => Number.isFinite(n) && n > 0));
+  return { latest, signatures };
 }
 
 function inactiveByAge(ageMs, threshold) {
@@ -424,14 +424,20 @@ function parseLiveDetail(entry, project = null) {
     let turnText = null;
     let finalText = null;
     let previousKind = null;
+    const messages = new Map();
+    let previousMessage;
     for (const record of records) {
       const update = record?.params?.update || record?.update;
       const kind = update?.sessionUpdate;
       if (kind === 'user_message_chunk') { known = true; turnEnded = false; turnText = null; pending.clear(); }
       if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') { known = true; turnEnded = false; }
       if (kind === 'agent_message_chunk') {
-        const text = typeof update.content?.text === 'string' ? update.content.text : extractTextContent(update.content);
+        const text = typeof update.content === 'string' ? update.content
+          : typeof update.content?.text === 'string' ? update.content.text : extractTextContent(update.content);
+        if (previousKind === kind) messages.delete(previousMessage);
         turnText = previousKind === kind ? `${turnText || ''}${text || ''}` : text;
+        messages.set(record, turnText);
+        previousMessage = record;
       }
       if (kind === 'turn_completed') {
         known = true;
@@ -479,8 +485,8 @@ function parseLiveDetail(entry, project = null) {
           record,
           update,
         });
-      } else if (kind === 'agent_message_chunk') {
-        const text = extractTextContent(update.content);
+      } else if (messages.has(record)) {
+        const text = messages.get(record)?.trim();
         addDialogue({
           text,
           kind: 'assistant',
@@ -641,15 +647,15 @@ function getRecentMessages(entry, maxItems = 5) {
 
 // Sparse updates can fall back to chat for either dialogue or git events.
 // A change to either source must invalidate the entire projection.
-function liveFold(entry, sessionId, project) {
+function liveFold(entry, sessionId, project, signatures) {
   const signature = () => JSON.stringify([sessionId, project, fileSignature(entry.updatesPath), fileSignature(entry.chatPath)]);
-  const key = signature();
+  const key = JSON.stringify([sessionId, project, signatures[0], signatures[1]]);
   const cached = _tailParseCache.get(entry.dir);
   if (cached?.key === key && cached.frozen.every(([id, ref]) => frozenGitEventFields(id) === ref)) return cached;
   // Populate the largest shared tail first so the summary uses the same read.
-  const events = getGitEvents(entry, { provider: 'grok', sessionId, project });
+  const { events, results } = getToolOutcomes(entry, { provider: 'grok', sessionId, project });
   const detail = parseLiveDetail(entry, project);
-  const fold = { key, detail, events, frozen: events.map(event => [event.id, frozenGitEventFields(event.id)]) };
+  const fold = { key, detail, events, results, frozen: events.map(event => [event.id, frozenGitEventFields(event.id)]) };
   if (!sessionFileReadFailed(entry.updatesPath) && !sessionFileReadFailed(entry.chatPath)
     && !events.some(event => event.unresolved) && signature() === key) {
     _tailParseCache.set(entry.dir, fold);
@@ -692,32 +698,46 @@ function withTurnEvents(entry, lifecycle) {
   return failed ? { ...ended, apiError: failed } : ended;
 }
 
-function getGitEvents(entry, context) {
+function getToolOutcomes(entry, context) {
   const events = [];
   const sources = [];
+  const results = [];
+  const calls = new Map();
 
   if (fs.existsSync(entry.updatesPath)) {
     const records = readJsonLines(entry.updatesPath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
     records.forEach((record, index) => {
-      if (!record || typeof record !== 'object') return;
-      const update = record?.params?.update;
-      if (!update) return;
-      if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return;
-      const name = toolNameFromUpdate(update) || '';
+      const update = record?.params?.update || record?.update;
+      if (!['tool_call', 'tool_call_update'].includes(update?.sessionUpdate)) return;
+      const ts = recordTimestampMs(record, { includeMeta: true });
+      const sourceId = update.toolCallId || `${stableHash(JSON.stringify(record))}:${index}`;
+      const call = calls.get(sourceId) || { sourceId, ts };
       const input = toolInputFromUpdate(update);
-      if (!input) return;
-      if (!/terminal|bash|shell|run_terminal/i.test(name) && update.kind !== 'execute') {
-        if (input.command == null && input.cmd == null) return;
-      }
-      const ts = parseTimestampMs(record.timestamp)
-        || parseTimestampMs(record?.params?._meta?.agentTimestampMs)
-        || 0;
-      sources.push({
-        input,
-        ts,
-        sourceId: update.toolCallId || `${stableHash(JSON.stringify(record))}:${index}`,
+      if (input) call.input = { ...call.input, ...input };
+      call.tool ||= toolNameFromUpdate(update);
+      call.execute ||= update.kind === 'execute';
+      calls.set(sourceId, call);
+      const raw = typeof update.rawOutput === 'string' ? safeJsonParse(update.rawOutput) : update.rawOutput;
+      const exit = raw?.exit_code;
+      if (typeof exit !== 'number' && !(typeof exit === 'string' && exit.trim())) return;
+      if (!Number.isInteger(Number(exit))) return;
+      const exitCode = Number(exit);
+      call.completion = {
+        exitCode, success: exitCode === 0, completedAt: ts,
+        output: [raw.stdout, raw.output, raw.stderr].filter(value => typeof value === 'string').join('\n').slice(-65536),
+      };
+      results.push({
+        id: toolResultId({ ...context, callId: sourceId }),
+        tool: call.tool || 'tool', detail: call.input ? summarizeGrokToolInput(call.input, { maxLength: 80 }) : '',
+        exitCode, exitCodeSource: 'exit', completedAt: ts, source: 'transcript',
+        durationMs: call.ts && ts && call.ts !== ts ? ts - call.ts : null,
       });
     });
+    for (const call of calls.values()) {
+      if (call.input && (call.execute || /terminal|bash|shell/i.test(call.tool) || call.input.command != null || call.input.cmd != null)) {
+        sources.push(call);
+      }
+    }
   }
 
   if (!sources.length && fs.existsSync(entry.chatPath)) {
@@ -746,10 +766,10 @@ function getGitEvents(entry, context) {
       ...context,
       ts: source.ts,
       sourceId: source.sourceId,
-      stderr: '',
+      ...source.completion,
     }));
   }
-  return dedupeGitEvents(events);
+  return { events: dedupeGitEvents(events), results: normalizeToolResults(results) };
 }
 
 function buildTokenUsage(summary, liveDetail) {
@@ -852,7 +872,8 @@ class GrokAdapter {
         continue;
       }
 
-      const ageMs = now - sessionActivityMs(entry, null, { sessionStat, summaryStat });
+      const { latest, signatures } = sessionActivity(entry, sessionStat, summaryStat);
+      const ageMs = now - latest;
       if (inactiveByAge(ageMs, threshold)) {
         pass.filesSkippedBeforeRead += 1;
         continue;
@@ -863,9 +884,10 @@ class GrokAdapter {
       const summary = getSummary(entry.summaryPath, summaryStat);
       if (!summary) continue;
 
-      const lastActivity = sessionActivityMs(entry, summary, { sessionStat, summaryStat });
+      const lastActivity = Math.max(latest, parseTimestampMs(summary.last_active_at),
+        parseTimestampMs(summary.updated_at), parseTimestampMs(summary.created_at));
       if (!lastActivity || inactiveByAge(now - lastActivity, threshold)) continue;
-      activeEntries.push({ entry, summary, lastActivity });
+      activeEntries.push({ entry, summary, lastActivity, signatures });
     }
     const unresolvedChildIds = activeEntries
       .filter(({ summary }) => (
@@ -876,10 +898,12 @@ class GrokAdapter {
       .map(({ entry, summary }) => summary?.info?.id || entry.sessionUuid);
     const subagentParents = buildSubagentParentIndex(entries, unresolvedChildIds);
     // Grok's files name no parent for a run Hobotnica or T3 Code started.
-    const lineage = readT3Lineage('grok', activeEntries.map(({ entry, summary }) => summary.info?.id || entry.sessionUuid));
+    const ids = activeEntries.map(({ entry, summary }) => summary.info?.id || entry.sessionUuid);
+    const lineage = readT3Lineage('grok', ids);
+    const titles = readT3RenamedTitles('grok', ids);
     _discoveryPerf.lastActiveSessions = activeEntries.length;
 
-    for (const { entry, summary, lastActivity } of activeEntries) {
+    for (const { entry, summary, lastActivity, signatures } of activeEntries) {
       const info = summary.info || {};
       const sessionUuid = info.id || entry.sessionUuid;
       const prefixedId = `grok-${sessionUuid}`;
@@ -887,8 +911,9 @@ class GrokAdapter {
 
       const project = info.cwd || summary.git_root_dir || entry.projectFromName || null;
       const projectClean = project ? String(project).replace(/\/$/, '') : null;
-      const { detail: live, events } = liveFold(entry, prefixedId, projectClean);
+      const { detail: live, events, results } = liveFold(entry, prefixedId, projectClean, signatures);
       const model = summary.current_model_id || 'grok';
+      const title = titles.get(sessionUuid.toLowerCase()) || summary.custom_title || summary.user_title;
       const agentName = summary.agent_name || summary.generated_title || summary.session_summary || null;
       const isSubagent = summary.session_kind === 'subagent';
       const parentUuid = subagentParents.get(sessionUuid)
@@ -904,7 +929,8 @@ class GrokAdapter {
         agentType: isSubagent || link ? 'sub-agent' : 'main',
         ...(link ? { subagentKind: 'delegate' } : {}),
         // `agent_name` is the CLI profile, the same for every run.
-        agentName: link?.title || agentName,
+        agentName: title || link?.title || agentName,
+        userNamed: Boolean(title || link?.titleRenamed),
         project: projectClean,
         model,
         status: 'active',
@@ -919,6 +945,7 @@ class GrokAdapter {
         parentSessionId: parentUuid ? `grok-${parentUuid}` : link?.parentSessionId || null,
         reasoningEffort: summary.reasoning_effort || null,
         gitEvents: events.slice(),
+        lastResults: results.map(result => ({ ...result })),
       }, entry.summaryPath, entry.updatesPath, entry.chatPath, entry.eventsPath));
     }
 
@@ -974,7 +1001,7 @@ class GrokAdapter {
   }
 
   getWatchPaths({ sessions = [] } = {}) {
-    const paths = [];
+    const paths = stateDbWatchPaths();
     if (fs.existsSync(GROK_DIR)) {
       paths.push({ type: 'directory', path: GROK_DIR, filters: ['sessions', 'active_sessions.json'], scope: 'discovery' });
     }

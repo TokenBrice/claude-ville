@@ -84,3 +84,18 @@ test('Kimi Code derives pending and closed turns from one transcript projection'
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Kimi Code keeps custom titles and full usage when records roll out of the live window', t => {
+  const root = makeTempDir('cv-kimi-usage-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const usage = { type: 'usage.record', usage: { inputOther: 2, output: 1, inputCacheRead: 5 } };
+  writeSession(root, 'long', [usage, ...Array(5100).fill({ type: 'other' }), usage]);
+  const state = path.join(root, '.kimi-code', 'sessions', 'workspace-fixture', 'long', 'state.json');
+  fs.writeFileSync(state, JSON.stringify({ isCustomTitle: true, title: 'Scout' }));
+  const [row] = readSessions(root);
+  assert.equal(row.agentName, 'Scout');
+  assert.equal(row.userNamed, true);
+  assert.equal(row.tokenUsage.input, 4);
+  assert.equal(row.tokenUsage.cacheRead, 10);
+  assert.equal(row.tokenUsage.contextWindow, 7);
+});

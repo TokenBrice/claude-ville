@@ -6,6 +6,7 @@ const { hobotnicaHomeDir, loadNodeSqlite, noteReadFailure, readFailures, trimCac
 const T3_QUERY_CACHE_MAX = 128;
 const T3_WAL_REQUERY_MS = 2_000;
 const T3_DISCOVERY_CACHE_MAX = 16;
+const T3_MIRROR_ROW_LIMIT = 50_000;
 
 function t3UserDataDir() {
   return path.join(os.homedir(), '.t3', 'userdata');
@@ -28,6 +29,16 @@ function resolveSourceDbPaths(source = 'all') {
   if (source === 'hobotnica') return [hobotnicaStateDbPath()];
   // Order T3 before Hobotnica so when callers merge maps by key, Hobotnica wins on overlap.
   return [...new Set([t3StateDbPath(), hobotnicaStateDbPath()])];
+}
+
+function stateDbWatchPaths() {
+  return resolveSourceDbPaths().filter(dbPathExists).flatMap(dbPath =>
+    [dbPath, dbPath + '-wal'].map(file => ({
+      // A shared transcript change refreshes all consumers while preserving
+      // each adapter's directory and append caches.
+      type: 'file', path: file, scope: 'discovery', kind: 'transcript', probe: true,
+      providers: ['claude', 'codex', 'zai', 'antigravity', 'grok'],
+    })));
 }
 
 function dbPathExists(dbPath) {
@@ -86,7 +97,9 @@ function createSqliteReader(dbPath, walFloor = 0) {
     const sqlite = loadNodeSqlite();
     if (!sqlite?.DatabaseSync) return null;
     if (!current) {
-      const connection = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      const connection = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 250 });
+      // Node 22.13 accepts the options object but predates the timeout option.
+      connection.exec('PRAGMA busy_timeout = 250');
       const statements = new Map();
       current = {
         connection, revision: 0,
@@ -151,14 +164,14 @@ function withStateDb(dbPath, fn, fallback, reportFailure = false, now = Date.now
         if (!changes) {
           db.glmDiscovery = new Map();
           db.nativeIndex = false;
-        } else {
-          for (const entry of db.glmDiscovery.values()) {
-            for (const id of changes) entry.dirty.add(id);
-            if (entry.dirty.size > 512) db.glmDiscovery.clear();
+        } else if (changes.size) {
+          for (const [key, entry] of db.glmDiscovery) {
+            if (entry.dirty.size > 512) db.glmDiscovery.delete(key);
+            else for (const id of changes) entry.dirty.add(id);
           }
           if (db.nativeIndex) updateNativeIndex(db, changes);
         }
-        db.entries = new Map();
+        if (!changes || changes.size) db.entries = new Map();
         db.loaded = db.revision;
       });
     }
@@ -179,7 +192,7 @@ function cachedStateQuery(dbPath, cacheKey, compute, fallback, now = Date.now) {
     db.entries.set(cacheKey, value);
     trimCache(db.entries, T3_QUERY_CACHE_MAX);
     return value;
-  }, fallback, false, now);
+  }, fallback, cacheKey.startsWith('acpGlmDetail:'), now);
 }
 
 function readSchemaInfo(db) {
@@ -213,62 +226,58 @@ function readSchemaInfo(db) {
   return { tables, columns };
 }
 
-// Reduced mirrors may only contain projections. In that case count changes
-// independently of rowid growth, and use explicit clocks for in-place edits.
-// No identifiable changed row means the write could be a rewrite or delete.
-function projectionRowChanges(db, schema) {
+// Mirrors without an applied cursor need individual row clocks:
+// a writer can edit an older thread while another advances the table maximum.
+function projectionRowChanges(db, schema, journal) {
   const previous = db.marks;
   const marks = new Map();
-  const dirty = new Set();
-  let rebuild = !previous;
+  const dirty = new Set(journal);
+  let unexplainedDeletion = false;
+  db.marks = null;
+  const clocks = new Map();
+  let remaining = T3_MIRROR_ROW_LIMIT;
   for (const [table, columns] of schema.columns) {
     if (!table.startsWith('orchestration_v2_projection_') || !columns.has('thread_id')) continue;
     const clock = columns.has('updated_at') ? 'updated_at' : columns.has('sequence') ? 'sequence' : null;
-    const mark = db.prepare(`SELECT (SELECT COUNT(*) FROM ${table}) AS n, COALESCE(MAX(rowid), 0) AS rid
-      FROM ${table}`).get();
-    const old = previous?.get(table);
-    marks.set(table, mark);
-    if (clock) {
-      mark.time = db.prepare(`SELECT MAX(${clock}) AS t FROM ${table}`).get().t;
-      mark.atMax = mark.time == null ? 0 : db.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE ${clock} = ?`).get(mark.time).c;
-    }
-    if (!old || rebuild) continue;
-    const added = db.prepare(`SELECT thread_id FROM ${table} WHERE rowid > ? LIMIT 513`).all(old.rid);
-    if (mark.rid < old.rid || added.length > 512 || added.length !== mark.n - old.n) rebuild = true;
-    for (const row of added) dirty.add(row.thread_id);
     if (!clock) {
-      // Clockless projection tables (runs, run_attempts, provider_turns) can be
-      // updated in place while another table writes; rebuild safely when populated.
-      if (mark.n > 0) rebuild = true;
+      // An edit to an unclocked row cannot be located. Avoid collecting
+      // clocks for other tables when a full refresh is already necessary.
+      if (db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) return null;
       continue;
     }
-    if (mark.time === old.time) {
-      if (mark.time != null && mark.atMax !== old.atMax) {
-        const tied = db.prepare(`SELECT DISTINCT thread_id FROM ${table} WHERE ${clock} = ? LIMIT 513`).all(mark.time);
-        if (tied.length > 512) rebuild = true;
-        else for (const row of tied) dirty.add(row.thread_id);
+    clocks.set(table, clock);
+  }
+  for (const [table, clock] of clocks) {
+    // Keep the fallback bounded on large exports.
+    remaining -= db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+    if (remaining < 0) return null;
+    const old = previous?.get(table);
+    const rows = new Map();
+    for (const row of db.prepare(`SELECT rowid AS rid, thread_id, ${clock} AS stamp FROM ${table}`).iterate()) {
+      rows.set(row.rid, row);
+      const before = old?.get(row.rid);
+      if (!before || before.stamp !== row.stamp || before.thread_id !== row.thread_id) {
+        dirty.add(row.thread_id);
+        if (before) dirty.add(before.thread_id);
       }
-      continue;
     }
-    if (mark.time == null || (old.time != null && mark.time < old.time)) {
-      rebuild = true;
-      continue;
+    if (old) {
+      for (const [rid, row] of old) {
+        if (rows.get(rid)?.thread_id === row.thread_id) continue;
+        dirty.add(row.thread_id);
+        if (journal && table === 'orchestration_v2_projection_threads' && !journal.has(row.thread_id)) {
+          unexplainedDeletion = true;
+        }
+      }
     }
-    const updated = old.time == null
-      ? db.prepare(`SELECT DISTINCT thread_id FROM ${table} WHERE ${clock} IS NOT NULL LIMIT 513`).all()
-      : db.prepare(`SELECT DISTINCT thread_id FROM ${table} WHERE ${clock} > ? LIMIT 513`).all(old.time);
-    if (updated.length > 512) {
-      rebuild = true;
-      continue;
-    }
-    for (const row of updated) dirty.add(row.thread_id);
+    marks.set(table, rows);
   }
   db.marks = marks;
-  return !rebuild && dirty.size && dirty.size <= 512 ? dirty : null;
+  return previous && !unexplainedDeletion && dirty.size && dirty.size <= 512 ? dirty : null;
 }
 
-// Only consume events already applied to projections. A gap, prune, reset or
-// unexplained write invalidates the projection instead of retaining stale rows.
+// Sequence numbers are shared with other streams. Only the applied upper
+// bound and the actual changed threads matter, regardless of gaps.
 function projectionChanges(db, schema) {
   const events = schema.columns.get('orchestration_events');
   const legacy = schema.columns.get('orchestration_v2_events');
@@ -281,12 +290,30 @@ function projectionChanges(db, schema) {
     ? db.prepare("SELECT last_sequence AS seq FROM orchestration_v2_projection_metadata WHERE projection_name = 'thread-projections'").get()
     : null;
   const sequence = applied?.seq ?? db.prepare(`SELECT MAX(sequence) AS seq FROM ${table}`).get().seq;
+  const hasCursor = applied?.seq != null;
+  // A newly published cursor can match the journal head while applying delayed writes.
+  let rebuild = db.hasCursor !== hasCursor || previous == null || sequence == null || sequence < previous;
+  db.hasCursor = hasCursor;
   db.sequence = sequence;
-  if (previous == null || sequence <= previous || sequence - previous > 512) return null;
-  const rows = db.prepare(`SELECT sequence, ${unified ? 'stream_id AS threadId, aggregate_kind AS kind' : "thread_id AS threadId, 'thread' AS kind"}
-    FROM ${table} WHERE sequence > ? AND sequence <= ?`).all(previous, sequence);
-  if (rows.length !== sequence - previous || rows.some(row => !row.threadId || row.kind !== 'thread')) return null;
-  return new Set(rows.map(row => row.threadId));
+  const journal = new Set();
+  if (!rebuild && sequence > previous) {
+    const rows = db.prepare(`SELECT DISTINCT ${unified ? 'stream_id, aggregate_kind' : 'thread_id AS stream_id'}
+      FROM ${table} WHERE sequence > ? AND sequence <= ?
+      ${unified ? "AND aggregate_kind IN ('thread', 'project')" : ''}`).all(previous, sequence);
+    for (const row of rows) {
+      // A project event can change the workspace root of every thread in that project.
+      if (row.aggregate_kind === 'project' || !row.stream_id) rebuild = true;
+      else journal.add(row.stream_id);
+    }
+  }
+  // Journal writes can precede projection writes. Keep the row baseline current
+  // even on a full rebuild, so the next poll can still refresh incrementally.
+  if (hasCursor) {
+    db.marks = null;
+    return rebuild ? null : journal;
+  }
+  const changes = projectionRowChanges(db, schema, journal);
+  return rebuild ? null : changes;
 }
 
 // The mirror indexes attempts by thread but native ids are buried in JSON.
@@ -387,6 +414,7 @@ module.exports = {
   hobotnicaUserDataDir,
   readCachedAcpGlmDiscoveryRecordsForPath,
   resolveSourceDbPaths,
+  stateDbWatchPaths,
   t3StateDbExists,
   t3StateDbPath,
   t3UserDataDir,

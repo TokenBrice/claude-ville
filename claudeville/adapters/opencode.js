@@ -22,7 +22,7 @@ const {
 const { createSqliteReader } = require('./lib/t3StateDb');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
-const { deriveTurnState } = require('./turnState');
+const { classifyPendingTool, deriveTurnState } = require('./turnState');
 const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
 
 const OPENCODE_CONFIG_DIR = process.env.CLAUDEVILLE_OPENCODE_CONFIG_DIR
@@ -231,6 +231,7 @@ function normalizeProjectedPartData(row) {
     description: row.input_description,
     command: row.input_command,
     cmd: row.input_cmd,
+    workdir: row.input_workdir,
     path: row.input_path,
     filePath: row.input_file_path || row.input_file_path_legacy,
     file_path: row.input_file_path_legacy || row.input_file_path,
@@ -245,7 +246,12 @@ function normalizeProjectedPartData(row) {
   const state = {};
   if (input && Object.keys(input).length) state.input = input;
   if (row.state_status) state.status = row.state_status;
-  if (row.state_exit != null) state.metadata = { exit: Number(row.state_exit) };
+  if (row.state_output) state.output = row.state_output;
+  if (row.state_exit != null || row.state_stderr) {
+    state.metadata = {};
+    if (row.state_exit != null) state.metadata.exit = Number(row.state_exit);
+    if (row.state_stderr) state.metadata.stderr = row.state_stderr;
+  }
   if (row.state_time_start != null || row.state_time_end != null) {
     state.time = {};
     if (row.state_time_start != null) state.time.start = Number(row.state_time_start);
@@ -286,6 +292,10 @@ function partProjectionSelect() {
     substr(json_extract(p.data, '$.state.input.query'), 1, 400) AS input_query,
     substr(json_extract(p.data, '$.state.input.prompt'), 1, 800) AS input_prompt,
     substr(json_extract(p.data, '$.state.input.url'), 1, 800) AS input_url,
+    substr(json_extract(p.data, '$.state.input.workdir'), 1, 4096) AS input_workdir,
+    substr(COALESCE(json_extract(p.data, '$.state.output'), json_extract(p.data, '$.state.metadata.output'),
+      json_extract(p.data, '$.state.error')), -65536) AS state_output,
+    substr(json_extract(p.data, '$.state.metadata.stderr'), 1, 200) AS state_stderr,
     json_extract(p.data, '$.state.status') AS state_status,
     json_extract(p.data, '$.state.metadata.exit') AS state_exit,
     json_extract(p.data, '$.state.time.start') AS state_time_start,
@@ -304,7 +314,6 @@ function recentPartsQuery() {
              ROW_NUMBER() OVER (PARTITION BY p.session_id ORDER BY p.time_created DESC, p.id DESC) AS rn
       FROM part p
       WHERE p.session_id IN (SELECT value FROM json_each(:ids))
-        AND p.time_created >= :cutoff
     )
     SELECT ${partProjectionSelect()}
     FROM ranked r JOIN part p ON p.rowid = r.rid
@@ -322,7 +331,6 @@ const FAILED_MESSAGE_SQL = `
            ROW_NUMBER() OVER (PARTITION BY m.session_id ORDER BY m.time_created DESC, m.id DESC) AS rn
     FROM message m
     WHERE m.session_id IN (SELECT value FROM json_each(:ids))
-      AND m.time_created >= :cutoff
   )
   SELECT m.session_id, m.time_created,
          json_extract(m.data, '$.error.name') AS name,
@@ -339,13 +347,13 @@ function messageColumns(db) {
   return db.messageColumns;
 }
 
-function getRecentPartsForSessions(db, ids, cutoff) {
+function getRecentPartsForSessions(db, ids) {
   const parts = new Map(ids.map(id => [id, []]));
   if (!ids.length) return parts;
-  const rows = db.prepare(recentPartsQuery()).all({ ids: JSON.stringify(ids), cutoff, limit: RECENT_PART_LIMIT });
+  const rows = db.prepare(recentPartsQuery()).all({ ids: JSON.stringify(ids), limit: RECENT_PART_LIMIT });
   for (const row of rows) parts.get(row.session_id).push(normalizePartRow(row));
   if (!messageColumns(db).has('time_created')) return parts;
-  for (const failed of db.prepare(FAILED_MESSAGE_SQL).all({ ids: JSON.stringify(ids), cutoff })) {
+  for (const failed of db.prepare(FAILED_MESSAGE_SQL).all({ ids: JSON.stringify(ids) })) {
     parts.get(failed.session_id).push({
       type: 'message-error',
       timeCreated: Number(failed.time_created),
@@ -422,9 +430,12 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
     if (part?.type !== 'tool') continue;
     const status = String(part.data?.state?.status || '').toLowerCase();
     if (status !== 'pending' && status !== 'running') continue;
-    pendingTool = normalizeToolName(part.data?.tool);
+    const tool = normalizeToolName(part.data?.tool);
+    const blocked = classifyPendingTool({ provider: 'opencode', tool }).blocked;
+    if (pendingTool && !blocked) continue;
+    pendingTool = tool;
     pendingSince = Number(part.data?.state?.time?.start) || observedAtForPart(part);
-    break;
+    if (blocked) break;
   }
 
   const failure = currentTurn.find(part => part?.type === 'message-error') || null;
@@ -830,13 +841,13 @@ function activeSessions(db, threshold) {
   if (!partClocks) partClocks = sessionClockMap(db, 'part', rowIds);
   if (trackMsgClock && !msgClocks) msgClocks = sessionClockMap(db, 'message', rowIds);
   const ids = rows.filter(row => cold || dirty.has(row.id)).map(row => row.id);
-  const refreshed = getRecentPartsForSessions(db, ids, cutoff);
+  const refreshed = getRecentPartsForSessions(db, ids);
   const byId = new Map();
   let expires = Infinity;
   const sessions = rows.map(row => {
     const old = previous?.byId.get(row.id);
-    const parts = refreshed.get(row.id) || old.parts.filter(part => part.timeCreated >= cutoff);
-    expires = Math.min(expires, row.time_updated, parts[0]?.timeCreated ?? Infinity);
+    const parts = refreshed.get(row.id) || old.parts;
+    expires = Math.min(expires, row.time_updated);
     const session = old && old.row === row && old.parts.length === parts.length && !dirty.has(row.id)
       ? old.session : sessionFromFiles(buildOpenCodeSession(row, parts, now), OPENCODE_DB);
     byId.set(row.id, {

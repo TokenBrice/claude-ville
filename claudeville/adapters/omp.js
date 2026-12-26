@@ -14,6 +14,7 @@ const {
   getTailCacheDiagnostics,
   normalizeCacheTokens,
   readJsonLines,
+  safeJsonParse,
   summarizeToolInput,
   noteReadFailure,
   sessionFileReadFailed,
@@ -24,6 +25,8 @@ const {
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
+const { readTranscriptUsage } = require('./antigravity');
+const { dedupeGitEvents, extractGitEventsFromCommandSource } = require('./gitEvents');
 const { deriveTurnState } = require('./turnState');
 const { normalizeToolResults, toolResultId, TOOL_RESULT_LIMIT } = require('./toolResults');
 
@@ -162,12 +165,23 @@ function applyTodoOperation(todos, rawArguments) {
 }
 
 
+function emptyUsage() {
+  return { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, reasoningTokens: 0, turnCount: 0, contextWindow: 0 };
+}
+
+function addUsageLine(total, line) {
+  if (!line.includes('"usage"')) return;
+  const row = safeJsonParse(line);
+  if (row?.type === 'message') readUsage(row.message?.usage, total);
+}
+
 function readUsage(rawUsage, total) {
   if (!rawUsage || typeof rawUsage !== 'object') return null;
   const number = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
   const input = number(rawUsage.input ?? rawUsage.totalInput ?? rawUsage.input_tokens);
   const output = number(rawUsage.output ?? rawUsage.totalOutput ?? rawUsage.output_tokens);
   const { cacheRead, cacheCreate } = normalizeCacheTokens(rawUsage, OMP_CACHE_FIELD_MAP);
+  total.contextWindow = input + cacheRead + cacheCreate;
   total.input += input;
   total.output += output;
   total.cacheRead += cacheRead;
@@ -179,11 +193,11 @@ function readUsage(rawUsage, total) {
 function mergeRecords(head, tail) {
   const records = [];
   const seen = new Set();
-  for (const record of [...head, ...tail]) {
+  for (const { value: record, byteOffset } of [...head, ...tail]) {
     if (!record || typeof record !== 'object') continue;
     const key = record.id
       ? `id:${record.id}`
-      : `record:${record.type || ''}:${record.timestamp || ''}:${record.parentId || ''}:${records.length}`;
+      : byteOffset;
     if (seen.has(key)) continue;
     seen.add(key);
     records.push(record);
@@ -226,6 +240,7 @@ function reduceOmpTranscript(records, {
   fallbackProject = null,
   detail = true,
   fileMtimeMs = null,
+  transcriptUsage = undefined,
 } = {}) {
   let session = null;
   let title = null;
@@ -255,14 +270,9 @@ function reduceOmpTranscript(records, {
     workingSet.push({ path: value.trim().slice(0, 4096), op, at, readSelector });
     if (workingSet.length > 64) workingSet.shift();
   };
-  const usage = {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheCreate: 0,
-    reasoningTokens: 0,
-    turnCount: 0,
-  };
+  const usage = transcriptUsage || emptyUsage();
+  const commands = [];
+  let nextCall = 0;
   const dialogueBuckets = new Map();
   const rememberDialogue = ({ text, kind, source, observedAt, actionId = null }) => {
     if (typeof text !== 'string' || !text.trim()) return;
@@ -323,10 +333,11 @@ function reduceOmpTranscript(records, {
     latestActivity = Math.max(latestActivity, messageTs);
     if (message.provider) underlyingProvider = String(message.provider);
     if (message.model) model = String(message.model);
-    if (message.usage) readUsage(message.usage, usage);
+    if (transcriptUsage === undefined && message.usage) readUsage(message.usage, usage);
 
     const role = String(message.role || '');
     if (role === 'assistant') {
+      const interrupted = message.stopReason === 'error' || message.stopReason === 'aborted';
       sessionEndedAt = null;
       apiError = null;
       const text = extractText(message.content);
@@ -356,7 +367,7 @@ function reduceOmpTranscript(records, {
         }
         if (part.type !== 'toolCall') continue;
         const tool = String(part.name || 'tool');
-        const toolCallId = String(part.id || `${tool}:${messageTs}:${toolHistory.length}`);
+        const toolCallId = String(part.id || `${tool}:${messageTs}:${nextCall++}`);
         const args = part.arguments ?? null;
         if (tool === 'todo') applyTodoOperation(todos, args);
         if (tool === 'read' || tool === 'write') {
@@ -388,12 +399,18 @@ function reduceOmpTranscript(records, {
         latestTool = tool;
         latestToolInput = entry.detail || null;
         if (detail) toolHistory.push(entry);
-        pendingTools.set(toolCallId, { ...entry });
+        let command = null;
+        if (!interrupted && /^(bash|shell|terminal)$/i.test(tool)) {
+          const input = typeof args === 'string' ? safeJsonParse(args) || args : args;
+          command = { input, sourceId: toolCallId, ts: messageTs };
+          commands.push(command);
+        }
+        pendingTools.set(toolCallId, { ...entry, command });
         turnEnded = false;
         turnEndedAt = null;
       }
       // A failed or interrupted turn runs none of its tool calls.
-      if (message.stopReason === 'error' || message.stopReason === 'aborted') {
+      if (interrupted) {
         pendingTools.clear();
         turnEnded = true;
         turnEndedAt = messageTs || turnEndedAt;
@@ -404,6 +421,7 @@ function reduceOmpTranscript(records, {
       continue;
     }
     if (role === 'user') {
+      pendingTools.clear();
       sessionEndedAt = null;
       apiError = null;
       const text = extractText(message.content);
@@ -419,6 +437,12 @@ function reduceOmpTranscript(records, {
       const callId = message.toolCallId ? String(message.toolCallId) : null;
       const call = callId ? pendingTools.get(callId) : null;
       if (call) {
+        if (call.command) {
+          call.command.completedAt = messageTs;
+          call.command.output = extractText(message.content)?.slice(-65536);
+          if (typeof message.isError === 'boolean') call.command.success = !message.isError;
+          if (Number.isInteger(message.details?.exitCode)) call.command.exitCode = message.details.exitCode;
+        }
         lastResults.push({
           id: toolResultId({ provider: 'omp', sessionId: transcriptId(session?.id), callId }),
           tool: call.tool,
@@ -462,7 +486,10 @@ function reduceOmpTranscript(records, {
     }
   }
 
+  const gitEvents = dedupeGitEvents(commands.flatMap(({ input, ...command }) =>
+    extractGitEventsFromCommandSource(input, { provider: 'omp', sessionId, project, ...command })));
   const tokenUsage = usage.turnCount > 0 ? {
+    contextWindow: usage.contextWindow,
     input: usage.input,
     output: usage.output,
     cacheRead: usage.cacheRead,
@@ -516,6 +543,7 @@ function reduceOmpTranscript(records, {
       lastPrompt,
       todos: todos.slice(0, 64).map(({ subject, status, phase }) => ({ subject, status, phase })),
       gitBranch,
+      gitEvents,
       signalSource: 'transcript',
       apiError,
       turnStartedAt,
@@ -527,6 +555,7 @@ function reduceOmpTranscript(records, {
       provider: 'omp',
       sessionId,
       project,
+      gitEvents,
       toolHistory: toolHistory.slice(-120),
       messages: messages.slice(-40),
       tokenUsage,
@@ -546,6 +575,7 @@ function presentOmpTranscript(reduced, { now = Date.now(), activeThresholdMs = n
     session: {
       ...reduced.session,
       tokenUsage,
+      gitEvents: reduced.session.gitEvents.slice(),
       todos: reduced.session.todos.map(item => ({ ...item })),
       workingSet: reduced.session.workingSet.map(item => ({ ...item })),
       dialogue: dialogue ? { ...dialogue } : null,
@@ -586,6 +616,8 @@ class OmpAdapter {
     this._forceReconcile = false;
     this._lastThreshold = undefined;
     this._reducedCache = new Map();
+    this._usageTotals = new Map();
+    this._usageBytes = 0;
     this._reducedCacheBytes = 0;
     this._perf = {
       activePasses: 0,
@@ -740,6 +772,7 @@ class OmpAdapter {
     if (rawId && this._detailIndex.get(rawId)?.filePath === filePath) this._detailIndex.delete(rawId);
     if (rawId && this._index.get(rawId)?.filePath === filePath) this._index.delete(rawId);
     this._files.delete(filePath);
+    this._usageTotals.delete(filePath);
     this._activePaths.delete(filePath);
     this._changedPaths.delete(filePath);
     this._deleteReduced(filePath);
@@ -770,14 +803,16 @@ class OmpAdapter {
       count: TRANSCRIPT_HEAD_LINES,
       headMaxBytes: TRANSCRIPT_HEAD_MAX_BYTES,
       source: this.provider,
+      withByteOffsets: true,
     });
     const tail = readJsonLines(filePath, {
       from: 'end',
       count: lines,
       tailMaxBytes: MAX_TAIL_BYTES,
       source: this.provider,
+      withByteOffsets: true,
     });
-    return mergeRecords(head, tail);
+    return { records: mergeRecords(head, tail), whole: tail[0]?.byteOffset === 0 };
   }
 
   _parseFile(filePath, { activeThresholdMs = null, detail = false, fileStat = null } = {}) {
@@ -797,13 +832,18 @@ class OmpAdapter {
       this._perf.reducedMisses += 1;
       let reduced;
       let observed;
+      let totals;
       for (let attempt = 0; attempt < 2; attempt++) {
-        reduced = reduceOmpTranscript(this._readRecords(filePath, detail ? DETAIL_TAIL_LINES : TRANSCRIPT_TAIL_LINES), {
+        const { records, whole } = this._readRecords(filePath, detail ? DETAIL_TAIL_LINES : TRANSCRIPT_TAIL_LINES);
+        totals = whole ? null : readTranscriptUsage(this._usageTotals, filePath, fileStat, emptyUsage, addUsageLine, REDUCED_CACHE_MAX);
+        this._usageBytes += totals?.bytesRead || 0;
+        reduced = reduceOmpTranscript(records, {
           filePath,
           parentSessionId: childParentId(filePath, this.sessionsDir),
           childAgentName: childName(filePath, this.sessionsDir),
           detail,
           fileMtimeMs: fileStat.mtimeMs,
+          transcriptUsage: totals?.usage,
         });
         if (sessionFileReadFailed(filePath)) return null;
         try {
@@ -822,11 +862,17 @@ class OmpAdapter {
         cached = null;
         if (attempt === 1) {
           this._activePaths.add(filePath);
+          // A still-growing file has a usable prefix. Never cache the racing
+          // snapshot or publish data from a replaced or truncated file.
+          if (!detail && observed.dev === fileStat.dev && observed.ino === fileStat.ino && observed.size > fileStat.size) {
+            return presentOmpTranscript(reduced, { now: this.now(), activeThresholdMs });
+          }
           return null;
         }
         fileStat = observed;
         signature = statIdentity(fileStat);
       }
+      if (totals && !totals.complete) return presentOmpTranscript(reduced, { now: this.now(), activeThresholdMs });
       cached ||= { signature, estimatedBytes: 0 };
       this._deleteReduced(filePath);
       cached[kind] = reduced;
@@ -868,6 +914,7 @@ class OmpAdapter {
     };
     const diagnosticsBefore = getJsonlDiagnostics()[this.provider]?.parsedLines || 0;
     const tailBefore = getTailCacheDiagnostics().parsed;
+    const usageBefore = this._usageBytes;
     const reducedHitsBefore = this._perf.reducedHits;
     const reducedMissesBefore = this._perf.reducedMisses;
     const threshold = activeThresholdMs == null ? null : Number(activeThresholdMs);
@@ -919,7 +966,7 @@ class OmpAdapter {
 
     const diagnosticsAfter = getJsonlDiagnostics()[this.provider]?.parsedLines || 0;
     const tailAfter = getTailCacheDiagnostics().parsed;
-    pass.bytesRead = Math.max(0, tailAfter.bytesRead - tailBefore.bytesRead)
+    pass.bytesRead = this._usageBytes - usageBefore + Math.max(0, tailAfter.bytesRead - tailBefore.bytesRead)
       + Math.max(0, tailAfter.headBytesRead - tailBefore.headBytesRead);
     pass.linesParsed = Math.max(0, diagnosticsAfter - diagnosticsBefore);
     pass.cacheHits = this._perf.reducedHits - reducedHitsBefore;
@@ -1163,6 +1210,7 @@ class OmpAdapter {
     this._dirtyDirectories.clear();
     this._negativeDetails.clear();
     this._reducedCache.clear();
+    this._usageTotals.clear();
     this._reducedCacheBytes = 0;
     this._rootSignature = null;
     this._reconciledAt = null;

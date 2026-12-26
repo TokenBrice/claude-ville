@@ -734,6 +734,9 @@ test('Antigravity keeps a quiet conversation its live process holds, idle or not
     assert.equal(worker.parentSessionId, `antigravity-${leadId}`);
     assert.equal(worker.turnState, 'working');
     assert.equal(lead.backgroundPending?.count, 1, 'the lead waits on its one working member');
+    const recent = new AntigravityAdapter({ rootDir, now: () => now, readLocks: () => procLocks }).getActiveSessions(20 * 60_000);
+    assert.equal(recent.find(row => row.agentId === leadId).backgroundPending.count, 1,
+      'parked and killed workers visible inside the activity window are not pending');
 
     assert.deepEqual(new AntigravityAdapter({ rootDir, now: () => now, readLocks: () => '' }).getActiveSessions(2 * 60_000), [],
       'without lock evidence the activity window alone decides');
@@ -1015,4 +1018,27 @@ test('a T3 Code thread the operator renamed names its Antigravity villager, like
     else process.env.HOBOTNICA_HOME = savedHobotnicaHome;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Antigravity keeps foreground progress pending and reuses the shared tail on append', t => {
+  const rootDir = makeTempDir('cv-antigravity-running-');
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  const file = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
+  const rows = [
+    { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'ask_question', args: {} }] },
+    { step_index: 1, type: 'GENERIC', status: 'RUNNING' },
+  ];
+  writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const read = () => adapter.getActiveSessions(60000)[0];
+  assert.equal(read().pendingTool, 'ask_question');
+  assert.equal(read().waitReason, 'question');
+  const spy = t.mock.method(fs, 'readdirSync');
+  const { getTailCacheDiagnostics } = require('../../claudeville/adapters/shared');
+  const reused = getTailCacheDiagnostics().parsed.reusedLines;
+  fs.appendFileSync(file, '{"step_index":1,"type":"GENERIC","status":"DONE"}\n');
+  adapter.invalidateCachesForDirty({ path: file, kind: 'transcript' });
+  assert.equal(read().pendingTool, null);
+  assert.ok(getTailCacheDiagnostics().parsed.reusedLines > reused);
+  assert.equal(spy.mock.calls.filter(c => c.arguments[0] === path.dirname(file)).length, 0);
 });

@@ -73,12 +73,15 @@ test('a run Hobotnica started belongs to its lead, though its own files name no 
   add('lead', 'antigravity', 'Lead');
   add('delegate', 'grok', 'Review the diff', { parentThreadId: 'thread-lead', relationshipToParent: 'subagent' });
   add('own', 'grok', 'My own thread');
+  db.exec(`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.titleRenamed',json('true'))
+    WHERE thread_id='thread-delegate'`);
   db.close();
   clearT3Cache();
 
   const view = id => {
     const grok = session(id, { agent_name: 'grok-build-plan' });
-    const { parentSessionId, agentType, subagentKind, agentName } = grok.row();
+    const { parentSessionId, agentType, subagentKind, agentName, userNamed } = grok.row();
+    assert.equal(userNamed, id === 'delegate');
     return { parentSessionId, agentType, subagentKind, agentName, resume: grok.detail().resumeCommand };
   };
   assert.deepEqual(view('delegate'), {
@@ -92,4 +95,38 @@ test('a run Hobotnica started belongs to its lead, though its own files name no 
 test('only a main session offers a resume command', () => {
   assert.equal(session('main').detail().resumeCommand, "cd '/srv/app' && grok --resume main");
   assert.equal(session('child', { session_kind: 'subagent' }).detail().resumeCommand, null);
+});
+
+test('Grok pairs a failed push with input streamed after an empty tool call', () => {
+  const grok = session('streamed-push');
+  grok.write('tool_call', { title: 'run_terminal_command', toolCallId: 'push', rawInput: {} });
+  grok.write('tool_call_update', { toolCallId: 'push', rawInput: { command: 'git push origin main' } });
+  grok.write('tool_call_update', { toolCallId: 'push', rawInput: {}, status: 'failed', rawOutput: { exit_code: 7 } });
+  const row = grok.row();
+  assert.equal(row.lastResults[0].detail, 'git push origin main');
+  assert.deepEqual(row.gitEvents.map(event => [event.type, event.success, event.exitCode]), [['push', false, 7]]);
+});
+
+test('Grok assembles speech, pairs recorded command exits and probes streams once on warm scans', t => {
+  const grok = session('outcomes', { custom_title: 'Builder' });
+  grok.write('tool_call', { title: 'run_terminal_command', toolCallId: 'push', rawInput: { command: 'git push origin main' } });
+  grok.write('tool_call_update', { toolCallId: 'push', status: 'failed', rawOutput: { exit_code: 7, stderr: 'failed' } });
+  grok.write('tool_call', { title: 'read_file', toolCallId: 'other' });
+  grok.write('tool_call_update', { toolCallId: 'other', status: 'completed', rawOutput: {} });
+  for (const text of ['Push', ' failed', '.']) grok.write('agent_message_chunk', { content: { type: 'text', text } });
+  const row = grok.row();
+  assert.equal(row.lastMessage, 'Push failed.');
+  assert.equal(row.dialogue.text, row.lastMessage);
+  assert.equal(row.userNamed, true);
+  assert.equal(row.agentName, 'Builder');
+  assert.deepEqual(row.lastResults.map(result => [result.exitCode, result.durationMs]), [[7, 1000]]);
+  assert.equal(row.gitEvents[0].success, false);
+  assert.equal(row.gitEvents[0].exitCode, 7);
+  const warm = session('warm');
+  warm.write('agent_message_chunk', { content: { type: 'text', text: 'Done.' } });
+  warm.row();
+  const spy = t.mock.method(fs, 'statSync');
+  warm.row();
+  const probes = spy.mock.calls.filter(call => String(call.arguments[0]).includes(path.sep + 'warm' + path.sep));
+  assert.equal(probes.length, 4);
 });

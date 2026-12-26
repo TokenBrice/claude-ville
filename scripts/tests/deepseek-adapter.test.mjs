@@ -360,6 +360,9 @@ test('symlinked thread, transcript and mission files are not read', () => {
     assert.equal(session.lastTool, null);
     assert.equal(session.pendingTool, null);
     assert.equal(session.tokenUsage.turnCount, 0);
+    assert.equal(session.cost.usd, null);
+    assert.equal(session.cost.availability, 'unavailable');
+    assert.equal(normalizeSession(session).cost.usd, null);
 });
 
 test('a thread file beyond the size cap is not read', () => {
@@ -481,6 +484,7 @@ test('job folds survive split appends, reset on rewrites, and skip unchanged fil
     const local = adapterFor(state);
     const scan = () => local.getActiveSessions(THRESHOLD_MS)[0];
     assert.equal(scan().tokenUsage.totalInput, 2000);
+    assert.equal(scan().cost.usd, null);
     const original = fs.openSync;
     const opened = [];
     t.mock.method(fs, 'openSync', function (target, ...args) {
@@ -505,4 +509,7 @@ test('job folds survive split appends, reset on rewrites, and skip unchanged fil
     fs.renameSync(file, file + '.old');
     fs.writeFileSync(file, row(7) + '\n');
     assert.equal(scan().tokenUsage.totalInput, 7);
+    fs.appendFileSync(file, '{"type":"model","cost_usd":0}\n');
+    assert.equal(scan().cost.usd, 0);
+    assert.equal(scan().cost.availability, 'observed');
 });

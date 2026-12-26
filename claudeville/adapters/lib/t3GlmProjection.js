@@ -557,7 +557,7 @@ function queryT3AcpGlmRecords(db, schema, {
       : lastTurnTotalInput;
 
     const tokenUsage = usageTurnCount > 0 || contextWindow > 0 ? {
-      availability: 'observed',
+      availability: usageTurnCount > 0 ? 'observed' : 'unavailable',
       input: totalUncachedInput,
       output: totalOutput,
       totalInput: totalUncachedInput,

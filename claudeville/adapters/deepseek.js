@@ -151,6 +151,11 @@ const journal = createMcpJournal(JOURNAL_FILE, {
 
 // ─── Job transcript ─────────────────────────────────────
 
+function reportedCost(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+  return Number(value) >= 0 ? finiteOrNull(value) : null;
+}
+
 function emptyTranscript() {
   return {
     line: 0,
@@ -197,7 +202,7 @@ function foldTranscriptLine(fold, job, record) {
     usage.output += output;
     usage.reasoning += reasoning;
     usage.turns++;
-    usage.costUsd = finiteOrNull(record.cost_usd);
+    usage.costUsd = reportedCost(record.cost_usd);
     fold.contextTokens = prompt;
     fold.open = Array.isArray(record.tools) && record.tools.length ? { tools: record.tools, done: 0 } : null;
   } else if (record?.type === 'tool' && record.name) {
@@ -381,6 +386,12 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
     turnCount: 0,
   };
   let costUsd = 0;
+  let billedJobs = 0;
+  const addBill = value => {
+    if (value == null) return;
+    costUsd += value;
+    billedJobs++;
+  };
   for (const job of jobs) {
     if (job.usage) {
       usage.input += Number(job.usage.input_cache_miss_tokens) || 0;
@@ -388,7 +399,7 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
       usage.output += Number(job.usage.output_tokens) || 0;
       usage.reasoningTokens += Number(job.usage.reasoning_tokens) || 0;
       usage.turnCount += Number(job.usage.model_calls) || 0;
-      costUsd += Number(job.usage.cost_usd) || 0;
+      addBill(reportedCost(job.usage.cost_usd));
       continue;
     }
     // Unfinished: the journal has no totals yet, the transcript does.
@@ -398,11 +409,12 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
     usage.output += fold.usage.output;
     usage.reasoningTokens += fold.usage.reasoning;
     usage.turnCount += fold.usage.turns;
-    costUsd += fold.usage.costUsd || 0;
+    addBill(fold.usage.costUsd);
   }
   usage.totalInput = usage.input;
   usage.totalOutput = usage.output;
-  return { usage, costUsd };
+  if (!billedJobs && !usage.input && !usage.output && !usage.cacheRead && !usage.reasoningTokens) usage.availability = 'unavailable';
+  return { usage, costUsd: billedJobs ? costUsd : null, billedJobs };
 }
 
 function buildSession(threadId, jobs, { now, activeThresholdMs }) {
@@ -425,7 +437,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
       : deriveTurnState({ known: false });
   const lastCall = fold.tools[fold.tools.length - 1] || null;
   const pending = turn.pendingTool;
-  const { usage, costUsd } = threadUsage(jobs, job, fold);
+  const { usage, costUsd, billedJobs } = threadUsage(jobs, job, fold);
 
   const candidates = [];
   const tail = readThreadTail(threadId);
@@ -463,7 +475,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     tokenUsage: usage,
     cost: {
       usd: costUsd,
-      availability: 'observed',
+      availability: !billedJobs ? 'unavailable' : billedJobs === jobs.length ? 'observed' : 'partial',
       source: 'provider',
       rateMatch: null,
       rateRevision: MODEL_REVISION,

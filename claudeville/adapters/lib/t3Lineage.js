@@ -134,6 +134,19 @@ function buildAttemptCte(schema) {
   return `WITH ${buildAttemptCteBody(schema)}`;
 }
 
+function providerThreadJoinKey(schema) {
+  const providerThreads = schema.columns.get('orchestration_v2_projection_provider_threads');
+  if (!providerThreads?.has('provider_thread_id') || !providerThreads.has('payload_json')) return null;
+  const runs = schema.columns.get('orchestration_v2_projection_runs');
+  const threads = schema.columns.get('orchestration_v2_projection_threads');
+  const keys = [];
+  if (runs?.has('provider_thread_id')) keys.push('r.provider_thread_id');
+  if (threads?.has('active_provider_thread_id')) keys.push('t.active_provider_thread_id');
+  // Hobotnica stores the active reference in the payload even on runs with a null provider_thread_id.
+  if (threads?.has('payload_json')) keys.push("json_extract(t.payload_json, '$.activeProviderThreadId')");
+  return keys.length > 1 ? `COALESCE(${keys.join(', ')})` : keys[0] || null;
+}
+
 function buildActiveRunNativeCte(schema) {
   const runCols = schema.columns.get('orchestration_v2_projection_runs');
   if (!runCols || !runCols.has('status')) return null;
@@ -141,14 +154,7 @@ function buildActiveRunNativeCte(schema) {
   const threadCols = schema.columns.get('orchestration_v2_projection_threads');
   const hasAttempts = Boolean(attemptCols && attemptCols.has('run_id'));
   const hasThreads = Boolean(threadCols);
-  const hasProviderThreads = schema.tables.has('orchestration_v2_projection_provider_threads');
-  const ptKeyExpr = hasProviderThreads
-    ? (runCols.has('provider_thread_id') && hasThreads && threadCols.has('active_provider_thread_id')
-      ? 'COALESCE(r.provider_thread_id, t.active_provider_thread_id)'
-      : (runCols.has('provider_thread_id')
-        ? 'r.provider_thread_id'
-        : (hasThreads && threadCols.has('active_provider_thread_id') ? 't.active_provider_thread_id' : null)))
-    : null;
+  const ptKeyExpr = providerThreadJoinKey(schema);
   if (!hasAttempts && !ptKeyExpr) return null;
 
   const attemptOrder = attemptCols?.has('attempt_ordinal')
@@ -157,7 +163,7 @@ function buildActiveRunNativeCte(schema) {
   const providerParts = [];
   if (hasAttempts) providerParts.push('ra.provider');
   if (runCols.has('provider')) providerParts.push('r.provider');
-  if (ptKeyExpr) providerParts.push('pt.provider');
+  if (ptKeyExpr && schema.columns.get('orchestration_v2_projection_provider_threads').has('provider')) providerParts.push('pt.provider');
   if (hasThreads && threadCols.has('default_provider')) providerParts.push('t.default_provider');
   const providerExpr = providerParts.length > 1
     ? `COALESCE(${providerParts.join(', ')})`
@@ -313,17 +319,14 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
         ? "COALESCE(json_extract(r.payload_json, '$.startedAt'), r.requested_at)"
         : (runCols.has('requested_at') ? 'r.requested_at' : 'NULL');
       const childDeletedFilter = threadCols.has('deleted_at') ? 'AND t.deleted_at IS NULL' : '';
-      const hasProviderThreads = schema.tables.has('orchestration_v2_projection_provider_threads');
       const attemptCols = schema.columns.get('orchestration_v2_projection_run_attempts') || new Set();
       const hasAttemptRunId = attemptCols.has('run_id');
       const attemptOrder = attemptCols.has('attempt_ordinal') ? 'a.attempt_ordinal DESC, a.rowid DESC' : 'a.rowid DESC';
-      const ptJoinKey = runCols.has('provider_thread_id') && threadCols.has('active_provider_thread_id')
-        ? 'COALESCE(r.provider_thread_id, t.active_provider_thread_id)'
-        : (runCols.has('provider_thread_id') ? 'r.provider_thread_id' : 't.active_provider_thread_id');
-      const ptJoin = hasProviderThreads
+      const ptJoinKey = providerThreadJoinKey(schema);
+      const ptJoin = ptJoinKey
         ? `LEFT JOIN orchestration_v2_projection_provider_threads pt ON pt.provider_thread_id = ${ptJoinKey}`
         : '';
-      const ptNativeExpr = hasProviderThreads
+      const ptNativeExpr = ptJoinKey
         ? "COALESCE(child.native, json_extract(pt.payload_json, '$.nativeThreadRef.nativeId'))"
         : 'child.native';
       const childProviderExpr = runCols.has('provider')
