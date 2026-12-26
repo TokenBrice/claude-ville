@@ -913,11 +913,10 @@ export class WildlifeRenderer {
         this._drawn.songbirds = 0;
         if (!this.host.sprites || !this.host.treePropSprites?.length) return;
         const reduced = !(this.host.motionScale > 0);
-        const weather = this.host._lastAtmosphere?.weather;
-        const approach = squallApproach(weather);
+        const { wet, approach } = ambientGates(this.host._lastAtmosphere || {}, this._gates);
         const budget = songbirdBudget({
             zoom: this._zoom(),
-            weatherType: this._weatherType(),
+            wet,
             phase: this._phase(),
             motionScale: this.host.motionScale,
             approach,
@@ -962,16 +961,13 @@ export class WildlifeRenderer {
         this._drawn.deer = 0;
         const assets = this.host.assets;
         if (!this.host.sprites || !assets) return;
-        const weatherType = this._weatherType();
+        const { wet, approach, shelter } = ambientGates(this.host._lastAtmosphere || {}, this._gates);
         const phase = this._phase();
         const reduced = !(this.host.motionScale > 0);
-        const budget = this._livestockCap();
+        const budget = this._livestockCap(wet);
         const now = this._sceneFrameNow || 0;
         const dtMs = this._livestockAt == null ? 0 : Math.max(0, now - this._livestockAt);
         this._livestockAt = now;
-        const wet = weatherType === 'rain' || weatherType === 'storm';
-        const approach = squallApproach(this.host._lastAtmosphere?.weather);
-        const shelter = wet || approach;
         const night = phase === 'night';
         if (reduced || !this._livestockClocks) {
             this._livestockAwayWet = shelter ? 1 : 0;
@@ -1055,14 +1051,14 @@ export class WildlifeRenderer {
         ctx.restore();
     }
 
-    _livestockCap() {
+    _livestockCap(wet) {
         return livestockBudget({
             zoom: this._zoom(),
             motionScale: this.host.motionScale,
             level: Number(sampleFramePressure()?.level) || 0,
             calm: readCalmGateOverride() === 'quiet',
             phase: this._phase(),
-            weatherType: this._weatherType(),
+            wet,
         }, this._livestockBudget);
     }
 
@@ -1469,9 +1465,7 @@ export class WildlifeRenderer {
     // the first frame and reduced motion snap to the end state.
     _duckCoverShare() {
         const now = this._sceneFrameNow || 0;
-        const weather = this.host._lastAtmosphere?.weather || null;
-        const type = weather?.type;
-        const target = (type === 'rain' || type === 'storm' || squallApproach(weather)) ? 1 : 0;
+        const target = ambientGates(this.host._lastAtmosphere || {}, this._gates).shelter ? 1 : 0;
         if (!this.host.motionScale || !this._duckCoverAt) {
             this._duckCoverAt = now || 1;
             this._duckCover = target;
@@ -2558,10 +2552,11 @@ export function upwindFacing(facing, windX) {
 // W0.2 / W6.1 — the pure budget rules the draw path, the Shift-D ambient
 // audit and `world:validate-ambient` share: `{ cap, reason }`, where
 // `reason` names the gate that zeroed the cap (null while open).
-export function songbirdBudget({ zoom = 1, weatherType = 'clear', phase = 'day', motionScale = 1, approach = false } = {}, out = {}) {
+export function songbirdBudget({ zoom = 1, weatherType = 'clear', phase = 'day', motionScale = 1, approach = false,
+    wet = weatherType === 'rain' || weatherType === 'storm' } = {}, out = {}) {
     out.cap = 0;
     out.reason = null;
-    if (weatherType === 'rain' || weatherType === 'storm' || approach) {
+    if (wet || approach) {
         out.reason = 'weather';
     } else if (phase === 'night') {
         out.reason = 'phase';
@@ -2626,13 +2621,14 @@ export function dragonflyBudget({ zoom = 1, month = null, weatherType = 'clear',
 // zoom's (LIVESTOCK_ZOOM_CAPS, reason 'zoom' when it is 0); `walking` is
 // false (and `reason` names why) under reduced motion, frame pressure (the
 // fauna cadence), rain or storm, and at night — the actors stay, standing.
-export function livestockBudget({ zoom = 1, motionScale = 1, level = 0, calm = false, phase = 'day', weatherType = 'clear' } = {}, out = {}) {
+export function livestockBudget({ zoom = 1, motionScale = 1, level = 0, calm = false, phase = 'day', weatherType = 'clear',
+    wet = weatherType === 'rain' || weatherType === 'storm' } = {}, out = {}) {
     out.cap = zoomCap(LIVESTOCK_ZOOM_CAPS, Number(zoom) || 1);
     out.walking = false;
     out.reason = null;
     if (!(Number(motionScale) > 0)) out.reason = 'reduced-motion';
     else if (ornamentPlan({ level, calm, motionScale: 1 }).faunaCadence !== 'on') out.reason = 'pressure';
-    else if (weatherType === 'rain' || weatherType === 'storm') out.reason = 'weather';
+    else if (wet) out.reason = 'weather';
     else if (phase === 'night') out.reason = 'night';
     else out.walking = true;
     if (out.cap <= 0) out.reason = 'zoom';

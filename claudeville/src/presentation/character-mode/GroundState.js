@@ -23,8 +23,9 @@
 //              at 75 minutes and dry about two hours after. Snow feeds
 //              snowCover. Its phase comes from the forecast or the calendar.
 //   puddles    smoothstep(0.35, 0.7, wetness).
-//   snowCover  Real-Sky starts at its first contiguous forecast day. Above
-//              freezing, snow melts instead of settling. Modeled snow takes
+//   snowCover  Real-Sky carries the midnight cover into overlapping forecasts,
+//              using measured depth on cold start. Above freezing, snow melts
+//              instead of settling. Modeled snow takes
 //              one continuous path since 00:00 on 1 December (M9 winter
 //              opens with bare ground), stepped every 10 minutes: real
 //              winter snowfall (precipitation above SNOWFALL_ON; overcast
@@ -66,6 +67,7 @@ const WET_CAP = 1.1;
 const PUDDLE_ON = 0.35;
 const PUDDLE_FULL = 0.7;
 const SNOW_GAIN_PER_HOUR = 0.5;
+const FULL_SNOW_DEPTH_M = 0.10; // Ten centimetres covers the village art.
 const SNOW_MELT_PER_HOUR = 0.02;
 // A dry, not overcast winter afternoon (11:00–16:00) thaws faster in the sun:
 // a full cover lasts about two such afternoons. 0.10 (was 0.06) since the
@@ -137,6 +139,7 @@ const _groundMemo = new Map();
 const _idyllicGroundMemo = new Map();
 const _rainbowMemo = new Map();
 const _snowDayMemo = new Map();
+const _latestSnowTimeline = new Map();
 const forecastIds = new WeakMap();
 let forecastId = 0;
 
@@ -320,6 +323,31 @@ function stepSnowDay(snow, day, sample, untilMinute) {
     return snow;
 }
 
+// Only the first midnight can inherit an earlier window's integration.
+// Recompute every overlapping hour from the new readings, including melt.
+// The server's city and the local calendar must both match.
+function forecastSnowSeed(day, forecast, tkey) {
+    const first = forecast.days[localDateKey(day)]?.[0];
+    if (!first) return 0;
+    const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const zone = `${forecast.zone ?? localZone}|${localZone}`;
+    const previous = _latestSnowTimeline.get(zone);
+    const at = forecast.fetchedAt;
+    if (Number.isFinite(at) && (!previous || previous.at < at)) {
+        remember(_latestSnowTimeline, zone, { at, tkey });
+        if (previous) {
+            const cover = _snowDayMemo.get(`${previous.tkey}|${dateKey(day)}`);
+            if (cover !== undefined) return cover;
+        }
+    }
+    return clamp01((first.snowDepthM ?? 0) / FULL_SNOW_DEPTH_M);
+}
+
+function rememberMidnight(tkey, day, snow) {
+    _snowDayMemo.set(`${tkey}|${dateKey(day)}`, snow);
+    if (_snowDayMemo.size > SNOW_DAY_MEMO_MAX) _snowDayMemo.delete(_snowDayMemo.keys().next().value);
+}
+
 // Modeled cover starts on 1 December and runs through March. Forecast
 // history can add snowfall outside that span. Each midnight is memoized.
 function snowAtMidnight(date, options) {
@@ -340,15 +368,18 @@ function snowAtMidnight(date, options) {
         }
         const previous = new Date(day.getFullYear(), day.getMonth(), day.getDate() - 1);
         // Never seed a real forecast with simulated snow from beyond its history.
-        if (days && !days[localDateKey(previous)]) break;
+        if (days && !days[localDateKey(previous)]) {
+            snow = forecastSnowSeed(day, options.forecast, tkey);
+            rememberMidnight(tkey, day, snow);
+            break;
+        }
         pending.push(day);
         day = previous;
     }
     for (let i = pending.length - 1; i >= 0; i--) {
         snow = stepSnowDay(snow, day, weatherHistorySampler(day, options), DAY_MINUTES - SNOW_STEP_MINUTES);
         day = pending[i];
-        _snowDayMemo.set(`${tkey}|${dateKey(day)}`, snow);
-        if (_snowDayMemo.size > SNOW_DAY_MEMO_MAX) _snowDayMemo.delete(_snowDayMemo.keys().next().value);
+        rememberMidnight(tkey, day, snow);
     }
     return snow;
 }

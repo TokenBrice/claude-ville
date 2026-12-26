@@ -69,6 +69,8 @@ export function forecastKnotsByDate(hourly) {
         const key = localDateKey(date);
         if (!rows.has(key)) rows.set(key, new Map());
         // shortcut: repeated DST minutes use the later reading, upgrade if the engine tracks both offsets.
+        const depth = hourly.snow_depth?.[i];
+        if (Number.isFinite(depth) && depth >= 0) knot.snowDepthM = depth;
         rows.get(key).set(minute, knot);
     }
     const days = Object.create(null);
@@ -79,7 +81,11 @@ export function forecastKnotsByDate(hourly) {
         const firstHourEnd = start.getHours() * 60 + start.getMinutes() + 60;
         if (day[0].minute >= firstHourEnd || day.at(-1).minute < 1380
             || day.some((knot, i) => i > 0 && knot.minute - day[i - 1].minute > 120)) continue;
-        days[key] = day;
+        // Depth is a starting condition, not a value to interpolate through
+        // the day. Keep only the first reading alongside its normalized knot.
+        const snowDepthM = knots.get(day[0].minute).snowDepthM;
+        days[key] = snowDepthM == null ? day
+            : Object.freeze([Object.freeze({ ...day[0], snowDepthM }), ...day.slice(1)]);
     }
     return Object.keys(days).length ? Object.freeze(days) : null;
 }

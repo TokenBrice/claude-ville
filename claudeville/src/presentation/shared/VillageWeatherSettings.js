@@ -57,9 +57,10 @@ export function watchVillageWeather({ simulation = false, onChange, root = windo
                 const result = await response.json();
                 if (signal.aborted) return;
                 const fetchedAt = Number.isFinite(result.fetchedAt) && result.fetchedAt > 0 ? result.fetchedAt : null;
+                const zone = result.zone;
                 let days = null;
                 if (fetchedAt && result.hourly) {
-                    days = forecast?.fetchedAt === fetchedAt ? forecast.days : null;
+                    days = forecast?.zone === zone && forecast?.fetchedAt === fetchedAt ? forecast.days : null;
                     if (!days) {
                         const { forecastKnotsByDate } = await import('../character-mode/VillageWeather.js');
                         if (signal.aborted) return;
@@ -69,7 +70,7 @@ export function watchVillageWeather({ simulation = false, onChange, root = windo
                 // Keep the previous hours on malformed responses. An explicit
                 // null from the server means stale or no city in the new zone.
                 if (!days && result.hourly !== null) return;
-                publish({ fetchedAt, days });
+                publish({ zone, fetchedAt, days });
                 if (Number.isFinite(result.refreshAt)) {
                     delay = Math.max(10_000, Math.min(HOUR_MS, result.refreshAt - Date.now()));
                 }

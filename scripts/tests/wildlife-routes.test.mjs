@@ -357,3 +357,34 @@ test('overlay and night tints only read the selected cell and release evicted ba
     wildlife._prepareFaunaNight({}, true);
     assert.equal(held.width, 0);
 });
+
+test('the first drops keep ducks retreating, songbirds sheltered and livestock still under a clear code', () => {
+    const host = Object.create(terrain);
+    host._motionClock = { elapsedMs: 1000 };
+    host.sprites = { drawSprite() {} };
+    host.assets = {};
+    const wildlife = new WildlifeRenderer(host);
+    const ctx = { save() {}, restore() {}, translate() {}, scale() {}, fillRect() {}, globalAlpha: 1 };
+    const draw = (ms, weather) => {
+        host._motionClock.elapsedMs = wildlife._sceneFrameNow = ms;
+        host._lastAtmosphere = { phase: 'day', weather, effectiveDate: new Date(0) };
+        wildlife.drawLandBirds(ctx);
+        wildlife.drawLivestock(ctx);
+        return wildlife._duckCoverShare();
+    };
+    const clear = { type: 'clear' };
+    const front = { ...clear, nextType: 'rain', transitionProgress: 0.42 };
+    assert.equal(draw(1000, clear), 0);
+    assert.ok(wildlife._drawn.songbirds > 0);
+    const retreat = draw(7000, front);
+    assert.ok(retreat > 0);
+    const clocks = wildlife._livestockClocks.slice();
+    const wet = draw(9000, { ...front, precipitation: 0.03 });
+    assert.ok(wet > retreat);
+    assert.equal(wildlife._drawn.songbirds, 0);
+    assert.equal(wildlife._livestockAwayWet, 1);
+    assert.deepEqual(wildlife._livestockClocks, clocks);
+    assert.ok(draw(10000, clear) < wet);
+    assert.ok(wildlife._drawn.songbirds > 0);
+    assert.equal(wildlife._livestockBudget.walking, true);
+});

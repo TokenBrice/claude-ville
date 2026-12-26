@@ -1177,7 +1177,7 @@ export class FoliageRenderer {
             const start = performance.now();
             for (const [id, pose] of this._warming) {
                 this._warming.delete(id);
-                this._frame(pose.tree, pose.frame, pose.turned, true);
+                if (this._frame(pose.tree, pose.frame, pose.turned, true)) this._ready.add(id);
                 if (performance.now() - start >= 3) break;
             }
             this.host._invalidateIdleFrame?.();
@@ -1200,7 +1200,8 @@ export class FoliageRenderer {
         }
     }
 
-    _frame(tree, frame, turned, warming = false) {
+    // Reflection bakes and idle rebuilds need the current canopy immediately.
+    _frame(tree, frame, turned, noFallback = false) {
         const leafy = treeSpriteKey(tree);
         const shed = this._shedOf(leafy);
         const state = treeStateKey(leafy, this.season, this._snowBucket, shed);
@@ -1211,7 +1212,7 @@ export class FoliageRenderer {
         const dust = state === TREE_SPRITES[leafy].snow && this._snowBucket < 4 ? this._snowBucket : 0;
         const shown = dust ? leafy : state;
         const part = shown === leafy && shed < 1 ? shed : 0;
-        if (!warming && this._previous.size) {
+        if (!noFallback && this._previous.size) {
             const fallback = this._previous.get(leafy);
             if (fallback) {
                 const key = `${leafy}|${canopyVariantOf(tree)}`;
@@ -1221,7 +1222,6 @@ export class FoliageRenderer {
                 }
             }
         }
-        if (warming) this._ready.add(`${leafy}|${canopyVariantOf(tree)}`);
         return this._frameOf(shown, tree, frame, dust, part, turned)
             || (shown !== leafy || dust || part ? this._frameOf(leafy, tree, frame) : null);
     }

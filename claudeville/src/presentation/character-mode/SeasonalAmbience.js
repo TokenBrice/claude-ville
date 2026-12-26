@@ -40,7 +40,7 @@
 
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { baseWindX, SNOW_WIND_SLOPE, windAt } from './Wind.js';
-import { PRECIPITATING, precipitationIsFrozen } from './GroundState.js';
+import { groundOptionsFor, groundStateAt, PRECIPITATING, precipitationIsFrozen } from './GroundState.js';
 
 const SPAWNS_PER_SECOND = 6;
 const SEASONAL_TAG = 'seasonal-drift';
@@ -99,14 +99,19 @@ export function dawnDewActive(atmosphere) {
     if (!atmosphere) return false;
     const weather = atmosphere.weather;
     if (weather?.precipitation > PRECIPITATING || weather?.cloudCover >= 0.8 || weather?.frozen === true
-        || ['rain', 'storm', 'overcast', 'snow'].includes(weather?.type) || atmosphere.groundState?.snowCover > 0) return false;
+        || ['rain', 'storm', 'overcast', 'snow'].includes(weather?.type)) return false;
     const elevation = Number(atmosphere.solar?.elevationDeg ?? atmosphere.sky?.sun?.elevationDeg);
     if (!Number.isFinite(elevation) || elevation < DEW_SUN_ELEVATION[0] || elevation > DEW_SUN_ELEVATION[1]) return false;
     const minute = Number(atmosphere.clock?.minuteOfDay);
     const noon = Number(atmosphere.solar?.solarNoonMinute);
     if (Number.isFinite(minute) && Number.isFinite(noon) && minute >= noon) return false;
     const fog = Number(atmosphere.weather?.fog) || 0;
-    return fog >= DEW_FOG_MIN || DEW_SEASONS.has(seasonForMonth(calendarDayOf(atmosphere)?.month)?.token);
+    if (fog < DEW_FOG_MIN && !DEW_SEASONS.has(seasonForMonth(calendarDayOf(atmosphere)?.month)?.token)) return false;
+    // Live snapshots carry the timeline, while the renderer owns the ground.
+    const date = atmosphere.effectiveDate;
+    const ground = atmosphere.groundState ?? (date instanceof Date && Number.isFinite(date.getTime())
+        ? groundStateAt(date, groundOptionsFor(atmosphere)) : null);
+    return !(ground?.snowCover > 0);
 }
 
 /**

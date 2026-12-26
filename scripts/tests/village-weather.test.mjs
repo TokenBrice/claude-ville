@@ -228,6 +228,7 @@ test('server shares hourly attempts, retains good data on failure and expires it
             assert.equal(url.searchParams.get('longitude'), '20.5');
             assert.ok(url.searchParams.get('hourly').split(',').includes('snowfall'));
             assert.ok(url.searchParams.get('hourly').split(',').includes('temperature_2m'));
+            assert.ok(url.searchParams.get('hourly').split(',').includes('snow_depth'));
             assert.deepEqual([...url.searchParams.keys()],
                 ['latitude', 'longitude', 'hourly', 'timeformat', 'past_hours', 'forecast_hours']);
             assert.equal(options.redirect, 'error');
@@ -241,7 +242,7 @@ test('server shares hourly attempts, retains good data on failure and expires it
     const [first, joined] = await Promise.all([getForecast(), getForecast()]);
     assert.deepEqual(first, joined);
     assert.equal(attempts, 1);
-    assert.deepEqual(first, { hourly: { ...fixture.hourly, temperature_2m: null }, fetchedAt: observed, refreshAt: observed + HOUR });
+    assert.deepEqual(first, { zone: 'Europe/Belgrade', hourly: { ...fixture.hourly, temperature_2m: null }, fetchedAt: observed, refreshAt: observed + HOUR });
     now += HOUR - 1;
     assert.deepEqual(await getForecast(), first);
     assert.equal(attempts, 1);
@@ -251,7 +252,7 @@ test('server shares hourly attempts, retains good data on failure and expires it
         assert.equal(attempts, hour + 1);
     }
     now++;
-    assert.deepEqual(await getForecast(), { hourly: null, fetchedAt: observed, refreshAt: observed + 3 * HOUR + 60_000 });
+    assert.deepEqual(await getForecast(), { zone: 'Europe/Belgrade', hourly: null, fetchedAt: observed, refreshAt: observed + 3 * HOUR + 60_000 });
     assert.equal(attempts, 4);
 
     let noCityRequests = 0;
@@ -422,7 +423,7 @@ test('changing the timezone during a pending refresh isolates the old response',
     zone = 'Europe/Belgrade';
     const active = await get();
     finish(Response.json({ hourly: { ...fixture.hourly, weather_code: fixture.hourly.time.map(() => 95) } }));
-    await old;
+    assert.deepEqual(await old, active);
     assert.deepEqual(await get(), active);
 });
 
@@ -442,10 +443,90 @@ test('watcher retries a failed boot and keeps good days through a malformed refr
     assert.equal(delay, 60_000);
     response = Response.json({ hourly: fixture.hourly, fetchedAt: observed, refreshAt: Date.now() + HOUR });
     await next();
+    const original = readVillageForecast();
+    assert.ok(original.days && delay > HOUR / 2);
+    response = Response.json({ zone: 'Europe/Belgrade', hourly: fixture.hourly, fetchedAt: observed });
+    await next();
     const good = readVillageForecast();
-    assert.ok(good.days && delay > HOUR / 2);
+    assert.equal(good.zone, 'Europe/Belgrade');
+    assert.notEqual(good.days, original.days, 'equal fetch times cannot share another city’s hours');
     response = Response.json({ hourly: { time: [] }, fetchedAt: observed + HOUR });
     await next();
     assert.equal(readVillageForecast(), good);
     assert.equal(delay, 60_000);
+});
+
+test('a sliding 72-hour history carries midnight snow only from the same city and melts it once', () => {
+    const start = new Date(2028, 0, 10);
+    const at = (hour, zone = 'Europe/London', thaw = false) => {
+        const now = new Date(start.getTime() + hour * HOUR);
+        const time = Array.from({ length: 120 }, (_, i) => (now.getTime() + (i - 72) * HOUR) / 1000);
+        const days = forecastKnotsByDate({
+            time,
+            weather_code: time.map((_, i) => i + hour < 12 ? 75 : 0),
+            temperature_2m: time.map((_, i) => thaw && i + hour >= 72 ? 12 : hour ? -9 : -8),
+            precipitation: time.map(() => 3),
+        });
+        return groundStateAt(now, { forecast: { zone, days, fetchedAt: now.getTime() } }).snowCover;
+    };
+    assert.equal(at(0), 1);
+    assert.equal(at(1), 1, '01:00 discards the incomplete first day, including all snowfall');
+    assert.equal(at(1, 'Europe/Belgrade'), 0);
+    assert.equal(at(2), 1);
+    const melting = at(3, 'Europe/London', true);
+    assert.ok(melting > 0 && melting < 1);
+    assert.equal(at(6, 'Europe/London', true), 0);
+    assert.equal(at(25, 'Europe/London', true), 0);
+    assert.equal(at(0, 'Europe/Paris'), 1);
+    for (const hour of [1, 24, 25, 49, 73, 97]) assert.equal(at(hour, 'Europe/Paris'), 1);
+});
+
+test('optional depth seeds the first complete local day without modeled snowfall', () => {
+    const now = new Date(2028, 0, 20);
+    const time = Array.from({ length: 120 }, (_, i) => (now.getTime() + (i - 72) * HOUR) / 1000);
+    const hourly = villageWeather.readHourly({ ...fixture.hourly, time,
+        weather_code: time.map(() => 0), temperature_2m: time.map(() => -9),
+        snow_depth: time.map((_, i) => i === 0 ? 0.15 : null) });
+    const days = forecastKnotsByDate(hourly);
+    assert.equal(groundStateAt(now, { forecast: { days, fetchedAt: now.getTime() } }).snowCover, 1);
+    assert.equal(villageWeather.readHourly({ ...hourly, snow_depth: [-1] }).snow_depth, undefined);
+});
+
+test('nullable measurements leave a usable forecast while weather codes remain mandatory', () => {
+    const hourly = { ...fixture.hourly, visibility: fixture.hourly.visibility.with(72, null),
+        snowfall: fixture.hourly.snowfall.with(73, null) };
+    assert.ok(forecastKnotsByDate(villageWeather.readHourly(hourly)));
+    assert.equal(villageWeather.readHourly({ ...hourly, weather_code: hourly.weather_code.with(72, null) }), null);
+    assert.equal(villageWeather.readHourly({ ...hourly, visibility: hourly.visibility.with(72, 'bad') }), null);
+});
+
+test('a lost current or recent temperature keeps the warm UTC reading and retries promptly', async () => {
+    let now = observed;
+    const warm = fixture.hourly.time.map(() => 12);
+    const shifted = fixture.hourly.time.map(at => at + 3600);
+    let hourly = { ...fixture.hourly, temperature_2m: warm };
+    const get = villageWeather.createVillageWeather({ now: () => now, getZone: () => 'Europe/London',
+        fetchImpl: async () => Response.json({ hourly }) });
+    const good = await get();
+    now += HOUR;
+    for (const missing of [72, 71, 70]) {
+        hourly = { ...hourly, time: shifted, temperature_2m: warm.with(missing, null) };
+        assert.deepEqual(await get(), { ...good, refreshAt: now + 60_000 });
+        now += 60_000;
+    }
+    hourly.temperature_2m = warm.with(119, null);
+    assert.equal((await get()).fetchedAt, now, 'a new, non-overlapping hour can be unknown');
+});
+
+test('a single pending caller follows a timezone change before it receives a forecast', async () => {
+    let zone = 'Europe/London';
+    let finish;
+    const get = villageWeather.createVillageWeather({ getZone: () => zone, now: () => observed,
+        fetchImpl: () => zone === 'Europe/London' ? new Promise(resolve => { finish = resolve; }) : Response.json(fixture) });
+    const pending = get();
+    zone = 'Europe/Belgrade';
+    finish(Response.json({ hourly: { ...fixture.hourly, weather_code: fixture.hourly.time.map(() => 95) } }));
+    const result = await pending;
+    assert.equal(result.zone, zone);
+    assert.deepEqual(result.hourly.weather_code, fixture.hourly.weather_code);
 });

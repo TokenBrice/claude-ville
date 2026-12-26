@@ -7,7 +7,8 @@ import { PropWinter, WINTER_PROPS, winterPropPixels } from '../../claudeville/sr
 import { extractPuddleSites } from '../../claudeville/src/presentation/character-mode/GroundWeatherField.js';
 import { WeatherRenderer } from '../../claudeville/src/presentation/character-mode/WeatherRenderer.js';
 import { weatherSurfaceMarks } from '../../claudeville/src/presentation/character-mode/WeatherSurfaceMarks.js';
-import { dawnDewActive, SeasonalAmbience, RIVER_PETAL_COLORS } from '../../claudeville/src/presentation/character-mode/SeasonalAmbience.js';
+import { forecastKnotsByDate } from '../../claudeville/src/presentation/character-mode/VillageWeather.js';
+import { dawnDewActive, dawnDewGlints, SeasonalAmbience, RIVER_PETAL_COLORS } from '../../claudeville/src/presentation/character-mode/SeasonalAmbience.js';
 import { SNOW_WIND_SLOPE } from '../../claudeville/src/presentation/character-mode/Wind.js';
 import { FoliageRenderer } from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
 
@@ -166,4 +167,37 @@ test('active splash and ring frames survive the minute boundary and expire indep
     draw(60150);
     draw(60200);
     assert.deepEqual(frames, [['ring', 0], ['splash', 1], ['splash', 2]]);
+});
+
+test('reflection requests bypass the previous canopy without advancing the idle queue', () => {
+    const foliage = new FoliageRenderer({});
+    const tree = { species: 'oak', size: 'large' };
+    const prior = { family: 'oak.large', canvas: { width: 80, height: 100 } };
+    const current = { family: prior.family };
+    foliage.cache.set('summer', prior);
+    foliage.setSeason('autumn');
+    foliage._frameOf = () => current;
+    assert.equal(foliage._frame(tree, 0, false, true), current);
+    foliage._frameOf = () => null;
+    assert.equal(foliage._frame(tree, 0, false, true), null);
+    assert.equal(foliage._warming.size, 0);
+    assert.equal(foliage._ready.size, 0);
+    assert.equal(foliage._frame(tree, 0, false), prior);
+    foliage.clear();
+});
+
+test('clear spring dawn with lying forecast snow suppresses both dew glints and drawing', () => {
+    const effectiveDate = new Date(2028, 3, 5, 6);
+    const time = Array.from({ length: 72 }, (_, i) => new Date(2028, 3, 4, i).getTime() / 1000);
+    const days = forecastKnotsByDate({
+        time, weather_code: time.map((_, i) => i < 12 ? 75 : 0),
+        precipitation: time.map(() => 3), temperature_2m: time.map(() => -5),
+    });
+    const dawn = { effectiveDate, solar: { elevationDeg: 5 }, weather: { type: 'clear' },
+        timeline: { forecast: { days, fetchedAt: effectiveDate.getTime() } } };
+    const sites = { points: [10, 15], share: 0.001 };
+    const ambience = new SeasonalAmbience();
+    assert.deepEqual(dawnDewGlints({ ...dawn, timeline: null }, sites), sites.points);
+    assert.deepEqual(dawnDewGlints(dawn, sites), []);
+    assert.equal(ambience.drawDawnDew({ fillRect: assert.fail }, dawn, sites), 0);
 });

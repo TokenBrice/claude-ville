@@ -517,7 +517,8 @@ export function ambientDebugSnapshot(renderer) {
     const wildlife = renderer?.wildlifeRenderer;
     const drawn = wildlife?._drawn || {};
     const gulls = wildlife?.lastGullStats || {};
-    const context = { zoom, motionScale, phase, weatherType: weather.type || 'clear', month: monthIndexForAtmosphere(atmosphere), approach: gates.approach };
+    const context = { zoom, motionScale, phase, weatherType: weather.type || 'clear', month: monthIndexForAtmosphere(atmosphere),
+        approach: gates.approach, wet: gates.wet };
     const songbirds = songbirdBudget(context);
     const pressure = Number(sampleFramePressure()?.level) || 0;
     const fireflies = fireflyBudget({ ...context, level: pressure });
