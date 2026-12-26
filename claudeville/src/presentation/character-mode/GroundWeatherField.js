@@ -203,6 +203,9 @@ export function validGroundWeather(field) {
 }
 
 const _puddleSiteCache = new WeakMap();
+const scans = new WeakMap();
+const PUDDLE_SCAN_SLICE = 65536;
+const EMPTY_SITES = Object.freeze([]);
 
 /**
  * W2-B (§4.12) — extracts distinct puddle sites (world centre + threshold)
@@ -211,18 +214,34 @@ const _puddleSiteCache = new WeakMap();
  * Each site sits at the peak-depth texel of its connected puddle component so
  * it stays strictly inside the puddle as long as `puddles >= site.threshold`.
  */
-export function extractPuddleSites(source) {
+export function extractPuddleSites(source, incremental = false) {
+    const data = source?.data;
+    if (!(data instanceof Uint8Array) || !(source.cols > 0 && source.rows > 0)) return EMPTY_SITES;
+    const cached = _puddleSiteCache.get(data);
+    if (cached) return cached;
+    const scan = scans.get(data) || scanPuddleSites(source);
+    // Only publish complete components. A large contiguous pool also yields
+    // inside the flood fill. Offline callers can still drain synchronously.
+    do {
+        const result = scan.next();
+        if (result.done) {
+            scans.delete(data);
+            _puddleSiteCache.set(data, result.value);
+            return result.value;
+        }
+    } while (!incremental);
+    scans.set(data, scan);
+    return EMPTY_SITES;
+}
+
+function* scanPuddleSites(source) {
     const data = source?.data;
     const cols = Number(source?.cols) || 0;
     const rows = Number(source?.rows) || 0;
-    if (!(data instanceof Uint8Array) || !(cols > 0) || !(rows > 0)) return Object.freeze([]);
-    const cached = _puddleSiteCache.get(data);
-    if (cached) return cached;
-
     const total = cols * rows;
     const isRgba = data.length === total * 4;
     const isR8 = data.length === total;
-    if (!isRgba && !isR8) return Object.freeze([]);
+    if (!isRgba && !isR8) return EMPTY_SITES;
 
     const stride = isRgba ? 4 : 1;
     const alphaOffset = isRgba ? 3 : 0;
@@ -234,7 +253,9 @@ export function extractPuddleSites(source) {
     const stack = [];
     const sites = [];
 
+    let work = 0;
     for (let start = 0; start < total; start++) {
+        if (++work >= PUDDLE_SCAN_SLICE) { work = 0; yield; }
         if (visited[start]) continue;
         const firstByte = data[start * stride + alphaOffset];
         if (firstByte === 0) continue;
@@ -248,6 +269,9 @@ export function extractPuddleSites(source) {
         let area = 0;
 
         while (stack.length > 0) {
+            // Each connected texel visits up to eight neighbours.
+            work += 16;
+            if (work >= PUDDLE_SCAN_SLICE) { work = 0; yield; }
             const idx = stack.pop();
             const byte = data[idx * stride + alphaOffset];
             const row = Math.floor(idx / cols);
@@ -293,7 +317,5 @@ export function extractPuddleSites(source) {
         }));
     }
 
-    const result = Object.freeze(sites);
-    _puddleSiteCache.set(data, result);
-    return result;
+    return Object.freeze(sites);
 }

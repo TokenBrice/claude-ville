@@ -57,6 +57,7 @@ function landmark(type) {
     const material = read('base.material.png');
     const emissive = read('base.emissive.png');
     const map = roofWeatherMap({
+        type,
         width: albedo.width,
         height: albedo.height,
         albedo: albedo.data,
@@ -281,7 +282,7 @@ test('a landmark without roof faces still takes silhouette caps but no wet cours
     const sprite = landmark('mine');
     assert.ok(paint(sprite, { bucket: 4, wetQ: 0 }).written > 0);
     assert.equal(paint(sprite, { bucket: 0, wetQ: 4 }).written, 0);
-    assert.equal(sprite.map.drips.length, 0);
+    assert.ok(sprite.map.drips.length > 0, 'meltwater leaves the timber lintel');
 });
 
 test('snow never lies on the Command drum wall under the gold ring', () => {
@@ -737,4 +738,28 @@ test('lit reading rooms thaw only the nearby eave and steady panes reuse the sam
     assert.equal(roof.drip('archive'), null);
     assert.ok(roof.patch('archive'), 'the wet course remains in reduced motion');
     sprite.dispose();
+});
+
+test('sunlit winter melt shortens icicles and feeds all nine landmark eaves without wetting the road', async () => {
+    const { groundStateAt } = await import('../../claudeville/src/presentation/character-mode/GroundState.js');
+    const { normalizeTimelineKnots } = await import('../../claudeville/src/presentation/character-mode/AtmosphereState.js');
+    const timelineKnots = normalizeTimelineKnots([
+        { minute: 0, type: 'rain', precipitation: 1 }, { minute: 300, type: 'rain', precipitation: 1 },
+        { minute: 480, type: 'clear' }, { minute: 1439, type: 'clear' },
+    ]);
+    const effectiveDate = new Date(2027, 0, 8, 13);
+    const ground = groundStateAt(effectiveDate, { timelineKnots });
+    assert.ok(ground.snowCover > 0.5 && ground.thaw > 0);
+    assert.equal(ground.wetness, 0);
+    const roof = new RoofWeather();
+    const sky = { effectiveDate, weather: { type: 'clear', precipitation: 0 } };
+    roof.sync(sky, ground);
+    assert.ok(roof.dripping && roof.icicles && roof.wetQ > 0 && !roof.raining);
+    for (const type of LANDMARKS) {
+        const { map } = landmark(type);
+        assert.ok(map.drips.length && map.icicles.length, type);
+    }
+    roof.sync(sky, ground, 0);
+    assert.equal(roof.dripping, false);
+    assert.equal(groundStateAt(new Date(2027, 0, 8, 10), { timelineKnots }).thaw, 0);
 });

@@ -28,7 +28,7 @@
 // `endMs` (wall clock), drawing nothing outside that window.
 
 import { hashString, localDateKey, buildWeatherTimeline } from './AtmosphereState.js';
-import { squallApproach, distantShowerFront } from './CoastBake.js';
+import { squallApproach, distantShowerFront, RAIN_START_PRECIPITATION } from './CoastBake.js';
 import { cloudCoveredShare, effectBudgetMode } from './gpu/GpuWorldPolicy.js';
 import { ornamentPlan, readCalmGateOverride, sampleFramePressure, PRESSURE_LEVELS } from './MarkGovernor.js';
 import { seasonTokenForAtmosphere, seasonalDriftCap, monthIndexForAtmosphere } from './SeasonalAmbience.js';
@@ -260,14 +260,16 @@ export function ambientGates(ctx = {}, out = {}) {
     out.type = type;
     out.phase = ctx.phase || 'day';
     out.season = ctx.season || '';
-    out.wet = type === 'rain' || type === 'storm';
+    out.wet = type === 'rain' || type === 'storm' || weather?.precipitation > RAIN_START_PRECIPITATION;
     out.approach = squallApproach(weather);
     out.loneSky = (type === 'clear' || type === 'partly-cloudy')
         && Number.isFinite(cover)
         && cover >= LONE_CLOUD_MIN_COVER
         && cloudCoveredShare(cover) <= 0;
     out.showerFront = distantShowerFront(weather);
-    out.calmSea = (type === 'clear' || type === 'partly-cloudy') && !out.approach && !out.showerFront;
+    out.shelter = out.wet || out.approach;
+    out.fair = (type === 'clear' || type === 'partly-cloudy') && !out.shelter;
+    out.calmSea = out.fair && !out.showerFront;
     return out;
 }
 
@@ -515,7 +517,8 @@ export function ambientDebugSnapshot(renderer) {
     const wildlife = renderer?.wildlifeRenderer;
     const drawn = wildlife?._drawn || {};
     const gulls = wildlife?.lastGullStats || {};
-    const context = { zoom, motionScale, phase, weatherType: weather.type || 'clear', month: monthIndexForAtmosphere(atmosphere), approach: gates.approach };
+    const context = { zoom, motionScale, phase, weatherType: weather.type || 'clear', month: monthIndexForAtmosphere(atmosphere),
+        approach: gates.approach, wet: gates.wet };
     const songbirds = songbirdBudget(context);
     const pressure = Number(sampleFramePressure()?.level) || 0;
     const fireflies = fireflyBudget({ ...context, level: pressure });

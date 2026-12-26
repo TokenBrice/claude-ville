@@ -132,9 +132,16 @@ test('the shared Canvas frame feeds both GPU record paths, including planted roo
         assert.equal(alpha(bent, 20 + direction), 255);
         assert.deepEqual(bent.pixels.slice(-7 * bent.width * 4), still.pixels.slice(-7 * still.width * 4));
     }
+    let warm;
+    t.mock.method(globalThis, 'setTimeout', callback => { warm = callback; });
     foliage.setSeason('winter');
     assert.equal(foliage.cacheSize, 0);
     host.motionTimeMs = 55000;
+    const fallback = sprite._getCachedCanvas();
+    assert.ok(fallback.canvas.width && fallback.textureKey.includes('summer'));
+    assert.equal(foliage.cacheSize, 0, 'no canopy derivation in the transition frame');
+    warm();
+    assert.equal(fallback.canvas.width, 0, 'the idle swap releases the previous canopy');
     assert.match(sprite._getCachedCanvas().textureKey, /^tree:oak\.tall\.bare\|0\|winter\|\|1$/);
     host.motionScale = 0;
     host._lastAtmosphere.weather.windX = -1.3;
@@ -197,4 +204,29 @@ test('seeded soot bows progressively and a passing gust reaches airborne puffs a
         return launch;
     };
     assert.deepEqual(run(), run());
+});
+
+test('a gust stays in place when the wind changes after an hour and reverses on subsequent steps', () => {
+    const weather = { seed: 721, windX: 1 };
+    const profile = (ms, dx) => Array.from({ length: 100 }, (_, i) => gustStepAt(i * 17 + dx, 300, ms, weather));
+    const before = profile(3600000, 0);
+    weather.windX = -1.01;
+    assert.deepEqual(profile(3600010, 0.7), before);
+    assert.deepEqual(profile(3601010, 0.7 - 70.5), before);
+    assert.deepEqual(profile(3600000, 0), before, 'delayed cloth reads do not rewind the field');
+});
+
+test('only liquid rain shortens the chimney plume, including Real-Sky snow outside winter', () => {
+    function plume(month, weather) {
+        const smoke = new ChimneySmoke();
+        smoke.sources = () => [{ key: 'forge:0', type: 'forge', x: 0, y: 320 }];
+        const particleSystem = new ParticleSystem();
+        const atmosphere = { effectiveDate: new Date(2027, month, 9), weather: { windX: 0.6, ...weather } };
+        smoke.update({ timeMs: 0, atmosphere, particleSystem, presence: new Map([['forge', { count: 1 }]]) });
+        return particleSystem.particles.map(p => [p.vx, p.vy, p.life]);
+    }
+    const dry = plume(0, { type: 'clear' });
+    assert.deepEqual(plume(0, { type: 'rain' }), dry);
+    assert.deepEqual(plume(3, { type: 'storm', frozen: true }), dry);
+    assert.notDeepEqual(plume(0, { type: 'rain', frozen: false }), dry);
 });

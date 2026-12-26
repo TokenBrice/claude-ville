@@ -1,7 +1,7 @@
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
-import { canvasMapPixelCount, releaseCanvasMap } from './CanvasBudget.js';
+import { canvasMapPixelCount, releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
 import { baseWindX, gustStepAt } from './Wind.js';
 import { snowBucketOf } from './GroundState.js';
 
@@ -1017,6 +1017,10 @@ export class FoliageRenderer {
         // (ImageData), both for the current season and snow state only.
         this.cache = new Map();
         this._canopies = new Map();
+        this._previous = new Map();
+        this._warming = new Map();
+        this._ready = new Set();
+        this._idle = null;
         this.season = 'summer';
         // BI-2 — the woods' weekly stage (SeasonalAmbience PHENOLOGY_STAGES),
         // or null for the season's own plans (bare all winter).
@@ -1029,12 +1033,14 @@ export class FoliageRenderer {
     }
 
     releaseCache() {
+        this._cancelWarmup();
+        releaseCanvasMap(this._previous);
         releaseCanvasMap(this.cache);
         this._canopies.clear();
     }
 
     getRetainedPixels() {
-        return canvasMapPixelCount(this.cache);
+        return canvasMapPixelCount(this.cache) + canvasMapPixelCount(this._previous);
     }
 
     get cacheSize() {
@@ -1042,14 +1048,13 @@ export class FoliageRenderer {
     }
 
     // The renderer's calendar season (`_currentSeasonToken`) and BI-2 stage
-    // (`_currentPhenology`); a change of either drops every tree image so the
-    // next draw rebuilds them once (about 18 times a year).
+    // (`_currentPhenology`). Stage visible replacements between frames.
     setSeason(season, phenology = null) {
         const next = CANOPY_SEASONS.includes(season) ? season : 'summer';
         if (next === this.season && (phenology?.id ?? '') === (this.phenology?.id ?? '')) return;
         this.season = next;
         this.phenology = phenology;
-        this.releaseCache();
+        this._transition();
     }
 
     // The share of a leafy sheet's crown fallen to its bare sheet this stage:
@@ -1140,10 +1145,63 @@ export class FoliageRenderer {
         const bucket = snowBucketOf(this.host._groundState?.snowCover);
         if (bucket === this._snowBucket) return;
         this._snowBucket = bucket;
-        this.releaseCache();
+        this._transition();
     }
 
-    _frame(tree, frame, turned) {
+    _cancelWarmup() {
+        this._idle?.();
+        this._idle = null;
+        this._warming.clear();
+        this._ready.clear();
+    }
+
+    // Keep one pose per tree family until the new canopy is ready. The
+    // expensive colour and shed passes run between frames, including when
+    // the motion clock is stopped. Only visible variants enter the queue.
+    _transition() {
+        this._cancelWarmup();
+        for (const entry of this.cache.values()) {
+            const prior = this._previous.get(entry.family);
+            if (prior) releaseCanvasBackingStore(prior);
+            this._previous.set(entry.family, entry);
+        }
+        this.cache.clear();
+        this._canopies.clear();
+    }
+
+    _warm(key, tree, frame, turned) {
+        if (!this._warming.has(key)) this._warming.set(key, { tree, frame, turned });
+        if (this._idle) return;
+        const run = () => {
+            this._idle = null;
+            const start = performance.now();
+            for (const [id, pose] of this._warming) {
+                this._warming.delete(id);
+                if (this._frame(pose.tree, pose.frame, pose.turned, true)) this._ready.add(id);
+                if (performance.now() - start >= 3) break;
+            }
+            this.host._invalidateIdleFrame?.();
+            if (this._warming.size) this._scheduleWarmup(run);
+            else {
+                releaseCanvasMap(this._previous);
+                this._ready.clear();
+            }
+        };
+        this._scheduleWarmup(run);
+    }
+
+    _scheduleWarmup(run) {
+        if (typeof requestIdleCallback === 'function') {
+            const handle = requestIdleCallback(run, { timeout: 100 });
+            this._idle = () => cancelIdleCallback(handle);
+        } else {
+            const handle = setTimeout(run, 16);
+            this._idle = () => clearTimeout(handle);
+        }
+    }
+
+    // Reflection bakes and idle rebuilds need the current canopy immediately.
+    _frame(tree, frame, turned, noFallback = false) {
         const leafy = treeSpriteKey(tree);
         const shed = this._shedOf(leafy);
         const state = treeStateKey(leafy, this.season, this._snowBucket, shed);
@@ -1154,6 +1212,16 @@ export class FoliageRenderer {
         const dust = state === TREE_SPRITES[leafy].snow && this._snowBucket < 4 ? this._snowBucket : 0;
         const shown = dust ? leafy : state;
         const part = shown === leafy && shed < 1 ? shed : 0;
+        if (!noFallback && this._previous.size) {
+            const fallback = this._previous.get(leafy);
+            if (fallback) {
+                const key = `${leafy}|${canopyVariantOf(tree)}`;
+                if (!this._ready.has(key)) {
+                    this._warm(key, tree, frame, turned);
+                    return fallback;
+                }
+            }
+        }
         return this._frameOf(shown, tree, frame, dust, part, turned)
             || (shown !== leafy || dust || part ? this._frameOf(leafy, tree, frame) : null);
     }
@@ -1180,6 +1248,7 @@ export class FoliageRenderer {
         image.data.set(lean.data);
         ctx.putImageData(image, 0, 0);
         const cached = {
+            family: treeSpriteKey(tree),
             canvas,
             anchorX: sprite.width / 2 + LEAN_PAD,
             anchorY: sprite.height - 1,
@@ -1201,7 +1270,9 @@ export class FoliageRenderer {
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         SpriteRenderer.disableSmoothing(ctx);
         ctx.drawImage(source, 0, 0, sprite.width, sprite.height, 0, 0, sprite.width, sprite.height);
-        return ctx.getImageData(0, 0, sprite.width, sprite.height);
+        const image = ctx.getImageData(0, 0, sprite.width, sprite.height);
+        releaseCanvasBackingStore(canvas);
+        return image;
     }
 
     // The recoloured canopy image (ImageData) of one sprite/variant for this

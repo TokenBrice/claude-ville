@@ -6,10 +6,9 @@
 // and the sea's cat's paws) reads it here, so they agree in direction
 // and scale with the same weather.
 //
-// Truth (V3): the wind is a pure function of the village's own weather
-// (`atmosphere.weather`, itself a pure function of the local date and minute),
-// world position and the one motion clock. It never reads agent, mood or
-// director state.
+// Truth (V3): gusts travel with the village's weather on the one motion
+// clock. Their position depends only on that wind history and the world
+// coordinates. They never read agent, mood or director state.
 //
 // - `weather.windX` is the knot wind: `sign × WIND_SPEED_BY_TYPE[type]`
 //   (AtmosphereState builds it; a debug override may pin any value in
@@ -21,6 +20,8 @@
 //   under reduced motion, so the gust field holds one static frame.
 
 export const WIND_MAX = 1.4;
+// Horizontal world travel per pixel of snowfall, shared by both flake layers.
+export const SNOW_WIND_SLOPE = 0.06;
 
 // Knot wind speed by weather type (plan 0.7 (1)).
 export const WIND_SPEED_BY_TYPE = Object.freeze({
@@ -110,16 +111,42 @@ function valueNoise(x, y, salt) {
     return top + (bottom - top) * sy;
 }
 
-// The same four pressure levels drive the trees and cloth. Keep the level
-// separate from its force so even a light breeze can lift a leaf. Sampling
-// a held instant or a delayed response never advances any shared state.
+// Keep a short history of velocity changes. Delayed cloth and tree samples
+// read a segment without rewinding the front seen by the other consumers.
+const gustHistory = [];
+let gustClock = 0;
+function gustTravel(t, base, salt) {
+    const speed = Math.sign(base) * (GUST_TRAVEL_BASE + GUST_TRAVEL_PER_WIND * Math.abs(base)) / 1000;
+    if (t < 0) return t * speed;
+    const latest = gustHistory.at(-1);
+    if (!latest || (t === 0 && (gustClock || latest.speed !== speed)) || latest.salt !== salt || t < gustClock - 1500) {
+        gustClock = t;
+        gustHistory.length = 0;
+        gustHistory.push({ t, x: t * speed, speed, salt });
+        return t * speed;
+    }
+    const held = t <= gustClock;
+    gustClock = Math.max(t, gustClock);
+    if (held) {
+        let i = gustHistory.length - 1;
+        while (i > 0 && gustHistory[i].t > t) i--;
+        const sample = gustHistory[i];
+        return sample.x + (t - sample.t) * sample.speed;
+    }
+    const x = latest.x + (t - latest.t) * latest.speed;
+    if (latest.speed !== speed) {
+        gustHistory.push({ t, x, speed, salt });
+        if (gustHistory.length > 128) gustHistory.shift();
+    }
+    return x;
+}
+
+// The same four pressure levels drive the trees and cloth.
 export function gustStepAt(worldX, worldY, tMs, weather, base = baseWindX(weather)) {
-    if (Math.abs(base) <= GUST_ONSET) return 0;
-    const sign = base < 0 ? -1 : 1;
-    const seconds = (Number(tMs) || 0) / 1000;
-    const travel = (GUST_TRAVEL_BASE + GUST_TRAVEL_PER_WIND * Math.abs(base)) * seconds;
     const salt = (Number(weatherOf(weather)?.seed) >>> 0) & 1023;
-    const along = ((Number(worldX) || 0) - sign * travel) / GUST_CELL_ALONG;
+    const travel = gustTravel(Number(tMs) || 0, base, salt);
+    if (Math.abs(base) <= GUST_ONSET) return 0;
+    const along = ((Number(worldX) || 0) - travel) / GUST_CELL_ALONG;
     const across = (Number(worldY) || 0) / GUST_CELL_ACROSS;
     const n = 0.65 * valueNoise(along, across, salt)
         + 0.35 * valueNoise(along * 2.1 + 17.3, across * 2.1 + 5.1, salt + 1);

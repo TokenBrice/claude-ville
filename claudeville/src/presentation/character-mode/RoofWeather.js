@@ -326,7 +326,7 @@ function hash2(x, y) {
  * colour rule, and no silhouette caps unless `caps`. Returns null when
  * nothing can take weather.
  */
-export function roofWeatherMap({ width, height, albedo, occluder = null, region = null, sheet = false, material = null, emissive = null, caps = occluder != null }) {
+export function roofWeatherMap({ width, height, albedo, type = null, occluder = null, region = null, sheet = false, material = null, emissive = null, caps = occluder != null }) {
     if (!albedo || !(width > 0) || !(height > 0)) return null;
     const n = width * height;
     const cls = new Uint8Array(n);
@@ -701,6 +701,14 @@ export function roofWeatherMap({ width, height, albedo, occluder = null, region 
             }
             lowest = false;
             y -= pitch - 1;
+        }
+    }
+    // The Mine has no slate pitch. Its timber lintel over the opening
+    // sheds the cap above it, clear of the lanterns and the corner posts.
+    if (type === 'mine' && !eaves.length && width === 256 && height === 232) {
+        for (let x = 54; x <= 93; x++) {
+            const y = 134 + ((x - 54) >> 1);
+            if (!blocked((y + 1) * width + x) && !blocked((y + 5) * width + x)) eaves.push({ x, y });
         }
     }
     const drips = [];
@@ -1379,7 +1387,7 @@ export class RoofWeather {
         const wetness = Math.max(raining ? precipitation : 0, Number(ground?.wetness) || 0);
         this.bucket = snowBucketOf(ground?.snowCover);
         this.windSide = this.bucket && atmosphere?.weather ? Math.sign(baseWindX(atmosphere.weather)) : 0;
-        this.wetQ = roofWetQuantum(wetness);
+        this.wetQ = roofWetQuantum(Math.max(wetness, this.bucket ? Number(ground?.thaw) || 0 : 0));
         this.glint = roofGlintSide(atmosphere, this.bucket);
         this.raining = raining && motionScale > 0;
         this.icicles = this.bucket >= ICICLE_BUCKET && !raining;
@@ -1452,6 +1460,7 @@ export class RoofWeather {
             }
             const pixels = readPixels(albedo, width, height);
             const map = roofWeatherMap({
+                type,
                 width,
                 height,
                 albedo: pixels,
@@ -1590,7 +1599,7 @@ export class RoofWeather {
      * `{ canvas, left, top, w, h, sx, frames }` (the frame at `sx`), or null.
      */
     drip(type) {
-        if (!this.dripping) return null;
+        if (!this.dripping || (type === 'mine' && !this.icicles)) return null;
         const map = this.map(type);
         if (!map?.drips?.length) return null;
         let entry = this._drips.get(type);

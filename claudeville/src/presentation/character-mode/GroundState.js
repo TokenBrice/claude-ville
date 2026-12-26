@@ -4,7 +4,7 @@
 // the Waking Isle plan). One pure function of
 // (local date, minute, timeline inputs):
 //
-//   groundStateAt(date, options) → { wetness, puddles, snowCover, frost }
+//   groundStateAt(date, options) → { wetness, puddles, snowCover, thaw, frost }
 //
 // integrated only from the village's own timeline history, read through
 // AtmosphereState.weatherHistorySampler, so it survives reloads and reduced
@@ -23,7 +23,10 @@
 //              at 75 minutes and dry about two hours after. Snow feeds
 //              snowCover. Its phase comes from the forecast or the calendar.
 //   puddles    smoothstep(0.35, 0.7, wetness).
-//   snowCover  one continuous path since 00:00 on 1 December (M9 winter
+//   snowCover  Real-Sky carries the midnight cover into overlapping forecasts,
+//              using measured depth on cold start. Above freezing, snow melts
+//              instead of settling. Modeled snow takes
+//              one continuous path since 00:00 on 1 December (M9 winter
 //              opens with bare ground), stepped every 10 minutes: real
 //              winter snowfall (precipitation above SNOWFALL_ON; overcast
 //              drizzle flurries do not settle) adds
@@ -35,6 +38,7 @@
 //              a day integrates once and the cover changes only by snowfall
 //              or melt (never at a window edge). Snow lies only after it
 //              snowed.
+//   thaw       the current melt rate on lying snow, for roof drips (0..1).
 //   frost      the night's rime in quarters, 4 → 0 (BI-5). From November to
 //              February a clear, dry night (clear at the reading and two
 //              hours before it, from 22:00) rimes the grass: 4 through the
@@ -52,7 +56,7 @@
 // `rainClearedMinutesAgo` reads the same history for the after-rain rainbow
 // (5.8): minutes since the timeline went from rain to clearing, or null.
 
-import { nightRainOn, weatherHistorySampler } from './AtmosphereState.js';
+import { localDateKey, nightRainOn, weatherHistorySampler } from './AtmosphereState.js';
 
 export const GROUND_BUCKET_MINUTES = 10;
 // 10 (was 30): a street under steady rain is wet along its drying order
@@ -63,6 +67,7 @@ const WET_CAP = 1.1;
 const PUDDLE_ON = 0.35;
 const PUDDLE_FULL = 0.7;
 const SNOW_GAIN_PER_HOUR = 0.5;
+const FULL_SNOW_DEPTH_M = 0.10; // Ten centimetres covers the village art.
 const SNOW_MELT_PER_HOUR = 0.02;
 // A dry, not overcast winter afternoon (11:00–16:00) thaws faster in the sun:
 // a full cover lasts about two such afternoons. 0.10 (was 0.06) since the
@@ -102,7 +107,7 @@ export function liquidPrecipitation(atmosphere, weather = atmosphere?.weather) {
 
 /** Whether settling snow falls in month `monthIndex` (0..11) under `weather`. */
 export function snowfallOn(monthIndex, weather) {
-    return precipitationIsFrozen(monthIndex, weather) && (Number(weather?.precipitation) || 0) > SNOWFALL_ON;
+    return !(weather?.temperatureC > 0) && precipitationIsFrozen(monthIndex, weather) && (Number(weather?.precipitation) || 0) > SNOWFALL_ON;
 }
 // Minimum precipitation that counts as rain for the rainbow.
 const RAIN_ON = SNOWFALL_ON;
@@ -134,6 +139,9 @@ const _groundMemo = new Map();
 const _idyllicGroundMemo = new Map();
 const _rainbowMemo = new Map();
 const _snowDayMemo = new Map();
+const _latestSnowTimeline = new Map();
+const forecastIds = new WeakMap();
+let forecastId = 0;
 
 function clamp01(value) {
     return value <= 0 ? 0 : value >= 1 ? 1 : value;
@@ -169,12 +177,14 @@ function remember(memo, key, value) {
 
 function timelineKey(options) {
     const knots = options.timelineKnots
-        ? options.timelineKnots.map(k => `${k.minute}:${k.type}:${k.precipitation}:${k.cloudCover}`).join(',')
+        ? options.timelineKnots.map(k => [k.minute, k.type, k.precipitation, k.cloudCover, k.temperatureC].join(':')).join(',')
         : '';
     // WX-1 — the date-seeded weather differs with the night-rain switch;
     // pinned knots do not.
     const nightRain = knots || nightRainOn() ? '' : '|wx0';
-    const forecast = options.forecast ? `|forecast:${options.forecast.fetchedAt}` : '';
+    const days = options.forecast?.days;
+    if (days && !forecastIds.has(days)) forecastIds.set(days, ++forecastId);
+    const forecast = days ? `|forecast:${forecastIds.get(days)}` : '';
     const idyllic = options.idyllic ? '|idyllic' : '';
     return `${options.timelineMode || 'auto'}|${options.seedOverride ?? ''}|${knots}${nightRain}${forecast}${idyllic}`;
 }
@@ -200,15 +210,24 @@ function historyReader(date, options) {
     };
 }
 
-function aboveFreezing(month, minute, weather) {
-    if (!isWinterMonth(month)) return true;
+function sunnyAfternoon(minute, weather) {
     return minute >= MELT_START && minute < MELT_END
         && (Number(weather.precipitation) || 0) <= PRECIPITATING
         && (Number(weather.cloudCover) || 0) < 0.8;
 }
 
+// Actual above-freezing air melts snow even in shade. In modeled winter
+// the clear afternoon is the only heat source.
+function meltRate(month, minute, weather) {
+    const measured = Number.isFinite(weather.temperatureC);
+    if (measured && weather.temperatureC <= 0) return 0;
+    const sun = isWinterMonth(month) && sunnyAfternoon(minute, weather) ? SNOW_SUN_MELT_PER_HOUR : 0;
+    if (measured) return Math.max(sun, Math.min(0.5, SNOW_MELT_PER_HOUR * weather.temperatureC));
+    return isWinterMonth(month) ? sun : SNOW_MELT_PER_HOUR;
+}
+
 function clearNight(weather) {
-    return (Number(weather.precipitation) || 0) <= PRECIPITATING && (Number(weather.cloudCover) || 0) < 0.4;
+    return !(weather.temperatureC > 0) && (Number(weather.precipitation) || 0) <= PRECIPITATING && (Number(weather.cloudCover) || 0) < 0.4;
 }
 
 function finiteOr(value, fallback) {
@@ -296,12 +315,37 @@ function stepSnowDay(snow, day, sample, untilMinute) {
         const precip = Number(weather.precipitation) || 0;
         if (snowfallOn(month, weather)) {
             snow = Math.min(1, snow + precip * SNOW_GAIN_PER_HOUR * (SNOW_STEP_MINUTES / 60));
-        } else if (snow > 0 && aboveFreezing(month, t, weather)) {
-            const melt = isWinterMonth(month) ? SNOW_SUN_MELT_PER_HOUR : SNOW_MELT_PER_HOUR;
+        } else if (snow > 0) {
+            const melt = meltRate(month, t, weather);
             snow = Math.max(0, snow - melt * (SNOW_STEP_MINUTES / 60));
         }
     }
     return snow;
+}
+
+// Only the first midnight can inherit an earlier window's integration.
+// Recompute every overlapping hour from the new readings, including melt.
+// The server's city and the local calendar must both match.
+function forecastSnowSeed(day, forecast, tkey) {
+    const first = forecast.days[localDateKey(day)]?.[0];
+    if (!first) return 0;
+    const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const zone = `${forecast.zone ?? localZone}|${localZone}`;
+    const previous = _latestSnowTimeline.get(zone);
+    const at = forecast.fetchedAt;
+    if (Number.isFinite(at) && (!previous || previous.at < at)) {
+        remember(_latestSnowTimeline, zone, { at, tkey });
+        if (previous) {
+            const cover = _snowDayMemo.get(`${previous.tkey}|${dateKey(day)}`);
+            if (cover !== undefined) return cover;
+        }
+    }
+    return clamp01((first.snowDepthM ?? 0) / FULL_SNOW_DEPTH_M);
+}
+
+function rememberMidnight(tkey, day, snow) {
+    _snowDayMemo.set(`${tkey}|${dateKey(day)}`, snow);
+    if (_snowDayMemo.size > SNOW_DAY_MEMO_MAX) _snowDayMemo.delete(_snowDayMemo.keys().next().value);
 }
 
 // Modeled cover starts on 1 December and runs through March. Forecast
@@ -309,29 +353,33 @@ function stepSnowDay(snow, day, sample, untilMinute) {
 function snowAtMidnight(date, options) {
     const month = date.getMonth();
     const inModeledSpan = month < 3 || month === 11;
-    const firstForecastDate = Object.keys(options.forecast?.days ?? {}).sort()[0];
-    if (!inModeledSpan && !firstForecastDate) return 0;
-    const modeledStart = new Date(date.getFullYear() - (month < 3 ? 1 : 0), 11, 1);
-    const forecastStart = firstForecastDate ? new Date(`${firstForecastDate}T00:00:00`) : modeledStart;
-    const start = inModeledSpan && modeledStart < forecastStart ? modeledStart : forecastStart;
+    const days = options.forecast?.days;
+    if (!inModeledSpan && !days) return 0;
+    const start = new Date(date.getFullYear() - (month < 3 ? 1 : 0), 11, 1);
     const tkey = timelineKey(options);
     const pending = [];
     let day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     let snow = 0;
-    while (day > start) {
+    while (days || day > start) {
         const known = _snowDayMemo.get(`${tkey}|${dateKey(day)}`);
         if (known !== undefined) {
             snow = known;
             break;
         }
+        const previous = new Date(day.getFullYear(), day.getMonth(), day.getDate() - 1);
+        // Never seed a real forecast with simulated snow from beyond its history.
+        if (days && !days[localDateKey(previous)]) {
+            snow = forecastSnowSeed(day, options.forecast, tkey);
+            rememberMidnight(tkey, day, snow);
+            break;
+        }
         pending.push(day);
-        day = new Date(day.getFullYear(), day.getMonth(), day.getDate() - 1);
+        day = previous;
     }
     for (let i = pending.length - 1; i >= 0; i--) {
         snow = stepSnowDay(snow, day, weatherHistorySampler(day, options), DAY_MINUTES - SNOW_STEP_MINUTES);
         day = pending[i];
-        _snowDayMemo.set(`${tkey}|${dateKey(day)}`, snow);
-        if (_snowDayMemo.size > SNOW_DAY_MEMO_MAX) _snowDayMemo.delete(_snowDayMemo.keys().next().value);
+        rememberMidnight(tkey, day, snow);
     }
     return snow;
 }
@@ -377,6 +425,7 @@ export function groundStateAt(date, options = {}) {
                 wetness: 0,
                 puddles: 0,
                 snowCover: 0,
+                thaw: 0,
                 frost: 0,
                 frostRising: false,
                 bucketMinute: bucket,
@@ -409,12 +458,14 @@ export function groundStateAt(date, options = {}) {
 
     const snow = snowCoverAt(date, bucket, options);
 
-    // BI-5 — the night's rime, read at the bucket overnight and at sunrise
-    // through the morning, stepping down with the sun; rain or snow falling
-    // now melts it.
     const today = history.at(now);
+    // Meltwater belongs to the roof, independently of the street rain reservoir.
+    const thaw = snow > 0 ? clamp01(meltRate(today.month, bucket, today.weather) / (2 * SNOW_SUN_MELT_PER_HOUR)) : 0;
+    // Overnight rime is read at sunrise and steps down with the sun.
+    // Warm air or precipitation clears it immediately.
+    const cold = Number.isFinite(today.weather.temperatureC) ? today.weather.temperatureC <= 0 : isFrostMonth(today.month);
     let frost = 0;
-    if (melt > 0 && isFrostMonth(today.month) && (Number(today.weather.precipitation) || 0) <= PRECIPITATING) {
+    if (melt > 0 && cold && (Number(today.weather.precipitation) || 0) <= PRECIPITATING) {
         const reading = 2 * DAY_MINUTES + (bucket >= FROST_START ? bucket : Math.min(bucket, sunrise));
         if (clearNight(history.at(reading).weather) && clearNight(history.at(reading - 120).weather)) frost = melt;
     }
@@ -423,6 +474,7 @@ export function groundStateAt(date, options = {}) {
         wetness,
         puddles: smoothstep(PUDDLE_ON, PUDDLE_FULL, wetness),
         snowCover: snow,
+        thaw,
         frost,
         // EY-5 — the rime is still rising (22:00–01:00), not melting.
         frostRising: rising && frost > 0 && frost < 4,

@@ -257,3 +257,134 @@ test('the scene pass draws the fishing bird inside the active zoom cap and holds
     wildlife.drawSceneLayer(ctx);
     assert.deepEqual(marks, first);
 });
+
+function smallFauna() {
+    const visible = { startX: 0, startY: 0, endX: 40, endY: 40 };
+    const host = {
+        sprites: {}, motionScale: 1, motionTimeMs: 0, _getVisibleTileBounds: () => visible,
+        _lastAtmosphere: { phase: 'day', effectiveDate: new Date(2027, 5, 19), weather: { type: 'clear' } },
+        waterTiles: { has: () => true }, deepWaterTiles: new Set(),
+        world: { buildings: new Map(BUILDING_DEFS.map(def => [def.type, new Building(def)])) },
+        assets: {
+            has: () => true, get: () => ({ width: 252, height: 24 }),
+            getEntry: () => ({ frameW: 42, frameH: 24 }), getAnchor: () => [21, 14],
+        },
+    };
+    const renderer = new WildlifeRenderer(host);
+    const draw = (ms, weather, phase = 'day') => {
+        host.motionTimeMs = ms;
+        Object.assign(host._lastAtmosphere, { weather, phase });
+        const marks = [];
+        const images = [];
+        const stack = [];
+        const ctx = {
+            globalAlpha: 1, save() { stack.push(this.globalAlpha); }, restore() { this.globalAlpha = stack.pop(); },
+            translate() {}, scale() {},
+            fillRect(x, y) { marks.push({ x, y, alpha: this.globalAlpha }); },
+            drawImage(_src, _sx, _sy, _sw, h) { images.push({ h, alpha: this.globalAlpha }); },
+        };
+        renderer.drawFarmLife(ctx);
+        renderer._drawOtter(ctx, visible, ms);
+        renderer._drawOwl(ctx);
+        return { images, birds: marks.filter(m => m.x > 0), bees: marks.filter(m => m.x < 0) };
+    };
+    return draw;
+}
+
+test('doves land, bees retire and an otter submerges without reappearing between anticipation and rain', () => {
+    const draw = smallFauna();
+    const clear = { type: 'clear' };
+    const front = { type: 'clear', nextType: 'storm', transitionProgress: 0.43 };
+    const fair = draw(0, clear);
+    assert.ok(fair.bees.length && fair.birds.length && fair.images[0].h === 24);
+    const mid = draw(600, front);
+    assert.ok(mid.images[0].h < 24 && mid.images[0].alpha > 0);
+    assert.ok(mid.bees[0].alpha > 0 && mid.bees[0].alpha < 1);
+    const settled = draw(2000, front);
+    assert.ok(settled.birds.length && !settled.bees.length && !settled.images.length);
+    assert.deepEqual(draw(3100, front), settled);
+    const firstDrops = draw(3600, { ...front, precipitation: 0.03 });
+    assert.ok(!firstDrops.images.length && !firstDrops.bees.length);
+    assert.ok(firstDrops.birds[0].alpha < 1 && firstDrops.birds[0].alpha > 0);
+    assert.deepEqual(draw(6500, { type: 'rain' }), { images: [], birds: [], bees: [] });
+
+    const owl = smallFauna();
+    assert.equal(owl(0, clear, 'night').images[0].alpha, 1);
+    assert.equal(owl(900, front, 'night').images[0].alpha, 0.5);
+    assert.equal(owl(2000, { type: 'rain' }, 'night').images.length, 0);
+});
+
+test('the fauna cadence also settles the farm and lagoon in fair weather', async t => {
+    const { resetFramePressureState, sampleFramePressure } = await import('../../claudeville/src/presentation/character-mode/MarkGovernor.js');
+    t.after(() => resetFramePressureState());
+    resetFramePressureState({ overBudgetFrames: 1, dwellMs: 0 });
+    const draw = smallFauna();
+    const clear = { type: 'clear' };
+    assert.ok(draw(0, clear).bees.length);
+    sampleFramePressure(performance.now(), { appRenderP95: 100 });
+    const still = draw(3000, clear);
+    assert.ok(still.birds.length && !still.bees.length && !still.images.length);
+    assert.deepEqual(draw(5000, clear), still);
+});
+
+test('overlay and night tints only read the selected cell and release evicted backing stores', async t => {
+    const { evaluateGrade } = await import('../../claudeville/src/presentation/character-mode/GradeEvaluator.js');
+    const grade = evaluateGrade({ minuteOfDay: 120, weather: { type: 'clear' }, moonFill: 0.5 });
+    const reads = [];
+    const previous = globalThis.document;
+    t.after(() => { if (previous) globalThis.document = previous; else delete globalThis.document; });
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        drawImage: (_img, ...rect) => reads.push(rect),
+        getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+        putImageData() {},
+    }) }) };
+    const wildlife = new WildlifeRenderer({});
+    wildlife._prepareTint(grade);
+    const img = { width: 2048, height: 1024 };
+    const cell = { sx: 256, sy: 48, sw: 32, sh: 24 };
+    const first = wildlife._cellSource('animal', img, cell);
+    assert.deepEqual(reads[0], [256, 48, 32, 24, 0, 0, 32, 24]);
+    assert.deepEqual([cell.sx, cell.sy], [0, 0]);
+    for (let i = 0; i < 65; i++) wildlife._cellSource('animal', img, { ...cell, sx: i % 64 * 32, sy: i < 64 ? 0 : 24 });
+    assert.equal(first.width, 0);
+    assert.equal(wildlife._tintCache.size, 64);
+    const current = wildlife._cellSource('animal', img, cell);
+    wildlife._prepareTint(null);
+    assert.equal(current.height, 0);
+    const night = wildlife._prepareFaunaNight({ lightGrade: grade, lighting: { ambientLight: 0 } }, true);
+    const held = wildlife._cellSource('sheep', img, cell, night);
+    assert.deepEqual([held.width, held.height], [32, 24]);
+    wildlife._prepareFaunaNight({}, true);
+    assert.equal(held.width, 0);
+});
+
+test('the first drops keep ducks retreating, songbirds sheltered and livestock still under a clear code', () => {
+    const host = Object.create(terrain);
+    host._motionClock = { elapsedMs: 1000 };
+    host.sprites = { drawSprite() {} };
+    host.assets = {};
+    const wildlife = new WildlifeRenderer(host);
+    const ctx = { save() {}, restore() {}, translate() {}, scale() {}, fillRect() {}, globalAlpha: 1 };
+    const draw = (ms, weather) => {
+        host._motionClock.elapsedMs = wildlife._sceneFrameNow = ms;
+        host._lastAtmosphere = { phase: 'day', weather, effectiveDate: new Date(0) };
+        wildlife.drawLandBirds(ctx);
+        wildlife.drawLivestock(ctx);
+        return wildlife._duckCoverShare();
+    };
+    const clear = { type: 'clear' };
+    const front = { ...clear, nextType: 'rain', transitionProgress: 0.42 };
+    assert.equal(draw(1000, clear), 0);
+    assert.ok(wildlife._drawn.songbirds > 0);
+    const retreat = draw(7000, front);
+    assert.ok(retreat > 0);
+    const clocks = wildlife._livestockClocks.slice();
+    const wet = draw(9000, { ...front, precipitation: 0.03 });
+    assert.ok(wet > retreat);
+    assert.equal(wildlife._drawn.songbirds, 0);
+    assert.equal(wildlife._livestockAwayWet, 1);
+    assert.deepEqual(wildlife._livestockClocks, clocks);
+    assert.ok(draw(10000, clear) < wet);
+    assert.ok(wildlife._drawn.songbirds > 0);
+    assert.equal(wildlife._livestockBudget.walking, true);
+});

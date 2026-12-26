@@ -186,7 +186,9 @@ test('the windmill sails turn steadily in a breeze (2–4 fps) and speed up to 8
     assert.ok(gaps.includes(125), 'a held gust turns them at exactly 8 fps');
     assert.ok(gaps.includes(300), 'a steady breeze turns them at ~3.3 fps (2–4 fps)');
 
-    host._lastAtmosphere = { weather: { type: 'clear', windX: 0.35, seed: 7 } };
+    // At the sail threshold the breeze is steady. A stronger wind can still
+    // carry the preceding gust across the mill after the weather changes.
+    host._lastAtmosphere = { weather: { type: 'clear', windX: 0.15, seed: 7 } };
     let breezeSteps = 0;
     let prev = mill.sailFrame();
     for (let t = 120_000; t <= 123_000; t += 25) {

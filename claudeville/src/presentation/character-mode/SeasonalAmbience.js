@@ -34,13 +34,13 @@
 
 //
 // W2.4 (four seasons) — spring petals whose fall ends on the river float
-// downstream like the autumn leaves (half pink `blossom[2]`, half ivory
+// downstream like the autumn leaves (oak pink `blossom[2]`, birch ivory
 // `blossomIvory[2]`), and `drawDawnDew` lays the dawn dew glints on the
 // sunlit grass tufts (spec 02 §4.10).
 
 import { ART_RAMPS } from '../../config/artPalette.js';
-import { windAt } from './Wind.js';
-import { PRECIPITATING, precipitationIsFrozen } from './GroundState.js';
+import { baseWindX, SNOW_WIND_SLOPE, windAt } from './Wind.js';
+import { groundOptionsFor, groundStateAt, PRECIPITATING, precipitationIsFrozen } from './GroundState.js';
 
 const SPAWNS_PER_SECOND = 6;
 const SEASONAL_TAG = 'seasonal-drift';
@@ -97,13 +97,21 @@ function dewHash(x, y, slot) {
  */
 export function dawnDewActive(atmosphere) {
     if (!atmosphere) return false;
+    const weather = atmosphere.weather;
+    if (weather?.precipitation > PRECIPITATING || weather?.cloudCover >= 0.8 || weather?.frozen === true
+        || ['rain', 'storm', 'overcast', 'snow'].includes(weather?.type)) return false;
     const elevation = Number(atmosphere.solar?.elevationDeg ?? atmosphere.sky?.sun?.elevationDeg);
     if (!Number.isFinite(elevation) || elevation < DEW_SUN_ELEVATION[0] || elevation > DEW_SUN_ELEVATION[1]) return false;
     const minute = Number(atmosphere.clock?.minuteOfDay);
     const noon = Number(atmosphere.solar?.solarNoonMinute);
     if (Number.isFinite(minute) && Number.isFinite(noon) && minute >= noon) return false;
     const fog = Number(atmosphere.weather?.fog) || 0;
-    return fog >= DEW_FOG_MIN || DEW_SEASONS.has(seasonForMonth(calendarDayOf(atmosphere)?.month)?.token);
+    if (fog < DEW_FOG_MIN && !DEW_SEASONS.has(seasonForMonth(calendarDayOf(atmosphere)?.month)?.token)) return false;
+    // Live snapshots carry the timeline, while the renderer owns the ground.
+    const date = atmosphere.effectiveDate;
+    const ground = atmosphere.groundState ?? (date instanceof Date && Number.isFinite(date.getTime())
+        ? groundStateAt(date, groundOptionsFor(atmosphere)) : null);
+    return !(ground?.snowCover > 0);
 }
 
 /**
@@ -352,17 +360,33 @@ export class SeasonalAmbience {
         const world = camera.screenToWorld(screen.x, screen.y);
         const x = Math.round(world.x);
         const y = Math.round(world.y);
-        // BI-4a — leaves, petals and snow lean downwind with the local wind,
+        if (season.type === 'snow') {
+            // Set both components explicitly. Random lateral jitter in the
+            // particle preset would overpower the main field's shallow lean.
+            const driftY = 0.72 + Math.random() * 0.72;
+            const windX = driftY * SNOW_WIND_SLOPE * baseWindX(this.atmosphereStateGetter()?.weather);
+            this.particleSystem.spawn('snow', x, y, 1, {
+                tag: SEASONAL_TAG, spread: 2, speed: 0, lateral: 0, driftY, windX,
+            });
+            return;
+        }
+        // BI-4a — leaves and petals lean downwind with the local wind,
         // gusts included; butterflies fly their own way.
         const windX = season.type === 'butterfly' ? 0
             : windAt(x, y, this.motionTimeGetter(), this.atmosphereStateGetter()?.weather, _spawnWind).x * DRIFT_WIND_SCALE;
         // W2.4 — a petal (only while the blossom is out: `_driftSeason`)
         // takes the river leaf's path and share too, in pink or ivory.
         const floats = season.type === 'leaf' || season.type === 'petal';
-        if (floats && anchor?.lift > 0 && this._spawnRiverLeaf(x, y, anchor.lift, windX, season.type)) return;
+        let petal = null;
+        if (season.type === 'petal') {
+            const ivory = anchor?.species ? anchor.species === 'birch' : Math.random() < 0.5;
+            petal = RIVER_PETAL_COLORS[ivory ? 1 : 0];
+        }
+        if (floats && anchor?.lift > 0 && this._spawnRiverLeaf(x, y, anchor.lift, windX, season.type, petal)) return;
         this.particleSystem.spawn(season.type, x, y, 1, {
             tag: SEASONAL_TAG,
             spread: 2,
+            ...(petal ? { colors: [petal] } : {}),
             windX,
         });
     }
@@ -372,9 +396,9 @@ export class SeasonalAmbience {
     // current it falls the whole way (straight, no jitter, so the landing is
     // known at spawn), then floats downstream held flat, fading only on the
     // water. True when it spawned one. W2.4 — `type` 'petal' floats a spring
-    // petal the same way, half of them pink (`blossom[2]`), half ivory
+    // petal the same way, oak pink (`blossom[2]`), birch ivory
     // (`blossomIvory[2]`).
-    _spawnRiverLeaf(x, y, lift, windX, type = 'leaf') {
+    _spawnRiverLeaf(x, y, lift, windX, type = 'leaf', petal = RIVER_PETAL_COLORS[0]) {
         if (!this.riverCurrentAt) return false;
         const fall = lift / RIVER_LEAF_FALL;
         const landY = y + lift;
@@ -394,7 +418,7 @@ export class SeasonalAmbience {
             fadeLife: float,
             sortY: landY,
         };
-        if (type === 'petal') options.colors = [RIVER_PETAL_COLORS[Math.random() < 0.5 ? 0 : 1]];
+        if (type === 'petal') options.colors = [petal];
         this.particleSystem.spawn(type === 'petal' ? 'petal' : 'leaf', x, y, 1, options);
         return true;
     }
@@ -441,7 +465,7 @@ export class SeasonalAmbience {
         const p = points[Math.floor(Math.random() * points.length)];
         if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
         // A canopy anchor's `lift`: world px down to its tree's ground line.
-        return { x: p.x, y: p.y, lift: Number.isFinite(p.lift) ? p.lift : 0 };
+        return { x: p.x, y: p.y, species: p.species, lift: Number.isFinite(p.lift) ? p.lift : 0 };
     }
 
     _sampleViewport() {

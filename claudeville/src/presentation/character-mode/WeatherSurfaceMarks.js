@@ -62,8 +62,6 @@ export const weatherSurfaceMarks = {
                             x: screenX + (seed - 0.5) * 18,
                             y: screenY - 1 + (seed - 0.5) * 5,
                             alpha: Math.min(0.22, alphaBase * (0.22 + pulse * 0.18)),
-                            scale: 0.58 + seed * 0.28,
-                            rotation: -0.18 + seed * 0.34,
                         });
                     }
                 }
@@ -220,22 +218,12 @@ export const weatherSurfaceMarks = {
         x,
         y,
         alpha = 1,
-        scale = 1,
-        scaleX = null,
-        scaleY = null,
-        rotation = 0,
-        flipX = false,
     } = {}) {
         const sprite = this._getAtmosphereEffectSprite(id);
         if (!sprite || alpha <= 0.005) return false;
-        const sx = (scaleX ?? scale) * (flipX ? -1 : 1);
-        const sy = scaleY ?? scale;
         ctx.save();
         ctx.globalAlpha *= alpha;
-        ctx.translate(Math.round(x), Math.round(y));
-        if (rotation) ctx.rotate(rotation);
-        ctx.scale(sx, sy);
-        ctx.drawImage(sprite.img, Math.round(-sprite.dims.w / 2), Math.round(-sprite.dims.h / 2));
+        ctx.drawImage(sprite.img, Math.round(x - sprite.dims.w / 2), Math.round(y - sprite.dims.h / 2));
         ctx.restore();
         return true;
     },
