@@ -103,12 +103,15 @@ export function pick(rng, list) {
 // ramp starts from where the sound actually is (a bare cancel jumps back to
 // the previous event's value and clicks). Firefox lacks cancelAndHoldAtTime;
 // its fallback reads `.value`, exact for t = now and for settled params.
-export function holdAt(param, t) {
+export function holdAt(param, t, valueAt = null) {
     if (typeof param.cancelAndHoldAtTime === 'function') {
         param.cancelAndHoldAtTime(t);
     } else {
+        // Capture before cancelling: cancellation can change .value. Future
+        // holds use the scheduled envelope supplied by the caller.
+        const value = valueAt ?? param.value;
         param.cancelScheduledValues(t);
-        param.setValueAtTime(param.value, t);
+        param.setValueAtTime(value, t);
     }
 }
 
@@ -329,6 +332,9 @@ export class AudioEngine {
         // Bumped by every fade transition; a pending endWake() that sees it
         // changed knows a newer start or wake owns the fade.
         this._fadeEpoch = 0;
+        this._pendingWake = null;
+        this._wakeOpen = false;
+        this._suspending = null;
         this._meters = null;
         this._metersPending = null;
         this._meterToken = null;
@@ -351,6 +357,9 @@ export class AudioEngine {
     async ensureContext() {
         if (this._disposed) return false;
         if (!this._contextPromise && !this._createContext()) return false;
+        // A suspend already submitted to Web Audio can still report running.
+        if (this._suspending) await this._suspending;
+        if (this._disposed) return false;
         const pending = this.context ?? this._pendingContext;
         const resume = needsResume(pending) ? this._resumeContext(pending) : null;
         if (!(await this._contextPromise)) return false;
@@ -787,6 +796,8 @@ export class AudioEngine {
     }
 
     start() {
+        this._pendingWake = null;
+        this._wakeOpen = false;
         if (this._disposed || !this.context || !this.fadeGain) return;
         this.started = true;
         this._fadeEpoch++;
@@ -806,6 +817,8 @@ export class AudioEngine {
     }
 
     stop() {
+        this._pendingWake = null;
+        this._wakeOpen = false;
         if (!this.context || !this.fadeGain) return;
         this.started = false;
         this._fadeEpoch++;
@@ -819,9 +832,22 @@ export class AudioEngine {
     // cue path at full level within 15 ms, with the program (bed and music)
     // gated off so only the cue sounds. Resolves true once the context runs
     // and the cue path is open; CueKit sounds while `started` is true.
-    async wake() {
-        const ready = await this.ensureContext();
-        if (!ready || !this.fadeGain) return false;
+    wake() {
+        // A swarm shares one resume. A foreground start or stop invalidates
+        // that request before it can touch either bed gate.
+        if (this._pendingWake) return this._pendingWake;
+        const pending = this.ensureContext().then(ready => {
+            if (!ready || !this.fadeGain || this._pendingWake !== pending) return false;
+            return this._openWake();
+        }).finally(() => {
+            if (this._pendingWake === pending) this._pendingWake = null;
+        });
+        this._pendingWake = pending;
+        return pending;
+    }
+
+    _openWake() {
+        this._wakeOpen = true;
         this.started = true;
         this._fadeEpoch++;
         this._bedOpenAt = null;
@@ -844,12 +870,12 @@ export class AudioEngine {
     // the ramp when this wake still owns the fade — the caller may then
     // suspend — or false when a start() or newer wake superseded it.
     endWake(untilTime = this.now()) {
-        if (!this.context || !this.fadeGain) return Promise.resolve(false);
+        if (!this._wakeOpen || !this.context || !this.fadeGain) return Promise.resolve(false);
         const epoch = ++this._fadeEpoch;
         const now = this.now();
-        const at = Math.max(now, Number(untilTime) || now);
+        const at = Math.max(now + WAKE_OPEN_SEC, Number(untilTime) || now);
         const fade = this.fadeGain.gain;
-        holdAt(fade, at);
+        holdAt(fade, at, 1);
         fade.linearRampToValueAtTime(0, at + WAKE_CLOSE_SEC);
         // A timer only reports that the scheduled ramp has finished; the
         // ramp itself lives on the audio clock.
@@ -857,7 +883,10 @@ export class AudioEngine {
         return new Promise((resolve) => {
             setTimeout(() => {
                 const owns = !this._disposed && this._fadeEpoch === epoch;
-                if (owns) this.started = false;
+                if (owns) {
+                    this.started = false;
+                    this._wakeOpen = false;
+                }
                 resolve(owns);
             }, waitMs);
         });
@@ -866,7 +895,13 @@ export class AudioEngine {
     async suspend() {
         const context = this.context;
         if (!context || context.state !== 'running') return;
-        try { await context.suspend(); } catch { /* best effort */ }
+        if (this._suspending) return this._suspending;
+        try {
+            this._suspending = Promise.resolve(context.suspend()).catch(() => {});
+            await this._suspending;
+        } catch { /* best effort */ } finally {
+            this._suspending = null;
+        }
     }
 
     // Master volume on the step law (UX-8): 0 = off, 3.6 dB per step,
@@ -1024,6 +1059,10 @@ export class AudioEngine {
         this._output = next;
         const now = this.now();
         this._monoFold?.set(next.mono ? 0 : 1, next.monoCompDb, now);
+    }
+
+    get panScale() {
+        return this._output.panScale;
     }
 
     get outputMode() {

@@ -298,3 +298,22 @@ test('a long turn sounds as a Medium "your move" at most once a minute and 12 ti
     assert.equal(longTurnDetails(long, governor).long, true, 'the first one has left the window');
     governor.destroy();
 }));
+
+test('a swarm across polls and lanes shares four soft strikes, keeps every caption and expires agent keys', () => withClock(clock => {
+    const { governor, events, play } = recordingGovernor();
+    for (let poll = 0; poll < 4; poll++) {
+        for (let i = 0; i < 50; i++) {
+            const id = poll + '-' + i;
+            governor.submit(i % 2 ? urgent(id) : urgent(id, 'distress', CUE_LANES.ERRORS), play);
+        }
+        clock.now += 500;
+    }
+    assert.equal(events.length, 200);
+    assert.equal(events.filter(e => e.stage === 'play').length, 4);
+    assert.equal(events.filter(e => e.stage === 'flock').length, 4);
+    clock.now += 45000;
+    governor.submit(urgent('next'), play);
+    assert.equal(events.at(-1).stage, 'play');
+    assert.equal(governor._lastByKind.size, 1);
+    governor.destroy();
+}));

@@ -245,3 +245,63 @@ test('urgent wake release uses wall time when the performance clock is missing',
     globalThis.performance = {};
     assert.equal(controller._urgentReleaseTime('summons', 'ada'), expected);
 });
+
+function wakeEngine() {
+    const engine = new AudioEngine();
+    const gain = value => ({
+        gain: {
+            value, events: [],
+            cancelScheduledValues(at) { this.events = this.events.filter(e => e.at < at); this.value = 0; },
+            setValueAtTime(value, at) { this.events.push({ value, at }); },
+            linearRampToValueAtTime(value, at) { this.events.push({ value, at }); },
+            setTargetAtTime(value, at) { this.events.push({ value, at }); },
+        },
+    });
+    engine.context = { state: 'running', currentTime: 1 };
+    engine.fadeGain = gain(0.5);
+    engine.bedGate = gain(1);
+    engine._airBedGate = gain(1);
+    return engine;
+}
+
+test('foreground start wins over a pending wake, a stale endWake and a scheduled close', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const engine = wakeEngine();
+    const resume = Promise.withResolvers();
+    engine.ensureContext = () => resume.promise;
+    const wake = engine.wake();
+    assert.equal(engine.wake(), wake, 'concurrent bells share the pending resume');
+    engine.start();
+    assert.equal(engine.fadeGain.gain.events[0].value, 0.5, 'Firefox samples before cancel');
+    resume.resolve(true);
+    assert.equal(await wake, false);
+    assert.equal(await engine.endWake(4), false);
+    assert.ok(await engine.wake());
+    engine.start();
+    assert.equal(await engine.endWake(4), false);
+    assert.deepEqual(await Promise.all([engine.wake(), engine.wake()]), [true, true]);
+    const close = engine.endWake(4);
+    assert.equal(engine.fadeGain.gain.events.find(e => e.at === 4).value, 1, 'future hold follows the open ramp');
+    engine.start();
+    t.mock.timers.tick(5000);
+    assert.equal(await close, false);
+    for (const node of [engine.bedGate, engine._airBedGate, engine.fadeGain]) {
+        assert.equal(node.gain.events.at(-1).value, 1);
+    }
+    assert.equal(engine.started, true);
+});
+
+test('a foreground resume reconciles a suspend still in flight', async () => {
+    const engine = wakeEngine();
+    const suspended = Promise.withResolvers();
+    const context = engine.context;
+    context.suspend = async () => { await suspended.promise; context.state = 'suspended'; };
+    context.resume = async () => { context.state = 'running'; };
+    engine._contextPromise = Promise.resolve(true);
+    const pause = engine.suspend();
+    const activate = engine.ensureContext();
+    suspended.resolve();
+    await pause;
+    assert.equal(await activate, true);
+    assert.equal(context.state, 'running');
+});

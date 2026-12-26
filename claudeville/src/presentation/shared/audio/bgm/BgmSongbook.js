@@ -8,7 +8,7 @@
 // pitches; the sequencer publishes the piece's key and its sounding chord to
 // the MusicClock, so routine cues sing its chord tones (MusicalScale roles)
 // instead of trusting the key. The motif source (Willowbrook) and the
-// stingers stay in A. `scripts/audio/score-analyzer.mjs` checks every
+// stingers are written in A. The release moves to the current tonic. `scripts/audio/score-analyzer.mjs` checks every
 // invariant.
 
 import { deepFreeze } from './ScoreKit.js';
@@ -75,7 +75,7 @@ export const NIGHTFALL_TAG = deepFreeze({
 });
 
 // The release stinger (MUS-11): the motif's call answered by its home phrase
-// over the tonic, on the bar after the gold peal. Minor at night.
+// over the tonic, on the next free bar. Minor at night.
 export const RELEASE_FANFARE = deepFreeze({
     day: {
         bpm: 96, beatsPerBar: 4,

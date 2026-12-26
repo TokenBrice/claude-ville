@@ -152,3 +152,44 @@ test('director stop and destroy honor their boot and playback listener lifetimes
     band.destroy();
     assert.deepEqual(listenerCounts(), baseline);
 });
+
+test('a paused Town band leaves attention and its cooldown to the hidden wake', t => {
+    const played = [];
+    const options = { engine: { started: false }, cues: { kit: { play: kind => played.push(kind) } } };
+    const signals = new SignalDirector(options);
+    const bgm = new BgmDirector(options);
+    t.after(() => { bgm.destroy(); signals.destroy(); });
+    bgm.running = bgm.paused = true;
+    bgm._subscribe();
+    signals.setHidden(true);
+    const wakes = [];
+    signals.setHiddenSummonsHandler(payload => wakes.push(payload));
+    eventBus.emit('attention:raised', { agentId: 'one' });
+    options.engine.started = true;
+    eventBus.emit('attention:raised', { agentId: 'two' });
+    assert.deepEqual(played, []);
+    assert.deepEqual(wakes.map(wake => wake.agentId), ['one', 'two']);
+    for (const wake of wakes) signals.cue(wake.audioCueKind, wake);
+    assert.deepEqual(played, ['summons', 'summons']);
+});
+
+test('a disconnected band rests, clears waiting and percussion, and schedules releases without a peal delay', t => {
+    const a = { id: 'one', status: 'working', building: 'forge', lastSessionActivity: Date.now() };
+    const bgm = new BgmDirector({
+        engine: { now: () => 4, setAttention() {} },
+        world: { agents: new Map([[a.id, a]]) },
+        linkOk: () => false,
+    });
+    t.after(() => bgm.destroy());
+    const events = [];
+    bgm.running = true;
+    bgm.player = {
+        setBand: n => events.push(n), setWaiting: waiting => events.push(waiting),
+        setWorkshopDensity: density => events.push(density), stop() {},
+        playOccasion: (kind, options) => events.push([kind, options.at]),
+    };
+    bgm._applyWorkingSection();
+    bgm._beforeOutcome({ kind: 'release' });
+    assert.deepEqual(events, [0, false, {}, ['release', 4]]);
+    assert.equal(bgm.countsSnapshot().working, 0);
+});

@@ -333,10 +333,6 @@ export class SignalDirector extends SignalRoute {
         return this._signalRouting ? {} : { preset: 'townBand', bed: 'music' };
     }
 
-    _expectsOutcomeScore() {
-        return this.cueKit && super._expectsOutcomeScore();
-    }
-
     // An already-admitted batch still closes after a preset switch.
     _playOutcomeCue(kind, details) {
         const payload = { ...details, ...this._presetDetails() };

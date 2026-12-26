@@ -603,7 +603,9 @@ function pump(bank, s) {
         const spec = s.queue.shift();
         if (spec) {
             s.queued.delete(spec.key);
-            settle(bank, s, spec.key, bakeOne(bank, spec));
+            let ok = false;
+            try { ok = bakeOne(bank, spec); } catch { /* the next take can still bake */ }
+            settle(bank, s, spec.key, ok);
         }
         pump(bank, s);
     });
@@ -748,10 +750,26 @@ class Instrument {
         if (!ctx) return;
         const t = Math.max(ctx.currentTime, Number(at) || 0);
         for (const voice of this._voices) this._cut(voice, t);
-        if (this._lane) {
-            holdAt(this._lane.env.gain, t);
-            this._lane.env.gain.linearRampToValueAtTime(0, t + RELEASE_SEC);
+        this._releaseLane(t);
+    }
+
+    _releaseLane(t) {
+        const lane = this._lane;
+        if (!lane) return;
+        holdAt(lane.env.gain, t, t >= lane.lastAt ? lane.valueAt?.(t) : null);
+        lane.valueAt = null;
+        lane.env.gain.linearRampToValueAtTime(0, t + RELEASE_SEC);
+    }
+
+    // A vacated seat can let its pitched tails ring out normally. Only
+    // the looping noise source needs an explicit stop at the boundary.
+    closeLane(t) {
+        if (!this._lane) return;
+        this._releaseLane(t);
+        for (const src of this._lane.sources) {
+            try { src.stop(t + RELEASE_SEC + 0.01); } catch { /* already stopped */ }
         }
+        this._lane = null;
     }
 
     // release, and the noise lane stops once silent (the instrument is done).
@@ -759,13 +777,8 @@ class Instrument {
         const ctx = this._ctx;
         if (!ctx) return;
         const t = Math.max(ctx.currentTime, Number(at) || 0);
-        this.release(t);
-        if (this._lane) {
-            for (const src of this._lane.sources) {
-                try { src.stop(t + RELEASE_SEC + 0.01); } catch { /* already stopped */ }
-            }
-            this._lane = null;
-        }
+        for (const voice of this._voices) this._cut(voice, t);
+        this.closeLane(t);
     }
 
     _cut(voice, t) {
@@ -946,7 +959,7 @@ class Instrument {
     _whistle(ctx, t, hz, dur, vel, opts) {
         const W = WHISTLE;
         const { attack, bright } = effective(opts);
-        const sec = Math.max(0.05, (Number(dur) || 0) * W.scale);
+        const sec = Math.max(W.attack + attack + 0.01, (Number(dur) || 0) * W.scale);
         const level = this.row.level * vel;
         const osc = ctx.createOscillator();
         const wave = waveFor(ctx, 'whistle', hz, { lp: W.lp, bright, tag: this.name });
@@ -1055,8 +1068,9 @@ class Instrument {
     // lane) and kept, silent between notes, until dispose(); each note moves
     // its band and chiffs its gain (L: the recipe's `lane`).
     _openLane(ctx, at, L) {
+        if (typeof ctx.createBiquadFilter !== 'function') return null;
         const src = this.engine?.noiseSource?.('white', { rng: this.rng });
-        if (!src || typeof ctx.createBiquadFilter !== 'function') return null;
+        if (!src) return null;
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
         bp.Q.value = L.q;
@@ -1080,9 +1094,21 @@ class Instrument {
         if (!lane) return;
         const g = level * LANE_NOISE_MATCH;
         lane.bp.frequency.setValueAtTime(Math.min(L.maxHz, L.ratio * hz), t);
-        holdAt(lane.env.gain, t);
-        lane.env.gain.linearRampToValueAtTime(L.chiff * g, t + L.chiffSec);
-        lane.env.gain.setTargetAtTime(L.rest * g, t + L.chiffSec + 0.002, L.tau);
+        // Notes are scheduled ahead. Firefox's current .value describes an
+        // earlier note, so carry the previous chiff and both decay stages.
+        const initial = lane.valueAt?.(t) ?? 0;
+        holdAt(lane.env.gain, t, initial);
+        const peak = L.chiff * g;
+        const rest = L.rest * g;
+        const settle = t + L.chiffSec + 0.002;
+        lane.lastAt = t;
+        lane.valueAt = time => {
+            if (time < t + L.chiffSec) return initial + (peak - initial) * Math.max(0, time - t) / L.chiffSec;
+            const held = rest + (peak - rest) * Math.exp(-Math.max(0, Math.min(time, end) - settle) / L.tau);
+            return held * Math.exp(-Math.max(0, time - end) / L.releaseTau);
+        };
+        lane.env.gain.linearRampToValueAtTime(peak, t + L.chiffSec);
+        lane.env.gain.setTargetAtTime(rest, settle, L.tau);
         lane.env.gain.setTargetAtTime(0, end, L.releaseTau);
     }
 }

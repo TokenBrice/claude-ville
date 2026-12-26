@@ -205,7 +205,9 @@ test('a band change and an arrangement change land on the next four-bar boundary
 
 test('percussion: none while no building works, hits on the grid once they do', () => {
     const piece = PIECES.find(p => p.percussion && Object.keys(p.percussion).length && p.family === 'day');
-    const { seq, ctx, marks } = startSequencer('townBand', { piece: piece.name, band: 3 });
+    const { seq, ctx, marks, engine } = startSequencer('townBand', { piece: piece.name, band: 3 });
+    // Simulate completed bakes. A missing percussion sample has no hit.
+    engine.bank = { has: () => true, get: () => ({ duration: 0.2 }) };
     drive(seq, ctx, { seconds: 30 });
     // The workshop kit (the band's own groove is not the village's work).
     const kit = m => m.kind === 'perc' && !m.groove;
@@ -345,4 +347,56 @@ test('a chord strike keeps the comp at its level: a held player\'s tones share o
             assert.ok(struck.every(n => n.vel === struck[0].vel), `${pattern} rung tones at one velocity`);
         }
     }
+});
+
+test('a jig release uses the fanfare tempo and the piece tonic, then resumes the jig', () => {
+    const { seq, engine, ctx, marks } = startSequencer('townBand', { piece: 'saltwindJig' });
+    seq.schedule(0, 1.5);
+    const result = seq.playOccasion('release');
+    assert.equal(result.ok, true);
+    assert.equal(result.endsAt - result.startsAt, 5);
+    assert.equal(result.startsAt, 2.6);
+    seq.schedule(1.5, result.endsAt + 1);
+    const frame = engine.musicClock.snapshot(result.startsAt + 0.1);
+    assert.equal(frame.beatSec, 60 / 96);
+    assert.deepEqual(frame.key, { tonicPc: 2, mode: 'major' });
+    assert.deepEqual(frame.chord, chordPitchClasses('D'));
+    for (const seat of ['lead', 'bass']) {
+        assert.equal(notes(marks).find(m => m.segment === 'fanfare' && m.seat === seat).midi % 12, 2);
+    }
+    ctx.currentTime = result.endsAt + 0.1;
+    assert.equal(engine.musicClock.snapshot(ctx.currentTime).beatSec, 60 / 180);
+    seq.stop();
+});
+
+test('releases survive a breath and a pickup, and the resting duet has no counter', () => {
+    for (const pickup of [false, true]) {
+        const { seq, ctx, marks } = startSequencer('townBand', { piece: 'maypole', band: 0 });
+        if (pickup) {
+            seq.schedule(0, 0.61);
+            assert.equal(seq._seg.kind, 'pickup');
+        }
+        const result = seq.playOccasion('release');
+        assert.equal(result.ok, true);
+        seq.schedule(pickup ? 0.61 : 0, result.endsAt + 3);
+        assert.ok(notes(marks).some(m => m.segment === 'fanfare'));
+        ctx.currentTime = result.endsAt + 2;
+        assert.equal(seq.nowPlaying.counter, null);
+        seq.stop();
+    }
+});
+
+test('unbaked kit strikes emit no percussion marks and a vacated bow lane stops', () => {
+    const { seq, ctx, marks } = startSequencer('townBand', { piece: 'saltwindJig', band: 3 });
+    seq.setWorkshopDensity({ forge: 1 });
+    const player = seq._player('counter', 'fiddle');
+    player.note(0.1, 440, 0.2);
+    assert.ok(player._lane);
+    seq.setBand(0);
+    seq.schedule(0, 2);
+    assert.equal(player._lane, null);
+    seq.setBand(3);
+    drive(seq, ctx, { seconds: 15 });
+    assert.equal(marks.some(m => m.kind === 'perc'), false);
+    seq.stop();
 });

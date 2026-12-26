@@ -93,3 +93,16 @@ test('night darkens the return; its level stays put', () => {
     assert.deepEqual(airReturnColour(), { lowpassHz: 7000, gain: AIR_RETURN_GAIN });
     assert.deepEqual(airReturnColour({ night: 1 }), { lowpassHz: 5000, gain: AIR_RETURN_GAIN });
 });
+
+test('both high-rate Island Air IRs fit together without expanding the total memory budget', async () => {
+    const { SampleBank } = await import('../../claudeville/src/presentation/shared/audio/SampleBank.js');
+    for (const rate of [48000, 96000, 192000]) {
+        const bank = new SampleBank(null);
+        bank.setAirSampleRate(rate);
+        for (const [name, mood] of Object.entries(AIR_MOODS)) {
+            const length = Math.ceil(rate * irSeconds(mood.t60));
+            assert.ok(bank.adopt(name, 'air', { length, numberOfChannels: 2 }));
+        }
+        assert.equal(bank.ledger.budget.totalBytes, MEMORY_BUDGET.totalBytes);
+    }
+});

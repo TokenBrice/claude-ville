@@ -1,5 +1,5 @@
 // The Evensong band (spec 04 §5.5, W6.3): the one stinger that plays as a
-// visit of its own. At the soft 21:00 chime BgmDirector queues the day's
+// visit of its own. During the 21:00 hour BgmDirector queues the day's
 // score (`composeEvensong`); the Town band's Sequencer finishes the visit it
 // is in, takes its breath, and instead of the next piece this engine plays
 // the 16 bars on three players only — the lead, the bass and the comp
@@ -19,6 +19,7 @@
 // (`_planTownBand`, called a breath after a visit ends) on that instance
 // only, and hands it back untouched on release.
 
+import { chordPitchClasses, musicKey } from './ScoreKit.js';
 import { BaseLayer } from '../layers/BaseLayer.js';
 import { noteHz } from '../MusicalScale.js';
 import { rngStream } from '../Rng.js';
@@ -199,7 +200,7 @@ export class BandEngine extends BaseLayer {
             seat.spec = spec || null;
             const gain = spec ? dbToGain((Number(spec.gainDb) || 0) + (offsets[name] || 0)) : 0;
             seat.bus.gain.setTargetAtTime(gain, now, 0.02);
-            seat.pan.pan?.setTargetAtTime(spec ? Math.max(-1, Math.min(1, Number(spec.pan) || 0)) : 0, now, 0.02);
+            this.setSeatPan(seat, spec?.pan, now);
             seat.air?.gain.setTargetAtTime(spec ? Math.max(0, Number(spec.air) || 0) : 0, now, 0.02);
             if (spec?.instrument) this._player(name, spec.instrument, ctx);
         }
@@ -223,8 +224,35 @@ export class BandEngine extends BaseLayer {
         if (!events.length) return { ok: false, why: 'silent' };
         const startsAt = Math.max(Number(at) || 0, this.engine.now());
         this._song = { events, index: 0, startsAt, endsAt: startsAt + totalSec, family };
+        this._publishClock(score, startsAt, this._song.endsAt);
         this.registerProcess(this);
         return { ok: true, startsAt, endsAt: startsAt + totalSec, durationMs: Math.round(totalSec * 1000) };
+    }
+
+    // Match the compiler's two tempi. The slower closing bars have their
+    // own grid but keep their written bar numbers.
+    _publishClock(score, startsAt, endsAt) {
+        const clock = this.engine.musicClock;
+        if (!clock) return;
+        const { bpb, timeline } = cellScore('evensong', score);
+        const beat = 60 / (score.bpm || EVENSONG_BPM);
+        const closeBeat = EVENSONG_DAY_BARS * bpb;
+        const closeAt = startsAt + closeBeat * beat;
+        const publish = (from, to, originTime, beatSec, until) => clock.publish({
+            source: 'evensong', key: musicKey(score.key), beatsPerBar: bpb,
+            originTime, beatSec, until,
+            chords: timeline.filter(c => c.beat >= from && c.beat < to)
+                .map(c => ({ time: originTime + c.beat * beatSec, ...chordPitchClasses(c.name) })),
+        });
+        publish(0, closeBeat, startsAt, beat, closeAt);
+        const slow = beat * (score.close?.ritard || 1);
+        publish(closeBeat, Infinity, closeAt - closeBeat * slow, slow, endsAt);
+    }
+
+    get nowPlaying() {
+        const now = this.engine.now();
+        return this.playing && now >= this._song.startsAt && now < this._song.endsAt
+            ? { kind: 'evensong', piece: 'evensong', title: 'Evensong' } : null;
     }
 
     get playing() {
@@ -275,6 +303,7 @@ export class BandEngine extends BaseLayer {
         const silentAt = super.stop() ?? this.engine.now();
         for (const player of this._players.values()) player.dispose?.(silentAt);
         this._players.clear();
+        this.engine.musicClock?.clear('evensong');
         this._seats = null;
         this._song = null;
         this._prepared = null;
@@ -288,6 +317,7 @@ export class BandEngine extends BaseLayer {
     schedule(from, to) {
         const song = this._song;
         if (!this.running || !song || !this._seats) return 0;
+        this.syncSeatPans(this._seats);
         let dropped = 0;
         const now = this.engine.now();
         while (song.index < song.events.length) {

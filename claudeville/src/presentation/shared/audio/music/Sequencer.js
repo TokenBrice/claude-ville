@@ -45,7 +45,7 @@ import { noteHz } from '../MusicalScale.js';
 import { rngStream } from '../Rng.js';
 import {
     CHORDS, NIGHTFALL_TAG, PERCUSSION_VOICE, PIECES, PLAYLISTS, RELEASE_FANFARE,
-    applyFeel, chordPitchClasses, musicKey,
+    applyFeel, chordPitchClasses, musicKey, tonicChord,
 } from '../bgm/BgmSongbook.js';
 import { INSTRUMENTS, createInstrument } from './Instruments.js';
 import { DEFAULT_VOICE, SEATS, voicingFor } from './Voicings.js';
@@ -600,6 +600,7 @@ export class Sequencer extends BaseLayer {
 
     schedule(from, to) {
         if (!this.running || !this.engine.context || !this._seats) return 0;
+        this.syncSeatPans(this._seats);
         const dropped = this._scheduleWindow(from, to);
         this._committedTo = Math.max(this._committedTo, to);
         this._publishNowPlaying();
@@ -877,38 +878,42 @@ export class Sequencer extends BaseLayer {
         return cutBar;
     }
 
-    // Release (6.8): the fanfare, in A, at the next free bar, then the piece resumes.
+    // Insert the tonic fanfare at the next uncommitted bar. During a
+    // breath it precedes the next visit, during a pickup it follows it.
     _interjectFanfare(reason, at) {
         const seg = this._seg;
-        const cell = RELEASE_FANFARE?.[seg?.score.family === 'night' ? 'night' : 'day'] ?? null;
-        if (!seg || seg.kind !== 'pass' || !cell) return { ok: false, why: 'between' };
-        const originalTo = seg.toBar;
-        const cutBar = this._cut(seg, Math.max(Number(at) || 0, this.engine.now()));
-        if (cutBar >= originalTo) {
-            seg.toBar = originalTo;
-            return { ok: false, why: 'ending' };
+        const piece = seg?.piece ?? PIECES.find(p => p.name === this._visit?.piece);
+        if (!piece || (!seg && this._nextAt == null)) return { ok: false, why: 'between' };
+        const written = RELEASE_FANFARE[piece.family];
+        const tonality = musicKey(piece.key);
+        const shift = pcOf(tonality.tonicPc - A4_PC + 6) - 6;
+        const move = line => line.map(([semi, beats]) => [semi == null ? null : semi + shift, beats]);
+        const cell = {
+            ...written,
+            chords: written.chords.map(() => tonicChord(piece.key)),
+            melody: move(written.melody),
+            bass: move(written.bass),
+        };
+        const beatSec = 60 / cell.bpm;
+        const fanfareSec = cell.chords.length * cell.beatsPerBar * beatSec;
+        const earliest = Math.max(Number(at) || 0, this.engine.now(), this._committedTo);
+        let startsAt = this._nextAt;
+        if (seg) {
+            const originalTo = seg.toBar;
+            const cutBar = seg.kind === 'pass' ? this._cut(seg, earliest) : originalTo;
+            startsAt = seg.t0 + cutBar * seg.barSec;
+            if (cutBar < originalTo) {
+                this._queue.unshift(start => ({
+                    ...seg, t0: start - cutBar * seg.barSec,
+                    fromBar: cutBar, toBar: originalTo, bar: cutBar,
+                    openBar: -1, chunkEnd: cutBar, events: [], index: 0,
+                }));
+            }
         }
-        const beatSec = seg.beatSec;
-        const fanfareSec = cell.chords.length * (cell.beatsPerBar || 4) * beatSec;
-        const startsAt = seg.t0 + cutBar * seg.barSec;
-        const rest = { ...seg };
-        this._queue.unshift(
-            start => this._cellSegment('releaseFanfare', cell, beatSec, start, {
-                kind: 'fanfare', voices: STINGER_VOICES, family: seg.score.family, piece: seg.piece?.name,
-            }),
-            start => ({
-                ...rest,
-                t0: start - cutBar * rest.barSec,
-                fromBar: cutBar,
-                toBar: originalTo,
-                bar: cutBar,
-                openBar: -1,
-                chunkEnd: cutBar,
-                events: [],
-                index: 0,
-            }),
-        );
-        this._mark({ kind: 'stinger', t: startsAt, piece: seg.piece?.name, reason });
+        this._queue.unshift(start => this._cellSegment('releaseFanfare', cell, beatSec, start, {
+            kind: 'fanfare', voices: STINGER_VOICES, family: piece.family, piece: piece.name, tonality,
+        }));
+        this._mark({ kind: 'stinger', t: startsAt, piece: piece.name, reason });
         return { ok: true, startsAt, endsAt: startsAt + fanfareSec };
     }
 
@@ -957,6 +962,7 @@ export class Sequencer extends BaseLayer {
         const reseat = next.key !== this._voicing.key;
         this._voicing = next; // the band changes what is admitted, not the seats
         if (reseat) this._applySeats(next, t, false);
+        else this._preparePlayers(next);
         if (arrangementChanged) {
             this._mark({ kind: 'arrangement', t, key: next.key, ...this.arrangement });
         }
@@ -965,7 +971,7 @@ export class Sequencer extends BaseLayer {
     // Every player of the arrangement exists before its first note
     // (persistent lanes and bakes never land on a note's schedule).
     _preparePlayers(voicing) {
-        for (const name of Object.keys(this._seats || {})) {
+        for (const name of voicing.admitted) {
             const spec = voicing.seats?.[name];
             if (!spec) continue;
             if (name === 'percussion') {
@@ -984,14 +990,12 @@ export class Sequencer extends BaseLayer {
             const spec = voicing.seats?.[name];
             const gain = spec ? dbToGain(spec.gainDb) : 0;
             const air = spec ? Math.max(0, Number(spec.air) || 0) : 0;
-            const pan = spec ? Math.max(-1, Math.min(1, Number(spec.pan) || 0)) : 0;
+            this.setSeatPan(seat, spec?.pan, t, immediate);
             if (immediate) {
                 seat.bus.gain.value = gain;
-                if (seat.pan.pan) seat.pan.pan.value = pan;
                 if (seat.air) seat.air.gain.value = air;
             } else {
                 seat.bus.gain.setTargetAtTime(gain, t, 0.05);
-                seat.pan.pan?.setTargetAtTime(pan, t, 0.05);
                 seat.air?.gain.setTargetAtTime(air, t, 0.05);
             }
         }
@@ -1050,7 +1054,7 @@ export class Sequencer extends BaseLayer {
 
         const beatFrom = fromBar * bpb;
         const beatTo = toBar * bpb;
-        const openFrom = fromBar === seg.fromBar ? -Infinity : beatFrom;
+        const openFrom = fromBar === 0 ? -Infinity : beatFrom;
         const inChunk = n => n.beat >= openFrom - EPS && n.beat < beatTo - EPS;
         const barOf = beat => Math.floor(beat / bpb + EPS);
 
@@ -1121,6 +1125,13 @@ export class Sequencer extends BaseLayer {
 
         const band = Math.min(this.band, seg.bandCap);
         const seats = this._seatsFor(seg, band);
+        // Only the current wind and bow players need looping noise sources.
+        for (const [key, player] of this._players) {
+            if (player.name !== 'whistle' && player.name !== 'fiddle') continue;
+            const seat = key.split('|')[0];
+            if (seats.has(seat) && this._voicing.seats[seat]?.instrument === player.name) continue;
+            player.closeLane(Math.max(t, this.engine.now()));
+        }
         const events = [];
 
         // Lead (humanized), counter, bass, descant.
@@ -1264,7 +1275,7 @@ export class Sequencer extends BaseLayer {
             piece: seg.pieceName ?? piece?.name ?? score.name,
             title: piece?.title ?? null,
             lead: this._voicing.seats?.lead?.instrument ?? null,
-            counter: this._voicing.seats?.counter?.instrument ?? null,
+            counter: seats.has('counter') ? this._voicing.seats?.counter?.instrument ?? null : null,
             what: seg.what,
             segment: seg.kind,
             reason: this._visit?.reason ?? null,
@@ -1371,7 +1382,8 @@ export class Sequencer extends BaseLayer {
             hz = noteHz(semi);
         }
         const dur = ev.beats * seg.beatSec * (ev.exactLength ? 1 : (LENGTH[ev.seat] ?? 1));
-        player.note(t, hz, dur, ev.vel ?? 1, { bright: spec.bright, soft: spec.soft });
+        const end = player.note(t, hz, dur, ev.vel ?? 1, { bright: spec.bright, soft: spec.soft });
+        if (end == null) return;
         if (this._listeners.size) {
             this._mark({
                 kind: ev.seat === 'percussion' || ev.seat === 'groove' ? 'perc' : 'note',

@@ -83,6 +83,10 @@ const MAJOR_ACTIVE_MS = 2500;
 // each, and every one of them keeps its caption.
 const URGENT_CLUSTER_WINDOW_MS = 400;
 const MAX_FLOCK = 4;
+// A poll can span several 400 ms clusters or all three urgent lanes.
+// Share the soft strikes across one ringing tail, reserving a lead for
+// each family and one follow-up call per family.
+const FLOCK_TAIL_MS = 3000;
 
 function isSignalLane(lane) {
     return isUrgentCueLane(lane) || lane === CUE_LANES.REMINDER;
@@ -198,6 +202,8 @@ export class CueGovernor {
         this.aggregationWindowMs = aggregationWindowMs;
         this.teamHoldMs = teamHoldMs;
         this._lastByKind = new Map();
+        this._nextExpiry = Infinity;
+        this._flockTimes = [];
         this._recent = [];
         this._routine = [];
         this._routineTimer = null;
@@ -237,8 +243,14 @@ export class CueGovernor {
     // outcome reserve.
     allow(kind, cooldownMs = 15000, { budget = true, key = kind, bypassSpacing = false, outcome = false } = {}) {
         const now = Date.now();
-        const last = this._lastByKind.get(key) || 0;
-        if (now - last < cooldownMs) return false;
+        if (now >= this._nextExpiry) {
+            this._nextExpiry = Infinity;
+            for (const [id, until] of this._lastByKind) {
+                if (until <= now) this._lastByKind.delete(id);
+                else this._nextExpiry = Math.min(this._nextExpiry, until);
+            }
+        }
+        if (now < this._lastByKind.get(key)) return false;
 
         if (budget) {
             this._recent = this._recent.filter(entry => now - entry.at < 60000);
@@ -252,7 +264,11 @@ export class CueGovernor {
             this._recent.push({ at: now, outcome });
         }
 
-        this._lastByKind.set(key, now);
+        if (cooldownMs > 0) {
+            const until = now + cooldownMs;
+            this._lastByKind.set(key, until);
+            this._nextExpiry = Math.min(this._nextExpiry, until);
+        }
         return true;
     }
 
@@ -309,18 +325,25 @@ export class CueGovernor {
     _submitUrgent(cue, play) {
         const now = Date.now();
         const key = cue.agentId == null ? cue.kind : `${cue.kind}:${cue.agentId}`;
+        if (!this.allow(cue.kind, cue.cooldownMs, { budget: false, key })) return false;
         const cluster = this._clusters.get(cue.lane);
         if (cluster && now < cluster.until) {
-            if (!this.allow(cue.kind, cue.cooldownMs, { budget: false, key })) return false;
-            cluster.followers += 1;
-            if (cluster.followers <= MAX_FLOCK) play({ ...cue, flock: true, clusterIndex: cluster.followers });
-            else play(cue, { announceOnly: true });
+            this._flockTimes = this._flockTimes.filter(at => now - at < FLOCK_TAIL_MS);
+            if (this._flockTimes.length < MAX_FLOCK) {
+                this._flockTimes.push(now);
+                play({ ...cue, flock: true, clusterIndex: ++cluster.followers });
+            } else play(cue, { announceOnly: true });
+            return true;
+        }
+        const leads = (cluster?.leads ?? []).filter(at => now - at < FLOCK_TAIL_MS);
+        if (leads.length >= 2) {
+            play(cue, { announceOnly: true });
             return true;
         }
         this.clearRoutine();
-        if (!this.allow(cue.kind, cue.cooldownMs, { budget: false, key })) return false;
-        this._clusters.set(cue.lane, { until: now + URGENT_CLUSTER_WINDOW_MS, followers: 0 });
-        this._urgentUntil = now + Math.max(0, Number(cue.guardMs) || 3000);
+        leads.push(now);
+        this._clusters.set(cue.lane, { until: now + URGENT_CLUSTER_WINDOW_MS, followers: 0, leads });
+        this._urgentUntil = Math.max(this._urgentUntil, now + Math.max(0, Number(cue.guardMs) || 3000));
         play(cue);
         return true;
     }
@@ -477,5 +500,7 @@ export class CueGovernor {
         this._longTurns = [];
         this._clusters.clear();
         this._lastByKind.clear();
+        this._flockTimes = [];
+        this._nextExpiry = Infinity;
     }
 }
