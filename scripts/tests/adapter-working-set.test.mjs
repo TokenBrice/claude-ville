@@ -124,7 +124,7 @@ for (const [name, projectItems, expected] of cases) {
     const result = projectItems(items, `${name}-paths`);
     assert.deepEqual(result.map(item => item.path), expected.filter(item => item !== null));
     assert.equal(result.find(item => item.path.endsWith('same.native')).op,
-      ['Codex', 'Hobotnica push'].includes(name) ? 'write' : 'read');
+      name === 'Codex' ? 'write' : 'read');
     const recent = Array.from({ length: 21 }, (_, i) => ({ path: path.join(project, `file-${i}.js`), op: 'write', at: now - 100 + i }));
     assert.deepEqual(projectItems(recent, `${name}-cap`).map(item => item.path),
       Array.from({ length: 16 }, (_, i) => `file-${20 - i}.js`));

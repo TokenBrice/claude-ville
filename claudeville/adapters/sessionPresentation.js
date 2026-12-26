@@ -116,28 +116,36 @@ function modelIdentity(model, effort, provider = '') {
   };
 }
 
+function sessionCost(session) {
+  // Provider and mixed totals may already span multiple models. Preserve
+  // their attribution instead of attaching the final model's rate to them.
+  const { cost } = session;
+  if (['provider', 'mixed'].includes(cost?.source) && cost.usd != null
+    && Number.isFinite(Number(cost.usd)) && Number(cost.usd) >= 0) return cost;
+
+  // A previous decoration is not an explicit price. Recompute after a push
+  // supplies missing usage or a provider switches models.
+  const explicit = session.estimatedCost == null || cost?.source === 'estimate' ? NaN : Number(session.estimatedCost);
+  const estimate = estimateCost(session.tokenUsage ?? session.tokens ?? session.usage, session.model, session.provider);
+  const hasExplicit = Number.isFinite(explicit) && explicit >= 0;
+  return {
+    usd: hasExplicit ? explicit : estimate.usd,
+    availability: hasExplicit ? cost?.availability || 'observed' : estimate.availability,
+    source: 'estimate',
+    rateMatch: estimate.rateMatch,
+    rateRevision: MODEL_REVISION,
+    unknownModel: estimate.unknownModel,
+  };
+}
+
 function decorateSessionPresentation(session) {
   const effort = session.reasoningEffort || session.effort;
   const identity = modelIdentity(session.model, effort, session.provider);
-  const explicitCost = session.estimatedCost == null ? NaN : Number(session.estimatedCost);
-  const estimate = estimateCost(session.tokenUsage ?? session.tokens ?? session.usage, session.model, session.provider);
-  const estimatedCost = Number.isFinite(explicitCost) && explicitCost >= 0
-    ? explicitCost
-    : estimate.usd;
-  const reportedCost = ['provider', 'mixed'].includes(session.cost?.source) && session.cost.usd != null && Number.isFinite(Number(session.cost.usd))
-    ? session.cost
-    : null;
+  const cost = sessionCost(session);
   return {
     ...session,
-    estimatedCost,
-    cost: reportedCost || {
-      usd: estimatedCost,
-      availability: Number.isFinite(explicitCost) ? session.cost?.availability || 'observed' : estimate.availability,
-      source: 'estimate',
-      rateMatch: estimate.rateMatch,
-      rateRevision: MODEL_REVISION,
-      unknownModel: estimate.unknownModel,
-    },
+    estimatedCost: cost.usd == null ? null : Number(cost.usd),
+    cost,
     displayModel: session.displayModel || formatModelLabel(session.model, effort, session.provider),
     modelColor: session.modelColor || identity.color,
     spriteId: session.spriteId || identity.spriteId,

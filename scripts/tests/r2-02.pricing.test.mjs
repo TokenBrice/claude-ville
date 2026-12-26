@@ -210,3 +210,16 @@ test('rate selection shape and session payload expose F1 provenance', () => {
     cost: providerCost,
   }).cost, providerCost);
 });
+
+test('redecorating a session reprices estimates but keeps a reported multi-model total intact', () => {
+  const original = decorateSessionPresentation({ provider: 'claude', model: 'claude-fable-5-1', tokenUsage: SAMPLE_USAGE });
+  const model = 'claude-haiku-4-5';
+  const switched = decorateSessionPresentation({ ...original, model });
+  assert.notEqual(switched.estimatedCost, original.estimatedCost);
+  assert.equal(switched.estimatedCost, estimateServerCost(SAMPLE_USAGE, model, 'claude').usd);
+  assert.equal(switched.cost.usd, switched.estimatedCost);
+  const cost = { source: 'mixed', usd: 42, rateMatch: null, includesSubagents: true };
+  const reported = decorateSessionPresentation({ ...switched, cost });
+  assert.equal(reported.cost, cost);
+  assert.equal(reported.estimatedCost, cost.usd);
+});

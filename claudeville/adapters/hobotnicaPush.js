@@ -217,16 +217,8 @@ function normalizeWorkingSet(items, fallbackAt, now, project = null) {
     if (!itemPath) continue;
     const at = clampTs(item.at, now, fallbackAt);
     const existing = byPath.get(itemPath);
-    if (!existing) {
+    if (!existing || at > existing.at || (at === existing.at && op === 'write')) {
       byPath.set(itemPath, { path: itemPath, op, at, source: 'push' });
-    } else {
-      const mergedOp = existing.op === 'write' || op === 'write' ? 'write' : op;
-      byPath.set(itemPath, {
-        path: itemPath,
-        op: mergedOp,
-        at: Math.max(existing.at, at),
-        source: 'push',
-      });
     }
   }
   return [...byPath.values()]
@@ -248,9 +240,10 @@ function mergeWorkingSets(diskItems, pushItems, project = null) {
       }
       const itemAt = Number(normalizedItem.at) || 0;
       const existingAt = Number(existing.at) || 0;
-      const op = existing.op === 'write' || normalizedItem.op === 'write' ? 'write' : normalizedItem.op;
-      const winner = itemAt >= existingAt ? normalizedItem : existing;
-      merged.set(canonicalPath, { ...winner, path: canonicalPath, op, at: Math.max(existingAt, itemAt) });
+      // Keep the operation, timestamp and source of a single observation.
+      if (itemAt > existingAt || (itemAt === existingAt && normalizedItem.op === 'write')) {
+        merged.set(canonicalPath, normalizedItem);
+      }
     }
   }
   return [...merged.values()]
@@ -457,6 +450,45 @@ function derivePushLifecycle(raw, origin, pendingActions, { updatedAtMs, turnAct
     awaitingSince: turnState === 'awaiting_input' ? (completedAtMs || turnActivityAtMs) : null,
     apiError,
     sessionEndedAt,
+  };
+}
+
+// Thread updates and heartbeats are not evidence that a pending prompt
+// was answered. Keep the entire newer signal together, including provenance.
+function overlayPushTurn(disk, entry) {
+  const turnAt = entry.lastTurnActivityAtMs ?? entry.startedAtMs;
+  const diskEnd = disk.sessionEndedAt || null;
+  const resumed = diskEnd && turnAt > diskEnd
+    && (entry.turnState === 'working' || entry.turnState === 'tool_pending');
+  const protectedSignal = disk.signalSource === 'hook' || disk.waitReason || disk.openQuestion || disk.apiError;
+  const observedAt = Math.max(disk.signalObservedAt ?? disk.lastActivity ?? 0, disk.awaitingSince || 0, disk.pendingSince || 0,
+    disk.openQuestion?.since || 0, disk.apiError?.at || 0, disk.turnStartedAt || 0);
+  const pushAt = entry.sessionEndedAt ?? entry.completedAtMs ?? entry.awaitingSince ?? turnAt;
+  if (entry.turnState === 'unknown' || (protectedSignal && !resumed && (!pushAt || pushAt <= observedAt))) return disk;
+
+  const { promptDetail, ...base } = disk;
+  return {
+    ...base,
+    turnState: entry.turnState,
+    ...(entry.turnState === 'awaiting_input' || entry.startedAtMs > disk.openQuestion?.since
+      ? { openQuestion: null } : {}),
+    pendingTool: entry.pendingTool ?? (entry.turnState === 'tool_pending' ? disk.pendingTool : null),
+    pendingSince: entry.pendingSince ?? (entry.turnState === 'tool_pending' ? disk.pendingSince : null),
+    awaitingSince: entry.awaitingSince ?? (entry.turnState === 'awaiting_input' ? disk.awaitingSince : null),
+    waitReason: entry.waitReason,
+    waitAudience: entry.waitAudience,
+    ...(entry.promptDetail ? { promptDetail: entry.promptDetail } : {}),
+    apiError: entry.apiError,
+    sessionEndedAt: entry.sessionEndedAt ?? (resumed ? null : diskEnd),
+    lastActivity: entry.lastTurnActivityAtMs ?? Math.max(Number(disk.lastActivity) || 0, entry.updatedAtMs),
+    lastTool: entry.pendingTool || entry.activeToolName || disk.lastTool || null,
+    lastToolInput: (entry.waitReason && entry.promptDetail)
+      ? entry.promptDetail
+      : (disk.lastToolInput || entry.currentActivityLabel || null),
+    signalSource: 'push',
+    signalCertainty: 'observed',
+    signalObservedAt: entry.updatedAtMs,
+    signalStale: false,
   };
 }
 
@@ -1082,17 +1114,21 @@ class HobotnicaPushStore {
 
   fold(sessions, now = this._now(), { normalizeSession = null, activeThresholdMs = DEFAULT_ACTIVE_THRESHOLD_MS } = {}) {
     this.prune(now);
+    // A post-residency fold can receive our own previous synthetic rows.
+    // Rebuild them from live instances so they never masquerade as disk rows.
     const input = Array.isArray(sessions) ? sessions : [];
-    if (this._instances.size === 0) return input;
+    const isDisk = row => !row?.hobotnica?.pushOnly && !isSyntheticPushSessionId(row?.sessionId);
     const instances = [...this._instances.values()];
     if (instances.every(instance => instance.entries.size === 0)) {
       // A final removal must retire its focus aliases even with no rows to fold.
-      this._clearFoldIndexes();
-      for (const instance of instances) instance.lastFoldCanonicals.clear();
-      return input;
+      if (instances.length) {
+        this._clearFoldIndexes();
+        for (const instance of instances) instance.lastFoldCanonicals.clear();
+      }
+      return input.every(isDisk) ? input : input.filter(isDisk);
     }
 
-    const out = input.slice();
+    const out = input.filter(isDisk);
     const diskIndex = this._buildDiskIndex(out);
 
     const canonicalByInstanceKey = new Map();
@@ -1146,6 +1182,25 @@ class HobotnicaPushStore {
       ? Number(activeThresholdMs)
       : DEFAULT_ACTIVE_THRESHOLD_MS;
 
+    // During an instance or disk handoff several frames can describe one
+    // thread. Resolve its disk identity first, then use the freshest frame.
+    const diskBySynthetic = new Map();
+    const winners = new Map();
+    for (const instance of instances) {
+      const stale = now - instance.lastSeenAt >= PUSH_STALE_TTL_MS;
+      for (const entry of instance.entries.values()) {
+        const id = this._syntheticCanonicalId(entry);
+        if (!id) continue;
+        const index = this._matchDiskSessionIndex(entry, diskIndex);
+        if (index >= 0) diskBySynthetic.set(id, index);
+        const prior = winners.get(id);
+        if (!prior || (prior.stale !== stale ? !stale : entry.updatedAtMs > prior.entry.updatedAtMs
+          || (entry.updatedAtMs === prior.entry.updatedAtMs && entry.receivedAt > prior.entry.receivedAt))) {
+          winners.set(id, { entry, stale });
+        }
+      }
+    }
+
     // Pass 1: match disk sessions or synthesize diskless push providers (`zai-hbt-*`, `deepseek-hbt-*`).
     for (const [instanceId, instance] of this._instances) {
       const ageMs = Math.max(0, now - instance.lastSeenAt);
@@ -1156,7 +1211,15 @@ class HobotnicaPushStore {
 
         const diskBacked = DISK_BACKED_PROVIDERS.has(entry.provider);
         if (!diskBacked && !isSyntheticPushProvider(entry.provider)) continue;
-        const matchedIdx = this._matchDiskSessionIndex(entry, diskIndex);
+        const syntheticId = this._syntheticCanonicalId(entry);
+        const matchedIdx = syntheticId ? diskBySynthetic.get(syntheticId) ?? -1 : this._matchDiskSessionIndex(entry, diskIndex);
+        if (syntheticId && winners.get(syntheticId).entry !== entry) {
+          const id = out[matchedIdx]?.sessionId || syntheticId;
+          registerLookup(instanceId, entry, id);
+          const winner = winners.get(syntheticId).entry;
+          canonicalToEntryRef.set(id, { instanceId: winner.instanceId, entryKey: winner.key });
+          continue;
+        }
         if (matchedIdx >= 0) {
           const disk = out[matchedIdx];
           const canonicalId = disk.sessionId;
@@ -1164,12 +1227,6 @@ class HobotnicaPushStore {
           registerLookup(instanceId, entry, canonicalId);
           if (stale) continue;
 
-          // A fresh heartbeat or thread metadata update alone says nothing
-          // about resumption. Only an active turn newer than the disk end does.
-          const turnAt = entry.lastTurnActivityAtMs ?? entry.startedAtMs;
-          const diskEnd = disk.sessionEndedAt || null;
-          const resumed = diskEnd && turnAt > diskEnd
-            && (entry.turnState === 'working' || entry.turnState === 'tool_pending');
           const resolvedProject = disk.project || entry.cwd || null;
           const pushRenamedTitle = entry.titleRenamed && entry.title ? entry.title : null;
           const resolvedAgentName = disk.userNamed
@@ -1179,17 +1236,8 @@ class HobotnicaPushStore {
             ? (pushRenamedTitle || disk.name || disk.agentName)
             : (pushRenamedTitle || disk.name || disk.agentName || entry.title || entry.role || null);
           const overlaid = {
-            ...disk,
+            ...overlayPushTurn(disk, entry),
             project: resolvedProject,
-            turnState: entry.turnState !== 'unknown' ? entry.turnState : disk.turnState,
-            pendingTool: entry.pendingTool ?? (entry.turnState === 'tool_pending' ? disk.pendingTool : null),
-            pendingSince: entry.pendingSince ?? (entry.turnState === 'tool_pending' ? disk.pendingSince : null),
-            awaitingSince: entry.awaitingSince ?? (entry.turnState === 'awaiting_input' ? disk.awaitingSince : null),
-            waitReason: entry.waitReason,
-            waitAudience: entry.waitAudience,
-            promptDetail: entry.promptDetail ?? undefined,
-            apiError: entry.apiError || disk.apiError || null,
-            sessionEndedAt: entry.sessionEndedAt ?? (resumed ? null : diskEnd),
             workingSet: entry.workingSet.length > 0
               ? mergeWorkingSets(disk.workingSet, entry.workingSet, resolvedProject)
               : (Array.isArray(disk.workingSet) ? disk.workingSet : []),
@@ -1197,11 +1245,6 @@ class HobotnicaPushStore {
               ? disk.tokenUsage
               : (entry.tokenUsage || disk.tokenUsage || null),
             taskProgress: disk.taskProgress || entry.planProgress || null,
-            lastActivity: entry.lastTurnActivityAtMs ?? Math.max(Number(disk.lastActivity) || 0, entry.updatedAtMs),
-            lastTool: entry.pendingTool || entry.activeToolName || disk.lastTool || null,
-            lastToolInput: (entry.waitReason && entry.promptDetail)
-              ? entry.promptDetail
-              : (disk.lastToolInput || entry.currentActivityLabel || null),
             lastMessage: disk.lastMessage || entry.latestSnippet || null,
             agentName: resolvedAgentName,
             name: resolvedName,
@@ -1212,10 +1255,6 @@ class HobotnicaPushStore {
             mood: entry.mood,
             waveId: entry.waveId || null,
             hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: false }),
-            signalSource: 'push',
-            signalCertainty: 'observed',
-            signalObservedAt: entry.updatedAtMs,
-            signalStale: false,
           };
           out[matchedIdx] = overlaid;
           touchedRecords.push({ instanceId, entry, canonicalId, outIndex: matchedIdx, isSynthetic: false });
@@ -1231,11 +1270,12 @@ class HobotnicaPushStore {
         }
 
         // Diskless push synthesis (`zai-hbt-<id>` / `deepseek-hbt-<id>`).
-        const canonicalId = this._syntheticCanonicalId(entry);
+        const canonicalId = syntheticId;
         if (!canonicalId) continue;
         const isActivePhase = ACTIVE_PHASES.has(entry.phase) && !entry.sessionEndedAt;
         const lastActivity = entry.lastTurnActivityAtMs ?? entry.updatedAtMs;
-        if (!isActivePhase && now - lastActivity > threshold) {
+        const yourMove = !isDelegate && entry.turnState === 'awaiting_input' && !entry.sessionEndedAt && !entry.apiError;
+        if (!isActivePhase && !yourMove && now - lastActivity > threshold) {
           continue;
         }
 
@@ -1269,7 +1309,7 @@ class HobotnicaPushStore {
           sessionEndedAt: entry.sessionEndedAt,
           waitReason: entry.waitReason,
           waitAudience: entry.waitAudience,
-          promptDetail: entry.promptDetail ?? undefined,
+          ...(entry.promptDetail ? { promptDetail: entry.promptDetail } : {}),
           apiError: entry.apiError,
           workingSet: entry.workingSet,
           tokenUsage: entry.tokenUsage,

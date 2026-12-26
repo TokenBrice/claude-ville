@@ -463,6 +463,10 @@ function mapClaudeHookEvent(input, now = Date.now()) {
     provider: 'claude',
     sessionId,
     kind,
+    // Only the child marker is needed. Keep the private agent id local.
+    ...((kind === 'PreToolUse' || kind === 'PostToolUse' || kind === 'Stop')
+      && (input.fromSubagent === true || (typeof input.agent_id === 'string' && input.agent_id.trim()))
+      ? { fromSubagent: true } : {}),
     tool: redactToolName(input.tool_name),
     input: pickIngestInput(input.tool_input, INPUT_KEYS),
     cwd: typeof input.cwd === 'string' ? input.cwd.slice(0, 4096) : '',

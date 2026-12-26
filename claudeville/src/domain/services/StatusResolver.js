@@ -133,7 +133,12 @@ export function resolveAgentStatus(session = {}, { now = Date.now() } = {}) {
     // PV-6 — a Codex question asked without blocking (`openQuestion`) while
     // the agent keeps working is still waiting on you until answered.
     if (session.openQuestion && turnState !== TurnState.AWAITING_INPUT) return AgentStatus.WAITING_ON_USER;
-    if (busy && isRateLimited(session)) return AgentStatus.RATE_LIMITED;
+    // Claude can close a turn with HTTP 429. The limit remains the reason
+    // for the failure even though the caller is no longer busy.
+    if ((busy && isRateLimited(session))
+        || (turnState === TurnState.AWAITING_INPUT && session.apiError?.status === 429)) {
+        return AgentStatus.RATE_LIMITED;
+    }
     if (isErrored(session, now)) return AgentStatus.ERRORED;
 
     if (known) {

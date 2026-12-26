@@ -239,3 +239,28 @@ test('sessions without hooks add transcript provenance but no prompt payload', (
   assert.equal(normalized.signalSource, 'transcript');
   assert.equal(JSON.parse(JSON.stringify(normalized)).promptDetail, undefined);
 });
+
+test('only the matching approval can inherit tool detail, never the next invocation', () => {
+  const { overlay, now } = fixture();
+  const lead = { provider: 'claude', sessionId: 'lead' };
+  overlay.ingest({ ...lead, kind: 'PreToolUse', tool: 'Edit', input: { path: 'one.js' } });
+  assert.equal(overlay.ingest({ ...lead, kind: 'PermissionRequest', tool: 'Edit' }).promptDetail, 'one.js');
+  const other = overlay.ingest({ ...lead, kind: 'PermissionRequest', tool: 'Bash' });
+  assert.equal(other.promptDetail, null);
+  assert.equal(mergeOverlay({ ...lead, lastTool: 'Edit', lastToolInput: 'one.js' }, other, now()).lastToolInput, null);
+  overlay.ingest({ ...lead, kind: 'PreToolUse', tool: 'Bash', input: { command: 'npm test' } });
+  assert.equal(overlay.ingest({ ...lead, kind: 'PreToolUse', tool: 'Bash' }).promptDetail, null);
+});
+
+test('Claude child tool events leave the lead approval and expiry untouched', () => {
+  const { overlay, advance } = fixture();
+  const lead = { provider: 'claude', sessionId: 'lead' };
+  const approval = overlay.ingest({ ...lead, kind: 'PermissionRequest', tool: 'Edit', input: { path: 'main.js' } });
+  for (const child of [{ fromSubagent: true }, { agent_id: 'child' }]) {
+    for (const kind of ['SubagentStart', 'PreToolUse', 'PostToolUse', 'Stop']) {
+      advance(20);
+      overlay.ingest({ ...lead, ...child, kind, tool: 'Read' });
+      assert.deepEqual(overlay.overlayFor('lead'), approval);
+    }
+  }
+});

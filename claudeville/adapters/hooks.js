@@ -93,6 +93,35 @@ function promptDetailFrom(input) {
   return truncatePromptDetail(promptCandidate(input));
 }
 
+// A question or plan review from a session nobody talks to directly is
+// addressed to whoever launched it: a subagent asks its parent, and a headless
+// run (`codex exec`) has no person attached. Neither waits on you, so the
+// session reads as the work it still is. An approval stays: the host CLI shows
+// a permission prompt to a person, whichever agent raised it.
+function withoutLauncherWait(session) {
+  if (session?.waitAudience === 'operator') return session;
+  if (session?.waitAudience !== 'parent' && !session?.headless
+    && !session?.parentSessionId && session?.agentType !== 'sub-agent') return session;
+  if (session.waitReason !== 'question' && session.waitReason !== 'plan_review') return session;
+  return { ...session, waitReason: null, openQuestion: null, awaitingSince: null };
+}
+
+function sessionAliases(session) {
+  const prefix = `${session.provider}-`;
+  return [session.sessionId, session.sourceSessionId, session.agentId,
+    session.sessionId.startsWith(prefix) ? session.sessionId.slice(prefix.length) : session.sessionId].filter(Boolean);
+}
+
+function latestSessionHook(session, now) {
+  if (!hookOverlay.size) return null;
+  let latest = null;
+  for (const id of new Set(sessionAliases(session))) {
+    const overlay = hookOverlay.overlayFor(id, now, session.provider);
+    if (overlay && (!latest || overlay.eventAt > latest.eventAt)) latest = overlay;
+  }
+  return latest;
+}
+
 function stateTimestamp(session = {}) {
   return Math.max(
     Number(session.pendingSince) || 0,
@@ -139,6 +168,8 @@ function mergeOverlay(session, overlay, now = Date.now()) {
     pendingSince: overlay.pendingSince,
     awaitingSince: overlay.awaitingSince,
     waitReason: overlay.waitReason,
+    // Non-blocking questions can coexist with unrelated tool calls.
+    ...(overlay.turnState === 'awaiting_input' ? { openQuestion: null } : {}),
     promptDetail,
     signalSource: 'hook',
     signalCertainty: 'observed',
@@ -147,7 +178,8 @@ function mergeOverlay(session, overlay, now = Date.now()) {
     // These existing client fields carry the ephemeral detail through the
     // current Agent projection; /api/sessions still exposes promptDetail as F2.
     lastTool: overlay.pendingTool || session.lastTool || null,
-    lastToolInput: promptDetail || session.lastToolInput || null,
+    lastToolInput: promptDetail || (overlay.pendingTool && overlay.pendingTool !== session.lastTool
+      ? null : session.lastToolInput || null),
   };
 }
 
@@ -185,13 +217,19 @@ class HookOverlay {
     const safeTool = typeof event.tool === 'string'
       ? truncatePromptDetail(event.tool)?.slice(0, 128) || null
       : null;
-    const tool = safeTool || previous?.pendingTool || null;
-    const detail = promptDetailFrom(event.input) || previous?.promptDetail || null;
+    // Only an approval for the pending call may complete a preceding
+    // PreToolUse. Even a second call to the same tool starts with clean input.
+    const sameCall = APPROVAL_KINDS.has(kind) && previous?.turnState === 'tool_pending'
+      && (!safeTool || safeTool === previous.pendingTool);
+    const tool = safeTool || (sameCall ? previous.pendingTool : null);
+    const detail = promptDetailFrom(event.input) || (sameCall ? previous.promptDetail : null);
     let next;
 
-    // Claude Code sends a child's stop under its lead's session id, and the
-    // lead's own turn goes on.
-    if (provider === 'claude' && kind === 'subagentstop') {
+    // Claude reports child activity under its lead's id. Permission prompts
+    // are still addressed to the operator, even for a child.
+    const child = event.fromSubagent === true || (typeof event.agent_id === 'string' && event.agent_id.trim());
+    if (provider === 'claude' && (kind === 'subagentstop' || kind === 'subagentstart'
+      || (child && !APPROVAL_KINDS.has(kind)))) {
       return this.overlayFor(sessionId, now, provider) || { provider, sessionId };
     }
 
@@ -326,6 +364,9 @@ module.exports = {
   HookOverlay,
   MAX_HOOK_SESSIONS,
   hookOverlay,
+  sessionAliases,
+  latestSessionHook,
+  withoutLauncherWait,
   mergeOverlay,
   promptDetailFrom,
   redactSecrets,

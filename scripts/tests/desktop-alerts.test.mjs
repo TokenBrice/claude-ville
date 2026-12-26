@@ -136,3 +136,36 @@ test('a wait with no known anchor is never deduped across a reload', () => {
     harness({ session, agents: [{ ...unknown }] }).service.refresh();
     assert.equal(FakeNotification.instances.length, 2);
 });
+
+test('consecutive prompts on one agent each alert once without persisting prompt text', () => {
+    FakeNotification.instances = [];
+    const agent = { ...waiting('ada', 5000), waitReason: 'approval', pendingTool: 'Bash', promptDetail: 'private command' };
+    const { service, session } = harness({ agents: [agent] });
+    try {
+        for (const update of [{}, { promptDetail: 'private retry' }, { pendingTool: 'Edit' },
+            { waitReason: 'question' }, { awaitingSince: 6000 }]) {
+            Object.assign(agent, update);
+            service.refresh();
+            service.refresh();
+        }
+        assert.equal(FakeNotification.instances.length, 5);
+        assert.doesNotMatch(session.getItem(DESKTOP_ANNOUNCED_KEY), /private/);
+    } finally {
+        service.destroy();
+    }
+});
+
+test('focus rotation visits the oldest remaining wait after each answer', () => {
+    const { service, world } = harness({ agents: ['a', 'b', 'c', 'd'].map((id, i) => waiting(id, 100 + i)) });
+    try {
+        assert.equal(service.focusNext().id, 'a');
+        world.agents.delete('a');
+        assert.equal(service.focusNext().id, 'b');
+        assert.equal(service.focusNext().id, 'c');
+        world.agents.delete('c');
+        assert.equal(service.focusNext().id, 'd');
+        assert.equal(service.focusNext().id, 'b');
+    } finally {
+        service.destroy();
+    }
+});

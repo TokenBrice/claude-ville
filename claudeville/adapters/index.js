@@ -19,7 +19,7 @@ const path = require('path');
 const { getJsonlDiagnostics, trimCache, mcpProcessParent, observeReads, sessionReadPaths, TORN_JSON } = require('./shared');
 const { decorateSessionPresentation } = require('./sessionPresentation');
 const { normalizeDialogue } = require('./dialogue');
-const { hookOverlay, mergeOverlay, HOOK_MERGE_WINDOW_MS } = require('./hooks');
+const { hookOverlay, sessionAliases, latestSessionHook, mergeOverlay, withoutLauncherWait, HOOK_MERGE_WINDOW_MS } = require('./hooks');
 const { foldHobotnicaPush, getHobotnicaDetail } = require('./hobotnicaPush');
 const { parseTs, readT3RootThreadState } = require('./lib/t3Lineage');
 const { normalizeToolResults } = require('./toolResults');
@@ -149,6 +149,12 @@ function checkAvailability(adapter) {
   const { value, providerError, failedPaths } = observeReads(() => adapter.isAvailable());
   const code = providerError || (!value && failedPaths.values().next().value);
   if (code) throw Object.assign(new Error('Provider availability failed'), { code });
+  // /api/providers can precede the first collection. Report a discovered
+  // provider as present without inventing a scan or a successful observation.
+  const health = _providerHealth.get(adapter.provider);
+  if (value && health?.health === 'unavailable' && health.lastScanStartedAt == null) {
+    updateProviderHealth(adapter, { health: 'empty', watchState: 'pending' });
+  }
   return { available: value, availabilityFailures: failedPaths };
 }
 
@@ -293,19 +299,6 @@ function normalizeTodos(value) {
   });
 }
 
-
-// A question or plan review from a session nobody talks to directly is
-// addressed to whoever launched it: a subagent asks its parent, and a headless
-// run (`codex exec`) has no person attached. Neither waits on you, so the
-// session reads as the work it still is. An approval stays: the host CLI shows
-// a permission prompt to a person, whichever agent raised it.
-function withoutLauncherWait(session) {
-  if (session?.waitAudience === 'operator') return session;
-  if (!session?.headless && !session?.parentSessionId) return session;
-  if (session.waitReason !== 'question' && session.waitReason !== 'plan_review') return session;
-  return { ...session, waitReason: null, openQuestion: null, awaitingSince: null };
-}
-
 function normalizeHobotnicaMeta(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const bounded = (raw, max = 256) => (typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, max) : null);
@@ -377,7 +370,7 @@ function normalizeSession(rawSession, context = {}) {
       return [{ path: itemPath, op, at, source }];
     })
     : [];
-  return decorateSessionPresentation({
+  const normalized = decorateSessionPresentation({
     ...session,
     sessionId: String(session?.sessionId || ''),
     provider,
@@ -452,6 +445,11 @@ function normalizeSession(rawSession, context = {}) {
     sendMessages: Array.isArray(session?.sendMessages) ? session.sendMessages : [],
     gitEvents: Array.isArray(session?.gitEvents) ? session.gitEvents : [],
   });
+  // Deltas compare enumerable keys. Match the JSON shape before comparing.
+  for (const key of Object.keys(normalized)) {
+    if (normalized[key] === undefined) delete normalized[key];
+  }
+  return normalized;
 }
 
 function normalizeDetail(detail, context = {}) {
@@ -601,12 +599,6 @@ function linkMcpSession(session) {
   return { ...session, ...link };
 }
 
-function sessionAliases(session) {
-  const prefix = `${session.provider}-`;
-  return [session.sessionId, session.sourceSessionId, session.agentId,
-    session.sessionId.startsWith(prefix) ? session.sessionId.slice(prefix.length) : session.sessionId].filter(Boolean);
-}
-
 const THREAD_PROVIDERS = { claude: 'claudeAgent', codex: 'codex', antigravity: 'antigravity', grok: 'grok', zai: 'glm-acp' };
 
 // The Hobotnica or T3 Code thread that runs a session: whether it is a delegate
@@ -622,11 +614,10 @@ function orchestratedThreadState(session) {
   };
 }
 
-function foldSessionOverlays(sessions, now, activeThresholdMs = undefined) {
+function foldSessionOverlays(sessions, now = Date.now(), activeThresholdMs = undefined) {
   hookOverlay.prune(now);
   const hookFolded = sessions.map((normalized) => {
-    const overlay = sessionAliases(normalized).map(id => hookOverlay.overlayFor(id, now, normalized.provider)).filter(Boolean)
-      .sort((a, b) => b.eventAt - a.eventAt)[0];
+    const overlay = latestSessionHook(normalized, now);
     if (normalized.signalSource === 'registry' && overlay?.eventAt < normalized.signalObservedAt) {
       // The registry dates the lifecycle. A hook can still describe the pending call.
       if (normalized.sessionEndedAt || normalized.turnState === 'awaiting_input' || overlay.turnState !== 'tool_pending'
@@ -640,7 +631,7 @@ function foldSessionOverlays(sessions, now, activeThresholdMs = undefined) {
         ...normalized,
         pendingTool,
         pendingSince: normalized.pendingSince ?? overlay.pendingSince,
-        promptDetail: promptDetail ?? undefined,
+        ...(promptDetail ? { promptDetail } : {}),
         lastTool: (!wrapper && overlay.pendingTool) || normalized.lastTool || null,
         lastToolInput: (!wrapper && promptDetail) || normalized.lastToolInput || null,
       };
@@ -796,7 +787,7 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
   });
   const sessions = foldSessionOverlays(normalizedSessions, now, activeThresholdMs);
 
-  _sessionListCache.at = Date.now();
+  if (!canRefreshProviders) _sessionListCache.at = Date.now();
   _sessionListCache.threshold = activeThresholdMs;
   _sessionListCache.sessions = sessions;
   _sessionListCache.normalizedSessions = normalizedSessions;
@@ -901,6 +892,8 @@ function invalidateSessionCaches({ details = true, provider = null, dirty = null
     _sessionListCache.at = 0;
     _sessionListCache.threshold = null;
     _sessionListCache.sessions = [];
+    _sessionListCache.normalizedSessions = null;
+    _sessionListCache.normalizedThreshold = null;
     _dirtySessionProviders.clear();
   }
 
@@ -1030,6 +1023,7 @@ module.exports = {
   getAdapterMetadata,
   getAllSessions,
   getCachedSessionsWithOverlays,
+  foldSessionOverlays,
   getSessionDetailByProvider,
   getSessionDetailsBatch,
   getAllWatchPaths,

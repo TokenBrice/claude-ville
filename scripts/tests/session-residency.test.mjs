@@ -156,3 +156,62 @@ test('residency excludes push-only synthetic zai-hbt-* and deepseek-hbt-* while 
     const retained = residency.merge([], T + 1000);
     assert.equal(ids(retained), 'deepseek-dsth_mvt0aaaa_0000000a');
 });
+
+test('a handoff retires the old backup even when it was absent or listed after its successor', () => {
+    for (const stillLive of [false, true]) {
+        const residency = new SessionResidency();
+        const old = session('old', 'tool_pending', { waitReason: 'approval' });
+        residency.merge([old], T);
+        const next = session('new', 'awaiting_input', { supersedes: 'old' });
+        const live = residency.merge(stillLive ? [next, old] : [next], T + 1);
+        if (!stillLive) assert.equal(ids(live), 'new');
+        assert.equal(ids(residency.merge([], T + 2)), 'new');
+    }
+});
+
+test('retained subagent questions and plans remain parent-facing unless explicitly escalated', () => {
+    const residency = new SessionResidency();
+    residency.merge([
+        session('child', 'tool_pending', { parentSessionId: 'lead', pendingTool: 'AskUserQuestion' }),
+        session('plan', 'tool_pending', { headless: true, pendingTool: 'ExitPlanMode' }),
+        session('escalated', 'tool_pending', { parentSessionId: 'lead', pendingTool: 'AskUserQuestion', waitAudience: 'operator' }),
+    ], T);
+    assert.deepEqual(residency.merge([], T + 1).map(s => s.waitReason), [null, null, 'question']);
+});
+
+test('an old explicit question outlives newer finished leads at the resident cap', () => {
+    const residency = new SessionResidency();
+    residency.merge([session('ask', 'tool_pending', { pendingTool: 'request_user_input', pendingSince: T })], T);
+    residency.merge(Array.from({ length: 24 }, (_, i) => session('done-' + i, 'awaiting_input')), T + 1);
+    const held = residency.merge([], T + 2);
+    assert.equal(held.length, 24);
+    assert.equal(held.find(s => s.sessionId === 'ask')?.waitReason, 'question');
+});
+
+test('hook approvals and resolutions fold over absent rows without resurrecting old waits', t => {
+    const { hookOverlay, HOOK_EXPIRY_MS } = require('../../claudeville/adapters/hooks.js');
+    const { foldSessionOverlays } = require('../../claudeville/adapters/index.js');
+    let now = T;
+    t.mock.method(Date, 'now', () => now);
+    const residency = new SessionResidency();
+    const lead = session('claude-retained', 'tool_pending', {
+        provider: 'claude', pendingTool: 'Bash', pendingSince: T, turnStartedAt: T - 10,
+    });
+    residency.merge([lead], now);
+    const read = () => foldSessionOverlays(residency.merge([], now), now)[0];
+    const send = kind => {
+        now += 10;
+        hookOverlay.ingest({ provider: 'claude', sessionId: 'retained', tool: 'Bash', kind });
+        return read();
+    };
+    assert.equal(send('PermissionRequest').waitReason, 'approval');
+    assert.equal(send('PostToolUse').turnState, 'working');
+    now += HOOK_EXPIRY_MS;
+    assert.equal(read().waitReason, null);
+    assert.equal(send('Stop').turnState, 'awaiting_input');
+    now += HOOK_EXPIRY_MS;
+    assert.equal(read().turnState, 'awaiting_input');
+    assert.equal(send('SessionEnd').sessionEndedAt, now);
+    assert.equal(read(), undefined);
+    assert.equal(residency.size, 0);
+});

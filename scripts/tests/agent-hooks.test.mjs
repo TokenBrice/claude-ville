@@ -490,3 +490,11 @@ test('added hook mappings and enabled sender fit the latency budget over bare no
       + `${baselineMedian.toFixed(1)} ms bare-node median (budget ${HOOK_MEDIAN_OVER_BASELINE_MS} ms)`
   );
 });
+
+test('Claude child tool hooks forward only the subagent marker', () => {
+  for (const hook_event_name of ['PreToolUse', 'PostToolUse', 'Stop']) {
+    const mapped = mapClaudeHookEvent({ hook_event_name, session_id: 'lead', agent_id: 'private child' });
+    assert.equal(mapped.fromSubagent, true);
+    assert.equal(JSON.stringify(mapped).includes('private child'), false);
+  }
+});
