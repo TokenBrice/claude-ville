@@ -61,14 +61,15 @@ test('a pending parent cannot send a dispatch comet', () => {
     assert.equal(arrivals.dispatches.size, 0);
 });
 
-test('only leafy crowns supply drifting petals', () => {
+test('only leafy crowns supply drifting petals, preserving the tree species', () => {
     const renderer = {
         camera: { zoom: 1, worldToScreen: () => ({ x: 30, y: 40 }) },
         _screenViewport: () => ({ width: 100, height: 100 }),
-        treePropSprites: ['pine', 'oak', 'poplar'].map(species => ({ species, tileX: 0, tileY: 0 })),
-        foliageRenderer: { _shedOf: key => key.startsWith('oak.') ? 1 : 0 },
+        treePropSprites: ['pine', 'oak', 'poplar', 'birch'].map(species => ({ tree: { species }, tileX: 0, tileY: 0 })),
+        foliageRenderer: { _shedOf: key => key.startsWith('poplar.') ? 1 : 0 },
     };
-    assert.equal(IsometricRenderer.prototype._collectCanopyAnchors.call(renderer).length, 1);
+    const anchors = IsometricRenderer.prototype._collectCanopyAnchors.call(renderer);
+    assert.deepEqual(anchors.map(anchor => anchor.species), ['oak', 'birch']);
 });
 
 test('a blocked final stride stays on legal ground even when rerouting fails', () => {

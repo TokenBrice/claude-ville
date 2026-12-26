@@ -5337,7 +5337,7 @@ export class IsometricRenderer {
             // 51-px oak, the crown of a tall woodland tree, plan 5.5); `lift`
             // is that height in world px, down to the tree's ground line.
             const lift = Math.round(-(tree.bounds?.top ?? -50) * 0.6);
-            out.push({ x: p.x, y: p.y - lift * zoom, lift });
+            out.push({ x: p.x, y: p.y - lift * zoom, lift, species: tree.tree?.species });
             if (out.length >= 48) break;
         }
         return out;
