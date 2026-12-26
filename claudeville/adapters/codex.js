@@ -18,6 +18,7 @@ const {
   clearTailCache,
   createDetailResponse,
   fileSignature,
+  statCacheKey,
   sessionFileReadFailed,
   trimCache,
   normalizeCacheTokens,
@@ -30,13 +31,15 @@ const {
   createJsonlReader,
   stripShellLocationPrefix,
   summarizeToolInput: summarizeSharedToolInput,
+  toolHistoryDetail,
   noteReadFailure,
   sessionFromFiles,
   parseEpochMsRaw,
   safeJsonParse,
   buildWorkingSet,
 } = require('./shared');
-const { WaitReason, deriveTurnState, toEpochMs } = require('./turnState');
+const { WaitReason, classifyPendingTool, deriveTurnState, toEpochMs } = require('./turnState');
+const { estimateCost } = require('./sessionPresentation');
 const { finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
 const { TOOL_RESULT_LIMIT, toolResultId, toolResultLocation } = require('./toolResults');
@@ -146,6 +149,7 @@ const _rolloutDiscoveryCache = {
   filesByPath: new Map(),
   dayDirMtimes: new Map(),
   warmFilePaths: new Set(),
+  activeThreads: new Set(),
   reconcileRequested: true,
 };
 let _rolloutDiscoveryStats = {
@@ -222,8 +226,8 @@ function readCodexSessionNames(rollouts) {
     const seenAt = append ? previous.seenAt : new Map();
     const lines = bytes.toString('utf8').split('\n');
     for (const entry of parseJsonLines(lines, { source: 'codex', file: SESSION_INDEX_FILE })) {
-      const id = typeof entry.id === 'string' ? entry.id.trim() : '';
-      const name = typeof entry.thread_name === 'string' ? entry.thread_name.trim() : '';
+      const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+      const name = typeof entry?.thread_name === 'string' ? entry.thread_name.trim() : '';
       if (!id || !name || !covered.has(id)) continue;
       const updatedAt = parseTimestampMs(entry.updated_at);
       const prior = seenAt.get(id) || 0;
@@ -365,34 +369,27 @@ function readLatestTurnMetadata(filePath) {
     // Include the old final chunk so a formerly partial JSONL record can finish.
     const scanStart = appended ? Math.max(0, cached.size - METADATA_BACKSCAN_CHUNK_BYTES) : 0;
     let bytesScanned = 0;
-    let carry = '';
-
+    const carry = [];
     while (position > scanStart && bytesScanned < MAX_METADATA_BACKSCAN_BYTES) {
-      const bytesToRead = Math.min(
-        METADATA_BACKSCAN_CHUNK_BYTES,
-        position - scanStart,
-        MAX_METADATA_BACKSCAN_BYTES - bytesScanned,
-      );
-      position -= bytesToRead;
+      const length = Math.min(METADATA_BACKSCAN_CHUNK_BYTES, position - scanStart, MAX_METADATA_BACKSCAN_BYTES - bytesScanned);
+      position -= length;
+      const buffer = Buffer.allocUnsafe(length);
+      if (fs.readSync(fd, buffer, 0, length, position) !== length) return cached?.metadata ?? null;
+      bytesScanned += length;
 
-      const buffer = Buffer.allocUnsafe(bytesToRead);
-      const bytesRead = fs.readSync(fd, buffer, 0, bytesToRead, position);
-      if (bytesRead <= 0) break;
-      bytesScanned += bytesRead;
-
-      const lines = `${buffer.toString('utf-8', 0, bytesRead)}${carry}`.split('\n');
-      const leadingFragment = lines.shift() || '';
-
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const metadata = parseTurnMetadataLine(lines[i]);
+      // Decode each row once, only after joining its raw UTF-8 fragments.
+      let end = length;
+      while (end > 0) {
+        const nl = buffer.lastIndexOf(10, end - 1);
+        if (nl < 0 && position > 0) {
+          carry.push(buffer.subarray(0, end));
+          break;
+        }
+        const line = joinReversedCarryLine(buffer.subarray(nl + 1, end), carry);
+        carry.length = 0;
+        const metadata = parseTurnMetadataLine(line.toString('utf8'));
         if (metadata) return cacheTurnMetadata(filePath, metadata, identity);
-      }
-
-      if (position === 0) {
-        const metadata = parseTurnMetadataLine(leadingFragment);
-        if (metadata) return cacheTurnMetadata(filePath, metadata, identity);
-      } else {
-        carry = leadingFragment;
+        end = nl;
       }
     }
   } catch { // Retry unreadable or concurrently rotated rollouts on the next poll.
@@ -963,10 +960,12 @@ function* fileChangesNewestFirst(entries, project) {
 function createActiveRolloutScanContext(filePath) {
   const windows = readJsonLineWindows(filePath, [
     SUMMARY_SCAN_LINES,
+    PROMPT_PLAN_SCAN_LINES,
     TOKEN_USAGE_SCAN_LINES,
     GIT_EVENT_SCAN_LINES,
   ]);
   return {
+    promptEntries: windows.get(PROMPT_PLAN_SCAN_LINES) || [],
     summaryEntries: windows.get(SUMMARY_SCAN_LINES) || [],
     tokenEntries: windows.get(TOKEN_USAGE_SCAN_LINES) || [],
     gitEntries: windows.get(GIT_EVENT_SCAN_LINES) || [],
@@ -980,6 +979,11 @@ function activeRolloutFold(filePath, fullSessionId) {
   const key = fileSignature(filePath);
   const cached = _rolloutFolds.get(filePath);
   if (cached?.key === key && cached.frozen.every(([id, ref]) => frozenGitEventFields(id) === ref)) {
+    const usage = _usageCache.get(filePath);
+    if (usage && (usage.pending || usage.value !== cached.tokenUsage)) {
+      cached.tokenUsage = getTokenUsage(filePath);
+      cached.estimatedCost = modelCost(cached.tokenUsage, inferCodexModel(cached.detail));
+    }
     return cached;
   }
   const context = createActiveRolloutScanContext(filePath);
@@ -987,10 +991,11 @@ function activeRolloutFold(filePath, fullSessionId) {
   const gitEvents = getGitEvents(filePath, {
     provider: 'codex', sessionId: fullSessionId, project: detail.project || null,
   }, context.gitEntries);
+  const tokenUsage = getTokenUsage(filePath, context.gitEntries, key);
   const fold = {
     key, detail, gitEvents,
     frozen: gitEvents.map(event => [event.id, frozenGitEventFields(event.id)]),
-    tokenUsage: getTokenUsage(filePath, context.tokenEntries),
+    tokenUsage, estimatedCost: modelCost(tokenUsage, inferCodexModel(detail)),
     limits: context.tokenEntries.filter(entry => entry?.payload?.type === 'token_count' && entry.payload.rate_limits)
       .map(entry => ({ timestamp: entry.timestamp, payload: { type: 'token_count', rate_limits: entry.payload.rate_limits } })),
   };
@@ -1054,9 +1059,9 @@ function projectCodexPrompt(content) {
 // Second, narrower pass behind the summary window: latest genuine user prompt
 // and latest update_plan only. Entries already covered by the summary window
 // are skipped so a prompt found there is never overwritten by an older one.
-function backfillPromptAndPlan(filePath, detail, coveredCount, foundPlan) {
+function backfillPromptAndPlan(filePath, detail, coveredCount, foundPlan, window) {
   if (detail.lastPrompt && foundPlan) return;
-  const entries = readJsonLines(filePath, { from: 'end', count: PROMPT_PLAN_SCAN_LINES });
+  const entries = window || readJsonLines(filePath, { from: 'end', count: PROMPT_PLAN_SCAN_LINES });
   for (let i = entries.length - 1 - coveredCount; i >= 0; i--) {
     const entry = entries[i];
     const payload = entry?.payload;
@@ -1136,7 +1141,7 @@ function parseRollout(filePath, scanContext = null) {
 
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
-    const payload = entry.payload;
+    const payload = entry?.payload;
     if (!payload) continue;
 
     // response_item
@@ -1172,6 +1177,7 @@ function parseRollout(filePath, scanContext = null) {
           detail.lastMessage = content.substring(0, 80);
         } else if (Array.isArray(content)) {
           for (const block of content) {
+            if (typeof block?.text !== 'string') continue;
             if (block.type === 'output_text' && block.text) {
               detail.lastMessage = block.text.trim().substring(0, 80);
               break;
@@ -1273,13 +1279,14 @@ function parseRollout(filePath, scanContext = null) {
     }
   }
 
-  backfillPromptAndPlan(filePath, detail, entries.length, foundPlan);
+  backfillPromptAndPlan(filePath, detail, entries.length, foundPlan, scanContext?.promptEntries);
   if (tailPermissionMode) detail.permissionMode = tailPermissionMode;
   // The file's own newest boundary seeds the window (PV-10); the window's
   // records re-apply on top of it unchanged.
   const tracker = readTurnTracker(filePath);
   const priorBoundary = tracker ? tracker.boundary : cachedRolloutBoundary(filePath);
-  Object.assign(detail, deriveCodexTurnState(entries, Date.now(), priorBoundary, detail.permissionMode));
+  const calls = scanContext?.gitEntries || readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
+  Object.assign(detail, deriveCodexTurnState(calls, Date.now(), priorBoundary, detail.permissionMode));
   rememberRolloutBoundary(filePath, entries);
   // PV-6 — an open question keeps the agent working, and waiting on you.
   detail.openQuestion = null;
@@ -1366,7 +1373,8 @@ function deriveCodexTurnState(
     }
   }
 
-  const pending = pendingCalls.values().next().value || null;
+  const pending = [...pendingCalls.values()].find(call => classifyPendingTool(call).blocked)
+    || pendingCalls.values().next().value;
   const pendingTool = pending?.tool || null;
   const pendingSince = pending?.since || null;
   if (!sawTurnBoundary && !pendingTool) {
@@ -1404,6 +1412,7 @@ function getToolHistory(filePath, maxItems = 15) {
           item = {
             tool: itemCompletion.tool,
             detail: itemCompletion.detail,
+            ...(itemCompletion.detailTruncated ? { detailTruncated: true } : {}),
             ts: itemCompletion.startedAt || itemCompletion.completedAt || 0,
           };
           tools.push(item);
@@ -1420,14 +1429,13 @@ function getToolHistory(filePath, maxItems = 15) {
         continue;
       }
 
-      if (entry.type !== 'response_item' || !entry.payload) continue;
+      if (entry?.type !== 'response_item' || !entry.payload) continue;
       const payload = entry.payload;
 
       if (payload.type === 'function_call' || payload.type === 'command_execution' || payload.type === 'custom_tool_call') {
-        const detail = summarizeCodexToolPayload(payload, { maxLength: 80, missingValue: '' });
         const item = {
           tool: payload.name || payload.type,
-          detail,
+          ...toolHistoryDetail(summarizeCodexToolPayload(payload, { maxLength: 81, missingValue: '' })),
           ts: entry.timestamp ? new Date(entry.timestamp).getTime() : 0,
         };
         const callId = payload.call_id || payload.id || null;
@@ -1448,7 +1456,7 @@ function getRecentMessages(filePath, maxItems = 5) {
     const entries = readJsonLines(filePath, { from: 'end', count: 60 });
 
     for (const entry of entries) {
-      if (entry.type !== 'response_item' || !entry.payload) continue;
+      if (entry?.type !== 'response_item' || !entry.payload) continue;
       const payload = entry.payload;
       if (payload.type !== 'message') continue;
 
@@ -1458,6 +1466,7 @@ function getRecentMessages(filePath, maxItems = 5) {
         text = payload.content;
       } else if (Array.isArray(payload.content)) {
         for (const block of payload.content) {
+          if (typeof block?.text !== 'string') continue;
           if ((block.type === 'output_text' || block.type === 'text') && block.text) {
             text = block.text;
             break;
@@ -1488,99 +1497,160 @@ function readUsageNumber(usage, keys) {
   return 0;
 }
 
-/**
- * Codex rollout usage is usually emitted as cumulative token_count events.
- * Older formats may attach per-turn usage directly, so keep that fallback too.
- */
-function getTokenUsage(filePath, entries = null) {
-  const tokenUsage = {
-    availability: 'unavailable',
-    totalInput: 0,
-    totalOutput: 0,
-    cacheRead: 0,
-    cacheCreate: 0,
-    contextWindow: 0,
-    contextWindowMax: 0,
-    turnCount: 0,
-    // Codex output_tokens already includes reasoning_output_tokens
-    // (total_tokens = input + output), so reasoning is a breakdown of
-    // output and must not be priced again.
-    reasoningTokens: 0,
-    reasoningInOutput: true,
+// Thread totals include compaction requests omitted from token_count. The
+// latter still owns the context window, which is not cumulative spend.
+const _usageCache = new Map();
+const USAGE_FIELDS = ['totalInput', 'totalOutput', 'cacheRead', 'cacheCreate', 'reasoningTokens'];
+
+function usageTotals(usage, fields = CODEX_TURN_CACHE_FIELD_MAP) {
+  const { cacheRead, cacheCreate } = normalizeCacheTokens(usage, fields);
+  const input = readUsageNumber(usage, ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens', 'total_input_tokens']);
+  return {
+    totalInput: Math.max(0, input - cacheRead),
+    totalOutput: readUsageNumber(usage, ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens', 'total_output_tokens']),
+    cacheRead, cacheCreate,
+    reasoningTokens: readUsageNumber(usage, ['reasoning_output_tokens', 'reasoningOutputTokens', 'reasoning_tokens']),
   };
+}
 
-  try {
-    entries = entries || readJsonLines(filePath, { from: 'end', count: TOKEN_USAGE_SCAN_LINES });
-    let lastInput = 0;
-    let latestTokenCount = null;
+function addUsage(total, usage) {
+  for (const field of USAGE_FIELDS) total[field] += usage[field];
+}
 
-    for (const entry of entries) {
-      if (entry.payload?.type === 'token_count' && entry.payload.info?.total_token_usage) {
-        latestTokenCount = entry.payload.info;
-        continue;
+function foldUsage(state, entry) {
+  const payload = entry?.payload;
+  if (payload?.type === 'token_count' && payload.info?.total_token_usage) {
+    const info = payload.info;
+    state.count++;
+    state.total = usageTotals(info.total_token_usage, CODEX_TOTAL_CACHE_FIELD_MAP);
+    const last = readUsageNumber(info.last_token_usage, ['total_tokens', 'totalTokens', 'input_tokens', 'inputTokens']);
+    state.max = info.model_context_window || 0;
+    state.context = state.max ? Math.min(last, state.max) : last;
+    return;
+  }
+  if ((entry?.type === 'token_usage_record' || payload?.type === 'token_usage_record') && payload?.thread_token_usage) {
+    const total = usageTotals(payload.thread_token_usage, CODEX_TOTAL_CACHE_FIELD_MAP);
+    const model = typeof payload.model === 'string' && payload.model.trim().slice(0, 128);
+    if (model && (state.models.has(model) || state.models.size < 64)) {
+      const usage = payload.usage ? usageTotals(payload.usage) : { ...total };
+      if (!payload.usage && state.thread) {
+        for (const field of USAGE_FIELDS) usage[field] = Math.max(0, usage[field] - state.thread[field]);
       }
-
-      const usage = entry.payload?.usage || entry.usage;
-      if (!usage) continue;
-
-      const input = readUsageNumber(usage, [
-        'input_tokens',
-        'inputTokens',
-        'prompt_tokens',
-        'promptTokens',
-        'total_input_tokens',
-      ]);
-      const output = readUsageNumber(usage, [
-        'output_tokens',
-        'outputTokens',
-        'completion_tokens',
-        'completionTokens',
-        'total_output_tokens',
-      ]);
-      const { cacheRead, cacheCreate } = normalizeCacheTokens(usage, CODEX_TURN_CACHE_FIELD_MAP);
-
-      tokenUsage.availability = 'observed';
-      tokenUsage.totalInput += input;
-      tokenUsage.totalOutput += output;
-      tokenUsage.cacheRead += cacheRead;
-      tokenUsage.cacheCreate += cacheCreate;
-      tokenUsage.reasoningTokens += readUsageNumber(usage, [
-        'reasoning_output_tokens',
-        'reasoningOutputTokens',
-        'reasoning_tokens',
-      ]);
-      tokenUsage.turnCount++;
-      lastInput = input + cacheRead + cacheCreate;
+      if (!state.models.has(model)) state.models.set(model, usageTotals());
+      addUsage(state.models.get(model), usage);
     }
+    state.thread = total;
+    state.requests++;
+    return;
+  }
+  const raw = payload?.usage || entry?.usage;
+  if (!raw) return;
+  const usage = usageTotals(raw);
+  addUsage(state.fallback, usage);
+  state.fallbackCount++;
+  state.lastInput = usage.totalInput + usage.cacheRead + usage.cacheCreate;
+}
 
-    if (latestTokenCount) {
-      tokenUsage.availability = 'observed';
-      const total = latestTokenCount.total_token_usage || {};
-      const last = latestTokenCount.last_token_usage || {};
-      const totalInput = readUsageNumber(total, ['input_tokens', 'inputTokens']);
-      const totalCacheTokens = normalizeCacheTokens(total, CODEX_TOTAL_CACHE_FIELD_MAP);
-      const cachedInput = totalCacheTokens.cacheRead;
-      const lastTotal = readUsageNumber(last, ['total_tokens', 'totalTokens', 'input_tokens', 'inputTokens']);
+function emptyUsageState() {
+  return { fallback: usageTotals(), fallbackCount: 0, count: 0, requests: 0, models: new Map() };
+}
 
-      tokenUsage.totalInput = Math.max(0, totalInput - cachedInput);
-      tokenUsage.totalOutput = readUsageNumber(total, ['output_tokens', 'outputTokens']);
-      tokenUsage.cacheRead = cachedInput;
-      tokenUsage.cacheCreate = totalCacheTokens.cacheCreate;
-      tokenUsage.reasoningTokens = readUsageNumber(total, [
-        'reasoning_output_tokens',
-        'reasoningOutputTokens',
-      ]);
-      tokenUsage.contextWindow = latestTokenCount.model_context_window
-        ? Math.min(lastTotal, latestTokenCount.model_context_window)
-        : lastTotal;
-      tokenUsage.contextWindowMax = latestTokenCount.model_context_window || 0;
-      tokenUsage.turnCount = entries.filter(entry => entry.payload?.type === 'token_count').length || tokenUsage.turnCount;
+function usageView(state, pending = false) {
+  const observed = state.requests || state.count || state.fallbackCount;
+  return {
+    availability: observed ? (pending ? 'partial' : 'observed') : 'unavailable',
+    ...(state.thread || state.total || state.fallback),
+    contextWindow: state.context ?? state.lastInput ?? 0,
+    contextWindowMax: state.max || 0,
+    turnCount: observed,
+    reasoningInOutput: true,
+    ...(state.models.size ? { byModel: Object.fromEntries(state.models) } : {}),
+  };
+}
+
+// Long rollouts need older rows for counts and model attribution. Consume at
+// most one byte window per poll, then only guarded appends. Until caught up,
+// use the shared tail's cumulative reading and mark the breakdown partial.
+function scanUsage(fd, start, size, state, skipping) {
+  const bytes = Buffer.allocUnsafe(Math.min(MAX_TAIL_BYTES, size - start));
+  if (fs.readSync(fd, bytes, 0, bytes.length, start) !== bytes.length) throw new Error('Short rollout read');
+  const pending = start + bytes.length < size;
+  const end = pending ? bytes.lastIndexOf(10) + 1 : bytes.length;
+  let offset = skipping ? bytes.indexOf(10) + 1 : 0;
+  if (skipping && !offset) offset = end;
+  while (offset < end) {
+    const nl = bytes.indexOf(10, offset);
+    const line = bytes.subarray(offset, nl < 0 ? end : nl);
+    if (line.includes('"token_count"') || line.includes('"usage"') || line.includes('"token_usage_record"')) {
+      foldUsage(state, safeJsonParse(line.toString('utf8')));
+    }
+    if (nl < 0) break;
+    offset = nl + 1;
+  }
+  return { size: start + (end || bytes.length), skipping: pending && !end, pending };
+}
+
+function getTokenUsage(filePath, entries = null, tailKey = null) {
+  const cached = _usageCache.get(filePath);
+  const identity = earlyMetadataIdentity(filePath);
+  if (identity && sameEarlyMetadataIdentity(cached, identity)) return cached.value;
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(fd);
+    if (!identity || !sameEarlyMetadataIdentity(identity, stat) || !stat.isFile()) throw new Error('Rollout changed');
+    // Never checkpoint newer EOF against rows from an older tail snapshot.
+    if (entries && tailKey !== statCacheKey(filePath, stat)) entries = null;
+    const append = (cached?.pending || cached?.guard?.at(-1) === 10) && guardedGrowth(fd, cached, stat);
+    const state = append ? structuredClone(cached.state) : emptyUsageState();
+    if (!append && entries?.[0]?.type === 'session_meta' && entries.length < GIT_EVENT_SCAN_LINES && stat.size <= MAX_TAIL_BYTES) {
+      for (const entry of entries) foldUsage(state, entry);
     } else {
-      tokenUsage.contextWindow = lastInput;
+      Object.assign(identity, scanUsage(fd, append ? cached.size : 0, stat.size, state, append && cached.skipping));
     }
-  } catch { /* ignore */ }
+    identity.guard = guardAt(fd, identity.size);
+    let view = state;
+    if (identity.pending) {
+      view = emptyUsageState();
+      const tail = entries || readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
+      for (const entry of tail) foldUsage(view, entry);
+    }
+    const value = usageView(view, identity.pending);
+    // The tail knows cumulative tokens, but pricing them all at the current
+    // model would book the later attribution correction as new daily spend.
+    // Keep the counters as a baseline and withhold pricing until caught up.
+    if (identity.pending && (state.thread || view.thread)) {
+      value.provisional = true;
+      value.availability = 'unavailable';
+    }
+    _usageCache.delete(filePath);
+    _usageCache.set(filePath, { ...identity, state, value });
+    trimCache(_usageCache, 256);
+    return value;
+  } catch (error) {
+    noteReadFailure(error, filePath);
+    return cached?.value || usageView(emptyUsageState());
+  } finally {
+    if (fd != null) fs.closeSync(fd);
+  }
+}
 
-  return tokenUsage;
+function modelCost(usage, model) {
+  if (!usage.byModel || usage.availability !== 'observed') return null;
+  const remaining = { ...usage };
+  let usd = 0;
+  for (const [name, part] of Object.entries(usage.byModel)) {
+    for (const field of USAGE_FIELDS) {
+      remaining[field] -= part[field];
+      if (remaining[field] < 0) return null;
+    }
+    const estimate = estimateCost({ ...part, reasoningInOutput: true }, name, 'codex');
+    if (estimate.usd == null) return null;
+    usd += estimate.usd;
+  }
+  // Old records before a format change may carry no model.
+  const rest = estimateCost(remaining, model, 'codex');
+  return rest.usd == null ? null : usd + rest.usd;
 }
 
 // PV-14 — the context window each model last reported (gpt-6-astra
@@ -1850,7 +1920,7 @@ function completionFromItemCompleted(entry) {
       ? item.call_id
       : (typeof item.id === 'string' ? item.id : null),
     tool: typeof item.name === 'string' ? item.name : 'Bash',
-    detail: summarizeCodexToolPayload(item, { maxLength: 80, missingValue: '' }),
+    ...toolHistoryDetail(summarizeCodexToolPayload(item, { maxLength: 81, missingValue: '' })),
     exitCode,
     durationMs,
     startedAt,
@@ -2010,7 +2080,7 @@ function getGitEvents(filePath, context, entries = null) {
         return;
       }
 
-      if (entry.type !== 'response_item' || !entry.payload) return;
+      if (entry?.type !== 'response_item' || !entry.payload) return;
       const payload = entry.payload;
       if (payload.type !== 'function_call' && payload.type !== 'command_execution') return;
 
@@ -2128,7 +2198,7 @@ function pruneRolloutDiscoveryCache({ validateDayDirs = false } = {}) {
 // locates a candidate cheaply; session_meta must still confirm its thread.
 function mcpRolloutCandidate(fileName, activeThreads) {
   if (!activeThreads?.size) return false;
-  const thread = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/.exec(fileName)?.[1];
+  const thread = /^rollout-(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-)?(.+)\.jsonl$/.exec(fileName)?.[1];
   return activeThreads.has(thread);
 }
 
@@ -2251,6 +2321,13 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
   }
 
   if (!reconcile) {
+    // A delegate or journal update need not touch the rollout or its day
+    // directory. Re-admit matching cold files before polling the warm set.
+    if (activeThreads?.size && [...activeThreads].some(id => !_rolloutDiscoveryCache.activeThreads.has(id))) {
+      for (const [file, cached] of _rolloutDiscoveryCache.filesByPath) {
+        if (mcpRolloutCandidate(cached.fileName, activeThreads)) _rolloutDiscoveryCache.warmFilePaths.add(file);
+      }
+    }
     for (const rollout of collectWarmRollouts(activeCutoffMs, recentCutoffMs, counters, activeThreads)) {
       resultsByPath.set(rollout.filePath, rollout);
     }
@@ -2320,6 +2397,7 @@ function scanRecentRollouts(activeThresholdMs, { force = false, activeThreads } 
     }
   } catch { /* ignore */ }
 
+  _rolloutDiscoveryCache.activeThreads = activeThreads || new Set();
   _rolloutDiscoveryCache.initialized = true;
   _rolloutDiscoveryCache.reconcileRequested = counters.retry;
   pruneRolloutDiscoveryCache({ validateDayDirs: reconcile });
@@ -2359,7 +2437,7 @@ function recordRolloutDiscoveryStats(startedAt, activeThresholdMs, counters, res
 // The newest finished turn's own closing message. An aborted turn has none.
 function getFinalMessage(filePath, project) {
   const done = readJsonLines(filePath, { from: 'end', count: PROMPT_PLAN_SCAN_LINES })
-    .findLast(entry => entry.type === 'event_msg' && ['task_complete', 'turn_complete'].includes(entry.payload?.type));
+    .findLast(entry => entry?.type === 'event_msg' && ['task_complete', 'turn_complete'].includes(entry.payload?.type));
   return finalMessage(done?.payload.last_agent_message, { project });
 }
 
@@ -2526,6 +2604,7 @@ class CodexAdapter {
         lastPrompt: detail.lastPrompt,
         todos: detail.todos,
         gitBranch: detail.gitBranch,
+        ...(fold.estimatedCost != null ? { estimatedCost: fold.estimatedCost } : {}),
         tokenUsage: withObservedContextWindow({ ...fold.tokenUsage }, inferCodexModel(detail)),
         gitEvents: fold.gitEvents.slice(),
         ...(job ? { subagentKind: 'mcp' } : (t3Link ? { subagentKind: 'delegate' } : {})),
@@ -2634,6 +2713,7 @@ class CodexAdapter {
     _rolloutFileBySessionId.clear();
     _sessionNamesCache = null;
     _rolloutFolds.clear();
+    _usageCache.clear();
     _turnMetadataCache.clear();
     _earlyMetadataCache.clear();
     _turnTrackerCache.clear();

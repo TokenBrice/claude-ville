@@ -18,6 +18,7 @@ const {
   createJsonlReader,
   statCacheKey,
   summarizeToolInput: summarizeSharedToolInput,
+  toolHistoryDetail,
   noteReadFailure,
   sessionFromFiles,
   sessionReadPaths,
@@ -25,7 +26,7 @@ const {
   safeExistingFile,
   buildWorkingSet,
 } = require('./shared');
-const { deriveTurnState, toEpochMs } = require('./turnState');
+const { classifyPendingTool, deriveTurnState, toEpochMs } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const { estimateCost } = require('./sessionPresentation');
 const { readT3ActiveDelegates, readT3Lineage, readT3RenamedTitles } = require('./t3code');
@@ -85,6 +86,8 @@ const CLAUDE_TOOL_INPUT_FIELDS = Object.freeze([
   ...DEFAULT_TOOL_FIELDS.filter(field => !['filePath', 'path', 'description', 'prompt', 'url', 'content'].includes(field)),
   ...SEND_MESSAGE_RECIPIENT_FIELDS.slice(1),
   'summary',
+  'activeForm',
+  'subject',
   'type',
   'description',
   'prompt',
@@ -448,6 +451,7 @@ function createTranscriptProjection() {
     _taskItems: [],
     _taskSeq: 0,
     _pendingTaskCreates: new Map(),
+    _pendingTaskUpdates: new Map(),
     // What the transcript's own requests cost at list rates, and whether the
     // last reported total left part of that out.
     _ownUsd: 0,
@@ -475,6 +479,7 @@ function cloneTranscriptProjection(projection) {
       ? { _taskItems: projection._taskItems.map(item => ({ ...item })) }
       : {}),
     ...(projection._taskSeq !== undefined ? { _taskSeq: projection._taskSeq } : {}),
+    ...(projection._pendingTaskUpdates ? { _pendingTaskUpdates: new Map(projection._pendingTaskUpdates) } : {}),
     ...(projection._pendingTaskCreates instanceof Map
       ? { _pendingTaskCreates: new Map([...projection._pendingTaskCreates].map(([k, v]) => [k, { ...v }])) }
       : {}),
@@ -597,12 +602,41 @@ function extractCreatedTaskId(toolUseResult, block) {
   return null;
 }
 
+// Keep confirmed fields on the task. Pending calls are patches in call
+// order, so a rename never captures an earlier optimistic status.
+function projectedTask(projection, item) {
+  const view = { ...item };
+  for (const update of projection._pendingTaskUpdates.values()) {
+    if (update.id === item.id) Object.assign(view, update.patch);
+  }
+  return view;
+}
+
+function settleTaskUpdate(projection, toolUseId, failed) {
+  const updates = projection._pendingTaskUpdates;
+  const { id, patch } = updates.get(toolUseId);
+  const index = projection._taskItems.findIndex(item => item.id === id);
+  if (!failed && index >= 0) {
+    if (patch.deleted) projection._taskItems.splice(index, 1);
+    else Object.assign(projection._taskItems[index], patch);
+    // A later success supersedes only the fields it wrote, even if its
+    // result came first. Keep patches immutable across aggregate clones.
+    for (const [key, older] of updates) {
+      if (key === toolUseId) break;
+      if (older.id !== id) continue;
+      const remaining = { ...older.patch };
+      for (const field of Object.keys(patch)) delete remaining[field];
+      updates.set(key, { id, patch: remaining });
+    }
+  }
+  updates.delete(toolUseId);
+}
+
 function syncProjectionTaskTodos(projection) {
-  projection.todos = projection._taskItems.map(item => ({
-    subject: item.subject,
-    status: item.status,
-    phase: null,
-  }));
+  projection.todos = projection._taskItems.flatMap(item => {
+    const { subject, status, deleted } = projectedTask(projection, item);
+    return deleted ? [] : [{ subject, status, phase: null }];
+  });
 }
 
 // List-rate estimates run up to 2% above a sound reported total.
@@ -680,18 +714,25 @@ function addTranscriptProjectionEntry(projection, entry, msg, prompt) {
   if (!Array.isArray(msg?.content)) return;
 
   if (msg.role === 'user') {
-    if (!(projection._pendingTaskCreates instanceof Map) || projection._pendingTaskCreates.size === 0) return;
+    if (!projection._pendingTaskCreates.size && !projection._pendingTaskUpdates.size) return;
     if (!Array.isArray(projection._taskItems)) projection._taskItems = [];
-    const resultBlocks = msg.content.filter(block => block?.type === 'tool_result' && typeof block.tool_use_id === 'string' && block.tool_use_id.trim());
-    const singleToolUseResult = resultBlocks.length === 1 ? entry.toolUseResult : null;
+    const resultBlocks = msg.content.filter(block => block?.type === 'tool_result');
     let changed = false;
-    for (const block of resultBlocks) {
+    for (const [index, block] of resultBlocks.entries()) {
+      if (typeof block.tool_use_id !== 'string' || !block.tool_use_id.trim()) continue;
       const toolUseId = block.tool_use_id.trim();
+      const result = toolResultMetadata(entry, resultBlocks, index);
+      const failed = block.is_error === true || result?.success === false;
+      if (projection._pendingTaskUpdates.has(toolUseId)) {
+        settleTaskUpdate(projection, toolUseId, failed);
+        changed = true;
+        continue;
+      }
       const pending = projection._pendingTaskCreates.get(toolUseId);
       if (!pending) continue;
       projection._pendingTaskCreates.delete(toolUseId);
       const idx = projection._taskItems.findIndex(item => item.toolUseId === toolUseId);
-      if (block.is_error === true) {
+      if (failed) {
         if (idx >= 0) {
           projection._taskItems.splice(idx, 1);
           changed = true;
@@ -699,9 +740,12 @@ function addTranscriptProjectionEntry(projection, entry, msg, prompt) {
         continue;
       }
       if (idx < 0) continue;
-      const confirmedId = extractCreatedTaskId(singleToolUseResult, block);
+      const confirmedId = extractCreatedTaskId(result, block);
       const item = projection._taskItems[idx];
       if (confirmedId) {
+        for (const [key, update] of projection._pendingTaskUpdates) {
+          if (update.id === item.id) projection._pendingTaskUpdates.set(key, { ...update, id: confirmedId });
+        }
         const collisionIdx = projection._taskItems.findIndex((other, i) => i !== idx && other.id === confirmedId);
         if (collisionIdx >= 0) {
           projection._taskItems[collisionIdx] = {
@@ -773,16 +817,21 @@ function addTranscriptProjectionEntry(projection, entry, msg, prompt) {
       const taskId = normalizeTaskId(block.input.taskId ?? block.input.id) || '';
       const rawStatus = typeof block.input.status === 'string' ? block.input.status.trim().toLowerCase() : '';
       const rawSubject = typeof block.input.subject === 'string' ? block.input.subject.trim().slice(0, 200) : '';
-      const idx = taskId
-        ? projection._taskItems.findIndex(item => item.id === taskId)
-        : (rawSubject ? projection._taskItems.findIndex(item => item.subject === rawSubject) : -1);
-      if (idx >= 0) {
-        if (rawStatus === 'deleted' || rawStatus === 'removed') {
-          projection._taskItems.splice(idx, 1);
-        } else {
-          if (rawStatus) projection._taskItems[idx].status = normalizeTodoStatus(rawStatus);
-          if (rawSubject) projection._taskItems[idx].subject = rawSubject;
-        }
+      const item = taskId
+        ? projection._taskItems.find(item => item.id === taskId)
+        : rawSubject && projection._taskItems.find(item => projectedTask(projection, item).subject === rawSubject);
+      if (item) {
+        const deleted = rawStatus === 'deleted' || rawStatus === 'removed';
+        const patch = deleted ? { deleted: true } : {
+          ...(rawStatus ? { status: normalizeTodoStatus(rawStatus) } : {}),
+          ...(rawSubject ? { subject: rawSubject } : {}),
+        };
+        const updateId = typeof block.id === 'string' && block.id.trim();
+        const updates = projection._pendingTaskUpdates;
+        updates.set(updateId, { id: item.id, patch });
+        // Logs without a matching result retain their optimistic state.
+        if (!updateId) settleTaskUpdate(projection, updateId, false);
+        if (updates.size > 64) settleTaskUpdate(projection, updates.keys().next().value, false);
         syncProjectionTaskTodos(projection);
       }
     }
@@ -870,27 +919,55 @@ function projectToolResultContent(content) {
 
 // PV-13 — narration cut at the projection bound ends in an ellipsis, so
 // the dialogue `full` it feeds never passes a cut sentence off as whole.
-function boundedNarration(text) {
-  return text.length > TRANSCRIPT_PROJECTION_TEXT_BYTES
-    ? `${boundedProjectionString(text, TRANSCRIPT_PROJECTION_TEXT_BYTES - 1)}…`
-    : text;
+function boundedNarration(raw, field, project) {
+  // Avoid feeding megabytes of unbroken output to the dialogue matcher.
+  // Retain complete words beyond the display cut so a token straddling that
+  // cut reaches the sanitizer intact. Space-less prose still gets an
+  // excerpt, but omit oversized runs of opaque token characters.
+  const limit = 2048;
+  const oversized = raw.length > limit;
+  let source = raw;
+  if (oversized) {
+    let end = limit;
+    while (end > limit / 2 && !/\s/.test(raw[end])) end--;
+    source = end > limit / 2 ? boundedProjectionString(raw, end)
+      : boundedProjectionString(raw, limit).replace(/[A-Za-z0-9_+/=-]{1024,}$/, '');
+  }
+  const { text, redacted } = sanitizeDialogueText(source, { project });
+  return {
+    type: field,
+    [field]: text.length > TRANSCRIPT_PROJECTION_TEXT_BYTES || (oversized && text.length > 0)
+      ? `${boundedProjectionString(text, TRANSCRIPT_PROJECTION_TEXT_BYTES - 1).replace(/[\ud800-\udbff]$/, '')}…` : text,
+    ...(redacted ? { redacted } : {}),
+  };
 }
 
-function projectTranscriptContentBlock(block) {
-  if (!block || typeof block !== 'object') return null;
-  if (block.type === 'text') {
-    const text = typeof block.text === 'string' ? block.text.trim() : '';
-    return {
-      type: 'text',
-      text: boundedNarration(text),
-    };
+function toolResultMetadata(entry, blocks, index) {
+  return blocks[index].toolUseResult ?? (Array.isArray(entry.toolUseResult)
+    ? entry.toolUseResult[index] : blocks.length === 1 ? entry.toolUseResult : null);
+}
+
+function projectToolUseResult(result) {
+  if (!result || typeof result !== 'object') return undefined;
+  const projected = {};
+  for (const field of ['stdout', 'stderr']) {
+    if (typeof result[field] === 'string') {
+      projected[field] = boundedProjectionString(result[field], TRANSCRIPT_PROJECTION_RESULT_BYTES, { keepTail: true });
+    }
   }
-  if (block.type === 'thinking') {
-    const thinking = typeof block.thinking === 'string' ? block.thinking.trim() : '';
-    return {
-      type: 'thinking',
-      thinking: boundedNarration(thinking),
-    };
+  if (result.interrupted === true) projected.interrupted = true;
+  if (result.isAsync === true || result.status === 'async_launched') projected.isAsync = true;
+  if (typeof result.backgroundTaskId === 'string' && result.backgroundTaskId) {
+    projected.backgroundTaskId = boundedProjectionString(result.backgroundTaskId, TRANSCRIPT_PROJECTION_FIELD_BYTES);
+  }
+  return projected;
+}
+
+function projectTranscriptContentBlock(block, project, result) {
+  if (!block || typeof block !== 'object') return null;
+  if (block.type === 'text' || block.type === 'thinking') {
+    const raw = block[block.type];
+    return boundedNarration(typeof raw === 'string' ? raw : '', block.type, project);
   }
 
   if (block.type === 'tool_use') {
@@ -907,6 +984,7 @@ function projectTranscriptContentBlock(block) {
       tool_use_id: boundedProjectionString(block.tool_use_id, TRANSCRIPT_PROJECTION_FIELD_BYTES),
       is_error: typeof block.is_error === 'boolean' ? block.is_error : undefined,
       content: projectToolResultContent(block.content),
+      toolUseResult: projectToolUseResult(result),
     };
   }
   return null;
@@ -965,35 +1043,16 @@ function projectClaudeTailEntry(entry) {
   if (typeof entry.display === 'string') {
     projected.display = boundedProjectionString(entry.display, TRANSCRIPT_PROJECTION_FIELD_BYTES);
   }
-  if (entry.toolUseResult && typeof entry.toolUseResult === 'object') {
-    projected.toolUseResult = {
-      stderr: boundedProjectionString(
-        typeof entry.toolUseResult.stderr === 'string' ? entry.toolUseResult.stderr : '',
-        TRANSCRIPT_PROJECTION_RESULT_BYTES,
-        { keepTail: true },
-      ),
-      stdout: boundedProjectionString(
-        typeof entry.toolUseResult.stdout === 'string' ? entry.toolUseResult.stdout : '',
-        TRANSCRIPT_PROJECTION_RESULT_BYTES,
-        { keepTail: true },
-      ),
-    };
-    if (entry.toolUseResult.interrupted === true) projected.toolUseResult.interrupted = true;
-    if (entry.toolUseResult.isAsync === true) projected.toolUseResult.isAsync = true;
-    if (typeof entry.toolUseResult.backgroundTaskId === 'string' && entry.toolUseResult.backgroundTaskId) {
-      projected.toolUseResult.backgroundTaskId = boundedProjectionString(
-        entry.toolUseResult.backgroundTaskId,
-        TRANSCRIPT_PROJECTION_FIELD_BYTES,
-      );
-    }
-  }
   if (isClaudeConversationRecord(entry) && entry.message && typeof entry.message === 'object') {
     const needsSourceHash = !entry.uuid
       && !entry.id
       && Array.isArray(entry.message.content)
       && entry.message.content.some((block) => block?.type === 'tool_use' && !block.id);
+    const blocks = Array.isArray(entry.message.content) ? entry.message.content.filter(block => block?.type === 'tool_result') : [];
+    let resultIndex = 0;
     const content = Array.isArray(entry.message.content)
-      ? entry.message.content.map(projectTranscriptContentBlock).filter(Boolean)
+      ? entry.message.content.map(block => projectTranscriptContentBlock(block, entry.cwd,
+        block?.type === 'tool_result' ? toolResultMetadata(entry, blocks, resultIndex++) : null)).filter(Boolean)
       : boundedProjectionString(
         typeof entry.message.content === 'string' ? entry.message.content : '',
         TRANSCRIPT_PROJECTION_TEXT_BYTES,
@@ -1551,7 +1610,7 @@ function finishedTaskIds(text) {
   return ids;
 }
 
-function foldBackgroundWork(items, entry) {
+function foldBackgroundWork(items, entry, stops) {
   if (!entry || typeof entry !== 'object') return items;
   let next = items;
   const at = toEpochMs(entry.timestamp ?? entry.created_at);
@@ -1576,7 +1635,11 @@ function foldBackgroundWork(items, entry) {
       if (block?.type !== 'tool_use') continue;
       if (TASK_STOP_TOOLS.has(block.name)) {
         const id = backgroundId(block.input?.task_id) || backgroundId(block.input?.shell_id) || backgroundId(block.input?.bash_id);
-        if (id) end([id]);
+        const callId = backgroundId(block.id);
+        if (id && callId) {
+          stops.set(callId, id);
+          trimCache(stops, BACKGROUND_ITEM_LIMIT);
+        }
       } else if (block.name === 'Monitor' && backgroundId(block.id)) {
         start({ kind: 'monitor', ids: [backgroundId(block.id)], agentId: null, at });
       }
@@ -1585,31 +1648,39 @@ function foldBackgroundWork(items, entry) {
   }
 
   if (entry.type === 'user' && Array.isArray(entry.message?.content)) {
-    const block = entry.message.content.find(item => item?.type === 'tool_result');
-    const toolUseId = backgroundId(block?.tool_use_id);
-    const result = entry.toolUseResult && typeof entry.toolUseResult === 'object' && !Array.isArray(entry.toolUseResult)
-      ? entry.toolUseResult
-      : null;
-    const bashId = backgroundId(result?.backgroundTaskId);
-    const teammate = result?.status === 'teammate_spawned';
-    const agentId = backgroundId(result?.isAsync === true || teammate ? result.agentId : null)
-      || backgroundId(result?.resumedAgentId);
-    const runId = result?.status === 'async_launched' && backgroundId(result.taskId) ? backgroundId(result.runId) : null;
-    if (runId) {
-      start({ kind: 'workflow', ids: [backgroundId(result.taskId), toolUseId].filter(Boolean), agentId: null, runId, at });
-    } else if (bashId) {
-      start({ kind: 'bash', ids: [bashId, toolUseId].filter(Boolean), agentId: null, at });
-    } else if (agentId) {
-      start({ kind: teammate ? 'teammate' : 'agent', ids: [agentId, toolUseId].filter(Boolean), agentId, at });
-    } else if (toolUseId && backgroundId(result?.taskId)
-      && next.some(item => item.kind === 'monitor' && item.ids.includes(toolUseId))) {
-      // A Monitor's result names the task id its notifications quote.
-      next = next.map(item => (item.kind === 'monitor' && item.ids.includes(toolUseId)
-        ? { ...item, ids: [...item.ids, backgroundId(result.taskId)] }
-        : item));
+    const blocks = entry.message.content.filter(item => item?.type === 'tool_result');
+    for (const [index, block] of blocks.entries()) {
+      const toolUseId = backgroundId(block.tool_use_id);
+      const result = toolResultMetadata(entry, blocks, index);
+      const target = stops.get(toolUseId);
+      stops.delete(toolUseId);
+      if (block.is_error === true || result?.success === false || result?.status === 'failed' || result?.interrupted) {
+        if (toolUseId) end([toolUseId]);
+        continue;
+      }
+      if (target) {
+        end([target]);
+        continue;
+      }
+      const bashId = backgroundId(result?.backgroundTaskId);
+      const teammate = result?.status === 'teammate_spawned';
+      const agentId = backgroundId(result?.isAsync === true || teammate ? result.agentId : null)
+        || backgroundId(result?.resumedAgentId);
+      const runId = result?.status === 'async_launched' && backgroundId(result.taskId) ? backgroundId(result.runId) : null;
+      if (runId) {
+        start({ kind: 'workflow', ids: [backgroundId(result.taskId), toolUseId].filter(Boolean), agentId: null, runId, at });
+      } else if (bashId) {
+        start({ kind: 'bash', ids: [bashId, toolUseId].filter(Boolean), agentId: null, at });
+      } else if (agentId) {
+        start({ kind: teammate ? 'teammate' : 'agent', ids: [agentId, toolUseId].filter(Boolean), agentId, at });
+      } else if (toolUseId && backgroundId(result?.taskId)
+        && next.some(item => item.kind === 'monitor' && item.ids.includes(toolUseId))) {
+        // A Monitor's result names the task id its notifications quote.
+        next = next.map(item => (item.kind === 'monitor' && item.ids.includes(toolUseId)
+          ? { ...item, ids: [...item.ids, backgroundId(result.taskId)] }
+          : item));
+      }
     }
-    // A watch that failed to start never runs.
-    if (toolUseId && block?.is_error === true) end([toolUseId]);
   }
   end(finishedTaskIds(harnessNoticeText(entry)));
   return next;
@@ -1634,6 +1705,7 @@ function createTranscriptAggregate(filePath) {
     launches: [],
     projection: createTranscriptProjection(),
     background: [],
+    pendingStops: new Map(),
     displayUsage: null,
     displayLaunches: null,
     displayProjection: null,
@@ -1650,6 +1722,7 @@ function cloneTranscriptAggregate(aggregate) {
     list: cloneTranscriptList(aggregate.list),
     usage: { ...aggregate.usage },
     usageById: new Map(aggregate.usageById),
+    pendingStops: new Map(aggregate.pendingStops),
     activity: cloneClaudeActivity(aggregate.activity),
     launches: aggregate.launches.map((launch) => ({ ...launch })),
     projection: cloneTranscriptProjection(aggregate.projection),
@@ -1673,9 +1746,9 @@ function addTranscriptEntry(aggregate, entry) {
   }
   foldTranscriptList(aggregate.list, entry);
   const msg = isClaudeConversationRecord(entry) ? entry.message : null;
-  const prompt = msg && foldClaudeActivity(aggregate.activity, entry, msg);
+  const prompt = msg && foldClaudeActivity(aggregate.activity, entry, msg, aggregate.projection);
   addTranscriptProjectionEntry(aggregate.projection, entry, msg, prompt);
-  aggregate.background = foldBackgroundWork(aggregate.background || [], entry);
+  aggregate.background = foldBackgroundWork(aggregate.background || [], entry, aggregate.pendingStops);
   if (entry.type === 'call-started') foldStartedCall(aggregate.activity, entry);
   if (!msg) return;
 
@@ -1713,11 +1786,19 @@ function addTranscriptEntry(aggregate, entry) {
     };
     // A cost-state already covers earlier blocks, even repeats of this message.
     const cost = aggregate.projection.cost;
-    const estimate = estimateCost(delta, msg.model || aggregate.projection.modelHistory.at(-1)?.model, 'claude');
-    if (estimate.usd) {
-      aggregate.projection._ownUsd += estimate.usd;
+    // Haiku 5.5 above 100K prompt tokens costs five times the registry's
+    // base rate across all fields, including one-hour writes. Reprice the
+    // whole request on a repeated block that crosses the threshold.
+    contribution.model = msg.model || previous?.model || aggregate.projection.modelHistory.at(-1)?.model;
+    const estimate = estimateCost(contribution, contribution.model, 'claude');
+    const long = estimate.rateMatch === 'haiku-5-5'
+      && contribution.input + contribution.cacheRead + contribution.cacheCreate > 100_000;
+    contribution.usd = (estimate.usd || 0) * (long ? 5 : 1);
+    const usd = contribution.usd - (previous?.usd || 0);
+    if (usd) {
+      aggregate.projection._ownUsd += usd;
       if (cost) {
-        cost.usd += estimate.usd;
+        cost.usd += usd;
         cost.rateMatch = cost.source === 'provider' || cost.rateMatch === estimate.rateMatch ? estimate.rateMatch : null;
         cost.source = 'mixed';
         cost.unknownModel ||= estimate.unknownModel;
@@ -1859,6 +1940,7 @@ function estimateTranscriptAggregateBytes(aggregate) {
     bytes += estimateJsonValueBytes(aggregate.displayProjection);
   }
   bytes += estimateJsonValueBytes(aggregate.background || []);
+  bytes += estimateJsonValueBytes(aggregate.pendingStops);
   if (aggregate.displayBackground && aggregate.displayBackground !== aggregate.background) {
     bytes += estimateJsonValueBytes(aggregate.displayBackground);
   }
@@ -2024,6 +2106,7 @@ function finishTranscriptAggregate(aggregate, target) {
         launches: aggregate.launches.slice(),
         projection: cloneTranscriptProjection(aggregate.projection),
         background: aggregate.background,
+        pendingStops: new Map(aggregate.pendingStops),
       };
       addTranscriptEntry(provisional, JSON.parse(trailing.toString('utf8')));
       aggregate.displayList = provisional.list;
@@ -2364,6 +2447,7 @@ function shutdownClaudeAdapter() {
   _orphanScanCache.filesByProjectDir.clear();
   _orphanScanCache.projectDirMtimes.clear();
   _orphanScanCache.subagentActivityBySessionDir.clear();
+  _crewDirectories.clear();
   _teamMembershipWarned.clear();
   _teamMembershipCache.signature = '';
   _teamMembershipCache.value = new Map();
@@ -2528,20 +2612,20 @@ function backgroundItems(sessionFilePath) {
  * `crewProgress` adds up the running workflows, or shows the one that ended
  * last for as long as its journal is recent.
  */
-function readCrew(sessionFilePath, { subagentsDir = null, activeThresholdMs = 0, now = Date.now(), processFloor = 0 } = {}) {
+function readCrew(sessionFilePath, { subagentsDir = null, activeThresholdMs = 0, now = Date.now(), processFloor = 0, hosted = false } = {}) {
   if (!sessionFilePath) return { backgroundPending: null, crewProgress: null };
   const runs = [];
   const counted = backgroundItems(sessionFilePath).filter((item) => {
     const ended = item.endedAt != null
-      || ((item.kind === 'agent' || item.kind === 'workflow') && item.at < processFloor);
+      || (item.kind !== 'teammate' && item.at < processFloor);
     if (item.runId) {
       if (item.endedAt != null && now - item.endedAt > activeThresholdMs) return false;
-      const run = readWorkflowRun(subagentsDir, item, { ended, hosted: processFloor > 0 }, activeThresholdMs, now);
+      const run = readWorkflowRun(subagentsDir, item, { ended, hosted: hosted && !ended }, activeThresholdMs, now);
       if (run?.progress) runs.push(run);
       return run?.working === true;
     }
     if (item.agentId) return !ended && crewMemberWorking(subagentsDir, item.agentId, activeThresholdMs, now);
-    return Number.isFinite(item.at) && now - item.at < BACKGROUND_SHELL_MAX_MS;
+    return !ended && Number.isFinite(item.at) && now - item.at < BACKGROUND_SHELL_MAX_MS;
   });
   runs.sort((a, b) => b.progress.at - a.progress.at);
   const working = runs.filter(run => run.working);
@@ -2609,7 +2693,7 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
   };
   const candidates = [];
   const candidateCounts = { intent: 0, plan: 0, thinking: 0, assistant: 0 };
-  const addCandidate = ({ text, kind, source, actionId = null, observedAt }) => {
+  const addCandidate = ({ text, kind, source, actionId = null, observedAt, redacted }) => {
     if (typeof text !== 'string' || !text.trim()) return;
 
     if (candidateCounts[kind] >= 8 || !Number.isFinite(observedAt)) return;
@@ -2622,6 +2706,7 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
       project,
     });
     if (!candidate) return;
+    if (redacted) candidate.redacted = true;
     candidates.push(candidate);
     candidateCounts[kind]++;
   };
@@ -2676,14 +2761,6 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
               const toolName = typeof block.name === 'string' && block.name.trim()
                 ? block.name.trim().toLowerCase()
                 : 'unknown';
-              addCandidate({
-                text: input.description,
-                kind: 'intent',
-                source: `claude.${toolName}.description`,
-                actionId: block.id,
-                observedAt,
-              });
-
               const activeForm = typeof input.activeForm === 'string' && input.activeForm.trim()
                 ? input.activeForm
                 : null;
@@ -2694,12 +2771,20 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
                 actionId: block.id,
                 observedAt,
               });
+              addCandidate({
+                text: input.description,
+                kind: 'intent',
+                source: `claude.${toolName}.description`,
+                actionId: block.id,
+                observedAt,
+              });
             }
           } else if (block.type === 'thinking') {
             addCandidate({
               text: block.thinking,
               kind: 'thinking',
               source: 'claude.thinking',
+              redacted: block.redacted,
               actionId: null,
               observedAt,
             });
@@ -2708,6 +2793,7 @@ function readClaudeTranscriptSummary(filePath, tailCount, project = null) {
               text: block.text,
               kind: 'assistant',
               source: 'claude.text',
+              redacted: block.redacted,
               actionId: null,
               observedAt,
             });
@@ -2729,17 +2815,19 @@ function getToolHistory(sessionFilePath, maxItems = 15) {
   const tools = [];
   try {
     const entries = tailEntries(sessionFilePath, 100);
+    const outcomes = transcriptList(sessionFilePath)?.outcomes || provisionalTranscript(sessionFilePath)?.list.outcomes;
 
     for (const entry of entries) {
-      const msg = entry.message;
+      const msg = entry?.message;
       if (!msg || msg.role !== 'assistant') continue;
       const content = msg.content;
       if (!Array.isArray(content)) continue;
 
       for (const block of content) {
         if (block.type !== 'tool_use') continue;
-        const detail = summarizeToolInput(block.input, { maxLength: 80, basenameFile: false }) || '';
-        tools.push({ tool: block.name || 'unknown', detail, ts: entry.timestamp || 0 });
+        const detail = summarizeToolInput(block.input, { maxLength: 81, basenameFile: false }) || '';
+        const outcome = outcomes?.get(block.id);
+        tools.push({ tool: block.name || 'unknown', ...toolHistoryDetail(detail), ts: entry.timestamp || 0, ...outcome });
       }
     }
   } catch { /* ignore */ }
@@ -2752,7 +2840,7 @@ function getRecentMessages(sessionFilePath, maxItems = 5) {
     const entries = tailEntries(sessionFilePath, 60);
 
     for (const entry of entries) {
-      const msg = entry.message;
+      const msg = entry?.message;
       if (!msg) continue;
       const content = msg.content;
       if (!Array.isArray(content)) continue;
@@ -2813,6 +2901,7 @@ function stripInternalProjectionFields(projection) {
     _taskItems,
     _taskSeq,
     _pendingTaskCreates,
+    _pendingTaskUpdates,
     _ownUsd,
     _costShort,
     ...publicFields
@@ -2865,7 +2954,9 @@ function readTranscriptProjection(sessionFilePath, projectPath, model, provider 
       compactionCount,
       reasoningEffort: ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? effort : null,
       contextWindowMax: contextWindowMaxForClaudeModel(model || latestTranscriptModel(aggregate), provider),
-      ...(projection.cost ? { estimatedCost: projection.cost.usd } : {}),
+      ...(projection.cost ? { estimatedCost: projection.cost.usd }
+        : provider === 'claude' && aggregate.displayUsage.availability === 'observed'
+          ? { estimatedCost: projection._ownUsd } : {}),
     };
   } catch {
     return { ...empty, contextWindowMax };
@@ -2884,21 +2975,45 @@ function cloneClaudeActivity(activity) {
   const clone = { ...activity };
   for (const key of ['main', 'whole']) {
     const turn = activity[key];
-    if (turn) clone[key] = { ...turn, pending: turn.pending.slice(), earlyResults: turn.earlyResults.slice() };
+    if (turn) clone[key] = { ...turn, pending: turn.pending.slice(), recentResults: turn.recentResults.slice() };
   }
   return clone;
 }
 
-function foldClaudeActivity(activity, entry, msg) {
+function foldClaudeActivity(activity, entry, msg, projection) {
+  // A custom slash command may start a real model turn. Only its local
+  // output proves otherwise, sometimes on a later transcript append.
+  const text = msg.role === 'user' && (Array.isArray(msg.content)
+    ? msg.content.find(block => block?.type === 'text')?.text : msg.content);
+  if (typeof text === 'string' && /^\s*<local-command-(?:stdout|stderr)>/i.test(text)) {
+    const saved = activity.beforeCommand;
+    if (saved && !entry.isSidechain) {
+      const previous = cloneClaudeActivity(saved.activity);
+      activity.main = previous.main;
+      activity.whole = previous.whole;
+      if (projection) projection.lastTurnDurationMs = saved.duration;
+      delete activity.beforeCommand;
+    }
+    return false;
+  }
+  if (typeof text === 'string' && /^\s*<local-command-caveat>/i.test(text)) return false;
+  if (!entry.isSidechain) delete activity.beforeCommand;
+  if (typeof text === 'string') {
+    if (/^\s*(?:<command-name>\s*)?\/(?:effort|model|compact)(?:\s|<\/command-name>|$)/i.test(text)) return false;
+    if (!entry.isSidechain && /^\s*<command-name>/i.test(text)) {
+      activity.beforeCommand = { activity: cloneClaudeActivity(activity), duration: projection?.lastTurnDurationMs };
+    }
+  }
+
   // Until a main-thread assistant appears, a subagent may still be the only
   // speaker. Its unmarked prompts and results belong to the whole-file turn.
   let prompt = false;
   if (!entry.isSidechain) {
-    activity.main ??= { pending: [], earlyResults: [] };
+    activity.main ??= { pending: [], recentResults: [] };
     prompt = foldClaudeTurn(activity.main, entry, msg);
   }
   if (!activity.main?.hasAssistant) {
-    activity.whole ??= { pending: [], earlyResults: [] };
+    activity.whole ??= { pending: [], recentResults: [] };
     foldClaudeTurn(activity.whole, entry, msg);
   } else if (activity.whole) {
     delete activity.whole;
@@ -2937,7 +3052,7 @@ function recordMcpLaunch(turn, fleet, ids) {
 }
 
 function turnClosed(turn) {
-  return turn?.stopReason === 'end_turn' || Boolean(turn?.apiError) || turn?.closedAt != null;
+  return ['end_turn', 'refusal', 'stop_sequence'].includes(turn?.stopReason) || Boolean(turn?.apiError) || turn?.closedAt != null;
 }
 
 // Two turns end without an `end_turn` message: an agent that answers through a
@@ -2945,7 +3060,7 @@ function turnClosed(turn) {
 function closeTurn(turn, at) {
   turn.closedAt = at ?? turn.lastMessageAt ?? 0;
   turn.pending = [];
-  turn.earlyResults = [];
+  turn.recentResults = [];
   turn.replDescription = null;
 }
 
@@ -2968,7 +3083,10 @@ function noteCalledTool(turn, name, input, project) {
 
 function pushPendingCall(turn, call) {
   turn.pending.push({ ...call, description: isClaudeWrapper(call.name) ? turn.replDescription : null });
-  if (turn.pending.length > PENDING_CALL_LIMIT) turn.pending.shift();
+  if (turn.pending.length > PENDING_CALL_LIMIT) {
+    const running = turn.pending.findIndex(item => !classifyPendingTool({ tool: item.name }).blocked);
+    turn.pending.splice(Math.max(0, running), 1);
+  }
 }
 
 // Interactive sessions can log a `call-started` row when a call begins and its
@@ -2977,12 +3095,13 @@ function foldStartedCall(activity, entry) {
   const turn = activity.main;
   if (!turn || entry.isSidechain || turnClosed(turn) || typeof entry.toolUseId !== 'string' || !entry.toolUseId) return;
   const id = entry.toolUseId.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
-  if (turn.pending.some(call => call.id === id) || turn.earlyResults.some(result => result.id === id)) return;
+  if (turn.pending.some(call => call.id === id) || turn.recentResults.some(result => result.id === id)) return;
   const name = typeof entry.name === 'string' ? entry.name.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES) : null;
   const at = toEpochMs(entry.timestamp);
   if (at != null) turn.lastMessageAt = Math.max(turn.lastMessageAt || 0, at);
   turn.hasAssistant = true;
   delete activity.whole;
+  delete activity.beforeCommand;
   noteCalledTool(turn, name, entry.input, entry.cwd);
   pushPendingCall(turn, { id, name, at, started: true, input: summarizeToolInput(entry.input) });
 }
@@ -3006,13 +3125,14 @@ function foldClaudeTurn(turn, entry, msg) {
       if (turnClosed(turn)) turn.finalText = turn.text;
       turn.text = null;
       turn.startedAt = at;
+      turn.messageId = null;
       turn.stopReason = null;
       turn.apiError = null;
       turn.closedAt = null;
       turn.interrupted = false;
       turn.replDescription = null;
       turn.pending = [];
-      turn.earlyResults = [];
+      turn.recentResults = [];
       return true;
     }
     for (const block of msg.content) {
@@ -3026,20 +3146,49 @@ function foldClaudeTurn(turn, entry, msg) {
         if (fleet) recordMcpLaunch(turn, fleet, resultJobIds(block, entry.toolUseResult));
         if (call.name === 'StructuredOutput' && answered) closeTurn(turn, at);
       }
-      if (!call || call.started) {
-        // A buffered result can be written before the corresponding call.
-        turn.earlyResults.push({ id, answered, at, jobIds: entry.isSidechain ? [] : resultJobIds(block, entry.toolUseResult) });
-        if (turn.earlyResults.length > PENDING_CALL_LIMIT) turn.earlyResults.shift();
-      }
+      // Remember completed ids too: a delayed copy of an already paired
+      // call is no more a new response than a result-before-use pair.
+      turn.recentResults.push(!call || call.started
+        ? { id, answered, at, jobIds: entry.isSidechain ? [] : resultJobIds(block, entry.toolUseResult) }
+        : { id });
+      if (turn.recentResults.length > PENDING_CALL_LIMIT) turn.recentResults.shift();
     }
     return false;
   }
   if (msg.role !== 'assistant') return false;
   turn.hasAssistant = true;
+  // Resolve buffered calls before treating a message id as a new response.
+  // An older row can arrive after a question that still needs an answer.
+  const fresh = [];
+  let delayed = false;
+  for (const block of Array.isArray(msg.content) ? msg.content : []) {
+    if (block?.type !== 'tool_use') continue;
+    const id = typeof block.id === 'string' && block.id.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
+    const result = id && turn.recentResults.find(item => item.id === id);
+    if (!result) {
+      fresh.push(block);
+      continue;
+    }
+    delayed = true;
+    const fleet = !entry.isSidechain && FLEET_LAUNCH.exec(block.name)?.[1];
+    if (fleet && result.jobIds) recordMcpLaunch(turn, fleet, result.jobIds);
+    if (block.name === 'StructuredOutput' && result.answered) closeTurn(turn, result.at);
+  }
+  if (delayed && !fresh.length) return false;
   turn.assistantAt = at;
   turn.closedAt = null;
   turn.interrupted = false;
-  turn.stopReason = msg.stop_reason === 'end_turn' || msg.stop_reason === 'rate_limited' ? msg.stop_reason : null;
+  // Claude emits sibling blocks under one message id. A subsequent model
+  // response proves the earlier calls returned, even if a result was too
+  // large to retain. Virtual REPL events are not a new model response.
+  if (!entry.isVirtual && typeof msg.id === 'string' && msg.id) {
+    if (turn.messageId && turn.messageId !== msg.id) {
+      turn.pending = turn.pending.filter(call => call.started);
+    }
+    turn.messageId = msg.id;
+  }
+  turn.stopReason = !entry.isVirtual && ['end_turn', 'rate_limited', 'refusal', 'stop_sequence'].includes(msg.stop_reason)
+    ? msg.stop_reason : null;
   turn.apiError = entry.isApiErrorMessage ? {
     kind: typeof entry.error === 'string' && entry.error ? entry.error.slice(0, 64) : 'api_error',
     status: Number.isFinite(entry.apiErrorStatus) ? entry.apiErrorStatus : null,
@@ -3054,21 +3203,11 @@ function foldClaudeTurn(turn, entry, msg) {
     turn.pending.length = 0;
     turn.replDescription = null;
   }
-  if (!Array.isArray(msg.content)) return false;
-  for (const block of msg.content) {
-    if (block?.type !== 'tool_use') continue;
+  for (const block of fresh) {
     const name = typeof block.name === 'string' ? block.name.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES) : null;
     noteCalledTool(turn, name, block.input, entry.cwd);
     if (typeof block.id !== 'string' || !block.id) continue;
     const id = block.id.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
-    const early = turn.earlyResults.findIndex(result => result.id === id);
-    if (early >= 0) {
-      const [result] = turn.earlyResults.splice(early, 1);
-      const fleet = !entry.isSidechain && FLEET_LAUNCH.exec(name)?.[1];
-      if (fleet) recordMcpLaunch(turn, fleet, result.jobIds);
-      if (name === 'StructuredOutput' && result.answered) closeTurn(turn, result.at);
-      continue;
-    }
     const known = turn.pending.findIndex(call => call.id === id);
     if (known < 0) pushPendingCall(turn, { id, name, at });
     // The tool row takes over from its `call-started` row.
@@ -3109,7 +3248,7 @@ function getTranscriptTurn(filePath) {
 }
 
 function getClaudeTurnState(sessionFilePath, permissionMode = null, now = Date.now(), turn = getTranscriptTurn(sessionFilePath)) {
-  const pending = turn?.pending[0];
+  const pending = turn?.pending.find(call => classifyPendingTool({ tool: call.name }).blocked) || turn?.pending[0];
   const apiError = pending ? null : turn?.apiError ?? null;
   return {
     ...deriveTurnState({
@@ -3163,7 +3302,7 @@ const CLAUDE_EXIT_CODE_PATTERN = /^(?:Error: )?Exit code (\d+)/m;
 const CLAUDE_REJECTED_RESULT_PATTERN = /^\s*(?:The user doesn't want to proceed with this tool use|\[Request interrupted by user)/;
 
 function claudeToolCompletion(entry, block) {
-  const tur = entry.toolUseResult;
+  const tur = block.toolUseResult;
   const parts = [];
   if (tur && typeof tur === 'object') {
     if (typeof tur.stdout === 'string') parts.push(tur.stdout);
@@ -3182,7 +3321,7 @@ function claudeToolCompletion(entry, block) {
   const exitMatch = CLAUDE_EXIT_CODE_PATTERN.exec(output);
   const completion = {
     output: output.length > 64 * 1024 ? output.slice(-64 * 1024) : output,
-    completedAt: entry.timestamp || null,
+    completedAt: entry.timestamp ?? entry.created_at ?? null,
   };
   if (interrupted) {
     completion.status = 'cancelled';
@@ -3215,32 +3354,38 @@ function claudeToolCompletion(entry, block) {
  *   agent launches (`isAsync`) only report that something started; interrupted
  *   or user-rejected calls never ran to an end. None of them is published.
  */
-function foldToolResult(list, entry, block, use, completion) {
-  const tur = entry.toolUseResult;
-  if (use.background || tur?.backgroundTaskId || tur?.isAsync || typeof block.is_error !== 'boolean') return;
-  if ((entry.isVirtual || use.virtual) && !block.is_error && !['Bash', 'PowerShell'].includes(use.name)) return;
-  const completedAt = toEpochMs(entry.timestamp);
-  if (!completedAt || completion.status === 'cancelled' || CLAUDE_REJECTED_RESULT_PATTERN.test(completion.output)) return;
-  const exitMatch = block.is_error ? CLAUDE_EXIT_CODE_PATTERN.exec(completion.output) : null;
+function foldToolResult(list, use, { id, isError, virtual, background, completion }) {
+  if (use.background || background || typeof isError !== 'boolean') return;
+  if ((virtual || use.virtual) && !isError && !['Bash', 'PowerShell'].includes(use.name)) return;
+  const completedAt = toEpochMs(completion.completedAt);
+  if (!completedAt || completion.status === 'cancelled' || completion.rejected) return;
+  const reportedExit = isError && completion.exitCodeSource === 'exit';
   const result = {
     line: use.line,
-    callId: block.tool_use_id,
+    callId: id,
     tool: use.name || 'unknown',
     detail: use.detail,
-    exitCode: exitMatch ? Number(exitMatch[1]) : (block.is_error ? 1 : 0),
-    exitCodeSource: exitMatch ? 'exit' : 'flag',
+    exitCode: reportedExit ? completion.exitCode : (isError ? 1 : 0),
+    exitCodeSource: reportedExit ? 'exit' : 'flag',
     durationMs: use.at ? Math.max(0, completedAt - use.at) : null,
     completedAt,
     source: 'transcript',
     location: use.location,
     noOutput: !completion.output.replace(CLAUDE_EXIT_CODE_PATTERN, '').trim(),
   };
+  // Detail history is chronological and longer than either result bucket.
+  list.outcomes.set(result.callId, {
+    ...(!isError || reportedExit ? { toolExitCode: result.exitCode } : {}),
+    exitCodeSource: result.exitCodeSource,
+    ...(result.durationMs != null ? { durationMs: result.durationMs } : {}),
+  });
+  trimCache(list.outcomes, 100);
   const bucket = result.exitCode ? list.failures : list.successes;
   // Newest first, with the later record first on equal timestamps.
   const index = bucket.findIndex(item => item.completedAt <= completedAt);
   bucket.splice(index < 0 ? bucket.length : index, 0, result);
   if (bucket.length > 10) bucket.pop();
-  list.uses.delete(block.tool_use_id);
+  list.uses.delete(id);
 }
 
 function getClaudeToolResults(filePath, sessionId) {
@@ -3260,14 +3405,14 @@ function getClaudeToolResults(filePath, sessionId) {
 function createTranscriptList() {
   return {
     line: 0, summaryTail: [], modelInTail: null, permissionMode: null, cwds: [],
-    edges: [], uses: new Map(), failures: [], successes: [], gitCalls: [], early: new Map(),
+    edges: [], uses: new Map(), outcomes: new Map(), failures: [], successes: [], gitCalls: [], early: new Map(),
   };
 }
 
 function cloneTranscriptList(list) {
   return {
     ...list, summaryTail: list.summaryTail.slice(), edges: list.edges.slice(), cwds: list.cwds.slice(),
-    uses: new Map(list.uses), failures: list.failures.slice(), successes: list.successes.slice(),
+    uses: new Map(list.uses), outcomes: new Map(list.outcomes), failures: list.failures.slice(), successes: list.successes.slice(),
     gitCalls: list.gitCalls.slice(), early: new Map(list.early),
   };
 }
@@ -3308,8 +3453,6 @@ function foldTranscriptList(list, raw) {
     if (list.cwds.at(-1)?.cwd === cwd) list.cwds.pop();
     list.cwds.push({ line, cwd });
   }
-  if (list.summaryTail.length === 30) list.summaryTail.shift();
-  list.summaryTail.push(null);
   if (!isClaudeConversationRecord(raw) || !raw.message) return;
   const entry = projectClaudeTailEntry(raw);
   const msg = entry.message;
@@ -3320,9 +3463,10 @@ function foldTranscriptList(list, raw) {
       list.modelLine = line;
     }
     const content = [];
-    list.summaryTail[list.summaryTail.length - 1] = {
+    if (list.summaryTail.length === 30) list.summaryTail.shift();
+    list.summaryTail.push({
       timestamp, isVirtual, isApiErrorMessage, message: { model: msg.model, role: 'assistant', content },
-    };
+    });
     if (!Array.isArray(msg.content)) return;
     for (const [index, block] of msg.content.entries()) {
       if (block.type === 'text' || block.type === 'thinking') content.push(block);
@@ -3330,7 +3474,8 @@ function foldTranscriptList(list, raw) {
       const { id, name, input } = block;
       content.push({
         type: 'tool_use', id, name, summary: summarizeToolInput(input),
-        input: input?.description ? { description: input.description } : null,
+        input: input?.description || input?.activeForm || input?.subject
+          ? { description: input.description, activeForm: input.activeForm, subject: input.subject } : null,
       });
       if (name === 'SendMessage') {
         const recipient = readSendMessageRecipient(input);
@@ -3343,10 +3488,12 @@ function foldTranscriptList(list, raw) {
           if (list.edges.length > SEND_MESSAGE_MAX_EDGES) list.edges.shift();
         }
       }
+      // A repeated tool row must not erase its already paired completion.
+      if (id && list.outcomes.has(id)) continue;
       if (id && !isClaudeWrapper(name)) {
         list.uses.delete(id);
         list.uses.set(id, {
-          line, name, at: toEpochMs(timestamp), virtual: isVirtual, background: input?.run_in_background === true,
+          line, name, at: toEpochMs(timestamp ?? entry.created_at), virtual: isVirtual, background: input?.run_in_background === true,
           detail: summarizeToolInput(input, { maxLength: 80, basenameFile: false }) || '',
           location: toolResultLocation({ cwd: entry.cwd, command: input?.command }),
         });
@@ -3363,6 +3510,8 @@ function foldTranscriptList(list, raw) {
           cwd: entry.cwd, branchHint: entry.gitBranch,
         });
       }
+      const early = list.early.get(id);
+      if (early && list.uses.has(id)) foldToolResult(list, list.uses.get(id), early);
       list.early.delete(id);
     }
   } else if (Array.isArray(msg?.content)) {
@@ -3371,13 +3520,17 @@ function foldTranscriptList(list, raw) {
       if (block.type !== 'tool_result' || !id) continue;
       const use = list.uses.get(id);
       const completion = claudeToolCompletion(entry, block);
-      if (use) foldToolResult(list, entry, block, use, completion);
+      const result = {
+        line, id, completion, isError: block.is_error, virtual: entry.isVirtual,
+        background: Boolean(block.toolUseResult?.backgroundTaskId || block.toolUseResult?.isAsync),
+      };
+      if (use) foldToolResult(list, use, result);
       if (msg.role !== 'user') continue;
       const index = use && !use.git ? -1 : list.gitCalls.findLastIndex(call => call.id === id);
       if (index >= 0) list.gitCalls[index] = { ...list.gitCalls[index], completion };
       else if (!use) {
         list.early.delete(id);
-        list.early.set(id, { line, completion });
+        list.early.set(id, result);
         trimCache(list.early, 8);
       }
     }
@@ -3602,10 +3755,50 @@ function listProjectSessionFiles(projPath) {
 // script as <sessionDir>/workflows/scripts/<workflowName>-<wfRunId>.js. The
 // human-facing workflow name is only recoverable from that script filename.
 
+// Directory changes invalidate the listing. Appends do not change directory
+// mtimes, so poll active files and periodically recheck quiet ones too.
+const _crewDirectories = new Map();
+
+function crewDirectory(dir) {
+  const stat = transcriptStat(dir);
+  if (!stat?.isDirectory()) return null;
+  const key = statCacheKey(dir, stat);
+  const cached = _crewDirectories.get(dir);
+  if (cached?.key === key) return cached;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const listing = {
+      key, names: new Set(entries.map(item => item.name)),
+      dirs: entries.filter(item => item.isDirectory()).map(item => item.name),
+      agents: entries.map(item => item.name).filter(name => name.startsWith('agent-') && name.endsWith('.jsonl')),
+      quiet: new Map(),
+    };
+    _crewDirectories.delete(dir);
+    _crewDirectories.set(dir, listing);
+    trimCache(_crewDirectories, SUBAGENT_ACTIVITY_CACHE_MAX);
+    return listing;
+  } catch (error) {
+    noteReadFailure(error, dir);
+    return null;
+  }
+}
+
+function crewTranscriptStat(listing, file, now, threshold) {
+  const quiet = listing.quiet.get(file);
+  if (quiet && now - quiet.checked < SUBAGENT_ACTIVITY_REFRESH_MS
+    && now - quiet.mtimeMs > threshold && !_scan?.stats.has(file)) return quiet;
+  const stat = transcriptStat(file);
+  if (stat && now - stat.mtimeMs > Math.max(threshold, BACKGROUND_SHELL_MAX_MS)) {
+    listing.quiet.set(file, { size: stat.size, mtimeMs: stat.mtimeMs, checked: now });
+  } else {
+    listing.quiet.delete(file);
+  }
+  return stat;
+}
+
 function readWorkflowName(sessionDir, wfRunId) {
   const scriptsDir = path.join(sessionDir, 'workflows', 'scripts');
-  let files;
-  try { files = fs.readdirSync(scriptsDir); } catch { return null; }
+  const files = crewDirectory(scriptsDir)?.names || [];
   const suffix = `-${wfRunId}.js`;
   for (const file of files) {
     if (file.endsWith(suffix)) return file.slice(0, -suffix.length);
@@ -3664,10 +3857,7 @@ function latestSubAgentActivity(sessionDir, activeThresholdMs, now = Date.now())
     return 0;
   }
   const scan = (dir) => {
-    let names;
-    try { names = fs.readdirSync(dir); } catch { return; }
-    for (const name of names) {
-      if (!name.startsWith('agent-') || !name.endsWith('.jsonl')) continue;
+    for (const name of crewDirectory(dir)?.agents || []) {
       try {
         const filePath = path.join(dir, name);
         const mtimeMs = transcriptStat(filePath)?.mtimeMs;
@@ -3680,11 +3870,7 @@ function latestSubAgentActivity(sessionDir, activeThresholdMs, now = Date.now())
   };
   scan(subagentsDir);
   const workflowsDir = path.join(subagentsDir, 'workflows');
-  let runDirs;
-  try { runDirs = fs.readdirSync(workflowsDir, { withFileTypes: true }); } catch { runDirs = []; }
-  for (const dir of runDirs) {
-    if (dir.isDirectory()) scan(path.join(workflowsDir, dir.name));
-  }
+  for (const dir of crewDirectory(workflowsDir)?.dirs || []) scan(path.join(workflowsDir, dir));
   cacheSubAgentActivity(sessionDir, { activePaths, scannedAt: now });
   return latest;
 }
@@ -3763,32 +3949,18 @@ async function readHelperUsd(filePath, size) {
   } finally {
     await file.close();
   }
-  return finishTranscriptAggregate(aggregate, { size }).displayProjection._ownUsd;
+  const view = finishTranscriptAggregate(aggregate, { size });
+  return view.displayUsage.availability === 'observed' ? view.displayProjection._ownUsd : null;
 }
 
 // Claude Code's own session total also counts its subagents, which the village
 // prices as rows of their own. A total below the lead's own spend plus that of
-// its subagents (`crewUsd`) missed some of it: partial.
-const _crewedSessions = new Set();
-
-function withCrewCost(projection, sessionFilePath, crewUsd) {
-  const { cost } = projection;
-  if (!cost || !hasSubagentTranscripts(sessionFilePath.replace(/\.jsonl$/, ''))) return projection;
-  const own = getTranscriptAggregate(sessionFilePath)?.displayProjection;
-  const short = own?._costShort || cost.usd < ((own?._ownUsd || 0) + crewUsd) * COST_TOLERANCE;
-  return { ...projection, cost: { ...cost, ...(short ? { availability: 'partial' } : { includesSubagents: true }) } };
-}
-
-function hasSubagentTranscripts(sessionDir) {
-  if (_crewedSessions.has(sessionDir)) return true;
-  let names;
-  try {
-    names = fs.readdirSync(path.join(sessionDir, 'subagents'));
-  } catch { return false; }
-  if (!names.some(name => name === 'workflows' || (name.startsWith('agent-') && name.endsWith('.jsonl')))) return false;
-  _crewedSessions.add(sessionDir);
-  trimCache(_crewedSessions, 1024);
-  return true;
+// its subagents missed some of it and is marked partial.
+function withCrewCost(lead, crew, own) {
+  if (!lead.cost || !crew) return lead.cost;
+  const short = crew.availability !== 'observed' || own?._costShort
+    || lead.cost.usd < ((own?._ownUsd || 0) + crew.usd) * COST_TOLERANCE;
+  return { ...lead.cost, ...(short ? { availability: 'partial' } : { includesSubagents: true }) };
 }
 
 // A main transcript's subagents live in `<session>/subagents/`.
@@ -3810,7 +3982,7 @@ function buildSubAgentSession({ filePath, agentId, decodedProject, parentSession
       ? { ...deriveTurnState({ turnEnded: true, turnEndedAt: lastActivity }), script: null } : {}),
     ...getTranscriptProjection(filePath, decodedProject, model, 'claude', { isSubagent: true }),
     // A nested crew lives in the same flat `subagents/` directory.
-    ...readCrew(filePath, { subagentsDir: path.dirname(filePath), activeThresholdMs }),
+    ...readCrew(filePath, { subagentsDir: path.dirname(filePath), activeThresholdMs, processFloor: ended ? Infinity : 0 }),
     sessionId,
     provider: 'claude',
     agentId,
@@ -4013,7 +4185,10 @@ class ClaudeAdapter {
     const unread = [];
     for (const { filePath, size, listed } of transcripts) {
       const folded = listed ? getTranscriptAggregate(filePath) : null;
-      const spend = folded ? { usd: folded.displayProjection._ownUsd, size: folded.size } : this.helperSpend.get(filePath);
+      const spend = folded ? {
+        usd: folded.displayUsage.availability === 'observed' ? folded.displayProjection._ownUsd : null,
+        size: folded.size,
+      } : this.helperSpend.get(filePath);
       if (spend) {
         this.helperSpend.delete(filePath);
         this.helperSpend.set(filePath, spend);
@@ -4022,13 +4197,13 @@ class ClaudeAdapter {
         crew.usd += spend.usd;
         crew.agents++;
       }
-      const stale = !listed && spend?.size !== size;
-      if (stale) unread.push({ filePath, size });
+      const stale = spend?.size !== size;
+      if (!listed && stale) unread.push({ filePath, size });
       if (stale || spend?.usd == null) crew.availability = 'partial';
     }
     trimCache(this.helperSpend, HELPER_CACHE_MAX);
     this.crewCosts.delete(sessionId);
-    this.crewCosts.set(sessionId, crew.agents ? crew : null);
+    this.crewCosts.set(sessionId, transcripts.length ? crew : null);
     trimCache(this.crewCosts, CREW_CACHE_MAX);
     if (unread.length && !this.readingHelpers
       && unread.reduce((sum, { size }) => sum + size, 0) <= CREW_READ_MAX_BYTES) void this.readHelpers(unread);
@@ -4204,12 +4379,13 @@ class ClaudeAdapter {
       mainSessions.push(sessionFromFiles({
         ...session,
         ...state,
-        ...withCrewCost(getTranscriptProjection(sessionFilePath, session.project, model), sessionFilePath, this.crewCosts.get(session.sessionId)?.usd || 0),
+        ...getTranscriptProjection(sessionFilePath, session.project, model),
         ...withT3Crew(readCrew(sessionFilePath, {
           subagentsDir: mainSubagentsDir(sessionFilePath),
           activeThresholdMs,
           now,
           processFloor: this.crewProcessFloor(session.sessionId, state.turnStartedAt),
+          hosted: Boolean(record?.status && record.startedAt && !record.endedAt),
         }), t3Delegates),
         name: naming.name,
         agentName: naming.name,
@@ -4253,8 +4429,16 @@ class ClaudeAdapter {
       activeSessionIdsByProject.get(encoded).add(orphan.sessionId);
     }
 
+    this.crewCosts.clear();
     const subAgents = this._getActiveSubAgents(activeThresholdMs, activeSessionIdsByProject, projectPathMap);
-    for (const lead of [...mainSessions, ...orphans]) lead.crewCost = this.crewCosts.get(lead.sessionId) || null;
+    for (const lead of [...mainSessions, ...orphans]) {
+      const crew = this.crewCosts.get(lead.sessionId);
+      lead.crewCost = crew?.agents ? crew : null;
+      if (lead.cost && crew) {
+        const file = sessionReadPaths.get(lead)?.[0];
+        lead.cost = withCrewCost(lead, crew, _scan.aggregates.get(file)?.displayProjection);
+      }
+    }
 
     const discovered = [...mainSessions, ...subAgents, ...orphans];
     const sessions = applyT3LineageToClaudeSessions(discovered);
@@ -4281,7 +4465,8 @@ class ClaudeAdapter {
         for (const sessionId of sessionIds) {
           if (listing && !listing.children.has(sessionId)) continue;
           const subagentsDir = path.join(projPath, sessionId, 'subagents');
-          if (!fs.existsSync(subagentsDir)) continue;
+          const flat = crewDirectory(subagentsDir);
+          if (!flat) continue;
           const sessionDir = path.join(projPath, sessionId);
           const parentSessionFile = path.join(projPath, `${sessionId}.jsonl`);
           const agentLaunches = getAgentLaunches(parentSessionFile);
@@ -4290,15 +4475,9 @@ class ClaudeAdapter {
           const decodedProject = resolveProjectPathFromMap(projectPathMap, encodedProject, parentSessionFile);
 
           // Ordinary Task sub-agents live directly under subagents/.
-          let agentFiles;
-          try {
-            agentFiles = fs.readdirSync(subagentsDir)
-              .filter(f => f.startsWith('agent-') && f.endsWith('.jsonl'));
-          } catch (error) { noteReadFailure(error, subagentsDir); agentFiles = []; }
-
-          for (const agentFile of agentFiles) {
+          for (const agentFile of flat.agents) {
             const filePath = path.join(subagentsDir, agentFile);
-            const stat = transcriptStat(filePath);
+            const stat = crewTranscriptStat(flat, filePath, now, activeThresholdMs);
             if (!stat) continue;
 
             const listed = now - stat.mtimeMs <= activeThresholdMs;
@@ -4307,12 +4486,12 @@ class ClaudeAdapter {
 
             const agentId = agentFile.replace('agent-', '').replace('.jsonl', '');
             // Claude writes the launch's own identity beside the transcript.
-            const meta = readSubAgentMeta(filePath);
+            const meta = flat.names.has(`agent-${agentId}.meta.json`) ? readSubAgentMeta(filePath) : null;
             // PV-15 — a nested child names its launching agent, whose
             // transcript sits in this same flat directory.
             const parentAgentId = meta?.parentAgentId
               && path.basename(meta.parentAgentId) === meta.parentAgentId
-              && fs.existsSync(path.join(subagentsDir, `agent-${meta.parentAgentId}.jsonl`))
+              && flat.names.has(`agent-${meta.parentAgentId}.jsonl`)
               ? meta.parentAgentId
               : null;
             let launch = null;
@@ -4329,6 +4508,9 @@ class ClaudeAdapter {
               launch = hash ? agentLaunches.find(item => item.promptHash === hash) || null : null;
             }
 
+            // A child's name can sort before its parent's. Read the actual
+            // launcher before asking whether its child has already ended.
+            if (parentAgentId) this.noteCrew(`subagent-${parentAgentId}`, path.join(subagentsDir, `agent-${parentAgentId}.jsonl`));
             if (backgroundItems(filePath).length) this.noteCrew(`subagent-${agentId}`, filePath);
             const lineage = {
               agentId,
@@ -4352,26 +4534,15 @@ class ClaudeAdapter {
 
           // Workflow sub-agents live one level deeper, grouped per run id.
           const workflowsDir = path.join(subagentsDir, 'workflows');
-          let runDirs;
-          try {
-            runDirs = fs.readdirSync(workflowsDir, { withFileTypes: true })
-              .filter(d => d.isDirectory());
-          } catch (error) { noteReadFailure(error, workflowsDir); runDirs = []; }
-
-          for (const runDir of runDirs) {
-            const workflowId = runDir.name;
+          for (const workflowId of crewDirectory(workflowsDir)?.dirs || []) {
             const runPath = path.join(workflowsDir, workflowId);
-            let runFiles;
-            try {
-              runFiles = fs.readdirSync(runPath)
-                .filter(f => f.startsWith('agent-') && f.endsWith('.jsonl'));
-            } catch (error) { noteReadFailure(error, runPath); continue; }
-            if (!runFiles.length) continue;
+            const run = crewDirectory(runPath);
+            if (!run?.agents.length) continue;
             const workflowName = readWorkflowName(sessionDir, workflowId);
 
-            for (const agentFile of runFiles) {
+            for (const agentFile of run.agents) {
               const filePath = path.join(runPath, agentFile);
-              const stat = transcriptStat(filePath);
+              const stat = crewTranscriptStat(run, filePath, now, activeThresholdMs);
               if (!stat) continue;
 
               const listed = now - stat.mtimeMs <= activeThresholdMs;
@@ -4379,7 +4550,7 @@ class ClaudeAdapter {
               if (!listed) continue;
 
               const agentId = agentFile.replace('agent-', '').replace('.jsonl', '');
-              const meta = readSubAgentMeta(filePath);
+              const meta = run.names.has(`agent-${agentId}.meta.json`) ? readSubAgentMeta(filePath) : null;
               const lineage = {
                 agentId, workflowId, parentSessionId: sessionId, rootSessionId: sessionId, lastActivity: stat.mtimeMs,
               };
@@ -4475,12 +4646,13 @@ class ClaudeAdapter {
             && !(record && keepsThreadOpen(record, state))) continue;
           results.push(sessionFromFiles({
             ...state,
-            ...withCrewCost(getTranscriptProjection(filePath, project, model), filePath, this.crewCosts.get(sessionId)?.usd || 0),
+            ...getTranscriptProjection(filePath, project, model),
             ...withT3Crew(readCrew(filePath, {
               subagentsDir: mainSubagentsDir(filePath),
               activeThresholdMs,
               now,
               processFloor: this.crewProcessFloor(sessionId, state.turnStartedAt),
+              hosted: Boolean(record?.status && record.startedAt && !record.endedAt),
             }), t3Delegates),
             sessionId,
             provider: 'claude',
@@ -4580,8 +4752,6 @@ class ClaudeAdapter {
     for (const session of sessions) {
       if (!session?.project || !session.sessionId) continue;
       const projectDir = path.join(projectsDir, claudeProjectDirName(session.project));
-      const parentSessionId = session.parentSessionId || session.sessionId;
-      const parentDir = path.join(projectDir, parentSessionId);
       const dirtyTarget = {
         kind: 'transcript',
         sessionId: session.sessionId,
@@ -4601,6 +4771,7 @@ class ClaudeAdapter {
         && session.subagentKind !== 'delegate'
         && Boolean(session.agentId);
       if (isNativeSubagent) {
+        const parentDir = path.join(projectDir, session.rootSessionId || session.parentSessionId || session.sessionId);
         const agentFile = `agent-${session.agentId}.jsonl`;
         sourcePath = session.workflowId
           ? path.join(parentDir, 'subagents', 'workflows', session.workflowId, agentFile)
@@ -4618,7 +4789,7 @@ class ClaudeAdapter {
         sourcePath = path.join(projectDir, `${session.sessionId}.jsonl`);
         paths.push({
           type: 'directory',
-          path: parentDir,
+          path: path.join(projectDir, session.sessionId),
           scope: 'active',
           probe: true,
           activity: session.lastActivity,
@@ -4679,7 +4850,11 @@ class ClaudeAdapter {
 
   invalidateCachesForDirty(dirty = {}) {
     if (_adapterShutdown) return;
-    if (dirty.path) deleteSessionEntryRecord(dirty.path);
+    if (dirty.path) {
+      deleteSessionEntryRecord(dirty.path);
+      _crewDirectories.get(path.dirname(dirty.path))?.quiet.delete(dirty.path);
+      _crewDirectories.delete(dirty.path);
+    }
     if (dirty.kind === 'transcript') return;
     if (dirty.kind === 'teams') {
       _teamMembershipCache.signature = '';
@@ -4707,6 +4882,7 @@ class ClaudeAdapter {
         _orphanScanCache.projectDirMtimes.delete(projectDir);
       }
       pruneSubAgentActivityCache();
+      _crewDirectories.clear();
     }
   }
 
@@ -4719,6 +4895,7 @@ class ClaudeAdapter {
     _orphanScanCache.filesByProjectDir.clear();
     _orphanScanCache.projectDirMtimes.clear();
     _orphanScanCache.subagentActivityBySessionDir.clear();
+    _crewDirectories.clear();
     _teamMembershipCache.signature = '';
     _teamMembershipCache.value = new Map();
     _teamsCache.signature = '';

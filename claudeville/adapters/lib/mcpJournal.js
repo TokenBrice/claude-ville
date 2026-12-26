@@ -23,7 +23,8 @@ function cursorAt(file, stat) {
   const bytes = readStateRange(file, stat, start, stat.size - start);
   if (!bytes) return null;
   const end = bytes.lastIndexOf(10) + 1;
-  return { dev: stat.dev, ino: stat.ino, size: start + end, guard: tailGuard(bytes.subarray(0, end)) };
+  return { dev: stat.dev, ino: stat.ino, size: start + end, guard: tailGuard(bytes.subarray(0, end)),
+    skipping: start > 0 && !end };
 }
 
 // Rotation, truncation, or a rewritten prefix invalidates the byte offset.
@@ -45,14 +46,18 @@ function consumeAppends(file, stat, cursor) {
     if (!bytes) return null;
   }
 
-  const end = bytes.subarray(guard.length).lastIndexOf(10) + 1 + guard.length;
+  // A single row can exceed the entire window. Advance through it one
+  // window per poll, ignoring fragments until the next record boundary.
+  const first = !reset && cursor.skipping ? bytes.indexOf(10, guard.length) + 1 : guard.length;
+  let end = bytes.lastIndexOf(10) + 1;
+  const skipping = end <= guard.length && (limit < stat.size || (!reset && cursor.skipping));
+  if (skipping) end = bytes.length;
+  else end = Math.max(end, guard.length);
   return {
     reset,
-    text: bytes.toString('utf8', guard.length, end),
-    cursor: { dev: stat.dev, ino: stat.ino, size: offset + end, guard: tailGuard(bytes.subarray(0, end)) },
-    // A partial line at EOF can wait for a change. A burst spanning several
-    // windows must be consumed even when the file has stopped changing.
-    behind: end > guard.length && limit < stat.size,
+    text: skipping ? '' : bytes.toString('utf8', first, end),
+    cursor: { dev: stat.dev, ino: stat.ino, size: offset + end, guard: tailGuard(bytes.subarray(0, end)), skipping },
+    behind: limit < stat.size,
   };
 }
 
