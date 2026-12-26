@@ -300,8 +300,8 @@ function sessionForId(sessions, sessionId = SESSION_ID) {
 const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 function assertSnapshot(message, label) {
-  const expectedType = label === 'baseline' ? 'update' : 'init';
-  assert.equal(message.type, expectedType, `${label} must be a full snapshot`);
+  assert.equal(message.type, 'init', `${label} must be a full snapshot`);
+  assert.equal(Object.hasOwn(message, 'patch'), false);
   assert.ok(Number.isInteger(message.seq) && message.seq > 0, `${label} must have a positive sequence`);
   assert.ok(Array.isArray(message.sessions), `${label}.sessions must be an array`);
   assert.ok(Array.isArray(message.teams), `${label}.teams must be an array`);
@@ -428,28 +428,25 @@ async function run(context) {
 
   const initial = await context.websocket.waitForMessage(message => message?.type === 'init');
   assertSnapshot(initial, 'initial');
-
-  const baseline = await context.websocket.waitForMessage(
-    message => message?.type === 'update'
-      && Array.isArray(message.sessions)
-      && !('patch' in message),
-  );
-  assertSnapshot(baseline, 'baseline');
-  assert.ok(baseline.seq > initial.seq, 'Full update must advance the initial sequence');
-  assert.deepEqual(baseline.server, initial.server, 'One boot keeps one server identity');
+  assert.equal(initial.scanning, false, 'The completed initial scan must be current');
+  assert.equal(initial.staleAt, null);
 
   context.legacyWebsocket = new WsTestClient(server.port, FRAME_TIMEOUT_MS);
   await context.legacyWebsocket.connect({ type: 'hello', deltas: true });
   const legacyInitial = await context.legacyWebsocket.waitForMessage(message => message?.type === 'init');
-  assert.equal(legacyInitial.seq, baseline.seq);
+  assert.equal(legacyInitial.seq, initial.seq);
+  assert.deepEqual(legacyInitial.server, initial.server, 'One boot keeps one server identity');
 
   appendDeltaFixture(fixture);
-  const delta = await context.websocket.waitForMessage(message => message?.type === 'update-delta');
+  const delta = await context.websocket.waitForMessage(
+    message => ['init', 'update', 'update-delta'].includes(message?.type),
+  );
+  assert.equal(delta.type, 'update-delta', 'The first change must patch init without a second full frame');
   assert.equal(delta.deltaVersion, 2, 'Delta must negotiate the keyed v2 protocol');
-  assert.equal(delta.baseSeq, baseline.seq, 'Delta must use the full snapshot sequence as its base');
-  assert.equal(delta.seq, baseline.seq + 1, 'Delta sequence must advance by one');
+  assert.equal(delta.baseSeq, initial.seq, 'Delta must use the initial sequence as its base');
+  assert.equal(delta.seq, initial.seq + 1, 'Delta sequence must advance by one');
   assert.equal(Object.hasOwn(delta, 'server'), false, 'Deltas leave the server identity to full frames');
-  const reconstructed = reconstructState(applyJsonPatch(keyedState(baseline), delta.patch));
+  const reconstructed = reconstructState(applyJsonPatch(keyedState(initial), delta.patch));
   const changedSession = sessionForId(reconstructed.sessions);
   assert.equal(changedSession.lastMessage, DELTA_MESSAGE);
   assert.equal(changedSession.lastTool, 'Write');
