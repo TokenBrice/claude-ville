@@ -510,3 +510,27 @@ test('selecting a villager pauses the strip follow for one idle window', () => {
     assert.equal(director.getPromenadeState().active, true);
     director.dispose();
 });
+
+test('every selection starts a full 45-second strip pause even when Auto was already idle', t => {
+    const camera = new Camera(canvasOf(1440, 222, 1));
+    const director = new CameraDirector(camera, { stripProfile: true });
+    t.after(() => director.dispose());
+    const subject = makeSprite('selected');
+    const tick = now => director.update({ now, agentSprites: [subject], snapshot: { workCohorts: [] } });
+    director.setAmbient(true);
+    camera._lastUserInputAt = 60_000;
+    camera.followAgent(subject);
+    tick(100_000);
+    tick(144_999);
+    assert.equal(director.getPromenadeState().paused, true);
+    camera.followAgent(subject);
+    tick(145_000);
+    camera._snapZoom = { elapsed: 100 };
+    tick(145_100);
+    camera._snapZoom = null;
+    tick(189_999);
+    assert.equal(director.getPromenadeState().paused, true);
+    tick(190_000);
+    assert.equal(director.getPromenadeState().active, true);
+    assert.equal(camera.followTarget, null);
+});

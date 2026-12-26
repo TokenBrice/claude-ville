@@ -399,3 +399,51 @@ test('a crowd beyond the ring never spills back into occupied work slots', () =>
         if (place.line) assert.ok(!occupied.has(keyOf(place)), place.slotId);
     }
 });
+
+test('Command and Watchtower overflow stay clear of every landmark even before its visitors arrive', () => {
+    const { allocator, visit } = town();
+    const authored = new Set([
+        ...BUILDING_DEFS.flatMap(def => def.visitTiles), ...Object.values(APPROACH_FILES).flat(),
+        ...Object.values(VISIT_OVERFLOW_TILES).flat(), ...Object.values(COURTYARD_STANDS).flat(),
+    ].map(keyOf));
+    const agentSprites = Array.from({ length: 45 }, (_, i) => ({
+        agent: { id: 'petitioner-' + i, status: AgentStatus.WAITING_ON_USER, awaitingSince: 1000 + i },
+    }));
+    allocator.updateContext({ agentSprites });
+    const spill = new Set();
+    const check = place => {
+        const key = keyOf(place);
+        assert.ok(!authored.has(key), place.slotId + ' overlaps ' + key);
+        assert.ok(!spill.has(key), 'duplicate spill at ' + key);
+        spill.add(key);
+    };
+    for (const { agent } of agentSprites) check(allocator.allocate({ agent, building: { commandQueue: true } }));
+    for (let i = 0; i < 45; i++) {
+        const place = visit('tower-' + i, 'watchtower');
+        if (place.slotId.includes(':spill:')) check(place);
+    }
+    assert.ok(spill.size > agentSprites.length);
+    for (const type of ['archive', 'tavern']) {
+        for (let i = 0; i < 15; i++) assert.ok(!spill.has(keyOf(visit(type + i, type))));
+    }
+});
+
+test('a live reservation overrides an earlier plan for a Command overflow rank', () => {
+    const { allocator } = town();
+    const agentSprites = Array.from({ length: 30 }, (_, i) => ({
+        agent: { id: 'waiting-' + i, status: AgentStatus.WAITING_ON_USER, awaitingSince: 1000 + i },
+    }));
+    allocator.updateContext({ agentSprites });
+    const ask = i => allocator.allocate({ agent: agentSprites[i].agent, building: { commandQueue: true } });
+    const last = ask(29);
+    const planned = allocator._queueRanking.overflow[24 - COMMAND_QUEUE.slots.length];
+    const held = allocator.allocate({
+        agent: { id: 'rain', status: AgentStatus.IDLE }, role: 'shelter',
+        building: { type: 'gate', visitTiles: [planned] },
+    });
+    assert.equal(keyOf(held), keyOf(planned));
+    const replacement = ask(24);
+    assert.notEqual(keyOf(replacement), keyOf(held));
+    assert.equal(keyOf(ask(24)), keyOf(replacement));
+    assert.equal(keyOf(ask(29)), keyOf(last));
+});

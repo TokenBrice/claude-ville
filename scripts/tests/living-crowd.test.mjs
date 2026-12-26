@@ -536,3 +536,34 @@ test('an idle or YOUR MOVE villager lacking a seat holds position and snow repla
         assert.equal(sprite._footfallPresetForSurface(), 'grassMote');
     }
 });
+
+test('a refused shelter returns to rest and retries after a cooldown in the same storm', t => {
+    let now = NOW;
+    t.mock.method(Date, 'now', () => now);
+    let tries = 0;
+    const sprite = new AgentSprite({ id: 'rain', status: AgentStatus.IDLE }, {
+        deferInitialTarget: true,
+        allocateVisitTile({ role, building }) {
+            if (role !== 'shelter' || ++tries === 1) return null;
+            return building.visitTiles[0];
+        },
+    });
+    sprite._weather = { type: 'storm', temperatureC: 18 };
+    sprite._weatherFrozen = () => false;
+    sprite.motionScale = 1;
+    const advance = () => {
+        sprite._advanceCrowdRoutine(now);
+        sprite._syncRestPlace(now);
+    };
+    advance();
+    assert.equal(tries, 1);
+    assert.equal(sprite._crowd.phase, 'sit');
+    assert.equal(sprite.visitRole, 'rest');
+    now += 500;
+    advance();
+    assert.equal(tries, 1);
+    now += 2_000;
+    advance();
+    assert.equal(tries, 2);
+    assert.equal(sprite.visitRole, 'shelter');
+});

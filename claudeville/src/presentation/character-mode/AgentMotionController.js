@@ -1005,6 +1005,7 @@ export const AgentMotionController = {
         crowd.legStartedAt = 0;
         crowd.arrivedAt = null;
         crowd.intentSeenAt = 0;
+        crowd.shelterRetryAt = 0;
     },
 
     _beginCrowdLeg(place, phase, now) {
@@ -1032,6 +1033,7 @@ export const AgentMotionController = {
             })
             : null;
         if (shelter && this.motionScale > 0) {
+            if (now < crowd.shelterRetryAt) return;
             const targetKey = `${shelter.building}:${shelter.target?.tileX},${shelter.target?.tileY}`;
             if (crowd.phase !== 'shelter') {
                 // Only covered positions are eligible, never the building's
@@ -1048,6 +1050,7 @@ export const AgentMotionController = {
             }
             return;
         }
+        crowd.shelterRetryAt = 0;
         if (crowd.phase === 'shelter') {
             crowd.phase = 'sit';
             crowd.place = null;
@@ -1256,7 +1259,12 @@ export const AgentMotionController = {
         const quayStop = role === 'winddown' && crowd.phase === 'winddown-stop';
         crowd.place = null;
         crowd.arrivedAt = null;
-        if (role === 'stroll') {
+        if (role === 'shelter') {
+            crowd.phase = 'sit';
+            crowd.shelterKey = null;
+            crowd.sitSince = null;
+            crowd.shelterRetryAt = now + PLACE_RETRY_MS;
+        } else if (role === 'stroll') {
             crowd.phase = 'sit';
             crowd.sitSince = now;
             crowd.until = now + strollRetryMs(this.agent.id, crowd.cycle);

@@ -921,7 +921,9 @@ export class AgentManager {
             status,
             statusInputs: {
                 status: session.status,
-                apiError: Boolean(session.apiError),
+                apiError: Number.isInteger(session.apiError?.status)
+                    ? { status: session.apiError.status }
+                    : Boolean(session.apiError),
                 openQuestion: Boolean(session.openQuestion),
                 rateLimit: session.rateLimit?.enforced === true ? { enforced: true } : null,
             },

@@ -56,7 +56,7 @@ import { SkyRenderer } from './SkyRenderer.js';
 import { AtmosphereState, sourceEnergyFor } from './AtmosphereState.js';
 import { WeatherRenderer } from './WeatherRenderer.js';
 import { WildlifeRenderer } from './WildlifeRenderer.js';
-import { FoliageRenderer, treeSpriteKey } from './FoliageRenderer.js';
+import { canopyPlan, FoliageRenderer, treeSpriteKey } from './FoliageRenderer.js';
 import { PropWinter, WINTER_PROPS } from './PropWinter.js';
 import { SeasonalAmbience, phenologyForAtmosphere, seasonTokenForAtmosphere } from './SeasonalAmbience.js';
 import { ambientEventsForHost, ambientDebugSnapshot } from './AmbientEvents.js';
@@ -4094,22 +4094,24 @@ export class IsometricRenderer {
         const spriteByRecipient = new Map();
         const scopedAlias = (team, alias) => `${team || ''}\0${alias}`;
         const recipientFor = (sender, alias) => this.agentSprites.get(alias)
+            || spriteByRecipient.get(alias)
             || spriteByRecipient.get(scopedAlias(sender.agent.teamName, alias));
 
         for (const sprite of this.agentSprites.values()) {
             if (this._isGateTransit(sprite) || sprite._archiveAnim || sprite.agent?.isDeparted) continue;
             const agent = sprite.agent;
             if (!agent) continue;
-            const aliases = [
-                agent.name,
-                agent.agentName,
+            // A lead can address a teamless child by id or spawn path.
+            // Only human-readable names belong to the team's namespace.
+            const keys = [
+                agent.name && scopedAlias(agent.teamName, agent.name),
+                agent.agentName && scopedAlias(agent.teamName, agent.agentName),
                 agent.agentId,
                 agent.id,
                 agentPathAlias(agent),
-            ].filter(Boolean);
-
-            for (const alias of aliases) {
-                const key = scopedAlias(agent.teamName, alias);
+            ];
+            for (const key of keys) {
+                if (!key) continue;
                 if (!spriteByRecipient.has(key)) spriteByRecipient.set(key, sprite);
                 else if (spriteByRecipient.get(key) !== sprite) spriteByRecipient.set(key, null);
             }
@@ -4144,7 +4146,7 @@ export class IsometricRenderer {
 
                 if (sprite.chatPartner) continue;
 
-                const recipient = extractRecipientName(agent.currentToolInput);
+                const recipient = extractRecipientName(rawInput);
                 if (!recipient) continue;
                 const target = recipientFor(sprite, recipient);
                 const claimant = target ? claims.get(target) : null;
@@ -4443,7 +4445,7 @@ export class IsometricRenderer {
         this.selectedAgent = null;
         this._forwardTaskboardCandidates();
         this.camera.stopFollow();
-        if (this._inspectionPose && this.camera._lastUserInputAt === this._inspectionPose.inputAt) this.camera.restorePose(this._inspectionPose);
+        if (this._inspectionPose && this.camera._panZoomEpoch === this._inspectionPose.panZoomEpoch) this.camera.restorePose(this._inspectionPose);
         this._inspectionPose = null;
     }
 
@@ -5326,8 +5328,13 @@ export class IsometricRenderer {
         if (!camera) return out;
         const vp = this._screenViewport();
         const zoom = camera.zoom || 1;
+        // Spring petals come from flowering crowns. Autumn leaves can
+        // still fall from any deciduous tree that has not shed its canopy.
+        const petals = this.foliageRenderer?.season === 'spring';
         for (const tree of this.treePropSprites || []) {
-            const key = treeSpriteKey(tree.tree || tree);
+            const crown = tree.tree || tree;
+            if (petals && !canopyPlan(crown.species, Number(crown.variant), 'spring')?.blossom) continue;
+            const key = treeSpriteKey(crown);
             if (key.startsWith('pine.') || key === 'ash.world' || this.foliageRenderer?._shedOf?.(key) >= 1) continue;
             const wx = (tree.tileX - tree.tileY) * TILE_WIDTH / 2;
             const wy = (tree.tileX + tree.tileY) * TILE_HEIGHT / 2;
@@ -5337,7 +5344,7 @@ export class IsometricRenderer {
             // 51-px oak, the crown of a tall woodland tree, plan 5.5); `lift`
             // is that height in world px, down to the tree's ground line.
             const lift = Math.round(-(tree.bounds?.top ?? -50) * 0.6);
-            out.push({ x: p.x, y: p.y - lift * zoom, lift, species: tree.tree?.species });
+            out.push({ x: p.x, y: p.y - lift * zoom, lift, species: crown.species });
             if (out.length >= 48) break;
         }
         return out;

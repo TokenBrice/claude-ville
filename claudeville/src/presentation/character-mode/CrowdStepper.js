@@ -592,7 +592,11 @@ export const crowdStepper = {
         if (!sprite || !this.arrivalDeparture) return false;
         const parentSprite = this._parentSpriteFor(agent);
         const now = performance.now();
-        if (parentSprite && !parentSprite.isArrivalPending?.() && !this.arrivalDeparture.isArrivalPending?.(parentSprite.agent?.id)) {
+        if (agent.parentSessionId) {
+            // The child already has a Portal entry. Only a live, visible
+            // parent can replace that entry with a dispatch.
+            if (!parentSprite || parentSprite.leaving || parentSprite._archiveAnim || parentSprite.agent?.isDeparted
+                || parentSprite.isArrivalPending?.() || this.arrivalDeparture.isArrivalPending?.(agent.parentSessionId)) return false;
             // 6.3 — the dispatch comet flies 2–3 tiles from the parent to a
             // free visit tile, so the arc reads and the bodies never stack.
             // Reduced motion lands the child on the same tile without a comet.

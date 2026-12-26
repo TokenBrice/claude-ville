@@ -96,6 +96,7 @@ function clickHarness(t) {
     const sprite = id => [id, { agent: { id } }];
     const selected = [];
     Object.assign(renderer, {
+        canvas,
         agentSprites: new Map([sprite('ada'), sprite('bo')]),
         gateTransits: new Map(),
         camera: { capturePose() {}, followAgent() {}, stopFollow() {}, screenToWorld: (x, y) => ({ x, y }) },
@@ -279,4 +280,70 @@ test('body Tab leaves the keyboard focus order alone', t => {
         canvas: {}, _cycleAgentSelection: () => assert.fail('Tab trapped'),
     });
     renderer._handleCameraKeyboardCommand({ code: 'Tab' }, document.body);
+});
+
+test('clicks reset user idle time but only a manual camera move cancels inspection return', t => {
+    const { renderer } = clickHarness(t);
+    const { camera, press, release } = cameraHarness();
+    renderer.camera = camera;
+    const now = 50_000;
+    t.mock.method(performance, 'now', () => now);
+    const restore = t.mock.method(camera, 'restorePose', () => true);
+    renderer.selectAgentById('ada');
+    press(30, 30);
+    release();
+    assert.equal(camera.getUserIdleMs(now), 0);
+    renderer.selectAgentById(null);
+    assert.equal(restore.mock.callCount(), 1);
+    renderer.selectAgentById('bo');
+    camera.setPanKey('ArrowLeft', true);
+    camera.setPanKey('ArrowLeft', false);
+    renderer.selectAgentById(null);
+    assert.equal(restore.mock.callCount(), 1, 'a pan in the same clock tick still cancels return');
+});
+
+test('interrupting a follow zoom with arrow keys or drag settles on the zoom ladder', () => {
+    for (const gesture of ['arrow', 'drag']) {
+        const { camera, press, drag, release } = cameraHarness();
+        camera._presented = true;
+        camera.zoomSteps = [1, 2, 3];
+        camera.zoom = 1;
+        camera.tierZoom = () => 2;
+        camera.followAgent({ x: 100, y: 120 });
+        camera.update(80);
+        assert.ok(camera.zoom > 1 && camera.zoom < 2);
+        const resting = camera.resolveRestingZoom(camera.zoom);
+        if (gesture === 'arrow') {
+            camera.setPanKey('ArrowLeft', true);
+            camera.setPanKey('ArrowLeft', false);
+        } else {
+            press(20, 30);
+            drag(80, 30);
+            release();
+        }
+        camera.update(500);
+        assert.equal(camera.followTarget, null);
+        assert.equal(camera._snapZoom, null);
+        assert.equal(camera.zoom, resting, gesture);
+    }
+});
+
+test('the focusable World canvas lets Tab and Shift+Tab out at either end of the agent list', t => {
+    const { renderer, selected } = clickHarness(t);
+    const original = globalThis.document;
+    t.after(() => { globalThis.document = original; });
+    globalThis.document = { body: {}, documentElement: {}, activeElement: renderer.canvas };
+    assert.equal(renderer.canvas.tabIndex, 0);
+    const tab = shiftKey => {
+        let prevented = false;
+        renderer._worldModeActive = true;
+        renderer._handleWorldKeyboardCommand({ code: 'Tab', shiftKey, preventDefault() { prevented = true; } });
+        return prevented;
+    };
+    assert.equal(tab(false), true);
+    assert.equal(tab(false), true);
+    assert.equal(tab(false), false);
+    assert.equal(tab(true), true);
+    assert.equal(tab(true), false);
+    assert.deepEqual(selected, ['ada', 'bo', 'ada']);
 });

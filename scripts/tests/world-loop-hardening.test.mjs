@@ -10,7 +10,12 @@ import { IsometricRenderer } from '../../claudeville/src/presentation/character-
 import { MarkGovernor, resetFramePressureState, sampleFramePressure, setActiveMarkGovernor } from '../../claudeville/src/presentation/character-mode/MarkGovernor.js';
 import { VillageDirector } from '../../claudeville/src/presentation/character-mode/VillageDirector.js';
 import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
-import { releaseWorldFrameCaches } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
+import { drawCanvasAerialHaze } from '../../claudeville/src/presentation/character-mode/BackdropGrade.js';
+import { evaluateGrade } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
+import { lampSilhouetteRecords } from '../../claudeville/src/presentation/character-mode/LampSilhouette.js';
+import { drawVillageDirectorGround, drawVillageDirectorOverlays } from '../../claudeville/src/presentation/character-mode/VillageDirectorOverlay.js';
+import { frameFixture, installFrameCanvas, RecordingContext } from './support/world-frame.mjs';
+import { releaseWorldFrameCaches, renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 
 test('automatic mark shedding samples pressure and explicit zero still disables it', t => {
     resetFramePressureState({ overBudgetFrames: 1 });
@@ -61,15 +66,18 @@ test('a pending parent cannot send a dispatch comet', () => {
     assert.equal(arrivals.dispatches.size, 0);
 });
 
-test('only leafy crowns supply drifting petals, preserving the tree species', () => {
+test('only flowering crowns supply petals while autumn leaves keep their species', () => {
     const renderer = {
         camera: { zoom: 1, worldToScreen: () => ({ x: 30, y: 40 }) },
         _screenViewport: () => ({ width: 100, height: 100 }),
-        treePropSprites: ['pine', 'oak', 'poplar', 'birch'].map(species => ({ tree: { species }, tileX: 0, tileY: 0 })),
-        foliageRenderer: { _shedOf: key => key.startsWith('poplar.') ? 1 : 0 },
+        treePropSprites: [['pine', 2], ['oak', 0], ['birch', 1], ['maple', 2], ['poplar', 2], ['oak', 2], ['birch', 2]]
+            .map(([species, variant]) => ({ tree: { species, variant }, tileX: 0, tileY: 0 })),
+        foliageRenderer: { season: 'spring', _shedOf: key => key.startsWith('poplar.') ? 1 : 0 },
     };
-    const anchors = IsometricRenderer.prototype._collectCanopyAnchors.call(renderer);
-    assert.deepEqual(anchors.map(anchor => anchor.species), ['oak', 'birch']);
+    const species = () => IsometricRenderer.prototype._collectCanopyAnchors.call(renderer).map(anchor => anchor.species);
+    assert.deepEqual(species(), ['oak', 'birch']);
+    renderer.foliageRenderer.season = 'autumn';
+    assert.deepEqual(species(), ['oak', 'birch', 'maple', 'oak', 'birch']);
 });
 
 test('a blocked final stride stays on legal ground even when rerouting fails', () => {
@@ -139,4 +147,74 @@ test('the first team ring member depends on the centroid, independent of the wor
         setActiveMarkGovernor(null);
     }
     assert.deepEqual(first, [[-10, -10], [990, 990]]);
+});
+
+test('long hover, selected and handoff curves keep their spacing all the way to the target', () => {
+    const from = { x: 0, y: 100 }, to = { x: 3600, y: 100 };
+    const signal = { type: 'forge', routes: [{ from, to }] };
+    for (const [key, step] of [['hoverBuildingSignal', 12], ['selectedBuildingSignal', 13], ['handoffs', 5]]) {
+        const ctx = new RecordingContext();
+        if (key === 'handoffs') drawVillageDirectorOverlays(ctx, { handoffs: [{ from, to }], motionScale: 0 });
+        else drawVillageDirectorGround(ctx, { [key]: signal });
+        const xs = ctx.calls.filter(call => call[0] === 'fillRect').map(call => call[3]);
+        assert.equal(xs[1] - xs[0], step, key);
+        assert.ok(xs.at(-1) >= to.x - step, key);
+    }
+});
+
+test('a missing, departing or pending parent leaves the child in its Portal queue', () => {
+    const agent = { id: 'child', parentSessionId: 'parent' };
+    const sprite = { agent };
+    const parent = { agent: { id: 'parent' } };
+    const entry = { agent, sprite };
+    const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        agentSprites: new Map([[agent.id, sprite]]), _portalEntryQueue: [entry],
+        arrivalDeparture: {
+            beginAgentArrival: () => assert.fail('unexpected Village Gate arrival'),
+            beginSubagentDispatch: () => assert.fail('unexpected dispatch'),
+            isArrivalPending: id => id === 'parent' && parent.pending,
+        },
+        _subagentLandingTile: () => assert.fail('the queued child must stay put'),
+    });
+    for (const unavailable of [null, { ...parent, leaving: true }, { ...parent, isArrivalPending: () => true }, parent]) {
+        if (unavailable) renderer.agentSprites.set('parent', unavailable);
+        parent.pending = unavailable === parent;
+        assert.equal(renderer._beginRelationshipArrival(agent), false);
+        assert.deepEqual(renderer._portalEntryQueue, [entry]);
+    }
+});
+
+test('Canvas and hybrid frames pass the active grade to both sky and aerial haze', t => {
+    installFrameCanvas(t);
+    const weather = { type: 'clear', fog: 0.3 };
+    const atmosphere = { weather, lightGrade: evaluateGrade({ minuteOfDay: 1080, weather }) };
+    for (const postFx of [false, true]) {
+        const { renderer, ctx } = frameFixture({ atmosphere });
+        renderer.postFx = { isActive: () => postFx, render: () => true };
+        let sky;
+        renderer.skyRenderer.draw = (_, options) => { sky = options; };
+        const strips = [];
+        ctx.createPattern = (canvas, repeat) => {
+            if (repeat === 'repeat-x') strips.push(canvas);
+            return {};
+        };
+        renderWorldFrame(renderer);
+        assert.equal(sky.postFx, postFx);
+        assert.equal(strips.length, 1);
+        drawCanvasAerialHaze(ctx, { viewport: renderer._screenViewport(), atmosphere, zoom: renderer.camera.zoom, postFx });
+        assert.equal(strips[0], strips[1], 'the frame used the same cached haze strip as the matching grade');
+    }
+});
+
+test('World teardown releases cached lamp mask canvases without a GPU frame', t => {
+    installFrameCanvas(t);
+    const source = { getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray(10 * 40 * 4).fill(255) }) }) };
+    const [mask] = lampSilhouetteRecords([{
+        sprite: { x: 60, y: 60 }, contentKey: 'teardown',
+        cast: { dx: 30, dy: 0, distance: 30, height: 24, room: 26 },
+        record: { source, sx: 0, sy: 0, sw: 10, sh: 40, x: 55, y: 20, width: 10, height: 40 },
+    }], { strength: 1 });
+    assert.ok(mask.source.width > 0);
+    releaseWorldFrameCaches({});
+    assert.deepEqual([mask.source.width, mask.source.height], [0, 0]);
 });

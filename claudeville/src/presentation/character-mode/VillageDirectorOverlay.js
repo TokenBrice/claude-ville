@@ -217,6 +217,14 @@ function steppedFreshness(ageMs) {
     return Math.max(1, Math.ceil(fresh * TRAIL_ALPHA_STEPS)) / TRAIL_ALPHA_STEPS;
 }
 
+// The two control-polygon edges bound the curve length, including its lift.
+function drawRoute(ctx, x0, y0, cx, cy, x1, y1, { color, dot, step }) {
+    const length = Math.hypot(cx - x0, cy - y0) + Math.hypot(x1 - cx, y1 - cy);
+    dottedCurve(ctx, x0, y0, cx, cy, x1, y1, {
+        color, dot, step, maxDots: Math.max(256, Math.ceil(length / step) + 8),
+    });
+}
+
 function drawSignalRoutes(ctx, selected, { alphaScale = 1, dash = [6, 7], lineWidth = 1.2, grade = null } = {}) {
     if (!selected?.routes?.length) return;
     const rgb = gradeRgb(signalColor(selected.type), grade);
@@ -227,8 +235,8 @@ function drawSignalRoutes(ctx, selected, { alphaScale = 1, dash = [6, 7], lineWi
         const color = rgba(rgb, (route.status === 'working' ? 0.40 : 0.24) * alphaScale);
         const midX = (route.from.x + route.to.x) / 2;
         const midY = Math.min(route.from.y, route.to.y) - 26;
-        dottedCurve(ctx, route.from.x, route.from.y - 4, midX, midY, route.to.x, route.to.y + 6,
-            { color, dot: Math.round(lineWidth), step: dash[0] });
+        drawRoute(ctx, route.from.x, route.from.y - 4, midX, midY, route.to.x, route.to.y + 6,
+            { color, dot: Math.round(lineWidth), step: dash[0] + dash[1] });
     }
     ctx.restore();
 }
@@ -367,7 +375,7 @@ function drawHandoffs(ctx, handoffs, now, motionScale, grade = null, wallNow = 0
         const endY = letter?.y ?? to.y - HANDOFF_LIFT;
         const midX = (fromX + endX) / 2;
         const midY = Math.min(fromY, endY) - 22;
-        if (!letter || t < 1) dottedCurve(ctx, fromX, fromY, midX, midY, endX, endY,
+        if (!letter || t < 1) drawRoute(ctx, fromX, fromY, midX, midY, endX, endY,
             { color: rgba(handoffRgb, 0.38 * fade), dot: pulse > 0.5 ? 2 : 1, step: 5 });
         // A real dispatch exchanges its travelling scroll for the sealed
         // letter. Hold it briefly in the same hand, still in reduced motion.

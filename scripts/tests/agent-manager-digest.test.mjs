@@ -202,3 +202,22 @@ test('shared git scans issue one project outcome without crediting each session'
     }
     assert.deepEqual(outcomes, [null]);
 });
+
+test('status ticks preserve the HTTP error code and the original verdict for a closed turn', t => {
+    t.mock.method(Date, 'now', () => T);
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => T });
+    t.after(() => manager.stop());
+    const sessions = [429, 500].map(status => ({
+        sessionId: String(status), provider: 'claude', project: REPO, turnState: 'awaiting_input',
+        lastActivity: T, apiError: { kind: 'api_error', status, at: T },
+    }));
+    manager.handleWebSocketMessage({ sessions });
+    const initial = sessions.map(({ sessionId }) => world.agents.get(sessionId).status);
+    manager._tickStatuses();
+    for (const [i, session] of sessions.entries()) {
+        const agent = world.agents.get(session.sessionId);
+        assert.equal(agent.statusInputs.apiError.status, session.apiError.status);
+        assert.equal(agent.status, initial[i]);
+    }
+});

@@ -400,3 +400,16 @@ test('a seated recipient keeps the Tavern seat and tankard during and after a ch
     assert.equal(lead.moving, false);
     assert.equal(lead._seatedSeat(), seat);
 });
+
+test('a team lead can address a teamless child by session, agent id or path but not by name', () => {
+    for (const to of ['session', 'agent', 'path', 'name', 'nickname']) {
+        const sender = sprite({ id: 'lead', teamName: 'red', status: AgentStatus.WORKING,
+            currentTool: 'SendMessage', currentToolInput: { to } });
+        const child = sprite({ id: 'session', agentId: 'agent', agentPath: '/root/path', teamName: null,
+            parentSessionId: 'lead', name: 'name', agentName: 'nickname' });
+        IsometricRenderer.prototype._updateChatMatching.call({
+            agentSprites: new Map([['lead', sender], ['session', child]]), _isGateTransit: () => false,
+        });
+        assert.equal(sender.chatPartner, ['name', 'nickname'].includes(to) ? null : child, to);
+    }
+});

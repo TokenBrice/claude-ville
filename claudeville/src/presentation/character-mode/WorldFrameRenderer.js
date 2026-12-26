@@ -1,4 +1,5 @@
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
+import { releaseLampSilhouettes } from './LampSilhouette.js';
 import { tileWorldX, tileWorldY } from './Projection.js';
 import { BAYER4 as HAZE_BAYER4 } from '../../domain/utils/ColorMath.js';
 import { CALM_WATER_FAUNA } from '../../config/scenery.js';
@@ -739,7 +740,7 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
 }
 
 function renderTerrainPass(renderer, {
-    dt, ctx, frameTimer, renderNow, villageSnapshot, viewport, gpuWorldActive, atmosphere, strike,
+    dt, ctx, frameTimer, renderNow, villageSnapshot, viewport, gpuWorldActive, postFxActive, atmosphere, strike,
     perfNow,
 }) {
     renderer._resetScreenTransform(ctx);
@@ -765,6 +766,7 @@ function renderTerrainPass(renderer, {
         atmosphere,
         motionScale: renderer.motionScale,
         backdropGraded: gpuWorldActive,
+        postFx: postFxActive,
         // 5.7 — the deck's drift rides the motion clock (held when reduced).
         timeMs: renderer.motionTimeMs,
     });
@@ -973,7 +975,7 @@ function renderAtmospherePass(renderer, {
     // 1.6 Canvas parity — the resident composite's stepped screen-Y aerial
     // haze over the finished Canvas world, before the frame grade.
     if (!gpuWorldActive) {
-        drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom: renderer.camera.zoom });
+        drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom: renderer.camera.zoom, postFx: postFxActive });
         // 0.10 — the flash exposure over the whole finished Canvas frame.
         drawFlashExposure(ctx, viewport.width, viewport.height, strike);
     }
@@ -2193,6 +2195,7 @@ function drawGroundFog(ctx, renderer, atmosphere, viewport) {
 let fretLandFields = null;
 let fretLandCanvas = null;
 export function releaseWorldFrameCaches(renderer) {
+    releaseLampSilhouettes();
     for (const key of ['_hazeField', '_canvasPuddleLayer', '_seaFretBanks']) {
         releaseCanvasBackingStore(renderer[key]?.canvas);
         renderer[key] = null;

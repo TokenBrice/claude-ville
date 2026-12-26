@@ -1377,13 +1377,10 @@ export class CameraDirector {
     // W4.2 (§4.6) — Promenade Rail pause/resume on operator pan or zoom (45 s).
     _pausePromenade(now, stationIndex = -1) {
         const camera = this.camera;
-        const rawIdle = typeof camera?.getUserIdleMs === 'function' ? camera.getUserIdleMs(now) : NaN;
-        const cameraClockAligned = Number.isFinite(rawIdle) && rawIdle >= -1000 && rawIdle < USER_IDLE_MS;
         this._promenadePaused = {
             pausedAtNow: now,
             inputEpoch: camera?.inputEpoch ?? 0,
             lastUserInputAt: camera?._lastUserInputAt ?? null,
-            cameraClockAligned,
             stationIndex,
         };
     }
@@ -1393,7 +1390,7 @@ export class CameraDirector {
         const pause = this._promenadePaused;
         if (!camera || !pause) return;
 
-        // Refresh the 45 s timer if the operator panned or zoomed again while paused.
+        // Refresh the 45 s timer on each selection, pan or zoom while paused.
         const currentEpoch = camera.inputEpoch ?? 0;
         const currentInputAt = camera._lastUserInputAt ?? null;
         if (currentEpoch !== pause.inputEpoch || currentInputAt !== pause.lastUserInputAt) {
@@ -1401,15 +1398,11 @@ export class CameraDirector {
             return;
         }
 
-        if (camera.dragging || camera._momentum || camera._zoomAnimation || camera._snapZoom) {
-            pause.pausedAtNow = now;
-            return;
-        }
+        if (camera.dragging || camera._momentum || camera._zoomAnimation || camera._snapZoom) return;
 
-        const idleMs = pause.cameraClockAligned && typeof camera.getUserIdleMs === 'function'
-            ? camera.getUserIdleMs(now)
-            : (now - pause.pausedAtNow);
-        if (idleMs < USER_IDLE_MS) return;
+        // A selection can leave Auto's idle clock untouched. Time the rail
+        // independently from the frame that observed the latest input.
+        if (now - pause.pausedAtNow < USER_IDLE_MS) return;
 
         if (camera.followTarget) camera.stopFollow();
         const resumeIndex = pause.stationIndex;

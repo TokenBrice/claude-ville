@@ -24,6 +24,7 @@ const KEYBOARD_PAN_STEP = 90;
 
 export const worldInput = {
     _bindWorldInput(canvas) {
+        canvas.tabIndex = 0;
         // Click handler for agent selection
         this._onClick = (e) => {
             const rect = canvas.getBoundingClientRect();
@@ -349,8 +350,10 @@ export const worldInput = {
         if (!ids.length) return false;
         const currentIndex = this.selectedAgent?.id ? ids.indexOf(this.selectedAgent.id) : -1;
         const nextIndex = currentIndex >= 0
-            ? (currentIndex + direction + ids.length) % ids.length
+            ? currentIndex + direction
             : (direction < 0 ? ids.length - 1 : 0);
+        // Leave the browser in charge of focus at both ends of the list.
+        if (nextIndex < 0 || nextIndex >= ids.length) return false;
         this.selectAgentById(ids[nextIndex]);
         this.onAgentSelect?.(this.selectedAgent || null);
         return Boolean(this.selectedAgent);
