@@ -1569,8 +1569,20 @@ vec4 fatPremultiplied(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 uniform bool u_hasMaterialMap;
 uniform highp sampler2D u_materialMap;
 uniform highp sampler2D u_paletteLut;
+// Canvas uploads can round a straight channel either way at a half-byte.
+// Recover the stored premultiplied byte before filtering or lighting.
+vec4 canvasStraight(vec4 c) {
+    float a = floor(c.a * 255.0 + 0.5);
+    vec3 straight = floor(c.rgb * a + 0.5) / max(a, 1.0);
+    return vec4(straight, c.a);
+}
+vec4 trailAlbedo(vec4 c) {
+    // Overlapping sun trails compound the difference (red 25 or 26 at alpha 120).
+    if ((v_flags & ${GPU_RECORD_FLAGS.sunSelf}u) != 0u && v_receiver.x < -0.5) return canvasStraight(c);
+    return c;
+}
 vec4 indexedAlbedo(ivec2 p) {
-    vec4 color = albedoTexel(p);
+    vec4 color = trailAlbedo(albedoTexel(p));
     if (!u_hasMaterialMap || (v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) == 0u) return color;
     // Resolve on the authored byte grid before any filtering or lighting.
     ivec4 rgba = ivec4(color * 255.0 + 0.5);
@@ -1589,7 +1601,7 @@ vec4 indexedAlbedo(ivec2 p) {
 vec4 sampleAlbedo(vec2 uv) {
     if (!fatOn) {
         if ((v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) != 0u) return indexedAlbedo(ivec2(uv * vec2(albedoSize())));
-        return albedoTexture(uv);
+        return trailAlbedo(albedoTexture(uv));
     }
     // main() clamps uv to the record rect (edge texel centres) and moves it
     // only by whole texels (row ripples, the cast wobble), each clamped
@@ -1619,12 +1631,8 @@ vec4 sampleAlbedo(vec2 uv) {
 }
 
 uniform sampler2D u_emissiveMap;
-// Canvas uploads may round a half-byte in opposite directions when unpremultiplying.
-// Recover the stored premultiplied byte before using the sidecar's straight hue.
 vec4 emissionTexel(vec2 uv) {
-    vec4 c = textureLod(u_emissiveMap, uv, 0.0);
-    float a = floor(c.a * 255.0 + 0.5);
-    return vec4(floor(c.rgb * a + 0.5) / max(a, 1.0), c.a);
+    return canvasStraight(textureLod(u_emissiveMap, uv, 0.0));
 }
 vec4 sampleEmission(vec2 uv, float albedoAlpha) {
     if (!fatOn || !fatSeam(fatAlbedoTaps) || v_gate == 0.0) return emissionTexel(uv);

@@ -240,8 +240,18 @@ var<private> fatAlbedoPix: vec2f = vec2f(0.0);
 var<private> fatAlbedoTaps: FatTaps;
 var<private> fatTap: array<vec4f, 4>;
 fn fatPremultiplied(c: vec4f) -> vec4f { return vec4f(c.rgb * c.a, c.a); }
+// Recover the same premultiplied canvas byte as GL before filtering or lighting.
+fn canvasStraight(c: vec4f) -> vec4f {
+  let a = floor(c.a * 255.0 + 0.5);
+  let straight = floor(c.rgb * a + 0.5) / max(a, 1.0);
+  return vec4f(straight, c.a);
+}
+fn trailAlbedo(c: vec4f) -> vec4f {
+  if ((v_flags & RECORD_FLAG_SUN_SELF) != 0u && v_receiver.x < -0.5) { return canvasStraight(c); }
+  return c;
+}
 fn indexedAlbedo(p: vec2i) -> vec4f {
-  let raw = albedoTexel(p);
+  let raw = trailAlbedo(albedoTexel(p));
   if (batch.hasMaterialMap == 0u || (v_flags & RECORD_FLAG_RECOLOR_INDEX) == 0u) { return raw; }
   let rgba = vec4i(raw * 255.0 + 0.5);
   let color = vec4f(rgba) / 255.0;
@@ -259,7 +269,7 @@ fn indexedAlbedo(p: vec2i) -> vec4f {
 fn sampleAlbedo(uv: vec2f) -> vec4f {
   if (!fatOn) {
     if ((v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u) { return indexedAlbedo(vec2i(uv * vec2f(albedoSize()))); }
-    return albedoTexture(uv);
+    return trailAlbedo(albedoTexture(uv));
   }
   let hi = v_texelRect.zw;
   let edge = vec2f(hi) + 0.5;
@@ -286,11 +296,8 @@ fn sampleAlbedo(uv: vec2f) -> vec4f {
   return vec4f(0.0);
 }
 
-// Recover the same premultiplied canvas byte as the GL upload.
 fn emissionTexel(uv: vec2f) -> vec4f {
-  let c = textureSampleLevel(emissiveMap, albedoSampler, uv, 0.0);
-  let a = floor(c.a * 255.0 + 0.5);
-  return vec4f(floor(c.rgb * a + 0.5) / max(a, 1.0), c.a);
+  return canvasStraight(textureSampleLevel(emissiveMap, albedoSampler, uv, 0.0));
 }
 fn sampleEmission(uv: vec2f, albedoAlpha: f32) -> vec4f {
   if (!fatOn || !fatSeam(fatAlbedoTaps) || v_gate == 0.0) { return emissionTexel(uv); }
