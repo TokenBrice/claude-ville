@@ -26,6 +26,39 @@ function get(port, path, headers = {}) {
   });
 }
 
+test('matched portraits follow live turn transitions unless a valid mood overrides them', async t => {
+  const { createPortraitRoutes } = require('../../claudeville/server/portraitRoutes');
+  const renderer = require('../../claudeville/services/portraitRenderer');
+  const render = t.mock.method(renderer, 'renderAgentPortrait');
+  const session = { sessionId: 'claude-portrait', provider: 'claude', model: 'claude-opus-5-5', status: 'active' };
+  const routes = createPortraitRoutes({ getLiveSessionsForPortrait: () => [session], getCachedTeams: () => [] });
+  const server = http.createServer((req, res) => routes.handleGetPortrait(req, res, new URL(req.url, 'http://fixture')));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const portrait = async (query = '') => {
+    const response = await get(server.address().port, '/api/portrait?sessionId=claude-portrait' + query);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['x-claudeville-identity'], 'matched');
+    return render.mock.calls.at(-1).arguments[0];
+  };
+  session.turnState = 'working';
+  assert.equal((await portrait()).status, 'working');
+  session.turnState = 'tool_pending';
+  session.waitReason = 'approval';
+  assert.equal((await portrait()).status, 'waiting_on_user');
+  const done = await portrait('&mood=done');
+  assert.equal(done.mood, 'done');
+  assert.equal(Object.hasOwn(done, 'status'), false);
+  session.turnState = 'awaiting_input';
+  session.waitReason = null;
+  assert.equal((await portrait('&mood=invalid')).status, 'completed');
+  const blocked = await portrait('&mood=blocked');
+  assert.equal(blocked.mood, 'blocked');
+  assert.equal(Object.hasOwn(blocked, 'status'), false);
+});
+
 test('local HTTP route contracts', async (t) => {
   const home = makeTempDir('claudeville-server-http-');
   const originalHome = process.env.HOME;

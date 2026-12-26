@@ -1,5 +1,6 @@
 const portraitRenderer = require('../services/portraitRenderer');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
+const { resolveAgentStatus } = require('../src/domain/services/StatusResolver.js');
 const { hobotnicaPush, isSyntheticPushProvider, resolveSyntheticModel } = require('../adapters/hobotnicaPush');
 const { gzipResponse, ifNoneMatchMatches, sendError } = require('./httpStatic');
 
@@ -252,6 +253,8 @@ function createPortraitRoutes({ bootId, getLiveSessionsForPortrait, getCachedTea
         teamName,
         agentColor,
         mood,
+        // An explicit mood supplies its own expression in the renderer.
+        ...(liveSession && !mood && { status: resolveAgentStatus(liveSession) }),
         size,
       });
       if (!result) {
