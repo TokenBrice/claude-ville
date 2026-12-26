@@ -1,11 +1,11 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
-import { bucketAgents, bucketCounts, bucketForAgent, bucketForStatus, isActionableStatus, isYourMove, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { compareByWaitAge, bucketCounts, bucketForAgent, bucketForStatus, isActionableStatus, isYourMove, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
 import { annotateMendBrackets, childProgressTitle, deriveChildProgress, toolExitChip } from '../shared/ToolHistoryView.js';
-import { AvatarCanvas } from '../shared/AvatarCanvas.js';
+import { AvatarCanvas, portraitExpressionForAgent } from '../shared/AvatarCanvas.js';
 import { EMPTY_VILLAGE_VIGNETTE_PATH, createProviderCrestNode } from '../shared/UiAssets.js';
 import {
     ghostTicksForTape,
@@ -45,6 +45,7 @@ import {
     formatWaitAge,
     glmQuotaFacts,
     normalizeStatus,
+    parseResetTimestamp,
     safePromptDetail,
     shortenHomePath,
     shortProjectName,
@@ -355,12 +356,7 @@ function boundedPromptDetail(agent) {
 }
 
 function rowWaitAnchor(agent) {
-    if (isYourMove(agent)) return waitAnchor(agent);
-    return Number(agent?.awaitingSince
-        || agent?.pendingSince
-        || agent?.turnStartedAt
-        || agent?.lastSessionActivity
-        || 0) || 0;
+    return isYourMove(agent) || isActionableStatus(agent.status) ? waitAnchor(agent) : 0;
 }
 
 function rowPhase(agent) {
@@ -528,6 +524,39 @@ function ownCost(agent, usage) {
     };
 }
 
+// Index each relationship once per batch. The cost rollup follows the same
+// bounded ancestry as the session figures, even for cyclic provider data.
+function indexCrew(agents, roster = agents?.values() || [], changed = null) {
+    const direct = new Map();
+    const folded = new Map();
+    const descendants = new Map();
+    const add = (map, id, member) => {
+        if (!map.has(id)) map.set(id, []);
+        map.get(id).push(member);
+    };
+    for (const member of roster) {
+        const id = String(member.id);
+        const refreshLeads = changed?.has(id);
+        const parent = String(member.parentSessionId || '');
+        if (parent && parent !== id) {
+            add(direct, parent, member);
+            if (refreshLeads) changed.add(parent);
+        }
+        const lead = leadIdFor(member);
+        if (!lead) continue;
+        add(folded, lead, member);
+        let above = lead;
+        const seen = new Set([id]);
+        while (above && !seen.has(above) && seen.size <= 9) {
+            seen.add(above);
+            add(descendants, above, member);
+            if (refreshLeads) changed.add(above);
+            above = leadIdFor(agents.get(above));
+        }
+    }
+    return { direct, folded, descendants };
+}
+
 // A Claude session's own total, or its `crewCost`, holds every subagent that ran
 // inside it, but no MCP job or delegate.
 function inSessionFigure(agent, agents) {
@@ -545,7 +574,7 @@ function inSessionFigure(agent, agents) {
  * (`agent.crewCost`), else the listed ones, unless the lead's total covers them,
  * plus every listed job and delegate. Null without a priced helper to add.
  */
-function crewCost(lead, agents) {
+function crewCost(lead, agents, index = indexCrew(agents)) {
     if (!agents) return null;
     const leadId = String(lead?.id || '');
     const crew = { usd: 0, helpers: 0, unpriced: 0, estimated: false, partial: false };
@@ -556,11 +585,8 @@ function crewCost(lead, agents) {
         crew.partial ||= availability === 'partial';
     };
     if (lead?.crewCost && !lead.cost?.includesSubagents) addServed(lead.crewCost);
-    for (const member of agents.values()) {
-        if (String(member.id) === leadId) continue;
-        let above = leadIdFor(member);
-        for (let depth = 0; above && above !== leadId && depth < 8; depth++) above = leadIdFor(agents.get(above));
-        if (above !== leadId || inSessionFigure(member, agents)) continue;
+    for (const member of index.descendants.get(leadId) || []) {
+        if (inSessionFigure(member, agents)) continue;
         const cost = sessionCost(member);
         if (cost.usd === null) {
             crew.unpriced++;
@@ -747,7 +773,7 @@ export class DashboardRenderer {
         this._filteredEmptyEl = null;
         this.active = false;
         this._destroyed = false;
-        this._isFetchingDetails = false;
+        this._fetchingGeneration = null;
         this._detailFetchGeneration = 0;
         this._sectionEls = new Map(); // projectPath → section element
         this._pendingAvatarDraws = new Set();
@@ -770,6 +796,8 @@ export class DashboardRenderer {
         this._featuredCardEl = null;
         this._pendingFocusTarget = null;
         this._parentKeys = new Map();
+        this._foldedBuckets = new Map();
+        this._dirtyAgentIds = new Set();
         this._motionQuery = typeof window !== 'undefined'
             ? window.matchMedia?.('(prefers-reduced-motion: reduce)')
             : null;
@@ -782,6 +810,8 @@ export class DashboardRenderer {
             notifyOnRepeat: true,
             onChange: (nextId, previousId) => {
                 this._selectedAgentId = nextId;
+                this._detailFetchGeneration++;
+                this.detailUsage.clear();
                 if (this._attentionRevealId && this._attentionRevealId !== nextId) {
                     this._attentionRevealId = null;
                     if (this.active) this._queueFlush({ render: true });
@@ -819,23 +849,14 @@ export class DashboardRenderer {
                     this._queueFlush({ render: true });
                     return;
                 }
-                if (!this._flushRender) {
-                    this._renderAgentUpdate(agent);
-                    if (parentId && parentId !== selfId) this._updateLead(parentId);
-                    if (leadId && leadId !== parentId && leadId !== selfId) this._updateLead(leadId);
-                    if (this._bellEl && selfId) {
-                        for (const childCard of this._bellEl.children) {
-                            const childId = childCard.dataset?.agentId;
-                            if (!childId || childId === selfId) continue;
-                            const child = this.world.agents.get(childId);
-                            if (child && String(child.parentSessionId || leadIdFor(child) || '') === selfId) {
-                                this._updateCallCrossRefs(childCard, child, null, { parentOnly: true });
-                            }
-                        }
-                    }
-                }
+                this._dirtyAgentIds.add(selfId);
                 this._queueFlush();
             }
+        };
+        this._onMoodChanged = ({ agent } = {}) => {
+            if (!this.active || !agent?.id) return;
+            this._dirtyAgentIds.add(String(agent.id));
+            this._queueFlush();
         };
         this._onAgentRemoved = (agent) => {
             if (agent.id === this._attentionRevealId) this._attentionRevealId = null;
@@ -848,13 +869,15 @@ export class DashboardRenderer {
         this._onOutcomeVerified = (outcome) => {
             if (!outcome || (outcome.kind !== 'commit' && outcome.kind !== 'push')) return;
             const agent = outcome.agentId ? this.world?.agents?.get?.(outcome.agentId) : null;
-            const project = outcome.project || (agent ? this._projectKeyFor(agent) : null);
+            const project = agent && (!outcome.project || outcome.project === agent.projectPath)
+                ? this._projectKeyFor(agent) : outcome.project;
             if (!project) return;
             const changed = this._hours?.recordOutcome(
                 project,
                 outcome.kind,
                 Number(outcome.at || outcome.ts) || Date.now(),
                 outcome.id || outcome.eventId || null,
+                outcome.agentId,
             );
             if (changed && this.active) {
                 const sectionEl = this._sectionEls.get(project);
@@ -887,7 +910,12 @@ export class DashboardRenderer {
         };
         // Pause detail polling while the tab is hidden; refresh once on return.
         this._onVisibilityChange = () => {
-            if (document.hidden || !this.active) return;
+            if (!this.active) return;
+            if (document.hidden) {
+                this._stopTapeClock();
+                return;
+            }
+            this._startTapeClock(true);
             this._fetchAllDetails();
         };
         this._onDashboardKeyDown = (event) => this._handleDashboardKeyboardCommand(event);
@@ -902,18 +930,20 @@ export class DashboardRenderer {
             const query = String(payload.query || '').trim().toLowerCase();
             // The sidebar republishes its index as agents change, even with no filter.
             if (!query && !this._searchQuery) return;
-            this._searchQuery = query;
             const matches = Array.isArray(payload.matches) ? payload.matches : [];
-            this._searchMatches = this._searchQuery
-                ? new Set(matches.map(match => String(match.agentId)))
-                : null;
-            this._searchContexts = new Map(matches
-                .filter(match => match?.context)
+            const ids = query ? new Set(matches.map(match => String(match.agentId))) : null;
+            const contexts = new Map(matches.filter(match => match?.context)
                 .map(match => [String(match.agentId), String(match.context)]));
+            if (ids && query === this._searchQuery && ids.size === this._searchMatches?.size
+                && [...ids].every(id => this._searchMatches.has(id) && contexts.get(id) === this._searchContexts.get(id))) return;
+            this._searchQuery = query;
+            this._searchMatches = ids;
+            this._searchContexts = contexts;
             if (this.active) this._queueFlush({ render: true });
         };
         eventBus.on(EVENTS.AGENT_ADDED, this._onAgentAdded);
         eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
+        eventBus.on(EVENTS.MOOD_CHANGED, this._onMoodChanged);
         eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
         eventBus.on(EVENTS.OUTCOME_VERIFIED, this._onOutcomeVerified);
         eventBus.on(EVENTS.MODE_CHANGED, this._onModeChanged);
@@ -955,8 +985,9 @@ export class DashboardRenderer {
         eventBus.emit(EVENTS.DASHBOARD_FILTER_REQUESTED);
     }
 
-    render() {
-        const agents = Array.from(this.world.agents.values());
+    render(agents = Array.from(this.world.agents.values()), index = indexCrew(this.world.agents, agents)) {
+        this._crewIndex = index;
+        this._foldedBuckets.clear();
         this._parentKeys.clear();
         for (const agent of agents) {
             this._parentKeys.set(String(agent.id), `${String(agent.parentSessionId || '')}|${String(leadIdFor(agent) || '')}`);
@@ -991,9 +1022,12 @@ export class DashboardRenderer {
 
         // 7.9 — needs-you, error and quota agents leave their project list
         // for the bell lane; each project header keeps an honest `+N` count.
-        const laneAgents = this._sortAgentsExceptionFirst(
-            visibleAgents.filter(agent => BELL_BUCKETS.has(bucketForAgent(agent))),
-        );
+        const laneAgents = visibleAgents.filter(agent => BELL_BUCKETS.has(bucketForAgent(agent)));
+        if (laneAgents.length >= COMPACT_LANE_CARDS) laneAgents.sort(compareByWaitAge);
+        else this._sortAgentsExceptionFirst(laneAgents);
+        for (const agent of visibleAgents) {
+            if (!this._showsFullRow(agent)) this._foldedBuckets.set(agent.id, bucketForAgent(agent));
+        }
         const laneIds = new Set(laneAgents.map(agent => agent.id));
         const laneByProject = new Map();
         for (const agent of laneAgents) {
@@ -1089,7 +1123,7 @@ export class DashboardRenderer {
             }
         }
         this._syncGridColumns(allRowAgents);
-        this._syncAnswerFirst();
+        this._syncAnswerFirst(agents);
         this._syncUltrawide();
         this._finishLaneFlip(flip);
         sessionDetailsService.sweep(agents);
@@ -1213,8 +1247,9 @@ export class DashboardRenderer {
     // 7.12 + W4.4 — repaint tapes and project hours strips on 15 s bucket
     // boundaries while the Dashboard is visible; no rAF loop, and each tape
     // repaints only if its key changed.
-    _startTapeClock() {
+    _startTapeClock(refresh = false) {
         this._stopTapeClock();
+        if (document.hidden) return;
         const tick = () => {
             const now = Date.now();
             this._tapeTimer = setTimeout(tick, TAPE_BUCKET_MS - (now % TAPE_BUCKET_MS) + 20);
@@ -1231,6 +1266,7 @@ export class DashboardRenderer {
                 this._paintSectionHours(sectionEl, projectPath, now);
             }
         };
+        if (refresh) return tick();
         this._tapeTimer = setTimeout(tick, TAPE_BUCKET_MS - (Date.now() % TAPE_BUCKET_MS) + 20);
     }
 
@@ -1399,30 +1435,25 @@ export class DashboardRenderer {
     // leader, else the lane's first card when filters hide the leader) and
     // dense rows for the rest. `data-featured` is an attribute, so the class
     // rewrite in `_updateCard` never drops it.
-    _syncAnswerFirst() {
+    _syncAnswerFirst(agents = this.world.agents.values()) {
         const cards = this._bellEl ? [...this._bellEl.children] : [];
         // A filtered lane may have no visible fleet leader.
-        const firstId = cards.length > 1 ? attentionAgentIds(this.world.agents)[0] ?? null : null;
+        let first = null;
+        if (cards.length > 1) {
+            for (const agent of agents) {
+                if (isActionableStatus(agent.status) && (!first || compareByWaitAge(agent, first) < 0)) first = agent;
+            }
+        }
+        const firstId = first?.id ?? null;
         for (const card of cards) {
             const caption = card._elements?.call?.first;
             if (caption) caption.hidden = firstId === null || String(card.dataset.agentId) !== String(firstId);
         }
         const compact = cards.length >= COMPACT_LANE_CARDS;
         this._bellEl?.classList.toggle('dashboard__bell--compact', compact);
-        let featured = null;
-        if (compact) {
-            featured = (firstId !== null && cards.find(card => String(card.dataset.agentId) === String(firstId))) || cards[0];
-        }
+        const featured = compact ? cards[0] : null;
         if (this._featuredCardEl && this._featuredCardEl !== featured) delete this._featuredCardEl.dataset.featured;
-        if (featured) {
-            featured.dataset.featured = 'true';
-            // Keep the full-width featured hero at the start of the compact
-            // lane so ultrawide grid rows never split around a middle hero and
-            // DOM/keyboard order stays aligned with visual order.
-            if (this._bellEl && featured !== this._bellEl.firstChild) {
-                this._bellEl.insertBefore(featured, this._bellEl.firstChild);
-            }
-        }
+        if (featured) featured.dataset.featured = 'true';
         this._featuredCardEl = featured;
     }
 
@@ -1496,17 +1527,14 @@ export class DashboardRenderer {
         }
     }
 
+    _matchesFilters(agent) {
+        return (!this._searchMatches || this._searchMatches.has(String(agent.id)))
+            && (!this._statusFilters.size || this._statusFilters.has(bucketForAgent(agent)))
+            && (!this._providerFilters.size || this._providerFilters.has(String(agent.provider || 'claude').toLowerCase()));
+    }
+
     _filteredAgents(agents) {
-        return agents.filter(agent => {
-            if (this._searchMatches && !this._searchMatches.has(String(agent.id))) return false;
-            if (this._statusFilters.size) {
-                const bucket = bucketForAgent(agent);
-                if (!this._statusFilters.has(bucket)) return false;
-            }
-            if (this._providerFilters.size
-                && !this._providerFilters.has(String(agent.provider || 'claude').toLowerCase())) return false;
-            return true;
-        });
+        return agents.filter(agent => this._matchesFilters(agent));
     }
 
     _sortAgentsExceptionFirst(agents) {
@@ -1564,16 +1592,19 @@ export class DashboardRenderer {
     }
 
     _sortProjectGroups(groups) {
-        const projectRank = ([, agents]) => Math.min(
-            ...agents.map(rowExceptionRank),
-        );
-        const projectWait = ([, agents]) => Math.min(
-            ...agents.map(rowWaitAnchor).filter(Boolean),
-            Number.MAX_SAFE_INTEGER,
-        );
-        groups.sort((a, b) => projectRank(a) - projectRank(b)
-            || projectWait(a) - projectWait(b)
-            || (this._stableProjectOrder.get(a[0]) ?? 0) - (this._stableProjectOrder.get(b[0]) ?? 0));
+        const ranks = new Map();
+        for (const [project, agents] of groups) {
+            let rank = Infinity;
+            let wait = Number.MAX_SAFE_INTEGER;
+            for (const agent of agents) {
+                rank = Math.min(rank, rowExceptionRank(agent));
+                if (isYourMove(agent)) wait = Math.min(wait, waitAnchor(agent) || Number.MAX_SAFE_INTEGER);
+            }
+            ranks.set(project, { rank, wait });
+        }
+        groups.sort(([a], [b]) => ranks.get(a).rank - ranks.get(b).rank
+            || ranks.get(a).wait - ranks.get(b).wait
+            || (this._stableProjectOrder.get(a) ?? 0) - (this._stableProjectOrder.get(b) ?? 0));
     }
 
     _showsFullRow(agent) {
@@ -1586,9 +1617,11 @@ export class DashboardRenderer {
     }
 
     _crewSize(leadId) {
-        let size = 0;
-        for (const agent of this.world.agents.values()) if (leadIdFor(agent) === leadId) size++;
-        return size;
+        return this._crew().folded.get(leadId)?.length || 0;
+    }
+
+    _crew() {
+        return this._crewIndex ??= indexCrew(this.world.agents);
     }
 
     _setFilteredEmpty(visible) {
@@ -1604,30 +1637,14 @@ export class DashboardRenderer {
 
     _needsFullRenderForAgent(agent) {
         const cardEl = this.cards.get(agent.id);
-        const projectPath = this._projectKeyFor(agent);
-        const status = normalizeStatus(agent.status);
-        return !cardEl || cardEl._projectPath !== projectPath || cardEl._status !== status
+        const matches = this._matchesFilters(agent);
+        if (!matches && agent.id !== this._attentionRevealId) return Boolean(cardEl);
+        if (agent.id === this._attentionRevealId && (matches || !isActionableStatus(agent.status))) return true;
+        if (!cardEl) return this._showsFullRow(agent) || this._foldedBuckets.get(agent.id) !== bucketForAgent(agent);
+        return cardEl._projectPath !== this._projectKeyFor(agent) || cardEl._status !== normalizeStatus(agent.status)
             || cardEl._exceptionRank !== rowExceptionRank(agent) || cardEl._hasWork !== rowHasWork(agent)
+            || cardEl._waitAnchor !== rowWaitAnchor(agent)
             || Boolean(this._columnSort && cardEl._sortValue !== this._columnSortValue(agent));
-    }
-
-    _renderAgentUpdate(agent) {
-        if (this._needsFullRenderForAgent(agent)) {
-            this._queueFlush({ render: true });
-            return;
-        }
-        const cardEl = this.cards.get(agent.id);
-        this._updateCard(cardEl, agent);
-    }
-
-    // A helper changed: its lead's count and with-crew cost follow.
-    _updateLead(leadId) {
-        const lead = this.world.agents.get(leadId);
-        const card = this.cards.get(leadId);
-        if (!lead || !card) return;
-        this._updateChildProgress(card, lead);
-        this._renderUsageFooter(card, this._usageFooterFor(lead, this.selection.isSelected(leadId) ? this.detailUsage.get(leadId) : null));
-        if (this._columnSort && card._sortValue !== this._columnSortValue(lead)) this._queueFlush({ render: true });
     }
 
     // UI-3 — one render per message. A WebSocket message upserts every
@@ -1647,10 +1664,26 @@ export class DashboardRenderer {
             this._flushQueued = false;
             this._flushRender = false;
             this._dirtyHoursProjects.clear();
+            const dirty = this._dirtyAgentIds;
+            this._dirtyAgentIds = new Set();
             if (!this.active || this._destroyed) return;
-            if (full) {
-                this.render();
-                return;
+            const agents = Array.from(this.world.agents.values());
+            if (full) return this.render(agents);
+
+            // A burst of sibling updates refreshes each lead only once.
+            const changed = new Set(dirty);
+            this._crewIndex = indexCrew(this.world.agents, agents, changed);
+            const updates = [...changed].map(id => this.world.agents.get(id)).filter(Boolean);
+            if (updates.some(agent => this._needsFullRenderForAgent(agent))) return this.render(agents, this._crewIndex);
+            for (const agent of updates) {
+                const card = this.cards.get(agent.id);
+                if (card) this._updateCard(card, agent);
+            }
+            for (const card of this._bellEl?.children || []) {
+                const child = this.world.agents.get(card.dataset.agentId);
+                if (child && !changed.has(child.id) && dirty.has(String(child.parentSessionId || leadIdFor(child)))) {
+                    this._updateCallCrossRefs(card, child, null, { parentOnly: true });
+                }
             }
             if (dirtyHours?.length) {
                 for (const project of dirtyHours) {
@@ -1658,8 +1691,8 @@ export class DashboardRenderer {
                     if (sectionEl) this._paintSectionHours(sectionEl, project);
                 }
             }
-            this._renderAttentionQueue(Array.from(this.world.agents.values()));
-            this._syncAnswerFirst();
+            this._renderAttentionQueue(agents);
+            this._syncAnswerFirst(agents);
         });
     }
 
@@ -1878,9 +1911,7 @@ export class DashboardRenderer {
 
     _hasChildProgress(agent) {
         const id = String(agent?.id ?? '');
-        for (const candidate of this.world?.agents?.values?.() || []) {
-            if (String(candidate.parentSessionId || '') === id) return true;
-        }
+        if (this._crew().direct.has(id)) return true;
         const supplied = Number(agent?.taskProgress?.total);
         return agent?.crewProgress?.started > 0
             || (Number.isFinite(supplied) && supplied > 0)
@@ -2447,14 +2478,13 @@ export class DashboardRenderer {
 
     _renderAttentionQueue(agents) {
         if (!this.attentionEl) return;
-        const buckets = bucketAgents(agents);
-        const counts = bucketCounts(buckets);
-        const providers = [...new Set(agents.map(agent => String(agent.provider || 'claude').toLowerCase()))]
-            .sort((a, b) => a.localeCompare(b));
-        const providerCounts = Object.fromEntries(providers.map(provider => [
-            provider,
-            agents.filter(agent => String(agent.provider || 'claude').toLowerCase() === provider).length,
-        ]));
+        const counts = bucketCounts(agents);
+        const providerCounts = Object.create(null);
+        for (const agent of agents) {
+            const key = String(agent.provider || 'claude').toLowerCase();
+            providerCounts[key] = (providerCounts[key] || 0) + 1;
+        }
+        const providers = Object.keys(providerCounts).sort((a, b) => a.localeCompare(b));
         const signature = JSON.stringify({
             counts: ROW_STATUS_FILTERS.map(({ key }) => counts[key] || 0),
             providerCounts,
@@ -2463,11 +2493,8 @@ export class DashboardRenderer {
             search: this._searchQuery,
             matches: this._searchMatches?.size ?? agents.length,
         });
+        if (signature === this._controlsSignature) return;
         this.attentionEl.hidden = false;
-        if (signature === this._controlsSignature) {
-            this._syncAttentionLayout();
-            return;
-        }
         this._controlsSignature = signature;
 
         const focusedKey = this.attentionEl.contains(document.activeElement)
@@ -2676,6 +2703,8 @@ export class DashboardRenderer {
     }
 
     _clearQuotaRailSubscriptions() {
+        clearTimeout(this._quotaExpiryTimer);
+        this._quotaExpiryTimer = null;
         if (!Array.isArray(this._quotaRailUnsubscribes)) return;
         for (const unsub of this._quotaRailUnsubscribes) {
             try { unsub(); } catch { /* ignore */ }
@@ -2725,11 +2754,29 @@ export class DashboardRenderer {
         const rail = this._ensureQuotaRail();
         if (!rail) return;
         const signature = JSON.stringify(quotaCardsSignature(usage));
-        if (signature === this._quotaRailSignature && rail._renderedOnce) return;
+        const now = Date.now();
+        if (signature === this._quotaRailSignature && rail._renderedOnce && now < this._quotaExpiresAt) return;
         this._quotaRailSignature = signature;
         rail._renderedOnce = true;
 
         this._clearQuotaRailSubscriptions();
+        // Re-evaluate even secondary windows (some appear only in a tooltip).
+        // A one-shot wake-up shares the rail's subscription lifecycle.
+        const { quota, codex, glm, antigravity } = usage || {};
+        const resets = [
+            quota?.highestActiveLimit?.resetsAt, quota?.sevenDayResetsAt, quota?.fiveHourResetsAt,
+            codex?.resetsAt, codex?.weekly?.resetsAt, codex?.fiveHour?.resetsAt,
+            glm?.weekly?.resetsAt, glm?.fiveHour?.resetsAt,
+            antigravity?.geminiWeekly?.resetsAt, antigravity?.sharedWeekly?.resetsAt,
+            antigravity?.geminiFiveHour?.resetsAt, antigravity?.sharedFiveHour?.resetsAt,
+        ].map(parseResetTimestamp).filter(at => at > now);
+        this._quotaExpiresAt = Math.min(...resets);
+        if (Number.isFinite(this._quotaExpiresAt)) {
+            this._quotaExpiryTimer = setTimeout(() => {
+                this._quotaRailSignature = '';
+                if (this.active && !this._destroyed) this._renderQuotaRail(usage);
+            }, Math.min(2_147_483_647, this._quotaExpiresAt - now));
+        }
         const cards = [
             this._claudeLimitCard(usage),
             this._codexQuotaCard(usage),
@@ -2781,7 +2828,12 @@ export class DashboardRenderer {
     // The Codex account card in the Quota Rail: `CODEX [gauge] 56% left` over
     // `Resets 4d 2h · 5h 82% left` (credits, credit delta, and age ride in the tooltip).
     _codexQuotaCard(usage = this._latestUsage) {
-        const facts = codexQuotaFacts(usage?.codex);
+        const codex = usage?.codex;
+        const reset = parseResetTimestamp(codex?.weekly?.resetsAt ?? codex?.resetsAt);
+        const facts = codexQuotaFacts(reset && reset <= Date.now() ? {
+            ...codex, limitReached: false,
+            weekly: codex.weekly && { ...codex.weekly, limitReached: false },
+        } : codex);
         if (!facts) return null;
         const part = (className, text = '') => Object.assign(document.createElement('span'), { className, textContent: text });
         const card = part(`dashboard-quota dashboard-quota--codex${facts.limit ? ' dashboard-quota--limit' : ''}${facts.muted ? ' dashboard-quota--muted' : ''}`);
@@ -2951,6 +3003,9 @@ export class DashboardRenderer {
         });
         const facts2 = [];
         if (errorText) facts2.push(part('dashboard-quota__fact dashboard-quota__fact--error', errorText));
+        if (!quotaReadingOnHead(label, facts.limit ? bucketWord('quota', 'upper') : '')) {
+            facts2.push(part('dashboard-quota__used', facts.leftText));
+        }
         if (facts.muted && !errorText) facts2.push(part('dashboard-quota__fact', 'Unavailable'));
         if (facts.resetsAt) facts2.push(this._quotaResetFact(part, facts.resetsAt));
         if (!errorText && facts.sharedWeeklyText) facts2.push(part('dashboard-quota__fact', facts.sharedWeeklyText));
@@ -3015,6 +3070,7 @@ export class DashboardRenderer {
         cardEl._projectPath = this._projectKeyFor(agent);
         cardEl._status = status;
         cardEl._exceptionRank = rowExceptionRank(agent);
+        cardEl._waitAnchor = rowWaitAnchor(agent);
         cardEl._hasWork = rowHasWork(agent);
         cardEl._sortValue = this._columnSort ? this._columnSortValue(agent) : null;
         // U-P8 — checkout labels and search matches can change on their own.
@@ -3159,6 +3215,8 @@ export class DashboardRenderer {
 
         const appearance = agent.appearance || {};
         const avatarSignature = [
+            portraitExpressionForAgent(agent),
+            agent.agentColor || '',
             agent.model || '',
             agent.effort || '',
             agent.provider || '',
@@ -3279,8 +3337,7 @@ export class DashboardRenderer {
         if (!target) return;
         const sourceEl = cardEl._elements?.childrenSource;
         const parentId = String(agent.id);
-        const children = [...this.world.agents.values()]
-            .filter(candidate => String(candidate.id) !== parentId && String(candidate.parentSessionId || '') === parentId);
+        const children = this._crew().direct.get(parentId) || [];
         const progress = deriveChildProgress(agent, children);
         const hasTaskProgress = progress.total > 0
             || children.length > 0
@@ -3333,7 +3390,7 @@ export class DashboardRenderer {
                 ? children.filter(other => String(other.id) !== selfId)
                 : [];
             const members = inLane
-                ? [...new Set([...direct, ...[...this.world.agents.values()].filter(other => String(other.id) !== selfId && leadIdFor(other) === selfId)])]
+                ? [...new Set([...direct, ...(this._crew().folded.get(selfId) || [])])]
                 : [];
             const calls = [['needsYou', 'needs you'], ['errors', 'error'], ['quota', 'limit']]
                 .map(([bucket, word]) => [members.filter(member => !member.isDeparted && bucketForAgent(member) === bucket).length, word])
@@ -3366,7 +3423,7 @@ export class DashboardRenderer {
         const signature = JSON.stringify(children.map(child => [
             child.id, child.name, mcpJobLabel(child) || child.role, child.agentType, normalizeStatus(child.status), child.isDeparted === true,
             child.currentTool || '', child.currentToolInput || '', child.script?.description || '', child.projectPath || '',
-            ownCost(child).short,
+            ownCost(child).short, portraitExpressionForAgent(child), child.agentColor,
         ]).concat([[agent.projectPath || '', this._crewSize(String(agent.id)), this._expandedLeads.has(String(agent.id))]]));
         if (strip._kidSignature === signature) return;
         strip._kidSignature = signature;
@@ -3636,7 +3693,7 @@ export class DashboardRenderer {
         const direction = event.code === 'ArrowLeft' || event.code === 'ArrowUp'
             ? -1
             : (event.code === 'ArrowRight' || event.code === 'ArrowDown' ? 1 : 0);
-        if (!direction) return;
+        if (!direction || event.defaultPrevented || hasOpenSurface()) return;
         const ids = this._cardIdsInVisualOrder();
         const activeCardId = document.activeElement?.closest?.('.dash-card')?.dataset?.agentId;
         const targetId = nextCardId(ids, activeCardId || this._focusedAgentId, direction);
@@ -3691,7 +3748,7 @@ export class DashboardRenderer {
         const usage = TokenUsage.normalize(detailUsage || agent?.tokens || null);
         const cells = rowTokenCells(usage);
         const own = ownCost(agent, usage);
-        const crew = crewCost(agent, this.world?.agents);
+        const crew = crewCost(agent, this.world?.agents, this._crewIndex);
         const total = crew ? Math.max(own.usd || 0, ownShare(agent, own.usd || 0) + crew.usd) : own.usd;
         const approximate = own.source !== 'provider' || crew?.estimated === true;
         const served = Boolean(agent?.crewCost || agent?.cost?.includesSubagents);
@@ -3833,9 +3890,9 @@ export class DashboardRenderer {
     }
 
     async _fetchAllDetails() {
-        if (!this.active || this._isFetchingDetails || document.hidden) return;
-        this._isFetchingDetails = true;
         const generation = this._detailFetchGeneration;
+        if (!this.active || this._fetchingGeneration === generation || document.hidden) return;
+        this._fetchingGeneration = generation;
 
         const agents = Array.from(this.world.agents.values());
         try {
@@ -3853,7 +3910,9 @@ export class DashboardRenderer {
                     if (cardEl) this._updateStaleBadge(cardEl, agent);
                     continue;
                 }
-                const usage = data.tokenUsage || data.tokens || data.usage || null;
+                const cache = sessionDetailsService.detailCacheState(agent);
+                const stale = cache?.entry?.stamp != null && cache.entry.stamp !== sessionDetailsService.detailStamp(agent);
+                const usage = stale ? null : data.tokenUsage || data.tokens || data.usage || null;
                 this.detailUsage.set(agent.id, usage);
                 if (cardEl) this._renderUsageFooter(cardEl, this._usageFooterFor(agent, usage));
                 // The strip places every fetched call; the list shows the newest.
@@ -3867,7 +3926,7 @@ export class DashboardRenderer {
                 }
             }
         } finally {
-            this._isFetchingDetails = false;
+            if (this._fetchingGeneration === generation) this._fetchingGeneration = null;
         }
     }
 
@@ -3889,6 +3948,9 @@ export class DashboardRenderer {
         }
         this._pendingFocusTarget = null;
         this._parentKeys.clear();
+        this._crewIndex = null;
+        this._dirtyAgentIds.clear();
+        this._foldedBuckets.clear();
         this._bellEl?.classList.remove('dashboard__bell--compact');
     }
 
@@ -3944,7 +4006,7 @@ export class DashboardRenderer {
     _detailCandidates(agents) {
         if (!this._selectedAgentId) return [];
         const selected = agents.find(agent => String(agent.id) === String(this._selectedAgentId));
-        return selected ? [selected] : [];
+        return selected && !selected.isDeparted ? [selected] : [];
     }
 
 
@@ -4027,6 +4089,7 @@ export class DashboardRenderer {
         document.removeEventListener('visibilitychange', this._onVisibilityChange);
         eventBus.off(EVENTS.AGENT_ADDED, this._onAgentAdded);
         eventBus.off(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
+        eventBus.off(EVENTS.MOOD_CHANGED, this._onMoodChanged);
         eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
         eventBus.off(EVENTS.OUTCOME_VERIFIED, this._onOutcomeVerified);
         eventBus.off(EVENTS.MODE_CHANGED, this._onModeChanged);

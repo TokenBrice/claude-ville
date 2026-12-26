@@ -4,7 +4,7 @@
 //
 // Exact/inferred semantics are the panel's and must stay that way: a row is
 // `exact` only when the provider reported a duration or an end timestamp, and
-// silence after an event becomes a `stall` row instead of a longer bar.
+// only silence following a known end can be called a stall.
 import { redactSecrets } from './Formatters.js';
 
 const CAUSAL_WATERFALL_WINDOW_MS = 20 * 60_000;
@@ -163,77 +163,49 @@ function causalBaseEvents(session, options) {
         });
     }
 
-    const tools = causalToolHistory(session, options);
-    const previousToolAt = new Map();
-    tools.forEach((entry, index) => {
-        const at = causalFirstTimestamp(
-            entry?.ts,
-            entry?.timestamp,
-            entry?.startedAt,
-            entry?.startAt,
-            entry?.at,
-        );
-        const completedAt = causalFirstTimestamp(entry?.completedAt, entry?.endedAt, entry?.endAt);
-        const durationMs = causalDuration(entry?.durationMs ?? entry?.duration_ms);
+    // Use the full target for comparison, never the shortened display label.
+    // Keep the raw value local: only redacted text leaves the model.
+    const attempts = [
+        ...causalToolHistory(session, options).map((entry, index) => ({ entry, index })),
+        ...[...causalCollection(session?.retryHistory), ...causalCollection(session?.retryEvents),
+            ...causalCollection(session?.retries)].map((entry, index) => ({ entry, index, retryOnly: true })),
+    ];
+    const previous = new Map();
+    for (const attempt of attempts) {
+        const { entry } = attempt;
+        attempt.at = causalFirstTimestamp(entry?.ts, entry?.timestamp, entry?.startedAt,
+            entry?.startAt, entry?.at, entry?.retryAt);
+    }
+    attempts.sort((a, b) => a.at - b.at);
+    for (const { entry, index, at, retryOnly } of attempts) {
+        if (at === null) continue;
+        const completedAt = causalFirstTimestamp(entry.completedAt, entry.endedAt, entry.endAt);
+        const durationMs = causalDuration(entry.durationMs ?? entry.duration_ms);
         const tool = causalToolName(entry);
-        const detail = causalText(entry?.detail ?? entry?.input ?? entry?.command, tool);
-        causalAddEvent(events, {
-            kind: 'tool',
-            at,
-            durationMs,
-            endAt: completedAt,
-            label: tool,
-            detail,
-            toolExitCode: causalExitCode(entry?.toolExitCode),
-            retry: causalRetryFlag(entry),
-            id: `tool:${index}`,
-        });
-
-        const previous = previousToolAt.get(tool);
-        const retryInferred = previous
-            && at !== null
-            && at - previous.at >= 0
-            && at - previous.at <= CAUSAL_WATERFALL_RETRY_WINDOW_MS;
-        if (causalRetryFlag(entry) || retryInferred) {
+        const target = entry.target ?? entry.path ?? entry.command ?? entry.input ?? entry.detail;
+        const key = target && !entry.detailTruncated && !entry.truncated && (entry.tool || entry.name)
+            ? JSON.stringify([entry.tool || entry.name, target]) : null;
+        const prior = key && previous.get(key);
+        const toolExitCode = causalExitCode(entry.toolExitCode ?? entry.exitCode);
+        const failed = Boolean(toolExitCode || entry.error || entry.isError || entry.failed
+            || entry.status === 'error' || entry.status === 'failed');
+        if (!retryOnly) {
             causalAddEvent(events, {
-                kind: 'retry',
-                at,
-                durationMs: causalDuration(entry?.retryDurationMs),
-                label: 'Retry',
-                detail: tool,
-                durationReported: causalDuration(entry?.retryDurationMs) !== null,
-                id: `retry:${index}`,
+                kind: 'tool', at, durationMs, endAt: completedAt, label: tool,
+                detail: causalText(entry.detail ?? entry.input ?? entry.command ?? target, tool),
+                toolExitCode, failed, id: `tool:${index}`,
+            });
+            if (key) previous.set(key, { at, end: completedAt ?? at + (durationMs ?? 0), failed });
+        }
+        if (prior?.failed && prior.at < at && prior.end <= at
+            && (retryOnly || causalRetryFlag(entry) || at - prior.end <= CAUSAL_WATERFALL_RETRY_WINDOW_MS)) {
+            causalAddEvent(events, {
+                kind: 'retry', at, label: 'Retry', detail: tool,
+                durationMs: retryOnly ? durationMs : entry.retryDurationMs,
+                endAt: retryOnly ? completedAt : null,
+                id: retryOnly ? `retry-history:${index}` : `retry:${index}`,
             });
         }
-        if (at !== null) previousToolAt.set(tool, { at });
-    });
-
-    const retryEntries = [
-        ...causalCollection(session?.retryHistory),
-        ...causalCollection(session?.retryEvents),
-        ...causalCollection(session?.retries),
-    ];
-    retryEntries.forEach((entry, index) => {
-        causalAddEvent(events, {
-            kind: 'retry',
-            at: causalFirstTimestamp(entry?.at, entry?.ts, entry?.timestamp, entry?.retryAt),
-            durationMs: entry?.durationMs,
-            endAt: causalFirstTimestamp(entry?.endAt, entry?.endedAt),
-            label: 'Retry',
-            detail: causalText(entry?.tool || entry?.name, 'retry'),
-            id: `retry-history:${index}`,
-        });
-    });
-    const lastRetryAt = causalFirstTimestamp(session?.lastRetryAt, session?.retryAt);
-    if (lastRetryAt !== null) {
-        causalAddEvent(events, {
-            kind: 'retry',
-            at: lastRetryAt,
-            durationMs: session?.lastRetryDurationMs,
-            label: 'Retry',
-            detail: causalText(session?.lastRetryTool, 'retry'),
-            id: 'retry:last',
-        });
     }
 
     causalChildren(session, options).forEach((child, index) => {
@@ -296,26 +268,32 @@ export function buildCausalWaterfall(session, { now = Date.now(), toolHistory, c
         ));
     if (!candidates.length) return [];
 
+    const live = !session?.isDeparted && !session?.departedAt && !session?.isRecorded
+        && !session?.sessionEndedAt && !session?.signalStale && !session?.resident
+        && !['stale', 'unavailable'].includes(session?.freshness?.state)
+        && !session?.turnEndedAt && !session?.turnEndedAtMs
+        && (!session?.status || ['active', 'working', 'waiting_on_user'].includes(session.status))
+        && (['working', 'tool_pending'].includes(session?.turnState)
+            || ((!session?.turnState || session.turnState === 'unknown')
+                && (['working', 'active'].includes(session?.status) || (session?.waitReason && session?.pendingTool))));
     const resolved = [];
     for (let index = 0; index < candidates.length; index++) {
         const event = candidates[index];
-        const nextAt = candidates[index + 1]?.at ?? current;
-        const inferredToNow = event.durationReported !== true
-            && event.endAt === null
-            && nextAt >= current;
+        const inferredToNow = Boolean(live && index === candidates.length - 1 && !event.durationReported
+            && event.at >= (causalTimestamp(session.turnStartedAt) || 0)
+            && (event.kind === 'turn' || event.kind === 'permission'
+                || (event.kind === 'tool' && !event.failed && event.toolExitCode === undefined
+                    && event.label === (session.pendingTool || session.currentTool))));
         let endAt = event.endAt;
         if (endAt === null) {
-            // An event with no reported end or duration must not absorb the
-            // silence that follows it: stretching it to the next timestamp
-            // would repaint a stall as a long tool bar. It ends where it
-            // began (the stall pass owns the gap), except for the final
-            // ongoing event, which honestly extends to now.
+            // Timestamp-only history is a point on the timeline. Only a
+            // matching live tail can acquire an inferred elapsed duration.
             endAt = event.durationMs !== null
                 ? event.at + event.durationMs
                 : (inferredToNow ? current : event.at);
         }
         endAt = Math.min(current, Math.max(event.at, endAt));
-        const durationMs = Math.max(0, endAt - event.at);
+        const durationMs = event.durationReported || inferredToNow ? endAt - event.at : null;
         resolved.push({
             ...event,
             endAt,
@@ -342,7 +320,10 @@ export function buildCausalWaterfall(session, { now = Date.now(), toolHistory, c
             });
         }
         withStalls.push(event);
-        previousEnd = previousEnd === null ? event.endAt : Math.max(previousEnd, event.endAt);
+        // A timestamp marks a call, not its completion. Its unknown running
+        // time cannot establish the start of a subsequent idle interval.
+        if (event.durationMs === null) previousEnd = null;
+        else previousEnd = Math.max(previousEnd || 0, event.endAt);
     }
 
     const maxDuration = Math.max(...withStalls.map(event => event.durationMs), 0);
@@ -353,7 +334,7 @@ export function buildCausalWaterfall(session, { now = Date.now(), toolHistory, c
             || (a.order - b.order)
         ))
         .map((event, index) => {
-            const width = maxDuration > 0 ? event.durationMs / maxDuration : 0;
+            const width = maxDuration > 0 && event.durationMs !== null ? event.durationMs / maxDuration : 0;
             const row = {
                 id: event.id || `${event.kind}:${event.at}:${index}`,
                 kind: event.kind,

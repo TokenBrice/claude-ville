@@ -353,21 +353,46 @@ export function inspectableText(text, { summary = 'Inspect available text', key 
 
 // Reuse unchanged disclosures so polling preserves expansion, focus and selected text.
 export function replaceDetailRows(container, nodes) {
-    const previous = new Map([...container.children].map(node => [node.dataset.detailKey, node]));
+    // Index nested rows too. An item can cross the "earlier" boundary on
+    // any poll without changing its own identity.
+    const previous = new Map();
+    for (const node of container.querySelectorAll?.('[data-detail-key]') || container.children) {
+        if (node.dataset?.detailKey) previous.set(node.dataset.detailKey, node);
+    }
     const active = document.activeElement;
-    const desired = nodes.map(node => {
-        const old = previous.get(node.dataset.detailKey);
-        if (old && old.dataset.detailSignature === node.dataset.detailSignature) return old;
-        if (old?.open) node.open = true;
-        if (old?.contains(active)) node._restoreFocus = true;
+    const focused = container.contains(active) ? active?.closest?.('[data-detail-key]') : null;
+    let restore = null;
+    const reconcile = node => {
+        const key = node.dataset?.detailKey;
+        const old = previous.get(key);
+        if (old) {
+            previous.delete(key);
+            if (old.dataset.detailSignature === node.dataset.detailSignature) return old;
+            node.open = old.open;
+            if (old === focused) restore = node.querySelector('summary');
+        }
+        if (!previous.size) return node;
+        for (const child of [...(node.children || [])]) {
+            const retained = reconcile(child);
+            if (retained !== child) {
+                node.insertBefore(retained, child);
+                child.remove();
+            }
+        }
         return node;
-    });
-    for (const child of [...container.children]) if (!desired.includes(child)) child.remove();
+    };
+    const desired = nodes.map(reconcile);
+    const keep = new Set(desired);
+    for (const child of [...container.children]) if (!keep.has(child)) child.remove();
     desired.forEach((node, index) => {
         if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
-        if (node._restoreFocus) { node.querySelector('summary')?.focus({ preventScroll: true }); delete node._restoreFocus; }
     });
-    if (active?.isConnected && container.contains(active) && document.activeElement !== active) active.focus?.({ preventScroll: true });
+    const target = restore || active;
+    if (!target || !container.contains(target)) return;
+    for (let parent = target.parentElement; parent && parent !== container; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS' && parent !== target.parentElement) parent.open = true;
+    }
+    if (document.activeElement !== target) target.focus?.({ preventScroll: true });
 }
 
 export function detailFreshnessLabel(agent, cacheState, now = Date.now()) {

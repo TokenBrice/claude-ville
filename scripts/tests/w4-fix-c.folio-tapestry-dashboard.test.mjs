@@ -8,7 +8,8 @@ import {
     setCoverageQuarter,
 } from '../../claudeville/src/infrastructure/ChronicleStore.js';
 import { summarizeDay } from '../../claudeville/src/application/ChronicleLog.js';
-import { ActivityPanel } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
+import { sessionDetailsService } from '../../claudeville/src/presentation/shared/SessionDetailsService.js';
+import { ActivityPanel, PANEL_TOOL_VISIBLE, PANEL_MESSAGE_VISIBLE } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
 import {
     TAPESTRY_BANDS,
     decodeTapestryCoverage,
@@ -545,4 +546,144 @@ test('W4-Fix-C (P2): Sun-arc canvas stays 1:1 with CSS width (648 px) and Postca
     const modalCss = await readFile(modalCssUrl, 'utf8');
     assert.match(modalCss, /\.chronicle__sun-arc-canvas\s*\{[^}]*box-sizing:\s*content-box\s*;[^}]*width:\s*648px\s*;[^}]*height:\s*36px\s*;/s);
     assert.match(modalCss, /\.postcard-studio__hint\s*\{[^}]*font:\s*var\(--fs-label\)\/14px\s+var\(--font-display\)\s*;/s);
+});
+
+function livePanel(t) {
+    const { doc } = buildActivityPanelShell();
+    let panel;
+    installFolioGlobals(t, {
+        Node: MiniElement, Image: class {}, window: new EventTarget(), document: doc,
+    }, () => panel?.destroy());
+    const agent = {
+        id: 'villager', name: 'Oak', provider: 'claude', status: 'working', turnState: 'working',
+        turnStartedAt: Date.now() - 1000,
+        appearance: { pants: '#3b4252', shirt: '#5e81ac', skin: '#e8c4a0', hair: '#4c3a2d' },
+    };
+    const world = { agents: new Map([[agent.id, agent]]) };
+    panel = new ActivityPanel({ world, toast: { show() {} } });
+    panel.show(agent);
+    return { panel, agent, doc, world };
+}
+
+test('the live panel ingests narration and rejects a late answer from another turn', async t => {
+    const { panel, agent } = livePanel(t);
+    agent.dialogue = { text: 'Checking the map', observedAt: Date.now(), actionId: 'map' };
+    panel._onAgentUpdated(agent);
+    panel._onAgentUpdated(agent);
+    assert.equal(panel._narrationEntries.length, 1);
+    assert.match(panel._narrationBodyEl.textContent, /Checking the map/);
+    agent.turnState = 'awaiting_input';
+    const answer = { finalMessage: { text: 'First' } };
+    panel._setClosedTurnDetail(answer);
+    assert.equal(panel._finalMessageTextEl.textContent, 'First');
+    let resolve;
+    t.mock.method(sessionDetailsService, 'fetchSessionDetail', () => new Promise(done => { resolve = done; }));
+    const request = panel._fetchDetail();
+    agent.turnStartedAt += 2000;
+    panel._onAgentUpdated(agent);
+    assert.equal(panel._finalMessageSectionEl.style.display, 'none');
+    resolve(answer);
+    await request;
+    assert.equal(panel._finalMessageTextEl.textContent, '');
+    const cached = panel._fetchDetail();
+    resolve(answer);
+    await cached;
+    assert.equal(panel._finalMessageTextEl.textContent, '', 'a cache hit cannot reassign an old answer');
+    panel._setClosedTurnDetail({ finalMessage: { text: 'Second' } });
+    assert.equal(panel._finalMessageTextEl.textContent, 'Second');
+});
+
+test('hidden pins pause, departed records stay frozen through mode switches, and a returning agent resumes', async t => {
+    const { panel, agent, doc, world } = livePanel(t);
+    const pins = t.mock.method(sessionDetailsService, 'fetchSessionDetailsBatch', async () => new Map());
+    const fetch = t.mock.method(panel, '_fetchDetail', async () => {});
+    panel._pinned.add(agent.id);
+    await panel._fetchPinnedDetails();
+    assert.equal(pins.mock.callCount(), 0);
+    doc.hidden = false;
+    panel._syncPollingForVisibility();
+    assert.equal(pins.mock.callCount(), 1);
+    Object.assign(agent, { status: 'waiting_on_user', turnState: 'tool_pending', waitReason: 'permission',
+        awaitingSince: Date.now(), pendingTool: 'Bash' });
+    panel._onAgentUpdated(agent);
+    assert.equal(panel._callCardEl.hidden, false);
+    assert.equal(typeof panel._callAgeUnsubscribe, 'function');
+    assert.ok(panel._causalWaterfallElapsedUnsubscribers.length);
+    agent.isDeparted = true;
+    panel._onAgentUpdated(agent);
+    assert.equal(panel._pollTimer, null);
+    assert.equal(panel._callCardEl.hidden, true);
+    assert.equal(panel._callAgeUnsubscribe, null);
+    assert.equal(panel._causalWaterfallElapsedUnsubscribers.length, 0);
+    agent.isDeparted = false;
+    panel._onAgentUpdated(agent);
+    assert.ok(panel._pollTimer);
+    assert.equal(panel._heldDepartedId, null);
+
+    world.agents.delete(agent.id);
+    panel._onAgentRemoved(agent);
+    fetch.mock.resetCalls();
+    panel._onModeChanged('dashboard');
+    panel._onModeChanged('character');
+    panel._syncPollingForVisibility();
+    assert.equal(fetch.mock.callCount(), 0);
+    assert.equal(panel._callCardEl.hidden, true);
+    assert.equal(panel._callAgeUnsubscribe, null);
+    assert.equal(panel._causalWaterfallElapsedUnsubscribers.length, 0);
+    const resumed = { ...agent, status: 'working', waitReason: null };
+    world.agents.set(agent.id, resumed);
+    panel._onAgentRoster(resumed);
+    assert.equal(panel.currentAgent, resumed);
+    assert.equal(panel._heldDepartedId, null);
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.ok(panel._pollTimer);
+    panel._onModeChanged('dashboard');
+    assert.equal(panel._elapsedUnsubscribe, null);
+    assert.equal(panel._causalWaterfallElapsedUnsubscribers.length, 0);
+
+    // A new selection after deselecting an absent record starts live.
+    panel._onAgentRemoved(resumed);
+    panel._onAgentDeselected();
+    panel._onAgentSelected(resumed);
+    panel._onModeChanged('character');
+    assert.equal(panel._heldDepartedId, null);
+    assert.ok(panel._pollTimer);
+});
+
+test('polling keeps focus and open state inside earlier tools, messages and plan phases', t => {
+    const { panel, agent, doc } = livePanel(t);
+    for (const [count, render, container] of [
+        [PANEL_TOOL_VISIBLE, rows => panel._renderToolHistory(rows), panel.dom.panelToolHistory],
+        [PANEL_MESSAGE_VISIBLE, rows => panel._renderMessages(rows), panel.dom.panelMessages],
+    ]) {
+        const rows = Array.from({ length: count + 2 }, (_, i) => ({
+            ts: i + 1, tool: 'Read', detail: 'file-' + i, role: 'user', text: 'message-' + i,
+        }));
+        render(rows);
+        const more = container.children.at(-1);
+        const nested = more.querySelector('details');
+        more.open = nested.open = true;
+        nested.querySelector('summary').focus();
+        render([...rows, { ...rows[0], ts: 100 }]);
+        assert.equal(container.children.at(-1).open, true);
+        assert.ok(container.contains(nested));
+        assert.equal(nested.open, true);
+        assert.equal(doc.activeElement, nested.querySelector('summary'));
+        rows[1].detail = rows[1].text = 'updated';
+        render(rows);
+        const updated = container.children.at(-1).querySelector('details');
+        assert.equal(updated.open, true);
+        assert.equal(doc.activeElement, updated.querySelector('summary'));
+    }
+    agent.todos = [{ subject: 'Read', phase: 'First' }, { subject: 'Edit', phase: 'Second' }];
+    panel._updatePromptPlan(agent);
+    const phases = panel._promptPlanBodyEl.querySelectorAll('details');
+    phases[0].open = false;
+    phases[1].open = true;
+    phases[1].querySelector('summary').focus();
+    agent.todos[1].status = 'completed';
+    panel._updatePromptPlan(agent);
+    const updated = panel._promptPlanBodyEl.querySelectorAll('details');
+    assert.deepEqual(updated.map(phase => phase.open), [false, true]);
+    assert.equal(doc.activeElement, updated[1].querySelector('summary'));
 });

@@ -152,6 +152,16 @@ function romanNumeral(value) {
     return result;
 }
 
+function closedTurnStamp(agent) {
+    if (agent?.turnState !== TurnState.AWAITING_INPUT) return null;
+    return JSON.stringify([agent.id, agent.turnStartedAt, agent.awaitingSince,
+        agent.turnEndedAt, agent.turnCount, agent.lastSessionActivity]);
+}
+
+function departed(agent) {
+    return Boolean(agent?.isDeparted || agent?.departedAt || agent?.sessionEndedAt);
+}
+
 function phaseHeading(phase, index) {
     return /^[IVXLCDM]+\.\s/i.test(phase)
         ? phase
@@ -552,10 +562,8 @@ export class ActivityPanel {
         this._callAnchor = 0;
         this._callSignature = '';
         this.panelEl?.querySelector('.activity-panel__header')?.after(this._callCardEl);
-        this._callAgeUnsubscribe = subscribeElapsedText(this._callAgeEl, now => (
-            this._callAnchor ? formatElapsed(Math.max(0, now - this._callAnchor)) : ''
-        ));
-        this._elapsedUnsubscribe = subscribeElapsedText(this._statusElapsedEl, now => this._statusAgeText(now));
+        this._callAgeUnsubscribe = null;
+        this._elapsedUnsubscribe = null;
         this._toolEls = {
             icon: this.dom.panelCurrentTool?.querySelector('.activity-panel__tool-icon') || null,
             name: this.dom.panelCurrentTool?.querySelector('.activity-panel__tool-name') || null,
@@ -620,6 +628,10 @@ export class ActivityPanel {
         this._workingDirectoryValueEl = null;
         this._workingDirectoryCopyBtn = null;
         this._finalMessage = null;
+        this._finalMessageStamp = null;
+        this._detailTurns = new WeakMap();
+        this._heldDepartedId = null;
+        this._heldDepartedAt = null;
         this._resumeCommand = null;
         this._originalShellSections = [...(this.panelEl?.querySelectorAll?.('[data-section]') || [])]
             .filter(node => node?.parentNode)
@@ -725,6 +737,7 @@ export class ActivityPanel {
         this._onAgentSelected = (agent) => {
             if (!agent) return;
             if (this._viewMode === 'dashboard') {
+                if (this.currentAgent?.id !== agent.id) this._heldDepartedId = null;
                 this.currentAgent = agent;
                 return;
             }
@@ -739,6 +752,21 @@ export class ActivityPanel {
         };
         this._onAgentUpdated = (agent) => {
             this._scheduleBuildingRefresh();
+            if (agent?.id && agent.id === this.currentAgent?.id) {
+                this.currentAgent = agent;
+                if (departed(agent)) {
+                    this._holdDepartedRecord(agent);
+                    return;
+                }
+                if (this._heldDepartedId === agent.id) {
+                    this._heldDepartedId = null;
+                    this._heldDepartedAt = null;
+                    if (this._mode === 'agent') {
+                        this._detailFreshnessEl.hidden = true;
+                        this._startPolling();
+                    }
+                }
+            }
             if (agent?.id && this._pinned.has(agent.id)) {
                 this._refreshPinCompare({ fetch: true });
             }
@@ -751,7 +779,7 @@ export class ActivityPanel {
             if (this._mode === 'agent' && this.currentAgent && agent.id === this.currentAgent.id) {
                 const nextBiographyIdentityKey = this._biographyIdentityKey(agent);
                 const biographyIdentityChanged = nextBiographyIdentityKey !== this._currentBiographyIdentityKey;
-                this.currentAgent = agent;
+                this._ingestNarration(agent);
                 this._renderNarration(agent);
                 this._updateInfo(agent);
                 this._updateCurrentTool(agent);
@@ -777,7 +805,7 @@ export class ActivityPanel {
             // UI-13 — the open record outlives its session: the panel says the
             // villager left, stops polling and waits for the operator to close
             // it, instead of vanishing mid-read.
-            const holdOpen = this._mode === 'agent' && agent?.id && agent.id === this.currentAgent?.id;
+            const holdOpen = agent?.id && agent.id === this.currentAgent?.id;
             if (agent?.id && agent.id === this._narrationAgentId && !holdOpen) this._resetNarration();
             sessionDetailsService.deleteForAgent(agent);
             if (this._mode === 'agent'
@@ -787,7 +815,6 @@ export class ActivityPanel {
                 this._updateCausalWaterfall(this.currentAgent);
             }
             if (holdOpen) this._holdDepartedRecord(agent);
-            else if (this.currentAgent && agent.id === this.currentAgent.id) this.currentAgent = null;
             this._refreshPinCompare();
         };
         this._onAgentSuperseded = ({ fromId, toId, agent } = {}) => {
@@ -841,7 +868,11 @@ export class ActivityPanel {
             this._latestVillageState = state && typeof state === 'object' ? state : null;
             if (this._selectedBuildingType() === 'watchtower') this._scheduleBuildingRefresh();
         };
-        this._onAgentRoster = () => this._scheduleBuildingRefresh();
+        this._onAgentRoster = (agent) => {
+            if (agent?.id && agent.id === this._heldDepartedId && agent.id === this.currentAgent?.id) {
+                this._onAgentUpdated(agent);
+            } else this._scheduleBuildingRefresh();
+        };
         this._onVillageDirector = (payload) => {
             this._cacheVillageDirectorPayload(payload);
             // #47 — fold the snapshot's narrative scenes into the bounded feed
@@ -855,7 +886,7 @@ export class ActivityPanel {
         };
         this._onMoodChanged = ({ agent } = {}) => {
             if (agent?.id && this._pinned.has(agent.id)) this._refreshPinCompare();
-            if (this._mode === 'agent' && this.currentAgent && agent?.id === this.currentAgent.id) {
+            if (this._mode === 'agent' && !this._heldDepartedId && this.currentAgent && agent?.id === this.currentAgent.id) {
                 this.currentAgent = agent;
                 this._updateInfo(agent);
             }
@@ -1444,8 +1475,9 @@ export class ActivityPanel {
         this._registerAgentSection(section);
     }
 
-    _setClosedTurnDetail(detail) {
-        this._finalMessage = detail?.finalMessage?.text ? detail.finalMessage : null;
+    _setClosedTurnDetail(detail, stamp = closedTurnStamp(this.currentAgent)) {
+        this._finalMessageStamp = stamp;
+        this._finalMessage = stamp && detail?.finalMessage?.text ? detail.finalMessage : null;
         this._resumeCommand = detail?.resumeCommand || null;
         this._renderClosedTurn(this.currentAgent);
     }
@@ -1460,7 +1492,8 @@ export class ActivityPanel {
         const section = this._finalMessageSectionEl;
         if (!section) return;
         // A new prompt reopens the turn: the old answer goes at once.
-        const message = agent?.turnState === TurnState.AWAITING_INPUT ? this._finalMessage : null;
+        if (this._finalMessageStamp !== closedTurnStamp(agent)) this._finalMessage = null;
+        const message = this._finalMessage;
         section.style.display = message ? '' : 'none';
         this._finalMessageNoteEl.hidden = !message?.truncated;
         const text = message?.text || '';
@@ -1544,7 +1577,7 @@ export class ActivityPanel {
 
     async _fetchPinnedDetails() {
         if (this._destroyed) return;
-        if (this._mode === null) {
+        if (this._mode === null || document.hidden) {
             this._pinCompareDirty = true;
             return;
         }
@@ -1552,7 +1585,7 @@ export class ActivityPanel {
         const signature = this._pinDetailsSignature();
         const pinnedAgents = [...this._pinned]
             .map(id => this._getWorld()?.agents?.get?.(id))
-            .filter(Boolean);
+            .filter(agent => agent && !departed(agent) && agent.id !== this._heldDepartedId);
         if (!pinnedAgents.length) {
             this._renderPinCompare();
             return;
@@ -1712,7 +1745,12 @@ export class ActivityPanel {
 
     show(agent) {
         if (this._destroyed) return;
-        this._heldDepartedId = null;
+        const held = this._heldDepartedId === agent.id && this.currentAgent?.id === agent.id;
+        const retained = held && this._narrationAgentId === agent.id;
+        if (!held) {
+            this._heldDepartedId = null;
+            this._heldDepartedAt = null;
+        }
         if (this._viewMode === 'dashboard') {
             this.currentAgent = agent;
             return;
@@ -1731,12 +1769,15 @@ export class ActivityPanel {
         if (this.panelEl?.dataset) delete this.panelEl.dataset.mode;
         this._mode = 'agent';
         this.currentAgent = agent;
-        this._causalWaterfallToolHistory = [];
+        if (!retained) this._causalWaterfallToolHistory = [];
         this._currentBiographyIdentityKey = this._biographyIdentityKey(agent);
         this._renderSignatures = this._emptyRenderSignatures();
         this._hasMessageEdges = false;
-        this._setDetailState('Loading activity…', 'Loading usage…');
-        this._setClosedTurnDetail(null);
+        if (!retained) {
+            if (held || departed(agent)) this._setDetailState('Activity unavailable', 'Usage unavailable');
+            else this._setDetailState('Loading activity…', 'Loading usage…');
+            this._setClosedTurnDetail(null);
+        }
         if (this._detailFreshnessEl) this._detailFreshnessEl.hidden = true;
         this._setChronicleState('Loading biography…');
         this._showAgentSections();
@@ -1764,8 +1805,9 @@ export class ActivityPanel {
         this._updateOpenExternalBtn(agent);
         this._applyActiveTab();
         this._syncTabEmptyStates();
-        this._refreshPinCompare({ fetch: true });
-        this._startPolling();
+        this._refreshPinCompare();
+        if (held || departed(agent)) this._holdDepartedRecord(agent);
+        else this._startPolling();
     }
 
     showBuilding(building) {
@@ -1799,6 +1841,8 @@ export class ActivityPanel {
         // Agent-mode waterfall tickers never run behind a building (its
         // signature resets, so the next agent paint rebuilds them).
         this._updateCausalWaterfall(null);
+        this._elapsedUnsubscribe?.();
+        this._elapsedUnsubscribe = null;
         // The agent's time-in-state never lingers beside a building tagline.
         if (this._statusElapsedEl) this._statusElapsedEl.textContent = '';
         this._updateCallCard(null);
@@ -1822,7 +1866,10 @@ export class ActivityPanel {
 
     _close({ origin = 'panel' } = {}) {
         if (this._destroyed) return;
-        this._heldDepartedId = null;
+        if (origin !== 'mode') this._heldDepartedId = null;
+        this._clearCausalWaterfallSubscriptions();
+        this._elapsedUnsubscribe?.();
+        this._elapsedUnsubscribe = null;
         const wasAgent = this._mode === 'agent';
         const wasBuilding = this._mode === 'building';
         const keepCurrentAgent = origin === 'mode' && wasAgent;
@@ -1927,6 +1974,7 @@ export class ActivityPanel {
         statusLine.style.color = statusInfo.color;
         statusLine.dataset.status = statusInfo.status;
         statusEl.title = reason ? statusInfo.label : '';
+        this._elapsedUnsubscribe ??= subscribeElapsedText(this._statusElapsedEl, now => this._statusAgeText(now));
         this._statusElapsedEl.textContent = this._statusAgeText();
         this._updateCallCard(agent);
 
@@ -1978,11 +2026,18 @@ export class ActivityPanel {
     // UI-13 — the selected villager left the World: its record stays open,
     // read-only, until the operator closes it or selects another.
     _holdDepartedRecord(agent) {
+        if (this._heldDepartedId !== agent.id) {
+            this._heldDepartedAt = Number(agent.departedAt || agent.sessionEndedAt) || Date.now();
+        }
         this._heldDepartedId = agent.id;
-        this._heldDepartedAt = Number(agent.departedAt) || Date.now();
         this._stopPolling();
         this._detailFetchSeq++;
+        this._clearCausalWaterfallSubscriptions();
+        if (this._mode !== 'agent') return;
+        this._updateCallCard(null);
+        this._updateCausalWaterfall(agent);
         this.dom.panelAgentStatus.textContent = DEPARTED_WORD;
+        this._statusElapsedEl.textContent = this._statusAgeText();
         if (this._detailFreshnessEl) {
             this._detailFreshnessEl.textContent = `${DEPARTED_WORD} · this record no longer updates`;
             this._detailFreshnessEl.hidden = false;
@@ -2010,7 +2065,9 @@ export class ActivityPanel {
     _updateCallCard(agent) {
         const card = this._callCardEl;
         if (!card) return;
-        if (!agent || bucketForAgent(agent) !== CALL_PART.key) {
+        if (!agent || this._heldDepartedId === agent.id || departed(agent) || bucketForAgent(agent) !== CALL_PART.key) {
+            this._callAgeUnsubscribe?.();
+            this._callAgeUnsubscribe = null;
             this._callAnchor = 0;
             this._callSignature = '';
             card.hidden = true;
@@ -2018,6 +2075,9 @@ export class ActivityPanel {
             return;
         }
         this._callAnchor = waitAnchor(agent) || Number(agent.statusSince) || 0;
+        this._callAgeUnsubscribe ??= subscribeElapsedText(this._callAgeEl, now => (
+            this._callAnchor ? formatElapsed(Math.max(0, now - this._callAnchor)) : ''
+        ));
         this._callAgeEl.textContent = this._callAnchor ? formatElapsed(Math.max(0, Date.now() - this._callAnchor)) : '';
         const kind = [CALL_PART.word, CALL_REASON_WORDS[agent.waitReason]].filter(Boolean).join(' · ');
         const ask = safePromptDetail(agent);
@@ -2277,6 +2337,7 @@ export class ActivityPanel {
             row.ongoing ? '' : row.durationMs,
             row.ongoing,
             row.label,
+            row.detail,
             row.toolExitCode ?? '',
             row.provenance,
             row.childId || '',
@@ -2294,7 +2355,7 @@ export class ActivityPanel {
         const provenance = row.provenance === 'exact' ? 'exact' : 'inferred';
         const durationEl = el('span', {
             className: 'activity-panel__waterfall-duration',
-            text: formatElapsed(this._causalWaterfallDuration(row)),
+            text: row.durationMs === null ? '—' : formatElapsed(this._causalWaterfallDuration(row)),
         });
         if (row.ongoing) {
             this._causalWaterfallElapsedUnsubscribers.push(
@@ -2309,7 +2370,7 @@ export class ActivityPanel {
                 `activity-panel__execution-provenance--${provenance}`,
             ],
             text: provenance.toUpperCase(),
-            title: row.derived
+            title: row.durationMs === null ? 'Duration unavailable' : row.derived
                 ? 'Elapsed time inferred from adjacent session timestamps'
                 : 'Timing reported by the provider',
         });
@@ -2366,7 +2427,8 @@ export class ActivityPanel {
             return;
         }
 
-        const rows = buildCausalWaterfall(agent, {
+        const session = this._heldDepartedId === agent.id ? { ...agent, isDeparted: true } : agent;
+        const rows = buildCausalWaterfall(session, {
             now,
             toolHistory: this._causalWaterfallToolHistory.length
                 ? this._causalWaterfallToolHistory
@@ -2463,7 +2525,13 @@ export class ActivityPanel {
                             : null;
                     }
                     phaseNumber += 1;
-                    const details = el('details', { className: 'activity-panel__todo-phase' }, [
+                    const details = el('details', {
+                        className: 'activity-panel__todo-phase',
+                        dataset: {
+                            detailKey: JSON.stringify([agent.id, group.phase, phaseNumber]),
+                            detailSignature: JSON.stringify(group.items),
+                        },
+                    }, [
                         el('summary', {
                             className: 'activity-panel__todo-phase-summary',
                             text: `${phaseHeading(group.phase, phaseNumber)} · ${group.done}/${group.total}`,
@@ -2478,7 +2546,7 @@ export class ActivityPanel {
                 nodes.push(el('div', { className: 'activity-panel__todo-groups' }, groupNodes));
             }
         }
-        replaceChildren(this._promptPlanBodyEl, nodes);
+        replaceDetailRows(this._promptPlanBodyEl, nodes);
     }
 
     _ensureWorkingSetSection() {
@@ -2637,7 +2705,7 @@ export class ActivityPanel {
 
     _startPolling() {
         this._stopPolling();
-        if (document.hidden || this._mode !== 'agent' || this._heldDepartedId) return;
+        if (document.hidden || this._mode !== 'agent' || this._heldDepartedId || departed(this.currentAgent)) return;
         this._fetchDetail();
         this._fetchPinnedDetails();
         this._pollTimer = setInterval(() => {
@@ -2673,6 +2741,7 @@ export class ActivityPanel {
 
     _syncPollingForVisibility() {
         if (document.hidden) {
+            this._pinFetchSeq++;
             this._stopPolling();
             this._stopBuildingPolling();
             this._cancelBuildingRefresh();
@@ -2688,8 +2757,11 @@ export class ActivityPanel {
     }
 
     async _fetchDetail() {
-        if (!this.currentAgent || this._destroyed) return;
+        if (!this.currentAgent || this._destroyed || this._heldDepartedId || departed(this.currentAgent)) return;
         const agent = this.currentAgent;
+        // Agent objects mutate in place, so capture the turn before awaiting.
+        const turnStamp = closedTurnStamp(agent);
+        const snapshot = sessionDetailsService.detailStamp(agent);
         const seq = ++this._detailFetchSeq;
         this._renderNarration(agent);
         this._updateJourney(agent);
@@ -2703,7 +2775,8 @@ export class ActivityPanel {
             || !this.currentAgent
             || this.currentAgent.id !== agent.id
         ) return;
-        const freshness = detailFreshnessLabel(agent, sessionDetailsService.detailCacheState(agent));
+        const cache = sessionDetailsService.detailCacheState(agent);
+        const freshness = detailFreshnessLabel(agent, cache);
         if (this._detailFreshnessEl) {
             this._detailFreshnessEl.textContent = freshness;
             this._detailFreshnessEl.hidden = !freshness;
@@ -2719,7 +2792,10 @@ export class ActivityPanel {
         this._updateCausalWaterfall(this.currentAgent);
         this._renderToolHistory(this._causalWaterfallToolHistory);
         this._renderMessages(data.messages || []);
-        this._setClosedTurnDetail(data);
+        // A failed refresh can return the previous snapshot from cache.
+        const stamp = cache?.entry?.stamp;
+        if (!this._detailTurns.has(data)) this._detailTurns.set(data, turnStamp);
+        this._setClosedTurnDetail(data, stamp != null && stamp !== snapshot ? null : this._detailTurns.get(data));
         this._renderTokenUsage(data.tokenUsage || data.tokens || data.usage);
         if (Object.prototype.hasOwnProperty.call(data, 'lastPrompt')
             || Object.prototype.hasOwnProperty.call(data, 'todos')) {

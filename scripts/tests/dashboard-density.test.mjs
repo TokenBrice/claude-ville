@@ -5,6 +5,7 @@ import { installFolioGlobals, MiniElement } from './support/dashboard-folio-dom.
 import { DashboardRenderer } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
 import { modelPresentation, providerPresentation } from '../../claudeville/src/presentation/shared/AgentPresentation.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { sessionDetailsService } from '../../claudeville/src/presentation/shared/SessionDetailsService.js';
 import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
 
 const dashboardCss = new URL('../../claudeville/css/dashboard.css', import.meta.url);
@@ -367,6 +368,7 @@ test('Phase 3 edge cases: hero sizing, render order, ultrawide compact slots, cl
     assert.equal(dash.cards.get('kid')._elements.call.parent.textContent, 'child of Alpha');
     lead.name = 'Omega';
     dash._onAgentUpdated(lead);
+    await Promise.resolve();
     assert.equal(dash.cards.get('kid')._elements.call.parent.textContent, 'child of Omega');
 
     // Reparenting within one project queues a full render so both old & new leads refresh.
@@ -439,4 +441,126 @@ test('Phase 3 edge cases: hero sizing, render order, ultrawide compact slots, cl
     assert.match(css, /:not\(\[data-featured="true"\]\):not\(\.dash-card--selected\) :is\(\.dash-card__call-quote/);
     const mCss = await readFile(mobileCss, 'utf8');
     assert.match(mCss, /:root\[data-cv-profile="mobile"\] \.dashboard__bell--compact > \.dash-card--call:not\(\[data-featured="true"\]\) > \.dash-card__call-footer\s*\{[^}]*flex:\s*1 0 100%[^}]*padding:\s*0 12px 8px 16px/);
+});
+
+test('a folded crew batch refreshes one lead without layout, then promotes an actionable helper', async t => {
+    const lead = { id: 'lead', status: 'waiting_on_user', awaitingSince: 5 };
+    const kids = Array.from({ length: 100 }, (_, index) => ({
+        id: 'kid-' + index, parentSessionId: lead.id, status: 'working', isSubagent: true,
+    }));
+    const dash = dashboard(t, [lead, ...kids]);
+    dash.render();
+    const render = t.mock.method(dash, 'render');
+    const paints = t.mock.method(dash, '_updateCard');
+    const layout = t.mock.method(dash, '_syncAttentionLayout');
+    const scans = t.mock.method(dash.world.agents, 'values');
+    for (const child of kids) dash._onAgentUpdated(child);
+    await Promise.resolve();
+    assert.equal(render.mock.callCount(), 0);
+    assert.equal(paints.mock.callCount(), 1);
+    assert.equal(layout.mock.callCount(), 0);
+    assert.equal(scans.mock.callCount(), 1);
+    assert.equal(dash._crewSize(lead.id), 100);
+    kids[0].status = 'errored';
+    dash._onAgentUpdated(kids[0]);
+    await Promise.resolve();
+    assert.equal(render.mock.callCount(), 1);
+    assert.ok(dash.cards.has(kids[0].id));
+
+    dash._providerFilters.add('codex');
+    dash.render();
+    render.mock.resetCalls();
+    dash._onAgentUpdated(lead);
+    await Promise.resolve();
+    assert.equal(render.mock.callCount(), 0, 'filtered rows stay hidden without relayout');
+    const filter = { query: 'missing', matches: [] };
+    dash._onSharedFilterChanged(filter);
+    await Promise.resolve();
+    render.mock.resetCalls();
+    dash._onSharedFilterChanged(filter);
+    await Promise.resolve();
+    assert.equal(render.mock.callCount(), 0, 'unchanged sidebar results need no new layout');
+});
+
+test('working rows and projects hold their order as pending calls change', t => {
+    const agents = ['a', 'b'].map((id, i) => ({ id, status: 'working', projectPath: '/' + id, pendingSince: i + 1 }));
+    const dash = dashboard(t, agents);
+    dash._rememberStableOrder(agents);
+    agents[0].pendingSince = 20;
+    const groups = [...dash._groupAgentsByProject(agents)];
+    dash._sortProjectGroups(groups);
+    dash._sortRows(agents);
+    assert.deepEqual(groups.map(([path]) => path), ['/a', '/b']);
+    assert.deepEqual(agents.map(agent => agent.id), ['a', 'b']);
+});
+
+test('compact lane stays in wait order and reactive portraits refresh both canvases', async t => {
+    const agents = ['waiting_on_user', 'errored', 'waiting_on_user', 'rate_limited']
+        .map((status, i) => ({ id: String(i), status, awaitingSince: 4 - i }));
+    const dash = dashboard(t, agents);
+    dash.render();
+    const move = t.mock.method(dash._bellEl, 'appendChild');
+    dash.render();
+    assert.equal(move.mock.callCount(), 0);
+    assert.deepEqual(laneCards(dash).map(card => card.dataset.agentId), ['3', '2', '1', '0']);
+    const card = dash.cards.get('3');
+    card._avatarCanvas = { destroy() {} };
+    card._heroCanvas = { destroy() {} };
+    const draws = t.mock.method(dash, '_scheduleAvatarDraw', () => {});
+    for (const patch of [{ portraitExpression: 'alert' }, { portraitExpression: 'celebrate' }, { agentColor: 'orange' }]) {
+        Object.assign(agents[3], patch);
+        dash._updateCard(card, agents[3]);
+        dash._updateCard(card, agents[3]);
+    }
+    assert.equal(draws.mock.callCount(), 3);
+    delete agents[3].portraitExpression;
+    agents[3].mood = { type: 'proud' };
+    eventBus.emit(EVENTS.MOOD_CHANGED, { agent: agents[3] });
+    await Promise.resolve();
+    assert.equal(draws.mock.callCount(), 3, 'already celebrating');
+    agents[3].mood = null;
+    eventBus.emit(EVENTS.MOOD_CHANGED, { agent: agents[3] });
+    await Promise.resolve();
+    assert.equal(draws.mock.callCount(), 4);
+    assert.equal(card._heroCanvas.agent, agents[3]);
+    assert.equal(card._avatarCanvas.agent, agents[3]);
+});
+
+test('selection supersedes an in-flight request and uses live tokens until its own result', async t => {
+    const agents = [{ id: 'a' }, { id: 'b' }];
+    const dash = dashboard(t, agents);
+    document.hidden = false;
+    const pending = new Map();
+    t.mock.method(sessionDetailsService, 'fetchSessionDetailsBatch', ([agent]) =>
+        new Promise(resolve => pending.set(agent.id, resolve)));
+    eventBus.emit(EVENTS.AGENT_SELECTED, agents[0]);
+    dash.detailUsage.set('b', { input: 999 });
+    eventBus.emit(EVENTS.AGENT_SELECTED, agents[1]);
+    assert.equal(dash.detailUsage.has('b'), false);
+    pending.get('b')(new Map([['b', { tokens: { input: 100 } }]]));
+    await Promise.resolve();
+    pending.get('a')(new Map([['a', { tokens: { input: 50 } }]]));
+    await Promise.resolve();
+    assert.deepEqual([...dash.detailUsage], [['b', { input: 100 }]]);
+});
+
+test('hidden dashboard pauses tape paints and arrows leave open sound controls alone', t => {
+    const dash = dashboard(t, []);
+    dash._startTapeClock();
+    assert.equal(dash._tapeTimer, null);
+    document.hidden = false;
+    dash._onVisibilityChange();
+    assert.ok(dash._tapeTimer);
+    document.hidden = true;
+    dash._onVisibilityChange();
+    assert.equal(dash._tapeTimer, null);
+    const panel = new Element();
+    document.getElementById = id => id === 'soundPanel' ? panel : null;
+    dash._cardIdsInVisualOrder = () => ['a'];
+    const focus = t.mock.method(dash, '_focusCard', () => false);
+    dash._handleDashboardKeyboardCommand({ code: 'ArrowRight' });
+    assert.equal(focus.mock.callCount(), 0);
+    panel.hidden = true;
+    dash._handleDashboardKeyboardCommand({ code: 'ArrowRight' });
+    assert.equal(focus.mock.callCount(), 1);
 });

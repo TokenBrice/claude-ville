@@ -18,8 +18,8 @@ test('orders turn, permission, tool, retry, and child rows chronologically', () 
     waitReason: 'approval',
     pendingTool: 'Bash',
     toolHistory: [
-      { ts: NOW - 7 * MINUTE, tool: 'Bash', durationMs: 4_000 },
-      { ts: NOW - 6 * MINUTE, tool: 'Bash', durationMs: 2_000, retry: true },
+      { ts: NOW - 7 * MINUTE, tool: 'Bash', detail: 'build', exitCode: 1, durationMs: 4_000 },
+      { ts: NOW - 6 * MINUTE, tool: 'Bash', detail: 'build', durationMs: 2_000, retry: true },
     ],
     children: [{ id: 'child-1', name: 'worker', turnStartedAt: NOW - 5 * MINUTE, lastTurnDurationMs: 20_000 }],
   });
@@ -150,19 +150,47 @@ test('secrets in a tool command never reach a waterfall row', () => {
   assert.match(toolRow.detail, /\[REDACTED\]/);
 });
 
-test('a silent gap between timestamp-only events becomes the dominant stall row', () => {
+test('timestamp-only history gives neither measured durations nor evidence of a stall', () => {
   const rows = build({
-    turnStartedAt: NOW - 19 * 60_000,
+    turnState: 'awaiting_input',
     toolHistory: [
-      { tool: 'Read', ts: NOW - 18 * 60_000 },
-      { tool: 'Edit', ts: NOW - 2 * 60_000 },
+      { tool: 'Read', ts: NOW - 18 * MINUTE },
+      { tool: 'Edit', ts: NOW - 2 * MINUTE },
     ],
   });
-  const stall = rows.find(row => row.kind === 'stall');
-  assert.ok(stall, 'the sixteen-minute silence must surface as a stall row');
-  assert.equal(stall.provenance, 'inferred');
-  const widest = rows.reduce((a, b) => (b.width > a.width ? b : a));
-  assert.equal(widest.kind, 'stall', 'the gap must dominate the waterfall');
-  const readRow = rows.find(row => row.kind === 'tool' && row.label === 'Read');
-  assert.ok(readRow.durationMs < 60_000, 'a timestamp-only tool row must not absorb the gap');
+  assert.deepEqual(rows.map(row => row.kind), ['tool', 'tool']);
+  assert.ok(rows.every(row => row.durationMs === null && !row.ongoing));
+});
+
+test('retry evidence requires a failed matching target and ends on success', () => {
+  const long = 'a'.repeat(120);
+  const toolHistory = [
+    { tool: 'Read', detail: 'one' },
+    { tool: 'Read', detail: 'two', retry: true },
+    { tool: 'Read', detail: 'three' },
+    { tool: 'Read', detail: 'three' },
+    { tool: 'Bash', detail: long + 'x', exitCode: 2, durationMs: 123 },
+    { tool: 'Bash', detail: long + 'y' },
+    { tool: 'Edit', detail: long + 'x' },
+    { tool: 'Bash', detail: long + 'x', exitCode: 0 },
+    { tool: 'Bash', detail: long + 'x', attempt: 2 },
+    { tool: 'Read', detail: 'f', error: true },
+    { tool: 'Read', detail: 'f' },
+  ].map((item, i) => ({ ...item, ts: NOW - 15_000 + i * 1000 }));
+  const rows = build({ toolHistory });
+  assert.deepEqual(rows.filter(row => row.kind === 'retry').map(row => row.at), [toolHistory[7].ts, toolHistory[10].ts]);
+  const failure = rows.find(row => row.toolExitCode === 2);
+  assert.equal(failure.durationMs, 123);
+  assert.equal(failure.source, 'reported');
+});
+
+test('only a live turn or its pending call can run up to the present', () => {
+  const live = { status: 'working', turnState: 'tool_pending', pendingTool: 'Read',
+    toolHistory: [{ ts: NOW - 1000, tool: 'Read' }] };
+  assert.equal(build(live)[0].ongoing, true);
+  for (const change of [{ turnState: 'awaiting_input' }, { isDeparted: true }, { signalStale: true },
+    { isRecorded: true }, { status: 'completed' }, { pendingTool: 'Edit' }, { turnStartedAt: NOW - 500 },
+    { toolHistory: [{ ...live.toolHistory[0], exitCode: 0 }] }]) {
+    assert.equal(build({ ...live, ...change })[0].ongoing, false);
+  }
 });

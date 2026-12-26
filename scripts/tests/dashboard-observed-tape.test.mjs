@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
     ObservedCallTapeStore,
+    ProjectHoursLedger,
     STRIP_WIDTH,
     TAPE_BUCKET_MS,
     TAPE_BUCKETS,
@@ -138,4 +139,21 @@ test('hasObservedActivity hides the row tape on a fresh tab until multi-bucket o
     assert.equal(fast.hasObservedActivity(['a'], at(0, 14_500)), false);
     fast.observe({ id: 'a', status: 'working', currentTool: 'Edit', currentToolInput: 'b.js' }, at(1, 1_000));
     assert.equal(fast.hasObservedActivity(['a'], at(1, 1_000)), true);
+});
+
+test('Project Hours counts a live outcome and its git row once in either arrival order', () => {
+    for (const signalFirst of [true, false]) {
+        const ledger = new ProjectHoursLedger({ now: () => T0 });
+        const event = { type: 'commit', ts: T0 - 500, completedAt: T0, id: 'git-a', success: true };
+        const agent = { id: 'a', gitEvents: [event] };
+        const signal = () => ledger.recordOutcome('repo', 'commit', T0, null, 'a');
+        if (signalFirst) signal();
+        ledger.observeAgent('repo', agent);
+        assert.equal(signal(), false);
+        const commits = () => ledger.hoursFor('repo')[new Date(T0).getHours()].commits;
+        assert.equal(commits(), 1);
+        agent.gitEvents.push({ ...event, id: 'git-b' });
+        ledger.observeAgent('repo', agent);
+        assert.equal(commits(), 2, 'different git ids survive identical timestamps');
+    }
 });

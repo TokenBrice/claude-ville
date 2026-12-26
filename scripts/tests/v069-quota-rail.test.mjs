@@ -798,7 +798,7 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     const stressedCards = dash.quotaRailEl.querySelectorAll('.dashboard-quota');
     const claudeFactsFirst = stressedCards[0].querySelector('.dashboard-quota__facts')?.children?.[0];
     assert.equal(claudeFactsFirst?.textContent, 'Throttled (429)', 'error status sits FIRST before reset/5h facts');
-    assert.match(stressedCards[3].allText(), /ANTIGRAVITY.*LIMIT.*3P 88% left/, 'Antigravity LIMIT badge sits cleanly on head with unclipped 3P fact');
+    assert.match(stressedCards[3].allText(), /ANTIGRAVITY.*LIMIT.*0% left.*3P 88% left/, 'Antigravity LIMIT badge sits cleanly on head with unclipped 3P fact');
     assert.match(stressedCards[3].title, /Gemini models 0% left/, 'Antigravity LIMIT tooltip carries explicit 0% left reading');
 
     // A long badge moves the reading to the front of the second line, so the
@@ -822,6 +822,15 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     for (const node of resetNodes) assert.equal(node.textContent, 'Resets 5d');
     dash._tickResetCountdowns(liveNow + 24 * 60 * 60_000);
     for (const node of resetNodes) assert.equal(node.textContent, 'Resets 4d');
+
+    // No new usage payload is needed for a window to expire.
+    const clock = t.mock.method(Date, 'now', () => liveWeek + 1);
+    dash._renderQuotaRail(fullUsage);
+    const expired = dash.quotaRailEl.querySelectorAll('.dashboard-quota');
+    assert.notEqual(expired[0], cards[0]);
+    assert.ok(expired.every(card => !card.allText().includes('Resets')));
+    assert.doesNotMatch(dash.quotaRailEl.allText(), /77% left|59% left|28% left|42% left/);
+    clock.mock.restore();
 
     // 4. quotaCardsSignature detects changes across all 4 providers.
     const sigBase = JSON.stringify(quotaCardsSignature(fullUsage));
