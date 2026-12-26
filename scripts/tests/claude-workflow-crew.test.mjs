@@ -537,3 +537,190 @@ test('Hobotnica delegates count per lead, by batch and latest run', { skip: !nod
   assert.equal(pushed.signalSource, 'push');
   assert.deepEqual([pushed.crewProgress, pushed.workflowPhase, pushed.crewCost], [expected, 'Review', crewCost]);
 });
+
+test('first scan, growth and prompt-only helpers never overstate crew coverage', () => {
+  const spent = id => {
+    const row = said(1000, 'end_turn', [text('Done')]);
+    Object.assign(row.message, { id, usage: { input_tokens: 0, output_tokens: 1_000_000 } });
+    return row;
+  };
+  const { estimateCost } = require('../../claudeville/adapters/sessionPresentation');
+  const price = estimateCost({ output: 1_000_000 }, 'claude-opus-5-6', 'claude').usd;
+  const total = totalCostUSD => ({ type: 'cost-state', totalCostUSD });
+  write(leadFile('lead'), [spent('lead'), total(price)]);
+  const file = helper('lead', 'run', 'a', [spent('a')]);
+  const adapter = adapterFor();
+  const lead = () => find(scan(adapter), 'lead');
+  assert.equal(lead().cost.availability, 'partial');
+  append(leadFile('lead'), [total(2 * price)]);
+  assert.equal(lead().cost.includesSubagents, true);
+  append(file, side([spent('b')]));
+  assert.equal(lead().cost.includesSubagents, undefined);
+  helper('lead', 'run', 'no-usage', [user(500, 'Waiting')]);
+  assert.deepEqual(lead().crewCost, { agents: 1, usd: 2 * price, availability: 'partial' });
+});
+
+test('nested helper watches and stop evidence use the root directory even when the child sorts first', () => {
+  waitingLead('lead', []);
+  const child = path.join(crewDir('lead'), 'agent-aaa.jsonl');
+  const parent = path.join(crewDir('lead'), 'agent-zzz.jsonl');
+  write(child, side(midCall(5000)), 5000);
+  write(child.replace('.jsonl', '.meta.json'), [{ parentAgentId: 'zzz' }]);
+  write(parent, side([
+    result(6000, 'launch', {}, { isAsync: true, agentId: 'aaa' }),
+    said(3000, 'tool_use', [call('stop', 'TaskStop', { task_id: 'aaa' })]),
+    result(2000, 'stop'),
+  ]));
+  const adapter = adapterFor();
+  const nested = find(scan(adapter), 'subagent-aaa');
+  assert.equal(nested.parentSessionId, 'subagent-zzz');
+  assert.equal(nested.turnState, 'awaiting_input');
+  const paths = adapter.getWatchPaths({ sessions: [nested] });
+  assert.ok(paths.some(item => item.path === child && item.type === 'file'));
+});
+
+test('background work handles all results and only a successful stop ends a target', () => {
+  const file = leadFile('lead');
+  write(file, [
+    said(9000, 'tool_use', [call('m', 'Monitor'), call('b', 'Bash')]),
+    user(8000, [
+      { type: 'tool_result', tool_use_id: 'b', toolUseResult: { backgroundTaskId: 'running' } },
+      { type: 'tool_result', tool_use_id: 'm', is_error: true },
+    ]),
+    said(7000, 'tool_use', [call('fail', 'TaskStop', { task_id: 'running' })]),
+    result(6000, 'fail', { is_error: true }),
+  ]);
+  const adapter = adapterFor();
+  assert.deepEqual(find(scan(adapter), 'lead').backgroundPending?.kinds, ['bash']);
+  append(file, [said(5000, 'tool_use', [call('ok', 'TaskStop', { task_id: 'running' })]), result(4000, 'ok')]);
+  assert.equal(find(scan(adapter), 'lead').backgroundPending, null);
+});
+
+test('shells and monitors do not outlive a dead or resumed host', () => {
+  for (const [pid, id] of [[51, 'dead'], [52, 'resumed'], [53, 'live']]) {
+    write(leadFile(id), [
+      user(50_000, 'Run'),
+      said(40_000, 'tool_use', [call('m', 'Monitor'), call('b', 'Bash')]),
+      result(35_000, 'b', {}, { backgroundTaskId: 'shell' }),
+    ]);
+    register(pid, id, { startedAt: now - (id === 'resumed' ? 10_000 : 60_000), statusUpdatedAt: now - 5000 });
+  }
+  const sessions = scan(adapterFor({ 51: { dead: true }, 52: { start: '52' }, 53: { start: '53' } }));
+  assert.equal(find(sessions, 'dead').backgroundPending, null);
+  assert.equal(find(sessions, 'resumed').backgroundPending, null);
+  assert.equal(find(sessions, 'live').backgroundPending.count, 2);
+});
+
+test('quiet workflow trees reuse listings and file stats while new names invalidate them', async t => {
+  waitingLead('lead', []);
+  const quiet = helper('lead', 'r', 'quiet', midCall(60 * MIN), { ago: 60 * MIN });
+  const adapter = adapterFor();
+  scan(adapter);
+  while (adapter.readingHelpers) await new Promise(resolve => setTimeout(resolve, 5));
+  const reads = t.mock.method(fs, 'readdirSync');
+  const stats = t.mock.method(fs, 'statSync');
+  scan(adapter);
+  assert.ok(!reads.mock.calls.some(call => String(call.arguments[0]).startsWith(crewDir('lead'))));
+  assert.ok(!stats.mock.calls.some(call => call.arguments[0] === quiet));
+  helper('lead', 'r', 'new', midCall(500));
+  assert.ok(find(scan(adapter), 'subagent-new'));
+});
+
+test('Claude prioritizes questions and plan reviews, then retires calls on a newer response', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('lead');
+  const message = (id, blocks) => {
+    const row = said(5000, 'tool_use', blocks);
+    row.message.id = id;
+    return row;
+  };
+  write(file, [
+    user(8000, 'Go'),
+    message('one', [call('run', 'Bash')]),
+    message('one', [call('ask', 'AskUserQuestion'), call('plan', 'ExitPlanMode')]),
+  ]);
+  const turn = () => claudeTranscript.turnState(file);
+  assert.equal(turn().waitReason, 'question');
+  append(file, [result(4000, 'ask')]);
+  assert.equal(turn().waitReason, 'plan_review');
+  append(file, [result(3000, 'plan')]);
+  assert.equal(turn().pendingTool, 'Bash');
+  append(file, [message('two', [call('new', 'Read')])]);
+  assert.equal(turn().pendingTool, 'Read');
+  append(file, [result(1000, 'new')]);
+  assert.equal(turn().turnState, 'working');
+});
+
+test('Claude terminal reasons survive local slash commands', () => {
+  for (const reason of ['refusal', 'stop_sequence']) {
+    write(leadFile(reason), [
+      user(9000, 'Go'), said(8000, reason, [text('Finished')]),
+      user(7000, '/effort high'), user(6000, '<command-name>/model</command-name>'),
+      user(5000, [text('<command-name>/compact</command-name>')]), user(4000, '<local-command-stdout>Compacted</local-command-stdout>'),
+    ]);
+  }
+  const sessions = scan();
+  assert.equal(sessions.length, 2);
+  for (const session of sessions) {
+    assert.equal(session.turnState, 'awaiting_input');
+    assert.equal(session.turnStartedAt, now - 9000);
+    assert.equal(session.awaitingSince, now - 8000);
+  }
+});
+
+test('Claude tool history pairs parallel results, including exact zero, and omits unreported outcomes', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('lead');
+  write(file, [
+    said(5000, 'tool_use', [call('one', 'Bash'), call('two', 'Read'), call('three', 'Bash')]),
+    result(5000, 'two', { is_error: false }),
+    result(3766, 'one', { is_error: true, content: 'Exit code 17' }),
+    result(2000, 'three', { is_error: false }, { backgroundTaskId: 'bg' }),
+  ]);
+  assert.deepEqual(claudeTranscript.toolHistory(file).map(row => [row.toolExitCode, row.durationMs]),
+    [[17, 1234], [0, 0], [undefined, undefined]]);
+});
+
+test('task dialogue survives non-assistant rows and a failed update restores the checklist', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('lead');
+  write(file, [
+    said(9000, 'tool_use', [call('create', 'TaskCreate', { subject: 'Test it', description: 'Implementation notes' })]),
+    result(8000, 'create', {}, { task: { id: '1' } }),
+    ...Array(50).fill({ type: 'progress' }),
+  ]);
+  assert.equal(claudeTranscript.summary(file).dialogue.source, 'claude.task.subject');
+  append(file, [said(3000, 'tool_use', [call('update', 'TaskUpdate', { taskId: '1', status: 'completed', activeForm: 'Testing' })])]);
+  assert.equal(claudeTranscript.summary(file).dialogue.source, 'claude.task.activeform');
+  assert.equal(claudeTranscript.projection(file).todos[0].status, 'completed');
+  append(file, [result(2000, 'update', { is_error: true })]);
+  assert.equal(claudeTranscript.projection(file).todos[0].status, 'pending');
+});
+
+test('narration redacts a token across the projection cut and preserves attribution', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('lead');
+  write(file, [said(1000, 'end_turn', [text('A '.repeat(95) + 'sk-' + 'x'.repeat(32))])]);
+  const summary = claudeTranscript.summary(file);
+  assert.equal(summary.dialogue.redacted, true);
+  assert.doesNotMatch(summary.dialogue.full, /sk-x/);
+  append(file, [said(500, 'end_turn', [text('x'.repeat(10_000))])]);
+  assert.doesNotMatch(claudeTranscript.summary(file).lastMessage || '', /xxxx/);
+});
+
+test('Haiku 5.5 prices the whole request above 100k once, including repeated usage and long writes', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('lead');
+  const usage = (id, values) => {
+    const row = said(1000, 'end_turn', []);
+    Object.assign(row.message, { id, model: 'claude-haiku-5-5', usage: values });
+    return row;
+  };
+  write(file, [
+    usage('short', { input_tokens: 100_000, output_tokens: 10 }),
+    usage('long', { input_tokens: 99_900, cache_read_input_tokens: 100, output_tokens: 10 }),
+    usage('long', { cache_creation_input_tokens: 10, cache_creation: { ephemeral_1h_input_tokens: 4 } }),
+  ]);
+  const expected = (100_000 * 0.1 + 10 * 0.5 + 99_900 * 0.5 + 100 * 0.05 + 10 * 2.5 + 6 * 0.625 + 4) / 1e6;
+  assert.ok(Math.abs(claudeTranscript.projection(file).estimatedCost - expected) < 1e-10);
+});

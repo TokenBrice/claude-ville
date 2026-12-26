@@ -77,8 +77,8 @@ const TAIL_STATE_CACHE_MAX_BYTES = Math.max(
 );
 const TAIL_GUARD_BYTES = 256;
 
-// Tail-offset cache: one window per path. Each refresh uses the current
-// request bounds so an occasional large read cannot pin a large window.
+// Tail-offset cache: one window per path. Smaller line views can reuse it
+// without shrinking the retained history. A tighter byte budget still wins.
 const _tailStateCache = new Map();
 let _tailStateCacheBytes = 0;
 const _parsedTailStats = {
@@ -645,7 +645,7 @@ function readJsonTailState(filePath, options) {
         // Unchanged: serve the parsed window without touching the file.
         _parsedTailStats.hits += 1;
         _parsedTailStats.reusedLines += cached.records.length;
-        if (cached.capacity > count || cached.maxBytes > maxBytes) {
+        if (cached.maxBytes > maxBytes) {
           const split = { lines: [], lineBytes: [], pendingBuffer: cached.pendingBuffer };
           if (cached.pendingBuffer.length > maxBytes) {
             deleteTailState(filePath);
@@ -669,6 +669,9 @@ function readJsonTailState(filePath, options) {
           && window.buffer.subarray(0, guard.length).equals(guard);
         if (prefixIntact && window.bytesRead > guard.length) {
           const appended = window.buffer.subarray(guard.length);
+          // A smaller line view shares the larger append window. An explicit
+          // byte-budget reduction still releases the larger allocation.
+          if (cached.maxBytes === maxBytes) ctx.capacity = cached.capacity;
           const state = buildJsonTailState(cached, splitTailBuffer(Buffer.concat([cached.pendingBuffer, appended])), {
             size: cached.size + appended.length,
             mtimeMs: stat.mtimeMs,
