@@ -52,7 +52,7 @@ face). A metronome is a defect.
 - **Stepped colour (2).** Apply per-class colour caps. Terrain defaults to ≥ 97% on-ramp (OKLab ΔE ≤ 0.04) and ≥ 99% continuous edge comparisons (ΔE ≤ 0.03). The 4×4 Wang sheets use cell borders. The seven `terrain.grain.*` plates use only the outer toroidal seams, right to left and bottom to top. When water exceeds 5% of an asset, check its median water saturation (default cap 0.50). Also check seasonal ramps, canopy remaps and pooled ground median saturation for the selected season.
 - **(3) brightest-thing rule:** per-asset Tier-A share outside reserved status/emissive/snow roles (`≤ 5 %` new assets; ratcheted allowlist for pre-Wave-0 assets).
 - **Grain (6).** Only props, vegetation, bridges and terrain are gated. Count interior texels whose mean four-neighbour OKLab ΔE reaches 0.14, normalized to 32×32. A ratio requires at least 64 interior texels. The default range is 0.70–1.30 times the Tavern benchmark. Building grain is reported for comparison.
-- **Character strip alignment (V7):** `feet-audit.mjs --directions=e,w,se,sw` runs inside `art:gate` by default (unless `--no-feet-audit` is passed) with monotonic ratcheting for pre-Wave-0 strips.
+- **Character strip alignment (V7).** Run `node scripts/sprites/feet-audit.mjs` without a direction filter to check all eight directions (`s`, `se`, `e`, `ne`, `n`, `nw`, `w`, `sw`). `art:gate` also runs a feet audit by default and ratchets legacy failures by group. See `scripts/sprites/art-analyze.mjs` for the gate invocation.
 
 ### Planned (`Wave 1 bake export` / `Wave 2`)
 

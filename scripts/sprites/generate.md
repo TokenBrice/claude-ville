@@ -236,9 +236,8 @@ overlay before pasting; fix outliers by hand.
 
 ### Run gait strips (plan 7.5)
 
-All 40 characters ship an 8-direction, 6-frame `run` group in their action
-strip since v0.76 (15 new PixelLab `running-6-frames` cycles completed the
-roster, with measured `Codex*Grips.js` wrist anchors). The recipe:
+All 46 characters ship a six-frame `run` group in eight directions. Codex
+wrist anchors live in `Codex*Grips.js`. Follow these steps to add a cycle.
 
 1. `node scripts/sprites/generate-pose-strip.mjs --id=<id> --groups=run-skel
    --directions=south,south-east,east,north-east,north,north-west,west,south-west
@@ -255,9 +254,9 @@ roster, with measured `Codex*Grips.js` wrist anchors). The recipe:
    its most grounded frame stands on the base sheet's V7 foot line, then a
    flight frame floats at most `--gait-lift` px (default 2).
 3. `feet-audit.mjs --id=<id> --strip=<stage png> --groups=run:0-5` audits
-   `run` in gait mode: the planted-feet match does not apply to a cycle
-   that lifts its feet, so per frame `dy` is the foot line against the
-   anchor and `dx` the body's sideways hop (idle head band against the
+   all eight directions by default. A running cycle lifts its feet. In gait
+   mode, `dy` measures the frame’s foot line against the
+   anchor and `dx` measures the body's sideways hop (idle head band against the
    cycle median), both ±2 px; fragments as usual; `flicker` fails a frame
    whose colour histogram differs from the rest of its cycle by more than
    `--flicker-max` (default max(0.3, 1.5 × the profile's own worst walk
@@ -385,11 +384,12 @@ seamless `x=0`/`x=w-1` wrap with 2–4 stepped luminance courses.
 `--prepare-canvas` takes `edit` (padded/upscaled base sprite) or `quad-sheet`
 (character cell).
 
-Reactive character portraits ship as a trio of `64x64` binary-alpha PNGs:
-`portrait.png`, `portrait.alert.png`, and `portrait.celebrate.png` (manifest
-fields `portrait`, `portraitAlert`, `portraitCelebrate`, all 40 characters;
-v0.76; `portraitCrop` and optional `portraitFace` frame avatars). Finish each
-source with `--mode=portrait --character=<sprite-id> --size=64` so pixels
+The 46 characters have 138 reactive portraits. Each trio consists of `64x64`
+binary-alpha PNGs named `portrait.png`, `portrait.alert.png`, and
+`portrait.celebrate.png`. Declare them in the manifest as `portrait`,
+`portraitAlert`, and `portraitCelebrate`. Use `portraitCrop` and optional
+`portraitFace` to frame avatars. Finish each source with
+`--mode=portrait --character=<sprite-id> --size=64` so pixels
 quantize strictly onto that character's `sheet.png` palette (0 new colours).
 `manifest-validator.mjs` checks each declared portrait path, `64x64` dimensions,
 and binary alpha; `AvatarCanvas.js` swaps default/alert/celebrate busts in
@@ -422,14 +422,14 @@ compact `niche`/`chip` slots.
   change a PNG.
 - `scripts/sprites/bake-thresholds.mjs` rebuilds the Command gate and Archive
   lancet closed/ajar/open reveal strips from tracked sources inside the moving
-  doorway while preserving the graded interior; `--check` verifies shipped
+  doorway while preserving the shading behind the door. `--check` verifies shipped
   bytes.
 - `scripts/sprites/paint-facade-materials.mjs` authors `base.material.png`
   facade regions for Command, Tavern, Harbor, and Watchtower, upgrades
   Forge/Mine timber masks, and retones plum-mauve oak to C1 `ART_RAMPS.timber`;
   `--check` fails when stale and `sprites:audit-refresh` includes it.
-- `npm run sprites:check-bakers` runs `--check` for all 27 reviewed
-  deterministic bakers; it reads shipped inputs and writes nothing.
+- `npm run sprites:check-bakers` runs `--check` for the 22 reviewed
+  deterministic bakers. It reads shipped inputs and writes nothing.
 
 ## Smoke Before Bulk Work
 
@@ -472,15 +472,14 @@ npm run art:gate
 `sprites:audit-refresh` runs the ID audit, manifest/PNG/palette/character-sheet/
 channel validation, `author-roster-channels.mjs --check`, and
 `paint-facade-materials.mjs --check`. `sprites:check-bakers` runs `--check` for
-the 27 reviewed deterministic bakers. `art:gate` enforces the ratcheted
-`art-budget.json` budget.
+the reviewed list in `scripts/sprites/check-bakers.mjs`. `art:gate` enforces
+the ratcheted `art-budget.json` budget.
 
 `npm run sprites:validate` (included in `sprites:audit-refresh`) checks expected
 paths, orphan PNGs, duplicate PNGs, palette mirror parity, character-sheet
 shape/motion, equipment PNG dimensions, atmosphere PNG dimensions, and
-unreferenced IDs in runtime inventory groups. The six `sourceOnly` interior kit
-props are kept for baking and exempt from the reference check. Dimension drift
-and the corner-alpha/fill-ratio cube heuristic produce advisory warnings. Review
+unreferenced IDs in runtime inventory groups. Dimension drift and the
+corner-alpha/fill-ratio cube heuristic produce advisory warnings. Review
 regenerated assets in the browser or with `scripts/sprites/contact-sheet.mjs`.
 
 For visual regression checks:

@@ -12,9 +12,9 @@ The full desktop at `/` assumes 1280px or wider. The compact **Village Strip** a
 
 ## Product Purpose
 
-ClaudeVille turns local agent activity into a place worth leaving open. In the **World**, each session becomes an adventurer in an isometric pixel-art village. The 44-character roster has reactive portraits, so a familiar face can call for help or celebrate a finished turn. The **Dashboard** puts the same sessions in rows for reading exact state, token counts and requests.
+ClaudeVille turns local agent activity into a place worth leaving open. In the **World**, each session becomes an adventurer in an isometric pixel-art village. The 46-character roster has 138 reactive portraits, three per villager. A familiar face can call for help or celebrate a finished turn. The **Dashboard** puts the same sessions in rows for reading exact state, token counts and requests.
 
-Cutaway roofs and open-front guilds let you see who is working inside. Select any of nine landmarks to open its interactive **Building Sheet**. The Token Mine shows what the work costs. The Harbor fleet carries commits and pushes, with PR cutters for open pull requests. Return to the **Chronicle** to replay a recorded day in **The Day Retold** or follow a villager across sessions in the **Hall of Lives**.
+Watch smiths work under the Forge arches and villagers rest at the Tavern bar. Select any of nine landmarks at any zoom to open its interactive **Building Sheet** and choose a villager from the roster. The Token Mine shows what the work costs. The Harbor fleet carries commits and pushes, with PR cutters for open pull requests. Return to the **Chronicle** to replay a recorded day in **The Day Retold** or follow a villager across sessions in the **Hall of Lives**.
 
 The zero-build Node server runs locally on port 4000. It has read-only access to provider logs and the orchestration databases used by T3 Code and Hobotnica. Hobotnica can also push live updates through an authenticated loopback bridge.
 

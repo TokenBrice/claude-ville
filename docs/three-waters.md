@@ -29,11 +29,11 @@ Carry the height system and continuous watercourse through the rest of the islan
 
 ### 3. The Living Guilds
 
-Rebuild the nine landmarks as layered places with furnished interiors, foreground occlusion and positions to work or rest. Readers use desks and turn pages. Smiths alternate striking and inspecting. Delegates receive a sealed letter. Collaborators share a worktable when their telemetry supports it. Waiting agents present a scroll with their bell. A verified push sends a ship out. Resting villagers lean on a parapet or sit beneath a tree. No invented actions, messages or social links. Preserve distinct identities and introduce authored close-up details where the scale warrants them.
+Rebuild the nine landmarks as layered places with furnished street fronts, foreground occlusion and positions to work or rest. Readers use desks and turn pages. Smiths alternate striking and inspecting. Delegates receive a sealed letter. Collaborators share a worktable when their telemetry supports it. Waiting agents present a scroll with their bell. A verified push sends a ship out. Resting villagers lean on a parapet or sit beneath a tree. No invented actions, messages or social links. Preserve distinct identities and introduce authored close-up details where the scale warrants them.
 
 ### 4. The Four Seasons
 
-Compose dawn with cool mist and rose stone, midday with clear jade water and deep shadow, golden hour with long directional casts, blue hour with apricot interiors against cobalt, midnight with moonlit silhouettes, and storms with visible shelter. Let weather interact with terrain. Runoff feeds the canal, snow accumulates around shelter, a gust travels through foliage, signs, pennants and smoke. Footsteps disturb wet ground. Wildlife follows plausible routes. Tie ambient motion to the existing clock and reduced-motion setting.
+Compose dawn with cool mist and rose stone, midday with clear jade water and deep shadow, golden hour with long directional casts, blue hour with apricot windows against cobalt, midnight with moonlit silhouettes, and storms with visible shelter. Let weather interact with terrain. Runoff feeds the canal, snow accumulates around shelter, a gust travels through foliage, signs, pennants and smoke. Footsteps disturb wet ground. Wildlife follows plausible routes. Tie ambient motion to the existing clock and reduced-motion setting.
 
 ### 5. The Final Illuminations
 
@@ -68,7 +68,7 @@ A local paired CPU probe alternated six runs of the flat-coast ground fixture fr
 
 Four Frontier hardware checks passed on this checkout. The warm-start fixture now holds the date at summer noon through reload. Previously a clear noon could reload into real winter frost, correctly invalidating the saved terrain. With matching inputs the reload recorded one cache hit, zero bakes and zero writes. Device recovery, Harbor reflection bounds and Archive depth also passed.
 
-This milestone’s local run was inconclusive on timing. The final isolated ground and winter checks measured 16.79 ms and 17.32 ms respectively against a 9 ms maximum per slice with all 16 logical CPUs busy. The same checks also exceeded the cap locally on the release baseline. Before extending this approach across the island, repeat the 9 ms ground-slice checks on a quiet host. Keep the rest of the shoreline, furnished interiors and climate-specific details in their later milestones.
+This milestone’s local run was inconclusive on timing. The final isolated ground and winter checks measured 16.79 ms and 17.32 ms respectively against a 9 ms maximum per slice with all 16 logical CPUs busy. The same checks also exceeded the cap locally on the release baseline. Before extending this approach across the island, repeat the 9 ms ground-slice checks on a quiet host. Keep the rest of the shoreline, guild furnishings and climate-specific details in their later milestones.
 
 ## Milestones 2–5 · December 12, 2026
 
@@ -82,7 +82,7 @@ The Archive spring enters the original river. Broken current strokes, bridge edd
 
 ### 3. The Living Guilds
 
-All nine landmarks have exterior details and furnished views at inspection scale. Select Command, Archive, Harbor, Watchtower or Mine at 2× or closer, or dwell with the Glass, to see a room open. Tavern, Forge, Portal and Taskboard already expose their working faces. Their fittings appear at inspection zoom without a second roof transition. Projected furniture remains in the depth pass. Wall-mounted pieces on WebGPU share the owning landmark's depth page. The assay room masks the exterior crystal glow. A small folio turns on a bracket beside the Archive entrance.
+Select any of the nine landmarks at any zoom to open its Building Sheet. The exterior stays in place. The Forge and Tavern arches frame working smiths and resting patrons, and the foreground pillars hide only the parts of a villager behind them. Lit panes show occupancy after dark. Enable **The Glass** in Settings and hold `G` to read local names and work labels.
 
 The action rules follow the evidence available to the renderer.
 
@@ -101,7 +101,7 @@ Snow settles differently on the parapets, stair shoulders and trampled promenade
 
 The desktop header is 44 px high. The sidebar is 216 px open and 40 px collapsed. A 1920 × 1080 desktop view with an open sidebar now has a 1704 × 1036 World canvas at 1×. Camera framing accounts for landmark bounds and the oldest actionable request. Measured labels reserve their actual widths, including uncertainty suffixes. Routine labels yield space in crowds. The mobile profile still uses its own drawer and activity sheet.
 
-Cold starts group short terrain bands into bounded batches. Spare browser time can advance private preparation. The renderer publishes the completed fields and surface together. A changed key, cache hit or disposed renderer supersedes pending work. The terrain bake key advanced to `visual-terrain-v3.6`.
+Cold starts group short terrain bands into bounded batches. Spare browser time can advance private preparation. The renderer publishes the completed fields and surface together. A changed key, cache hit or disposed renderer supersedes pending work. The current terrain bake key uses `visual-terrain-v3.8`.
 
 ### Verification record
 

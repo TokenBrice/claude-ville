@@ -36,8 +36,8 @@ Open **[localhost:4000](http://localhost:4000)** and keep using your coding CLIs
 | When you want to… | ClaudeVille shows you… |
 | --- | --- |
 | **Find the next agent that needs you** | Approval waits, errors, and rate limits in the top bar, sidebar, World attention plates, Command queue, Pharos Lighthouse distress beacon, and Dashboard call cards. Press **A** to jump to agents needing attention, then to finished leads waiting for your next prompt, in either mode. |
-| **Keep track of parallel work & swarms** | Agents grouped by project across 44 distinct villager bodies with 64×64 reactive portrait trios, effort halos, nested parent/child crews, Hobotnica/T3 Code delegate lineage, active tools, `/rename` labels, and plans where recorded—built to stay legible and responsive even with 100-agent swarms. |
-| **Inspect an agent or a guild** | Click a villager for the **Activity Panel** (`LIVE`, `WORK`, and `LIFE` tabs: tool history, messages, prompt, working set, causal waterfall, plan, and journey) or click any of the **nine landmarks** for its **Building Sheet** (brass guild medallion, live KPIs, domain cards, and open-front or lifted-roof interior). Dashboard rows expand inline for a closer look. |
+| **Keep track of parallel work & swarms** | Agents grouped by project across 46 distinct villagers with 138 reactive 64×64 portraits, effort halos, nested parent/child crews, Hobotnica/T3 Code delegate lineage, active tools, `/rename` labels, and plans where recorded—built to stay legible and responsive even with 100-agent swarms. |
+| **Inspect an agent or a guild** | Click a villager for the **Activity Panel** (`LIVE`, `WORK`, and `LIFE` tabs: tool history, messages, prompt, working set, causal waterfall, plan, and journey) or click any of the **nine landmarks** for its **Building Sheet** (guild medallion, live metrics, selectable roster, and building-specific activity). Dashboard rows expand inline for a closer look. |
 | **Watch usage, cost, and quotas** | Observed token totals, live burn rate, available context usage, a Spend Map by project and provider, and Claude, Codex, GLM, and Antigravity weekly/five-hour limits in the Dashboard quota rail and on the Runic Tide-Terrace's four carved pillars. Cost is marked provider-reported, mixed, or estimated; missing data is never reported as zero. |
 | **See work waiting to ship** | A Harbor ledger of unpushed commits by repository and branch, clickable **Harbor Fleet Cards**, moored ships in the World, departures under sail on verified pushes, incoming PR/pull cutters, and failed-push distress returns. |
 | **Review a day or share a view** | A local **Chronicle** with **Day Retold** (`?retold=YYYY-MM-DD` full-day playback), the Hall of Lives, Tapestry PNG and Markdown/CSV exports, **Postcards** (**P**) and **Postcard Studio** (**Shift+P**) for name-free framed captures, and the opt-in local BYOK **Illuminated Chronicle** studio. |
@@ -47,11 +47,11 @@ Approval and status signals depend on what each CLI records. ClaudeVille disting
 
 ### World mode: awareness at a glance
 
-Villagers head to the **Forge** to code, the **Archive** to read, the **Portal** for subagents and web lookups, the **Task Board** for plans, the **Mine** for token burn, **Command** for approvals, the **Harbor** to ship commits, the **Pharos Lighthouse** in distress, and the **Tavern** to rest. All 44 model bodies carry distinct sprites, 8-direction run gaits, and craft rituals; hovering reveals a quick status plate. Busy guilds fly pennants, light occupied windows by day, and glow with firelight and lanterns after dark.
+Villagers head to the **Forge** to code, the **Archive** to read, the **Portal** for subagents and web lookups, the **Task Board** for plans, the **Mine** for token burn, **Command** for approvals, the **Harbor** to ship commits, the **Pharos Lighthouse** in distress, and the **Tavern** to rest. All 46 characters have distinct sprites, eight-direction run cycles, and craft rituals. Hover over a villager for a quick status plate. Busy guilds fly pennants, light occupied windows by day, and glow with firelight and lanterns after dark.
 
-The **Three Waters** island pairs terraced springs, canals, a stone bridge, tidal arches, western cliff lookouts, and furnished interiors across all nine guilds with local-clock solar light, planar WebGPU Harbor reflections, HD-2D **Surface Relief** (`Off`, `Subtle`, `Rich`), four-season scenery with sculpted **Winter** and **Autumn** architectural overlays, wildlife, and continuous winter auroras over painted alpine horizons. Weather is modeled by default; for non-commercial use, **Settings → Village weather → Real sky** adapts the latest forecast for your system timezone's city, including rain and snow in any month, while **Idyllic** holds perpetual clear skies offline.
+The **Three Waters** island pairs terraced springs, canals, a stone bridge, tidal arches, western cliff lookouts, and the open arches of the Forge and Tavern with local-clock solar light, planar WebGPU Harbor reflections, HD-2D **Surface Relief** (`Off`, `Subtle`, `Rich`), four-season scenery with sculpted **Winter** and **Autumn** architectural overlays, wildlife, and continuous winter auroras over painted alpine horizons. Weather is modeled by default; for non-commercial use, **Settings → Village weather → Real sky** adapts the latest forecast for your system timezone's city, including rain and snow in any month, while **Idyllic** holds perpetual clear skies offline.
 
-Use the World dock to choose **FREE**, **AUTO**, or **AMBIENT** camera behavior. Press **F** to frame the village, hold **B** (**Shift+B** to lock) to read work labels, press **G** for the Inspection **Glass**, press **H** for chrome-free **Theatre** mode, press **C** for **Council Focus** on an active crew, press **R** for a 60-second trail replay, press **P** for a name-free postcard (**Shift+P** for **Postcard Studio**), and use **/** or **Ctrl/Cmd+K** to find an agent. Click any villager, landmark building, Harbor ship, or Runic quota pillar to inspect it.
+Use the World dock to choose **FREE**, **AUTO**, or **AMBIENT** camera behavior. Press **F** to frame the village, hold **B** (**Shift+B** to lock) to read work labels, press **H** for chrome-free **Theatre** mode, press **C** for **Council Focus** on an active crew, press **R** for a 60-second trail replay, press **P** for a name-free postcard (**Shift+P** for **Postcard Studio**), and use **/** or **Ctrl/Cmd+K** to find an agent. Click any villager, landmark building, Harbor ship, or Runic quota pillar to inspect it. Enable **Settings → The Glass** and hold **G** over the village to see names and work labels under the lens.
 
 <details>
 <summary>See the village at night</summary>
@@ -68,9 +68,9 @@ Use the World dock to choose **FREE**, **AUTO**, or **AMBIENT** camera behavior.
 </details>
 
 <details>
-<summary>See a Building Sheet and guild interior</summary>
+<summary>See the Grand Lore Archive’s Building Sheet</summary>
 
-![Zoomed-in Grand Lore Archive with its lifted-roof cutaway interior and brass-medallion Building Sheet showing active readers and most consulted files](./docs/assets/github/building-sheet.png)
+![Grand Lore Archive Building Sheet showing nine readers, one search, seven files, the roster, and the most consulted files](./docs/assets/github/building-sheet.png)
 
 </details>
 
@@ -131,7 +131,7 @@ Review screenshots before sharing: live sessions can show prompts, messages, com
 
 The runtime is a Node server plus static vanilla JavaScript, with zero runtime dependencies and no build step. CI checks Node 22.13.0, 22, 24, and 26.
 
-World mode defaults to **WebGPU** on supported Chromium hardware—enabling **Frontier** planar Harbor water reflections, wind/ripple passes, and HD-2D photometric **Surface Relief** (`Off`, `Subtle`, `Rich`)—with **WebGL2** and **Canvas 2D** fallbacks. Display P3 and WebGPU HDR highlights are available on compatible displays. If graphics fail, try [`?renderer=canvas`](http://localhost:4000/?renderer=canvas) and the [graphics troubleshooting guide](./docs/troubleshooting.md#world-looks-flatter-than-the-screenshots-runs-the-canvas-renderer-or-you-need-a-different-gpu-backend). Dashboard mode presents the same sessions as DOM rows, and `/strip/` and `/m/` provide dedicated compact desktop and phone layouts.
+World mode defaults to **WebGPU** on supported Chromium hardware—enabling **Frontier** planar Harbor water reflections, wind/ripple passes, and HD-2D photometric **Surface Relief** (`Off`, `Subtle`, `Rich`)—with **WebGL2** and **Canvas 2D** fallbacks. With Frontier enabled, WebGL2 applies Surface Relief to the ground only. Canvas leaves it off. Display P3 and WebGPU HDR highlights are available on compatible displays. If graphics fail, try [`?renderer=canvas`](http://localhost:4000/?renderer=canvas) and the [graphics troubleshooting guide](./docs/troubleshooting.md#world-looks-flatter-than-the-screenshots-runs-the-canvas-renderer-or-you-need-a-different-gpu-backend). Dashboard mode presents the same sessions as DOM rows, and `/strip/` and `/m/` provide dedicated compact desktop and phone layouts.
 
 ## Contributing and support
 
