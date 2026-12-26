@@ -298,6 +298,7 @@ test('the Chronicle panel exports the cropped postcard and villagers in a dated 
     fakeWindow.location = new URL('http://localhost/');
     installFolioGlobals(t, { window: fakeWindow });
     const { App } = await import('../../claudeville/src/presentation/App.js');
+    t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 19, 12).getTime() });
     const postcard = recordingCanvas(320, 204);
     const villagers = ['Atlas', 'Bram'].map(name => ({
         agent: { id: name.toLowerCase(), name },
@@ -347,6 +348,9 @@ test('the Chronicle panel exports the cropped postcard and villagers in a dated 
     const castDraws = tapestry.getContext().calls.filter(call => call[0] === 'drawImage'
         && call[9] >= band.y && call[9] + call[11] <= band.y + band.height);
     assert.deepEqual(castDraws.map(call => call[3]), villagers.map(sprite => sprite._poseCell.canvas), 'both recorded villagers appear in the cast band');
+    await app.chroniclePanel.onExportTapestry({ dateKey: '2026-11-18', events: [] });
+    assert.equal(calls.length, 1, 'a past day never captures the live World');
+    assert.equal(downloads.at(-1), 'claudeville-chronicle-2026-11-18.png');
 });
 
 test('Dashboard Locate in World requests one frame of the chosen agent after resuming the World', async t => {

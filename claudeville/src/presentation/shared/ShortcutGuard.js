@@ -12,6 +12,7 @@ function isEditTarget(target) {
 // `aria-hidden="false"` while open; the World controls are an auto popover.
 function overlayOpen(doc) {
     if (doc?.getElementById?.('modalOverlay')?.getAttribute?.('aria-hidden') === 'false') return true;
+    if (doc?.querySelector?.('[data-popover-open="true"]')) return true;
     try {
         return Boolean(doc?.querySelector?.('[popover]:not([popover="manual"]):popover-open'));
     } catch {

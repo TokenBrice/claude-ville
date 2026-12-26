@@ -369,3 +369,51 @@ test('ChromeTooltip cancels pending tips on cv:modal-open/cv:popover-open, syncs
 
     uninstall();
 });
+
+test('a Spend Map tip flips at the viewport edges, follows scroll and closes on detachment', t => {
+    const { nodes, body } = installDom(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const tip = nodes.get('cvTip');
+    tip.popoverOpen = nodes.get('worldGrammar').popoverOpen = false;
+    tip.showPopover = () => { tip.popoverOpen = true; };
+    tip.getBoundingClientRect = () => rect(0, 0, 160, 32);
+    const panel = new MiniElement();
+    panel.id = 'spendBreakdownPanel';
+    const button = new MiniElement('button');
+    button.dataset.tip = 'Unpriced job';
+    button.getBoundingClientRect = () => rect(1200, 770, 64, 20);
+    panel.append(button);
+    body.append(panel);
+    document.querySelector = selector => selector.includes('data-popover-open') ? panel : null;
+    let notify;
+    installFolioGlobals(t, { MutationObserver: class {
+        constructor(fn) { notify = fn; }
+        observe() {}
+        disconnect() {}
+    } });
+    const uninstall = installChromeTooltip(document);
+    t.after(uninstall);
+    document.dispatchEvent(Object.defineProperty(new Event('pointerover'), 'target', { value: button }));
+    t.mock.timers.tick(400);
+    assert.equal(tip.popoverOpen, true);
+    assert.deepEqual([tip.style.left, tip.style.top], ['1104px', '734px']);
+    button.getBoundingClientRect = () => rect(-5, 10, 64, 20);
+    document.dispatchEvent(new Event('scroll'));
+    assert.deepEqual([tip.style.left, tip.style.top], ['0px', '34px']);
+    button.remove();
+    notify();
+    assert.equal(tip.popoverOpen, false);
+});
+
+test('a modal disclosure is reachable as the final tab stop', t => {
+    installDom(t);
+    const box = new MiniElement();
+    const first = new MiniElement('button');
+    const last = new MiniElement('summary');
+    for (const item of [first, last]) item.getClientRects = () => [{}];
+    box.append(first, last);
+    box.querySelectorAll = selector => selector.includes('summary') ? [first, last] : [first];
+    document.activeElement = first;
+    Modal.prototype._trapFocus.call({ box, _isOpen: true }, { shiftKey: true, preventDefault() {} });
+    assert.equal(document.activeElement, last);
+});

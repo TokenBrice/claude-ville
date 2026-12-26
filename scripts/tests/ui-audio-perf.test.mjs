@@ -21,7 +21,9 @@ function village(size) {
 
 for (const size of [103, 150]) {
     test(`collapsed sidebar counts ${size} agents without enumerating them, then expands synchronously`, t => {
+        t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });
         const world = village(size);
+        world.agents.get('agent-0').statusSince = 90_000;
         const sidebarIncident = Object.assign(new MiniElement('button'), { hidden: true });
         const incidentCount = Object.assign(new MiniElement('span'), { className: 'sidebar__incident-count', textContent: '0' });
         sidebarIncident.append(incidentCount);
@@ -47,6 +49,7 @@ for (const size of [103, 150]) {
         sidebar = new Sidebar(world);
         sidebar._syncBust = () => {};
         const search = t.mock.method(sidebar.searchIndex, 'search');
+        const upsert = t.mock.method(sidebar.searchIndex, 'upsert');
         const shelf = t.mock.method(sidebar, '_renderAttentionShelf');
         for (const [, agent] of world.agents) sidebar._handleAgentUpdate(agent);
         world.removeAgent('agent-1');
@@ -62,7 +65,7 @@ for (const size of [103, 150]) {
         assert.equal(frames.length, 0);
         elements.sidebarToggle.click();
         assert.equal(shelf.mock.callCount(), 1);
-        assert.equal(search.mock.callCount(), 1);
+        assert.equal(search.mock.callCount(), 0, 'expanding with no filter skips search');
         assert.equal(sidebar._agentRows.size, size);
         assert.equal(sidebar._shelfRows.get('new').name.textContent, 'Newest');
         assert.equal(sidebar.searchIndex.has('agent-1'), false);
@@ -76,18 +79,28 @@ for (const size of [103, 150]) {
         sidebar._handleAgentUpdate(agent);
         elements.sidebarToggle.click();
         assert.equal(sidebar._shelfRows.size, 0);
-        assert.ok(sidebar.searchIndex.match('new', 'renamed'));
+        assert.equal(upsert.mock.callCount(), 0, 'unfiltered changes never traverse nested tool inputs');
         assert.equal(typeof sidebar._agentRows.get('new')._elapsedUnsubscribe, 'function');
         frames[0]();
         assert.equal(shelf.mock.callCount(), 2, 'cancelled frame cannot repaint');
         sidebar._handleFilterInput({ target: { value: 'renamed' } });
+        assert.ok(sidebar.searchIndex.match('new', 'renamed'));
+        assert.equal(upsert.mock.callCount(), size);
         elements.sidebarToggle.click();
         agent.name = 'Latest';
         sidebar._handleAgentUpdate(agent);
-        assert.equal(search.mock.callCount(), 3, 'World mode leaves a folded query alone');
+        assert.equal(search.mock.callCount(), 1, 'World mode leaves a folded query alone');
         sidebar._onModeChanged('dashboard');
         assert.equal(sidebar.searchIndex.match('new', 'renamed'), null);
         assert.equal(shelf.mock.callCount(), 3, 'Dashboard search does not touch the folded shelf');
+        const row = sidebar._agentRows.get('agent-0');
+        elements.sidebarToggle.click();
+        assert.equal(row._elapsedUnsubscribe, null);
+        t.mock.timers.tick(2_000);
+        sidebar.clearFilter();
+        assert.equal(row._sidebarRefs.age.textContent, '12s');
+        t.mock.timers.tick(1_000);
+        assert.equal(row._sidebarRefs.age.textContent, '13s');
     });
 
     test(`audio uses the refreshed attention IDs for ${size} agents and preserves unheard waits and ties`, t => {

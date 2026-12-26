@@ -114,3 +114,11 @@ test('searches CLI identity independently of model vendor, project, team, workfl
     for (const query of ['omp', 'glm-5', 'library']) assert.equal(index.search(query)[0]?.agentId, 'session-456', query);
     assert.equal(index.search('claude').length, 0);
 });
+
+test('a name wins the score while equal tool matches retain their original order', () => {
+    const index = new AgentSearchIndex();
+    index.upsert(agent('session', { name: 'Find', currentTool: 'FindPath', lastTool: 'FindText' }));
+    assert.deepEqual(index.match('session', 'find'), {
+        agentId: 'session', score: 560, context: 'Tool · FindPath', order: 0,
+    });
+});

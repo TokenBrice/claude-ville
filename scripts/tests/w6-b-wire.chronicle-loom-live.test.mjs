@@ -4,7 +4,7 @@
 //   1. `coverage:<dateKey>` & `sky:<dateKey>` persistence in ChronicleStore `meta` (DB_VERSION = 7)
 //   2. ChroniclePanel horizontal Bayeux Loom frieze strip + zero-PII Scroll PNG export under `withPostcardFrame`
 //   3. ChronicleTapestry live 1152x216 Loom band (y = 1124..1340, 12x2 panels, 0 fillText, zero historical leak)
-//   4. App + BuildingSprite + BuildingCutaways live Archive rear-wall Loom panel + `audio:evensong` close
+//   4. Archive panel rendering and App isolation
 //   5. Performance budget: full-day weave & render <= 50 ms/day
 
 import test from 'node:test';
@@ -694,9 +694,9 @@ test('W6-B-Wire (3): ChronicleTapestry populates live 1152x216 12x2 Loom band fr
     assert.equal(activeResult.loom.panels[14].eventCells.length, 2);
 });
 
-// ── 4. Live Archive Rear-Wall Loom Panel (App + BuildingSprite + Cutaways) ──
+// ── 4. Archive Rear-Wall Loom Panel ──
 
-test('W6-B-Wire (4): App weaves live Archive rear-wall panel, closes it on audio:evensong, and BuildingCutaways shears it strictly inside the cut', async (t) => {
+test('W6-B-Wire (4): BuildingCutaways shears Archive artwork strictly inside the cut', async (t) => {
     createFakeDom(t);
     setGlobal(t, 'window', Object.assign(new EventTarget(), {
         location: { origin: 'http://localhost' },
@@ -704,7 +704,6 @@ test('W6-B-Wire (4): App weaves live Archive rear-wall panel, closes it on audio
         setInterval,
         clearInterval,
     }));
-    const { App } = await import('../../claudeville/src/presentation/App.js');
     const { buildArchiveLoomPanelCanvas } = await import('../../claudeville/src/presentation/character-mode/ChronicleMiniatures.js');
 
     const dateKey = chronicleDateKey();
@@ -859,122 +858,35 @@ test('W6-B-Wire (4): App weaves live Archive rear-wall panel, closes it on audio
         }
     }
 
-    // 4. App live wiring: refreshArchiveLoomPanel + `audio:evensong` active guard & close.
-    const receivedPanels = [];
-    const app = new App();
-    app.chronicleLog = {
-        flush: async () => {},
-        readDay: async () => events,
-        readDayCoverage: async () => coverage,
-        readDaySky: async () => sky,
-        recordCoverageQuarter: async () => coverage,
-        recordSkyHour: async () => sky,
+    // Night C2 overlay grading routes `archive.loomPanel` through `_gradedCutawayImage`.
+    const gradedKeys = [];
+    renderer._gradedCutawayImage = (key, image) => {
+        gradedKeys.push({ key, image });
+        return image;
     };
-    app.renderer = {
-        buildingRenderer: {
-            setArchiveLoomPanel(p) {
-                receivedPanels.push(p);
-                renderer.setArchiveLoomPanel(p);
-            },
+    renderer._ungradedOverlay = true;
+    renderer.atmosphereState = {
+        lightGrade: {
+            exposure: 0.45, saturation: 0.7, gain: [0.6, 0.65, 0.9], lift: [0, 0, 0.02],
+            gamma: [1, 1, 1], shadowTint: [0.1, 0.12, 0.2], highlightTint: [1, 1, 1], purkinje: [0, 0, 0], night: 1,
         },
     };
-    app._bindChronicleSignals();
-    try {
-        const liveState = await app.refreshArchiveLoomPanel({ dateKey });
-        assert.equal(liveState.hour, 15);
-        assert.equal(liveState.closed, false);
-        assert.equal(receivedPanels.length, 1);
-        assert.ok(renderer._archiveLoomPanel === liveState.canvas);
-
-        // Night C2 overlay grading routes `archive.loomPanel` through `_gradedCutawayImage`.
-        const gradedKeys = [];
-        renderer._gradedCutawayImage = (key, image) => {
-            gradedKeys.push({ key, image });
-            return image;
-        };
-        renderer._ungradedOverlay = true;
-        renderer.atmosphereState = {
-            lightGrade: {
-                exposure: 0.45, saturation: 0.7, gain: [0.6, 0.65, 0.9], lift: [0, 0, 0.02],
-                gamma: [1, 1, 1], shadowTint: [0.1, 0.12, 0.2], highlightTint: [1, 1, 1], purkinje: [0, 0, 0], night: 1,
-            },
-        };
-        const nightCtx = {
-            fillStyle: '', font: '', globalAlpha: 1, imageSmoothingEnabled: true,
-            save() {}, restore() {}, translate() {}, scale() {},
-            getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }), setTransform() {},
-            measureText: (s) => ({ width: String(s).length * 7 }),
-            fillRect() {}, drawImage() {}, fillText() {}, strokeText() {},
-        };
-        renderer._drawInspectionAperture(nightCtx, mockArchiveBuilding, { id: 'building.archive' }, 167, 182, open);
-        renderer._ungradedOverlay = false;
-        assert.ok(
-            gradedKeys.some(entry => entry.key === 'archive.loomPanel' && entry.image === liveState.canvas),
-            'Archive rear-wall Loom panel takes C2 night grading on the ungraded overlay',
-        );
-
-        // Cancelled / ending `audio:evensong` (`active: false` or omitted) MUST NOT close the Loom!
-        eventBus.emit('audio:evensong', { day: dateKey, active: false, reason: 'cancelled', ts: localTs(y, m, d, 21, 0) });
-        eventBus.emit('audio:evensong', { dateKey, ts: localTs(y, m, d, 21, 0) });
-        await Promise.allSettled([...app._chronicleTasks]);
-        assert.equal(app._archiveLoomClosedDate, null, 'cancelled/inactive audio:evensong does not close Loom');
-        assert.equal(app._archiveLoomPanelState.closed, false);
-        assert.equal(receivedPanels.length, 1, 'cancelled/inactive audio:evensong triggers zero extra refreshes');
-
-        // Active `audio:evensong` (`active: true`, `day`) closes today's last panel cleanly!
-        eventBus.emit('audio:evensong', { day: dateKey, active: true, ts: localTs(y, m, d, 21, 0) });
-        await Promise.allSettled([...app._chronicleTasks]);
-        assert.equal(app._archiveLoomClosedDate, dateKey);
-        assert.equal(app._archiveLoomPanelState.closed, true);
-        assert.equal(receivedPanels.length, 2, 'active audio:evensong pushes closed Loom panel to Archive renderer');
-        assert.ok(receivedPanels[1] !== receivedPanels[0], 'closed Evensong panel replaces open panel surface');
-    } finally {
-        await app.destroy();
-    }
-});
-
-test('Archive Loom refreshes once more for records that arrive during its first coverage read', async (t) => {
-    createFakeDom(t);
-    setGlobal(t, 'window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
-    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: localTs(2026, 11, 26, 15, 30) });
-    const { App } = await import('../../claudeville/src/presentation/App.js');
-    const app = new App();
-    const coverageStarted = Promise.withResolvers();
-    const firstCoverage = Promise.withResolvers();
-    const events = [];
-    let reads = 0;
-    app.chronicleLog = {
-        readDay: async () => [...events],
-        async readDayCoverage() {
-            if (++reads !== 1) return null;
-            coverageStarted.resolve();
-            return firstCoverage.promise;
-        },
+    const nightCtx = {
+        fillStyle: '', font: '', globalAlpha: 1, imageSmoothingEnabled: true,
+        save() {}, restore() {}, translate() {}, scale() {},
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }), setTransform() {},
+        measureText: (s) => ({ width: String(s).length * 7 }),
+        fillRect() {}, drawImage() {}, fillText() {}, strokeText() {},
     };
-    app._bindChronicleSignals();
-    try {
-        eventBus.emit(BUILDING_EVENTS.SELECTED, { type: 'archive' });
-        t.mock.timers.tick(0);
-        await coverageStarted.promise;
-        for (const minute of [15, 16]) {
-            const event = { kind: ChronicleEventKind.COMMIT, ts: localTs(2026, 11, 26, 15, minute), agentId: 'Ada' };
-            events.push(event);
-            eventBus.emit('chronicle:recorded', event);
-        }
-        firstCoverage.resolve(null);
-        await Promise.all([...app._chronicleTasks]);
-        assert.equal(app._archiveLoomPanelState.dayModel.stats.totalEvents, 0);
-        t.mock.timers.tick(250);
-        await Promise.all([...app._chronicleTasks]);
-        assert.equal(reads, 2);
-        assert.equal(app._archiveLoomPanelState.dayModel.stats.totalEvents, 2);
-    } finally {
-        firstCoverage.resolve(null);
-        await app.destroy();
-    }
+    renderer._drawInspectionAperture(nightCtx, mockArchiveBuilding, { id: 'building.archive' }, 167, 182, open);
+    renderer._ungradedOverlay = false;
+    assert.ok(
+        gradedKeys.some(entry => entry.key === 'archive.loomPanel' && entry.image === openBuilt.canvas),
+        'Archive rear-wall Loom panel takes C2 night grading on the ungraded overlay',
+    );
 });
 
-test('Evensong keeps an unopened Archive Loom cold', async (t) => {
+test('Archive selection, glass and Evensong no longer start cutaway work in App', async (t) => {
     createFakeDom(t);
     setGlobal(t, 'window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
     const { App } = await import('../../claudeville/src/presentation/App.js');
@@ -983,14 +895,14 @@ test('Evensong keeps an unopened Archive Loom cold', async (t) => {
         readDay: t.mock.fn(async () => []),
         recordCoverageQuarter: t.mock.fn(async () => null),
     };
-    const refresh = t.mock.method(app, 'refreshArchiveLoomPanel');
     app._bindChronicleSignals();
     try {
         const day = chronicleDateKey();
+        eventBus.emit(BUILDING_EVENTS.SELECTED, { type: 'archive' });
+        eventBus.emit('world:glass-armed', true);
         eventBus.emit('audio:evensong', { active: true, day });
         await Promise.all([...app._chronicleTasks]);
-        assert.equal(app._archiveLoomClosedDate, day);
-        assert.equal(refresh.mock.callCount(), 0);
+        assert.equal(app.refreshArchiveLoomPanel, undefined);
         assert.equal(app.chronicleLog.readDay.mock.callCount(), 0);
         assert.equal(app.chronicleLog.recordCoverageQuarter.mock.callCount(), 0);
         assert.equal(app._loomMiniatureResolver, null);

@@ -15,6 +15,11 @@
          path on phone GPUs) unless the URL names a renderer; and the install
          manifest opens /m/. Runs before any module reads `location.search`. -->
     <script>{
+        try {
+            if (window.localStorage?.getItem('claudeville.motion.reduce') === '1') {
+                document.documentElement.classList.add('cv-reduced-motion-override');
+            }
+        } catch { /* Use the system preference when storage is blocked. */ }
         if (/^\/m\/?$/.test(location.pathname)) {
             document.documentElement.dataset.cvProfile = 'mobile';
             const params = new URLSearchParams(location.search);
@@ -65,8 +70,8 @@
                     <span class="topbar__version" tabindex="0" role="button">v0.81</span>
                     <span id="statFps" class="topbar__fps" data-tip="World render loop is idle">FPS idle</span>
                     <span id="statTime" class="topbar__uptime" data-tip="Village uptime" hidden>00:00:00</span>
-                    <span id="villageClock" class="topbar__clock" data-tip="Modeled village weather" tabindex="0" hidden><a class="topbar__clock-source" aria-label="Weather data by Open-Meteo" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor"></path></svg></a><span class="topbar__clock-time"></span><span class="topbar__clock-phase"></span><span class="topbar__clock-override" hidden></span></span>
                 </div>
+                <span id="villageClock" class="topbar__clock" data-tip="Modeled village weather" tabindex="0" hidden><a class="topbar__clock-source" aria-label="Weather data by Open-Meteo" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor"></path></svg></a><span class="topbar__clock-time"></span><span class="topbar__clock-phase"></span><span class="topbar__clock-override" hidden></span></span>
             </div>
         </div>
         <div class="topbar__center topbar--pending">
@@ -146,7 +151,7 @@
                     <button id="sidebarIncident" class="sidebar__incident" type="button" hidden><span class="sidebar__incident-pip" aria-hidden="true"></span><span class="sidebar__incident-count">0</span></button>
                     <div class="sidebar__heading">
                         <span data-i18n="agents" class="sidebar__title">AGENTS</span>
-                        <span id="agentCount" class="sidebar__count">0</span>
+                        <span id="agentCount" class="sidebar__count">–</span>
                     </div>
                     <button id="sidebarToggle" class="sidebar__toggle" type="button" aria-label="Collapse agent sidebar" aria-expanded="true" data-tip="Collapse sidebar">&lt;</button>
                 </div>
@@ -196,7 +201,8 @@
                         let zoom = null;
                         for (const z of dpr >= 2 ? [1 / dpr, ...steps] : steps) if (share(z) >= 0.95 && (zoom == null || z > zoom)) zoom = z;
                         if (zoom == null) zoom = steps.reduce((best, z) => Math.abs(Math.log(w * h / (z * z) / 1.4e6)) < Math.abs(Math.log(w * h / (best * best) / 1.4e6)) ? z : best);
-                        if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+                        if (document.documentElement.classList.contains('cv-reduced-motion-override')
+                            || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
                             root.style.setProperty('--cv-world-land-top', '0%');
                         } else if (w > 0 && h > 0) {
                             let top = BOX_CY - 0.54 * h / zoom;
@@ -223,7 +229,9 @@
                         <canvas id="worldOverlayCanvas" class="content__canvas" aria-hidden="true"></canvas>
                     </div>
                     <div id="worldEmpty" class="world-empty" role="status">
-                        <span class="world-empty__crest" aria-hidden="true">⌂</span>
+                        <span class="world-empty__crest cv-frame cv-frame--walnut" aria-hidden="true">
+                            <img src="assets/ui/empty-village.png" alt="" width="160" height="96">
+                        </span>
                         <span class="world-empty__title">OPENING THE VILLAGE</span>
                         <span class="world-empty__copy">Preparing the local watchtowers.</span>
                         <dl class="world-empty__legend" hidden></dl>
@@ -292,7 +300,7 @@
                     <div id="stripRail" hidden>
                         <span class="strip-rail__live"><i class="strip-rail__dot"></i><b class="strip-rail__label" id="stripLive">SYNCING</b></span>
                         <span class="strip-rail__working"><span class="strip-rail__count" id="stripWorking">–</span><b class="strip-rail__label">WORKING</b></span>
-                        <span class="strip-rail__working strip-rail__your-move" hidden><span class="strip-rail__count" id="stripYourMove">0</span><b class="strip-rail__label">YOUR MOVE</b></span>
+                        <span class="strip-rail__working strip-rail__your-move" hidden><span class="strip-rail__count" id="stripYourMove">–</span><b class="strip-rail__label">YOUR MOVE</b></span>
                         <button class="strip-rail__attention" id="stripAttention" type="button" hidden></button>
                         <span class="strip-rail__spacer"></span>
                         <button class="strip-rail__sound" id="stripSound" type="button" aria-pressed="false">SOUND</button>

@@ -105,8 +105,9 @@
    twice, alongside a 16px wordmark and the connection line. */
 :root:not([data-cv-profile]) .topbar__brand {
     position: relative;
-    gap: 2px;
-    /* 32px stamp + 6px gap + 176px wordmark + 10px gap + 134px clock */
+    display: grid;
+    grid-template-columns: max-content auto;
+    gap: 2px 10px;
     padding-left: 38px;
     min-width: 358px;
 }
@@ -121,15 +122,15 @@
     background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Cpath fill='%23d4984e' d='M7 0h1v4H7zM8 0h4v1h-1v1H8z'/%3E%3Cpath fill='%235a6c8c' d='M6 3h4v1h1v1h1v1H4V5h1V4h1z'/%3E%3Cpath fill='%232c3650' d='M8 3h2v1h1v1h1v1H9V5H8z'/%3E%3Cpath fill='%23c4baad' d='M5 6h6v4H5zM1 8h2v2H1zM13 8h2v2h-2zM0 9h16v2H0zM0 11h2v3H0zM6 11h4v3H6zM14 11h2v3h-2z'/%3E%3Cpath fill='%23685c67' d='M9 6h2v3H9zM0 10h16v1H0zM1 11h2v1H2v2H1zM5 11h2v3H6v-2H5zM9 11h2v1h-1v2H9zM13 11h2v3h-1v-2h-1z'/%3E%3Cpath fill='%23ffe08a' d='M7 7h1v2H7zM1 7h2v1H1zM13 7h2v1h-2z'/%3E%3Cpath fill='%234d848f' d='M0 14h16v1H0zM2 15h4v1H2zM9 15h5v1H9z'/%3E%3Cpath fill='%2396c7be' d='M1 14h3v1H1zM7 14h2v1H7zM11 15h2v1h-2z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
-/* The clock sits beside the wordmark, leaving the entire lower line for
-   connection, version and FPS, even when the link carries a stale age. */
-:root:not([data-cv-profile]) .topbar__clock {
-    position: absolute;
-    top: 0;
-    left: 224px;
+/* Let the full clock, including FIXED or SIM, reserve its own space. */
+:root:not([data-cv-profile]) .topbar__meta {
+    grid-row: 2;
+    grid-column: 1 / -1;
 }
 
-:root:not([data-cv-profile]) .topbar__clock::before { content: none; }
+:root:not([data-cv-profile]) .topbar__clock {
+    grid-area: 1 / 2;
+}
 
 /* ── Version (clickable → changelog) ── */
 .topbar__version {
@@ -550,6 +551,7 @@ button.topbar__spend-session:hover {
 .cv-offline .topbar:not(:has(.topbar__conn--stale)),
 .cv-offline .topbar:has(.topbar__conn--stale) .topbar__brand::before,
 .cv-offline .topbar:has(.topbar__conn--stale) .topbar__logo,
+.cv-offline .topbar:has(.topbar__conn--stale) .topbar__clock,
 .cv-offline .topbar:has(.topbar__conn--stale) .topbar__meta > :not(.topbar__conn--stale),
 .cv-offline .topbar:has(.topbar__conn--stale) .topbar__center,
 .cv-offline .topbar:has(.topbar__conn--stale) .topbar__right > * {
@@ -580,6 +582,16 @@ button.topbar__spend-session:hover {
 @keyframes topbar-reconnect-sweep {
     from { transform: translateX(-100%); }
     to { transform: translateX(400%); }
+}
+
+.cv-reduced-motion-override .topbar__conn--stale,
+.cv-reduced-motion-override .cv-offline .topbar__conn--disconnected {
+    animation: none;
+}
+
+.cv-reduced-motion-override .cv-reconnect-sweep .topbar::after {
+    width: 100%;
+    animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1168,8 +1180,9 @@ body:has(#worldGrammar:popover-open) #topbarWorldControls {
     inset: auto;
     /* Its own width first, so a tip near the edge flips instead of wrapping. */
     width: max-content;
-    max-width: 320px;
-    margin: 4px 0 0;
+    max-width: min(320px, 100vw);
+    overflow-wrap: anywhere;
+    margin: 0;
     padding: 3px 5px;
     overflow: visible;
     color: var(--ink-1);
@@ -1177,9 +1190,15 @@ body:has(#worldGrammar:popover-open) #topbarWorldControls {
     /* A count's tip lists its agents one per line. */
     white-space: pre-line;
     pointer-events: none;
-    position-anchor: --cv-tip;
-    position-area: bottom span-right;
-    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+}
+
+@supports (position-anchor: --cv-tip) and (position-area: bottom span-right) {
+    .cv-tip {
+        margin-top: 4px;
+        position-anchor: --cv-tip;
+        position-area: bottom span-right;
+        position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+    }
 }
 
 .cv-tip kbd {

@@ -1603,3 +1603,106 @@ test('TopBar schedules a refresh at the scan grace deadline and cancels it when 
     assert.equal(bar._staleTimer, null);
     assert.equal(liveEl.textContent, 'Connection LIVE');
 });
+
+test('WebSocket init seeds the village silently and only later arrivals announce joins', async t => {
+    const app = await shell(t);
+    const { NotificationService } = await import('../../claudeville/src/application/NotificationService.js');
+    const show = t.mock.fn();
+    const notifications = new NotificationService({ show });
+    t.after(() => notifications.destroy());
+    app.agentManager = new AgentManager(app.world, null);
+    t.after(() => app.agentManager.stop());
+    app._bindVillageObservations();
+    const sessions = [{ sessionId: 'first', name: 'Ada', status: 'active' }];
+    eventBus.emit('ws:init', { sessions });
+    assert.equal(app.world.agents.size, 1);
+    assert.equal(show.mock.callCount(), 0);
+    eventBus.emit('ws:update', { sessions: [...sessions, { sessionId: 'next', name: 'Ben', status: 'active' }] });
+    assert.equal(show.mock.callCount(), 1);
+});
+
+test('pre-scan provider health refreshes once when a snapshot finishes scanning', async t => {
+    const app = await shell(t);
+    let reads = 0;
+    app.dataSource = { getProviders: async () => [{ id: 'cli', health: ++reads === 1 ? 'unavailable' : 'healthy' }] };
+    app._readInitialSnapshot = async () => {
+        app._dispatchVillage({ type: 'snapshot', scanning: true });
+        return { ok: true };
+    };
+    await app._syncVillageSources();
+    assert.equal(reads, 1);
+    app._dispatchVillage({ type: 'snapshot', scanning: false });
+    app._dispatchVillage({ type: 'snapshot', scanning: false });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 2);
+    assert.equal(app.villageState.providers[0].health, 'healthy');
+});
+
+test('a newer modal wins over deferred CSS clicks and a slow Chronicle import', async t => {
+    const app = await shell(t);
+    app.modal = Object.assign(Object.create(Modal.prototype), { _requestVersion: 0 });
+    const css = Promise.withResolvers();
+    const previous = globalThis.document;
+    globalThis.document = new EventTarget();
+    t.after(() => { globalThis.document = previous; });
+    app._stylesheetLoaded = () => false;
+    app._ensureStylesheet = () => css.promise;
+    app._bindDeferredModalCss();
+    const clicks = [];
+    for (const id of ['version', 'settings']) {
+        const target = { isConnected: true, setAttribute() {}, removeAttribute() {}, click: () => clicks.push(id) };
+        app._onDeferredModalIntent({ type: 'click', target: { closest: () => target }, preventDefault() {}, stopImmediatePropagation() {} });
+    }
+    css.resolve();
+    await css.promise;
+    assert.deepEqual(clicks, ['settings']);
+    const load = Promise.withResolvers();
+    app._chroniclePanelLoadPromise = load.promise;
+    const pending = app._openChroniclePanel();
+    app.modal.beginRequest();
+    load.resolve({ open: () => clicks.push('chronicle') });
+    await pending;
+    assert.deepEqual(clicks, ['settings']);
+});
+
+test('Escape respects the modal and strip shortcuts never uncollapse search or mount activity', async t => {
+    const app = await shell(t);
+    app.modal = { isOpen: () => true };
+    app.sidebar = { clearFilter: t.mock.fn(), focusSearch: t.mock.fn() };
+    app._bindGlobalKeyboardNavigation();
+    const press = key => app._onGlobalKeydown({ key, ctrlKey: key === 'k', preventDefault: assert.fail });
+    press('Escape');
+    assert.equal(app.sidebar.clearFilter.mock.callCount(), 0);
+    app.modal = null;
+    app.stripProfile = true;
+    press('/');
+    press('k');
+    assert.equal(app.sidebar.focusSearch.mock.callCount(), 0);
+    app._loadActivityPanel = assert.fail;
+    app._bindDeferredActivityPanel();
+    const framed = [];
+    app.renderer = { stripProfile: true, frameWorldAgent: id => framed.push(id) };
+    for (const id of ['a', 'b']) app.world.agents.set(id, { id, status: 'errored', statusSince: id === 'a' ? 1 : 2 });
+    eventBus.emit('agent:selected', app.world.agents.get('a'));
+    for (let i = 0; i < 3; i++) app._frameAttention();
+    assert.deepEqual(framed, ['a', 'b', 'a']);
+});
+
+test('a retold rewind discards Harbor history and refreshes its consumers', async t => {
+    const app = await shell(t);
+    const { HarborTraffic } = await import('../../claudeville/src/presentation/character-mode/HarborTraffic.js');
+    const previous = new HarborTraffic();
+    previous.setMotionScale(0);
+    previous.state.commitReplayFloors.set('future', 9000);
+    const renderer = { harborTraffic: previous, chronicleMonuments: { harbor: previous }, theatreMode: true };
+    t.after(() => renderer.harborTraffic.dispose());
+    const updates = [];
+    t.after(eventBus.on('harbor:updated', repos => updates.push(repos)));
+    app._resetRetoldHarbor(renderer, HarborTraffic);
+    assert.equal(previous._disposed, true);
+    assert.notEqual(renderer.harborTraffic, previous);
+    assert.equal(renderer.chronicleMonuments.harbor, renderer.harborTraffic);
+    assert.equal(renderer.harborTraffic.motionScale, 0);
+    assert.equal(renderer.harborTraffic.state.commitReplayFloors.size, 0);
+    assert.deepEqual(updates, [[]]);
+});
