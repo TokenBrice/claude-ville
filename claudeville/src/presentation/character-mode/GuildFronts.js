@@ -380,8 +380,6 @@ export function buildGuildFrontSprites(buildings, snowBucket = () => 0) {
         if (name === 'portico' || name === 'stacks' || name === 'arbor' || name === 'awning') {
             sprite.wallSurfaceId = 'building.' + type;
         }
-        // These two furnishings share the wall that lifts for inspection.
-        if (type === 'command' || type === 'archive') sprite.cutawayOwner = type;
         sprites.push(sprite);
     }
     return sprites;

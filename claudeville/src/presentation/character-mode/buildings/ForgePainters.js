@@ -3,52 +3,43 @@ import { getBuildingEffectAnchor, getBuildingWorkloadProfile } from '../Building
 
 export const RESULT_TILE_SETTLE_MS = 260;
 
+const ANVIL_SPARKS = [
+    [-6, -8], [5, -14], [11, -10], [-10, -5],
+    [16, -13], [-1, -18], [7, -23], [-8, -15],
+];
+
 // The hearth's light is the pool path's (the Forge static sources scaled by
 // `_forgeGlow`, plus `_forgeSpillLightSources` on the apron at night) and
 // the emissive sidecar's. This ungraded overlay draws no heat bloom, no
 // chimney or anvil discs and no molten smear across the wall: only the
 // anvil sparks that say work is being struck.
 export function drawForgeEnhancement(ctx, localPoint, building = null) {
+    if (!this._forgeStrikeContact) return;
     const anvil = localPoint(...getBuildingEffectAnchor('forge', 'anvil', [104, 200]));
     const hearth = localPoint(...getBuildingEffectAnchor('forge', 'hearth', [73, 162]));
-    const activity = building ? this._buildingActivityInfo(building) : { intensity: 0, occupancy: { ratio: 0 } };
+    const activity = building ? this._buildingActivityInfo(building) : null;
     this._drawForgeActivityMarks(ctx, anvil, activity, building, hearth);
 }
 
 // Crisp pixel-stamp anvil & hearth sparks while Forge is actively working,
 // scaled by worker tier (1 / 2–4 / 5+ workers) and silent when banked.
-// Stepped at 4 fps (reduced motion holds frame 0), with a 1-texel hot-rust
-// rim so sparks remain legible in bright noon daylight at zoom 1–2.
+// Hold the sparks for the smith's actual contact pose.
 export function drawForgeActivityMarks(ctx, anvil, activity, building = null, hearth = null) {
-    if (building && this._restMaskShowing(building)) return;
+    if (!this._forgeStrikeContact || (building && this._restMaskShowing(building))) return;
     const workers = this.partGates?.workingCount?.('forge')
         ?? (building ? this._workingVisitorCountFor(building) : 0);
     const wTier = workerTier(workers);
-    const signal = Math.max(activity?.intensity || 0, activity?.occupancy?.ratio || 0);
-    if (wTier === 0 && signal <= 0.14) return;
-    const count = wTier > 0
-        ? (wTier === 1 ? 4 : wTier === 2 ? 6 : 8)
-        : Math.max(2, Math.min(4, Math.ceil(signal * 4)));
-    const step = this.motionScale > 0 ? (Math.floor(this.frame / 15) % 4) : 0;
+    const count = wTier === 3 ? 8 : wTier === 2 ? 6 : 4;
     const rim = activity?.alert ? '#992b1d' : '#b84214';
     const body = activity?.alert ? '#ff755d' : '#ffb347';
     const core = '#fff4c2';
-    // Offsets relative to anvil (and upper hearth arch for crowded tiers).
-    const offsets = [
-        [-6, -8], [4, -12], [12, -6], [-12, -4],
-        [16, -13], [-2, -16], [8, -19], [-10, -14],
-    ];
-    const stepDrift = [
-        [0, 0], [1, -2], [-1, -4], [2, -1],
-    ];
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     for (let i = 0; i < count; i++) {
-        const [ox, oy] = offsets[i % offsets.length];
-        const [dx, dy] = stepDrift[(step + i) % stepDrift.length];
-        const x = Math.round(anvil.x + ox + dx);
-        const y = Math.round(anvil.y + oy + dy);
+        const [dx, dy] = ANVIL_SPARKS[i];
+        const x = Math.round(anvil.x + dx);
+        const y = Math.round(anvil.y + dy);
         ctx.fillStyle = rim;
         ctx.fillRect(x - 1, y - 1, 4, 4);
         ctx.fillStyle = body;
@@ -60,9 +51,8 @@ export function drawForgeActivityMarks(ctx, anvil, activity, building = null, he
     if (hearth && wTier > 0) {
         const embers = wTier >= 2 ? 3 : 2;
         for (let i = 0; i < embers; i++) {
-            const phase = (step + i) % 4;
-            const ex = Math.round(hearth.x - 4 + i * 5 + (phase & 1 ? 1 : -1));
-            const ey = Math.round(hearth.y - 4 - phase * 3 - i * 2);
+            const ex = Math.round(hearth.x - 4 + i * 5 + (i & 1 ? 1 : -1));
+            const ey = Math.round(hearth.y - 4 - i * 5);
             ctx.fillStyle = rim;
             ctx.fillRect(ex - 1, ey - 1, 3, 3);
             ctx.fillStyle = body;

@@ -3392,48 +3392,6 @@ buildings:
         anchor: [133, 159]
         dressing: true
         materialClass: fabric
-      # 4.1 — inspection aperture (plan claudeville-frontier-visual-plan §4.1).
-      # Hand-authored at the base's own 360x240 pixel scale and clipped to the
-      # east wing's plain right-facing wall (x 228–312), measured per column
-      # from the art's cornice and plinth outlines. BuildingSprite draws these
-      # three itself, only while Command is the explicitly selected building
-      # at resting zoom >= 2, in the fixed order aperture -> occupants ->
-      # interior -> slot marks -> foreground; the generic manifest-layer pass
-      # skips them, so they never appear on the default frame.
-      # W5.2 — Bayer-peel roof cap for the 4-layer Command east-wing cutaway,
-      # cropped pixel-exact from base.png by scripts/sprites/bake-cutaway-command.mjs.
-      roof:
-        tool: procedural
-        prompt: "exact pixel crop of Command east wing roof and front wall over the cutaway parallelogram for 4-step Bayer peel; baked deterministically from base.png"
-        width: 360
-        height: 240
-        anchor: [199, 164]
-        materialClass: stone
-        atlasExclude: true
-      aperture:
-        tool: hand-authored
-        prompt: "sectional cut through the Command east wing wall: shaded ceiling, stone back wall with course lines, a single wall sconce, cool stone floor; authored, not generated"
-        width: 360
-        height: 240
-        anchor: [199, 164]
-        materialClass: stone
-        atlasExclude: true
-      interior:
-        tool: hand-authored
-        prompt: "Command inspection interior dressing composed from the prop.interior kit: reading desk, planning table, instrument stand, pinned parchment; authored, not generated"
-        width: 360
-        height: 240
-        anchor: [199, 164]
-        materialClass: timber
-        atlasExclude: true
-      foreground:
-        tool: hand-authored
-        prompt: "near frame of the Command aperture: sawn floor-slab sill, near jamb outline and the far jamb's exposed wall thickness that occlude the presented occupant; authored, not generated"
-        width: 360
-        height: 240
-        anchor: [199, 164]
-        materialClass: stone
-        atlasExclude: true
       # 6.2 — the lifted gate (visible leaf y 116–193 = 78 px, 1.2× the 1:1
       # body; the leaf bottom was pushed 1 row down over the threshold in
       # base.png, its sidecars and this strip; the porch
@@ -3672,40 +3630,6 @@ buildings:
         oneShot: true
         restIsBase: true
         materialClass: timber
-      # 4-layer Watchtower Keeper's Signal Room lifted-roof cutaway,
-      # baked deterministically by scripts/sprites/bake-cutaway-watchtower.mjs.
-      roof:
-        tool: procedural
-        prompt: "exact pixel crop of Watchtower keeper's cottage slate roof and wall over the Keeper's Signal Room cutaway for 4-step Bayer peel; baked deterministically from base.png"
-        width: 288
-        height: 384
-        anchor: [144, 320]
-        materialClass: stone
-        atlasExclude: true
-      aperture:
-        tool: procedural
-        prompt: "sectional cut through the Watchtower Keeper's Signal Room: lime-plaster half-timbered back wall, leaded window, sconce, and planked oak floor; baked deterministically"
-        width: 288
-        height: 384
-        anchor: [144, 320]
-        materialClass: timber
-        atlasExclude: true
-      interior:
-        tool: procedural
-        prompt: "Watchtower Keeper's Signal Room interior dressing: log desk legs and brass compass cabinet; baked deterministically"
-        width: 288
-        height: 384
-        anchor: [144, 320]
-        materialClass: timber
-        atlasExclude: true
-      foreground:
-        tool: procedural
-        prompt: "near frame of the Watchtower Keeper's Signal Room cutaway: eave tie-beam, corner jambs, and sill plate; baked deterministically"
-        width: 288
-        height: 384
-        anchor: [144, 320]
-        materialClass: timber
-        atlasExclude: true
       # Pass 2 (v0.75) — sculpted seasonal architectural overlays, silhouette-locked
       # and masked clear of windows, lantern glass, cottage doorway, sign, and cutaway.
       winter:
@@ -3838,40 +3762,6 @@ buildings:
         anchor: [302, 122]
         dressing: true
         materialClass: timber
-      # W5.2 — 4-layer Harbor Chart Loft lifted-roof cutaway (Spec 04 §5.3),
-      # baked deterministically by scripts/sprites/bake-cutaway-harbor.mjs.
-      roof:
-        tool: procedural
-        prompt: "exact pixel crop of Harbor slate hood roof over the Chart Loft cutaway for 4-step Bayer peel; baked deterministically from base.png"
-        width: 384
-        height: 284
-        anchor: [131, 154]
-        materialClass: stone
-        atlasExclude: true
-      aperture:
-        tool: procedural
-        prompt: "sectional cut through the Harbor Chart Loft upper storey: planked oak floor and counting-house back wall; baked deterministically"
-        width: 384
-        height: 284
-        anchor: [131, 154]
-        materialClass: timber
-        atlasExclude: true
-      interior:
-        tool: procedural
-        prompt: "Harbor Chart Loft interior dressing: drafting chart table, ledger desk, nautical maps and lantern rack mount; baked deterministically"
-        width: 384
-        height: 284
-        anchor: [131, 154]
-        materialClass: timber
-        atlasExclude: true
-      foreground:
-        tool: procedural
-        prompt: "near frame of the Harbor Chart Loft cutaway: timber beams and sawn sill framing presented occupants; baked deterministically"
-        width: 384
-        height: 284
-        anchor: [131, 154]
-        materialClass: timber
-        atlasExclude: true
       # Pass 2 (v0.75) — sculpted seasonal architectural overlays, silhouette-locked
       # and masked clear of windows, tide-clock dial, quay lantern, door, crane, sign, and chart-loft cutaway.
       winter:
@@ -4366,40 +4256,6 @@ buildings:
         gate: work.mine
         restIsBase: true
         materialClass: timber
-      # 4-layer Mine Crystal Assay Drift lifted-roof cutaway,
-      # baked deterministically by scripts/sprites/bake-cutaway-mine.mjs.
-      roof:
-        tool: procedural
-        prompt: "exact pixel crop of Mine east granite rock face over the Crystal Assay Drift cutaway for 4-step Bayer peel; baked deterministically from base.png"
-        width: 256
-        height: 232
-        anchor: [128, 203]
-        materialClass: stone
-        atlasExclude: true
-      aperture:
-        tool: procedural
-        prompt: "sectional cut through the Mine Crystal Assay Drift: timber-shored subterranean granite wall, pit-props, drift sconce, and tracked plank floor; baked deterministically"
-        width: 256
-        height: 232
-        anchor: [128, 203]
-        materialClass: stone
-        atlasExclude: true
-      interior:
-        tool: procedural
-        prompt: "Mine Crystal Assay Drift interior dressing: crystal ore-bin and oak assay workbench trestles; baked deterministically"
-        width: 256
-        height: 232
-        anchor: [128, 203]
-        materialClass: timber
-        atlasExclude: true
-      foreground:
-        tool: procedural
-        prompt: "near frame of the Mine Crystal Assay Drift cutaway: overhead timber cap-beam, granite cut jambs, and stone sill; baked deterministically"
-        width: 256
-        height: 232
-        anchor: [128, 203]
-        materialClass: stone
-        atlasExclude: true
       # Pass 2 sculpted seasonal overlays (v0.75): winter snowdrifts & autumn ivy/leaves.
       winter:
         seasonal: winter
@@ -4632,40 +4488,6 @@ buildings:
         anchor: [279, 205]
         dressing: true
         materialClass: timber
-      # W5.2 — 4-layer Archive Repo Directory Bays & Compaction Shelf cutaway (Spec 04 §5.2),
-      # baked deterministically by scripts/sprites/bake-cutaway-archive.mjs.
-      roof:
-        tool: procedural
-        prompt: "exact pixel crop of Archive nave roof and lancet wall over the cutaway parallelogram for 4-step Bayer peel; baked deterministically from base.png"
-        width: 336
-        height: 240
-        anchor: [167, 182]
-        materialClass: stone
-        atlasExclude: true
-      aperture:
-        tool: procedural
-        prompt: "sectional cut through the Archive library nave: stone flagstone floor, lancet back wall and rear Loom wall; baked deterministically"
-        width: 336
-        height: 240
-        anchor: [167, 182]
-        materialClass: stone
-        atlasExclude: true
-      interior:
-        tool: procedural
-        prompt: "Archive library interior dressing: five oak Repo Directory Bays with lecterns and north Compaction Shelf; baked deterministically"
-        width: 336
-        height: 240
-        anchor: [167, 182]
-        materialClass: timber
-        atlasExclude: true
-      foreground:
-        tool: procedural
-        prompt: "near frame of the Archive cutaway: sawn stone sill and near buttress jambs occluding lower legs; baked deterministically"
-        width: 336
-        height: 240
-        anchor: [167, 182]
-        materialClass: stone
-        atlasExclude: true
       # Pass 2 sculpted seasonal overlays (v0.75): winter snowdrifts & autumn ivy/leaves.
       winter:
         seasonal: winter
@@ -4689,52 +4511,6 @@ buildings:
 # Prop ids match the camelCase `type` field in IsometricRenderer.js
 # AMBIENT_GROUND_PROPS so renderer lookup stays one-to-one.
 props:
-  # 4.1 — six-piece inspection interior kit (asset note P5). PixelLab pixflux
-  # REST, 32 px isometric, 6 generations, edge-keyed with key-out-bg. Baked
-  # into buildings/building.command/interior.png for the Command pilot and
-  # reusable for the next building aperture.
-  - id: prop.interior.readingDesk
-    sourceOnly: true
-    tool: map_object
-    prompt: "small slanted reading desk with an open book and a lit candle stub, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
-    size: 32
-    provenance: { generationSize: 32 }
-
-  - id: prop.interior.anvilBench
-    sourceOnly: true
-    tool: map_object
-    prompt: "low smith work bench with a small iron anvil and a hammer laid across it, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
-    size: 32
-    provenance: { generationSize: 32 }
-
-  - id: prop.interior.planningTable
-    sourceOnly: true
-    tool: map_object
-    prompt: "small square planning table with an unrolled parchment map and two markers, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
-    size: 32
-    provenance: { generationSize: 32 }
-
-  - id: prop.interior.archiveShelf
-    sourceOnly: true
-    tool: map_object
-    prompt: "narrow two-shelf bookcase packed with leather ledgers and rolled scrolls, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
-    size: 32
-    provenance: { generationSize: 32 }
-
-  - id: prop.interior.instrumentStand
-    sourceOnly: true
-    tool: map_object
-    prompt: "slim wooden stand holding a brass astrolabe instrument, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
-    size: 32
-    provenance: { generationSize: 32 }
-
-  - id: prop.interior.cargoBench
-    sourceOnly: true
-    tool: map_object
-    prompt: "low timber cargo bench with two stacked crates and a coil of rope, isolated single object on fully transparent background, low top-down isometric fantasy RPG interior furniture, dark walnut timber and cool grey stone, warm candle highlights, crisp stepped pixel shading, no floor tile, no ground plane, no square base, no platform, no shadow slab, no characters, no text, empty transparent corners"
-    size: 32
-    provenance: { generationSize: 32 }
-
   - id: prop.lantern
     tool: procedural
     prompt: "freestanding medieval wrought-iron streetlamp on stepped square ashlar base, 3px tapered iron post with lamplighter cross-bar, twin open scroll brackets, gabled hexagonal iron hood with unlit dark slate glass by day and 6x8 warm amber emissive pane at night"

@@ -52,17 +52,11 @@ export function drawHarborMasterOffice(ctx, localPoint, building = null) {
     this._drawHarborActivityMarkers(ctx, pier, building, lightGrade);
 }
 
-// Quay cargo, one static crate per activity quarter (`static` motion band;
-// no bob). The failure itself is the HarborTraffic broken bracket on the
-// jetty (C4); a failed push only turns the crate tags to failure red here.
+// One crate per pending commit, capped at four. Failures tint existing tags.
 export function drawHarborActivityMarkers(ctx, pier, building, lightGrade = null) {
-    const activity = building ? this._buildingActivityInfo(building) : { intensity: 0, occupancy: { ratio: 0 }, alert: false };
-    const activeWorking = this._watchtowerActiveCount();
+    const cargoCount = Math.min(4, this._pendingCommits || 0);
+    if (!cargoCount) return;
     const failed = this.harborStatus?.failedPushActive;
-    const signal = Math.max(activity.intensity, activity.occupancy.ratio, Math.min(1, activeWorking / 6));
-    if (signal <= 0.16 && !failed) return;
-
-    const cargoCount = Math.max(1, Math.min(4, Math.ceil(signal * 4)));
     // The failure tag is a reserved status colour and stays ungraded; the
     // ordinary gold tag is cloth and takes the grade.
     const tagColor = failed ? '#ff755d' : gradeTone('#ffd37a', lightGrade);
@@ -80,7 +74,7 @@ export function drawHarborActivityMarkers(ctx, pier, building, lightGrade = null
         // Crate: 1-texel dark rim, lit top plank, timber body, iron strap.
         ctx.fillStyle = rim;
         ctx.fillRect(x - 5, y - 6, 10, 9);
-        ctx.fillStyle = gradeTone(i < activeWorking ? '#8a5a32' : '#5e4228', lightGrade);
+        ctx.fillStyle = gradeTone('#8a5a32', lightGrade);
         ctx.fillRect(x - 4, y - 4, 8, 6);
         ctx.fillStyle = litTop;
         ctx.fillRect(x - 4, y - 5, 8, 1);

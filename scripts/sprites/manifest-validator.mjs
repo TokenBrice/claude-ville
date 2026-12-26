@@ -42,15 +42,6 @@ const REFERENCE_CHECK_GROUPS = ['props', 'vegetation', 'bridges', 'atmosphere', 
 // Deliberately unreferenced today (documented keeps); everything else in the
 // reference-checked groups should have a live code path.
 const UNREFERENCED_ALLOWLIST = new Set([
-    // 4.1 inspection interior kit: the six props are baked into
-    // buildings/building.command/interior.png rather than drawn at runtime, so
-    // no code path names them; they stay inventoried for the next aperture.
-    'prop.interior.readingDesk',
-    'prop.interior.anvilBench',
-    'prop.interior.planningTable',
-    'prop.interior.archiveShelf',
-    'prop.interior.instrumentStand',
-    'prop.interior.cargoBench',
 ]);
 // Visually verified non-cubes that the fill heuristic still flags (bulky by
 // design); keeps the warning channel free of explained noise.

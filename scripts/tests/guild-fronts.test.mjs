@@ -118,11 +118,9 @@ test('foreground slices leave working, waiting and resting heads clear', () => {
     }
 });
 
-test('selection and the inspection glass lift only the furnishings covering an open room', () => {
-    let aperture = null;
+test('both static draw paths retain all guild furnishings', () => {
     const host = {
         ...terrainSceneBuild,
-        buildingRenderer: { getApertureModel: () => aperture },
         camera: { worldToScreen: (x, y) => ({ x: x + 1024, y }) },
         _screenViewport: () => ({ width: 2048, height: 1536 }),
         _staticPropSprites: sprites, districtPropSprites: sprites,
@@ -132,13 +130,8 @@ test('selection and the inspection glass lift only the furnishings covering an o
     host._staticPropFastDrawables = host._buildStaticPropFastDrawables();
     for (const fast of [true, false]) {
         host._shouldUseFastStaticProps = () => fast;
-        for (const type of ['command', 'archive', 'mine', null]) {
-            aperture = type ? { buildingType: type } : null;
-            const shown = new Set(host._enumeratePropDrawables().map(d => d.payload.sprite.id));
-            const expected = sprites.filter(s => !['guild.command.portico', 'guild.archive.stacks'].includes(s.id)
-                || type !== s.id.split('.')[1]);
-            assert.deepEqual(shown, new Set(expected.map(s => s.id)));
-        }
+        const shown = new Set(host._enumeratePropDrawables().map(d => d.payload.sprite.id));
+        assert.deepEqual(shown, new Set(sprites.map(s => s.id)));
     }
 });
 

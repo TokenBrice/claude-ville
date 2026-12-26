@@ -4,32 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import { APPROACH_FILES } from '../../claudeville/src/config/townPlan.js';
 import {
-    apertureFloorY,
     BUILDING_VISUAL_REGISTRY,
     getBuildingSurfaceAoPairs,
     signBoxFor,
     windowRectBounds,
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
-import { apertureCutContains, normalizeApertureLayers } from '../../claudeville/src/presentation/character-mode/BuildingApertureModel.js';
 import { OPEN_FRONT_PROFILES, parseArchRows } from '../../claudeville/src/presentation/character-mode/OpenFront.js';
-import {
-    BUILDING_CUTAWAY_PROFILES,
-    HARBOR_MAX_LANTERNS,
-    MINE_MAX_CLUSTERS,
-    WAR_TABLE_LANDMARKS,
-    WAR_TABLE_MAX_PAWNS,
-    WATCHTOWER_MAX_LAMPS,
-    buildArchiveCutawayState,
-    buildHarborCutawayState,
-    buildMineCutawayState,
-    buildWatchtowerCutawayState,
-    drawArchiveCutaway,
-    drawCommandWarTable,
-    drawHarborCutaway,
-    drawMineCutaway,
-    drawWatchtowerCutaway,
-    warTableTexelToSprite,
-} from '../../claudeville/src/presentation/character-mode/BuildingCutaways.js';
 import { checkAoMonotonicity, validateSurfaceV1Buffer } from '../sprites/bake-depth-channels.mjs';
 import { buildingCenterToWorld, tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { createWalkClearance, FOOTPRINT_CLEARANCE_PAD } from '../../claudeville/src/presentation/character-mode/WalkClearance.js';
@@ -482,7 +462,7 @@ function validateSlotSpriteOcclusion(reporter, buildings, overflowTiles, approac
 // bracket bolt over the door) hangs the one `signBoxFor` box: >= 60 % on the
 // building's own opaque texels (alpha > 16, the runtime mask threshold), on no
 // emissive texel (raw `base.emissive.png` alpha and the registry
-// `windowRects` glass alike) and outside every aperture cut. The renderer
+// `windowRects` glass alike). The renderer
 // reads the same box (BuildingPlaques), so a green run is the runtime truth.
 const SIGN_MIN_OPAQUE = 0.6;
 const SIGN_ALPHA_THRESHOLD = 16;
@@ -496,12 +476,10 @@ export function signAnchorReport(type, visual, base, emissive) {
     const at = visual?.sign?.at;
     if (!Array.isArray(at) || at.length !== 2 || !at.every(Number.isFinite)) return { error: '`sign.at` must be a finite sprite-local [x, y]' };
     const box = signBoxFor(at);
-    const cut = visual?.aperture?.cut || null;
     const windows = (visual?.windowRects || []).map((rect) => windowRectBounds(rect));
     let opaque = 0;
     let emissiveTexels = 0;
     let windowTexels = 0;
-    let cutTexels = 0;
     let outside = 0;
     for (let y = box.top; y < box.top + box.h; y++) {
         for (let x = box.left; x < box.left + box.w; x++) {
@@ -514,10 +492,9 @@ export function signAnchorReport(type, visual, base, emissive) {
             if (emissive && x < emissive.width && y < emissive.height
                 && emissive.data[(y * emissive.width + x) * 4 + 3] > 0) emissiveTexels++;
             if (windows.some((w) => x >= w.left && x < w.left + w.w && y >= w.top && y < w.top + w.h)) windowTexels++;
-            if (cut && apertureCutContains(cut, x + 0.5, y + 0.5)) cutTexels++;
         }
     }
-    return { box, opaque: opaque / (box.w * box.h), emissiveTexels, windowTexels, cutTexels, outside };
+    return { box, opaque: opaque / (box.w * box.h), emissiveTexels, windowTexels, outside };
 }
 
 export function validateSignAnchors(reporter, buildings, registry) {
@@ -543,15 +520,9 @@ export function validateSignAnchors(reporter, buildings, registry) {
         }
         if (report.emissiveTexels) reporter.error(path, `${where} covers ${report.emissiveTexels} emissive texel(s)`);
         if (report.windowTexels) reporter.error(path, `${where} covers ${report.windowTexels} windowRects glass texel(s)`);
-        if (report.cutTexels) reporter.error(path, `${where} enters the aperture cut on ${report.cutTexels} texel(s)`);
     }
 }
 
-// W5-B (D6, R9) — which buildings may open, and how: lifted-roof cutaways
-// for every enclosed roofed landmark (Command, Archive, Harbor, Watchtower,
-// Mine); open fronts for the Tavern and the Forge. The open-air Portal arch
-// and Task board get nothing.
-export const CUTAWAY_BUILDINGS = Object.freeze(['command', 'archive', 'harbor', 'watchtower', 'mine']);
 export const OPEN_FRONT_BUILDINGS = Object.freeze(['tavern', 'forge']);
 
 function pngAlphaAt(png, x, y) {
@@ -559,192 +530,6 @@ function pngAlphaAt(png, x, y) {
     const iy = Math.floor(y);
     if (!png || ix < 0 || iy < 0 || ix >= png.width || iy >= png.height) return 0;
     return png.data[(iy * png.width + ix) * 4 + 3];
-}
-
-/**
- * Spec 04 §5.1–5.3 — every cutaway's layers are registered with base.png
- * (same size, every texel inside the cut on base.png's silhouette, zero
- * semi-alpha, `roof` byte-exact to base.png over the cut) and every slot lies
- * inside its cut parallelogram, below the back-wall floor line, on an opaque
- * floor texel of its aperture layer and on the building itself.
- */
-export function cutawayReport(type, aperture, readPng = (name) => readSpritePng(type, name)) {
-    const errors = [];
-    const stack = normalizeApertureLayers(aperture?.layers);
-    if (!stack) return { errors: ['`layers` must be [aperture, interior, foreground] or [roof, aperture, interior, foreground]'] };
-    if (!aperture.cut || !Array.isArray(aperture.slots) || !aperture.slots.length) return { errors: ['needs a `cut` and at least one slot'] };
-    const base = readPng('base.png');
-    if (!base) return { errors: ['no base.png'] };
-    const inCut = (x, y) => base.data[(y * base.width + x) * 4 + 3] > 0 && apertureCutContains(aperture.cut, x + 0.5, y + 0.5);
-    const layers = {};
-    for (const name of stack.layers) {
-        const png = readPng(`${name}.png`);
-        if (!png) {
-            errors.push(`layer ${name}.png is missing`);
-            continue;
-        }
-        layers[name] = png;
-        if (png.width !== base.width || png.height !== base.height) {
-            errors.push(`layer ${name}.png is ${png.width}x${png.height}, not registered to base.png ${base.width}x${base.height}`);
-            continue;
-        }
-        let semi = 0;
-        let outside = 0;
-        let roofMismatch = 0;
-        for (let y = 0; y < png.height; y++) {
-            for (let x = 0; x < png.width; x++) {
-                const o = (y * png.width + x) * 4;
-                const a = png.data[o + 3];
-                const inside = inCut(x, y);
-                if (name === stack.roof) {
-                    for (let c = 0; c < 4; c++) {
-                        if (png.data[o + c] !== (inside ? base.data[o + c] : 0)) {
-                            roofMismatch++;
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                if (a === 0) continue;
-                if (a !== 255) semi++;
-                if (!inside) outside++;
-            }
-        }
-        if (semi) errors.push(`layer ${name}.png has ${semi} semi-transparent texel(s)`);
-        if (outside) errors.push(`layer ${name}.png paints ${outside} texel(s) outside the cut`);
-        if (roofMismatch) errors.push(`layer ${name}.png differs from base.png's crop over the cut on ${roofMismatch} texel(s)`);
-    }
-    const floorLayer = layers[stack.aperture];
-    let slotsChecked = 0;
-    for (const slot of aperture.slots) {
-        const at = slot?.at;
-        const label = `slot ${slot?.id ?? slotsChecked}`;
-        slotsChecked++;
-        if (!Array.isArray(at) || at.length !== 2 || !at.every(Number.isFinite)) {
-            errors.push(`${label} needs a finite sprite-local \`at\``);
-            continue;
-        }
-        if (!apertureCutContains(aperture.cut, at[0], at[1])) errors.push(`${label} [${at}] lies outside the cut`);
-        const floorY = apertureFloorY(aperture, at[0]);
-        if (Number.isFinite(floorY) && !(at[1] > floorY)) errors.push(`${label} [${at}] stands above the floor line (y ${floorY.toFixed(2)})`);
-        if (floorLayer && pngAlphaAt(floorLayer, at[0], at[1]) !== 255) errors.push(`${label} [${at}] is not on an opaque ${stack.aperture}.png floor texel`);
-        if (pngAlphaAt(base, at[0], at[1]) === 0) errors.push(`${label} [${at}] is off base.png's silhouette`);
-    }
-    return { errors, slots: slotsChecked, layers: stack.layers.length };
-}
-
-/**
- * W5 Fix-B (Fable P1-2) — every texel a cutaway's living painter can paint
- * lies inside its cut, on the building: the painters run at full capacity
- * (every war-table pawn upright and prone, twelve shelf spines with a `+99`
- * stamp, a Loom panel, four lanterns with a `+99` stamp, both furniture
- * tops) against a recording context, and each filled rect is checked texel
- * by texel with `apertureCutContains` (pixel centres, the bakers'
- * convention). The sill bar and bay names are legends below the cut, not
- * painters, and are left out.
- */
-export function livingPainterReport(type, aperture, readPng = (name) => readSpritePng(type, name)) {
-    const base = readPng('base.png');
-    if (!base || !aperture?.cut) return null;
-    const rects = [];
-    const ctx = {
-        fillStyle: '#000000',
-        globalAlpha: 1,
-        fillRect(x, y, w, h) { rects.push({ x, y, w, h, kind: 'fill' }); },
-        drawImage(...args) {
-            const [dx, dy, dw, dh] = args.length >= 9 ? args.slice(5, 9) : [args[1], args[2], args[0]?.width || 0, args[0]?.height || 0];
-            rects.push({ x: dx, y: dy, w: dw, h: dh, kind: 'image' });
-        },
-        save() {},
-        restore() {},
-    };
-    const profile = BUILDING_CUTAWAY_PROFILES[type];
-    if (type === 'command') {
-        const pawns = [];
-        for (const landmark of Object.values(WAR_TABLE_LANDMARKS)) {
-            const at = warTableTexelToSprite(landmark.tx, landmark.ty, profile.table);
-            pawns.push({ spriteX: at.x, spriteY: at.y, width: 3, height: 5, orientation: 'upright' });
-            pawns.push({ spriteX: at.x, spriteY: at.y, width: 5, height: 3, orientation: 'prone' });
-        }
-        // Every landmark in both orientations, in batches of the table's cap.
-        for (let i = 0; i < pawns.length; i += WAR_TABLE_MAX_PAWNS) {
-            drawCommandWarTable(ctx, {
-                table: profile.table,
-                landmarks: Object.values(WAR_TABLE_LANDMARKS),
-                pawns: pawns.slice(i, i + WAR_TABLE_MAX_PAWNS),
-                sillBar: null,
-            });
-        }
-    } else if (type === 'archive') {
-        const today = Date.now();
-        const state = buildArchiveCutawayState({
-            agents: [],
-            compactions: Array.from({ length: 12 + 99 }, (_, i) => ({ id: `c${i}`, agentId: 'a', timestamp: today })),
-            now: new Date(today),
-            loomPanel: { width: 96, height: 72 },
-        });
-        drawArchiveCutaway(ctx, state, { showBayNames: false });
-    } else if (type === 'harbor') {
-        const state = buildHarborCutawayState({
-            agents: [],
-            harborPendingRepos: Array.from({ length: HARBOR_MAX_LANTERNS + 99 }, (_, i) => ({ repo: `repo-${i}`, pendingCommits: 1 })),
-        });
-        drawHarborCutaway(ctx, state, { layer: 'all' });
-    } else if (type === 'watchtower') {
-        const state = buildWatchtowerCutawayState({
-            agents: [],
-            allAgents: Array.from({ length: WATCHTOWER_MAX_LAMPS + 99 }, (_, i) => ({ id: `w-${i}`, status: 'waiting_on_user' })),
-        });
-        drawWatchtowerCutaway(ctx, state, { layer: 'all' });
-    } else if (type === 'mine') {
-        const state = buildMineCutawayState({
-            agents: [],
-            activeCount: MINE_MAX_CLUSTERS + 99,
-        });
-        drawMineCutaway(ctx, state, { layer: 'all' });
-    } else {
-        return null;
-    }
-    let outside = 0;
-    let offArt = 0;
-    const first = [];
-    for (const rect of rects) {
-        for (let y = Math.floor(rect.y); y < Math.floor(rect.y) + Math.ceil(rect.h); y++) {
-            for (let x = Math.floor(rect.x); x < Math.floor(rect.x) + Math.ceil(rect.w); x++) {
-                if (!apertureCutContains(aperture.cut, x + 0.5, y + 0.5)) {
-                    outside++;
-                    if (first.length < 3) first.push(`[${x},${y}]`);
-                } else if (pngAlphaAt(base, x, y) === 0) {
-                    offArt++;
-                }
-            }
-        }
-    }
-    const errors = [];
-    if (outside) errors.push(`living painters paint ${outside} texel(s) outside the cut (first ${first.join(' ')})`);
-    if (offArt) errors.push(`living painters paint ${offArt} texel(s) off base.png's silhouette`);
-    return { errors, rects: rects.length };
-}
-
-export function validateCutaways(reporter, registry = BUILDING_VISUAL_REGISTRY) {
-    for (const [type, visual] of Object.entries(registry)) {
-        const aperture = visual?.aperture;
-        if (aperture && !CUTAWAY_BUILDINGS.includes(type)) {
-            reporter.error(`registry.${type}.aperture`, 'D6: only Command, Archive, Harbor, Watchtower and Mine open a lifted-roof cutaway');
-            continue;
-        }
-        if (visual?.openFront && !OPEN_FRONT_BUILDINGS.includes(type)) {
-            reporter.error(`registry.${type}.openFront`, 'D6: only the Tavern and the Forge are open fronts');
-        }
-        if (!aperture) continue;
-        const report = cutawayReport(type, aperture);
-        for (const error of report.errors) reporter.error(`registry.${type}.aperture`, error);
-        const living = livingPainterReport(type, aperture);
-        for (const error of living?.errors || []) reporter.error(`registry.${type}.aperture`, error);
-    }
-    for (const type of CUTAWAY_BUILDINGS) {
-        if (!registry[type]?.aperture) reporter.error(`registry.${type}.aperture`, 'D6: missing lifted-roof cutaway profile');
-    }
 }
 
 /**
@@ -833,6 +618,9 @@ export function openFrontReport(type, record, readPng = (name) => readSpritePng(
 
 export function validateOpenFronts(reporter, registry = BUILDING_VISUAL_REGISTRY, defs = null) {
     for (const [type, visual] of Object.entries(registry)) {
+        if (visual?.openFront && !OPEN_FRONT_BUILDINGS.includes(type)) {
+            reporter.error(`registry.${type}.openFront`, 'Only the Tavern and the Forge are open fronts');
+        }
         const report = openFrontReport(type, visual?.openFront, undefined, defs);
         for (const error of report?.errors || []) reporter.error(`registry.${type}.openFront`, error);
     }
@@ -901,8 +689,6 @@ async function main() {
         validateSignAnchors(reporter, BUILDING_DEFS, BUILDING_VISUAL_REGISTRY);
         validateSurfaceSidecars(reporter, BUILDING_DEFS, BUILDING_VISUAL_REGISTRY);
     }
-    // W5-B (D6) — lifted-roof cutaways and calibrated open fronts.
-    validateCutaways(reporter, BUILDING_VISUAL_REGISTRY);
     validateOpenFronts(reporter, BUILDING_VISUAL_REGISTRY, BUILDING_DEFS);
     // BL-6 — art geometry: window/room rects on the sidecar glass, room masks
     // (plan 6.3), frame-strip parts well-formed (plan 6.1).

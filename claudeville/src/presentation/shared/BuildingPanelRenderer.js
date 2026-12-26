@@ -181,7 +181,8 @@ function focusedKeys(root) {
             break;
         }
     }
-    return { key, fallback: fallback === key ? '' : fallback };
+    const index = Array.from(root.querySelectorAll('[data-focus-key]')).indexOf(active);
+    return { key, index, fallback: fallback === key ? '' : fallback };
 }
 
 function findFocusKey(root, key) {
@@ -309,11 +310,60 @@ export class BuildingPanelRenderer {
 
     // ─── body ───────────────────────────────────────────────────────────
 
+    // A native click needs its original target through pointerup. Coalesce
+    // live models during the press, including releases outside the panel.
+    _watchPress(container) {
+        this._container = container;
+        this._onPress = event => {
+            if (event.button > 0 || event.isPrimary === false || !event.target?.closest?.('[data-focus-key]')) return;
+            this._endPress();
+            const host = container.ownerDocument?.defaultView || container;
+            const release = end => {
+                if (end.pointerId != null && end.pointerId !== event.pointerId) return;
+                // Run after the click and the summary's default toggle.
+                this._pressTimer ??= setTimeout(() => {
+                    const pending = this._pendingModel;
+                    this._endPress();
+                    if (pending) this.render(container, pending);
+                }, 0);
+            };
+            const events = ['pointerup', 'pointercancel', 'blur'];
+            for (const type of events) host.addEventListener(type, release, type !== 'blur');
+            this._removePressListeners = () => {
+                for (const type of events) host.removeEventListener(type, release, type !== 'blur');
+            };
+        };
+        container.addEventListener('pointerdown', this._onPress);
+    }
+
+    _endPress() {
+        this._removePressListeners?.();
+        this._removePressListeners = null;
+        clearTimeout(this._pressTimer);
+        this._pressTimer = null;
+        this._pendingModel = null;
+    }
+
     render(container, model) {
         if (this._destroyed || !container || !model) return;
-        if (model.type !== this._type) {
+        if (model.type !== this._type || this._container !== container) {
             this.clear();
             this._type = model.type;
+            this._watchPress(container);
+        }
+        if (this._removePressListeners) {
+            this._pendingModel = model;
+            return;
+        }
+        const active = globalThis.document?.activeElement;
+        let focus;
+        if (container.contains(active)) {
+            for (const [key, state] of this._sections) {
+                if (state.el.contains(active)) {
+                    focus = { ...focusedKeys(state.el), section: key };
+                    break;
+                }
+            }
         }
         const specs = [{
             key: KPI_SECTION_KEY,
@@ -325,6 +375,7 @@ export class BuildingPanelRenderer {
             specs.push({
                 key: section.key,
                 signature: buildingSectionSignature(section, model),
+                overflow: section.key === 'roster' || section.key === 'longest-waiting' ? section.overflow : null,
                 build: (track, openKeys) => this._section(section, model, track, openKeys),
             });
         }
@@ -338,16 +389,28 @@ export class BuildingPanelRenderer {
         specs.forEach((spec, index) => {
             let state = this._sections.get(spec.key);
             if (!state || state.signature !== spec.signature || state.el?.parentNode !== container) {
-                state = this._rebuild(container, spec, state);
+                state = this._rebuild(container, spec, state, focus);
             }
             const atIndex = container.children[index] || null;
             if (atIndex !== state.el) container.insertBefore(state.el, atIndex);
         });
+        // Moving a section with insertBefore can blur even an unchanged node.
+        // Restore only after the final order and disclosure contents are in place.
+        if (focus?.key && (!container.contains(active) || globalThis.document.activeElement !== active)) {
+            const root = this._sections.get(focus.section)?.el;
+            const controls = root?.querySelectorAll('[data-focus-key]') || [];
+            const target = findFocusKey(root, focus.key) || findFocusKey(root, focus.fallback)
+                || controls[Math.min(focus.index, controls.length - 1)]
+                || findFocusKey(container, focus.key) || container.querySelector('[data-focus-key]');
+            target?.focus?.({ preventScroll: true });
+        }
     }
 
-    _rebuild(container, spec, previous) {
+    _rebuild(container, spec, previous, focus) {
         const openKeys = previous ? openDetailKeys(previous.el) : new Set();
-        const focus = previous ? focusedKeys(previous.el) : { key: '', fallback: '' };
+        if (focus?.section === spec.key && spec.overflow?.some(row => `agent:${row.agentId}` === focus.key)) {
+            openKeys.add(spec.key);
+        }
         // The old handles stop before the new ones start.
         if (previous) disposeScope(previous.scope);
         const next = { el: null, signature: spec.signature, scope: newScope() };
@@ -358,8 +421,6 @@ export class BuildingPanelRenderer {
         }
         if (!next.el.parentNode) container.appendChild(next.el);
         this._sections.set(spec.key, next);
-        const target = findFocusKey(next.el, focus.key) || findFocusKey(next.el, focus.fallback);
-        target?.focus?.({ preventScroll: true });
         return next;
     }
 
@@ -372,6 +433,7 @@ export class BuildingPanelRenderer {
 
     /** Stop every ticker but keep the painted DOM (a panel on its way out). */
     releaseElapsed() {
+        this._endPress();
         for (const state of this._sections.values()) {
             disposeScope(state.scope);
             state.signature = '';
@@ -380,6 +442,10 @@ export class BuildingPanelRenderer {
 
     /** Dispose every handle and forget every section; the DOM goes with it. */
     clear() {
+        this._endPress();
+        this._container?.removeEventListener('pointerdown', this._onPress);
+        this._container = null;
+        this._onPress = null;
         for (const state of this._sections.values()) {
             disposeScope(state.scope);
             state.el?.remove?.();

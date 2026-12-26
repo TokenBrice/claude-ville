@@ -92,7 +92,7 @@ test('stationary alpha hits reuse exact clips and invalidate mutable geometry, p
     assert.equal(sprite._worldOccluders[0], first);
     for (const mutate of [
         () => sprite.x++, () => sprite._poseCell.sy++, () => sprite._bodyBox.top++,
-        () => lift++, () => sprite.selected = true, () => front.cutaway = true,
+        () => lift++, () => sprite.selected = true,
         () => front.column.worldLeft++, () => front.sortY++, () => dims.w--,
     ]) {
         mutate();

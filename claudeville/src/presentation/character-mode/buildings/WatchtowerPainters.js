@@ -17,6 +17,11 @@ export const PHAROS_FLASH_PERIOD_STEPS = 43; // 6.02 s (Fl 6 s)
 
 const PHAROS_FLASH_PASS = Object.freeze([1, 2, 3, 3, 2, 1]);
 
+// A verified checks pass plays the characteristic once, even in daylight.
+export function checksFlashCourseAt(elapsedMs) {
+    return PHAROS_FLASH_PASS[Math.floor(elapsedMs / PHAROS_FLASH_STEP_MS)] || 0;
+}
+
 const PHAROS_FLASH_SECOND_PASS_AT = 9; // 420 ms dark between the pair
 
 const PHAROS_FLARE_HALF = Object.freeze([0, 8, 24, 44]);

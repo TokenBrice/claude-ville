@@ -2,7 +2,8 @@ import { clamp01 } from '../../../domain/utils/ColorMath.js';
 import { WORLD_BODY_FONT_11 } from '../../../config/theme.js';
 import { measureLabelText } from '../WorldLabelKit.js';
 import { getBuildingEffectAnchor, getBuildingAssayProfile } from '../BuildingVisualRegistry.js';
-import { dottedCurve, gradeTone, ringDots, snap } from '../EffectStamps.js';
+import { ART_RAMPS } from '../../../config/artPalette.js';
+import { dottedCurve, fillConvex, gradeTone, pixelLine, ringDots, snap } from '../EffectStamps.js';
 
 const MINE_CARGO_CRYSTAL_COLORS = ['#bfe9ff', '#8fd0f4', '#e6f8ff'];
 
@@ -72,6 +73,17 @@ export function drawMineCargoHeap(ctx, x, y, cargo, alpha = 1) {
     ctx.globalCompositeOperation = 'source-over';
 }
 
+// Head, blade heel and tip offsets at each held pose, from windup to recoil.
+const PICK_POSES = [
+    [-17, -12, -24, -5, -8, -19],
+    [-10, -18, -20, -14, 1, -21],
+    [-3, -21, -13, -22, 9, -18],
+    [-11, -18, -21, -14, 0, -21],
+    [-19, -9, -24, 0, -12, -19],
+    [-21, 3, -21, 13, -17, -8],
+    [-20, -4, -24, 6, -15, -14],
+];
+
 export function drawMineRitual(ctx, mouth, rail, ritual) {
     if (!ritual) {
         if (!this.partGates?.isOpen?.('work.mine')) return;
@@ -109,72 +121,65 @@ export function drawMineRitual(ctx, mouth, rail, ritual) {
     }
     const progress = this._ritualProgress(ritual);
     const fade = this._ritualFade(ritual);
-    const swing = ritual.motionEnabled === false
-        ? -0.45
-        : -0.95 + Math.sin(Math.min(1, progress / 0.62) * Math.PI * 2) * 0.9;
+    const motion = ritual.motionEnabled !== false && this.motionScale !== 0;
+    const pose = motion ? Math.floor(clamp01(progress / 0.62) * (PICK_POSES.length + 1)) : 1;
+    const [hx, hy, ax, ay, bx, by] = PICK_POSES[pose] || PICK_POSES[0];
+    const x = snap(mouth.x) - 4;
+    const y = snap(mouth.y) + 2;
+    const grade = this._overlayLightGrade();
+    const tone = hex => gradeTone(hex, grade);
     ctx.save();
     ctx.globalAlpha = fade;
-    ctx.translate(mouth.x - 4, mouth.y + 2);
-    ctx.rotate(swing);
-    ctx.strokeStyle = '#3a2819';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(0, -21);
-    ctx.lineTo(0, 5);
-    ctx.stroke();
-    ctx.strokeStyle = '#d7a45c';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-10, -23);
-    ctx.lineTo(12, -18);
-    ctx.stroke();
+    // Inset the lit strokes inside a one-pixel ink silhouette.
+    const stroke = (x1, y1, x2, y2, color) => {
+        ctx.fillStyle = tone(ART_RAMPS.ashlar[0]);
+        for (let dx = -1; dx <= 1; dx++) pixelLine(ctx, x1 + dx, y1 - 1, x2 + dx, y2 - 1, 3);
+        ctx.fillStyle = tone(color);
+        pixelLine(ctx, x1, y1, x2, y2);
+    };
+    stroke(x - Math.round(hx / 4), y - Math.round(hy / 4), x + hx, y + hy, ART_RAMPS.timber[3]);
+    stroke(x + ax, y + ay, x + bx, y + by, ART_RAMPS.ashlar[8]);
     ctx.restore();
 
-    const rollProgress = ritual.motionEnabled === false
-        ? 0.6
-        : 1 - Math.pow(1 - clamp01(progress), 3);
-    const cartX = rail.railA.x + rail.ux * rail.railLen * rollProgress;
-    const cartY = rail.railA.y + rail.uy * rail.railLen * rollProgress;
+    const rollProgress = motion ? 1 - Math.pow(1 - clamp01(progress), 3) : 0.6;
+    const cartX = snap(rail.railA.x + rail.ux * rail.railLen * rollProgress);
+    const cartY = snap(rail.railA.y + rail.uy * rail.railLen * rollProgress);
     ctx.save();
     ctx.globalAlpha = fade;
     if (this.assets?.get?.('prop.oreCart')) {
         this.sprites.drawSprite(ctx, 'prop.oreCart', cartX, cartY);
     } else {
-        ctx.fillStyle = '#5a3927';
-        ctx.fillRect(Math.round(cartX - 15), Math.round(cartY - 10), 30, 14);
-        ctx.strokeStyle = '#2f2119';
-        ctx.strokeRect(Math.round(cartX - 15) + 0.5, Math.round(cartY - 10) + 0.5, 29, 13);
+        ctx.fillStyle = tone(ART_RAMPS.timber[0]);
+        ctx.fillRect(cartX - 15, cartY - 10, 30, 14);
+        ctx.fillStyle = tone(ART_RAMPS.timber[2]);
+        ctx.fillRect(cartX - 14, cartY - 9, 28, 12);
     }
     if (ritual.cargo && (ritual.motionEnabled === false || this._zoom >= 1)) {
         this._drawMineCargoHeap(ctx, cartX, cartY, ritual.cargo, fade);
     }
     ctx.restore();
 
-    const oreProgress = ritual.motionEnabled === false ? 0.5 : clamp01((progress - 0.18) / 0.58);
+    const oreProgress = !motion ? 0.5 : clamp01((progress - 0.18) / 0.58);
     if (oreProgress > 0 && oreProgress < 1) {
         const mix = this._mineCargoMix(ritual.cargo);
         const shardCount = ritual.cargo ? 2 : 1;
         for (let i = 0; i < shardCount; i++) {
-            const shardProgress = clamp01(oreProgress - i * 0.08);
+            const shardProgress = Math.round(clamp01(oreProgress - i * 0.08) * 16) / 16;
             // Ore arcs out of the tunnel and lands where the cart stops.
             const ox = mouth.x + (rail.railB.x - mouth.x) * shardProgress;
             const oy = mouth.y + (rail.railB.y - 12 - mouth.y) * shardProgress
-                - Math.sin(shardProgress * Math.PI) * (28 - i * 5);
+                - 4 * shardProgress * (1 - shardProgress) * (28 - i * 5);
             const crystal = ritual.cargo && i < Math.round(2 * mix.bucket);
             ctx.save();
             ctx.globalAlpha = fade;
-            ctx.fillStyle = crystal
+            const px = snap(ox);
+            const py = snap(oy);
+            ctx.fillStyle = tone(ART_RAMPS.ashlar[0]);
+            fillConvex(ctx, [[px - 6, py], [px + 1, py - 6], [px + 8, py - 1], [px + 3, py + 6]]);
+            ctx.fillStyle = tone(crystal
                 ? MINE_CARGO_CRYSTAL_COLORS[i % MINE_CARGO_CRYSTAL_COLORS.length]
-                : (ritual.cargo ? MINE_CARGO_ORE_COLORS[i % MINE_CARGO_ORE_COLORS.length] : this._mineSeamColor());
-            ctx.strokeStyle = crystal ? '#e6f8ff' : '#4a2f1c';
-            ctx.beginPath();
-            ctx.moveTo(ox - 5, oy);
-            ctx.lineTo(ox + 1, oy - 5);
-            ctx.lineTo(ox + 7, oy - 1);
-            ctx.lineTo(ox + 3, oy + 5);
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
+                : (ritual.cargo ? MINE_CARGO_ORE_COLORS[i % MINE_CARGO_ORE_COLORS.length] : this._mineSeamColor()));
+            fillConvex(ctx, [[px - 4, py], [px + 1, py - 4], [px + 6, py - 1], [px + 3, py + 4]]);
             ctx.restore();
         }
     }
@@ -311,13 +316,7 @@ export function drawAssayTray(ctx, at, tray, value) {
         const y = top + h - 3 - row * 4;
         ctx.fillStyle = palette[index % palette.length];
         if (crystal) {
-            ctx.beginPath();
-            ctx.moveTo(x, y - 3);
-            ctx.lineTo(x + 3, y);
-            ctx.lineTo(x, y + 2);
-            ctx.lineTo(x - 3, y);
-            ctx.closePath();
-            ctx.fill();
+            fillConvex(ctx, [[x, y - 3], [x + 3, y], [x, y + 2], [x - 3, y]]);
         } else {
             ctx.fillRect(x - 3, y - 2, 6, 4);
         }

@@ -222,20 +222,23 @@ test('Harbor reconciliation ignores initial and delayed backfill and flashes onc
     assert.equal(harbor.consumeChecksPassFlash(), false);
 });
 
-test('watchtower paints one palette peak on the next daytime frame even after a long draw gap', () => {
+test('watchtower paints one complete checks pass starting on the next daytime frame', () => {
     const marks = [];
     const tower = Object.assign(Object.create(BuildingSprite.prototype), {
         motionScale: 1, atmosphereState: { clock: { minuteOfDay: 720 } },
-        _fillPixelCircle: ctx => marks.push(ctx.fillStyle),
+        motionClock: { elapsedMs: 3200 },
+        _fillPixelCircle: (ctx, x, y, radius) => marks.push([ctx.fillStyle, radius]),
     });
     const ctx = { save() {}, restore() {} };
     tower.triggerWatchtowerChecksFlash(0);
-    tower._drawWatchtowerFire(ctx, { x: 4, y: 5 });
-    tower._drawWatchtowerFire(ctx, { x: 4, y: 5 });
+    for (let step = 0; step <= 6; step++) {
+        tower.motionClock.elapsedMs = 3200 + step * 140;
+        tower._drawWatchtowerFire(ctx, { x: 4, y: 5 });
+    }
     tower.motionScale = 0;
     tower.triggerWatchtowerChecksFlash();
     tower._drawWatchtowerFire(ctx, { x: 4, y: 5 });
-    assert.deepEqual(marks, [ART_RAMPS.beaconFire[6]]);
+    assert.deepEqual(marks, [4, 5, 6, 6, 5, 4].map(r => [ART_RAMPS.beaconFire[6], r]));
 });
 
 function canvas() {
@@ -280,7 +283,7 @@ test('both Forge paths quantize night share first, then apply the smith’s 0.75
     glass._maps.set('forge', { w: 1, h: 1, spriteWidth: 1, top: 0, left: 0, group: [1],
         rooms: 1, albedo: pixels, emissive: pixels });
     const renderer = Object.assign(Object.create(BuildingSprite.prototype), {
-        roomGlass: glass, _nightWindowGate: () => 1, _roomUnderOpenAperture: () => false,
+        roomGlass: glass, _nightWindowGate: () => 1,
         _roomLitByType: new Map([['forge', [1]]]), _roomShadowState: new Map([['forge', { dips: new Set([0]) }]]),
         _emissiveGateFor: () => 1, roomGate: () => renderer._roomLitByType.get('forge')[0],
     });

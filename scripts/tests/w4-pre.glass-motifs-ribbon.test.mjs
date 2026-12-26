@@ -20,10 +20,7 @@ import {
     bakeInspectionGlassRimPng,
 } from '../sprites/bake-inspection-glass.mjs';
 import {
-    GLASS_CUTAWAY_MIN_ZOOM,
     GLASS_DIAMETER,
-    GLASS_DWELL_MS,
-    GLASS_EXIT_MS,
     GLASS_RADIUS,
     GLASS_RIM_ANCHOR,
     GLASS_RIM_ASSET_ID,
@@ -180,10 +177,7 @@ test('InspectionGlass row spans, hard clip (zero arc/ellipse), and inGlass predi
     assert.equal(GLASS_DIAMETER, 220);
     assert.equal(GLASS_RADIUS, 110);
     assert.equal(GLASS_RIM_SIZE, 228);
-    assert.equal(GLASS_DWELL_MS, 300);
-    assert.equal(GLASS_EXIT_MS, 400);
     assert.equal(GLASS_TOUCH_OFFSET_Y, 134);
-    assert.equal(GLASS_CUTAWAY_MIN_ZOOM, 2);
     assert.equal(GLASS_RIM_ASSET_ID, 'overlay.inspectionGlass.rim');
     assert.equal(GLASS_ROW_SPANS.length, 220);
 
@@ -226,7 +220,7 @@ test('InspectionGlass row spans, hard clip (zero arc/ellipse), and inGlass predi
     assert.equal(inGlass(300, 251, 300, 251 + 110), false);
 });
 
-test('InspectionGlass setting gate, mouse/touch/pen contract, L unbound, dwell cutaway, and postcard stand-down', () => {
+test('InspectionGlass setting gate, mouse/touch/pen contract, L unbound, and postcard stand-down', () => {
     // Storage defaults to 'off'.
     const store = new Map();
     const fakeStorage = {
@@ -284,32 +278,9 @@ test('InspectionGlass setting gate, mouse/touch/pen contract, L unbound, dwell c
     glass.onPointerUp(230, 405, { pointerType: 'touch', pointerId: 2 });
     glass.onPointerUp(260, 410, { pointerType: 'touch', pointerId: 3 });
 
-    // Cutaway dwell state machine: 300ms continuous dwell at z >= 2 opens, 400ms after leaving closes, selection wins.
     glass.setArmed(false);
     glass.onPointerMove(300, 300, { pointerType: 'mouse' });
     glass.onKeyDown('KeyG');
-
-    // Below zoom 2: never opens.
-    assert.equal(glass.updateCutaway({ buildingId: 'forge', zoom: 1.5, nowMs: 1000 }).buildingId, null);
-    assert.equal(glass.updateCutaway({ buildingId: 'forge', zoom: 1.5, nowMs: 2000 }).buildingId, null);
-
-    // At zoom 2: 299ms not open, 300ms opens with source 'glass'.
-    assert.equal(glass.updateCutaway({ buildingId: 'forge', zoom: 2, nowMs: 2000 }).buildingId, null);
-    assert.equal(glass.updateCutaway({ buildingId: 'forge', zoom: 2, nowMs: 2299 }).buildingId, null);
-    const opened = glass.updateCutaway({ buildingId: 'forge', zoom: 2, nowMs: 2300 });
-    assert.deepEqual(opened, { buildingId: 'forge', source: 'glass', changed: true });
-
-    // Leaving for 399ms stays open; 400ms closes.
-    assert.equal(glass.updateCutaway({ buildingId: null, zoom: 2, nowMs: 2500 }).buildingId, 'forge');
-    assert.equal(glass.updateCutaway({ buildingId: null, zoom: 2, nowMs: 2899 }).buildingId, 'forge');
-    const closed = glass.updateCutaway({ buildingId: null, zoom: 2, nowMs: 2900 });
-    assert.deepEqual(closed, { buildingId: null, source: null, changed: true });
-
-    // Selection cutaway takes priority immediately.
-    glass.updateCutaway({ buildingId: 'archive', zoom: 2, nowMs: 3000 });
-    assert.equal(glass.updateCutaway({ buildingId: 'archive', zoom: 2, nowMs: 3300 }).buildingId, 'archive');
-    const yielded = glass.updateCutaway({ buildingId: 'archive', zoom: 2, selectionCutawayActive: true, nowMs: 3350 });
-    assert.deepEqual(yielded, { buildingId: null, source: null, changed: true });
 
     // drawRim draws sprite at Math.round(cx - 114), Math.round(cy - 114), skipped during postcardFrame().
     const draws = [];

@@ -30,6 +30,7 @@
 // the same silhouette out of the same lit glass.
 
 import { getBuildingMaterial, getBuildingRoomProfile, getBuildingVisual, getBuildingWindowRects, windowRectBounds } from './BuildingVisualRegistry.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { stampForShadow } from './RoomShadowStamps.js';
 
 export const ROOM_GLASS_STEPS = 4;
@@ -338,6 +339,21 @@ export class RoomGlass {
         this._litPatches = new Map();
     }
 
+    release() {
+        for (const map of this._maps.values()) {
+            releaseCanvasBackingStore(map?.channels?.material);
+            releaseCanvasBackingStore(map?.channels?.occluder);
+        }
+        this._maps.clear();
+        for (const patches of [this._patches, this._litPatches]) {
+            for (const entry of patches.values()) {
+                releaseCanvasBackingStore(entry.canvas);
+                releaseCanvasBackingStore(entry.emissiveCanvas);
+            }
+            patches.clear();
+        }
+    }
+
     // The glass map of `type`, loading it on first use (null until ready and
     // for landmarks without authored glass).
     map(type) {
@@ -359,6 +375,7 @@ export class RoomGlass {
             emissive ? Promise.resolve(emissive) : loadImage(sidecarUrl(albedo, 'emissive')),
             loadImage(sidecarUrl(albedo, 'rooms')),
         ]).then(([emissiveImage, roomsImage]) => {
+            if (!this._maps.has(type)) return; // Released while the sidecars loaded.
             if ((this.assets.assetVersion || '') !== version) {
                 this._maps.delete(type);
                 return;
@@ -619,4 +636,44 @@ export class RoomGlass {
         entry.revision++;
         return entry;
     }
+}
+
+/**
+ * Stable room allocation (4.2). A working occupant keeps the same window for
+ * as long as it keeps working here: leaving work frees exactly that room and
+ * no other bulb moves. Waiting is not a failed bulb — waiting occupants are
+ * never assigned a room, they are counted.
+ *
+ * `previous` is the prior `Map<agentId, roomIndex>`; the returned map is a new
+ * one so the caller can diff it. Never returns more assignments than `rooms`;
+ * everyone who does not fit is reported in `overflow` as an exact count.
+ */
+export function assignRoomSlots({ previous, workingIds = [], rooms = 0 } = {}) {
+    const count = Number(rooms);
+    const capacity = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    const working = [];
+    const seen = new Set();
+    for (const id of Array.isArray(workingIds) ? workingIds : []) {
+        if (typeof id !== 'string' || !id || seen.has(id)) continue;
+        seen.add(id);
+        working.push(id);
+    }
+    const assignment = new Map();
+    const taken = new Set();
+    for (const id of working) {
+        const held = previous instanceof Map ? previous.get(id) : undefined;
+        if (Number.isInteger(held) && held >= 0 && held < capacity && !taken.has(held)) {
+            assignment.set(id, held);
+            taken.add(held);
+        }
+    }
+    let next = 0;
+    for (const id of working) {
+        if (assignment.has(id)) continue;
+        while (next < capacity && taken.has(next)) next++;
+        if (next >= capacity) break;
+        assignment.set(id, next);
+        taken.add(next);
+    }
+    return { assignment, overflow: Math.max(0, working.length - assignment.size) };
 }

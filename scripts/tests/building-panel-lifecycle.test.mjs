@@ -1055,3 +1055,44 @@ test('the director cache keeps four recent tools and its type; a newer snapshot 
     eventBus.emit('village:director', { buildingSignals: [{ type: 'forge', updatedAt: NOW + 500, counts: { working: 9 } }] });
     assert.equal(panel._buildingExternalData('forge').counts.working, 2, 'an overlay newer than the snapshot stays');
 });
+
+test('a held pointer keeps the same target through click and applies the latest live model afterwards', async t => {
+    const env = installDom(t);
+    const agents = [agent('a'), agent('b')];
+    const { panel, world } = makePanel(env, { agents, occupants: { forge: ['a', 'b'] } });
+    panel.showBuilding(def('forge'));
+    const row = findByFocus(panel, 'agent:a');
+    row.dispatchEvent({ type: 'pointerdown', pointerId: 4, bubbles: true });
+    world.agents.get('b').status = 'waiting_on_user';
+    panel._renderBuildingSignal();
+    assert.equal(findByFocus(panel, 'agent:a'), row);
+    world.agents.delete('b');
+    panel._renderBuildingSignal();
+    row.dispatchEvent({ type: 'pointerup', pointerId: 4, bubbles: true });
+    assert.equal(findByFocus(panel, 'agent:a'), row);
+    let received = false;
+    row.addEventListener('click', () => { received = row.isConnected; });
+    panel._buildingRenderer._selectAgent = () => {};
+    row.click();
+    assert.equal(received, true);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(findByFocus(panel, 'agent:b'), null);
+});
+
+test('an agent moving into closed roster overflow keeps keyboard focus', t => {
+    const env = installDom(t);
+    const root = env.doc.createElement('div');
+    env.body.append(root);
+    const renderer = new BuildingPanelRenderer();
+    t.after(() => renderer.destroy());
+    const a = { agentId: 'a', name: 'A' }, b = { agentId: 'b', name: 'B' };
+    const draw = (first, second) => renderer.render(root, {
+        type: 'forge', kpis: [],
+        sections: [{ key: 'roster', signature: first.agentId, visible: [first], overflow: [second], hiddenCount: 1 }],
+    });
+    draw(a, b);
+    root.querySelector('[data-focus-key="agent:a"]').focus();
+    draw(b, a);
+    assert.equal(root.querySelector('details').open, true);
+    assert.equal(env.doc.activeElement, root.querySelector('[data-focus-key="agent:a"]'));
+});

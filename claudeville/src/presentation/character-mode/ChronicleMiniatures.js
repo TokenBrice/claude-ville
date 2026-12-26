@@ -1,19 +1,9 @@
-import { chronicleDateKey } from '../../application/ChronicleLog.js';
 import { agentPaletteVariant, applyPaletteSwap, paletteSwapColors, parseTrimColor } from '../../domain/utils/PaletteSwap.js';
 import { defaultSpriteIdForProvider, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
 import { Compositor, resolveHeadAccessory, sourceGeneration } from './Compositor.js';
 import { avatarIdleCell } from './AgentLayerRecords.js';
 import { DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
-import { withPostcardFrame } from './Postcard.js';
-import {
-    LOOM_GRID,
-    LOOM_PANEL_HEIGHT,
-    LOOM_PANEL_WIDTH,
-    drawLoomToCanvas,
-    renderLoomPanel,
-    selectArchiveLoomPanel,
-    weaveDay,
-} from '../shared/ChronicleLoom.js';
+import { LOOM_GRID } from '../shared/ChronicleLoom.js';
 
 const LOOM_MINIATURE_CACHE_LIMIT = 256;
 
@@ -326,78 +316,4 @@ export function createLoomMiniatureResolver({
     };
     resolve.cacheSize = () => cache.size;
     return resolve;
-}
-
-/**
- * Weave and rasterize today's latest active (or covered) 96x72 Loom of Days
- * panel for the Archive cutaway's rear-wall frame (§5.2 / §5.4). Returns
- * `canvas: null` when the day has neither observed coverage nor recorded events
- * so the rear wall stays bare instead of drawing a placeholder.
- */
-export function buildArchiveLoomPanelCanvas({
-    events = [],
-    coverage = null,
-    sky = null,
-    dateKey = chronicleDateKey(),
-    hour = null,
-    closed = false,
-    endTs = null,
-    resolveMiniature = null,
-    documentRef = globalThis.document,
-} = {}) {
-    const dayModel = weaveDay(Array.isArray(events) ? events : [], coverage ?? null, sky ?? null, {
-        dateKey,
-        ...(endTs != null ? { endTs } : {}),
-    });
-    const panel = selectArchiveLoomPanel(dayModel, { hour });
-    if (!panel) {
-        return {
-            canvas: null,
-            panel: null,
-            dayModel,
-            rgba: null,
-            hour: null,
-            dateKey,
-            closed: Boolean(closed),
-            textCalls: 0,
-        };
-    }
-
-    const { result, textCalls } = withPostcardFrame(() => {
-        const rgba = renderLoomPanel(panel, {
-            closed: Boolean(closed),
-            ...(typeof resolveMiniature === 'function' ? { resolveMiniature } : {}),
-        });
-        let canvas = null;
-        if (documentRef && typeof documentRef.createElement === 'function') {
-            canvas = documentRef.createElement('canvas');
-            canvas.width = LOOM_PANEL_WIDTH;
-            canvas.height = LOOM_PANEL_HEIGHT;
-        } else if (typeof globalThis.OffscreenCanvas === 'function') {
-            canvas = new globalThis.OffscreenCanvas(LOOM_PANEL_WIDTH, LOOM_PANEL_HEIGHT);
-        }
-        const ctx = typeof canvas?.getContext === 'function' ? canvas.getContext('2d') : null;
-        if (ctx && typeof ctx.fillRect === 'function') {
-            drawLoomToCanvas(ctx, rgba, { layout: 'single-panel' });
-            canvas._loomRgba = rgba;
-        } else {
-            canvas = null;
-        }
-        return { rgba, canvas };
-    }, { trace: true });
-
-    if (textCalls !== 0) {
-        throw new Error(`Archive Loom panel violated zero-text guard (${textCalls} text call(s))`);
-    }
-
-    return {
-        canvas: result.canvas,
-        panel,
-        dayModel,
-        rgba: result.rgba,
-        hour: panel.hour,
-        dateKey,
-        closed: Boolean(closed),
-        textCalls,
-    };
 }

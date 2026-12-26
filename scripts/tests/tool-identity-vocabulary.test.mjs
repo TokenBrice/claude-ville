@@ -16,7 +16,6 @@ import {
     toolVerbLabel,
 } from '../../claudeville/src/domain/services/ToolIdentity.js';
 import { AgentAction, resolveAgentAction } from '../../claudeville/src/presentation/character-mode/ActionVocabulary.js';
-import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
 import { currentToolPresentation } from '../../claudeville/src/presentation/shared/AgentPresentation.js';
 
@@ -221,8 +220,6 @@ test('FK-2: a shell or monitor Poll routes like Monitor using background evidenc
         assert.equal(currentToolPresentation(watcher).name, 'Watching');
         assert.equal(currentToolPresentation(watcher).detail, session.script.description);
         assert.equal(toolVerbLabel('Poll', session.script.description, watcher), 'watch');
-        const aperture = BuildingSprite.prototype._inspectionSessions.call({ agentSprites: [{ agent: watcher }] }, 'watchtower', now);
-        assert.equal(aperture[0]?.tool, 'watch');
         assert.equal(currentToolPresentation({ ...watcher, status: 'completed' }).isIdle, true);
     }
     const crewPoll = { turnState: 'tool_pending', pendingTool: 'Poll', backgroundPending: { count: 1, kinds: ['agent', 'bash'] } };
