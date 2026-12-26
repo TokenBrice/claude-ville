@@ -14,7 +14,10 @@ const RELATIVE_TIME_THRESHOLDS = [
     [7 * 24 * 60 * 60_000, (ms) => `${Math.floor(ms / (24 * 60 * 60_000))}d ago`],
 ];
 const ELAPSED_PATCH_INTERVAL_MS = 1000;
+// A cached row can leave the DOM for many ticks. Keep its formatter alive
+// with the node, without the global timer retaining abandoned rows.
 const elapsedTargets = new Set();
+const elapsedFormatters = new WeakMap();
 let elapsedTimer = null;
 // The instant the shared 1 Hz patch last read the clock: every elapsed age
 // on screen (sidebar, cards, the World's T1 plates) formats from this one
@@ -189,7 +192,16 @@ export function formatResetCountdown(resetsAt, now = Date.now()) {
     return remHours ? `Resets ${days}d ${remHours}h` : `Resets ${days}d`;
 }
 
+export function quotaErrorStatus(status) {
+    return status === 'invalid-credential' ? status : Number(status) || null;
+}
+
+export function quotaAuthFailed(status) {
+    return status === 401 || status === 403 || status === 'invalid-credential';
+}
+
 export function formatQuotaErrorStatus(status) {
+    if (status === 'invalid-credential') return 'Malformed credential';
     const code = Number(status);
     if (code === 401) return 'Auth expired (401)';
     if (code === 403) return 'Auth rejected (403)';
@@ -209,7 +221,7 @@ function clampQuotaPercent(value) {
     return Math.min(100, Math.max(0, numeric));
 }
 
-function leftPercentFromUsed(usedPercent) {
+export function leftPercentFromUsed(usedPercent) {
     if (usedPercent === null || usedPercent === undefined || !Number.isFinite(usedPercent)) return null;
     const clamped = Math.min(100, Math.max(0, usedPercent));
     if (clamped >= 100) return 0;
@@ -222,7 +234,7 @@ function leftPercentFromUsed(usedPercent) {
  * 0 when spent or unknown, full at 100%, and at least 1 segment whenever
  * 0 < leftPercent < 100 so `3% left` never renders as zero empty ticks.
  */
-function quotaGaugeLitLeft(leftPercent, segments = QUOTA_GAUGE_SEGMENTS) {
+export function quotaGaugeLitLeft(leftPercent, segments = QUOTA_GAUGE_SEGMENTS) {
     if (leftPercent === null || leftPercent === undefined || !Number.isFinite(leftPercent)) return 0;
     const left = Math.min(100, Math.max(0, leftPercent));
     if (left <= 0) return 0;
@@ -232,7 +244,7 @@ function quotaGaugeLitLeft(leftPercent, segments = QUOTA_GAUGE_SEGMENTS) {
 
 function liveWindowFacts(window, now) {
     if (!window || typeof window !== 'object') return null;
-    const usedPercent = clampQuotaPercent(window.usedPercent);
+    const usedPercent = window.limitReached === true ? 100 : clampQuotaPercent(window.usedPercent);
     if (usedPercent === null) return null;
     const resetsAt = parseResetTimestamp(window.resetsAt);
     if (resetsAt !== null && resetsAt <= now) return null;
@@ -255,8 +267,8 @@ function liveWindowFacts(window, now) {
 export function claudeQuotaFacts(usage, now = Date.now()) {
     if (!usage || typeof usage !== 'object') return null;
     const quota = usage.quota && typeof usage.quota === 'object' ? usage.quota : null;
-    const available = usage.quotaAvailable !== false;
-    const errorStatus = Number(usage.quotaError?.status) || null;
+    const errorStatus = quotaErrorStatus(usage.quotaError?.status);
+    const available = usage.quotaAvailable !== false && !quotaAuthFailed(errorStatus);
 
     const fiveHourResetsAt = parseResetTimestamp(quota?.fiveHourResetsAt);
     const fiveHourRatio = available && !(fiveHourResetsAt !== null && fiveHourResetsAt <= now)
@@ -307,7 +319,7 @@ export function claudeQuotaFacts(usage, now = Date.now()) {
             source: 'seven-day',
             windowLabel: 'weekly',
             used: sevenDayPct,
-            usedText: `${Math.round(sevenDayPct)}%`,
+            usedText: `${100 - leftPct}%`,
             left: leftRaw,
             leftPercent: leftPct,
             leftText: `${leftPct}% left`,
@@ -331,7 +343,7 @@ export function claudeQuotaFacts(usage, now = Date.now()) {
             source: 'five-hour',
             windowLabel: '5h',
             used: fiveHourPct,
-            usedText: `${Math.round(fiveHourPct)}%`,
+            usedText: `${100 - leftPct}%`,
             left: leftRaw,
             leftPercent: leftPct,
             leftText: `${leftPct}% left`,
@@ -351,7 +363,7 @@ export function claudeQuotaFacts(usage, now = Date.now()) {
         (sevenDayResetsAt !== null && sevenDayResetsAt <= now)
         || (fiveHourResetsAt !== null && fiveHourResetsAt <= now),
     );
-    if (errorStatus === 401 || errorStatus === 403 || errorStatus === 429 || hasExpiredWindow) {
+    if (errorStatus || hasExpiredWindow) {
         return {
             source: errorStatus ? 'error' : 'expired',
             windowLabel: 'weekly',
@@ -375,6 +387,20 @@ export function claudeQuotaFacts(usage, now = Date.now()) {
     return null;
 }
 
+// A split payload's top level describes the binding window, which can
+// differ from the weekly reading. Only legacy payloads need that fallback.
+export function codexWindows(codex, now) {
+    const minutes = finiteNumberOrNull(codex?.windowMinutes);
+    const legacy = codex && !('weekly' in codex || 'fiveHour' in codex);
+    const weekly = codex?.weekly ?? (legacy && (minutes === null || minutes >= 1440) ? codex : null);
+    const fiveHour = codex?.fiveHour ?? (legacy && minutes > 0 && minutes < 1440 ? codex : null);
+    return {
+        weekly: liveWindowFacts(weekly, now),
+        fiveHour: liveWindowFacts(fiveHour, now),
+        windowMinutes: finiteNumberOrNull(weekly?.windowMinutes),
+    };
+}
+
 /**
  * Normalize `/api/usage.codex` for the Dashboard Quota Rail.
  * Reads explicit `codex.weekly` first (Fix Lane 1), falling back to legacy
@@ -383,31 +409,22 @@ export function claudeQuotaFacts(usage, now = Date.now()) {
  */
 export function codexQuotaFacts(codex, now = Date.now()) {
     if (!codex || typeof codex !== 'object') return null;
-    const legacyMinutes = finiteNumberOrNull(codex.windowMinutes);
-    const weeklyRaw = codex.weekly ?? (legacyMinutes === null || legacyMinutes >= 1440 ? codex : null);
-    const fiveHourRaw = codex.fiveHour ?? (legacyMinutes !== null && legacyMinutes > 0 && legacyMinutes < 1440 ? codex : null);
-
-    const weekly = liveWindowFacts(weeklyRaw, now);
-    const fiveHour = liveWindowFacts(fiveHourRaw, now);
-    const limit = codex.limitReached === true || weeklyRaw?.limitReached === true || (weekly !== null && weekly.usedPercent >= 100);
-
-    const used = weekly ? weekly.usedPercent : null;
-    const leftRaw = limit ? 0 : (weekly ? weekly.leftRaw : null);
-    const leftPct = limit ? 0 : (weekly ? weekly.leftPercent : null);
-    const rawResetsAt = parseResetTimestamp(weeklyRaw?.resetsAt ?? (weekly ? null : codex.resetsAt));
-    const resetsAt = weekly?.resetsAt && weekly.resetsAt > now
-        ? weekly.resetsAt
-        : (limit && rawResetsAt && rawResetsAt > now ? rawResetsAt : null);
+    const { weekly, fiveHour, windowMinutes } = codexWindows(codex, now);
+    const used = weekly?.usedPercent ?? null;
+    const limit = used === 100;
+    const leftRaw = weekly?.leftRaw ?? null;
+    const leftPct = weekly?.leftPercent ?? null;
+    const resetsAt = weekly?.resetsAt ?? null;
 
     const credits = codex.credits || {};
     const balance = finiteNumberOrNull(credits.balance);
     const observedAt = parseResetTimestamp(codex.observedAt);
-    const minutes = finiteNumberOrNull(weeklyRaw?.windowMinutes ?? codex.windowMinutes) || 0;
+    const minutes = windowMinutes || 0;
 
     return {
         windowLabel: minutes === 0 || minutes >= 1440 ? 'weekly' : (minutes >= 60 ? `${Math.round(minutes / 60)}h` : 'window'),
         used,
-        usedText: used === null ? '—' : `${Math.round(used)}%`,
+        usedText: used === null ? '—' : `${100 - leftPct}%`,
         left: leftRaw,
         leftPercent: leftPct,
         leftText: leftPct === null ? '—' : `${leftPct}% left`,
@@ -431,7 +448,7 @@ export function glmQuotaFacts(glm, now = Date.now()) {
     if (!glm || typeof glm !== 'object') return null;
     const weekly = liveWindowFacts(glm.weekly, now);
     const fiveHour = liveWindowFacts(glm.fiveHour, now);
-    const errorStatus = Number(glm.error?.status) || null;
+    const errorStatus = quotaErrorStatus(glm.error?.status);
     const plan = typeof glm.plan === 'string' && glm.plan.trim() ? glm.plan.trim() : '';
     const observedAt = parseResetTimestamp(glm.observedAt);
     const hasConfiguredShape = Boolean(glm.weekly || glm.fiveHour || errorStatus || observedAt || plan);
@@ -443,11 +460,11 @@ export function glmQuotaFacts(glm, now = Date.now()) {
     const leftRaw = primary ? primary.leftRaw : null;
     const leftPct = primary ? primary.leftPercent : null;
     const limit = used !== null && used >= 100;
-    const authCleared = errorStatus === 401 || errorStatus === 403;
+    const authCleared = quotaAuthFailed(errorStatus);
     return {
         windowLabel: weekly ? 'weekly' : (fiveHour ? '5h' : 'weekly'),
         used: authCleared ? null : used,
-        usedText: authCleared || used === null ? '—' : `${Math.round(used)}%`,
+        usedText: authCleared || used === null ? '—' : `${100 - leftPct}%`,
         left: authCleared ? null : leftRaw,
         leftPercent: authCleared ? null : leftPct,
         leftText: authCleared || leftPct === null ? '—' : `${leftPct}% left`,
@@ -477,7 +494,7 @@ export function antigravityQuotaFacts(antigravity, now = Date.now()) {
     const geminiFiveHour = liveWindowFacts(antigravity.geminiFiveHour, now);
     const sharedWeekly = liveWindowFacts(antigravity.sharedWeekly, now);
     const sharedFiveHour = liveWindowFacts(antigravity.sharedFiveHour, now);
-    const errorStatus = Number(antigravity.error?.status) || null;
+    const errorStatus = quotaErrorStatus(antigravity.error?.status);
     const observedAt = parseResetTimestamp(antigravity.observedAt);
     const source = typeof antigravity.source === 'string' ? antigravity.source : '';
     const hasConfiguredShape = Boolean(
@@ -490,23 +507,24 @@ export function antigravityQuotaFacts(antigravity, now = Date.now()) {
         return null;
     }
 
-    const authCleared = errorStatus === 401 || errorStatus === 403;
+    const authCleared = quotaAuthFailed(errorStatus);
     const used = !authCleared && geminiWeekly ? geminiWeekly.usedPercent : null;
     const leftRaw = !authCleared && geminiWeekly ? geminiWeekly.leftRaw : null;
     const leftPct = !authCleared && geminiWeekly ? geminiWeekly.leftPercent : null;
     const sharedUsed = !authCleared && sharedWeekly ? sharedWeekly.usedPercent : null;
     const sharedLeftPct = !authCleared && sharedWeekly ? sharedWeekly.leftPercent : null;
-    const limit = !authCleared && ((used !== null && used >= 100) || (sharedUsed !== null && sharedUsed >= 100));
+    const limit = used !== null && used >= 100;
     return {
         windowLabel: 'weekly',
         used,
-        usedText: used === null ? '—' : `${Math.round(used)}%`,
+        usedText: used === null ? '—' : `${100 - leftPct}%`,
         left: leftRaw,
         leftPercent: leftPct,
         leftText: leftPct === null ? '—' : `${leftPct}% left`,
         lit: limit ? 0 : quotaGaugeLitLeft(leftRaw),
         limit,
         resetsAt: !authCleared && geminiWeekly?.resetsAt && geminiWeekly.resetsAt > now ? geminiWeekly.resetsAt : null,
+        windowMinutes: finiteNumberOrNull(antigravity.geminiWeekly?.windowMinutes),
         sharedWeeklyUsed: sharedUsed,
         sharedWeeklyLeft: sharedLeftPct,
         sharedWeeklyText: sharedLeftPct !== null ? `3P ${sharedLeftPct}% left` : '',
@@ -546,15 +564,18 @@ function patchElapsedTargets() {
     const now = Date.now();
     elapsedTickAt = now;
     for (const target of [...elapsedTargets]) {
-        if (!target.node?.isConnected) {
+        const node = target.deref();
+        if (!node) {
             elapsedTargets.delete(target);
             continue;
         }
-        const text = String(target.text(now) ?? '');
-        if (target.node.nodeType === 3) {
-            if (target.node.nodeValue !== text) target.node.nodeValue = text;
-        } else if (target.node.textContent !== text) {
-            target.node.textContent = text;
+        const format = elapsedFormatters.get(node)?.get(target);
+        if (!node.isConnected || !format) continue;
+        const text = String(format(now) ?? '');
+        if (node.nodeType === 3) {
+            if (node.nodeValue !== text) node.nodeValue = text;
+        } else if (node.textContent !== text) {
+            node.textContent = text;
         }
     }
     if (elapsedTargets.size === 0 && elapsedTimer !== null) {
@@ -566,7 +587,9 @@ function patchElapsedTargets() {
 /** Register an existing text node/element for the single shared 1 Hz patch. */
 export function subscribeElapsedText(node, text) {
     if (!node || typeof text !== 'function') return () => {};
-    const target = { node, text };
+    const target = new WeakRef(node);
+    if (!elapsedFormatters.has(node)) elapsedFormatters.set(node, new Map());
+    elapsedFormatters.get(node).set(target, text);
     elapsedTargets.add(target);
     const initial = String(text(elapsedTickNow()) ?? '');
     if (node.nodeType === 3) node.nodeValue = initial;
@@ -576,6 +599,7 @@ export function subscribeElapsedText(node, text) {
         elapsedTimer = setInterval(patchElapsedTargets, ELAPSED_PATCH_INTERVAL_MS);
     }
     return () => {
+        elapsedFormatters.get(node).delete(target);
         elapsedTargets.delete(target);
         if (elapsedTargets.size === 0 && elapsedTimer !== null) {
             clearInterval(elapsedTimer);
@@ -585,8 +609,10 @@ export function subscribeElapsedText(node, text) {
 }
 
 export function formatCost(cost) {
+    if (cost == null || cost === '') return '—';
     const value = Number(cost);
-    if (!Number.isFinite(value) || value <= 0) return '$0.00';
+    if (!Number.isFinite(value)) return '—';
+    if (value <= 0) return '$0.00';
     if (value < 0.001) return '<$0.001';
     if (value >= 1) return `$${value.toFixed(2)}`;
     return `$${value.toFixed(3)}`;

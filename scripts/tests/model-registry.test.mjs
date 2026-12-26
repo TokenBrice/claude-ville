@@ -489,3 +489,20 @@ test('audited context windows resolve accurately across every provider and cross
         }
     }
 });
+
+test('date and context suffixes keep exact pricing while new siblings inherit context', () => {
+    for (const [model, provider, match, input] of [
+        ['gemini-2.5-flash-04-17', 'gemini', 'gemini-2-5-flash', 0.3],
+        ['grok-4.20-03-09', 'grok', 'grok-4-20', 1.25],
+        ['claude-opus-4-6-1m', 'claude', 'opus-4-6', 5],
+        ['claude-opus-4-5-200k', 'claude', 'opus-4-5', 5],
+    ]) {
+        const priced = browserRegistry.ratesForModel(model, provider);
+        assert.deepEqual([priced.match, priced.rate.input, !!priced.isGuess], [match, input, false]);
+    }
+    for (const model of ['claude-opus-6', 'claude-sonnet-6-20270101', 'claude-haiku-6']) {
+        assert.equal(browserRegistry.contextWindowForModel(model, 'omp'), 1_000_000);
+    }
+    assert.equal(browserRegistry.contextWindowForModel('grok-5', 'grok'), 500_000);
+    assert.equal(browserRegistry.contextWindowForModel('grok-4.20-03-09', 'grok'), 1_000_000);
+});

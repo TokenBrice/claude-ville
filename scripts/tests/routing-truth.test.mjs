@@ -366,3 +366,29 @@ test('Agent target buildings name no place for an unrecognized shell command', (
     agent.currentToolInput = 'lane-04';
     assert.equal(agent.targetBuildingType, 'command');
 });
+
+test('the Mine counts a crew-inclusive lead once, retaining helper tokens and separate delegates', t => {
+    const activity = new LandmarkActivity();
+    t.after(() => activity.dispose());
+    const agents = [
+        { id: 'lead' }, { id: 'child', parentSessionId: 'lead' },
+        { id: 'nested', parentSessionId: 'child' },
+        { id: 'delegate', parentSessionId: 'lead', subagentKind: 'delegate' },
+    ].map(row => worker({
+        ...row, signalObservedAt: NOW, cost: { usd: 1, source: 'provider', includesSubagents: row.id === 'lead' },
+        tokens: { input: 1, cacheRead: 1, availability: 'observed' },
+    }));
+    activity.reconcile(agents, [], NOW);
+    for (const agent of agents) {
+        agent.cost.usd += agent.id === 'lead' ? 3 : 1;
+        agent.tokens.input++;
+    }
+    activity.reconcile(agents, [], NOW + 1000);
+    const assay = activity.getMineAssay(NOW + 1000);
+    assert.equal(assay.cost.usd, 4);
+    assert.equal(assay.tokens.input, 4);
+    assert.equal(assay.cost.covered, 2);
+    agents[0].cost.usd = null;
+    activity.reconcile(agents, [], NOW + 2000);
+    assert.equal(activity.getMineAssay(NOW + 2000).cost.usd, 3);
+});

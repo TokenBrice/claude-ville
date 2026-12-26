@@ -39,7 +39,8 @@ function toAgent(session) {
     name: session.name || session.agentName || null,
     model: session.model,
     provider: session.provider || 'claude',
-    projectPath: session.project,
+    repoRoot: session.repoRoot,
+    projectPath: session.projectPath || session.project,
     parentSessionId: session.parentSessionId || null,
     rootSessionId: session.rootSessionId || null,
     subagentKind: session.subagentKind || null,
@@ -50,14 +51,15 @@ function toAgent(session) {
 
 /**
  * When a transcript's first request was made: Infinity before one, null when
- * unknown. Not the first row's date, which for a queued Claude helper is when it
- * was asked for. A forked Codex rollout repeats its parent's requests as new.
+ * unknown, -Infinity for inherited history. A queued Claude helper can have
+ * a prompt long before it starts. A Codex fork repeats its parent's requests.
  */
 function firstRequestAt(file) {
   const head = file ? readHeadText(file, TRANSCRIPT_HEAD_BYTES) : '';
-  if (!head || head.includes('"forked_from_id":"')) return null;
-  const request = head.split('\n').find(line => /"usage":\{|"type":"token_count"/.test(line));
-  if (request) return Date.parse(request.match(/"timestamp":"([^"]+)"/)?.[1]) || null;
+  if (!head) return null;
+  if (/"forked_from_id"\s*:\s*"[^"]+"/.test(head)) return -Infinity;
+  const request = head.split('\n').find(line => /"usage"\s*:\s*\{|"type"\s*:\s*"token_count"/.test(line));
+  if (request) return Date.parse(request.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1]) || -Infinity;
   return Buffer.byteLength(head) < TRANSCRIPT_HEAD_BYTES ? Infinity : null;
 }
 
@@ -103,14 +105,12 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
       if (date !== ledger.date) {
         delete day.sessions;
         delete day.helpers;
+        delete day.crewBalances;
       }
       days.set(date, day);
     }
     const isLive = ([id]) => Number(world.agents.has(id));
     const baselines = ledger.baselines.sort((a, b) => isLive(a) - isLive(b)).slice(-MAX_BASELINES);
-    ledger.baselines = baselines;
-    dirty = false;
-    writtenAt = now;
     const temp = `${file}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -121,9 +121,12 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
       if (unreadable) fs.renameSync(file, `${file}.unreadable-${now}`);
       unreadable = false;
       fs.renameSync(temp, file);
+      ledger.baselines = baselines;
+      dirty = false;
+      writtenAt = now;
     } catch (err) {
       console.warn('[Spend] Could not save the daily spend file:', err.message);
-      fs.rmSync(temp, { force: true });
+      try { fs.rmSync(temp, { force: true }); } catch { /* best effort */ }
     }
   }
 
@@ -156,14 +159,23 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
 
   // An unseen session is new when all its usage came after the last collection.
   function expectNew(session, agent, now) {
-    const since = observedAt - NEW_SESSION_WINDOW_MS;
-    const first = firstRequestAt(transcriptOf(session));
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const since = Math.max(midnight, observedAt - NEW_SESSION_WINDOW_MS);
+    const first = session.forkedFromId || session.forked_from_id ? -Infinity : firstRequestAt(transcriptOf(session));
     // Usage without a request in the file: not a format this reads.
-    if (first !== null && !(first === Infinity && agent.tokens?.turnCount > 0)) {
-      if (first > since) ledger.expectFromZero(agent, true);
+    if (first !== null && !(first === Infinity && agent.tokens)) {
+      if (first >= since && (first === Infinity || first <= now)) ledger.expectFromZero(agent, true);
+      else ledger.expectBaseline(agent);
       return;
     }
-    if (now - observedAt >= NEW_SESSION_WINDOW_MS) return;
+    // Near midnight a small turn count alone cannot date the first request.
+    const started = session.startedAt ?? session.createdAt;
+    const startedAt = typeof started === 'string' ? Date.parse(started) : started;
+    if (now < observedAt || now - observedAt >= NEW_SESSION_WINDOW_MS
+      || (Number.isFinite(startedAt) ? startedAt < since : observedAt - NEW_SESSION_WINDOW_MS < midnight)) {
+      ledger.expectBaseline(agent);
+      return;
+    }
     // Hobotnica and T3 Code count a GLM thread's runs, not its requests: only a
     // single run, finished and begun since, is surely all of it.
     if (agent.tokens && session.provider === 'zai' && session.subagentKind !== 'mcp'
@@ -202,7 +214,10 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
       tokens: 0, cacheRead: 0, cost: 0, coverageSince: ledger.coverageSince,
       projects: [], providers: [], sessions: [], jobs: [],
     });
-    return { date: key, day, dates: [...days.keys()].sort() };
+    // A page can receive this response before the matching session update.
+    // Include only live counters, never historical baselines.
+    const baselines = key === ledger.date ? ledger.baselines.filter(([id]) => world.agents.has(id)) : [];
+    return { date: key, day, dates: [...days.keys()].sort(), ...(baselines.length && { baselines }) };
   }
 
   async function stop() {

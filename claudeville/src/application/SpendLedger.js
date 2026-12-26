@@ -31,19 +31,6 @@ const SERVER_READ_INTERVAL_MS = 30_000;
 // transcript was still being read, not a new session's first requests.
 const FIRST_USAGE_TURNS = 3;
 
-// Cache reads are the same prompt being re-read every turn, so they dominate
-// any raw token count — a busy hour can "spend" hundreds of millions of them
-// without new work happening. The headline counts tokens that are genuinely
-// new; cache reads are tracked separately and priced into cost, where they
-// belong.
-function newTokens(usage) {
-    return TokenUsage.newTokens(usage);
-}
-
-function cacheReadTokens(usage) {
-    return TokenUsage.normalize(usage).cacheRead;
-}
-
 function startOfLocalDay(ts) {
     const date = new Date(ts);
     date.setHours(0, 0, 0, 0);
@@ -58,7 +45,7 @@ function localDateKey(ts = Date.now()) {
 }
 
 function projectKey(agent) {
-    const path = String(agent?.projectPath || '').trim();
+    const path = String(agent?.repoRoot || agent?.projectPath || '').trim();
     return path || 'unattributed';
 }
 
@@ -86,6 +73,7 @@ function providerKey(agent) {
 // cost, so a zero dollar figure never claims that unpriced burn was free.
 function costUsd(agent) {
     const cost = agent?.cost;
+    if (cost?.availability === 'unavailable') return null;
     const value = cost && typeof cost === 'object' ? cost.usd : cost;
     if (value === null || value === undefined || value === '') return null;
     const number = Number(value);
@@ -109,6 +97,13 @@ export function spendCostState(total) {
 // `costState` rides along as a non-enumerable property so the persisted
 // record and every existing `{ tokens, cacheRead, cost }` shape are unchanged.
 function withCostState(target, state) {
+    // Keep arithmetic and persisted totals numeric, but expose an absent
+    // price to views which receive just the amount.
+    if (state === 'unavailable') {
+        if ('costPerHour' in target) target.costPerHour = null;
+        else target.cost = null;
+        if ('crewCost' in target) target.crewCost = null;
+    }
     Object.defineProperty(target, 'costState', { value: state, enumerable: false, configurable: true, writable: true });
     return target;
 }
@@ -149,7 +144,7 @@ function growthCost(agent, usage, before) {
     for (const key of ['input', 'output', 'cacheRead', 'cacheCreate', 'cacheCreate1h', 'reasoningTokens']) {
         grown[key] = Math.max(0, usage[key] - (before?.[key] || 0));
     }
-    return TokenUsage.estimateCost(grown, agent.model, agent.provider).usd || 0;
+    return TokenUsage.estimateCost(grown, agent.model, agent.provider).usd;
 }
 
 // `crew` counts the sessions that worked for the lead, `crewCost` is their part
@@ -228,6 +223,8 @@ export class SpendLedger {
         // a session that left, or a reload, still reads by name.
         this._todayBySession = new Map();
         this._todayByJob = new Map();
+        // Outstanding helper spend outside today's visible jobs.
+        this._crewCarry = new Map();
         // Every session counted in some job's crew today, the cheap ones that
         // the stored day drops included.
         this._helpers = new Set();
@@ -370,14 +367,21 @@ export class SpendLedger {
         });
     }
 
+    // A fork can appear before its copied counters are available.
+    expectBaseline(agent) {
+        this._lastSeen.set(agent.id, { awaitingUsage: true });
+    }
+
     /** Each session's last counters, for a restart to go on from. */
     get baselines() { return [...this._lastSeen]; }
 
     set baselines(rows) { this._lastSeen = new Map(rows); }
 
     _observe(agent) {
-        const tokens = newTokens(agent.tokens);
-        const cacheRead = cacheReadTokens(agent.tokens);
+        // Cache reads are accounted for separately from genuinely new work.
+        const usage = new TokenUsage(agent.tokens);
+        const tokens = TokenUsage.newTokens(usage);
+        const cacheRead = usage.cacheRead;
         const usd = costUsd(agent);
         const priced = usd !== null;
         const cost = priced ? usd : 0;
@@ -387,9 +391,16 @@ export class SpendLedger {
         // Usage that goes missing (a transcript being re-read) is no
         // observation. Keep the baseline, or its return would bank a lifetime.
         if (!tokens && !cacheRead && (previous?.tokens || previous?.cacheRead)) return null;
-        const seen = { tokens, cacheRead, cost, priced, project, provider };
+        // An HTTP snapshot may lead the session stream by several updates.
+        if (previous?.ahead && previous.project === project && previous.provider === provider
+            && (tokens < previous.tokens || cacheRead < previous.cacheRead
+                || (tokens === previous.tokens && cacheRead === previous.cacheRead && cost < previous.cost))) return null;
+        const seen = {
+            tokens, cacheRead, cost, priced, project, provider, usage,
+            model: agent.model || null, rateRevision: agent.cost?.rateRevision || TokenUsage.rateRevision,
+        };
+        if (previous?.awaitingUsage && !tokens && !cacheRead) seen.awaitingUsage = true;
         if (provider === 'claude' && !isClaudeSubagent(agent)) {
-            seen.usage = TokenUsage.normalize(agent.tokens);
             seen.crewTotal = isCrewTotal(agent);
             seen.crewSettled = previous?.crewSettled === true;
         }
@@ -397,9 +408,9 @@ export class SpendLedger {
         this._lastSeen.set(agent.id, seen);
         this._updateActive(agent.id, { project, provider });
         // First sight and identity changes are baselines, never backfill.
-        if (!previous || previous.project !== project || previous.provider !== provider) return null;
+        if (!previous || previous.awaitingUsage || previous.project !== project || previous.provider !== provider) return null;
         const firstUsage = !previous.tokens && !previous.cacheRead;
-        if (firstUsage && !previous.certain && TokenUsage.normalize(agent.tokens).turnCount > FIRST_USAGE_TURNS) return null;
+        if (firstUsage && !previous.certain && usage.turnCount > FIRST_USAGE_TURNS) return null;
         // A recount re-baselines each counter independently, as before.
         const observed = {
             tokens: tokens > previous.tokens ? tokens - previous.tokens : 0,
@@ -410,8 +421,18 @@ export class SpendLedger {
             provider,
         };
         if (priced && (previous.priced || firstUsage)) {
-            // Before its first request a session had cost nothing.
-            observed.cost = this._countCrewOnce(agent, Math.max(0, cost - previous.cost), previous, seen);
+            // A new model or tariff can reprice every token since the session
+            // began. Only price the individual counters that grew this time.
+            const repriced = !firstUsage && previous.usage && (
+                previous.model !== seen.model || previous.rateRevision !== seen.rateRevision
+            );
+            if (repriced) {
+                const delta = growthCost(agent, usage, previous.usage);
+                if (delta === null) observed.unpricedTokens = observed.tokens + observed.cacheRead;
+                else observed.cost = delta;
+            } else {
+                observed.cost = this._countCrewOnce(agent, Math.max(0, cost - previous.cost), previous, seen);
+            }
         } else if (observed.tokens > 0 || observed.cacheRead > 0) {
             // Growth across an unknown cost (now or at the baseline) is
             // unpriced: no cost delta, never a lifetime cost jump.
@@ -439,18 +460,26 @@ export class SpendLedger {
     // lead's own growth counts.
     _countCrewOnce(agent, cost, previous, seen) {
         if (!seen.crewTotal || !cost) return cost;
-        const job = this._todayByJob.get(this._jobKey(agent));
-        // Between totals the cost grows by the lead's own requests alone.
-        const own = growthCost(agent, seen.usage, previous.usage);
-        if (!previous.crewSettled) {
-            const landed = !previous.crewTotal || agent.cost.source === 'provider' || cost > own * 2;
-            if (!landed) return cost;
-            seen.crewSettled = true;
-        }
-        // What a partial total missed stays due and must not eat the lead's own growth.
-        const repeated = Math.min(job?.crewCostDue || 0, Math.max(0, cost - own));
+        const key = this._jobKey(agent);
+        const job = this._todayByJob.get(key);
+        const own = growthCost(agent, seen.usage, previous.usage) ?? 0;
+        const excess = Math.max(0, cost - own);
+        // Lead-only growth is no evidence that a delayed total has arrived.
+        // Even a small excess can repeat helper work, including across midnight.
+        if (excess <= 1e-9) return cost;
+        seen.crewSettled = true;
+        const carried = this._crewCarry.get(key) || 0;
+        const prior = Math.min(carried, excess);
+        if (prior < carried) this._crewCarry.set(key, carried - prior);
+        else this._crewCarry.delete(key);
+        const repeated = Math.min(job?.crewCostDue || 0, excess - prior);
         if (job) job.crewCostDue -= repeated;
-        return previous.crewSettled ? cost - repeated : Math.min(cost, own);
+        if (prior || repeated) {
+            // A pure settlement changes no totals but must survive a restart.
+            this._persistPending = true;
+            this._scheduleCohort();
+        }
+        return previous.crewSettled ? cost - prior - repeated : own;
     }
 
     _updateActive(id, identity) {
@@ -625,7 +654,7 @@ export class SpendLedger {
     }
 
     /**
-     * Today's observed spend grouped by the domain's existing projectPath and
+     * Today's observed spend grouped by repository (or project path) and
      * provider identities. Rows include active zero-spend groups so a newly
      * discovered project reads as "watching", not as missing telemetry.
      */
@@ -713,16 +742,19 @@ export class SpendLedger {
             const named = new Map((stored?.jobs || []).map(row => [row?.key, row?.name]));
             for (const [key, row] of jobs) row.name ||= named.get(key) || null;
         }
-        return {
+        return withCostState({
             ...restoreTotal(total),
             coverageSince: since,
             fromServer,
             jobs: [...jobs].map(([key, row]) => withCostState({ key, ...row }, spendCostState(row))).sort(bySpend),
             largest: largestObserved(projects, 'project', 'unattributed') || largestObserved(providers, 'provider', 'unknown'),
-        };
+        }, spendCostState(total));
     }
 
     _rollOver(date) {
+        // A westward timezone change or clock correction must not discard a
+        // day already in progress. An unsampled ledger can start at any date.
+        if (date < this.date && (this._loaded || this._lastSeen.size || this.coverageSince !== null)) return;
         // Snapshot the old day before clearing it, even within one cohort.
         this._finishCohort();
         this.date = date;
@@ -733,7 +765,14 @@ export class SpendLedger {
         this._todayByProject.clear();
         this._todayByProvider.clear();
         this._todayBySession.clear();
+        for (const [key, job] of this._todayByJob) {
+            if (job.crewCostDue > 0) this._crewCarry.set(key, (this._crewCarry.get(key) || 0) + job.crewCostDue);
+        }
         this._todayByJob.clear();
+        // Without a surviving baseline the next lead total is a first sight.
+        for (const key of this._crewCarry.keys()) {
+            if (!this._lastSeen.has(key)) this._crewCarry.delete(key);
+        }
         this._helpers.clear();
         this._samples = [];
         this._sampleHead = 0;
@@ -770,6 +809,9 @@ export class SpendLedger {
         this._todayByProvider = restoreTotals(value.providers);
         this._todayBySession = restoreTotals(value.sessions, { session: true });
         this._todayByJob = restoreTotals(value.jobs, { session: true, job: true });
+        this._crewCarry = new Map(Array.isArray(value.crewBalances)
+            ? value.crewBalances.filter(pair => Array.isArray(pair) && typeof pair[0] === 'string' && Number.isFinite(pair[1]) && pair[1] > 0)
+            : []);
         this._helpers = new Set(Array.isArray(value.helpers) ? value.helpers : this._todayBySession.keys());
         this.coverageSince = coverageStart(value.coverageSince);
         this.fromServer = value.fromServer === true;
@@ -778,21 +820,33 @@ export class SpendLedger {
     async _serverDay(dateKey) {
         try {
             const answer = await this._readServerDay?.(dateKey);
-            return answer?.day && (!dateKey || answer.date === dateKey) ? { ...answer.day, date: answer.date } : null;
+            return answer?.day && (!dateKey || answer.date === dateKey) ? { ...answer.day, date: answer.date, baselines: answer.baselines } : null;
         } catch {
             return null;
         }
     }
 
     // The server also counts while no page is open, so its day replaces this
-    // page's as soon as it holds at least as much, and is followed from then on.
-    // Deltas add to it only until the next read.
+    // page's only when it covers at least as much of each counter. A stale
+    // response must not erase browser growth or add that growth twice.
     async _adoptServerDay() {
         const day = await this._serverDay();
         this.current();
         if (!this.running || day?.date !== this.date) return;
-        if (this.fromServer ? day.tokens === this.today.tokens && day.cost === this.today.cost
-            : !(day.tokens >= this.today.tokens)) return;
+        const counters = ['tokens', 'cacheRead', 'cost'];
+        if (counters.some(key => !Number.isFinite(day[key] ?? 0) || (day[key] ?? 0) < this.today[key])) return;
+        if (this.fromServer && counters.every(key => (day[key] ?? 0) === this.today[key])
+            && (day.unpricedTokens || 0) === (this.today.unpricedTokens || 0)) return;
+        for (const pair of Array.isArray(day.baselines) ? day.baselines : []) {
+            if (!Array.isArray(pair) || !pair[1]) continue;
+            const [id, server] = pair;
+            const local = this._lastSeen.get(id);
+            if (!local || local.project !== server.project || local.provider !== server.provider) continue;
+            if (server.tokens < local.tokens || server.cacheRead < local.cacheRead) continue;
+            if (server.tokens > local.tokens || server.cacheRead > local.cacheRead || server.cost > local.cost) {
+                this._lastSeen.set(id, { ...server, ahead: true });
+            }
+        }
         // Only the browser knows the names the village gave to unnamed sessions.
         const names = [this._todayBySession, this._todayByJob];
         this._restoreDay(day);
@@ -811,6 +865,11 @@ export class SpendLedger {
         if (!this.store) return;
         const key = `${LEDGER_KEY_PREFIX}${this.date}`;
         const serialize = (totals) => [...totals].map(([key, value]) => ({ key, ...value }));
+        const jobs = serialize(this._todayByJob).sort(bySpend);
+        const balances = new Map(this._crewCarry);
+        for (const { key, crewCostDue } of jobs.slice(SESSION_PERSIST_LIMIT)) {
+            if (crewCostDue > 0) balances.set(key, (balances.get(key) || 0) + crewCostDue);
+        }
         const value = {
             ...this.today,
             coverageSince: this.coverageSince,
@@ -820,9 +879,8 @@ export class SpendLedger {
             sessions: serialize(this._todayBySession)
                 .sort(bySpend)
                 .slice(0, SESSION_PERSIST_LIMIT),
-            jobs: serialize(this._todayByJob)
-                .sort(bySpend)
-                .slice(0, SESSION_PERSIST_LIMIT),
+            jobs: jobs.slice(0, SESSION_PERSIST_LIMIT),
+            ...(balances.size ? { crewBalances: [...balances] } : {}),
             ...(this._helpers.size ? { helpers: [...this._helpers] } : {}),
         };
         this._writeTail = this._writeTail

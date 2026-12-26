@@ -842,3 +842,135 @@ test('growth without a known cost stays unpriced, never free, and never backfill
     const legacy = new SpendLedger(null);
     assert.equal(legacy.today.costState, 'known', 'rows without unpricedTokens restore as known');
 });
+
+test('separately priced reasoning counts once in totals, including a reasoning-only receipt', async () => {
+    const { TokenUsage } = await import('../../claudeville/src/domain/value-objects/TokenUsage.js');
+    const usage = { input: 1, output: 3, cacheCreate: 4, cacheRead: 10, reasoning_tokens: 2 };
+    assert.equal(TokenUsage.newTokens(usage), 10);
+    assert.equal(TokenUsage.totalTokens(usage), 20);
+    usage.reasoningInOutput = true;
+    assert.equal(TokenUsage.newTokens(usage), 8);
+    assert.equal(TokenUsage.totalTokens(usage), 18);
+    assert.equal(TokenUsage.estimateCost({ reasoningTokens: DOLLAR }, 'claude-opus-5-6', 'claude').usd, 1);
+});
+
+test('switching models or rate revisions prices only individual counter growth, including across a reload', () => {
+    const one = {
+        ...agent('a', { input: 1_000_000, output: 1_000_000, cacheRead: 10_000_000 }),
+        provider: 'gemini', model: 'gemini-2.5-flash', cost: { usd: 3.1, rateRevision: 'old' },
+    };
+    const world = worldOf([one]);
+    const ledger = new SpendLedger(world);
+    ledger.sample(T);
+    one.model = 'gemini-3.8-flash';
+    one.cost.usd = 50;
+    ledger.sample(T + 1);
+    assert.equal(ledger.today.cost, 0);
+    const resumed = new SpendLedger(world);
+    resumed.baselines = structuredClone(ledger.baselines);
+    one.cost = { usd: 80, rateRevision: 'new' };
+    one.tokens.input += 1_000_000;
+    resumed.sample(T + 2);
+    assert.deepEqual([resumed.today.cost, resumed.today.tokens], [1.5, 1_000_000]);
+    one.model = 'gemini-2.5-flash';
+    one.cost.usd = 5;
+    one.tokens.output += 1_000_000;
+    resumed.sample(T + 3);
+    assert.equal(resumed.today.cost, 4);
+    one.cost.usd = 6;
+    resumed.sample(T + 4);
+    assert.equal(resumed.today.cost, 5);
+});
+
+test('a westward clock correction preserves the current day and its baselines', () => {
+    const one = agent('a', { input: 100 });
+    const ledger = new SpendLedger(worldOf([one]));
+    const morning = new Date(2026, 11, 24, 0, 1).getTime();
+    ledger.sample(morning);
+    one.tokens.input += 25;
+    ledger.sample(morning + 1000);
+    ledger.current(morning - 120_000);
+    one.tokens.input += 5;
+    ledger.sample(morning - 110_000);
+    assert.equal(ledger.date, '2026-12-24');
+    assert.equal(ledger.current(morning + 2000).tokens, 30);
+});
+
+test('small delayed crew settlements and lead-only updates straddling midnight never duplicate spend', () => {
+    const lead = crewLead(10, true);
+    const child = crewChild();
+    const ledger = new SpendLedger(worldOf([lead, child]));
+    const midnight = new Date(2026, 11, 24).getTime();
+    ledger.sample(midnight - 3000);
+    const report = (time, own, crew) => {
+        lead.tokens.output += own * DOLLAR;
+        lead.cost.usd += own + crew;
+        ledger.sample(midnight + time);
+    };
+    child.cost += 0.25;
+    report(-2000, 1, 0.25);
+    assert.equal(ledger.today.cost, 1.25);
+    child.cost += 0.5;
+    report(-1000, 1, 0);
+    lead.cost.source = 'provider';
+    report(1000, 1, 0);
+    report(2000, 1, 0.25);
+    report(3000, 1, 0.25);
+    assert.equal(ledger.today.cost, 3);
+});
+
+test('the 51st job retains its unpaid crew balance across reload and settlement', async () => {
+    const lead = crewLead(10, true);
+    const child = crewChild();
+    const others = Array.from({ length: 50 }, (_, i) => agent('other-' + i, { input: 1 }));
+    const world = worldOf([lead, child, ...others]);
+    const store = countingStore();
+    const ledger = new SpendLedger(world, { store });
+    ledger.sample(T);
+    lead.cost.usd += 1;
+    ledger.sample(T + 1);
+    for (const other of others) other.cost = 10;
+    child.cost = 0.5;
+    ledger.sample(T + 2);
+    await ledger.flush();
+    assert.equal(store.records.at(-1).value.jobs.length, 50);
+    const restored = new SpendLedger(world, { store });
+    restored.date = ledger.date;
+    await restored._load(T);
+    restored.baselines = ledger.baselines;
+    lead.cost.usd += 0.5;
+    restored.sample(T + 3);
+    assert.equal(restored.today.cost, 500.5);
+    await restored.flush();
+    assert.equal(store.records.at(-1).value.crewBalances, undefined);
+});
+
+test('unpriced spend rows and rates render an absent amount, while known zero remains free', async t => {
+    const { TopBar } = await import('../../claudeville/src/presentation/shared/TopBar.js');
+    const { MiniElement, installFolioGlobals } = await import('./support/dashboard-folio-dom.mjs');
+    installFolioGlobals(t, { Node: MiniElement, document: { createElement: tag => new MiniElement(tag) } });
+    const { formatCost } = await import('../../claudeville/src/presentation/shared/Formatters.js');
+    const one = agent('a', { input: 1, cost: null });
+    const ledger = new SpendLedger(worldOf([one]));
+    ledger.sample(T);
+    for (const time of [T + 1, T + 180_000]) {
+        one.tokens.input += 5;
+        ledger.sample(time);
+    }
+    for (const rows of Object.values(ledger.rollups(T + 180_000))) {
+        assert.equal(rows[0].costState, 'unavailable');
+        assert.equal(formatCost(rows[0].cost), '—');
+    }
+    const bar = Object.assign(Object.create(TopBar.prototype), { world: ledger.world });
+    const { jobs, projects, providers } = ledger.rollups(T + 180_000);
+    for (const section of [
+        bar._spendJobsSection(jobs),
+        bar._spendSection('PROJECTS', projects, true),
+        bar._spendSection('PROVIDERS', providers, false),
+    ]) {
+        assert.match(section.textContent, /—/);
+        assert.doesNotMatch(section.textContent, /\$0\.00/);
+    }
+    assert.equal(formatCost(ledger.burnRate(T + 180_000).costPerHour), '—');
+    assert.equal(formatCost(0), '$0.00');
+});

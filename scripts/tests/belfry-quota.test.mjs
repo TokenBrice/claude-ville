@@ -23,7 +23,7 @@ test('quota left maps to five hard runic steps, and spent is level 0', () => {
     }
 });
 
-test('Claude pillar reads weekly (sevenDay) quota left, keeps fiveHour metadata, and never words LIMIT', () => {
+test('Claude pillar reads weekly (sevenDay) quota left, keeps fiveHour metadata, and seals an exhausted week', () => {
     const reading = quotaPillarReading('claude', { quota: { fiveHour: 0.18, sevenDay: 0.38 } });
     assert.equal(reading.state, 'level');
     assert.equal(reading.level, 4); // 62% left -> l4
@@ -33,10 +33,13 @@ test('Claude pillar reads weekly (sevenDay) quota left, keeps fiveHour metadata,
 
     // If sevenDay is null/unknown, Claude pillar wears the unknown shroud (never falls back to 5h).
     assert.equal(quotaPillarReading('claude', { quota: { fiveHour: 0.1, sevenDay: null } }).state, 'unknown');
-    // Claude utilization is pressure, never LIMIT enforcement.
     const full = quotaPillarReading('claude', { quota: { fiveHour: 1, sevenDay: 1 } });
-    assert.equal(full.state, 'level');
+    assert.equal(full.state, 'limit');
     assert.equal(full.level, 0);
+    const limit = kind => quotaPillarReading('claude', { quota: { highestActiveLimit: { kind, usedPercent: 100 } } });
+    assert.equal(limit('weekly_all').state, 'limit');
+    assert.equal(limit('weekly_scoped').state, 'unknown');
+    assert.equal(limit('session').state, 'unknown');
     for (const usage of [null, {}, { quota: { fiveHour: null, sevenDay: null } }, { quota: { sevenDay: 0.2 }, quotaError: { status: 401, at: 1 } }]) {
         assert.equal(quotaPillarReading('claude', usage).state, 'unknown', JSON.stringify(usage));
     }

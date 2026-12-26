@@ -4,6 +4,7 @@ import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { labelFontRevision, measureLabelText } from './WorldLabelKit.js';
 import { tileToWorld, worldToTile } from './Projection.js';
 import { compactToolLabel, isAgentMessageTool, isCommandToolName, isTaskCommandInput, toolVerbLabel } from '../../domain/services/ToolIdentity.js';
+import { isClaudeSubagent } from '../../application/SpendLedger.js';
 import { normalizeCostSource } from '../../domain/value-objects/TokenUsage.js';
 import { providerColor } from './ArrivalDeparture.js';
 import { resolveObservation } from './ObservationCertainty.js';
@@ -266,7 +267,7 @@ function ringClear(ring) {
 // Same project key the repo tags and the panel use, so "the selected project"
 // means one thing everywhere.
 function assayProjectKey(agent) {
-    return String(agent?.projectPath || agent?.project || agent?.teamName || agent?.provider || '').trim();
+    return String(agent?.repoRoot || agent?.projectPath || agent?.project || agent?.teamName || agent?.provider || '').trim();
 }
 
 // Provenance identity of a cost observation. Any change here ends the window:
@@ -871,6 +872,9 @@ export class LandmarkActivity {
             this._assayByAgent.set(agent.id, record);
         }
         record.project = assayProjectKey(agent);
+        record.parent = isClaudeSubagent(agent) ? agent.parentSessionId : null;
+        record.root = record.parent ? agent.rootSessionId : null;
+        record.includesSubagents = agent.cost?.includesSubagents === true;
         record.available = classes.available;
 
         if (!classes.available) {
@@ -908,7 +912,7 @@ export class LandmarkActivity {
         const usd = Number(cost?.usd);
         const fresh = resolveObservation(agent, now).state === 'fresh';
         const provenance = costProvenanceOf(cost);
-        if (!cost || cost.availability === 'unavailable' || !Number.isFinite(usd) || !fresh) {
+        if (cost?.usd == null || cost.availability === 'unavailable' || !Number.isFinite(usd) || !fresh) {
             // An unfresh or unpriced observation ends the series without
             // claiming anything about the interval it covered.
             window.lastUsd = null;
@@ -945,6 +949,18 @@ export class LandmarkActivity {
         ringAdd(window.ring, now, delta);
     }
 
+    // A session figure can cover nested Claude helpers, but not a separate
+    // delegate or MCP job. Only a usable figure in this scope replaces them.
+    _assayCostIncluded(record, project, now) {
+        for (let depth = 0; record?.parent && depth < 8; depth++) {
+            record = this._assayByAgent.get(record.parent) || this._assayByAgent.get(record.root);
+            if (!record?.includesSubagents || (project && record.project !== project)) continue;
+            const { coveredFrom, gapAt } = record.cost;
+            if (coveredFrom !== null && (gapAt === null || now - gapAt >= ASSAY_BUCKETS * 1000)) return true;
+        }
+        return false;
+    }
+
     // The bench's reported state. Scope is the selected session's project when
     // there is one, and an explicitly labelled aggregate otherwise; at a
     // hundred sessions this stays two sums, a stamp count, and one breakdown.
@@ -969,6 +985,7 @@ export class LandmarkActivity {
             } else {
                 unknown += 1;
             }
+            if (this._assayCostIncluded(record, project, now)) continue;
             const window = record.cost;
             const windowGap = window.gapAt !== null && now - window.gapAt < ASSAY_BUCKETS * 1000;
             if (windowGap) gap = true;
