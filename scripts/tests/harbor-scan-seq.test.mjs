@@ -185,3 +185,71 @@ test('VB-11: a newer scan that finds the commit on no branch keeps it branch-les
         harbor.dispose();
     }
 });
+
+test('a complete detached scan clears the old target even on a repeated report', () => {
+    let state = reduce([scan(1, T + S, ['feature'], { targetRef: 'feature' })], T + S);
+    state = reduce([scan(2, T + 2 * S, [])], T + 2 * S, state);
+    state = reduce([scan(1, T + S, ['feature'], { targetRef: 'feature' })], T + 3 * S, state);
+    const ship = state.ships.get(ID);
+    assert.equal(ship.targetRef, '');
+    assert.equal(ship.detachedHead, true);
+    assert.deepEqual(ship.branches, []);
+});
+
+test('empty containment never publishes a branch and newer scans redock retired or departing cargo', () => {
+    const push = { ...featurePush(T + 2 * S), refs: [{ src: 'feature', dst: 'feature', status: 'ok' }], landedShas: [SHA] };
+    const empty = { ...push, landedShas: [], scanSeq: 2, scannedAt: T + 3 * S };
+    const initial = scan(1, T + S, ['feature']);
+    const newer = scan(2, T + 3 * S, ['feature']);
+    assert.equal(reduce([initial, empty], T + 2 * S).ships.get(ID).status, 'docked');
+    for (const motionScale of [0, 1]) {
+        const published = reduceHarborTrafficState(null, [initial, push].map(norm), { now: T + 2 * S, motionScale });
+        assert.ok(published.publishedCommitIds.get(REPO).has(ID));
+        assert.ok(published.publishedCommitShas.get(REPO).has(SHA));
+        const stale = reduce([initial, push], T + 3 * S, published);
+        assert.notEqual(stale.ships.get(ID)?.status, 'docked');
+        for (const events of [[newer], [newer, empty], [newer, push]]) {
+            const state = reduce(events, T + 4 * S, published);
+            assert.equal(state.ships.get(ID)?.status, 'docked');
+            assert.ok(!state.publishedCommitIds.get(REPO)?.has(ID));
+            assert.ok(!state.publishedCommitShas.get(REPO)?.has(SHA));
+            assert.equal(reduce(events, T + 5 * S, state).ships.get(ID)?.status, 'docked');
+        }
+    }
+});
+
+test('blocked storage cannot prevent Harbor boot or peak-density sampling', t => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    t.after(() => {
+        if (descriptor) Object.defineProperty(globalThis, 'window', descriptor);
+        else delete globalThis.window;
+    });
+    for (const blocked of [
+        { get localStorage() { throw new DOMException('blocked', 'SecurityError'); } },
+        { localStorage: { getItem() { throw new DOMException('blocked', 'SecurityError'); } } },
+    ]) {
+        globalThis.window = blocked;
+        const harbor = new HarborTraffic();
+        harbor._peakWindow = { since: T, peak: 8 };
+        harbor._observePeakDensity(T + 61 * S);
+        assert.equal(harbor._peakWindow.peak, 0);
+        assert.equal(blocked.__harbor, undefined);
+        harbor.dispose();
+    }
+});
+
+test('a stamped empty push wins over a frozen branch or old landed set in either order', t => {
+    const push = { ...featurePush(T + 2 * S), refs: [{ src: 'feature', dst: 'feature', status: 'ok' }] };
+    const empty = { ...push, landedShas: [], scanSeq: 2, scannedAt: T + 3 * S };
+    for (const previous of [push, { ...push, landedShas: [SHA] }]) {
+        for (const reports of [[empty, previous], [previous, empty]]) {
+            const harbor = new HarborTraffic();
+            t.after(() => harbor.dispose());
+            harbor.reconcile(reports.map((report, index) => ({
+                id: 'agent-' + index, projectPath: REPO, repoRoot: REPO, gitEvents: [scan(1, T + S, ['feature']), report],
+            })), T + 4 * S);
+            assert.equal(harbor.state.ships.get(ID)?.status, 'docked');
+            assert.equal(harbor.state.commitPushFloors.size, 0);
+        }
+    }
+});

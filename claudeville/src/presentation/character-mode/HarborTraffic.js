@@ -1303,6 +1303,12 @@ function preferCanonicalRawGitEvent(previous, candidate) {
         // Frozen copies can predate the repository worker's containment
         // pass. Never let a branch-only copy trump those verified SHAs.
         if (before === after) {
+            const verified = Number(Array.isArray(candidate.event.landedShas)) - Number(Array.isArray(previous.event.landedShas));
+            if (verified) return verified > 0;
+            // A verified rewind can shrink the landed set to zero. An
+            // unstamped, frozen copy must not restore the old publication.
+            const stamped = Number(candidate.event.scannedAt > 0) - Number(previous.event.scannedAt > 0);
+            if (stamped) return stamped > 0;
             const coverage = (candidate.event.landedShas?.length || 0) - (previous.event.landedShas?.length || 0);
             if (coverage) return coverage > 0;
             const refs = (candidate.event.refs?.length || 0) - (previous.event.refs?.length || 0);
@@ -1466,7 +1472,7 @@ function rawGitEventEdgeVersion(event) {
         event.sha || event.commit || event.hash || '',
         event.branch || event.targetRef || event.ref || '',
         event.repoRoot || '',
-        Array.isArray(event.landedShas) ? event.landedShas.join(',') : '',
+        Array.isArray(event.landedShas) ? event.landedShas.join(',') : '-',
         event.reason || '',
         event.dryRun, event.inferredFailure, event.upToDate, event.tagsOnly, event.deleted,
         event.hasUpstream, event.attribution,
@@ -1573,7 +1579,7 @@ function harborEventsVersion(events) {
         mix(event.author?.email);
         mix(event.worktree ? `${event.worktree.name}\x1e${event.worktree.path}\x1e${event.worktree.isMain}` : '');
         mix(event.coAuthors?.join('\x1e'));
-        mix(event.landedShas?.join('\x1e'));
+        mix(Array.isArray(event.landedShas) ? event.landedShas.join('\x1e') : '-');
         mix(event.oldShas?.join('\x1e'));
         mix(event.oldIds?.join('\x1e'));
         mix(event.branches?.join('\x1e'));
@@ -1775,6 +1781,14 @@ export function headingTurnBeats(from, to, side = 1) {
     ];
 }
 
+function harborDebugEnabled() {
+    try {
+        return typeof window !== 'undefined' && window.localStorage?.getItem('claudeVilleDebug') === '1';
+    } catch {
+        return false;
+    }
+}
+
 export class HarborTraffic {
     constructor({ sprites } = {}) {
         this.sprites = sprites || null;
@@ -1924,7 +1938,7 @@ export class HarborTraffic {
         this._enumeratedFrame = -1;
         this._previousDebugHarbor = null;
         this._disposed = false;
-        if (typeof window !== 'undefined' && window.localStorage?.getItem('claudeVilleDebug') === '1') {
+        if (harborDebugEnabled()) {
             this._previousDebugHarbor = window.__harbor || null;
             window.__harbor = this;
         }
@@ -2557,9 +2571,7 @@ export class HarborTraffic {
             this._peakWindow.peak = this.state.ships.size;
         }
         if (now - this._peakWindow.since > 60000) {
-            if (this._peakWindow.peak >= 8
-                && typeof window !== 'undefined'
-                && window.localStorage?.getItem('claudeVilleDebug') === '1') {
+            if (this._peakWindow.peak >= 8 && harborDebugEnabled()) {
                 console.info(`[harbor] peak ships in last minute: ${this._peakWindow.peak}`);
             }
             this._peakWindow = { peak: this.state.ships.size, since: now };

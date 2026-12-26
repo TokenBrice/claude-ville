@@ -258,6 +258,18 @@ test('an observed successful push gets verified landedShas', (t) => {
   assert.ok(observedPush);
   assert.deepEqual(observedPush.landedShas, [sha]);
   assert.equal(observedPush.refs[0].status, 'ok');
+  git(repos.main, 'update-ref', 'refs/remotes/origin/main', 'HEAD^');
+  for (const records of [[observedPush], observed]) {
+    const [rewound] = enrich(g, [session(repos.main, records)]);
+    const push = rewound.gitEvents.find(event => event.id === observedPush.id);
+    assert.deepEqual(push.landedShas, []);
+    assert.ok(push.scanSeq > observedPush.scanSeq);
+  }
+  const [reparsed] = g.parseGitEventsFromCommand('git push origin main', {
+    provider: 'claude', sessionId: 's', sourceId: 'p1', ts: observedPush.ts, project: repos.main,
+    success: true, exitCode: 0, output: result.output,
+  });
+  assert.deepEqual(reparsed.landedShas, []);
 });
 
 test('push transitions are durable across a restart via remote reflogs', (t) => {

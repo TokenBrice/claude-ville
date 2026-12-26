@@ -541,9 +541,8 @@ function createGitShellParser(repo, wire) {
   // working directory each one runs in.
   // Every segment records the groups it sits in (`( … )`, `{ …; }`, a
   // `bash -c` script) so short-circuit evaluation can skip a whole group.
-  function collectShellSegments(text, cwd, walk, depth = 0, groups = []) {
+  function collectShellSegments(text, scope, walk, depth = 0, groups = [], conditional = false) {
     const subshells = [];
-    const dirStack = [];
     const controls = [];
     groups = groups.slice();
     const openGroup = () => {
@@ -553,16 +552,17 @@ function createGitShellParser(repo, wire) {
     const closeGroup = (next) => {
       groups.pop();
       const last = walk.segments[walk.segments.length - 1];
-      if (next && last && !last.next) last.next = next;
+      if (next && last && (!last.next || last.next === ';')) last.next = next;
     };
     for (const item of splitShellItems(text)) {
       if (item.kind === 'open') {
-        subshells.push(cwd);
+        subshells.push(scope);
+        scope = { parent: scope };
         openGroup();
         continue;
       }
       if (item.kind === 'close') {
-        if (subshells.length) cwd = subshells.pop();
+        if (subshells.length) scope = subshells.pop();
         closeGroup(item.next);
         continue;
       }
@@ -571,26 +571,45 @@ function createGitShellParser(repo, wire) {
       // executing the script. Never use a skipped arm's cwd or output.
       const keyword = /^(if|then|elif|else|fi|while|until|for|do|done)(?=\s|$)/.exec(item.text)?.[1];
       if (keyword === 'fi' || keyword === 'done') {
-        controls.pop();
+        const control = controls.pop();
+        if (control) {
+          scope = control.scope;
+          // A non-entered if/loop returns zero, even for a false guard.
+          if (!control.taken && !control.uncertain && !controls.some(parent => parent.skip)) {
+            walk.segments.push({ word: 'true', start: -1, scope, groups: groups.slice() });
+          }
+          closeGroup(item.next);
+        }
         continue;
       }
+      const literal = tokens.length === 2 && ['true', 'false'].includes(tokens[1]) ? tokens[1] === 'true' : null;
       if (keyword === 'if' || keyword === 'while' || keyword === 'until' || keyword === 'for') {
-        const literal = tokens.length === 2 && ['true', 'false'].includes(tokens[1]) ? tokens[1] === 'true' : null;
-        controls.push({ guard: keyword === 'until' && literal !== null ? !literal : literal, skip: false });
+        openGroup();
+        const guard = keyword === 'until' && literal !== null ? !literal : literal;
+        controls.push({ guard, scope, taken: false, uncertain: false, skip: false, conditional: false });
       } else if (keyword && controls.length) {
         const control = controls.at(-1);
-        if (keyword === 'else') control.skip = control.guard === true;
-        else if (keyword === 'elif') {
-          control.skip = control.guard === true;
-          if (!control.skip) control.guard = null;
-        } else control.skip = control.guard === false;
+        scope = control.scope;
+        control.skip = control.taken;
+        control.conditional = control.uncertain;
+        if (keyword === 'elif') {
+          control.guard = literal;
+        } else {
+          const guard = keyword === 'else' ? true : control.guard;
+          control.skip ||= guard === false;
+          control.conditional ||= guard === null;
+          control.uncertain ||= guard === null;
+          control.taken ||= guard === true;
+        }
+        if (control.conditional) scope = { parent: scope };
       }
       if (controls.some(control => control.skip)) continue;
+      const guarded = conditional || controls.some(control => control.conditional);
       if (keyword) tokens = tokens.slice(1);
       if (item.substitutions.length && depth < 3) {
         const before = walk.segments.length;
         openGroup();
-        for (const script of item.substitutions) collectShellSegments(script, cwd, walk, depth + 1, groups);
+        for (const script of item.substitutions) collectShellSegments(script, { parent: scope }, walk, depth + 1, groups, guarded);
         const assignment = tokens.every(isEnvAssignment);
         if (walk.segments.length > before) walk.segments.at(-1).next = assignment ? item.next : ';';
         closeGroup(null);
@@ -607,26 +626,13 @@ function createGitShellParser(repo, wire) {
         if (!tokens.length) continue;
       }
       const start = commandWordIndex(tokens);
-      const segment = { text: item.text, next: item.next, cwd, tokens, start, word: start >= 0 ? path.basename(tokens[start]) : '', groups: groups.slice() };
-      if (segment.word === 'cd' || segment.word === 'pushd') {
-        const target = tokens.slice(start + 1).find((token) => !token.startsWith('-') || token === '-');
-        const resolved = target === undefined ? os.homedir() : (target === '-' ? null : resolveShellPath(cwd, target));
-        if (segment.word === 'pushd') dirStack.push(cwd);
-        cwd = resolved || UNKNOWN_DIR;
-        walk.segments.push(segment);
-        continue;
-      }
-      if (segment.word === 'popd') {
-        if (dirStack.length) cwd = dirStack.pop();
-        walk.segments.push(segment);
-        continue;
-      }
+      const segment = { text: item.text, next: item.next, scope, conditional: guarded, tokens, start, word: start >= 0 ? path.basename(tokens[start]) : '', groups: groups.slice() };
       if (SHELL_WRAPPERS.has(segment.word) && depth < 3) {
         const script = shellWrapperScript(tokens, start);
         if (script !== null) {
           const before = walk.segments.length;
           walk.groupSeq = (walk.groupSeq || 0) + 1;
-          collectShellSegments(script, cwd, walk, depth + 1, [...groups, walk.groupSeq]);
+          collectShellSegments(script, { parent: scope }, walk, depth + 1, [...groups, walk.groupSeq], guarded);
           if (walk.segments.length > before) {
             // The wrapper exits with its script's last status.
             walk.segments[walk.segments.length - 1].next = item.next;
@@ -635,6 +641,32 @@ function createGitShellParser(repo, wire) {
         }
       }
       walk.segments.push(segment);
+    }
+  }
+
+  // Resolve directories after literal short circuits, before looking up any
+  // repository. Subshells and uncertain arms inherit a private directory stack.
+  function resolveSegmentDirectories(segments) {
+    applyShortCircuit(segments, segments, 0);
+    for (const segment of segments) {
+      if (segment.skipped) continue;
+      const { scope, tokens, start, word } = segment;
+      if (!scope.stack) {
+        let parent = scope.parent;
+        while (!parent.stack) parent = parent.parent;
+        scope.cwd = parent.cwd;
+        scope.stack = parent.stack.slice();
+      }
+      segment.cwd = scope.cwd;
+      if (segment.maybeSkipped) continue;
+      if (word === 'cd' || word === 'pushd') {
+        const target = tokens.slice(start + 1).find(token => !token.startsWith('-') || token === '-');
+        const resolved = target === undefined ? os.homedir() : (target === '-' ? null : resolveShellPath(scope.cwd, target));
+        if (word === 'pushd') scope.stack.push(scope.cwd);
+        scope.cwd = resolved || UNKNOWN_DIR;
+      } else if (word === 'popd' && scope.stack.length) {
+        scope.cwd = scope.stack.pop();
+      }
     }
   }
 
@@ -1014,6 +1046,8 @@ function createGitShellParser(repo, wire) {
           status: flag === '!' ? 'rejected' : flag === '=' ? 'up-to-date' : 'ok',
           sha: /\.\.\.?([0-9a-f]+)\b/.exec(summary)?.[1],
           deleted: flag === '-',
+          porcelain: true,
+          tag: from.startsWith('refs/tags/') || to.startsWith('refs/tags/'),
         });
         continue;
       }
@@ -1217,7 +1251,7 @@ function createGitShellParser(repo, wire) {
       if (parsed.deleted) event.deleted = true;
       if (parsed.upToDate) event.upToDate = true;
       if (parsed.remote) event.remote = parsed.remote;
-      if (Array.isArray(parsed.landedShas) && parsed.landedShas.length) {
+      if (Array.isArray(parsed.landedShas)) {
         event.landedShas = parsed.landedShas.slice(0, GIT_LANDED_SHAS_MAX);
       }
     }
@@ -1226,7 +1260,7 @@ function createGitShellParser(repo, wire) {
       if (Array.isArray(parsed.flags) && parsed.flags.length) event.flags = parsed.flags;
     }
     if (forge) {
-      // A forge command's outcome is the call's own (one gh command per call).
+      // Only a forge command that owns the call outcome inherits it here.
       if (typeof context.success === 'boolean') event.success = context.success;
       if (context.exitCode !== null && context.exitCode !== undefined && Number.isFinite(Number(context.exitCode))) {
         event.exitCode = Number(context.exitCode);
@@ -1333,6 +1367,10 @@ function createGitShellParser(repo, wire) {
           status = 'notRun';
         }
       }
+      if (segment.conditional) {
+        status = null;
+        fromExit = false;
+      }
       if (segment.evidence && segment.evidence !== 'ok') {
         // The exit code still belongs to the segment that failed with it.
         fromExit = fromExit && status === 'failed';
@@ -1381,6 +1419,7 @@ function createGitShellParser(repo, wire) {
       if (unit.segments.some((segment) => segment.evidence)) runs = 'yes';
       if (runs === 'no') {
         for (const segment of unit.segments) {
+          segment.skipped = true;
           if (segment.candidate && !segment.evidence) {
             segment.outcome = 'notRun';
             segment.outcomeFromExit = false;
@@ -1391,6 +1430,7 @@ function createGitShellParser(repo, wire) {
       const unitStatus = unit.key === undefined ? segmentStatus(unit.segments[0]) : applyShortCircuit(all, unit.segments, depth + 1);
       if (runs === 'maybe') {
         for (const segment of unit.segments) {
+          segment.maybeSkipped = true;
           if (segment.candidate && segment.outcomeFromExit && segment.outcome === 'ok') {
             segment.outcome = null;
             segment.outcomeFromExit = false;
@@ -1505,7 +1545,10 @@ function createGitShellParser(repo, wire) {
     const first = branchRefs[0];
     const parsed = {
       dryRun,
-      refs: refs.map(({ src, dst, tag }) => (tag ? { src, dst, status: null, tag: true } : { src, dst, status: null })),
+      quiet: scan.flags.has('-q') || scan.flags.has('--quiet'),
+      refs: refs.map(({ src, dst, tag, deleted }) => ({
+        src, dst, status: null, ...(tag && { tag }), ...(deleted && { deleted }),
+      })),
       refspec: refspecs[0],
       refspecs,
       remote: remoteFromFlag ? scan.values.get('--repo')[0] : (scan.positionals[0] || null),
@@ -1530,25 +1573,43 @@ function createGitShellParser(repo, wire) {
     return blocks.map((lines) => lines.join('\n'));
   }
 
-  function pushOutputFor(candidate, blocks, used, output) {
-    if (!blocks) return output;
-    const refs = candidate.push.refs;
-    const matches = (block) => {
-      const { refs: lines, upToDate } = pushOutputRefs(block);
-      if (!lines.length && upToDate) return true;
-      if (!refs.length) return lines.length > 0;
-      return refs.some((ref) => lines.some((line) => line.to === shortRefName(ref.dst)));
+  function allocatePushOutput(pushes, output) {
+    const audible = pushes.filter(({ push }) => !push.dryRun || !push.quiet);
+    if (audible.length === 1) {
+      audible[0].output = output;
+      return;
+    }
+    const blocks = pushOutputBlocks(output).map(text => ({ text, ...pushOutputRefs(text) }));
+    const matches = (push, block) => {
+      if (!block.refs.length) return block.upToDate;
+      return !push.refs.length || push.refs.some(ref => block.refs.some(line => line.to === shortRefName(ref.dst)));
     };
-    const index = blocks.findIndex((block, blockIndex) => !used.has(blockIndex) && matches(block));
-    if (index < 0) return '';
-    used.add(index);
-    return blocks[index];
+    for (const [index, candidate] of audible.entries()) {
+      const blockIndex = blocks.findIndex(block => matches(candidate.push, block));
+      if (blockIndex < 0) continue;
+      // A preview can be silent. Reserve a matching block for each later
+      // live push before consuming any surplus as preview output.
+      if (candidate.dryRun) {
+        const available = blocks.slice();
+        for (const later of audible.slice(index + 1)) {
+          if (later.dryRun) continue;
+          const reserved = available.findLastIndex(block => matches(later.push, block));
+          if (reserved >= 0) available.splice(reserved, 1);
+        }
+        if (!available.includes(blocks[blockIndex])) continue;
+      }
+      candidate.output = blocks.splice(blockIndex, 1)[0].text;
+    }
   }
 
   function pushEvidence(parsed, output) {
     const { refs: lines, upToDate } = pushOutputRefs(output);
-    if (lines.length ? lines.every(line => line.status === 'up-to-date') : upToDate) parsed.upToDate = true;
     if (lines.length && lines.every(line => line.deleted)) parsed.deleted = true;
+    else if (lines.length ? lines.every(line => line.deleted || line.status === 'up-to-date') : upToDate) parsed.upToDate = true;
+    if (!parsed.refspecs.length && lines.length && lines.every(line => line.porcelain)) {
+      // Porcelain is a complete per-ref report, including implicit refspecs.
+      parsed.refs = lines.map(line => ({ src: line.from, dst: line.to, status: null, ...(line.tag && { tag: true }) }));
+    }
     let rejected = lines.some(line => line.status === 'rejected');
     let ok = false;
     for (const ref of parsed.refs) {
@@ -1558,6 +1619,7 @@ function createGitShellParser(repo, wire) {
         || candidate.to === dst);
       if (line) {
         ref.status = line.status;
+        if (line.deleted) ref.deleted = true;
         if (line.sha) ref.sha = line.sha;
         if (line.status === 'rejected') rejected = true;
         else ok = true;
@@ -1617,7 +1679,8 @@ function createGitShellParser(repo, wire) {
       ? (resolveShellPath(project, context.cwd.trim()) || UNKNOWN_DIR)
       : project;
     const walk = { segments: [] };
-    collectShellSegments(text, initialCwd, walk);
+    collectShellSegments(text, { cwd: initialCwd, stack: [] }, walk);
+    resolveSegmentDirectories(walk.segments);
 
     const createdTags = new Set();
     let branchMoved = false;
@@ -1629,7 +1692,7 @@ function createGitShellParser(repo, wire) {
 
     walk.segments.forEach((segment, segmentIndex) => {
       segment.index = segmentIndex;
-      if (segment.start < 0) return;
+      if (segment.skipped || segment.start < 0) return;
       if (segment.word === 'gh') {
         const ghTokens = segment.tokens.slice(segment.start);
         const forge = findGhCommand(ghTokens);
@@ -1702,13 +1765,29 @@ function createGitShellParser(repo, wire) {
       && segment.candidate.forge.action === 'merge');
     const landedMergeReported = mergeSegments.length === 1 && GH_MERGE_LANDED_OUTPUT_RE.test(output);
     for (const segment of mergeSegments) {
+      if (landedMergeReported) segment.evidence = 'ok';
       if (segment.candidate.autoEnabled && !landedMergeReported) segment.candidate.deferred = true;
     }
 
     const candidates = walk.segments.filter((segment) => segment.candidate);
+    const forgeCounts = new Map();
+    for (const { candidate } of candidates) {
+      if (candidate.forge) forgeCounts.set(candidate.type, (forgeCounts.get(candidate.type) || 0) + 1);
+    }
     for (const segment of candidates) {
       const { type } = segment.candidate;
-      if (isForgeEventType(type) || type === 'checks') continue;
+      if (isForgeEventType(type)) {
+        const urls = forgeUrls.get(type) || [];
+        const index = forgeUrlIndexes.get(type) || 0;
+        segment.candidate.url = urls[index];
+        forgeUrlIndexes.set(type, index + 1);
+        if (segment.candidate.forge.action === 'create' && urls[index]
+            && urls.length === forgeCounts.get(type)) {
+          segment.evidence = 'ok';
+        }
+        continue;
+      }
+      if (type === 'checks') continue;
       const displayText = normalizeCommand(displayCommand(segment.text));
       const commandHash = stableHash(stripSecrets(displayText));
       const id = `git-${type}-${stableHash(gitEventIdentity(type, commandHash, context, segment.index))}`;
@@ -1774,9 +1853,8 @@ function createGitShellParser(repo, wire) {
     // Output evidence, attributed per segment. Several pushes in one call each
     // consume their own `To <remote>` block: one push's success line can never
     // vouch for another.
-    const pushCount = walk.segments.filter((segment) => segment.candidate?.type === 'push').length;
-    const pushBlocks = pushCount > 1 ? pushOutputBlocks(output) : null;
-    const usedPushBlocks = new Set();
+    const pushes = walk.segments.map(segment => segment.candidate).filter(candidate => candidate?.type === 'push');
+    if (pushes.length) allocatePushOutput(pushes, output);
     for (const segment of walk.segments) {
       const candidate = segment.candidate;
       if (!candidate || isForgeEventType(candidate.type) || candidate.type === 'checks') continue;
@@ -1798,7 +1876,7 @@ function createGitShellParser(repo, wire) {
           segment.evidence = 'nothing';
         }
       } else if (candidate.type === 'push') {
-        const evidence = pushEvidence(candidate.push, pushOutputFor(candidate, pushBlocks, usedPushBlocks, output));
+        const evidence = pushEvidence(candidate.push, candidate.output || '');
         candidate.pushLines = evidence.relevant;
         if (evidence.evidence) segment.evidence = evidence.evidence;
       }
@@ -1813,22 +1891,25 @@ function createGitShellParser(repo, wire) {
       const candidate = segment.candidate;
       if (!candidate || segment.outcome === 'notRun' || (candidate.dryRun && ignoreDryRun)) continue;
       if (isForgeEventType(candidate.type)) {
-        const urls = forgeUrls.get(candidate.type) || [];
-        const urlIndex = forgeUrlIndexes.get(candidate.type) || 0;
         const parsed = {
           action: candidate.forge.action, segmentIndex: segment.index,
           cwd: segment.cwd, state: observationState(segment.cwd),
         };
-        if (urls[urlIndex]) parsed.url = urls[urlIndex];
+        if (candidate.url) parsed.url = candidate.url;
         else if (candidate.number) parsed.number = candidate.number;
-        forgeUrlIndexes.set(candidate.type, urlIndex + 1);
+
         // A deferred forge action carries no outcome from the call: the merge
         // or release it armed may never happen, and the client and monument
         // gates already treat a pending event as landed-nothing.
         // An unrelated command's exit does not verify a forge action.
-        const forgeContext = candidate.deferred || (walk.segments.length > 1 && !segment.outcomeFromExit)
-          ? { ...context, inferred: true, observed: false, success: undefined, exitCode: undefined, status: undefined }
-          : { ...context, inferred: true, observed: false };
+        const confirmed = segment.evidence === 'ok' && !candidate.deferred;
+        if (confirmed) {
+          parsed.success = true;
+          if (exit !== null) parsed.exitCode = 0;
+        }
+        const ownsExit = !candidate.deferred && !segment.conditional && !confirmed
+          && (walk.segments.length === 1 || segment.outcomeFromExit);
+        const forgeContext = ownsExit ? context : { ...context, success: undefined, exitCode: undefined, status: undefined };
         events.push(createGitEvent(segment.text, candidate.type, candidate.dryRun, forgeContext, parsed));
         continue;
       }
@@ -1903,7 +1984,7 @@ function createGitShellParser(repo, wire) {
         const commandHash = stableHash(stripSecrets(rawNormalized));
         const segmentIndex = Number(segment.index) || 0;
         const ts = parseEpochMsRaw(context.ts);
-        events.push(scrubEventStrings({
+        const event = {
           id: `git-checks-${stableHash(gitEventIdentity('checks', commandHash, context, segmentIndex))}`,
           type: 'checks',
           command: candidate.check.source === 'pr' ? 'gh pr checks' : 'gh run watch',
@@ -1923,7 +2004,10 @@ function createGitShellParser(repo, wire) {
           inferred: false,
           observed: true,
           confidence: 0.9,
-        }));
+        };
+        const state = observationState(segment.cwd);
+        if (state.repoRoot || segment.cwd !== project) applyIdentityFields(event, state, segment.cwd);
+        events.push(scrubEventStrings(event));
         continue;
       }
 
@@ -1981,7 +2065,8 @@ function createGitShellParser(repo, wire) {
         parsed.branch = normalizeRefName(pullFetch.targetRef) || (state.detached ? undefined : state.headBranch) || undefined;
         parsed.stderr = output;
       }
-      events.push(createGitEvent(segment.text, candidate.type, candidate.dryRun, context, parsed));
+      events.push(createGitEvent(segment.text, candidate.type, candidate.dryRun,
+        segment.conditional ? { ...context, status: undefined } : context, parsed));
     }
 
     return dedupeGitEvents(events);

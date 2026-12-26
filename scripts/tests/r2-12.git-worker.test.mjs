@@ -53,6 +53,10 @@ if (process.env.FAKE_GIT_MODE === 'hang') {
   process.stdout.write('x'.repeat(5 * 1024 * 1024));
 } else if (args.includes('diff --raw') && process.env.FAKE_GIT_MODE === 'slow') {
   setTimeout(() => {}, 2000);
+} else if (args.includes('diff --raw') && process.env.FAKE_GIT_MODE === 'recovered') {
+  process.exitCode = 0;
+} else if (args.includes('--cherry-mark') && process.env.FAKE_GIT_MODE === 'recovered') {
+  process.stdout.write('=' + 'a'.repeat(40));
 } else if (args.includes('log ')) {
   const unit = String.fromCharCode(31);
   process.stdout.write(['a'.repeat(40), '1700000000', 'refs/heads/main', 'Fixture', 'fixture@example.com', 'cached commit', ''].join(unit) + String.fromCharCode(30) + '\\n');
@@ -106,8 +110,15 @@ if (mode === 'queue') {
     if (git.getGitWorkerPerfStats().activeJobs) return setTimeout(poll, 10);
     const events = git.inferUnpushedGitEventsForSessions([session])[0].gitEvents;
     const stats = git.getGitEnrichmentPerfStats();
-    git.shutdownGitEnrichmentWorker();
-    console.log(JSON.stringify({ events, stats }));
+    process.env.FAKE_GIT_MODE = 'recovered';
+    git.requestGitWorkerRefresh(projects[0], { force: true });
+    const recovered = () => {
+      if (git.getGitWorkerPerfStats().activeJobs) return setTimeout(recovered, 10);
+      const after = git.inferUnpushedGitEventsForSessions([session])[0].gitEvents;
+      git.shutdownGitEnrichmentWorker();
+      console.log(JSON.stringify({ events, stats, after }));
+    };
+    recovered();
   };
   poll();
 } else if (mode === 'stale') {
@@ -208,7 +219,8 @@ test('the exported worker limits are visible in Git enrichment diagnostics', () 
 test('large listings survive an overflowing or timed-out optional landing diff', () => {
   const fakeGit = writeFakeGit(makeTempDir('git-worker-large'));
   for (const mode of ['large', 'slow']) {
-    const { events, stats } = runWorkerChild(mode, { fakeGit });
+    const { events, stats, after } = runWorkerChild(mode, { fakeGit });
+    assert.ok(!after.some(event => event.type === 'commit'), 'the next scan retries unchanged refs and finds the equivalent commit');
     assert.equal(events[0]?.label, 'cached commit');
     assert.equal(stats.worker.failures, 0);
     assert.ok(stats.gitCommandErrors > 0);
