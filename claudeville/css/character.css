@@ -602,7 +602,7 @@
     margin: 0;
     color: var(--ink-1);
     font: var(--fs-label)/var(--lh-label) var(--font-display);
-    letter-spacing: 0.5px;
+    letter-spacing: 1px;
     text-transform: uppercase;
 }
 
@@ -672,7 +672,7 @@
 
 .quota-ledger-card__provider {
     font: var(--fs-label)/var(--lh-label) var(--font-display);
-    letter-spacing: 0.4px;
+    letter-spacing: 1px;
     color: var(--ink-1);
 }
 
@@ -779,15 +779,10 @@
     display: none;
 }
 
-.world-empty__crest {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    color: var(--gold);
-    background: var(--bg-0);
-    box-shadow: inset 0 0 0 1px var(--line-2);
-    font: var(--fs-display)/var(--lh-display) var(--font-display);
+.world-empty__crest,
+.world-empty__crest img {
+    display: block;
+    image-rendering: pixelated;
 }
 
 .world-empty__title {

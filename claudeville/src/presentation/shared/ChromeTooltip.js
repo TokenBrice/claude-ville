@@ -3,12 +3,12 @@
 // `#cvTip` manual popover instead of the OS `title` bubble: 400 ms after the
 // pointer settles or keyboard focus lands (0 ms while another tip closed
 // less than 300 ms ago), no animation, Escape hides. Position is CSS anchor
-// positioning (`.cv-tip` in topbar.css); this module only names the anchor.
+// positioning where available, with a viewport-clamped fallback.
 // `data-tip-key="B"` appends the shortcut as a <kbd>.
 
 const SHOW_DELAY_MS = 400;
 const WARM_WINDOW_MS = 300;
-const SCOPE = '#topbar, .world-dock, #sidebar, #activityPanel';
+const SCOPE = '#topbar, .world-dock, #sidebar, #activityPanel, #spendBreakdownPanel';
 const ANCHOR = '--cv-tip';
 
 export function installChromeTooltip(doc = document) {
@@ -19,8 +19,25 @@ export function installChromeTooltip(doc = document) {
     let timer = 0;
     let closedAt = -Infinity;
     const tipText = doc.createTextNode('');
+    const view = doc.defaultView || globalThis.window;
+    const nativeAnchor = view?.CSS?.supports?.('position-area: bottom span-right')
+        && view.CSS.supports('position-anchor: --cv-tip');
+    const position = () => {
+        if (!anchor || nativeAnchor || !anchor.getBoundingClientRect || !tip.getBoundingClientRect) return;
+        const rect = anchor.getBoundingClientRect();
+        const { width, height } = tip.getBoundingClientRect();
+        const left = rect.left + width <= view.innerWidth ? rect.left : rect.right - width;
+        const top = rect.bottom + 4 + height <= view.innerHeight ? rect.bottom + 4 : rect.top - height - 4;
+        tip.style.left = `${Math.max(0, Math.min(Math.round(left), Math.floor(view.innerWidth - width)))}px`;
+        tip.style.top = `${Math.max(0, Math.min(Math.round(top), Math.floor(view.innerHeight - height)))}px`;
+    };
     const liveTip = new MutationObserver(() => {
-        if (anchor) tipText.data = anchor.dataset.tip;
+        if (!anchor) return;
+        if (!anchor.isConnected || !anchor.dataset.tip) return hide();
+        if (tipText.data !== anchor.dataset.tip) {
+            tipText.data = anchor.dataset.tip;
+            position();
+        }
     });
 
     const targetOf = node => {
@@ -32,13 +49,19 @@ export function installChromeTooltip(doc = document) {
         pending = null;
         if (!anchor) return;
         liveTip.disconnect();
-        anchor.style.removeProperty('anchor-name');
+        if (nativeAnchor) anchor.style.removeProperty('anchor-name');
+        else {
+            doc.removeEventListener('scroll', position, true);
+            view?.removeEventListener?.('resize', position);
+        }
         anchor = null;
         if (tip.matches(':popover-open')) tip.hidePopover();
         closedAt = performance.now();
     };
-    const hasBlockingSurface = () => {
-        if (doc.querySelector?.('.modal-overlay[aria-hidden="false"], [data-popover-open="true"]')) return true;
+    const hasBlockingSurface = target => {
+        if (doc.querySelector?.('.modal-overlay[aria-hidden="false"]')) return true;
+        const panel = doc.querySelector?.('[data-popover-open="true"]');
+        if (panel && !panel.contains(target)) return true;
         const grammar = doc.getElementById?.('worldGrammar');
         if (typeof grammar?.hidePopover === 'function' && typeof grammar.matches === 'function') {
             try {
@@ -51,10 +74,15 @@ export function installChromeTooltip(doc = document) {
     };
     const show = target => {
         pending = null;
-        if (!target.isConnected || hasBlockingSurface()) return;
+        if (!target.isConnected || !target.dataset.tip || hasBlockingSurface(target)) return;
         if (anchor) hide();
-        const names = getComputedStyle(target).anchorName;
-        target.style.setProperty('anchor-name', names && names !== 'none' ? `${names}, ${ANCHOR}` : ANCHOR);
+        if (nativeAnchor) {
+            const names = getComputedStyle(target).anchorName;
+            target.style.setProperty('anchor-name', names && names !== 'none' ? `${names}, ${ANCHOR}` : ANCHOR);
+        } else {
+            doc.addEventListener('scroll', position, true);
+            view?.addEventListener?.('resize', position);
+        }
         tipText.data = target.dataset.tip;
         tip.replaceChildren(tipText);
         if (target.dataset.tipKey) {
@@ -64,7 +92,9 @@ export function installChromeTooltip(doc = document) {
         }
         anchor = target;
         liveTip.observe(target, { attributeFilter: ['data-tip'] });
+        liveTip.observe(doc.body, { childList: true, subtree: true });
         tip.showPopover();
+        position();
     };
     const request = target => {
         if (!target || target === anchor || target === pending) return;

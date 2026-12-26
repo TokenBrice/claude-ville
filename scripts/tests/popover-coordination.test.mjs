@@ -48,6 +48,34 @@ function topbarRoot() {
     return root;
 }
 
+test('TopBar forwards simulation mode to the lazy audio controller options', t => {
+    installDom(t);
+    document.querySelector = () => null;
+    document.createElementNS = (_, tag) => new MiniElement(tag);
+    t.mock.method(TopBar.prototype, 'render', () => {});
+    t.mock.method(TopBar.prototype, '_startTimer', () => {});
+    for (const simulation of [true, false]) {
+        const bar = new TopBar({ agents: new Map() }, { simulation });
+        try {
+            assert.equal(bar._audioOptions.simulation, simulation);
+        } finally {
+            bar.destroy();
+        }
+    }
+});
+
+test('Spend Map marks default rates on the repository rollup or the standalone project', t => {
+    installDom(t);
+    const agent = { projectPath: '/repo/worktree', repoRoot: '/repo', cost: { unknownModel: true } };
+    const bar = Object.assign(Object.create(TopBar.prototype), { world: { agents: new Map([['a', agent]]) } });
+    const rows = [agent.repoRoot, agent.projectPath].map(key => ({ key, tokens: 42, cost: 1 }));
+    const badges = () => bar._spendSection('Projects', rows, true).children.slice(1)
+        .map(row => row.textContent.includes('default rate'));
+    assert.deepEqual(badges(), [true, false]);
+    agent.repoRoot = null;
+    assert.deepEqual(badges(), [false, true]);
+});
+
 test('topbar popovers hang from the bar and drop below a visible, overlapping World dock', t => {
     const { nodes } = installDom(t);
     const bar = Object.assign(Object.create(TopBar.prototype), { els: { root: topbarRoot() } });
@@ -131,6 +159,41 @@ test('connection hover then click pins, a second click closes, and the hover lea
     click();
     assert.equal(isOpen(), false, 'a second click closes it');
     assert.equal(chip.getAttribute('aria-expanded'), 'false');
+});
+
+test('Escape dismisses a hovered Connection panel in capture before search or World selection', async t => {
+    const { body, nodes } = installDom(t);
+    window.location = new URL('http://localhost/');
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    nodes.get('worldGrammar').popoverOpen = false;
+    const chip = new FolioLayoutElement();
+    body.append(chip);
+    chip.insertAdjacentElement = (_, node) => chip.after(node);
+    const bar = Object.assign(Object.create(TopBar.prototype), {
+        els: { root: topbarRoot(), connection: chip },
+        _villageState: { ...initialVillageState(), source: 'simulator' },
+    });
+    bar._initConnectionInstrument();
+    const app = Object.assign(Object.create(App.prototype), {
+        topBar: bar, sidebar: { clearFilter: t.mock.fn(() => false) },
+    });
+    app._bindGlobalKeyboardNavigation();
+    const world = t.mock.fn();
+    window.addEventListener('keydown', world);
+    const escape = () => window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' }));
+    chip.dispatchEvent({ type: 'mouseenter' });
+    assert.equal(document.activeElement, body);
+    assert.equal(escape(), false);
+    assert.equal(chip.getAttribute('aria-expanded'), 'false');
+    assert.equal(bar._connectionPanelEl.getAttribute('data-popover-open'), null);
+    assert.equal(document.activeElement, body);
+    assert.equal(app.sidebar.clearFilter.mock.callCount(), 0);
+    assert.equal(world.mock.callCount(), 0);
+    bar._showConnectionDetails({ focus: true });
+    assert.equal(escape(), false);
+    assert.equal(document.activeElement, chip);
+    assert.equal(escape(), true);
+    assert.equal(world.mock.callCount(), 1);
 });
 
 test('Sound and Spend exclude each other; World controls and cv:modal-open close them', t => {
@@ -368,4 +431,52 @@ test('ChromeTooltip cancels pending tips on cv:modal-open/cv:popover-open, syncs
     assert.equal(tip.popoverOpen, false);
 
     uninstall();
+});
+
+test('a Spend Map tip flips at the viewport edges, follows scroll and closes on detachment', t => {
+    const { nodes, body } = installDom(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const tip = nodes.get('cvTip');
+    tip.popoverOpen = nodes.get('worldGrammar').popoverOpen = false;
+    tip.showPopover = () => { tip.popoverOpen = true; };
+    tip.getBoundingClientRect = () => rect(0, 0, 160, 32);
+    const panel = new MiniElement();
+    panel.id = 'spendBreakdownPanel';
+    const button = new MiniElement('button');
+    button.dataset.tip = 'Unpriced job';
+    button.getBoundingClientRect = () => rect(1200, 770, 64, 20);
+    panel.append(button);
+    body.append(panel);
+    document.querySelector = selector => selector.includes('data-popover-open') ? panel : null;
+    let notify;
+    installFolioGlobals(t, { MutationObserver: class {
+        constructor(fn) { notify = fn; }
+        observe() {}
+        disconnect() {}
+    } });
+    const uninstall = installChromeTooltip(document);
+    t.after(uninstall);
+    document.dispatchEvent(Object.defineProperty(new Event('pointerover'), 'target', { value: button }));
+    t.mock.timers.tick(400);
+    assert.equal(tip.popoverOpen, true);
+    assert.deepEqual([tip.style.left, tip.style.top], ['1104px', '734px']);
+    button.getBoundingClientRect = () => rect(-5, 10, 64, 20);
+    document.dispatchEvent(new Event('scroll'));
+    assert.deepEqual([tip.style.left, tip.style.top], ['0px', '34px']);
+    button.remove();
+    notify();
+    assert.equal(tip.popoverOpen, false);
+});
+
+test('a modal disclosure is reachable as the final tab stop', t => {
+    installDom(t);
+    const box = new MiniElement();
+    const first = new MiniElement('button');
+    const last = new MiniElement('summary');
+    for (const item of [first, last]) item.getClientRects = () => [{}];
+    box.append(first, last);
+    box.querySelectorAll = selector => selector.includes('summary') ? [first, last] : [first];
+    document.activeElement = first;
+    Modal.prototype._trapFocus.call({ box, _isOpen: true }, { shiftKey: true, preventDefault() {} });
+    assert.equal(document.activeElement, last);
 });

@@ -43,6 +43,7 @@ import {
     writeSoundChipSeen,
 } from './SoundSettings.js';
 import {
+    browserStorage,
     SIGNAGE_STORAGE_KEY, SIGNAGE_DEFAULT_MODE, SIGNAGE_EVENT, readSignageMode,
     SPEECH_DISPLAY_STORAGE_KEY, DEFAULT_SPEECH_DISPLAY, SPEECH_DISPLAY_EVENT, readSpeechDisplay,
     HDR_HIGHLIGHTS_DEFAULT,
@@ -72,6 +73,12 @@ export const ATTENTION_PARTS = Object.freeze([
     Object.freeze({ key: 'errors', word: 'ERROR', modifier: 'error', noun: 'errored', motif: 'alert', frame: 'cv-frame--attn-error' }),
     Object.freeze({ key: 'quota', word: 'LIMIT', modifier: 'limit', noun: 'rate-limited', motif: 'limit-gate', frame: 'cv-frame--attn-limit' }),
 ]);
+// An 8×8 flake centred on the shared weather icons' 16×16 grid.
+const SNOW_PATH = [
+    '00011000', '01011010', '00111100', '11100111',
+    '11100111', '00111100', '01011010', '00011000',
+].map((row, y) => [...row.matchAll(/1+/g)].map(({ 0: run, index }) =>
+    `M${index + 4} ${y + 4}h${run.length}v1h-${run.length}Z`).join('')).join('');
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // The boot-idle build of the sound controller: the idle slot's deadline, and
 // the delay where `requestIdleCallback` is missing (Safari).
@@ -139,7 +146,7 @@ function focusWithoutScroll(element) {
     try { element.focus({ preventScroll: true }); } catch { element.focus(); }
 }
 
-export function readPersistedSettings(storage = globalThis.window?.localStorage) {
+export function readPersistedSettings(storage = browserStorage()) {
     return {
         ...readSoundSettings(storage),
         autoCamera: storageValue(storage, 'cv-auto-camera') !== '0',
@@ -164,7 +171,7 @@ const SOUND_ARMED_LINE = 'Waiting for a click — browsers start sound on your f
 // Before the controller's boot-idle build no context can be running: a
 // stored preset reads armed, never playing. The same shape as the
 // controller's `soundView()`.
-function storedSoundView(storage = globalThis.window?.localStorage) {
+function storedSoundView(storage = browserStorage()) {
     const settings = readSoundSettings(storage);
     const preset = settings.soundPreset;
     const lastPreset = preset !== 'off' ? preset : presetForMode(settings.soundMode);
@@ -203,6 +210,18 @@ function agentTipLines(agents, factsOf) {
     });
     if (agents.length > TIP_AGENT_LIMIT) lines.push(`+${agents.length - TIP_AGENT_LIMIT} more`);
     return lines;
+}
+
+function unpriced(total) {
+    return total?.unpricedTokens > 0 || total?.costState === 'unavailable' || total?.costState === 'partial';
+}
+
+function spendLabel(total, day = null) {
+    const hourly = Boolean(day);
+    const cost = hourly ? total.costPerHour : total.cost;
+    const partial = unpriced(total) || (!total.costState && unpriced(day));
+    if (partial && !(cost > 0)) return '— unpriced';
+    return `~${formatCost(cost)}${hourly ? '/h' : ''}${partial ? ' (partly unpriced)' : ''}`;
 }
 
 function attentionGlyph(motif) {
@@ -267,7 +286,7 @@ function setSliderStep(slider, step) {
     setStyleProperty(slider.input, '--fill', soundSliderFill(step));
 }
 
-export function resetPersistedSettings(storage = globalThis.window?.localStorage) {
+export function resetPersistedSettings(storage = browserStorage()) {
     for (const [key, value] of Object.entries(PERSISTED_SETTING_DEFAULTS)) {
         try { storage?.setItem(key, value); } catch { /* persistence is optional */ }
     }
@@ -415,13 +434,17 @@ export class TopBar {
         this.els.attention.hidden = true;
         this.els.waiting?.parentElement?.parentElement?.prepend(this.els.attention);
         // The tips carry minute-grain ages, so a hover reads them fresh.
+        this.els.attention.setAttribute('data-tip', 'Needs action');
+        this.els.yourMove?.parentElement?.setAttribute('data-tip', 'Your move');
         this._onCountsEnter = () => this._renderCountTips();
         this.els.center?.addEventListener('pointerenter', this._onCountsEnter);
+        this.els.center?.addEventListener('focusin', this._onCountsEnter);
         this._serverChange = null;
         this.timeInterval = null;
         this._lastFps = null;
         this._settingsPanel = null;
         this._hookSeenAtByProvider = new Map();
+        for (const agent of world.agents.values()) this._observeHookSignal(agent);
         this._chronicleStatus = 'unknown';
         this._changelogHtml = null;
         this._changelogController = null;
@@ -440,6 +463,7 @@ export class TopBar {
         // this bar's views of its `audio:sound-state`. A click inside them is
         // theirs, never an unlock gesture as well.
         this._audioOptions = {
+            simulation,
             onVisualBeatChange,
             world: this._audioWorld(),
             ownsGesture: (target) => Boolean(target && (
@@ -449,8 +473,8 @@ export class TopBar {
         };
         this._audioIdleHandle = null;
         this._audioIdleTimer = null;
-        this._initSound();
         this.stripProfile = document.documentElement?.dataset?.cvProfile === 'strip';
+        this._initSound();
         if (!this.stripProfile) this._scheduleAudioRoute();
         this._bindWorldTools();
         this._initAttentionControls();
@@ -578,9 +602,9 @@ export class TopBar {
         const tag = node.querySelector('.topbar__clock-override');
         setText(tag, override);
         tag.hidden = !override;
-        const glyph = /rain|storm|snow/.test(weather) ? 'weather-rain'
+        const glyph = /rain|storm/.test(weather) ? 'weather-rain'
             : /cloud|fog|overcast/.test(weather) ? 'weather-cloud' : 'weather-clear';
-        node.querySelector('path').setAttribute('d', eventShapeSvgPath(glyph));
+        node.querySelector('path').setAttribute('d', weather === 'snow' ? SNOW_PATH : eventShapeSvgPath(glyph));
         const credit = node.querySelector('.topbar__clock-source');
         if (credit && usingForecast) {
             setAttr(credit, 'href', OPEN_METEO_URL);
@@ -607,7 +631,7 @@ export class TopBar {
             on('stripSound', () => this._toggleSound());
             on('stripAttention', () => this.frameAttention?.());
         }
-        if (glass) glass.hidden = readGlassSetting() !== 'on';
+        if (glass) glass.hidden = readGlassSetting(browserStorage()) !== 'on';
         this._worldToolOff = [
             eventBus.on(EVENTS.WORLD_READ_LOCK, locked => { if (lock) lock.hidden = !locked; }),
             eventBus.on(EVENTS.WORLD_GLASS_ARMED, armed => glass?.setAttribute('aria-pressed', String(armed))),
@@ -655,9 +679,9 @@ export class TopBar {
             }
         }
         if (this.stripProfile) {
-            setText(document.getElementById('stripWorking'), String(stats.working));
+            setText(document.getElementById('stripWorking'), this._countsPending ? '–' : String(stats.working));
             const yourMove = document.getElementById('stripYourMove');
-            setText(yourMove, String(stats.yourMove || 0));
+            setText(yourMove, this._countsPending ? '–' : String(stats.yourMove || 0));
             if (yourMove?.parentElement) yourMove.parentElement.hidden = !stats.yourMove;
         } else {
             const clock = clockLabel(Date.now());
@@ -751,10 +775,18 @@ export class TopBar {
         // Restore focus to the Sound trigger before Modal.open() snapshots
         // `_previousFocus`, so closing Settings does not drop focus to body.
         if (fromSound && this.els?.soundMenu) focusWithoutScroll(this.els.soundMenu);
-        this.modal.openContent('Settings', this._buildSettingsContent(), {
+        const content = this._buildSettingsContent();
+        const panel = this._settingsPanel;
+        const onClose = () => {
+            if (this._settingsPanel !== panel) return;
+            this._settingsPanel = null;
+            panel?.destroy();
+        };
+        if (this.modal.openContent('Settings', content, {
             wide: true,
             owner: SETTINGS_MODAL_OWNER,
-        });
+            onClose,
+        }) === false) return onClose();
         if (section === 'sound') this._settingsPanel?.focusSound?.();
     }
 
@@ -808,11 +840,11 @@ export class TopBar {
         this._setReducedMotion(false);
         const audio = this.audio;
         if (audio) {
-            const defaults = readSoundSettings();
+            const defaults = readSoundSettings(browserStorage());
             audio.setPreset('off');
             audio.resetMode?.(defaults.soundMode);
             if (audio.soundView().hushedUntil) audio.resumeFromHush();
-            audio.setVolumeStep(readPresetVolumeStep('off'));
+            audio.setVolumeStep(readPresetVolumeStep('off', browserStorage()));
             audio.setBackground(defaults.soundBackground);
             audio.setOutput(defaults.soundOutput);
             audio.setSoften(defaults.soundSoften);
@@ -846,14 +878,14 @@ export class TopBar {
         } catch (error) {
             console.warn('[TopBar] Audio unavailable:', error.message);
         }
-        return stored(readSoundSettings());
+        return stored(readSoundSettings(browserStorage()));
     }
 
     // A preset that is not the current one keeps its own volume step (7.8);
     // the controller reads it when that preset next plays.
     _writePresetVolume(preset, step) {
-        writePresetVolumeStep(preset, step);
-        return readPresetVolumeStep(preset);
+        writePresetVolumeStep(preset, step, browserStorage());
+        return readPresetVolumeStep(preset, browserStorage());
     }
 
     async _setDesktopAlerts(enabled) {
@@ -888,7 +920,10 @@ export class TopBar {
     _observeHookSignal(agent) {
         if (agent?.signalSource !== 'hook') return;
         const provider = String(agent.provider || '').trim().toLowerCase();
-        if (provider) this._hookSeenAtByProvider.set(provider, Date.now());
+        const at = agent.signalObservedAt;
+        if (provider && Number.isFinite(at) && at > (this._hookSeenAtByProvider.get(provider) ?? 0)) {
+            this._hookSeenAtByProvider.set(provider, at);
+        }
     }
 
     _hookFreshness(provider, now = Date.now()) {
@@ -1048,7 +1083,6 @@ export class TopBar {
     _applySoundView(view) {
         if (!view || this._destroyed) return;
         this._soundView = view;
-        if (this.stripProfile) document.getElementById('stripSound')?.setAttribute('aria-pressed', String(view.soundState === 'playing'));
         this._renderSoundChip();
         if (this._soundPanelOpen()) this._renderSoundPanel();
     }
@@ -1057,8 +1091,8 @@ export class TopBar {
     // one (7.1); afterwards it turns sound Off ↔ the last preset.
     _onSoundChip() {
         if (this._destroyed) return;
-        if (this._soundView.preset === 'off' && !readSoundChipSeen()) {
-            writeSoundChipSeen();
+        if (this._soundView.preset === 'off' && !readSoundChipSeen(browserStorage())) {
+            writeSoundChipSeen(browserStorage());
             this._soundChipKey = null;
             this._renderSoundChip();
             this._showSoundPanel();
@@ -1113,7 +1147,7 @@ export class TopBar {
         const state = available ? view.soundState : 'off';
         const title = !available
             ? (view.chipTitle || 'Sound unavailable in this browser')
-            : (view.preset === 'off' && !readSoundChipSeen() ? SOUND_FIRST_TITLE : view.chipTitle);
+            : (view.preset === 'off' && !readSoundChipSeen(browserStorage()) ? SOUND_FIRST_TITLE : view.chipTitle);
         // SND-2: armed is chosen but not heard, so the toggle reads mixed, never on.
         const pressed = !available || view.preset === 'off' ? 'false' : (state === 'armed' ? 'mixed' : 'true');
         const key = `${state}\u001f${title}\u001f${pressed}\u001f${available}`;
@@ -1121,6 +1155,7 @@ export class TopBar {
         this._soundChipKey = key;
         setAttr(button, 'data-sound-state', state);
         setAttr(button, 'aria-pressed', pressed);
+        if (this.stripProfile) document.getElementById('stripSound')?.setAttribute('aria-pressed', pressed);
         button.dataset.tip = title;
         button.disabled = !available;
         if (this.els.soundMenu) this.els.soundMenu.disabled = !available;
@@ -1143,8 +1178,8 @@ export class TopBar {
 
         const emblem = el('img', { className: 'topbar__sound-emblem' });
         emblem.setAttribute('src', EVENSONG_EMBLEM_PATH);
-        emblem.setAttribute('width', '24');
-        emblem.setAttribute('height', '24');
+        emblem.setAttribute('width', '32');
+        emblem.setAttribute('height', '32');
         emblem.setAttribute('alt', '');
         emblem.setAttribute('aria-hidden', 'true');
         emblem.setAttribute('decoding', 'async');
@@ -1353,7 +1388,7 @@ export class TopBar {
 
     _chooseSoundPreset(preset) {
         if (!SOUND_PRESETS.includes(preset)) return;
-        writeSoundChipSeen();
+        writeSoundChipSeen(browserStorage());
         this._renderSoundPresets(preset);
         void this._withAudio(audio => audio.setPreset(preset, { fromUser: true }));
     }
@@ -1438,7 +1473,6 @@ export class TopBar {
         if (this._destroyed) return;
         this._cancelReactiveFrame();
         const stats = this.world.getStats();
-        for (const agent of this.world?.agents?.values?.() || []) this._observeHookSignal(agent);
         this._unknownModelSeenToday();
 
         // Until the first snapshot the counts are unknown, not zero: show '–'.
@@ -1451,7 +1485,8 @@ export class TopBar {
         this._renderCount(this.els.idle, stats.idle, pending);
         this._renderCount(this.els.waiting, stats.waiting, pending);
         this._renderAttention(stats, pending);
-        this._renderCountTips();
+        // Only an open tip needs its agent list rebuilt between pointer entries.
+        if (this.els.center?.matches?.(':hover, :focus-within')) this._renderCountTips();
         this._renderWorldRail(stats);
 
         this._renderActivityRail(stats);
@@ -1570,7 +1605,10 @@ export class TopBar {
         const today = this.spendLedger?.current?.(now) || { tokens: 0, cacheRead: 0, cost: 0 };
         const coverage = usageCoverage(this.world?.agents?.values?.() || []);
         const incomplete = coverage.partial + coverage.unavailable;
-        this._coverageNote = incomplete ? `Partial coverage: ${coverage.partial} partial, ${coverage.unavailable} unavailable among current sessions.` : '';
+        this._coverageNote = [
+            incomplete ? `Partial coverage: ${coverage.partial} partial, ${coverage.unavailable} unavailable among current sessions.` : '',
+            unpriced(today) ? 'Some observed tokens have no price.' : '',
+        ].filter(Boolean).join(' ');
         setText(this.els.tokens, pending ? '–' : formatNumber(today.tokens));
         this.els.rateWrap?.classList.toggle('topbar__seg-stat--zero', !pending && !(today.tokens > 0));
 
@@ -1579,7 +1617,7 @@ export class TopBar {
         const rate = this.spendLedger?.burnRate?.(now);
         const spendPanelOpen = Boolean(this._spendPanelEl && this._spendPanelEl.style.display !== 'none');
         const rateText = rate ? `${formatNumber(Math.round(rate.tokensPerHour))}/h` : '';
-        setText(this.els.rate, pending ? '' : [rateText, incomplete ? 'partial' : ''].filter(Boolean).join('\n'));
+        setText(this.els.rate, pending ? '' : [rateText, unpriced(today) ? 'unpriced' : incomplete ? 'partial' : ''].filter(Boolean).join('\n'));
         // UI-15: a day whose count began late says when (`TOKENS SINCE 18:45`),
         // and the tooltip who counted: the server, page open or not, or without
         // it this browser alone.
@@ -1594,7 +1632,7 @@ export class TopBar {
                 : 'New tokens seen today (cache reads excluded) while ClaudeVille was open in this browser';
             const seen = `${counted}${sinceText ? `, since ${sinceText}` : ''}`;
             this.els.rateWrap.dataset.tip = rate
-                ? `${seen}, now running at about ~${formatCost(rate.costPerHour)}/hour at estimated API rates, each session priced at its own model's rates (revision ${TokenUsage.rateRevision}). Click for project, provider and session detail.`
+                ? `${seen}, current cost ${spendLabel(rate, today)} at estimated API rates (revision ${TokenUsage.rateRevision}). Click for project, provider and session detail.`
                 : `${seen}. A burn rate appears after a couple of minutes of activity. Click for project, provider and session detail.`;
         }
         if (this.els.rateWrap && this._coverageNote) this.els.rateWrap.dataset.tip += ` ${this._coverageNote}`;
@@ -1679,7 +1717,7 @@ export class TopBar {
             .some((agent) => agent.cost?.unknownModel === true);
         const note = el('div', {
             className: 'topbar__spend-note',
-            title: `Estimated API pricing, each session priced at its own model's rates · revision ${TokenUsage.rateRevision}`,
+            dataset: { tip: `Estimated API pricing where available · revision ${TokenUsage.rateRevision}` },
         }, [
             `5-minute burn rate first · today observed totals · estimated API pricing, revision ${TokenUsage.rateRevision}. ${this._coverageNote || ''}`,
             hasUnknownModel ? ' ' : null,
@@ -1719,19 +1757,19 @@ export class TopBar {
                 ? projectLabels.get(row.key)
                 : this._providerLabel(row.key);
             const burning = row.burnRate && row.burnRate.tokensPerHour > 0;
-            const activeNoSpend = row.activeSessions > 0 && row.tokens === 0 && row.cost === 0;
+            const activeNoSpend = row.activeSessions > 0 && row.tokens === 0 && row.cost === 0 && !unpriced(row);
             const unknownRate = [...(this.world?.agents?.values?.() || [])].some((agent) => {
                 const key = projects
-                    ? String(agent.projectPath || '').trim() || 'unattributed'
+                    ? String(agent.repoRoot || agent.projectPath || '').trim() || 'unattributed'
                     : String(agent.provider || '').trim().toLowerCase() || 'unknown';
                 return key === row.key && agent.cost?.unknownModel === true;
             });
             const primary = burning
-                ? `${formatNumber(Math.round(row.burnRate.tokensPerHour))}/h · ~${formatCost(row.burnRate.costPerHour)}/h`
+                ? `${formatNumber(Math.round(row.burnRate.tokensPerHour))}/h · ${spendLabel(row.burnRate, row)}`
                 : activeNoSpend ? 'WATCHING · no spend observed' : 'QUIET';
-            const detail = `${formatNumber(row.tokens)} tokens · ~${formatCost(row.cost)}`;
+            const detail = `${formatNumber(row.tokens)} tokens · ${spendLabel(row)}`;
             section.appendChild(el('div', {
-                title: `${projects ? row.key : `${name} provider`} · estimated API rates, each session priced at its own model's rates · revision ${TokenUsage.rateRevision}`,
+                dataset: { tip: `${projects ? row.key : `${name} provider`} · ${detail} · estimated API rates · revision ${TokenUsage.rateRevision}` },
                 className: 'topbar__spend-row',
             }, [
                 el('div', {
@@ -1792,19 +1830,18 @@ export class TopBar {
                 }),
                 el('span', { text: where, className: 'topbar__spend-detail' }),
                 el('span', {
-                    text: `~${formatCost(row.cost)} · ${formatNumber(row.tokens)} tokens`,
+                    text: `${spendLabel(row)} · ${formatNumber(row.tokens)} tokens`,
                     className: 'topbar__spend-figures',
                 }),
             ];
-            const title = `${name} · ${where} · today ${formatNumber(row.tokens)} new tokens, `
-                + `+${formatNumber(row.cacheRead)} cache reads, ~${formatCost(row.cost)} at estimated API rates `
+            const tip = `${name} · ${where} · today ${formatNumber(row.tokens)} new tokens, `
+                + `+${formatNumber(row.cacheRead)} cache reads, ${spendLabel(row)} at estimated API rates `
                 + `(revision ${TokenUsage.rateRevision})`
-                + (row.crew > 0 ? `, of which the crew ~${formatCost(row.crewCost)}` : '')
+                + (row.crew > 0 && !unpriced(row) ? `, of which the crew ~${formatCost(row.crewCost)}` : '')
                 + ` · ${agent ? 'click to select' : 'left the village'}`;
             const node = el(agent ? 'button' : 'div', {
                 className: 'topbar__spend-session',
-                title,
-                dataset: agent ? { agentId: row.key } : undefined,
+                dataset: { tip, agentId: agent ? row.key : undefined },
             }, children);
             if (agent) node.type = 'button';
             section.appendChild(node);
@@ -2107,6 +2144,15 @@ export class TopBar {
         this._worldGrammarEl?.addEventListener('toggle', this._onWorldGrammarToggle);
     }
 
+    dismissOpenPanel() {
+        const panel = [this._soundEls?.panel, this._spendPanelEl, this._connectionPanelEl]
+            .find(node => node?.getAttribute('data-popover-open') === 'true');
+        if (!panel) return false;
+        // A hover-opened panel must leave focus where it was.
+        this._closeAllPopovers({ restoreFocus: panel.contains(document.activeElement) });
+        return true;
+    }
+
     // Sound, Spend and Connection are mutually exclusive, and none of them
     // stays open under the World controls card, the chrome tip or a modal.
     _closeAllPopovers({ except = null, restoreFocus = false } = {}) {
@@ -2337,6 +2383,7 @@ export class TopBar {
             () => eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState),
             () => eventBus.off(EVENTS.CHRONICLE_STATUS, this._onChronicleStatus),
             () => this.els.center?.removeEventListener('pointerenter', this._onCountsEnter),
+            () => this.els.center?.removeEventListener('focusin', this._onCountsEnter),
             () => this.els.connection?.removeEventListener('click', this._onConnectionClick),
             () => this.els.connection?.removeEventListener('mouseenter', this._onConnectionEnter),
             () => this.els.connection?.removeEventListener('mouseleave', this._onConnectionLeave),

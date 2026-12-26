@@ -29,10 +29,22 @@ test('the Spend Map lists jobs: a lead with its crew and what the crew cost', t 
     ]).children;
     assert.equal(withCrew.tag, 'button');
     assert.equal(withCrew.children[1].textContent, 'town · Claude · crew of 3');
-    assert.match(withCrew.title, /of which the crew ~\$2\.50 · click to select$/);
+    assert.equal(withCrew.title, '');
+    assert.match(withCrew.dataset.tip, /of which the crew ~\$2\.50 · click to select$/);
     assert.equal(solo.tag, 'div');
     assert.equal(solo.children[1].textContent, 'town · Claude');
-    assert.doesNotMatch(solo.title, /crew/);
+    assert.doesNotMatch(solo.dataset.tip, /crew/);
+    const unpriced = { ...job, cost: 0, unpricedTokens: 400, crew: 1, crewCost: 0,
+        burnRate: { tokensPerHour: 500, costPerHour: 0, costState: 'unavailable' } };
+    const [, unknown] = bar._spendJobsSection([unpriced]).children;
+    assert.match(unknown.children[2].textContent, /— unpriced/);
+    assert.doesNotMatch(unknown.dataset.tip, /\$0/);
+    for (const project of [true, false]) {
+        const [, row] = bar._spendSection('Totals', [unpriced], project).children;
+        assert.match(row.dataset.tip, /unpriced/);
+        assert.equal(row.title, '');
+        for (const figure of row.children[1].children) assert.match(figure.textContent, /unpriced/);
+    }
 });
 
 test('connection reasons expose only bounded operator copy', () => {
@@ -219,4 +231,58 @@ test('FPS counts elapsed intervals accurately and excludes suspended time', asyn
     } finally {
         off();
     }
+});
+
+test('hook freshness uses the newest observation and never a repaint or a missing timestamp', () => {
+    const top = Object.assign(Object.create(TopBar.prototype), { _hookSeenAtByProvider: new Map() });
+    const hook = { provider: 'Claude', signalSource: 'hook' };
+    top._observeHookSignal(hook);
+    assert.equal(top._hookFreshness('claude', 20_000), null);
+    for (const signalObservedAt of [3000, 1000, 3000]) top._observeHookSignal({ ...hook, signalObservedAt });
+    assert.equal(top._hookFreshness('claude', 20_000), 17_000);
+});
+
+test('the witness clock gives frozen rain and explicit snow the same distinct flake', () => {
+    let path;
+    const clock = { dataset: {}, querySelector: selector => selector === 'path'
+        ? { setAttribute: (_, value) => { path = value; } } : selector.endsWith('source') ? null : {} };
+    const top = Object.assign(Object.create(TopBar.prototype), { els: { clock }, _villageState: {} });
+    const glyph = weather => {
+        top._renderWitnessClock({ clock: { label: '09:30' }, weather });
+        return path;
+    };
+    const rain = glyph({ type: 'rain' });
+    const frozen = glyph({ type: 'rain', frozen: true });
+    assert.ok(frozen && frozen !== rain);
+    assert.equal(glyph({ type: 'snow' }), frozen);
+    assert.equal(new Set([...frozen.matchAll(/M\d+ (\d+)h/g)].map(run => run[1])).size, 8);
+});
+
+test('missing snapshot and performance measurements stay unknown', () => {
+    const panel = {
+        healthLoop: {}, healthFrames: {}, healthSnapshot: {}, _renderProviders() {},
+        getVillageState: () => initialVillageState(),
+    };
+    SettingsPanel.prototype._refreshOperationalRows.call(panel);
+    assert.equal(panel.healthSnapshot.textContent, '–');
+    assert.equal(panel.healthLoop.textContent, '– ms');
+    assert.match(panel.healthFrames.textContent, /p50 – ms · p95 – ms/);
+});
+
+test('the burn tooltip never presents unpriced activity as free and still respects an explicitly priced window', () => {
+    const rateWrap = { classList: { toggle() {} }, dataset: {}, getAttribute() {}, setAttribute() {} };
+    const rate = { tokensPerHour: 500, costPerHour: 0 };
+    const bar = Object.assign(Object.create(TopBar.prototype), {
+        els: { rateWrap, rate: {}, tokens: {} },
+        spendLedger: { current: () => ({ tokens: 400, cost: 0, unpricedTokens: 400 }), burnRate: () => rate },
+    });
+    bar._renderSpend(false);
+    assert.match(bar.els.rate.textContent, /unpriced/);
+    assert.match(rateWrap.dataset.tip, /— unpriced/);
+    assert.doesNotMatch(rateWrap.dataset.tip, /\$0/);
+    rate.costState = 'known';
+    rate.costPerHour = 3;
+    bar._renderSpend(false);
+    assert.match(rateWrap.dataset.tip, /\$3\.00\/h/);
+    assert.match(rateWrap.dataset.tip, /no price/);
 });

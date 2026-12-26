@@ -185,7 +185,7 @@ body:has(.modal-overlay[aria-hidden="false"]) .toast:not([data-toast-scope="moda
     background: var(--bg-1);
     color: var(--ink-1);
     font: inherit;
-    letter-spacing: 0.04em;
+    letter-spacing: 1px;
     cursor: pointer;
 }
 

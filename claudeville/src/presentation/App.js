@@ -49,7 +49,7 @@ import { resolvePortraitBustCanvas } from './shared/AvatarCanvas.js';
 import { getModelVisualIdentity } from './shared/ModelVisualIdentity.js';
 import { installChromeTooltip } from './shared/ChromeTooltip.js';
 import { publishReservedBox, publishReservedRect } from './shared/ReservedRects.js';
-import { overlayContextAttributes } from './shared/DisplaySettings.js';
+import { browserStorage, overlayContextAttributes } from './shared/DisplaySettings.js';
 import { isKeyboardEditTarget } from './dashboard-mode/DashboardKeyboardNavigation.js';
 
 import { AssetManager } from './character-mode/AssetManager.js';
@@ -57,6 +57,7 @@ import { Compositor } from './character-mode/Compositor.js';
 import { precipitationIsFrozen } from './character-mode/GroundState.js';
 import { setRestSeatVisualBeat } from './character-mode/RestSeats.js';
 import { createLiveAtmosphereSnapshot } from './character-mode/AtmosphereState.js';
+import { solarDayFor } from './character-mode/SolarClock.js';
 import { effectiveCanvasDpr } from './character-mode/CanvasBudget.js';
 import { paintRevealBands } from './character-mode/RevealBands.js';
 
@@ -126,7 +127,7 @@ export function buildTapestryCast({
     agentSprites = null,
 } = {}) {
     const isToday = !dateKey || dateKey === todayKey;
-    const spriteList = agentSprites
+    const spriteList = isToday && agentSprites
         ? (typeof agentSprites.values === 'function' ? [...agentSprites.values()] : [...agentSprites])
         : [];
     const spriteById = new Map();
@@ -173,7 +174,7 @@ export function buildTapestryCast({
     if (recorded.length > 0) {
         return recorded.map((entry) => {
             const matched = (entry.id && spriteById.get(entry.id))
-                || ((isToday || !entry.id) && entry.name ? spriteByName.get(entry.name) : null)
+                || (entry.name ? spriteByName.get(entry.name) : null)
                 || null;
             const identityMeta = tapestryCastIdentity(entry, matched?.agent || null);
             if (matched?.cell) {
@@ -322,6 +323,7 @@ export class App {
         this.spendLedger = null;
         this.topBar = null;
         this.sidebar = null;
+        this.stripProfile = globalThis.document?.documentElement?.dataset?.cvProfile === 'strip';
         this.toast = null;
         this.modal = null;
         this.renderer = null;
@@ -340,11 +342,6 @@ export class App {
         this._chroniclePruneInterval = null;
         this._chroniclePruneState = { promise: null };
         this._chronicleTasks = new Set();
-        this._archiveLoomRequested = false;
-        this._archiveLoomRefreshTimer = null;
-        this._archiveLoomSeq = 0;
-        this._archiveLoomClosedDate = null;
-        this._archiveLoomPanelState = null;
         this._loomMiniatureResolver = null;
         this._resizeWorldCanvas = null;
         this._resizeObserver = null;
@@ -455,7 +452,7 @@ export class App {
                 const mod = await import('./character-mode/__simfixture__/AgentSimulator.js');
                 if (this._destroyed) return null;
                 const recordedDay = retold
-                    ? await (await import('../application/ChronicleScenario.js')).loadChronicleScenario(params.get('retold'))
+                    ? await (await import('../application/ChronicleScenario.js')).loadChronicleScenario(params.get('retold'), solarDayFor)
                     : null;
                 const scenario = retold
                     ? null
@@ -470,6 +467,7 @@ export class App {
                 this.agentSimulator = new mod.default({
                     world: this.world, agentManager: this.agentManager, eventBus,
                     recordedDay, timelapse: params.get('timelapse') === '1',
+                    onRewind: () => this.renderer?.harborTraffic?.reset?.(),
                     // A frozen cast must be seeded before any real-time tool changes.
                     scenario: scenario && params.get('simInitial') === '1' ? { ...scenario, timeline: [] } : scenario,
                 });
@@ -666,16 +664,13 @@ export class App {
                 this._runChroniclePrune().catch((err) => {
                     console.warn('[App] ChronicleStore prune failed:', err.message);
                 });
-                if (this._archiveLoomRequested && this.renderer?.buildingRenderer) {
-                    this._trackChronicleTask(this.refreshArchiveLoomPanel().catch(() => {}));
-                }
             }, 5 * 60 * 1000);
         } else {
             this._bindVillageObservations();
         }
 
         // 3. Initialize UI components
-        if (!this.toast) this.toast = new Toast();
+        if (!this.toast) this.toast = new Toast({ storage: browserStorage() });
         if (!this.modal) this.modal = new Modal();
         if (!this.attentionService) {
             this.attentionService = new AttentionService(this.world, { toast: this.toast });
@@ -686,12 +681,7 @@ export class App {
                 skyProvider: () => this._currentChronicleSkyCode(),
             });
             if (this.chronicleLog._metaSample) {
-                this._trackChronicleTask(Promise.resolve(this.chronicleLog._metaSample).then(() => {
-                    if (!this._destroyed && this._archiveLoomRequested && this.renderer?.buildingRenderer) {
-                        return this.refreshArchiveLoomPanel();
-                    }
-                    return null;
-                }).catch(() => {}));
+                this._trackChronicleTask(Promise.resolve(this.chronicleLog._metaSample).catch(() => {}));
             }
         }
         if (!this.spendLedger) {
@@ -750,7 +740,7 @@ export class App {
                 frameAttention: () => this._frameAttention(),
             });
         }
-        if (!this.sidebar) this.sidebar = new Sidebar(this.world);
+        if (!this.stripProfile && !this.sidebar) this.sidebar = new Sidebar(this.world);
         this._bindGlobalKeyboardNavigation();
         this._bindWorldEmptyState();
         this._initFirstRunHint();
@@ -779,6 +769,9 @@ export class App {
 
     _dispatchVillage(action, { render = true, coalesce = false } = {}) {
         this.villageState = reduceVillageState(this.villageState || initialVillageState(), action);
+        if (action.type === 'snapshot' && this._providerRefreshPending && !this.villageState.scanning) {
+            void this._refreshProviderHealth(this._bootController?.signal);
+        }
         if (render) {
             eventBus.emit('village:state', this.villageState);
             if (coalesce) this._scheduleVillageSurfaceRender();
@@ -848,6 +841,8 @@ export class App {
         const onWsSnapshot = (data) => {
             if (!Array.isArray(data?.sessions)) return;
             this._wsSnapshotGeneration++;
+            // NotificationService starts announcing joins on the first snapshot.
+            if (!this.sessionWatcher) this.agentManager?.handleWebSocketMessage(data);
             this._dispatchVillage({
                 type: 'snapshot',
                 source: 'websocket',
@@ -856,7 +851,6 @@ export class App {
                 scanning: data.scanning,
                 staleAt: data.staleAt,
             }, { coalesce: true });
-            if (!this.sessionWatcher) this.agentManager?.handleWebSocketMessage(data);
         };
         const onChronicleStatus = (payload = {}) => {
             this._dispatchVillage({
@@ -896,12 +890,19 @@ export class App {
             return result;
         }
 
+        this._providerRefreshPending = false;
         const providersPromise = this._readProviders({ signal });
         const sessionsResult = await this._readInitialSnapshot({ signal });
         onSnapshot?.(sessionsResult);
         const providersResult = await providersPromise;
         if (this._destroyed || signal?.aborted) {
             return { source: 'aborted', snapshotKnown: false };
+        }
+        // /api/providers can beat the first scan. Refresh once after it settles,
+        // including when the initial snapshot itself was still scanning.
+        if (sessionsResult?.ok && this.villageState.providers.some(p => p.health === ProviderHealth.UNAVAILABLE && !p.lastSuccessAt)) {
+            this._providerRefreshPending = true;
+            if (!this.villageState.scanning) void this._refreshProviderHealth(signal);
         }
         if (providersResult?.failed && sessionsResult?.ok) {
             this._dispatchVillage({
@@ -976,7 +977,12 @@ export class App {
         });
     }
 
-    async _readProviders({ signal = null } = {}) {
+    _refreshProviderHealth(signal) {
+        this._providerRefreshPending = false;
+        return this._readProviders({ signal, refresh: true });
+    }
+
+    async _readProviders({ signal = null, refresh = false } = {}) {
         if (!this.dataSource) {
             this._dispatchVillage({ type: 'source-failed', code: 'source-unavailable' });
             this._dispatchVillage({ type: 'providers', providers: [] });
@@ -988,7 +994,8 @@ export class App {
             this._dispatchVillage({ type: 'providers', providers });
             return { failed: false };
         } catch (err) {
-            if (this._destroyed || signal?.aborted || err?.name === 'AbortError') return { failed: false };
+            // A failed background refresh leaves the last known health intact.
+            if (refresh || this._destroyed || signal?.aborted || err?.name === 'AbortError') return { failed: false };
             console.error('[App] Failed to read providers:', err);
             const code = this._failureCode(err, 'providers-failed');
             this._dispatchVillage({ type: 'source-failed', code });
@@ -1341,7 +1348,15 @@ export class App {
         const queue = attentionQueue(this.world);
         const renderer = this.renderer;
         if (!renderer || !queue.length) return false;
-        if (renderer.theatreMode || renderer.stripProfile) return renderer.frameWorldAgent(queue[0].id);
+        if (renderer.stripProfile) {
+            // Framing on the strip does not select an agent or open a panel.
+            const previous = queue.findIndex(agent => agent.id === this._stripAttentionId);
+            const next = queue[(previous + 1) % queue.length];
+            if (!renderer.frameWorldAgent(next.id)) return false;
+            this._stripAttentionId = next.id;
+            return true;
+        }
+        if (renderer.theatreMode) return renderer.frameWorldAgent(queue[0].id);
         const at = queue.findIndex(agent => agent.id === renderer.selectedAgent?.id);
         const director = renderer.cameraDirector;
         if (this.attentionService.list().length > 1 && at < 0 && !director?.attentionFrame
@@ -1748,11 +1763,7 @@ export class App {
                 this.assets?.requestCharacterAssets?.(id, {
                     signal: this._bootController?.signal,
                 })
-            )).then((loaded) => {
-                if (loaded && !this._destroyed && this.renderer?.buildingRenderer) {
-                    this._scheduleArchiveLoomRefresh();
-                }
-            }).catch((error) => {
+            )).catch((error) => {
                 if (!this._destroyed) {
                     console.warn('[App] Character assets failed to load:', error.message);
                 }
@@ -1835,17 +1846,22 @@ export class App {
         if (this._onGlobalKeydown) return;
         this._onGlobalKeydown = (event) => {
             if (event.defaultPrevented) return;
-            if (event.key === 'Escape' && this.sidebar?.clearFilter()) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                return;
+            if (event.key === 'Escape') {
+                if (this.modal?.isOpen()) return;
+                const dismissed = this.topBar?.dismissOpenPanel();
+                if (!dismissed && shortcutBlocked(event)) return;
+                if (dismissed || this.sidebar?.clearFilter()) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    return;
+                }
             }
             if (isKeyboardEditTarget(event.target)) return;
             const searchShortcut = (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey)
                 || (event.key.toLowerCase() === 'k'
                     && (event.ctrlKey || event.metaKey)
                     && !event.altKey);
-            if (searchShortcut) {
+            if (searchShortcut && this.sidebar && !this.stripProfile) {
                 // UI-11: never behind the modal or a popover (focusing search
                 // would un-collapse the sidebar under it), never on a repeat.
                 if (shortcutBlocked(event)) return;
@@ -1854,10 +1870,6 @@ export class App {
                 return;
             }
             const renderer = this.renderer;
-            if (event.code === 'KeyG' && renderer?._worldModeActive && renderer.inspectionGlass?.enabled
-                && !event.ctrlKey && !event.metaKey && !event.altKey && !shortcutBlocked(event)) {
-                this._prepareArchiveLoom();
-            }
             if (event.key === 'Escape' && (renderer?.postcardStudio?.isOpen() || renderer?.focusedSquadIds || renderer?._readLocked)) {
                 renderer._handleWorldKeyboardCommand(event);
                 if (event.defaultPrevented) event.stopImmediatePropagation();
@@ -1867,7 +1879,7 @@ export class App {
     }
 
     _bindDeferredActivityPanel() {
-        if (this._deferredActivityBound) return;
+        if (this.stripProfile || this._deferredActivityBound) return;
         this._deferredActivityBound = true;
         this._deferredSelectionIntent = null;
         this._onDeferredInteractionClick = (event) => {
@@ -1956,9 +1968,10 @@ export class App {
             if (!target || this._stylesheetLoaded('modal')) return;
             event.preventDefault();
             event.stopImmediatePropagation();
+            const request = this.modal.beginRequest();
             target.setAttribute('aria-busy', 'true');
             void this._ensureStylesheet('modal').then(() => {
-                if (!this._destroyed && target.isConnected) target.click();
+                if (!this._destroyed && target.isConnected && this.modal.isRequestCurrent(request)) target.click();
             }).catch((error) => {
                 console.warn('[App] Modal stylesheet failed to load:', error.message);
             }).finally(() => target.removeAttribute('aria-busy'));
@@ -1967,23 +1980,19 @@ export class App {
         document.addEventListener('keydown', this._onDeferredModalIntent, true);
     }
 
-    _getLoomMiniatureResolver(createLoomMiniatureResolver) {
-        if (!this._loomMiniatureResolver) {
-            this._loomMiniatureResolver = createLoomMiniatureResolver({
-                getAssets: () => this.assets || this.renderer?.assets || null,
-                getCompositor: () => this.renderer?.compositor || Compositor.shared(),
-                getWorld: () => this.world,
-                onAssetLoaded: () => {
-                    if (!this._destroyed && this.chronicleLog) {
-                        this._scheduleArchiveLoomRefresh();
-                    }
-                },
-            });
-        }
-        return this._loomMiniatureResolver;
+    _getLoomMiniatureResolver(createLoomMiniatureResolver, live = true) {
+        if (live && this._loomMiniatureResolver) return this._loomMiniatureResolver;
+        const resolve = createLoomMiniatureResolver({
+            getAssets: () => this.assets || this.renderer?.assets || null,
+            getCompositor: () => this.renderer?.compositor || Compositor.shared(),
+            getWorld: () => live ? this.world : null,
+        });
+        if (live) this._loomMiniatureResolver = resolve;
+        return resolve;
     }
 
     async _openChroniclePanel() {
+        const request = this.modal?.beginRequest();
         if (!this._chroniclePanelLoadPromise) {
             this._chroniclePanelLoadPromise = Promise.all([
                 this._ensureStylesheet('modal'),
@@ -2010,6 +2019,7 @@ export class App {
             });
         }
         const panel = await this._chroniclePanelLoadPromise;
+        if (this._destroyed || (this.modal && !this.modal.isRequestCurrent(request))) return;
         return panel?.open?.();
     }
 
@@ -2025,16 +2035,20 @@ export class App {
             import('./character-mode/ChronicleMiniatures.js'),
         ]);
         if (this._destroyed || !this.modeManager) return;
-        data.resolveMiniature ||= this._getLoomMiniatureResolver(createLoomMiniatureResolver);
+        // The panel's live resolver can fill missing identity fields from a
+        // present-day agent with the same ID. Past exports use recorded data.
+        if (!data.resolveMiniature || (!isToday && data.resolveMiniature === this._loomMiniatureResolver)) {
+            data.resolveMiniature = this._getLoomMiniatureResolver(createLoomMiniatureResolver, isToday);
+        }
         const customDiorama = inputData?.dioramaImage || null;
         let diorama = null;
         let cast;
-        if (customDiorama) {
+        if (customDiorama || !isToday) {
             cast = buildTapestryCast({
                 dateKey: data?.dateKey,
                 events: data?.events,
                 summary: data?.summary,
-                agentSprites: this.renderer?.agentSprites,
+                ...(isToday ? { agentSprites: this.renderer?.agentSprites } : {}),
             });
         } else {
             const fromDashboard = this.modeManager.getCurrentMode() === 'dashboard';
@@ -2107,21 +2121,26 @@ export class App {
         }
         const day = this.retoldDay;
         if (!day) return;
-        const [{ RetoldScrubber }, { RETOLD_SCRUBBER_RESERVED_NAME }] = await Promise.all([
-            import('./shared/RetoldScrubber.js'), import('./character-mode/CouncilRibbon.js'), this._ensureStylesheet('modal'),
+        const [{ RetoldScrubber }, { RETOLD_SCRUBBER_RESERVED_NAME }, { HarborTraffic }] = await Promise.all([
+            import('./shared/RetoldScrubber.js'), import('./character-mode/CouncilRibbon.js'),
+            import('./character-mode/HarborTraffic.js'), this._ensureStylesheet('modal'),
         ]);
         if (this.renderer !== renderer || this._destroyed) return;
         const replay = this.agentSimulator;
         const clock = replay.replayClock;
+        const worldFocus = node => node === document.body || node === renderer.canvas
+            || node === renderer.retoldScrubber?._handleEl;
         renderer.retoldScrubber = new RetoldScrubber({
             container: frame, dateKey: day.dateKey, lower: day.lower, upper: day.upper,
             chapters: day.chapters, pins: day.pins, theatreMode: renderer.theatreMode,
-            isShortcutBlocked: event => shortcutBlocked(event) || !renderer._worldModeActive
-                || (document.activeElement !== document.body && document.activeElement !== renderer.canvas),
+            isShortcutBlocked: event => event.defaultPrevented || shortcutBlocked(event)
+                || !renderer._worldModeActive || this.modal?.isOpen()
+                || !worldFocus(document.activeElement) || !worldFocus(event.target || document.activeElement),
             onSeek: ({ progress }) => {
                 const elapsed = progress * clock.duration;
                 if (elapsed < clock.elapsed) {
                     replay.stop();
+                    this._resetRetoldHarbor(renderer, HarborTraffic);
                     replay.start();
                 }
                 replay.advanceReplay(elapsed - clock.elapsed, false);
@@ -2129,6 +2148,31 @@ export class App {
             },
             onReserveRect: rect => publishReservedBox(RETOLD_SCRUBBER_RESERVED_NAME, rect),
         });
+    }
+
+    // Recorded git batches are incremental. A rewind must forget even the
+    // departure tombstones and replay floors before the first batch replays.
+    _resetRetoldHarbor(renderer, HarborTraffic) {
+        const previous = renderer.harborTraffic;
+        if (!previous) return;
+        // The simulator resets the current Harbor in its rewind callback.
+        // Only a renderer without in-place reset needs a replacement here.
+        if (typeof previous.reset !== 'function') {
+            previous.dispose();
+            const harbor = new HarborTraffic({ sprites: renderer.sprites });
+            renderer.harborTraffic = harbor;
+            harbor.setMotionScale(previous.motionScale);
+            harbor.setTheatreMode(renderer.theatreMode);
+            harbor.setWaterMask(renderer.waterTiles, renderer.bridgeTiles);
+            harbor.setMetaStore(renderer.chronicleStore);
+            harbor.setActiveBannerProbe(() => renderer.chronicleMonuments?._activeBanners || null);
+            if (renderer.chronicleMonuments) renderer.chronicleMonuments.harbor = harbor;
+        }
+        renderer._harborPendingSignature = '';
+        renderer._harborFailedPushState = null;
+        renderer.villageDirector?.setHarborState?.(null);
+        renderer.buildingRenderer?.setHarborStatus?.({ failedPushActive: false, activeWorkingCount: 0 });
+        eventBus.emit('harbor:updated', []);
     }
 
     async _loadRenderer(rendererModule = null) {
@@ -2202,12 +2246,6 @@ export class App {
             const previous = this.renderer;
             this.renderer = candidate;
             candidate.setVisualBeat?.(this.topBar?.audio?.getVisualBeat?.() ?? null);
-            if (this._archiveLoomPanelState?.canvas) {
-                candidate.buildingRenderer?.setArchiveLoomPanel?.(this._archiveLoomPanelState.canvas);
-            }
-            if (this._archiveLoomRequested) {
-                this._trackChronicleTask(this.refreshArchiveLoomPanel().catch(() => {}));
-            }
             previous?.hide?.();
             await this._mountWorldTools(candidate);
             if (this._destroyed || this.renderer !== candidate) return;
@@ -2472,135 +2510,6 @@ export class App {
         }));
         // `chronicle:aurora` is the audio cue's (BgmDirector, SignalDirector):
         // the sky never answers to the Chronicle or any agent event (V3).
-
-        // W6-B (Spec 04 §5.2/§5.4/§5.5) — keep the Archive rear-wall Loom panel
-        // woven from live Chronicle records, and close today's last panel cleanly
-        // when Evensong sounds at 21:00.
-        this._eventUnsubscribers.push(eventBus.on(BUILDING_EVENTS.SELECTED, (building) => {
-            if (building?.type === 'archive') this._prepareArchiveLoom();
-        }));
-        this._eventUnsubscribers.push(eventBus.on('world:glass-armed', (armed) => {
-            if (armed) this._prepareArchiveLoom();
-        }));
-        this._eventUnsubscribers.push(eventBus.on('chronicle:recorded', (record) => {
-            if (this._destroyed) return;
-            const recordDate = typeof record?.localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(record.localDate)
-                ? record.localDate
-                : chronicleDateKey(Number(record?.ts) || Date.now());
-            if (this._archiveLoomClosedDate && this._archiveLoomClosedDate !== recordDate) {
-                this._archiveLoomClosedDate = null;
-            }
-            this._scheduleArchiveLoomRefresh();
-        }));
-
-        this._eventUnsubscribers.push(eventBus.on('audio:evensong', (payload = {}) => {
-            if (this._destroyed || payload?.active !== true) return;
-            const ts = Number.isFinite(Number(payload?.ts)) ? Number(payload.ts) : Date.now();
-            const rawDateKey = payload?.day || payload?.dateKey;
-            const targetDateKey = typeof rawDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDateKey.trim())
-                ? rawDateKey.trim()
-                : chronicleDateKey(ts);
-            this._archiveLoomClosedDate = targetDateKey;
-            if (!this._archiveLoomRequested) return;
-            const targetHour = Number.isInteger(payload?.hour) ? payload.hour : null;
-            if (this._archiveLoomRefreshTimer !== null) {
-                clearTimeout(this._archiveLoomRefreshTimer);
-                this._archiveLoomRefreshTimer = null;
-            }
-            this._trackChronicleTask(
-                Promise.allSettled([
-                    this.chronicleLog?.flush?.(),
-                    this.chronicleLog?.recordCoverageQuarter?.(ts),
-                    (() => {
-                        const code = this._currentChronicleSkyCode();
-                        return code ? this.chronicleLog?.recordSkyHour?.(code, ts) : null;
-                    })(),
-                ])
-                    .then(() => this.refreshArchiveLoomPanel({
-                        closed: true,
-                        dateKey: targetDateKey,
-                        hour: targetHour,
-                        endTs: ts,
-                    }))
-                    .catch(() => {}),
-            );
-        }));
-    }
-
-    _prepareArchiveLoom() {
-        if (this._destroyed || !this.chronicleLog) return;
-        this._archiveLoomRequested = true;
-        if (!this._archiveLoomPanelState) this._scheduleArchiveLoomRefresh(0);
-    }
-
-    _scheduleArchiveLoomRefresh(delayMs = 250) {
-        if (this._destroyed || !this.chronicleLog || !this._archiveLoomRequested) return;
-        if (this._archiveLoomRefreshTimer !== null) return;
-        this._archiveLoomRefreshTimer = setTimeout(() => {
-            this._archiveLoomRefreshTimer = null;
-            if (this._destroyed) return;
-            this._trackChronicleTask(this.refreshArchiveLoomPanel().catch(() => {}));
-        }, delayMs);
-        this._archiveLoomRefreshTimer?.unref?.();
-    }
-
-    async refreshArchiveLoomPanel({
-        closed = null,
-        dateKey = null,
-        hour = null,
-        endTs = null,
-        documentRef = globalThis.document,
-    } = {}) {
-        if (this._destroyed || !this.chronicleLog) return null;
-        this._archiveLoomRequested = true;
-        const todayKey = chronicleDateKey();
-        const targetDateKey = typeof dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
-            ? dateKey
-            : todayKey;
-        const isClosed = closed !== null ? Boolean(closed) : (this._archiveLoomClosedDate === targetDateKey);
-        const seq = ++this._archiveLoomSeq;
-
-        await this.chronicleLog.flush?.().catch(() => {});
-        const [events, coverage, sky, { buildArchiveLoomPanelCanvas, createLoomMiniatureResolver }] = await Promise.all([
-            typeof this.chronicleLog.readDay === 'function'
-                ? this.chronicleLog.readDay(targetDateKey).catch(() => [])
-                : Promise.resolve([]),
-            typeof this.chronicleLog.readDayCoverage === 'function'
-                ? this.chronicleLog.readDayCoverage(targetDateKey).catch(() => null)
-                : this.chronicleStore?.getDayCoverage?.(targetDateKey).catch(() => null) ?? Promise.resolve(null),
-            typeof this.chronicleLog.readDaySky === 'function'
-                ? this.chronicleLog.readDaySky(targetDateKey).catch(() => null)
-                : this.chronicleStore?.getDaySky?.(targetDateKey).catch(() => null) ?? Promise.resolve(null),
-            import('./character-mode/ChronicleMiniatures.js'),
-        ]);
-        if (this._destroyed || seq !== this._archiveLoomSeq) return null;
-
-        const effectiveEndTs = endTs !== null && Number.isFinite(Number(endTs))
-            ? Number(endTs)
-            : (targetDateKey === todayKey ? Date.now() : null);
-        const built = buildArchiveLoomPanelCanvas({
-            events,
-            coverage,
-            sky,
-            dateKey: targetDateKey,
-            hour,
-            closed: isClosed,
-            endTs: effectiveEndTs,
-            resolveMiniature: this._getLoomMiniatureResolver(createLoomMiniatureResolver),
-            documentRef,
-        });
-        const panelSurface = built.canvas || built.rgba || null;
-        const firstSurface = panelSurface && !this._archiveLoomPanelState?.canvas;
-        this._archiveLoomPanelState = {
-            dateKey: targetDateKey,
-            hour: built.hour,
-            closed: built.closed,
-            canvas: panelSurface,
-            dayModel: built.dayModel,
-        };
-        this.renderer?.buildingRenderer?.setArchiveLoomPanel?.(panelSurface);
-        if (firstSurface) this.renderer?._invalidateIdleFrame?.();
-        return this._archiveLoomPanelState;
     }
 
     _trackChronicleTask(task) {
@@ -2869,14 +2778,8 @@ export class App {
             () => {
                 if (typeof window?.clearInterval === 'function') window.clearInterval(this._chroniclePruneInterval);
             },
-            () => clearTimeout(this._archiveLoomRefreshTimer),
         );
         this._chroniclePruneInterval = null;
-        this._archiveLoomRequested = false;
-        this._archiveLoomRefreshTimer = null;
-        this._archiveLoomSeq++;
-        this._archiveLoomClosedDate = null;
-        this._archiveLoomPanelState = null;
         dispose(
             () => this._loomMiniatureResolver?.clearCache?.(),
             () => { if (this._resizeHandle) cancelAnimationFrame(this._resizeHandle); },

@@ -142,6 +142,9 @@ test('the Harbor list says it is checking until the World has published a first 
     let sidebar;
     installFolioGlobals(t, { document: doc, Node: MiniElement, window: { localStorage: { getItem: () => null, setItem() {} } } }, () => sidebar?.destroy());
     sidebar = new Sidebar({ agents: new Map() });
+    assert.equal(nodes.agentCount.textContent, '–');
+    eventBus.emit('village:state', { phase: 'ready-empty', agentCount: 0 });
+    assert.equal(nodes.agentCount.textContent, '0');
     const shown = () => [nodes.harborCount.textContent, nodes.harborList.textContent];
     assert.deepEqual(shown(), ['–', 'Checking for commits…']);
     const html = await read('claudeville/index.html');
@@ -416,4 +419,59 @@ test('ActivityPanel keeps live Team Messages visible on loading/failure/empty tr
     assert.equal(panel._hasMessageEdges, false);
     assert.equal(msgSection.style.display, 'none');
     assert.equal(edgesSection.style.display, 'none');
+});
+
+test('Harbor ages tick without events, keep button focus through reorder and follow the latest branch', t => {
+    const doc = installDom(t);
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });
+    const sidebar = Object.assign(Object.create(Sidebar.prototype), {
+        harborListEl: new MiniElement(), harborCountEl: new MiniElement(), _harborRows: new Map(),
+        _isRenderHidden: () => false,
+    });
+    t.after(() => sidebar._clearHarborRows());
+    const first = { project: '/w/first', branch: 'main', pendingCommits: 1, oldestCommitTime: 41_000 };
+    const other = { project: '/w/other', branch: 'dev', pendingCommits: 1, oldestCommitTime: 42_000 };
+    sidebar.harborRepos = [first, other];
+    sidebar.renderHarbor();
+    const button = sidebar.harborListEl.querySelector('button');
+    button.focus();
+    assert.match(button.textContent, /oldest just now/);
+    t.mock.timers.tick(1_000);
+    assert.match(button.textContent, /oldest 1m ago/);
+    sidebar.harborRepos = [first, { ...other, failedPushes: 1, latestFailureAt: 90_000 }];
+    sidebar.renderHarbor();
+    assert.equal(sidebar.harborListEl.children[1].firstChild, button);
+    assert.equal(doc.activeElement, button);
+    t.mock.timers.tick(1_000);
+    assert.match(sidebar.harborListEl.textContent, /push failed 12s/);
+    sidebar.harborRepos = [{ ...first, branch: 'new', pendingCommits: 3 }];
+    sidebar.renderHarbor();
+    const focus = t.mock.fn();
+    t.after(eventBus.on('harbor:focus-fleet', focus));
+    button.click();
+    assert.deepEqual(focus.mock.calls[0].arguments[0], { project: first.project, branch: 'new' });
+    assert.equal(sidebar._harborRows.size, 1);
+});
+
+test('desktop bitmap labels, framed artwork, clock and reduced motion respect the pixel grid', async () => {
+    const [html, top, sidebar, modal, dashboard, layout, character] = await Promise.all([
+        read('claudeville/index.html'), ...['topbar', 'sidebar', 'modal', 'dashboard', 'layout', 'character']
+            .map(name => read('claudeville/css/' + name + '.css')),
+    ]);
+    for (const css of [sidebar, modal, dashboard, layout, character]) {
+        assert.doesNotMatch(css, /letter-spacing:\s*\d*\.\d/);
+    }
+    assert.match(sidebar, /sidebar-content-in var\(--cv-step-in\)/);
+    assert.match(sidebar, /\.sidebar__agent--nested:not\(\.sidebar__agent--selected\)/);
+    assert.doesNotMatch(rule(modal, '.chronicle__illuminator'), /background:/);
+    assert.match(rule(top, ':root:not([data-cv-profile]) .topbar__clock'), /grid-area: 1 \/ 2/);
+    assert.match(html, /world-empty__crest cv-frame cv-frame--walnut[^>]*>\s*<img src="assets\/ui\/empty-village.png"[^>]*width="160" height="96"/);
+    assert.ok(html.indexOf('claudeville.motion.reduce') < html.indexOf('<body'));
+    assert.match(html, /classList.contains\('cv-reduced-motion-override'\)/);
+    assert.match(top, /\.cv-reduced-motion-override \.cv-reconnect-sweep .topbar::after \{[^}]*animation: none/);
+    const js = await read('claudeville/src/presentation/shared/TopBar.js');
+    for (const size of ['width', 'height']) {
+        assert.ok(js.includes("emblem.setAttribute('" + size + "', '32')"));
+        assert.ok(rule(top, '.topbar__sound-emblem').includes(size + ': 32px'));
+    }
 });

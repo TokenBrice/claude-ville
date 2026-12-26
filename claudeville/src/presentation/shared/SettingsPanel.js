@@ -24,6 +24,7 @@ import {
     writeStoredSoundMode,
 } from './SoundSettings.js';
 import {
+    browserStorage,
     SIGNAGE_LABELS, SIGNAGE_EVENT, normalizeSignageMode, writeSignageMode,
     SPEECH_DISPLAY_LABELS, SPEECH_DISPLAY_EVENT, normalizeSpeechDisplay, writeSpeechDisplay,
     HDR_HIGHLIGHT_LABELS,
@@ -102,8 +103,11 @@ const WEATHER_CHOICES = Object.freeze([
 ]);
 
 function surfaceReliefAvailability(status) {
+    if (status?.backend === 'webgl') {
+        return { disabled: false, detail: 'With Frontier enabled, WebGL2 applies relief to the ground only.' };
+    }
     if (status && status.backend !== 'webgpu') {
-        return { disabled: true, detail: 'Needs the WebGPU renderer. Surface relief stays off on WebGL2 and Canvas.' };
+        return { disabled: true, detail: 'Surface relief needs WebGL2 or WebGPU. It stays off on Canvas.' };
     }
     if (status && status.surfaceDepthSupported === false) {
         return { disabled: true, detail: 'Needs WebGPU Frontier surface depth (disabled on mobile, ?frontier=0, or reduced quality).' };
@@ -150,7 +154,7 @@ function presetOf(settings) {
     return SOUND_PRESETS.includes(settings?.soundPreset) ? settings.soundPreset : 'off';
 }
 
-export function readReducedMotionOverride(storage = globalThis.window?.localStorage) {
+export function readReducedMotionOverride(storage = browserStorage()) {
     return storageGet(storage, REDUCED_MOTION_OVERRIDE_KEY) === '1';
 }
 
@@ -167,7 +171,7 @@ export function installReducedMotionOverride(root = globalThis.window) {
     if (motionOverrideController || !root?.matchMedia) return motionOverrideController;
     const nativeMatchMedia = root.matchMedia.bind(root);
     let reducedMotionRecord = null;
-    let forced = readReducedMotionOverride(root.localStorage);
+    let forced = readReducedMotionOverride(browserStorage(root));
 
     const applyClass = () => {
         root.document?.documentElement?.classList.toggle('cv-reduced-motion-override', forced);
@@ -253,7 +257,7 @@ export function installReducedMotionOverride(root = globalThis.window) {
         get reduced() { return forced; },
         set(reduced) {
             forced = Boolean(reduced);
-            storageSet(root.localStorage, REDUCED_MOTION_OVERRIDE_KEY, forced ? '1' : '0');
+            storageSet(browserStorage(root), REDUCED_MOTION_OVERRIDE_KEY, forced ? '1' : '0');
             applyClass();
             if (reducedMotionRecord) notify(reducedMotionRecord);
             return forced;
@@ -264,11 +268,13 @@ export function installReducedMotionOverride(root = globalThis.window) {
 }
 
 function oneDecimal(value) {
+    if (value == null || value === '') return null;
     const number = Number(value);
     return Number.isFinite(number) ? number.toFixed(1) : null;
 }
 
 function ageText(ageMs) {
+    if (ageMs == null) return '–';
     const value = Number(ageMs);
     if (!Number.isFinite(value) || value < 0) return 'not received';
     if (value < 10_000) return `${(value / 1000).toFixed(1)} s`;
@@ -276,9 +282,10 @@ function ageText(ageMs) {
 }
 
 function providerState(provider) {
-    const sessions = Math.max(0, Number(provider?.sessions) || 0);
+    const sessions = provider?.sessions;
     if (provider?.health === 'unavailable') return 'not installed';
     if (provider?.health === 'degraded') return 'degraded';
+    if (sessions == null && provider?.health !== 'empty') return '–';
     if (provider?.health === 'empty' || sessions === 0) return 'empty';
     return `ready · ${sessions} ${sessions === 1 ? 'session' : 'sessions'}`;
 }
@@ -314,7 +321,7 @@ export class SettingsPanel {
         unknownModelSeenToday,
         alertsAvailable = true,
         fetchImpl = (...args) => globalThis.fetch(...args),
-        storage = globalThis.window?.localStorage,
+        storage = browserStorage(),
     } = {}) {
         this.readSettings = readSettings;
         // Sound: TopBar routes each change to the sound controller, which
@@ -931,7 +938,7 @@ export class SettingsPanel {
                     id: String(provider?.id || provider?.name || 'unknown'),
                     name: String(provider?.name || provider?.id || 'Unknown'),
                     health: String(provider?.health || 'unavailable'),
-                    sessions: Math.max(0, Number(provider?.sessions) || 0),
+                    sessions: provider?.sessions == null ? null : Math.max(0, Number(provider.sessions) || 0),
                 }))
                 .sort((a, b) => a.name.localeCompare(b.name));
             this._providerLoadState = 'loaded';
@@ -1061,10 +1068,10 @@ export class SettingsPanel {
             ? `${Math.round(fps)} FPS`
             : 'render loop idle';
         if (this.healthFrames) {
-            this.healthFrames.textContent = `${fpsText} · frame p50 ${p50 ?? 'collecting'} ms · p95 ${p95 ?? 'collecting'} ms`;
+            this.healthFrames.textContent = `${fpsText} · frame p50 ${p50 ?? '–'} ms · p95 ${p95 ?? '–'} ms`;
         }
         const loopDelay = oneDecimal(frameHealth?.p95HostGapMs ?? frameHealth?.emaHostGapMs);
-        if (this.healthLoop) this.healthLoop.textContent = `${loopDelay ?? 'collecting'} ms`;
+        if (this.healthLoop) this.healthLoop.textContent = `${loopDelay ?? '–'} ms`;
 
         const chronicleStatus = String(this.getChronicleStatus?.() || 'unknown');
         if (this.chronicleNotice) {

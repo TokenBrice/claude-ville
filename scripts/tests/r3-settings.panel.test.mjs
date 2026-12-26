@@ -231,7 +231,11 @@ test('opening settings first dismisses both topbar popovers', () => {
     topbar._destroyed = false;
     topbar._hideSoundPanel = () => calls.push('sound');
     topbar._hideSpendPanel = () => calls.push('spend');
-    topbar._buildSettingsContent = () => ({ node: true });
+    const panel = { destroy() { calls.push('destroy'); } };
+    topbar._buildSettingsContent = () => {
+        topbar._settingsPanel = panel;
+        return { node: true };
+    };
     topbar.modal = {
         openContent(title, content, options) {
             calls.push(['modal', title, content, options]);
@@ -246,8 +250,11 @@ test('opening settings first dismisses both topbar popovers', () => {
         'modal',
         'Settings',
         { node: true },
-        { wide: true, owner: 'topbar-settings' },
+        { wide: true, owner: 'topbar-settings', onClose: calls[2][3].onClose },
     ]);
+    calls[2][3].onClose();
+    assert.equal(calls.at(-1), 'destroy');
+    assert.equal(topbar._settingsPanel, null);
 });
 
 test('Spend Map closes settings and the SOUND popover before it becomes visible', () => {
@@ -274,4 +281,25 @@ test('Spend Map closes settings and the SOUND popover before it becomes visible'
     } finally {
         globalThis.window = previousWindow;
     }
+});
+
+test('a throwing storage getter falls back before any setting helper reads or writes', async t => {
+    const previous = globalThis.window;
+    globalThis.window = { get localStorage() { throw new Error('blocked'); }, matchMedia: () => ({ matches: false }) };
+    t.after(() => { globalThis.window = previous; });
+    const display = await import('../../claudeville/src/presentation/shared/DisplaySettings.js');
+    const { SettingsPanel, installReducedMotionOverride: install } = await import('../../claudeville/src/presentation/shared/SettingsPanel.js?blocked');
+    assert.equal(readPersistedSettings().soundPreset, 'off');
+    assert.equal(resetPersistedSettings().sidebarCollapsed, false);
+    const panel = new SettingsPanel();
+    assert.equal(panel._storage, null);
+    assert.equal(install().set(true), true);
+    assert.equal(display.readSurfaceRelief(), 'subtle');
+    assert.equal(display.writeSurfaceRelief('rich'), 'rich');
+    assert.equal(display.readHdrHighlights(), 'subtle');
+    assert.equal(display.writeHdrHighlights('full'), 'full');
+    assert.equal(display.readSignageMode(), 'compact');
+    assert.equal(display.writeSignageMode('motifs'), 'motifs');
+    assert.equal(display.readSpeechDisplay(), 'auto');
+    assert.equal(display.writeSpeechDisplay('both'), 'both');
 });

@@ -1067,7 +1067,7 @@
     background: var(--bg-2);
     color: var(--ink-2);
     font: var(--fs-label)/var(--lh-label) var(--font-display);
-    letter-spacing: 0.5px;
+    letter-spacing: 1px;
     white-space: nowrap;
     cursor: pointer;
 }
@@ -1502,7 +1502,7 @@
     grid-column: 1 / -1;
     color: var(--ink-3);
     font: var(--fs-label)/var(--lh-label) var(--font-display);
-    letter-spacing: 0.6px;
+    letter-spacing: 1px;
 }
 
 .dashboard-quota {
@@ -1538,7 +1538,7 @@
 .dashboard-quota__provider,
 .dashboard-quota__window,
 .dashboard-quota__word,
-.dashboard-quota__err-badge { font: var(--fs-label)/var(--lh-label) var(--font-display); letter-spacing: 0.5px; }
+.dashboard-quota__err-badge { font: var(--fs-label)/var(--lh-label) var(--font-display); letter-spacing: 1px; }
 .dashboard-quota__provider { flex: none; }
 .dashboard-quota__window {
     flex: 0 1 auto;

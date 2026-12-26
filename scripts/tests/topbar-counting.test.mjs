@@ -149,3 +149,8 @@ test('the simulator never reads as a lost link', () => {
     ]);
     assert.equal(linkDown(state, 60_000), false);
 });
+
+test('custom TopBar drop panels own global shortcuts without native popover support', () => {
+    const doc = { querySelector: selector => selector === '[data-popover-open="true"]' ? {} : null };
+    for (const key of ['a', 'm', '/', 'k']) assert.equal(shortcutBlocked({ key }, { doc }), true);
+});

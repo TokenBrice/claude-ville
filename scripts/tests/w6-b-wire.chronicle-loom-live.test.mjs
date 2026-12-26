@@ -4,7 +4,7 @@
 //   1. `coverage:<dateKey>` & `sky:<dateKey>` persistence in ChronicleStore `meta` (DB_VERSION = 7)
 //   2. ChroniclePanel horizontal Bayeux Loom frieze strip + zero-PII Scroll PNG export under `withPostcardFrame`
 //   3. ChronicleTapestry live 1152x216 Loom band (y = 1124..1340, 12x2 panels, 0 fillText, zero historical leak)
-//   4. Single-panel selection and closing hem
+//   4. Single-panel selection, closing hem, and App cutaway isolation
 //   5. Performance budget: full-day weave & render <= 50 ms/day
 
 import test from 'node:test';
@@ -692,6 +692,31 @@ test('W6-B-Wire (4): single panels show the last active hour and a deterministic
     const closed = renderLoomPanel(day, { closed: true });
     assert.notDeepEqual(closed.data, open.data);
     assert.deepEqual(closed.data, renderLoomPanel(panel, { closed: true }).data);
+});
+
+test('Archive selection, glass and Evensong no longer start cutaway work in App', async (t) => {
+    createFakeDom(t);
+    setGlobal(t, 'window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const app = new App();
+    app.chronicleLog = {
+        readDay: t.mock.fn(async () => []),
+        recordCoverageQuarter: t.mock.fn(async () => null),
+    };
+    app._bindChronicleSignals();
+    try {
+        const day = chronicleDateKey();
+        eventBus.emit(BUILDING_EVENTS.SELECTED, { type: 'archive' });
+        eventBus.emit('world:glass-armed', true);
+        eventBus.emit('audio:evensong', { active: true, day });
+        await Promise.all([...app._chronicleTasks]);
+        assert.equal(app.refreshArchiveLoomPanel, undefined);
+        assert.equal(app.chronicleLog.readDay.mock.callCount(), 0);
+        assert.equal(app.chronicleLog.recordCoverageQuarter.mock.callCount(), 0);
+        assert.equal(app._loomMiniatureResolver, null);
+    } finally {
+        await app.destroy();
+    }
 });
 
 test('destroying App during Tapestry imports aborts the export and tolerates missing DOM cleanup methods', async (t) => {

@@ -8,7 +8,7 @@ import { AgentSearchIndex } from './SearchIndex.js';
 import { sessionDetailsService } from './SessionDetailsService.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { publishReservedRect } from './ReservedRects.js';
-import { bucketAgents, bucketForAgent, waitAnchor } from '../../domain/services/SignalLedger.js';
+import { bucketAgents, bucketForAgent, isActionableStatus, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { linkDown, VillagePhase } from '../../application/VillageState.js';
 import {
     formatElapsed,
@@ -102,7 +102,7 @@ export function sidebarListRowKey(agent, extras = {}) {
         agent.parentSessionId,
         agent.rootSessionId,
         agent.departedAt,
-        extras.ageText,
+        agent.statusSince,
         extras.parentLabel,
     ].join('|');
 }
@@ -140,7 +140,7 @@ export function crewLeadsById(agents) {
 
 // A crew member the fold must never hide: it needs the operator.
 function needsAttention(agent) {
-    return !hasDeparted(agent) && (agent?.status === 'waiting_on_user' || agent?.status === 'errored');
+    return !hasDeparted(agent) && isActionableStatus(agent?.status);
 }
 
 // FK-4 — how a lead's crew reads: rows as the operator sees them (each direct
@@ -267,6 +267,7 @@ export class Sidebar {
         this._railIncidentSignature = '';
         // Null until the World has published its first Harbor state.
         this.harborRepos = null;
+        this._harborRows = new Map();
         this._harborSignature = '';
         this._renderSignature = '';
         this._filter = '';
@@ -293,13 +294,12 @@ export class Sidebar {
         this._emptyLegendEl = null;
         this._emptyNoMatchEl = null;
         this._renderWhileHidden = false;
-        this._indexDirty = false;
         this._dashboardActive = false;
         // The /m/ profile turns the sidebar into an overlay drawer: it boots
         // closed whatever the desktop fold says, and never writes that fold back.
         this._mobileDrawer = isMobileProfile();
         this.isCollapsed = this._mobileDrawer || safeStorageGet(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
-        this._indexDirty = this.isCollapsed && (this.world?.agents?.size ?? 0) > 0;
+        this._indexDirty = true;
         if (!this.isCollapsed && (this.world?.agents?.size ?? 0) > 0) {
             this._syncIncidentsFromAgents(this.world.agents.values());
         }
@@ -331,8 +331,9 @@ export class Sidebar {
                 repo => repo.branch || '',
                 repo => Number(repo.pendingCommits ?? repo.count) || 0,
                 repo => Number(repo.failedPushes) || 0,
-                repo => Math.floor((Number(repo.latestEventTime) || 0) / 1000),
-                repo => Math.floor((Number(repo.oldestCommitTime) || 0) / 60_000),
+                'latestEventTime', 'oldestCommitTime', 'latestFailureAt', 'failureStatus', 'failureReason',
+                repo => repo.worktree?.name,
+                repo => repo.worktree?.isMain,
                 repo => repo.profile?.accent || '',
             ]);
             if (signature === this._harborSignature) return;
@@ -355,10 +356,18 @@ export class Sidebar {
             if (this.isCollapsed && this._dashboardActive && this._filter) this.render();
         };
         this._villagePhase = null;
+        this._countsPending = !world.agents.size;
         this._onVillageState = (state) => {
             const phase = state?.phase === VillagePhase.DEGRADED && linkDown(state)
                 ? SERVER_UNREACHABLE
                 : (state?.phase || null);
+            const pending = phase === VillagePhase.STARTING || phase === VillagePhase.SYNCING
+                || (state?.phase === VillagePhase.DEGRADED && !state.agentCount)
+                || (phase === VillagePhase.FAILED && !state.link?.lastSnapshotAt);
+            if (pending !== this._countsPending) {
+                this._countsPending = pending;
+                this._setText(this.countEl, pending ? '–' : this.world.agents.size);
+            }
             if (phase === this._villagePhase) return;
             this._villagePhase = phase;
             if (this._emptyLegendEl) this._paintEmptyLegend(this._emptyLegendEl);
@@ -432,7 +441,7 @@ export class Sidebar {
             const count = this.world.agents.size;
             if (count !== this._collapsedCount) {
                 this._collapsedCount = count;
-                this._setText(this.countEl, count);
+                this._setText(this.countEl, this._countsPending ? '–' : count);
             }
             this._renderRailIncident();
             // Only a visible Dashboard with a live search needs index deltas.
@@ -505,6 +514,10 @@ export class Sidebar {
         this._pendingAgentChanges = new Map();
         this._reactiveRenderPending = false;
 
+        if (!this._filter || this._indexDirty) {
+            this._indexDirty = true;
+            return shouldRender;
+        }
         for (const [id, change] of changes) {
             if (change.type === 'remove') this.searchIndex.remove(id);
             else this._indexAgent(change.agent);
@@ -580,22 +593,23 @@ export class Sidebar {
 
     _handleFilterInput(event) {
         if (this._destroyed) return;
+        const wasFiltered = Boolean(this._filter);
         this._filter = String(event.target.value || '').trim().toLowerCase();
         this._renderFilterChange();
+        if (!wasFiltered && this._filter) this._scheduleSelectedDetailIndex(this.selection.selectedId);
     }
 
     _renderFilterChange() {
         this._renderSignature = '';
+        if (!this._filter) {
+            this.searchIndex.clear();
+            this._indexDirty = true;
+        }
         // Filter changes are operator input: apply queued index deltas and
         // render now instead of making the keystroke wait for the next frame.
         this._flushPendingReactiveChanges();
         if (this.isCollapsed) this._publishSharedFilter();
         else this.render();
-    }
-
-    _matchesFilter(agent) {
-        if (!this._filter) return true;
-        return Boolean(this.searchIndex.match(agent.id, this._filter));
     }
 
     _indexAgent(agent) {
@@ -610,7 +624,7 @@ export class Sidebar {
     _scheduleSelectedDetailIndex(agentId, attempt = 0) {
         if (this._detailIndexTimer) clearTimeout(this._detailIndexTimer);
         this._detailIndexTimer = null;
-        if (!agentId || this._destroyed || this.isCollapsed) return;
+        if (!agentId || this._destroyed || this.isCollapsed || !this._filter) return;
 
         const agent = this.world.agents.get(agentId);
         const cachedDetail = agent && sessionDetailsService.detailCacheState(agent)?.value;
@@ -809,11 +823,12 @@ export class Sidebar {
             if (this._flushPendingReactiveChanges()) this._publishSharedFilter();
             this._renderWhileHidden = true;
             this._collapsedCount = this.world.agents.size;
-            this._setText(this.countEl, this._collapsedCount);
+            this._setText(this.countEl, this._countsPending ? '–' : this._collapsedCount);
             for (const row of [...this._shelfRows.values(), ...(this._yourMoveShelf?.rows.values() || [])]) {
                 row.unsubscribe?.();
                 row.unsubscribe = null;
             }
+            this._clearHarborRows();
             for (const row of this._agentRows.values()) {
                 this._stopRowClock(row);
                 row._sidebarSignature = '';
@@ -1009,7 +1024,7 @@ export class Sidebar {
 
     render() {
         if (this._destroyed) return;
-        this._setText(this.countEl, this.world.agents.size);
+        this._setText(this.countEl, this._countsPending ? '–' : this.world.agents.size);
         if (this.isCollapsed) {
             this._renderWhileHidden = true;
             this._collapsedCount = this.world.agents.size;
@@ -1017,16 +1032,13 @@ export class Sidebar {
             if (this._dashboardActive && this._filter) this._publishSharedFilter();
             return;
         }
-        if (this._indexDirty) this._refreshDirtyIndex();
+        if (this._filter && this._indexDirty) this._refreshDirtyIndex();
         const agents = Array.from(this.world.agents.values());
         this._syncIncidentsFromAgents?.(agents);
         // The shelf runs before the suspended-render bail-out so the exception
         // list stays honest while row rendering is paused.
         this._renderAttentionShelf?.(agents);
-        for (const agent of agents) {
-            if (!this.searchIndex.has(agent.id)) this._indexAgent(agent);
-        }
-        const searchResults = this.searchIndex.search(this._filter, agents.map(agent => agent.id));
+        const searchResults = this._filter ? this.searchIndex.search(this._filter, this.world.agents.keys()) : [];
         this._publishSharedFilter(searchResults);
         if (this._isRenderHidden()) {
             this._renderWhileHidden = true;
@@ -1035,20 +1047,16 @@ export class Sidebar {
         this._renderWhileHidden = false;
         const matchesById = new Map(searchResults.map(match => [match.agentId, match]));
         this._reconcileWorkflowState(agents);
-        // Per-row extras (time in state, subagent parent link) feed
-        // both the render signature and the row builder; the formatted age
-        // string only changes when the displayed text would, so it stays cheap.
-        const now = Date.now();
+        // The shared clock owns elapsed text. Only changes to the start
+        // time itself belong in the list and row signatures.
         const rowExtras = new Map();
         for (const agent of agents) {
-            const ageText = formatStatusElapsed(agent, now);
             let parentLabel = '';
             if (agent.parentSessionId) {
                 const parent = this.world.agents.get(agent.parentSessionId);
                 parentLabel = parent && !hasDeparted(parent) ? parent.name : 'ended';
             }
             rowExtras.set(agent.id, {
-                ageText,
                 parentLabel,
                 searchContext: this._filter ? matchesById.get(agent.id)?.context || null : null,
             });
@@ -1104,9 +1112,9 @@ export class Sidebar {
         const visibleWorkflowKeys = new Set();
         const visibleCrewLeads = new Set();
         for (const [projectPath, groupAgents] of groups) {
-            const visible = groupAgents
-                .filter(agent => this._matchesFilter(agent))
-                .sort((a, b) => (matchesById.get(b.id)?.score || 0) - (matchesById.get(a.id)?.score || 0));
+            const visible = this._filter ? groupAgents
+                .filter(agent => matchesById.has(agent.id))
+                .sort((a, b) => matchesById.get(b.id).score - matchesById.get(a.id).score) : groupAgents;
             if (visible.length === 0) continue;
             visibleProjectPaths.add(projectPath);
 
@@ -1202,6 +1210,13 @@ export class Sidebar {
             place(this.listEl, [this._emptyNoMatchEl]);
         } else {
             place(this.listEl, nodes);
+        }
+        // The elapsed ticker prunes detached nodes. Mark hidden rows stopped
+        // now so _getAgentRow re-subscribes even after a long search.
+        if (this._filter) {
+            for (const [id, row] of this._agentRows) {
+                if (!matchesById.has(id)) this._stopRowClock(row);
+            }
         }
         this._applyWorkflowToggleState();
         this._syncSelection(null, this.selection.selectedId);
@@ -1549,6 +1564,8 @@ export class Sidebar {
         const signature = [
             agent.name,
             agent.status,
+            bucketForAgent(agent),
+            mcpJobLabel(agent),
             agent.waitReason,
             agent.pendingTool,
             agent.currentTool,
@@ -1561,7 +1578,7 @@ export class Sidebar {
             agent.parentSessionId,
             agent.departedAt,
             worktreeLabel(agent),
-            extras.ageText,
+            agent.statusSince,
             extras.parentLabel,
             extras.searchContext,
             Boolean(extras.nested),
@@ -1616,6 +1633,9 @@ export class Sidebar {
             match, info, dot, bust, select, parent,
             avatar: null, bustAgent: null, bustKey: '', bustObserved: false,
         };
+        const refreshTip = () => this._patchAgeTip(row, this.world.agents.get(agentId), Date.now());
+        select.addEventListener('pointerenter', refreshTip);
+        select.addEventListener('focus', refreshTip);
         this._startRowClock(row, agentId);
         return row;
     }
@@ -1629,9 +1649,10 @@ export class Sidebar {
 
     _startRowClock(row, agentId) {
         const { age, silent } = row._sidebarRefs;
-        row._elapsedUnsubscribe = subscribeElapsedText(age, () => {
+        row._elapsedUnsubscribe = subscribeElapsedText(age, now => {
             const current = this.world.agents.get(agentId);
-            return current ? shortStatusAge(current) : '';
+            if (row._sidebarRefs.select.matches?.(':hover, :focus')) this._patchAgeTip(row, current, now);
+            return current ? shortStatusAge(current, now) : '';
         });
         row._silentUnsubscribe = subscribeElapsedText(silent, (now) => {
             const signal = silentSignal(this.world.agents.get(agentId), now);
@@ -1639,6 +1660,13 @@ export class Sidebar {
             else delete silent.dataset.tier;
             return signal ? ` · ${signal.text}` : '';
         });
+    }
+
+    _patchAgeTip(row, agent, now) {
+        const refs = row._sidebarRefs;
+        const text = formatStatusElapsed(agent, now);
+        this._setAttribute(refs.age, 'data-tip', text);
+        this._setAttribute(refs.select, 'data-tip', [refs.tip, text].filter(Boolean).join(' · '));
     }
 
     _patchAgentRow(row, agent, profile, extras, parentAgent) {
@@ -1691,7 +1719,7 @@ export class Sidebar {
         const jobLabel = mcpJobLabel(agent);
         this._setNodeText(refs.modelText, [jobLabel, model.label, worktree].filter(Boolean).map(label => ` · ${label}`).join(''));
         this._setText(refs.state, stateText);
-        this._setAttribute(refs.age, 'data-tip', extras.ageText || '');
+        this._setText(refs.age, shortStatusAge(agent));
         this._toggleOptional(refs.info, refs.match, Boolean(extras.searchContext));
         if (extras.searchContext) {
             this._setText(refs.match, extras.searchContext);
@@ -1717,21 +1745,13 @@ export class Sidebar {
         const dotClass = `sidebar__agent-dot sidebar__agent-dot--${status}`;
         if (refs.dot.className !== dotClass) refs.dot.className = dotClass;
         this._syncBust(row, agent);
-        this._setAttribute(
-            refs.select,
-            'data-tip',
-            [
-                agent.name || agent.id,
-                [provider.badge.label, model.label].filter(Boolean).join(' '),
-                stateText !== statusLabel || !extras.ageText ? stateText : '',
-                extras.ageText,
-                worktree,
-                extras.searchContext,
-                teamLabel,
-                workflowLabel,
-                jobLabel,
-            ].filter(Boolean).join(' · '),
-        );
+        refs.tip = [
+            agent.name || agent.id,
+            [provider.badge.label, model.label].filter(Boolean).join(' '),
+            stateText !== statusLabel || !formatStatusElapsed(agent) ? stateText : '',
+            worktree, extras.searchContext, teamLabel, workflowLabel, jobLabel,
+        ].filter(Boolean).join(' · ');
+        this._patchAgeTip(row, agent, Date.now());
         this._setAttribute(
             refs.select,
             'aria-label',
@@ -1878,6 +1898,7 @@ export class Sidebar {
         this.harborCountEl.textContent = this.harborRepos ? ledger.total : '–';
 
         if (ledger.groups.length === 0) {
+            this._clearHarborRows();
             replaceChildren(this.harborListEl, [
                 el('div', { className: 'sidebar__harbor-empty', text: this.harborRepos ? 'No pending commits' : 'Checking for commits…' }),
             ]);
@@ -1894,15 +1915,10 @@ export class Sidebar {
         for (const group of ledger.groups) {
             const single = group.lanes.length === 1 && group.hiddenLanes === 0 ? group.lanes[0] : null;
             const laneCount = group.lanes.length + group.hiddenLanes;
-            const age = group.oldestCommitTime > 0 ? `oldest ${formatRelative(group.oldestCommitTime, now)}` : '';
-            const sub = group.failure
-                ? ledgerFailureText(group.failure, now)
-                : [single ? ledgerLaneLabel(single) : `${laneCount} branches`, age].filter(Boolean).join(' · ');
             nodes.push(this._harborRow({
                 name: middleTruncate(group.name, 26),
-                sub,
-                count: group.count,
-                failed: Boolean(group.failure),
+                summary: single ? ledgerLaneLabel(single) : `${laneCount} branches`,
+                entry: group,
                 accent: group.profile?.accent,
                 project: group.project,
                 branch: single ? single.branch : null,
@@ -1913,11 +1929,7 @@ export class Sidebar {
                 nodes.push(this._harborRow({
                     lane: true,
                     name: ledgerLaneLabel(lane, { branchChars: 24 }),
-                    sub: lane.failure
-                        ? ledgerFailureText(lane.failure, now)
-                        : (lane.oldestCommitTime > 0 ? `oldest ${formatRelative(lane.oldestCommitTime, now)}` : ''),
-                    count: lane.count,
-                    failed: Boolean(lane.failure),
+                    entry: lane,
                     accent: group.profile?.accent,
                     project: lane.project,
                     branch: lane.branch,
@@ -1929,31 +1941,64 @@ export class Sidebar {
                 nodes.push(el('div', { className: 'sidebar__harbor-more', text: `+${group.hiddenLanes} more branches` }));
             }
         }
-        replaceChildren(this.harborListEl, nodes);
+        const live = new Set(nodes);
+        for (const [key, row] of this._harborRows) {
+            if (live.has(row)) continue;
+            row.unsubscribe?.();
+            this._harborRows.delete(key);
+        }
+        const focused = document.activeElement;
+        this._placeChildren(this.harborListEl, nodes);
+        if (focused && focused !== document.activeElement && this.harborListEl.contains(focused)) {
+            focused.focus({ preventScroll: true });
+        }
     }
 
-    _harborRow({ lane = false, name, sub, count, failed, accent, project, branch, kind = '', tip }) {
-        const button = el('button', {
-            className: 'sidebar__agent-select',
-            ariaLabel: `${name}, ${count} pending${failed ? `, ${sub}` : ''}. Show fleet`,
-        }, [
-            el('span', { className: ['sidebar__agent-dot', 'sidebar__harbor-dot', kind ? `sidebar__harbor-dot--${kind}` : ''] }),
-            el('span', { className: 'sidebar__agent-info' }, [
-                el('span', { className: 'sidebar__agent-name', text: name }),
-                sub ? el('span', { className: ['sidebar__agent-model', failed ? 'sidebar__harbor-failure' : ''], text: sub }) : null,
-            ]),
-            el('span', { className: ['sidebar__agent-age', 'sidebar__harbor-count'], text: count }),
-        ]);
-        button.type = 'button';
-        button.addEventListener('click', () => {
-            eventBus.emit(HARBOR_FOCUS_FLEET_EVENT, { project, branch });
-            this._closeMobileDrawer();
-        });
-        const row = el('div', {
-            className: ['sidebar__agent', 'sidebar__harbor-row', lane ? 'sidebar__harbor-row--lane' : '', failed ? 'sidebar__harbor-row--failed' : ''],
-            dataset: { tip },
-        }, [button]);
+    _clearHarborRows() {
+        for (const row of this._harborRows?.values() || []) row.unsubscribe?.();
+        this._harborRows?.clear();
+    }
+
+    _harborRow({ lane = false, name, summary = '', entry, accent, project, branch, kind = '', tip }) {
+        const key = JSON.stringify([project, lane ? branch : null]);
+        let row = this._harborRows.get(key);
+        if (!row) {
+            const dot = el('span');
+            const label = el('span', { className: 'sidebar__agent-name' });
+            const sub = el('span');
+            const count = el('span', { className: ['sidebar__agent-age', 'sidebar__harbor-count'] });
+            const button = el('button', { className: 'sidebar__agent-select' }, [
+                dot, el('span', { className: 'sidebar__agent-info' }, [label, sub]), count,
+            ]);
+            button.type = 'button';
+            row = el('div', {}, [button]);
+            row.refs = { dot, label, sub, count, button };
+            button.addEventListener('click', () => {
+                eventBus.emit(HARBOR_FOCUS_FLEET_EVENT, { project, branch: row.branch });
+                this._closeMobileDrawer();
+            });
+            this._harborRows.set(key, row);
+        }
+        const { dot, label, sub, count, button } = row.refs;
+        row.branch = branch;
+        row.dataset.tip = tip;
+        row.className = 'sidebar__agent sidebar__harbor-row' + (lane ? ' sidebar__harbor-row--lane' : '')
+            + (entry.failure ? ' sidebar__harbor-row--failed' : '');
+        dot.className = 'sidebar__agent-dot sidebar__harbor-dot' + (kind ? ` sidebar__harbor-dot--${kind}` : '');
+        sub.className = 'sidebar__agent-model' + (entry.failure ? ' sidebar__harbor-failure' : '');
         if (accent) row.style.setProperty('--cv-repo-color', accent);
+        else row.style.removeProperty('--cv-repo-color');
+        this._setText(label, name);
+        this._setText(count, entry.count);
+        row.describe = now => {
+            const age = entry.oldestCommitTime > 0 ? `oldest ${formatRelative(entry.oldestCommitTime, now)}` : '';
+            const detail = entry.failure ? ledgerFailureText(entry.failure, now) : [summary, age].filter(Boolean).join(' · ');
+            this._setAttribute(button, 'aria-label', `${name}, ${entry.count} pending${entry.failure ? `, ${detail}` : ''}. Show fleet`);
+            return detail;
+        };
+        row.unsubscribe ??= subscribeElapsedText(sub, now => row.describe(now));
+        this._setText(sub, row.describe(Date.now()));
+        sub.hidden = !sub.textContent;
         return row;
     }
 
@@ -2008,6 +2053,7 @@ export class Sidebar {
         this._filterWrapEl = null;
         this.filterEl = null;
         this.listEl?.replaceChildren();
+        this._clearHarborRows();
         this.harborListEl?.replaceChildren();
         if (this.countEl) this.countEl.textContent = '0';
         if (this.harborCountEl) this.harborCountEl.textContent = '0';

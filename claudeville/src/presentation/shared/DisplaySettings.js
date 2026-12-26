@@ -1,5 +1,10 @@
 import { EVENTS } from '../../domain/events/eventNames.js';
 
+// Privacy settings can block even the getter, before getItem runs.
+export function browserStorage(root = globalThis.window) {
+    try { return root?.localStorage ?? null; } catch { return null; }
+}
+
 // 10.2 — the one persisted display preference: "HDR highlights". Pure and
 // DOM-free like SoundSettings.js: the storage key, the vocabulary, the
 // default (M1: subtle) and the reader/writer. SET writes it and emits
@@ -17,7 +22,7 @@ export function normalizeHdrHighlights(value) {
     return HDR_HIGHLIGHT_MODES.includes(value) ? value : HDR_HIGHLIGHTS_DEFAULT;
 }
 
-export function readHdrHighlights(storage = globalThis.window?.localStorage) {
+export function readHdrHighlights(storage = browserStorage()) {
     try {
         return normalizeHdrHighlights(storage?.getItem(HDR_HIGHLIGHTS_STORAGE_KEY) ?? null);
     } catch {
@@ -26,7 +31,7 @@ export function readHdrHighlights(storage = globalThis.window?.localStorage) {
 }
 
 /** Persists `value` (an unknown value falls back to the default) and returns what was kept. */
-export function writeHdrHighlights(value, storage = globalThis.window?.localStorage) {
+export function writeHdrHighlights(value, storage = browserStorage()) {
     const mode = normalizeHdrHighlights(value);
     try { storage?.setItem(HDR_HIGHLIGHTS_STORAGE_KEY, mode); } catch { /* persistence is optional */ }
     return mode;
@@ -48,7 +53,7 @@ export function surfaceReliefStrengthFor(mode) {
     return SURFACE_RELIEF_STRENGTH[normalizeSurfaceRelief(mode)];
 }
 
-export function readSurfaceRelief(storage = globalThis.window?.localStorage) {
+export function readSurfaceRelief(storage = browserStorage()) {
     try {
         return normalizeSurfaceRelief(storage?.getItem(SURFACE_RELIEF_STORAGE_KEY) ?? null);
     } catch {
@@ -57,7 +62,7 @@ export function readSurfaceRelief(storage = globalThis.window?.localStorage) {
 }
 
 /** Persists `value` (an unknown value falls back to the default) and returns what was kept. */
-export function writeSurfaceRelief(value, storage = globalThis.window?.localStorage) {
+export function writeSurfaceRelief(value, storage = browserStorage()) {
     const mode = normalizeSurfaceRelief(value);
     try { storage?.setItem(SURFACE_RELIEF_STORAGE_KEY, mode); } catch { /* persistence is optional */ }
     return mode;
@@ -74,12 +79,12 @@ export function normalizeSignageMode(value) {
     return SIGNAGE_MODES.includes(value) ? value : SIGNAGE_DEFAULT_MODE;
 }
 
-export function readSignageMode(storage = globalThis.window?.localStorage) {
+export function readSignageMode(storage = browserStorage()) {
     try { return normalizeSignageMode(storage?.getItem(SIGNAGE_STORAGE_KEY)); }
     catch { return SIGNAGE_DEFAULT_MODE; }
 }
 
-export function writeSignageMode(value, storage = globalThis.window?.localStorage) {
+export function writeSignageMode(value, storage = browserStorage()) {
     const mode = normalizeSignageMode(value);
     try { storage?.setItem(SIGNAGE_STORAGE_KEY, mode); } catch { /* optional persistence */ }
     return mode;
@@ -100,12 +105,12 @@ export function normalizeSpeechDisplay(value) {
     return SPEECH_DISPLAY_MODES.includes(value) ? value : DEFAULT_SPEECH_DISPLAY;
 }
 
-export function readSpeechDisplay(storage = globalThis.window?.localStorage) {
+export function readSpeechDisplay(storage = browserStorage()) {
     try { return normalizeSpeechDisplay(storage?.getItem(SPEECH_DISPLAY_STORAGE_KEY)); }
     catch { return DEFAULT_SPEECH_DISPLAY; }
 }
 
-export function writeSpeechDisplay(value, storage = globalThis.window?.localStorage) {
+export function writeSpeechDisplay(value, storage = browserStorage()) {
     const mode = normalizeSpeechDisplay(value);
     try { storage?.setItem(SPEECH_DISPLAY_STORAGE_KEY, mode); } catch { /* optional persistence */ }
     return mode;

@@ -191,7 +191,7 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .sidebar:not(.sidebar--coll
 .sidebar__title,
 .sidebar__body,
 .sidebar--collapsed .sidebar__header {
-    animation: sidebar-content-in 0.18s ease;
+    animation: sidebar-content-in var(--cv-step-in);
 }
 
 @keyframes sidebar-content-in {
@@ -686,6 +686,9 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .sidebar:not(.sidebar--coll
 
 .sidebar__agent--nested {
     padding-left: 8px;
+}
+
+.sidebar__agent--nested:not(.sidebar__agent--selected) {
     border-left-color: transparent;
 }
 

@@ -55,6 +55,7 @@ function makeSidebar() {
 
 test('coalesces a burst into one reindex pass and one render of final selection', () => {
     const { sidebar, frames } = makeSidebar();
+    sidebar._filter = 'active';
     let reindexPasses = 0;
     const reindex = sidebar._reindexPendingAgentChanges.bind(sidebar);
     sidebar._reindexPendingAgentChanges = () => {
@@ -320,4 +321,25 @@ test('a child learning its root changes the list signature', () => {
     const before = sidebarListRowKey(child, { ageText: '1s', parentLabel: 'Mid' });
     const after = sidebarListRowKey({ ...child, rootSessionId: 'lead' }, { ageText: '1s', parentLabel: 'Mid' });
     assert.notEqual(before, after);
+});
+
+test('elapsed time does not invalidate a row and quota incidents stay outside a crew fold', () => {
+    const crew = Array.from({ length: 10 }, (_, i) => ({ id: String(i), status: i ? 'working' : 'rate_limited' }));
+    assert.deepEqual([...crewFoldPlan(crew).pinnedIds], ['0']);
+    const agent = crew[0];
+    assert.equal(sidebarListRowKey(agent, { ageText: '1s' }), sidebarListRowKey(agent, { ageText: '2s' }));
+    const sidebar = Object.assign(Object.create(Sidebar.prototype), {
+        _agentRows: new Map(), _createAgentRow: () => ({}), _patchAgentRow: () => { patches++; },
+    });
+    let patches = 0;
+    for (const ageText of ['1s', '2s']) sidebar._getAgentRow(agent, {}, { ageText });
+    assert.equal(patches, 1);
+});
+
+test('starting a search watches an already selected session for cached detail only once', t => {
+    const { sidebar } = makeSidebar();
+    const probe = t.mock.method(sidebar, '_scheduleSelectedDetailIndex', () => {});
+    sidebar.selection.selectedId = 'ada';
+    for (const value of ['a', 'ad', 'ada', '']) sidebar._handleFilterInput({ target: { value } });
+    assert.deepEqual(probe.mock.calls.map(call => call.arguments), [['ada']]);
 });

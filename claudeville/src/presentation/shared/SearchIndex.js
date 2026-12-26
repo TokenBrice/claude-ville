@@ -198,20 +198,26 @@ export class AgentSearchIndex {
         if (!entry) return null;
         if (!normalizedQuery) return { agentId, score: 0, context: null, order: entry.order };
 
-        const matches = [];
+        // Only the best score and first highest-ranked context are displayed.
+        let count = 0;
+        let best = 0;
+        let contextScore = 0;
+        let context;
         for (const field of entry.fields) {
             const score = scoreMatch(field, normalizedQuery);
-            if (score !== null) matches.push({ field, score });
+            if (score === null) continue;
+            count++;
+            best = Math.max(best, score);
+            if (score > contextScore && CONTEXT_LABELS[field.kind]) {
+                contextScore = score;
+                context = field;
+            }
         }
-        if (matches.length === 0) return null;
-        matches.sort((a, b) => b.score - a.score);
-        const contextMatch = matches
-            .filter(match => CONTEXT_LABELS[match.field.kind])
-            .sort((a, b) => b.score - a.score)[0];
+        if (!count) return null;
         return {
             agentId,
-            score: matches[0].score + Math.min(30, (matches.length - 1) * 5),
-            context: contextText(contextMatch?.field),
+            score: best + Math.min(30, (count - 1) * 5),
+            context: contextText(context),
             order: entry.order,
         };
     }

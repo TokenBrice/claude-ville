@@ -169,6 +169,7 @@ export class Modal {
         if (!this._isOpen || !this.box) return;
         const focusable = [...this.box.querySelectorAll([
             'a[href]',
+            'summary:not([tabindex="-1"])',
             'button:not([disabled])',
             'input:not([disabled])',
             'select:not([disabled])',

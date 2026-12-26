@@ -50,6 +50,13 @@
     overflow: hidden;
 }
 
+/* Leave room for the simulated village link above the rail on short strips. */
+@media (max-height: 360px) {
+    :root[data-cv-profile="strip"] .world-empty__crest {
+        display: none;
+    }
+}
+
 /* Keep toasts clear of the 18 px bottom rail when shown. */
 :root[data-cv-profile="strip"] .toast-container {
     right: 8px;
@@ -171,42 +178,29 @@
     gap: 4px;
     height: 15px;
     padding: 0 6px;
-    min-width: 0;
+    min-width: 122px;
     flex-shrink: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     background: var(--cv-attn-fill-needs-you);
     border: 1px solid var(--cv-status-waiting-user);
-    color: var(--ink-1);
+    color: var(--cv-status-waiting-user);
     font-family: var(--font-body);
     font-size: var(--fs-body);
     line-height: 13px;
     cursor: pointer;
 }
 
-:root[data-cv-profile="strip"] #stripRail .strip-rail__attention .strip-rail__label {
-    color: var(--cv-status-waiting-user);
-    line-height: 13px;
-}
-
 :root[data-cv-profile="strip"] #stripRail .strip-rail__attention--error {
     background: var(--cv-attn-fill-error);
     border-color: var(--cv-status-errored);
-    color: var(--ink-1);
-}
-
-:root[data-cv-profile="strip"] #stripRail .strip-rail__attention--error .strip-rail__label {
-    color: var(--ink-1);
+    color: var(--cv-status-errored);
 }
 
 :root[data-cv-profile="strip"] #stripRail .strip-rail__attention--limit {
     background: var(--cv-attn-fill-limit);
     border-color: var(--cv-status-rate-limited);
-    color: var(--ink-1);
-}
-
-:root[data-cv-profile="strip"] #stripRail .strip-rail__attention--limit .strip-rail__label {
-    color: var(--ink-1);
+    color: var(--cv-status-rate-limited);
 }
 
 :root[data-cv-profile="strip"] #stripRail .strip-rail__attention-icon {
@@ -217,7 +211,7 @@
 }
 
 :root[data-cv-profile="strip"] #stripRail .strip-rail__attention-detail {
-    color: var(--ink-2);
+    color: inherit;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -279,4 +273,29 @@
 :root[data-cv-profile="strip"] #stripRail :is(button, a):focus-visible {
     outline: 2px solid var(--cv-focus);
     outline-offset: -2px;
+}
+
+/* Keep the action, connection dot and controls when the rail is crowded. */
+@media (max-width: 660px) {
+    :root[data-cv-profile="strip"] #stripRail:has(#stripAttention:not([hidden])) .strip-rail__working,
+    :root[data-cv-profile="strip"] #stripRail:has(#stripAttention:not([hidden])) .strip-rail__live .strip-rail__label {
+        display: none;
+    }
+}
+
+@media (max-width: 360px) {
+    :root[data-cv-profile="strip"] #stripRail {
+        gap: 4px;
+        padding: 0 4px;
+    }
+
+    :root[data-cv-profile="strip"] #stripRail .strip-rail__open {
+        font-size: 0;
+        letter-spacing: 0;
+        gap: 0;
+    }
+
+    :root[data-cv-profile="strip"] #stripRail .strip-rail__attention {
+        min-width: 0;
+    }
 }
