@@ -10,6 +10,7 @@ import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentSta
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { bridgeCrossingTiles } from '../../claudeville/src/presentation/character-mode/MovementSteering.js';
+import { squallShelter } from '../../claudeville/src/presentation/character-mode/CrowdRoutine.js';
 import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
 import {
@@ -348,4 +349,101 @@ test('AG-2: the Tavern\'s standing room keeps off seats, fixtures and every othe
         assert.ok(Math.abs(tile.tileX - (tavern.x + tavern.width / 2)) <= 3 && tile.tileY <= tavern.y + tavern.height + 2,
             `${label} stands at the Tavern`);
     }
+});
+
+test('a late worker with an explicit work target and no intent joins the door file', () => {
+    const { visit, buildings, allocator } = town();
+    const building = buildings.get('command');
+    const first = visit('first', 'command');
+    for (let i = 1; i < first.buildingCapacity; i++) visit('inside-' + i, 'command');
+    const late = allocator.allocate({
+        agent: { id: 'late', status: AgentStatus.WORKING }, building, candidates: building.visitTiles,
+    });
+    assert.equal(late.line, true);
+    assert.equal(keyOf(late), keyOf(APPROACH_FILES.command[0]));
+});
+
+test('twenty-four petitioners get separate places even when they ask in reverse order', () => {
+    const { allocator } = town();
+    const agentSprites = Array.from({ length: 24 }, (_, i) => ({
+        agent: { id: 'waiting-' + i, status: AgentStatus.WAITING_ON_USER, awaitingSince: 1000 + i },
+    }));
+    allocator.updateContext({ agentSprites });
+    const places = agentSprites.slice().reverse().map(({ agent }) =>
+        allocator.allocate({ agent, building: { commandQueue: true } }));
+    assert.equal(new Set(places.map(keyOf)).size, 24);
+});
+
+test('a gate squall spreads twelve villagers across real covered places', () => {
+    const { allocator } = town();
+    const agent = { status: AgentStatus.IDLE, position: { tileX: 19, tileY: 39 } };
+    const shelter = squallShelter(agent, { type: 'storm' });
+    const places = new Set();
+    for (let i = 0; i < 12; i++) {
+        const place = allocator.allocate({
+            agent: { ...agent, id: 'rain-' + i }, role: 'shelter',
+            building: { type: shelter.building, visitTiles: shelter.tiles },
+        });
+        assert.ok(place, 'covered place for villager ' + i);
+        assert.ok(shelter.tiles.some(tile => keyOf(tile) === keyOf(place)));
+        places.add(keyOf(place));
+    }
+    assert.equal(places.size, 12);
+});
+
+test('a crowd beyond the ring never spills back into occupied work slots', () => {
+    const { visit, buildings } = town();
+    const occupied = new Set(buildings.get('forge').visitTiles.map(keyOf));
+    for (let i = 0; i < 45; i++) {
+        const place = visit('crowd-' + i, 'forge');
+        if (place.line) assert.ok(!occupied.has(keyOf(place)), place.slotId);
+    }
+});
+
+test('Command and Watchtower overflow stay clear of every landmark even before its visitors arrive', () => {
+    const { allocator, visit } = town();
+    const authored = new Set([
+        ...BUILDING_DEFS.flatMap(def => def.visitTiles), ...Object.values(APPROACH_FILES).flat(),
+        ...Object.values(VISIT_OVERFLOW_TILES).flat(), ...Object.values(COURTYARD_STANDS).flat(),
+    ].map(keyOf));
+    const agentSprites = Array.from({ length: 45 }, (_, i) => ({
+        agent: { id: 'petitioner-' + i, status: AgentStatus.WAITING_ON_USER, awaitingSince: 1000 + i },
+    }));
+    allocator.updateContext({ agentSprites });
+    const spill = new Set();
+    const check = place => {
+        const key = keyOf(place);
+        assert.ok(!authored.has(key), place.slotId + ' overlaps ' + key);
+        assert.ok(!spill.has(key), 'duplicate spill at ' + key);
+        spill.add(key);
+    };
+    for (const { agent } of agentSprites) check(allocator.allocate({ agent, building: { commandQueue: true } }));
+    for (let i = 0; i < 45; i++) {
+        const place = visit('tower-' + i, 'watchtower');
+        if (place.slotId.includes(':spill:')) check(place);
+    }
+    assert.ok(spill.size > agentSprites.length);
+    for (const type of ['archive', 'tavern']) {
+        for (let i = 0; i < 15; i++) assert.ok(!spill.has(keyOf(visit(type + i, type))));
+    }
+});
+
+test('a live reservation overrides an earlier plan for a Command overflow rank', () => {
+    const { allocator } = town();
+    const agentSprites = Array.from({ length: 30 }, (_, i) => ({
+        agent: { id: 'waiting-' + i, status: AgentStatus.WAITING_ON_USER, awaitingSince: 1000 + i },
+    }));
+    allocator.updateContext({ agentSprites });
+    const ask = i => allocator.allocate({ agent: agentSprites[i].agent, building: { commandQueue: true } });
+    const last = ask(29);
+    const planned = allocator._queueRanking.overflow[24 - COMMAND_QUEUE.slots.length];
+    const held = allocator.allocate({
+        agent: { id: 'rain', status: AgentStatus.IDLE }, role: 'shelter',
+        building: { type: 'gate', visitTiles: [planned] },
+    });
+    assert.equal(keyOf(held), keyOf(planned));
+    const replacement = ask(24);
+    assert.notEqual(keyOf(replacement), keyOf(held));
+    assert.equal(keyOf(ask(24)), keyOf(replacement));
+    assert.equal(keyOf(ask(29)), keyOf(last));
 });

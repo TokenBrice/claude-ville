@@ -189,7 +189,7 @@ function createSpanDescriptor(id, orientation, kind, info, tiles) {
         _enteredDeckNeg: 0,
         _stallReleaseMs: 0,
         _approachProgressSum: 0,
-        _lastApproachProgressSum: -1,
+        _lastApproachProgressSum: null,
     };
 }
 
@@ -804,7 +804,7 @@ export class BridgeTrafficController {
                 span._stallReleaseMs = 0;
 
                 if (span.waitingPos > 0 && span.waitingNeg > 0) {
-                    const approachAdvancing = span._lastApproachProgressSum >= 0
+                    const approachAdvancing = span._lastApproachProgressSum != null
                         && Math.abs(span._approachProgressSum - span._lastApproachProgressSum) > STALL_PROGRESS_EPSILON;
                     span._lastApproachProgressSum = span._approachProgressSum;
                     const flipThreshold = approachAdvancing
@@ -818,7 +818,7 @@ export class BridgeTrafficController {
                         span.lastActiveDir = span.activeDir;
                         span.flips++;
                         span.heldMs = 0;
-                        span._lastApproachProgressSum = -1;
+                        span._lastApproachProgressSum = null;
                     } else {
                         span.heldMs += dt;
                     }
@@ -827,21 +827,21 @@ export class BridgeTrafficController {
                     span.activeDir = 1;
                     span.lastActiveDir = 1;
                     span.heldMs = 0;
-                    span._lastApproachProgressSum = -1;
+                    span._lastApproachProgressSum = null;
                 } else if (span.waitingNeg > 0) {
                     if (span.activeDir !== -1) span.flips++;
                     span.activeDir = -1;
                     span.lastActiveDir = -1;
                     span.heldMs = 0;
-                    span._lastApproachProgressSum = -1;
+                    span._lastApproachProgressSum = null;
                 } else {
                     span.activeDir = 0;
                     span.heldMs = 0;
-                    span._lastApproachProgressSum = -1;
+                    span._lastApproachProgressSum = null;
                 }
             } else {
                 span._hadDeckTraffic = true;
-                span._lastApproachProgressSum = -1;
+                span._lastApproachProgressSum = null;
                 let dirChanged = false;
                 if (span.activeDir === 0) {
                     span.activeDir = span.deckCountPos >= span.deckCountNeg ? 1 : -1;

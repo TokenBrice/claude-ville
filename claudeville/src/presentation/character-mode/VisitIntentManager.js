@@ -229,7 +229,7 @@ function itineraryFromIntentDraft(draft, { phase, goal, intentId, previous = nul
 //              petitioner slot) and the living-crowd legs 'stroll', 'errand'
 //              and 'winddown' (W4.3/W4.4/W4.8) never count. Falls back to
 //              `agent.visitRole`.
-export const NON_WORKING_VISIT_ROLES = Object.freeze(['rest', 'queue', 'stroll', 'errand', 'winddown']);
+export const NON_WORKING_VISIT_ROLES = Object.freeze(['rest', 'queue', 'stroll', 'errand', 'winddown', 'shelter']);
 const NON_WORKING_STATUSES = new Set(['waiting_on_user', 'errored', 'rate_limited']);
 
 function isInferredWorkLeg(intent, building) {
@@ -253,6 +253,7 @@ export class VisitIntentManager {
         this.world = world;
         this.now = typeof now === 'function' ? now : timeNow;
         this.intentsByAgent = new Map();
+        this._toolInputs = new WeakMap();
         this.tokenSnapshots = new Map();
         this.cashOutSnapshots = new Map();
         this.seenGitEventIds = new Set();
@@ -473,7 +474,20 @@ export class VisitIntentManager {
         this.intentsByAgent.get(agent.id)?.delete(`${agent.id}:tool:script`);
         if (!tool || !working) return;
         const input = agent.currentToolInput ?? (isScriptWrapperTool(tool) ? null : agent.lastToolInput);
-        const raw = classifyTool(tool, input, agent);
+        // Wire payloads are replaced on changes. Keep renewing TTLs and
+        // deriving time-dependent placement even when the call is unchanged.
+        let call = this._toolInputs.get(agent);
+        if (!call || call.tool !== tool || call.input !== input || call.current !== agent.currentToolInput
+            || call.activity !== agent.lastSessionActivity || isScriptWrapperTool(tool)) {
+            const raw = classifyTool(tool, input, agent);
+            call = {
+                tool, input, raw, current: agent.currentToolInput, activity: agent.lastSessionActivity,
+                phase: raw?.building ? phaseFromToolClassification(tool, input, raw) : null,
+                sourceKey: [tool, JSON.stringify(agent.currentToolInput ?? ''), agent.lastSessionActivity || ''].join('|'),
+            };
+            this._toolInputs.set(agent, call);
+        }
+        const { raw, phase } = call;
         if (!raw?.building) return;
         // An unrecognized shell command is no evidence of a place: the body
         // works in its stable home district instead of crowding Command.
@@ -481,7 +495,6 @@ export class VisitIntentManager {
             ? raw
             : { ...raw, building: homeDistrictFor(agent, { now }) };
         // The phase reads the call itself, not the district it was given.
-        const phase = phaseFromToolClassification(tool, input, raw);
         this.lastToolBuildingByAgent.set(agent.id, {
             building: classified.building,
             reason: classified.reason,
@@ -509,11 +522,7 @@ export class VisitIntentManager {
 
         this._upsertIntent(agent.id, {
             source: 'tool',
-            sourceKey: [
-                tool,
-                JSON.stringify(agent.currentToolInput ?? ''),
-                agent.lastSessionActivity || '',
-            ].join('|'),
+            sourceKey: call.sourceKey,
             building: classified.building,
             reason: classified.reason,
             phase,

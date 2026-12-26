@@ -471,3 +471,66 @@ test('claudeville/css/strip.css exists on disk and leaves desktop/mobile stylesh
     assert.match(stripCss, /:root\[data-cv-profile="strip"\]\s+#topbar/);
     assert.match(stripCss, /:root\[data-cv-profile="strip"\]\s+#stripRail/);
 });
+
+test('strip tracks a walking alert under reduced motion and releases its caption immediately', () => {
+    const camera = new Camera(canvasOf());
+    camera.setReducedMotion(true);
+    const director = new CameraDirector(camera, { stripProfile: true, motionScale: 0 });
+    director.setAmbient(true);
+    const older = makeSprite('first', { x: -200, status: AgentStatus.WAITING_ON_USER });
+    older.agent.lastSessionActivity = 100;
+    const newer = makeSprite('second', { x: 250, status: AgentStatus.WAITING_ON_USER, awaitingSince: 900 });
+    const tick = (now, agentSprites = [newer, older]) => director.update({ now, dt: 16, agentSprites, snapshot: { workCohorts: [] } });
+    tick(10_000);
+    assert.equal(director.getPromenadeState().attentionAgentId, 'first');
+    older.x = -90;
+    older.y = 700;
+    tick(10_100);
+    assert.equal(camera.currentCenterWorld().x, -90);
+    assert.equal(camera.currentCenterWorld().y, Math.round(700 - 0.12 * 222));
+    tick(10_200, []);
+    assert.equal(director.getPromenadeState().attentionAgentId, null);
+    assert.doesNotMatch(director._ambient.caption?.text || '', /Attention/);
+    director.dispose();
+});
+
+test('selecting a villager pauses the strip follow for one idle window', () => {
+    const camera = new Camera(canvasOf());
+    camera.setReducedMotion(true);
+    const director = new CameraDirector(camera, { stripProfile: true, motionScale: 0 });
+    const villager = makeSprite('patron', { x: 110, y: 710 });
+    const tick = now => director.update({ now, dt: 16, agentSprites: [villager], snapshot: { workCohorts: [] } });
+    director.setAmbient(true);
+    tick(100_000);
+    camera.followAgent(villager);
+    tick(101_000);
+    assert.equal(director.getPromenadeState().paused, true);
+    tick(146_001);
+    assert.equal(camera.followTarget, null);
+    assert.equal(director.getPromenadeState().active, true);
+    director.dispose();
+});
+
+test('every selection starts a full 45-second strip pause even when Auto was already idle', t => {
+    const camera = new Camera(canvasOf(1440, 222, 1));
+    const director = new CameraDirector(camera, { stripProfile: true });
+    t.after(() => director.dispose());
+    const subject = makeSprite('selected');
+    const tick = now => director.update({ now, agentSprites: [subject], snapshot: { workCohorts: [] } });
+    director.setAmbient(true);
+    camera._lastUserInputAt = 60_000;
+    camera.followAgent(subject);
+    tick(100_000);
+    tick(144_999);
+    assert.equal(director.getPromenadeState().paused, true);
+    camera.followAgent(subject);
+    tick(145_000);
+    camera._snapZoom = { elapsed: 100 };
+    tick(145_100);
+    camera._snapZoom = null;
+    tick(189_999);
+    assert.equal(director.getPromenadeState().paused, true);
+    tick(190_000);
+    assert.equal(director.getPromenadeState().active, true);
+    assert.equal(camera.followTarget, null);
+});

@@ -83,6 +83,12 @@ test('momentary READ, persistent lock and physical Glass keys honour focus, repe
     assert.equal(press(r, 'KeyH'), false);
 });
 
+test('Inspection Glass magnifies without a renderer cutaway controller', t => {
+    const r = surface(t);
+    assert.equal(r._updateGlassCutaway, undefined);
+    assert.equal(r._cutawayContext, undefined);
+});
+
 test('wall display boot, stepped Theatre entry, reduced-motion exit, and mode change cleanup', async t => {
     const r = surface(t);
     const { App } = await import('../../claudeville/src/presentation/App.js');

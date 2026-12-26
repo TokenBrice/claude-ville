@@ -1,4 +1,5 @@
 import { tileKey as formatTileKey } from './TileKey.js';
+import { ART_RAMPS } from '../../config/artPalette.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { moodBehaviorMultiplier } from '../../domain/value-objects/AgentMood.js';
 import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
@@ -345,7 +346,9 @@ function placeKeyOf(place) {
     if (!place || typeof place !== 'object') return null;
     if (typeof place.key === 'string' && place.key) return place.key;
     const target = place.target;
-    if (!target || !Number.isFinite(Number(target.tileX)) || !Number.isFinite(Number(target.tileY))) return null;
+    if (!target || !Number.isFinite(Number(target.tileX)) || !Number.isFinite(Number(target.tileY))) {
+        return place.role && place.building?.type ? `${place.role}:${place.building.type}` : null;
+    }
     return `${place.role || 'place'}:${place.building?.type || ''}:${Number(target.tileX)},${Number(target.tileY)}`;
 }
 
@@ -490,6 +493,13 @@ export const AgentMotionController = {
             this._routeToChatPartner();
             this.moving = true;
             this.waitTimer = 0;
+            return;
+        }
+
+        // A seated listener kept its reservation through endChat().
+        if (this._seatedSeat() && this._lastReservationId && this._restPlaceForState() === REST_PLACE) {
+            this._renewVisitReservation();
+            this.waitTimer = 1;
             return;
         }
 
@@ -654,6 +664,18 @@ export const AgentMotionController = {
             place = this._restPlaceForState();
             target = place ? this._placeTarget(place) : null;
         }
+        if (!target && place === REST_PLACE) {
+            // A packed town has no spare seat or standing tile. Hold here
+            // and let the normal seat refresh pick up the next vacancy.
+            this.moving = false;
+            this.waypoints = [];
+            this.visitRole = 'rest';
+            this._restSeat = null;
+            this._lastTargetTile = this._screenToTile(this.x, this.y);
+            this._standRefreshAt = Date.now() + STAND_REFRESH_MS;
+            this.waitTimer = 1;
+            return true;
+        }
         if (!target) return false;
         this._placeRetryAt = 0;
         const routed = this._routeToVisitTarget(place.building || place, null, target, {
@@ -692,6 +714,7 @@ export const AgentMotionController = {
                 queueIndex: Number.isInteger(allocated.queueIndex) ? allocated.queueIndex : null,
                 queueDepth: Number.isInteger(allocated.queueDepth) ? allocated.queueDepth : null,
                 queueOverflow: !!allocated.queueOverflow,
+                line: !!allocated.line,
                 overflow: !!allocated.overflow,
                 seat: allocated.seat || null,
                 restBuilding: allocated.restBuilding || null,
@@ -719,7 +742,7 @@ export const AgentMotionController = {
     // null. An overflow stander holds a place but no seat.
     _seatedSeat() {
         const seat = this._restSeat;
-        if (!seat || this.visitRole !== 'rest' || this.moving || this.chatting || departedTableau(this)) return null;
+        if (!seat || this.visitRole !== 'rest' || this.moving || departedTableau(this)) return null;
         const world = tileToWorld(seat.tileX, seat.tileY);
         return Math.abs(world.x - this.x) < 1 && Math.abs(world.y - (this._drawBaseY ?? this.y)) < 1 ? seat : null;
     },
@@ -792,7 +815,7 @@ export const AgentMotionController = {
         if (this.visitRole === 'queue' && !glance && !child && dt > 0) {
             this._advancePetitionerGlance(dt);
         }
-        if (this.visitRole === 'rest' && !this._restSeat && this._restBuilding && now >= (this._standRefreshAt || 0)) {
+        if (this.visitRole === 'rest' && !this._restSeat && this.allocateVisitTile && now >= (this._standRefreshAt || 0)) {
             // AG-2 — a patron standing at the Tavern takes a seat once one frees.
             this._standRefreshAt = now + STAND_REFRESH_MS;
             const target = this._placeTarget(REST_PLACE);
@@ -982,6 +1005,7 @@ export const AgentMotionController = {
         crowd.legStartedAt = 0;
         crowd.arrivedAt = null;
         crowd.intentSeenAt = 0;
+        crowd.shelterRetryAt = 0;
     },
 
     _beginCrowdLeg(place, phase, now) {
@@ -1009,10 +1033,12 @@ export const AgentMotionController = {
             })
             : null;
         if (shelter && this.motionScale > 0) {
+            if (now < crowd.shelterRetryAt) return;
             const targetKey = `${shelter.building}:${shelter.target?.tileX},${shelter.target?.tileY}`;
-            if (crowd.phase !== 'shelter' || crowd.shelterKey !== targetKey) {
-                const shelterBuilding = this._buildingForType(shelter.building)
-                    || { type: shelter.building, visitTiles: [shelter.target] };
+            if (crowd.phase !== 'shelter') {
+                // Only covered positions are eligible, never the building's
+                // ordinary work/lawn slots. The allocator shares these across doors.
+                const shelterBuilding = { type: shelter.building, visitTiles: shelter.tiles };
                 crowd.shelterKey = targetKey;
                 this._beginCrowdLeg({
                     role: 'shelter',
@@ -1024,6 +1050,7 @@ export const AgentMotionController = {
             }
             return;
         }
+        crowd.shelterRetryAt = 0;
         if (crowd.phase === 'shelter') {
             crowd.phase = 'sit';
             crowd.place = null;
@@ -1232,7 +1259,12 @@ export const AgentMotionController = {
         const quayStop = role === 'winddown' && crowd.phase === 'winddown-stop';
         crowd.place = null;
         crowd.arrivedAt = null;
-        if (role === 'stroll') {
+        if (role === 'shelter') {
+            crowd.phase = 'sit';
+            crowd.shelterKey = null;
+            crowd.sitSince = null;
+            crowd.shelterRetryAt = now + PLACE_RETRY_MS;
+        } else if (role === 'stroll') {
             crowd.phase = 'sit';
             crowd.sitSince = now;
             crowd.until = now + strollRetryMs(this.agent.id, crowd.cycle);
@@ -1577,6 +1609,7 @@ export const AgentMotionController = {
                 queueIndex: Number.isInteger(allocated.queueIndex) ? allocated.queueIndex : null,
                 queueDepth: Number.isInteger(allocated.queueDepth) ? allocated.queueDepth : null,
                 queueOverflow: !!allocated.queueOverflow,
+                line: !!allocated.line,
                 overflow: !!allocated.overflow,
                 scenic: !!allocated.scenic,
                 relatedCluster: !!allocated.relatedCluster,
@@ -1725,6 +1758,9 @@ export const AgentMotionController = {
     },
 
     _releaseVisitReservation() {
+        // endChat releases the approacher's route. A seated recipient never
+        // left its place and still owns it when ordinary activity resumes.
+        if (this.chatting && this._seatedSeat() && this._restPlaceForState() === REST_PLACE) return;
         if (!this._lastReservationId && !this.agent?.id) return;
         this.releaseVisitReservation?.(this.agent?.id, this._lastReservationId);
         this._lastReservationId = null;
@@ -1746,6 +1782,12 @@ export const AgentMotionController = {
             return;
         }
         this._lastReservationRenewedAt = now;
+        if (this._lastVisitMeta?.line && !this.chatPartner && !this.leaving) {
+            this._lastPathTileKey = null;
+            this.waitTimer = 0;
+            this._pickTarget();
+            return;
+        }
         // A rest reservation that expired (e.g. during a hidden tab) or was
         // superseded must be re-claimed; if another villager took the seat,
         // move to the newly allocated free place.
@@ -1942,15 +1984,18 @@ export const AgentMotionController = {
             Number(toTile?.tileY) - Number(fromTile?.tileY),
         );
         const routing = this.getRoutingContext?.();
+        const routeVersion = routing?.routeVersion;
         const standingTiles = routing?.standingTiles;
         const standingVersion = routing?.standingVersion || '';
         if (Number.isFinite(distance) && distance <= LOCAL_DIRECT_PATH_TILE_DISTANCE) {
-            return standingTiles?.size ? { standingTiles, standingVersion } : null;
+            return standingTiles?.size || routeVersion != null ? { standingTiles, standingVersion, routeVersion } : null;
         }
         const roadTiles = this.getRoadTiles?.();
         const bridgeTiles = this.bridgeTiles;
         const laneTiles = routing?.laneTiles;
-        if (!roadTiles?.size && !bridgeTiles?.size && !laneTiles?.size && !standingTiles?.size) return null;
+        if (!roadTiles?.size && !bridgeTiles?.size && !laneTiles?.size && !standingTiles?.size) {
+            return routeVersion != null ? { routeVersion } : null;
+        }
         let plazaTiles = routing?.plazaTiles;
         if (!plazaTiles) {
             if (this._routeLaneMap !== laneTiles) {
@@ -1978,6 +2023,7 @@ export const AgentMotionController = {
 
         return {
             preferRoads: true,
+            routeVersion,
             roadTiles,
             preferredTiles: roadTiles,
             laneTiles,
@@ -2430,7 +2476,11 @@ export const AgentMotionController = {
 
         // Handle chatting state
         if (this.chatting) {
-            this._faceChatPartner();
+            const seat = this._seatedSeat();
+            if (seat) {
+                this._renewVisitReservation();
+                this._setFacingGoal(SEAT_FACING_DIR[seat.facing]);
+            } else this._faceChatPartner();
             this.chatBubbleAnim += 0.06 * this.motionScale * frameScale;
             this._advanceIdleAnimation(dt);
             return; // Do not move while chatting
@@ -2480,7 +2530,7 @@ export const AgentMotionController = {
                     partner.moving = false;
                     partner._beginStopBeat();
                     // Partner turns back to face us.
-                    partner._setFacingGoal(dirFromVelocity(-cpDx, -cpDy));
+                    if (!partner._seatedSeat?.()) partner._setFacingGoal(dirFromVelocity(-cpDx, -cpDy));
                 }
                 return;
             }
@@ -2494,6 +2544,18 @@ export const AgentMotionController = {
         // W4.3 / W4.4 / W4.8 — advance the living-crowd routine first, so a
         // real intent ends an errand before the reroute below reads places.
         if (!this.chatPartner) this._advanceCrowdRoutine(Date.now());
+        // The slow allocator can advance a file while this sprite is still
+        // walking or dwelling. Consume its reservation before the next step.
+        if (this._lineAdvance) {
+            const advance = this._lineAdvance;
+            this._lineAdvance = null;
+            if (!this.chatPartner && !this._straightWalk && !this._restPlaceForState()
+                && this._lastBuildingType === advance.buildingType) {
+                this._lastPathTileKey = null;
+                this.waitTimer = 0;
+                this._pickTarget();
+            }
+        }
         // Reroute immediately when status or fresh tool changes the intended
         // building. A status that waits at a place (7.1 seat, 7.2 queue) owns
         // its route through _syncRestPlace instead. A straight gate walk
@@ -2548,7 +2610,8 @@ export const AgentMotionController = {
                 // Reduced motion: an arrived body holds its place. Only a new
                 // building or intent (the reroute above) moves it, so bodies
                 // never cut between the tiles of one visit.
-                if (this.motionScale <= 0 && !this.chatPartner && ARRIVED_BEHAVIOR_STATES.has(this.behavior.state)) {
+                if (this.motionScale <= 0 && !this.chatPartner && !this._lastVisitMeta?.line
+                    && ARRIVED_BEHAVIOR_STATES.has(this.behavior.state)) {
                     this.waitTimer = this._waitDurationForState();
                     this._advanceIdleAnimation(dt);
                     return;
@@ -2629,18 +2692,45 @@ export const AgentMotionController = {
             // by a step that would not move it a backing pixel.
             const sliverToStop = dist > remaining && dist - remaining < STEP_SLIVER_PX
                 && this._stopsAtTarget(dx, dy);
-            if (dist > remaining && !sliverToStop) {
-                const nextX = this.x + (dx / dist) * remaining;
-                const nextY = this.y + (dy / dist) * remaining;
-                // Guard against lateral drift (lane steering / avoidance) pulling
-                // a walker off its corridor across water or blocked tiles.
-                if (!this._straightWalk && !reroutedThisUpdate && this.pathfinder
-                    && !this._isScreenPointWalkable(nextX, nextY)
-                    && this._isScreenPointWalkable(this.x, this.y)
-                    && this._rerouteAroundBlockedStep()) {
+            const partial = dist > remaining && !sliverToStop;
+            const nextX = partial ? this.x + (dx / dist) * remaining : this.targetX;
+            const nextY = partial ? this.y + (dy / dist) * remaining : this.targetY;
+            // Validate short final steps too. A failed or throttled reroute
+            // leaves the walker planted on its last legal point.
+            if (!this._straightWalk && this.pathfinder
+                && !this._isScreenSegmentWalkable(this.x, this.y, nextX, nextY)
+                && this._isScreenPointWalkable(this.x, this.y)) {
+                // At a bridge mouth a sideways crowd correction can leave
+                // the next stride grazing the bank. Slide along the legal
+                // edge before asking the grid for a fresh route.
+                if (partial && this._isScreenPointWalkable(this.targetX, this.targetY)) {
+                    const tile = this._screenToTile(this.x, this.y);
+                    const dest = this._screenToTile(this.targetX, this.targetY);
+                    for (const axis of ['tileX', 'tileY']) {
+                        const delta = dest[axis] - tile[axis];
+                        if (Math.abs(delta) < 0.01) continue;
+                        const end = tileToWorld({ ...tile, [axis]: dest[axis] });
+                        const scale = Math.min(1, remaining / Math.hypot(end.x - this.x, end.y - this.y));
+                        const x = this.x + (end.x - this.x) * scale;
+                        const y = this.y + (end.y - this.y) * scale;
+                        if (!this._isScreenSegmentWalkable(this.x, this.y, x, y)) continue;
+                        headingX = x - this.x;
+                        headingY = y - this.y;
+                        this.x = x;
+                        this.y = y;
+                        travelled += Math.hypot(headingX, headingY);
+                        remaining = 0;
+                        break;
+                    }
+                    if (!remaining) break;
+                }
+                if (!reroutedThisUpdate && this._rerouteAroundBlockedStep()) {
                     reroutedThisUpdate = true;
                     continue;
                 }
+                break;
+            }
+            if (partial) {
                 this.x = nextX;
                 this.y = nextY;
                 travelled += remaining;
@@ -2795,6 +2885,7 @@ export const AgentMotionController = {
         if (!this.getTileType) return 'footstep';
         const { tileX, tileY } = worldToTile(this.x, this.y);
         const surface = this.getTileType(tileX, tileY);
+        if (surface !== 'shallow' && this.getSnowBucket?.() > 0) return 'snow';
         switch (surface) {
             case 'cobble': return 'cobbleScuff';
             case 'grass': return 'grassMote';
@@ -2827,6 +2918,9 @@ export const AgentMotionController = {
         // ends the refresh it stops being due. A gait change keeps the current
         // frame index: the stride is re-based onto the new frame length and
         // its phase re-taken below.
+        this._preStepFrame = this.frame;
+        this._preStepDistance = this._strideDistance;
+        this._preStepPhase = this._stridePhase;
         const runDue = this._runGaitDue();
         this._runEntryPx = runDue ? (this._runEntryPx || 0) + this._stepLength : 0;
         const running = runDue && (Boolean(this._running) || this._runEntryPx >= RUN_ENTRY_PX);
@@ -2867,7 +2961,12 @@ export const AgentMotionController = {
             FOOTFALL_FRAMES.has(this.frame)
         ) {
             const footSide = this.frame === 0 ? -3 : 3;
-            particleSystem.spawn(this._footfallPresetForSurface(), this.x + footSide, this._visualAnchorY() + 3, 1, {
+            const preset = this._footfallPresetForSurface();
+            particleSystem.spawn(preset, this.x + footSide, this._visualAnchorY() + 3, 1, {
+                ...(preset === 'snow' ? {
+                    tag: 'snow-scuff', colors: ART_RAMPS.snow, direction: 'up', gravity: true,
+                    size: [1, 2], life: [8, 14], speed: [0.25, 0.55], spread: [1, 2],
+                } : null),
                 sortY: this._depthSortY ?? this.y,
             });
         }
@@ -3274,22 +3373,22 @@ export const AgentMotionController = {
             return true;
         }
         if (this._stopLookCooldownMs == null) {
-            this._stopLookCooldownMs = 18000 + Math.random() * 12000;
+            this._stopLookCooldownMs = 18000 + this._fidgetRandom() * 12000;
         }
         this._stopLookCooldownMs -= dt;
         if (this._stopLookCooldownMs <= 0) {
             // BR-5 — a look due on a bridge deck or landing is skipped, not
             // saved for the far landing, so looks never bunch at a deck's ends.
             if (this.standsOnCrossing()) {
-                this._stopLookCooldownMs = 18000 + Math.random() * 12000;
+                this._stopLookCooldownMs = 18000 + this._fidgetRandom() * 12000;
                 return false;
             }
             // V7 — the stroller stops on a contact frame before it looks.
             this._beginStopBeat();
             const nearest = this._nearestLandmarkBuilding();
             if (nearest) this._faceBuilding(nearest);
-            this._stopLookActiveMs = 1000 + Math.random() * 1000;
-            this._stopLookCooldownMs = 18000 + Math.random() * 12000;
+            this._stopLookActiveMs = 1000 + this._fidgetRandom() * 1000;
+            this._stopLookCooldownMs = 18000 + this._fidgetRandom() * 12000;
             return true;
         }
         return false;
@@ -3424,7 +3523,7 @@ export const AgentMotionController = {
         // blocked child stands on the plain body.
         if (this._seatedSeat()) {
             if (this._risenForChild()) return null;
-            if (this.nightPhase === true && this.agent?.status === AgentStatus.IDLE) return 'doze';
+            if (!this.chatting && this.nightPhase === true && this.agent?.status === AgentStatus.IDLE) return 'doze';
             return 'sit';
         }
         // AG-6 — the rate-limited body sits on the ground (held sit row);

@@ -520,6 +520,7 @@ export function layoutAttentionPlates(ctx, {
                 if (held && clock - held.at < DWELL_MS) hovered = true;
             }
         }
+        item.hovered = hovered;
         item.full = !compact || Boolean(attentionHold && !quiet) || Boolean(readMode) || hovered
             || item.selected || (selectedId !== null && item.id === selectedId);
         const reason = quiet ? null : waitReasonLabel(item.sprite.agent);
@@ -905,7 +906,7 @@ function placeWidestForm(request, chipOnly, placed, beacons, viewport, mem, cloc
     const held = mem?.plateForms.get(request.key);
     if (held) {
         const wider = index < held.index && held.index <= last;
-        if (wider && clock - (held.widerSince ??= clock) < DWELL_MS) index = held.index;
+        if (wider && !request.hovered && clock - (held.widerSince ??= clock) < DWELL_MS) index = held.index;
         else held.widerSince = null;
         held.index = index;
         held.seenAt = clock;
@@ -951,15 +952,24 @@ function clampNumber(value, min, max) {
 // Move a plate rect off every reserved rect it touches: below chrome that
 // hangs in the upper half of the frame, above chrome in the lower half.
 function clearReserved(rect, viewport) {
-    for (const chrome of viewport.reserved || []) {
-        if (!rectsOverlap(rect, chrome, 2)) continue;
-        const height = rect.bottom - rect.top;
-        const top = (chrome.top + chrome.bottom) / 2 < viewport.height / 2
-            ? chrome.bottom + EDGE_MARGIN
-            : chrome.top - EDGE_MARGIN - height;
-        rect = { ...rect, top, bottom: top + height };
+    const height = rect.bottom - rect.top;
+    const max = Math.max(EDGE_MARGIN, viewport.height - EDGE_MARGIN - height);
+    const at = y => {
+        const top = clampNumber(Math.round(y), EDGE_MARGIN, max);
+        return { ...rect, top, bottom: top + height };
+    };
+    const clear = candidate => !viewport.reserved?.some(chrome => rectsOverlap(candidate, chrome, 2));
+    const base = at(rect.top);
+    if (clear(base)) return base;
+    // Check both sides of each obstruction against *all* the chrome.
+    let best = null;
+    for (const chrome of viewport.reserved) {
+        for (const y of [chrome.bottom + EDGE_MARGIN, chrome.top - EDGE_MARGIN - height]) {
+            const candidate = at(y);
+            if (clear(candidate) && (!best || Math.abs(y - rect.top) < Math.abs(best.top - rect.top))) best = candidate;
+        }
     }
-    return rect;
+    return best || base;
 }
 
 // Plate rect docked on `side`, centred on the agent's projection along that
@@ -1019,12 +1029,24 @@ function stepApart(sidePlates, horizontal, viewport) {
             ? { ...rect, left: rect.left + shift, right: rect.right + shift }
             : { ...rect, top: rect.top + shift, bottom: rect.bottom + shift }, viewport);
     }
-    if (!horizontal) return;
+    if (!horizontal) {
+        let limit = viewport.height - EDGE_MARGIN;
+        for (let i = sidePlates.length - 1; i >= 0; i--) {
+            const plate = sidePlates[i];
+            let top = Math.min(plate.rect.top, limit - PLATE_H);
+            for (const chrome of [...(viewport.reserved || [])].sort((a, b) => b.top - a.top)) {
+                if (rectsOverlap({ ...plate.rect, top, bottom: top + PLATE_H }, chrome, 2)) top = chrome.top - EDGE_MARGIN - PLATE_H;
+            }
+            plate.rect = clearReserved({ ...plate.rect, top, bottom: top + PLATE_H }, viewport);
+            limit = plate.rect.top - 4;
+        }
+        return;
+    }
     let limit = viewport.width - EDGE_MARGIN;
     for (let i = sidePlates.length - 1; i >= 0; i--) {
         const { rect } = sidePlates[i];
         const over = rect.right - limit;
-        if (over > 0) sidePlates[i].rect = { ...rect, left: rect.left - over, right: rect.right - over };
+        if (over > 0) sidePlates[i].rect = clearReserved({ ...rect, left: rect.left - over, right: rect.right - over }, viewport);
         limit = sidePlates[i].rect.left - 4;
     }
 }
@@ -1103,7 +1125,9 @@ function naturalRect(x, tip, width) {
 // What a plate may draw, widest first: `text` and `widths` are its full
 // fields, `chip` the crest chip's when `compact`.
 function fullForm(ctx, word, text, age, tier) {
-    return { text, widths: plateWidths(ctx, word, age ? `${text} ${age}` : text, tier), compact: false, chip: null };
+    // Reserve a full minutes-and-seconds field through the minute rollover.
+    const field = age && tier != null ? age.padEnd(6, '0') : age;
+    return { text, widths: plateWidths(ctx, word, field ? `${text} ${field}` : text, tier), compact: false, chip: null };
 }
 
 function chipForm(full, text, glyphs) {
@@ -1120,6 +1144,7 @@ function singlePlate(item) {
         anchorX: item.x,
         tip: item.tip,
         members: 1,
+        hovered: item.hovered,
         since: item.since,
         tier: item.tier,
         ids: [item.id],
@@ -1152,6 +1177,7 @@ function groupPlate(ctx, members) {
         anchorX: Math.round(sumX / members.length),
         tip,
         members: members.length,
+        hovered: members.some(item => item.hovered),
         since: oldest.since,
         tier: oldest.tier,
         ids: members.map(item => item.id),

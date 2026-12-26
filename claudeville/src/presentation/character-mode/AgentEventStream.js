@@ -177,7 +177,7 @@ function resolveVisibleAgent(world, targetRef, provider) {
 function commandLifecycleFor(agent, tool, input, world) {
     const kind = commandLifecycleKind(tool);
     if (!kind) return null;
-    if (kind === 'spawn') {
+    if (kind === 'spawn' || kind === 'wait' || kind === 'close') {
         return {
             kind,
             targetRef: null,

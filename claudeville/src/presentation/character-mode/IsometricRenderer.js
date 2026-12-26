@@ -1,8 +1,8 @@
 import { TILE_WIDTH, TILE_HEIGHT, MAP_SIZE } from '../../config/constants.js';
 import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { gitEventSources } from '../shared/GitEventIdentity.js';
-import { normalizeBuildingType } from '../../config/buildings.js';
-import { REST_SEATS, VILLAGE_GATE } from '../../config/townPlan.js';
+import { normalizeBuildingType, VISIT_OVERFLOW_TILES } from '../../config/buildings.js';
+import { APPROACH_FILES, REST_SEATS, VILLAGE_GATE } from '../../config/townPlan.js';
 import { AMBIENT_SCENIC_POINTS, DISTRICT_PROPS } from '../../config/scenery.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
@@ -13,7 +13,7 @@ import { repoProfile } from '../shared/RepoColor.js';
 import { Camera } from './Camera.js';
 import { createMotionClock, advanceMotionClock, virtualFramesFor, SPEED_RUNGS } from './MotionClock.js';
 import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, admitFrame, ambientFrame, createFramePacing, frameSleepMs, resetFramePacing } from './FramePacing.js';
-import { takeLiveMoment } from './EffectStamps.js';
+import { takeLiveMoment, releaseEffectStamps } from './EffectStamps.js';
 import {
     createFrameEnvelope,
     recordFrameEnvelope,
@@ -56,7 +56,7 @@ import { SkyRenderer } from './SkyRenderer.js';
 import { AtmosphereState, sourceEnergyFor } from './AtmosphereState.js';
 import { WeatherRenderer } from './WeatherRenderer.js';
 import { WildlifeRenderer } from './WildlifeRenderer.js';
-import { FoliageRenderer } from './FoliageRenderer.js';
+import { canopyPlan, FoliageRenderer, treeSpriteKey } from './FoliageRenderer.js';
 import { PropWinter, WINTER_PROPS } from './PropWinter.js';
 import { SeasonalAmbience, phenologyForAtmosphere, seasonTokenForAtmosphere } from './SeasonalAmbience.js';
 import { ambientEventsForHost, ambientDebugSnapshot } from './AmbientEvents.js';
@@ -85,7 +85,6 @@ import { scenicScoreBias } from './DayRoutine.js';
 import { getPulsePriority } from './PulsePolicy.js';
 import { getActiveMarkGovernor, MarkGovernor, setActiveMarkGovernor } from './MarkGovernor.js';
 import { CouncilRibbon } from './CouncilRibbon.js';
-import { getBuildingApertureProfile } from './BuildingVisualRegistry.js';
 import { InspectionGlass, GLASS_EVENT, readGlassSetting } from './InspectionGlass.js';
 import { postcardFrame, strikePostcard } from './Postcard.js';
 import { fireBreath, HEARTH_TONE } from './LightSourceRegistry.js';
@@ -104,7 +103,7 @@ import { tileToWorld, worldToTile, buildingCenterToWorld, tileToWorldElevated } 
 import { createThoughtCandidatePool } from './ThoughtColumn.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { setRestSeatVisualBeat } from './RestSeats.js';
-import { renderWorldFrame } from './WorldFrameRenderer.js';
+import { renderWorldFrame, releaseWorldFrameCaches } from './WorldFrameRenderer.js';
 import { snapshotWebglFence } from './gpu/GpuWorldRenderer.js';
 import { worldBackendController } from './WorldBackendController.js';
 import {
@@ -180,21 +179,17 @@ function readVisitLine(reservations, buildingType, now) {
     waiting.sort((a, b) => a.queuedAt - b.queuedAt || a.queueSeq - b.queueSeq);
     // Advance a gap from the front. Bidding for the entire tail at once
     // would send it back to places still occupied by its predecessors.
-    // Also catch a `:line:` slot gap left after an out-of-order allocation.
-    const linePrefix = `${buildingType}:line:`;
-    let heldLineSlots = null;
+    const fileLength = APPROACH_FILES[buildingType]?.length || 0;
+    const ringLength = VISIT_OVERFLOW_TILES[buildingType]?.length || 0;
+    const held = new Set(waiting.map(entry => entry.slotId));
     const next = waiting.find((reservation, rank) => {
         if (reservation.queueIndex !== rank) return true;
-        if (typeof reservation.slotId === 'string' && reservation.slotId.startsWith(linePrefix)) {
-            const slotRank = Number(reservation.slotId.slice(linePrefix.length));
-            if (Number.isInteger(slotRank) && slotRank > rank) {
-                if (!heldLineSlots) heldLineSlots = new Set(waiting.map((entry) => entry.slotId));
-                if (!heldLineSlots.has(`${linePrefix}${rank}`)) return true;
-            }
-        }
-        return false;
+        if (rank >= fileLength + ringLength) return false;
+        const expected = rank < fileLength ? `${buildingType}:line:${rank}`
+            : `${buildingType}:ring:${rank - fileLength}`;
+        return reservation.slotId !== expected && !held.has(expected);
     });
-    return { waiting, inside, next };
+    return { waiting, inside, next, ranks: new Map(waiting.map((entry, i) => [entry, i])) };
 }
 
 function isAgentDeparted(agent) {
@@ -486,7 +481,6 @@ export class IsometricRenderer {
         // W5-C — preallocated reusable ORCA crowd pools (zero per-frame heap churn).
         this._orcaPools = null;
         this._ensureOrcaPools();
-        this._cutawayContext = { harborPendingRepos: [], compactionEvents: [] };
         this._laneTiles = new Map();
         this._staticPropDrawables = [];
         this._drawables = [];
@@ -496,7 +490,7 @@ export class IsometricRenderer {
         this._disposed = false;
         this.running = false;
         this.frameId = null;
-        this._frameTimer = null;
+        this._frameSleepTimer = null;
         this._framePacing = createFramePacing();
         // FP-1b — the ambient (30 fps) cadence: the last frame's verdict, the
         // camera it was judged on, and the last pointer input (rAF timebase).
@@ -819,6 +813,7 @@ export class IsometricRenderer {
 
         this._generateCommandCenterAmbience();
         this._laneTiles = this._buildLaneTileIndex();
+        this._routeVersion = (this._routeVersion || 0) + 1;
         this._plazaTiles = new Set();
         for (const [key, info] of this._laneTiles.entries()) {
             if (info?.plazaLike) this._plazaTiles.add(key);
@@ -1521,50 +1516,6 @@ export class IsometricRenderer {
         this._invalidateIdleFrame();
     }
 
-    _updateGlassCutaway(now = Date.now()) {
-        const glass = this.inspectionGlass;
-        const buildings = this.buildingRenderer;
-        if (!buildings) return;
-        if (!glass?.enabled || postcardFrame()) {
-            buildings.setGlassCutawayTarget?.(null, { resolved: true });
-            buildings._updateInspection?.();
-            return;
-        }
-        const zoom = this.restZoom;
-        const center = glass.getCenter();
-        const point = center && zoom >= 2 && this.camera?.screenToWorld?.(center.x, center.y);
-        const type = point && buildings.hitTest?.(point.x, point.y)?.type;
-        const cutawayEligible = Boolean(type && (getBuildingApertureProfile(type) || buildings.supportsCutaway?.(type)));
-        const model = buildings.getApertureModel?.() || null;
-        // Real user selection only — never treat The Glass's own cutaway
-        // (`trigger: 'glass'` / `source: 'glass'`) as a selection cutaway.
-        const selectionCutawayActive = Boolean(
-            buildings._selectedBuildingType
-            && model
-            && (model.trigger === 'selection' || (model.trigger == null && model.source !== 'glass'))
-        );
-        const cut = glass.updateCutaway({
-            buildingId: cutawayEligible ? type : null,
-            zoom,
-            selectionCutawayActive,
-            nowMs: now,
-        });
-        // InspectionGlass.updateCutaway is the single owner of the 300ms dwell
-        // and 400ms exit state machine; forward the resolved target cleanly.
-        if (typeof buildings.setGlassCutawayTarget === 'function') {
-            buildings.setGlassCutawayTarget(cut.buildingId || null, { resolved: true });
-            buildings._updateInspection?.();
-            return;
-        }
-        // Fallback for pre-W5-B unit-test doubles without `setGlassCutawayTarget`.
-        if (!selectionCutawayActive && 'model' in buildings) {
-            buildings.model = cut.buildingId ? { buildingType: cut.buildingId, source: cut.source } : null;
-        }
-    }
-
-    // 10.2 / 10.3 — the world renderer's display path from the stored HDR
-    // setting and the media queries (DisplayColor.resolveDisplayColor picks
-    // the path; WebGL and Canvas never present HDR). SET reads the status.
     // The overlay's reserved-hue P3 inks follow the live gamut query.
     _applyDisplayColor() {
         const media = readDisplayMedia();
@@ -1663,6 +1614,8 @@ export class IsometricRenderer {
         this._overlayClusterGrid.buckets.clear();
         this._spritesNeedSort = true;
         this._suspendWorldModeResources();
+        releaseWorldFrameCaches(this);
+        releaseEffectStamps();
         this.agentSprites.clear();
         this._nicknames.clear();
         this._patinaByIdentity?.clear?.();
@@ -1745,7 +1698,7 @@ export class IsometricRenderer {
         const sleepMs = frameSleepMs(this._framePacing, nowMs, this._ambientTick(nowMs));
         if (sleepMs > 0) {
             this.frameId = FRAME_SLEEPING;
-            this._frameTimer = setTimeout(() => this._wakeLoop(), sleepMs);
+            this._frameSleepTimer = setTimeout(() => this._wakeLoop(), sleepMs);
             return;
         }
         this.frameId = requestAnimationFrame(frameTime => this._loop(frameTime));
@@ -1754,7 +1707,7 @@ export class IsometricRenderer {
     // The sleep between frames is over, or input arrived during it.
     _wakeLoop() {
         if (this.frameId !== FRAME_SLEEPING) return;
-        clearTimeout(this._frameTimer);
+        clearTimeout(this._frameSleepTimer);
         this.frameId = null;
         this._startLoop();
     }
@@ -1762,7 +1715,7 @@ export class IsometricRenderer {
     _stopLoop() {
         this._cancelFrameFailureRecovery();
         if (this.frameId !== null) {
-            if (this.frameId === FRAME_SLEEPING) clearTimeout(this._frameTimer);
+            if (this.frameId === FRAME_SLEEPING) clearTimeout(this._frameSleepTimer);
             else cancelAnimationFrame(this.frameId);
             this.frameId = null;
         }
@@ -2795,16 +2748,16 @@ export class IsometricRenderer {
                 group = { building, requests: [] };
                 groupsByBuilding.set(buildingType, group);
             }
-            if (unchanged && existing.line && intent && existing.intentId === intent.id
+            if (unchanged && existing.line && existing.intentId === (intent?.id ?? null)
                 && existing.buildingCapacity > 0 && Number.isInteger(existing.queueIndex)) {
                 const line = group.line ||= readVisitLine(allocator.reservations, buildingType, now);
                 const capacity = building.visitCapacity ?? existing.buildingCapacity;
                 // Fill every vacancy immediately. Only one additional visitor
                 // per door needs to step forward on this tick.
                 const vacancies = capacity - line.inside;
-                if (existing !== line.next && (vacancies <= 0 || line.waiting.indexOf(existing) >= vacancies)) continue;
+                if (existing !== line.next && (vacancies <= 0 || line.ranks.get(existing) >= vacancies)) continue;
             }
-            group.requests.push({ agent, sprite, building, intent });
+            group.requests.push({ agent, sprite, building, intent, wasQueued: existing?.line === true });
         }
 
         let dispatched = 0;
@@ -2820,6 +2773,10 @@ export class IsometricRenderer {
                 const allocated = results[i];
                 const req = group.requests[i];
                 if (!allocated?.reservationId || !req?.agent?.id) continue;
+                if (req.sprite && (req.wasQueued || allocated.line) && !includePending
+                    && req.sprite._lastBuildingType === buildingType) {
+                    req.sprite._lineAdvance = { buildingType };
+                }
                 cache.set(req.agent.id, {
                     buildingType,
                     intentId: req.intent?.id || null,
@@ -3106,6 +3063,7 @@ export class IsometricRenderer {
                 getBlockedChild: (agentId) => this._blockedChildSprite(agentId),
                 getRoadTiles: () => this.pathTiles,
                 getRoutingContext: () => ({
+                    routeVersion: this._routeVersion,
                     laneTiles: this.laneTiles,
                     plazaTiles: this._plazaTiles,
                     ...this.visitTileAllocator.getCongestionSnapshot(),
@@ -3348,6 +3306,12 @@ export class IsometricRenderer {
     _removeAgentSprite(agentId, { fade = true } = {}) {
         const sprite = this.agentSprites.get(agentId);
         if (!sprite) return;
+        for (const other of this.agentSprites.values()) {
+            if (other.chatPartner === sprite) other.endChat?.();
+        }
+        this._chatApproachClaims?.delete(sprite);
+        if (sprite.chatPartner) this._chatApproachClaims?.delete(sprite.chatPartner);
+        if (sprite.chatPartner || sprite.chatting) sprite.endChat?.();
         if (this.selectedAgent?.id === agentId) {
             this.selectedAgent = null;
             this.camera?.stopFollow?.();
@@ -3449,8 +3413,8 @@ export class IsometricRenderer {
         return worldInput._handleClick.call(this, worldX, worldY, ...args);
     }
 
-    _scheduleAgentHoverTest(worldX, worldY) {
-        return worldInput._scheduleAgentHoverTest.call(this, worldX, worldY);
+    _scheduleAgentHoverTest() {
+        return worldInput._scheduleAgentHoverTest.call(this);
     }
 
     _sampleHoverPlate() {
@@ -3550,7 +3514,8 @@ export class IsometricRenderer {
         if (!camera) return false;
         if (
             camera.dragging
-            || camera.followTarget
+            || (camera.followTarget && (!camera._reducedMotion || camera.followTarget.moving))
+            || camera._panKeys?.size
             || camera._momentum
             || camera._snapZoom
             || camera._zoomAnimation
@@ -3646,7 +3611,7 @@ export class IsometricRenderer {
         // still changing. Every changed input renders and re-confirms.
         if (this.gpuWorld?.isActive?.() && this.gpuWorld.lastFrameReused !== true) return false;
         return this.motionScale <= 0
-            && !this.inspectionGlass?.isActive() && !this.inspectionGlass?.cutawayBuildingId
+            && !this.inspectionGlass?.isActive()
             && !this._idleFrameDirty
             && this._cameraIdleStable()
             && !this._hasTimedIdleTransition(now)
@@ -4127,23 +4092,28 @@ export class IsometricRenderer {
         const senders = new Set();
         const senderMsgKeys = new Map();
         const spriteByRecipient = new Map();
+        const scopedAlias = (team, alias) => `${team || ''}\0${alias}`;
+        const recipientFor = (sender, alias) => this.agentSprites.get(alias)
+            || spriteByRecipient.get(alias)
+            || spriteByRecipient.get(scopedAlias(sender.agent.teamName, alias));
 
         for (const sprite of this.agentSprites.values()) {
-            if (this._isGateTransit(sprite)) continue;
+            if (this._isGateTransit(sprite) || sprite._archiveAnim || sprite.agent?.isDeparted) continue;
             const agent = sprite.agent;
             if (!agent) continue;
-            const aliases = [
-                agent.name,
-                agent.agentName,
+            // A lead can address a teamless child by id or spawn path.
+            // Only human-readable names belong to the team's namespace.
+            const keys = [
+                agent.name && scopedAlias(agent.teamName, agent.name),
+                agent.agentName && scopedAlias(agent.teamName, agent.agentName),
                 agent.agentId,
                 agent.id,
                 agentPathAlias(agent),
-            ].filter(Boolean);
-
-            for (const alias of aliases) {
-                if (!spriteByRecipient.has(alias)) {
-                    spriteByRecipient.set(alias, sprite);
-                }
+            ];
+            for (const key of keys) {
+                if (!key) continue;
+                if (!spriteByRecipient.has(key)) spriteByRecipient.set(key, sprite);
+                else if (spriteByRecipient.get(key) !== sprite) spriteByRecipient.set(key, null);
             }
         }
 
@@ -4158,7 +4128,7 @@ export class IsometricRenderer {
         }
 
         for (const sprite of this.agentSprites.values()) {
-            if (this._isGateTransit(sprite)) continue;
+            if (this._isGateTransit(sprite) || sprite._archiveAnim || sprite.agent?.isDeparted) continue;
             const agent = sprite.agent;
             if (!agent) continue;
             if (agent.status === AgentStatus.WORKING && agent.currentToolInput
@@ -4176,9 +4146,9 @@ export class IsometricRenderer {
 
                 if (sprite.chatPartner) continue;
 
-                const recipient = extractRecipientName(agent.currentToolInput);
+                const recipient = extractRecipientName(rawInput);
                 if (!recipient) continue;
-                const target = spriteByRecipient.get(recipient);
+                const target = recipientFor(sprite, recipient);
                 const claimant = target ? claims.get(target) : null;
                 // AP-2 — start a chat only when the target has no partner and
                 // is not chatting (nor under another sender's live approach):
@@ -4187,12 +4157,14 @@ export class IsometricRenderer {
                 // starts once neither body stands on a bridge deck, landing or
                 // the gatehouse apron.
                 if (target && target !== sprite && !target.chatPartner && !target.chatting
+                    && !target._archiveAnim && !target.agent?.isDeparted && !this._isGateTransit(target)
                     && (!claimant || claimant === sprite)
                     && !sprite.standsOnCrossing?.() && !target.standsOnCrossing?.()
                     && !sprite.standsOnGateApron?.() && !target.standsOnGateApron?.()) {
                     claims.set(target, sprite);
                     sprite._chatStartMsgKey = msgKey;
                     target._chatStartMsgKey = senderMsgKeys.get(target) ?? null;
+                    sprite._chatApproachAt = Date.now();
                     sprite.startChat(target);
                 }
             } else if (sprite._exhaustedChatMsgKey) {
@@ -4204,6 +4176,14 @@ export class IsometricRenderer {
         const now = Date.now();
         for (const sprite of this.agentSprites.values()) {
             if (this._isGateTransit(sprite)) continue;
+            if (sprite.chatPartner && !sprite.chatting) {
+                sprite._chatApproachAt ??= now;
+                if (now - sprite._chatApproachAt > MUTUAL_CHAT_MAX_MS) {
+                    sprite._exhaustedChatMsgKey = sprite._chatStartMsgKey;
+                    sprite.endChat();
+                    continue;
+                }
+            } else sprite._chatApproachAt = null;
             // AP-2 — a chat that has been one-sided for the grace period ends:
             // the body stops facing a partner that never answered and resumes
             // its route.
@@ -4233,8 +4213,8 @@ export class IsometricRenderer {
                     if (partner.chatPartner === sprite) partner.endChat();
                     continue;
                 }
-                const spriteTarget = spriteKey ? spriteByRecipient.get(extractRecipientName(sprite.agent?.currentToolInput)) : null;
-                const partnerTarget = partnerKey ? spriteByRecipient.get(extractRecipientName(partner.agent?.currentToolInput)) : null;
+                const spriteTarget = spriteKey ? recipientFor(sprite, extractRecipientName(sprite.agent?.currentToolInput)) : null;
+                const partnerTarget = partnerKey ? recipientFor(partner, extractRecipientName(partner.agent?.currentToolInput)) : null;
                 const freshForOther = (spriteKey && sprite._chatStartMsgKey !== spriteKey && spriteTarget && spriteTarget !== partner)
                     || (partnerKey && partner._chatStartMsgKey !== partnerKey && partnerTarget && partnerTarget !== sprite);
                 if (freshForOther) {
@@ -4448,7 +4428,7 @@ export class IsometricRenderer {
     selectAgentById(agentId) {
         if (this.focusedSquadIds && !this.focusedSquadIds.has(agentId)) this._clearCouncilFocus();
         this._invalidateIdleFrame();
-        if (agentId && !this.selectedAgent) this._inspectionPose = this.camera.capturePose();
+        if (agentId && !this.selectedAgent) this._inspectionPose = this.camera.capturePose?.();
         for (const sprite of this.agentSprites.values()) {
             sprite.selected = false;
         }
@@ -4465,7 +4445,7 @@ export class IsometricRenderer {
         this.selectedAgent = null;
         this._forwardTaskboardCandidates();
         this.camera.stopFollow();
-        if (this._inspectionPose && this.camera._lastUserInputAt === this._inspectionPose.inputAt) this.camera.restorePose(this._inspectionPose);
+        if (this._inspectionPose && this.camera._panZoomEpoch === this._inspectionPose.panZoomEpoch) this.camera.restorePose(this._inspectionPose);
         this._inspectionPose = null;
     }
 
@@ -4656,7 +4636,6 @@ export class IsometricRenderer {
         // Update building renderer (pass agent sprite positions)
         this.buildingRenderer?.setAgentSprites(allSpritesSnapshot);
         this.buildingRenderer?.update(dt);
-        this._updateGlassCutaway(updateNow);
         if (slowSystemsTick && this.focusedSquadIds) this._refreshCouncilFocus();
         this._updateAmbientEffects(dt);
         this._updateChimneySmoke();
@@ -5024,13 +5003,6 @@ export class IsometricRenderer {
             motionScale: this.motionScale,
         });
         this._syncSemanticSummary();
-        const buildings = this.buildingRenderer;
-        const glassCut = buildings?.getApertureModel?.();
-        if (postcardFrame() && glassCut?.source === 'glass') {
-            buildings._apertureModel = null;
-            try { return renderWorldFrame(this, dt, allowTerrainArtifactWait, options); }
-            finally { buildings._apertureModel = glassCut; }
-        }
         return renderWorldFrame(this, dt, allowTerrainArtifactWait, options);
     }
 
@@ -5180,7 +5152,16 @@ export class IsometricRenderer {
     }
 
     _prepareThought(sprite, s) {
-        return overlaySlotPlanner._prepareThought.call(this, sprite, s);
+        if (!overlaySlotPlanner._prepareThought.call(this, sprite, s)) return false;
+        if (sprite._thoughtRank >= 2 && this._thoughtViewWorld) {
+            const top = Math.min(sprite._thoughtColumn.top, sprite._thoughtColumnTagged.top);
+            const shift = Math.ceil((this._thoughtViewWorld.top - sprite.bubbleBaseY) / s - top);
+            if (shift > 0) {
+                sprite.bubbleBaseY += shift * s;
+                sprite.bubbleAnchorDy -= shift;
+            }
+        }
+        return true;
     }
 
     _speakerTagFor(name) {
@@ -5235,8 +5216,16 @@ export class IsometricRenderer {
         return overlaySlotPlanner._spriteWantsBubble.call(this, sprite);
     }
 
-    _agentLabelPriority(sprite, ...args) {
-        return overlaySlotPlanner._agentLabelPriority.call(this, sprite, ...args);
+    _agentLabelPriority(sprite, now = performance.now()) {
+        const priority = overlaySlotPlanner._agentLabelPriority.call(this, sprite, now);
+        // Give a newly admitted routine name a brief tie-break over peers.
+        // Collision and occlusion tests still decide whether it fits.
+        if (priority >= 800 || sprite.overlaySlot == null || sprite.labelPlate) {
+            sprite._routineNamedAt = null;
+            return priority;
+        }
+        sprite._routineNamedAt ??= now;
+        return now - sprite._routineNamedAt < 500 ? priority + 1 : priority;
     }
 
     _noteLabelToolChange(sprite, ...args) {
@@ -5339,7 +5328,14 @@ export class IsometricRenderer {
         if (!camera) return out;
         const vp = this._screenViewport();
         const zoom = camera.zoom || 1;
+        // Spring petals come from flowering crowns. Autumn leaves can
+        // still fall from any deciduous tree that has not shed its canopy.
+        const petals = this.foliageRenderer?.season === 'spring';
         for (const tree of this.treePropSprites || []) {
+            const crown = tree.tree || tree;
+            if (petals && !canopyPlan(crown.species, Number(crown.variant), 'spring')?.blossom) continue;
+            const key = treeSpriteKey(crown);
+            if (key.startsWith('pine.') || key === 'ash.world' || this.foliageRenderer?._shedOf?.(key) >= 1) continue;
             const wx = (tree.tileX - tree.tileY) * TILE_WIDTH / 2;
             const wy = (tree.tileX + tree.tileY) * TILE_HEIGHT / 2;
             const p = camera.worldToScreen(wx, wy);
@@ -5348,7 +5344,7 @@ export class IsometricRenderer {
             // 51-px oak, the crown of a tall woodland tree, plan 5.5); `lift`
             // is that height in world px, down to the tree's ground line.
             const lift = Math.round(-(tree.bounds?.top ?? -50) * 0.6);
-            out.push({ x: p.x, y: p.y - lift * zoom, lift });
+            out.push({ x: p.x, y: p.y - lift * zoom, lift, species: crown.species });
             if (out.length >= 48) break;
         }
         return out;

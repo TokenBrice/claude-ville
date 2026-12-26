@@ -888,6 +888,15 @@ export function drawMomentThread(ctx, anchor, { color = PEAK, targetLift = 0 } =
 // Stamps. All coordinates are world units; one art pixel = 1 world texel.
 // ---------------------------------------------------------------------------
 
+// Track populated caches weakly so short-lived painters can be collected.
+const liveStampCaches = new Set();
+
+export function releaseEffectStamps() {
+    for (const ref of liveStampCaches) ref.deref()?.clear();
+    liveStampCaches.clear();
+    clearMomentStage();
+}
+
 // One LRU per painter. Paint at the stamp origin on a miss, or directly
 // at (x, y) for headless contexts and uncacheable transitions. Screen-fixed
 // text retains the device scale, world texels use nearest-neighbour sampling.
@@ -895,11 +904,13 @@ export class PixelStampCache {
     constructor(limit) {
         this.limit = limit;
         this.stamps = new Map();
+        this._cacheRef = new WeakRef(this);
     }
 
     clear() {
         for (const canvas of this.stamps.values()) releaseCanvasBackingStore(canvas);
         this.stamps.clear();
+        liveStampCaches.delete(this._cacheRef);
     }
 
     draw(ctx, key, x, y, width, height, paint, scale = 1) {
@@ -930,6 +941,7 @@ export class PixelStampCache {
                 stamps.delete(oldest);
             }
         }
+        liveStampCaches.add(this._cacheRef);
         stamps.set(id, canvas);
         const smoothing = ctx.imageSmoothingEnabled;
         if (smoothing) ctx.imageSmoothingEnabled = false;

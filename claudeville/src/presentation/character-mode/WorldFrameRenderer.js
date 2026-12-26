@@ -1,3 +1,5 @@
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
+import { releaseLampSilhouettes } from './LampSilhouette.js';
 import { tileWorldX, tileWorldY } from './Projection.js';
 import { BAYER4 as HAZE_BAYER4 } from '../../domain/utils/ColorMath.js';
 import { CALM_WATER_FAUNA } from '../../config/scenery.js';
@@ -738,7 +740,7 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
 }
 
 function renderTerrainPass(renderer, {
-    dt, ctx, frameTimer, renderNow, villageSnapshot, viewport, gpuWorldActive, atmosphere, strike,
+    dt, ctx, frameTimer, renderNow, villageSnapshot, viewport, gpuWorldActive, postFxActive, atmosphere, strike,
     perfNow,
 }) {
     renderer._resetScreenTransform(ctx);
@@ -764,6 +766,7 @@ function renderTerrainPass(renderer, {
         atmosphere,
         motionScale: renderer.motionScale,
         backdropGraded: gpuWorldActive,
+        postFx: postFxActive,
         // 5.7 — the deck's drift rides the motion clock (held when reduced).
         timeMs: renderer.motionTimeMs,
     });
@@ -972,7 +975,7 @@ function renderAtmospherePass(renderer, {
     // 1.6 Canvas parity — the resident composite's stepped screen-Y aerial
     // haze over the finished Canvas world, before the frame grade.
     if (!gpuWorldActive) {
-        drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom: renderer.camera.zoom });
+        drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom: renderer.camera.zoom, postFx: postFxActive });
         // 0.10 — the flash exposure over the whole finished Canvas frame.
         drawFlashExposure(ctx, viewport.width, viewport.height, strike);
     }
@@ -1632,7 +1635,7 @@ function retainedGroundState(renderer, snapshot) {
     // Fading recoveries, the parade and replay ageing animate with motion on;
     // crowd auras only change when a cluster does.
     const animated = (recoveries.length || replay || parade) && renderer.motionScale > 0;
-    return { active: Boolean(active), animated: Boolean(animated), signature: JSON.stringify([clusters, recoveries, replay, parade]) };
+    return { active: Boolean(active), animated: Boolean(animated), signature: active ? [clusters, recoveries, replay, parade].join('\0') : '' };
 }
 
 export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) {
@@ -2191,6 +2194,18 @@ function drawGroundFog(ctx, renderer, atmosphere, viewport) {
 // the field.
 let fretLandFields = null;
 let fretLandCanvas = null;
+export function releaseWorldFrameCaches(renderer) {
+    releaseLampSilhouettes();
+    for (const key of ['_hazeField', '_canvasPuddleLayer', '_seaFretBanks']) {
+        releaseCanvasBackingStore(renderer[key]?.canvas);
+        renderer[key] = null;
+    }
+    renderer._groundFogPattern = null;
+    releaseCanvasBackingStore(fretLandCanvas);
+    fretLandCanvas = fretLandFields = null;
+    _steppedReflections = new WeakMap();
+}
+
 function seaFretLandMask(fields) {
     if (fretLandFields === fields && fretLandCanvas) return fretLandCanvas;
     const { cols, rows, coastField } = fields;
@@ -2421,7 +2436,7 @@ function drawCloudShadows(renderer, ctx, atmosphere, perfNow) {
 // flat courses with a 4x4 ordered dither across the course edges (the
 // CanvasGrade pool thresholds), keeping its colour, so the wash lands on the
 // art grid like every other pool.
-const _steppedReflections = new WeakMap();
+let _steppedReflections = new WeakMap();
 
 function steppedReflection(image) {
     if (_steppedReflections.has(image)) return _steppedReflections.get(image);

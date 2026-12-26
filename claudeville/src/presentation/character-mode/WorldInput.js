@@ -24,6 +24,7 @@ const KEYBOARD_PAN_STEP = 90;
 
 export const worldInput = {
     _bindWorldInput(canvas) {
+        canvas.tabIndex = 0;
         // Click handler for agent selection
         this._onClick = (e) => {
             const rect = canvas.getBoundingClientRect();
@@ -64,24 +65,16 @@ export const worldInput = {
         };
         canvas.addEventListener('click', this._onAttentionClick, true);
 
-        // Hover handler for buildings + agents. 3.7 — the agent half is a
-        // per-pixel hit-test, so it is rAF-throttled to at most one sweep per
-        // frame; scalar fields avoid a per-mousemove allocation.
+        // Sample buildings and bodies together once per animation frame.
         this._hoveredAgentSprite = null;
         this._agentHoverRafId = null;
-        this._agentHoverX = 0;
-        this._agentHoverY = 0;
         this._onMouseMoveMain = (e) => {
             this._invalidateIdleFrame();
             const rect = canvas.getBoundingClientRect();
             const screenX = e.clientX - rect.left;
             const screenY = e.clientY - rect.top;
-            const worldPos = this.camera.screenToWorld(screenX, screenY);
-            // XP-4 — the lore waits for the agent pass, which picks the plate's
-            // text once per frame (a villager wins over the scenery).
-            this._hoverLore = this._worldHoverInfo(worldPos.x, worldPos.y);
             this._hoverPoint = { x: screenX, y: screenY };
-            this._scheduleAgentHoverTest(worldPos.x, worldPos.y);
+            this._scheduleAgentHoverTest();
         };
         canvas.addEventListener('mousemove', this._onMouseMoveMain);
         // FP-1b — any pointer input holds 60 fps for a second.
@@ -120,6 +113,7 @@ export const worldInput = {
             this.villageDirector?.setHoveredBuilding?.(null);
             this.harborTraffic?.setHoveredShip?.(null);
             this.bridgeLanterns?.setHovered?.(null);
+            if (canvas.style && !this.camera.dragging) canvas.style.cursor = 'grab';
             this._hoverLore = null;
             this._hoverPoint = null;
             this._hoverPlate?.hide();
@@ -197,6 +191,7 @@ export const worldInput = {
     },
 
     _releaseWorldKeys(event) {
+        this.camera?.setPanKey?.(event?.code, false);
         if (!event || event.code === 'KeyB') this.setReadMode(false);
         if (!event) this.inspectionGlass?.onBlur();
         else if (!this.inspectionGlass?.onKeyUp(event)) return;
@@ -273,6 +268,11 @@ export const worldInput = {
         if (delta) {
             // A clicked mode tab or dock button keeps focus and still pans.
             if (activeElement?.closest?.('#sidebar, #activityPanel, [popover]')) return;
+            if (this.camera.setPanKey) {
+                this.camera.setPanKey(event.code, true);
+                event.preventDefault();
+                return;
+            }
             this.camera.abortDirectorGlide?.();
             this.camera.stopFollow();
             this.camera.noteUserInput?.();
@@ -321,7 +321,7 @@ export const worldInput = {
 
     _worldOwnsFocus(element) {
         if (typeof document === 'undefined') return true;
-        if (!element || element === document.body || element === document.documentElement) return true;
+        if (!element || element === document.body || element === document.documentElement) return false;
         if (element === this.canvas) return true;
         // The World dock and its popover live inside #characterMode (9.1), but
         // their controls are ordinary Tab stops: only the World surface itself
@@ -350,8 +350,10 @@ export const worldInput = {
         if (!ids.length) return false;
         const currentIndex = this.selectedAgent?.id ? ids.indexOf(this.selectedAgent.id) : -1;
         const nextIndex = currentIndex >= 0
-            ? (currentIndex + direction + ids.length) % ids.length
+            ? currentIndex + direction
             : (direction < 0 ? ids.length - 1 : 0);
+        // Leave the browser in charge of focus at both ends of the list.
+        if (nextIndex < 0 || nextIndex >= ids.length) return false;
         this.selectAgentById(ids[nextIndex]);
         this.onAgentSelect?.(this.selectedAgent || null);
         return Boolean(this.selectedAgent);
@@ -464,20 +466,9 @@ export const worldInput = {
         this._closeFleetCard();
         this._closeQuotaLedgerCard();
 
-        // Deselect all
-        for (const sprite of this.agentSprites.values()) sprite.selected = false;
-
-        if (clicked) {
-            clicked.selected = true;
-            this.selectedAgent = clicked.agent;
-            this.camera.followAgent(clicked);
-            if (this.onAgentSelect) this.onAgentSelect(clicked.agent);
-            return;
-        }
-
-        this.selectedAgent = null;
-        this.camera.stopFollow();
-        if (this.onAgentSelect) this.onAgentSelect(null);
+        this.selectAgentById(clicked?.agent.id ?? null);
+        this.onAgentSelect?.(this.selectedAgent);
+        if (clicked) return;
 
         // No agent hit; fall through to building selection. Renderer state for
         // building selection is owned downstream; we only emit.
@@ -489,18 +480,13 @@ export const worldInput = {
         }
     },
 
-    // 3.7 — rAF-throttled agent hover hit-test. The mousemove handler records
-    // the latest world position; at most one front-most-first per-pixel sweep
-    // (same geometry and skip rule as _handleClick) runs per frame.
-    _scheduleAgentHoverTest(worldX, worldY) {
-        this._agentHoverX = worldX;
-        this._agentHoverY = worldY;
+    _scheduleAgentHoverTest() {
         if (this._agentHoverRafId !== null) return;
         this._agentHoverRafId = requestAnimationFrame(() => {
             this._agentHoverRafId = null;
             if (this._disposed) return;
-            const hit = this._applyAgentHover(this._agentHoverX, this._agentHoverY);
-            const plate = this._hoverPlateContent(hit, this._hoverLore);
+            const plate = this._sampleHoverPlate();
+            if (!plate) return;
             if (this._hoverPoint) this._ensureHoverPlate()?.update(plate.text, this._hoverPoint, plate.target, plate.key ?? plate.text);
         });
     },
@@ -512,9 +498,23 @@ export const worldInput = {
         const point = this._hoverPoint;
         if (!point || !this.camera) return null;
         const world = this.camera.screenToWorld(point.x, point.y);
-        const lore = this._worldHoverInfo(world.x, world.y);
+        const attention = attentionAgentAt(this._attentionLayout, point.x, point.y);
+        const hit = attention ? null : this._applyAgentHover(world.x, world.y);
+        const lore = attention || hit ? null : this._worldHoverInfo(world.x, world.y);
+        if (attention) {
+            this._setHoveredAgentSprite(null);
+            this.buildingRenderer?.setHovered(null);
+            this.villageDirector?.setHoveredBuilding?.(null);
+            this.harborTraffic?.setHoveredShip?.(null);
+        }
+        if (attention || hit) this.bridgeLanterns?.setHovered?.(null);
+        if (this.canvas?.style && !this.camera.dragging) {
+            const clickable = attention || hit || lore?.clickable
+                || this.buildingRenderer?.hitTestInstrument?.(world.x, world.y)?.agentId;
+            this.canvas.style.cursor = clickable ? 'pointer' : 'grab';
+        }
         this._hoverLore = lore;
-        return this._hoverPlateContent(this._applyAgentHover(world.x, world.y), lore);
+        return this._hoverPlateContent(hit, lore);
     },
 
     _refreshHoverPlate(now = performance.now()) {
@@ -555,7 +555,10 @@ export const worldInput = {
         if (!host) return null;
         this._hoverPlate ||= new WorldHoverPlate({
             host,
-            reservedRects: getReservedRects,
+            reservedRects: () => [
+                ...getReservedRects(),
+                ...(this._attentionLayout?.plates || []).map(plate => plate.rect),
+            ],
             resample: () => this._sampleHoverPlate(),
         });
         return this._hoverPlate;
@@ -652,7 +655,8 @@ export const worldInput = {
                         : (repoStone
                             ? this.chronicleMonuments.repoStones.tooltipFor(repoStone)
                             : (quotaPillar ? this.isleLandmarks.quotaPillarTooltip(quotaPillar) : '')))));
-        if (!text) return null;
+        const clickable = Boolean(hoveredBuilding || hoveredShip || quotaPillar);
+        if (!text && !clickable) return null;
         const key = hoveredBuilding ? `building:${hoveredBuilding.type}`
             : hoveredShip ? `ship:${hoveredShip.id}`
                 : repoStone ? `stone:${repoStone.worldX},${repoStone.worldY}`
@@ -663,10 +667,10 @@ export const worldInput = {
             : hoveredShip ? this.harborTraffic?.shipWorldBounds?.(hoveredShip)
                 : repoStone ? this.chronicleMonuments?.repoStones?.worldBounds?.(repoStone)
                     : quotaPillar ? this.isleLandmarks?.quotaPillarWorldBounds?.(quotaPillar) : null;
-        if (bounds) return { text, key, target: this._screenRectForWorld(bounds.left, bounds.top, bounds.right, bounds.bottom) };
+        if (bounds) return { text, key, clickable, target: this._screenRectForWorld(bounds.left, bounds.top, bounds.right, bounds.bottom) };
         const point = this.camera.worldToScreen(worldX, worldY);
         const pad = HOVER_PLATE_POINTER_PAD;
-        return { text, key, target: { left: point.x - pad, top: point.y - pad, right: point.x + pad, bottom: point.y + pad } };
+        return { text, key, clickable, target: { left: point.x - pad, top: point.y - pad, right: point.x + pad, bottom: point.y + pad } };
     },
 
     // Phase 3.3 — a ship hit's slop in world texels: 1 for a mouse, about
@@ -827,8 +831,8 @@ export const worldInput = {
     _buildingVisitorTooltip(building) {
         if (!building?.type) return '';
         const type = building.type;
-        const stats = this.visitTileAllocator?.snapshot?.()?.buildings?.[type] || null;
-        const intents = this.visitIntentManager?.snapshot?.()?.intents
+        const stats = this.visitTileAllocator?.getBuildingLoads?.()?.[type] || null;
+        const intents = stats && !this.debugOverlay?.enabled ? [] : this.visitIntentManager?.snapshot?.()?.intents
             ?.filter((intent) => intent.building === type)
             ?.slice(0, 4) || [];
         const label = building.shortLabel || building.label || type;

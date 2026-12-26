@@ -276,7 +276,7 @@ function collectLiveAgents(agentSprites, { includePending = false } = {}) {
             y,
             name: source?.name || '',
             status: source?.status || '',
-            awaitingSince: source?.awaitingSince ?? null,
+            awaitingSince: source?.awaitingSince || source?.lastSessionActivity || null,
             currentTool: source?.currentTool || null,
             moving: Boolean(sprite.moving),
         });
@@ -637,14 +637,10 @@ function collectPromenadeAttentionAgents(agentSprites, snapshot) {
                 y: Number(agent.y),
                 name: agent.name || '',
                 status: agent.status,
-                awaitingSince: agent.awaitingSince ?? null,
+                awaitingSince: agent.awaitingSince || agent.lastSessionActivity || null,
             }));
     }
-    return agents.sort((a, b) => {
-        const ageA = Number.isFinite(a.awaitingSince) && a.awaitingSince > 0 ? a.awaitingSince : Infinity;
-        const ageB = Number.isFinite(b.awaitingSince) && b.awaitingSince > 0 ? b.awaitingSince : Infinity;
-        return ageA - ageB || a.id.localeCompare(b.id);
-    });
+    return agents.sort(compareWaitAge);
 }
 
 export class CameraDirector {
@@ -700,6 +696,11 @@ export class CameraDirector {
         return this.stripProfile;
     }
 
+    _stripZoom() {
+        const zoom = stripZoomForDpr(this.camera?._dpr?.() || canvasDpr(this.camera?.canvas));
+        return this.camera?.resolveRestingZoom?.(zoom) ?? zoom;
+    }
+
     getPromenadeState() {
         if (!this.stripProfile) return null;
         const prom = this._ambient?.promenade || null;
@@ -710,7 +711,7 @@ export class CameraDirector {
             station: prom?.station || null,
             stationIndex: prom?.stationIndex ?? this._promenadePaused?.stationIndex ?? -1,
             attentionAgentId: prom?.attentionAgentId || null,
-            zoom: prom?.zoom ?? stripZoomForDpr(this.camera?._dpr?.() || canvasDpr(this.camera?.canvas)),
+            zoom: prom?.zoom ?? this._stripZoom(),
         };
     }
 
@@ -726,7 +727,7 @@ export class CameraDirector {
             attentionAgentId: null,
             attentionStartedAt: -Infinity,
             attentionSettledAt: -Infinity,
-            zoom: stripZoomForDpr(this.camera?._dpr?.() || canvasDpr(this.camera?.canvas)),
+            zoom: this._stripZoom(),
         };
     }
 
@@ -929,7 +930,7 @@ export class CameraDirector {
         const sprites = [];
         for (const id of this.attentionFrame.included) {
             const sprite = byId.get(id);
-            if (!sprite || sprite._archiveAnim || sprite.agent?.isDeparted) continue;
+            if (!sprite || sprite._archiveAnim || sprite.agent?.isDeparted || !isAttentionStatus(sprite.agent?.status)) continue;
             if (finiteNumber(sprite.x) == null || finiteNumber(sprite.y) == null) continue;
             sprites.push(sprite);
         }
@@ -999,7 +1000,10 @@ export class CameraDirector {
         if (this.attentionFrame && this.attentionFrame.inputAt !== this.camera?._lastUserInputAt) {
             this.attentionFrame = null;
         }
-        if (this.attentionFrame) this._updateAttentionHold(now, dt, agentSprites);
+        if (this.attentionFrame) {
+            this._updateAttentionHold(now, dt, agentSprites);
+            if (!this.attentionFrame.hold || this.attentionFrame.hold.done) this.attentionFrame = null;
+        }
         // C6 — Ambient owns the frame exclusively while its claim stands; the
         // timed Auto policy below never runs against it. A revoked claim (any
         // genuine input) drops the schedule and hands Auto back untouched; in
@@ -1373,13 +1377,10 @@ export class CameraDirector {
     // W4.2 (§4.6) — Promenade Rail pause/resume on operator pan or zoom (45 s).
     _pausePromenade(now, stationIndex = -1) {
         const camera = this.camera;
-        const rawIdle = typeof camera?.getUserIdleMs === 'function' ? camera.getUserIdleMs(now) : NaN;
-        const cameraClockAligned = Number.isFinite(rawIdle) && rawIdle >= -1000 && rawIdle < USER_IDLE_MS;
         this._promenadePaused = {
             pausedAtNow: now,
             inputEpoch: camera?.inputEpoch ?? 0,
             lastUserInputAt: camera?._lastUserInputAt ?? null,
-            cameraClockAligned,
             stationIndex,
         };
     }
@@ -1389,7 +1390,7 @@ export class CameraDirector {
         const pause = this._promenadePaused;
         if (!camera || !pause) return;
 
-        // Refresh the 45 s timer if the operator panned or zoomed again while paused.
+        // Refresh the 45 s timer on each selection, pan or zoom while paused.
         const currentEpoch = camera.inputEpoch ?? 0;
         const currentInputAt = camera._lastUserInputAt ?? null;
         if (currentEpoch !== pause.inputEpoch || currentInputAt !== pause.lastUserInputAt) {
@@ -1397,16 +1398,13 @@ export class CameraDirector {
             return;
         }
 
-        if (camera.dragging || camera._momentum || camera._zoomAnimation || camera._snapZoom || camera.followTarget) {
-            pause.pausedAtNow = now;
-            return;
-        }
+        if (camera.dragging || camera._momentum || camera._zoomAnimation || camera._snapZoom) return;
 
-        const idleMs = pause.cameraClockAligned && typeof camera.getUserIdleMs === 'function'
-            ? camera.getUserIdleMs(now)
-            : (now - pause.pausedAtNow);
-        if (idleMs < USER_IDLE_MS) return;
+        // A selection can leave Auto's idle clock untouched. Time the rail
+        // independently from the frame that observed the latest input.
+        if (now - pause.pausedAtNow < USER_IDLE_MS) return;
 
+        if (camera.followTarget) camera.stopFollow();
         const resumeIndex = pause.stationIndex;
         this._promenadePaused = null;
         if (!this.setAmbient(true)) return;
@@ -1425,8 +1423,7 @@ export class CameraDirector {
 
         const prom = state.promenade || (state.promenade = this._createPromenadeState());
         const reducedMotion = this.motionScale <= 0 || Boolean(camera._reducedMotion);
-        const dpr = camera._dpr?.() || canvasDpr(camera.canvas);
-        const zoom = stripZoomForDpr(dpr);
+        const zoom = this._stripZoom();
         const viewportH = camera._viewportHeight?.() || camera.canvas?.clientHeight || 0;
         const stripHeight = viewportH > 0 ? viewportH + STRIP_RAIL_HEIGHT_PX : 240;
         prom.zoom = zoom;
@@ -1448,7 +1445,13 @@ export class CameraDirector {
             prom.attentionAgentId = null;
             prom.attentionStartedAt = -Infinity;
             prom.attentionSettledAt = -Infinity;
-            state.holdUntil = Math.min(state.holdUntil, now);
+            prom.anchor = null;
+            state.caption = null;
+            state.subjectIds = null;
+            state.shotKey = null;
+            state.phase = 'promenade';
+            this._startPromenadeStation(state, prom, occupiedPromenadeTypes(frame), { now, stripHeight, zoom, reducedMotion });
+            return;
         }
 
         if (camera.isDirectorGliding?.()) {
@@ -1504,7 +1507,6 @@ export class CameraDirector {
             prom.settledAt = now;
             prom.attentionSettledAt = now;
             prom.lastDrift = 0;
-            return;
         }
 
         const cycleAnchor = Number.isFinite(prom.attentionSettledAt)
@@ -1517,10 +1519,10 @@ export class CameraDirector {
         }
 
         const current = attention[currentIndex];
-        prom.anchor = { x: current.x, y: current.y };
-        if (!reducedMotion) {
-            this._applyPromenadeDrift(prom, { now, stripHeight, zoom });
-        }
+        const moved = prom.anchor.x !== current.x || prom.anchor.y !== current.y;
+        prom.anchor.x = current.x;
+        prom.anchor.y = current.y;
+        this._applyPromenadeDrift(prom, { now, stripHeight, zoom, reducedMotion, moved });
     }
 
     _glidePromenadeAttention(state, prom, target, { now, stripHeight, zoom, reducedMotion }) {
@@ -1602,7 +1604,7 @@ export class CameraDirector {
         return true;
     }
 
-    _applyPromenadeDrift(prom, { now, stripHeight, zoom }) {
+    _applyPromenadeDrift(prom, { now, stripHeight, zoom, reducedMotion = false, moved = false }) {
         const camera = this.camera;
         if (!prom.anchor || typeof camera?._setCenter !== 'function') return;
         const elapsedMs = Math.max(0, now - prom.settledAt);
@@ -1611,11 +1613,10 @@ export class CameraDirector {
             stripHeight,
             zoom,
             elapsedMs,
-            reducedMotion: false,
+            reducedMotion,
         });
-        if (target.drift === prom.lastDrift) return;
-        const restingZoom = camera.resolveRestingZoom ? camera.resolveRestingZoom(target.zoom) : target.zoom;
-        camera._setCenter(target.cx, target.cy, restingZoom);
+        if (!moved && target.drift === prom.lastDrift && camera.zoom === zoom) return;
+        camera._setCenter(target.cx, target.cy, zoom);
         prom.lastDrift = target.drift;
     }
 
@@ -1655,7 +1656,7 @@ export class CameraDirector {
     _canCameraMove(now, { snapshot = null, ordinary = false, event = false } = {}) {
         const camera = this.camera;
         if (!camera) return false;
-        if (this.attentionFrame?.inputAt === camera._lastUserInputAt) return false;
+        if (this.attentionFrame?.hold && !this.attentionFrame.hold.done && this.attentionFrame.inputAt === camera._lastUserInputAt) return false;
         if (
             camera.followTarget
             || camera.dragging

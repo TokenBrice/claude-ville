@@ -383,7 +383,7 @@ export class MarkGovernor {
     } = {}) {
         this.regionSize = regionSize > 0 ? regionSize : DEFAULT_REGION_SIZE;
         this.motionScale = motionScale;
-        this.pressureLevel = Number.isFinite(Number(pressureLevel))
+        this.pressureLevel = pressureLevel != null && Number.isFinite(Number(pressureLevel))
             ? clampLevel(pressureLevel)
             : sampleFramePressure().level;
         this._regions.clear();

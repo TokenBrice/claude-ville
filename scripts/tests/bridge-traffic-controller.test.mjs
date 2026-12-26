@@ -581,3 +581,17 @@ test('hot-path update() runs 200,000 frames cleanly with minimal heap growth', (
     assert.ok(heapDeltaMb < 8, `expected minimal heap growth over 200k frames, got ${heapDeltaMb.toFixed(2)} MiB`);
     assert.ok(elapsedMs < 5000, `expected 200k frames to complete swiftly, took ${elapsedMs.toFixed(1)} ms`);
 });
+
+test('advancing negative approach coordinates retain the empty deck grace period', () => {
+    const controller = new BridgeTrafficController({ bridgeTiles: createLiveBridgeTiles() });
+    const span = controller.getSpan('west-river-plank');
+    const south = makeAgent('south', 7, 22, 7, 28);
+    const north = makeAgent('north', 7, 27.2, 7, 21);
+    controller.update([south], 1, 100);
+    controller.update([south, north], 2, 100);
+    assert.ok(span._lastApproachProgressSum < 0);
+    span.heldMs = PLATOON_STALL_TIMEOUT_MS;
+    setAgentTile(south, 7, 22.2, 7, 28);
+    controller.update([south, north], 2, 100);
+    assert.equal(span.activeDir, 1);
+});

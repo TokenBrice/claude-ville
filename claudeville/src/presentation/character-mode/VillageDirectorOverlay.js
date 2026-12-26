@@ -4,7 +4,8 @@ import { BUILDING_ACCENTS_RGB, INCIDENT_COLORS_RGB, WORLD_BODY_FONT_11 } from '.
 import { getActiveMarkGovernor, MarkTier } from './MarkGovernor.js';
 import { pulseBand01 } from './PulsePolicy.js';
 import { TRAIL_ALPHA_STEPS, drawAgedTrailDots } from './TrailRenderer.js';
-import { attentionCandidateBounds } from './AttentionFraming.js';
+import { dottedCurve, pixelLine } from './EffectStamps.js';
+import { ART_RAMPS } from '../../config/artPalette.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { cueNoteDue } from '../shared/audio/CueScore.js';
 
@@ -216,24 +217,27 @@ function steppedFreshness(ageMs) {
     return Math.max(1, Math.ceil(fresh * TRAIL_ALPHA_STEPS)) / TRAIL_ALPHA_STEPS;
 }
 
+// The two control-polygon edges bound the curve length, including its lift.
+function drawRoute(ctx, x0, y0, cx, cy, x1, y1, { color, dot, step }) {
+    const length = Math.hypot(cx - x0, cy - y0) + Math.hypot(x1 - cx, y1 - cy);
+    dottedCurve(ctx, x0, y0, cx, cy, x1, y1, {
+        color, dot, step, maxDots: Math.max(256, Math.ceil(length / step) + 8),
+    });
+}
+
 function drawSignalRoutes(ctx, selected, { alphaScale = 1, dash = [6, 7], lineWidth = 1.2, grade = null } = {}) {
     if (!selected?.routes?.length) return;
     const rgb = gradeRgb(signalColor(selected.type), grade);
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    ctx.lineWidth = lineWidth;
-    ctx.setLineDash(dash);
     for (const route of selected.routes) {
         if (!route?.from || !route?.to) continue;
-        ctx.strokeStyle = rgba(rgb, (route.status === 'working' ? 0.40 : 0.24) * alphaScale);
-        ctx.beginPath();
+        const color = rgba(rgb, (route.status === 'working' ? 0.40 : 0.24) * alphaScale);
         const midX = (route.from.x + route.to.x) / 2;
         const midY = Math.min(route.from.y, route.to.y) - 26;
-        ctx.moveTo(route.from.x, route.from.y - 4);
-        ctx.quadraticCurveTo(midX, midY, route.to.x, route.to.y + 6);
-        ctx.stroke();
+        drawRoute(ctx, route.from.x, route.from.y - 4, midX, midY, route.to.x, route.to.y + 6,
+            { color, dot: Math.round(lineWidth), step: dash[0] + dash[1] });
     }
-    ctx.setLineDash([]);
     ctx.restore();
 }
 
@@ -367,18 +371,12 @@ function drawHandoffs(ctx, handoffs, now, motionScale, grade = null, wallNow = 0
         const leanLen = Math.hypot(leanX, leanY) || 1;
         const fromX = from.x + (leanX / leanLen) * lean;
         const fromY = (from.y - HANDOFF_LIFT) + (leanY / leanLen) * lean;
-        ctx.strokeStyle = rgba(handoffRgb, 0.38 * fade);
-        ctx.lineWidth = 1.2 + pulse * 0.8;
-        ctx.setLineDash([4, 5]);
         const endX = letter?.x ?? to.x;
         const endY = letter?.y ?? to.y - HANDOFF_LIFT;
         const midX = (fromX + endX) / 2;
         const midY = Math.min(fromY, endY) - 22;
-        ctx.beginPath();
-        ctx.moveTo(fromX, fromY);
-        ctx.quadraticCurveTo(midX, midY, endX, endY);
-        ctx.stroke();
-        ctx.setLineDash([]);
+        if (!letter || t < 1) drawRoute(ctx, fromX, fromY, midX, midY, endX, endY,
+            { color: rgba(handoffRgb, 0.38 * fade), dot: pulse > 0.5 ? 2 : 1, step: 5 });
         // A real dispatch exchanges its travelling scroll for the sealed
         // letter. Hold it briefly in the same hand, still in reduced motion.
         if (letter ? age < 0 || age >= 2800 : t >= 1) continue;
@@ -414,18 +412,10 @@ function drawReleaseParade(ctx, parade, now, motionScale, grade = null) {
     const y = parade.center.y - 60;
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    ctx.strokeStyle = rgba(gradeRgb('94, 234, 212', grade), 0.32 * alpha);
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(x - 92, y + 38);
-    ctx.quadraticCurveTo(x - 18, y - 14 - pulse * 8, x + 92, y + 28);
-    ctx.stroke();
-    ctx.strokeStyle = rgba(gradeRgb('244, 196, 93', grade), 0.28 * alpha);
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x - 78, y + 50);
-    ctx.quadraticCurveTo(x + 8, y + 4 + pulse * 6, x + 108, y + 44);
-    ctx.stroke();
+    dottedCurve(ctx, x - 92, y + 38, x - 18, y - 14 - pulse * 8, x + 92, y + 28,
+        { color: rgba(gradeRgb('94, 234, 212', grade), 0.32 * alpha), dot: 3, step: 5 });
+    dottedCurve(ctx, x - 78, y + 50, x + 8, y + 4 + pulse * 6, x + 108, y + 44,
+        { color: rgba(gradeRgb('244, 196, 93', grade), 0.28 * alpha), dot: 2, step: 4 });
     ctx.restore();
 }
 
@@ -468,11 +458,11 @@ export function drawVillageDirectorScreen(ctx, snapshot, viewport) {
     const text = `REPLAY 60S · ${snapshot.replayAgentCount || 0} AGENTS`;
     const width = Math.ceil(ctx.measureText(text).width) + 18;
     const x = 18;
-    ctx.fillStyle = 'rgba(18, 24, 28, 0.78)';
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.58)';
+    ctx.fillStyle = ART_RAMPS.timber[0];
     ctx.fillRect(x, y - 12, width, 22);
-    ctx.strokeRect(x + 0.5, y - 11.5, width - 1, 21);
-    ctx.fillStyle = '#dff7ff';
+    ctx.fillStyle = ART_RAMPS.timber[1];
+    ctx.fillRect(x + 1, y - 11, width - 2, 20);
+    ctx.fillStyle = ART_RAMPS.sand[4];
     ctx.fillText(text, x + 9, y + 4);
     ctx.restore();
 }
@@ -572,43 +562,6 @@ export function drawOffscreenCueEdges(ctx, renderer, viewport, now = Date.now())
     const state = wireEdgeCues(renderer);
     if (!state) return;
     state.hitRects.length = 0;
-    const attention = renderer.cameraDirector?.attentionFrame;
-    if (attention && attention.inputAt === renderer.camera?._lastUserInputAt) {
-        let count = 0;
-        let waiting = 0;
-        let point = null;
-        for (const sprite of renderer.agentSprites.values()) {
-            const status = sprite.agent?.status;
-            if (sprite.agent?.isDeparted || sprite._archiveAnim
-                || (status !== 'waiting_on_user' && status !== 'errored' && status !== 'rate_limited')) continue;
-            const box = attentionCandidateBounds(sprite);
-            const top = renderer.camera.worldToScreen(box.minX, box.minY);
-            const bottom = renderer.camera.worldToScreen(box.maxX, box.maxY);
-            if (top.x < 16 || top.y < 16 || bottom.x > viewport.width - 16 || bottom.y > viewport.height - 16) {
-                count++;
-                if (status === 'waiting_on_user') waiting++;
-                if (!point) point = { x: (top.x + bottom.x) / 2, y: (top.y + bottom.y) / 2 };
-            }
-        }
-        if (count) {
-            const dx = point.x - viewport.width / 2;
-            const dy = point.y - viewport.height / 2;
-            const arrow = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? '←' : '→') : (dy < 0 ? '↑' : '↓');
-            const noun = waiting === count ? 'waiting' : 'need attention';
-            const text = `${count} ${noun} outside view ${arrow}`;
-            ctx.save();
-            ctx.font = WORLD_BODY_FONT_11;
-            const width = ctx.measureText(text).width + 20;
-            const x = Math.max(16, Math.min(viewport.width - width - 16, point.x - width / 2));
-            const y = Math.max(24, Math.min(viewport.height - 40, point.y));
-            ctx.fillStyle = '#201e24';
-            ctx.fillRect(x, y - 16, width, 26);
-            ctx.fillStyle = '#f2d36b';
-            ctx.fillText(text, x + 10, y + 1);
-            ctx.restore();
-        }
-    }
-    if (!state.cues.length) return;
     const camera = renderer.camera;
     if (typeof camera?.worldToScreen !== 'function') return;
     const w = Number(viewport.width) || 0;
@@ -649,22 +602,17 @@ export function drawOffscreenCueEdges(ctx, renderer, viewport, now = Date.now())
         const rgb = edgeTintRgb(cue);
         const angle = Math.atan2(p.y - ey, p.x - ex);
 
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = 'rgba(21, 18, 15, 0.82)';
-        ctx.beginPath();
-        ctx.arc(ex, ey, 7, 0, TAU);
-        ctx.fill();
-        ctx.strokeStyle = rgba(rgb, 0.9);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        // Outward chevron pointing at the offscreen moment.
+        ctx.globalAlpha = Math.round(alpha * 16) / 16;
+        const x = Math.round(ex), y = Math.round(ey);
+        ctx.fillStyle = ART_RAMPS.timber[0];
+        ctx.fillRect(x - 6, y - 7, 13, 15);
+        ctx.fillRect(x - 7, y - 6, 15, 13);
         ctx.fillStyle = rgba(rgb, 0.95);
-        ctx.beginPath();
-        ctx.moveTo(ex + Math.cos(angle) * 9, ey + Math.sin(angle) * 9);
-        ctx.lineTo(ex + Math.cos(angle + 2.5) * 4, ey + Math.sin(angle + 2.5) * 4);
-        ctx.lineTo(ex + Math.cos(angle - 2.5) * 4, ey + Math.sin(angle - 2.5) * 4);
-        ctx.closePath();
-        ctx.fill();
+        const tipX = x + Math.cos(angle) * 6;
+        const tipY = y + Math.sin(angle) * 6;
+        for (const side of [-1, 1]) {
+            pixelLine(ctx, tipX, tipY, x + Math.cos(angle + side * 2.5) * 5, y + Math.sin(angle + side * 2.5) * 5, 2);
+        }
         ctx.globalAlpha = 1;
 
         state.hitRects.push({

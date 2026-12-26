@@ -965,3 +965,28 @@ test('hover plate: a landmark line with its exact counts, and a one-line plate t
     const tall = placeHoverPlate({ point: { x: 10, y: 10 }, width: 120, height: 400, hostWidth: 300, hostHeight: 222, edge: 4 });
     assert.equal(tall.y, 4, 'a plate taller than the strip pins to its top edge');
 });
+
+test('a full plate has a fixed minute field, and hover expands a resting chip immediately', () => {
+    const plate = age => layoutAttentionPlates(ctx7, {
+        sprites: [waiting('w', 800, age)], camera, viewport, now: NOW,
+    }).plates[0];
+    assert.equal(width(plate(119_000)), width(plate(120_000)));
+    const state = {};
+    const narrow = hovered => layoutAttentionPlates(ctx7, {
+        sprites: [waiting('w', 60, 119_000)], camera, viewport: NARROW, now: NOW,
+        state, dwellNow: hovered ? 1010 : 1000, hoveredAgentId: hovered ? 'w' : null,
+    }).plates[0];
+    assert.equal(narrow(false).compact, true);
+    assert.equal(narrow(true).compact, false);
+});
+
+test('edge stacks stay between the top bar and lower dock', () => {
+    const reserved = [
+        { left: 0, right: 1600, top: 0, bottom: 90 },
+        { left: 0, right: 1600, top: 800, bottom: 900 },
+    ];
+    const sprites = [460, 488, 499, 521].map((y, i) => waiting('off-' + i, -80, 5000, { y }));
+    const { plates } = layoutAttentionPlates(ctx7, { sprites, camera, viewport, now: NOW, reserved });
+    assert.equal(plates.flatMap(plate => plate.ids).length, sprites.length);
+    for (const { rect } of plates) assert.ok(rect.top > 90 && rect.bottom < 800);
+});

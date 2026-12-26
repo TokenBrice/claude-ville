@@ -323,7 +323,10 @@ function sortedSpritesForTeam(memberIds, agentSprites) {
         const sprite = agentSprites?.get?.(id);
         if (sprite && !sprite.isArrivalPending?.()) sprites.push(sprite);
     }
-    return sprites.sort((a, b) => Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x));
+    if (sprites.length < 2) return sprites;
+    const cx = sprites.reduce((sum, sprite) => sum + sprite.x, 0) / sprites.length;
+    const cy = sprites.reduce((sum, sprite) => sum + sprite.y, 0) / sprites.length;
+    return sprites.sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
 }
 
 function isIdleSprite(sprite) {

@@ -175,3 +175,49 @@ test('VB-16: a new observation minute still updates every villager', () => {
     assert.deepEqual(counts, [20]);
     assert.equal(world.agents.get('s-0').freshness.observedAt, T + 2_000);
 });
+
+test('a final child preceding its parent in the same roster counts before removal', t => {
+    t.mock.method(Date, 'now', () => T);
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => T });
+    t.after(() => manager.stop());
+    const base = { project: REPO, provider: 'claude', lastActivity: T };
+    const lead = { ...base, sessionId: 'parent', turnState: 'working' };
+    const child = { ...base, sessionId: 'child', parentSessionId: 'parent', turnState: 'awaiting_input', sessionEndedAt: T };
+    manager.handleWebSocketMessage({ sessions: [child, lead] });
+    assert.equal(world.agents.has(child.sessionId), false);
+    assert.equal(world.agents.get(lead.sessionId).seenChildren.get(child.sessionId), true);
+    const batch = t.mock.method(eventBus, 'runBatch');
+    manager._tickStatuses();
+    assert.equal(batch.mock.callCount(), 1);
+});
+
+test('shared git scans issue one project outcome without crediting each session', t => {
+    const manager = new AgentManager(new World(), null, { clock: () => T + 200 });
+    t.after(() => manager.stop());
+    const outcomes = [];
+    t.after(eventBus.on('outcome:verified', outcome => outcomes.push(outcome.agentId)));
+    for (const sessionId of ['first', 'second']) {
+        manager._noteVerifiedGitOutcomes({ sessionId, project: REPO, gitEvents: [scanned(1)] });
+    }
+    assert.deepEqual(outcomes, [null]);
+});
+
+test('status ticks preserve the HTTP error code and the original verdict for a closed turn', t => {
+    t.mock.method(Date, 'now', () => T);
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => T });
+    t.after(() => manager.stop());
+    const sessions = [429, 500].map(status => ({
+        sessionId: String(status), provider: 'claude', project: REPO, turnState: 'awaiting_input',
+        lastActivity: T, apiError: { kind: 'api_error', status, at: T },
+    }));
+    manager.handleWebSocketMessage({ sessions });
+    const initial = sessions.map(({ sessionId }) => world.agents.get(sessionId).status);
+    manager._tickStatuses();
+    for (const [i, session] of sessions.entries()) {
+        const agent = world.agents.get(session.sessionId);
+        assert.equal(agent.statusInputs.apiError.status, session.apiError.status);
+        assert.equal(agent.status, initial[i]);
+    }
+});

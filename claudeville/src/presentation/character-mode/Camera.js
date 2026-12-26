@@ -454,6 +454,9 @@ export class Camera {
             this._reducedMotion = false;
         }
         this.dragging = false;
+        this._panKeys = new Set();
+        this._wheelDelta = 0;
+        this._wheelAt = -Infinity;
         this._mousePress = null;
         // Set by a mouse drag's release so the click it produces does nothing.
         this._dragClick = false;
@@ -509,6 +512,8 @@ export class Camera {
         // fields above, so today's Auto timers are untouched.
         this._frameClaim = null;
         this._inputEpoch = 0;
+        // Clicks count as activity but only camera movement cancels inspection return.
+        this._panZoomEpoch = 0;
         // 5.2 — letterbox bars held for a beat after an ambient chapter settles
         // ({ remaining, owner }); cue glides keep their arrival-only bars.
         this._letterboxHold = null;
@@ -519,7 +524,7 @@ export class Camera {
         // applied on top of a captured base position and fully removed the
         // instant any input arrives. Reduced motion skips it entirely.
         this._lastInputAt = performance.now();
-        // #attract — last GENUINE operator input (drag/zoom/keyboard nav). Distinct
+        // #attract — last GENUINE operator input (press/drag/zoom/keyboard nav). Distinct
         // from _lastInputAt, which the idle-drift logic bumps while a glide runs;
         // the auto-camera measures true idle time from this so its own glides don't
         // count as activity.
@@ -552,6 +557,9 @@ export class Camera {
         this._onWindowPointerDown = this._onWindowPointerDown.bind(this);
         this._onTouchClick = this._onTouchClick.bind(this);
         this._onTouchBlur = () => {
+            this._panKeys.clear();
+            if (this.dragging) this.canvas.style.cursor = 'grab';
+            this.dragging = false;
             this._mousePress = null;
             this._cancelTouchGesture();
         };
@@ -1235,9 +1243,11 @@ export class Camera {
     }
 
     noteUserInput() {
+        this._idleDrift = null;
         const now = performance.now();
         this._lastInputAt = now;
         this._lastUserInputAt = now;
+        this._panZoomEpoch++;
         this._inputEpoch += 1;
         // #54 — operator input yields the empty-village tour instantly, right where it stands.
         this._endVillageTour({ restore: false });
@@ -1253,7 +1263,8 @@ export class Camera {
     // pretending the operator touched the camera, so Auto's idle clock is
     // unchanged and only the claim is handed back.
     noteSelectionInput() {
-        this.revokeClaim('selection');
+        // Further selections also restart the strip pause after Ambient yielded.
+        if (!this.revokeClaim('selection')) this._inputEpoch++;
     }
 
     getUserIdleMs(now = performance.now()) {
@@ -1321,9 +1332,10 @@ export class Camera {
     }
 
     followAgent(sprite) {
+        if (this.dragging) return;
+        this.noteSelectionInput();
         if (this.followTarget === sprite) return;
         const wasFollowing = Boolean(this.followTarget);
-        this.noteSelectionInput();
         this._endVillageTour({ restore: false });
         this._directorGlide = null;
         this._cameraOwner = 'follow';
@@ -1381,6 +1393,7 @@ export class Camera {
             owner: this._cameraOwner,
             userAdjusted: this._userAdjusted,
             inputAt: this._lastUserInputAt,
+            panZoomEpoch: this._panZoomEpoch,
             // C6 — the exact "nothing happened since" test for a saved shot.
             frameOwner: this.owner,
             epoch: this._inputEpoch,
@@ -1451,7 +1464,7 @@ export class Camera {
     // aim point (ω 1.2/s, ~2 s). Reduced motion keeps the hard lock.
     updateFollow(dt = 16) {
         const sprite = this.followTarget;
-        if (!sprite) return;
+        if (!sprite || this.dragging) return;
         const w = this._viewportWidth();
         const h = this._viewportHeight();
         const aim = this._followAimCenter(sprite);
@@ -1528,7 +1541,46 @@ export class Camera {
         return track;
     }
 
+    setPanKey(code, pressed) {
+        if (!pressed) {
+            if (code) this._panKeys.delete(code);
+            else this._panKeys.clear();
+            return;
+        }
+        if (this.dragging || this._panKeys.has(code)) return;
+        this._beginManualPan();
+        this._panKeys.add(code);
+        // Give even a tap delivered between frames a small, immediate step.
+        this._panByKeys(16);
+    }
+
+    _beginManualPan() {
+        this.noteUserInput();
+        this.abortDirectorGlide();
+        const interruptedZoom = this._snapZoom || (this._zoomAnimation && !this._zoomAnimation.aboutCenter);
+        this.stopFollow();
+        if (interruptedZoom) {
+            this._zoomAnimation = null;
+            this._settleToRestingZoom();
+        }
+    }
+
+    _panByKeys(dt) {
+        const keys = this._panKeys;
+        const dx = keys.has('ArrowLeft') - keys.has('ArrowRight');
+        const dy = keys.has('ArrowUp') - keys.has('ArrowDown');
+        if (!dx && !dy) return;
+        const step = 0.6 * Math.min(dt, 64) / (this.zoom * Math.hypot(dx, dy));
+        this.x += dx * step;
+        this.y += dy * step;
+        this._clampToBounds();
+    }
+
     update(dt = 16, renderNow = performance.now()) {
+        if (this._panKeys.size && !this.dragging) {
+            this.noteUserInput();
+            this._panByKeys(dt);
+        }
         // 5.2 — the held chapter bars expire in frame time, so a paused World
         // never leaves them standing and no second clock is involved.
         if (this._letterboxHold) {
@@ -1779,12 +1831,12 @@ export class Camera {
 
     _onMouseDown(e) {
         if (e.button !== 0) return;
-        // A press is operator input (it revokes Ambient, yields the tour, ends
-        // the idle drift and stops a fling), but waits for an 8 CSS px drag
-        // slop (matching touch pan) before aborting a glide or stopping
-        // follow, so a plain click never interrupts them.
-        this.noteUserInput();
-        this._endIdleDrift();
+        // Preserve the frame under the pointer through click hit testing.
+        // Only a real drag invalidates the inspection return pose.
+        this._lastUserInputAt = this._lastInputAt = performance.now();
+        this._idleDrift = null;
+        this._endVillageTour({ restore: false });
+        this.noteSelectionInput();
         this._momentum = null;
         this._mousePress = { startX: e.clientX, startY: e.clientY };
     }
@@ -1794,23 +1846,19 @@ export class Camera {
             if (!this._mousePress) return;
             if (Math.hypot(e.clientX - this._mousePress.startX, e.clientY - this._mousePress.startY) <= 8) return;
             this.dragging = true;
-            this.noteUserInput();
-            this.abortDirectorGlide();
+            this._panKeys.clear();
+            this._beginManualPan();
             this._endIdleDrift();
             this.dragStartX = e.clientX;
             this.dragStartY = e.clientY;
             this.camStartX = this.x;
             this.camStartY = this.y;
-            this._momentum = null;
-            this._snapZoom = null;
             this._dragVelX = 0;
             this._dragVelY = 0;
             this._lastDragX = e.clientX;
             this._lastDragY = e.clientY;
             this._lastDragTime = performance.now();
             this.canvas.style.cursor = 'grabbing';
-            // Stop following when dragging starts
-            if (this.followTarget) this.stopFollow();
             return;
         }
         this.noteUserInput();
@@ -1891,7 +1939,17 @@ export class Camera {
     _onWheel(e) {
         e.preventDefault();
         // Purely sideways (tilt wheel, touchpad swipe) is not a zoom.
-        if (!e.deltaY) return;
+        if (!e.deltaY || this.dragging) return;
+        // Pixel-mode trackpads spread one gesture over many tiny deltas.
+        // Line/page events and full wheel notches each advance one rung.
+        const now = performance.now();
+        if (!e.deltaMode && Math.abs(e.deltaY) < 50) {
+            if (now - this._wheelAt > 160 || this._wheelDelta * e.deltaY < 0) this._wheelDelta = 0;
+            this._wheelAt = now;
+            this._wheelDelta += e.deltaY;
+            if (Math.abs(this._wheelDelta) < 32) return;
+            this._wheelDelta -= Math.sign(e.deltaY) * 32;
+        } else this._wheelDelta = 0;
         this.noteUserInput();
         this.abortDirectorGlide();
         this._endIdleDrift();
@@ -1906,11 +1964,14 @@ export class Camera {
 
         const direction = e.deltaY < 0 ? 1 : -1;
         const steps = this.zoomSteps;
+        const baseZoom = this._zoomAnimation?.toZoom ?? this.zoom;
         const currentIndex = steps.reduce((bestIndex, step, index) => (
-            Math.abs(step - this.zoom) < Math.abs(steps[bestIndex] - this.zoom) ? index : bestIndex
+            Math.abs(step - baseZoom) < Math.abs(steps[bestIndex] - baseZoom) ? index : bestIndex
         ), 0);
         const nextIndex = Math.max(0, Math.min(steps.length - 1, currentIndex + direction));
         const targetZoom = steps[nextIndex];
+        if (targetZoom === baseZoom) return;
+        this._zoomAnimation = null;
         if (targetZoom === this.zoom) return;
         this._userAdjusted = true;
 
