@@ -1753,12 +1753,10 @@ export function runArtAnalysis(opts = {}) {
             }
         }
     }
-    // Source sheets never change with the season. Apply the selected season
-    // to the live bake, retaining both seasonal controls on every full run.
+    // Source sheets never change with the season. Check every seasonal bake.
     const summary = summarize(results, { tavernGrainDensity });
     if (results.some(r => r.class === 'terrain')) {
-        const seasons = new Set(['summer', 'winter', opts.season || 'summer']);
-        summary.bakedGround = [...seasons].map(bakedGroundMetrics);
+        summary.bakedGround = Object.keys(GROUND_SATURATION_BY_SEASON).map(bakedGroundMetrics);
     }
     if (!opts.ids || Object.values(TREE_SPRITES).some((sprite) => matches(sprite.id))) {
         summary.seasonalRamps = seasonalRampReport();

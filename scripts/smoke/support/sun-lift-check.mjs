@@ -27,3 +27,15 @@ export function liftVerdict(a, b) {
   const over = band === 'low' ? b > CANDLE : b - a > BRIGHT_RISE;
   return { band, over, rise: b > a ? b - a : 0 };
 }
+
+// A backend can save a PNG before the page or the subprocess fails.
+export function captureFailures({ status, signal, error }, report) {
+    const failures = [];
+    if (status !== 0) failures.push(`golden-hours failed (${error?.message ?? signal ?? 'exit ' + status})`);
+    if (!Array.isArray(report?.pageErrors) || !Array.isArray(report.failures)) {
+        failures.push('missing or invalid golden-hours report');
+    } else {
+        failures.push(...new Set([...report.failures, ...report.pageErrors.map(message => `page error ${message}`)]));
+    }
+    return failures;
+}

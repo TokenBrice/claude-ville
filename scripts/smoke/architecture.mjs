@@ -197,9 +197,16 @@ function isScopedToProfile(selector, prefix) {
   return next === ' ' || next === ':' || next === '.' || next === '[' || next === '>' || next === '+' || next === '~';
 }
 
-const forbiddenPrimitives = new Set(['arc', 'ellipse', 'createRadialGradient']);
-// Exact, single-use call sites. New calls in these files still fail.
+const forbiddenPrimitives = new Set(['arc', 'ellipse', 'createRadialGradient', 'createLinearGradient']);
+// Exact, single-use references. New uses in these files still fail.
 const exceptions = {
+  // Terrain sectors store a numeric distance along the arc.
+  'TerrainTileset.js': [
+    'sectorOut.arc = Math.min(frac, 1 - frac) * (TAU / n) * re;',
+    ').arc < 0.5) return MORTAR;',
+    's.arc < 0.5) return MORTAR;',
+    's.arc < 0.5 && du * dv <= 0) return SOFT_MORTAR;',
+  ],
   // Debug geometry, never drawn as world art.
   'DebugOverlay.js': [
     'ctx.arc(point.x, point.y - 4, 6, 0, Math.PI * 2);',
@@ -217,16 +224,15 @@ const exceptions = {
 
 function mediumViolations(source, file, tokens) {
   const violations = [];
-  if (!/\b(?:arc|ellipse|createRadialGradient)\b/.test(source)) return violations;
   const allowed = new Set(exceptions[file]);
   for (const [i, token] of tokens.entries()) {
     if (!forbiddenPrimitives.has(token.value)) continue;
-    const computed = token.type === 'string' && tokens[i - 1]?.value === '[' && tokens[i + 1]?.value === ']';
+    // Check the member reference itself, even when it is saved or invoked indirectly.
+    const receiver = tokens[i - 2];
+    const computed = token.type === 'string' && tokens[i - 1]?.value === '[' && tokens[i + 1]?.value === ']'
+      && (['ident', 'prop'].includes(receiver?.type) || [')', ']', '?.'].includes(receiver?.value));
     if (!computed && token.type !== 'prop') continue;
-    let next = i + (computed ? 2 : 1);
-    if (tokens[next]?.value === '?.') next++;
-    if (tokens[next]?.value !== '(') continue;
-    const start = tokens[i - 2]?.start ?? token.start;
+    const start = receiver?.start ?? token.start;
     const exception = [...allowed].find(call => source.startsWith(call, start));
     if (exception && allowed.delete(exception)) continue;
     const line = source.slice(0, token.start).split('\n').length;

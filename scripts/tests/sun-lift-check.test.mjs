@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BRIGHT_RISE, CANDLE, GLOW_BAND, liftVerdict, lumaAt } from '../smoke/support/sun-lift-check.mjs';
+import { BRIGHT_RISE, CANDLE, GLOW_BAND, captureFailures, liftVerdict, lumaAt } from '../smoke/support/sun-lift-check.mjs';
 
 // SD-3 — smoke:sun-lift's verdict on one integer luma, in two bands.
 
@@ -28,4 +28,13 @@ test('both frames are read through one rounding', () => {
     assert.equal(lumaAt(data, 0), 200);
     assert.equal(lumaAt(data, 4), 255);
     assert.ok(Number.isInteger(lumaAt(new Uint8Array([13, 77, 201, 255]), 0)));
+});
+
+test('fresh frames cannot override a failed golden-hours run or page errors', () => {
+    const clean = { pageErrors: [], failures: [] };
+    assert.deepEqual(captureFailures({ status: 0 }, clean), []);
+    assert.match(captureFailures({ status: 1 }, clean).join(), /exit 1/);
+    assert.match(captureFailures({ status: null, signal: 'SIGTERM' }, clean).join(), /SIGTERM/);
+    assert.match(captureFailures({ status: 0 }, { ...clean, pageErrors: ['canvas: error'] }).join(), /page error canvas/);
+    assert.match(captureFailures({ status: 0 }, null).join(), /missing or invalid/);
 });

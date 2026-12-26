@@ -268,3 +268,10 @@ test('baseline drift requires a finite counterpart for every referenced metric',
     assert.equal(rows.length, 2);
     assert.ok(rows.every(row => row.pass));
 });
+
+test('a partial tolerance override retains the other baseline limits', () => {
+    const rows = compareBaseline({ scene: { lufsI: -18, stMax: -14 } },
+        { scene: { lufsI: -20, stMax: -16 } }, { lufsI: 3 });
+    assert.equal(rows.find(row => row.metric === 'lufsI').pass, true);
+    assert.equal(rows.find(row => row.metric === 'stMax').pass, false);
+});

@@ -832,7 +832,7 @@ test('v2 integrity and candidate gates require observations and reject schema do
     const candidateDir = path.join(root, 'candidate');
     const png = makePng(16, 12, () => [80, 120, 90]);
     const structural = observeVisualStructure(visualRenderer(), isAttentionStatus);
-    const metadata = { schemaVersion: 2, structural };
+    const metadata = { schemaVersion: 2, structural, telemetry: {}, pageErrors: [] };
     for (const id of REQUIRED_GOLDEN_CASES) {
         writeVisualCase(goldenDir, id, png);
         writeVisualCase(candidateDir, id, png);
@@ -1170,4 +1170,81 @@ test('a legacy portrait cannot borrow Tier A headroom from another expression or
     assert.equal(evaluateGate(results, summary, budget).pass, true);
     results[0].tierA = 0.1101;
     assert.equal(evaluateGate(results, summary, budget).pass, false);
+});
+
+test('schema 2 scenes with bodies require telemetry and page error evidence at every gate', t => {
+    const root = makeTempDir('cv-profile-keys-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const goldenDir = path.join(root, 'golden');
+    const candidateDir = path.join(root, 'candidate');
+    const png = makePng(16, 12, () => [80, 120, 90]);
+    const telemetry = activeProfileKeys => ({ cacheStats: { agentSprites: { activeProfileKeys } } });
+    const metadata = {
+        schemaVersion: 2,
+        structural: { ...observeVisualStructure(visualRenderer(), isAttentionStatus), bodies: 1 },
+        telemetry: telemetry(['agent.claude.sonnet|claude|0']),
+        pageErrors: [],
+    };
+    const failures = options => runVisualGate(options).verdicts.flatMap(v => v.failures).join();
+    for (const id of REQUIRED_GOLDEN_CASES) {
+        for (const dir of [goldenDir, candidateDir]) writeVisualCase(dir, id, png, metadata);
+    }
+    assert.equal(runVisualGate({ goldenDir, candidateDir }).pass, true);
+    for (const [change, expected] of [
+        [{ pageErrors: undefined }, /pageErrors/],
+        [{ pageErrors: {} }, /pageErrors/],
+        [{ telemetry: undefined }, /telemetry/],
+        [{ telemetry: {} }, /activeProfileKeys/],
+        [{ telemetry: telemetry([]) }, /activeProfileKeys/],
+        [{ telemetry: telemetry([' ']) }, /activeProfileKeys/],
+    ]) {
+        const broken = { ...metadata, ...change };
+        const dir = writeVisualCase(candidateDir, NOON_GOLDEN, png, broken);
+        assert.throws(() => acceptVisualCase(dir, path.join(root, 'accepted')), expected);
+        assert.match(failures({ goldenDir, candidateDir }), expected);
+        writeVisualCase(candidateDir, NOON_GOLDEN, png, metadata);
+        writeVisualCase(goldenDir, NOON_GOLDEN, png, broken);
+        assert.match(failures({ goldenDir }), expected);
+        assert.match(failures({ goldenDir, candidateDir }), expected);
+        writeVisualCase(goldenDir, NOON_GOLDEN, png, metadata);
+    }
+});
+
+test('parity propagates emission failures even with a passing composite', () => {
+    const verdict = (emission, composite = 'pass') => caseVerdict({
+        targets: { composite: { status: composite }, emission: { status: emission } },
+    });
+    assert.equal(verdict('pass'), 'pass');
+    assert.equal(verdict('P1-limited'), 'P1-limited');
+    assert.equal(verdict('fail'), 'fail');
+    assert.equal(verdict('P1-limited', 'fail'), 'fail');
+});
+
+test('a 32 px shift of the northwest idle sprite cannot win a zero-overlap tie', t => {
+    const root = makeTempDir('cv-feet-shift-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const id = 'agent.claude.opus';
+    const sheet = PNG.sync.read(readFileSync(path.join(ROOT, 'claudeville/assets/sprites/characters', id, 'sheet.png')));
+    const cell = 92, nw = 5 * cell, shift = 32;
+    const shifted = new PNG({ width: 8 * cell, height: cell, fill: true });
+    PNG.bitblt(sheet, shifted, nw, 6 * cell, cell - shift, cell, nw + shift, 0);
+    const strip = path.join(root, 'shifted.png');
+    writeFileSync(strip, PNG.sync.write(shifted));
+    const result = spawnSync(process.execPath, [
+        path.join(ROOT, 'scripts/sprites/feet-audit.mjs'), `--id=${id}`, '--json',
+        '--directions=nw', `--strip=${strip}`, '--groups=strike:0-0',
+    ], { cwd: ROOT, encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stderr);
+    const frame = JSON.parse(result.stdout).characters[0].strips[0].groups[0].directions.nw.frames[0];
+    assert.deepEqual([frame.dx, frame.dy, frame.iou], [0, 0, 0]);
+    assert.deepEqual(frame.why, ['no overlap with reference feet']);
+});
+
+test('terrain analysis measures all four seasons and gates spring and autumn turf', () => {
+    const { summary } = runArtAnalysis({ ids: ['terrain.grass-dirt'] });
+    assert.deepEqual(summary.bakedGround.map(row => row.season).sort(), ['autumn', 'spring', 'summer', 'winter']);
+    const budget = loadArtBudget();
+    for (const season of ['spring', 'autumn']) budget.bakedTurfSaturationBySeason[season] = [0, 0];
+    const { violations } = evaluateGate([], summary, budget);
+    assert.deepEqual(violations.filter(v => v.rule === 'bakedGround').map(v => v.id).sort(), ['ground.autumn', 'ground.spring']);
 });

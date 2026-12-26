@@ -364,6 +364,7 @@ function auditGroup(png, group, anchors, { reference: requested = reference, key
                 ? { dx: heads[index] - headMedian, dy: frame.maxY - anchor.maxY, iou: 1 }
                 : feetShift(ref, frame);
             const why = [];
+            if (shift.iou === 0) why.push('no overlap with reference feet');
             if (Math.abs(shift.dx) > tolerance || Math.abs(shift.dy) > tolerance) why.push(`dx${signed(shift.dx)},dy${signed(shift.dy)}`);
             const fragments = newIslands(frame.mask, anchor.idle.mask, CELL).filter((island) => island.size >= islandMin);
             if (fragments.length) why.push(`fragment${fragments.map((island) => ` ${island.size}px@${island.minX},${island.minY}`).join('')}`);

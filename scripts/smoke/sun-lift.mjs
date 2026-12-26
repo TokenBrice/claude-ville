@@ -27,7 +27,7 @@
 //          [--baseline-root=<dir>] [--max-diff=<n>] [--out=<dir>]
 // Exit: 0 pass, 1 a check failed or a backend produced no fresh frame.
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,12 +35,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
 import { GOLDEN_SCENES } from '../world/golden-hours-metrics.mjs';
 import { captureCaseId, captureVisualRun, parseArgs as captureArgs } from '../visual/capture.mjs';
-import { BRIGHT_RISE, CANDLE, GLOW_BAND, liftVerdict, lumaAt } from './support/sun-lift-check.mjs';
+import { BRIGHT_RISE, CANDLE, GLOW_BAND, captureFailures, liftVerdict, lumaAt } from './support/sun-lift-check.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SCENE = 'clear-1200';
 const LIFT_SHARE = 0.01;
 const STARTED = Date.now();
+const failures = [];
 // A frame this run did not write is no evidence.
 function fresh(file) {
   return existsSync(file) && statSync(file).mtimeMs >= STARTED;
@@ -96,8 +97,18 @@ function capture(dir, look, only, url) {
   if (look) runArgs.push(`--look=${look}`);
   if (url) runArgs.push(`--url=${url}`);
   const { CLAUDEVILLE_URL: _inherited, ...env } = process.env;
-  // The curve's own verdict is not this check's: only the frames are read.
-  try { execFileSync(process.execPath, runArgs, { cwd: ROOT, stdio: 'ignore', env: { ...env, NODE_NO_WARNINGS: '1' } }); } catch {}
+  const reportPath = path.join(dir, 'golden-hours.json');
+  runArgs.push(`--json=${reportPath}`);
+  const result = spawnSync(process.execPath, runArgs, {
+    cwd: ROOT, stdio: ['ignore', 'ignore', 'inherit'], env: { ...env, NODE_NO_WARNINGS: '1' },
+  });
+  let report;
+  try {
+    if (fresh(reportPath)) report = JSON.parse(readFileSync(reportPath, 'utf8'));
+  } catch (error) {
+    failures.push(`${reportPath}: ${error.message}`);
+  }
+  for (const message of captureFailures(result, report)) failures.push(`${reportPath}: ${message}`);
 }
 
 const read = file => PNG.sync.read(readFileSync(file));
@@ -149,7 +160,6 @@ async function zeroDiff(renderer, name) {
   return diff;
 }
 
-const failures = [];
 let missing = false;
 for (const renderer of renderers) {
   const name = `${renderer}-${SCENE}.png`;

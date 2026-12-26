@@ -221,3 +221,36 @@ test('OpenCode and DeepSeek compare provider bills without modifying their store
   assert.match(output, /DeepSeek MCP: 1 sessions compared.*\n.*tokens 1\/1.*cost 1\/1/);
   assert.deepEqual([file, journal].map(f => fs.readFileSync(f)), before);
 });
+
+test('unfinished DeepSeek sessions stay unverified alongside independently billed sessions', t => {
+  const home = makeHome(t);
+  const root = path.join(home, '.local/state/deepseek-cc-mcp');
+  const first = { job_id: 'ds_1_12345678', thread_id: 'dsth_1_12345678' };
+  const second = { job_id: 'ds_2_12345678', thread_id: 'dsth_2_12345678' };
+  writeLog(path.join(root, 'journal.jsonl'), [
+    { ...first, event: 'started', ts: +at },
+    { ...first, event: 'finished', status: 'completed', ts: +at + 10,
+      usage: { input_cache_miss_tokens: 100, output_tokens: 50, cost_usd: 0.25 } },
+    { ...second, event: 'started', ts: +at + 20 },
+  ]);
+  writeLog(path.join(root, 'jobs', second.job_id, 'transcript.jsonl'), [
+    { type: 'model', prompt_tokens: 42, output_tokens: 5, cost_usd: 0.10 },
+  ]);
+  const { status, output } = run(home);
+  assert.equal(status, 0, output);
+  assert.match(output, /DeepSeek MCP: 1 sessions compared.*\n.*tokens 1\/1.*cost 1\/1\n  unverified: 1/);
+});
+
+test('Oh My Pi settles multi-window usage and counts quiet sessions with no counters', t => {
+  const home = makeHome(t);
+  const root = path.join(home, '.omp/agent/sessions');
+  const message = { type: 'message', message: { role: 'assistant', usage: { input: 100, output: 12 } } };
+  writeLog(path.join(root, 'large.jsonl'), [
+    { type: 'session', id: 'large' }, message,
+    ...Array(150).fill({ type: 'custom', data: 'x'.repeat(65536) }), message,
+  ]);
+  writeLog(path.join(root, 'empty.jsonl'), [{ type: 'session', id: 'empty' }]);
+  const { status, output } = run(home);
+  assert.equal(status, 0, output);
+  assert.match(output, /Oh My Pi: 1 sessions compared.*\n.*tokens 1\/1.*\n  missing counters: 1/);
+});

@@ -1240,8 +1240,10 @@ function targetCell(target) {
 export function caseVerdict(row) {
   if (row.error || row.pageErrors?.length) return 'fail';
   if (row.webglSelfStable === false) return 'fail';
-  if (row.targets?.emission?.status === 'fail') return 'fail';
+  const emission = row.targets?.emission?.status;
   const composite = row.targets?.composite;
+  if (emission === 'fail' || composite?.status === 'fail') return 'fail';
+  if (emission === 'P1-limited') return emission;
   if (!composite || composite.status === 'n/a') return 'n/a';
   return composite.status;
 }

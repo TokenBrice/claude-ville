@@ -303,3 +303,23 @@ test('Rule 1 checks Canvas calls, including expressions, but skips literal text 
     `${world}DebugOverlay.js:1 Medium Contract Rule 1 forbids arc()`,
   );
 });
+
+test('Rule 1 catches indirect primitive references and escaped member names', t => {
+  const { module, check } = fixture(t);
+  const world = 'presentation/character-mode/';
+  const cases = [
+    ['ctx.createLinearGradient(0, 0, 1, 1);', 'createLinearGradient'],
+    [String.raw`ctx['\u0061rc']();`, 'arc'],
+    ['(ctx.arc)();', 'arc'],
+    ['ctx.ellipse.call(ctx);', 'ellipse'],
+    ['ctx["arc"].apply(ctx, args);', 'arc'],
+    ['const paint = ctx.createRadialGradient.bind(ctx);', 'createRadialGradient'],
+    ['const f = ctx.arc;', 'arc'],
+  ];
+  module(world + 'Literals', 'const labels = ["arc"];');
+  check(...cases.map(([source, method], i) => {
+    // Separate modules keep the escaped spelling isolated from literal matches.
+    module(world + 'Indirect' + i, source);
+    return `${world}Indirect${i}.js:1 Medium Contract Rule 1 forbids ${method}()`;
+  }));
+});

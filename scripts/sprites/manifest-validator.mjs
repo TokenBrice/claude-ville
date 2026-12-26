@@ -43,16 +43,22 @@ const REFERENCE_CHECK_GROUPS = ['props', 'vegetation', 'bridges', 'atmosphere', 
 // reference-checked groups should have a live code path.
 const UNREFERENCED_ALLOWLIST = new Set([
 ]);
-// Visually verified non-cubes that the fill heuristic still flags (bulky by
-// design); keeps the warning channel free of explained noise.
-const CUBE_FILL_ALLOWLIST = new Set([
-    // Tightly cropped facade patches and animated parts, not standalone silhouettes.
-    'building.command.gate', 'building.command.banner', 'building.command.bannerError', 'building.command.bannerLimit',
-    'building.watchtower.door', 'building.harbor.door', 'building.archive.door',
-    'building.harbor.crane', 'building.mine.sheave', 'building.portal.portalGlow',
-    'building.taskboard.lanternWest', 'building.taskboard.lanternEast',
-    'prop.carvedMotifs', // Packed carving atlas, not an isolated object.
-    'prop.flowerCart', // 75% fill — the cart crate body is boxy by design; re-hued in 6.5
+// Measured maxima for tightly cropped parts and the packed carving atlas.
+// An exception for opaque corners must not mask a change in silhouette.
+const CUBE_LIMITS = new Map([
+    ['building.command.gate', { corners: 4, fill: 1 }],
+    ['building.command.banner', { corners: 2, fill: 6574 / 13350 }],
+    ['building.command.bannerError', { corners: 2, fill: 6574 / 13350 }],
+    ['building.command.bannerLimit', { corners: 2, fill: 6574 / 13350 }],
+    ['building.watchtower.door', { corners: 4, fill: 1 }],
+    ['building.harbor.door', { corners: 4, fill: 1 }],
+    ['building.archive.door', { corners: 4, fill: 1 }],
+    ['building.harbor.crane', { corners: 4, fill: 1 }],
+    ['building.mine.sheave', { corners: 4, fill: 2718 / 2816 }],
+    ['building.portal.portalGlow', { corners: 0, fill: 5062 / 6776 }],
+    ['building.taskboard.lanternWest', { corners: 1, fill: 1780 / 2400 }],
+    ['building.taskboard.lanternEast', { corners: 0, fill: 1856 / 2400 }],
+    ['prop.carvedMotifs', { corners: 0, fill: 1764 / 2304 }],
 ]);
 
 const CHARACTER_DIRECTIONS = 8;
@@ -867,18 +873,19 @@ function warnOnDimensionDrift(manifest) {
 // packs ~77%+ of the canvas opaque (the four shipped defects measured
 // 0.77-0.78; healthy sprites sit ≤0.63). Bridges are excluded: per-tile plank
 // assets legitimately fill their tile.
-function warnOnBlockCubes(manifest) {
+export function warnOnBlockCubes(manifest, read = readPngQuietly) {
     let warnings = 0;
     const check = (rel, label) => {
-        if (!rel || CUBE_FILL_ALLOWLIST.has(label)) return;
-        const png = readPngQuietly(rel);
+        if (!rel) return;
+        const limits = CUBE_LIMITS.get(label);
+        const png = read(rel);
         if (!png) return;
         const stats = alphaCoverage(png);
-        if (stats.opaqueCorners >= CUBE_OPAQUE_CORNERS_WARN) {
+        if (limits ? stats.opaqueCorners > limits.corners : stats.opaqueCorners >= CUBE_OPAQUE_CORNERS_WARN) {
             console.warn(`WARN CUBE?: ${label} ${rel} has ${stats.opaqueCorners} opaque corners — baked background?`);
             warnings++;
         }
-        if (stats.fillRatio >= CUBE_FILL_RATIO_WARN) {
+        if (limits ? stats.fillRatio > limits.fill : stats.fillRatio >= CUBE_FILL_RATIO_WARN) {
             console.warn(`WARN CUBE?: ${label} ${rel} fills ${(stats.fillRatio * 100).toFixed(0)}% of its canvas — reads as a solid block; verify it is not a baked cube`);
             warnings++;
         }

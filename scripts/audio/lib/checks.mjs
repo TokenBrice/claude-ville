@@ -311,7 +311,8 @@ export function avSync(pairs) {
 // drift before the probe fails (HAR-2: LUFS-I within ±1.5 LU).
 export const BASELINE_TOLERANCE = Object.freeze({ lufsI: 1.5, margin: 1.5, stMax: 1.5 });
 
-export function compareBaseline(current, baseline, tolerance = BASELINE_TOLERANCE) {
+export function compareBaseline(current, baseline, overrides) {
+    const tolerance = { ...BASELINE_TOLERANCE, ...overrides };
     const rows = [];
     for (const key of new Set([...Object.keys(current), ...Object.keys(baseline || {})])) {
         const cur = current[key];

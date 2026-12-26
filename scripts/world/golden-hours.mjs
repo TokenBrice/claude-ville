@@ -328,7 +328,7 @@ async function main() {
 
   if (options.json) {
     mkdirSync(path.dirname(path.resolve(options.json)), { recursive: true });
-    writeFileSync(options.json, `${JSON.stringify({ backends, run, failures, unavailable }, null, 2)}\n`);
+    writeFileSync(options.json, `${JSON.stringify({ backends, run, failures, unavailable, pageErrors }, null, 2)}\n`);
   }
   console.log('');
   for (const line of unavailable) console.log(`unavailable: ${line}`);

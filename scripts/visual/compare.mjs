@@ -47,6 +47,17 @@ function manifestIds() {
 
 export function metadataFailures(meta, ids = manifestIds()) {
     const failures = [];
+    if (meta?.schemaVersion === 2) {
+        if (!Array.isArray(meta.pageErrors)) failures.push('pageErrors must be an array');
+        if (!meta.telemetry || typeof meta.telemetry !== 'object' || Array.isArray(meta.telemetry)) {
+            failures.push('telemetry must be an object');
+        }
+        const keys = meta.telemetry?.cacheStats?.agentSprites?.activeProfileKeys;
+        if (meta.structural?.bodies > 0 && (!Array.isArray(keys) || !keys.length
+            || keys.some(key => typeof key !== 'string' || !key.trim()))) {
+            failures.push('telemetry.cacheStats.agentSprites.activeProfileKeys must contain non-empty profile keys for visible bodies');
+        }
+    }
     if (meta?.pageErrors?.length) failures.push(`pageErrors: ${JSON.stringify(meta.pageErrors)}`);
     const references = JSON.stringify(meta ?? {}).match(/\b(?:agent|equipment|overlay|building|prop|veg|terrain|bridge|dock|atmosphere|fauna|lut)\.[\w.-]+/g);
     for (const id of new Set(references)) {

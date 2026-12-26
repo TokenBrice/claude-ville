@@ -5,6 +5,7 @@ import {
     validateActionStripDirectionCells,
     validateManifest,
     validatePortraitImageData,
+    warnOnBlockCubes,
 } from '../sprites/manifest-validator.mjs';
 import { MATERIAL_CHANNELS } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import {
@@ -170,4 +171,21 @@ test('action strip direction validator rejects opaque pixels in undeclared direc
     assert.ok(
         error.mock.calls.some(({ arguments: [msg] }) => /paints 1 opaque px in undeclared direction e/.test(msg)),
     );
+});
+
+test('cropped layers retain separate corner and fill limits', t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const manifest = { buildings: [{ id: 'building.command', layers: { banner: {} } }] };
+    const png = { width: 10, height: 10, data: new Uint8Array(400) };
+    const check = () => warnOnBlockCubes(manifest, () => png);
+    for (const i of [0, 9]) png.data[i * 4 + 3] = 255;
+    assert.equal(check(), 0);
+    png.data[90 * 4 + 3] = 255;
+    assert.equal(check(), 1);
+    assert.match(warn.mock.calls.at(-1).arguments[0], /3 opaque corners/);
+    png.data.fill(255);
+    assert.equal(check(), 2);
+    png.data[90 * 4 + 3] = png.data[99 * 4 + 3] = 0;
+    assert.equal(check(), 1);
+    assert.match(warn.mock.calls.at(-1).arguments[0], /fills 98%/);
 });

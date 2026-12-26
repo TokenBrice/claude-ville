@@ -395,9 +395,11 @@ async function geminiMessages(file) {
 
 export async function readLocalUsage(provider, file) {
   const totals = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
+  let usageRecords = 0;
   if (provider === 'gemini') {
     for (const { type, tokens: t } of await geminiMessages(file)) {
       if (type !== 'gemini' || !t) continue;
+      usageRecords++;
       const cached = t.cached ?? t.cachedContentTokenCount ?? t.cached_input_tokens ?? t.cache_read_input_tokens ?? t.cacheReadInputTokens;
       const prompt = t.promptTokenCount ?? t.input;
       const input = t.input_tokens ?? t.inputTokens ?? t.prompt_tokens ?? t.promptTokens
@@ -406,11 +408,10 @@ export async function readLocalUsage(provider, file) {
         cached, t.cache_creation_input_tokens ?? t.cacheCreationInputTokens ?? t.cache_write,
         t.thoughts ?? t.thoughtsTokenCount ?? t.reasoning_output_tokens ?? t.reasoningOutputTokens ?? t.reasoning_tokens);
     }
-    return totals;
+    return usageRecords ? totals : null;
   }
   let line = 0;
   let contextLine = 0;
-  let usageRecords = 0;
   await eachRecord(file, row => {
     line++;
     if (provider === 'omp' && row.type === 'message' && row.message?.usage) {
@@ -424,7 +425,9 @@ export async function readLocalUsage(provider, file) {
     } else if (provider === 'kimi') {
       const t = row.type === 'usage.record' ? row.usage
         : row.message?.type === 'StatusUpdate' ? row.message.payload?.token_usage : null;
-      if (t) addCounts(totals, t.inputOther ?? t.input_other, t.output ?? t.output_tokens,
+      if (!t) return;
+      usageRecords++;
+      addCounts(totals, t.inputOther ?? t.input_other, t.output ?? t.output_tokens,
         t.inputCacheRead ?? t.input_cache_read, t.inputCacheCreation ?? t.input_cache_creation);
     } else if (provider === 'grok') {
       const context = Number((row.params?._meta ?? row._meta)?.totalTokens);
@@ -434,10 +437,9 @@ export async function readLocalUsage(provider, file) {
       }
     }
   });
-  if (!usageRecords && ['omp', 'antigravity'].includes(provider)) return null;
   // Grok exposes only context occupancy in its 400-record update tail.
-  if (provider === 'grok') return { contextWindow: line - contextLine < 400 ? totals.contextWindow || 0 : 0 };
-  return totals;
+  if (provider === 'grok') return contextLine && line - contextLine < 400 ? { contextWindow: totals.contextWindow } : null;
+  return usageRecords ? totals : null;
 }
 
 function openCodeTruth(db, id) {
@@ -475,17 +477,36 @@ async function deepSeekBills(file) {
 async function checkLocalAdapter(registry, adapter, since, startedAt) {
   const { provider, name } = adapter;
   const { sessionReadPaths, observeReads } = createRequire(import.meta.url)('../../claudeville/adapters/shared.js');
-  const scan = observeReads(() => adapter.isAvailable() ? adapter.getActiveSessions(Date.now() - since) : []);
-  if (scan.providerError || scan.failedPaths.size) throw new Error('Local provider read failed');
-  const sessions = scan.value;
+  const windowMs = Date.now() - since;
+  const poll = () => {
+    const scan = observeReads(() => adapter.isAvailable() ? adapter.getActiveSessions(windowMs) : []);
+    if (scan.providerError || scan.failedPaths.size) throw new Error('Local provider read failed');
+    return scan.value;
+  };
+  let sessions = poll();
+  // These adapters scan 8 MiB per poll and withhold usage until the last
+  // window. Bound retries by the initial file size, even for a busy writer.
+  if (['omp', 'antigravity', 'kimi'].includes(provider)) {
+    const waiting = raw => !raw.tokenUsage || raw.tokenUsage.availability === 'unavailable';
+    let passes = 0;
+    for (const raw of sessions.slice(0, MAX_FILES).filter(waiting)) {
+      const file = sessionReadPaths.get(raw)?.[0];
+      const size = file && fs.statSync(file, { throwIfNoEntry: false })?.size;
+      if (size >= 8 * 1024 * 1024) passes = Math.max(passes, Math.floor(size / (8 * 1024 * 1024)) + 1);
+    }
+    while (passes-- > 0 && sessions.some(waiting)) sessions = poll();
+  }
   const rows = [];
   const village = new Map();
   let skipped = 0;
+  let unverified = 0;
+  let missingCounters = 0;
   let bills, db;
   try {
     for (const raw of sessions.slice(0, MAX_FILES)) {
       const files = sessionReadPaths.get(raw) || [];
-      const file = provider === 'grok' ? files.find(f => f.endsWith('updates.jsonl')) : files[0];
+      const file = provider === 'grok' ? files.find(f => f.endsWith('updates.jsonl'))
+        : provider === 'deepseek' ? files.find(f => path.basename(f) === 'journal.jsonl') : files[0];
       const stamp = () => {
         const stat = file && fs.statSync(file, { throwIfNoEntry: false });
         return stat?.isFile() ? stat.mtimeMs : null;
@@ -508,28 +529,21 @@ async function checkLocalAdapter(registry, adapter, since, startedAt) {
         facts = { tokens, cost: !tokens || provider === 'grok' || session.tokenUsage?.availability === 'unavailable'
           ? null : priceOf(provider, session.model, tokens) };
       }
-      // Unfinished MCP jobs and standalone GLM can lack an independent bill.
-      // Check their separate detail projection without manufacturing a price.
-      if (!facts) {
-        const detail = adapter.getSessionDetail(raw.sessionId, raw.project);
-        const usage = detail?.tokenUsage;
-        const tokens = usage && { ...usage, input: usage.input ?? usage.totalInput, output: usage.output ?? usage.totalOutput };
-        facts = { tokens: tokens && Object.fromEntries([...TOKEN_FIELDS, 'reasoningTokens'].filter(k => tokens[k] != null).map(k => [k, tokens[k]])) };
-      }
       if (before !== stamp()) { skipped++; continue; }
-      if (!facts.tokens && !session.tokenUsage) continue;
-      if (!facts.tokens) throw new Error('Missing detail usage');
+      // A second projection from the same adapter is not independent evidence.
+      if (!facts) { unverified++; continue; }
+      if (!facts.tokens) { missingCounters++; continue; }
       village.set(raw.sessionId, session);
       rows.push({ id: raw.sessionId, ended: null, ...facts });
     }
   } finally {
     db?.close();
   }
-  if (!rows.length && !skipped) {
+  if (!sessions.length) {
     console.log(`\n${name}: no recent local counters, nothing to compare`);
     return 0;
   }
-  return report({ name, rows, skipped, capped: Math.max(0, sessions.length - MAX_FILES), drift: createDrift(provider), village });
+  return report({ name, rows, skipped, unverified, missingCounters, capped: Math.max(0, sessions.length - MAX_FILES), drift: createDrift(provider), village });
 }
 
 // ─── Comparison ───────────────────────────────────────────
@@ -580,7 +594,7 @@ export function compareSession(truth, session) {
 
 // ─── Report ───────────────────────────────────────────────
 
-function report({ name, rows, skipped, capped, drift, village }) {
+function report({ name, rows, skipped, unverified = 0, missingCounters = 0, capped, drift, village }) {
   const agreed = new Map();
   const differences = [];
   for (const truth of rows) {
@@ -599,6 +613,8 @@ function report({ name, rows, skipped, capped, drift, village }) {
   ];
   console.log(`\n${name}: ${rows.length} sessions compared, ${skipped} still being written${capped ? `, ${capped} older ones left out` : ''}`);
   if (agreed.size) console.log(`  agree    ${[...agreed].map(([field, { ok, of }]) => `${field} ${ok}/${of}`).join('  ')}`);
+  if (unverified) console.log(`  unverified: ${unverified} sessions without an independent bill`);
+  if (missingCounters) console.log(`  missing counters: ${missingCounters} sessions`);
   for (const { id, field, log, village: shown } of differences.slice(0, MAX_LISTED)) {
     console.log(`  DISAGREE ${id}  ${field}  log ${log}  village ${shown}`);
   }
