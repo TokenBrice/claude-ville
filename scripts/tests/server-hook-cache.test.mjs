@@ -317,17 +317,15 @@ test('cached hook folds preserve provider freshness, transcript precedence and e
         }
         assert.ok(adapterPasses > beforeDeferredOverlay.adapterPasses, 'The deferred provider pass must still run');
 
-        await tt.test('100 hooks at 10 ms intervals flush at 10 Hz after the quiet allowance', async () => {
+        await tt.test('ordinary hooks flush at most every 100 ms and approvals bypass the throttle', async () => {
           const tick = ms => {
             now += ms;
             tt.mock.timers.tick(ms);
           };
-          for (let i = 0; i < 7; i++) {
-            const before = socket.messages.length;
-            await hook('codex', 'PreToolUse');
-            tick(0);
-            assert.equal(socket.messages.length, before + 1, 'quiet hooks flush immediately');
-          }
+          const before = socket.messages.length;
+          await hook('codex', 'PreToolUse');
+          tick(0);
+          assert.equal(socket.messages.length, before + 1, 'first quiet hook flushes immediately');
           const start = socket.messages.length;
           for (let i = 0; i < 100; i++) {
             await hook('codex', 'PreToolUse', 0);
@@ -353,7 +351,7 @@ test('cached hook folds preserve provider freshness, transcript precedence and e
           assert.equal(socket.messages.length, start + 13, 'quiet delivery resumes');
         });
 
-        await tt.test('continuous directory changes cannot starve broadcasts or watch refresh', (watchTest) => {
+        await tt.test('directory appends broadcast without rebuilding topology and rename refreshes it', (watchTest) => {
           let change;
           let closed = false;
           watchTest.mock.method(fs, 'watch', (_path, listener) => {
@@ -368,8 +366,12 @@ test('cached hook folds preserve provider freshness, transcript precedence and e
             now += 50;
             tt.mock.timers.tick(50);
             assert.equal(socket.messages.length - before, Math.floor(elapsed / 250));
-            assert.equal(closed, elapsed === 500);
+            assert.equal(closed, false);
           }
+          change('rename', 'new.jsonl');
+          now += 300;
+          tt.mock.timers.tick(300);
+          assert.equal(closed, true);
         });
       }
     });

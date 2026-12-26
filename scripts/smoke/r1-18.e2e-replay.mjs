@@ -597,6 +597,9 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     await websocket.connect();
     assert.match(websocket.upgradeStatusLine, /^HTTP\/1\.1 101 Switching Protocols$/i);
     const initial = await websocket.waitForMessage(message => message.type === 'init');
+    const initialObservedAt = Date.now();
+    assert.equal(initial.scanning, false);
+    assert.equal(initial.staleAt, null);
     assert.ok(Number.isInteger(initial.seq) && initial.seq > 0);
     assert.equal(Array.isArray(initial.sessions), true);
     assert.equal(Array.isArray(initial.teams), true);
@@ -604,40 +607,32 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     assert.equal(initial.usage.antigravity, null, 'Replay fixture does not supply Antigravity quota');
     assertProviderPayload(initial.sessions, fixtures);
 
-    const initialApi = await requestJson(serverProcess.port, '/api/sessions?force=1', { 'X-ClaudeVille-Request': '1' });
+    const initialApi = await requestJson(serverProcess.port, '/api/sessions');
     assert.deepEqual(
       new Set(initialApi.sessions.map(session => session.sessionId)),
       new Set(initial.sessions.map(session => session.sessionId)),
       'The HTTP and WebSocket views should expose the same sessions',
     );
 
-    // The first dirty-driven tick is intentionally a full snapshot because
-    // lastDeltaSnapshotAt starts at zero. Consume it before creating a delta.
-    const warmup = await websocket.waitForMessage(
-      message => message.type === 'update' && Array.isArray(message.sessions) && !('patch' in message),
-      FRAME_TIMEOUT_MS,
-    );
-    const warmupObservedAt = Date.now();
-    assert.ok(warmup.seq > initial.seq);
-    assert.equal('baseSeq' in warmup, false);
-    assert.deepEqual({ ...coreState(warmup), sessions: null }, { ...coreState(initial), sessions: null });
-    assert.deepEqual(warmup.sessions.map(stableSessionObservation), initial.sessions.map(stableSessionObservation));
-
     legacyWebsocket = new WsTestClient(serverProcess.port, FRAME_TIMEOUT_MS);
     await legacyWebsocket.connect({ type: 'hello', deltas: true });
     assert.match(legacyWebsocket.upgradeStatusLine, /^HTTP\/1\.1 101 Switching Protocols$/i);
     const legacyInitial = await legacyWebsocket.waitForMessage(message => message.type === 'init');
-    assert.equal(legacyInitial.seq, warmup.seq);
+    assert.equal(legacyInitial.seq, initial.seq);
+    assert.deepEqual(coreState(legacyInitial), coreState(initial));
 
     const phaseOne = appendClaudeReplay(fixtures, 1);
-    const delta = await websocket.waitForMessage(message => message.type === 'update-delta', FRAME_TIMEOUT_MS);
+    const delta = await websocket.waitForMessage(
+      message => ['init', 'update', 'update-delta'].includes(message.type),
+    );
+    assert.equal(delta.type, 'update-delta', 'The first change must patch init without a second full frame');
     assert.equal(delta.deltaVersion, 2);
     const deltaObservedAt = Date.now();
-    assert.equal(delta.baseSeq, warmup.seq);
-    assert.equal(delta.seq, warmup.seq + 1);
+    assert.equal(delta.baseSeq, initial.seq);
+    assert.equal(delta.seq, initial.seq + 1);
     assert.ok(Array.isArray(delta.patch) && delta.patch.length > 0);
 
-    const reconstructed = reconstructState(applyJsonPatch(keyedState(warmup), delta.patch));
+    const reconstructed = reconstructState(applyJsonPatch(keyedState(initial), delta.patch));
     const reconstructedClaude = sessionForProvider(reconstructed.sessions, 'claude');
     assert.equal(reconstructedClaude.lastMessage, phaseOne.message);
     assert.equal(reconstructedClaude.lastTool, phaseOne.tool);
@@ -654,8 +649,8 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     if (assertPeriodicSnapshot) {
       // The scheduler is dirty-driven: a quiet interval emits nothing. Wait
       // until the real 20-second floor is due, then make one more append so
-      // the next two-second tick must choose a full snapshot.
-      const floorDueAt = warmupObservedAt + DELTA_SNAPSHOT_INTERVAL_MS + FLOOR_SLACK_MS;
+      // the next broadcast must choose a full snapshot.
+      const floorDueAt = initialObservedAt + DELTA_SNAPSHOT_INTERVAL_MS + FLOOR_SLACK_MS;
       await sleep(Math.max(0, floorDueAt - Date.now()));
       phaseTwo = appendClaudeReplay(fixtures, 2);
       floor = await websocket.waitForMessage(
@@ -666,8 +661,8 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
       );
       floorObservedAt = Date.now();
       assert.ok(
-        floorObservedAt - warmupObservedAt >= DELTA_SNAPSHOT_INTERVAL_MS,
-        `full snapshot arrived before the floor interval (${floorObservedAt - warmupObservedAt}ms)`,
+        floorObservedAt - initialObservedAt >= DELTA_SNAPSHOT_INTERVAL_MS,
+        `full snapshot arrived before the floor interval (${floorObservedAt - initialObservedAt}ms)`,
       );
       assert.equal('baseSeq' in floor, false);
       assert.equal('patch' in floor, false);
@@ -682,12 +677,11 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     return {
       providers: [...providerIds].sort(),
       initialSeq: initial.seq,
-      warmupSeq: warmup.seq,
       deltaSeq: delta.seq,
       deltaOps: delta.patch.length,
       deltaObservedAt,
       floorSeq: floor?.seq || null,
-      floorDelayMs: floorObservedAt === null ? null : floorObservedAt - warmupObservedAt,
+      floorDelayMs: floorObservedAt === null ? null : floorObservedAt - initialObservedAt,
       schedulerPollMs: BROADCAST_POLL_INTERVAL_MS,
     };
   } catch (error) {

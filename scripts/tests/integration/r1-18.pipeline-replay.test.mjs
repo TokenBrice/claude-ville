@@ -75,7 +75,7 @@ test('real multi-provider pipeline isolates outer provider dirs and replays WebS
   const summary = await runReplay();
 
   assert.deepEqual(summary.providers, ['claude', 'codex', 'gemini', 'opencode']);
-  assert.ok(summary.deltaSeq > summary.warmupSeq);
+  assert.equal(summary.deltaSeq, summary.initialSeq + 1);
   assert.ok(summary.deltaOps > 0);
   assert.ok(summary.floorSeq > summary.deltaSeq);
   assert.ok(summary.floorDelayMs >= 20_000);

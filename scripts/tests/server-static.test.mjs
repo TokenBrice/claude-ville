@@ -17,8 +17,19 @@ test('server CLI starts and shuts down with no module type warnings', async t =>
   const home = makeTempDir('claudeville-server-boot-');
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const preload = path.join(home, 'ephemeral-port.cjs');
+  const flushed = path.join(home, 'journal-flushed');
   // Keep the CLI entry point and its signal handlers active while isolating its fixed port.
   fs.writeFileSync(preload, `
+    const spend = require(process.cwd() + '/claudeville/services/spendJournal');
+    const create = spend.createSpendJournal;
+    spend.createSpendJournal = options => {
+      const journal = create(options);
+      return { ...journal, async stop() {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        await journal.stop();
+        require('node:fs').writeFileSync(${JSON.stringify(flushed)}, 'done');
+      } };
+    };
     const { Server } = require('node:http');
     const listen = Server.prototype.listen;
     Server.prototype.listen = function (...args) {
@@ -59,6 +70,7 @@ test('server CLI starts and shuts down with no module type warnings', async t =>
     await closed;
   }
   assert.deepEqual(await closed, [0, null], stderr);
+  assert.equal(fs.readFileSync(flushed, 'utf8'), 'done', 'SIGTERM waits for the spend journal');
   assert.doesNotMatch(stderr, /MODULE_TYPELESS_PACKAGE_JSON/);
 });
 
@@ -152,6 +164,75 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
         assert.deepEqual(rewritten.body, replacement);
       });
     }
+    await t.test('warm module responses reuse source and gzip bytes, including conditional reads', async tt => {
+      const file = path.join(root, 'cached.mjs');
+      fs.writeFileSync(file, 'export default 1;');
+      const read = tt.mock.method(fs.promises, 'readFile');
+      const gzip = tt.mock.method(zlib, 'gzip');
+      const headers = { 'Accept-Encoding': 'gzip' };
+      const first = await request(port, '/cached.mjs', { headers });
+      const warm = await request(port, '/cached.mjs?v=2', { headers });
+      assert.deepEqual(warm.body, first.body);
+      const unchanged = await request(port, '/cached.mjs', {
+        headers: { ...headers, 'If-None-Match': first.headers.etag },
+      });
+      assert.equal(unchanged.status, 304);
+      for (const response of [first, warm, unchanged]) {
+        assert.equal(response.headers['x-content-type-options'], 'nosniff');
+        assert.equal(response.headers['content-security-policy'], "frame-ancestors 'self'");
+      }
+      assert.equal(read.mock.callCount(), 1);
+      assert.equal(gzip.mock.callCount(), 1);
+      fs.writeFileSync(file, 'export default 22;');
+      const changed = await request(port, '/cached.mjs', { headers });
+      assert.equal(zlib.gunzipSync(changed.body).toString(), 'export default 22;');
+      assert.notEqual(changed.headers.etag, first.headers.etag);
+      assert.equal(read.mock.callCount(), 2);
+      assert.equal(gzip.mock.callCount(), 2);
+    });
+    await t.test('the shared byte cap evicts older sprites before modules', async tt => {
+      const module = path.join(root, 'warm.js');
+      fs.writeFileSync(module, 'export default 1;');
+      const options = { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip' } };
+      const read = tt.mock.method(fs.promises, 'readFile');
+      await request(port, '/warm.js', options);
+      for (const name of ['large-a.png', 'large-b.png']) {
+        const file = path.join(root, name);
+        fs.writeFileSync(file, '');
+        fs.truncateSync(file, 9 * 1024 * 1024);
+        await request(port, '/' + name, options);
+      }
+      await request(port, '/warm.js', options);
+      await request(port, '/large-a.png', options);
+      const reads = name => read.mock.calls.filter(call => path.basename(call.arguments[0]) === name).length;
+      assert.equal(reads('warm.js'), 1);
+      assert.equal(reads('large-a.png'), 2);
+    });
+    await t.test('invalid paths and symlink loops return 404 for files and directory indexes', async () => {
+      assert.equal((await request(port, '/bad%00.js')).status, 404);
+      assert.equal((await request(port, '/' + 'x'.repeat(512) + '.js')).status, 404);
+      const directory = path.join(root, 'loop');
+      fs.mkdirSync(directory);
+      fs.symlinkSync('index.html', path.join(directory, 'index.html'));
+      assert.equal((await request(port, '/loop/index.html')).status, 404);
+      assert.equal((await request(port, '/loop/')).status, 404);
+    });
+    await t.test('versioned sprites remain immutable through a symlinked static root', async tt => {
+      const { createHttpStatic } = require('../../claudeville/server/httpStatic');
+      const physical = path.join(root, 'physical');
+      const linked = path.join(root, 'linked');
+      fs.mkdirSync(path.join(physical, 'assets', 'sprites'), { recursive: true });
+      fs.writeFileSync(path.join(physical, 'assets', 'sprites', 'pixel.png'), 'sprite');
+      fs.symlinkSync(physical, linked, 'junction');
+      const files = createHttpStatic(linked);
+      const linkedServer = http.createServer((req, res) =>
+        files.handleStaticFile(req, res, new URL(req.url, 'http://fixture')));
+      await new Promise(resolve => linkedServer.listen(0, '127.0.0.1', resolve));
+      tt.after(() => new Promise(resolve => linkedServer.close(resolve)));
+      const response = await request(linkedServer.address().port, '/assets/sprites/pixel.png?v=1');
+      assert.equal(response.status, 200);
+      assert.equal(response.headers['cache-control'], 'public, max-age=31536000, immutable');
+    });
     await t.test('binary PNG stays uncompressed and versioned fonts remain immutable', async () => {
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
       fs.writeFileSync(path.join(root, 'fixture.png'), png);

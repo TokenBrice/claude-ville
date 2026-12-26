@@ -76,6 +76,43 @@ class Socket extends EventEmitter {
   destroy() { this.destroyed = true; }
 }
 
+test('approval transitions round-trip optional fields and scan-only changes over JSON', t => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { location: { protocol: 'http:', host: 'fixture.invalid' } };
+  const client = new WebSocketClient();
+  const updates = [];
+  const off = eventBus.on('ws:update', payload => updates.push(payload));
+  t.after(() => {
+    off();
+    client.disconnect();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const requests = [];
+  client.send = message => requests.push(message);
+  const base = { sessionId: 'codex-test', lastMessage: 'x'.repeat(1000) };
+  const idle = { ...base, promptDetail: undefined, workflowName: undefined, lastResults: [{ exitCode: undefined }] };
+  const waiting = { ...base, promptDetail: 'Run tests', workflowName: 'Build', lastResults: [{ exitCode: 0 }] };
+  let before = { sessions: [idle] };
+  client._handleMessage(JSON.parse(JSON.stringify({ type: 'init', seq: 1, ...before })));
+  for (const [session, scanning] of [[waiting, true], [waiting, false], [idle, false]]) {
+    const after = { sessions: [session] };
+    const patch = createJsonPatch(keyedBroadcastState(before), keyedBroadcastState(after));
+    const scan = { scanning, staleAt: scanning ? 123 : null };
+    const message = JSON.parse(serializeDelta(patch, JSON.stringify(after), client._seq, 456, scan));
+    client._handleMessage(message);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(updates.at(-1).sessions, JSON.parse(JSON.stringify(after.sessions)));
+    assert.equal(updates.at(-1).scanning, scanning);
+    assert.equal(updates.at(-1).staleAt, scan.staleAt);
+    before = after;
+  }
+  assert.deepEqual(createJsonPatch({ absent: undefined }, { other: undefined }), []);
+  assert.deepEqual(createJsonPatch([1], [undefined, undefined]), [
+    { op: 'replace', path: '/0', value: null }, { op: 'add', path: '/1', value: null },
+  ]);
+});
+
 test('delta size compares UTF-8 bytes against the serialized full state', () => {
   const session = { sessionId: 'session', label: '界'.repeat(35), total: 1, count: 1 };
   const before = { sessions: [session] };
@@ -246,28 +283,25 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(next.baseSeq, fresh.seq);
     });
 
-    await t.test('an empty forced resync keeps the non-empty canonical roster and leaves peers untouched', () => {
+    await t.test('a completed empty resync replaces the baseline for every peer', () => {
       const preservedRows = rows;
-      const baseline = coreState(legacy.messages.at(-1));
-      const peerFrames = peer.messages.length;
-      const legacyFrames = legacy.messages.length;
       rows = [];
       now += 300 + wire.RESYNC_FRESH_WINDOW_MS;
-      wire.markProviderDataDirty({ provider: 'claude', kind: 'transcript', reason: 'temporarily-empty-resync' }, null, { coalesce: false });
+      wire.markProviderDataDirty({ provider: 'claude', kind: 'transcript', reason: 'empty-resync' }, null, { coalesce: false });
       wire.handleTextMessage(modern, JSON.stringify({ type: 'resync' }));
-      const stale = modern.messages.at(-1);
-      assert.equal(stale.type, 'init');
-      assert.equal(stale.seq, previous.seq);
-      assert.deepEqual(coreState(stale), baseline);
-      assert.equal(stale.scanning, true);
-      assert.equal(peer.messages.length, peerFrames);
-      assert.equal(legacy.messages.length, legacyFrames);
+      const empty = modern.messages.at(-1);
+      assert.equal(empty.type, 'init');
+      assert.ok(empty.seq > previous.seq);
+      assert.deepEqual(empty.sessions, []);
+      assert.equal(empty.scanning, false);
+      for (const socket of [peer, legacy]) assert.deepEqual(socket.messages.at(-1), { ...empty, type: 'update' });
       rows = preservedRows.map(row => ({ ...row, lastMessage: 'recovered resync' }));
       now += 300 + wire.RESYNC_FRESH_WINDOW_MS;
+      wire.markProviderDataDirty({ provider: 'claude', kind: 'transcript', reason: 'returned' });
       wire.handleTextMessage(modern, JSON.stringify({ type: 'resync' }));
       const recovered = modern.messages.at(-1);
       assert.equal(recovered.scanning, false);
-      assert.ok(recovered.seq > stale.seq);
+      assert.ok(recovered.seq > empty.seq);
       assert.equal(recovered.sessions[0].lastMessage, 'recovered resync');
       previous = recovered;
       keyed = wire.keyedBroadcastState(coreState(recovered));
@@ -351,10 +385,10 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       try {
         const resumed = update(rows.map(row => ({ ...row, lastMessage: 'scan completed after resync' })));
         assert.ok(stale, 'The fixture must request resync while collection is in progress');
-        assert.equal(resumed.type, 'update');
+        assert.equal(resumed.type, 'update-delta');
         assert.equal(resumed.scanning, false);
         assert.ok(resumed.seq > stale.seq);
-        assert.equal(resumed.sessions[0].lastMessage, 'scan completed after resync');
+        assert.equal(legacy.messages.at(-1).sessions[0].lastMessage, 'scan completed after resync');
       } finally {
         adapter.getActiveSessions = collect;
       }
@@ -558,9 +592,9 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       previous = reply;
       keyed = wire.keyedBroadcastState(coreState(reply));
       const next = update(rows.map(row => ({ ...row, lastMessage: 'after a failed resync' })));
-      assert.equal(next.type, 'update', 'the next broadcast is a full update');
+      assert.equal(next.type, 'update-delta');
       assert.equal(next.scanning, false);
-      assert.equal(next.sessions[0].lastMessage, 'after a failed resync');
+      assert.equal(legacy.messages.at(-1).sessions[0].lastMessage, 'after a failed resync');
     });
 
     await t.test('a draining delta client resumes from the newest canonical snapshot and latest controls', () => {
@@ -593,9 +627,8 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(latest.type, 'update-delta');
       slow.blockWrites = false;
       slow.emit('drain');
-      const [, init, focusResult, full] = slow.messages.slice(frames);
-      assert.deepEqual(slow.messages.slice(frames).map(message => message.type), ['pong', 'init', 'focus-external-result', 'update']);
-      assert.equal(init.seq, nextSkipped.seq);
+      const [, focusResult, full] = slow.messages.slice(frames);
+      assert.deepEqual(slow.messages.slice(frames).map(message => message.type), ['pong', 'focus-external-result', 'update']);
       assert.deepEqual(focusResult, { type: 'focus-external-result', ok: true });
       assert.equal(full.seq, latest.seq);
       assert.deepEqual(full, legacy.messages.at(-1));
@@ -617,10 +650,8 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       wire.sendInitialData(slow, { scanning: true, staleAt: now });
       slow.blockWrites = false;
       slow.emit('drain');
-      const [, init, recovery] = slow.messages;
-      assert.equal(init.type, 'init');
-      assert.equal(init.scanning, true);
-      assert.equal(init.staleAt, now);
+      assert.equal(slow.messages.length, 2, 'a skipped update supersedes the queued init');
+      const [, recovery] = slow.messages;
       assert.equal(recovery.type, 'update');
       assert.equal(recovery.seq, missed.seq);
       assert.equal(recovery.scanning, true);
@@ -630,14 +661,19 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       wire.handleTextMessage(slow, '{"type":"ping"}');
       wire.broadcastUpdate({ reason: 'scan-complete' });
       assert.equal(slow.messages.at(-1).type, 'pong');
+      const cleared = modern.messages.at(-1);
+      assert.equal(cleared.type, 'update-delta');
+      assert.deepEqual(cleared.patch, []);
+      assert.equal(cleared.scanning, false);
+      assert.equal(cleared.staleAt, null);
       slow.blockWrites = false;
       slow.emit('drain');
       const full = slow.messages.at(-1);
       assert.equal(full.type, 'update');
-      assert.ok(full.seq > init.seq);
+      assert.ok(full.seq > recovery.seq);
       assert.equal(full.scanning, false);
       assert.equal(full.staleAt, null);
-      assert.deepEqual(coreState(full), coreState(init));
+      assert.deepEqual(coreState(full), coreState(recovery));
       const frames = slow.messages.length;
       wire.broadcastUpdate({ reason: 'still-unchanged' });
       assert.equal(slow.messages.length, frames);
@@ -660,7 +696,7 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(slow.messages.length, 1, 'closing discards the pending controls');
     });
 
-    await t.test('failed or destroyed upgrades never register a WebSocket', () => {
+    await t.test('upgrade errors are contained and early split hello survives the write callback', () => {
       const host = 'localhost:4000';
       const request = {
         method: 'GET',
@@ -674,6 +710,57 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
           'sec-websocket-key': Buffer.alloc(16).toString('base64'),
         },
       };
+      for (const [status, override] of [
+        [403, { headers: { ...request.headers, origin: 'http://example.test' } }],
+        [404, { url: '/other' }],
+        [421, { headers: { ...request.headers, host: 'example.test' } }],
+        [400, { headers: { ...request.headers, 'sec-websocket-key': 'bad' } }],
+      ]) {
+        const rejected = new Socket();
+        let response;
+        rejected.end = headers => { response = headers; };
+        wire.handleWebSocketUpgrade({ ...request, ...override }, rejected);
+        assert.ok(response.startsWith('HTTP/1.1 ' + status));
+        rejected.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+        assert.equal(rejected.destroyed, true);
+        assert.equal(wire.wsClients.has(rejected), false);
+      }
+
+      const early = new Socket();
+      let complete;
+      early.write = (_response, callback) => {
+        assert.equal(early._cvDeltaVersion, null);
+        complete = callback;
+      };
+      const hello = Buffer.from(JSON.stringify({ type: 'hello', deltas: true, deltaVersion: 2 }));
+      const masked = Buffer.concat([Buffer.from([0x81, 0x80 | hello.length, 0, 0, 0, 0]), hello]);
+      wire.handleWebSocketUpgrade(request, early, masked.subarray(0, 10));
+      early.emit('data', masked.subarray(10));
+      early.write = Socket.prototype.write;
+      complete();
+      assert.equal(early._cvDeltaVersion, 2);
+      assert.equal(early.messages[0].type, 'init');
+      early.emit('close');
+
+      // Both the upgrade head and subsequent data can precede registration.
+      now += 6_000;
+      const joining = new Socket();
+      const peerCount = peer.messages.length;
+      const resync = Buffer.from('{"type":"resync"}');
+      const requestFrame = Buffer.concat([Buffer.from([0x81, 0x80 | resync.length, 0, 0, 0, 0]), resync]);
+      joining.write = (frame, callback) => {
+        if (callback) complete = callback;
+        else return Socket.prototype.write.call(joining, frame);
+      };
+      wire.handleWebSocketUpgrade(request, joining, Buffer.from(requestFrame));
+      joining.emit('data', requestFrame);
+      assert.deepEqual(joining.messages, []);
+      complete();
+      assert.deepEqual(joining.messages.map(message => message.type), ['init']);
+      assert.equal(joining.messages[0].seq, early.messages[0].seq);
+      assert.equal(peer.messages.length, peerCount);
+      joining.emit('close');
+
       const socket = new Socket();
       let finishUpgrade;
       socket.write = (headers, callback) => { finishUpgrade = callback; };

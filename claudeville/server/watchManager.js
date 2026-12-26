@@ -1,10 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const adapters = require('../adapters');
 const {
   getAllSessions, getCachedSessionsWithOverlays, getAllWatchPaths, getActiveProviders, getProviderHealth,
-  invalidateSessionCaches, normalizeDirtyDescriptor, orchestratedThreadState,
-} = require('../adapters');
+  invalidateSessionCaches, normalizeDirtyDescriptor, orchestratedThreadState, normalizeSession,
+} = adapters;
+const { hookOverlay, mergeOverlay } = require('../adapters/hooks');
+const { foldHobotnicaPush } = require('../adapters/hobotnicaPush');
 const { pruneTailStates } = require('../adapters/shared');
 const { compactGitEventsForWire, projectGitStateSignature } = require('../adapters/gitEvents');
 const { SessionResidency } = require('../services/sessionResidency');
@@ -32,8 +35,6 @@ const TAIL_PRUNE_GRACE_MS = 10 * 60 * 1000;
 const GIT_STATE_SCAN_INTERVAL_MS = 5000;
 const GIT_STATE_MAX_PROJECTS = 40;
 const HOOK_OVERLAY_COALESCE_MS = 100;
-const HOOK_OVERLAY_BURST_COUNT = 8;
-const HOOK_OVERLAY_WINDOW_MS = 250;
 
 const PROVIDER_HEALTH_STATES = new Set(['unavailable', 'empty', 'healthy', 'degraded']);
 const PROVIDER_WATCH_STATES = new Set(['unavailable', 'pending', 'idle', 'watching', 'failed']);
@@ -93,7 +94,7 @@ function createWatchManager({
 
   let hookOverlayBroadcastTimer = null;
   let hookOverlayDelayed = false;
-  const recentOverlayTimes = [];
+  let lastOverlayBroadcastAt = -Infinity;
   const overlayReasons = new Set();
   let dynamicWatchRetireTimer = null;
   let watcherSchedulerTimer = null;
@@ -133,6 +134,7 @@ function createWatchManager({
   const recursiveWatchFallbacks = new Map();
   const watchProbeSignatures = new Map();
   let latestWatchDescriptors = [];
+  let watchedSessionIds = new Set();
   let selectedWatchDescriptors = new Map();
   let activeProbeDescriptors = new Map();
   let dynamicWatchersEnabled = false;
@@ -214,6 +216,9 @@ function createWatchManager({
       && !dirty.urgent
       && previousMark
       && now - previousMark.at < BROADCAST_DEBOUNCE_MS
+      // REST and portrait reads can consume a mark before the next broadcast.
+      && !sessionScanRunning
+      && previousMark.generation > (sessionCollectionSnapshot?.generation ?? 0)
       && lastBroadcastStamp < previousMark.stamp
     ) {
       serverPerf.dirtyMarksCoalesced++;
@@ -231,7 +236,7 @@ function createWatchManager({
     }
     cacheStampCounter++;
     recentDirtyMarks.delete(dirtyKey);
-    recentDirtyMarks.set(dirtyKey, { at: now, stamp: cacheStampCounter });
+    recentDirtyMarks.set(dirtyKey, { at: now, stamp: cacheStampCounter, generation: sessionDirtyGeneration });
     while (recentDirtyMarks.size > 512) {
       const oldest = recentDirtyMarks.keys().next().value;
       if (oldest === undefined) break;
@@ -271,29 +276,28 @@ function createWatchManager({
 
   function scheduleHookOverlayBroadcast(reason, urgent = false) {
     if (isShuttingDown()) return;
-    const now = Date.now();
-    recentOverlayTimes.push(now);
-    if (recentOverlayTimes.length > HOOK_OVERLAY_BURST_COUNT) recentOverlayTimes.shift();
-    const burst = !urgent && recentOverlayTimes.length === HOOK_OVERLAY_BURST_COUNT
-      && now - recentOverlayTimes[0] < HOOK_OVERLAY_WINDOW_MS;
     overlayReasons.add(reason);
-    // Keep the first deadline unless a quiet or urgent hook needs an earlier flush.
+    // Deliver the first change immediately, then at most once per window.
+    // Entering or clearing an approval always advances a pending deadline.
     if (hookOverlayBroadcastTimer) {
-      if (burst || !hookOverlayDelayed) return;
+      if (!urgent || !hookOverlayDelayed) return;
       clearTimeout(hookOverlayBroadcastTimer);
     }
-    hookOverlayDelayed = burst;
+    const elapsed = Date.now() - lastOverlayBroadcastAt;
+    const delay = urgent || elapsed < 0 ? 0 : Math.max(0, HOOK_OVERLAY_COALESCE_MS - elapsed);
+    hookOverlayDelayed = delay > 0;
     hookOverlayBroadcastTimer = setTimeout(() => {
       hookOverlayBroadcastTimer = null;
       const reasons = [...overlayReasons].join(',');
       overlayReasons.clear();
       if (isShuttingDown()) return;
+      lastOverlayBroadcastAt = Date.now();
       broadcastUpdate({ overlayOnly: true, reason: reasons });
       // Hook delivery never consumes or postpones the pending transcript pass.
       if (providerSessionsDirty && getClientCount() > 0) {
         scheduleCoordinatedSessionWork({ broadcastReason: 'hook-transcript-follow-up' });
       }
-    }, burst ? HOOK_OVERLAY_COALESCE_MS : 0);
+    }, delay);
   }
 
   function scheduleCoordinatedSessionWork({ refreshWatchPaths: refresh = false, broadcastReason = null } = {}) {
@@ -317,7 +321,7 @@ function createWatchManager({
     pendingBroadcastReason = null;
 
     try {
-      const snapshot = collectSessionSnapshot({ reason: reason || 'watch-refresh' });
+      const snapshot = collectSessionSnapshot({ reason: reason || 'watch-refresh', refreshingPaths: refresh });
       if (!snapshot || snapshot.generation !== sessionDirtyGeneration) {
         if (refresh) pendingWatchPathRefresh = true;
         if (reason) pendingBroadcastReason = reason;
@@ -337,7 +341,84 @@ function createWatchManager({
     }
   }
 
-  function collectSessionSnapshot({ force = false, reason = 'collection' } = {}) {
+  function cachedLiveWithOverlays() {
+    const cached = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
+    if (cached) return cached;
+    // Global invalidation can drop the normalized cache before a rescan.
+    // Synthetic rows are regenerated by the fold and must not be input twice.
+    if (!sessionCollectionSnapshot?.live || typeof adapters.foldSessionOverlays !== 'function') return null;
+    const disk = sessionCollectionSnapshot.live.filter(row => !row.hobotnica?.pushOnly);
+    return adapters.foldSessionOverlays(disk, Date.now(), ACTIVE_THRESHOLD_MS);
+  }
+
+  function sessionsDuringBackoff() {
+    const cached = cachedLiveWithOverlays();
+    if (cached) return mergeResidents(cached);
+    // Older registries expose only the individual overlay stores.
+    if (!sessionCollectionSnapshot) return null;
+    return mergeResidents(sessionCollectionSnapshot.live, { refoldLive: true });
+  }
+
+  function commitResidentResolutions(rows) {
+    // A second merge would count a resumption and renew lastLiveAt. Only
+    // replace the lifecycle of an absent record, never its disk observation.
+    for (const row of rows) {
+      if (row.signalSource !== 'hook' && row.signalSource !== 'push') continue;
+      const record = sessionResidency._residents.get(row.sessionId);
+      if (!record?.absent) continue;
+      const prior = record.session;
+      const priorAt = prior.signalObservedAt ?? prior.pendingSince ?? prior.awaitingSince ?? prior.lastActivity ?? 0;
+      if (!(row.signalObservedAt > priorAt)) continue;
+      if (row.sessionEndedAt) {
+        sessionResidency._residents.delete(row.sessionId);
+      } else if (!row.waitReason && (prior.turnState !== row.turnState || prior.openQuestion || prior.waitReason)) {
+        record.session = {
+          ...prior,
+          turnState: row.turnState,
+          pendingTool: row.pendingTool,
+          pendingSince: row.pendingSince,
+          awaitingSince: row.awaitingSince,
+          waitReason: null,
+          waitAudience: row.waitAudience,
+          openQuestion: null,
+          promptDetail: row.promptDetail,
+          signalSource: row.signalSource,
+          signalObservedAt: row.signalObservedAt,
+          signalStale: true,
+        };
+      }
+    }
+    return rows;
+  }
+
+  function mergeResidents(live, { refoldLive = false } = {}) {
+    const now = Date.now();
+    const merged = sessionResidency.merge(live, now);
+    if (!refoldLive && merged.length === live.length) return merged;
+    // Push folding rebuilds focus aliases and cross-provider links for the
+    // entire roster. Regenerate synthetic rows once from the disk-backed set.
+    const disk = merged.filter(row => !row.hobotnica?.pushOnly);
+    if (typeof adapters.foldSessionOverlays === 'function') {
+      return commitResidentResolutions(adapters.foldSessionOverlays(disk, now, ACTIVE_THRESHOLD_MS));
+    }
+
+    // Older registries expose the individual overlay stores only. A cache hit
+    // already includes live hooks, leaving just the retained suffix to fold.
+    const retained = refoldLive ? null : new Set(merged.slice(live.length));
+    const hooked = disk.map(row => {
+      if (retained && !retained.has(row)) return row;
+      const prefix = row.provider + '-';
+      const ids = [row.sessionId, row.sourceSessionId, row.agentId];
+      if (row.sessionId.startsWith(prefix)) ids.push(row.sessionId.slice(prefix.length));
+      const latest = ids.filter(Boolean).map(id => hookOverlay.overlayFor(id, now, row.provider))
+        .filter(Boolean).sort((a, b) => b.eventAt - a.eventAt)[0];
+      return mergeOverlay(row, latest, now);
+    });
+    const folded = foldHobotnicaPush(hooked, now, { normalizeSession, activeThresholdMs: ACTIVE_THRESHOLD_MS });
+    return commitResidentResolutions(folded);
+  }
+
+  function collectSessionSnapshot({ force = false, reason = 'collection', refreshingPaths = false } = {}) {
     if (!providerSessionsDirty && sessionCollectionSnapshot?.generation === sessionDirtyGeneration) {
       return sessionCollectionSnapshot;
     }
@@ -354,7 +435,7 @@ function createWatchManager({
     try {
       const live = getAllSessions(ACTIVE_THRESHOLD_MS, { force, overlayOnly });
       updateCanonicalActiveProjects(live);
-      const sessions = sessionResidency.merge(live);
+      const sessions = mergeResidents(live);
       const collisions = detectCollisions(sessions);
       const elapsed = Date.now() - startedAt;
       if (!overlayOnly) {
@@ -367,6 +448,7 @@ function createWatchManager({
         sessions,
         collisions,
         // Folding a hook does not renew the underlying provider observations.
+        startedAt: overlayOnly ? sessionCollectionSnapshot.startedAt : startedAt,
         collectedAt: overlayOnly ? sessionCollectionSnapshot.collectedAt : Date.now(),
         elapsed,
         reason,
@@ -383,6 +465,14 @@ function createWatchManager({
     if (generation !== sessionDirtyGeneration) {
       scheduleCoordinatedSessionWork({ broadcastReason: getClientCount() > 0 ? 'scan-follow-up' : null });
       return null;
+    }
+    // A directory append can resume a quiet transcript without a rename.
+    // Ignore ordering and content changes when the active roster is unchanged.
+    if (!overlayOnly && dynamicWatchersEnabled && !refreshingPaths) {
+      const { live } = sessionCollectionSnapshot;
+      if (live.length !== watchedSessionIds.size || live.some(row => !watchedSessionIds.has(row.sessionId))) {
+        refreshWatchPaths(null, { sessions: live });
+      }
     }
     return sessionCollectionSnapshot;
   }
@@ -401,22 +491,9 @@ function createWatchManager({
     const snapshot = collectSessionSnapshot({ force, reason });
     if (snapshot) return { sessions: snapshot.sessions, collisions: snapshot.collisions };
     if (allowStale && sessionCollectionSnapshot) {
-      const live = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
-      if (live) {
-        const sessions = sessionResidency.merge(live);
-        // Keep the old generation and scan timing: the pending transcript pass
-        // still owns those, even though hooks are visible immediately.
-        sessionCollectionSnapshot = {
-          ...sessionCollectionSnapshot,
-          live,
-          sessions,
-          collisions: detectCollisions(sessions),
-        };
-      }
-      return {
-        sessions: sessionCollectionSnapshot.sessions,
-        collisions: sessionCollectionSnapshot.collisions,
-      };
+      // Keep the original observation intact so a temporary hook can expire.
+      const sessions = sessionsDuringBackoff();
+      return { sessions, collisions: detectCollisions(sessions) };
     }
     return { sessions: [], collisions: [] };
   }
@@ -438,11 +515,7 @@ function createWatchManager({
   function getLiveSessionsForPortrait() {
     const snapshot = collectSessionSnapshot({ reason: 'portrait' });
     if (snapshot && Array.isArray(snapshot.sessions)) return snapshot.sessions;
-    if (sessionCollectionSnapshot) {
-      const overlaid = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
-      if (Array.isArray(overlaid)) return sessionResidency.merge(overlaid);
-      if (Array.isArray(sessionCollectionSnapshot.sessions)) return sessionCollectionSnapshot.sessions;
-    }
+    if (sessionCollectionSnapshot) return sessionsDuringBackoff();
     if (Array.isArray(lastBroadcastState?.sessions)) return lastBroadcastState.sessions;
     return [];
   }
@@ -454,13 +527,12 @@ function createWatchManager({
   }
 
   function sendUpgradeSnapshot(socket, wasEmpty) {
-    // The baseline froze when the last client left: collect again, not from cache.
-    if (wasEmpty) markProviderDataDirty({ kind: 'reconcile', reason: 'first-websocket-client' });
-    sendInitialData(socket, {
-      scanning: wasEmpty || providerDataDirty || !lastBroadcastState,
-      staleAt: wasEmpty ? Date.now() : null,
-      forceFresh: wasEmpty,
-    });
+    // A cold collection is already dirty. Even a recent REST or idle snapshot
+    // may have missed writes while dynamic watchers were disabled.
+    if (wasEmpty && (lastBroadcastState || sessionCollectionSnapshot)) {
+      markProviderDataDirty({ kind: 'reconcile', reason: 'first-websocket-client' }, null, { coalesce: false });
+    }
+    sendInitialData(socket, { forceFresh: wasEmpty });
   }
 
   function buildRecoveryFrame() {
@@ -489,53 +561,30 @@ function createWatchManager({
       // multi-second scan that originally justified deferring them.
       let state = lastBroadcastState;
       let seq = broadcastSeq;
-      let replacesBaseline = !state || forceFresh;
-      let rejectedFreshSnapshot = false;
+      const replacesBaseline = !state || forceFresh;
       if (replacesBaseline) {
-        const previousSnapshot = sessionCollectionSnapshot;
-        const clientSnapshot = collectSessionsForClients({
+        const clientSnapshot = collectSessionSnapshot({
           force: true,
           reason: forceFresh ? 'ws-resync' : 'ws-init',
         });
-        if (clientSnapshot.sessions.length === 0
-          && (state?.sessions.length > 0 || previousSnapshot?.sessions.length > 0)) {
-          // A failed/reentrant forced collect must not erase a known roster or
-          // advance peers to an empty delta baseline.
-          if (state?.sessions.length > 0) replacesBaseline = false;
-          else {
-            clientSnapshot.sessions = previousSnapshot.sessions;
-            clientSnapshot.collisions = previousSnapshot.collisions;
-          }
-          rejectedFreshSnapshot = true;
-          sessionCollectionSnapshot = previousSnapshot;
-          providerSessionsDirty = true;
-          providerDataDirty = true;
-          lastBroadcastStamp = -1;
-          sessionSnapshotStaleAt ??= Date.now();
-        }
-        if (replacesBaseline) {
-          const compacted = compactGitEventsForWire(clientSnapshot.sessions);
-          state = {
-            ...compacted,
-            collisions: clientSnapshot.collisions,
-            teams: getTeamsCached({ force: true }),
-            usage: usageQuota.fetchUsage(),
-          };
-          broadcastSeq++;
-          seq = broadcastSeq;
-          lastBroadcastState = state;
-          lastBroadcastKeyedState = keyedBroadcastState(state);
-          const serializedState = JSON.stringify(state);
-          lastUnkeyedSignature = lastBroadcastKeyedState ? null : digestBroadcastState(serializedState);
-          lastBroadcastStamp = rejectedFreshSnapshot ? -1 : cacheStampCounter;
-          serverPerf.lastBroadcastStateBytes = Buffer.byteLength(serializedState);
-        }
+        // A superseded or re-entrant scan has no result. A completed empty
+        // collection is authoritative, including on the first tab after idle.
+        if (!clientSnapshot) return replySnapshotUnavailable(socket);
+        state = {
+          ...compactGitEventsForWire(clientSnapshot.sessions),
+          collisions: clientSnapshot.collisions,
+          teams: getTeamsCached({ force: true }),
+          usage: usageQuota.fetchUsage(),
+        };
+        seq = ++broadcastSeq;
+        lastBroadcastState = state;
+        lastBroadcastKeyedState = keyedBroadcastState(state);
+        const serializedState = JSON.stringify(state);
+        lastUnkeyedSignature = lastBroadcastKeyedState ? null : digestBroadcastState(serializedState);
+        lastBroadcastStamp = cacheStampCounter;
+        serverPerf.lastBroadcastStateBytes = Buffer.byteLength(serializedState);
       }
-      const isScanning = rejectedFreshSnapshot || (scanning === null
-        ? sessionScanRunning || (replacesBaseline
-          ? sessionCollectionSnapshot?.generation !== sessionDirtyGeneration
-          : providerDataDirty)
-        : scanning);
+      const isScanning = scanning ?? (replacesBaseline ? getSessionScanStatus().scanning : providerDataDirty);
       const snapshotStaleAt = isScanning
         ? staleAt || sessionSnapshotStaleAt || serverPerf.lastDirty?.at || Date.now()
         : null;
@@ -549,12 +598,13 @@ function createWatchManager({
       const initialMessage = buildFullFrame(state, {
         type: 'init', server: SERVER_IDENTITY, seq, scanning: isScanning, staleAt: snapshotStaleAt,
       });
+      const hasPeers = getClientCount() > 1;
       wsSend(socket, initialMessage);
       if (replacesBaseline) {
         // Every delta client shares this sequence. Peers need the new full state,
         // but not the requesting client's init/boot semantics.
         lastBroadcastScan = { scanning: isScanning, staleAt: snapshotStaleAt };
-        wsBroadcast({ ...initialMessage, type: 'update' }, null, socket);
+        if (hasPeers) wsBroadcast({ ...initialMessage, type: 'update' }, null, socket);
       }
     } catch (err) {
       replySnapshotUnavailable(socket, err);
@@ -563,11 +613,10 @@ function createWatchManager({
 
   // VB-8 — the reply to an init or resync whose fresh collection failed, so the
   // client never waits on a swallowed failure: the retained canonical baseline,
-  // marked scanning so the client knows it may be stale (the next broadcast then
-  // sends a full update), or an explicit `snapshot-error` when no baseline
-  // exists yet.
+  // marked scanning until the next broadcast, or an explicit `snapshot-error`
+  // when no baseline exists yet.
   function replySnapshotUnavailable(socket, err) {
-    console.warn('[WS] Snapshot for a client failed:', err?.message || err);
+    if (err) console.warn('[WS] Snapshot for a client failed:', err?.message || err);
     const state = lastBroadcastState;
     if (!state) {
       wsSend(socket, { type: 'snapshot-error', code: 'snapshot-unavailable', server: SERVER_IDENTITY, timestamp: Date.now() });
@@ -594,9 +643,8 @@ function createWatchManager({
     const pendingTranscript = overlayOnly && !force && providerSessionsDirty;
     const sessionSnapshot = stage('sessions', () => {
       if (!pendingTranscript) return collectSessionSnapshot({ force, reason: 'broadcast' });
-      const live = getCachedSessionsWithOverlays(ACTIVE_THRESHOLD_MS);
-      if (!live) return null;
-      const sessions = sessionResidency.merge(live);
+      const sessions = sessionsDuringBackoff();
+      if (!sessions) return null;
       return { sessions, collisions: detectCollisions(sessions), generation: sessionDirtyGeneration };
     });
     if (!sessionSnapshot || sessionSnapshot.generation !== sessionDirtyGeneration) {
@@ -653,6 +701,7 @@ function createWatchManager({
 
       const timestamp = Date.now();
       const scanChanged = lastBroadcastScan.scanning !== scan.scanning
+        || lastBroadcastScan.staleAt !== scan.staleAt
         || (provisionalInitStaleAt !== null && !scan.scanning);
       if (!force && stampAtCollect === lastBroadcastStamp && !scanChanged) {
         if (!providerSessionsDirty) providerDataDirty = false;
@@ -661,7 +710,7 @@ function createWatchManager({
 
       const deltaStart = Date.now();
       const nextKeyedState = keyedBroadcastState(nextState);
-      const patch = lastBroadcastKeyedState && nextKeyedState && !scanChanged
+      const patch = lastBroadcastKeyedState && nextKeyedState
         ? createJsonPatch(lastBroadcastKeyedState, nextKeyedState)
         : null;
       stages.delta = Date.now() - deltaStart;
@@ -669,7 +718,7 @@ function createWatchManager({
       const sigStart = Date.now();
       const serializedState = nextKeyedState ? null : JSON.stringify(nextState);
       const signature = nextKeyedState ? null : digestBroadcastState(serializedState);
-      if (patch?.length === 0 || (!scanChanged && signature && signature === lastUnkeyedSignature)) {
+      if (!scanChanged && (patch?.length === 0 || (signature && signature === lastUnkeyedSignature))) {
         lastBroadcastStamp = scan.scanning ? -1 : stampAtCollect;
         if (generation === sessionDirtyGeneration && !providerSessionsDirty) providerDataDirty = false;
         return;
@@ -685,7 +734,7 @@ function createWatchManager({
       const replacesRoster = nextState.sessions.length === 1 && !nextState.gitEventFields.length
         && patch?.some(op => op.op === 'replace' && /^\/sessionsById\/[^/]+$/.test(op.path));
       const serializedDelta = snapshotDue || replacesRoster ? null
-        : serializeDelta(patch, fullBytes, broadcastSeq, timestamp);
+        : serializeDelta(patch, fullBytes, broadcastSeq, timestamp, scan);
 
       broadcastSeq++;
       const payload = buildFullFrame(nextState, { ...scan, server: SERVER_IDENTITY, seq: broadcastSeq, timestamp });
@@ -734,21 +783,16 @@ function createWatchManager({
   const debouncedBroadcast = boundedDebounce(() => broadcastUpdate({ reason: 'watch' }), 250);
   const debouncedWatchRefresh = boundedDebounce(() => refreshWatchPaths(), 500);
 
-  function scheduleWatchRetry(wp, key, attempt = 0) {
-    if (activeWatchers.has(key)) return;
-    if (watchRetryTimers.has(key)) return;
-    if (!selectedWatchDescriptors.has(key)) return;
-
+  function scheduleWatchRetry(key, attempt = 0) {
+    if (attempt >= 8 || watchRetryTimers.has(key) || !selectedWatchDescriptors.has(key)) return;
     const delay = Math.min(5000, 200 * Math.pow(2, attempt));
     const timer = setTimeout(() => {
       watchRetryTimers.delete(key);
-      if (activeWatchers.has(key)) return;
-      if (!selectedWatchDescriptors.has(key)) return;
-      if (fs.existsSync(wp.path)) {
-        refreshWatchPaths();
-        if (activeWatchers.has(key)) return;
-      }
-      if (attempt < 7) scheduleWatchRetry(wp, key, attempt + 1);
+      const wp = selectedWatchDescriptors.get(key);
+      if (!wp || activeWatchers.has(key) || isShuttingDown()) return;
+      // Under ENOSPC each timer retries only its own path. Rebuilding the
+      // topology here used to retry every failed path and reset its backoff.
+      if (!installWatcher(wp, key)) scheduleWatchRetry(key, attempt + 1);
     }, delay);
     watchRetryTimers.set(key, timer);
   }
@@ -794,13 +838,12 @@ function createWatchManager({
     return kinds[0] || 'discovery';
   }
 
-  function dirtyDescriptorForWatch(wp, reason, filename = null) {
-    const providers = descriptorProviders(wp);
+  function dirtyDescriptorForWatch(wp, reason, filename = null, provider = descriptorProviders(wp)[0] || null) {
     const sessionIds = Array.isArray(wp.sessionIds) ? wp.sessionIds : (wp.sessionId ? [wp.sessionId] : []);
     const projects = Array.isArray(wp.projects) ? wp.projects : (wp.project ? [wp.project] : []);
     const eventPath = descriptorEventPath(wp, filename);
     return {
-      provider: providers.length === 1 ? providers[0] : null,
+      provider,
       path: eventPath,
       kind: descriptorDirtyKind(wp, eventPath),
       reason,
@@ -810,7 +853,10 @@ function createWatchManager({
   }
 
   function markWatchDescriptorDirty(wp, reason, filename = null) {
-    markProviderDataDirty(dirtyDescriptorForWatch(wp, reason, filename));
+    const providers = descriptorProviders(wp);
+    for (const provider of providers.length ? providers : [null]) {
+      markProviderDataDirty(dirtyDescriptorForWatch(wp, reason, filename, provider));
+    }
   }
 
   function addWatchFallback(wp, key, err) {
@@ -1114,11 +1160,39 @@ function createWatchManager({
       .slice(0, WATCH_ACTIVE_PROBE_CAP);
   }
 
+  function installWatcher(wp, key) {
+    if (!fs.existsSync(wp.path)) return false;
+    try {
+      const watcher = fs.watch(wp.path, (eventType, filename) => handleWatchEvent(key, eventType, filename));
+      watcher.on?.('error', (watchError) => {
+        const entry = activeWatchers.get(key);
+        if (entry?.watcher !== watcher) return;
+        closeWatcherEntry(key);
+        const err = watchError instanceof Error ? watchError : new Error('watcher emitted error');
+        recordWatchFailure(entry.descriptor, key, err, 'runtime');
+        addWatchFallback(entry.descriptor, key, err);
+        scheduleWatchRetry(key);
+      });
+      activeWatchers.set(key, { watcher, descriptor: wp });
+      recursiveWatchFallbacks.delete(key);
+      serverPerf.activeWatchPaths = activeWatchers.size;
+      serverPerf.recursiveWatchFallbacks = recursiveWatchFallbacks.size;
+      serverPerf[wp.dynamic ? 'dynamicWatchPaths' : 'stableWatchPaths']++;
+      return true;
+    } catch (err) {
+      recordWatchFailure(wp, key, err, 'setup');
+      addWatchFallback(wp, key, err);
+      return false;
+    }
+  }
+
   function closeWatcherEntry(key) {
     const entry = activeWatchers.get(key);
     if (!entry) return;
     try { entry.watcher.close(); } catch { /* ignore */ }
     activeWatchers.delete(key);
+    serverPerf.activeWatchPaths = activeWatchers.size;
+    serverPerf[entry.descriptor.dynamic ? 'dynamicWatchPaths' : 'stableWatchPaths']--;
   }
 
   function handleWatchEvent(key, eventType, filename) {
@@ -1130,11 +1204,10 @@ function createWatchManager({
 
     if (wp.type === 'file' && eventType === 'rename') {
       closeWatcherEntry(key);
-      debouncedWatchRefresh();
-      scheduleWatchRetry(wp, key);
+      scheduleWatchRetry(key);
     }
 
-    if (wp.type === 'directory' || eventType === 'rename') debouncedWatchRefresh();
+    if (eventType === 'rename' || (wp.type === 'directory' && !filename)) debouncedWatchRefresh();
     markWatchDescriptorDirty(wp, `${wp.type}:${path.basename(wp.path)}`, filename);
     debouncedBroadcast();
   }
@@ -1146,7 +1219,7 @@ function createWatchManager({
       if (!Array.isArray(sessions) && dynamicWatchersEnabled) {
         const collection = safeCollect(
           'getAllSessions for watch paths',
-          () => collectSessionSnapshot({ reason: 'watch-path-refresh' }),
+          () => collectSessionSnapshot({ reason: 'watch-path-refresh', refreshingPaths: true }),
           null,
         );
         if (!collection || collection.generation !== sessionDirtyGeneration) {
@@ -1159,6 +1232,7 @@ function createWatchManager({
         sessions: sessionSnapshot,
         activeThresholdMs: ACTIVE_THRESHOLD_MS,
       }), []);
+      watchedSessionIds = new Set(sessionSnapshot.map(row => row.sessionId));
     }
     const canonical = canonicalizeWatchDescriptors(watchPaths);
     const selection = selectWatchDescriptors(canonical);
@@ -1176,32 +1250,9 @@ function createWatchManager({
         existing.descriptor = wp;
         continue;
       }
-      if (!fs.existsSync(wp.path)) {
-        scheduleWatchRetry(wp, key);
-        continue;
-      }
-      try {
-        const watcher = fs.watch(wp.path, (eventType, filename) => handleWatchEvent(key, eventType, filename));
-        watcher.on?.('error', (watchError) => {
-          closeWatcherEntry(key);
-          const err = watchError instanceof Error ? watchError : new Error('watcher emitted error');
-          recordWatchFailure(wp, key, err, 'runtime');
-          addWatchFallback(wp, key, err);
-          scheduleWatchRetry(wp, key);
-        });
-        activeWatchers.set(key, { watcher, descriptor: wp });
-        recursiveWatchFallbacks.delete(key);
-        const retryTimer = watchRetryTimers.get(key);
-        if (retryTimer) {
-          clearTimeout(retryTimer);
-          watchRetryTimers.delete(key);
-        }
-        added++;
-      } catch (err) {
-        recordWatchFailure(wp, key, err, 'setup');
-        addWatchFallback(wp, key, err);
-        scheduleWatchRetry(wp, key);
-      }
+      if (watchRetryTimers.has(key)) continue;
+      if (installWatcher(wp, key)) added++;
+      else scheduleWatchRetry(key);
     }
 
     let removed = 0;
@@ -1224,7 +1275,7 @@ function createWatchManager({
       if (!activeProbeDescriptors.has(key)) watchProbeSignatures.delete(key);
     }
 
-    if (added > 0 || serverPerf.activeWatchPaths !== activeWatchers.size) {
+    if (added > 0 || removed > 0) {
       console.log(`[Watch] ${activeWatchers.size} paths are now being watched`);
     }
     serverPerf.configuredWatchPaths = watchPaths.length;
@@ -1236,18 +1287,21 @@ function createWatchManager({
     serverPerf.dynamicWatchPathsDropped = Math.max(0, selection.requestedDynamic.length - selection.dynamic.length);
     serverPerf.probeWatchPaths = probes.length;
     serverPerf.recursiveWatchFallbacks = recursiveWatchFallbacks.size;
-    // Use the diagnostic TTL when the watcher set did not change.
-    sampleLinuxWatcherCount(Date.now(), { force: added > 0 || removed > 0 });
+    // Even a changing topology must respect the /proc diagnostic TTL.
+    sampleLinuxWatcherCount();
     return true;
   }
 
-  function watchProbeSignature(wp) {
+  function watchProbeStat(wp) {
     try {
-      const stat = fs.statSync(wp.path);
-      return `${stat.dev}:${stat.ino}:${Math.round(stat.mtimeMs)}:${stat.size}`;
+      return fs.statSync(wp.path);
     } catch {
-      return 'missing';
+      return null;
     }
+  }
+
+  function watchProbeSignature(stat) {
+    return stat ? `${stat.dev}:${stat.ino}:${Math.round(stat.mtimeMs)}:${stat.size}` : 'missing';
   }
 
   function runActiveWatchProbes() {
@@ -1257,7 +1311,7 @@ function createWatchManager({
       .slice(0, WATCH_ACTIVE_PROBE_CAP);
     let changed = false;
     for (const [key, wp] of probes) {
-      const signature = watchProbeSignature(wp);
+      const signature = watchProbeSignature(watchProbeStat(wp));
       const previous = watchProbeSignatures.get(key);
       watchProbeSignatures.set(key, signature);
       serverPerf.probeScans++;
@@ -1276,16 +1330,25 @@ function createWatchManager({
       clearTimeout(dynamicWatchRetireTimer);
       dynamicWatchRetireTimer = null;
     }
-    if (dynamicWatchersEnabled) return;
     dynamicWatchersEnabled = true;
     if (sessionCollectionSnapshot) {
-      refreshWatchPaths(null, { sessions: sessionCollectionSnapshot.live });
+      const { live, startedAt } = sessionCollectionSnapshot;
+      refreshWatchPaths(null, { sessions: live });
+      // Close the gap between reading each transcript and installing its
+      // watcher. Seed probes now so their first tick also catches later writes.
+      for (const wp of latestWatchDescriptors) {
+        if (!wp.dynamic || wp.type !== 'file') continue;
+        const key = watchKey(wp);
+        const stat = watchProbeStat(wp);
+        if (activeProbeDescriptors.has(key)) watchProbeSignatures.set(key, watchProbeSignature(stat));
+        if (stat && stat.mtimeMs >= startedAt) {
+          markWatchDescriptorDirty(wp, 'initial-scan-write');
+          debouncedBroadcast();
+        }
+      }
     } else {
       refreshWatchPaths(latestWatchDescriptors);
     }
-    markProviderDataDirty({ kind: 'reconcile', reason: 'first-websocket-client' });
-    debouncedWatchRefresh();
-    debouncedBroadcast();
   }
 
   function onLastWebSocketClient() {
@@ -1435,7 +1498,7 @@ function createWatchManager({
       if (timer) clearTimeout(timer);
     }
     clearInterval(watcherSchedulerTimer);
-    recentOverlayTimes.length = 0;
+    lastOverlayBroadcastAt = -Infinity;
     overlayReasons.clear();
     hookOverlayBroadcastTimer = null;
     sessionScanTimer = null;

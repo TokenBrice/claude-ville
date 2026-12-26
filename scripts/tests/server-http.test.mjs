@@ -26,6 +26,39 @@ function get(port, path, headers = {}) {
   });
 }
 
+test('matched portraits follow live turn transitions unless a valid mood overrides them', async t => {
+  const { createPortraitRoutes } = require('../../claudeville/server/portraitRoutes');
+  const renderer = require('../../claudeville/services/portraitRenderer');
+  const render = t.mock.method(renderer, 'renderAgentPortrait');
+  const session = { sessionId: 'claude-portrait', provider: 'claude', model: 'claude-opus-5-5', status: 'active' };
+  const routes = createPortraitRoutes({ getLiveSessionsForPortrait: () => [session], getCachedTeams: () => [] });
+  const server = http.createServer((req, res) => routes.handleGetPortrait(req, res, new URL(req.url, 'http://fixture')));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const portrait = async (query = '') => {
+    const response = await get(server.address().port, '/api/portrait?sessionId=claude-portrait' + query);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['x-claudeville-identity'], 'matched');
+    return render.mock.calls.at(-1).arguments[0];
+  };
+  session.turnState = 'working';
+  assert.equal((await portrait()).status, 'working');
+  session.turnState = 'tool_pending';
+  session.waitReason = 'approval';
+  assert.equal((await portrait()).status, 'waiting_on_user');
+  const done = await portrait('&mood=done');
+  assert.equal(done.mood, 'done');
+  assert.equal(Object.hasOwn(done, 'status'), false);
+  session.turnState = 'awaiting_input';
+  session.waitReason = null;
+  assert.equal((await portrait('&mood=invalid')).status, 'completed');
+  const blocked = await portrait('&mood=blocked');
+  assert.equal(blocked.mood, 'blocked');
+  assert.equal(Object.hasOwn(blocked, 'status'), false);
+});
+
 test('local HTTP route contracts', async (t) => {
   const home = makeTempDir('claudeville-server-http-');
   const originalHome = process.env.HOME;
@@ -169,6 +202,42 @@ test('local HTTP route contracts', async (t) => {
     assert.equal((await read([sized(limit)])).value.length, (limit - 2) / 2);
     assert.equal((await read([sized(limit), Buffer.from(' ')])).status, 413);
     assert.equal((await read([Buffer.from('{')])).status, 400);
+  });
+
+  await t.test('oversize uploads return 413 before EOF and aborted readers settle', async () => {
+    const { readJsonBody } = require('../../claudeville/server/httpStatic.js');
+    for (const event of ['aborted', 'close', 'error']) {
+      const req = new EventEmitter();
+      const res = { destroyed: true };
+      const done = readJsonBody(req, res, () => assert.fail('accepted a partial body'));
+      req.emit('data', Buffer.from('{'));
+      req.emit(event, new Error('disconnected'));
+      await done;
+      assert.equal(req.listenerCount('data'), 0);
+      assert.equal(req.listenerCount('end'), 0);
+    }
+    for (const declared of [true, false]) {
+      const response = await new Promise((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1', port, path: '/api/session-details', method: 'POST',
+          headers: declared ? { 'Content-Length': 300_000 } : {},
+        }, res => {
+          res.resume();
+          res.on('end', () => { resolve(res); req.destroy(); });
+        });
+        req.on('error', reject);
+        req.setTimeout(2000, () => req.destroy(new Error('waited for EOF')));
+        req.write(Buffer.alloc(declared ? 1 : 256 * 1024 + 1));
+      });
+      assert.equal(response.statusCode, 413);
+      assert.equal(response.headers.connection, 'close');
+    }
+  });
+
+  await t.test('session details reject a null JSON body', async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/session-details`, { method: 'POST', body: 'null' });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid JSON body' });
   });
 
   await t.test('a throw in the focus JSON callback returns a 500 without stopping the server', async (tt) => {

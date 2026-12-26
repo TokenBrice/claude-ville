@@ -335,7 +335,7 @@ test('cold Codex backscan scales linearly on an 8 MiB long-turn rollout', (t) =>
     assert.ok(elapsedMs < 1000, `expected linear 8 MiB cold backscan under 1000 ms, got ${elapsedMs.toFixed(1)} ms`);
 });
 
-test('server refreshWatchPaths uses the Linux watcher TTL when the watcher set is unchanged', (t) => {
+test('server refreshWatchPaths respects the Linux diagnostic TTL even during topology changes', (t) => {
     if (process.platform !== 'linux') {
         t.skip('Linux-only /proc/self/fdinfo diagnostic TTL test');
         return;
@@ -354,8 +354,8 @@ test('server refreshWatchPaths uses the Linux watcher TTL when the watcher set i
         refreshWatchPaths([]);
     });
 
-    const descriptorA = { path: dirA, type: 'directory', provider: 'codex', priority: 1, scopes: ['active'] };
-    const descriptorB = { path: dirB, type: 'directory', provider: 'codex', priority: 1, scopes: ['active'] };
+    const descriptorA = { path: dirA, type: 'directory', provider: 'codex', priority: 1, scopes: ['discovery'] };
+    const descriptorB = { path: dirB, type: 'directory', provider: 'codex', priority: 1, scopes: ['discovery'] };
 
     resetLinuxWatchSampleAt(0);
     refreshWatchPaths([descriptorA]);
@@ -372,24 +372,15 @@ test('server refreshWatchPaths uses the Linux watcher TTL when the watcher set i
         'unchanged watcher set inside TTL must not re-scan /proc/self/fdinfo',
     );
 
-    // Adding a watcher forces an immediate resample even inside the TTL.
+    // Use real stable descriptors so both mutations change the watcher set.
+    const reads = t.mock.method(fs, 'readdirSync');
+    const samples = () => reads.mock.calls.filter(call => call.arguments[0] === '/proc/self/fdinfo').length;
     refreshWatchPaths([descriptorA, descriptorB]);
-    const afterSecondAdd = getLinuxWatchers().sampledAt;
-    assert.ok(afterSecondAdd >= pinAt, 'watcher set change must force an immediate Linux watcher count sample');
-
-    // Removing a watcher also forces an immediate resample.
-    const pinBeforeRemove = Date.now() - 250;
-    resetLinuxWatchSampleAt(pinBeforeRemove);
     refreshWatchPaths([descriptorA]);
-    const afterRemove = getLinuxWatchers().sampledAt;
-    assert.ok(afterRemove >= pinBeforeRemove, 'watcher removal must force an immediate Linux watcher count sample');
+    assert.equal(samples(), 0, 'even a topology change must respect the diagnostic TTL');
 
     // Once the TTL expires, an unchanged refresh resamples on schedule.
     resetLinuxWatchSampleAt(Date.now() - LINUX_WATCH_SAMPLE_INTERVAL_MS - 50);
-    const beforeExpired = getLinuxWatchers().sampledAt;
     refreshWatchPaths([descriptorA]);
-    assert.ok(
-        getLinuxWatchers().sampledAt >= beforeExpired,
-        'expired TTL must allow periodic Linux watcher resampling',
-    );
+    assert.equal(samples(), 1, 'expired TTL must allow periodic Linux watcher resampling');
 });
