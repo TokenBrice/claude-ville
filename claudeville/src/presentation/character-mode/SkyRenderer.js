@@ -5,10 +5,10 @@
 
 import { BAYER4, clamp, paddedHexToRgb01 as hexToRgb01, sampleSkyLadder } from '../../domain/utils/ColorMath.js';
 import { AtmosphereState } from './AtmosphereState.js';
-import { NightSky } from './NightSky.js';
+import { NIGHT_AIR, NightSky } from './NightSky.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { canvasPixelCount, releaseCanvasBackingStore, canvasDpr } from './CanvasBudget.js';
-import { ungradeRgb } from './CanvasGrade.js';
+import { canvasFramePreimage } from './CanvasGrade.js';
 import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y } from './CoastBake.js';
 import { lookStrength } from './LookStrengths.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
@@ -21,9 +21,7 @@ import {
 } from './MarkGovernor.js';
 
 // 1.3 — star density scales with viewport area but stays sparse: a few
-// pixel stars, not a field. The baked starfield and the live twinkle walk
-// the same deterministic PRNG sequence, so both derive the count from the
-// canvas via starCountForCanvas() below.
+// pixel stars, not a field. Keep the hot centres for the live pass.
 const STAR_BASE_COUNT = 64;
 const STAR_BASE_AREA = 1280 * 720;
 const STAR_MIN_COUNT = 40;
@@ -37,8 +35,7 @@ const SKY_HORIZON_WORLD_Y = OCEAN_HORIZON_WORLD_Y;
 const SKY_COURSES = 11;
 const STAR_CEILING_FRAC = 0.60;
 // Live twinkle: this many hot stars are redrawn per frame over the cached
-// (static) night sky with staggered sinusoidal alpha. Positions come from the
-// same deterministic PRNG walk as _drawStars, so they land on baked hot stars.
+// night sky with staggered sinusoidal alpha.
 const LIVE_TWINKLE_STARS = 12;
 // 5.2 — rare ambient meteors on clear nights (no event needed): one every
 // ~90–180s while the sky is clear enough to read as a starfield; 5.8 drops
@@ -69,7 +66,7 @@ const GODRAY_COURSES = Object.freeze([
     Object.freeze({ rgb: Object.freeze([255, 206, 138]), alpha: 0.65 }),
     Object.freeze({ rgb: Object.freeze([255, 226, 168]), alpha: 1.0 }),
 ]);
-// W2-B (§4.12) — fallback code moon on the 2-px cell grid: fixed unit-disc
+// W2-B (§4.12) — fallback code moon on the 1-px grid: fixed unit-disc
 // maria blobs and flat/Bayer terminator, zero arcs/ellipses/radial gradients.
 const CODE_MOON_DISC_HEX = '#cfe4ff';
 const CODE_MOON_LIMB_HEX = '#e4efff';
@@ -109,14 +106,7 @@ const CANOPY_MAX_HEIGHT = 520;
 const SUN_HORIZON_CLEARANCE_RADIUS = 1.3;
 const MOON_DISC_RADIUS = 32;
 const SHOOTING_STAR_DURATION_MS = 1200;
-// Slow sky layers (stars, sun, moon) are composed into one cached frame and
-// refreshed at this cadence instead of repainting several full-screen
-// gradients every animation frame. The horizon deck and the rainbow draw
-// from their own baked strips over it.
-const SKY_FRAME_REFRESH_MS = 200;
 const FAST_SKY_CSS_PIXELS = 800_000;
-const FAST_SKY_FRAME_REFRESH_MS = 1000;
-const FAST_SKY_CAMERA_QUANT_PX = 64;
 const SHOOTING_STAR_MAX = 3;
 const SHOOTING_STAR_NIGHT_PHASES = new Set(['night', 'dusk']);
 // Below this cloud cover the sky is clear enough for god-rays to break
@@ -487,19 +477,22 @@ export class SkyRenderer {
     // the same colours instead. `timeMs` is the motion clock (the deck's
     // drift integrator); reduced motion holds it.
     draw(ctx, arg1 = {}, arg2 = null, arg3 = 16, arg4 = 1) {
-        const { canvas, camera, atmosphere, motionScale, backdropGraded, timeMs } = this._normalizeDrawArgs(arg1, arg2, arg3, arg4);
+        const { canvas, camera, atmosphere, motionScale, backdropGraded, postFx, timeMs } = this._normalizeDrawArgs(arg1, arg2, arg3, arg4);
         if (!canvas) return;
         const snapshot = atmosphere || this._getFallbackAtmosphere(motionScale);
         this._currentPhase = snapshot.phase || null;
         this._currentMotionScale = motionScale;
         this._currentCloudCover = clamp(snapshot.weather?.cloudCover ?? 0, 0, 1);
         this._backdropGraded = backdropGraded;
+        this.postFx = postFx === true;
 
         this._horizonY = this._horizonScreenY(camera, canvas);
         this._drawPlate(ctx, canvas, camera, snapshot);
         const aurora = auroraGateOpen(snapshot);
-        this._nightSky.prepare(canvas, this._horizonY, snapshot, aurora, !backdropGraded);
-        this._nightSky.drawAir(ctx, canvas, this._horizonY, snapshot.sky?.moon, aurora, motionScale > 0 ? timeMs : null);
+        this._publishCalmSceneHints(snapshot);
+        const twinkle = liveTwinkleBudget({ calm: resolveCalmGate(), motionScale });
+        this._nightSky.prepare(canvas, this._horizonY, snapshot, aurora, !backdropGraded, skyKeyPalette(NIGHT_AIR, snapshot.skyKeys));
+        this._nightSky.drawAir(ctx, canvas, this._horizonY, snapshot.sky?.moon, aurora, motionScale > 0 ? timeMs : null, twinkle);
         if (this._horizonY > 0) {
             // Keep only the visible celestial band, in 64 px height buckets.
             const rows = Math.min(canvas.height, 64 * Math.ceil(this._horizonY / 64));
@@ -508,8 +501,7 @@ export class SkyRenderer {
         }
         // The star twinkle stays live over the cached layer; ambient meteors
         // ride the canopy pass (drawCanopy) so they draw over terrain.
-        this._publishCalmSceneHints(snapshot);
-        this._drawLiveStarTwinkle(ctx, canvas, snapshot, motionScale);
+        this._drawLiveStarTwinkle(ctx, canvas, snapshot, motionScale, timeMs, twinkle);
         // 5.8 then 5.7 — the rainbow sits behind the horizon deck, and the
         // deck in front of the low sun and moon.
         this._drawRainbow(ctx, canvas, snapshot, motionScale);
@@ -530,21 +522,21 @@ export class SkyRenderer {
         });
     }
 
-    // Compose the slow celestial layers (stars, sun, moon) into one
-    // transparent offscreen frame over the plate. Refreshes on atmosphere
-    // bucket change, viewport resize, camera movement (the sun clamp reads
-    // the camera), or every SKY_FRAME_REFRESH_MS.
+    // The celestial layer depends on the projected horizon and the sky
+    // clock. Live pulses and horizontal camera motion never invalidate it.
     _getComposedSkyFrame(canvas, camera, atmosphere, rows = canvas.height) {
         const dpr = this._skyCacheDpr(canvas);
-        const fast = this._useFastSkyCache(canvas);
-        const cameraQuant = fast ? FAST_SKY_CAMERA_QUANT_PX : 4;
-        const refreshMs = fast ? FAST_SKY_FRAME_REFRESH_MS : SKY_FRAME_REFRESH_MS;
-        const quantX = Math.round((camera?.x || 0) / cameraQuant);
-        const quantY = Math.round((camera?.y || 0) / cameraQuant);
-        const zoom = camera?.zoom || 1;
-        const timeBucket = Math.floor(performance.now() / refreshMs);
-        const graded = this._backdropGraded ? `g${atmosphere.lightGrade?.cacheKey || ''}` : 'f';
-        const key = `${canvas.width}x${canvas.height}@${dpr}|${rows}|${atmosphere.cacheKey}|${graded}|${quantX},${quantY},${zoom}|${timeBucket}${skyKeyToken(atmosphere.skyKeys)}`;
+        const sky = atmosphere.sky;
+        const bodyKey = body => body?.visible
+            ? [Math.round(body.xFrac * canvas.width), Math.round(body.yFrac * canvas.height),
+                Math.round(body.alpha * 64), Math.round((body.squashY ?? 1) * 16)].join(',')
+            : '-';
+        const phase = sky?.moon?.phase;
+        const key = [canvas.width, canvas.height, dpr, rows, this._horizonY, atmosphere.cacheKey,
+            atmosphere.lightGrade?.cacheKey, skyKeyToken(atmosphere.skyKeys), bodyKey(sky?.sun), bodyKey(sky?.moon),
+            phase?.phaseName, phase?.waxing, Math.round(phase?.illumination * 32),
+            Math.round(sky?.starsAlpha * 64), Math.round(starProgress(atmosphere) * canvas.width * 0.2),
+        ].join('|');
         if (this._frameCache && this._frameCacheKey === key) return this._frameCache;
 
         const width = Math.max(1, Math.round(canvas.width * dpr));
@@ -665,6 +657,7 @@ export class SkyRenderer {
                 atmosphere: arg1.atmosphere || null,
                 motionScale: Number.isFinite(arg1.motionScale) ? arg1.motionScale : 1,
                 backdropGraded: arg1.backdropGraded === true,
+                postFx: arg1.postFx === true,
                 timeMs: Number.isFinite(arg1.timeMs) ? arg1.timeMs : null,
             };
         }
@@ -745,7 +738,7 @@ export class SkyRenderer {
             palette.zenith, palette.upperBand, palette.midBand, palette.horizon,
             palette.haze, palette.voidNear, palette.voidMid, palette.voidFar,
         ];
-        const key = `${stops.join(',')}|${graded ? 'g' : `f${grade?.cacheKey || ''}`}|${cell}|${aboveCells}|${belowCells}`;
+        const key = `${stops.join(',')}|${graded ? 'g' : `f${this.postFx}:${grade?.cacheKey || ''}`}|${cell}|${aboveCells}|${belowCells}`;
         if (this.cache && this.cacheKey === key) return this.cache;
         releaseCanvasBackingStore(this.cache);
         // Courses are built in final (graded) colour; each is then painted
@@ -773,7 +766,7 @@ export class SkyRenderer {
         courses.push({ rgb: voidMid, start: voidNearEnd, end: voidMidEnd });
         courses.push({ rgb: voidFar, start: voidMidEnd, end: aboveCells + belowCells });
         for (const entry of courses) {
-            entry.rgb = graded || !grade ? entry.rgb : ungradeRgb(entry.rgb, grade);
+            entry.rgb = graded || !grade ? entry.rgb : canvasFramePreimage(entry.rgb, grade, { postFx: this.postFx });
         }
         // Each edge dithers over up to 3 rows either side, fewer where a
         // course near the horizon is thinner than that.
@@ -859,12 +852,13 @@ export class SkyRenderer {
     // hot ones as a four-armed plus; no strokes. Sparse, and only at real
     // night (AtmosphereState keys starsAlpha to the C2 night weight).
     _drawStars(ctx, canvas, atmosphere) {
+        this._hotStars = [];
         const alpha = atmosphere.sky?.starsAlpha ?? 0;
         if (alpha <= 0.01) return false;
         const ceilingY = this._starCeilingY(canvas);
         if (!(ceilingY > 4)) return false;
         const palette = atmosphere.sky?.palette || {};
-        const timeOffset = (atmosphere.dayProgress || 0) * canvas.width;
+        const timeOffset = starProgress(atmosphere) * canvas.width;
         let seed = 12345;
         const next = () => {
             seed = (seed * 9301 + 49297) % 233280;
@@ -881,7 +875,9 @@ export class SkyRenderer {
             if (fade <= 0.01) continue;
             const drift = timeOffset * (0.12 + (i % 5) * 0.018);
             const x = Math.round(((xBase + drift) % canvas.width + canvas.width) % canvas.width);
-            ctx.globalAlpha = alpha * fade * (hot ? 1 : 0.62);
+            const live = hot && this._hotStars.length < LIVE_TWINKLE_STARS;
+            if (live) this._hotStars.push({ x, y, fade, i });
+            ctx.globalAlpha = alpha * fade * (live ? 0.38 : hot ? 1 : 0.62);
             ctx.fillStyle = hot ? (palette.starHot || '#f2f7ff') : (palette.starWarm || '#c9ddff');
             ctx.fillRect(x, y, 1, 1);
             if (hot && i % 4 === 0) {
@@ -892,8 +888,10 @@ export class SkyRenderer {
                 ctx.fillRect(x, y + 1, 1, 1);
                 if (i % 8 === 0) {
                     ctx.globalAlpha = alpha * fade * 0.23;
-                    ctx.fillRect(x - 2, y, 5, 1);
-                    ctx.fillRect(x, y - 3, 1, 7);
+                    ctx.fillRect(x - 2, y, 1, 1);
+                    ctx.fillRect(x + 2, y, 1, 1);
+                    ctx.fillRect(x, y - 3, 1, 2);
+                    ctx.fillRect(x, y + 2, 1, 2);
                 }
             }
         }
@@ -904,7 +902,7 @@ export class SkyRenderer {
 
     _drawConstellations(ctx, canvas, atmosphere, alpha, palette, ceilingY = this._starCeilingY(canvas)) {
         if (!(ceilingY > 4)) return;
-        const drift = ((atmosphere.dayProgress || 0) * 0.16) % 1;
+        const drift = starProgress(atmosphere) * 0.16;
         const baseAlpha = Math.min(0.9, alpha);
         ctx.save();
         ctx.fillStyle = palette.starHot || '#f2f7ff';
@@ -1267,7 +1265,7 @@ export class SkyRenderer {
         const illumination = clamp(moon.phase?.illumination ?? 0.24, 0, 1);
         const authoredPhase = phaseName === 'first-quarter' || phaseName === 'last-quarter'
             ? 'half'
-            : phaseName === 'waxing-gibbous' || phaseName === 'waning-gibbous' || phaseName === 'full'
+            : phaseName === 'waxing-gibbous' || phaseName === 'waning-gibbous'
                 ? 'gibbous'
                 : phaseName;
         const authoredPhaseId = MOON_PHASE_ASSETS[authoredPhase];
@@ -1286,18 +1284,21 @@ export class SkyRenderer {
             const source = this.assets.get(id);
             const dims = this.assets.getDims(id);
             const img = blood > 0 ? this._bloodMoonCanvas(source, dims.w, dims.h, `a|${id}`, blood) || source : source;
-            const x = canvas.width * moon.xFrac - dims.w / 2;
-            const y = canvas.height * moon.yFrac - dims.h / 2;
+            const x = Math.round(canvas.width * moon.xFrac - dims.w / 2);
+            const y = Math.round(canvas.height * moon.yFrac - dims.h / 2);
             ctx.save();
-            ctx.globalAlpha = moon.alpha;
+            ctx.imageSmoothingEnabled = false;
             this._drawMoonGlow(ctx, canvas, moon, atmosphere);
-            const squashY = moon.squashY ?? 1;
-            if (squashY < 0.99) {
-                ctx.translate(canvas.width * moon.xFrac, canvas.height * moon.yFrac);
-                ctx.scale(1, squashY);
-                ctx.drawImage(img, Math.round(-dims.w / 2), Math.round(-dims.h / 2));
+            ctx.globalAlpha = moon.alpha;
+            // The authored limbs are lit on the right. Reflect whole columns
+            // for waning phases and keep the native rows even at moonset.
+            const waning = moon.phase?.waxing === false || phaseName === 'last-quarter' || phaseName === 'waning-gibbous';
+            if (waning) {
+                ctx.translate(x + dims.w, y);
+                ctx.scale(-1, 1);
+                ctx.drawImage(img, 0, 0);
             } else {
-                ctx.drawImage(img, Math.round(x), Math.round(y));
+                ctx.drawImage(img, x, y);
             }
             ctx.restore();
             return true;
@@ -1356,9 +1357,10 @@ export class SkyRenderer {
         return stamp;
     }
 
-    // Drawn under the caller's moon alpha: a stepped 4-course halo that clears
+    // A stepped four-course halo, weighted once by the visible disc, clears
     // the horizon (`_holdAboveHorizon`), never a smooth gradient (NE P3.5).
     _drawMoonGlow(ctx, canvas, moon, atmosphere = null) {
+        if (moon.phase?.phaseName === 'new' || !(moon.alpha > 0)) return;
         if (Number.isFinite(this._horizonY) && this._horizonY <= 0) return;
         const x = canvas.width * moon.xFrac;
         const y = canvas.height * moon.yFrac;
@@ -1373,6 +1375,7 @@ export class SkyRenderer {
             ctx.clip();
         }
         ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = moon.alpha * (0.25 + 0.75 * clamp(moon.phase?.illumination ?? 1));
         ctx.drawImage(halo, Math.round(x - halo.width / 2), Math.round(y - halo.height / 2));
         ctx.restore();
     }
@@ -1380,16 +1383,16 @@ export class SkyRenderer {
     _drawCodeMoon(ctx, canvas, moon, atmosphere = null) {
         const x = canvas.width * moon.xFrac;
         const y = canvas.height * moon.yFrac;
-        const r = Math.max(14, Math.min(canvas.width, canvas.height) * 0.026);
+        const r = 26; // Match the authored gibbous limb inside its 64 px sheet.
         const squashY = moon.squashY ?? 1;
         const phase = moon.phase || { phaseName: 'crescent', illumination: 0.24, waxing: false };
-        const illumination = clamp(phase.illumination ?? 0.24, 0, 1);
+        const illumination = phase.phaseName === 'full' ? 1 : clamp(phase.illumination ?? 0.24, 0, 1);
         const isNew = phase.phaseName === 'new';
         const waxing = Boolean(phase.waxing);
 
         ctx.save();
         ctx.globalAlpha = moon.alpha;
-        this._drawMoonGlow(ctx, canvas, { ...moon, alpha: moon.alpha * (0.25 + illumination * 0.75) }, atmosphere);
+        this._drawMoonGlow(ctx, canvas, moon, atmosphere);
         const codeStamp = this._getCodeMoonStamp(r, squashY, isNew, waxing, illumination);
         const blood = eclipseStrength(atmosphere?.skyKeys, 'moon');
         const stamp = codeStamp && blood > 0
@@ -1426,12 +1429,11 @@ export class SkyRenderer {
         return canvas;
     }
 
-    // W2-B (§4.12) — integer pixel-disc fallback moon on the 2-px cell grid
-    // (SUN_STAMP_CELL_PX): fixed maria blobs, upper-left bright limb, 1-cell
-    // 4×4 Bayer terminator, and row-baked horizon squash (cells stay square).
+    // A native-pixel disc with a one-pixel terminator seam. Compress the
+    // analytic rows at the horizon before rasterizing the disc.
     _getCodeMoonStamp(radius, squash = 1, isNew = false, waxing = false, illumination = 0.24) {
         if (typeof document === 'undefined') return null;
-        const cell = SUN_STAMP_CELL_PX;
+        const cell = 1;
         const rc = Math.max(4, Math.round(radius / cell));
         const squashQ = Math.max(0.5, Math.round(clamp(squash, 0.5, 1) * 16) / 16);
         const illumQ = Math.round(clamp(illumination, 0, 1) * 32) / 32;
@@ -1566,7 +1568,7 @@ export class SkyRenderer {
         const palette = atmosphere.sky?.palette || null;
         const grade = atmosphere.lightGrade || null;
         const gradeKey = grade?.cacheKey || `${grade?.night ?? 0}|${grade?.saturation ?? 1}|${grade?.contrast ?? 1}`;
-        const inputKey = `${depth}|${palette?.haze || ''}|${palette?.horizon || ''}|${palette?.voidNear || ''}|${Math.round(clamp(atmosphere.lighting?.sunWarmth ?? 0) * 20)}|${Math.round(clamp(atmosphere.weather?.fog ?? 0) * 20)}|${atmosphere.weather?.type || ''}|${this._backdropGraded ? 1 : 0}|${gradeKey}`;
+        const inputKey = `${depth}|${palette?.haze || ''}|${palette?.horizon || ''}|${palette?.voidNear || ''}|${Math.round(clamp(atmosphere.lighting?.sunWarmth ?? 0) * 20)}|${Math.round(clamp(atmosphere.weather?.fog ?? 0) * 20)}|${atmosphere.weather?.type || ''}|${this._backdropGraded ? 'g' : this.postFx ? 'fx' : 'canvas'}|${gradeKey}${skyKeyToken(atmosphere.skyKeys)}`;
         const cache = (this._ridgeColorCache ||= new Map());
         let entry = cache.get(depth);
         if (!entry || entry.inputKey !== inputKey) {
@@ -1607,7 +1609,7 @@ export class SkyRenderer {
         const k = Math.min(1, ceiling / Math.max(1e-3, lumaOf(set[2])));
         if (k < 1) set = set.map(rgb => rgb.map(channel => channel * k));
         const quantize = (rgb) => rgb.map(channel => Math.round(clamp(channel) * 255) / 255);
-        if (!this._backdropGraded && grade) set = set.map(rgb => ungradeRgb(rgb, grade));
+        if (!this._backdropGraded && grade) set = set.map(rgb => canvasFramePreimage(rgb, grade, { postFx: this.postFx }));
         return set.map(quantize);
     }
 
@@ -1713,7 +1715,7 @@ export class SkyRenderer {
         const graded = this._backdropGraded;
         const prev = this._deckPalette;
         if (prev && prev.grade === grade && prev.palette === palette
-            && prev.cloud === cloud && prev.graded === graded) return prev.colors;
+            && prev.cloud === cloud && prev.graded === graded && prev.postFx === this.postFx) return prev.colors;
         const horizon = hexToRgb01(palette.horizon || '#c8d4dc');
         const haze = hexToRgb01(palette.haze || '#8bbcc9');
         const zenith = hexToRgb01(palette.zenith || '#357fbb');
@@ -1731,9 +1733,9 @@ export class SkyRenderer {
         const k = Math.min(1, ceiling / Math.max(1e-3, lumaOf(set[0])));
         if (k < 1) set = set.map(rgb => rgb.map(channel => channel * k));
         const quantize = (rgb) => rgb.map(channel => Math.round(clamp(channel) * 255) / 255);
-        if (!graded && grade) set = set.map(rgb => ungradeRgb(rgb, grade));
+        if (!graded && grade) set = set.map(rgb => canvasFramePreimage(rgb, grade, { postFx: this.postFx }));
         const colors = set.map(quantize);
-        this._deckPalette = { grade, palette, cloud, graded, colors };
+        this._deckPalette = { grade, palette, cloud, graded, postFx: this.postFx, colors };
         return colors;
     }
 
@@ -1761,7 +1763,7 @@ export class SkyRenderer {
         const radius = Math.round(clamp(canvas.width * 0.2, 160, 520) / cell) * cell;
         const grade = atmosphere.lightGrade || null;
         const colors = RAINBOW_BANDS.map(hexToRgb01)
-            .map(rgb => (!this._backdropGraded && grade ? ungradeRgb(rgb, grade) : rgb));
+            .map(rgb => (!this._backdropGraded && grade ? canvasFramePreimage(rgb, grade, { postFx: this.postFx }) : rgb));
         const key = `${radius}|${colors.map(rgb01Css).join(',')}`;
         if (!this._rainbowStamp || this._rainbowStamp.key !== key) {
             releaseCanvasBackingStore(this._rainbowStamp?.canvas);
@@ -1783,7 +1785,8 @@ export class SkyRenderer {
     }
 
     drawNightWaterline(ctx, canvas, zoom) {
-        this._nightSky?.drawSea(ctx, canvas.width, this._horizonY, zoom);
+        // Older callers without a ground pass still use the overlay.
+        if (!this._reachOnGround) this._nightSky?.drawSea(ctx, canvas.width, this._horizonY, zoom);
     }
 
     // LA-6 — this frame's far-sea stamps for the ground pass, in world px:
@@ -1793,9 +1796,16 @@ export class SkyRenderer {
     // preimage. `waterFields` is the coast bake's (null before it lands:
     // nothing). `timeMs` is the motion clock (held under reduced motion).
     farSeaLayers({ atmosphere = null, timeMs = null, motionScale = 1, waterFields = null } = {}) {
-        if (!atmosphere || !waterFields?.coastField || typeof document === 'undefined') return null;
+        this._reachOnGround = false;
+        if (!atmosphere || typeof document === 'undefined') return null;
         const layers = this._farSeaLayers || (this._farSeaLayers = []);
         layers.length = 0;
+        const reach = this._nightSky.seaLayer();
+        if (reach) {
+            layers.push(reach);
+            this._reachOnGround = true;
+        }
+        if (!waterFields?.coastField) return layers.length ? layers : null;
         const grade = atmosphere.lightGrade || null;
         const bowStrength = lookStrength('la6a');
         const bow = bowStrength > 0 ? seaBowWindow(atmosphere) : null;
@@ -1848,9 +1858,9 @@ export class SkyRenderer {
     // preimage bytes (both paths grade the ground downstream), memoized on
     // the grade's cache key.
     _farSeaPreimage(grade) {
-        const key = grade?.cacheKey || 'neutral';
+        const key = `${this._backdropGraded || this.postFx ? 'gpu' : 'canvas'}|${grade?.cacheKey || 'neutral'}`;
         if (this._farSeaColors?.key === key) return this._farSeaColors;
-        const bytes = hex => ungradeRgb(hexToRgb01(hex), grade).map(c => Math.round(clamp(c) * 255));
+        const bytes = hex => canvasFramePreimage(hexToRgb01(hex), grade, { postFx: this._backdropGraded || this.postFx }).map(c => Math.round(clamp(c) * 255));
         this._farSeaColors = { key, bow: RAINBOW_BANDS.map(bytes), sheen: AURORA_COURSES.map(bytes) };
         return this._farSeaColors;
     }
@@ -1906,51 +1916,21 @@ export class SkyRenderer {
         this._sheen = null;
     }
 
-    // Live star twinkle over the cached night sky. Walks the same deterministic
-    // PRNG as _drawStars (same seed / next() sequence / hot test / drift) so the
-    // first LIVE_TWINKLE_STARS hot stars land exactly on their baked positions,
-    // then overdraws them with a staggered sinusoidal alpha. Pulse cadence is a
-    // local sine, matching the ambient meteor's live layer (no shared
-    // PulsePolicy). Skipped under reduced motion or when the sky has no stars.
-    _drawLiveStarTwinkle(ctx, canvas, atmosphere, motionScale = 1) {
-        if (motionScale === 0) return;
-        const twinkle = liveTwinkleBudget({
-            calm: resolveCalmGate(),
-            motionScale,
-        });
-        if (twinkle.count <= 0) return;
+    // Read the actual baked centres, including their snapped drift.
+    _drawLiveStarTwinkle(ctx, canvas, atmosphere, motionScale = 1, timeMs = null, budget = null) {
         const starsAlpha = atmosphere.sky?.starsAlpha ?? 0;
-        if (starsAlpha <= 0.01) return;
-        const ceilingY = this._starCeilingY(canvas);
-        if (!(ceilingY > 4)) return;
-        const palette = atmosphere.sky?.palette || {};
-        const timeOffset = (atmosphere.dayProgress || 0) * canvas.width;
-        const time = performance.now() * 0.001;
-        let seed = 12345;
-        const next = () => {
-            seed = (seed * 9301 + 49297) % 233280;
-            return seed / 233280;
-        };
-
-        const starCount = starCountForCanvas(canvas);
+        if (motionScale <= 0 || starsAlpha <= 0.01 || this._starCeilingY(canvas) <= 4) return;
+        const { count, rateScale } = budget || liveTwinkleBudget({ calm: resolveCalmGate(), motionScale });
+        if (!count) return;
+        const time = Math.floor((timeMs ?? performance.now()) / 125) / 8;
         ctx.save();
-        ctx.fillStyle = palette.starHot || '#f2f7ff';
-        let drawn = 0;
-        for (let i = 0; i < starCount && drawn < twinkle.count; i++) {
-            const xBase = next() * canvas.width;
-            const y = Math.round(next() * ceilingY);
-            const hot = next() < 0.18;
-            if (!hot) continue;
-            const fade = starHorizonFade(y, ceilingY);
-            if (fade <= 0.01) continue;
-            const drift = timeOffset * (0.12 + (i % 5) * 0.018);
-            const x = Math.round(((xBase + drift) % canvas.width + canvas.width) % canvas.width);
-            const rate = (1.6 + (i % 4) * 0.55) * twinkle.rateScale;
-            const phase = i * 1.7;
-            const pulse = 0.4 + 0.6 * Math.sin(time * rate + phase);
-            ctx.globalAlpha = clamp(starsAlpha * fade * pulse, 0, 1);
+        ctx.fillStyle = atmosphere.sky?.palette?.starHot || '#f2f7ff';
+        for (let n = 0; n < Math.min(this._hotStars?.length || 0, count); n++) {
+            const { x, y, fade, i } = this._hotStars[n];
+            const rate = (1.6 + (i % 4) * 0.55) * rateScale;
+            const pulse = Math.round(3 + 3 * Math.sin(time * rate + i * 1.7)) / 8;
+            ctx.globalAlpha = starsAlpha * fade * pulse;
             ctx.fillRect(x, y, 1, 1);
-            drawn++;
         }
         ctx.restore();
     }
@@ -2130,9 +2110,11 @@ function hexToRgb255(hex) {
     return hexToRgb01(hex).map(channel => Math.round(channel * 255));
 }
 
-// 1.3 — sparse: 48 stars per 1280×720 of sky, clamped to 40–140.
-// Used by both _drawStars (baked) and _drawLiveStarTwinkle (live) so the two
-// PRNG walks stay in lockstep on any viewport.
+// Wrap at noon, while the stars are hidden.
+function starProgress(atmosphere) {
+    return ((atmosphere.dayProgress || 0) + 0.5) % 1;
+}
+
 function starCountForCanvas(canvas) {
     const area = Math.max(1, (Number(canvas?.width) || 0) * (Number(canvas?.height) || 0));
     return Math.max(

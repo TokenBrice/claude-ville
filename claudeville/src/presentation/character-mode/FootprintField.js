@@ -10,7 +10,7 @@
 
 import { finite } from '../../domain/utils/ColorMath.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
-import { tileToWorld } from './Projection.js';
+import { buildingCenterToWorld, tileToWorld } from './Projection.js';
 
 const FOOTPRINT_CELL = 4;
 // World px of margin around the map diamond (harbor piers, the lighthouse
@@ -111,7 +111,7 @@ function stampDiamond(data, rect, cx, cy, halfW, halfH, height, landmark) {
  * width, height), `landmarkIds` maps a type to its V9 landmark id, `props`
  * StaticPropSprites (x, y, bounds). Pure apart from `assets` lookups.
  */
-function buildFootprintField({ buildings = [], props = [], assets = null, landmarkIds = {}, mapSize = MAP_SIZE } = {}) {
+function buildFootprintField({ buildings = [], props = [], assets = null, landmarkIds = {}, registry, mapSize = MAP_SIZE } = {}) {
     const rect = footprintFieldRect(mapSize);
     const data = new Uint8Array(rect.width * rect.height * 2);
     for (const prop of props) {
@@ -125,19 +125,23 @@ function buildFootprintField({ buildings = [], props = [], assets = null, landma
     for (const building of buildings) {
         if (!building?.type) continue;
         const footprint = landmarkFootprint(building);
-        const height = landmarkHeight(building, assets, footprint);
+        // Keep landmarkFootprint in plan coordinates for facade callers.
+        // The field itself is sampled at projected feet, on the same raised
+        // support as the sprite. The occluder top includes that support.
+        const support = buildingCenterToWorld(building, null).y - buildingCenterToWorld(building, registry).y;
+        const height = landmarkHeight(building, assets, footprint) + support;
         // The footprint is a diamond in tile space; in world px it is the
         // quadrilateral back-right-front-left. Rasterize it exactly by testing
         // tile coordinates of each texel centre.
         const { originX, originY, width, height: rows, cell } = rect;
         const x0 = Math.max(0, Math.floor((footprint.left.x - originX) / cell));
         const x1 = Math.min(width - 1, Math.floor((footprint.right.x - originX) / cell));
-        const y0 = Math.max(0, Math.floor((footprint.back.y - originY) / cell));
-        const y1 = Math.min(rows - 1, Math.floor((footprint.front.y - originY) / cell));
+        const y0 = Math.max(0, Math.floor((footprint.back.y - support - originY) / cell));
+        const y1 = Math.min(rows - 1, Math.floor((footprint.front.y - support - originY) / cell));
         const landmark = Math.max(0, Math.min(255, Math.round(finite(landmarkIds[building.type], 0))));
         const h = clampHeight(height);
         for (let ty = y0; ty <= y1; ty++) {
-            const wy = originY + (ty + 0.5) * cell;
+            const wy = originY + (ty + 0.5) * cell + support;
             for (let tx = x0; tx <= x1; tx++) {
                 const wx = originX + (tx + 0.5) * cell;
                 const tileX = (wy / HALF_H + wx / HALF_W) / 2;
@@ -165,14 +169,21 @@ export function footprintFieldFor(renderer, landmarkIds = {}) {
     const props = renderer?._staticPropSprites || [];
     const assets = renderer?.assets || renderer?.buildingRenderer?.assets || null;
     if (!buildings.length && !props.length) return null;
-    let key = `${assets?.assetVersion ?? ''}|${props.length}|`;
+    const registry = renderer.surfaceRegistry;
+    const waterFields = renderer._coastBake?.waterFields;
+    let key = `${assets?.assetVersion ?? ''}|${props.length}|${registry?.revision ?? ''}|`;
     for (const building of buildings) {
         const position = building?.position || building || {};
         key += `${building?.type}:${position.tileX ?? position.x},${position.tileY ?? position.y},${building?.width}x${building?.height};`;
     }
     const cached = renderer._footprintField;
-    if (cached && cached.key === key) return cached;
-    const field = buildFootprintField({ buildings, props, assets, landmarkIds });
+    if (cached && cached.key === key && cached.registry === registry) {
+        cached.waterFields = waterFields;
+        return cached;
+    }
+    const field = buildFootprintField({ buildings, props, assets, landmarkIds, registry });
+    field.registry = registry;
+    field.waterFields = waterFields;
     field.key = key;
     field.revision = (cached?.revision || 0) + 1;
     renderer._footprintField = field;

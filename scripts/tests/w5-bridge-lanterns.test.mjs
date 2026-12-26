@@ -160,3 +160,33 @@ test('bridge lanterns use the depth pass on Canvas and overlay replay on unsuppo
         { ctx: overlayCtx, zoom: 1.5, context: overlayContext },
     ]);
 });
+
+test('bridge halos and pools follow the same round and draw only whole pixel runs', async () => {
+    const { lampSettlingWindows } = await import('../../claudeville/src/presentation/character-mode/GradeEvaluator.js');
+    const { roundFraction, ROUND_SPAN_MIN } = await import('../../claudeville/src/presentation/character-mode/LamplighterRound.js');
+    const renderer = { bridgeTiles: DECK, motionScale: 1 };
+    const lanterns = new BridgeLanterns({ renderer });
+    lanterns.update([row(1, DAY_MS)], NOW);
+    const [item] = lanterns.enumerateDrawables(NOW, { canvas: { width: 100, height: 100 }, worldToScreen: () => ({ x: 50, y: 50 }) });
+    const { tileX, tileY } = item.payload;
+    const start = lampSettlingWindows().duskStart;
+    const step = start + roundFraction(tileX, tileY) * ROUND_SPAN_MIN;
+    for (const [minuteOfDay, motionScale, lit] of [[720, 1, false], [step - 0.1, 1, false], [step + 0.1, 1, true], [start, 0, true]]) {
+        renderer._lastAtmosphere = { clock: { minuteOfDay }, weather: { type: 'rain' } };
+        renderer.motionScale = motionScale;
+        const lights = lanterns.getLightSources({ beaconIntensity: lit ? 0 : 1 });
+        assert.equal(lights.length, Number(lit));
+        const marks = [];
+        item.draw({
+            save() {}, restore() {}, scale() {},
+            translate(x, y) { assert.ok(Number.isInteger(x) && Number.isInteger(y)); },
+            fillRect(...args) {
+                assert.ok(args.every(Number.isInteger));
+                marks.push({ h: args[3], alpha: this.globalAlpha, color: this.fillStyle });
+            },
+        }, 1.75);
+        assert.equal(marks.length > 10, lit);
+        assert.equal(new Set(marks.filter(m => m.h === 1).map(m => m.alpha)).size, lit ? 3 : 0);
+        assert.equal(marks.at(-1).color === '#ffd56a', lit);
+    }
+});

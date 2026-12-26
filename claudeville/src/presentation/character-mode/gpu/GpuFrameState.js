@@ -706,8 +706,10 @@ export function resolveAtmosphereCourses(level, camera, feed, grade, out = creat
         out.cloud[0] = ((-drift.x * planeX % period) + period) % period;
         out.cloud[1] = ((-drift.y * planeY % period) + period) % period;
         out.cloud[2] = 0.125 * cloudStrength;
-        out.thresholds[0] = plane > 0 ? 1.1 : cloudThreshold(covered);
-        out.thresholds[1] = plane > 0 ? 1.3 : cloudThreshold(covered * 0.55);
+        // Land stamps return the thresholds themselves, while the sea
+        // compares drifted noise in [0, 1] against the same rim.
+        out.thresholds[0] = cloudThreshold(covered);
+        out.thresholds[1] = cloudThreshold(covered * 0.55);
         out.thresholds[2] = plane > 0 ? 2 : cloudThreshold(covered * 0.22);
         // 3.4 — sun on water: the sea's clearest share, 0.8 of the
         // covered share (where the field is lowest), takes one stop

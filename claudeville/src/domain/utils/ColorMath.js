@@ -99,10 +99,11 @@ function rgbToHsv(rgb) {
 }
 
 function hsvToRgb([h, s, v]) {
+    h = ((h % 360) + 360) % 360;
     const c = v * s;
     const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
     const m = v - c;
-    const sector = Math.floor((((h % 360) + 360) % 360) / 60);
+    const sector = Math.floor(h / 60);
     const [r, g, b] = [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]][sector];
     return [r + m, g + m, b + m];
 }

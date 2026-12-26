@@ -70,13 +70,13 @@ export function loneCloudPose(event, nowMs, weather, out = createLoneCloudPose()
 let _loneCanvas = null;
 let _loneKey = '';
 
-function loneCanvas(pose, darkening) {
-    const key = `${pose.radius},${Math.round(darkening * 200)}`;
+function loneCanvas(pose) {
+    const key = pose.radius;
     if (_loneCanvas && key === _loneKey) return _loneCanvas;
     const scale = pose.radius / 120;
     const halfX = Math.ceil(175 * scale / WORLD_PX_PER_TEXEL);
     const halfY = Math.ceil(60 * scale / WORLD_PX_PER_TEXEL);
-    _loneCanvas = stampCanvas(_loneCanvas, halfX * 2, halfY * 2, darkening, (x, y) =>
+    _loneCanvas = stampCanvas(_loneCanvas, halfX * 2, halfY * 2, (x, y) =>
         stampCourse(2100 + (x - halfX) * 2 / scale, 1000 + (y - halfY) * 2 / scale, 4, true, x, y));
     _loneKey = key;
     return _loneCanvas;
@@ -133,13 +133,15 @@ function stampCourse(x, y, count, lone, bx, by) {
     return dist <= 0.55 ? 2 : dist <= 1 ? 1 : 0;
 }
 
-function stampCanvas(previous, w, h, darkening, sample) {
+// Bake the full-strength courses once. Interpolating a multiply layer
+// with globalAlpha scales the darkening exactly, including at twilight.
+function stampCanvas(previous, w, h, sample) {
     const canvas = previous || document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d'), image = ctx.createImageData(w, h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4, value = Math.round(255 * (1 - darkening * sample(x, y)));
+        const i = (y * w + x) * 4, value = Math.round(255 * (1 - 0.08 * sample(x, y)));
         image.data[i] = image.data[i + 1] = image.data[i + 2] = value;
         image.data[i + 3] = 255;
     }
@@ -147,12 +149,12 @@ function stampCanvas(previous, w, h, darkening, sample) {
     return canvas;
 }
 
-function courseCanvas(covered, darkening) {
-    const n = cumulusCount(covered), key = `${n}|${Math.round(darkening * 200)}`;
-    if (_courseCanvas && key === _courseKey) return _courseCanvas;
-    _courseCanvas = stampCanvas(_courseCanvas, 1600, 640, darkening, (x, y) =>
+function courseCanvas(covered) {
+    const n = cumulusCount(covered);
+    if (_courseCanvas && n === _courseKey) return _courseCanvas;
+    _courseCanvas = stampCanvas(_courseCanvas, 1600, 640, (x, y) =>
         stampCourse(x * 2 + 1, y * 2 + 1, n, false, x, y));
-    _courseKey = key;
+    _courseKey = n;
     return _courseCanvas;
 }
 
@@ -223,15 +225,22 @@ export function cloudSunlitTile(covered) {
     const share = Math.round(Math.max(0, Math.min(1, covered)) * 40);
     const key = plane.on ? `plane:${share}:${plane.width}x${plane.height}` : share;
     if (_sunlit?.key === key) return _sunlit;
+    // Uniform sun needs no noise samples, mask scan or drifting texture.
+    const canvas = _sunlit?.canvas || document.createElement('canvas');
+    if (plane.on && share === 0) {
+        canvas.width = canvas.height = 1;
+        canvas.getContext('2d').fillRect(0, 0, 1, 1);
+        _sunlit = { key, mask: Uint8Array.of(1), canvas, size: 1, width: 1, height: 1, texel: WORLD_PX_PER_TEXEL };
+        return _sunlit;
+    }
     const { values } = field();
-    const t = plane.on ? Infinity : threshold(1 - (share / 40) * 0.8);
+    const t = threshold(plane.on ? share / 40 : 1 - (share / 40) * 0.8);
     // On the plane the mask holds whole 2-px texels (the course tile's grid),
     // so its 3200 × 1280 world px stay a 1600 × 640 mask.
     const texel = plane.on ? WORLD_PX_PER_TEXEL : 1;
     const width = plane.width / texel;
     const height = plane.height / texel;
     const mask = new Uint8Array(width * height);
-    const canvas = _sunlit?.canvas || document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
@@ -271,11 +280,11 @@ export function drawCloudShadowCourses(ctx, { atmosphere = null, region = null, 
         if (reducedMotion) return false;
         ctx.save();
         ctx.clip(mask);
-        const drawn = drawLoneCloud(ctx, region, lone, 0.08 * strength);
+        const drawn = drawLoneCloud(ctx, region, lone, strength);
         ctx.restore();
         return drawn;
     }
-    const tile = courseCanvas(covered, 0.08 * strength);
+    const tile = courseCanvas(covered);
     const pattern = ctx.createPattern(tile, 'repeat');
     if (!pattern) return false;
     const drift = cloudCourseDrift(reducedMotion ? null : timeMs, atmosphere?.weather);
@@ -291,15 +300,16 @@ export function drawCloudShadowCourses(ctx, { atmosphere = null, region = null, 
     for (let index = 1; index < region.length; index++) ctx.lineTo(region[index].x, region[index].y);
     ctx.closePath();
     ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = strength;
     ctx.fillStyle = pattern;
     ctx.fill();
     ctx.restore();
     return true;
 }
 
-function drawLoneCloud(ctx, region, lone, darkening) {
+function drawLoneCloud(ctx, region, lone, strength) {
     if (!lone?.active || !(lone.radius > 0)) return false;
-    const tile = loneCanvas(lone, darkening);
+    const tile = loneCanvas(lone);
     const extent = tile.width * WORLD_PX_PER_TEXEL;
     const extentY = tile.height * WORLD_PX_PER_TEXEL;
     ctx.save();
@@ -310,6 +320,7 @@ function drawLoneCloud(ctx, region, lone, darkening) {
     ctx.closePath();
     ctx.clip();
     ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = strength;
     ctx.drawImage(tile, Math.round(lone.x - extent / 2), Math.round(lone.y - extentY / 2), extent, extentY);
     ctx.restore();
     return true;

@@ -466,11 +466,14 @@ test('shadeFieldPending reads a queued or running build, never a no-op poll', t 
     assert.equal(shadeFieldPending(renderer), true);
     drain();
     assert.equal(shadeFieldPending(renderer), false, 'A is up');
+    const casters = renderer._shadeFieldState.casters;
+    assert.ok(casters.facets.length > 0);
     now += 600; // past the scene check: the next frame queues a poll with nothing to do
     shadeFieldFor(renderer, a, options);
     assert.ok(queue.length, 'a poll is queued');
     assert.equal(shadeFieldPending(renderer), false, 'a queued no-op poll is not a bake');
     drain();
+    assert.equal(renderer._shadeFieldState.casters, casters, 'unchanged polls reuse the entire caster set');
     assert.equal(shadeFieldPending(renderer), false);
     shadeFieldFor(renderer, { key: 'B', sx: 0, sy: 1, color: [20, 30, 40] }, options);
     assert.equal(renderer._shadeFieldState.job, null);

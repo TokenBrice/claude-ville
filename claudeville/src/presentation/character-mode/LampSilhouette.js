@@ -25,6 +25,7 @@
 // Strength: the record's alpha is LAMP_SHADOW_ALPHA x `nl3`.
 
 import { BAYER4 } from '../../domain/utils/ColorMath.js';
+import { COAST_FIELD_FLAGS } from './CoastBake.js';
 import { POINT_CAST_RGB } from './RakingLight.js';
 import { materialClassId } from './gpu/GpuWorldPolicy.js';
 
@@ -110,7 +111,7 @@ export function rasterSilhouette({ footX, footY, rect, top, geometry, alphaAt, p
 const _canvases = [];
 const _rasters = new Map();
 const RASTER_CACHE_MAX = 64;
-const ANGLE_BUCKETS = 16;
+const BUCKETS_PER_RADIAN = 16;
 const REACH_BUCKET = 2;
 
 // Packed atlas slots can be repainted in place. The packer's content key
@@ -145,8 +146,8 @@ function readFrame(record, contentKey) {
 
 /** The bucketed cast a cached silhouette is keyed on. */
 export function bucketCast(cast) {
-    const angle = Math.round(Math.atan2(cast.dy, cast.dx) * ANGLE_BUCKETS / (Math.PI * 2));
-    const theta = angle * (Math.PI * 2) / ANGLE_BUCKETS;
+    const angle = Math.round(Math.atan2(cast.dy, cast.dx) * BUCKETS_PER_RADIAN);
+    const theta = angle / BUCKETS_PER_RADIAN;
     return {
         angle,
         dx: Math.cos(theta),
@@ -192,27 +193,37 @@ function bodySilhouette(record, cast, contentKey, footX, footY) {
     return entry;
 }
 
-// Per field cell (4 world px): 1 clear, 2 blocked (water at the cell's
-// centre, any occluder in it, or a building within the clearance), cached
-// per footprint identity and revision and coast identity.
+// Keep water on its own 2 px lattice. A 4 px footprint cell can straddle
+// both a narrow deck and the water below it.
+function openWater(coast, wx, wy) {
+    if (coast?.coastField) {
+        const x = Math.floor((wx - coast.x) / 2);
+        const y = Math.floor((wy - coast.y) / 2);
+        if (x < 0 || y < 0 || x >= coast.cols || y >= coast.rows) return true;
+        const flags = coast.coastField[2 * (y * coast.cols + x) + 1];
+        return (flags & (COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.covered)) === COAST_FIELD_FLAGS.water;
+    }
+    return coast?.signedDistanceAtWorld?.(wx, wy) > 0;
+}
+
+// Per footprint cell, 1 clear or 2 blocked by a prop or nearby building.
 let _blockCache = null;
 
 function blocked(field, coast, wx, wy) {
-    if (!field?.data) return Boolean(coast?.signedDistanceAtWorld && coast.signedDistanceAtWorld(wx, wy) > 0);
+    if (openWater(coast, wx, wy)) return true;
+    if (!field?.data) return false;
     const { originX, originY, width, height, cell, data } = field;
     const cx = Math.floor((wx - originX) / cell);
     const cy = Math.floor((wy - originY) / cell);
     if (cx < 0 || cy < 0 || cx >= width || cy >= height) return true;
-    if (!_blockCache || _blockCache.field !== field || _blockCache.revision !== field.revision || _blockCache.coast !== coast) {
-        _blockCache = { field, revision: field.revision, coast, cells: new Uint8Array(width * height) };
+    if (!_blockCache || _blockCache.field !== field || _blockCache.revision !== field.revision) {
+        _blockCache = { field, revision: field.revision, cells: new Uint8Array(width * height) };
     }
     const index = cy * width + cx;
     let state = _blockCache.cells[index];
     if (!state) {
         state = 1;
         if (data[index * 2] > 0) state = 2;
-        if (state === 1 && coast?.signedDistanceAtWorld
-            && coast.signedDistanceAtWorld(originX + (cx + 0.5) * cell, originY + (cy + 0.5) * cell) > 0) state = 2;
         const reach = Math.ceil(LAMP_SHADOW_CLEARANCE / cell);
         for (let dy = -reach; dy <= reach && state === 1; dy++) {
             for (let dx = -reach; dx <= reach; dx++) {
@@ -237,6 +248,7 @@ export function lampSilhouetteRecords(bodies, { strength = 0, field = null, coas
         releaseLampSilhouettes();
         return [];
     }
+    if (field?.waterFields?.coastField) coast = field.waterFields;
     const shadows = [];
     for (const { sprite, record, cast, contentKey } of bodies) {
         const footX = Math.round(Number.isFinite(sprite._placeX) ? sprite._placeX : sprite.x);
@@ -281,7 +293,7 @@ export function lampSilhouetteRecords(bodies, { strength = 0, field = null, coas
         const key = cluster.members.map(m => m.key).join(';');
         let slot = _canvases[index];
         if (!slot) slot = _canvases[index] = { canvas: document.createElement('canvas'), key: '', revision: 0 };
-        if (slot.key !== key || slot.field !== field || slot.fieldRevision !== fieldRevision || slot.coast !== coast) {
+        if (slot.key !== key || slot.field !== field || slot.fieldRevision !== fieldRevision || slot.coast !== coast || slot.coastRevision !== coast?.revision) {
             slot.canvas.width = w;
             slot.canvas.height = h;
             const ctx = slot.canvas.getContext('2d');
@@ -304,6 +316,7 @@ export function lampSilhouetteRecords(bodies, { strength = 0, field = null, coas
             slot.field = field;
             slot.fieldRevision = fieldRevision;
             slot.coast = coast;
+            slot.coastRevision = coast?.revision;
             slot.revision++;
         }
         const id = `ground:lampshade:${index}`;

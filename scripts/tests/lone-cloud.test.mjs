@@ -105,3 +105,53 @@ test('lone diagnostics honor the renderer ladder and retain the daily knots unde
     const knots = [{ minute: 0, type: 'clear' }, { minute: 600, type: 'rain' }];
     assert.deepEqual(ambientDebugSnapshot({ ...host, _lastAtmosphere: { ...host._lastAtmosphere, timeline: { knots } } }).weatherKnots, knots);
 });
+
+test('the sea plane has moving shade on both backends and a single clear-sky texel', async t => {
+    const { cloudSunlitTile, cloudCourseOffset } = await import('../../claudeville/src/presentation/character-mode/CloudShadowCourses.js');
+    const { setLookStrength, resetLookStrengths } = await import('../../claudeville/src/presentation/character-mode/LookStrengths.js');
+    setLookStrength('sea1', 1);
+    let bakes = 0;
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        fillRect() {}, putImageData() { bakes++; },
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    }) }) };
+    t.after(() => { delete globalThis.document; resetLookStrengths(); });
+    assert.deepEqual(cloudSunlitTile(0).mask, Uint8Array.of(1));
+    assert.equal(bakes, 0);
+    const mask = cloudSunlitTile(0.4);
+    const lit = mask.mask.reduce((sum, v) => sum + v, 0) / mask.mask.length;
+    assert.ok(lit > 0.5 && lit < 0.7, 'the shade covers roughly 40%');
+    assert.equal(cloudSunlitTile(0.4), mask);
+    assert.equal(bakes, 1);
+    const weather = { ...FAIR, cloudCover: 0.24 };
+    assert.notDeepEqual(cloudCourseOffset(1000, weather), cloudCourseOffset(2000, weather));
+    const gpu = timeMs => resolveAtmosphereCourses(POST_FX_LEVELS.FULL, { zoom: 1 }, {
+        atmosphere: { weather }, timeMs,
+    }, { cloudShadow: 1, sunBand: 1 });
+    const a = gpu(3000), b = gpu(4000);
+    assert.ok(a.thresholds[0] > 0 && a.thresholds[0] < a.thresholds[1] && a.thresholds[1] < 1);
+    assert.notEqual(a.cloud[0], b.cloud[0]);
+});
+
+test('a dawn ramp changes the multiply opacity without rebaking the cloud stamps', async t => {
+    const { drawCloudShadowCourses } = await import('../../claudeville/src/presentation/character-mode/CloudShadowCourses.js');
+    let bakes = 0;
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        putImageData() { bakes++; }, createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    }) }) };
+    globalThis.Path2D = class { rect() {} };
+    t.after(() => { delete globalThis.document; delete globalThis.Path2D; });
+    const ctx = { save() {}, restore() {}, clip() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+        createPattern: () => ({}), fill() {}, drawImage() {} };
+    const region = [{ x: 0, y: 0 }, { x: 0, y: 30 }, { x: 30, y: 30 }];
+    const coast = { waterFields: { x: 0, y: 0, cols: 1, rows: 1, coastField: new Uint8Array(2) }, coast: { outer: [] } };
+    for (const cloudCover of [0.35, 0.03]) {
+        for (let n = 1; n <= 17; n++) {
+            const strength = n / 17;
+            const atmosphere = { lightGrade: { cloudShadow: strength }, weather: { cloudCover } };
+            assert.equal(drawCloudShadowCourses(ctx, { atmosphere, coast, region, lone: { active: true, x: 0, y: 0, radius: 120 } }), true);
+            assert.equal(ctx.globalAlpha, strength);
+        }
+    }
+    assert.equal(bakes, 2);
+});

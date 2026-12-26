@@ -246,7 +246,7 @@ test('W2-B §4.12 _drawGodrays: cached 4-px cell stamp with 3 exact Bayer course
     assert.equal(activeStamp.width, 0, 'releaseCache releases godray stamp');
 });
 
-test('W2-B §4.12 _drawCodeMoon: integer 2-px pixel disc with maria, limb, Bayer terminator, new moon, and squashY', (t) => {
+test('W2-B §4.12 _drawCodeMoon: integer 1-px disc with maria, limb, Bayer terminator, new moon, and squashY', (t) => {
     const prevDoc = globalThis.document;
     const { doc } = createMockDocument();
     globalThis.document = doc;
@@ -267,7 +267,7 @@ test('W2-B §4.12 _drawCodeMoon: integer 2-px pixel disc with maria, limb, Bayer
     assert.equal(fullCtx.ops.forbiddenCalls.length, 0);
     const fullStamp = fullCtx.ops.drawImages.at(-1).img;
     const fullStampHeight = fullStamp.height;
-    assert.ok(fullStamp.fillRects.every(r => r.w === 2 && r.h === 2), 'all cells are square 2×2 blocks');
+    assert.ok(fullStamp.fillRects.every(r => r.w === 1 && r.h === 1), 'all cells are square 1×1 blocks');
     const fullColors = new Set(fullStamp.fillRects.map(r => r.fillStyle));
     assert.ok(fullColors.has('#cfe4ff'), 'disc color');
     assert.ok(fullColors.has('#e4efff'), 'upper-left limb color');
@@ -302,6 +302,7 @@ test('W2-B §4.12 _drawCodeMoon: integer 2-px pixel disc with maria, limb, Bayer
         xFrac: 0.5, yFrac: 0.2, alpha: 1, squashY: 1,
         phase: { phaseName: 'new', illumination: 0, waxing: false },
     });
+    assert.equal(newCtx.ops.drawImages.length, 1, 'no new-moon corona');
     const newStamp = newCtx.ops.drawImages.at(-1).img;
     const newDisc = newStamp.fillRects.filter(r => r.fillStyle === 'rgba(20, 36, 58, 0.76)');
     const newLimb = newStamp.fillRects.filter(r => r.fillStyle === 'rgba(190, 216, 255, 0.36)');
@@ -338,7 +339,7 @@ test('W2-B §4.12 _drawCodeMoon: integer 2-px pixel disc with maria, limb, Bayer
     }
     assert.ok(litFraction(0.25, true) < litFraction(0.5, true) && litFraction(0.5, true) < litFraction(0.75, true), 'lit share grows with illumination');
 
-    // 4) squashY applies to cell rows while cells remain square 2×2 blocks.
+    // 4) squashY applies to cell rows while cells remain square 1×1 blocks.
     const squashedCtx = createRecordingCtx();
     sky._drawCodeMoon(squashedCtx, canvas, {
         xFrac: 0.5, yFrac: 0.2, alpha: 1, squashY: 0.75,
@@ -347,7 +348,7 @@ test('W2-B §4.12 _drawCodeMoon: integer 2-px pixel disc with maria, limb, Bayer
     const squashedStamp = squashedCtx.ops.drawImages.at(-1).img;
     assert.equal(fullStamp.height, 0, 'previous code moon stamp backing store was released on rebuild');
     assert.ok(squashedStamp.height < fullStampHeight, 'squashY compresses stamp height');
-    assert.ok(squashedStamp.fillRects.every(r => r.w === 2 && r.h === 2), 'cells stay square under squashY');
+    assert.ok(squashedStamp.fillRects.every(r => r.w === 1 && r.h === 1), 'cells stay square under squashY');
 
     sky.releaseCache();
     assert.equal(squashedStamp.width, 0, 'releaseCache clears code moon stamp');

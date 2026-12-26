@@ -106,3 +106,30 @@ test('the round reads no session state (V3)', () => {
     const code = source.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.doesNotMatch(code, /agent|session|status|eventBus/i);
 });
+
+test('wall lanterns, sentry fire and the gate glass share a solar round step', async () => {
+    const { VILLAGE_GATE } = await import('../../claudeville/src/config/townPlan.js');
+    const renderer = Object.create(IsometricRenderer.prototype);
+    let invalidations = 0;
+    const sprite = id => ({ id, lanternFoot: { x: 10, y: 20, height: 16 }, invalidateCache() { invalidations++; } });
+    renderer._wallLanternSprites = [sprite('lantern')];
+    renderer._wallBrazierSprites = [sprite('brazier')];
+    renderer._lampGlassSprites = [sprite('gate')];
+    const solar = { sunriseShift: -30, sunsetShift: 40, goldenShift: 35 };
+    const window = lampSettlingWindows(solar);
+    const step = ROUND_SPAN_MIN * roundFraction(VILLAGE_GATE.tileX, VILLAGE_GATE.tileY);
+    const at = (minuteOfDay, motionScale = 1) => {
+        renderer._lastAtmosphere = { clock: { minuteOfDay }, solar, weather: { type: 'overcast' } };
+        renderer.motionScale = motionScale;
+        return renderer._villageWallLanternLightSources({ beaconIntensity: 1 });
+    };
+    assert.deepEqual(at(720), []);
+    const before = invalidations;
+    assert.deepEqual(at(window.duskStart + step - 0.1), []);
+    assert.equal(invalidations, before);
+    assert.deepEqual(at(window.duskStart + step + 0.1).map(l => l.fire), [false, true]);
+    assert.equal(invalidations, before + 3);
+    assert.equal(at(window.dawnEnd - step - 0.1).length, 2);
+    assert.deepEqual(at(window.dawnEnd - step + 0.1), []);
+    assert.equal(at(window.duskStart, 0).length, 2);
+});

@@ -15,9 +15,9 @@
 // Canvas / PostFx: the frame grade already vignettes the whole 2D frame.
 // `drawCanvasAerialHaze` stamps the same stepped haze over the finished world
 // before that grade, in the preimage of the haze colour (CanvasGrade
-// `ungradeRgb`), so after the grade it lands on the resident path's colour.
+// `canvasFramePreimage`), so after the grade it lands on the resident path's colour.
 
-import { buildAerialHazeStrip, paintVignetteCells, ungradeRgb } from './CanvasGrade.js';
+import { buildAerialHazeStrip, paintVignetteCells, canvasFramePreimage } from './CanvasGrade.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { aerialHazeStart, aerialPerspectiveStrength, clearDayHazeWeight, clearNightHazeWeight, effectBudgetMode, GRADE_CONSTANTS } from './gpu/GpuWorldPolicy.js';
 
@@ -129,7 +129,7 @@ export function drawResidentBackdropGrade(ctx, { viewport, atmosphere, zoom = 1,
  * frame grade, in the haze colour's preimage. `qualityLevel` follows the
  * resident ladder's `aerial-perspective` row (off at MINIMAL).
  */
-export function drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom = 1, qualityLevel = 0 } = {}) {
+export function drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom = 1, qualityLevel = 0, postFx = false } = {}) {
     const grade = atmosphere?.lightGrade;
     if (!grade || !viewport?.width || !viewport?.height || typeof document === 'undefined') return;
     if (effectBudgetMode('aerial-perspective', qualityLevel) === 'off') return;
@@ -139,6 +139,6 @@ export function drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom = 1, qual
     const strength = aerialPerspectiveStrength(zoom, fog, clearDay, clearNight);
     if (strength <= 0) return;
     const start = aerialHazeStart(fog, clearDay, clearNight);
-    const rgb = ungradeRgb(grade.fogColor || [0.6, 0.7, 0.78], grade);
+    const rgb = canvasFramePreimage(grade.fogColor || [0.6, 0.7, 0.78], grade, { postFx });
     fillHaze(ctx, viewport, hazeStrip(viewport.height, artCell(zoom), strength, rgb, start));
 }

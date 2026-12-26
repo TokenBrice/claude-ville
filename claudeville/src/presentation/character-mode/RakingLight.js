@@ -1139,7 +1139,8 @@ export function setFramePointCastLights(lights, localLightPhase, centre = null) 
         if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
         const height = Math.max(0, finite(light.height, 0));
         const window = light.role === 'aperture' && height > LAMP_SILHOUETTE_MAX_HEIGHT;
-        _castLights.push({ id: light.id, gx, gy, radius, intensity, height, window });
+        const normal = light.role === 'aperture' ? light.normal : null;
+        _castLights.push({ id: light.id, gx, gy, radius, intensity, height, window, normal });
     }
     indexCastLights();
 }
@@ -1176,6 +1177,7 @@ export function pointCastSpecFor(owner, x, y, contactWidth, cast = _frameCast) {
         if (silhouette && light.window) continue;
         const dx = px - light.gx;
         const dy = (py - light.gy) * 2;
+        if (light.normal && dx * light.normal[0] + dy * light.normal[1] <= 0) continue;
         const d = Math.hypot(dx, dy);
         if (d >= light.radius || d < 2) continue;
         const strength = light.intensity * (1 - d / light.radius);

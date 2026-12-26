@@ -6,6 +6,7 @@ import {
     POINT_CAST_CAP,
     lampSilhouetteFor,
     pointCastFor,
+    pointCastSpecFor,
     setFramePointCastLights,
     setLampSilhouetteMode,
 } from '../../claudeville/src/presentation/character-mode/RakingLight.js';
@@ -17,6 +18,7 @@ import {
     releaseLampSilhouettes,
     silhouetteGeometry,
 } from '../../claudeville/src/presentation/character-mode/LampSilhouette.js';
+import { COAST_FIELD_FLAGS } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { EFFECT_BUDGET, effectBudgetMode } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 
 const night = { rake: 0 };
@@ -104,6 +106,10 @@ test('NL-3: a body\'s cached silhouette keys on lamp buckets, so a lamp moving u
     assert.deepEqual([a.angle, a.distance, a.room], [b.angle, b.distance, b.room]);
     const c = bucketCast({ dx: 0, dy: 30, distance: 30, height: 24, room: 25 });
     assert.notEqual(a.angle, c.angle);
+    for (let theta = -3.14; theta <= 3.14; theta += 0.01) {
+        const cast = bucketCast({ dx: Math.cos(theta), dy: Math.sin(theta), distance: 30, height: 24, room: 25 });
+        assert.ok(Math.abs(cast.angle / 16 - theta) <= 1 / 32);
+    }
     assert.ok(Math.abs(Math.hypot(a.dx, a.dy) - 1) < 1e-9);
 });
 
@@ -157,5 +163,37 @@ test('a stationary lamp shadow repaints when the footprint or coast changes and 
     assert.equal(render({ ...field, data: new Uint8Array(field.data.length).fill(255) }).opaque, 0);
     assert.equal(render(field, { signedDistanceAtWorld: () => 1 }).opaque, 0);
     assert.equal(render(field, { signedDistanceAtWorld: () => -1 }).opaque, before.opaque);
+    const water = { x: 0, y: 0, cols: 80, rows: 80, revision: 1, coastField: new Uint8Array(80 * 80 * 2) };
+    field.waterFields = water;
+    water.coastField.fill(COAST_FIELD_FLAGS.water);
+    assert.equal(render(field).opaque, 0);
+    water.coastField.fill(COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.covered);
+    water.revision++;
+    assert.equal(render(field, { signedDistanceAtWorld: () => 1 }).opaque, before.opaque, 'a deck receives the standing shadow');
     assert.equal(bodyReads, 1);
+});
+
+test('aperture casts respect the window normal in the isometric ground plane', () => {
+    setFramePointCastLights([lamp('window', 0, 0, { role: 'aperture', normal: [-Math.SQRT1_2, Math.SQRT1_2] })], 1);
+    assert.ok(pointCastSpecFor({}, 10, 6, 20, night));
+    assert.equal(pointCastSpecFor({}, 10, 4, 20, night), null);
+    setFramePointCastLights([], 0);
+});
+
+test('landmark blockers rise with the keep, archive and lighthouse supports', async () => {
+    const { BUILDING_DEFS } = await import('../../claudeville/src/config/buildings.js');
+    const { footprintFieldFor } = await import('../../claudeville/src/presentation/character-mode/FootprintField.js');
+    const { buildingCenterToWorld } = await import('../../claudeville/src/presentation/character-mode/Projection.js');
+    for (const [type, elevation] of [['command', 24], ['archive', 48], ['watchtower', 48]]) {
+        const building = BUILDING_DEFS.find(b => b.type === type);
+        const renderer = { buildingRenderer: { buildings: [building] } };
+        const field = footprintFieldFor(renderer, { [type]: 1 });
+        const origin = buildingCenterToWorld(building, null);
+        const at = (x, y) => field.data[2 * (Math.floor((y - field.originY) / field.cell) * field.width + Math.floor((x - field.originX) / field.cell))];
+        assert.equal(at(origin.x, origin.y - elevation), 96 + elevation);
+        assert.equal(at(origin.x, origin.y + building.height * 16 - 4), 0, 'no phantom blocker below the raised front');
+        renderer._coastBake = { waterFields: { revision: 1 } };
+        assert.equal(footprintFieldFor(renderer).waterFields, renderer._coastBake.waterFields);
+        assert.equal(footprintFieldFor(renderer), field);
+    }
 });

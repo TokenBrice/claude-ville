@@ -183,3 +183,16 @@ test('contact raster grounds both posts and leaves air under the suspended board
     assert.equal(alpha(0, 0), 0);
     assert.ok(canvas.image.data.some((a, i) => i % 4 === 3 && a === 102));
 });
+
+test('forge, mine and portal ritual pools ramp with the ritual fade', async () => {
+    const { ritualLightSources } = await import('../../claudeville/src/presentation/character-mode/BuildingLightSources.js');
+    for (const fade of [0.1, 0.5, 1]) {
+        const lights = ritualLightSources.call({
+            buildings: ['forge', 'mine', 'portal'].map(type => ({ type })),
+            _ritualsFor: id => [{ id }], _ritualFade: () => fade, _ritualProgress: () => 0.3,
+            _buildingScreenCenter: () => ({ x: 0, y: 0 }), _mineSeamColor: () => '#abcdff',
+            assets: { getEntry: () => null, getAnchor: () => [0, 0] },
+        }, 0.8);
+        assert.deepEqual(lights.map(l => l.intensity), [0.5, 0.3, 0.26].map(k => fade * k * 0.8));
+    }
+});

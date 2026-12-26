@@ -87,7 +87,7 @@ export const worldLightSources = {
     // brazier props (glass or fire lit or cold) and the gatehouse and sea
     // tower, whose lamp glass is lit with them.
     _villageWallLanternLightSources(lighting = null) {
-        const lit = lanternLit(lighting);
+        const lit = lanternLit(this._lastAtmosphere, this.motionScale);
         if (lit !== this._wallLanternsLit) {
             this._wallLanternsLit = lit;
             for (const sprite of this._wallLanternSprites || []) sprite.invalidateCache();
@@ -107,7 +107,7 @@ export const worldLightSources = {
             fx: sprite.lanternFoot.x,
             fy: sprite.lanternFoot.y,
             height: sprite.lanternFoot.height,
-            lighting,
+            lit,
             core,
             fire,
         });

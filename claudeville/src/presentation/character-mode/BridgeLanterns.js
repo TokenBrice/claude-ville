@@ -2,6 +2,8 @@ import { formatRelative } from '../shared/Formatters.js';
 import { ornamentPlan } from './MarkGovernor.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
 import { pulseValueMs } from './PulsePolicy.js';
+import { lampRoundFor } from './LamplighterRound.js';
+import { sourceEnergyFor } from './AtmosphereState.js';
 import { tileToWorld } from './Projection.js';
 
 export const MAX_BRIDGE_LANTERNS = 6;
@@ -106,41 +108,45 @@ export function deriveLanternPlan(pendingRepoSummaries = [], bridgeTiles = [], n
     });
 }
 
-function drawLantern(ctx, lantern, now, motionScale, zoom) {
+function drawLantern(ctx, lantern, now, motionScale, zoom, lit) {
     const world = lantern.world;
     const policy = ornamentPlan({ motionScale });
-    const animated = policy.lanterns === 'on' && motionScale > 0;
+    const animated = lit && policy.lanterns === 'on' && motionScale > 0;
     const pulse = animated ? pulseValueMs('harbor', now, motionScale, lantern.phase) : 1;
     const alpha = Math.max(0.2, Math.min(1, lantern.tier * pulse));
     const scale = normalizedZoom(zoom);
     const glassSize = Math.round(lanternScreenSize(scale));
     const glassHalf = Math.floor(glassSize / 2);
-    const haloRadius = lanternHaloScreenRadius(scale);
+    const haloRadius = Math.round(lanternHaloScreenRadius(scale));
 
     ctx.save();
-    ctx.translate(Math.round(world.x), Math.round(world.y) - 12);
     ctx.scale(1 / scale, 1 / scale);
+    ctx.translate(Math.round(world.x * scale), Math.round((world.y - 12) * scale));
 
-    const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, haloRadius);
-    halo.addColorStop(0, lantern.accent);
-    halo.addColorStop(1, 'rgba(255, 213, 106, 0)');
-    ctx.globalAlpha = alpha * 0.34;
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(0, 0, haloRadius, 0, Math.PI * 2);
-    ctx.fill();
+    // Nested solid pixel discs give the glass three flat halo courses.
+    if (lit) {
+        ctx.fillStyle = lantern.accent;
+        for (const [share, opacity] of [[1, 0.06], [0.8, 0.09], [0.6, 0.14]]) {
+            const r = Math.round(haloRadius * share);
+            ctx.globalAlpha = alpha * opacity;
+            for (let y = -r; y <= r; y++) {
+                const span = Math.floor(Math.sqrt(r * r - y * y));
+                ctx.fillRect(-span, y, span * 2 + 1, 1);
+            }
+        }
+    }
 
     ctx.globalAlpha = alpha;
     ctx.fillStyle = '#563820';
     ctx.fillRect(-glassHalf, -glassHalf - 5, glassSize, 2);
-    ctx.fillRect(-glassHalf, -glassHalf - 5, 2, 6);
-    ctx.fillRect(glassHalf - 1, -glassHalf - 5, 2, 6);
+    ctx.fillRect(-glassHalf, -glassHalf - 5, 3, 6);
+    ctx.fillRect(glassSize - glassHalf - 3, -glassHalf - 5, 3, 6);
     ctx.fillRect(-glassHalf, -glassHalf, glassSize, glassSize);
     ctx.globalAlpha = alpha * 0.9;
     ctx.fillStyle = lantern.accent;
     ctx.fillRect(-glassHalf + 2, -glassHalf + 2, glassSize - 4, glassSize - 4);
     ctx.globalAlpha = alpha;
-    ctx.fillStyle = LANTERN_COLOR;
+    ctx.fillStyle = lit ? LANTERN_COLOR : '#8c795e';
     ctx.fillRect(-glassHalf + 3, -glassHalf + 3, Math.max(2, glassSize - 7), Math.max(2, glassSize - 7));
     ctx.restore();
 }
@@ -180,6 +186,7 @@ export class BridgeLanterns {
                 this._drawNow,
                 Number(this.renderer?.motionScale) || 0,
                 zoom,
+                this._litAt(lantern.tileX, lantern.tileY),
             ),
         }));
         return true;
@@ -223,11 +230,17 @@ export class BridgeLanterns {
             : line;
     }
 
+    _litAt(tileX, tileY) {
+        const round = this.renderer?.lampRoundLit?.()
+            ?? lampRoundFor(this.renderer?._lastAtmosphere, { motionScale: this.renderer?.motionScale });
+        return round(tileX, tileY);
+    }
+
     getLightSources(lighting = null) {
-        const beaconIntensity = Math.max(0, Math.min(1, Number(lighting?.beaconIntensity) || 0));
-        if (beaconIntensity <= 0.05 || this.plan.length === 0) return [];
+        if (!this.plan.length) return [];
+        const core = sourceEnergyFor(lighting).core;
         // V5 — a lantern post is a fixture on its tile, its flame 10 px up.
-        return this.plan.map(lantern => ({
+        return this.plan.filter(lantern => this._litAt(lantern.tileX, lantern.tileY)).map(lantern => ({
             ...normalizeLightSource({
                 id: `bridge-lantern:${lantern.tileX},${lantern.tileY}`,
                 kind: 'point',
@@ -238,7 +251,7 @@ export class BridgeLanterns {
                 height: 10,
                 color: LANTERN_COLOR,
                 radius: 46,
-                intensity: 0.7 * lantern.tier,
+                intensity: 0.7 * lantern.tier * core,
                 priority: LANTERN_LIGHT_PRIORITY,
                 overlay: 'atmosphere.light.lantern-glow',
             }),
