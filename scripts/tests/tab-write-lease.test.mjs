@@ -70,3 +70,25 @@ test('a claim overwritten before confirmation is reported as lost', () => {
     });
     assert.equal(lease.acquire().acquired, false);
 });
+
+test('read-only ownership checks never acquire or renew a lease on a follower notification', () => {
+    let now = 100;
+    let raw = null;
+    const storage = { getItem: () => raw, setItem: (_, value) => { raw = value; } };
+    const options = { key: 'writer', ttlMs: 10, getStorage: () => storage, now: () => now, failOpen: true };
+    const leader = new TabWriteLease(options);
+    const follower = new TabWriteLease(options);
+    assert.equal(follower.holds(), false);
+    assert.equal(raw, null);
+    leader.acquire();
+    const initial = raw;
+    now++;
+    assert.equal(leader.holds(), true);
+    assert.equal(follower.holds(), false);
+    now = 110;
+    assert.equal(leader.holds(), false);
+    assert.equal(follower.holds(), false);
+    assert.equal(raw, initial);
+    assert.equal(follower.acquire().acquired, true);
+    assert.equal(new TabWriteLease({ ...options, getStorage: () => null }).holds(), false);
+});

@@ -9,6 +9,8 @@ import {
 
 // Token spend rate is measured over this rolling sample window.
 const TOKEN_RATE_WINDOW_MS = 2 * 60_000;
+const MIN_RATE_WINDOW_MS = 30_000;
+const DECAY_INTERVAL_MS = 15_000;
 // Mood updates are re-emitted only when the intensity moves at least this much.
 const INTENSITY_EMIT_STEP = 0.15;
 const STREAK_EVENT_TYPES = new Set(['commit', 'push']);
@@ -87,6 +89,7 @@ export class MoodService {
     constructor() {
         this._records = new Map(); // agent.id -> tracking record
         this._unsubscribers = [];
+        this._decayTimer = null;
     }
 
     start() {
@@ -97,10 +100,19 @@ export class MoodService {
         this._unsubscribers.push(eventBus.on(EVENTS.AGENT_REMOVED, (agent) => {
             if (agent?.id) this._records.delete(agent.id);
         }));
+        // Quiet agents receive no updates. Age their samples and time-based
+        // moods without counting their git events or recording another turn.
+        this._decayTimer = setInterval(() => {
+            const now = Date.now();
+            for (const record of this._records.values()) this._updateMood(record, now);
+        }, DECAY_INTERVAL_MS);
+        this._decayTimer.unref?.();
         return this;
     }
 
     stop() {
+        clearInterval(this._decayTimer);
+        this._decayTimer = null;
         for (const unsubscribe of this._unsubscribers) unsubscribe();
         this._unsubscribers = [];
         this._records.clear();
@@ -116,7 +128,7 @@ export class MoodService {
         let record = this._records.get(agent.id);
         if (!record) {
             record = {
-                tokenSamples: [{ at: now, total: tokenTotal(agent) }],
+                tokenSamples: [],
                 wasErrored: false,
                 lastErrorAt: 0,
                 countedStreakKeys: new Map(),
@@ -126,17 +138,8 @@ export class MoodService {
             this._records.set(agent.id, record);
         }
 
-        // Token spend rate over the rolling sample window.
-        const total = tokenTotal(agent);
-        record.tokenSamples.push({ at: now, total });
-        while (record.tokenSamples.length > 1 && record.tokenSamples[0].at < now - TOKEN_RATE_WINDOW_MS) {
-            record.tokenSamples.shift();
-        }
-        const oldest = record.tokenSamples[0];
-        const elapsedMinutes = (now - oldest.at) / 60_000;
-        const tokensPerMinute = elapsedMinutes > 0
-            ? Math.max(0, total - oldest.total) / elapsedMinutes
-            : 0;
+        record.agent = agent;
+        record.tokenSamples.push({ at: now, total: tokenTotal(agent) });
 
         // Error episodes: count the transition into ERRORED, not every poll.
         const isErrored = agent.status === AgentStatus.ERRORED;
@@ -159,25 +162,41 @@ export class MoodService {
         }
         pruneEventKeys(record.countedStreakKeys, streakCutoff);
         capTimestamps(record.pushTimestamps, AGENT_STREAK_KEY_LIMIT);
-        prune(record.pushTimestamps, streakCutoff);
+        this._updateMood(record, now);
+    }
 
+    _updateMood(record, now) {
+        const { agent, tokenSamples } = record;
+        prune(record.pushTimestamps, now - MOOD_TUNING.streakWindowMs);
+        while (tokenSamples.length > 1 && tokenSamples[0].at < now - TOKEN_RATE_WINDOW_MS) {
+            tokenSamples.shift();
+        }
+        const oldest = tokenSamples[0];
+        const latest = tokenSamples[tokenSamples.length - 1];
+        // Require a real observation interval. A timer alone cannot turn a
+        // short initial burst into evidence of sustained token spend.
+        const tokensPerMinute = latest.at - oldest.at >= MIN_RATE_WINDOW_MS
+            ? Math.max(0, latest.total - oldest.total) * 60_000 / (now - oldest.at)
+            : 0;
         const mood = deriveAgentMood({
-            isErrored,
+            isErrored: record.wasErrored,
             lastErrorAt: record.lastErrorAt,
             pushStreak: record.pushTimestamps.length,
             lastPushAt: record.pushTimestamps[record.pushTimestamps.length - 1] || 0,
             tokensPerMinute,
-            sessionTokens: total,
+            sessionTokens: latest.total,
             contextRatio: contextRatio(agent),
             isWaitingOnUser: agent.status === AgentStatus.WAITING_ON_USER,
             awaitingSince: agent.awaitingSince,
         }, now);
 
-        const previous = record.mood;
+        // Several small decay ticks can add up to a visible change.
+        const previous = record.lastEmitted ?? record.mood;
         record.mood = mood;
         agent.mood = mood;
         if (mood.type !== previous.type
             || Math.abs(mood.intensity - previous.intensity) >= INTENSITY_EMIT_STEP) {
+            record.lastEmitted = mood;
             eventBus.emit(EVENTS.MOOD_CHANGED, { agent, mood, previous });
         }
     }

@@ -19,7 +19,7 @@
  */
 
 const { classifyPendingTool } = require('../adapters/turnState');
-const { HOOK_WAIT_RETENTION_MS } = require('../adapters/hooks');
+const { HOOK_WAIT_RETENTION_MS, latestSessionHook, mergeOverlay, withoutLauncherWait } = require('../adapters/hooks');
 const { isSyntheticPushSessionId } = require('../adapters/hobotnicaPush');
 const { TurnState } = require('../src/domain/services/StatusResolver.js');
 
@@ -34,6 +34,13 @@ function isLead(session) {
 
 function isFinishedLead(session) {
   return session.turnState === TurnState.AWAITING_INPUT && isLead(session) && !session.settledAt;
+}
+
+function retentionPriority(session) {
+  if (session.waitReason || session.openQuestion) return 3;
+  if (session.turnState === TurnState.TOOL_PENDING) return 2;
+  if (session.turnState === TurnState.WORKING) return 1;
+  return 0;
 }
 
 class SessionResidency {
@@ -85,28 +92,47 @@ class SessionResidency {
       }
     }
 
+    // Apply handoffs after admission so input ordering cannot revive the old id.
+    for (const session of live) {
+      if (session?.supersedes && session.supersedes !== session.sessionId) this._residents.delete(session.supersedes);
+    }
+
     // Expire and cap before emitting, so an over-cap resident is never served
     // one last time on its way out.
-    for (const [id, record] of [...this._residents]) {
+    const retained = [];
+    for (const [id, record] of this._residents) {
       if (liveIds.has(id)) continue;
+      // Commit hook resolutions to the backup. Otherwise the old wait would
+      // return when the shorter PostToolUse or Stop merge window closes.
+      const hook = record.session.provider && latestSessionHook(record.session, now);
+      if (hook) {
+        const merged = mergeOverlay(record.session, hook, now);
+        if (merged !== record.session && (record.session.signalSource !== 'hook'
+          || record.session.signalObservedAt !== merged.signalObservedAt)) {
+          record.lastLiveAt = Math.max(record.lastLiveAt, hook.lastHookAt);
+        }
+        record.session = merged;
+      }
+      if (record.session.sessionEndedAt) {
+        this._residents.delete(id);
+        live.push(record.session);
+        continue;
+      }
       const hookExpired = record.session.signalSource === 'hook' && record.session.waitReason
         && record.session.signalObservedAt != null && now - record.session.signalObservedAt >= HOOK_WAIT_RETENTION_MS;
       record.session = this._withThreadState(record.session);
-      if (hookExpired || this.registrySettled(record.session)
-        || now - record.lastLiveAt > this._retentionMs(record.session)) {
+      const retention = this._retentionMs(record.session);
+      if (hookExpired || !retention || this.registrySettled(record.session)
+        || now - record.lastLiveAt > retention) {
         this._residents.delete(id);
         this._stats.expired++;
+        continue;
       }
-    }
-    this._enforceCap(liveIds);
-
-    const out = live;
-    for (const [id, record] of this._residents) {
-      if (liveIds.has(id)) continue; // still live; the resident copy is only a backup
       record.absent = true;
-      out.push(this._presentResident(record, now));
+      retained.push(this._presentResident(record, now));
     }
-    return out;
+    this._enforceCap(retained);
+    return live.concat(retained.filter(session => this._residents.has(session.sessionId)));
   }
 
   // Hobotnica and T3 Code know what a transcript cannot: whether the operator
@@ -124,7 +150,8 @@ class SessionResidency {
   _retentionMs(session) {
     if (session.turnState === TurnState.TOOL_PENDING || session.openQuestion) return this.ttlMs;
     if (isFinishedLead(session)) return this.threadState(session) ? OPEN_THREAD_TTL_MS : this.ttlMs;
-    if (session.turnState === TurnState.WORKING && session.turnStartedAt && isLead(session)) return OPEN_TURN_TTL_MS;
+    if (session.turnState === TurnState.WORKING && isLead(session)
+      && (session.turnStartedAt || (session.signalSource === 'hook' && session.signalObservedAt))) return OPEN_TURN_TTL_MS;
     return 0;
   }
 
@@ -144,25 +171,24 @@ class SessionResidency {
     if (session.turnState === TurnState.TOOL_PENDING && !session.waitReason) {
       const { blocked, reason } = classifyPendingTool({
         tool: session.pendingTool,
-        permissionMode: session.permissionMode,
-        pendingForMs: session.pendingSince ? Math.max(0, now - session.pendingSince) : 0,
+        provider: session.provider,
       });
       if (blocked) {
         session.waitReason = reason;
         session.awaitingSince = session.pendingSince;
       }
     }
-    return session;
+    return withoutLauncherWait(session);
   }
 
-  _enforceCap(liveIds) {
-    const evictable = [...this._residents.entries()].filter(([id]) => !liveIds.has(id));
-    let overflow = evictable.length - this.maxResidents;
+  _enforceCap(retained) {
+    let overflow = retained.length - this.maxResidents;
     if (overflow <= 0) return;
-    evictable.sort((a, b) => a[1].lastLiveAt - b[1].lastLiveAt);
-    for (const [id] of evictable) {
+    const evictable = retained.slice().sort((a, b) => retentionPriority(a) - retentionPriority(b)
+      || this._residents.get(a.sessionId).lastLiveAt - this._residents.get(b.sessionId).lastLiveAt);
+    for (const session of evictable) {
       if (overflow-- <= 0) break;
-      this._residents.delete(id);
+      this._residents.delete(session.sessionId);
       this._stats.capEvictions++;
     }
   }

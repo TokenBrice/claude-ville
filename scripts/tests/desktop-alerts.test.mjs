@@ -136,3 +136,66 @@ test('a wait with no known anchor is never deduped across a reload', () => {
     harness({ session, agents: [{ ...unknown }] }).service.refresh();
     assert.equal(FakeNotification.instances.length, 2);
 });
+
+test('consecutive prompts on one agent each alert once without persisting prompt text', () => {
+    FakeNotification.instances = [];
+    const agent = { ...waiting('ada', 5000), waitReason: 'approval', pendingTool: 'Bash', promptDetail: 'private command' };
+    const { service, session } = harness({ agents: [agent] });
+    try {
+        for (const update of [{}, { promptDetail: 'private retry' }, { pendingTool: 'Edit' },
+            { waitReason: 'question' }, { awaitingSince: 6000 }]) {
+            Object.assign(agent, update);
+            service.refresh();
+            service.refresh();
+        }
+        assert.equal(FakeNotification.instances.length, 5);
+        assert.doesNotMatch(session.getItem(DESKTOP_ANNOUNCED_KEY), /private/);
+    } finally {
+        service.destroy();
+    }
+});
+
+test('focus rotation visits the oldest remaining wait after each answer', () => {
+    const { service, world } = harness({ agents: ['a', 'b', 'c', 'd'].map((id, i) => waiting(id, 100 + i)) });
+    try {
+        assert.equal(service.focusNext().id, 'a');
+        world.agents.delete('a');
+        assert.equal(service.focusNext().id, 'b');
+        assert.equal(service.focusNext().id, 'c');
+        world.agents.delete('c');
+        assert.equal(service.focusNext().id, 'd');
+        assert.equal(service.focusNext().id, 'b');
+    } finally {
+        service.destroy();
+    }
+});
+
+test('one non-blocking question stays quiet through tool changes and reloads', () => {
+    FakeNotification.instances = [];
+    const agent = { ...waiting('codex', 5000), waitReason: 'question', statusInputs: { openQuestion: true } };
+    const { service, session } = harness({ agents: [agent] });
+    const alerts = [];
+    service.toast = { show: message => alerts.push(message) };
+    try {
+        service.refresh();
+        for (const [i, tool] of ['Bash', 'Read', 'Edit'].entries()) {
+            Object.assign(agent, { waitReason: null, pendingTool: tool, lastTool: tool,
+                lastToolInput: String(i), pendingSince: 6000 + i, lastSessionActivity: 7000 + i });
+            service.refresh();
+        }
+        assert.equal(alerts.length, 1);
+        assert.equal(FakeNotification.instances.length, 1);
+    } finally {
+        service.destroy();
+    }
+    const reload = harness({ session, agents: [agent] });
+    try {
+        reload.service.refresh();
+        assert.equal(FakeNotification.instances.length, 1);
+        agent.awaitingSince = 8000;
+        reload.service.refresh();
+        assert.equal(FakeNotification.instances.length, 2);
+    } finally {
+        reload.service.destroy();
+    }
+});

@@ -141,7 +141,7 @@ test('telemetry v1 enriches disk-backed and push-only agents while preserving ol
   store.ingest(makeSnapshot([
     makeAgent({ key: 'legacy', nativeSessionId: 'legacy-claude', updatedAtMs: now - 1_000 }),
     makeAgent({ ...enriched, key: 'claude', nativeSessionId: 'enriched-claude' }),
-    makeAgent({ ...enriched, key: 'disk-zai', provider: 'zai', nativeSessionId: 'disk' }),
+    makeAgent({ ...enriched, key: 'disk-zai', owningThreadId: 'disk-thread', provider: 'zai', nativeSessionId: 'disk' }),
     makeAgent({ ...enriched, key: 'push-zai', provider: 'zai' }),
   ]));
   const sessions = store.fold(disk, now, { normalizeSession });
@@ -2350,4 +2350,175 @@ test('128-seat DeepSeek wave preserves supersedes tombstones across delta and sn
   const snapSuccessor = afterSnapshot.find(s => s.sessionId === 'deepseek-hbt-th-big-seat-1-v2');
   assert.ok(snapSuccessor);
   assert.equal(snapSuccessor.supersedes, 'deepseek-hbt-th-big-seat-1', 'snapshot replacement preserves tombstone in 128-seat wave');
+});
+
+test('stale push activity can enrich a newer approval or transcript question without dismissing it', () => {
+  const now = 1_750_000_000_000;
+  for (const source of ['hook', 'transcript']) {
+    const store = new HobotnicaPushStore({ now: () => now });
+    const wait = normalizeSession({
+      sessionId: 'lead', provider: 'claude', turnState: 'tool_pending', signalSource: source,
+      waitReason: source === 'hook' ? 'approval' : 'question', pendingTool: 'Bash',
+      pendingSince: now - 100, awaitingSince: now - 100, lastActivity: now - 100, promptDetail: 'npm test',
+    });
+    const frame = makeAgent({ nativeSessionId: 'lead', lastTurnActivityAtMs: now - 500, teamName: 'Crew' });
+    store.ingest(makeSnapshot([frame]));
+    const [held] = store.fold([wait], now, { normalizeSession });
+    for (const field of ['signalSource', 'waitReason', 'pendingTool', 'awaitingSince', 'promptDetail', 'lastActivity']) {
+      assert.equal(held[field], wait[field], field);
+    }
+    assert.equal(held.teamName, 'Crew');
+    store.ingest(makeSnapshot([{ ...frame, lastTurnActivityAtMs: now }], { seq: 2 }));
+    const [resolved] = store.fold([held], now, { normalizeSession });
+    assert.equal(resolved.turnState, 'working');
+    assert.equal(resolved.waitReason, null);
+    assert.equal(Object.hasOwn(resolved, 'promptDetail'), false);
+  }
+});
+
+test('repeated folds, duplicate instances and a disk handoff keep one canonical villager and detail', () => {
+  const now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const root = makeAgent({ provider: 'zai', nativeSessionId: 'disk', title: 'New', recentMessages: [{ role: 'assistant', content: 'New' }] });
+  store.ingest(makeSnapshot([root], { instanceId: 'new' }));
+  store.ingest(makeSnapshot([{ ...root, title: 'Old', updatedAtMs: now - 500, nativeSessionId: null }], { instanceId: 'old' }));
+  const fold = rows => store.fold(rows, now, { normalizeSession });
+  const first = fold([]);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].agentName, 'New');
+  assert.equal(store.getDetail('zai', first[0].sessionId).messages[0].content, 'New');
+  assert.deepEqual(fold(first), first);
+  const disk = normalizeSession({ provider: 'zai', sessionId: 'zai-disk' });
+  const transitioned = fold([...first, disk]);
+  assert.deepEqual(transitioned.map(s => s.sessionId), ['zai-disk']);
+  assert.equal(store.resolveCanonicalId({ threadId: 'th-1' }), 'zai-disk');
+  assert.equal(transitioned[0].hobotnica.pushOnly, false);
+  assert.equal(store.getDetail('zai', 'zai-disk'), null);
+});
+
+test('completed synthetic leads stay your move while the instance remains present', () => {
+  const now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const { isYourMove } = require('../../claudeville/src/domain/services/SignalLedger.js');
+  store.ingest(makeSnapshot(['zai', 'deepseek'].map(provider => makeAgent({
+    provider, key: provider, phase: 'completed', completedAtMs: now - 190_000, updatedAtMs: now - 190_000,
+  }))));
+  const rows = store.fold([], now, { normalizeSession });
+  assert.equal(rows.length, 2);
+  for (const row of rows) assert.ok(isYourMove({ ...row, status: resolveAgentStatus(row) }));
+  assert.deepEqual(store.fold(rows, now + PUSH_DROP_TTL_MS, { normalizeSession }), []);
+});
+
+test('a fresh read never borrows an older write operation from push or disk', () => {
+  const now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const disk = normalizeSession({ sessionId: 'lead', provider: 'claude', workingSet: [
+    { path: 'a.js', op: 'write', at: now - 5000, source: 'transcript' },
+    { path: 'b.js', op: 'read', at: now, source: 'transcript' },
+  ] });
+  store.ingest(makeSnapshot([makeAgent({ nativeSessionId: 'lead', workingSet: [
+    { path: 'a.js', op: 'read', at: now - 10 },
+    { path: 'b.js', op: 'write', at: now - 5000 },
+    { path: 'c.js', op: 'read', at: now - 20 },
+    { path: 'c.js', op: 'write', at: now - 5000 },
+  ] })]));
+  assert.deepEqual(store.fold([disk], now)[0].workingSet, [
+    { path: 'b.js', op: 'read', at: now, source: 'transcript' },
+    { path: 'a.js', op: 'read', at: now - 10, source: 'push' },
+    { path: 'c.js', op: 'read', at: now - 20, source: 'push' },
+  ]);
+});
+
+function foldLead(now, session, frame) {
+  const store = new HobotnicaPushStore({ now: () => now });
+  const disk = normalizeSession({ provider: 'claude', sessionId: 'lead', ...session });
+  store.ingest(makeSnapshot([makeAgent({ nativeSessionId: 'lead', ...frame })]));
+  return store.fold([disk], now, { normalizeSession })[0];
+}
+
+test('explicit operator and parent routing supersedes a more recent hook', () => {
+  const now = 1_750_000_000_000;
+  const hook = { signalSource: 'hook', turnState: 'tool_pending', waitReason: 'approval',
+    pendingTool: 'Bash', promptDetail: 'old command', awaitingSince: now, pendingSince: now };
+  const parent = foldLead(now, hook, { waitAudience: 'parent', phase: 'unknown', turnState: 'unknown' });
+  assert.equal(parent.waitReason, null);
+  assert.equal(parent.turnState, 'working');
+  for (const audience of ['operator', 'parent']) {
+    const result = foldLead(now, hook, { phase: 'awaiting_approval', pendingActions: [
+      { audience, kind: 'question', summary: 'New question?', awaitingSinceMs: now - 500 },
+    ] });
+    assert.equal(result.signalSource, 'push');
+    assert.equal(result.waitAudience, audience);
+    assert.equal(result.waitReason, audience === 'operator' ? 'question' : null);
+    assert.equal(result.promptDetail, audience === 'operator' ? 'New question?' : undefined);
+    assert.equal(resolveAgentStatus(result, { now }) === AgentStatus.WAITING_ON_USER, audience === 'operator');
+  }
+});
+
+test('heartbeat and previous-turn completion timestamps cannot resolve protected waits', () => {
+  const now = 1_750_000_000_000;
+  const wait = { signalSource: 'hook', turnState: 'tool_pending', waitReason: 'approval', pendingSince: now - 100 };
+  for (const frame of [
+    { phase: 'thinking', completedAtMs: now },
+    { phase: 'tool_running', completedAtMs: now },
+    { phase: 'completed' }, { phase: 'failed' }, { phase: 'stopped' },
+  ]) {
+    const result = foldLead(now, wait, frame);
+    assert.equal(result.waitReason, 'approval', frame.phase);
+    assert.equal(result.signalSource, 'hook');
+  }
+  const resolved = foldLead(now, wait, { phase: 'completed', completedAtMs: now });
+  assert.equal(resolved.turnState, 'awaiting_input');
+  assert.equal(resolved.waitReason, null);
+  const question = { ...wait, signalSource: 'transcript', openQuestion: { since: now - 200 } };
+  const active = foldLead(now, question, { phase: 'tool_running', lastTurnActivityAtMs: now });
+  assert.equal(active.awaitingSince, question.openQuestion.since);
+  assert.equal(active.waitReason, null);
+  assert.equal(foldLead(now, question, { waitAudience: 'operator' }).signalSource, 'transcript');
+});
+
+test('push completion preserves disk errors including HTTP 429 until work resumes or a new turn starts', () => {
+  const now = 1_750_000_000_000;
+  const apiError = { kind: 'http', status: 429, at: now - 500 };
+  const disk = { turnState: 'awaiting_input', apiError, awaitingSince: apiError.at };
+  for (const phase of ['completed', 'failed', 'idle']) {
+    const result = foldLead(now, disk, { phase, completedAtMs: now });
+    assert.deepEqual(result.apiError, apiError);
+    assert.equal(resolveAgentStatus(result, { now }), AgentStatus.RATE_LIMITED);
+  }
+  assert.deepEqual(foldLead(now, disk, { phase: 'tool_running', lastTurnActivityAtMs: now }).apiError, apiError);
+  assert.equal(foldLead(now, disk, { phase: 'working', lastTurnActivityAtMs: now }).apiError, null);
+  assert.equal(foldLead(now, disk, { phase: 'completed', startedAtMs: now - 100, completedAtMs: now }).apiError, null);
+});
+
+test('a single freshest frame wins across instances and aliases of a native disk row', () => {
+  const now = 1_750_000_000_000;
+  const disk = normalizeSession({ provider: 'claude', sessionId: 'lead', agentId: 'alias' });
+  const current = makeAgent({ nativeSessionId: 'lead', owningThreadId: 'new', teamName: 'New', phase: 'working' });
+  const old = makeAgent({ nativeSessionId: 'alias', owningThreadId: 'old', teamName: 'Old',
+    phase: 'failed', updatedAtMs: now - 100, completedAtMs: now - 100 });
+  for (const order of [[current, old], [old, current]]) {
+    const store = new HobotnicaPushStore({ now: () => now });
+    for (const frame of order) store.ingest(makeSnapshot([frame], { instanceId: frame.owningThreadId }));
+    const rows = store.fold([disk], now, { normalizeSession });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].teamName, 'New');
+    assert.equal(rows[0].turnState, 'working');
+    assert.equal(rows[0].apiError, null);
+    assert.equal(store.resolveCanonicalEntry({ threadId: 'old' }).entry.instanceId, 'new');
+  }
+});
+
+test('competing native matches of one synthetic thread use its freshest disk identity', () => {
+  const now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const rows = ['new', 'old'].map(id => normalizeSession({ provider: 'zai', sessionId: 'zai-' + id }));
+  for (const id of ['new', 'old']) {
+    const frame = makeAgent({ provider: 'zai', nativeSessionId: id, updatedAtMs: id === 'new' ? now : now - 500 });
+    store.ingest(makeSnapshot([frame], { instanceId: id }));
+  }
+  const folded = store.fold(rows, now, { normalizeSession });
+  assert.equal(folded.length, 2);
+  assert.equal(folded.find(row => row.signalSource === 'push').sessionId, 'zai-new');
+  assert.equal(store.resolveCanonicalId({ threadId: 'th-1' }), 'zai-new');
 });

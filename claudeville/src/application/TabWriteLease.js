@@ -29,6 +29,17 @@ export class TabWriteLease {
         this.token = createLeaseToken();
     }
 
+    // BroadcastChannel invalidations must never claim or renew a lease.
+    // An expired owner also needs to refresh its cache before writing again.
+    holds() {
+        try {
+            const current = parseRecord(this.getStorage()?.getItem(this.key));
+            return current?.token === this.token && current.expiresAt > this.now();
+        } catch {
+            return false;
+        }
+    }
+
     acquire() {
         const now = this.now();
         const record = { token: this.token, expiresAt: now + this.ttlMs };

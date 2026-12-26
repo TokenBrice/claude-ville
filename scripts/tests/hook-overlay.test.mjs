@@ -239,3 +239,92 @@ test('sessions without hooks add transcript provenance but no prompt payload', (
   assert.equal(normalized.signalSource, 'transcript');
   assert.equal(JSON.parse(JSON.stringify(normalized)).promptDetail, undefined);
 });
+
+test('only the matching approval can inherit tool detail, never the next invocation', () => {
+  const { overlay, now } = fixture();
+  const lead = { provider: 'claude', sessionId: 'lead' };
+  overlay.ingest({ ...lead, kind: 'PreToolUse', tool: 'Edit', input: { path: 'one.js' } });
+  assert.equal(overlay.ingest({ ...lead, kind: 'PermissionRequest', tool: 'Edit' }).promptDetail, 'one.js');
+  const other = overlay.ingest({ ...lead, kind: 'PermissionRequest', tool: 'Bash' });
+  assert.equal(other.promptDetail, null);
+  assert.equal(mergeOverlay({ ...lead, lastTool: 'Edit', lastToolInput: 'one.js' }, other, now()).lastToolInput, null);
+  overlay.ingest({ ...lead, kind: 'PreToolUse', tool: 'Bash', input: { command: 'npm test' } });
+  assert.equal(overlay.ingest({ ...lead, kind: 'PreToolUse', tool: 'Bash' }).promptDetail, null);
+});
+
+test('Claude child tool events leave the lead approval and expiry untouched', () => {
+  const { overlay, advance } = fixture();
+  const lead = { provider: 'claude', sessionId: 'lead' };
+  const approval = overlay.ingest({ ...lead, kind: 'PermissionRequest', tool: 'Edit', input: { path: 'main.js' } });
+  for (const child of [{ fromSubagent: true }, { agent_id: 'child' }]) {
+    for (const kind of ['SubagentStart', 'PreToolUse', 'PostToolUse', 'Stop']) {
+      advance(20);
+      overlay.ingest({ ...lead, ...child, kind, tool: 'Read' });
+      assert.deepEqual(overlay.overlayFor('lead'), approval);
+    }
+  }
+});
+
+test('permission request and notification share an approval anchor until another invocation', () => {
+  const { overlay, advance } = fixture();
+  const lead = { provider: 'claude', sessionId: 'lead' };
+  const request = { ...lead, kind: 'PermissionRequest', tool: 'Bash', input: { command: 'npm test' } };
+  const first = overlay.ingest(request);
+  advance(1000);
+  const repeat = overlay.ingest({ ...lead, kind: 'Notification' });
+  assert.equal(repeat.pendingSince, first.pendingSince);
+  assert.equal(repeat.awaitingSince, first.awaitingSince);
+  assert.equal(repeat.promptDetail, first.promptDetail);
+  assert.ok(repeat.eventAt > first.eventAt);
+  advance(1000);
+  overlay.ingest({ ...lead, kind: 'PreToolUse', tool: 'Bash' });
+  assert.ok(overlay.ingest(request).awaitingSince > first.awaitingSince);
+});
+
+test('only the approving child can resolve its wait without completing the lead', () => {
+  for (const kind of ['PostToolUse', 'Stop', 'SubagentStop']) {
+    const { overlay, advance } = fixture();
+    const lead = { provider: 'claude', sessionId: 'lead' };
+    const child = { ...lead, agent_id: 'worker' };
+    const request = overlay.ingest({ ...child, kind: 'PermissionRequest', tool: 'Bash', input: 'npm test' });
+    advance(50);
+    const approval = overlay.ingest({ ...lead, kind: 'Notification' });
+    assert.equal(approval.fromSubagent, true);
+    assert.equal(approval.awaitingSince, request.awaitingSince);
+    for (const event of [
+      { ...child, kind, agent_id: 'sibling' },
+      { ...child, kind: 'PostToolUse', tool: 'Read' },
+      { ...child, kind: 'PostToolUse', tool: 'Bash', input: 'other' },
+      { ...lead, kind: 'PostToolUse', tool: 'Bash' },
+    ]) {
+      advance(50);
+      assert.deepEqual(overlay.ingest(event), approval);
+    }
+    const done = overlay.ingest({ ...child, kind, tool: kind === 'PostToolUse' ? 'Bash' : null });
+    assert.equal(done.waitReason, null);
+    assert.equal(done.turnState, 'working');
+    assert.equal(done.awaitingSince, null);
+    assert.equal(done.promptDetail, null);
+  }
+});
+
+test('marker-only child approval is cleared by its matching child tool event', () => {
+  const { overlay } = fixture();
+  const child = { provider: 'claude', sessionId: 'lead', fromSubagent: true, tool: 'Edit' };
+  overlay.ingest({ ...child, kind: 'PermissionRequest' });
+  assert.equal(overlay.ingest({ ...child, kind: 'PostToolUse' }).waitReason, null);
+});
+
+test('repeated tool name alone cannot attach a previous command to an inputless call', () => {
+  const { overlay, now, advance } = fixture();
+  const lead = { provider: 'codex', sessionId: 'lead', tool: 'Bash' };
+  const session = { ...lead, turnState: 'tool_pending', lastTool: 'Bash', pendingTool: 'Bash',
+    lastToolInput: 'old command', pendingSince: now(), openQuestion: { since: now() - 1000 } };
+  const first = overlay.ingest({ ...lead, kind: 'PreToolUse' });
+  assert.equal(mergeOverlay(session, first, now()).lastToolInput, 'old command');
+  advance(500);
+  const next = overlay.ingest({ ...lead, kind: 'PreToolUse' });
+  const merged = mergeOverlay(session, next, now());
+  assert.equal(merged.lastToolInput, null);
+  assert.equal(merged.awaitingSince, session.openQuestion.since);
+});

@@ -1,6 +1,7 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { EVENTS } from '../domain/events/eventNames.js';
 import { actionableAgents, attentionQueue, isYourMove, waitAnchor } from '../domain/services/SignalLedger.js';
+import { fnv1aHash } from '../domain/utils/ColorMath.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { getActiveChronicleLog } from './ChronicleLog.js';
 
@@ -33,9 +34,9 @@ const DESKTOP_NOTIFICATION_MATCH_GRACE_MS = 5_000;
 
 // UI-7 — desktop alerts coalesce the way Toast does: more than
 // DESKTOP_BURST_MAX new waits inside DESKTOP_BURST_MS, or two in one pass (a
-// boot, a reconnect), become one summary under its own tag. Every announced wait is kept as
-// `agentId|kind|waitAnchor` in sessionStorage, so a reload (the GPU-crash
-// auto-reload included) never re-alerts a wait it already announced.
+// boot, a reconnect), become one summary under its own tag. Keep the agent,
+// kind, timestamp and a prompt fingerprint in sessionStorage so a reload
+// never re-alerts a wait it already announced.
 const DESKTOP_BURST_MS = 1000;
 const DESKTOP_BURST_MAX = 2;
 export const DESKTOP_SUMMARY_TAG = 'claudeville-attention-summary';
@@ -87,13 +88,33 @@ function attentionNotificationKey(value) {
     return `${agentId}\u0000${kind}`;
 }
 
+// A non-blocking question survives unrelated tools. AgentManager projects
+// its presence into statusInputs and its timestamp into awaitingSince.
+function hasOpenQuestion(agent) {
+    return (!agent.waitReason || agent.waitReason === 'question')
+        && (agent.openQuestion || agent.statusInputs?.openQuestion);
+}
+
+function announcementAnchor(agent) {
+    if (hasOpenQuestion(agent)) return agent.openQuestion?.since || agent.awaitingSince || null;
+    return agent.awaitingSince || agent.pendingSince || waitAnchor(agent);
+}
+
+function waitIdentity(agent) {
+    if (hasOpenQuestion(agent)) return JSON.stringify(['openQuestion', announcementAnchor(agent)]);
+    return JSON.stringify([agent.waitReason, agent.pendingTool || agent.lastTool,
+        agent.promptDetail || agent.lastToolInput || '', announcementAnchor(agent)]);
+}
+
 // One wait, as a reload sees it again. An unknown anchor is never deduped:
 // it cannot tell a standing wait from a new one.
 function desktopAnnouncementKey(agent) {
     const kind = attentionEventKind(agent);
-    const anchor = waitAnchor(agent);
+    const anchor = announcementAnchor(agent);
     if (!agent?.id || !kind || !(anchor > 0)) return null;
-    return `${agent.id}|${kind}|${anchor}`;
+    const key = `${agent.id}|${kind}|${anchor}`;
+    // Keep command and question text out of sessionStorage.
+    return kind === 'waiting' ? `${key}|${fnv1aHash(waitIdentity(agent))}` : key;
 }
 
 function nowFrom(clock) {
@@ -219,9 +240,9 @@ export class AttentionService {
         this.desktopAlerts = this._readDesktopAlertsPref();
 
         this._known = new Set();       // agent ids currently needing a person
-        this._waiting = new Set();     // of those, the ids waiting on an answer
+        this._waiting = new Map();     // agent id -> unanswered prompt identity
         this._notifications = new Map(); // agent id -> owned desktop notification
-        this._cursor = 0;              // rotation position for focusNext()
+        this._visited = new Set();     // ids visited in the current focusNext rotation
         this._faviconEl = null;
         this._destroyed = false;
         this._desktopAlertRequest = 0;
@@ -301,6 +322,7 @@ export class AttentionService {
         this.chronicleLog = null;
         this._known.clear();
         this._waiting.clear();
+        this._visited.clear();
         this._setTitle(0);
         this._setFavicon(false);
     }
@@ -316,20 +338,25 @@ export class AttentionService {
         const ids = new Set(agents.map(agent => agent.id));
         const summary = attentionSummary(agents);
 
-        const fresh = agents.filter(agent => !this._known.has(agent.id));
+        const waiting = new Map(agents
+            .filter(agent => attentionEventKind(agent) === 'waiting')
+            .map(agent => [agent.id, waitIdentity(agent)]));
+        const fresh = agents.filter(agent => !this._known.has(agent.id)
+            || (waiting.has(agent.id) && this._waiting.has(agent.id)
+                && waiting.get(agent.id) !== this._waiting.get(agent.id)));
         // An agent already flagged (error, rate limit) that now asks for an
         // answer raises again. No extra desktop alert: its wait is recorded as
         // announced, so a reload stays quiet too.
-        const waiting = new Set(agents
-            .filter(agent => attentionEventKind(agent) === 'waiting')
-            .map(agent => agent.id));
         const escalated = agents.filter(agent => (
             waiting.has(agent.id) && this._known.has(agent.id) && !this._waiting.has(agent.id)
         ));
         // The waits this pass could announce: two or more go straight to the
         // summary instead of showing a single alert and closing it.
         this._raiseBatch = fresh.filter(agent => !this._announcedBefore(agent)).length;
-        for (const agent of fresh) this._raise(agent, summary);
+        for (const agent of fresh) {
+            this._visited.delete(agent.id);
+            this._raise(agent, summary);
+        }
         this._raiseBatch = 0;
         for (const agent of escalated) {
             this._raise(agent, summary, { desktop: false });
@@ -385,9 +412,19 @@ export class AttentionService {
      */
     focusNext() {
         const agents = attentionQueue(this.world);
-        if (!agents.length) return null;
-        const agent = agents[this._cursor % agents.length];
-        this._cursor = (this._cursor + 1) % agents.length;
+        // Indexes shift as villagers are answered. Visit the oldest remaining
+        // member of this rotation even if the previous one just disappeared.
+        const ids = new Set(agents.map(candidate => candidate.id));
+        for (const id of this._visited) {
+            if (!ids.has(id)) this._visited.delete(id);
+        }
+        let agent = agents.find(candidate => !this._visited.has(candidate.id));
+        if (!agent) {
+            this._visited.clear();
+            if (!agents.length) return null;
+            agent = agents[0];
+        }
+        this._visited.add(agent.id);
         this._selectAgent(agent);
         return agent;
     }

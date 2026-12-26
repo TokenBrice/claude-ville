@@ -818,3 +818,32 @@ test('an old awaitingSince timestamp is ignored after the session stops waiting'
 
     assert.equal(agent.mood.type, Mood.NEUTRAL);
 });
+
+test('mood waits for sustained token telemetry and calms without another agent update', t => {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_800_000_000_000 });
+    const service = new MoodService().start();
+    t.after(() => service.stop());
+    const villager = telemetryAgent({ tokens: { input: 0 } });
+    service._handleAgentSeen(villager);
+    t.mock.timers.tick(500);
+    villager.tokens.input = 2000;
+    service._handleAgentSeen(villager);
+    assert.equal(villager.mood.type, Mood.NEUTRAL);
+    t.mock.timers.tick(30_000);
+    villager.tokens.input = 25_000;
+    service._handleAgentSeen(villager);
+    assert.equal(villager.mood.type, Mood.TIRED);
+    t.mock.timers.tick(135_000);
+    assert.equal(villager.mood.type, Mood.NEUTRAL);
+    villager.status = AgentStatus.ERRORED;
+    service._handleAgentSeen(villager);
+    villager.status = AgentStatus.WORKING;
+    service._handleAgentSeen(villager);
+    assert.equal(villager.mood.type, Mood.DISTRESSED);
+    const updates = [];
+    t.after(eventBus.on('mood:changed', ({ mood }) => updates.push(mood)));
+    for (let i = 0; i < 3; i++) t.mock.timers.tick(15_000);
+    assert.ok(updates.some(mood => mood.type === Mood.DISTRESSED && mood.intensity < 1));
+    t.mock.timers.tick(MOOD_TUNING.errorDecayMs);
+    assert.equal(villager.mood.type, Mood.NEUTRAL);
+});

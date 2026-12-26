@@ -4,6 +4,7 @@
 // never write to disk. The registry owns one bounded, short-lived record per
 // session and exposes normalized turn-state fields and explicit session ends.
 
+const { hash } = require('node:crypto');
 const { PROMPT_DETAIL_MAX_LENGTH, redactSecrets, truncatePromptDetail } = require('./lib/hookRedaction');
 
 const MAX_HOOK_SESSIONS = 256;
@@ -93,6 +94,35 @@ function promptDetailFrom(input) {
   return truncatePromptDetail(promptCandidate(input));
 }
 
+// A question or plan review from a session nobody talks to directly is
+// addressed to whoever launched it: a subagent asks its parent, and a headless
+// run (`codex exec`) has no person attached. Neither waits on you, so the
+// session reads as the work it still is. An approval stays: the host CLI shows
+// a permission prompt to a person, whichever agent raised it.
+function withoutLauncherWait(session) {
+  if (session?.waitAudience === 'operator') return session;
+  if (session?.waitAudience !== 'parent' && !session?.headless
+    && !session?.parentSessionId && session?.agentType !== 'sub-agent') return session;
+  if (session.waitReason !== 'question' && session.waitReason !== 'plan_review') return session;
+  return { ...session, waitReason: null, openQuestion: null, awaitingSince: null };
+}
+
+function sessionAliases(session) {
+  const prefix = `${session.provider}-`;
+  return [session.sessionId, session.sourceSessionId, session.agentId,
+    session.sessionId.startsWith(prefix) ? session.sessionId.slice(prefix.length) : session.sessionId].filter(Boolean);
+}
+
+function latestSessionHook(session, now) {
+  if (!hookOverlay.size) return null;
+  let latest = null;
+  for (const id of new Set(sessionAliases(session))) {
+    const overlay = hookOverlay.overlayFor(id, now, session.provider);
+    if (overlay && (!latest || overlay.eventAt > latest.eventAt)) latest = overlay;
+  }
+  return latest;
+}
+
 function stateTimestamp(session = {}) {
   return Math.max(
     Number(session.pendingSince) || 0,
@@ -131,14 +161,19 @@ function shouldMergeOverlay(session, overlay, now = Date.now()) {
 function mergeOverlay(session, overlay, now = Date.now()) {
   if (!shouldMergeOverlay(session, overlay, now)) return session;
   const promptDetail = overlay.promptDetail || null;
+  const samePendingCall = overlay.pendingTool && overlay.pendingTool === session.pendingTool
+    && overlay.pendingTool === session.lastTool && overlay.pendingSince != null
+    && overlay.pendingSince === session.pendingSince;
   return {
     ...session,
     turnState: overlay.turnState,
     sessionEndedAt: overlay.sessionEndedAt || null,
     pendingTool: overlay.pendingTool,
     pendingSince: overlay.pendingSince,
-    awaitingSince: overlay.awaitingSince,
+    awaitingSince: overlay.awaitingSince ?? session.openQuestion?.since ?? null,
     waitReason: overlay.waitReason,
+    // Non-blocking questions can coexist with unrelated tool calls.
+    ...(overlay.turnState === 'awaiting_input' ? { openQuestion: null } : {}),
     promptDetail,
     signalSource: 'hook',
     signalCertainty: 'observed',
@@ -147,7 +182,8 @@ function mergeOverlay(session, overlay, now = Date.now()) {
     // These existing client fields carry the ephemeral detail through the
     // current Agent projection; /api/sessions still exposes promptDetail as F2.
     lastTool: overlay.pendingTool || session.lastTool || null,
-    lastToolInput: promptDetail || session.lastToolInput || null,
+    lastToolInput: promptDetail || (overlay.turnState !== 'tool_pending' || samePendingCall
+      ? session.lastToolInput || null : null),
   };
 }
 
@@ -185,22 +221,40 @@ class HookOverlay {
     const safeTool = typeof event.tool === 'string'
       ? truncatePromptDetail(event.tool)?.slice(0, 128) || null
       : null;
-    const tool = safeTool || previous?.pendingTool || null;
-    const detail = promptDetailFrom(event.input) || previous?.promptDetail || null;
+    const input = promptDetailFrom(event.input);
+    const childId = typeof event.agent_id === 'string' ? event.agent_id.trim() : '';
+    const childApproval = previous?.fromSubagent && previous.waitReason === 'approval';
+    // Claude's session-level permission reminder can omit the raising child.
+    const reminder = kind === 'notification' && childApproval && !childId && !event.childRef && !safeTool && !input;
+    const fromSubagent = provider === 'claude' && (event.fromSubagent === true || !!childId
+      || kind === 'subagentstop' || kind === 'subagentstart' || !!reminder);
+    const childRef = reminder ? previous.childRef : childId ? hash('sha256', sessionId + '\0' + childId)
+      : typeof event.childRef === 'string' ? event.childRef.slice(0, 64) : null;
+    const matchesPending = previous?.turnState === 'tool_pending'
+      && previous.fromSubagent === fromSubagent && (!fromSubagent || previous.childRef === childRef)
+      && (!safeTool || !previous.pendingTool || safeTool === previous.pendingTool)
+      && (!input || !previous.promptDetail || input === previous.promptDetail);
+    const sameCall = APPROVAL_KINDS.has(kind) && matchesPending;
+    const tool = safeTool || (sameCall ? previous.pendingTool : null);
+    const detail = input || (sameCall ? previous.promptDetail : null);
     let next;
 
-    // Claude Code sends a child's stop under its lead's session id, and the
-    // lead's own turn goes on.
-    if (provider === 'claude' && kind === 'subagentstop') {
+    // Child completion resolves its own approval without ending the lead turn.
+    if (fromSubagent && !APPROVAL_KINDS.has(kind)) {
+      if (!childApproval || !matchesPending || !(TOOL_END_KINDS.has(kind) || TURN_END_KINDS.has(kind))) {
+        return this.overlayFor(sessionId, now, provider) || { provider, sessionId };
+      }
+    } else if (childApproval && (TOOL_START_KINDS.has(kind) || TOOL_END_KINDS.has(kind))) {
       return this.overlayFor(sessionId, now, provider) || { provider, sessionId };
     }
 
     if (APPROVAL_KINDS.has(kind)) {
+      const repeat = sameCall && previous.waitReason === 'approval';
       next = {
         turnState: 'tool_pending',
         pendingTool: tool,
-        pendingSince: eventAt,
-        awaitingSince: eventAt,
+        pendingSince: repeat ? previous.pendingSince : eventAt,
+        awaitingSince: repeat ? previous.awaitingSince : eventAt,
         waitReason: 'approval',
         promptDetail: detail,
       };
@@ -213,7 +267,7 @@ class HookOverlay {
         waitReason: null,
         promptDetail: detail,
       };
-    } else if (TURN_END_KINDS.has(kind)) {
+    } else if (!fromSubagent && TURN_END_KINDS.has(kind)) {
       next = {
         turnState: 'awaiting_input',
         pendingTool: null,
@@ -246,6 +300,8 @@ class HookOverlay {
     this._entries.set(key, {
       ...next,
       provider,
+      fromSubagent,
+      childRef,
       sessionEndedAt: kind === 'sessionend' ? eventAt
         : TURN_START_KINDS.has(kind) || TOOL_START_KINDS.has(kind) ? null
           : previous?.sessionEndedAt || null,
@@ -326,6 +382,9 @@ module.exports = {
   HookOverlay,
   MAX_HOOK_SESSIONS,
   hookOverlay,
+  sessionAliases,
+  latestSessionHook,
+  withoutLauncherWait,
   mergeOverlay,
   promptDetailFrom,
   redactSecrets,

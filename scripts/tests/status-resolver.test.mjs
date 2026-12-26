@@ -173,3 +173,11 @@ test('a blocking question takes priority over observed rate limiting', () => {
     const status = at({ ...fresh, turnState: 'tool_pending', waitReason: 'question', rateLimit: { enforced: true } });
     assert.equal(status, AgentStatus.WAITING_ON_USER);
 });
+
+test('a Claude API 429 closing the turn remains a rate limit and clears on retry', () => {
+    const failed = { ...fresh, provider: 'claude', turnState: 'awaiting_input',
+        apiError: { kind: 'rate_limited', status: 429 }, rateLimit: { enforced: true } };
+    assert.equal(at(failed), AgentStatus.RATE_LIMITED);
+    assert.equal(at({ ...failed, rateLimit: null }), AgentStatus.RATE_LIMITED);
+    assert.equal(at({ ...failed, rateLimit: null, turnState: 'working' }), AgentStatus.WORKING);
+});
