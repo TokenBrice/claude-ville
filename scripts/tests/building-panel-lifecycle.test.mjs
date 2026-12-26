@@ -1055,3 +1055,100 @@ test('the director cache keeps four recent tools and its type; a newer snapshot 
     eventBus.emit('village:director', { buildingSignals: [{ type: 'forge', updatedAt: NOW + 500, counts: { working: 9 } }] });
     assert.equal(panel._buildingExternalData('forge').counts.working, 2, 'an overlay newer than the snapshot stays');
 });
+
+test('a held pointer keeps the same target through click and applies the latest live model afterwards', async t => {
+    const env = installDom(t);
+    const agents = [agent('a'), agent('b')];
+    const { panel, world } = makePanel(env, { agents, occupants: { forge: ['a', 'b'] } });
+    panel.showBuilding(def('forge'));
+    const row = findByFocus(panel, 'agent:a');
+    row.dispatchEvent({ type: 'pointerdown', pointerId: 4, bubbles: true });
+    world.agents.get('b').status = 'waiting_on_user';
+    panel._renderBuildingSignal();
+    assert.equal(findByFocus(panel, 'agent:a'), row);
+    world.agents.delete('b');
+    panel._renderBuildingSignal();
+    row.dispatchEvent({ type: 'pointerup', pointerId: 4, bubbles: true });
+    assert.equal(findByFocus(panel, 'agent:a'), row);
+    let received = false;
+    row.addEventListener('click', () => { received = row.isConnected; });
+    panel._buildingRenderer._selectAgent = () => {};
+    row.click();
+    assert.equal(received, true);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(findByFocus(panel, 'agent:b'), null);
+});
+
+test('interactive rows moving into closed overflow keep focus by key', t => {
+    const env = installDom(t);
+    const root = env.doc.createElement('div');
+    env.body.append(root);
+    const renderer = new BuildingPanelRenderer();
+    t.after(() => renderer.destroy());
+    const row = id => ({
+        key: id, agentId: id, name: id, parentId: id, targetAgentId: id,
+        phases: [{ phase: 'Work', done: 0, total: 1 }], agents: [{ agentId: id, name: id }],
+    });
+    const a = row('a'), b = row('b');
+    for (const [key, focusKey, disclosure] of [
+        ['roster', 'agent:a', 'roster'],
+        ['longest-waiting', 'agent:a', 'longest-waiting'],
+        ['crews', 'squad:a', 'crews'],
+        ['taskboard-plans', 'plan:a', 'plans'],
+        ['taskboard-plans', 'phases:a', 'plans'],
+        ['forge-anvil', 'chip:a:a', 'forge-anvil'],
+        ['archive-files', 'chip:a:a', 'archive-files'],
+        ['portal-hosts', 'chip:a:a', 'hosts'],
+        ['mine-sessions', 'session:a', 'sessions'],
+        ['archive-compactions', 'compaction:a', 'compactions'],
+    ]) {
+        renderer.clear();
+        const draw = (first, second) => renderer.render(root, {
+            type: 'forge', kpis: [],
+            sections: [{ key, signature: first.agentId, visible: [first], overflow: [second], hiddenCount: 1 }],
+        });
+        const details = () => root.querySelector(`[data-more-key="${disclosure}"]`);
+        const control = () => root.querySelector(`[data-focus-key="${focusKey}"]`);
+        draw(a, b);
+        assert.equal(details().open, false);
+        control().focus();
+        draw(b, a);
+        assert.equal(details().open, true, key);
+        assert.ok(details().contains(control()), focusKey);
+        assert.equal(env.doc.activeElement, control(), focusKey);
+    }
+});
+
+test('focus reveals only the matching beacon disclosure and follows nested Harbor lanes', t => {
+    const env = installDom(t);
+    const root = env.doc.createElement('div');
+    env.body.append(root);
+    const renderer = new BuildingPanelRenderer();
+    t.after(() => renderer.destroy());
+    const a = { key: 'a', agentId: 'a' }, b = { key: 'b', agentId: 'b' };
+    const draw = section => renderer.render(root, { type: 'watchtower', kpis: [], sections: [section] });
+    const open = () => root.querySelectorAll('details').filter(node => node.open).map(node => node.dataset.moreKey);
+    const focus = key => root.querySelector(`[data-focus-key="${key}"]`).focus();
+    const beacon = (first, second) => draw({
+        key: 'beacon', lit: true,
+        visibleDistressed: [first], overflowDistressed: [second], hiddenDistressed: 1,
+        visibleFailedLanes: [first], overflowFailedLanes: [second], hiddenFailedLanes: 1,
+    });
+    for (const [key, disclosure] of [['agent:a', 'beacon-distressed'], ['lane:a', 'beacon-lanes']]) {
+        renderer.clear();
+        beacon(a, b);
+        focus(key);
+        beacon(b, a);
+        assert.deepEqual(open(), [disclosure]);
+        assert.equal(env.doc.activeElement.dataset.focusKey, key);
+    }
+    const group = { key: 'repo', lanes: [a], overflowLanes: [b], hiddenLaneCount: 1 };
+    draw({ key: 'harbor-quay', available: true, groups: [group] });
+    focus('lane:a');
+    draw({
+        key: 'harbor-quay', available: true, groups: [{ key: 'other', lanes: [] }],
+        overflowGroups: [{ ...group, lanes: [b], overflowLanes: [a] }], hiddenGroupCount: 1,
+    });
+    assert.deepEqual(open(), ['repos', 'harbor:repo']);
+    assert.equal(env.doc.activeElement, root.querySelector('[data-focus-key="lane:a"]'));
+});

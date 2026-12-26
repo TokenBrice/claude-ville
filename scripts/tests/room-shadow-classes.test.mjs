@@ -412,8 +412,6 @@ function shadowFixture(type, {
         roomGlass: { map: (t) => (t === type ? map : null), roomCount: (t) => (t === type ? map.rooms : 0) },
         _roomSlotsByType: new Map([[type, slots]]),
         _roomLitByType: new Map([[type, litRooms]]),
-        _apertureModel: null,
-        _apertureProfile: null,
     });
     renderer.setZoom(zoom);
     return renderer;
@@ -461,12 +459,7 @@ test('§1.5 gate 3: the camera rest-tier target must be >= 2', () => {
     assert.equal(withCamera._advanceRoomShadows(1000), 'archive', 'camera.targetZoom wins');
 });
 
-test('§1.5 gates 4 and 5: no stamp under an open aperture cut or on a postcard frame', () => {
-    const open = shadowFixture('archive');
-    open._roomUnderOpenAperture = (type, room) => room === 0;
-    assert.equal(open._advanceRoomShadows(1000), null);
-    assert.equal(open.shadowFor('archive', 1), null);
-
+test('§1.5 gate 4: no stamp on a postcard frame', () => {
     const live = shadowFixture('archive');
     assert.equal(live._advanceRoomShadows(1000), 'archive');
     assert.ok(live.shadowFor('archive', 1));
@@ -603,8 +596,6 @@ function simulatedSecond() {
         roomGlass: rg,
         _roomSlotsByType: slotsByType,
         _roomLitByType: litByType,
-        _apertureModel: null,
-        _apertureProfile: null,
     });
     renderer.setZoom(2);
     const frames = [];

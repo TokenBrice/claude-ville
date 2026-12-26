@@ -124,7 +124,7 @@ test('source art and inactive seasons never block terrain, active props and buil
             assetVersion: 'v1', manifest: {}, _decodedLoaded: true, has: id => loaded.has(id),
             _entryById: new Map([
                 ['prop.well', {}],
-                ['prop.interior.readingDesk', { sourceOnly: true }],
+                ['prop.sourceFixture', { sourceOnly: true }],
                 ['prop.well.winter', { seasonalOverlay: true }],
                 ['building.forge.winter', { seasonal: 'winter' }],
                 ['building.forge.autumn', { seasonal: 'autumn' }],

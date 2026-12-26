@@ -154,17 +154,15 @@ test('all nine landmarks author a sign.at whose 12 × 14 box passes the §2.3 ch
         assert.ok(report.opaque >= 0.6, `${type}: ${(report.opaque * 100).toFixed(1)}% opaque`);
         assert.equal(report.emissiveTexels, 0, `${type}: no emissive texel`);
         assert.equal(report.windowTexels, 0, `${type}: no windowRects glass`);
-        assert.equal(report.cutTexels, 0, `${type}: outside every aperture cut`);
         assert.equal(report.outside, 0, `${type}: inside the sprite`);
     }
 });
 
-test('the sign checks catch glass, an aperture cut and bare air', () => {
+test('the sign checks catch glass and bare air', () => {
     const command = BUILDING_VISUAL_REGISTRY.command;
     const report = (at, visual = command, type = 'command') => signAnchorReport(type, { ...visual, sign: { at } }, BASES.get(type), EMISSIVES.get(type));
     const onWindow = report([143, 97]);
     assert.ok(onWindow.emissiveTexels > 0 && onWindow.windowTexels > 0, 'a dome-drum pane is glass');
-    assert.ok(report([270, 186]).cutTexels > 0, 'the east-wing cut is no wall to bolt to');
     assert.ok(report([4, 2]).opaque < 0.6, 'open sky is not the building');
     assert.ok(report([-20, 0]).outside > 0);
 });

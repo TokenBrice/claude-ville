@@ -1130,13 +1130,9 @@ test('AssetManager boots with standalone character sheets and skips source-only 
     const manager = new AssetManager({ materialAssets: true });
     t.after(() => manager.dispose());
     manager.manifest = loadSpriteManifest();
-    const kit = manager.manifest.props.filter(({ id }) => id.startsWith('prop.interior.'));
-    assert.equal(kit.length, 6);
-    for (const entry of kit) {
-        assert.equal(entry.sourceOnly, true, entry.id);
-        // A declared sidecar exercises the material preload filter as well.
-        entry.materialSidecar = true;
-    }
+    assert.equal(manager.manifest.props.some(({ id }) => id.startsWith('prop.interior.')), false);
+    // Exercise both source-only filters without depending on retired artwork.
+    manager.manifest.props.push({ id: 'prop.sourceFixture', sourceOnly: true, materialSidecar: true });
     manager._entriesCache = manager._flattenManifest(manager.manifest);
     manager._entryById = manager._indexManifestEntries(manager._entriesCache);
 
@@ -1169,7 +1165,7 @@ test('AssetManager boots with standalone character sheets and skips source-only 
     }
 
     const excluded = [
-        'prop.interior.', 'prop.watermill', 'terrain.gravel-yard', 'terrain.cinder-slag',
+        'prop.sourceFixture', 'prop.interior.', 'prop.watermill', 'terrain.gravel-yard', 'terrain.cinder-slag',
         'terrain.flagstone', 'terrain.cobble-alt', 'terrain.forest-duff',
         'overlay.status.selected', 'world-pilot-characters',
     ];

@@ -7,7 +7,9 @@ import {
 } from '../../../config/theme.js';
 import { fitLabelText, measureLabelText, snapScreenOrigin } from '../WorldLabelKit.js';
 import { getBuildingEffectAnchor } from '../BuildingVisualRegistry.js';
-import { fillConvex, snap } from '../EffectStamps.js';
+import { ART_RAMPS } from '../../../config/artPalette.js';
+import { pennantFrame, pennantWind } from '../PixelPennant.js';
+import { fillConvex, gradeTone, pixelLine, snap } from '../EffectStamps.js';
 import { postcardFrame } from '../Postcard.js';
 
 export const MAX_TASKBOARD_PAPERS = 4;
@@ -30,11 +32,11 @@ export function drawTaskboardBoard(ctx, localPoint) {
         ? this._taskboardFleetView(board.fleet)
         : this._taskboardViewFor(board?.agent || null, 3);
     if (!view) return false;
-    const zoom = this._zoom > 0 ? this._zoom : 1;
+    const zoom = this._restZoom || (this._zoom > 0 ? this._zoom : 1);
     // XP-5 — a postcard frame shows the slate wiped (its own cache key):
     // the chalk names tasks and agents.
-    if (postcardFrame()) this._drawOnTaskboardSlate(ctx, localPoint, `board|${zoom}|postcard`, () => {}, { stepped: true });
-    else this._drawOnTaskboardSlate(ctx, localPoint, `board|${zoom}|${JSON.stringify(view)}`, (slateCtx, slateTopLeft) => (
+    if (postcardFrame()) this._drawOnTaskboardSlate(ctx, localPoint, 'board|postcard', () => {}, { stepped: true });
+    else this._drawOnTaskboardSlate(ctx, localPoint, view, (slateCtx, slateTopLeft) => (
         this._paintTaskboardChalk(slateCtx, slateTopLeft, view, zoom)
     ), { stepped: true });
     return true;
@@ -182,6 +184,9 @@ export function paintTaskboardChalk(ctx, slateTopLeft, view, zoom, fillGlyph) {
     ctx.restore();
 }
 
+// A completed sheet lifts at the loose edge, then settles under its pin.
+const PAPER_LIFT = [0, 2, 3, 2, 0, -1, 0, 1];
+
 export function drawTaskboardRitual(ctx, localPoint) {
     const papers = this._taskboardPapers
         .slice()
@@ -192,59 +197,38 @@ export function drawTaskboardRitual(ctx, localPoint) {
     const pinned = papers.map((paper) => {
         const completed = paper.status === 'completed';
         const completeAge = completed ? Math.max(0, now - paper.completedAt) : 0;
-        const flutter = completed && this.motionScale
-            ? Math.max(0, 1 - completeAge / 2200)
-            : 0;
+        const flutter = completed && this.motionScale ? PAPER_LIFT[Math.floor(completeAge / 160)] || 0 : 0;
         return { paper, completed, flutter };
     });
-    // A fluttering paper repaints every frame; a still board is cached.
-    // Papers draw zero text; tag the cache key on postcard frames so the
-    // postcard cached-text check never confuses it with chalk text.
-    const signature = pinned.some(item => item.flutter > 0)
-        ? null
-        : `papers|${pinned.map(({ paper, completed }) => `${paper.slotSeed}:${completed ? 1 : 0}`).join(',')}${postcardFrame() ? '|postcard' : ''}`;
+    const signature = `papers|${pinned.map(({ paper, completed, flutter }) =>
+        `${paper.slotSeed}:${completed ? 1 : 0}:${flutter}`).join(',')}${postcardFrame() ? '|postcard' : ''}`;
     this._drawOnTaskboardSlate(ctx, localPoint, signature, (slateCtx, origin) => {
         pinned.forEach(({ paper, completed, flutter }, index) => {
             const col = index % 2;
             const row = Math.floor(index / 2);
-            const drift = flutter ? Math.sin(this.frame * 0.42 + paper.slotSeed) * 3 : 0;
-            const angle = flutter ? Math.sin(this.frame * 0.18 + paper.slotSeed) * 0.08 : 0;
-            const x = origin.x + 16 + col * 34;
-            const y = origin.y + 6 + row * 22 + drift;
+            const x = Math.round(origin.x) + 16 + col * 34;
+            const y = Math.round(origin.y) + 6 + row * 22;
             slateCtx.save();
-            slateCtx.translate(Math.round(x + 10), Math.round(y + 7));
-            slateCtx.rotate(angle);
             slateCtx.globalAlpha = completed ? 0.88 : 1;
-            slateCtx.fillStyle = completed ? '#d7c088' : '#e8cf91';
-            slateCtx.strokeStyle = completed ? '#3f4e38' : '#4a3420';
-            slateCtx.lineWidth = 1;
-            slateCtx.fillRect(-10, -7, 20, 15);
-            slateCtx.strokeRect(-9.5, -6.5, 19, 14);
-            slateCtx.fillStyle = completed ? '#2d6b47' : '#9e4a35';
-            slateCtx.fillRect(-1, -9, 3, 4);
-
-            slateCtx.strokeStyle = completed ? 'rgba(50, 72, 45, 0.62)' : 'rgba(68, 44, 24, 0.55)';
-            slateCtx.lineWidth = 1;
-            for (let i = 0; i < 3; i++) {
-                slateCtx.beginPath();
-                slateCtx.moveTo(-6, -2 + i * 4);
-                slateCtx.lineTo(6, -2 + i * 4);
-                slateCtx.stroke();
+            const rim = completed ? ART_RAMPS.foliage[1] : ART_RAMPS.timber[1];
+            slateCtx.fillStyle = rim;
+            slateCtx.fillRect(x, y, 20, 15 - flutter);
+            slateCtx.fillStyle = completed ? ART_RAMPS.sand[2] : ART_RAMPS.sand[4];
+            slateCtx.fillRect(x + 1, y + 1, 18, 13 - flutter);
+            if (flutter > 0) {
+                slateCtx.fillStyle = ART_RAMPS.sand[1];
+                slateCtx.fillRect(x + 1, y + 13 - flutter, 18, 1);
             }
-
+            slateCtx.fillStyle = completed ? ART_RAMPS.foliage[2] : ART_RAMPS.clothCrimson[1];
+            slateCtx.fillRect(x + 9, y - 2, 3, 4);
+            slateCtx.fillStyle = rim;
+            for (let i = 0; i < 3; i++) {
+                slateCtx.fillRect(x + 4, y + 4 + i * 3 - Math.round(flutter * i / 2), 12, 1);
+            }
             if (completed) {
-                slateCtx.strokeStyle = '#2d6b47';
-                slateCtx.lineWidth = 2;
-                slateCtx.beginPath();
-                slateCtx.moveTo(-7, 1);
-                slateCtx.lineTo(7, -2);
-                slateCtx.stroke();
-                slateCtx.strokeStyle = 'rgba(58, 41, 26, 0.82)';
-                slateCtx.lineWidth = 1;
-                slateCtx.beginPath();
-                slateCtx.moveTo(-8, 5);
-                slateCtx.lineTo(8, 2);
-                slateCtx.stroke();
+                slateCtx.fillStyle = ART_RAMPS.foliage[2];
+                pixelLine(slateCtx, x + 3, y + 7, x + 7, y + 10 - flutter, 2);
+                pixelLine(slateCtx, x + 7, y + 10 - flutter, x + 16, y + 3, 2);
             }
             slateCtx.restore();
         });
@@ -271,13 +255,20 @@ export function drawCommandRitual(ctx, localPoint) {
         ctx.globalAlpha = standardAlpha;
         const sx = Math.round(standard.x);
         const sy = Math.round(standard.y);
-        ctx.fillStyle = '#201814';
-        ctx.fillRect(sx, sy - 38, 2, 34);
-        // The standard: a dark-rimmed gold pennant, filled row by row.
-        ctx.fillStyle = '#3a2614';
-        fillConvex(ctx, [[sx + 2, sy - 39], [sx + 30, sy - 31], [sx + 2, sy - 23]]);
-        ctx.fillStyle = '#f2d36b';
-        fillConvex(ctx, [[sx + 2, sy - 38], [sx + 27, sy - 31], [sx + 2, sy - 24]]);
+        const wind = pennantWind(this.atmosphereState?.weather);
+        const frame = pennantFrame(this._partClockMs(), wind, { motion: this.motionScale > 0 });
+        const tipY = sy - 31 + [-2, 0, 2, 1][frame];
+        const dir = wind < 0 ? -1 : 1;
+        const grade = this._overlayLightGrade();
+        ctx.fillStyle = gradeTone(ART_RAMPS.timber[0], grade);
+        ctx.fillRect(sx - 1, sy - 39, 3, 36);
+        ctx.fillStyle = gradeTone(ART_RAMPS.timber[3], grade);
+        ctx.fillRect(sx, sy - 38, 1, 34);
+        const hoist = sx + dir * 2;
+        ctx.fillStyle = gradeTone(ART_RAMPS.timber[1], grade);
+        fillConvex(ctx, [[hoist, sy - 39], [sx + dir * 30, tipY], [hoist, sy - 23]]);
+        ctx.fillStyle = gradeTone(ART_RAMPS.trimGold[2], grade);
+        fillConvex(ctx, [[hoist, sy - 38], [sx + dir * 26, tipY], [hoist, sy - 24]]);
         ctx.restore();
     }
 }
@@ -297,7 +288,7 @@ export function drawCarrierBird(ctx, source, ritual, fade) {
     // that beat between two poses on the slow band.
     const bx = snap(x);
     const by = snap(y);
-    const up = Math.sin(this.frame * 0.3) > 0 ? 1 : 0;
+    const up = this.motionScale > 0 ? Math.floor(this._partClockMs() / 180) % 2 : 0;
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.fillStyle = '#45311c';

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 
 import {
     BuildingSprite,
@@ -13,7 +14,6 @@ import {
     getBuildingEffectAnchor,
     getBuildingPennantAnchor,
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
-import { buildApertureModel } from '../../claudeville/src/presentation/character-mode/BuildingApertureModel.js';
 import { ChimneySmoke } from '../../claudeville/src/presentation/character-mode/ChimneySmoke.js';
 import { LandmarkActivity } from '../../claudeville/src/presentation/character-mode/LandmarkActivity.js';
 import { MarkGovernor, MarkTier, setActiveMarkGovernor, getActiveMarkGovernor } from '../../claudeville/src/presentation/character-mode/MarkGovernor.js';
@@ -145,8 +145,6 @@ test('3. Occupied rooms glow warm amber by day (roomGlassGate) while light pools
     const renderer = Object.assign(Object.create(BuildingSprite.prototype), {
         atmosphereState: { clock: { minuteOfDay: 12 * 60 } },
         _roomLitByType: new Map([['archive', new Float32Array([1, 0, 1])]]),
-        _apertureModel: null,
-        _apertureProfile: null,
     });
     // Daytime: occupied rooms get daytime glass share; empty rooms stay dark; ApertureLights roomGate stays 0.
     assert.equal(renderer.roomGlassGate('archive', 0), DAYTIME_ROOM_GLASS_SHARE);
@@ -360,7 +358,7 @@ test('4 & 5. Persistent Archive/Portal/Command rituals, Mine outer-rail cart, an
         _partClockMs: () => 600,
         _ritualsFor: () => [],
         _overlayLightGrade: () => null,
-        _watchtowerActiveCount: () => 3,
+        _pendingCommits: 3,
         _buildingActivityInfo: () => ({ intensity: 0.7, occupancy: { ratio: 0.7 }, alert: false }),
         harborStatus: { failedPushActive: false },
     });
@@ -398,26 +396,222 @@ test('4 & 5. Persistent Archive/Portal/Command rituals, Mine outer-rail cart, an
     );
 });
 
-test('6. Command aperture legend counts working and waiting from _inspectionSessions, not folded room slots', () => {
-    const model = buildApertureModel({
-        buildingType: 'command',
-        capacity: 3,
-        sessions: [
-            { agentId: 'marshal', name: 'Marshal', tool: 'spawn agent', status: 'working', working: true, waiting: false },
-            { agentId: 'courier', name: 'Courier', tool: 'message', status: 'working', working: true, waiting: false },
-            { agentId: 'ledger', name: 'Ledger', tool: null, status: 'waiting_on_user', working: false, waiting: true },
-        ],
-    });
-    assert.equal(model.workingCount, 2);
-    assert.equal(model.waitingCount, 1);
-
-    // Even when _roomSlotsByType has 0 folded workers, legend prints "2 working · 1 waiting".
+test('Canvas clips each occupied daytime patch to its landmark columns before weather', () => {
+    const base = {}, pane = {};
+    const patch = { left: 6, top: 5, w: 9, h: 4, canvas: pane, hasDaytimeLit: true };
     const renderer = Object.assign(Object.create(BuildingSprite.prototype), {
-        _zoom: 2,
-        _roomSlotsByType: new Map([['command', { working: 0, waiting: 1 }]]),
+        assets: { get: () => base, getAnchor: () => [3, 7], getDims: () => ({ w: 24, h: 12 }) },
+        glassPatchFor: () => patch,
+        _drawRoofWeather(ctx) { ctx.drawImage('weather'); },
+        _drawAnimatedOverlays() {},
     });
-    const ctx = recCtx();
-    const profile = BUILDING_VISUAL_REGISTRY.command.aperture;
-    renderer._drawApertureLegend(ctx, (x, y) => ({ x, y }), { type: 'command' }, model, profile);
-    assert.equal(ctx.texts[0]?.text, '2 working · 1 waiting');
+    const types = Object.keys(BUILDING_VISUAL_REGISTRY);
+    assert.equal(types.length, 9);
+    for (const type of types) {
+        const ctx = recCtx();
+        const draw = sx => renderer.drawDrawable(ctx, {
+            kind: 'building-column', building: { type }, entry: { id: 'building.' + type },
+            wx: 103, wy: 207, column: { sx, sw: 8 },
+        });
+        patch.hasDaytimeLit = true;
+        for (const sx of [0, 8, 16]) draw(sx);
+        assert.deepEqual(ctx.draws.map(d => d.args[0]), [base, pane, 'weather', base, pane, 'weather', base, 'weather'], type);
+        assert.deepEqual(ctx.draws[1].args, [pane, 0, 0, 2, 4, 106, 205, 2, 4]);
+        assert.deepEqual(ctx.draws[4].args, [pane, 2, 0, 7, 4, 108, 205, 7, 4]);
+        patch.hasDaytimeLit = false;
+        draw(8);
+        assert.equal(ctx.draws.length, 10);
+    }
+});
+
+test('only a live smith on the contact frame strikes sparks and an empty roster clears the crest', t => {
+    const sprite = new BuildingSprite({}, {}, {});
+    t.after(() => sprite.dispose());
+    const forge = { type: 'forge', isAgentVisiting: () => true };
+    sprite.buildings = [forge];
+    sprite.roomGlass.roomCount = () => 1;
+    const meta = { cell: 92, groups: { strike: { rows: [0, 4], contactFrame: 2 } } };
+    let frame = 0;
+    const smith = new AgentSprite({ id: 'one', project: 'flint', status: 'working', currentTool: 'Edit' }, {
+        assets: { getActionStrip: id => id === 'smith' ? { image: {}, meta } : null },
+        deferInitialTarget: true,
+    });
+    Object.assign(smith, tileToWorld(0, 0), {
+        _lastBuildingType: 'forge', _spriteIdentity: { spriteId: 'smith' },
+        _poseCell: { source: 'strip', group: 'strike', sy: 0, meta },
+        _actionStripFrame: () => frame,
+    });
+    sprite.agentSprites = [smith];
+    sprite.assets.getEntry = () => ({ emitters: { forgeSpark: [104, 198] } });
+    sprite.assets.getAnchor = () => [0, 0];
+    sprite._buildingScreenCenter = () => ({ x: 0, y: 0 });
+    sprite._restMaskShowing = () => false;
+    sprite._buildingActivityInfo = () => ({ intensity: 1 });
+    const sparks = () => {
+        sprite._updateVisitorCounts();
+        const ctx = recCtx();
+        sprite._drawForgeEnhancement(ctx, (x, y) => ({ x, y }), forge);
+        const emitters = [];
+        sprite._spawnBuildingParticle = (_, type) => emitters.push(type);
+        sprite._spawnEmittersFor(forge);
+        assert.equal(emitters.filter(type => type === 'forgeSpark').length, ctx.fills.length ? 2 : 0);
+        return ctx.fills.length;
+    };
+    assert.equal(sparks(), 0);
+    frame = 2;
+    assert.ok(sparks() > 0, 'contact starts before the next body draw');
+    smith._poseCell.sy = 184;
+    sprite.setZoom(0.75);
+    assert.equal(sparks(), 0, 'Canvas overview has no visible hammer');
+    smith.selected = true;
+    assert.ok(sparks() > 0, 'selected smiths retain their full body');
+    smith.selected = false;
+    smith.gpuWorldEnabled = true;
+    assert.ok(sparks() > 0, 'the GPU still draws the strike strip');
+    smith.gpuWorldEnabled = false;
+    frame = 3;
+    sprite.setZoom(2);
+    assert.equal(sparks(), 0, 'zooming back in cannot replay the last drawn contact');
+    frame = 2;
+    assert.equal(sprite._visitorRepoByType.get('forge').project, 'flint');
+    smith.observation = { state: 'stale' };
+    assert.equal(sparks(), 0);
+    sprite.agentSprites = [];
+    assert.equal(sparks(), 0);
+    assert.equal(sprite._visitorRepoByType.size, 0);
+});
+
+test('Harbor cargo follows pending commits across branches even when village work and failures diverge', t => {
+    const renderer = new BuildingSprite({}, {}, {});
+    t.after(() => renderer.dispose());
+    renderer.setHarborStatus({ failedPushActive: true, activeWorkingCount: 80 });
+    function crates(rows) {
+        renderer._onHarborUpdated(rows);
+        const ctx = recCtx();
+        renderer._drawHarborActivityMarkers(ctx, { x: 0, y: 0 }, { type: 'harbor' });
+        return ctx.fills.filter(f => f.w === 10).length;
+    }
+    assert.equal(crates([{ project: 'a', failedPushes: 1 }]), 0);
+    assert.equal(crates([{ project: 'b', pendingCommits: 2 }, { project: 'a', count: 1 }]), 3);
+    assert.equal(crates([{ project: 'a', pendingCommits: 8 }]), 4);
+    assert.equal(crates([]), 0);
+});
+
+test('a completion cannot tick another agent’s task or another keyed task of its own', () => {
+    const r = Object.assign(Object.create(BuildingSprite.prototype), { _taskboardPapers: [] });
+    const first = { agentId: 'A', taskKey: 'one' };
+    r._pinTaskboardPaper(first, 1);
+    r._completeTaskboardPaper({ ...first, agentId: 'B' }, 2);
+    r._completeTaskboardPaper({ ...first, taskKey: 'two' }, 3);
+    assert.deepEqual(r._taskboardPapers.map(p => p.status), ['pinned', 'completed', 'completed']);
+    r._completeTaskboardPaper(first, 4);
+    assert.equal(r._taskboardPapers[0].completedAt, 4);
+});
+
+test('the Portal steps one bright rune around the ring only during work', () => {
+    const r = Object.assign(Object.create(BuildingSprite.prototype), {
+        assets: { getAnchor: () => [0, 0] }, motionScale: 1,
+        _latestRitual: () => null, _drawPortalRitual() {},
+    });
+    const rune = (frame, count) => {
+        r.frame = frame;
+        r._workingVisitorCountFor = () => count;
+        const ctx = recCtx();
+        r._drawFunctionalOverlay(ctx, { type: 'portal' }, { id: 'building.portal' }, 0, 0);
+        return ctx.fills.filter(f => f.w === 3);
+    };
+    assert.equal(rune(0, 0).length, 0);
+    assert.equal(rune(0, 1).length, 1);
+    assert.deepEqual(rune(0, 1), rune(19, 1));
+    assert.notDeepEqual(rune(0, 1), rune(20, 1));
+    r.motionScale = 0;
+    assert.deepEqual(rune(0, 1), rune(20, 1));
+});
+
+test('Command cloth, Mine pick and paper flutter use held pixel poses and graded landmark colours', async () => {
+    const { evaluateGrade } = await import('../../claudeville/src/presentation/character-mode/GradeEvaluator.js');
+    const r = Object.assign(Object.create(BuildingSprite.prototype), {
+        frame: 0, motionScale: 1, _ungradedOverlay: true,
+        atmosphereState: { weather: { windX: 1 } },
+        _ritualsFor: () => [], partGates: { isOpen: () => true },
+        _ritualFade: () => 1, _ritualProgress: () => 0.11,
+        _taskboardPapers: [{ slotSeed: 1, status: 'completed', completedAt: Date.now() - 200 }],
+        _drawOnTaskboardSlate: (ctx, point, key, paint) => paint(ctx, point(0, 0)),
+    });
+    const point = (x, y) => ({ x, y });
+    const render = method => {
+        const ctx = recCtx();
+        method(ctx);
+        assert.ok(ctx.fills.length > 0);
+        assert.ok(ctx.fills.every(({ x, y, w, h }) => [x, y, w, h].every(Number.isInteger)));
+        return ctx.fills;
+    };
+    const command = ctx => r._drawCommandRitual(ctx, point);
+    const mine = ctx => r._drawMineRitual(ctx, point(80, 60), r._mineRailSpan(point), {});
+    const flag = render(command), pick = render(mine);
+    r.frame = 10;
+    assert.deepEqual(render(command), flag);
+    r.frame = 16;
+    assert.notDeepEqual(render(command), flag);
+    r.frame = 0;
+    r.atmosphereState.lightGrade = evaluateGrade({ minuteOfDay: 0 });
+    assert.notDeepEqual(render(command), flag);
+    assert.notDeepEqual(render(mine), pick);
+    render(ctx => r._drawTaskboardRitual(ctx, point));
+});
+
+test('slate view identity survives zoom glide and changes when the fleet changes', t => {
+    const r = new BuildingSprite({}, {}, {});
+    t.after(() => r.dispose());
+    const ctx = recCtx(), raster = recCtx();
+    let repaints = 0;
+    raster.clearRect = () => repaints++;
+    const canvas = { getContext: () => raster };
+    const previous = globalThis.document;
+    globalThis.document = { createElement: () => canvas };
+    t.after(() => { globalThis.document = previous; });
+    const board = { fleet: [{ agentId: 'one', text: 'Ship', done: 1, total: 2 }] };
+    r._taskboardBoard = () => board;
+    r._paintTaskboardChalk = () => {};
+    const view = r._taskboardFleetView(board.fleet);
+    view.toJSON = () => assert.fail('serialized a cached view');
+    const draw = zoom => {
+        ctx.getTransform = () => ({ a: zoom, d: zoom, b: 0, c: 0, e: 0, f: 0 });
+        r.setZoom(zoom, 2);
+        r._drawTaskboardBoard(ctx, (x, y) => ({ x, y }));
+    };
+    for (const zoom of [1.2, 1.37, 1.88, 2]) draw(zoom);
+    assert.equal(repaints, 1);
+    assert.equal(canvas.width, 172);
+    assert.deepEqual(ctx.draws.map(d => d.args[7]), [104, 118, 162, 172]);
+    board.fleet = [{ ...board.fleet[0], done: 2 }];
+    draw(2);
+    assert.equal(repaints, 2);
+});
+
+test('column slices are reusable and distinct, and disposal releases only local canvases', () => {
+    const art = { width: 16, height: 8 };
+    const r = new BuildingSprite({ getAnchor: () => [0, 0], get: () => art }, {}, {});
+    const entry = { id: 'building.command', layers: { trim: { anchor: [8, 8] } } };
+    const b = { type: 'command' };
+    const column = sx => r.partDrawsFor(entry, b, 0, 0, 'column', null, [], { sx, sw: 8 })[0];
+    r._partPassSerial = 1;
+    const first = column(0), second = column(8);
+    assert.deepEqual([first.sx, first.sw, second.sx, second.sw], [0, 8, 8, 8]);
+    r._partPassSerial++;
+    assert.equal(column(0), first);
+    const owned = Array.from({ length: 10 }, () => ({ width: 3, height: 3 }));
+    r._taskboardSlateRaster = { canvas: owned[0] };
+    r._forgeWorkloadCache = { canvas: owned[1] };
+    r._surfaceCodeCanvas = owned[2];
+    r._cycleCache.set('one', { cycle: { canvas: owned[3] } });
+    r._procParts = new Map([['one', { image: owned[4] }]]);
+    r._statusCloths = new Map([['one', { canvas: owned[5] }]]);
+    r._partChannelCache.set('one', { material: owned[6] });
+    r.roomGlass._litPatches.set('one', { canvas: owned[7], emissiveCanvas: owned[8] });
+    r.roofWeather._patches.set('one', { canvas: owned[9] });
+    r.dispose();
+    assert.ok(owned.every(c => c.width === 0 && c.height === 0));
+    assert.equal(art.width, 16);
+    assert.equal(r._frameColumnPartCache.size, 0);
 });

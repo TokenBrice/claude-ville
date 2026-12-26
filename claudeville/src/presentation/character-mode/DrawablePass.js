@@ -1195,7 +1195,7 @@ function occluderRevision(occ) {
     if (prev && prev.id === occ.id && prev.kind === occ.kind && prev.mask === mask
         && prev.image === image && prev.dx === occ.dx && prev.dy === occ.dy
         && prev.w === occ.w && prev.h === occ.h && prev.rowStart === occ.rowStart
-        && prev.sortY === occ.sortY && prev.visible === d.visible && prev.cutaway === d.cutaway
+        && prev.sortY === occ.sortY && prev.visible === d.visible
         && prev.propRevision === prop?._gpuCacheRevision && prev.columns.length === count * 3) {
         let i = 0;
         for (; i < count; i++) {
@@ -1218,7 +1218,6 @@ function occluderRevision(occ) {
     prev.rowStart = occ.rowStart;
     prev.sortY = occ.sortY;
     prev.visible = d.visible;
-    prev.cutaway = d.cutaway;
     prev.propRevision = prop?._gpuCacheRevision;
     prev.columns.length = count * 3;
     for (let i = 0; i < count; i++) {

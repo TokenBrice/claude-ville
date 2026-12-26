@@ -1,13 +1,4 @@
 import { BUILDING_GROUNDING_PROFILES } from '../../config/buildingGrounding.js';
-import { normalizeApertureLayers } from './BuildingApertureModel.js';
-import {
-    ARCHIVE_CUTAWAY_PROFILE,
-    COMMAND_CUTAWAY_PROFILE,
-    CUTAWAY_LAYERS_4,
-    HARBOR_CUTAWAY_PROFILE,
-    MINE_CUTAWAY_PROFILE,
-    WATCHTOWER_CUTAWAY_PROFILE,
-} from './BuildingCutaways.js';
 import { normalizeMaterialMetadata } from './MaterialRegistry.js';
 
 
@@ -89,7 +80,7 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         // (`npm run world:validate-buildings`).
         // 4.2 — measured on the re-authored keep: the three dome-drum panes,
         // the lower left-tower pane and the hall pane beside the right tower.
-        // The east wing's panes are left out: they sit inside the 4.1 cut.
+        // The east wing's panes use the individual room slots below.
         windowRects: [
             { at: [143, 103], w: 5, h: 12 },
             { at: [175, 110], w: 6, h: 11 },
@@ -115,49 +106,13 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             standard: [174, 4],
             hall: [122, 210],
         },
-        // 4.1 — the inspection aperture. The authored sectional view swaps the
-        // east wing's front wall for a cut room on explicit selection at
-        // resting zoom >= `minZoom`. `cut` is the sprite-local parallelogram
-        // the layers were authored inside (rising to the right at the art's
-        // own ~2:1 wall slope): it spans the wing's plain right-facing wall
-        // between the corner pillar and the right pilaster, from the cornice
-        // down through the upper plinth (the floor slab is the sawn sill), so
-        // the room is a full storey rather than a slot. `occupant.h` is the
-        // presented body height in sprite pixels — two thirds of the room's
-        // height, so an occupant reads as a person standing in a room at 2x.
-        // The exterior silhouette, footprint, door anchor, hit target and
-        // pathfinding are untouched.
-        // W5-B (Spec 04 §5.1, D6) — the Miniature War Table cutaway. Four
-        // layers: `roof` is base.png's own wing wall crop over the cut
-        // (bake-cutaway-command.mjs), lifted on a 4 × 4 Bayer order in four
-        // 150 ms steps (instant under reduced motion); `aperture` the hall's
-        // back wall and floor, `interior` the 26 × 10 oak war table body and
-        // the two desks that occlude their occupants' legs, `foreground` the
-        // sawn sill and jambs. Slots are `{ id, bay, at, pose, facing }`,
-        // front to back; `floor` is the back-wall base line every slot stands
-        // below (world:validate-buildings). The legend is the one-line sill
-        // bar (R12): `3 WORKING · 1 WAITING · +2` at `legend.at`.
-        aperture: {
-            minZoom: COMMAND_CUTAWAY_PROFILE.minZoom,
-            layers: [...CUTAWAY_LAYERS_4],
-            cutaway: 'command',
-            cut: { ...COMMAND_CUTAWAY_PROFILE.cut },
-            legend: { ...COMMAND_CUTAWAY_PROFILE.legend, at: [...COMMAND_CUTAWAY_PROFILE.legend.at] },
-            sillBar: true,
-            occupant: { ...COMMAND_CUTAWAY_PROFILE.occupant },
-            floor: { at: [228, 199], slope: -0.52 },
-            warTable: COMMAND_CUTAWAY_PROFILE.table,
-            slots: COMMAND_CUTAWAY_PROFILE.slots.map(cutawaySlot),
-        },
         // 4.2 — the hall's work rooms: one authored window per room, lit for
         // one real working occupant each. B3-01 — every painted pane is a
         // room, front and large first (`assignRoomSlots` fills in order): the
         // three dome-drum panes, the east wing's three, the hall pane by the
         // right tower, the left tower's two, the right turret and the small
         // keep pane between the banners. Distinct from `windowRects` and from
-        // the gate braziers. The wing panes sit inside the 4.1 cut: while the
-        // aperture is open they stay dark (`BuildingSprite.roomGate`), so an
-        // open aperture never argues with a lit window about the same room.
+        // the gate braziers.
         rooms: {
             countAt: [186, 236],
             slots: [
@@ -360,19 +315,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             countAt: [150, 267],
             costAt: [150, 276],
         },
-        // Lifted-roof Bayer cutaway — Crystal Assay Drift: cut into the east
-        // granite flank (-0.5 slope), clear of the tunnel mouth, sign, and
-        // Chronicle plinth. Zero text; pixel numeral overflow only.
-        aperture: {
-            minZoom: MINE_CUTAWAY_PROFILE.minZoom,
-            layers: [...CUTAWAY_LAYERS_4],
-            cutaway: 'mine',
-            cut: { ...MINE_CUTAWAY_PROFILE.cut },
-            occupant: { ...MINE_CUTAWAY_PROFILE.occupant },
-            floor: { at: [...MINE_CUTAWAY_PROFILE.floor.at], slope: MINE_CUTAWAY_PROFILE.floor.slope },
-            crystalSeam: MINE_CUTAWAY_PROFILE.crystalSeam,
-            slots: MINE_CUTAWAY_PROFILE.slots.map(cutawaySlot),
-        },
     },
     archive: {
         material: BUILDING_MATERIAL_REGISTRY.archive,
@@ -427,30 +369,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
                 { at: [98.5, 92.5], w: 5, h: 17 },
                 { at: [192.5, 141], w: 6, h: 19 },
             ],
-        },
-        // W5-B (Spec 04 §5.2, D6) — the lifted-roof cutaway over the long
-        // lancet wall (slope +0.5): five Repo Directory Bays, one per ground
-        // lancet, a lectern 12 texels toward the viewer from each, the
-        // Compaction Shelf beside bay 1 and the Loom of Days wall space
-        // (BuildingCutaways ARCHIVE_CUTAWAY_PROFILE). All ten room panes lie
-        // inside the cut and stay dark while it is open. Bay names are text:
-        // sill bar (opened by The Glass) only, never a postcard.
-        aperture: {
-            minZoom: ARCHIVE_CUTAWAY_PROFILE.minZoom,
-            layers: [...CUTAWAY_LAYERS_4],
-            cutaway: 'archive',
-            cut: { ...ARCHIVE_CUTAWAY_PROFILE.cut },
-            legend: { ...ARCHIVE_CUTAWAY_PROFILE.legend, at: [...ARCHIVE_CUTAWAY_PROFILE.legend.at] },
-            sillBar: true,
-            occupant: { ...ARCHIVE_CUTAWAY_PROFILE.occupant },
-            floor: { at: [88, 132], slope: 0.5 },
-            slots: ARCHIVE_CUTAWAY_PROFILE.bays.map((bay) => cutawaySlot({
-                id: `bay-${bay.index}`,
-                bay: bay.index,
-                at: bay.at,
-                pose: 'read',
-                facing: 'north-east',
-            })),
         },
         // QAWorld F10 — the SE portal was re-authored (inpaint) into a lancet
         // whose oak leaf runs ~y 120–203 (≈83 px, ≥ 1.2× the 1:1 body), so the
@@ -603,19 +521,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
                 foot: [166, 324],
             },
         },
-        // Lifted-roof Bayer cutaway — Keeper's Signal Room: under the cottage's
-        // SE slate roof (-0.5 slope), clear of the SW gable sign ([95, 284]).
-        // Zero text; pixel numeral overflow only.
-        aperture: {
-            minZoom: WATCHTOWER_CUTAWAY_PROFILE.minZoom,
-            layers: [...CUTAWAY_LAYERS_4],
-            cutaway: 'watchtower',
-            cut: { ...WATCHTOWER_CUTAWAY_PROFILE.cut },
-            occupant: { ...WATCHTOWER_CUTAWAY_PROFILE.occupant },
-            floor: { at: [...WATCHTOWER_CUTAWAY_PROFILE.floor.at], slope: WATCHTOWER_CUTAWAY_PROFILE.floor.slope },
-            signalBoard: WATCHTOWER_CUTAWAY_PROFILE.signalBoard,
-            slots: WATCHTOWER_CUTAWAY_PROFILE.slots.map(cutawaySlot),
-        },
     },
     harbor: {
         material: BUILDING_MATERIAL_REGISTRY.harbor,
@@ -657,23 +562,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         // Harbor sprite is rebuilt on the same footprint, recalibrate to the new
         // roofline/turret apex).
         pennant: { at: [176, 8] },
-        // W5-B (Spec 04 §5.3, D6) — the Chart Loft: the lifted slate hood
-        // over the upper storey (rooms at [151.5,104], [144,108.5],
-        // [159,101.5]). W5 Fix-B (Fable P1-1/P1-2) — the cut is a sheared
-        // parallelogram on the oriel's own wall slope (-0.5) holding the whole
-        // hood. Two slots for agents whose current tool classifies to the
-        // Harbor, a signal rack of pending-commit lanterns wholly inside the
-        // cut, and no text (no legend: the buoys keep the repo names).
-        aperture: {
-            minZoom: HARBOR_CUTAWAY_PROFILE.minZoom,
-            layers: [...CUTAWAY_LAYERS_4],
-            cutaway: 'harbor',
-            cut: { ...HARBOR_CUTAWAY_PROFILE.cut },
-            occupant: { ...HARBOR_CUTAWAY_PROFILE.occupant },
-            floor: { at: [...HARBOR_CUTAWAY_PROFILE.floor.at], slope: HARBOR_CUTAWAY_PROFILE.floor.slope },
-            signalRack: HARBOR_CUTAWAY_PROFILE.signalRack,
-            slots: HARBOR_CUTAWAY_PROFILE.slots.map(cutawaySlot),
-        },
         // 6.4 — the stone chimney behind the gable: where its column leaves
         // the cap (ChimneySmoke; smoke only with a working visitor).
         effectAnchors: {
@@ -823,27 +711,6 @@ export function getBuildingDoorSpillDescriptor(type, {
     };
 }
 
-// 4.1 — optional authored inspection aperture. A building without a profile
-// never opens; the caller keeps the exterior exactly as it ships.
-// W5-B (D6) — a 3-layer aperture (`aperture, interior, foreground`) or a
-// 4-layer lifted-roof cutaway (`roof` first). Command, Archive, Harbor,
-// Watchtower and Mine carry lifted-roof cutaways; the Tavern and the Forge are
-// open fronts; the open-air Portal and Task board get nothing.
-export function getBuildingApertureProfile(type) {
-    const aperture = getBuildingVisual(type)?.aperture;
-    if (!aperture?.cut || !Array.isArray(aperture.slots) || !aperture.slots.length) return null;
-    if (!normalizeApertureLayers(aperture.layers)) return null;
-    return aperture;
-}
-
-// W5-B — the back-wall base line of a cutaway, `y(x) = at[1] + slope * (x -
-// at[0])` in sprite-local texels: a slot stands below it, on the floor.
-export function apertureFloorY(aperture, x) {
-    const floor = aperture?.floor;
-    if (!Array.isArray(floor?.at)) return null;
-    return floor.at[1] + (Number(floor.slope) || 0) * (x - floor.at[0]);
-}
-
 // W5-B (D6) — the open-front record (`{ profile, drawables, ... }`) or null.
 export function getBuildingOpenFront(type) {
     const openFront = getBuildingVisual(type)?.openFront;
@@ -859,16 +726,6 @@ export function hasBuildingSurfaceSidecar(type) {
 export function getBuildingSurfaceAoPairs(type) {
     const pairs = getBuildingVisual(type)?.surfaceAoPairs;
     return Array.isArray(pairs) ? pairs : [];
-}
-
-// 4.1 — the layer names the aperture owns, so the generic manifest-layer pass
-// can skip them: they are drawn only during explicit inspection, in the
-// authored order, by the building renderer.
-export function isBuildingApertureLayer(type, layerName) {
-    const visual = getBuildingVisual(type);
-    if (visual?.rest?.layer && visual.rest.layer === layerName) return true;
-    const aperture = visual?.aperture;
-    return Array.isArray(aperture?.layers) && aperture.layers.includes(layerName);
 }
 
 // 4.6 — optional authored rest mask (`banked.png`). Absent = the building has
@@ -941,7 +798,7 @@ export function getBuildingSignAnchor(type) {
 // `sign.at`, columns x - 6 .. x + 5 and rows y .. y + 13 — the bracket arm,
 // its rings and the 10 × 10 framed board with its ink rim. The validator
 // requires it >= 60 % on the building's own opaque texels, on no emissive
-// texel and outside every aperture cut.
+// texel.
 const SIGN_BOX = Object.freeze({ dx: -6, dy: 0, w: 12, h: 14 });
 
 export function signBoxFor(at) {
@@ -976,17 +833,6 @@ export function getBuildingOccupancyState(type, { count = 0, capacity = 0, alert
     if (ratio <= thresholds.occupiedMax) return 'occupied';
     if (ratio <= thresholds.busyMax) return 'busy';
     return 'full';
-}
-
-
-function cutawaySlot(slot) {
-    return {
-        id: slot.id,
-        bay: slot.bay,
-        at: [slot.at[0], slot.at[1]],
-        pose: slot.pose,
-        facing: slot.facing,
-    };
 }
 
 function landmarkMaterial(type, materialClass, top, horizonY, sources) {

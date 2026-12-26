@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { blankPng, setPx } from '../sprites/lib/png.mjs';
 import {
     alphaBounds,
@@ -8,7 +10,6 @@ import {
     detectPixelGrid,
     extractActionStripFrames,
     extractSurgicalOverlay,
-    finishCutaway,
     finishFaunaSheet,
     finishHorizonBand,
     finishMedallion,
@@ -18,12 +19,25 @@ import {
     inspectArtGateMetrics,
     paletteFromHexList,
     prepareCanvas,
-    prepareCutawayCanvas,
     quantizePng,
-    resolveCutawaySpec,
     resolvePalette,
     unzoomPng,
 } from '../sprites/finish-nb3.mjs';
+
+test('the NB3 CLI boots with only the supported finish and canvas modes', () => {
+    const script = fileURLToPath(new URL('../sprites/finish-nb3.mjs', import.meta.url));
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    const help = run();
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /--prepare-canvas=edit\|quad-sheet/);
+    assert.doesNotMatch(help.stdout, /cutaway|--building|--cut=|--clear-interior/);
+    const input = fileURLToPath(new URL('../../claudeville/assets/sprites/buildings/building.command/portrait.png', import.meta.url));
+    for (const option of ['--mode=cutaway', '--prepare-canvas=cutaway']) {
+        const result = run(option, '--in', input, '--dry-run');
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /Unknown .*mode.*cutaway/);
+    }
+});
 
 function paintRect(png, x0, y0, w, h, rgb, a = 255) {
     for (let y = y0; y < y0 + h; y++) {
@@ -193,33 +207,6 @@ test('extractActionStripFrames recovers 4 foot-locked 92x92 cells from a pre-pad
         assert.equal(m.dx, 0);
         assert.equal(m.lowerSilhouetteIoU, 1);
     }
-});
-
-test('prepareCutawayCanvas and finishCutaway clip strictly to parallelogram mask and ART_RAMPS', () => {
-    const base = blankPng(256, 232);
-    // Paint opaque wall region covering the Mine cutaway bounds (x 126..184, top 126..170, slope -0.5).
-    paintRect(base, 110, 80, 90, 110, [104, 106, 114]);
-    const spec = resolveCutawaySpec('mine');
-    assert.equal(spec.x0, 126);
-
-    const prep = prepareCutawayCanvas(base, 'mine', { clearInterior: true });
-    assert.equal(prep.png.width, 1024);
-    assert.equal(prep.scale, 4);
-    assert.ok(prep.maskCount > 500);
-
-    // Paint bright off-ramp color inside the prepared canvas (both inside & outside cut)
-    const edited = blankPng(1024, 1024);
-    prep.png.data.copy(edited.data);
-    paintRect(edited, (120 + prep.padX) * 4, (90 + prep.padY) * 4, 70 * 4, 90 * 4, [110, 74, 44]);
-
-    const res = finishCutaway(edited, base, 'mine');
-    assert.equal(res.png.width, 256);
-    assert.equal(res.png.height, 232);
-    assert.equal(res.stats.semiAlphaPct, 0);
-    assert.equal(res.coveragePct, 100);
-    assert.equal(res.stats.visiblePx, res.maskCount);
-    // Pixels outside the cut parallelogram must remain transparent.
-    assert.equal(res.png.data[(90 * 256 + 120) * 4 + 3], 0);
 });
 
 test('finishVegetation seats roots flush on bottom row, enforces canopy/bark ART_RAMPS, and pairs trunks', () => {

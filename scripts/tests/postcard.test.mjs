@@ -43,7 +43,6 @@ const WORLD_TEXT_SITES = {
         'BuildingSprite.js#_drawAttentionBannerBoard': 1,
         'BuildingSprite.js#_paintTaskboardChalk': 1,
         'BuildingSprite.js#_drawTaskboardPlanTabs': 2,
-        'BuildingSprite.js#_drawApertureLegend': 1,
         'BuildingSprite.js#drawGroundingDebug': 1,
         'ChronicleMonuments.js#_drawBanner': 1,
         'CouncilRing.js#drawGatherRollCall': 1,
@@ -239,19 +238,6 @@ test('the retained ground redraws on the postcard and again on the next live fra
     const calls = renderer._semanticGroundCanvas.getContext().calls;
     assert.deepEqual(calls.filter(([kind]) => kind === 'fillText').map(call => call[1]), ['private cached ink']);
     assert.ok(calls.findLastIndex(([kind]) => kind === 'clearRect') > calls.findIndex(([kind]) => kind === 'fillText'));
-});
-
-test('aperture legends omit session names and tools from a postcard', () => {
-    const ctx = new RecordingContext();
-    const sprite = Object.assign(Object.create(BuildingSprite.prototype), { _roomSlotsByType: new Map(), _zoom: 2 });
-    const draw = () => sprite._drawApertureLegend(ctx, (x, y) => ({ x, y }), { type: 'archive' }, {
-        buildingType: 'archive', slots: [{ name: 'Private Session', tool: 'Private Tool' }], overflow: 2,
-    }, { legend: { at: [12, 24] } });
-    draw();
-    assert.ok(textPaint(ctx).some(([, text]) => text.includes('Private Session · Private Tool')));
-    ctx.calls.length = 0;
-    withPostcardFrame(draw);
-    assert.deepEqual(textPaint(ctx), []);
 });
 
 test('offscreen cast-offs keep their geometry without folding into a word for postcards or Theatre', () => {

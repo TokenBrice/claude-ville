@@ -158,7 +158,7 @@ function makeBuildingFixture({ withWinter = true, withAutumn = true, minSnowBuck
     return { sprite, assets, entry, building, images, baseImg, winterImg, autumnImg, fixtureImg };
 }
 
-test('BuildingSprite.buildingSeasonalLayerFor enforces season, minSnowBucket, missing assets, cutaway suppression, and zero allocations', (t) => {
+test('BuildingSprite.buildingSeasonalLayerFor enforces season, minSnowBucket, missing assets, and zero allocations', (t) => {
     const { sprite, building, images, winterImg, autumnImg } = makeBuildingFixture();
     t.after(() => sprite.dispose());
 
@@ -207,17 +207,6 @@ test('BuildingSprite.buildingSeasonalLayerFor enforces season, minSnowBucket, mi
     // Switching back to autumn reuses the previously cached autumn descriptor (zero reallocation).
     sprite.roofWeather.season = 'autumn';
     assert.equal(sprite.buildingSeasonalLayerFor(building), autumnDesc);
-
-    // Inspection cutaway open on this building suppresses the seasonal overlay.
-    sprite._apertureModel = { buildingType: 'forge' };
-    sprite._apertureProfile = { layers: { aperture: 'aperture' } };
-    assert.equal(sprite.buildingSeasonalLayerFor(building), null);
-
-    // Cutaway open on a DIFFERENT building does NOT suppress forge's overlay.
-    sprite._apertureModel = { buildingType: 'archive' };
-    assert.equal(sprite.buildingSeasonalLayerFor(building), autumnDesc);
-    sprite._apertureModel = null;
-    sprite._apertureProfile = null;
 
     // Missing or unloaded seasonal PNG degrades gracefully to null.
     images.set('building.forge.autumn', makeImage(256, 256, 'unloaded', { complete: false }));
@@ -588,56 +577,6 @@ test('BridgeParapet follows PropWinter across Summer/Autumn/Winter and attaches 
     assert.equal(surfaceRecords[0].surfaceKey, 'bridge.landmark.civic.ns');
     assert.equal(surfaceRecords[0].surfaceSource, surfPage);
     assert.deepEqual(surfaceRecords[0].surfaceOffset, [4 + 58, 6 + 34]);
-});
-
-test('BuildingSprite masks only the cutaway polygon when a canvas DOM is present and caches the cut copy', (t) => {
-    const prevDocument = globalThis.document;
-    const ops = [];
-    globalThis.document = {
-        createElement(tag) {
-            if (tag !== 'canvas') return {};
-            const canvas = {
-                width: 0,
-                height: 0,
-                getContext() {
-                    return {
-                        imageSmoothingEnabled: true,
-                        globalCompositeOperation: 'source-over',
-                        save() {},
-                        restore() {},
-                        drawImage(img, x, y) { ops.push({ op: 'drawImage', img, x, y }); },
-                        beginPath() { ops.push({ op: 'beginPath' }); },
-                        moveTo(x, y) { ops.push({ op: 'moveTo', x, y }); },
-                        lineTo(x, y) { ops.push({ op: 'lineTo', x, y }); },
-                        closePath() { ops.push({ op: 'closePath' }); },
-                        fill() { ops.push({ op: 'fill', gco: this.globalCompositeOperation }); },
-                    };
-                },
-            };
-            return canvas;
-        },
-    };
-    t.after(() => {
-        if (prevDocument === undefined) delete globalThis.document;
-        else globalThis.document = prevDocument;
-    });
-
-    const { sprite, building, winterImg } = makeBuildingFixture();
-    sprite.roofWeather.season = 'winter';
-    sprite.roofWeather.bucket = 3;
-    sprite._apertureModel = { buildingType: 'forge', state: 'open' };
-    sprite._apertureProfile = { cut: { x0: 100, x1: 180, top: 80, bottom: 160, slope: -0.5 } };
-
-    const cut1 = sprite.buildingSeasonalLayerFor(building);
-    assert.ok(cut1, 'returns cutaway-masked overlay instead of dropping entire building snow');
-    assert.equal(cut1.revision, 'seasonal:winter:cut');
-    assert.notEqual(cut1.canvas, winterImg);
-    assert.ok(ops.some((o) => o.op === 'fill' && o.gco === 'destination-out'), 'cuts parallelogram with destination-out');
-    const opsAfterFirst = ops.length;
-
-    const cut2 = sprite.buildingSeasonalLayerFor(building);
-    assert.strictEqual(cut2, cut1, 'second call returns cached cutaway-masked descriptor with zero redraw');
-    assert.equal(ops.length, opsAfterFirst);
 });
 
 test('AssetManager excludes seasonal overlays from critical boot and atlasFrame, and lazy-loads them per season', async () => {

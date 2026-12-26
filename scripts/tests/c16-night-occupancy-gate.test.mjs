@@ -357,8 +357,6 @@ function makeRoomRenderer({ minuteOfDay = 22 * 60, buildings = null, roomsByType
         _litGateByType: new Map(),
         _roomSlotsByType: new Map(),
         _roomLitByType: new Map(),
-        _apertureModel: null,
-        _apertureProfile: null,
         roomGlass: { roomCount: (type) => counts[type] ?? 0 },
         _spriteTilePosition: (sprite) => sprite._pos || { tileX: 15, tileY: 22 },
         _workingVisitorCountFor(building) { return this._visitorStatusByType.get(building?.type)?.working || 0; },

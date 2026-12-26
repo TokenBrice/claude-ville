@@ -11,10 +11,6 @@
 //   - Touch/pen: armed via a dock button (`setArmed(true)`). One-finger drag
 //     positions the lens centre 134 px above the finger (`y - 134`); taps still
 //     select at contact and multi-touch gestures pan/zoom unchanged.
-//   - Cutaway dwell: resting the lens centre over a building at `z >= 2` opens
-//     its cutaway (`source: 'glass'`) after 300 ms continuous dwell and closes
-//     it 400 ms after leaving, one building at a time, yielding immediately to
-//     any selection-opened cutaway.
 
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { postcardFrame } from './Postcard.js';
@@ -28,11 +24,8 @@ export const GLASS_RADIUS = 110;
 const GLASS_RIM_THICKNESS = 4;
 export const GLASS_RIM_SIZE = 228;
 export const GLASS_RIM_ANCHOR = Object.freeze([114, 114]);
-export const GLASS_DWELL_MS = 300;
-export const GLASS_EXIT_MS = 400;
 export const GLASS_TOUCH_OFFSET_Y = 134;
 const GLASS_TOUCH_DRAG_THRESHOLD_PX = 6;
-export const GLASS_CUTAWAY_MIN_ZOOM = 2;
 
 export const GLASS_RIM_ASSET_ID = 'overlay.inspectionGlass.rim';
 
@@ -45,17 +38,19 @@ export function normalizeGlassSetting(value) {
     return value === 'on' ? 'on' : GLASS_DEFAULT_MODE;
 }
 
-export function readGlassSetting(storage = globalThis.window?.localStorage) {
+export function readGlassSetting(storage) {
     try {
+        if (storage === undefined) storage = globalThis.window?.localStorage;
         return normalizeGlassSetting(storage?.getItem(GLASS_STORAGE_KEY) ?? null);
     } catch {
         return GLASS_DEFAULT_MODE;
     }
 }
 
-export function writeGlassSetting(value, storage = globalThis.window?.localStorage) {
+export function writeGlassSetting(value, storage) {
     const mode = normalizeGlassSetting(value);
     try {
+        if (storage === undefined) storage = globalThis.window?.localStorage;
         storage?.setItem(GLASS_STORAGE_KEY, mode);
     } catch {
         /* storage is optional */
@@ -257,11 +252,6 @@ export class InspectionGlass {
         this._pointerY = null;
         this._cx = null;
         this._cy = null;
-
-        this._cutawayBuildingId = null;
-        this._dwellBuildingId = null;
-        this._dwellSinceMs = null;
-        this._exitSinceMs = null;
     }
 
     get enabled() {
@@ -280,10 +270,6 @@ export class InspectionGlass {
         return this.getCenter();
     }
 
-    get cutawayBuildingId() {
-        return this._cutawayBuildingId;
-    }
-
     setEnabled(flag) {
         const next = Boolean(flag);
         if (this._enabled === next) return this._enabled;
@@ -294,7 +280,6 @@ export class InspectionGlass {
             this._clearTouchState();
             this._cx = null;
             this._cy = null;
-            this._resetCutaway();
         }
         return this._enabled;
     }
@@ -378,7 +363,6 @@ export class InspectionGlass {
         this._clearTouchState();
         this._cx = null;
         this._cy = null;
-        this._resetCutaway();
     }
 
     /**
@@ -468,82 +452,6 @@ export class InspectionGlass {
     }
 
     /**
-     * Advance the 300 ms dwell / 400 ms exit cutaway state machine.
-     * Selection-opened cutaways always take priority; at most one building is
-     * opened at a time, and only at `zoom >= 2`.
-     */
-    updateCutaway({
-        buildingId = null,
-        zoom = 1,
-        selectionCutawayActive = false,
-        nowMs = Date.now(),
-    } = {}) {
-        const prev = this._cutawayBuildingId;
-        if (selectionCutawayActive) {
-            this._resetCutaway();
-            return {
-                buildingId: null,
-                source: null,
-                changed: prev !== null,
-            };
-        }
-
-        const target = (this.isActive() && Number(zoom) >= GLASS_CUTAWAY_MIN_ZOOM && buildingId)
-            ? String(buildingId)
-            : null;
-
-        if (this._cutawayBuildingId) {
-            if (target === this._cutawayBuildingId) {
-                this._exitSinceMs = null;
-                this._dwellBuildingId = null;
-                this._dwellSinceMs = null;
-            } else {
-                if (this._exitSinceMs === null) this._exitSinceMs = nowMs;
-                if (target) {
-                    if (this._dwellBuildingId !== target) {
-                        this._dwellBuildingId = target;
-                        this._dwellSinceMs = nowMs;
-                    } else if (nowMs - this._dwellSinceMs >= GLASS_DWELL_MS) {
-                        this._cutawayBuildingId = target;
-                        this._exitSinceMs = null;
-                        this._dwellBuildingId = null;
-                        this._dwellSinceMs = null;
-                    }
-                } else {
-                    this._dwellBuildingId = null;
-                    this._dwellSinceMs = null;
-                }
-                if (this._cutawayBuildingId === prev && this._exitSinceMs !== null
-                    && nowMs - this._exitSinceMs >= GLASS_EXIT_MS) {
-                    this._cutawayBuildingId = null;
-                    this._exitSinceMs = null;
-                }
-            }
-        } else {
-            this._exitSinceMs = null;
-            if (target) {
-                if (this._dwellBuildingId !== target) {
-                    this._dwellBuildingId = target;
-                    this._dwellSinceMs = nowMs;
-                } else if (nowMs - this._dwellSinceMs >= GLASS_DWELL_MS) {
-                    this._cutawayBuildingId = target;
-                    this._dwellBuildingId = null;
-                    this._dwellSinceMs = null;
-                }
-            } else {
-                this._dwellBuildingId = null;
-                this._dwellSinceMs = null;
-            }
-        }
-
-        return {
-            buildingId: this._cutawayBuildingId,
-            source: this._cutawayBuildingId ? 'glass' : null,
-            changed: prev !== this._cutawayBuildingId,
-        };
-    }
-
-    /**
      * Draw the 228x228 brass bezel stamp (or the procedural 1 px fallback)
      * centred at `(Math.round(cx - 114), Math.round(cy - 114))`, 1:1. The
      * stamp is used only when it is the real, exactly 228x228 PNG (see
@@ -582,12 +490,5 @@ export class InspectionGlass {
         this._activePointerId = null;
         this._activePointers.clear();
         this._touchStart = null;
-    }
-
-    _resetCutaway() {
-        this._cutawayBuildingId = null;
-        this._dwellBuildingId = null;
-        this._dwellSinceMs = null;
-        this._exitSinceMs = null;
     }
 }
