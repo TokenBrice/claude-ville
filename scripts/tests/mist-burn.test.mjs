@@ -221,3 +221,23 @@ test('NE v0.67.1 M: clear nights spawn water-only radiation mist (land 0.08, sea
     assert.ok(mistHaloAirFog({ type: 'storm', fog: 0.35 }) > mistHaloAirFog({ type: 'rain', fog: 0.25 }));
     assert.ok(mistHaloFor(lamp, 0, 1, nightEnergy, mistHaloAirFog({ type: 'storm', fog: 0.35 }), 0), 'storm wet air lights lamp halo');
 });
+
+test('mist halos keep solid course interiors and confine Bayer variation to their seams', async t => {
+    const { mistHaloRecords } = await import('../../claudeville/src/presentation/character-mode/MistHalos.js');
+    setLookStrength('ms2', 1);
+    const painted = new Map();
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        fillRect(x, y) { painted.set(x + ',' + y, this.globalAlpha); },
+    }) }) };
+    t.after(() => { delete globalThis.document; resetLookStrengths(); });
+    const lamp = { role: 'fixture', x: 40, y: 30, intensity: 1, color: '#ffab45', height: 24 };
+    const [halo] = mistHaloRecords({ gpuWorld: { mist: [1, 0, 0, 1] }, _frameLightSources: { ambient: [lamp] } }, { weather: FOG });
+    const r = (halo.width - 1) / 2;
+    for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+        const d = Math.hypot(x, y);
+        if (MIST_HALO.courses.some(edge => Math.abs(edge * r - d) <= 0.5)) continue;
+        const course = MIST_HALO.courses.findIndex(edge => edge * r > d);
+        const expected = course < 0 || d < MIST_HALO.core ? undefined : MIST_HALO.texels[course] / 16;
+        assert.equal(painted.get((x + r) + ',' + (y + r)), expected);
+    }
+});

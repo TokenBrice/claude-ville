@@ -21,6 +21,8 @@
 // constants and the lantern record helper import in Node.
 import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
+import { VILLAGE_GATE } from '../../config/townPlan.js';
+import { lampRoundFor } from './LamplighterRound.js';
 import { normalizeLightSource } from './LightSourceRegistry.js';
 import { wallWalkSnow } from './PropWinter.js';
 import { ASHLAR_GRAIN_STOPS, ashlarGrainStop } from './TerraceWallPattern.js';
@@ -1215,10 +1217,9 @@ const LANTERN_ROWS = [
     '...i...',
 ];
 
-/** Whether the village's lamps are lit: its own lamplight, never agent state. */
-export function lanternLit(lighting) {
-    const beacon = Number(lighting?.beaconIntensity);
-    return Number.isFinite(beacon) && beacon > 0.05;
+// Callers without a fixture position read the gatehouse glass.
+export function lanternLit(atmosphere, motionScale = 1, tileX = VILLAGE_GATE.tileX, tileY = VILLAGE_GATE.tileY) {
+    return lampRoundFor(atmosphere, { motionScale })(tileX, tileY);
 }
 
 /**
@@ -1300,8 +1301,11 @@ export const WALL_BRAZIER = Object.freeze({
  * small pool at its foot, never the brazier's flood. `fire`: the sentry
  * brazier's flame instead (WALL_BRAZIER).
  */
-export function wallLanternLight({ id, fx, fy, height, lighting, core = 1, fire = false }) {
-    if (!lanternLit(lighting)) return null;
+export function wallLanternLight({
+    id, fx, fy, height, lighting, tileX, tileY, motionScale = 1,
+    lit = lanternLit(lighting, motionScale, tileX, tileY), core = 1, fire = false,
+}) {
+    if (!lit) return null;
     return normalizeLightSource({
         id,
         kind: 'point',

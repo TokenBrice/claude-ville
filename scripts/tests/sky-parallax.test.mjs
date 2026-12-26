@@ -8,6 +8,7 @@ import {
     HORIZON_RIDGE_LAYERS,
     SkyRenderer,
     authoredDeckLayerAlpha,
+    liveTwinkleBudget,
 } from '../../claudeville/src/presentation/character-mode/SkyRenderer.js';
 import {
     HORIZON_FAUNA_SPRITES,
@@ -16,7 +17,7 @@ import {
     horizonLifeStats,
 } from '../../claudeville/src/presentation/character-mode/HorizonLife.js';
 import { AUTHORED_DAY_SITE, createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
-import { applyGradeToRgb } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
+import { canvasFrameGradeRgb } from '../../claudeville/src/presentation/character-mode/CanvasGrade.js';
 import { HARBOR_OFFSHORE_SPRITE_BANDS } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 
 const SPRITES_ROOT = new URL('../../claudeville/assets/sprites/', import.meta.url);
@@ -324,14 +325,17 @@ test('SkyRenderer draws parallax horizon ridges before cloud deck, caches per (c
         sky._backdropGraded = true;
         const gradedFinal = sky._ridgeColors(atmo, 'far');
         sky._backdropGraded = false;
-        const preimage = sky._ridgeColors(atmo, 'far');
-        for (let i = 0; i < 3; i++) {
-            const roundTrip = applyGradeToRgb(preimage[i], atmo.lightGrade);
-            for (let c = 0; c < 3; c++) {
-                assert.ok(
-                    Math.abs(roundTrip[c] - gradedFinal[i][c]) <= 0.03,
-                    `ridge course ${i} channel ${c} C2 round-trip`,
-                );
+        for (const postFx of [false, true]) {
+            sky.postFx = postFx;
+            const preimage = sky._ridgeColorMemo(atmo, 'far').colors;
+            for (let i = 0; i < 3; i++) {
+                const roundTrip = canvasFrameGradeRgb(preimage[i], atmo.lightGrade, { postFx });
+                for (let c = 0; c < 3; c++) {
+                    assert.ok(
+                        Math.abs(roundTrip[c] - gradedFinal[i][c]) <= 0.03,
+                        `ridge course ${i} channel ${c} C2 round-trip`,
+                    );
+                }
             }
         }
 
@@ -461,4 +465,157 @@ test('HorizonLife draws animated fauna strips when loaded and falls back to stam
     });
     assert.ok(ctxFallback.ops.some(o => o.op === 'fillRect'), 'falls back to pixel stamps when assets unloaded');
     assert.equal(ctxFallback.ops.filter(o => o.op === 'drawImage').length, 0);
+});
+
+test('native moon sheets mirror at integer coordinates and give way to an unshadowed full disc', t => {
+    t.after(installPixelDocument());
+    const image = { width: 64, height: 64 };
+    const sky = new SkyRenderer({ assets: { has: () => true, get: () => image, getDims: () => ({ w: 64, h: 64 }) } });
+    const draw = (phaseName, illumination, waxing) => {
+        const ctx = makeRecordingCtx();
+        const moon = { visible: true, xFrac: 0.423, yFrac: 0.37, squashY: 0.83, alpha: 0.5, phase: { phaseName, illumination, waxing } };
+        sky._drawMoon(ctx, { width: 1281, height: 761 }, { sky: { moon } });
+        return ctx.ops;
+    };
+    for (const [name, fraction] of [['crescent', 0.23], ['half', 0.5], ['gibbous', 0.8]]) {
+        for (const waxing of [true, false]) {
+            const ops = draw(name, fraction, waxing);
+            const [glow, body] = ops.filter(op => op.op === 'drawImage');
+            assert.equal(glow.alpha, 0.5 * (0.25 + 0.75 * fraction));
+            assert.equal(body.img, image);
+            assert.equal(body.args.length, 3);
+            assert.equal(body.smooth, false);
+            assert.deepEqual(ops.filter(op => op.op === 'scale').map(op => [op.x, op.y]), waxing ? [] : [[-1, 1]]);
+            for (const op of ops.filter(op => op.op === 'translate')) assert.ok(Number.isInteger(op.x) && Number.isInteger(op.y));
+            assert.ok(body.args.slice(1).every(Number.isInteger));
+        }
+    }
+    const full = draw('full', 0.989, false).filter(op => op.op === 'drawImage').at(-1);
+    assert.notEqual(full.img, image);
+    assert.equal(full.img, sky._codeMoonStamp.canvas);
+    assert.equal(sky._codeMoonStamp.key.split('|').at(-1), '1');
+});
+
+test('midnight preserves star and constellation positions, live centres pulse over the same cached sky', t => {
+    t.after(installPixelDocument());
+    const sky = new SkyRenderer();
+    sky._horizonY = 300;
+    const canvas = { width: 1920, height: 1080 };
+    const snapshot = { sky: { starsAlpha: 0.9 }, dayProgress: 0 };
+    const stars = dayProgress => {
+        const ctx = makeRecordingCtx();
+        sky._drawStars(ctx, canvas, { ...snapshot, dayProgress });
+        return ctx.ops.filter(op => op.op === 'fillRect');
+    };
+    const before = stars(1 - 1 / 86400), after = stars(0);
+    assert.equal(before.length, after.length);
+    assert.ok(after.every((star, i) => Math.abs(star.x - before[i].x) <= 1 && star.y === before[i].y));
+    const clock = t.mock.method(performance, 'now', () => 0);
+    const draws = t.mock.method(sky, '_drawStars');
+    sky._getComposedSkyFrame(canvas, {}, snapshot);
+    clock.mock.mockImplementation(() => 5000);
+    sky._getComposedSkyFrame(canvas, { x: 100 }, snapshot);
+    assert.equal(draws.mock.callCount(), 1);
+    const pulse = time => {
+        const ctx = makeRecordingCtx();
+        sky._drawLiveStarTwinkle(ctx, canvas, snapshot, 1, time);
+        return ctx.ops.filter(op => op.op === 'fillRect');
+    };
+    const a = pulse(0), b = pulse(1000);
+    assert.ok(a.length > 0 && a.some((s, i) => Math.abs(s.alpha - b[i].alpha) > 0.2));
+    for (const s of a) assert.ok(after.some(p => p.x === s.x && p.y === s.y && p.alpha < 0.4));
+    sky._horizonY++;
+    sky._getComposedSkyFrame(canvas, {}, snapshot);
+    assert.equal(draws.mock.callCount(), 2);
+});
+
+test('calm and reduced motion keep every bright star centre in both live passes', t => {
+    t.after(installPixelDocument());
+    const sky = new SkyRenderer();
+    const canvas = { width: 1920, height: 1080 };
+    const snapshot = { sky: { starsAlpha: 0.9 }, weather: { cloudCover: 0 } };
+    sky._horizonY = 300;
+    sky._drawStars(makeRecordingCtx(), canvas, snapshot);
+    const air = sky._nightSky;
+    air.prepare(canvas, 300, snapshot, false);
+    for (const [motionScale, time] of [[1, 0], [1, 1000], [1, null], [0, 1000]]) {
+        const budget = liveTwinkleBudget({ calm: true, motionScale });
+        const moving = time == null ? 0 : budget.count;
+        if (time != null && motionScale) assert.ok(moving > 0);
+        for (const night of [false, true]) {
+            const ctx = makeRecordingCtx();
+            if (night) air.drawAir(ctx, canvas, 300, null, false, time, budget);
+            else sky._drawLiveStarTwinkle(ctx, canvas, snapshot, motionScale, time, budget);
+            const marks = ctx.ops.filter(o => o.op === 'fillRect');
+            const stars = night ? air.sparks : sky._hotStars;
+            assert.ok(stars.length > moving);
+            assert.equal(marks.length, stars.length);
+            for (const [i, star] of stars.entries()) {
+                const strength = night ? air.strength : snapshot.sky.starsAlpha * star.fade;
+                assert.deepEqual([marks[i].x, marks[i].y], [star.x, star.y + (night ? 300 - air.air.height : 0)]);
+                const alpha = marks[i].alpha / strength;
+                assert.ok(i < moving ? alpha <= 0.751 : alpha >= 0.85 && alpha <= 1);
+            }
+        }
+    }
+});
+
+test('night air stays on the grid, takes calendar colours and sends the reach behind shipping', t => {
+    t.after(installPixelDocument());
+    const sky = new SkyRenderer();
+    const canvas = { width: 1281, height: 720 };
+    const camera = { zoom: 2, worldToScreen: () => ({ x: 0, y: 240 }), screenToWorld: (x, y) => ({ x: x / 2, y: y / 2 }) };
+    const atmosphere = { sky: { starsAlpha: 0.9 }, phase: 'night', weather: { type: 'clear', cloudCover: 0 } };
+    const draw = skyKeys => {
+        sky.draw(makeRecordingCtx(), { camera, canvas, atmosphere: { ...atmosphere, skyKeys }, backdropGraded: true, timeMs: 0 });
+        return sky._nightSky.air;
+    };
+    const air = draw(null);
+    const band = (sheet, y) => sheet._data.slice(y * canvas.width * 4, (y + 1) * canvas.width * 4);
+    const top = band(air, 20), low = band(air, 200);
+    const layer = sky._nightSky;
+    const airOps = (h, time) => {
+        const ctx = makeRecordingCtx();
+        layer.drawAir(ctx, canvas, h, null, false, time, { count: 12, rateScale: 1 });
+        return ctx.ops;
+    };
+    const a = airOps(240.25, 0), b = airOps(340.25, 875);
+    for (const [ops, y] of [[a, 32], [b, 132]]) assert.deepEqual(ops.find(op => op.op === 'drawImage').args, [air, 0, y]);
+    const pulse = ops => ops.filter(op => op.op === 'fillRect').map(op => op.alpha);
+    assert.notDeepEqual(pulse(a), pulse(b));
+    assert.equal(pulse(airOps(240, null)).length, layer.sparks.length);
+    const [reach] = sky.farSeaLayers({ atmosphere });
+    assert.equal(reach.canvas, layer.reach);
+    assert.equal(reach.x * camera.zoom, layer.nearX);
+    assert.equal(reach.y * camera.zoom, 240);
+    const overlay = makeRecordingCtx();
+    sky.drawNightWaterline(overlay, canvas, 2);
+    assert.equal(overlay.ops.length, 0);
+    const lantern = draw({ active: true, lanternNight: true });
+    assert.notDeepEqual(band(lantern, 200), low);
+    assert.deepEqual(band(lantern, 20), top);
+    const eclipse = draw({ active: true, eclipse: { body: 'moon', strength: 1 } });
+    assert.notDeepEqual(band(eclipse, 20), top);
+    assert.deepEqual(band(eclipse, 200), low);
+});
+
+test('the sunset plate and aerial haze use the inverse of the selected frame grade', async t => {
+    t.after(installPixelDocument());
+    const { drawCanvasAerialHaze } = await import('../../claudeville/src/presentation/character-mode/BackdropGrade.js');
+    const { canvasFramePreimage } = await import('../../claudeville/src/presentation/character-mode/CanvasGrade.js');
+    const atmosphere = createAtmosphereSnapshot({ now: new Date(2026, 9, 9, 18, 0), hourOverride: 18, weatherOverride: 'clear', solarSite: AUTHORED_DAY_SITE });
+    const sky = new SkyRenderer();
+    const viewport = { width: 1280, height: 720 };
+    for (const postFx of [false, true]) {
+        sky.postFx = postFx;
+        const palette = atmosphere.sky.palette;
+        const bytes = rgb => canvasFramePreimage(rgb, atmosphere.lightGrade, { postFx }).map(c => Math.round(255 * c));
+        const strip = sky._getPlateStrip(viewport, atmosphere, palette, 1, 300);
+        assert.deepEqual([...strip._data.slice(0, 3)], bytes([1, 3, 5].map(i => parseInt(palette.zenith.slice(i, i + 2), 16) / 255)));
+        let haze;
+        const ctx = makeRecordingCtx();
+        ctx.createPattern = sheet => (haze = sheet);
+        drawCanvasAerialHaze(ctx, { viewport, atmosphere, postFx });
+        assert.deepEqual([...haze._data.slice(0, 3)], bytes(atmosphere.lightGrade.fogColor));
+    }
 });

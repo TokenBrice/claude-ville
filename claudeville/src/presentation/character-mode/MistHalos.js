@@ -3,7 +3,7 @@
 // stands below the resident low mist's top (MS-1, GpuFrameState.mistTopAt,
 // the CPU twin of the shaders' top), or stands anywhere in fog weather's
 // foggy air (MIST_HALO.air), gets a small halo in the air round its
-// flame: three Bayer-dithered courses of its own colour (the ship lamps' halo
+// flame: three solid courses with Bayer seams of its own colour (the ship lamps' halo
 // vocabulary, HarborTraffic `_drawLampHalo`: glow in the pixel grid, never a
 // wash) as a scene record at the lamp's own painter position, so whatever
 // stands nearer the camera covers it (a building, tree, rail or villager in
@@ -29,8 +29,7 @@ export const MIST_HALO = Object.freeze({
     radius: Object.freeze([10, 18]),
     // How deep (world px) below the top a flame stands for the full radius.
     depthFull: 24,
-    // Course edges as shares of the radius, and the Bayer share (of 16) of
-    // the texels each course lights: half, a quarter, an eighth.
+    // Course edges as shares of the radius and opacity in sixteenths.
     courses: Object.freeze([0.4, 0.7, 1]),
     texels: Object.freeze([8, 4, 2]),
     // Peak alpha of a lit texel at full look, a steady flame, deep night
@@ -142,10 +141,13 @@ function haloStamp(radius, color) {
             // r2 — clear of the flame itself (a lamp head is up to ~4 px):
             // the halo is the air round it, never more light on its core.
             if (d * radius < MIST_HALO.core || d > 1) continue;
-            const course = d <= MIST_HALO.courses[0] ? 0 : d <= MIST_HALO.courses[1] ? 1 : 2;
             const x = dx + radius;
             const y = dy + radius;
-            if (BAYER4[((y & 3) << 2) | (x & 3)] >= MIST_HALO.texels[course]) continue;
+            const seam = (BAYER4[((y & 3) << 2) | (x & 3)] + 0.5) / 16 - 0.5;
+            const edge = d + seam / radius;
+            if (edge > 1) continue;
+            const course = edge <= MIST_HALO.courses[0] ? 0 : edge <= MIST_HALO.courses[1] ? 1 : 2;
+            ctx.globalAlpha = MIST_HALO.texels[course] / 16;
             ctx.fillRect(x, y, 1, 1);
         }
     }

@@ -2,10 +2,15 @@
 // screen gets one composition, even when it spans several thousand pixels.
 // The sea line is always the bottom edge. Panning changes the crop and the
 // parallax offsets, never the shape or seed of a mountain or a curtain.
-import { BAYER4, clamp } from '../../domain/utils/ColorMath.js';
+import { BAYER4, clamp, paddedHexToRgb01 } from '../../domain/utils/ColorMath.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 
 const HEIGHT = 208;
+// The air's own course colours are the reference for calendar tints. Keep
+// the authored east-west variation and stardust when a key changes a stop.
+export const NIGHT_AIR = Object.freeze({
+    zenith: '#080c1e', upperBand: '#0d152d', midBand: '#17233f', horizon: '#263a5a', haze: '#354d78',
+});
 const BLEED = 0.065;
 const RIDGE_HEIGHT = 88;
 const SEA_HEIGHT = 52;
@@ -25,7 +30,7 @@ function noise(x, seed) {
 // In the Canvas paths a second grade is applied to the completed scene.
 // Pre-expose the cold sky and the emitted light to offset the night curve.
 // A single set of coefficients for the whole plate avoids rebaking on
-// every clock tick. The sea glints are already in the ungraded overlay.
+// every clock tick. The reach also passes through the ground grade.
 function preExpose(data) {
     for (let i = 0; i < data.length; i += 4) {
         if (!data[i + 3]) continue;
@@ -56,7 +61,11 @@ function dust(x) {
     return 0.79 - 1.1 * x + 0.09 * Math.sin(x * 7) + 0.065 * noise(x * 13, 23);
 }
 
-function paintAir(rgba, width, height) {
+function paintAir(rgba, width, height, palette) {
+    const shifts = Object.keys(NIGHT_AIR).map(stop => {
+        const base = paddedHexToRgb01(NIGHT_AIR[stop]);
+        return paddedHexToRgb01(palette[stop]).map((v, i) => Math.round(255 * (v - base[i])));
+    });
     for (let x = 0; x < width; x++) {
         const u = x / width;
         const axis = dust(u);
@@ -80,10 +89,12 @@ function paintAir(rgba, width, height) {
             const bias = (BAYER4[(x & 3) + ((y & 3) << 2)] - 8) / 28;
             const tier = Math.round((v * v * 0.77 + v * 0.23) * 26 + bias) / 26;
             const glow = tier * tier;
-            rgba[at] = 8 + 14 * tier + (27 + east * 11) * glow + 38 * cloud;
-            rgba[at + 1] = 12 + 26 * tier + (47 - east * 12) * glow + 34 * cloud;
-            rgba[at + 2] = 30 + 49 * tier + (34 + east * 14) * glow + 57 * cloud;
-            rgba[at + 3] = 255;
+            const tint = shifts[Math.round(tier * 4)];
+            rgba[at] = 8 + 14 * tier + (27 + east * 11) * glow + 38 * cloud + tint[0];
+            rgba[at + 1] = 12 + 26 * tier + (47 - east * 12) * glow + 34 * cloud + tint[1];
+            rgba[at + 2] = 30 + 49 * tier + (34 + east * 14) * glow + 57 * cloud + tint[2];
+            // A tall sky exposes the top of this strip against the plate.
+            rgba[at + 3] = Math.min(255, Math.floor(y / 2) * 32);
         }
     }
 }
@@ -317,7 +328,7 @@ function paintReach(data, width, height) {
     }
 }
 
-function paintStars(p, width, height) {
+function paintStars(p, width, height, sparks) {
     const count = Math.round(width * height / 346);
     for (let i = 0; i < count; i++) {
         const u = hash(i, 331);
@@ -334,7 +345,9 @@ function paintStars(p, width, height) {
             p[at + 1] += 185 * power * f;
             p[at + 2] += (warm ? 136 : 236) * power * f;
         };
-        add(0, 0, 1);
+        const twinkle = light > 0.965 && power > 0.6;
+        if (twinkle) sparks.push({ x, y, phase: i, warm });
+        add(0, 0, twinkle ? 0.4 : 1);
         if (light < 0.977) continue;
         for (const k of [-1, 1]) {
             add(k, 0, 0.37);
@@ -369,52 +382,69 @@ export class NightSky {
         for (const c of this.canvases()) releaseCanvasBackingStore(c);
         this.air = this.curtain = this.echo = this.far = this.near = this.reach = null;
         this.cols = 0;
+        this.reachOrigin = null;
         this.strength = 0;
     }
 
-    prepare(canvas, horizon, atmosphere, aurora, compensate = false) {
+    prepare(canvas, horizon, atmosphere, aurora, compensate = false, palette = NIGHT_AIR) {
         const cover = clamp(atmosphere?.weather?.cloudCover ?? 0);
         this.strength = horizon > 0 ? clamp(((atmosphere?.sky?.starsAlpha ?? 0) - 0.09) / 0.81)
             * clamp(1.18 - cover * 1.43) : 0;
         if (!this.strength || !(canvas.width > 0) || typeof document === 'undefined') return;
-        const w = Math.min(1600, Math.ceil(canvas.width / 2));
+        const w = Math.ceil(canvas.width);
+        const cols = w + 2 * Math.ceil(w * BLEED);
         if (this.cols !== w || compensate !== this.compensate) {
             const strength = this.strength;
             this.release();
             this.strength = strength;
             this.cols = w;
             this.compensate = compensate;
-            this.air = sheet(w, HEIGHT, (pixels, cols, rows) => {
-                paintAir(pixels, cols, rows);
-                paintStars(pixels, cols, rows);
-            }, compensate);
-            const cols = Math.ceil(w * (1 + 2 * BLEED));
             this.reach = sheet(cols, SEA_HEIGHT, (p, cw, ch) => {
                 paintReach(p, cw, ch);
                 coastLights(p, cw, ch, true);
-            });
+            }, true);
             this.far = sheet(cols, RIDGE_HEIGHT, (p, cw, ch) => ridge(p, cw, ch, false), compensate);
             this.near = sheet(cols, RIDGE_HEIGHT, (p, cw, ch) => {
                 ridge(p, cw, ch, true);
                 coastLights(p, cw, ch, false);
             }, compensate);
         }
+        const key = palette === NIGHT_AIR ? '' : Object.values(palette).join(',');
+        if (!this.air || this.airKey !== key) {
+            releaseCanvasBackingStore(this.air);
+            this.airKey = key;
+            this.sparks = [];
+            this.air = sheet(w, HEIGHT, (pixels, cw, ch) => {
+                paintAir(pixels, cw, ch, palette);
+                paintStars(pixels, cw, ch, this.sparks);
+            }, compensate);
+        }
         if (aurora && !this.curtain) {
-            const cols = Math.ceil(w * (1 + 2 * BLEED));
-            this.curtain = sheet(cols, HEIGHT, paintCurtain, compensate);
-            this.echo = sheet(cols, HEIGHT, paintEcho, compensate);
+            // Whole 2 × 2 cells for the broad rays keep both layers within
+            // the sky budget, including an extra column for odd viewports.
+            this.curtain = sheet(Math.ceil(cols / 2), HEIGHT / 2, paintCurtain, compensate);
+            this.echo = sheet(Math.ceil(cols / 2), HEIGHT / 2, paintEcho, compensate);
         }
     }
 
-    drawAir(ctx, canvas, horizon, moon, aurora, timeMs) {
+    drawAir(ctx, canvas, horizon, moon, aurora, timeMs, twinkle = null) {
         if (!this.strength || !this.air) return;
         const w = canvas.width, bleed = Math.ceil(w * BLEED);
-        const height = Math.max(128, horizon);
-        const top = horizon - height;
+        const top = Math.round(horizon) - HEIGHT;
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = this.strength;
-        ctx.drawImage(this.air, 0, top, w, height);
+        ctx.drawImage(this.air, 0, top);
+        // Every spark has a dim baked centre. The budget limits motion only.
+        const count = timeMs == null ? 0 : twinkle?.count ?? 0;
+        const time = count ? Math.floor(timeMs / 125) / 8 * twinkle.rateScale : 0;
+        for (let n = 0; n < this.sparks.length; n++) {
+            const { x, y, phase, warm } = this.sparks[n];
+            const alpha = n < count ? Math.round(3 + 3 * Math.sin(phase + time * (1.6 + n % 3))) / 8 : 0.9;
+            ctx.globalAlpha = this.strength * alpha;
+            ctx.fillStyle = warm ? '#ffe3bc' : '#c9ddff';
+            ctx.fillRect(x, y + top, 1, 1);
+        }
         if (aurora && this.curtain && this.echo) {
             const t = (timeMs || 0) / 1000;
             // A very slow divergence of two differently folded curtains. Draw
@@ -423,9 +453,9 @@ export class NightSky {
             ctx.globalCompositeOperation = 'screen';
             const power = this.strength * (1 - moonlight * 0.24);
             ctx.globalAlpha = power * (0.86 + 0.08 * Math.sin(t * 0.14));
-            ctx.drawImage(this.echo, -bleed - Math.round(bleed * 0.42 * Math.sin(t * 0.071)), top, w + 2 * bleed, height);
+            ctx.drawImage(this.echo, -bleed - Math.round(bleed * 0.42 * Math.sin(t * 0.071)), top, this.echo.width * 2, HEIGHT);
             ctx.globalAlpha = power * (0.89 + 0.08 * Math.sin(t * 0.11));
-            ctx.drawImage(this.curtain, -bleed + Math.round(bleed * 0.29 * Math.sin(t * 0.093)), top, w + 2 * bleed, height);
+            ctx.drawImage(this.curtain, -bleed + Math.round(bleed * 0.29 * Math.sin(t * 0.093)), top, this.curtain.width * 2, HEIGHT);
         }
         ctx.restore();
     }
@@ -434,14 +464,30 @@ export class NightSky {
         if (!this.strength || !this.far || !this.near) return;
         const w = canvas.width, bleed = Math.ceil(w * BLEED);
         const pan = (camera?.x || 0) * (camera?.zoom || 1);
-        const height = Math.round(Math.min(Math.max(40, horizon * 0.32), Math.min(w / 14, 148)));
+        const height = RIDGE_HEIGHT;
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = this.strength;
         const x = -bleed - Math.round(clamp(pan * (near ? 0.044 : 0.018), -bleed, bleed));
-        if (near) this.nearX = x;
-        ctx.drawImage(near ? this.near : this.far, x, horizon - height, w + 2 * bleed, height);
+        if (near) {
+            this.nearX = x;
+            this.reachOrigin = camera?.screenToWorld?.(x, Math.round(horizon));
+            this.zoom = camera?.zoom || 1;
+        }
+        ctx.drawImage(near ? this.near : this.far, x, Math.round(horizon) - height, this.near.width, height);
         ctx.restore();
+    }
+
+    // Share the near cape's parallax and project the reach back to the
+    // ground pass. Every hull is painted after this layer on both backends.
+    seaLayer() {
+        if (!this.strength || !this.reach || !this.reachOrigin) return null;
+        return {
+            id: 'night-reach', canvas: this.reach, key: `night-reach:${this.reach.width}`,
+            x: this.reachOrigin.x, y: this.reachOrigin.y,
+            width: this.reach.width / this.zoom, height: SEA_HEIGHT / this.zoom,
+            alpha: this.strength * 0.79,
+        };
     }
 
     drawSea(ctx, width, horizon, zoom) {
@@ -449,7 +495,7 @@ export class NightSky {
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = this.strength * 0.79;
-        ctx.drawImage(this.reach, this.nearX ?? 0, horizon, width + 2 * Math.ceil(width * BLEED), Math.round(Math.min(112, zoom * 99)));
+        ctx.drawImage(this.reach, this.nearX ?? 0, Math.round(horizon), this.reach.width, SEA_HEIGHT);
         ctx.restore();
     }
 }

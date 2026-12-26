@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     BAYER4, clamp, clamp01, clampBetween, finite, finiteClamp01, fnv1aHash, fnv1aMixedHash, hash31,
-    hexToRgbObj, hexToRgbTuple, hexToRgb01, paddedHexToRgb01, rgbLuma,
+    hexToRgbObj, hexToRgbTuple, hexToRgb01, paddedHexToRgb01, rgbLuma, sampleSkyLadder,
 } from '../../claudeville/src/domain/utils/ColorMath.js';
 import { stableHash as monumentHash } from '../../claudeville/src/application/MonumentRules.js';
 import { stableHash as harborHash } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
@@ -43,4 +43,11 @@ test('luma, dither order and numeric coercion retain their exact results', () =>
     assert.equal(finiteClamp01('0.5'), 0.5);
     assert.equal(finite('2'), 2);
     assert.equal(finite(Infinity, -1), -1);
+});
+
+test('the dusk ladder crosses zero hue continuously and lands on violet', () => {
+    const stops = ['#d5a17c', '#937795', '#73638d'].map(hexToRgb01);
+    const bytes = t => sampleSkyLadder(stops, t).map(c => Math.round(c * 255));
+    assert.deepEqual(bytes(0.5 - 1e-8), [147, 119, 149]);
+    assert.deepEqual(bytes(0.5), bytes(0.5 - 1e-8));
 });

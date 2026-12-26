@@ -114,12 +114,14 @@ test('both rails sort along their bank, clear all work files and share the wall 
                 y + 3 < rail.y + top || y - 48 > rail.y + bottom, JSON.stringify(slot));
         }
     }
-    assert.deepEqual(host._villageWallLanternLightSources({ beaconIntensity: 0 }), []);
+    host._lastAtmosphere = { clock: { minuteOfDay: 720 } };
+    assert.deepEqual(host._villageWallLanternLightSources({ beaconIntensity: 1 }), []);
     const glass = [];
     const ctx = { fillRect(x, y) { glass.push([x, y]); } };
     for (const r of rails) r.channels.emissive(ctx, r.x, r.y);
     assert.equal(glass.length, 0);
-    const lights = host._villageWallLanternLightSources({ beaconIntensity: 1 });
+    host._lastAtmosphere = { clock: { minuteOfDay: 1320 } };
+    const lights = host._villageWallLanternLightSources({ beaconIntensity: 0 });
     assert.equal(lights.length, rails.length);
     for (const r of rails) {
         const columns = r.occlusionColumns;

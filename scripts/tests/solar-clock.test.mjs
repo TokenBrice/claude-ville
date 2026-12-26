@@ -293,6 +293,9 @@ function dateWithAge(target, from = new Date(2026, 10, 1, 12)) {
 
 test('the moon keeps its hours: the full moon rises at dusk, the last quarter near midnight', () => {
     const full = dateWithAge(14.8);
+    assert.equal(moonAt(full, 21).skyKeys.lanternNight, true);
+    assert.equal(moonAt(full, 21).sky.moon.phase.phaseName, 'full');
+    assert.equal(moonAt(dateWithAge(12), 21).sky.moon.phase.phaseName, 'gibbous');
     assert.equal(moonAt(full, 21).sky.moon.visible, true, 'full moon up in the evening');
     assert.equal(moonAt(full, 0).sky.moon.visible, true, 'full moon up at midnight');
     assert.ok(moonAt(full, 0).lighting.moonFill > 0.5, 'and it fills the night');

@@ -105,3 +105,115 @@ test('lone diagnostics honor the renderer ladder and retain the daily knots unde
     const knots = [{ minute: 0, type: 'clear' }, { minute: 600, type: 'rain' }];
     assert.deepEqual(ambientDebugSnapshot({ ...host, _lastAtmosphere: { ...host._lastAtmosphere, timeline: { knots } } }).weatherKnots, knots);
 });
+
+test('the sea plane has moving shade on both backends and a single clear-sky texel', async t => {
+    const { cloudSunlitTile, cloudCourseOffset } = await import('../../claudeville/src/presentation/character-mode/CloudShadowCourses.js');
+    const { setLookStrength, resetLookStrengths } = await import('../../claudeville/src/presentation/character-mode/LookStrengths.js');
+    setLookStrength('sea1', 1);
+    let bakes = 0;
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        fillRect() {}, putImageData() { bakes++; },
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    }) }) };
+    t.after(() => { delete globalThis.document; resetLookStrengths(); });
+    assert.deepEqual(cloudSunlitTile(0).mask, Uint8Array.of(1));
+    assert.equal(bakes, 0);
+    const mask = cloudSunlitTile(0.4);
+    const lit = mask.mask.reduce((sum, v) => sum + v, 0) / mask.mask.length;
+    assert.ok(lit > 0.5 && lit < 0.7, 'the shade covers roughly 40%');
+    assert.equal(cloudSunlitTile(0.4), mask);
+    assert.equal(bakes, 1);
+    const weather = { ...FAIR, cloudCover: 0.24 };
+    assert.notDeepEqual(cloudCourseOffset(1000, weather), cloudCourseOffset(2000, weather));
+    const gpu = timeMs => resolveAtmosphereCourses(POST_FX_LEVELS.FULL, { zoom: 1 }, {
+        atmosphere: { weather }, timeMs,
+    }, { cloudShadow: 1, sunBand: 1 });
+    const a = gpu(3000), b = gpu(4000);
+    assert.ok(a.thresholds[0] > 0 && a.thresholds[0] < a.thresholds[1] && a.thresholds[1] < 1);
+    assert.notEqual(a.cloud[0], b.cloud[0]);
+});
+
+test('a dawn ramp changes the multiply opacity without rebaking the cloud stamps', async t => {
+    const { drawCloudShadowCourses } = await import('../../claudeville/src/presentation/character-mode/CloudShadowCourses.js');
+    let bakes = 0;
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        putImageData() { bakes++; }, createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    }) }) };
+    globalThis.Path2D = class { rect() {} };
+    t.after(() => { delete globalThis.document; delete globalThis.Path2D; });
+    const ctx = { save() {}, restore() {}, clip() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+        createPattern: () => ({}), fill() {}, drawImage() {} };
+    const region = [{ x: 0, y: 0 }, { x: 0, y: 30 }, { x: 30, y: 30 }];
+    const coast = { waterFields: { x: 0, y: 0, cols: 1, rows: 1, coastField: new Uint8Array(2) }, coast: { outer: [] } };
+    for (const cloudCover of [0.35, 0.03]) {
+        for (let n = 1; n <= 17; n++) {
+            const strength = n / 17;
+            const atmosphere = { lightGrade: { cloudShadow: strength }, weather: { cloudCover } };
+            assert.equal(drawCloudShadowCourses(ctx, { atmosphere, coast, region, lone: { active: true, x: 0, y: 0, radius: 120 } }), true);
+            assert.equal(ctx.globalAlpha, strength);
+        }
+    }
+    assert.equal(bakes, 2);
+});
+
+test('bounded Canvas sea masks match shader cells through drift, seams and both octave periods', async t => {
+    const { cloudSunlitTile, cloudPlane } = await import('../../claudeville/src/presentation/character-mode/CloudShadowCourses.js');
+    const { cloudTile } = await import('../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js');
+    const { CLOUD_FIELD_PERIOD, CLOUD_INT_CONSTANTS, cloudCoveredShare, cloudNoiseIntAt } =
+        await import('../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js');
+    const { setLookStrength, resetLookStrengths } = await import('../../claudeville/src/presentation/character-mode/LookStrengths.js');
+    const previous = globalThis.document;
+    globalThis.document = { createElement: () => ({ getContext: () => ({
+        putImageData() {}, createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    }) }) };
+    t.after(() => { globalThis.document = previous; resetLookStrengths(); });
+    const weather = { ...FAIR, cloudCover: 0.2137 };
+    const covered = cloudCoveredShare(weather.cloudCover);
+    const { data } = cloudTile();
+    const bayer2 = (x, y) => {
+        const v = Math.floor(x) * 0.5 + Math.floor(y) ** 2 * 0.75;
+        return v - Math.floor(v);
+    };
+    for (const on of [false, true]) {
+        setLookStrength('sea1', Number(on));
+        const { width, height } = cloudPlane();
+        assert.deepEqual([width, height], on ? CLOUD_INT_CONSTANTS.planePeriod : [CLOUD_FIELD_PERIOD, CLOUD_FIELD_PERIOD]);
+        let bright = 0, dark = 0, seamChanges = 0;
+        for (const timeMs of [10500, 11123]) {
+            const frame = resolveAtmosphereCourses(POST_FX_LEVELS.FULL, { zoom: 1 },
+                { atmosphere: { weather }, timeMs }, { cloudShadow: 1, sunBand: 1 });
+            const [rim, core] = frame.thresholds;
+            const sample = (x, y) => cloudNoiseIntAt(data, x, y, frame.cloud[0], frame.cloud[1], on);
+            for (const [x0, y0] of [[-157, -83], [980, 1744], [width - 63, -height - 79]]) {
+                const rect = { x0, y0, w: 203, h: 149 };
+                const tile = cloudSunlitTile(covered, rect, timeMs, weather);
+                assert.equal(tile.mask.length, rect.w * rect.h);
+                assert.deepEqual(tile.offset, { x: -x0, y: -y0 });
+                assert.equal(cloudSunlitTile(covered, rect, null, weather), tile, 'a held clock keeps the mask');
+                for (let i = 0; i < tile.mask.length; i++) {
+                    const x = x0 + i % rect.w, y = y0 + Math.floor(i / rect.w);
+                    const n = Math.fround(sample(x, y) / 16711680);
+                    let field = Math.min(n, Math.fround(rim - 0.001));
+                    if (on) {
+                        field = n;
+                        if (Math.min(Math.abs(n - rim), Math.abs(n - core), n) <= 0.03) {
+                            const n0 = Math.floor(Math.fround(Math.fround(n * 16711680) + 0.5));
+                            const slope = Math.max(Math.abs(sample(x + 1, y) - n0), Math.abs(sample(x, y + 1) - n0));
+                            const order = bayer2(x / 2, y / 2) * 0.25 + bayer2(x, y);
+                            field = Math.fround((n0 + Math.trunc((order * 16 - 8) * slope / 8)) / 16711680);
+                            if ((field < rim) !== (n < rim)) seamChanges++;
+                        }
+                    }
+                    const lit = field < (on ? rim : frame.sunlit);
+                    if (lit) bright++;
+                    else dark++;
+                    assert.equal(tile.mask[i], Number(lit), `cell ${x},${y} at ${timeMs}, plane ${on}`);
+                }
+                const wrapped = cloudSunlitTile(covered, { ...rect, x0: x0 + width, y0: y0 + height }, timeMs, weather);
+                assert.deepEqual(wrapped.mask, tile.mask);
+            }
+        }
+        assert.ok(bright > 0 && dark > 0);
+        if (on) assert.ok(seamChanges > 0, 'ordered seams change some shade decisions');
+    }
+});

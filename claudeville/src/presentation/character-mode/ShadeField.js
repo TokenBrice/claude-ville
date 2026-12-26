@@ -1244,19 +1244,26 @@ function profileFor(key, frame, sprite, tree) {
 // or its image does.
 const terraceCasters = new WeakMap();
 
-function gatherCasters(renderer) {
+function gatherCasters(renderer, previous = null) {
     const registry = renderer?.surfaceRegistry;
+    if (registry && terraceCasters.get(registry)?.revision !== registry.revision) {
+        terraceCasters.delete(registry);
+    }
     if (registry && !terraceCasters.has(registry)) {
-        terraceCasters.set(registry, registry.surfaces.filter(s => s.id !== 0 && s.kind !== 'water').map(s => {
+        const facets = registry.surfaces.filter(s => s.id !== 0 && s.kind !== 'water').map(s => {
             const { tx, ty } = tileCoords(s.tile);
             return facet(s.poly.map(([pa, pb]) => {
                 const a = pa / 256, b = pb / 256;
                 const { x, y } = tileToWorld(tx + a - 0.5, ty + b - 0.5);
                 return [x, y, planeHeight(s.plane16, a, b)];
             }), { deck: true });
-        }));
+        });
+        terraceCasters.set(registry, { revision: registry.revision, facets });
     }
-    const facets = registry ? terraceCasters.get(registry).slice() : [];
+    // Poll only the inputs to the geometry. Keep the cached solids and
+    // masonry intact until a position, support or profile really changes.
+    const solids = [];
+    const runs = [];
     const lathes = [];
     let key = `${renderer?.assets?.assetVersion ?? ''}|${registry?.revision ?? ''}`;
     for (const building of renderer?.buildingRenderer?.buildings || []) {
@@ -1265,26 +1272,24 @@ function gatherCasters(renderer) {
         const position = building.position || building;
         const centre = buildingCenterToWorld(building, null);
         const h = centre.y - buildingCenterToWorld(building, registry).y;
-        key += `|${building.type}:${position.tileX ?? position.x},${position.tileY ?? position.y},${h}`;
-        facets.push(...massingFacets(massing, building, centre, h));
+        key += `|${building.type}:${position.tileX ?? position.x},${position.tileY ?? position.y},${building.width},${building.height},${h}`;
+        solids.push({ massing, building, centre, h });
     }
     const sprites = renderer?._staticPropSprites || [];
     const hasWall = sprites.some(sprite => sprite?.id?.startsWith?.('village.wall.'));
     const hasGate = sprites.some(sprite => sprite?.id === VILLAGE_GATE.id);
     if (hasWall || hasGate) {
-        const runs = [];
         if (hasWall) {
             for (const route of VILLAGE_WALL_ROUTES) {
                 for (let i = 0; i < route.points.length - 1; i++) {
                     const from = route.points[i];
                     const to = renderer._villageWallVisualEndTile?.(route, from, route.points[i + 1]) || route.points[i + 1];
                     runs.push({ from, to });
-                    key += `|wall:${to.tileX.toFixed(2)}`;
+                    key += `|wall:${to.tileX.toFixed(2)},${to.tileY.toFixed(2)}`;
                 }
             }
         }
         key += `|gate:${hasGate}`;
-        facets.push(...masonryFacets({ runs, gate: hasGate }));
     }
     const zoom = renderer?.camera?.zoom || 1;
     for (const sprite of sprites) {
@@ -1296,7 +1301,7 @@ function gatherCasters(renderer) {
             const h = sprite.supportH || 0;
             const foot = { x: Math.round(sprite.x), y: Math.round(sprite.y + h) };
             key += `|${id}:${foot.x},${foot.y},${h}`;
-            facets.push(...massingFacets(massing, { width: 0, height: 0 }, foot, h));
+            solids.push({ massing, building: { width: 0, height: 0 }, centre: foot, h });
             continue;
         }
         if (sprite.terraceFrame || LATHE_SKIP.test(id) || !(-(sprite.bounds?.top || 0) >= LATHE_MIN_HEIGHT)) continue;
@@ -1317,9 +1322,15 @@ function gatherCasters(renderer) {
         const x = Math.round(sprite.x);
         const y = Math.round(sprite.y);
         lathes.push({ x, y: y + (sprite.supportH || 0), supportH: sprite.supportH || 0, profile, key: shape, canopy: tree });
-        key += `|${shape}@${x},${y}`;
+        key += `|${shape}@${x},${y},${sprite.supportH || 0}`;
     }
-    return { facets, lathes, key };
+    if (previous?.key === key && previous.registry === registry) return previous;
+    const facets = registry ? terraceCasters.get(registry).facets.slice() : [];
+    for (const { massing, building, centre, h } of solids) {
+        facets.push(...massingFacets(massing, building, centre, h));
+    }
+    if (hasWall || hasGate) facets.push(...masonryFacets({ runs, gate: hasGate }));
+    return { facets, lathes, key, registry };
 }
 
 function idle(callback) {
@@ -1383,7 +1394,7 @@ function wantKeys(state) {
 function planJob(state, renderer) {
     const now = performance.now();
     if (!state.casters || now - state.castersAt >= SCENE_CHECK_MS) {
-        state.casters = gatherCasters(renderer);
+        state.casters = gatherCasters(renderer, state.casters);
         state.castersAt = now;
     }
     const { shade, water, atomic, receivers } = state.want;

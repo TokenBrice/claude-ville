@@ -169,13 +169,23 @@ test('the cloud deck follows the horizon through blue hour and deepens under a l
   const blue = deck(19.75);
   assert.equal(deck(19.75), blue, 'the same sky reuses the cloud palette');
   renderer._backdropGraded = false;
-  const preimage = deck(19.75);
-  assert.notEqual(preimage, blue, 'the downstream grade needs the preimage');
   for (let i = 0; i < blue.length; i++) {
     assert.ok(blue[i][2] > blue[i][0]);
     assert.ok(Math.abs(luma(blue[i]) - luma(before[i])) < 0.01);
-    const landed = applyGradeToRgb(preimage[i], summer(19.75).lightGrade);
-    assert.ok(landed.every((c, j) => Math.abs(c - blue[i][j]) < 0.01));
+  }
+  for (const postFx of [false, true]) {
+    renderer.postFx = postFx;
+    const preimage = deck(19.75);
+    assert.notEqual(preimage, blue, 'the downstream grade needs the preimage');
+    for (let i = 0; i < blue.length; i++) {
+      const landed = (postFx ? applyGradeToRgb : canvasGradeRgb)(preimage[i], summer(19.75).lightGrade);
+      // At blue hour Canvas needs more red than the rim can carry.
+      if (!postFx && i === 0) {
+        assert.equal(preimage[i][0], 1);
+        assert.ok(landed[0] < blue[i][0] && landed[0] > blue[i][0] - 0.055);
+      }
+      assert.ok(landed.every((c, j) => (!postFx && i === 0 && j === 0) || Math.abs(c - blue[i][j]) < 0.01));
+    }
   }
 });
 

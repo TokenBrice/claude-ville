@@ -106,3 +106,72 @@ test('the round reads no session state (V3)', () => {
     const code = source.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.doesNotMatch(code, /agent|session|status|eventBus/i);
 });
+
+test('wall lanterns, sentry fire and the gate glass share a solar round step', async () => {
+    const { VILLAGE_GATE } = await import('../../claudeville/src/config/townPlan.js');
+    const renderer = Object.create(IsometricRenderer.prototype);
+    let invalidations = 0;
+    const sprite = id => ({ id, lanternFoot: { x: 10, y: 20, height: 16 }, invalidateCache() { invalidations++; } });
+    renderer._wallLanternSprites = [sprite('lantern')];
+    renderer._wallBrazierSprites = [sprite('brazier')];
+    renderer._lampGlassSprites = [sprite('gate')];
+    const solar = { sunriseShift: -30, sunsetShift: 40, goldenShift: 35 };
+    const window = lampSettlingWindows(solar);
+    const step = ROUND_SPAN_MIN * roundFraction(VILLAGE_GATE.tileX, VILLAGE_GATE.tileY);
+    const at = (minuteOfDay, motionScale = 1) => {
+        renderer._lastAtmosphere = { clock: { minuteOfDay }, solar, weather: { type: 'overcast' } };
+        renderer.motionScale = motionScale;
+        return renderer._villageWallLanternLightSources({ beaconIntensity: 1 });
+    };
+    assert.deepEqual(at(720), []);
+    const before = invalidations;
+    assert.deepEqual(at(window.duskStart + step - 0.1), []);
+    assert.equal(invalidations, before);
+    assert.deepEqual(at(window.duskStart + step + 0.1).map(l => l.fire), [false, true]);
+    assert.equal(invalidations, before + 3);
+    assert.equal(at(window.dawnEnd - step - 0.1).length, 2);
+    assert.deepEqual(at(window.dawnEnd - step + 0.1), []);
+    assert.equal(at(window.duskStart, 0).length, 2);
+});
+
+test('wall fixtures catch independently and repaint their own glass and pool together', async () => {
+    const { lanternLit, wallLanternLight, drawWallLantern } = await import('../../claudeville/src/presentation/character-mode/VillageWall.js');
+    const renderer = Object.create(IsometricRenderer.prototype);
+    const fixture = (id, dx) => ({
+        id, tileX: LIGHTHOUSE_TILE.tileX - dx, tileY: LIGHTHOUSE_TILE.tileY,
+        lanternFoot: { x: 20 + dx, y: 60, height: 16 },
+        invalidations: 0, invalidateCache() { this.invalidations++; },
+    });
+    const near = fixture('lantern', 2), far = fixture('brazier', 23), tower = fixture('tower', 10);
+    delete tower.lanternFoot;
+    renderer._wallLanternSprites = [near];
+    renderer._wallBrazierSprites = [far];
+    renderer._lampGlassSprites = [tower];
+    const frame = (minuteOfDay, expected, motionScale = 1) => {
+        renderer.motionScale = motionScale;
+        const lighting = renderer._lastAtmosphere = { clock: { minuteOfDay } };
+        const pools = renderer._villageWallLanternLightSources();
+        assert.equal(renderer._wallLanternsLit, lanternLit(lighting, motionScale));
+        for (const [i, sprite] of [near, far, tower].entries()) {
+            const { id, tileX, tileY, lanternFoot } = sprite;
+            const lit = sprite.lanternLit;
+            assert.equal(lit, expected[i]);
+            assert.equal(lanternLit(lighting, motionScale, tileX, tileY), lit);
+            if (!lanternFoot) continue;
+            const { x: fx, y: fy, height } = lanternFoot;
+            assert.equal(Boolean(wallLanternLight({ id, fx, fy, height, lighting, tileX, tileY, motionScale })), lit);
+            assert.equal(pools.some(pool => pool.id === id), lit);
+            let glass = 0;
+            drawWallLantern({ fillRect() { glass++; } }, fx, fy - height, { lit, emissive: true });
+            assert.equal(glass > 0, lit);
+        }
+    };
+    frame(W.duskStart + 1, [true, false, false]);
+    frame(W.duskStart + 3, [true, false, true]);
+    frame(W.duskStart + 3, [true, false, true]);
+    assert.deepEqual([near, far, tower].map(s => s.invalidations), [1, 1, 2]);
+    frame(W.duskEnd, [true, true, true]);
+    frame(W.dawnEnd - 3, [true, false, true]);
+    frame(W.dawnEnd - 1, [true, false, false]);
+    frame(W.duskStart, [true, true, true], 0);
+});

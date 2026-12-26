@@ -32,6 +32,7 @@ import { applyGradeToRgb, evaluateGrade, lampCourseAt } from './GradeEvaluator.j
 import { ART_RAMPS } from '../../config/artPalette.js';
 import {
     SYNODIC_MONTH_DAYS,
+    LANTERN_NIGHT_WINDOW_DAYS,
     eclipseSkyKeyAt,
     isLanternNight,
     moonAgeDaysAt,
@@ -1162,6 +1163,7 @@ function moonPhaseForAge(age) {
     if (illumination < 0.08) phaseName = 'new';
     else if (illumination < 0.34) phaseName = 'crescent';
     else if (illumination < 0.66) phaseName = 'half';
+    else if (Math.abs(age - synodicMonth / 2) <= LANTERN_NIGHT_WINDOW_DAYS) phaseName = 'full';
     else phaseName = 'gibbous';
     const waxing = age < synodicMonth / 2;
     return {
