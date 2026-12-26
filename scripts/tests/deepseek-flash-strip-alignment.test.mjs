@@ -110,3 +110,28 @@ test('agent.deepseek.flash.high preserves its back cloak in N/NE read and N erro
         assert.ok(iou >= 0.90, `n row ${row} lower cloak IoU ${iou.toFixed(2)} < 0.90`);
     }
 });
+
+test('agent.deepseek.flash.high N/NE read frames have no torso hole or stray left cloak-edge pixels', () => {
+    const actions = readPng(join(charsRoot, 'agent.deepseek.flash.high/actions.png'));
+    const pixelAt = (col, row, x, y) => {
+        const i = ((row * CELL + y) * actions.width + col * CELL + x) * 4;
+        return [actions.data[i], actions.data[i + 1], actions.data[i + 2], actions.data[i + 3]];
+    };
+
+    for (let row = 0; row < 4; row++) {
+        for (const x of [38, 39]) {
+            assert.deepEqual(
+                pixelAt(4, row, x, 41),
+                [0x1f, 0x3f, 0x30, 255],
+                `n read row ${row} (${x},41) must be filled with cloak #1f3f30`,
+            );
+        }
+        for (const x of [29, 30]) {
+            assert.equal(
+                pixelAt(3, row, x, 54)[3],
+                0,
+                `ne read row ${row} (${x},54) must be transparent (no stray cloak-edge pixel)`,
+            );
+        }
+    }
+});
