@@ -90,3 +90,24 @@ test('a resize while a new snow step restages keeps showing the old terrain', t 
     assert.equal(renderer.shown, shown);
     assert.equal(renderer._terrainRestage, job, 'the restage goes on in its idle slices');
 });
+
+test('timed idle work advances inputs and surface bands but leaves publication to the frame', t => {
+    const { renderer, state, idle } = coldWorld(t, { bands: 1 });
+    let inputs = 0, surfaces = 0;
+    renderer._terrainBakePasses[0].prepareInputs = () => () => {
+        state.now += 30;
+        return ++inputs === 2;
+    };
+    renderer._terrainSurfaceSteps = () => [() => { surfaces++; state.now += 30; }, () => { surfaces++; }];
+    assert.equal(renderer._prepareTerrainArtifactFrame(), false);
+    assert.equal(inputs, 1);
+    idle.shift()({ timeRemaining: () => 0, didTimeout: true });
+    assert.equal(inputs, 2);
+    assert.equal(renderer._prepareTerrainArtifactFrame(), false);
+    assert.equal(surfaces, 1);
+    idle.shift()({ timeRemaining: () => 8 });
+    assert.equal(surfaces, 2);
+    assert.ok(!renderer.terrainCache);
+    assert.equal(renderer._prepareTerrainArtifactFrame(), true);
+    assert.equal(surfaces, 2);
+});

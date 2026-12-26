@@ -6,6 +6,7 @@ import {
     SCENIC_POINT_PROPS,
     WATCHTOWER_BEACON_BUOY_TILES,
 } from '../../config/scenery.js';
+import { ART_RAMPS } from '../../config/artPalette.js';
 import { VillageCalendar } from './VillageCalendar.js';
 import { IsleLandmarks } from './IsleLandmarks.js';
 import { buildReedSprites } from './ReedBeds.js';
@@ -13,10 +14,10 @@ import { SpriteRenderer } from './SpriteRenderer.js';
 import { WALL_BRAZIER, WALL_IVY_SPRITE, WALL_SPEC, WALL_STAIR, drawWallLantern, paintWallRun, wallRunLayout } from './VillageWall.js';
 import { phenologyForAtmosphere } from './SeasonalAmbience.js';
 import { TERRAIN_HAZE_COURSES, drawRaisedCoast, groundWeatherWanted } from './GroundBake.js';
-import { terrainSubstrateRevision } from './CoastBake.js';
+import { multiplyCoastRibbon, terrainSubstrateRevision } from './CoastBake.js';
 import { frostQuarterOf, frostRisingOf, snowBucketOf } from './GroundState.js';
 import {
-    TerrainArtifactStore, terrainArtifactConfiguration, terrainArtifactInputsSettled, terrainArtifactKey, terrainContentHash,
+    TerrainArtifactStore, terrainArtifactConfiguration, terrainArtifactInputsSettled, terrainArtifactKey, terrainContentHash, winterPreviewMatches,
     captureTerrainArtifactFields, captureTerrainArtifact, restoreTerrainArtifact, terrainArtifactManifest,
 } from './TerrainArtifactStore.js';
 import { spillContact, supportHeight, tileCoords, planeHeight } from './SurfaceProjection.js';
@@ -98,22 +99,25 @@ function whenIdle(callback) {
 // Never publish an image off-frame. A cache hit, teardown or new season can
 // supersede this job at any point, and a busy browser can skip idle entirely.
 function prepareBetweenFrames(renderer, job) {
-    if (typeof requestIdleCallback !== 'function' || job.idlePending || !job.prepare?.length) return;
+    if (typeof requestIdleCallback !== 'function' || job.idlePending || job.preparationError || job.steps?.length === 0) return;
     job.idlePending = true;
     requestIdleCallback(deadline => {
         job.idlePending = false;
         if (renderer._terrainRestage !== job || renderer._disposed || renderer._terrainArtifactRead?.ready) return;
         try {
             const stop = performance.now() + 7;
-            for (let i = 0; i < 12 && job.prepare.length && deadline.timeRemaining() >= 6; i++) {
-                renderer._stepTerrainRestage(job);
-                if (renderer._terrainRestage !== job || renderer._disposed || performance.now() >= stop) break;
+            for (let i = 0; i < COLD_SLICE_BANDS; i++) {
+                if (deadline.timeRemaining() < 5 && !(i === 0 && deadline.didTimeout)) break;
+                job.freshSlice = false;
+                terrainSceneBuild._stepTerrainRestage.call(renderer, job, true);
+                if (renderer._terrainRestage !== job || renderer._disposed || job.steps?.length === 0) return;
+                if (job.freshSlice || performance.now() >= stop) break;
             }
         } catch (error) {
             // Hand failures to the renderer's normal frame-recovery path.
             job.preparationError = error;
         }
-    });
+    }, { timeout: 50 });
 }
 
 const FAST_PROP_CSS_PIXELS = 800_000;
@@ -806,7 +810,6 @@ export const terrainSceneBuild = {
     },
 
     _propVisibleOnScreen(prop, viewport) {
-        if (prop?.cutawayOwner && prop.cutawayOwner === this.buildingRenderer?.getApertureModel?.()?.buildingType) return false;
         if (!prop || !viewport || !this.camera) return true;
         const bounds = prop.bounds || { left: -48, right: 48, top: -96, bottom: 24 };
         const topLeft = this.camera.worldToScreen(prop.x + bounds.left, prop.y + bounds.top);
@@ -880,12 +883,13 @@ export const terrainSceneBuild = {
             Object.assign(this, ready.host);
             this.terrainCache = ready.canvas;
             this.terrainCacheBounds = bounds;
-            this.terrainCacheKey = key;
+            this.terrainCacheKey = ready.preview ? key + '|winter-preview' : key;
             this.terrainCacheBaseKey = this._terrainBakeKey(bounds, dpr, season, false);
-            this._terrainArtifactRead = null;
+            this._terrainArtifactRead = ready.preview ? { key: ready.key, settled: true } : null;
             this._bakedSceneryRevision = this._terrainSceneryRevision || 0;
             this._terrainArtifactStats.hits++;
-            this._terrainArtifactStats.state = 'hit';
+            this._terrainArtifactStats.state = ready.preview ? 'winter-preview' : 'hit';
+            if (ready.preview) this._stageTerrainOffFrame(key, bounds, dpr, season, allowResident);
             return { canvas: this.terrainCache, bounds };
         }
         if (prepareCold) {
@@ -950,7 +954,8 @@ export const terrainSceneBuild = {
     _stageTerrainOffFrame(key, bounds, dpr, season, allowResident) {
         const presented = this.terrainCache ? { canvas: this.terrainCache, bounds: this.terrainCacheBounds || bounds }
             : allowResident && this._terrainResident ? { canvas: this._terrainResident, bounds, resident: true } : null;
-        if (!presented || !this._worldFramePresented || this._terrainArtifactRead?.ready
+        if (!presented || (!this._worldFramePresented && !this.terrainCacheKey?.endsWith('|winter-preview'))
+            || this._terrainArtifactRead?.ready
             || (this._bakedSceneryRevision != null && this._bakedSceneryRevision !== (this._terrainSceneryRevision || 0))) {
             this._cancelTerrainRestage();
             return null;
@@ -982,7 +987,7 @@ export const terrainSceneBuild = {
     // between slices and publish with its canvas, so frames in between draw
     // the shown terrain with its own water and ground fields. A slice first
     // checks the job still matches the wanted terrain.
-    _stepTerrainRestage(job) {
+    _stepTerrainRestage(job, privateOnly = false) {
         if (this._terrainRestage !== job || this._disposed) return;
         if ((!job.cold && this._terrainArtifactRead?.ready)
             || this._terrainBakeKey(job.bounds, job.dpr, this._currentSeasonToken()) !== job.key) {
@@ -1035,6 +1040,7 @@ export const terrainSceneBuild = {
                 this[field] = live[field];
             }
         }
+        if (privateOnly) return;
         if (!job.steps || job.steps.length) {
             if (!job.cold) whenIdle(() => this._stepTerrainRestage(job));
             return;
@@ -1179,7 +1185,19 @@ export const terrainSceneBuild = {
         this._terrainArtifactPrefetch = undefined;
         this._terrainArtifactStats.reads++;
         this._terrainArtifactStats.state = 'reading';
-        this._terrainArtifactReadPromise = this._terrainArtifactStore.get(key, prefetched).then(artifact => {
+        this._terrainArtifactReadPromise = this._terrainArtifactStore.get(key, prefetched).then(async artifact => {
+            let preview = false;
+            if (!artifact && !this._worldFramePresented && !this.terrainCache && !this._terrainResident
+                && this._terrainArtifactRead === read && !this._disposed && this._currentSeasonToken() === 'winter') {
+                // The newest entry might belong to a different viewport or backend.
+                const candidate = winterPreviewMatches(key, prefetched?.key) ? prefetched
+                    : await this._terrainArtifactStore.prefetchLatest?.(key);
+                if (this._terrainArtifactRead !== read || this._disposed) return;
+                if (winterPreviewMatches(key, candidate?.key)) {
+                    artifact = await this._terrainArtifactStore.get(candidate.key, candidate);
+                    preview = true;
+                }
+            }
             if (this._terrainArtifactRead !== read || this._disposed) return;
             read.settled = true;
             if (!artifact) { this._terrainArtifactStats.state = 'miss'; return; }
@@ -1187,15 +1205,14 @@ export const terrainSceneBuild = {
                 configHash: this._terrainArtifactConfigHash });
             if (current !== key) { this._terrainArtifactStats.state = 'miss'; return; }
             if (artifact.dpr !== 1 || ['x', 'y', 'w', 'h'].some(k => artifact.bounds[k] !== bounds[k])) {
-                this._terrainArtifactStore.delete(key);
+                this._terrainArtifactStats.state = 'miss';
                 return;
             }
             const host = { world: this.world };
             try {
-                read.ready = { key, host, canvas: restoreTerrainArtifact(host, artifact) };
+                read.ready = { key, preview, host, canvas: restoreTerrainArtifact(host, artifact) };
                 this._terrainArtifactStats.state = 'ready';
             } catch {
-                this._terrainArtifactStore.delete(key);
                 this._terrainArtifactStats.state = 'miss';
             }
         }).catch(() => {
@@ -1229,7 +1246,7 @@ export const terrainSceneBuild = {
         const candidate = this._terrainArtifactPrefetch;
         // A known empty/mismatching early lookup never postpones a frame.
         const canWait = allowWait && !this._worldFramePresented
-            && candidate !== null && (!key || candidate === undefined || candidate.key === key)
+            && candidate !== null && (!key || candidate === undefined || candidate.key === key || winterPreviewMatches(key, candidate.key))
             && (!this._terrainArtifactRead || this._terrainArtifactRead.key === key);
         if (key && !this._terrainArtifactPreparationPending) this._readTerrainArtifact(key, bounds);
         const read = this._terrainArtifactRead;
@@ -1440,8 +1457,8 @@ export const terrainSceneBuild = {
                 const { layer, x, y } = ashSkerry(this.propWinter?.season, this.propWinter?.bucket ?? 0);
                 layer.draw(ctx, x, y);
             },
-            ...tidalQuarterSteps(this.surfaceRegistry, layer => layer.draw(ctx)),
-            ...quarryCoastSteps(this.surfaceRegistry, layer => drawQuarryRoad(ctx, layer)),
+            ...tidalQuarterSteps(this.surfaceRegistry, layer => layer.draw(ctx), this.propWinter?.bucket),
+            ...quarryCoastSteps(this.surfaceRegistry, layer => drawQuarryRoad(ctx, layer), this.propWinter?.bucket),
             () => this._drawLandmarkBridgeSpans(ctx),
             () => this.buildingRenderer?.drawGroundFoundations?.(ctx),
             () => this._drawAmbientGroundProps(ctx),
@@ -2435,69 +2452,34 @@ export const terrainSceneBuild = {
     },
 
     _drawHarborCausewayTile(ctx, screenX, screenY, orientation = 'EW', seed = 0) {
-        const halfW = TILE_WIDTH * 0.50;
-        const halfH = TILE_HEIGHT * 0.35;
-        const lift = 2;
+        const { timber, ashlar, tideline } = ART_RAMPS;
+        const x = Math.round(screenX), y = Math.round(screenY) - 2;
+        const half = TILE_WIDTH / 2;
         ctx.save();
-        ctx.translate(screenX, screenY - lift);
-
-        ctx.globalAlpha = 0.78;
-        ctx.fillStyle = 'rgba(29, 20, 14, 0.52)';
-        ctx.beginPath();
-        ctx.moveTo(0, -halfH + 4);
-        ctx.lineTo(halfW + 5, 2);
-        ctx.lineTo(0, halfH + 7);
-        ctx.lineTo(-halfW - 5, 2);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.globalAlpha = 0.98;
-        ctx.fillStyle = '#aa8859';
-        ctx.strokeStyle = '#2b1b12';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(0, -halfH);
-        ctx.lineTo(halfW, 0);
-        ctx.lineTo(0, halfH);
-        ctx.lineTo(-halfW, 0);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.globalAlpha = 0.8;
-        ctx.strokeStyle = '#e0c488';
-        ctx.lineWidth = 1;
-        const cross = orientation === 'NS'
-            ? [[-17, -8, 15, 8], [-10, -13, 22, 3], [-22, -2, 10, 14]]
-            : [[-19, 6, 13, -10], [-9, 12, 23, -4], [-24, -2, 7, -16]];
-        for (const [x1, y1, x2, y2] of cross) {
-            ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
-            ctx.stroke();
+        // A wet lower course and a one-pixel ink edge below the planks.
+        for (let j = -TILE_HEIGHT / 2; j < TILE_HEIGHT / 2; j++) {
+            const reach = half - Math.abs(2 * j + 1);
+            ctx.fillStyle = tideline[0];
+            ctx.fillRect(x - reach, y + j + 3, 2 * reach, 1);
+            ctx.fillStyle = ashlar[1];
+            ctx.fillRect(x - reach, y + j, 2 * reach, 1);
+            for (let i = 2 - reach; i < reach - 2; i++) {
+                const along = (orientation === 'NS' ? -i : i) + 2 * j;
+                const board = (along + 32) >> 3;
+                const shade = (board + Math.floor(seed * 7)) % 3 === 0 ? 1 : 2;
+                ctx.fillStyle = timber[(along & 7) < 2 ? 0 : (along & 7) === 2 ? 3 : shade];
+                ctx.fillRect(x + i, y + j, 1, 1);
+            }
         }
-
-        ctx.globalAlpha = 0.48;
-        ctx.strokeStyle = '#5f3d22';
-        ctx.lineWidth = 1.2;
         for (const side of [-1, 1]) {
-            ctx.beginPath();
-            ctx.moveTo(-halfW + 8, side * 2);
-            ctx.lineTo(halfW - 8, side * -2);
-            ctx.stroke();
+            const post = x + side * (half - 5);
+            ctx.fillStyle = ashlar[1];
+            ctx.fillRect(post - 2, y - 14, 5, 16);
+            ctx.fillStyle = timber[2];
+            ctx.fillRect(post - 1, y - 13, 3, 13);
+            ctx.fillStyle = timber[3];
+            ctx.fillRect(post - 1, y - 13, 3, 2);
         }
-
-        ctx.globalAlpha = 0.86;
-        ctx.strokeStyle = '#46311f';
-        ctx.lineWidth = 1.2;
-        for (const side of [-1, 1]) {
-            const bob = this.motionScale ? Math.sin(this.waterFrame * 1.8 + seed * 8 + side) * 0.5 : 0;
-            ctx.beginPath();
-            ctx.moveTo(side * (halfW - 4), -1 + bob);
-            ctx.lineTo(side * (halfW - 7), -14 + bob);
-            ctx.stroke();
-        }
-
         ctx.restore();
     },
 
@@ -2711,14 +2693,18 @@ export const terrainSceneBuild = {
     // Baked with the span; no motion.
     _drawBridgeUnderDeckWaterShadow(ctx, span) {
         if (span.underDeckShadow === false) return;
+        const left = this._bridgeSidePoints(span, -span.halfWidth - 2, 0, 20, 10);
+        const right = this._bridgeSidePoints(span, span.halfWidth + 2, 0, 20, 10);
+        const rgb = [52, 74, 86], alpha = 0.42;
+        const coast = this._coastBake?.coast;
+        if (coast?.baked?.overlay) {
+            multiplyCoastRibbon(coast, left.concat(right.reverse()), rgb, alpha);
+            return;
+        }
         ctx.save();
         ctx.globalCompositeOperation = 'multiply';
-        this._traceBridgeRibbon(
-            ctx,
-            this._bridgeSidePoints(span, -span.halfWidth - 2, 0, 20, 10),
-            this._bridgeSidePoints(span, span.halfWidth + 2, 0, 20, 10)
-        );
-        ctx.fillStyle = 'rgba(52, 74, 86, 0.42)';
+        this._traceBridgeRibbon(ctx, left, right);
+        ctx.fillStyle = `rgba(${rgb.join(', ')}, ${alpha})`;
         ctx.fill();
         ctx.restore();
     },
@@ -2740,7 +2726,7 @@ export const terrainSceneBuild = {
         const midX = (span.start.x + span.end.x) / 2;
         const midY = (span.start.y + span.end.y) / 2;
         return {
-            img: span.id === 'central-river-bridge' ? civicSpanImage(img, this.propWinter.season === 'winter', this.propWinter.bucket) : img,
+            img: span.id === 'central-river-bridge' ? civicSpanImage(img, this.propWinter.season, this.propWinter.bucket) : img,
             dims,
             x: Math.round(midX - anchorX),
             y: Math.round(midY - anchorY),
@@ -2885,18 +2871,23 @@ export const terrainSceneBuild = {
         return list;
     },
 
-    // 2.9 — prop contact shadow: a small soft ellipse at the prop's anchor so
+    // 2.9 — prop contact shadow: a stepped pool of shade at the prop's anchor so
     // props ground like buildings do. Land tiles only — water-surface props
     // (buoys, lilypads) take no shadow.
     _drawPropContactShadow(ctx, x, y, id, tileX, tileY) {
         if (this.waterTiles?.has(`${Math.floor(tileX)},${Math.floor(tileY)}`)) return;
         const dims = this.assets?.getDims?.(id);
-        const halfW = Math.min(16, Math.max(6, (dims?.w || 24) * 0.22));
+        const radius = Math.round(Math.min(16, Math.max(6, (dims?.w || 24) * 0.22)));
+        const height = Math.round(radius * 0.42);
+        const cx = Math.round(x), cy = Math.round(y) + 1;
         ctx.save();
-        ctx.fillStyle = 'rgba(16, 20, 12, 0.24)';
-        ctx.beginPath();
-        ctx.ellipse(Math.round(x), Math.round(y + 1), halfW, halfW * 0.42, 0, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillStyle = ART_RAMPS.ashlar[1];
+        ctx.globalAlpha *= 0.24;
+        for (let j = 1 - height; j < height; j++) {
+            const run = Math.round(radius * Math.sqrt(1 - (j / height) ** 2));
+            ctx.fillRect(cx - run, cy + j, 2 * run, 1);
+        }
+        ctx.fillRect(cx - (radius >> 1), cy, radius, 1);
         ctx.restore();
     },
 };

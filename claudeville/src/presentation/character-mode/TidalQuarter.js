@@ -3,7 +3,7 @@
 // The Harbor faces SW, the smiths' quay faces SE, so mirror the plan, never
 // the lighting. The tide line stops short of the fairway on both banks.
 import { ART_RAMPS } from '../../config/artPalette.js';
-import { ramp, stamp } from './WorldPixelStamp.js';
+import { ramp, stamp, snowCovers } from './WorldPixelStamp.js';
 import { hasCivicMasonry } from './CivicMasonry.js';
 import { StaticPropSprite, lineOcclusionColumns } from './StaticPropDrawables.js';
 import { drawWallLantern } from './VillageWall.js';
@@ -12,6 +12,7 @@ const stone = ramp('ashlar'), grey = ramp('plazaCool'), sand = ramp('sand'), soo
 const iron = ramp('slate'), oak = ramp('timber'), grain = ramp('dirt'), brass = ramp('trimGold');
 const leaves = ramp('foliage'), limestone = ramp('plaza');
 const tide = ramp('tideline'), jade = ramp('shallowWater'), deep = ramp('deepWater');
+const snow = ramp('snow');
 const SW = 1, SE = -1;
 const galleries = [
     { id: 'harbor', face: SW, start: 784, edge: 732, span: 80 },
@@ -46,6 +47,9 @@ function flags(p, face, start, end, back, edge, yard = false) {
             }
             if (course < 7) color = course === 1 ? stone[8] : s % 14 < 2 ? stone[4] : stone[7];
             if (border > 7 && course > 16 && joint > 3 && wear < 35 && (d & 7) === 5) color = rock[3];
+            if (snowCovers(p.snow, x, y) && (border < 6 + p.snow || wear < 96 || course < 8)) {
+                color = snow[course === 1 ? 4 : joint < 2 || !(d & 7) ? 1 : 3];
+            }
             p.dot(x, y, color);
             p.dot(x + face, y, color);
         }
@@ -97,6 +101,7 @@ function wall(p, face, s, d, width, height, radius = 0, grate = false) {
             if (z > 3 && z >= height - 8 - (stain % 6)) color = stone[joint ? 2 : 3];
             if (z >= height - 4 - (stain % 3)) color = tide[stain > 192 ? 3 : z === height - 1 ? 0 : 1];
             if (radius) color = vault(i - width / 2, z, radius, face, grate) ?? color;
+            if (z === 0 && snowCovers(p.snow, x, y)) color = snow[4];
             p.dot(x, y + z, color);
         }
         // A few short horizontal caustics, deliberately off the stone grid.
@@ -223,6 +228,9 @@ function gallery(p, { face, start, edge, span }) {
             else if (mark === 1 || j === 0) color = sand[1];
             else if (mark === 4 && salt(j >> 3, board) < 100) color = oak[3];
             else if (mark === 6 && (j === 4 || j === 31)) color = iron[0];
+            if ((j < 2 * p.snow || j >= 36 - 2 * p.snow) && snowCovers(p.snow, x + face * j, y - (j >> 1))) {
+                color = snow[mark ? 3 : 1];
+            }
             p.dot(x + face * j, y - ((j + 1) >> 1) - 1, color);
             p.dot(x + face * j, y - ((j + 1) >> 1), color);
         }
@@ -295,12 +303,12 @@ function weighCourt(p) {
     }
 }
 
-export function tidalQuarterSteps(registry, blit) {
+export function tidalQuarterSteps(registry, blit, bucket = 0) {
     if (!hasCivicMasonry(registry)) return [];
     return [
-        () => { const p = stamp(-100, 640, 320, 200); harbor(p); blit(p); },
-        () => { const p = stamp(-240, 864, 416, 304); forge(p); blit(p); },
-        () => { const p = stamp(-528, 864, 528, 208); weighCourt(p); blit(p); },
+        () => { const p = stamp(-100, 640, 320, 200); p.snow = bucket; harbor(p); blit(p); },
+        () => { const p = stamp(-240, 864, 416, 304); p.snow = bucket; forge(p); blit(p); },
+        () => { const p = stamp(-528, 864, 528, 208); p.snow = bucket; weighCourt(p); blit(p); },
     ];
 }
 

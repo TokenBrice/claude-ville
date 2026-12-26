@@ -441,7 +441,9 @@ export function computeRippleShift({
         ? Math.min(1, Math.max(0, Math.floor(maxShift)))
         : Math.max(0, Math.floor(maxShift));
     if (cap === 0) return 0;
-    let q = roundHalfAwayFromZero(slopeX);
+    const magnitude = Math.abs(slopeX);
+    const threshold = (bayer4Rank(x, y) + 0.5) / 16;
+    let q = Math.sign(slopeX) * (Math.floor(magnitude) + Number(magnitude % 1 > threshold));
     q = Math.max(-cap, Math.min(cap, q));
     if (q === 0) return 0;
     const ix = Math.floor(x);
@@ -749,7 +751,11 @@ fn rippleShiftAt(p: vec2i, rectMin: vec2i, rectSize: vec2i, basinId: u32) -> i32
   let rCoord = vec2i(floor((vec2f(p) - params.coastOrigin.zw) * params.rippleSize.z));
   if (rCoord.x < 0 || rCoord.y < 0 || rCoord.x >= rDims.x || rCoord.y >= rDims.y) { return 0; }
   let slopeX = textureLoad(rippleStateTex, rCoord, 0).b;
-  let q = clamp(roundAwayFromZero(slopeX), -cap, cap);
+  // Preserve fractional wake and rain normals with a world-locked
+  // transition between adjacent integer displacements, symmetric in sign.
+  let threshold = (f32(bayer4RankAt(p)) + 0.5) / 16.0;
+  let magnitude = floor(abs(slopeX)) + select(0.0, 1.0, fract(abs(slopeX)) > threshold);
+  let q = clamp(i32(sign(slopeX) * magnitude), -cap, cap);
   if (q == 0) { return 0; }
   let shifted = vec2i(p.x + q, p.y);
   let local = shifted - rectMin;

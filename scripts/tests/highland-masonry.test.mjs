@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { TILE_WIDTH } from '../../claudeville/src/config/constants.js';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS, VISIT_OVERFLOW_TILES } from '../../claudeville/src/config/buildings.js';
 import { DISTRICT_PROPS } from '../../claudeville/src/config/scenery.js';
@@ -112,12 +113,14 @@ test('the production terrain bake keeps the spring in front of the western ledge
                 assert.equal(canvas.width, west.width);
                 assert.deepEqual(new Uint32Array(target.image.data.buffer), west.pixels);
                 painted = true;
+            } else if (canvas.width === TILE_WIDTH) {
+                const pixels = new Uint32Array(target.image.data.buffer);
+                for (let i = 0; i < pixels.length; i++) {
+                    if (!pixels[i] || !sample([west], x + i % TILE_WIDTH, y + Math.floor(i / TILE_WIDTH))) continue;
+                    assert.ok(painted);
+                    overlap++;
+                }
             }
-        },
-        fillRect(x, y) {
-            if (!sample([west], x, y)) return;
-            assert.ok(painted);
-            overlap++;
         },
     });
     assert.ok(overlap > 0);

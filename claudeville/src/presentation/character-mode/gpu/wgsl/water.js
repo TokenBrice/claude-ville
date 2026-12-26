@@ -368,8 +368,10 @@ fn seaBodyStop(p: vec2f, s: f32, stop: f32, excess: f32, order: f32) -> f32 {
     let farCalm = clamp((excess - ${SWELL_FAR_CALM_TILES[0].toFixed(1)}) / ${(SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]).toFixed(1)}, 0.0, 1.0);
     let troughCalm = calm * (1.0 - 0.35 * farCalm);
     let along = dot(p, vec2f(1.0, -${SWELL_SET_NORMAL[0].toFixed(2)}));
-    let h = swellHeight(along, floor(s)) * swellRun(p, along, floor(s))
-        * (0.24 + 0.62 * seaNoise(vec2f(along / 82.0, floor(s) + 5.0)));
+    // Both sides of a crest take their envelope from that crest.
+    let wave = floor(s + 0.5);
+    let h = swellHeight(along, wave) * swellRun(p, along, wave)
+        * (0.24 + 0.62 * seaNoise(vec2f(along / 82.0, wave + 5.0)));
     var form = 0.0;
     if (h > 0.0) {
         form = swellForm(fract(s) * ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_CREST_ROWS.toFixed(1)},
@@ -378,8 +380,9 @@ fn seaBodyStop(p: vec2f, s: f32, stop: f32, excess: f32, order: f32) -> f32 {
     }
     if (form == 0.0) {
         let c = chopPhase(p);
-        let ch = clamp((seaNoise(vec2f(along / ${SWELL_CHOP_RUN.toFixed(1)} + 7.0, floor(c) * 5.1)) - ${SWELL_CHOP_FLOOR.toFixed(2)}) / ${SWELL_AMP_SPAN.toFixed(2)}, 0.0, 1.0)
-            * (1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c));
+        let chop = floor(c + 0.5);
+        let ch = clamp((seaNoise(vec2f(along / ${SWELL_CHOP_RUN.toFixed(1)} + 7.0, chop * 5.1)) - ${SWELL_CHOP_FLOOR.toFixed(2)}) / ${SWELL_AMP_SPAN.toFixed(2)}, 0.0, 1.0)
+            * (1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, chop);
         if (ch > 0.0) {
             form = swellForm(fract(c) * ${SWELL_CHOP_PERIOD.toFixed(1)}, ${SWELL_CHOP_PERIOD.toFixed(1)}, 0.0,
                 mix(${SWELL_CHOP_LIT_ROWS[0].toFixed(1)}, ${SWELL_CHOP_LIT_ROWS[1].toFixed(1)}, key) * ch,

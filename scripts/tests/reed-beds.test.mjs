@@ -20,11 +20,11 @@ import { GPU_DEPTH_SORT_Y_MIN } from '../../claudeville/src/presentation/charact
 
 const REED_IDS = new Set(['veg.reedClump', 'veg.cattailClump']);
 
-test('the five clumps are live at their cache-era placements', () => {
+test('the five live clumps follow the dry banks', () => {
     assert.deepEqual(REED_PROPS.map((prop) => [prop.id, prop.tileX, prop.tileY]), [
         ['veg.cattailClump', 9.2, 11.4],
         ['veg.reedClump', 12.3, 12.6],
-        ['veg.cattailClump', 15.6, 13.6],
+        ['veg.cattailClump', 15.25, 13.3],
         ['veg.cattailClump', 3.4, 27.6],
         ['veg.cattailClump', 14.5, 27.1],
     ]);

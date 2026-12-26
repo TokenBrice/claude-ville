@@ -91,6 +91,9 @@ function paving(p, first, last) {
                     : (spoke & 3) === 0 ? sand[2] : lime[5];
             } else if (!fan && side >= 12) c = side === 12 ? rock[2] : side === 13 ? lime[7] : rock[4];
         }
+        if (snowCovers(p.snow, x, y) && (fan || side > 6 || yard)) {
+            c = snow[!v ? 1 : v === 1 ? 4 : patch < 0.3 ? 2 : 3];
+        }
         p.dot(x, y, c);
         p.dot(x + 1, y, c);
     }
@@ -115,12 +118,13 @@ function tramway(p) {
     }
 }
 
-export function quarryCoastSteps(registry, blit) {
+export function quarryCoastSteps(registry, blit, bucket = 0) {
     if (registry?.revision !== VILLAGE_TERRAIN_REVISION) return [];
     let roadbed;
     return [
         () => {
             roadbed = raster(-1120, 528, 544, 312);
+            roadbed.snow = bucket;
             paving(roadbed, 528, 616);
         },
         () => paving(roadbed, 616, 696),

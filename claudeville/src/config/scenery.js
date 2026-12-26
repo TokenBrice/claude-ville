@@ -792,7 +792,7 @@ export const DISTRICT_PROPS = [
     // gust crosses them, instead of terrain-baked art.
     { tileX: 9.2, tileY: 11.4, id: 'veg.cattailClump', layer: 'live', district: 'lagoon' },
     { tileX: 12.3, tileY: 12.6, id: 'veg.reedClump', layer: 'live', district: 'lagoon' },
-    { tileX: 15.6, tileY: 13.6, id: 'veg.cattailClump', layer: 'live', district: 'lagoon' },
+    { tileX: 15.25, tileY: 13.3, id: 'veg.cattailClump', layer: 'live', district: 'lagoon' },
     { tileX: 3.4, tileY: 27.6, id: 'veg.cattailClump', layer: 'live', district: 'civic' },
     { tileX: 14.5, tileY: 27.1, id: 'veg.cattailClump', layer: 'live', district: 'civic' },
     // Fern and bramble where the woods meet the lagoon's west and north
@@ -904,7 +904,7 @@ export const SCENIC_POINT_PROPS = [
     { scenicPoint: 'portal-ruins', tileX: 4.5, tileY: 35.5, id: 'prop.runestone', layer: 'cache' },
     { scenicPoint: 'mine-cart', tileX: 15.4, tileY: 36.5, id: 'prop.wheelbarrow', layer: 'cache' },
     { scenicPoint: 'forest-edge', tileX: 25.5, tileY: 11.4, id: 'veg.standingStone.mossy', layer: 'cache' },
-    { scenicPoint: 'archive-alcove', tileX: 10.4, tileY: 17.6, id: 'prop.scrollCrates', layer: 'cache' },
+    { scenicPoint: 'archive-alcove', tileX: 9.7, tileY: 17.05, id: 'prop.scrollCrates', layer: 'cache' },
     { scenicPoint: 'lighthouse-shore', tileX: 26.5, tileY: 14.6, id: 'prop.driftwood.log', layer: 'cache' },
     // W8.2b: planter replaces the duplicate east flowerCart at plaza-corner.
     { scenicPoint: 'plaza-corner', tileX: 20.7, tileY: 21.3, id: 'veg.planter', layer: 'cache' },

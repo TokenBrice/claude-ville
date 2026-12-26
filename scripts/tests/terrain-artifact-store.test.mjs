@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { resolveObjectURL } from 'node:buffer';
+import { Worker as NodeWorker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../claudeville/src/config/constants.js';
 import { getCoastField, captureCoastArtifact } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
@@ -397,4 +399,97 @@ test('v3: substrate revision 1 requires exposure and sorted, exposed, opaque con
     assert.equal(validTerrainArtifact(withPlanes(exposure, new Uint8Array(7))), false, '8-byte records');
     // Revision 0 omits both planes.
     assert.equal(validTerrainArtifact({ ...artifact, coast: { ...artifact.coast, bake: { ...artifact.coast.bake, exposure } } }), false);
+});
+
+test('a timed-out open can retry, and the late handle closes without displacing its successor', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const requests = [];
+    const store = new TerrainArtifactStore({ indexedDB: { open() {
+        const r = { result: { close() { this.closed = true; } } };
+        requests.push(r);
+        return r;
+    } } });
+    const first = store._open();
+    t.mock.timers.tick(1500);
+    assert.equal(await first, null);
+    const next = store._open();
+    requests[1].onsuccess();
+    requests[0].onsuccess();
+    assert.equal(requests[0].result.closed, true);
+    assert.equal(await next, requests[1].result);
+    assert.equal(await store._open(), requests[1].result);
+});
+
+test('a stale corrupt prefetch and a refused write cannot purge a replacement from another tab', async () => {
+    const { store, indexedDB, name } = fixture();
+    await store.put('winter', artifactFixture(1));
+    const stale = await store.prefetchLatest();
+    stale.entry.artifact.rgba[0] ^= 1;
+    const other = new TerrainArtifactStore({ indexedDB, name });
+    assert.ok(await other.put('winter', artifactFixture(2)));
+    assert.equal(await store.get('winter', stale), null);
+    assert.equal(await store.put('winter', {}), false);
+    assert.equal((await store.get('winter')).rgba[0], 2);
+});
+
+test('an LRU update failure returns verified terrain and transient read failures leave the row alone', async () => {
+    const { store } = fixture();
+    await store.put('snow', artifactFixture(7));
+    const db = await store._open();
+    const transaction = db.transaction;
+    db.transaction = (...args) => {
+        if (args[1] === 'readwrite') throw new Error('busy');
+        return transaction(...args);
+    };
+    assert.equal((await store.get('snow')).rgba[0], 7);
+    db.transaction = (...args) => {
+        if (args[1] === 'readonly') throw new Error('busy');
+        return transaction(...args);
+    };
+    assert.equal(await store.get('snow'), null);
+    db.transaction = transaction;
+    assert.equal((await store.get('snow')).rgba[0], 7);
+});
+
+test('worker checksums transfer only read buffers and restore their exact bytes', async t => {
+    const previous = globalThis.Worker;
+    t.after(() => { if (previous) globalThis.Worker = previous; else delete globalThis.Worker; });
+    const transferred = [];
+    // Adapt the actual Blob worker to Node's message port, including transfer lists.
+    globalThis.Worker = class {
+        constructor(url) { this.source = resolveObjectURL(url).text(); }
+        async postMessage(message, planes) {
+            transferred.push(planes.length);
+            const source = `import { parentPort } from 'node:worker_threads';
+                const self = { postMessage: (data, planes) => parentPort.postMessage(data, planes) };
+                ${await this.source}
+                parentPort.on('message', data => self.onmessage({ data }));`;
+            this.worker = new NodeWorker(new URL('data:text/javascript,' + encodeURIComponent(source)));
+            this.worker.on('message', data => this.onmessage({ data }));
+            this.worker.on('error', this.onerror);
+            this.worker.postMessage(message, planes);
+        }
+        terminate() { this.worker?.terminate(); }
+    };
+    const { store } = fixture();
+    const artifact = artifactFixture();
+    assert.ok(await store.put('a', artifact));
+    assert.equal(artifact.rgba[0], 17);
+    const restored = await store.get('a', await store.prefetchLatest());
+    assert.deepEqual(restored, artifact);
+    assert.equal(transferred[0], 0);
+    assert.ok(transferred[1] >= 4);
+});
+
+test('a matching winter entry survives a newer unrelated LRU row', async () => {
+    const { store } = fixture();
+    const artifact = artifactFixture();
+    const inputs = { assetVersion: 'a', configHash: 'c', season: 'winter', sceneryRevision: 0, snowBucket: 0, frost: 0,
+        bounds: artifact.bounds, dpr: 1, phenology: 'winter', groundWeather: true };
+    const preview = terrainArtifactKey(inputs);
+    assert.ok(await store.put(preview, artifact));
+    assert.ok(await store.put('summer', artifact));
+    const candidate = await store.prefetchLatest(terrainArtifactKey({ ...inputs, snowBucket: 2 }));
+    assert.equal(candidate.key, preview);
+    assert.deepEqual(await store.get(preview, candidate), artifact);
 });

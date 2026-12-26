@@ -134,7 +134,7 @@ export function buildCentralBridgeParapetSprite({
     const layers = {};
     const paint = (channel) => (ctx, x, y) => {
         const image = channel === 'albedo'
-            ? civicSpanImage(propWinter?.image?.(SPRITE_ID) || assets?.get?.(SPRITE_ID), propWinter?.season === 'winter', propWinter?.bucket)
+            ? civicSpanImage(propWinter?.image?.(SPRITE_ID) || assets?.get?.(SPRITE_ID), propWinter?.season, propWinter?.bucket)
             : (assets?.getCompanion?.(SPRITE_ID, channel) || assets?.getSidecar?.(SPRITE_ID, channel));
         if (!image) return;
         const cached = layers[channel];
