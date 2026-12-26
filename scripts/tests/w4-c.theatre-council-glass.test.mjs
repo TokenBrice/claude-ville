@@ -6,7 +6,7 @@ import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { DASHBOARD_LOCATE_IN_WORLD_EVENT } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
 import { TAPESTRY_BANDS, TAPESTRY_HEIGHT, TAPESTRY_WIDTH } from '../../claudeville/src/presentation/shared/ChronicleTapestry.js';
 import { installFrameCanvas, recordingCanvas } from './support/world-frame.mjs';
-import { installFolioGlobals } from './support/dashboard-folio-dom.mjs';
+import { installFolioGlobals, MiniElement } from './support/dashboard-folio-dom.mjs';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { InspectionGlass, writeGlassSetting } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
 import { CouncilRibbon } from '../../claudeville/src/presentation/character-mode/CouncilRibbon.js';
@@ -320,7 +320,7 @@ test('the Chronicle panel exports the cropped postcard and villagers in a dated 
     const calls = [];
     const app = Object.assign(Object.create(App.prototype), {
         _ensureStylesheet: async () => {},
-        _getLoomMiniatureResolver: () => () => null,
+        world: { agents: new Map() },
         modeManager: { getCurrentMode: () => 'character' },
         renderer: {
             agentSprites: new Map(villagers.map(sprite => [sprite.agent.id, sprite])),
@@ -348,9 +348,66 @@ test('the Chronicle panel exports the cropped postcard and villagers in a dated 
     const castDraws = tapestry.getContext().calls.filter(call => call[0] === 'drawImage'
         && call[9] >= band.y && call[9] + call[11] <= band.y + band.height);
     assert.deepEqual(castDraws.map(call => call[3]), villagers.map(sprite => sprite._poseCell.canvas), 'both recorded villagers appear in the cast band');
-    await app.chroniclePanel.onExportTapestry({ dateKey: '2026-11-18', events: [] });
+    Object.defineProperty(app.renderer, 'agentSprites', {
+        get() { assert.fail('past exports must not read live sprite poses, even for a matching ID'); },
+    });
+    const liveResolver = app._loomMiniatureResolver;
+    const resolver = t.mock.method(app, '_getLoomMiniatureResolver');
+    const pastEvents = events.map(event => ({ ...event, ts: event.ts - 86_400_000 }));
+    app.assets = { get: () => null };
+    const liveLookups = t.mock.method(app.world.agents, 'get');
+    await app.chroniclePanel.onExportTapestry({ dateKey: '2026-11-18', events: pastEvents, resolveMiniature: liveResolver });
+    const historicalResolver = resolver.mock.calls[0].result;
+    historicalResolver({ agentId: 'atlas' });
+    assert.equal(liveLookups.mock.callCount(), 0, 'the historical Loom does not borrow present-day identity fields');
+    assert.equal(app._loomMiniatureResolver, liveResolver);
     assert.equal(calls.length, 1, 'a past day never captures the live World');
     assert.equal(downloads.at(-1), 'claudeville-chronicle-2026-11-18.png');
+});
+
+test('Retold passes the presentation solar clock to the recorded-day loader', () => {
+    const app = source('src/presentation/App.js');
+    assert.match(app, /import \{ solarDayFor \} from '\.\/character-mode\/SolarClock\.js'/);
+    assert.match(app, /loadChronicleScenario\(params\.get\('retold'\), solarDayFor\)/);
+});
+
+test('Retold Space belongs to the active World, never a scrubber control or modal', async t => {
+    const body = new MiniElement('body');
+    const frame = new MiniElement();
+    body.append(frame);
+    const location = new URL('http://localhost/?retold=2026-11-18');
+    const doc = {
+        body, activeElement: body,
+        getElementById: id => id === 'characterMode' ? frame : null,
+        createElement: tag => new MiniElement(tag), querySelector: () => null,
+    };
+    installFolioGlobals(t, { document: doc, Node: MiniElement, window: Object.assign(new EventTarget(), { location }), location });
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const renderer = { _worldModeActive: true, canvas: new MiniElement('canvas') };
+    let modalOpen = false;
+    const app = Object.assign(Object.create(App.prototype), {
+        renderer, retoldDay: { dateKey: '2026-11-18' }, agentSimulator: { replayClock: {} },
+        modal: { isOpen: () => modalOpen }, _ensureStylesheet: async () => {},
+    });
+    await app._mountWorldTools(renderer);
+    const scrubber = renderer.retoldScrubber;
+    t.after(() => scrubber.destroy());
+    const play = t.mock.method(scrubber, 'togglePlay');
+    const space = (target = doc.activeElement) => scrubber._handleKeyDown({ code: 'Space', key: ' ', target });
+    for (const control of [scrubber._handleEl, scrubber._playButton, new MiniElement('input')]) {
+        doc.activeElement = control;
+        space();
+        doc.activeElement = body;
+        space(control);
+    }
+    modalOpen = true;
+    space();
+    assert.equal(play.mock.callCount(), 0);
+    modalOpen = false;
+    space();
+    doc.activeElement = renderer.canvas;
+    space();
+    assert.equal(play.mock.callCount(), 2);
 });
 
 test('Dashboard Locate in World requests one frame of the chosen agent after resuming the World', async t => {

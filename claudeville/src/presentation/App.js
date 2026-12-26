@@ -57,6 +57,7 @@ import { Compositor } from './character-mode/Compositor.js';
 import { precipitationIsFrozen } from './character-mode/GroundState.js';
 import { setRestSeatVisualBeat } from './character-mode/RestSeats.js';
 import { createLiveAtmosphereSnapshot } from './character-mode/AtmosphereState.js';
+import { solarDayFor } from './character-mode/SolarClock.js';
 import { effectiveCanvasDpr } from './character-mode/CanvasBudget.js';
 import { paintRevealBands } from './character-mode/RevealBands.js';
 
@@ -126,7 +127,7 @@ export function buildTapestryCast({
     agentSprites = null,
 } = {}) {
     const isToday = !dateKey || dateKey === todayKey;
-    const spriteList = agentSprites
+    const spriteList = isToday && agentSprites
         ? (typeof agentSprites.values === 'function' ? [...agentSprites.values()] : [...agentSprites])
         : [];
     const spriteById = new Map();
@@ -173,7 +174,7 @@ export function buildTapestryCast({
     if (recorded.length > 0) {
         return recorded.map((entry) => {
             const matched = (entry.id && spriteById.get(entry.id))
-                || ((isToday || !entry.id) && entry.name ? spriteByName.get(entry.name) : null)
+                || (entry.name ? spriteByName.get(entry.name) : null)
                 || null;
             const identityMeta = tapestryCastIdentity(entry, matched?.agent || null);
             if (matched?.cell) {
@@ -451,7 +452,7 @@ export class App {
                 const mod = await import('./character-mode/__simfixture__/AgentSimulator.js');
                 if (this._destroyed) return null;
                 const recordedDay = retold
-                    ? await (await import('../application/ChronicleScenario.js')).loadChronicleScenario(params.get('retold'))
+                    ? await (await import('../application/ChronicleScenario.js')).loadChronicleScenario(params.get('retold'), solarDayFor)
                     : null;
                 const scenario = retold
                     ? null
@@ -1974,15 +1975,15 @@ export class App {
         document.addEventListener('keydown', this._onDeferredModalIntent, true);
     }
 
-    _getLoomMiniatureResolver(createLoomMiniatureResolver) {
-        if (!this._loomMiniatureResolver) {
-            this._loomMiniatureResolver = createLoomMiniatureResolver({
-                getAssets: () => this.assets || this.renderer?.assets || null,
-                getCompositor: () => this.renderer?.compositor || Compositor.shared(),
-                getWorld: () => this.world,
-            });
-        }
-        return this._loomMiniatureResolver;
+    _getLoomMiniatureResolver(createLoomMiniatureResolver, live = true) {
+        if (live && this._loomMiniatureResolver) return this._loomMiniatureResolver;
+        const resolve = createLoomMiniatureResolver({
+            getAssets: () => this.assets || this.renderer?.assets || null,
+            getCompositor: () => this.renderer?.compositor || Compositor.shared(),
+            getWorld: () => live ? this.world : null,
+        });
+        if (live) this._loomMiniatureResolver = resolve;
+        return resolve;
     }
 
     async _openChroniclePanel() {
@@ -2029,7 +2030,11 @@ export class App {
             import('./character-mode/ChronicleMiniatures.js'),
         ]);
         if (this._destroyed || !this.modeManager) return;
-        data.resolveMiniature ||= this._getLoomMiniatureResolver(createLoomMiniatureResolver);
+        // The panel's live resolver can fill missing identity fields from a
+        // present-day agent with the same ID. Past exports use recorded data.
+        if (!data.resolveMiniature || (!isToday && data.resolveMiniature === this._loomMiniatureResolver)) {
+            data.resolveMiniature = this._getLoomMiniatureResolver(createLoomMiniatureResolver, isToday);
+        }
         const customDiorama = inputData?.dioramaImage || null;
         let diorama = null;
         let cast;
@@ -2038,7 +2043,7 @@ export class App {
                 dateKey: data?.dateKey,
                 events: data?.events,
                 summary: data?.summary,
-                agentSprites: this.renderer?.agentSprites,
+                ...(isToday ? { agentSprites: this.renderer?.agentSprites } : {}),
             });
         } else {
             const fromDashboard = this.modeManager.getCurrentMode() === 'dashboard';
@@ -2118,11 +2123,13 @@ export class App {
         if (this.renderer !== renderer || this._destroyed) return;
         const replay = this.agentSimulator;
         const clock = replay.replayClock;
+        const worldFocus = node => node === document.body || node === renderer.canvas;
         renderer.retoldScrubber = new RetoldScrubber({
             container: frame, dateKey: day.dateKey, lower: day.lower, upper: day.upper,
             chapters: day.chapters, pins: day.pins, theatreMode: renderer.theatreMode,
-            isShortcutBlocked: event => shortcutBlocked(event) || !renderer._worldModeActive
-                || (document.activeElement !== document.body && document.activeElement !== renderer.canvas),
+            isShortcutBlocked: event => event.defaultPrevented || shortcutBlocked(event)
+                || !renderer._worldModeActive || this.modal?.isOpen()
+                || !worldFocus(document.activeElement) || !worldFocus(event.target || document.activeElement),
             onSeek: ({ progress }) => {
                 const elapsed = progress * clock.duration;
                 if (elapsed < clock.elapsed) {
