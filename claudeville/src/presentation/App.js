@@ -467,6 +467,7 @@ export class App {
                 this.agentSimulator = new mod.default({
                     world: this.world, agentManager: this.agentManager, eventBus,
                     recordedDay, timelapse: params.get('timelapse') === '1',
+                    onRewind: () => this.renderer?.harborTraffic?.reset?.(),
                     // A frozen cast must be seeded before any real-time tool changes.
                     scenario: scenario && params.get('simInitial') === '1' ? { ...scenario, timeline: [] } : scenario,
                 });
@@ -2154,9 +2155,9 @@ export class App {
     _resetRetoldHarbor(renderer, HarborTraffic) {
         const previous = renderer.harborTraffic;
         if (!previous) return;
-        if (typeof previous.reset === 'function') {
-            previous.reset();
-        } else {
+        // The simulator resets the current Harbor in its rewind callback.
+        // Only a renderer without in-place reset needs a replacement here.
+        if (typeof previous.reset !== 'function') {
             previous.dispose();
             const harbor = new HarborTraffic({ sprites: renderer.sprites });
             renderer.harborTraffic = harbor;

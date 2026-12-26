@@ -397,6 +397,7 @@ async function mountRetold(t) {
 
 test('Retold resets Harbor in place exactly once before replaying a backward seek', async t => {
     const { app, renderer, scrubber } = await mountRetold(t);
+    assert.match(source('src/presentation/App.js'), /onRewind: \(\) => this\.renderer\?\.harborTraffic\?\.reset\?\.\(\)/);
     const calls = [];
     const harbor = { reset: () => calls.push('reset') };
     renderer.harborTraffic = harbor;
@@ -405,7 +406,11 @@ test('Retold resets Harbor in place exactly once before replaying a backward see
     renderer._harborFailedPushState = { hasFailedPush: true };
     Object.assign(app.agentSimulator, {
         stop() { calls.push('stop'); },
-        start() { this.replayClock.elapsed = 0; calls.push('start'); },
+        start() {
+            this.replayClock.elapsed = 0;
+            app.renderer.harborTraffic.reset();
+            calls.push('start');
+        },
         advanceReplay(dt) { this.replayClock.elapsed += dt; calls.push(dt); },
     });
     scrubber.seekToProgress(0.25);
