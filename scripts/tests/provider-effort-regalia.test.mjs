@@ -390,3 +390,47 @@ test('Z.ai behind-head halos track the head apex horizontally on run frames (wes
         assert.equal(providerRegaliaHeadOffsetX(spriteId, 'run', 6, 0, 184), 2 * providerRegaliaHeadOffsetX(spriteId, 'run', 6, 0, 92));
     }
 });
+
+test('raised gear and hands do not pull effort anchors off the head', () => {
+    const head = name => anchors.models['agent.' + name].headApex;
+    for (const [x, y] of head('codex.gpt6astra').celebrate.sw) assert.ok(x >= 45 && y >= 13);
+    for (const [x, y] of head('claude.opus').wait.se) assert.ok(x < 45 && y >= 12);
+    for (const [x, y] of head('claude.mythos').run.e) assert.ok(x >= 42 && y < 25);
+    for (const [x, y] of head('deepseek.flash.xhigh').run.nw) assert.ok(x > 36 && y >= 18);
+    for (const [x, y] of head('claude.opus.b').drink.se) assert.ok(x < 52 && y >= 22);
+    assert.ok(head('gemini.argon').run.ne[1][0] > 65, 'preserve a genuine run lean');
+});
+
+test('a run emits its wrapped frame and live head offsets on both axes', () => {
+    const model = 'agent.zai.glm';
+    const pose = AgentSprite.prototype._runStripPose.call({
+        _runStrip: () => ({ meta: { cell: 92, groups: { run: { rows: [36, 41] } } } }),
+        _actionStripSource: () => ({}), direction: 2, frame: 8,
+    }, {}, model);
+    assert.equal(pose.frameIndex, 2);
+    const head = anchors.models[model].headApex;
+    const [x, y] = head.run.e[2];
+    assert.equal(providerRegaliaHeadOffsetX(model, 'run', 'east', pose.frameIndex), x - head.idle.e[0][0]);
+    assert.equal(providerEffortRegaliaHeadCenterY(model, null, 92, 'run', 2, pose.frameIndex),
+        PROVIDER_REGALIA_HEAD_Y[model] + y - head.idle.e[0][1]);
+});
+
+test('walk head tracks stay continuous through every stride and the wrap to frame zero', () => {
+    for (const [id, { headApex }] of Object.entries(anchors.models)) {
+        for (const [dir, frames] of Object.entries(headApex.walk)) {
+            for (const [i, [x]] of frames.entries()) {
+                const next = frames[(i + 1) % frames.length];
+                assert.ok(Math.abs(x - next[0]) <= 3, `${id} walk ${dir} frame ${i} jumps sideways`);
+            }
+        }
+    }
+    for (const [x, y] of anchors.models['agent.claude.opus.b'].headApex.walk.e.slice(4)) {
+        assert.ok(x <= 49 && y >= 19, 'Opus hood clears the staff tip');
+    }
+    for (const [x, y] of anchors.models['agent.codex.gpt56luna.b'].headApex.walk.ne) {
+        assert.ok(x <= 43 && y >= 19, 'Luna follows the ears through the blinking ring');
+    }
+    for (const [x, y] of anchors.models['agent.gemini.neon'].headApex.run.s) {
+        assert.ok(x >= 44 && x <= 48 && y >= 20, 'Neon follows the hair between the blades');
+    }
+});

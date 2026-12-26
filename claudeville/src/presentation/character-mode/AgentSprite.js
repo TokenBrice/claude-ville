@@ -67,7 +67,7 @@ import {
     routineStatusGate,
     selectionChevronClearance,
 } from './AgentGroundMarks.js';
-import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyPlacementMoving, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
+import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyPlacementMoving, clearBodyFrame, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
 import { AgentBehaviorState } from './AgentBehaviorState.js';
 import { classifyTool } from '../../domain/services/ToolIdentity.js';
 import { dialogueSourceLabel } from '../../config/dialogue.js';
@@ -90,7 +90,7 @@ import { atWorkstation, drawRequest } from './GuildGestures.js';
 import { CANDLE_OFFSET, FALLBACK_SEAT_DROP, queueCandleStamp, seatLineOffset, seatStoneStamps, tankardLift, tankardSipStep, tankardStamp } from './RestSeats.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
-import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismHoverLift } from './NeonEffortPrism.js';
+import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismApex, neonPrismHoverLift } from './NeonEffortPrism.js';
 import {
     CLAUDE_HALO_ID_PREFIX,
     claudeEffortHaloStamp,
@@ -100,12 +100,12 @@ import {
 } from './ClaudeEffortHalo.js';
 import {
     PROVIDER_REGALIA_ID_PREFIX,
+    effortHeadDelta,
     providerEffortRegaliaFamily,
     providerEffortRegaliaHeadCenterY,
     providerEffortRegaliaHoverLift,
     providerEffortRegaliaStamp,
 } from './ProviderEffortRegalia.js';
-import characterAnchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
 import {
     ARTIFACT_MIN_ZOOM,
     ARTIFACT_SIZE,
@@ -392,36 +392,8 @@ export const ONE_SIDED_CHAT_GRACE_MS = 8000;
 // Cap on mutual chats driven by an unchanged static messaging tool call so a
 // lingering SendMessage snapshot cannot pin two villagers indefinitely.
 export const MUTUAL_CHAT_MAX_MS = 12000;
-// The authored head apex x of `group`/`dir`/`frame` in a body's anchors.json
-// `headApex` map (a direction missing falls back as the vertical lookup does).
-const REGALIA_DIRS = Object.freeze(['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw']);
-function headApexX(headApex, group, dirKey, frame = 0) {
-    const groupMap = headApex?.[group];
-    if (!groupMap || typeof groupMap !== 'object') return null;
-    const frames = groupMap[dirKey] || groupMap.s
-        || Object.values(groupMap).find((arr) => Array.isArray(arr) && arr.length > 0) || null;
-    if (!Array.isArray(frames) || !frames.length) return null;
-    const pt = frames[Math.max(0, Math.min(frames.length - 1, Math.floor(Number(frame) || 0)))] || frames[0];
-    return Array.isArray(pt) && Number.isFinite(pt[0]) ? pt[0] : null;
-}
-
-/**
- * The behind-head regalia's horizontal head tracking: the pose frame's
- * authored head apex x minus the idle frame-0 apex x in the same direction
- * (anchors.json `headApex`), in cell px scaled from the 92 px authoring cell.
- * 0 at idle or without an authored map. A westbound run leans the head ~9 px
- * off the cell axis; the halo follows it, as it follows the head's bob.
- */
 export function providerRegaliaHeadOffsetX(spriteId, poseGroup = null, direction = null, poseFrame = 0, cellSize = 92) {
-    if (!poseGroup || poseGroup === 'idle') return 0;
-    const headApex = characterAnchors?.models?.[String(spriteId || '')]?.headApex;
-    if (!headApex) return 0;
-    const dirKey = Number.isInteger(direction) ? REGALIA_DIRS[((direction % 8) + 8) % 8]
-        : REGALIA_DIRS.includes(String(direction || '').toLowerCase()) ? String(direction).toLowerCase() : 's';
-    const idleX = headApexX(headApex, 'idle', dirKey, 0);
-    const poseX = headApexX(headApex, poseGroup, dirKey, poseFrame);
-    if (!Number.isFinite(idleX) || !Number.isFinite(poseX)) return 0;
-    const delta = poseX - idleX;
+    const delta = effortHeadDelta(spriteId, poseGroup, direction, poseFrame, 0);
     return Math.round(Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92 ? (delta * cellSize) / 92 : delta);
 }
 
@@ -1520,7 +1492,7 @@ export class AgentSprite {
         this._spriteIdentity = null;
         this._drawProfile = null;
         this._committedDrawProfile = null;
-        this._gpuFrameRecord = null;
+        clearBodyFrame(this);
         this._gpuBaseSpriteCanvas = null;
         this._layerProfile = null;
         this._layerFrame = null;
@@ -1541,7 +1513,6 @@ export class AgentSprite {
         this._ritualDownbeatGpuRecord = null;
         this._forgeContact = null;
         this._lowZoomImpostor = false;
-        this.gpuOverlayRenderer?.releaseRenderResources?.();
         this._bubbleLayoutCacheKey = '';
         this._bubbleLayoutCache = null;
         this._releaseProfileOwnership();
@@ -2835,7 +2806,7 @@ export class AgentSprite {
     // Neon's apex effort cue (xhigh/max/ultra): a crisp floating starlight-cyan
     // prism diamond centred above the head, riding the head layer (layer 3) on
     // both Canvas 2D and GPU backends so the body silhouette stays untouched.
-    _layoutNeonPrismMark(identity, dx, dy, bounds, cellSize) {
+    _layoutNeonPrismMark(identity, dx, dy, bounds, cellSize, group, direction, frame, spriteId = identity?.spriteId, hat = this._layerFrame?.hat) {
         if (
             identity?.modelClass !== 'neon'
             || departedTableau(this)
@@ -2852,8 +2823,9 @@ export class AgentSprite {
             this._neonPrismMark = null;
             return;
         }
-        const centerX = Math.round(dx + cellSize / 2);
-        const baseY = Math.round(dy + bounds.minY) - stamp.height - NEON_PRISM_GAP;
+        const [x, y] = neonPrismApex(spriteId, group, direction, frame, cellSize, bounds, hat);
+        const centerX = Math.round(dx + x);
+        const baseY = Math.round(dy + y) - stamp.height - NEON_PRISM_GAP;
         const hover = neonPrismHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
         const mark = this._neonPrismMarkState || (this._neonPrismMarkState = {
             kind: 'neon-prism', stamp: null, x: 0, y: 0, baseY: 0,
@@ -2990,7 +2962,7 @@ export class AgentSprite {
     // arcane halo framed behind the head and shoulders, riding layer 1
     // (`weaponBack` slot, painted before `body`) on both Canvas 2D and GPU
     // backends so hoods, pointed hats, and Fable's star-crown stay crisp.
-    _layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize) {
+    _layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize, group, direction, frame) {
         if (
             !isClaudeWizardIdentity(identity)
             || departedTableau(this)
@@ -3007,8 +2979,9 @@ export class AgentSprite {
             this._claudeHaloMark = null;
             return;
         }
-        const centerX = Math.round(dx + cellSize / 2);
-        const headY = claudeHaloHeadCenterY(spriteId || identity.spriteId, bounds, cellSize);
+        const model = spriteId || identity.spriteId;
+        const centerX = Math.round(dx + cellSize / 2) + providerRegaliaHeadOffsetX(model, group, direction, frame, cellSize);
+        const headY = claudeHaloHeadCenterY(model, bounds, cellSize, group, direction, frame);
         const baseY = Math.round(dy + headY) - (stamp.height >> 1);
         const hover = claudeHaloHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
         const mark = this._claudeHaloMarkState || (this._claudeHaloMarkState = {
@@ -3507,6 +3480,8 @@ export class AgentSprite {
         const stones = this._seatStoneStamps();
         const backWeapon = weapon('back');
         const backHalo = this._claudeHaloRecord() || this._providerRegaliaRecord();
+        const hat = layer?.hat && layerRecord(body, layer.hat, 'head', geometry);
+        const prism = this._neonPrismRecord();
         const frontWeapon = weapon('front');
         const guild = geometry?.guild;
         const ritualFx = !geometry?.lod ? this._ritualDownbeatRecord(body) : null;
@@ -3523,7 +3498,7 @@ export class AgentSprite {
             seatBack: stones && this._seatStoneRecord(stones.back, 'back'),
             weaponBack: backWeapon && backHalo ? [backWeapon, backHalo] : (backWeapon || backHalo),
             frost: this._frostTintRecord(), snow: this._snowCapRecord(),
-            hat: (layer?.hat && layerRecord(body, layer.hat, 'head', geometry)) || this._neonPrismRecord(),
+            hat: hat && prism ? [hat, prism] : (hat || prism),
             weaponFront: front,
             artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
             seatFront: stones?.front && this._seatStoneRecord(stones.front, 'front'),
@@ -3683,7 +3658,7 @@ export class AgentSprite {
                 const cell = pose?.cell || record.cell;
                 this._layerFrame = {
                     canvas: canvasPoseCell(this.assets, profile.palette, pose?.source || this.spriteCanvas, cell, pose?.strip, scrub),
-                    hat: this._cellHead(cell, pose, record.drawScale, true),
+                    hat: record.hat,
                 };
             }
         }
@@ -3700,7 +3675,7 @@ export class AgentSprite {
                 cell.sw /= 2;
                 cell.sh = Math.ceil(cell.sh / 2);
             }
-            const hat = this._cellHead(original, pose, record.drawScale, false);
+            const hat = record.hat;
             const lf = this._layerFrameObj || (this._layerFrameObj = { hat: null, sheathed: false });
             lf.hat = hat;
             lf.sheathed = Boolean(pose?.strip?.meta?.grip?.sheathe && !(record.frameGeometry.poseFrame >= 0));
@@ -4214,7 +4189,8 @@ export class AgentSprite {
         if (!strip) return null;
         const cell = resolveActionFrame(strip.meta, RUN_STRIP_GROUP, this.direction, this.frame);
         if (!cell) return null;
-        return { group: RUN_STRIP_GROUP, cell, source: this._actionStripSource(identity, spriteId, strip), strip, now: Date.now() };
+        const frameIndex = cell.sy / strip.meta.cell - strip.meta.groups[RUN_STRIP_GROUP].rows[0];
+        return { group: RUN_STRIP_GROUP, cell, frameIndex, source: this._actionStripSource(identity, spriteId, strip), strip, now: Date.now() };
     }
 
     _actionStripSource(identity, spriteId, strip) {
@@ -5043,9 +5019,7 @@ export class AgentSprite {
             const sx = this._placeX + Math.cos(angle) * r;
             const sy = headY + Math.sin(angle) * r * 0.55;
             const size = 1.6 + (1 - t) * 1.2;
-            ctx.beginPath();
-            ctx.arc(sx, sy, size, 0, Math.PI * 2);
-            ctx.fill();
+            drawPixelDisc(ctx, sx, sy, size);
         }
         ctx.restore();
     }
@@ -5358,22 +5332,10 @@ export class AgentSprite {
         ctx.scale(s, s);
         // Offset right so it doesn't collide with the emote stack.
         ctx.translate(12, -14);
-        const box = 8;
-        const r = box / 2;
-        ctx.strokeStyle = '#f6cf60';
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(0, 0, r, Math.PI * 0.25, Math.PI * 1.85);
-        ctx.stroke();
         ctx.fillStyle = '#f6cf60';
-        const ax = Math.cos(Math.PI * 1.85) * r;
-        const ay = Math.sin(Math.PI * 1.85) * r;
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(ax - 2, ay - 2);
-        ctx.lineTo(ax + 1, ay - 2);
-        ctx.closePath();
-        ctx.fill();
+        drawPixelDisc(ctx, 0, 0, 4, 'retry');
+        ctx.fillRect(2, -2, 3, 1);
+        ctx.fillRect(4, -4, 1, 2);
         ctx.restore();
     }
 
@@ -5864,11 +5826,8 @@ export class AgentSprite {
         const by = Math.round(y - 2);
         const r = 2 + swing * 2;
         ctx.globalAlpha *= 0.4 + swing * 0.6;
-        ctx.strokeStyle = '#9feaff';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(bx, by, r, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.fillStyle = '#9feaff';
+        drawPixelDisc(ctx, bx, by, r, 'ring');
     }
 
     // Command: a small banner waving side to side.
@@ -6040,61 +5999,39 @@ function providerMoteShape(agent) {
     return FAMILIAR_MOTE_SHAPES[String(agent?.provider || '').toLowerCase()] || 'dot';
 }
 
-// One provider-family mote glyph. All shapes are static geometry; the orbit
-// itself already freezes under reduced motion.
-function drawFamiliarMoteShape(ctx, shape, x, y, r) {
-    const cx = Math.round(x);
-    const cy = Math.round(y);
-    const rr = Math.max(2, Math.round(r));
-    ctx.beginPath();
-    switch (shape) {
-        case 'rune':
-            ctx.moveTo(cx, cy - rr);
-            ctx.lineTo(cx + Math.round(rr * 0.7), cy);
-            ctx.lineTo(cx, cy + rr);
-            ctx.lineTo(cx - Math.round(rr * 0.7), cy);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        case 'chip':
-            ctx.fillRect(cx - Math.round(rr * 0.8), cy - Math.round(rr * 0.8), Math.round(rr * 1.6), Math.round(rr * 1.6));
-            return;
-        case 'orb':
-            ctx.strokeStyle = ctx.fillStyle;
-            ctx.lineWidth = 1.2;
-            ctx.arc(cx, cy, Math.max(1.5, rr - 1), 0, Math.PI * 2);
-            ctx.stroke();
-            return;
-        case 'crescent':
-            ctx.arc(cx, cy, rr, Math.PI * 0.25, Math.PI * 1.75);
-            ctx.arc(cx + Math.round(rr * 0.4), cy, Math.max(1, Math.round(rr * 0.75)), Math.PI * 1.75, Math.PI * 0.25, true);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        case 'arrow':
-            ctx.moveTo(cx, cy - rr);
-            ctx.lineTo(cx + Math.round(rr * 0.8), cy + Math.round(rr * 0.7));
-            ctx.lineTo(cx - Math.round(rr * 0.8), cy + Math.round(rr * 0.7));
-            ctx.closePath();
-            ctx.fill();
-            return;
-        case 'star':
-            ctx.fillRect(cx - 1, cy - rr, 2, rr * 2);
-            ctx.fillRect(cx - rr, cy - 1, rr * 2, 2);
-            return;
-        case 'hex':
-            ctx.moveTo(cx, cy - rr);
-            ctx.lineTo(cx - Math.round(rr * 0.87), cy - Math.round(rr * 0.5));
-            ctx.lineTo(cx - Math.round(rr * 0.87), cy + Math.round(rr * 0.5));
-            ctx.lineTo(cx, cy + rr);
-            ctx.lineTo(cx + Math.round(rr * 0.87), cy + Math.round(rr * 0.5));
-            ctx.lineTo(cx + Math.round(rr * 0.87), cy - Math.round(rr * 0.5));
-            ctx.closePath();
-            ctx.fill();
-            return;
-        default:
-            ctx.arc(cx, cy, rr, 0, Math.PI * 2);
-            ctx.fill();
+// Hard-edged row runs. A ring leaves the interior untouched, including
+// the underlying body. The retry glyph opens on the right for its arrow.
+function drawPixelDisc(ctx, x, y, radius, shape = 'disc') {
+    const cx = Math.round(x), cy = Math.round(y), r = Math.max(1, Math.round(radius));
+    for (let dy = -r; dy <= r; dy++) {
+        const span = Math.floor(Math.sqrt((r + 0.25) ** 2 - dy * dy));
+        if (shape === 'disc') {
+            ctx.fillRect(cx - span, cy + dy, 2 * span + 1, 1);
+        } else if (shape === 'crescent') {
+            ctx.fillRect(cx - span, cy + dy, Math.min(span + 1, Math.max(2, r - 1)), 1);
+        } else if (Math.abs(dy) === r) {
+            ctx.fillRect(cx - span, cy + dy, 2 * span + 1, 1);
+        } else {
+            const next = Math.floor(Math.sqrt((r + 0.25) ** 2 - (Math.abs(dy) + 1) ** 2));
+            const width = Math.max(1, span - next);
+            ctx.fillRect(cx - span, cy + dy, width, 1);
+            if (shape !== 'retry' || dy < -1 || dy > 2) ctx.fillRect(cx + span - width + 1, cy + dy, width, 1);
+        }
+    }
+}
+
+function drawFamiliarMoteShape(ctx, shape, x, y, radius) {
+    const cx = Math.round(x), cy = Math.round(y), r = Math.max(2, Math.round(radius));
+    if (shape === 'orb') return drawPixelDisc(ctx, cx, cy, r - 1, 'ring');
+    if (shape === 'crescent' || shape === 'dot') return drawPixelDisc(ctx, cx, cy, r, shape === 'dot' ? 'disc' : shape);
+    for (let dy = -r; dy <= r; dy++) {
+        const edge = r - Math.abs(dy);
+        const span = shape === 'rune' ? Math.round(edge * 0.7)
+            : shape === 'arrow' ? Math.floor((dy + r) / 2)
+            : shape === 'star' ? (dy === 0 ? r : 0)
+            : shape === 'hex' ? Math.min(r, edge * 2)
+            : r - 1;
+        ctx.fillRect(cx - span, cy + dy, 2 * span + 1, 1);
     }
 }
 
@@ -6189,6 +6126,7 @@ export function drawFamiliarMotes(ctx, options = {}) {
     ctx.save();
     ctx.translate(parentSprite.x, parentSprite.y);
     ctx.scale(scale, scale);
+    snapScreenOrigin(ctx);
 
     for (const entry of entries) {
         const { orbitX, orbitY, radius, color, shape } = entry;
@@ -6196,9 +6134,7 @@ export function drawFamiliarMotes(ctx, options = {}) {
 
         ctx.globalAlpha = alpha;
         ctx.fillStyle = parentSprite._rgba?.(color, 0.30) || color;
-        ctx.beginPath();
-        ctx.arc(orbitX, orbitY, radius + 3, 0, Math.PI * 2);
-        ctx.fill();
+        drawPixelDisc(ctx, orbitX, orbitY, radius + 3);
         ctx.globalAlpha = Math.min(1, alpha + 0.18);
         ctx.fillStyle = color;
         // 6.3 — provider-family glyph replaces the identical-dot core.

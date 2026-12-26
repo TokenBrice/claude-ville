@@ -1,3 +1,5 @@
+import { effortHeadDelta } from './ProviderEffortRegalia.js';
+
 // Claude wizard effort language: instead of stamping the generic tall head
 // effort crown over Claude wizards' hoods, pointed hats, or Fable's sovereign
 // star-crown, Claude wizard models (Mythos, Fable, Opus, Sonnet — excluding
@@ -137,11 +139,12 @@ export function claudeHaloPaletteKey(modelClass) {
     return Object.prototype.hasOwnProperty.call(CLAUDE_HALO_PALETTES, cls) ? cls : 'default';
 }
 
-export function claudeHaloHeadCenterY(spriteId, bounds = null, cellSize = 92) {
+export function claudeHaloHeadCenterY(spriteId, bounds = null, cellSize = 92, group = null, direction = null, frame = 0) {
     const key = String(spriteId || '');
-    const authored = Object.prototype.hasOwnProperty.call(CLAUDE_HALO_HEAD_Y, key)
+    let authored = Object.prototype.hasOwnProperty.call(CLAUDE_HALO_HEAD_Y, key)
         ? CLAUDE_HALO_HEAD_Y[key]
         : (bounds && Number.isFinite(bounds.minY) ? Math.round(bounds.minY + 10) : DEFAULT_HEAD_Y);
+    authored += effortHeadDelta(key, group, direction, frame, 1);
     if (Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92) {
         return Math.round((authored * cellSize) / 92);
     }

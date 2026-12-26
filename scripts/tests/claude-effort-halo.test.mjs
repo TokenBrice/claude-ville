@@ -215,3 +215,10 @@ test('AgentSprite places Claude wizard halo behind the head on layer 1 without a
     sprite._layoutClaudeHaloMark(maxId, maxId.spriteId, 100, 200, bounds, 92);
     assert.equal(sprite._claudeHaloMark, null);
 });
+
+test('seated Claude halos use the current drink frame and its facing', () => {
+    const id = 'agent.claude.opus.b';
+    const center = index => claudeHaloHeadCenterY(id, null, 92, 'drink', 'south-east', index);
+    assert.equal(center(0), CLAUDE_HALO_HEAD_Y[id] + 3);
+    assert.equal(center(2), CLAUDE_HALO_HEAD_Y[id] + 2);
+});

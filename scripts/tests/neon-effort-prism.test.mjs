@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
+import { withPixelDocument } from './support/canvas-pixel-fixture.mjs';
+import { clearLayerCaches, headLayer } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
 
+import anchors from '../../claudeville/assets/sprites/characters/anchors.json' with { type: 'json' };
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { AgentGpuOverlayRenderer } from '../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
@@ -202,6 +207,15 @@ test('AgentSprite places Neon apex prism centered above head and emits it on lay
     assert.ok(prism.emissiveSource, 'carries emissive companion');
     assert.equal(prism.alpha, 0.9, 'tracks body fade alpha');
 
+    const spriteId = 'agent.gemini.neon.c';
+    sprite._layerFrame = { hat: { key: 'cap', source: { width: 12, height: 8 }, x: 40, y: 12 } };
+    sprite._layoutNeonPrismMark({ ...xhighId, spriteId }, 100, 200, { ...bounds, minY: 1 }, 92, 'celebrate', 2, 2);
+    const heads = sprite.getGpuWorldRecords().filter(r => r.layer === 3);
+    assert.deepEqual(heads.map(r => r.id), [sprite._gpuFrameRecord.id + '-head', prism.id]);
+    const [x, y] = anchors.models[spriteId].headApex.celebrate.e[2];
+    assert.equal(heads[1].x, 100 + x - 3);
+    assert.equal(heads[1].y, 200 + Math.min(y, 12) - 9 - NEON_PRISM_GAP);
+
     // Lower effort tier clears the prism mark.
     const highId = getModelVisualIdentity('gemini-4-neon', 'high', 'antigravity', sprite.agent.id);
     sprite._layoutNeonPrismMark(highId, 100, 200, bounds, 92);
@@ -212,4 +226,41 @@ test('AgentSprite places Neon apex prism centered above head and emits it on lay
     sprite.agent.isDeparted = true;
     sprite._layoutNeonPrismMark(xhighId, 100, 200, bounds, 92);
     assert.equal(sprite._neonPrismMark, null);
+});
+
+test('Canvas and GPU prism pixels clear the equipped Neon cap while following the live head', t => {
+    t.after(() => { clearNeonPrismStampCache(); clearLayerCaches(); });
+    withPixelDocument(doc => {
+        const png = PNG.sync.read(readFileSync(new URL(
+            '../../claudeville/assets/sprites/overlays/overlay.accessory.flatCap.png', import.meta.url)));
+        const image = doc.makeSprite(png.width, png.height, data => data.set(png.data));
+        const compositor = { accessoryImage: key => ({ key, image, height: image.height, anchor: [17, 10] }) };
+        const spriteId = 'agent.gemini.neon.c';
+        const identity = { spriteId, modelClass: 'neon', effortTier: 'ultra' };
+        const sprite = new AgentSprite({ id: 'neon-cap', status: AgentStatus.IDLE }, { deferInitialTarget: true });
+        t.after(() => sprite.releaseRenderResources());
+        sprite.motionScale = 0;
+        sprite._gpuFrameRecord = { id: 'agent:neon-cap', alpha: 1, frameGeometry: { dx: 0, dy: 0 } };
+        for (const day of [true, false]) {
+            for (const [frame, [cx, apexY]] of anchors.models[spriteId].headApex.celebrate.e.entries()) {
+                const hat = headLayer(compositor, spriteId, 'flatCap', null, 'celebrate', frame, 2, 1, day);
+                sprite._layerFrame = { hat };
+                sprite._layoutNeonPrismMark(identity, 0, 0, { minY: 1 }, 92, 'celebrate', 2, frame);
+                const mark = day ? sprite._neonPrismMark : sprite._neonPrismRecord();
+                const stamp = mark.stamp || mark.source;
+                assert.equal(mark.x + (stamp.width >> 1), cx);
+                const cap = hat.source.getContext('2d').getImageData(hat.sx, hat.sy, hat.sw, hat.sh).data;
+                const prism = stamp.getContext('2d').getImageData(0, 0, stamp.width, stamp.height).data;
+                const top = hat.y + Math.floor(cap.findIndex((a, i) => i % 4 === 3 && a) / (4 * hat.sw));
+                assert.ok(top < apexY && top >= hat.y);
+                assert.equal(mark.y + stamp.height + NEON_PRISM_GAP, top);
+                for (let i = 0; i < prism.length / 4; i++) {
+                    if (!prism[i * 4 + 3]) continue;
+                    const x = mark.x + i % stamp.width - hat.x;
+                    const y = mark.y + Math.floor(i / stamp.width) - hat.y;
+                    if (x >= 0 && y >= 0 && x < hat.sw && y < hat.sh) assert.equal(cap[(y * hat.sw + x) * 4 + 3], 0);
+                }
+            }
+        }
+    }, { exactFill: true });
 });

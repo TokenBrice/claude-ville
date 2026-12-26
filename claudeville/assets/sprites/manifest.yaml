@@ -102,7 +102,7 @@ characters:
     palette_layer: claude
     # Sampled from sheet.png (plan 0.5): crimson gown + gold filigree; the
     # declared claude sources match nothing on this sheet.
-    paletteSource: { robe: ['#8a1d34', '#20143e'], trim: '#dfc18a' }
+    paletteSource: { robe: ['#8a1d34', '#20143e'], trim: '#cfab80' }
     headCovered: true
     anchor: [46, 80]
     materialClass: fabric
@@ -513,6 +513,7 @@ characters:
     portraitCrop: { x: 23, y: 12, w: 46, h: 42 }
     portraitFace: { x: 45, y: 24 }
     palette_layer: codex
+    paletteSource: { robe: ['#633672', '#381c45', '#2c1838'] }
     headCovered: true
     anchor: [46, 80]
     materialClass: metal
@@ -1725,7 +1726,7 @@ characters:
     palette_layer: kimi
     # Sampled from sheet.png (plan 0.5): dusty-rose sash/filigree accent; the
     # declared robe and pants sources already match the ivory robe and wrap.
-    paletteSource: { trim: '#c47774' }
+    paletteSource: { robe: ['#e1d8ca', '#cfc0b6'], trim: '#c47774' }
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true
@@ -1778,7 +1779,7 @@ characters:
     palette_layer: deepseek
     # Sampled from sheet.png (plan 0.5): near-black hood/wrap + muted teal trim;
     # the declared pants source already matches the dark leggings.
-    paletteSource: { robe: '#171f1f', trim: '#4d7762' }
+    paletteSource: { robe: '#171f1f', trim: '#497e68' }
     headCovered: true
     anchor: [46, 80]
     materialClass: earth
@@ -2227,7 +2228,7 @@ characters:
     palette_layer: grok
     # Sampled from sheet.png (plan 0.5): electric cyan constellation embroidery;
     # declared robe/pants sources already match the void-black coat.
-    paletteSource: { trim: '#64a9c8' }
+    paletteSource: { robe: ['#25335d', '#121d40'], trim: '#46a9d1' }
     anchor: [46, 80]
     materialClass: fabric
     materialSidecar: true

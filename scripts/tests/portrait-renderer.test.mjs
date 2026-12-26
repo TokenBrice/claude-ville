@@ -22,11 +22,7 @@ import {
   robeVariant as uiRobeVariant,
   shiftRobeColor as uiShiftRobeColor,
 } from '../../claudeville/src/presentation/character-mode/Compositor.js';
-import {
-  paletteIdentity,
-  recolorCellBytes,
-  writePaletteRow,
-} from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
+import { resolveBustFaceWindow } from '../../claudeville/src/presentation/shared/AvatarCanvas.js';
 import { startIsolatedServer } from '../smoke/support/isolated-server.mjs';
 import { makeTempDir } from './support/tmp.mjs';
 
@@ -121,6 +117,8 @@ test('zero-dep manifest parser matches js-yaml across assetVersion, palettes, an
     const parsed = actual.characters.get(entry.id);
     assert.ok(parsed, `missing character ${entry.id}`);
     assert.equal(parsed.portrait, entry.portrait ?? null, `portrait mismatch for ${entry.id}`);
+    assert.equal(parsed.portraitAlert, entry.portraitAlert ?? null);
+    assert.equal(parsed.portraitCelebrate, entry.portraitCelebrate ?? null);
     assert.deepEqual(parsed.portraitCrop, entry.portraitCrop ?? null, `portraitCrop mismatch for ${entry.id}`);
     assert.deepEqual(parsed.portraitFace, entry.portraitFace ?? null, `portraitFace mismatch for ${entry.id}`);
     assert.equal(parsed.paletteLayer, entry.palette_layer ?? null, `paletteLayer mismatch for ${entry.id}`);
@@ -404,98 +402,35 @@ test('the glm provider alias conveys the same unknown-model identity on the wire
   assert.equal(portrait.paletteKey, 'zai');
 });
 
-test('rendered 32px crop matches AgentLayerRecords recolor byte-for-byte and 64px serves recolored bust', () => {
-  const manifest = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8'));
-  const entry = manifest.characters.find((c) => c.id === 'agent.codex.gpt6astra.b');
-  assert.ok(entry?.portraitFace, 'gpt6astra.b must have portraitFace');
-  assert.ok(entry?.portrait, 'gpt6astra.b must have dedicated 64px bust portrait');
-  const variant = 7;
-  const paletteKey = 'codex';
-
-  // At 32px, portraitRenderer keeps the authored portraitCrop at 1x with AgentLayerRecords parity.
-  const rendered32 = portraitRenderer.renderSpritePortrait({
-    spriteId: entry.id,
-    paletteKey,
-    variant,
-    size: 32,
-  });
-  const actualPng32 = PNG.sync.read(rendered32.png);
-
-  // Reference: decode sheet + material sidecar via pngjs, outline + recolor via AgentLayerRecords.
-  const sheet = PNG.sync.read(fs.readFileSync(path.join(SPRITES_ROOT, 'characters', entry.id, 'sheet.png')));
-  const mat = PNG.sync.read(fs.readFileSync(path.join(SPRITES_ROOT, 'characters', entry.id, 'sheet.material.png')));
-  const cellSize = sheet.width / 8;
-  const sy0 = 6 * cellSize;
-  const cellData = new Uint8ClampedArray(cellSize * cellSize * 4);
-  const matData = new Uint8ClampedArray(cellSize * cellSize * 4);
-  for (let y = 0; y < cellSize; y++) {
-    const rowOff = ((sy0 + y) * sheet.width) * 4;
-    cellData.set(sheet.data.subarray(rowOff, rowOff + cellSize * 4), y * cellSize * 4);
-    matData.set(mat.data.subarray(rowOff, rowOff + cellSize * 4), y * cellSize * 4);
-  }
-  // Bake 1-texel warm rim identical to Compositor.bakeSpriteOutline
-  const solid = new Uint8Array(cellSize * cellSize);
-  for (let i = 0; i < solid.length; i++) solid[i] = cellData[i * 4 + 3] >= 16 ? 1 : 0;
-  for (let y = 0; y < cellSize; y++) {
-    for (let x = 0; x < cellSize; x++) {
-      const idx = y * cellSize + x;
-      if (solid[idx]) continue;
-      if (
-        (x > 0 && solid[idx - 1])
-        || (x + 1 < cellSize && solid[idx + 1])
-        || (y > 0 && solid[idx - cellSize])
-        || (y + 1 < cellSize && solid[idx + cellSize])
-      ) {
-        cellData.set([28, 20, 16, 128], idx * 4);
+test('32px portraits crop the recolored reactive bust on the dashboard face window', () => {
+  const { sx, sy } = resolveBustFaceWindow(64, 64, 32, 32);
+  const entry = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8')).characters.find(c => c.id === 'agent.kimi.base');
+  for (const [status, pathKey, mood] of [['idle', 'portrait'], ['waiting_on_user', 'portraitAlert', 'blocked'],
+    ['completed', 'portraitCelebrate', 'done']]) {
+    const options = { spriteId: entry.id, variant: 7, agentColor: 'cyan', status };
+    const render = fields => PNG.sync.read(portraitRenderer.renderSpritePortrait({ ...options, ...fields }).png).data;
+    const bust = render({ size: 64 });
+    const source = PNG.sync.read(fs.readFileSync(path.join(SPRITES_ROOT, entry[pathKey]))).data;
+    for (let i = 3; i < source.length; i += 4) assert.equal(bust[i], source[i], pathKey);
+    const trim = (44 * 64 + 28) * 4;
+    assert.equal('#' + bust.toString('hex', trim, trim + 3), uiHarnessAccent('cyan').toLowerCase());
+    const face = render({ size: 32 });
+    for (let y = 0; y < 32; y++) {
+      const start = ((sy + y) * 64 + sx) * 4;
+      assert.deepEqual(face.subarray(y * 128, y * 128 + 128), bust.subarray(start, start + 128));
+    }
+    if (mood) {
+      const tinted = PNG.sync.read(portraitRenderer.renderSpritePortrait({ spriteId: entry.id, mood }).png).data;
+      const tint = mood === 'done' ? [137, 206, 156] : [219, 113, 105];
+      const neutral = render({ size: 64, variant: 0, agentColor: null });
+      for (let i = 0; i < source.length; i += 4) {
+        if (!neutral[i + 3]) continue;
+        for (let c = 0; c < 3; c++) {
+          assert.equal(tinted[i + c], Math.round(neutral[i + c] + (tint[c] - neutral[i + c]) * 0.1));
+        }
       }
     }
   }
-  const identity = paletteIdentity(entry.id, variant, null, manifest.palettes[paletteKey].trim);
-  const row = new Uint8Array(256);
-  writePaletteRow(row, identity);
-  recolorCellBytes(cellData, null, row, true, matData, entry.id);
-
-  // 32px cropWindow at 1x
-  const winW = Math.min(entry.portraitCrop.w, 32);
-  const winH = Math.min(entry.portraitCrop.h, 32);
-  const sx = Math.max(0, Math.min(cellSize - winW, entry.portraitFace.x - Math.floor(winW / 2)));
-  const sy = Math.max(0, Math.min(cellSize - winH, entry.portraitFace.y - Math.floor(winH * 0.45)));
-  const expectedOut32 = new Uint8Array(32 * 32 * 4);
-  const dx0 = Math.round((32 - winW) / 2);
-  const dy0 = 32 - winH;
-  for (let py = 0; py < winH; py++) {
-    for (let px = 0; px < winW; px++) {
-      const s = ((sy + py) * cellSize + (sx + px)) * 4;
-      const d = ((dy0 + py) * 32 + (dx0 + px)) * 4;
-      expectedOut32[d] = cellData[s];
-      expectedOut32[d + 1] = cellData[s + 1];
-      expectedOut32[d + 2] = cellData[s + 2];
-      expectedOut32[d + 3] = cellData[s + 3];
-    }
-  }
-  assert.equal(Buffer.compare(actualPng32.data, Buffer.from(expectedOut32)), 0);
-
-  // At 64px, portraitRenderer serves the dedicated 64x64 bust portrait with exact silhouette parity.
-  const rendered64 = portraitRenderer.renderSpritePortrait({
-    spriteId: entry.id,
-    paletteKey,
-    variant: 0,
-    size: 64,
-  });
-  const bustRef = PNG.sync.read(fs.readFileSync(path.join(SPRITES_ROOT, entry.portrait)));
-  const actualPng64 = PNG.sync.read(rendered64.png);
-  assert.equal(actualPng64.width, 64);
-  assert.equal(actualPng64.height, 64);
-  for (let i = 3; i < bustRef.data.length; i += 4) {
-    assert.equal(actualPng64.data[i], bustRef.data[i], `alpha mismatch at byte ${i}`);
-  }
-  const rendered64v7 = portraitRenderer.renderSpritePortrait({
-    spriteId: entry.id,
-    paletteKey,
-    variant,
-    size: 64,
-  });
-  assert.notEqual(rendered64.etag, rendered64v7.etag, '64px bust must reflect robe variant shift');
 });
 
 test('path traversal and malicious inputs are rejected cleanly', () => {

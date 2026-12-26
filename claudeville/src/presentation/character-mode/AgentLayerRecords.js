@@ -11,7 +11,9 @@ import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
 export const PALETTE_LUT_WIDTH = 64;
 export const PALETTE_LUT_HEIGHT = 256;
 export function paletteIdentity(model, variant, teamTrim, ramp = []) {
-    const trim = parseTrimColor(teamTrim) || parseTrimColor(ramp[trimIndex(variant, ramp.length)]);
+    const trim = palettes.models[model]?.trimAnchors.length
+        ? parseTrimColor(teamTrim) || parseTrimColor(ramp[trimIndex(variant, ramp.length)])
+        : null;
     return { model, variant, trim, key: [model, variant, trim].join('|') };
 }
 
@@ -177,7 +179,7 @@ const MODEL_TILE_CACHE = new RasterCache(256, 6_000_000);
 const MODEL_GROUP_STRIP_CACHE = new RasterCache(48, 12_000_000);
 const MODEL_LOD_CACHE = new RasterCache(40, 7_000_000);
 export const CANVAS_CELL_CACHE = new RasterCache(512, 16.5 * 1024 * 1024 / 4);
-const HAT_CACHE = new RasterCache(192, 65_536);
+const HAT_CACHE = new RasterCache(192, 524_288);
 const GEAR_CACHE = new RasterCache(320, 2_000_000);
 
 // Reserve the bounded pose tiles inside the same 80 MiB model budget.
@@ -443,6 +445,10 @@ export function headLayer(compositor, model, accessory, palette, group, frame, d
         const pixels = ctx.getImageData(0, 0, width, height);
         outlineHat(pixels.data, width, height, day ? DAY_RIM_ALPHA : scale === 1 ? OUTLINE_ALPHA : LOD_OUTLINE_ALPHA);
         ctx.putImageData(pixels, 0, 0);
+        // Include the rim and skip transparent padding. Measure once per stamp.
+        let top = 0;
+        while (top < width * height && !pixels.data[top * 4 + 3]) top++;
+        ctx.canvas.__cvHatTop = Math.floor(top / width);
         if (!day) ctx.canvas.__cvLampCoverage = lampCoverage(pixels, width, height);
         return markImmutable(ctx.canvas);
     });
@@ -456,7 +462,8 @@ export function headLayer(compositor, model, accessory, palette, group, frame, d
     const sx = Math.max(0, -x), sy = Math.max(0, -y);
     const sw = Math.min(width - sx, size - Math.max(0, x));
     const sh = Math.min(height - sy, size - Math.max(0, y));
-    return sw > 0 && sh > 0 ? { source, key, sx, sy, sw, sh, x: Math.max(0, x), y: Math.max(0, y) } : null;
+    const opaqueTop = Math.max(0, y + source.__cvHatTop);
+    return sw > 0 && sh > 0 ? { source, key, sx, sy, sw, sh, x: Math.max(0, x), y: Math.max(0, y), opaqueTop } : null;
 }
 
 function halfWeaponStamp(full, wrist, key) {

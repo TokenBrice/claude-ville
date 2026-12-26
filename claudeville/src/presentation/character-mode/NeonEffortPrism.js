@@ -7,10 +7,20 @@
 //      crystal prism above the head (with its own `__cvEmissive` companion so
 //      Canvas 2D, WebGL2, and WebGPU render the identical pixel stamp).
 
+import { effortHeadApex } from './ProviderEffortRegalia.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 
 export const NEON_PRISM_ID_PREFIX = 'neon-prism:';
 export const NEON_PRISM_GAP = 2;
+
+// Track the head horizontally even when a raised hand is higher. Only the
+// equipped hat can lift the prism above the tracked apex.
+export function neonPrismApex(spriteId, group, direction, frame, cellSize, bounds, hat = null) {
+    const apex = effortHeadApex(spriteId, group, direction, frame);
+    const x = apex ? apex[0] * cellSize / 92 : cellSize / 2;
+    const y = apex ? apex[1] * cellSize / 92 : bounds.minY;
+    return [x, hat ? Math.min(y, hat.opaqueTop ?? hat.y) : y];
+}
 
 const NEON_EMISSIVE_GATE_BY_TIER = Object.freeze({
     none: 0.42,

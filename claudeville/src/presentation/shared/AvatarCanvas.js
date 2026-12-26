@@ -133,7 +133,7 @@ function loadSpriteMetadata() {
     return SPRITE_METADATA_PROMISE;
 }
 
-loadSpriteMetadata().then(({ assetVersion, portraits, palettes }) => {
+if (typeof document !== 'undefined') loadSpriteMetadata().then(({ assetVersion, portraits, palettes }) => {
     const previousVersion = SPRITE_ASSET_VERSION;
     SPRITE_ASSET_VERSION = assetVersion;
     PORTRAIT_ENTRIES = portraits;
@@ -187,7 +187,7 @@ const BUST_TRIM_PATCHES = {
     'agent.zai.glm.b':           [22, 40, 23, 13, 0x246a52],
 };
 
-function restoreBustTrimSource(data, spriteId, trimSource) {
+export function restoreBustTrimSource(data, spriteId, trimSource) {
     const patch = BUST_TRIM_PATCHES[spriteId];
     if (!patch || !trimSource) return;
     const [x, y, width, height, swatch] = patch;

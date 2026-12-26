@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import portrait from '../../claudeville/services/portraitRenderer.js';
 import test from 'node:test';
 import yaml from 'js-yaml';
 import { PNG } from 'pngjs';
@@ -59,6 +60,10 @@ test('only sparse trim gains garment pixels in all three expressions, including 
             const baseline = new Uint8ClampedArray(image.data);
             applyPaletteSwap(baseline, variant, colors);
             const { data } = recolor(entry, image, path, agent);
+            const result = portrait.renderSpritePortrait({ spriteId: entry.id, variant, paletteKey: provider,
+                agentColor: agent.agentColor, expression: path === entry.portraitAlert ? 'alert'
+                    : path === entry.portraitCelebrate ? 'celebrate' : 'default' });
+            assert.deepEqual(PNG.sync.read(result.png).data, Buffer.from(data), path);
             let changed = 0;
             let inNiche = 0;
             // Each possible nearest-neighbour sample in a 2x2 block should

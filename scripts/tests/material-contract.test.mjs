@@ -312,10 +312,10 @@ test('AssetManager skips omitted character and terrain sidecars and loads Sonnet
     });
 
     assert.equal(await manager.load({ characterIds: [] }), true);
+    // Check each strip while resident. The full roster exceeds the albedo LRU.
     for (const id of characterIds) {
         assert.equal(await manager.requestCharacterAssets(id), true, id);
-    }
-    for (const id of unlitIds) {
+        if (id === litId) continue;
         const base = manager.resolveMaterialChannels(id);
         const actions = manager.getActionStrip(id, { request: false }).channels;
         for (const channels of [base, actions]) {

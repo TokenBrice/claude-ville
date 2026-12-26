@@ -156,7 +156,9 @@ test('resident GPU budgetMode skips hidden lower-canvas _drawBudgetImpostor whil
         _drawBudgetImpostor: () => { budgetImpostorDraws++; },
     });
     const ctx = { save() {}, restore() {}, canvas: { _claudeVilleDpr: 1 } };
+    sprite._snowCap = { frame: sprite._gpuFrameRecord };
     sprite._drawAtScreenPosition(ctx, 1, 'compact');
+    assert.equal(sprite._snowCap, null, 'a recycled GPU body record must not inherit full-detail snow');
 
     assert.equal(setGpuCalls, 1, 'resident GPU budgetMode must still submit LOD GPU record');
     assert.equal(budgetImpostorDraws, 0, 'resident GPU budgetMode must not paint dead impostor onto hidden lower canvas');
@@ -244,7 +246,9 @@ test('resident GPU survey zoom renders regular body record at current position w
 
     // Canvas path keeps its untouched depth-ordered survey impostor + tool glyph.
     sprite.gpuWorldEnabled = false;
+    sprite._setBodyBox = AgentSprite.prototype._setBodyBox;
     sprite._drawAtScreenPosition(lowerCtx, 0.5, 'full');
+    assert.deepEqual(sprite._bodyBox, { left: -16, right: 16, top: -42, bottom: 6 });
     assert.equal(sprite._lowZoomImpostor, true);
     assert.equal(sprite._gpuFrameRecord, null);
     assert.deepEqual(lowerOps, [
