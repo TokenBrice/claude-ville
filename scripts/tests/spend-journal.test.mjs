@@ -290,17 +290,25 @@ test('a page takes over the server\'s day once it holds as much, and falls back 
   assert.deepEqual(ledger.coverage(), { since: NOON - 3_600_000, dayStart: new Date(2026, 11, 24).getTime(), fromServer: true });
   assert.deepEqual(ledger.rollups().jobs.map(row => [row.name, row.crew, row.cost]), [['Wren', 3, 9]]);
 
-  // Live growth shows at once; the next read replaces it rather than adding to it.
+  // Live growth survives a lagging server read and is counted once on catch-up.
   agent.tokens = { output: 210 };
   ledger.observe(agent);
   assert.equal(ledger.today.tokens, 5100);
   await ledger._adoptServerDay();
-  assert.equal(ledger.today.tokens, 5000);
+  assert.equal(ledger.today.tokens, 5100);
+  for (const update of [{ tokens: 5200, cost: 8 }, { tokens: 5200, cacheRead: 9 }]) {
+    served = { ...answer, day: { ...answer.day, ...update } };
+    await ledger._adoptServerDay();
+    assert.equal(ledger.today.tokens, 5100);
+  }
+  served = { ...answer, day: { ...answer.day, tokens: 5100, cacheRead: 11 } };
+  await ledger._adoptServerDay();
+  assert.deepEqual([ledger.today.tokens, ledger.today.cacheRead], [5100, 11]);
 
   await ledger.flush();
   const reloaded = new SpendLedger({ agents: new Map() }, { store });
   await reloaded._load(NOON);
-  assert.deepEqual([reloaded.today.tokens, reloaded.fromServer], [5000, true]);
+  assert.deepEqual([reloaded.today.tokens, reloaded.fromServer], [5100, true]);
 
   records.set('usageLedger:2026-12-23', { tokens: 7, cost: 1, jobs: [{ key: 'x', tokens: 7, cost: 1, name: 'A long name…', fullName: 'A long name indeed', crew: 2 }] });
   const yesterday = await ledger.readDay('2026-12-23');
@@ -311,4 +319,170 @@ test('a page takes over the server\'s day once it holds as much, and falls back 
   ledger._readServerDay = async date => ({ date, day: { tokens: 9, cost: 2, jobs: [{ key: 'x', tokens: 9, cost: 2, name: null, crew: 4 }] } });
   const servedDay = await ledger.readDay('2026-12-23');
   assert.deepEqual([servedDay.fromServer, servedDay.tokens, servedDay.jobs[0].name, servedDay.jobs[0].crew], [true, 9, 'A long name…', 4]);
+});
+
+for (const operation of ['writeFileSync', 'renameSync']) {
+  test(`a failed ${operation} retries without any further growth`, async t => {
+    const { boot, file, observe } = await journalFixture(t);
+    const journal = await boot();
+    t.after(() => journal.stop());
+    await observe(journal, [session('a', 100, 1)]);
+    const same = [session('a', 200, 2)];
+    await observe(journal, same);
+    t.mock.method(console, 'warn', () => {});
+    t.mock.method(fs, operation, () => { throw new Error('temporary failure'); }, { times: 1 });
+    await observe(journal, same, 60_000);
+    assert.equal(fs.existsSync(file), false);
+    await observe(journal, same, 1000);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.days[saved.date].tokens, 100);
+  });
+}
+
+test('forked histories and pre-midnight requests cannot seed a new day from zero', async t => {
+  const midnight = new Date(2026, 11, 25).getTime();
+  const { boot, dir, observe } = await journalFixture(t, midnight - 40_000);
+  const journal = await boot({ adapters: [{
+    provider: 'codex',
+    getWatchPaths: ({ sessions: [{ sessionId }] }) => [
+      { type: 'file', kind: 'transcript', path: path.join(dir, sessionId), sessionId },
+    ],
+  }] });
+  t.after(() => journal.stop());
+  await observe(journal, []);
+  const request = ts => JSON.stringify({ timestamp: new Date(ts).toISOString(), type: 'token_count' });
+  fs.writeFileSync(path.join(dir, 'fork'), '{"forked_from_id": "lead"}\n' + request(midnight + 1000));
+  fs.writeFileSync(path.join(dir, 'old'), request(midnight - 1000));
+  fs.writeFileSync(path.join(dir, 'fresh'), request(midnight + 1000));
+  const rows = ['fork', 'old', 'fresh', 'undated'].map(id => session(id, 100, 1, {
+    provider: 'codex', tokenUsage: { output: 100, turnCount: 1 },
+  }));
+  await observe(journal, rows);
+  assert.deepEqual(journal.read().day.sessions.map(row => row.key), ['fresh']);
+  for (const row of rows) row.tokenUsage.output += 10;
+  await observe(journal, rows);
+  assert.equal(journal.read().day.tokens, 140);
+});
+
+test('live server counters prevent session updates replaying adopted growth across worktrees', async t => {
+  const { boot, observe } = await journalFixture(t);
+  const journal = await boot();
+  const rows = ['one', 'two'].map(id => session(id, 100, 1, { repoRoot: '/repo', project: '/trees/' + id }));
+  await observe(journal, rows);
+  const local = rows.map(row => ({
+    id: row.sessionId, projectPath: row.project, repoRoot: row.repoRoot, provider: 'claude',
+    tokens: { ...row.tokenUsage }, model: row.model, cost: { ...row.cost },
+  }));
+  const page = new SpendLedger({ agents: new Map(local.map(a => [a.id, a])) }, { readServerDay: () => journal.read() });
+  await page.start();
+  t.after(async () => { await page.stop(); await journal.stop(); });
+  for (const row of rows) { row.tokenUsage.output += 100; row.cost.usd += 1; }
+  await observe(journal, rows);
+  assert.deepEqual(journal.read().day.projects.map(row => [row.key, row.tokens]), [['/repo', 200]]);
+  await page._adoptServerDay();
+  page.sample();
+  for (const agent of local) { agent.tokens.output += 110; agent.cost.usd += 1.5; }
+  page.sample();
+  assert.deepEqual([page.today.tokens, page.today.cost], [220, 3]);
+  assert.deepEqual(page.rollups().projects.map(row => [row.key, row.activeSessions]), [['/repo', 2]]);
+});
+
+for (const [when, start] of [['at noon', NOON], ['just after midnight', new Date(2026, 11, 25).getTime() - 40_000]]) {
+  test(`a queued helper with all-zero adapter counters counts its full first burst ${when}`, async t => {
+    const { boot, dir, observe } = await journalFixture(t, start);
+    const file = path.join(dir, 'queued.jsonl');
+    fs.writeFileSync(file, '{"type":"user","message":"queued"}\n');
+    const journal = await boot({ adapters: [{
+      provider: 'claude', getWatchPaths: ({ sessions: [{ sessionId }] }) => [
+        { type: 'file', kind: 'transcript', path: file, sessionId },
+      ],
+    }] });
+    t.after(() => journal.stop());
+    await observe(journal, []);
+    const helper = session('queued', 0, 0, { parentSessionId: 'lead' });
+    helper.tokenUsage.turnCount = 0;
+    const cacheOnly = session('cached', 0, 1, { tokenUsage: { cacheRead: 100, turnCount: 5 } });
+    await observe(journal, [helper, cacheOnly]);
+    assert.equal(journal.read().day.cacheRead, 0);
+    helper.tokenUsage = { output: 800, turnCount: 8, cacheRead: 300 };
+    helper.cost.usd = 2;
+    await observe(journal, [helper, cacheOnly]);
+    const { day } = journal.read();
+    assert.deepEqual([day.tokens, day.cacheRead, day.cost], [800, 300, 2]);
+  });
+}
+
+test('upgrading the journal keeps today and re-baselines legacy separate reasoning counters', async t => {
+  const { boot, file, observe } = await journalFixture(t);
+  const date = '2026-12-24';
+  const providers = ['gemini', 'opencode', 'omp'];
+  fs.writeFileSync(file, JSON.stringify({
+    version: 1, date, days: { [date]: { tokens: 75, cost: 2, cacheRead: 10 } },
+    baselines: providers.map(provider => [provider, {
+      tokens: 100, cost: 5, cacheRead: 10, priced: true, provider, project: '/work/town',
+    }]),
+  }));
+  const journal = await boot();
+  const rows = providers.map(provider => session(provider, 100, 5, {
+    provider, tokenUsage: { output: 100, cacheRead: 10, reasoningTokens: 9000, turnCount: 1 },
+  }));
+  await observe(journal, [rows[0]]);
+  await observe(journal, rows);
+  assert.equal(journal.read().day.tokens, 75);
+  for (const row of rows) row.tokenUsage.reasoningTokens += 10;
+  await observe(journal, rows);
+  await journal.stop();
+  const saved = JSON.parse(fs.readFileSync(file));
+  assert.equal(saved.baselineVersion, 2);
+  assert.deepEqual([saved.days[date].tokens, saved.days[date].cost, saved.days[date].cacheRead], [105, 2, 10]);
+});
+
+test('unseen live baselines protect each streamed counter until it catches up', async t => {
+  const agent = { id: 'late', provider: 'claude', projectPath: '/repo' };
+  const baseline = { project: '/repo', provider: 'claude', tokens: 100, cacheRead: 50, cost: 10, priced: true };
+  const page = new SpendLedger({ agents: new Map() }, { readServerDay: () => ({
+    date: page.date, day: { tokens: 90, cacheRead: 40, cost: 9 }, baselines: [['late', baseline]],
+  }) });
+  t.after(() => page.stop());
+  await page.start();
+  const stream = (output, cacheRead, cost) => {
+    agent.tokens = { output, cacheRead };
+    agent.cost = cost;
+    page.observe(agent);
+    return [page.today.tokens, page.today.cacheRead, page.today.cost];
+  };
+  assert.deepEqual(stream(80, 30, 7), [90, 40, 9]);
+  assert.deepEqual(stream(110, 40, 8), [100, 40, 9]);
+  assert.deepEqual(stream(120, 60, 9), [110, 50, 9]);
+  assert.deepEqual(stream(120, 60, 10), [110, 50, 9]);
+  assert.deepEqual(stream(125, 65, 11), [115, 55, 10]);
+});
+
+test('server counters reconcile separately and a caught-up server can correct a page overcount', async t => {
+  const agent = { id: 'one', projectPath: '/repo', provider: 'claude', tokens: { input: 100, cacheRead: 50 }, cost: 5 };
+  const baseline = { project: '/repo', provider: 'claude', tokens: 110, cacheRead: 45, cost: 6, priced: true };
+  const day = { tokens: 90, cacheRead: 40, cost: 5 };
+  const page = new SpendLedger({ agents: new Map([[agent.id, agent]]) }, { readServerDay: () => ({
+    date: page.date, day, baselines: [[agent.id, baseline]],
+  }) });
+  t.after(() => page.stop());
+  await page.start();
+  agent.tokens = { input: 120, cacheRead: 60 };
+  agent.cost = 7;
+  page.sample();
+  assert.deepEqual({ ...page.today }, { tokens: 100, cacheRead: 50, cost: 6 });
+  Object.assign(day, { tokens: 95, cacheRead: 49, cost: 4 });
+  await page._adoptServerDay();
+  assert.equal(page.today.tokens, 100, 'stale server cannot erase local growth');
+  Object.assign(baseline, { tokens: 120, cacheRead: 65, cost: 7 });
+  await page._adoptServerDay();
+  assert.deepEqual({ ...page.today }, day);
+  agent.tokens.cacheRead = 65;
+  page.sample();
+  assert.deepEqual({ ...page.today }, day);
+  baseline.tokens = 140;
+  await page._adoptServerDay();
+  agent.tokens.input = 145;
+  page.sample();
+  assert.equal(page.today.tokens, 100, 'even an unchanged day can advance a baseline');
 });

@@ -17,6 +17,8 @@ import {
     formatNumber,
     formatQuotaErrorStatus,
     formatWaitAge,
+    leftPercentFromUsed,
+    quotaGaugeLitLeft,
     subscribeElapsedText,
 } from './Formatters.js';
 import {
@@ -32,14 +34,6 @@ const QUOTA_LEDGER_CARD_SELECTOR = '.quota-ledger-card';
 
 export function isInQuotaLedgerCard(element) {
     return Boolean(element?.closest?.(QUOTA_LEDGER_CARD_SELECTOR));
-}
-
-function segmentsForLeft(leftPercent) {
-    if (leftPercent === null || leftPercent === undefined || !Number.isFinite(leftPercent)) return 0;
-    const clamped = Math.min(100, Math.max(0, leftPercent));
-    if (clamped <= 0) return 0;
-    if (clamped >= 100) return QUOTA_LEDGER_SEGMENTS;
-    return Math.min(QUOTA_LEDGER_SEGMENTS, Math.max(1, Math.round((clamped / 100) * QUOTA_LEDGER_SEGMENTS)));
 }
 
 function sourceLabel(source) {
@@ -62,11 +56,13 @@ function paceDuration(ms) {
  * before reset`. '' while the pace is safe, and for the first seventh of the
  * window (a weekly one's first day), when the average says little.
  */
-function quotaPaceText({ used, resetsAt, windowMinutes }, now) {
+function quotaPaceText({ used, resetsAt, windowMinutes, observedAt }, now) {
     const windowMs = windowMinutes > 0 ? windowMinutes * 60_000 : WEEK_MS;
-    const elapsed = windowMs - (resetsAt - now);
+    const measuredAt = Math.min(observedAt ?? now, now);
+    const elapsed = windowMs - (resetsAt - measuredAt);
     if (!resetsAt || !(used > 0 && used < 1) || elapsed < windowMs / 7) return '';
-    const dryIn = elapsed * (1 - used) / used;
+    const dryIn = elapsed * (1 - used) / used - (now - measuredAt);
+    if (dryIn <= 0) return '';
     const dryBefore = resetsAt - now - dryIn;
     if (dryBefore < HOUR_MS) return '';
     return `dry in ${paceDuration(dryIn)}, ${paceDuration(dryBefore).replace('~', '')} before reset`;
@@ -82,7 +78,7 @@ function buildProviderRow(provider, usage, { now, activeProvider }) {
     };
     const unknown = r.state === 'unknown';
     const limited = r.state === 'limit';
-    const lit = unknown || limited ? 0 : segmentsForLeft(r.leftPercent);
+    const lit = unknown || limited ? 0 : quotaGaugeLitLeft((1 - r.used) * 100, QUOTA_LEDGER_SEGMENTS);
     const resetText = r.resetsAt ? `Resets in ${formatQuotaCountdown(r.resetsAt, now)}` : '';
     const subRows = [];
     const paceText = quotaPaceText(r, now);
@@ -101,7 +97,7 @@ function buildProviderRow(provider, usage, { now, activeProvider }) {
         }
         if (r.highestActiveLimit?.warn) {
             const hl = r.highestActiveLimit;
-            const hlLeft = Math.max(0, 100 - Math.round(hl.used));
+            const hlLeft = leftPercentFromUsed(hl.used);
             subRows.push({
                 kind: 'warn',
                 label: 'Active limit',
@@ -244,6 +240,8 @@ export class QuotaLedgerCard {
         this.host = host;
         this.onClose = onClose;
         this.el = null;
+        this._list = null;
+        this._subtitle = null;
         this.model = null;
         this.activeProvider = null;
         this._avoidBounds = null;
@@ -300,6 +298,8 @@ export class QuotaLedgerCard {
         this.el.removeEventListener('keydown', this._onKeyDown);
         this.el.remove();
         this.el = null;
+        this._list = null;
+        this._subtitle = null;
         this.model = null;
         this.activeProvider = null;
         this._avoidBounds = null;
@@ -402,20 +402,27 @@ export class QuotaLedgerCard {
         const el = this.el;
         if (!el) return;
 
-        const head = node('header', 'quota-ledger-card__head');
-        const titleRow = node('div', 'quota-ledger-card__title-row');
-        titleRow.append(node('h2', 'quota-ledger-card__title', model.title));
-        const closeBtn = decorateCloseButton(node('button', 'quota-ledger-card__close', '×'));
-        closeBtn.type = 'button';
-        closeBtn.setAttribute('aria-label', 'Close quota ledger');
-        closeBtn.addEventListener('click', () => this.close({ restoreFocus: true }));
-        titleRow.append(closeBtn);
-        head.append(titleRow);
-        head.append(node('div', 'quota-ledger-card__subtitle', model.subtitle));
+        // Keep the focused close button and the scrolling container mounted.
+        if (!this._list) {
+            const head = node('header', 'quota-ledger-card__head');
+            const titleRow = node('div', 'quota-ledger-card__title-row');
+            titleRow.append(node('h2', 'quota-ledger-card__title', model.title));
+            const closeBtn = decorateCloseButton(node('button', 'quota-ledger-card__close', '×'));
+            closeBtn.type = 'button';
+            closeBtn.setAttribute('aria-label', 'Close quota ledger');
+            closeBtn.addEventListener('click', () => this.close({ restoreFocus: true }));
+            titleRow.append(closeBtn);
+            head.append(titleRow);
+            this._subtitle = node('div', 'quota-ledger-card__subtitle', model.subtitle);
+            head.append(this._subtitle);
 
-        const list = node('ol', 'quota-ledger-card__list');
-        list.setAttribute('aria-label', 'Weekly provider quotas');
-
+            this._list = node('ol', 'quota-ledger-card__list');
+            this._list.setAttribute('aria-label', 'Weekly provider quotas');
+            el.replaceChildren(head, this._list);
+        }
+        this._subtitle.textContent = model.subtitle;
+        const items = [];
+        const scrollTop = this._list.scrollTop;
         for (const row of model.rows) {
             const cls = [
                 'quota-ledger-card__row',
@@ -493,9 +500,10 @@ export class QuotaLedgerCard {
                 item.append(sub);
             }
 
-            list.append(item);
+            items.push(item);
         }
 
-        el.replaceChildren(head, list);
+        this._list.replaceChildren(...items);
+        this._list.scrollTop = scrollTop;
     }
 }

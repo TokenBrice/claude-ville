@@ -132,6 +132,7 @@ test('GLM quota parser handles CREDIT_LIMIT weekly + 5h, TOKENS_LIMIT fallback, 
     assert.equal(parsed.status, 'ok');
     assert.equal(parsed.snapshot.plan, 'max');
     assert.deepEqual(parsed.snapshot.weekly, {
+        limitReached: false,
         usedPercent: 42,
         used: 4200,
         limit: 10000,
@@ -139,6 +140,7 @@ test('GLM quota parser handles CREDIT_LIMIT weekly + 5h, TOKENS_LIMIT fallback, 
         resetsAt: new Date(FUTURE_WEEK).toISOString(),
     });
     assert.deepEqual(parsed.snapshot.fiveHour, {
+        limitReached: false,
         usedPercent: 12.5,
         used: 250,
         limit: 2000,
@@ -322,6 +324,7 @@ test('Antigravity T3 cache parses all 4 windows, drops expired windows to null, 
     assert.equal(parsed.error, null);
     assert.equal(parsed.observedAt, new Date(NOW - 5 * 60_000).toISOString());
     assert.deepEqual(parsed.geminiWeekly, {
+        limitReached: false,
         usedPercent: 23.4,
         resetsAt: new Date(FUTURE_WEEK).toISOString(),
         windowMinutes: 10080,

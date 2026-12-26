@@ -21,7 +21,12 @@
 
 import { QUOTA_TERRACE_PROVIDERS } from '../../config/scenery.js';
 import {
+    codexWindows,
     formatCreditChange,
+    formatQuotaErrorStatus,
+    leftPercentFromUsed,
+    quotaAuthFailed,
+    quotaErrorStatus,
     formatNumber,
     formatWaitAge,
     parseResetTimestamp,
@@ -86,6 +91,10 @@ function clampPercent(value) {
     return Number.isFinite(numeric) ? Math.min(100, Math.max(0, numeric)) : null;
 }
 
+function windowPercent(window) {
+    return window?.limitReached === true ? 100 : clampPercent(window?.usedPercent);
+}
+
 function finiteOrNull(value) {
     if (value === null || value === undefined || value === '') return null;
     const numeric = Number(value);
@@ -109,6 +118,7 @@ export function formatQuotaCountdown(resetsAt, now = Date.now()) {
 }
 
 function errorReasonText(status, { provider = '' } = {}) {
+    if (status === 'invalid-credential') return formatQuotaErrorStatus(status);
     const code = Number(status);
     if (code === 401) return provider === 'claude' ? 'Sign-in expired (401)' : 'Auth expired (401)';
     if (code === 403) return 'Auth rejected (403)';
@@ -124,7 +134,7 @@ function isExpired(resetsAt, now) {
 export function quotaPillarLevel(remaining) {
     const left = clamp01(remaining);
     if (left === null || left <= 0) return 0;
-    return Math.min(QUOTA_PILLAR_LEVELS, Math.floor(left * QUOTA_PILLAR_LEVELS) + 1);
+    return Math.min(QUOTA_PILLAR_LEVELS, Math.floor((left + Number.EPSILON) * QUOTA_PILLAR_LEVELS) + 1);
 }
 
 /** Strip cell index for one provider's static state (`l0`..`l5`, `limit`, `unknown`, `peak`). */
@@ -151,20 +161,23 @@ export function quotaPillarStripCellCount(providers = QUOTA_TERRACE_PROVIDERS) {
 /** Normalized state + metadata for one provider pillar from `/api/usage`. */
 export function quotaPillarReading(provider, usage, now = Date.now()) {
     if (provider === 'claude') {
-        const errorStatus = Number(usage?.quotaError?.status) || null;
+        const errorStatus = quotaErrorStatus(usage?.quotaError?.status);
         const available = usage?.quotaAvailable !== false;
         const quota = usage?.quota && typeof usage.quota === 'object' ? usage.quota : null;
         const fiveHourResetsAt = parseResetTimestamp(quota?.fiveHourResetsAt);
         const fiveHour = available && !isExpired(fiveHourResetsAt, now) ? clamp01(quota?.fiveHour) : null;
-        const sevenDayResetsAt = parseResetTimestamp(quota?.sevenDayResetsAt);
-        const sevenDay = available && !isExpired(sevenDayResetsAt, now) ? clamp01(quota?.sevenDay) : null;
+        const weekly = quota?.highestActiveLimit?.kind === 'weekly_all' && !quota.highestActiveLimit.scope
+            ? quota.highestActiveLimit : null;
+        const sevenDayResetsAt = parseResetTimestamp(quota?.sevenDay == null ? weekly?.resetsAt : quota.sevenDayResetsAt);
+        const sevenDay = available && !isExpired(sevenDayResetsAt, now)
+            ? clamp01(quota?.sevenDay ?? weekly?.usedPercent / 100) : null;
         const activeLimit = available ? quotaLimitFacts(quota?.highestActiveLimit) : null;
         const highestActiveLimit = activeLimit && !isExpired(activeLimit.resetsAt, now) ? activeLimit : null;
 
-        const fiveHourPercent = fiveHour !== null ? Math.round(fiveHour * 100) : null;
-        const fiveHourLeftPercent = fiveHourPercent !== null ? Math.max(0, 100 - fiveHourPercent) : null;
+        const fiveHourLeftPercent = leftPercentFromUsed(fiveHour === null ? null : fiveHour * 100);
+        const fiveHourPercent = fiveHourLeftPercent === null ? null : 100 - fiveHourLeftPercent;
 
-        if (errorStatus === 401 || errorStatus === 403 || !available || sevenDay === null) {
+        if (quotaAuthFailed(errorStatus) || !available || sevenDay === null) {
             return {
                 provider: 'claude',
                 state: 'unknown',
@@ -178,14 +191,14 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
                 fiveHourResetsAt: fiveHour !== null ? fiveHourResetsAt : null,
                 highestActiveLimit,
                 errorStatus,
-                observedAt: null,
+                observedAt: parseResetTimestamp(quota?.observedAt),
             };
         }
-        const usedPercent = Math.round(sevenDay * 100);
-        const leftPercent = Math.max(0, 100 - usedPercent);
+        const leftPercent = leftPercentFromUsed(sevenDay * 100);
+        const usedPercent = 100 - leftPercent;
         return {
             provider: 'claude',
-            state: 'level',
+            state: sevenDay === 1 ? 'limit' : 'level',
             level: quotaPillarLevel(1 - sevenDay),
             used: sevenDay,
             usedPercent,
@@ -196,25 +209,14 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
             fiveHourResetsAt: fiveHour !== null ? fiveHourResetsAt : null,
             highestActiveLimit,
             errorStatus,
-            observedAt: null,
+            observedAt: parseResetTimestamp(quota?.observedAt),
         };
     }
 
     if (provider === 'codex') {
         const codex = usage?.codex && typeof usage.codex === 'object' ? usage.codex : null;
-        const legacyWindowMinutes = finiteOrNull(codex?.windowMinutes);
-        // Prefer explicit `usage.codex.weekly` (Fix Lane 1); fall back to legacy top-level
-        // `usage.codex` only when its window is weekly/multi-day (>= 1440m) or unspecified.
-        const weekly = codex?.weekly ?? (codex && (legacyWindowMinutes === null || legacyWindowMinutes >= 1440) ? codex : null);
-        const fiveHour = codex?.fiveHour ?? (codex && legacyWindowMinutes !== null && legacyWindowMinutes > 0 && legacyWindowMinutes < 1440 ? codex : null);
-
-        const resetsAt = parseResetTimestamp(weekly?.resetsAt);
+        const { weekly, fiveHour, windowMinutes } = codexWindows(codex, now);
         const observedAt = parseResetTimestamp(codex?.observedAt);
-        const windowMinutes = finiteOrNull(weekly?.windowMinutes ?? codex?.windowMinutes);
-        const fiveHourResetsAt = parseResetTimestamp(fiveHour?.resetsAt);
-        const fiveHourRawPct = !isExpired(fiveHourResetsAt, now) ? clampPercent(fiveHour?.usedPercent) : null;
-        const fiveHourPercent = fiveHourRawPct !== null ? Math.round(fiveHourRawPct) : null;
-        const fiveHourLeftPercent = fiveHourPercent !== null ? Math.max(0, 100 - fiveHourPercent) : null;
         const credits = codex?.credits && typeof codex.credits === 'object'
             ? {
                 unlimited: codex.credits.unlimited === true,
@@ -222,90 +224,43 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
                 balance: finiteOrNull(codex.credits.balance),
             }
             : null;
-        const creditChange = codex?.creditChange || null;
-
-        if (codex?.limitReached === true || weekly?.limitReached === true) {
-            return {
-                provider: 'codex',
-                state: 'limit',
-                level: 0,
-                used: 1,
-                usedPercent: 100,
-                leftPercent: 0,
-                resetsAt: !isExpired(resetsAt, now) ? resetsAt : null,
-                windowMinutes,
-                fiveHourPercent,
-                fiveHourLeftPercent,
-                fiveHourResetsAt: fiveHourPercent !== null ? fiveHourResetsAt : null,
-                credits,
-                creditChange,
-                observedAt,
-                limitReached: true,
-                windowReset: false,
-                errorStatus: null,
-            };
-        }
-        const expired = isExpired(resetsAt, now);
-        const rawUsedPct = !expired ? clampPercent(weekly?.usedPercent) : null;
-        if (rawUsedPct === null) {
-            return {
-                provider: 'codex',
-                state: 'unknown',
-                level: null,
-                used: null,
-                usedPercent: null,
-                leftPercent: null,
-                resetsAt: null,
-                windowMinutes,
-                fiveHourPercent,
-                fiveHourLeftPercent,
-                fiveHourResetsAt: fiveHourPercent !== null ? fiveHourResetsAt : null,
-                credits,
-                creditChange,
-                observedAt,
-                limitReached: false,
-                windowReset: Boolean(codex),
-                errorStatus: null,
-            };
-        }
-        const used = rawUsedPct / 100;
-        const usedPercent = Math.round(rawUsedPct);
-        const leftPercent = Math.max(0, 100 - usedPercent);
+        const used = weekly ? weekly.usedPercent / 100 : null;
+        const limitReached = used === 1;
         return {
             provider: 'codex',
-            state: 'level',
-            level: quotaPillarLevel(1 - used),
+            state: !weekly ? 'unknown' : limitReached ? 'limit' : 'level',
+            level: weekly ? quotaPillarLevel(1 - used) : null,
             used,
-            usedPercent,
-            leftPercent,
-            resetsAt,
+            usedPercent: weekly ? 100 - weekly.leftPercent : null,
+            leftPercent: weekly?.leftPercent ?? null,
+            resetsAt: weekly?.resetsAt ?? null,
             windowMinutes,
-            fiveHourPercent,
-            fiveHourLeftPercent,
-            fiveHourResetsAt: fiveHourPercent !== null ? fiveHourResetsAt : null,
+            fiveHourPercent: fiveHour ? 100 - fiveHour.leftPercent : null,
+            fiveHourLeftPercent: fiveHour?.leftPercent ?? null,
+            fiveHourResetsAt: fiveHour?.resetsAt ?? null,
             credits,
-            creditChange,
+            creditChange: codex?.creditChange || null,
             observedAt,
-            limitReached: false,
-            windowReset: false,
+            limitReached,
+            windowReset: Boolean(codex && !weekly),
             errorStatus: null,
         };
     }
 
     if (provider === 'glm') {
         const glm = usage?.glm && typeof usage.glm === 'object' ? usage.glm : null;
-        const errorStatus = Number(glm?.error?.status) || null;
+        const errorStatus = quotaErrorStatus(glm?.error?.status);
         const observedAt = parseResetTimestamp(glm?.observedAt);
         const plan = typeof glm?.plan === 'string' && glm.plan.trim() ? glm.plan.trim() : '';
 
         const weeklyResetsAt = parseResetTimestamp(glm?.weekly?.resetsAt);
-        const weeklyPct = !isExpired(weeklyResetsAt, now) ? clampPercent(glm?.weekly?.usedPercent) : null;
+        const weeklyPct = !isExpired(weeklyResetsAt, now) ? windowPercent(glm?.weekly) : null;
         const fiveHourResetsAt = parseResetTimestamp(glm?.fiveHour?.resetsAt);
-        const fiveHourPct = !isExpired(fiveHourResetsAt, now) ? clampPercent(glm?.fiveHour?.usedPercent) : null;
-        const fiveHourPercent = fiveHourPct !== null ? Math.round(fiveHourPct) : null;
-        const fiveHourLeftPercent = fiveHourPercent !== null ? Math.max(0, 100 - fiveHourPercent) : null;
+        const fiveHourPct = !isExpired(fiveHourResetsAt, now) ? windowPercent(glm?.fiveHour) : null;
+        const fiveHourLeftPercent = leftPercentFromUsed(fiveHourPct);
+        const fiveHourPercent = fiveHourLeftPercent === null ? null : 100 - fiveHourLeftPercent;
 
-        if (errorStatus === 401 || errorStatus === 403 || weeklyPct === null) {
+        if (quotaAuthFailed(errorStatus) || weeklyPct === null) {
             return {
                 provider: 'glm',
                 state: 'unknown',
@@ -326,8 +281,8 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
             };
         }
         const used = weeklyPct / 100;
-        const usedPercent = Math.round(weeklyPct);
-        const leftPercent = Math.max(0, 100 - usedPercent);
+        const leftPercent = leftPercentFromUsed(weeklyPct);
+        const usedPercent = 100 - leftPercent;
         const limited = weeklyPct >= 100;
         return {
             provider: 'glm',
@@ -351,27 +306,27 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
 
     if (provider === 'antigravity') {
         const ag = usage?.antigravity && typeof usage.antigravity === 'object' ? usage.antigravity : null;
-        const errorStatus = Number(ag?.error?.status) || null;
+        const errorStatus = quotaErrorStatus(ag?.error?.status);
         const observedAt = parseResetTimestamp(ag?.observedAt);
         const source = typeof ag?.source === 'string' ? ag.source : '';
 
         const gemWeeklyResetsAt = parseResetTimestamp(ag?.geminiWeekly?.resetsAt);
-        const gemWeeklyPct = !isExpired(gemWeeklyResetsAt, now) ? clampPercent(ag?.geminiWeekly?.usedPercent) : null;
+        const gemWeeklyPct = !isExpired(gemWeeklyResetsAt, now) ? windowPercent(ag?.geminiWeekly) : null;
         const sharedWeeklyResetsAt = parseResetTimestamp(ag?.sharedWeekly?.resetsAt);
-        const sharedWeeklyPct = !isExpired(sharedWeeklyResetsAt, now) ? clampPercent(ag?.sharedWeekly?.usedPercent) : null;
+        const sharedWeeklyPct = !isExpired(sharedWeeklyResetsAt, now) ? windowPercent(ag?.sharedWeekly) : null;
         const gem5hResetsAt = parseResetTimestamp(ag?.geminiFiveHour?.resetsAt);
-        const gem5hPct = !isExpired(gem5hResetsAt, now) ? clampPercent(ag?.geminiFiveHour?.usedPercent) : null;
+        const gem5hPct = !isExpired(gem5hResetsAt, now) ? windowPercent(ag?.geminiFiveHour) : null;
         const shared5hResetsAt = parseResetTimestamp(ag?.sharedFiveHour?.resetsAt);
-        const shared5hPct = !isExpired(shared5hResetsAt, now) ? clampPercent(ag?.sharedFiveHour?.usedPercent) : null;
+        const shared5hPct = !isExpired(shared5hResetsAt, now) ? windowPercent(ag?.sharedFiveHour) : null;
 
-        const sharedWeeklyUsedPercent = sharedWeeklyPct !== null ? Math.round(sharedWeeklyPct) : null;
-        const sharedWeeklyLeftPercent = sharedWeeklyUsedPercent !== null ? Math.max(0, 100 - sharedWeeklyUsedPercent) : null;
-        const geminiFiveHourPercent = gem5hPct !== null ? Math.round(gem5hPct) : null;
-        const geminiFiveHourLeftPercent = geminiFiveHourPercent !== null ? Math.max(0, 100 - geminiFiveHourPercent) : null;
-        const sharedFiveHourPercent = shared5hPct !== null ? Math.round(shared5hPct) : null;
-        const sharedFiveHourLeftPercent = sharedFiveHourPercent !== null ? Math.max(0, 100 - sharedFiveHourPercent) : null;
+        const sharedWeeklyLeftPercent = leftPercentFromUsed(sharedWeeklyPct);
+        const sharedWeeklyUsedPercent = sharedWeeklyLeftPercent === null ? null : 100 - sharedWeeklyLeftPercent;
+        const geminiFiveHourLeftPercent = leftPercentFromUsed(gem5hPct);
+        const geminiFiveHourPercent = geminiFiveHourLeftPercent === null ? null : 100 - geminiFiveHourLeftPercent;
+        const sharedFiveHourLeftPercent = leftPercentFromUsed(shared5hPct);
+        const sharedFiveHourPercent = sharedFiveHourLeftPercent === null ? null : 100 - sharedFiveHourLeftPercent;
 
-        if (errorStatus === 401 || errorStatus === 403 || gemWeeklyPct === null) {
+        if (quotaAuthFailed(errorStatus) || gemWeeklyPct === null) {
             return {
                 provider: 'antigravity',
                 state: 'unknown',
@@ -395,8 +350,8 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
             };
         }
         const used = gemWeeklyPct / 100;
-        const usedPercent = Math.round(gemWeeklyPct);
-        const leftPercent = Math.max(0, 100 - usedPercent);
+        const leftPercent = leftPercentFromUsed(gemWeeklyPct);
+        const usedPercent = 100 - leftPercent;
         const limited = gemWeeklyPct >= 100;
         return {
             provider: 'antigravity',
@@ -406,6 +361,7 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
             usedPercent,
             leftPercent,
             resetsAt: gemWeeklyResetsAt,
+            windowMinutes: finiteOrNull(ag?.geminiWeekly?.windowMinutes),
             sharedWeeklyUsedPercent,
             sharedWeeklyLeftPercent,
             sharedWeeklyResetsAt: sharedWeeklyUsedPercent !== null ? sharedWeeklyResetsAt : null,
@@ -436,12 +392,12 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
             leftPercent: null,
             resetsAt: null,
             observedAt: parseResetTimestamp(raw?.observedAt),
-            errorStatus: Number(raw?.error?.status) || null,
+            errorStatus: quotaErrorStatus(raw?.error?.status),
         };
     }
     const used = pct / 100;
-    const usedPercent = Math.round(pct);
-    const limited = raw?.limitReached === true || pct >= 100;
+    const usedPercent = 100 - leftPercentFromUsed(pct);
+    const limited = weekly?.limitReached === true || pct >= 100;
     return {
         provider,
         state: limited ? 'limit' : 'level',
@@ -451,7 +407,7 @@ export function quotaPillarReading(provider, usage, now = Date.now()) {
         leftPercent: Math.max(0, 100 - usedPercent),
         resetsAt,
         observedAt: parseResetTimestamp(raw?.observedAt),
-        errorStatus: Number(raw?.error?.status) || null,
+        errorStatus: quotaErrorStatus(raw?.error?.status),
     };
 }
 

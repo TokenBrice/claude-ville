@@ -128,8 +128,8 @@ test('v0.69 E2: all 4 providers map weekly quota, expired windows, errors, and L
     assert.equal(quotaPillarReading('glm', { ...usage, glm: { ...usage.glm, error: { status: 403 } } }, now).state, 'unknown');
     assert.equal(quotaPillarReading('antigravity', { ...usage, antigravity: { ...usage.antigravity, error: { status: 401 } } }, now).state, 'unknown');
 
-    // Limit seals for Codex/GLM/Antigravity; Claude reports no enforcement (l0, never limit).
-    assert.equal(quotaPillarKey(quotaPillarReading('claude', { quota: { sevenDay: 1 } }, now)), 'l0');
+    // Weekly exhaustion seals each provider independently.
+    assert.equal(quotaPillarKey(quotaPillarReading('claude', { quota: { sevenDay: 1 } }, now)), 'limit');
     assert.equal(quotaPillarKey(quotaPillarReading('codex', { codex: { usedPercent: 80, limitReached: true } }, now)), 'limit');
     assert.equal(quotaPillarKey(quotaPillarReading('glm', { glm: { weekly: { usedPercent: 100 } } }, now)), 'limit');
     assert.equal(quotaPillarKey(quotaPillarReading('antigravity', { antigravity: { geminiWeekly: { usedPercent: 100 } } }, now)), 'limit');
@@ -365,7 +365,14 @@ test('v0.69 E2: QuotaLedgerCard builds 4-provider model, opens/refreshes/closes 
     // Live 1 Hz subscriptions registered while open, refreshed cleanly without leak.
     assert.ok(card._elapsedUnsubs.length > 0, 'live 1 Hz countdown subscriptions active');
     const updated = buildQuotaLedgerModel({ ...usage, glm: { ...usage.glm, weekly: { usedPercent: 50, resetsAt: usage.glm.weekly.resetsAt } } }, { now, activeProvider: 'glm' });
+    const list = card.el.findAll(n => n.className === 'quota-ledger-card__list')[0];
+    const close = card.el.findAll(n => n.className.includes('quota-ledger-card__close'))[0];
+    list.scrollTop = 48;
+    close.focus();
     card.refresh(updated);
+    assert.equal(doc.activeElement, close);
+    assert.ok(close.isConnected && list.isConnected);
+    assert.equal(list.scrollTop, 48);
     const glmPct = card.el.findAll((n) => n.className === 'quota-ledger-card__pct')[2];
     assert.equal(glmPct.textContent, '50% left');
 
@@ -611,4 +618,43 @@ test('v0.69 E2: Runic Tide-Island pillars carry summit supportH above apron occl
             `${pillar.provider} lowest surface-depth height (${pillar.supportH + minPillarH}) strictly exceeds island deck (${maxApronH})`,
         );
     }
+});
+
+test('weekly gauges agree on split limits, threshold levels, and fractional remaining usage', async () => {
+    const { codexQuotaFacts, antigravityQuotaFacts, claudeQuotaFacts, glmQuotaFacts } =
+        await import('../../claudeville/src/presentation/shared/Formatters.js');
+    const now = Date.now();
+    const usage = {
+        quota: { sevenDay: 1, fiveHour: 0.995 },
+        codex: { limitReached: true, weekly: { usedPercent: 80 }, fiveHour: { usedPercent: 100 } },
+        antigravity: { geminiWeekly: { usedPercent: 99.9 }, sharedWeekly: { usedPercent: 100 } },
+        glm: { weekly: { usedPercent: 0.1 } },
+    };
+    const rows = buildQuotaLedgerModel(usage, { now }).rows;
+    const rail = [claudeQuotaFacts(usage), codexQuotaFacts(usage.codex), glmQuotaFacts(usage.glm), antigravityQuotaFacts(usage.antigravity)];
+    assert.deepEqual(rows.map(row => row.leftPercent), [0, 20, 99, 1]);
+    assert.deepEqual(rows.map(row => row.badgeWord), ['LIMIT', '', '', '']);
+    assert.deepEqual(rows.map(row => row.leftPercent), rail.map(row => row.leftPercent));
+    assert.deepEqual(rows.map(row => row.lit), rail.map(row => row.lit));
+    assert.deepEqual(rail.map(row => row.limit), [true, false, false, false]);
+    assert.equal(quotaPillarReading('claude', usage).fiveHourLeftPercent, 1);
+    assert.equal(quotaPillarReading('codex', usage).level, 2);
+    assert.equal(quotaPillarReading('claude', { quota: { sevenDay: 0.8 } }).level, 2);
+    assert.equal(quotaPillarReading('codex', { codex: { ...usage.codex, weekly: null } }).state, 'unknown');
+    const error = { status: 'invalid-credential' };
+    const bad = { quotaError: error, glm: { error }, antigravity: { error } };
+    for (const row of buildQuotaLedgerModel(bad).rows.filter(row => row.provider !== 'codex')) {
+        assert.equal(row.freshnessText, 'Malformed credential');
+        assert.match(quotaPillarTooltip(row.provider, bad), /Malformed credential/);
+    }
+});
+
+test('pace measures usage at observation time and counts down against a custom Antigravity window', () => {
+    const observedAt = Date.now();
+    const usage = { antigravity: { observedAt, geminiWeekly: {
+        windowMinutes: 48 * 60, usedPercent: 50, resetsAt: observedAt + 36 * HOUR,
+    } } };
+    const pace = now => buildQuotaLedgerModel(usage, { now }).rows.at(-1).subRows[0].text;
+    assert.equal(pace(observedAt), 'dry in ~12 h, 24 h before reset');
+    assert.equal(pace(observedAt + 4 * HOUR), 'dry in ~8 h, 24 h before reset');
 });

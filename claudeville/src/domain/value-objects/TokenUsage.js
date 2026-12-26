@@ -53,6 +53,11 @@ const isLikelyNormalized = (raw) => {
     return ['input', 'output', 'cacheRead', 'cacheCreate'].every((key) => Number.isFinite(Number(raw[key])));
 };
 
+function newTokenCount(usage) {
+    return usage.totalInput + usage.totalOutput + usage.cacheCreate
+        + (usage.reasoningInOutput ? 0 : usage.reasoningTokens);
+}
+
 export function normalizeCostSource(source) {
     return source === 'provider' || source === 'mixed' ? source : 'estimate';
 }
@@ -67,7 +72,7 @@ export class TokenUsage {
           && typeof raw[key] !== 'boolean' && Number.isFinite(Number(raw[key])) && Number(raw[key]) >= 0);
         const availability = ['observed', 'partial', 'unavailable'].includes(raw?.availability) ? raw.availability
           : has(FIELD_ALIASES.input) && has(FIELD_ALIASES.output) ? 'observed'
-            : ['input', 'output', 'cacheRead', 'cacheCreate'].some(field => has(FIELD_ALIASES[field])) ? 'partial' : 'unavailable';
+            : ['input', 'output', 'cacheRead', 'cacheCreate', 'reasoningTokens'].some(field => has(FIELD_ALIASES[field])) ? 'partial' : 'unavailable';
         if (!raw || typeof raw !== 'object') return { ...DEFAULT_TOKEN_USAGE, availability };
         if (raw instanceof TokenUsage) {
             return { ...raw };
@@ -86,7 +91,7 @@ export class TokenUsage {
                 turnCount: normalizeNumber(raw.turnCount ?? raw.turn_count ?? raw.numTurns),
                 cacheWrite: normalizeNumber(raw.cacheWrite ?? raw.cache_create ?? raw.cacheCreate),
                 cacheCreate1h: normalizeNumber(raw.cacheCreate1h),
-                reasoningTokens: normalizeNumber(raw.reasoningTokens ?? raw.reasoning),
+                reasoningTokens: coerceTokenField(raw, FIELD_ALIASES.reasoningTokens),
                 reasoningInOutput: raw.reasoningInOutput === true,
             };
         }
@@ -116,15 +121,15 @@ export class TokenUsage {
 
     static totalTokens(rawUsage) {
         const usage = rawUsage instanceof TokenUsage ? rawUsage : TokenUsage.normalize(rawUsage);
-        return usage.totalInput + usage.totalOutput + usage.cacheRead + usage.cacheCreate;
+        return newTokenCount(usage) + usage.cacheRead;
     }
 
-    // Tokens that are genuinely new work: input, output and cache writes.
+    // Tokens that are genuinely new work: input, output, separate reasoning and cache writes.
     // Cache reads (the same prompt re-read every turn) stay out, as in the
     // top bar's TOKENS SEEN TODAY and the Dashboard row's TOKENS.
     static newTokens(rawUsage) {
         const usage = rawUsage instanceof TokenUsage ? rawUsage : TokenUsage.normalize(rawUsage);
-        return usage.totalInput + usage.totalOutput + usage.cacheCreate;
+        return newTokenCount(usage);
     }
 
     static get rateRevision() {

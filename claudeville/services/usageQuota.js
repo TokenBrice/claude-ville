@@ -209,17 +209,25 @@ const claudeCredentials = createCredentialCache(
     const signature = readSignature();
     if (signature) {
       try {
-        const oauth = JSON.parse(fs.readFileSync(filePath, 'utf8')).claudeAiOauth || {};
+        const oauth = JSON.parse(fs.readFileSync(filePath, 'utf8')).claudeAiOauth;
+        if (!oauth) return { signature, data: EMPTY_CLAUDE_CREDENTIALS };
+        const expiresAt = parseIsoOrEpochMs(oauth.expiresAt);
+        // The CLI rotates access tokens independently of the signed-in account.
+        const account = oauth.accountUuid || oauth.accountId || oauth.email || null;
         return {
           signature,
           data: {
             subscriptionType: oauth.subscriptionType || null,
             rateLimitTier: oauth.rateLimitTier || null,
-            accessToken: oauth.accessToken || null,
-            fingerprint: secretFingerprint(oauth.accessToken),
+            accessToken: oauth.accessToken,
+            expiresAt,
+            invalid: !isValidHeaderCredential(oauth.accessToken) || (oauth.expiresAt != null && expiresAt === null),
+            fingerprint: secretFingerprint(JSON.stringify([filePath, account, oauth.organizationUuid, oauth.subscriptionType, oauth.rateLimitTier])),
           },
         };
-      } catch { /* cache unreadable credentials for the negative TTL */ }
+      } catch {
+        return { signature: null, data: { ...EMPTY_CLAUDE_CREDENTIALS, invalid: true, fingerprint: 'malformed' } };
+      }
     }
     return { signature: null, data: EMPTY_CLAUDE_CREDENTIALS };
   },
@@ -329,7 +337,6 @@ function activeQuotaLimit(limit) {
 // SV-7 — surface auth failures and throttling. Other failures retry while the
 // last snapshot ages out after QUOTA_MAX_STALE_MS.
 const QUOTA_ERROR_STATUSES = new Set([401, 403, 429, 'invalid-credential']);
-const CLAUDE_ERROR_STATUSES = new Set([401, 403, 429]);
 const EMPTY_QUOTA = Object.freeze({
   fiveHour: null,
   sevenDay: null,
@@ -355,9 +362,10 @@ function quotaRetryDelayMs(retryAfter, now = Date.now()) {
   return Math.min(QUOTA_MAX_STALE_MS, Math.max(2 * QUOTA_API_TTL, delay));
 }
 
-function parseClaudeQuota(data) {
+function parseClaudeQuota(data, now) {
   const limits = Array.isArray(data?.limits) ? data.limits : [];
-  const highestActiveLimit = limits.map(activeQuotaLimit).filter(Boolean).reduce((best, limit) => (
+  const active = limits.map(activeQuotaLimit).filter(Boolean);
+  const highestActiveLimit = active.reduce((best, limit) => (
     !best || limit.usedPercent > best.usedPercent ? limit : best
   ), null);
   const sessionLimits = limits.filter(limit => limit?.kind === 'session' && limit.scope == null);
@@ -365,14 +373,17 @@ function parseClaudeQuota(data) {
   const legacyFiveHour = quotaRatio(data?.five_hour);
   const useSessionLimit = legacyFiveHour === null && Number.isFinite(sessionLimit?.percent) && sessionLimit.percent >= 0;
   const fiveHour = useSessionLimit ? Math.min(1, sessionLimit.percent / 100) : legacyFiveHour;
-  const sevenDay = quotaRatio(data?.seven_day);
+  const legacySevenDay = quotaRatio(data?.seven_day);
+  const weekly = legacySevenDay === null && active.find(limit => limit.kind === 'weekly_all' && !limit.scope);
+  const sevenDay = weekly ? Math.min(1, weekly.usedPercent / 100) : legacySevenDay;
   if (fiveHour === null && sevenDay === null && highestActiveLimit === null) return null;
   return {
     provider: 'claude',
+    observedAt: now,
     fiveHour,
     sevenDay,
     fiveHourResetsAt: resetsAtMs(useSessionLimit ? sessionLimit.resets_at : data.five_hour?.resets_at),
-    sevenDayResetsAt: resetsAtMs(data.seven_day?.resets_at),
+    sevenDayResetsAt: weekly ? weekly.resetsAt : resetsAtMs(data.seven_day?.resets_at),
     ...(useSessionLimit && { fiveHourSource: 'limits' }),
     ...(highestActiveLimit && { highestActiveLimit }),
   };
@@ -419,9 +430,8 @@ function createQuotaChannel({
   parse,
   secret = credential => credential,
   fingerprint = credential => secretFingerprint(secret(credential)),
-  errorStatuses = QUOTA_ERROR_STATUSES,
   authBackoff = false,
-  backoffOnInvalidCredential = false,
+  credentialError,
   credentialUnchanged,
   responseCredentialTime,
   availableMessage = `${name} available`,
@@ -432,15 +442,20 @@ function createQuotaChannel({
     return { data: null, nextAttemptAt, lastSuccessTs: 0, error: null, fingerprint, backingOff: false };
   }
   let state = emptyState();
+  // Retry-After belongs to the account, even while its credentials are
+  // expired, unreadable, or temporarily replaced by another account's.
+  const throttles = new Map();
 
   function recordFailure(statusCode, headers = {}, now = Date.now()) {
     state.backingOff = true;
-    if (!errorStatuses.has(statusCode)) return;
+    if (!QUOTA_ERROR_STATUSES.has(statusCode)) return;
     const previous = state.error;
     // A repeat of the same status keeps the start time of the failure.
     state.error = previous?.status === statusCode ? previous : { status: statusCode, at: now };
     if (statusCode === 429) {
-      state.nextAttemptAt = Math.max(state.nextAttemptAt, now + quotaRetryDelayMs(headers?.['retry-after'], now));
+      const until = Math.max(throttles.get(state.fingerprint)?.until || 0, now + quotaRetryDelayMs(headers?.['retry-after'], now));
+      throttles.set(state.fingerprint, { until, error: state.error });
+      state.nextAttemptAt = Math.max(state.nextAttemptAt, until);
     } else {
       if (previous?.status !== statusCode) {
         const message = statusCode === 'invalid-credential' ? malformedMessage : `${rejectedMessage} (${statusCode})`;
@@ -448,7 +463,7 @@ function createQuotaChannel({
       }
       state.data = null;
       state.lastSuccessTs = 0;
-      if (authBackoff) state.nextAttemptAt = Math.max(state.nextAttemptAt, now + QUOTA_API_TTL);
+      if (authBackoff || statusCode === 'invalid-credential') state.nextAttemptAt = Math.max(state.nextAttemptAt, now + QUOTA_API_TTL);
     }
     if (state.error !== previous) notifyQuotaChange();
   }
@@ -480,20 +495,42 @@ function createQuotaChannel({
     }
 
     const token = secret(credential);
-    if (!token || now < state.nextAttemptAt) return;
-    if (!isValidHeaderCredential(token)) {
-      if (backoffOnInvalidCredential) state.nextAttemptAt = now + QUOTA_API_TTL;
-      recordFailure('invalid-credential', {}, now);
+    // Keep a fresh snapshot through rotation, but retire in-flight requests
+    // made with the previous token. Account throttles still apply.
+    const failure = credentialError?.(credential, now);
+    if (credentialError && state.credential !== credential) {
+      const retry = !failure && (!state.data || state.backingOff);
+      state = { ...state, credential, ...(retry && { nextAttemptAt: 0 }) };
+    }
+    if (failure && state.error?.status !== failure) state.nextAttemptAt = 0;
+    for (const [key, throttle] of throttles) {
+      if (now >= throttle.until) throttles.delete(key);
+    }
+    const throttle = throttles.get(account);
+    if (!failure && throttle) {
+      state.error = throttle.error;
+      state.nextAttemptAt = throttle.until;
       return;
     }
+    if (now < state.nextAttemptAt) return;
+    if (failure || (token && !isValidHeaderCredential(token))) {
+      recordFailure(failure || 'invalid-credential', {}, now);
+      return;
+    }
+    if (!token) return;
     const endpoint = url();
     if (!endpoint) return;
 
     const requestState = state;
     requestState.nextAttemptAt = now + QUOTA_API_TTL;
     requestState.backingOff = false;
-    const isCurrent = () => state === requestState && (!responseCredentialTime
-      || fingerprint(readCredential(responseCredentialTime(now))) === account);
+    const isCurrent = () => {
+      if (state !== requestState) return false;
+      if (!responseCredentialTime) return true;
+      const checkedAt = responseCredentialTime(now);
+      const current = readCredential(checkedAt);
+      return fingerprint(current) === account && secret(current) === token && !credentialError?.(current, checkedAt);
+    };
     const backOff = () => {
       if (state === requestState) requestState.backingOff = true;
     };
@@ -536,7 +573,10 @@ function createQuotaChannel({
     isFresh(now) {
       return state.data !== null && now - state.lastSuccessTs <= QUOTA_MAX_STALE_MS;
     },
-    reset(nextAttemptAt) { state = emptyState(null, nextAttemptAt); },
+    reset(nextAttemptAt) {
+      state = emptyState(null, nextAttemptAt);
+      throttles.clear();
+    },
   };
 }
 
@@ -550,10 +590,13 @@ const claudeQuota = createQuotaChannel({
   }),
   readCredential: readClaudeOauthCredentials,
   requestHook: 'claudeRequest',
-  parse: payload => ({ snapshot: parseClaudeQuota(payload) }),
+  parse: (payload, now) => ({ snapshot: parseClaudeQuota(payload, now) }),
   secret: credential => credential.subscriptionType ? credential.accessToken : null,
   fingerprint: credential => credential.fingerprint,
-  errorStatuses: CLAUDE_ERROR_STATUSES,
+  credentialError: (credential, now) => {
+    if (credential.invalid) return 'invalid-credential';
+    return credential.expiresAt && credential.expiresAt <= now ? 401 : null;
+  },
   authBackoff: true,
   responseCredentialTime: () => Date.now(),
   rejectedMessage: 'Quota API rejected the stored token',
@@ -578,10 +621,15 @@ function codexQuotaFromObservation(observation, now = Date.now()) {
   const current = windows.filter(window => !(window.resetsAt !== null && window.resetsAt <= now));
   const highest = list => list.reduce((best, window) => (!best || window.usedPercent > best.usedPercent ? window : best), null);
   const binding = highest(current);
-  const shape = binding || highest(windows);
+  // A reached type belongs to the original binding window. Once it
+  // resets, the flag cannot transfer to the next most-used window.
+  const original = highest(windows);
+  const reached = observation.reached === true && (!original || current.includes(original));
+  const shape = binding || original;
   const allReset = windows.length > 0 && current.length === 0;
   const toCodexWindow = (window) => (window ? {
     usedPercent: window.usedPercent,
+    limitReached: window.usedPercent >= 100 || (reached && window === original),
     windowMinutes: window.windowMinutes,
     resetsAt: window.resetsAt,
   } : null);
@@ -608,7 +656,7 @@ function codexQuotaFromObservation(observation, now = Date.now()) {
       hasCredits: typeof credits.hasCredits === 'boolean' ? credits.hasCredits : null,
       unlimited: typeof credits.unlimited === 'boolean' ? credits.unlimited : null,
     },
-    limitReached: !allReset && ((binding?.usedPercent ?? 0) >= 100 || observation.reached === true),
+    limitReached: !allReset && ((binding?.usedPercent ?? 0) >= 100 || reached),
     observedAt: observation.observedAt,
     // Minute-grain age keeps transcript-only updates from rewriting usage on every scan.
     ...(comparable ? { creditChange: { delta: change.delta, intervalMs: change.intervalMs, ageMs: Math.floor(ageMs / 60_000) * 60_000 } } : {}),
@@ -794,6 +842,7 @@ function normalizeGlmWindow(row, now = Date.now()) {
   if (usedPercent === null) return null;
   return {
     usedPercent,
+    limitReached: usedPercent >= 100,
     used,
     limit,
     remaining,
@@ -869,7 +918,6 @@ const glmQuota = createQuotaChannel({
   readCredential: readGlmApiKey,
   requestHook: 'glmRequest',
   parse: parseGlmQuotaPayload,
-  backoffOnInvalidCredential: true,
   malformedMessage: 'GLM quota skipped: malformed credential',
 });
 
@@ -927,6 +975,7 @@ function normalizeAntigravityWindow(raw, defaults, now = null) {
 
   return {
     usedPercent,
+    limitReached: raw.limitReached === true || usedPercent >= 100,
     resetsAt: resetMs !== null ? new Date(resetMs).toISOString() : null,
     windowMinutes,
     label,
@@ -1280,7 +1329,7 @@ function fetchUsage() {
       rateLimitTier: credentials.rateLimitTier,
     },
     quota: quotaFresh ? claudeQuota.data : EMPTY_QUOTA,
-    // `{ status: 401 | 403 | 429, at }` while the last quota check failed that way
+    // `{ status: 401 | 403 | 429 | 'invalid-credential', at }` while the last quota check failed that way
     // (`at` is when the failure began); null otherwise.
     quotaError: claudeQuota.error,
     activity: {

@@ -366,3 +366,65 @@ test('Agent target buildings name no place for an unrecognized shell command', (
     agent.currentToolInput = 'lane-04';
     assert.equal(agent.targetBuildingType, 'command');
 });
+
+test('the Mine counts a crew-inclusive lead once, retaining helper tokens and separate delegates', t => {
+    const activity = new LandmarkActivity();
+    t.after(() => activity.dispose());
+    const agents = [
+        { id: 'lead' }, { id: 'child', parentSessionId: 'lead' },
+        { id: 'nested', parentSessionId: 'child' },
+        { id: 'delegate', parentSessionId: 'lead', subagentKind: 'delegate' },
+    ].map(row => worker({
+        ...row, signalObservedAt: NOW, cost: { usd: 1, source: 'provider', includesSubagents: row.id === 'lead' },
+        tokens: { input: 1, cacheRead: 1, availability: 'observed' },
+    }));
+    activity.reconcile(agents, [], NOW);
+    for (const agent of agents) {
+        agent.cost.usd += agent.id === 'lead' ? 3 : 1;
+        agent.tokens.input++;
+    }
+    activity.reconcile(agents, [], NOW + 1000);
+    const assay = activity.getMineAssay(NOW + 1000);
+    assert.equal(assay.cost.usd, 4);
+    assert.equal(assay.tokens.input, 4);
+    assert.equal(assay.cost.covered, 2);
+    agents[0].cost.usd = null;
+    activity.reconcile(agents, [], NOW + 2000);
+    assert.equal(activity.getMineAssay(NOW + 2000).cost.usd, 3);
+});
+
+test('the Mine keeps helper spend up to the first inclusive lead baseline, even within one second', t => {
+    const activity = new LandmarkActivity();
+    t.after(() => activity.dispose());
+    const helper = worker({ id: 'kid', parentSessionId: 'lead', signalObservedAt: NOW, cost: { usd: 1, source: 'estimate' } });
+    const lead = worker({ id: 'lead', signalObservedAt: NOW, cost: { usd: 40, source: 'provider', includesSubagents: true } });
+    activity.reconcile([helper], [], NOW);
+    helper.cost.usd += 2;
+    activity.reconcile([helper], [], NOW + 100);
+    helper.cost.usd += 1;
+    activity.reconcile([helper, lead], [], NOW + 200);
+    assert.equal(activity.getMineAssay(NOW + 200).cost.usd, 3);
+    helper.cost.usd += 4;
+    lead.cost.usd += 5;
+    activity.reconcile([lead, helper], [], NOW + 300);
+    assert.equal(activity.getMineAssay(NOW + 300).cost.usd, 8);
+    assert.equal(activity.getMineAssay(NOW + 60_200).cost.usd, 5);
+});
+
+test('the Mine keeps helper deltas in gaps between usable inclusive observations', t => {
+    const activity = new LandmarkActivity();
+    t.after(() => activity.dispose());
+    const helper = worker({ id: 'kid', parentSessionId: 'lead', signalObservedAt: NOW, cost: { usd: 1, source: 'estimate' } });
+    const lead = worker({ id: 'lead', signalObservedAt: NOW, cost: { usd: 10, source: 'provider', includesSubagents: true } });
+    const observe = (seconds, usd) => {
+        lead.cost.usd = usd;
+        helper.cost.usd++;
+        activity.reconcile([lead, helper], [], NOW + seconds * 1000);
+        return activity.getMineAssay(NOW + seconds * 1000).cost.usd;
+    };
+    assert.equal(observe(0, 10), 0);
+    assert.equal(observe(1, 13), 3);
+    assert.equal(observe(2, null), 2);
+    assert.equal(observe(3, 20), 5);
+    assert.equal(observe(4, 22), 7);
+});

@@ -1,6 +1,6 @@
 // GENERATED FROM models.json + scripts/models/resolver.template.js — DO NOT EDIT
 
-const MODEL_REVISION = "2026-12-21";
+const MODEL_REVISION = "2026-12-26";
 const MODEL_REGISTRY = [
     {"accent":["#ffe3d8","#fff4cf","#cdeeff"],"color":"#ffb8a0","contextWindow":1000000,"id":"claude.mythos-5-2","label":"Claude Mythos","match":["mythos-5-2"],"modelClass":"mythos","modelTier":"mythic","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":10,"cacheRead":0.2,"input":8,"output":40},"provider":"claude","sample":"claude-mythos-5-2","shortLabel":"Mythos","spriteId":"agent.claude.mythos","trim":["#ffb8a0","#ffe7a8","#9fd8ff"]},
     {"accent":["#fff0fa","#fff4cf","#d8bcff"],"color":"#ffd6f0","contextWindow":1000000,"id":"claude.fable-5-2","label":"Claude Fable","match":["fable-5-2"],"modelClass":"fable","modelTier":"mythic","mood":"deliberate","paletteKey":"claude","pricing":{"cacheCreate":10,"cacheRead":0.2,"input":8,"output":40},"provider":"claude","sample":"claude-fable-5-2","shortLabel":"Fable","spriteId":"agent.claude.fable","spriteVariants":["agent.claude.fable","agent.claude.fable.b","agent.claude.fable.c"],"trim":["#ffd6f0","#ffe7a8","#c8a3ff"]},
@@ -137,7 +137,11 @@ function findModelRow(model, provider = '') {
 }
 
 function versionAfter(text, alias) {
-    const [tail = ''] = text.slice(text.indexOf(alias) + alias.length).match(/^(?:-\d{1,3}(?!\d))+/) || [];
+    const index = text.indexOf(alias);
+    if (index < 0) return [];
+    // A release date (-MM-DD) and a context tag (-1m) are not versions.
+    const suffix = text.slice(index + alias.length).replace(/-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=-|$)/, '');
+    const [tail = ''] = suffix.match(/^(?:-\d{1,3}(?![a-z0-9]))+/) || [];
     return tail.split('-').filter(Boolean).map(Number);
 }
 
@@ -146,10 +150,7 @@ function versionAfter(text, alias) {
 function isNewerThanRow(model, row, alias) {
     const seen = versionAfter(normalizeModel(model), alias);
     const known = versionAfter(normalizeModel(row.sample), alias);
-    for (let i = 0; i < seen.length; i++) {
-        if (seen[i] !== known[i]) return seen[i] > (known[i] ?? -1);
-    }
-    return false;
+    return isLaterVersion(seen, known);
 }
 
 function versionTokens(text) {
@@ -198,17 +199,25 @@ function pricingProvider(model, provider) {
     return 'claude';
 }
 
+function siblingForVersion(model, provider, selected, newerThanRow) {
+    if (!newerThanRow && !selected.isDefault) return null;
+    const sibling = newestInFamily(model, provider);
+    if (sibling && (newerThanRow || isLaterVersion(versionTokens(normalizeModel(model)), sibling.version))) {
+        return sibling.row;
+    }
+    return null;
+}
+
 function ratesForModel(model, provider = '') {
     const providerKey = registryProvider(provider);
     const pricingKey = pricingProvider(model, providerKey);
     const selected = findModelRow(model, pricingKey);
     const newerThanRow = !selected.isDefault && isNewerThanRow(model, selected.row, selected.match);
     // A model without a row of its own is priced like its newest known sibling.
-    const sibling = newestInFamily(model, pricingKey);
-    if (sibling && (newerThanRow
-        || (selected.isDefault && isLaterVersion(versionTokens(normalizeModel(model)), sibling.version)))) {
-        const match = sibling.row.match[0];
-        return { rate: { match, ...sibling.row.pricing }, match, isDefault: selected.isDefault, isGuess: true };
+    const sibling = siblingForVersion(model, pricingKey, selected, newerThanRow);
+    if (sibling) {
+        const match = sibling.match[0];
+        return { rate: { match, ...sibling.pricing }, match, isDefault: selected.isDefault, isGuess: true };
     }
     if (selected.isDefault && pricingKey === 'claude' && (providerKey === 'omp' || providerKey === 'opencode')) {
         return { rate: null, match: selected.match, isDefault: true };
@@ -240,15 +249,11 @@ function inferredContextProvider(model, provider = '') {
 
 function contextWindowForModel(model, provider = '') {
     const direct = findModelRow(model, provider);
-    if (!direct.isDefault) return direct.row?.contextWindow ?? null;
-    const modelMatch = findModelRow(model);
-    if (!modelMatch.isDefault) return modelMatch.row?.contextWindow ?? null;
-    const inferredProvider = inferredContextProvider(model, provider);
-    if (inferredProvider) {
-        const inferred = findModelRow(model, inferredProvider);
-        if (inferred.row) return inferred.row.contextWindow ?? null;
-    }
-    return direct.row?.contextWindow ?? null;
+    const selected = direct.isDefault ? findModelRow(model) : direct;
+    const key = selected.row?.provider || inferredContextProvider(model, provider);
+    const newerThanRow = !selected.isDefault && isNewerThanRow(model, selected.row, selected.match);
+    const sibling = siblingForVersion(model, key, selected, newerThanRow);
+    return (sibling || selected.row || MODEL_DEFAULTS[key] || direct.row)?.contextWindow ?? null;
 }
 
 export { MODEL_REVISION, MODEL_REGISTRY, MODEL_DEFAULTS, normalizeModel, pricingModelCandidates, findModelRow, contextWindowForModel, ratesForModel };
