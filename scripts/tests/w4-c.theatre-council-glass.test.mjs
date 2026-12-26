@@ -293,6 +293,7 @@ test('the shell boots Strip without changing the requested renderer, and wires i
 });
 
 test('the Chronicle panel exports the cropped postcard and villagers in a dated tapestry PNG', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 19, 12).getTime() });
     installFrameCanvas(t);
     const fakeWindow = new EventTarget();
     fakeWindow.location = new URL('http://localhost/');

@@ -236,3 +236,26 @@ test('degraded Chronicle storage emits normalized status and leaves live events 
         else globalThis.indexedDB = previousIndexedDb;
     }
 });
+
+test('recorded deeds and regalia survive serialization into Book and Hall of Lives', async () => {
+    const { buildBookOfLivesViewModel } = await import('../../claudeville/src/presentation/shared/BookOfLivesModel.js');
+    const { buildHallOfLives } = await import('../../claudeville/src/presentation/shared/ChroniclePanel.js');
+    const identityKey = 'named:claude:ada';
+    const bio = new AgentBiography({ identityKey, model: 'claude-opus-4-6', effort: 'high' });
+    for (const [index, kind] of ['release', 'mended', 'compacted'].entries()) {
+        bio.rememberLifeEpisode({ identityKey, id: kind, kind, ts: index + 1, label: 'not used' });
+    }
+    const record = AgentBiography.fromRecord(bio.toRecord()).toRecord();
+    const [life] = buildHallOfLives([record]);
+    assert.equal(life.model, bio.model);
+    assert.equal(life.effort, 'high');
+    const book = buildBookOfLivesViewModel(record);
+    assert.deepEqual(book.visibleChapters.map(chapter => chapter.label),
+        ['Shipped a release', 'Mended a failing command', 'Compacted context']);
+    assert.deepEqual(life.chapters, [...book.visibleChapters].reverse());
+    const tied = buildBookOfLivesViewModel({ extensions: { lifeEpisodes: [
+        { kind: 'release', at: 3 }, { kind: 'commit', at: 2 },
+        { kind: 'mended', at: 2 }, { kind: 'compacted', at: 1 },
+    ] } }, { chapterLimit: 2 });
+    assert.deepEqual(tied.visibleChapters.map(chapter => chapter.kind), ['mended', 'release']);
+});

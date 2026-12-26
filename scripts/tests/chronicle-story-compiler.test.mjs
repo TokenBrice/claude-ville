@@ -407,3 +407,20 @@ test('ChronicleTapestry supports optional dioramaImage with aspect-cover crop an
         assert.equal(insideDiorama, false, `unexpected text inside diorama band: ${call.text}`);
     }
 });
+
+test('unnamed, duplicate, and filtered cast members never shift another villager onto their sprite', () => {
+    const scene = extractSymbolicSceneFromDay({
+        dateKey: '2026-11-19', detailMode: 'personalized',
+        castSpriteIds: ['invalid', 'agent.claude.opus', 'agent.claude.opus', 'agent.gemini.neon', 'agent.codex.gpt56sol'],
+        castVillagers: ['Wrong', '', 'Skipped', 'Rowan', 'Rowan'],
+    });
+    assert.deepEqual(scene.villagers, ['', 'Rowan', '']);
+    const compiled = compileChronicleStory(scene);
+    assert.match(compiled.fable, /Rowan \(Neon Alchemist\)/);
+    assert.doesNotMatch(compiled.fable, /Wrong|Skipped/);
+    const raw = makeValidScene({
+        detailMode: 'personalized', cast: ['agent.claude.opus', 'agent.claude.opus', 'agent.gemini.neon'],
+        villagers: ['session-hidden', 'Skipped', 'Rowan'],
+    });
+    assert.deepEqual(validateAndSanitizeSceneInput(raw).villagers, ['', 'Rowan']);
+});

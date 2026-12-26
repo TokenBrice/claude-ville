@@ -351,7 +351,7 @@ export function composePostcard({
     documentRef = globalThis.document,
 }) {
     const k = Math.max(1, Math.round(unit));
-    const band = postcardBandHeight(k);
+    const band = caption === '' ? 0 : postcardBandHeight(k);
     const cropRect = computePostcardCropRect(width, height, crop);
     const matTheme = MAT_THEMES[border] || null;
     const isFramed = Boolean(matTheme);
@@ -383,18 +383,20 @@ export function composePostcard({
         }
     }
     const bandY = mat + cropRect.height;
-    const bandInk = matTheme || BAND_INK;
-    ctx.fillStyle = bandInk.plate;
-    ctx.fillRect(mat, bandY, cropRect.width, band);
-    ctx.fillStyle = bandInk.rule;
-    ctx.fillRect(mat, bandY, cropRect.width, k);
-    ctx.fillStyle = bandInk.mark;
-    ctx.fillRect(mat + BAND.padX * k, bandY + 7 * k, 2 * k, 8 * k);
-    ctx.font = `${BAND.font * k}px ${WORLD_BODY_FONT}`;
-    ctx.textBaseline = 'alphabetic';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = bandInk.text;
-    ctx.fillText(caption, mat + (BAND.padX + 6) * k, bandY + BAND.baseline * k);
+    if (band) {
+        const bandInk = matTheme || BAND_INK;
+        ctx.fillStyle = bandInk.plate;
+        ctx.fillRect(mat, bandY, cropRect.width, band);
+        ctx.fillStyle = bandInk.rule;
+        ctx.fillRect(mat, bandY, cropRect.width, k);
+        ctx.fillStyle = bandInk.mark;
+        ctx.fillRect(mat + BAND.padX * k, bandY + 7 * k, 2 * k, 8 * k);
+        ctx.font = `${BAND.font * k}px ${WORLD_BODY_FONT}`;
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = bandInk.text;
+        ctx.fillText(caption, mat + (BAND.padX + 6) * k, bandY + BAND.baseline * k);
+    }
     if (isFramed) {
         drawFramedMatOrnaments(ctx, totalW, totalH, bandY, band, k, matTheme, frameAssets);
     }
@@ -560,7 +562,7 @@ async function capturePostcardFrameLayers(renderer, { trace = false, restoreLive
                 let fx = null;
                 if (renderer.fxCanvas && renderer.fxCanvas.style?.display !== 'none') {
                     fx = gpu?.isActive?.() && typeof gpu.debugCaptureTargets === 'function'
-                        ? gpu.debugCaptureTargets()
+                        ? gpu.debugCaptureTargets({ compositeOnly: true })
                         : snapshotSurface(renderer.fxCanvas, width, height, documentRef);
                 }
                 return {
@@ -737,6 +739,7 @@ export async function recordLivingPostcard(renderer, {
         }
     };
 
+    let recorderFailed = false;
     let wakeStop = null;
     const stopRecorderSafely = () => {
         if (!recorder) return;
@@ -779,7 +782,9 @@ export async function recordLivingPostcard(renderer, {
     const abortResult = () => {
         const message = abortReason === 'attention-needed'
             ? 'Living postcard aborted · an agent needs attention'
-            : 'Living postcard cancelled';
+            : abortReason === 'resized'
+                ? 'Living postcard cancelled · World size changed'
+                : 'Living postcard cancelled';
         emitStatus({ state: 'aborted', reason: abortReason, frames, textCalls: totalTextCalls, message });
         eventBus.emit('postcard:status', { ok: false, message });
         return {
@@ -814,6 +819,14 @@ export async function recordLivingPostcard(renderer, {
             emitStatus({ state: 'error', reason: 'not-drawn', frames: 0, textCalls: first.textCalls, message });
             eventBus.emit('postcard:status', { ok: false, message });
             return { ok: false, aborted: false, reason: 'not-drawn', frames: 0, textCalls: first.textCalls, message };
+        }
+
+        const resized = () => renderer.canvas?.width !== first.width
+            || renderer.canvas?.height !== first.height
+            || (renderer.canvas._claudeVilleDpr || globalThis.devicePixelRatio || 1) !== first.unit;
+        if (resized()) {
+            triggerAbort('resized');
+            return abortResult();
         }
 
         // Dedicated compose canvas — NEVER the live GPU/world canvas.
@@ -851,17 +864,22 @@ export async function recordLivingPostcard(renderer, {
                     resolve();
                 };
                 wakeStop = finish;
+                const fail = () => {
+                    recorderFailed = true;
+                    settleLoop();
+                    finish();
+                };
                 const handleData = (event) => {
                     if (event?.data && event.data.size !== 0) chunks.push(event.data);
                 };
                 if (typeof recorder.addEventListener === 'function') {
                     recorder.addEventListener('dataavailable', handleData);
                     recorder.addEventListener('stop', finish);
-                    recorder.addEventListener('error', finish);
+                    recorder.addEventListener('error', fail);
                 } else {
                     recorder.ondataavailable = handleData;
                     recorder.onstop = finish;
-                    recorder.onerror = finish;
+                    recorder.onerror = fail;
                 }
             });
 
@@ -883,6 +901,7 @@ export async function recordLivingPostcard(renderer, {
                     triggerAbort('attention-needed');
                     return;
                 }
+                if (resized()) return triggerAbort('resized');
                 const elapsedMs = Math.max(0, now() - startedAt);
                 if (elapsedMs >= targetDurationMs) {
                     settleLoop();
@@ -893,6 +912,8 @@ export async function recordLivingPostcard(renderer, {
                     if (!aborted) triggerAbort('attention-needed');
                     return;
                 }
+                if (recorderFailed) return;
+                if (resized()) return triggerAbort('resized');
                 if (frame.layers) {
                     frames += 1;
                     totalTextCalls += frame.textCalls;
@@ -962,6 +983,15 @@ export async function recordLivingPostcard(renderer, {
     }
     const resolvedMime = recorder?.mimeType || mimeType;
     const blob = new Blob(chunks, { type: resolvedMime });
+    if (recorderFailed || !blob.size) {
+        const reason = recorderFailed ? 'recording-failed' : 'empty-recording';
+        const message = recorderFailed
+            ? 'Living postcard unavailable · recording failed'
+            : 'Living postcard unavailable · recorder produced no video';
+        emitStatus({ state: 'error', reason, frames, textCalls: totalTextCalls, message });
+        eventBus.emit('postcard:status', { ok: false, message });
+        return { ok: false, aborted: false, reason, frames, textCalls: totalTextCalls, message };
+    }
     const fileName = livingPostcardFileName(new Date(), resolvedMime);
     if (save && !saveBlob(blob, fileName, documentRef)) {
         const message = 'Living postcard unavailable · could not save video';

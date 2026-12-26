@@ -319,3 +319,93 @@ test('a squashed commit body is cut to one readable subject', () => {
 test('a short subject is left exactly as written', () => {
     assert.equal(commitSubject({ label: 'fix: one line' }), 'fix: one line');
 });
+
+test('the first reload after midnight carries residents forward but honours departures', async () => {
+    const midnight = new Date().setHours(0, 0, 0, 0);
+    const store = fakeStore([
+        { kind: 'arrived', agentId: 'here', ts: midnight - 2000 },
+        { kind: 'completed', agentId: 'here', ts: midnight - 1000 },
+        { kind: 'arrived', agentId: 'returning', ts: midnight - 900 },
+        { kind: 'departed', agentId: 'returning', ts: midnight - 800 },
+        { kind: 'completed', agentId: 'multi-day', ts: midnight - 700 },
+    ]);
+    store.queryRange = async (_, { lower, upper }) => store.rows.filter(row => row.ts >= lower && row.ts <= upper);
+    const log = new ChronicleLog({ store }).start();
+    log._onAdded(agent('here', { status: 'completed' }));
+    log._onAdded(agent('multi-day', { status: 'completed' }));
+    log._onAdded(agent('returning'));
+    await log.flush();
+    log._onAdded(agent('old', { status: 'completed', lastSessionActivity: midnight - 100 }));
+    const ended = agent('ended', { status: 'completed', sessionEndedAt: midnight - 100 });
+    log._onAdded(ended);
+    log._onRemoved(ended);
+    log._onAdded(agent('fresh', { status: 'completed', lastSessionActivity: Date.now() }));
+    await log.stop();
+    assert.deepEqual(store.rows.slice(5).map(row => [row.agentId, row.kind]), [
+        ['returning', 'arrived'], ['fresh', 'arrived'], ['fresh', 'completed'],
+    ]);
+});
+
+test('SHA identity survives subject-prefix collisions, repository changes, and replay', async () => {
+    const store = fakeStore();
+    const ts = Date.now();
+    const label = 'A commit subject long enough to share the exact same prefix';
+    const commit = (id, repoRoot, sha) => ({ id, repoRoot, type: 'commit', label, sha, ts });
+    const source = agent('a', { gitEvents: [
+        commit('first', '/first/app', 'aaaa'),
+        commit('second', '/first/app', 'bbbb'),
+        commit('third', '/other/app', 'aaaa'),
+        commit('fourth', '/other/app', 'cccc'),
+        commit('tool', '/first/app', null),
+    ] });
+    for (let i = 0; i < 2; i++) {
+        const log = new ChronicleLog({ store }).start();
+        log._onAdded(source);
+        await log.flush();
+        await log.stop();
+    }
+    assert.deepEqual(store.rows.filter(row => row.kind === 'commit').map(row => row.sha), ['aaaa', 'bbbb', 'aaaa', 'cccc']);
+});
+
+test('repeated compaction polls during startup wait for the durable dedupe keys', async () => {
+    const at = Date.now() - 100;
+    const store = fakeStore([{ kind: 'compacted', ts: at, agentId: 'ada', compactionKey: 'ada:' + at }]);
+    const log = new ChronicleLog({ store }).start();
+    log._onAdded(agent('ada', { compactions: [{ at }] }));
+    log._onUpdated(agent('ada', { compactions: [{ at }, { at: at + 1 }] }));
+    await log.flush();
+    await log.stop();
+    assert.deepEqual(store.rows.filter(row => row.kind === 'compacted').map(row => row.ts), [at, at + 1]);
+});
+
+test('recovered failures close digest alerts without counting answered waits', async () => {
+    const store = fakeStore();
+    const log = new ChronicleLog({ store }).start();
+    await log.flush();
+    for (const status of ['errored', 'rate_limited', 'waiting_on_user']) {
+        log._onAdded(agent(status, { status, awaitingSince: Date.now() - 1000 }));
+        log._onUpdated(agent(status, { status: 'working' }));
+    }
+    const digest = await log.readDigest(0);
+    await log.stop();
+    assert.deepEqual(digest.unresolved, { waitingAgents: 0, errorAgentCount: 0, rateLimitAgentCount: 0 });
+    assert.equal(digest.resolved, 1);
+    assert.deepEqual(store.rows.filter(row => row.kind === 'resolved').map(row => row.resolvedFrom),
+        ['errored', 'rate_limited', 'waiting']);
+});
+
+test('Chronicle bounds model and effort and attributes verified releases to the live lineage', async () => {
+    const store = fakeStore();
+    const log = new ChronicleLog({ store }).start();
+    const ada = agent('Ada', { agentName: 'Ada', model: 'x'.repeat(201), effort: 'y'.repeat(201) });
+    log._onAdded(ada);
+    await log.flush();
+    log._noteVerifiedOutcome({ kind: 'release', project: ada.projectPath, agentId: ada.id, at: Date.now() });
+    await log.stop();
+    assert.deepEqual(store.rows.map(row => row.kind), ['arrived', 'release']);
+    for (const row of store.rows) {
+        assert.equal(row.model.length, 120);
+        assert.equal(row.effort.length, 32);
+        assert.equal(row.identityKey, 'named:claude:ada');
+    }
+});

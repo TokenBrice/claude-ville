@@ -14,6 +14,9 @@ const BOOK_OF_LIVES_EPISODE_LABELS = Object.freeze({
     rate_limited: 'Paused at a rate limit',
     commit: 'Committed',
     push: 'Pushed',
+    release: 'Shipped a release',
+    mended: 'Mended a failing command',
+    compacted: 'Compacted context',
 });
 
 const BOOK_OF_LIVES_NICKNAME_LABELS = Object.freeze({
@@ -89,7 +92,9 @@ export function buildBookOfLivesViewModel(biography, { now = Date.now(), chapter
         if (effectiveChapterLimit < rawEpisodes.length && effectiveChapterLimit <= 8) {
             // Keep only the newest `effectiveChapterLimit` entries in ascending
             // (at, _order) order without allocating or sorting discarded episodes.
-            for (let index = 0; index < rawEpisodes.length; index++) {
+            // The life ring normally arrives oldest first. Start at the newest
+            // end so older deeds rarely need to enter the Hall's short list.
+            for (let index = rawEpisodes.length - 1; index >= 0; index--) {
                 const episode = rawEpisodes[index];
                 const kind = String(episode?.kind || '');
                 const label = BOOK_OF_LIVES_EPISODE_LABELS[kind];

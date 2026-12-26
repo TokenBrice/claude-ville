@@ -212,6 +212,13 @@ export default class AgentSimulator {
     advanceReplay(dt, reduced) {
         if (!this._active || !this.replayClock) return;
         const clock = this.replayClock;
+        if (this.recorded && dt < 0) {
+            // Rebuild from the immutable day. Neither an already-consumed git
+            // batch nor villagers from later in the day belong at the new time.
+            dt = Math.max(0, clock.elapsed + dt);
+            this.stop();
+            this.start();
+        }
         clock.advance(dt, reduced);
         const offset = clock.playhead / clock.duration * this._timelineSpan;
         while (this._nextStep < this._timeline.length && this._timeline[this._nextStep].ts <= offset) {
@@ -229,6 +236,10 @@ export default class AgentSimulator {
         }
         this._agentIds.clear();
         this.pendingGit.length = 0;
+        if (this.recorded) {
+            this._nextStep = 0;
+            this.replayClock.reset();
+        }
         this._timeline = null;
         this._scenario = null;
         debug('stopped');
@@ -254,7 +265,10 @@ export default class AgentSimulator {
                 return;
             }
             if (step.event === 'agent:observed') {
-                this.world.updateAgent(step.agentId, step.update);
+                // A moving body must not mutate the next replay's saved tile.
+                const update = step.update.position
+                    ? { ...step.update, position: { ...step.update.position } } : step.update;
+                this.world.updateAgent(step.agentId, update);
                 return;
             }
             if (this.recorded && step.event === 'git:event') {

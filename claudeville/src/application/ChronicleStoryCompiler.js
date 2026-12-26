@@ -297,12 +297,14 @@ export function validateAndSanitizeSceneInput(raw) {
 
     const cleanCast = [];
     const seenCast = new Set();
-    for (const entry of rawCast) {
+    const castIndices = [];
+    for (const [index, entry] of rawCast.entries()) {
         if (typeof entry !== 'string' || !SPRITE_ID_RE.test(entry)) {
             throw new SceneValidationError('Each cast entry must be a valid official sprite ID.');
         }
         if (seenCast.has(entry)) continue;
         seenCast.add(entry);
+        castIndices.push(index);
         cleanCast.push(entry);
         if (cleanCast.length > MAX_CAST_SIZE) {
             throw new SceneValidationError(`cast may contain at most ${MAX_CAST_SIZE} unique sprite IDs.`);
@@ -383,15 +385,23 @@ export function validateAndSanitizeSceneInput(raw) {
         if (!Array.isArray(raw.villagers) || raw.villagers.length > MAX_VILLAGERS * 2) {
             throw new SceneValidationError(`villagers must be an array of at most ${MAX_VILLAGERS} names.`);
         }
+        if (raw.villagers.some(v => typeof v !== 'string')) {
+            throw new SceneValidationError('Each villager name must be a string.');
+        }
+        // A missing or repeated name leaves its sprite unnamed. Compacting
+        // just the names would give the next villager the wrong silhouette.
         const seenVil = new Set();
-        for (const v of raw.villagers) {
-            if (typeof v !== 'string') throw new SceneValidationError('Each villager name must be a string.');
-            const clean = sanitizeVillagerName(v);
-            if (!clean) continue;
+        const indices = rawCast.length ? castIndices : raw.villagers.keys();
+        for (const index of indices) {
+            if (index >= raw.villagers.length) break;
+            const clean = sanitizeVillagerName(raw.villagers[index]);
             const key = clean.toLowerCase();
-            if (seenVil.has(key)) continue;
-            seenVil.add(key);
-            cleanVillagers.push(clean);
+            if (clean && !seenVil.has(key)) {
+                seenVil.add(key);
+                cleanVillagers.push(clean);
+            } else if (rawCast.length) {
+                cleanVillagers.push('');
+            }
             if (cleanVillagers.length >= MAX_VILLAGERS) break;
         }
     }
@@ -561,7 +571,7 @@ function buildCastPhrase(cast, villagers = [], totalAgents = 0) {
         return { phrase: 'the village artisans', archetypes: [] };
     }
     const archetypes = cast.map(id => archetypeForSpriteId(id).singular);
-    if (villagers.length > 0) {
+    if (villagers.some(Boolean)) {
         const named = cast.map((spriteId, idx) => {
             const arch = archetypeForSpriteId(spriteId);
             const name = villagers[idx];
@@ -1112,13 +1122,15 @@ export function extractSymbolicSceneFromDay({
     }
 
     const cleanCast = [];
+    const castIndices = [];
     const seen = new Set();
     if (Array.isArray(castSpriteIds)) {
-        for (const id of castSpriteIds) {
+        for (const [index, id] of castSpriteIds.entries()) {
             if (typeof id !== 'string' || !SPRITE_ID_RE.test(id)) continue;
             if (seen.has(id)) continue;
             seen.add(id);
             cleanCast.push(id);
+            castIndices.push(index);
             if (cleanCast.length >= MAX_CAST_SIZE) break;
         }
     }
@@ -1136,19 +1148,10 @@ export function extractSymbolicSceneFromDay({
         });
     }
 
-    const cleanVillagers = [];
-    const seenVil = new Set();
-    if (Array.isArray(castVillagers)) {
-        for (const v of castVillagers) {
-            const clean = sanitizeVillagerName(v);
-            if (!clean) continue;
-            const key = clean.toLowerCase();
-            if (seenVil.has(key)) continue;
-            seenVil.add(key);
-            cleanVillagers.push(clean);
-            if (cleanVillagers.length >= MAX_VILLAGERS) break;
-        }
-    }
+    const names = Array.isArray(castVillagers) ? castVillagers : [];
+    const cleanVillagers = Array.isArray(castSpriteIds) && castSpriteIds.length
+        ? castIndices.filter(index => index < names.length).map(index => sanitizeVillagerName(names[index]))
+        : names.map(sanitizeVillagerName).filter(Boolean).slice(0, MAX_VILLAGERS);
 
     return validateAndSanitizeSceneInput({
         dateKey: safeDateKey,

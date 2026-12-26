@@ -17,6 +17,7 @@ import {
     compileChronicleStory,
     extractSymbolicSceneFromDay,
 } from '../../application/ChronicleStoryCompiler.js';
+import { spendCostState } from '../../application/SpendLedger.js';
 import { THEME } from '../../config/theme.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
@@ -58,7 +59,7 @@ export function buildChronicleDayMilestones(events = [], summary = null) {
     let commits = Number(summary?.commits) || 0;
     let pushes = Number(summary?.pushes) || 0;
     let mends = Number(summary?.mends) || 0;
-    let releases = 0;
+    let releases = Number(summary?.releases) || 0;
     let hasNightWatch = false;
 
     for (const ev of list) {
@@ -221,6 +222,8 @@ export function buildHallOfLives(records = [], { now = Date.now() } = {}) {
                 identityKey,
                 scope: lineage.scope,
                 provider: lineage.provider,
+                model: String(record.model || '').slice(0, 120) || null,
+                effort: String(record.effort || '').slice(0, 32) || null,
                 // The name the lineage last wore; a legacy row keeps its slug.
                 name: displayName || lineage.slugName,
                 role: lineage.scope === 'named' ? `${providerLabel} villager` : `${providerLabel} project lead`,
@@ -269,6 +272,9 @@ function eventText(event) {
             return `${who} ${reason || 'waited for you'}${tool}${where}`;
         }
         case ChronicleEventKind.RESOLVED:
+            if (event.resolvedFrom === ChronicleEventKind.ERRORED) return `${who} recovered from an error${where}`;
+            if (event.resolvedFrom === ChronicleEventKind.RATE_LIMITED) return `${who} resumed after a rate limit${where}`;
+            if (!event.resolvedFrom && !event.waitedMs) return `${who} resumed${where}`;
             return `${who} was answered after ${duration(event.waitedMs || 0)}${where}`;
         case ChronicleEventKind.ERRORED: return `${who} hit an error${where}`;
         case ChronicleEventKind.RATE_LIMITED: return `${who} hit the rate limit${where}`;
@@ -674,7 +680,8 @@ export function foldTimeline(events = []) {
         if (!event || typeof event !== 'object') continue;
         const kind = timelineKind(event);
         const minute = timelineMinute(event.ts);
-        const foldKey = minute === null ? null : `${minute}\u0000${kind}`;
+        const resolution = kind === ChronicleEventKind.RESOLVED ? event.resolvedFrom || '' : '';
+        const foldKey = minute === null ? null : `${minute}\u0000${kind}\u0000${resolution}`;
         const previous = foldKey === null ? undefined : folded.get(foldKey);
         if (previous) {
             previous.count++;
@@ -814,10 +821,13 @@ function spendRows(spend, dateKey) {
     if (!spend) return dateKey === chronicleDateKey() ? [] : [
         ['Spend ledger', 'No spend record was saved for this day.'],
     ];
+    const costState = spend.costState ?? spendCostState(spend);
+    const cost = costState === 'unavailable' || !Number.isFinite(spend.cost) ? null : spend.cost;
+    const costText = cost === null ? '—' : `${formatCost(cost)}${costState === 'partial' ? '+' : ''}`;
     const rows = [
         ['New tokens', spend.tokens, formatNumber(spend.tokens)],
         ['Cache reads', spend.cacheRead, formatNumber(spend.cacheRead)],
-        [spend.costLabel || 'Est. cost', spend.cost, formatCost(spend.cost)],
+        [spend.costLabel || 'Est. cost', cost, costText],
     ];
     if (spend.largest) rows.push([`Largest ${spend.largest.kind} by new tokens`, spend.largest.key]);
     if (spend.coverageSince) rows.push(['Coverage began', spend.coverageSince, clockTime(spend.coverageSince)]);
@@ -1226,7 +1236,7 @@ export class ChroniclePanel {
         if (page.totalCount > page.events.length && typeof this.log?.readDay === 'function') {
             try {
                 const allEvents = await this.log.readDay(dateKey);
-                if (Array.isArray(allEvents)) loomEvents = allEvents;
+                if (Array.isArray(allEvents) && allEvents.length >= page.events.length) loomEvents = allEvents;
             } catch { /* fall back to loaded timeline page events */ }
         }
         return { ...page, loomEvents, spend, replayable, coverage: meta.coverage, sky: meta.sky };
@@ -1304,6 +1314,7 @@ export class ChroniclePanel {
             && ['max', 'pro', 'team', 'enterprise'].includes(subscription.toLowerCase());
         return {
             ...record,
+            costState: record.costState ?? spendCostState(record),
             historical,
             subscription: onPlan ? subscription : null,
             costLabel: historical ? 'Recorded cost' : onPlan ? 'API equivalent' : 'Est. cost',
@@ -1708,8 +1719,8 @@ export class ChroniclePanel {
             const avatar = new AvatarCanvas({
                 id: life.identityKey,
                 provider: life.provider,
-                model: null,
-                effort: null,
+                model: life.model,
+                effort: life.effort,
                 appearance: Appearance.fromIdentityKey(life.identityKey),
             }, 'sheet');
             this._avatars.push(avatar);
@@ -2638,27 +2649,28 @@ export class ChroniclePanel {
         const isToday = dateKey === chronicleDateKey();
         const resolvedSolar = solar !== undefined ? solar : this.solarProvider?.(dateKey);
         this._hourSyncListeners = [];
+        const dayEvents = Array.isArray(loomEvents) ? loomEvents : events;
         const sunArcModel = buildSunArcModel({
             dateKey,
-            events,
+            events: dayEvents,
             coverage,
             sky,
             solar: resolvedSolar,
         });
-        const loomModel = weaveDay(Array.isArray(loomEvents) ? loomEvents : [], coverage ?? null, sky ?? null, {
+        const loomModel = weaveDay(dayEvents, coverage ?? null, sky ?? null, {
             dateKey,
             ...(isToday ? { endTs: Date.now() } : {}),
         });
         const hasRelease = Boolean(
             summary?.releases > 0
-            || (Array.isArray(loomEvents) ? loomEvents : events).some(
+            || dayEvents.some(
                 ev => String(ev?.kind || ev?.type || '').trim().toLowerCase() === CHRONICLE_RELEASE_KIND,
             ),
         );
         const illuminatorContext = {
             dateKey,
             summary,
-            events: Array.isArray(loomEvents) ? loomEvents : events,
+            events: dayEvents,
             sky,
         };
         const illuminatorDrawer = el('section', {
@@ -2701,11 +2713,11 @@ export class ChroniclePanel {
             ledgerRow('ERRORS', summary.errors),
             ledgerRow('RATE LIMITS', summary.rateLimits),
         ]));
-        const milestones = buildChronicleDayMilestones(events, summary);
+        const milestones = buildChronicleDayMilestones(dayEvents, summary);
         if (milestones.length) {
             nodes.push(this._milestonesNode(milestones));
         }
-        nodes.push(...projectSubtotalNodes(summary, events));
+        nodes.push(...projectSubtotalNodes(summary, dayEvents));
 
         nodes.push(...this._spendNodes(spend, dateKey));
 

@@ -981,3 +981,130 @@ test('W4-E PostcardStudio: manages crop preview, border styles, save/copy fallba
     studio.destroy();
     assert.ok(reserved.length >= 0);
 });
+
+test('an Illuminated Plate saves and copies without any caption ink or added band', async () => {
+    const { doc, win, downloads } = createFakeDomEnv();
+    const studio = new PostcardStudio({
+        documentRef: doc, windowRef: win, fetchImpl: null,
+        loadPlateImage: async () => ({ width: 640, height: 360 }),
+        copyToClipboard: async canvas => {
+            assert.equal(canvas.height, 360);
+            return { ok: true, method: 'clipboard' };
+        },
+    });
+    studio._selectedPlate = { id: 'ada', url: '/ada.png' };
+    const result = await studio.savePng();
+    assert.equal(result.caption, '');
+    assert.equal(result.canvas.height, 360);
+    assert.ok(result.canvas.ops.every(([op]) => op !== 'fillText' && op !== 'fillRect'));
+    assert.equal(downloads[0].download, 'claudeville-plate-ada.png');
+    assert.match(studio.getState().statusMessage, /Saved claudeville-plate-ada/);
+    assert.equal((await studio.copyPng()).ok, true);
+    assert.match(studio.getState().statusMessage, /copied to clipboard/);
+    studio.destroy();
+});
+
+test('Living Postcard requests only the composite on every GPU frame', async t => {
+    const { doc } = createFakeDomEnv();
+    const original = globalThis.ImageData;
+    globalThis.ImageData = class {};
+    t.after(() => {
+        if (original) globalThis.ImageData = original;
+        else delete globalThis.ImageData;
+    });
+    const create = doc.createElement;
+    doc.createElement = tag => Object.assign(create(tag), { captureStream: () => ({ getTracks: () => [] }) });
+    let now = 0;
+    const options = [];
+    const result = await recordLivingPostcard({
+        canvas: { width: 4, height: 4 }, fxCanvas: {}, renderNow: () => true,
+        gpuWorld: {
+            isActive: () => true,
+            async debugCaptureTargets(opts) {
+                options.push(opts);
+                return { composite: new Uint8Array(64), width: 4, height: 4 };
+            },
+        },
+    }, {
+        documentRef: doc, save: false, durationMs: 100, now: () => now,
+        scheduleFrame: cb => setImmediate(() => { now += 50; cb(); }),
+        MediaRecorderCtor: class {
+            start() { this.state = 'recording'; }
+            stop() {
+                this.state = 'inactive';
+                this.ondataavailable({ data: new Blob(['frame']) });
+                this.onstop();
+            }
+        },
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(options, [{ compositeOnly: true }, { compositeOnly: true }]);
+});
+
+test('Retold pauses at 24:00, restarts at midnight, and respects focused controls', () => {
+    const { doc, win, body } = createFakeDomEnv();
+    const seeks = [];
+    const scrubber = new RetoldScrubber({
+        container: body, ...dayBounds('2026-11-19'), documentRef: doc, windowRef: win,
+        onSeek: ({ progress }) => seeks.push(progress),
+    });
+    scrubber.update({ progress: 1 });
+    assert.equal(scrubber.paused, true);
+    assert.equal(scrubber._clockEl.textContent, '24:00');
+    doc.activeElement = scrubber._playButton;
+    win.dispatch('keydown', { code: 'Space', target: body });
+    assert.equal(scrubber.paused, true);
+    scrubber._playButton.click();
+    assert.deepEqual(seeks, [0]);
+    assert.equal(scrubber.paused, false);
+    doc.activeElement = scrubber._handleEl;
+    win.dispatch('keydown', { code: 'Space', target: doc.activeElement });
+    assert.equal(scrubber.paused, true);
+    scrubber.togglePlay();
+    scrubber.seekToProgress(1);
+    scrubber.togglePlay();
+    assert.deepEqual(seeks, [0, 1, 0]);
+    scrubber.destroy();
+});
+
+test('the full day drives Sun-Arc, seals and project subtotals even when the timeline is capped', async t => {
+    const { doc } = createFakeDomEnv();
+    const previous = { document: globalThis.document, Node: globalThis.Node };
+    Object.assign(globalThis, { document: doc, Node: FakeElement });
+    t.after(() => Object.assign(globalThis, previous));
+    const dateKey = '2026-11-19';
+    const events = [{ ts: localTs(2026, 11, 19, 1, 0), kind: 'release', project: 'harbor' },
+        ...Array.from({ length: 100 }, (_, i) => ({
+            ts: localTs(2026, 11, 19, 12, 0) + i, kind: 'commit', project: 'harbor',
+        }))];
+    const panel = new ChroniclePanel({
+        modal: {}, chronicleLog: {
+            readDayPage: async () => ({ events: events.slice(1), summary: summarizeDay(events), totalCount: 101 }),
+            readDay: async () => events,
+        },
+    });
+    let arc;
+    panel._sunArcNode = model => { arc = model; return new FakeElement('div'); };
+    const page = await panel._readPage(dateKey);
+    const root = new FakeElement('div');
+    root.append(...panel._render(page.events, page.summary, { ...page, dateKey }));
+    assert.equal(arc.hours[1].releases, 1);
+    assert.ok(root.querySelector('.chronicle__milestone--release-crown'));
+    assert.ok(root.querySelector('.chronicle__milestone--long-night'));
+    assert.ok(root.querySelector('.chronicle__project-count').children.includes('101 events'));
+    assert.equal(root.querySelector('.chronicle__entry[data-chronicle-hour="1"]'), null);
+});
+
+test('Chronicle reports unpriced spend and names failure recoveries separately from human answers', () => {
+    const events = ['errored', 'rate_limited', 'waiting'].map((resolvedFrom, i) => ({
+        ts: 1000 * i, kind: 'resolved', resolvedFrom, agentName: 'Ada', waitedMs: 100,
+    }));
+    const spend = { tokens: 100, cacheRead: 0, unpricedTokens: 100, cost: 0 };
+    const md = buildChronicleMarkdown({ events, spend });
+    assert.match(md, /Est. cost \| —/);
+    assert.match(md, /recovered from an error/);
+    assert.match(md, /resumed after a rate limit/);
+    assert.equal(md.match(/was answered/g).length, 1);
+    assert.match(buildChronicleMarkdown({ spend: { ...spend, cost: 2, unpricedTokens: 50 } }), /\$2\.00\+/);
+    assert.match(buildChronicleMarkdown({ spend: { ...spend, unpricedTokens: 0 } }), /\$0\.00/);
+});

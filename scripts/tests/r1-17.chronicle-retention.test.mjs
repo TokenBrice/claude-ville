@@ -102,7 +102,11 @@ test('pruning applies retention cutoffs and the event row ceiling', async (t) =>
             { id: 'fresh', ts: now - 1000 },
         ],
         monuments: [{ id: 'ancient', plantedAt: now - 31 * day }, { id: 'recent', plantedAt: now - day }],
-        trailSamples: [{ id: 'trail-old', ts: now - 2 * day }, { id: 'trail-new', ts: now }],
+        trailSamples: [
+            { id: 'trail-old', ts: localTime(2026, 8, 24, 0) - 1 },
+            { id: 'yesterday', ts: localTime(2026, 8, 24, 0) },
+            { id: 'trail-new', ts: now },
+        ],
         affinities: [{ pairKey: 'a|b', lastInteractionAt: now - 31 * day }],
         biographies: [
             { identityKey: 'gone', lastSeenAt: now - 181 * day },
@@ -120,6 +124,7 @@ test('pruning applies retention cutoffs and the event row ceiling', async (t) =>
     const deleted = await store.prune(now);
 
     assert.deepEqual(deleted, { manifests: 1, monuments: 1, trailSamples: 1, affinities: 1, biographies: 1, events: 5 });
+    assert.deepEqual(tables.trailSamples.map(row => row.id), ['yesterday', 'trail-new']);
     assert.deepEqual(tables.manifests.map(row => row.id), ['pinned', 'fresh']);
     assert.deepEqual(tables.biographies.map(row => row.identityKey), ['found:recently']);
     assert.equal(tables.events.length, EVENT_RETENTION_MAX_ROWS);
