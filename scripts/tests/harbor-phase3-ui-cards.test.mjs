@@ -551,3 +551,27 @@ test('Opus nit: Under Way progress runs from departStartedAt to the dissolve han
     assert.equal(at(9000).remainingMs, 0);
     assert.equal(at(1000).progress, 0);
 });
+
+test('voyage refresh keeps focus and scroll, measuring only after changes', t => {
+    t.after(installHarborDom());
+    const host = new FakeNode();
+    let reads = 0;
+    host.getBoundingClientRect = () => { reads++; return { width: 900, height: 600 }; };
+    const card = new HarborFleetCard({ host });
+    const query = { project: PROJECT, shipId: 'd1' };
+    const model = now => buildFleetCardModel({ ships: harborShips().values() }, query, { ...OPTIONS, now });
+    card.open(model(6000), query);
+    const list = () => card.el.querySelector('.harbor-fleet-card__commits');
+    const chip = () => card.el.querySelector('[data-focus-key="agent:d1"]');
+    list().scrollTop = 67;
+    chip().focus();
+    for (let x = 0; x < 60; x++) card.position({ x, y: 300 });
+    assert.equal(reads, 1);
+    card.refresh(model(7000));
+    assert.equal(list().scrollTop, 67);
+    assert.equal(document.activeElement, chip());
+    assert.equal(card.el.querySelector('.harbor-fleet-card__voyage').getAttribute('aria-valuenow'), '60');
+    card.position({ x: 60, y: 300 });
+    assert.equal(reads, 2);
+    card.close();
+});

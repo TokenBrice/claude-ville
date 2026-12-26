@@ -271,3 +271,119 @@ test('events without completion data keep a lower confidence', () => {
   const [known] = parse('git push origin main', { exitCode: 0, success: true });
   assert.ok(known.confidence >= 0.95);
 });
+
+test('short-circuited forge commands leave no events and executed ones follow cd', () => {
+  assert.deepEqual(parse('true || gh pr merge 2', { exitCode: 0 }), []);
+  assert.deepEqual(parse('false && gh release create v2', { exitCode: 1 }), []);
+  assert.equal(parse('gh pr create', { project: root })[0].unresolved, undefined);
+  assert.equal(parse('gh pr create', { status: 'success' })[0].status, 'success');
+  assert.equal(parse('gh pr merge 2 || true', { exitCode: 0 })[0].exitCode, undefined);
+  assert.equal(parse('cd .. && gh pr create')[0].unresolved, true);
+  const other = path.join(root, 'forge');
+  git(root, 'init', '-q', '-b', 'topic', other);
+  for (const command of ['cd ../forge && gh pr create', 'git -C../forge push',
+    'env GIT_DIR=../forge/.git git push', 'git -C../forge --config-env name=ENV push']) {
+    const [event] = parse(command, { exitCode: 0 });
+    assert.equal(event.repoRoot, other, command);
+    assert.equal(event.cwd, other, command);
+  }
+});
+
+test('command substitutions and compound bodies expose real commands only', () => {
+  for (const command of ['x=$(git push)', 'echo "$(git push)"', 'if true; then git push; fi',
+    'for branch in work; do git push; done', 'while read line; do git push; done']) {
+    assert.deepEqual(parse(command).map(brief), ['push:work'], command);
+  }
+  for (const command of ["echo '$(git push)'", 'if false; then git push; fi', 'while false; do git push; done']) {
+    assert.deepEqual(parse(command), [], command);
+  }
+  assert.equal(parse('git push', { exitCode: '' })[0].success, undefined);
+});
+
+test('a dry push consumes its own output and porcelain status belongs to the live push', () => {
+  const preview = 'To remote\n \trefs/heads/work:refs/heads/work\t1234567..abcdef0\nDone\n';
+  const same = 'To remote\n=\trefs/heads/work:refs/heads/work\t[up to date]\nDone\n';
+  const rejected = 'To remote\n!\trefs/heads/work:refs/heads/work\t[rejected] (fetch first)\nDone\n';
+  const [live] = parse('git push -n && git push', { output: preview + same, exitCode: 0 });
+  assert.equal(live.upToDate, true);
+  assert.equal(live.refs[0].status, 'up-to-date');
+  assert.equal(live.refs[0].sha, undefined);
+  const [failure] = parse('git push --porcelain || true', { output: rejected, exitCode: 0 });
+  assert.equal(failure.success, false);
+  assert.equal(failure.status, 'rejected');
+  assert.match(failure.reason, /fetch first/);
+  assert.equal(parse('git push --porcelain', { output: preview })[0].refs[0].sha, 'abcdef0');
+});
+
+test('undecidable arms and loops require their own evidence, even in a wrapper', () => {
+  for (const command of ['if test -e x; then git push; fi', 'while read line; do git push; done',
+    'for x in "$@"; do git push; done', 'if test -e x; then false; else bash -c "gh pr create"; fi',
+    'if test -e x; then false; elif true; then gh release create v2; fi']) {
+    const [event] = parse(command, { success: true, exitCode: 0, status: 'success' });
+    assert.equal(event.success, undefined, command);
+    assert.equal(event.exitCode, undefined, command);
+    assert.equal(event.status, undefined, command);
+  }
+  assert.equal(parse('if test -e x; then git push; fi', {
+    exitCode: 0, output: 'To remote\n   1111111..2222222  work -> work',
+  })[0].success, true);
+});
+
+test('only the first matching arm runs and closing connectors survive', () => {
+  for (const command of ['if true; then true; elif true; then gh release create v2; fi',
+    'if false; then false; elif false; then git push; else true; fi || gh pr create',
+    'if false; then git push; fi || gh pr create', 'if true; then false; fi && git push',
+    'while false; do git push; done || git push']) assert.deepEqual(parse(command), [], command);
+  assert.equal(parse('if false; then false; elif true; then git push; else gh pr create; fi && true', { exitCode: 0 })[0].success, true);
+});
+
+test('skipped directory changes leave git and forge identities intact and checks follow cd', () => {
+  for (const command of ['true || cd ..; gh pr create', 'false && cd ..; git push', 'true || { cd ..; }; gh pr checks 42']) {
+    const [event] = parse(command, { exitCode: 0 });
+    assert.equal(event.repoRoot, project, command);
+    assert.equal(event.cwd, project);
+  }
+  const [, after] = parse('gh pr create || cd ..; gh pr checks 42', { exitCode: 0, output: 'https://github.com/o/r/pull/42' });
+  assert.equal(after.cwd, project);
+  const other = path.join(root, 'checks');
+  git(root, 'init', '-q', '-b', 'topic', other);
+  const [event] = parse('cd ../checks && gh pr checks 42 --watch', { exitCode: 0 });
+  assert.equal(event.cwd, other);
+  assert.equal(event.repoRoot, other);
+  assert.equal(event.worktree.path, other);
+});
+
+test('forge output verifies the producing segment before assigning a later exit', () => {
+  const url = 'https://github.com/o/r/pull/42';
+  for (const command of ['gh pr create | tail', 'gh pr create; echo done', 'if test -e x; then gh pr create; fi']) {
+    const [pr] = parse(command, { output: url, exitCode: 0 });
+    assert.equal(pr.success, true, command);
+    assert.equal(pr.url, url);
+  }
+  const [pr, checks] = parse('gh pr create && gh pr checks 42 --watch', {
+    output: url + '\nci fail 1s', success: false, exitCode: 1, status: 'failed',
+  });
+  assert.equal(pr.success, true);
+  assert.equal(pr.exitCode, 0);
+  assert.equal(checks.outcome, 'fail');
+  assert.equal(checks.exitCode, 1);
+  assert.equal(parse('gh pr merge 42 | tail', { output: 'Merged pull request o/r#42' })[0].success, true);
+  assert.equal(parse('gh pr create | tail', { output: 'https://github.com/o/r/issues/42' })[0].success, undefined);
+});
+
+test('a silent preview never takes the live rejection and mixed no-op pushes carry no cargo', () => {
+  const output = 'To remote\n!\trefs/heads/work:refs/heads/work\t[rejected] (fetch first)\nDone\n';
+  for (const flags of ['-qn', '--dry-run --quiet', '-n']) {
+    const [live] = parse('git push ' + flags + ' && git push --porcelain', { output, exitCode: 1 });
+    assert.equal(live.status, 'rejected');
+    assert.equal(live.refs[0].status, 'rejected');
+  }
+  const mixed = 'To remote\n-\t:refs/heads/old\t[deleted]\n=\trefs/heads/work:refs/heads/work\t[up to date]\nDone';
+  for (const args of ['origin :old work', '--mirror']) {
+    const [push] = parse('git push --porcelain ' + args, { output: mixed, exitCode: 0 });
+    assert.equal(push.refs[0].deleted, true);
+    assert.equal(push.refs[1].status, 'up-to-date');
+    assert.equal(push.upToDate, true);
+  }
+  assert.equal(parse('git push origin :old work')[0].refs[0].deleted, true);
+});

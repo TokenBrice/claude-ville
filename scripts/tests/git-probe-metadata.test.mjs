@@ -162,3 +162,22 @@ test('SV-9: a repository signature is reused until git moves a ref, and re-signe
   now += 5_000;
   assert.notEqual(repoStateSignature(identity), moved, 'an in-place rewrite is re-signed after 5 s');
 });
+
+test('oversized ref trees reuse the leaf signature and detect renames beyond the cap', t => {
+  const { project, gitDir } = fixture(t);
+  for (let n = 0; n < 805; n++) put(gitDir, 'refs/heads/b' + n, 'a'.repeat(40));
+  const identity = resolveRepoIdentity(project);
+  const first = repoStateSignature(identity);
+  const original = fs.statSync;
+  let reads = 0;
+  fs.statSync = (file, ...args) => {
+    if (path.basename(file).startsWith('b')) reads++;
+    return original(file, ...args);
+  };
+  try {
+    assert.equal(repoStateSignature(identity), first);
+    assert.equal(reads, 0);
+  } finally { fs.statSync = original; }
+  put(gitDir, 'refs/heads/zz', 'b'.repeat(40));
+  assert.notEqual(repoStateSignature(identity), first);
+});

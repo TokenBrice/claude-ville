@@ -63,7 +63,8 @@ export const WAKE_CREST = '#eaf4f0';
 const COLLAR_FOAM_RGB = hexRgb(WAKE_FOAM);
 const COLLAR_CREST_RGB = hexRgb(WAKE_CREST);
 const GRADE_PROBES = Object.freeze([[0.92, 0.94, 0.95], [0.5, 0.5, 0.5], [0.45, 0.62, 0.8]]);
-const LIVERY_CACHE_LIMIT = 48;
+// Hold the eight pennants across a convoy's headings and hull tiers.
+const LIVERY_CACHE_LIMIT = 192;
 const WAKE_CACHE_LIMIT = 96;
 // The one 4×4 Bayer order every harbor dither shares (reflection courses,
 // the 4-step hull dissolve, lamp haloes).
@@ -435,7 +436,7 @@ export function liveryStrip(strip, accent, stripeRow) {
 export const FULL_SAIL = 5;
 const _reefed = new WeakMap();
 const _unfurling = new Map();
-const UNFURL_CACHE_LIMIT = 8;
+const UNFURL_CACHE_LIMIT = 64;
 function opaquePixel(hex) {
     return new Uint32Array(Uint8Array.of(...hexRgb(hex), 255).buffer)[0];
 }

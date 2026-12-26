@@ -4,7 +4,7 @@ import { eventBus } from '../../domain/events/DomainEvent.js';
 import { pulseValue, pulseAlpha } from './PulsePolicy.js';
 import { BUOY_TORCH_COLORS } from './ParticleSystem.js';
 import { fitLabelText, labelFontRevision, measureLabelText, snapScreenOrigin } from './WorldLabelKit.js';
-import { branchPennonKind, normalizeRepoBranch, repoBranchProfile, repoDisplayName, repoProfile } from '../shared/RepoColor.js';
+import { branchPennonKind, normalizeRepoBranch, repoAccent, repoBranchProfile, repoDisplayName, repoProfile, setHarborRepos } from '../shared/RepoColor.js';
 import { assignMonograms, ledgerBuoyLabel, middleTruncate } from '../shared/HarborLedger.js';
 import { buildFleetCardModel } from '../shared/HarborFleetCard.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
@@ -1303,6 +1303,12 @@ function preferCanonicalRawGitEvent(previous, candidate) {
         // Frozen copies can predate the repository worker's containment
         // pass. Never let a branch-only copy trump those verified SHAs.
         if (before === after) {
+            const verified = Number(Array.isArray(candidate.event.landedShas)) - Number(Array.isArray(previous.event.landedShas));
+            if (verified) return verified > 0;
+            // A verified rewind can shrink the landed set to zero. An
+            // unstamped, frozen copy must not restore the old publication.
+            const stamped = Number(candidate.event.scannedAt > 0) - Number(previous.event.scannedAt > 0);
+            if (stamped) return stamped > 0;
             const coverage = (candidate.event.landedShas?.length || 0) - (previous.event.landedShas?.length || 0);
             if (coverage) return coverage > 0;
             const refs = (candidate.event.refs?.length || 0) - (previous.event.refs?.length || 0);
@@ -1466,10 +1472,11 @@ function rawGitEventEdgeVersion(event) {
         event.sha || event.commit || event.hash || '',
         event.branch || event.targetRef || event.ref || '',
         event.repoRoot || '',
-        Array.isArray(event.landedShas) ? event.landedShas.join(',') : '',
+        Array.isArray(event.landedShas) ? event.landedShas.join(',') : '-',
         event.reason || '',
         event.dryRun, event.inferredFailure, event.upToDate, event.tagsOnly, event.deleted,
-        event.type === 'push' ? event.stderr : '',
+        event.hasUpstream, event.attribution,
+        event.type === 'push' || event.type === 'pull' || event.type === 'fetch' ? event.stderr : '',
         Array.isArray(event.refs) ? event.refs.map(refVersion).join('\x1d') : '',
         event.author?.name || '',
         Array.isArray(event.coAuthors) ? event.coAuthors.join(',') : '',
@@ -1567,11 +1574,12 @@ function harborEventsVersion(events) {
         mix(event.detached);
         mix(event.synthetic);
         mix(event.attribution);
+        mix(event.hasUpstream);
         mix(event.author?.name);
         mix(event.author?.email);
         mix(event.worktree ? `${event.worktree.name}\x1e${event.worktree.path}\x1e${event.worktree.isMain}` : '');
         mix(event.coAuthors?.join('\x1e'));
-        mix(event.landedShas?.join('\x1e'));
+        mix(Array.isArray(event.landedShas) ? event.landedShas.join('\x1e') : '-');
         mix(event.oldShas?.join('\x1e'));
         mix(event.oldIds?.join('\x1e'));
         mix(event.branches?.join('\x1e'));
@@ -1773,6 +1781,14 @@ export function headingTurnBeats(from, to, side = 1) {
     ];
 }
 
+function harborDebugEnabled() {
+    try {
+        return typeof window !== 'undefined' && window.localStorage?.getItem('claudeVilleDebug') === '1';
+    } catch {
+        return false;
+    }
+}
+
 export class HarborTraffic {
     constructor({ sprites } = {}) {
         this.sprites = sprites || null;
@@ -1842,6 +1858,7 @@ export class HarborTraffic {
         this._activeChristenings = [];
         this._lastChristeningEmitAt = -Infinity;
         this._activeBannerProbe = null;
+        this._colorOwner = Symbol('harbor');
         this._activeRepoAnchorages = new Map();
         this._activeProjectsKey = '';
         this._lastEventsVersion = '';
@@ -1921,7 +1938,7 @@ export class HarborTraffic {
         this._enumeratedFrame = -1;
         this._previousDebugHarbor = null;
         this._disposed = false;
-        if (typeof window !== 'undefined' && window.localStorage?.getItem('claudeVilleDebug') === '1') {
+        if (harborDebugEnabled()) {
             this._previousDebugHarbor = window.__harbor || null;
             window.__harbor = this;
         }
@@ -2322,16 +2339,55 @@ export class HarborTraffic {
         };
     }
 
+    // A recorded day can seek backwards. Forget the old timeline, including
+    // its source snapshot, so even an identical first slice is ingested again.
+    reset() {
+        if (this._disposed) return;
+        this._clearTraffic();
+        this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayoutState = this.state;
+        this._stateVersion++;
+    }
+
     dispose() {
         if (this._disposed) return;
         this._disposed = true;
+        this._clearTraffic();
         if (typeof window !== 'undefined' && window.__harbor === this) {
             if (this._previousDebugHarbor && !this._previousDebugHarbor._disposed) window.__harbor = this._previousDebugHarbor;
             else delete window.__harbor;
         }
         this._previousDebugHarbor = null;
+        this._activeBannerProbe = null;
+        this._grade = null;
+        this.sprites = null;
+        shieldStamps.clear();
+        monogramStamps.clear();
+        badgeStamps.clear();
+        pennantStamps.clear();
+        lampStamps.clear();
+        mooringStamps.clear();
+    }
+
+    _clearTraffic() {
+        setHarborRepos(this._colorOwner, []);
         this.state = cloneState();
         this._pendingRepoSummaries = [];
+        this._lastEventsVersion = '';
+        this._nextMaintenanceAt = 0;
+        this._peakWindow = null;
+        this.frame = 0;
+        this._motion.clear();
+        this._motionPrimed = false;
+        this._dockTargets.clear();
+        this._previousDockPositions.clear();
+        this._markerFades.clear();
+        this._fleetAnchorLast = null;
+        this._batchMarks.clear();
+        this._farewells.clear();
+        // Keep the Chronicle's persistent repo history, clear the replay's batches.
+        this._maidenVoyageBatches.clear();
+        this._maidenVoyageDecided.clear();
         this.harborCrates.clear();
         this.storageTransfers.clear();
         this._releaseSails.clear();
@@ -2344,7 +2400,6 @@ export class HarborTraffic {
         this._christeningQueue.length = 0;
         this._activeChristenings.length = 0;
         this._lastChristeningEmitAt = -Infinity;
-        this._activeBannerProbe = null;
         this._eventSourceSnapshot = null;
         this._lastRawEventCount = 0;
         this._lastNormalizedEventCount = 0;
@@ -2373,24 +2428,22 @@ export class HarborTraffic {
         this._drawableBuffer.length = 0;
         this._hullItems.length = 0;
         this._hullItemPool.clear();
-        shieldStamps.clear();
-        monogramStamps.clear();
-        badgeStamps.clear();
-        pennantStamps.clear();
-        lampStamps.clear();
-        mooringStamps.clear();
+        this._hullFrameSerial = 0;
+        this._hullFrameNow = null;
+        this._hullOcclusionSerial = null;
+        this._dissolvePrebuildFrame = -1;
+        this._plateFrame = -1;
         this._departingBuffer.length = 0;
         this._convoyGroups.clear();
         this._enumeratedFrame = -1;
-        this._grade = null;
         this._failureBrackets.clear();
         this._checksByShipId.clear();
         this._jettyChecks.clear();
         this._bumpChecksVersion();
         this._seenChecksIds.clear();
+        this._checksSnapshotAt = null;
         this._pendingChecksPassFlash = false;
         releaseSuccessGrammar(this);
-        this.sprites = null;
     }
 
     /**
@@ -2400,12 +2453,14 @@ export class HarborTraffic {
      */
     _observeRepoAnchorages(agents, now = Date.now()) {
         const active = this._activeRepoAnchorages;
+        const seen = new Set();
         for (const agent of agents || []) {
             const project = agent?.repoRoot || agent?.projectPath || agent?.project;
-            if (!project) continue;
+            if (!project || seen.has(project)) continue;
+            seen.add(project);
             const profile = repoProfile(project);
             if (!profile?.key) continue;
-            active.set(profile.key, { project, profile, lastActive: now });
+            active.set(profile.key, { project, lastActive: now });
         }
         for (const [key, entry] of active) {
             if (now - (entry.lastActive || 0) > REPO_ANCHORAGE_ACTIVE_MS) active.delete(key);
@@ -2519,7 +2574,7 @@ export class HarborTraffic {
         // S-M6 — a landed push outlives the pruned push records.
         for (const project of this.state.lastLandedPushAt?.keys?.() || []) pushedProjects.add(String(project));
         for (const ship of this.state.ships.values()) {
-            if (ship.status !== 'docked') continue;
+            if (ship.status !== 'docked' || ship.isInbound) continue;
             const projectKey = String(ship.project || 'unknown');
             const entry = dockedByProject.get(projectKey) || { count: 0, oldest: now, created: Infinity };
             entry.count += 1;
@@ -2551,9 +2606,7 @@ export class HarborTraffic {
             this._peakWindow.peak = this.state.ships.size;
         }
         if (now - this._peakWindow.since > 60000) {
-            if (this._peakWindow.peak >= 8
-                && typeof window !== 'undefined'
-                && window.localStorage?.getItem('claudeVilleDebug') === '1') {
+            if (this._peakWindow.peak >= 8 && harborDebugEnabled()) {
                 console.info(`[harbor] peak ships in last minute: ${this._peakWindow.peak}`);
             }
             this._peakWindow = { peak: this.state.ships.size, since: now };
@@ -3289,6 +3342,10 @@ export class HarborTraffic {
 
         // Home Waters — persistent per-repo anchorages.
         for (const drawable of this._repoAnchorageDrawableCache) {
+            const { payload } = drawable;
+            if (payload.project && payload.profile?.accent !== repoAccent(payload.project)) {
+                payload.profile = repoProfile(payload.project);
+            }
             visible.push(drawable);
         }
         // Phase 3.3 — an orphan `gh pr checks` pass (no PR cutter moored)
@@ -3506,7 +3563,13 @@ export class HarborTraffic {
             if (payload.repoFleetLead || (branch != null && payload.laneLead)) return { x: payload.x, y: payload.y };
             fallback ||= { x: payload.x, y: payload.y };
         }
-        return fallback;
+        if (fallback) return fallback;
+        // A cargo-less failure stands on the same jetty post as its bracket.
+        const failed = this._pendingRepoSummaries.some(row => row.project === project && row.failedPushes > 0
+            && (branch == null || normalizeRepoBranch(row.branch) === branch));
+        if (!failed) return null;
+        const tile = this._repoSlipTile(project);
+        return toWorld(tile.tileX, tile.tileY);
     }
 
     // 3.7 — lagoon channel buoy: pulses in the repo accent of whichever ship is mid-storage-transfer.
@@ -3616,9 +3679,13 @@ export class HarborTraffic {
     _repoDockSummaries(dockLayout = null) {
         if (!dockLayout && this._repoDockSummaryCache) return this._repoDockSummaryCache;
         const layout = dockLayout || buildDockSquadLayout(this.state);
+        const projects = new Set();
+        for (const ship of this.state.ships.values()) projects.add(ship.project);
+        for (const overflow of this.state.overflowDockCounts.values()) projects.add(overflow.project);
+        setHarborRepos(this._colorOwner, projects);
         const summaries = new Map();
         for (const ship of this.state.ships.values()) {
-            if (ship.status !== 'docked') continue;
+            if (ship.status !== 'docked' || ship.isInbound || (ship.gitKind && ship.gitKind !== 'commit')) continue;
             const profile = trafficProfile(ship.project, ship.branch);
             const dockMeta = layout.byShipId.get(ship.id);
             const berth = BERTHS[ship.berthIndex % BERTHS.length] || BERTHS[0];
@@ -3659,9 +3726,8 @@ export class HarborTraffic {
             summary.x += pos.x;
             summary.y += pos.y;
             summary.latestEventTime = Math.max(summary.latestEventTime, ship.eventTime || 0);
-            const isCommitShip = ship.isInbound !== true && (ship.gitKind || 'commit') === 'commit';
             const eventTime = Number(ship.eventTime) || 0;
-            if (isCommitShip && eventTime > 0) {
+            if (eventTime > 0) {
                 summary.earliestEventTime = summary.earliestEventTime > 0
                     ? Math.min(summary.earliestEventTime, eventTime)
                     : eventTime;
@@ -3717,7 +3783,7 @@ export class HarborTraffic {
             repos.set(key, {
                 key,
                 project: entry.project,
-                profile: entry.profile,
+                profile: repoProfile(entry.project),
                 docked: 0,
                 failed: 0,
                 lastActive: entry.lastActive || 0,
@@ -5762,17 +5828,12 @@ export class HarborTraffic {
         const flagged = revealStep > 2;
         if (revealStep <= 0) return;
         ctx.save();
-        // 3.6 — amended commit flash hull in repo accent for 400ms.
+        // Four held pairs of foam marks move away from the amended hull.
         const amendFlashAt = Number(ship.amendFlashAt) || 0;
-        const amendFlashElapsed = amendFlashAt ? Math.max(0, Date.now() - amendFlashAt) : Infinity;
-        const flashing = amendFlashElapsed < 400;
+        const elapsed = amendFlashAt ? Math.max(0, Date.now() - amendFlashAt) : Infinity;
         const markAlpha = alpha;
-        if (flashing && this.motionScale > 0) {
-            ctx.save();
-            ctx.globalAlpha = 0.42 * (1 - amendFlashElapsed / 400);
-            ctx.globalCompositeOperation = 'lighter';
-            fillPixelEllipse(ctx, ship.x, ship.y - 2, 26, 14, profile.accent);
-            ctx.restore();
+        if (whole && elapsed < 400 && this.motionScale > 0) {
+            this._drawAmendFlash(ctx, ship, profile, Math.floor(elapsed / 100));
         }
         if (!hullStrip(this.sprites?.assets, shipClass.spriteId)) {
             this._drawFallbackBoat(ctx, ship.x, ship.y, markAlpha, shipClass, profile);
@@ -5916,7 +5977,9 @@ export class HarborTraffic {
     // Keep the waiting convoy at anchor until each pack's own turn. A
     // publication that caught a returning hull has no mooring to release.
     _sailStep(ship) {
-        if (ship.releaseSail || ship.isInbound || ship.storageTransfer || ship.relocating) return FULL_SAIL;
+        if (ship.releaseSail || ship.storageTransfer || ship.relocating) return FULL_SAIL;
+        if (ship.status === 'anchored') return 0;
+        if (ship.status === 'rejecting' && ship.boomerangOutbound !== false) return FULL_SAIL;
         if (ship.status === 'docked' || ship.status === 'scuttling'
             || ship.status === 'rejecting' || ship.status === 'cancelling') return 0;
         if (!(this.motionScale > 0) || ship.status !== 'departing' || ship.pushStatus !== 'success'
@@ -6926,7 +6989,7 @@ export class HarborTraffic {
         const { x, y } = this._flagAnchor(ship, shipClass);
         ctx.save();
         ctx.fillStyle = this._tone('#ffd34a');
-        ctx.fillRect(x + 3, y + 11, 11, 1);
+        ctx.fillRect(currentPennantWind() < 0 ? x - 12 : x + 2, y + 11, 11, 1);
         ctx.restore();
     }
 
@@ -6971,15 +7034,30 @@ export class HarborTraffic {
         ctx.restore();
     }
 
+    _drawAmendFlash(ctx, ship, profile, step) {
+        const x = snap(ship.x);
+        const y = snap(ship.y);
+        const reach = 16 + step * 4;
+        ctx.fillStyle = this._tone(profile.accent);
+        for (const side of [-1, 1]) {
+            for (let row = -2; row <= 2; row++) {
+                const offset = reach - Math.abs(row) * 2;
+                ctx.fillRect(x + side * offset - (side < 0 ? 1 : 0), y + row, 2, 1);
+            }
+        }
+    }
+
     // Red collision flare burst at the boomerang turn point.
     _drawCollisionFlare(ctx, x, y, t) {
         ctx.save();
-        ctx.globalAlpha = Math.max(0.4, 0.95 * (1 - t));
-        ellipseArcDots(ctx, x, y - 12, 8 + t * 12, 8 + t * 12, { step: 3, dot: 2, color: '#ff5a3c' });
-        ctx.fillStyle = '#ff7a55';
+        const step = Math.min(3, Math.floor(t * 4));
+        const radius = 8 + step * 4;
+        const style = PUSH_STATUS_STYLE.rejected;
+        ellipseArcDots(ctx, snap(x), snap(y) - 12, radius, radius / 2, { step: 3, dot: 2, color: this._tone(style.accent) });
+        ctx.fillStyle = this._tone(style.panelBorder || style.accent);
         for (let i = 0; i < 6; i++) {
             const angle = (i / 6) * Math.PI * 2;
-            const r = 10 + t * 14;
+            const r = radius + 4;
             ctx.fillRect(Math.round(x + Math.cos(angle) * r), Math.round(y - 12 + Math.sin(angle) * r * 0.5), 2, 2);
         }
         ctx.restore();
@@ -7025,12 +7103,13 @@ export class HarborTraffic {
         // C5 — screen-fixed glyphs at the repo flag's fly end (world anchor).
         const { x, y } = this._flagAnchor(ship, shipClass);
         ctx.save();
-        ctx.translate(x + 21, y + 2);
+        const west = currentPennantWind() < 0;
+        ctx.translate(x + (west ? -14 : 14), y + 2);
         ctx.scale(1 / (zoom || 1), 1 / (zoom || 1));
         snapScreenOrigin(ctx);
         ctx.fillStyle = this._tone('#f6cf60');
         ctx.font = WORLD_DISPLAY_FONT_8;
-        ctx.textAlign = 'left';
+        ctx.textAlign = west ? 'right' : 'left';
         ctx.textBaseline = 'alphabetic';
         this._fillReadableText(ctx, text, 0, 7);
         ctx.restore();

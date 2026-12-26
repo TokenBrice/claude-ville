@@ -84,6 +84,9 @@ function hashSlot(hash) {
 
 // --- Visible-repo registry --------------------------------------------------
 const liveAgentRepo = new Map(); // agent id -> repo key of each live agent
+// A docked fleet can outlive its last agent. Each Harbor owns its pins
+// independently so disposing a preview cannot release another fleet.
+const harborRepos = new Map();
 const visibleSlots = new Map();  // repo key -> resolved pennant index
 // Harbor wire contract v1: a linked worktree or subdirectory session reports
 // its repo's main worktree as `repoRoot`. Profiles key on that repo, so every
@@ -146,6 +149,7 @@ export function uninstallRepoColors() {
     for (const unsubscribe of rosterUnsubscribers) unsubscribe();
     rosterUnsubscribers = null;
     liveAgentRepo.clear();
+    harborRepos.clear();
     visibleSlots.clear();
     checkoutRepo.clear();
     registryDirty = false;
@@ -153,10 +157,21 @@ export function uninstallRepoColors() {
 
 installRepoColors();
 
+export function setHarborRepos(owner, projects) {
+    const previous = harborRepos.get(owner);
+    const keys = new Set();
+    for (const project of projects) if (project) keys.add(repoKeyFor(project));
+    if (keys.size === (previous?.size || 0) && [...keys].every(key => previous.has(key))) return;
+    if (keys.size) harborRepos.set(owner, keys);
+    else harborRepos.delete(owner);
+    registryDirty = true;
+}
+
 function resolveVisibleSlots() {
     if (!registryDirty) return;
     registryDirty = false;
     const live = new Set(liveAgentRepo.values());
+    for (const keys of harborRepos.values()) for (const key of keys) live.add(key);
     for (const key of [...visibleSlots.keys()]) {
         if (!live.has(key)) visibleSlots.delete(key);
     }
@@ -213,6 +228,13 @@ export function repoDisplayName(project) {
         return parent ? `${parent}/${name}` : name;
     }
     return name;
+}
+
+// Read the current accent without rebuilding the full label profile.
+export function repoAccent(project) {
+    const key = repoKeyFor(project) || 'unknown';
+    resolveVisibleSlots();
+    return PENNANT_PALETTE[visibleSlots.get(key) ?? hashSlot(stableHash(key))];
 }
 
 export function repoProfile(project) {

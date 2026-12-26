@@ -24,12 +24,14 @@ function eventTime(event, fallback = Date.now()) {
 
 function hasVerifiedSuccess(event) {
     if (!event || event.dryRun === true || event.inferredFailure === true) return false;
-    if (typeof event.success === 'boolean') return event.success;
+    if (event.upToDate === true || event.deleted === true) return false;
     const exitCode = event.exitCode
         ?? event.exit_code
         ?? event.code
         ?? event.returnCode
         ?? event.return_code;
+    if (typeof exitCode === 'string' && !exitCode.trim()) return false;
+    if (typeof event.success === 'boolean') return event.success;
     if (Number.isFinite(Number(exitCode))) return Number(exitCode) === 0;
     const state = String(
         event.status

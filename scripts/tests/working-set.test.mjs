@@ -104,9 +104,11 @@ test('one repository file written in two worktrees meets at merge', () => {
     }];
     assert.deepEqual(detectCollisions([main, linked]), expected);
     assert.deepEqual(ambientFileKnots(['main', 'linked'].map(id => ({ agent: { id, collisions: expected } }))), [], 'no knot in the World');
-    assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('a.js', 'write', 9)], '/work/trees/fix/src')]), expected,
-        'a subdirectory session writes the same repository file');
-    assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('/work/trees/fix/src/a.js', 'write', 9)], '/work/trees/fix/src')]), expected);
+    for (const spelling of ['a.js', '/work/trees/fix/src/a.js']) {
+        const projected = structuredClone(expected);
+        Object.assign(projected[0].observations[0], { path: spelling, project: '/work/trees/fix/src' });
+        assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file(spelling, 'write', 9)], '/work/trees/fix/src')]), projected);
+    }
 
     assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('src/a.js', 'read')])]), [], 'reads stay silent');
     assert.deepEqual(detectCollisions([main, at('linked', '/work/trees/fix', [file('/elsewhere/src/a.js', 'write')])]), []);
@@ -370,4 +372,49 @@ test('OMP caps output at 16 paths and remembers only the latest 64 path observat
     assert.deepEqual(ompWorkingSet(records), [
         { path: 'src/file-19.js', op: 'write', at: 1788264020063, source: 'transcript' },
     ]);
+});
+
+test('root and subdirectory writers share a worktree path and outrank stale readers beyond the display cap', () => {
+    const project = '/work/repo';
+    const tree = { worktree: { path: project }, repoRoot: project };
+    const readers = Array.from({ length: 20 }, (_, n) => session('r' + n, project, [file('sub/a', 'read', 1)], tree));
+    const writers = [
+        session('x', project, [file('sub/a', 'write', 100_000)], tree),
+        session('y', project + '/sub', [file('a', 'write', 100_001)], tree),
+    ];
+    const [edge] = detectCollisions([...readers, ...writers]);
+    assert.equal(edge.path, 'sub/a');
+    assert.equal(edge.project, project);
+    assert.equal(edge.kind, 'write-write');
+    assert.equal(edge.overlapKind, 'concurrent');
+    assert.equal(edge.agents.length, 16);
+    assert.deepEqual(edge.agents.slice(-2), ['x', 'y']);
+    assert.equal(detectCollisions([...readers, writers[0]])[0].kind, 'read-write');
+    writers[0].sessionEndedAt = 1;
+    assert.deepEqual(detectCollisions(writers, DEPARTED_GRACE_MS + 2), []);
+});
+
+test('subdirectory collisions retain project-relative paths and mixed projects keep both spellings', () => {
+    const root = '/work/repo';
+    const project = root + '/sub';
+    const tree = { repoRoot: root, worktree: { path: root } };
+    const pair = ['a', 'b'].map(id => session(id, project, [file('file.js', 'write')], tree));
+    const [local] = detectCollisions(pair);
+    assert.equal(local.project, project);
+    assert.equal(local.path, 'file.js');
+    const [mixed] = detectCollisions([...pair, session('c', root, [file('sub/file.js', 'write')], tree)]);
+    assert.deepEqual(mixed.observations.map(o => [o.project ?? mixed.project, o.path ?? mixed.path]),
+        [[project, 'file.js'], [project, 'file.js'], [root, 'sub/file.js']]);
+});
+
+test('the worktree writer cap keeps representatives of distinct checkouts', () => {
+    const writer = (id, project) => session(id, project, [file('file.js', 'write')], {
+        repoRoot: '/work/repo', worktree: { path: project },
+    });
+    const sessions = Array.from({ length: 16 }, (_, i) => writer('a' + i, '/work/repo'));
+    sessions.push(writer('z', '/work/linked'));
+    const edge = detectCollisions(sessions).find(c => c.kind === 'write-write-worktree');
+    assert.equal(edge.agents.length, 16);
+    assert.ok(edge.agents.includes('z'));
+    assert.deepEqual(edge.observations.map(o => o.agentId), edge.agents);
 });

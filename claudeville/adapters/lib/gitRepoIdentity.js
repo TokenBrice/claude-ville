@@ -289,11 +289,12 @@ function createGitRepoIdentity() {
     return stat?.isFile() ? `${label}:${Math.round(stat.mtimeMs)}:${stat.size}` : null;
   }
 
-  function appendGitRefDirParts(metadata, parts, root, label) {
+  function appendGitRefDirParts(metadata, parts, root, label, directories = null) {
     const stack = [{ dir: root, depth: 0 }];
     let entries = 0;
     while (stack.length > 0 && entries < GIT_STATE_MAX_REF_ENTRIES) {
       const current = stack.pop();
+      directories?.set(current.dir, gitDirectoryIdentity(metadata.stat(current.dir)));
       let dirents;
       try {
         dirents = gitDirectoryEntries(metadata, current.dir, GIT_STATE_MAX_REF_ENTRIES, true).entries;
@@ -356,30 +357,6 @@ function createGitRepoIdentity() {
   const REPO_SIGNATURE_CACHE_MAX = 256;
   const _repoSignatureCache = new Map();
 
-  // Directory identities of a ref tree, with the same bounds as the leaf walk.
-  // False when the tree is too large to stand in for its leaves.
-  function appendGitRefDirIdentities(metadata, parts, root, label) {
-    const stack = [{ dir: root, depth: 0 }];
-    let entries = 0;
-    while (stack.length > 0) {
-      const current = stack.pop();
-      const identity = gitDirectoryIdentity(metadata.stat(current.dir));
-      if (!identity) continue;
-      parts.push(`dir:${label}/${path.relative(root, current.dir)}:${identity}`);
-      let dirents;
-      try {
-        dirents = gitDirectoryEntries(metadata, current.dir, GIT_STATE_MAX_REF_ENTRIES, true).entries;
-      } catch {
-        continue;
-      }
-      for (const dirent of dirents) {
-        if (++entries >= GIT_STATE_MAX_REF_ENTRIES) return false;
-        if (dirent.isDirectory() && current.depth < 8) stack.push({ dir: path.join(current.dir, dirent.name), depth: current.depth + 1 });
-      }
-    }
-    return true;
-  }
-
   // Repository-wide ref state: the shared branches, remote-tracking refs and
   // packed refs, plus every worktree's HEAD. Unchanged means a scan would see
   // nothing new, so warm polls launch no subprocess.
@@ -399,42 +376,36 @@ function createGitRepoIdentity() {
       const part = gitStateFilePart(metadata, path.join(commonDir, 'worktrees', entry.name, 'HEAD'), `worktrees/${entry.name}/HEAD`);
       if (part) structure.push(part);
     }
-    const cacheable = ['refs/heads', 'refs/remotes']
-      .map(label => appendGitRefDirIdentities(metadata, structure, path.join(commonDir, label), label))
-      .every(Boolean);
+    // Validate exactly the directories visited by the bounded leaf walk.
+    // Even a truncated flat directory costs a single stat on warm polls.
     const key = structure.join('|');
     const now = Date.now();
     const cached = _repoSignatureCache.get(identity.repoRoot);
-    if (cacheable && cached?.key === key && now - cached.at < REPO_SIGNATURE_LEAF_TTL_MS) return cached.signature;
-    const signature = repoLeafSignature(metadata, commonDir);
-    _repoSignatureCache.delete(identity.repoRoot);
-    if (cacheable) {
-      _repoSignatureCache.set(identity.repoRoot, { key, signature, at: now });
-      while (_repoSignatureCache.size > REPO_SIGNATURE_CACHE_MAX) {
-        _repoSignatureCache.delete(_repoSignatureCache.keys().next().value);
+    if (cached?.key === key && now - cached.at < REPO_SIGNATURE_LEAF_TTL_MS) {
+      let valid = true;
+      for (const [dir, previous] of cached.directories) {
+        if (gitDirectoryIdentity(metadata.stat(dir)) !== previous) {
+          valid = false;
+          break;
+        }
       }
+      if (valid) return cached.signature;
+    }
+    const directories = new Map();
+    for (const label of ['refs/heads', 'refs/remotes']) {
+      appendGitRefDirParts(metadata, structure, path.join(commonDir, label), label, directories);
+    }
+    // A rename past the leaf cap must still invalidate the scan.
+    if (structure.some(part => part.endsWith(':truncated'))) {
+      for (const [dir, stamp] of directories) structure.push(`dir:${dir}:${stamp}`);
+    }
+    const signature = structure.sort().join('|');
+    _repoSignatureCache.delete(identity.repoRoot);
+    _repoSignatureCache.set(identity.repoRoot, { key, signature, directories, at: now });
+    while (_repoSignatureCache.size > REPO_SIGNATURE_CACHE_MAX) {
+      _repoSignatureCache.delete(_repoSignatureCache.keys().next().value);
     }
     return signature;
-  }
-
-  function repoLeafSignature(metadata, commonDir) {
-    const parts = [];
-    for (const fileName of ['HEAD', 'packed-refs']) {
-      const part = gitStateFilePart(metadata, path.join(commonDir, fileName), fileName);
-      if (part) parts.push(part);
-    }
-    for (const label of ['refs/heads', 'refs/remotes']) {
-      appendGitRefDirParts(metadata, parts, path.join(commonDir, label), label);
-    }
-    let worktrees = [];
-    try {
-      worktrees = gitDirectoryEntries(metadata, path.join(commonDir, 'worktrees'), 64).entries;
-    } catch { /* no linked worktrees */ }
-    for (const entry of worktrees) {
-      const part = gitStateFilePart(metadata, path.join(commonDir, 'worktrees', entry.name, 'HEAD'), `worktrees/${entry.name}/HEAD`);
-      if (part) parts.push(part);
-    }
-    return parts.sort().join('|');
   }
 
   function normalizeLocalBranchName(branch) {
@@ -459,9 +430,21 @@ function createGitRepoIdentity() {
     return identity.checkout || identity.repoRoot;
   }
 
+  // During a stopped rebase HEAD holds a temporary replay of the named
+  // branch, whose original tips are still in refs/heads. Scan it once.
+  function scanHead(gitDir) {
+    const head = readHeadState(gitDir);
+    if (!head?.detached) return head;
+    for (const backend of ['rebase-merge', 'rebase-apply']) {
+      const name = readFileSafe(path.join(gitDir, backend, 'head-name')).trim();
+      if (name.startsWith('refs/heads/')) return { branch: normalizeLocalBranchName(name), detached: false };
+    }
+    return head;
+  }
+
   function repoWorktreeHeads(identity) {
     const worktrees = [];
-    const main = readHeadState(identity.commonDir);
+    const main = scanHead(identity.commonDir);
     if (main && identity.repoRoot !== identity.commonDir) worktrees.push({ path: identity.repoRoot, ...main });
     let names = [];
     try {
@@ -469,7 +452,7 @@ function createGitRepoIdentity() {
     } catch { /* no linked worktrees */ }
     for (const name of names.slice(0, 64)) {
       const dir = path.join(identity.commonDir, 'worktrees', name);
-      const head = readHeadState(dir);
+      const head = scanHead(dir);
       const pointer = readFileSafe(path.join(dir, 'gitdir')).trim();
       if (!head || !pointer) continue;
       worktrees.push({ path: realpathOr(path.dirname(path.resolve(dir, pointer))), ...head });

@@ -466,3 +466,73 @@ test('S-M6: a repo that pushed long ago is not untethered', () => {
     assert.equal(harbor._computeUntetheredProjects(T + 70 * MIN).has(ALPHA), false);
     harbor.dispose();
 });
+
+test('an observed commit takes credit from a scanner and reports upstream status immediately', t => {
+    const harbor = new HarborTraffic({});
+    t.after(() => harbor.dispose());
+    const scan = commit(T, 'topic', 'credit', { attribution: 'scanned', hasUpstream: false, scanSeq: 1 });
+    const observer = { id: 'scanner', name: 'Scout', projectPath: ALPHA, gitEvents: [scan] };
+    harbor.reconcile([observer], T);
+    assert.equal(harbor._computeUntetheredProjects(T).has(ALPHA), true);
+    const writer = { id: 'writer', name: 'Wren', projectPath: ALPHA, gitEvents: [{
+        ...scan, id: 'observed', attribution: 'observed', sessionId: 'actual', source: 'command-parser',
+    }] };
+    harbor.reconcile([observer, writer], T + S);
+    const ship = harbor.state.ships.get(scan.id);
+    assert.equal(ship.agentId, 'writer');
+    assert.equal(ship.agentName, 'Wren');
+    assert.equal(ship.sessionId, 'actual');
+    assert.equal(ship.attribution, 'observed');
+    observer.gitEvents = [{ ...scan, scanSeq: 2, hasUpstream: true }];
+    harbor.reconcile([observer, writer], T + 2 * S);
+    assert.equal(harbor._computeUntetheredProjects(T + 2 * S).has(ALPHA), false);
+    assert.equal(harbor.state.ships.get(scan.id).agentId, 'writer');
+});
+
+test('pull output loads crates without adding pending commits and failure-only cards have an anchor', t => {
+    const harbor = new HarborTraffic({});
+    t.after(() => harbor.dispose());
+    harbor.setMotionScale(0);
+    const pull = { id: 'pull', type: 'pull', project: ALPHA, timestamp: T, success: true, stderr: '4 files changed' };
+    const failure = push(T, 'topic', { success: false, exitCode: 1, status: 'failed' });
+    harbor.reconcile([{ ...agent, projectPath: ALPHA, gitEvents: [pull, failure] }], T);
+    assert.equal(harbor.state.ships.get('inbound:pull').inboundCargoCount, 4);
+    assert.deepEqual(harbor.getPendingRepoSummaries().map(row => [row.pendingCommits, row.failedPushes]), [[0, 1]]);
+    assert.ok(Number.isFinite(harbor.fleetAnchor({ project: ALPHA, branch: 'topic' })?.x));
+    assert.equal(harbor.fleetAnchor({ project: ALPHA, branch: 'other' }), null);
+});
+
+test('moored cargo pins a colliding slot and cached stones and buoys follow the profile', async t => {
+    const { RepoStones } = await import('../../claudeville/src/presentation/character-mode/RepoStones.js');
+    const harbor = new HarborTraffic({});
+    const home = '/pin/first';
+    const accent = RepoColor.repoProfile(home).accent;
+    const other = Array.from({ length: 100 }, (_, n) => '/pin/' + n).find(path => RepoColor.repoProfile(path).accent === accent);
+    assert.ok(other);
+    const stones = new RepoStones();
+    await stones.refresh({ state: { repoAnchorages: new Map([[other, 0]]) } }, { getLifetimeCommitCount: async () => 1 }, T);
+    const first = { id: 'home', projectPath: home };
+    const second = { id: 'other', projectPath: other, gitEvents: [commit(T, 'main', 'pinned', where(other))] };
+    t.after(() => {
+        harbor.dispose();
+        eventBus.emit('agent:removed', first);
+        eventBus.emit('agent:removed', second);
+    });
+    eventBus.emit('agent:added', first);
+    RepoColor.repoProfile(home);
+    harbor._observeRepoAnchorages([second], T);
+    eventBus.emit('agent:added', second);
+    harbor.reconcile([second], T);
+    const pinned = RepoColor.repoProfile(other).accent;
+    assert.notEqual(pinned, accent);
+    assert.equal(stones.stones[0].accent, pinned);
+    eventBus.emit('agent:removed', second);
+    assert.equal(RepoColor.repoProfile(other).accent, pinned);
+    const buoy = harbor._repoAnchorageDrawableCache.find(row => row.payload.project === other);
+    buoy.payload.profile = { ...buoy.payload.profile, accent };
+    harbor.enumerateDrawables(T);
+    assert.equal(buoy.payload.profile.accent, pinned);
+    harbor.dispose();
+    assert.equal(RepoColor.repoProfile(other).accent, accent);
+    assert.equal(stones.stones[0].accent, accent);
+});

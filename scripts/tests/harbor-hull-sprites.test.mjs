@@ -253,3 +253,30 @@ for (const key of STACK_KEYS) {
         }
     });
 }
+
+test('a mixed convoy reuses livery and unfurl strips across frames', async t => {
+    const { liveryStrip, riggedHullStrip } = await import('../../claudeville/src/presentation/character-mode/HarborHulls.js');
+    let reads = 0;
+    const previous = globalThis.document;
+    t.after(() => {
+        if (previous === undefined) delete globalThis.document;
+        else globalThis.document = previous;
+    });
+    globalThis.document = { createElement: () => ({
+        getContext: () => ({
+            drawImage() {}, putImageData() {},
+            getImageData(x, y, w, h) { reads++; return { data: new Uint8ClampedArray(w * h * 4) }; },
+        }),
+    }) };
+    const fleet = Array.from({ length: 60 }, (_, i) => ({
+        key: 'convoy-' + i, image: { width: 50, height: 10 }, frameWidth: 10, anchorY: 8,
+    }));
+    const draw = () => fleet.forEach((strip, i) => {
+        const painted = liveryStrip(strip, '#123456', 2);
+        if (i < 24) riggedHullStrip(painted, 1 + i % 4);
+    });
+    draw();
+    assert.equal(reads, 84);
+    draw();
+    assert.equal(reads, 84);
+});

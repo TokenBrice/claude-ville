@@ -560,7 +560,7 @@ export function recordPublishedCommits(state, event, ships = [], target = pushTa
     for (const ship of ships) {
         if (!ship || ship.isInbound) continue;
         const shipRepo = String(ship.project || repo);
-        const shipRecord = { ...record, project: shipRepo, branch: ship.branch || '' };
+        const shipRecord = { ...record, project: shipRepo, branch: ship.branch || '', sha: normalizeSha(ship.sha) };
         for (const sha of shipShas(ship)) rememberPublished(state.publishedCommitShas, shipRepo, normalizeSha(sha), { ...shipRecord });
         for (const id of new Set([ship.id, ...(ship.eventIds || [])].filter(Boolean))) {
             rememberPublished(state.publishedCommitIds, shipRepo, String(id), { ...shipRecord });
@@ -1207,7 +1207,11 @@ function pushTarget(event = {}) {
     const landed = (Array.isArray(event.landedShas) ? event.landedShas : []).map(normalizeSha).filter(Boolean);
     // A repository transition verifies containment of individual commits.
     // It never attests to a sha-less command on the same branch.
-    const containmentOnly = event.synthetic === 'transition' || event.synthetic === 'inferred';
+    // A worker-verified [] after a rewind means nothing landed. Older
+    // branch-only reports also used [] as their default, without a scan.
+    const verifiedEmpty = Array.isArray(event.landedShas) && !landed.length
+        && (hasScanSeq(event) || event.scannedAt > 0 || event.source === 'command-parser' || event.rewound);
+    const containmentOnly = event.synthetic === 'transition' || event.synthetic === 'inferred' || verifiedEmpty;
     cargo = cargo && !event.tagsOnly && !event.deleted && !event.upToDate && (!containmentOnly || landed.length > 0);
     if (containmentOnly) branches.clear();
     return { cargo, branches, landed: cargo ? landed : [] };
@@ -1315,6 +1319,7 @@ function firstPublicationForCommit(event, history, containment = false) {
         shas: sha ? [sha] : [],
         branch: eventBranch(event),
         branches: eventBranches(event),
+        scannedAt: event.scannedAt,
     };
     for (const push of pushes) {
         const match = pushMatchesShip(push.event, cargo, push.target);
@@ -1343,6 +1348,8 @@ function publicationIsOld(publication, now) {
 function pushMatchesShip(event, ship, target = pushTarget(event)) {
     if (!ship || ship.isInbound || ship.project !== event.project || !target.cargo) return null;
     const shas = shipShas(ship);
+    const scannedAt = ship.branchEvidence?.scan?.scannedAt ?? ship.scannedAt;
+    if (shas.length && scannedAt > pushCompletedAt(event) && harborEventStatus(event) === 'success') return null;
     if (target.landed.length && shas.length) {
         // P1-1 — the landed set is authoritative for sha-bearing cargo.
         return shas.some(sha => target.landed.some(landed => shasMatch(sha, landed))) ? 'sha' : null;
@@ -1525,7 +1532,7 @@ function branchEvidenceTime(event = {}) {
 }
 
 function applyBranchEvidence(ship, event) {
-    const names = eventBranches(event);
+    const names = event.detached && event.branchesComplete !== false ? [] : eventBranches(event);
     const at = branchEvidenceTime(event);
     const previous = ship.branchEvidence || { scan: null, observed: shipBranches(ship).map(branch => ({ branch, at: 0 })) };
     let scan = previous.scan;
@@ -1585,6 +1592,7 @@ function setBranchEvidence(ship, evidence) {
     if (!branches.includes(ship.branch)) ship.branch = branches[0] || '';
     // 3.6 — detached HEAD: no branch once every report is folded in.
     ship.detachedHead = !ship.branch;
+    if (ship.detachedHead && evidence.scan) ship.targetRef = '';
 }
 
 // A rewrite moved the commit off `branch` (it stays on the others).
@@ -1617,8 +1625,9 @@ function mergeCommitIntoShip(ship, event) {
     }
     if (!ship.sha && event.sha) ship.sha = event.sha;
     if (isNewEvent && !sha) ship.shalessEvents = Number(ship.shalessEvents || 0) + 1;
+    const newerScan = hasScanSeq(event) && scanIsNewer(ship.branchEvidence?.scan, event, branchEvidenceTime(event));
     applyBranchEvidence(ship, event);
-    if (!ship.targetRef && event.targetRef) ship.targetRef = event.targetRef;
+    if (!ship.detachedHead && !ship.targetRef && event.targetRef) ship.targetRef = event.targetRef;
     if (event.worktree && JSON.stringify(event.worktree) !== JSON.stringify(ship.worktree)) ship.worktree = { ...event.worktree };
     if (nextLabel && (!currentLabel || currentLabel.startsWith('$(cat') || nextLabel.length < currentLabel.length)) {
         ship.label = nextLabel;
@@ -1629,11 +1638,14 @@ function mergeCommitIntoShip(ship, event) {
     // D5 — an observed report (the session ran the commit) outranks a
     // scanned one (the session only saw it); a richer author is kept.
     const attribution = commitAttribution(event);
+    if (attribution.attribution === 'observed' && ship.attribution === 'scanned') {
+        Object.assign(ship, gitEventDebugMetadata(event, ship.branch));
+    }
     if (attribution.attribution === 'observed' || !ship.attribution) ship.attribution = attribution.attribution;
     if (attribution.author && !ship.author) ship.author = attribution.author;
     if (attribution.coAuthors?.length && !ship.coAuthors?.length) ship.coAuthors = attribution.coAuthors;
     // Track upstream hint when an adapter forwards it on commits
-    if (typeof event.hasUpstream === 'boolean' && ship.hasUpstreamHint == null) {
+    if (typeof event.hasUpstream === 'boolean' && (ship.hasUpstreamHint == null || newerScan)) {
         ship.hasUpstreamHint = event.hasUpstream;
     }
 }
@@ -1689,6 +1701,8 @@ function harborEventSignature(event = {}) {
         event.author?.email || '',
         Array.isArray(event.coAuthors) ? event.coAuthors.join(',') : '',
         event.attribution || '',
+        event.hasUpstream ?? '',
+        event.type === 'pull' || event.type === 'fetch' ? event.stderr || '' : '',
         event.worktree ? `${event.worktree.name || ''}:${event.worktree.path || ''}:${event.worktree.isMain === true}` : '',
     ].join('\x1f');
 }
@@ -2687,6 +2701,49 @@ function pullRequestShip(state, event, now, displayName = defaultRepoDisplayName
     };
 }
 
+// A later unpushed scan supersedes an earlier publication, even when the
+// observed push is still in the transcript or its ship has already retired.
+// Match abbreviated hashes within a repo, without conflating two full SHAs.
+function reconcileUnpushedScans(state, events) {
+    const scans = new Map();
+    for (const event of events) {
+        if (event.type !== 'commit' || !hasScanSeq(event) || !(event.scannedAt > 0) || !event.sha || commitEventFailed(event)) continue;
+        const key = commitShaIndexKey(event.project, normalizeSha(event.sha), 7);
+        const entries = scans.get(key) || [];
+        entries.push(event);
+        scans.set(key, entries);
+    }
+    if (!scans.size) return events;
+    const superseded = (project, sha, at) => {
+        const normalized = normalizeSha(sha);
+        return scans.get(commitShaIndexKey(project, normalized, 7))?.some(scan =>
+            scan.scannedAt > at && shasMatch(normalized, normalizeSha(scan.sha)));
+    };
+    for (const [repo, records] of state.publishedCommitShas) {
+        for (const [sha, record] of records) {
+            if (superseded(repo, sha, record.publishedAt)) records.delete(sha);
+        }
+    }
+    for (const [repo, records] of state.publishedCommitIds) {
+        for (const [id, record] of records) {
+            if (!superseded(repo, record.sha, record.publishedAt)) continue;
+            records.delete(id);
+            state.eventTombstones.delete(id);
+            state.seenEventIds.delete(id);
+            const ship = state.ships.get(id);
+            if (ship?.status !== 'departing' || ship.departEventId !== record.pushEventId) continue;
+            const batch = state.batches.get(`push-batch:${record.pushEventId}`);
+            if (batch) batch.shipIds = batch.shipIds.filter(shipId => shipId !== id);
+            forgetHarborShip(state, id, ship);
+        }
+    }
+    return events.map(event => {
+        if (event.type !== 'push' || !event.landedShas?.length) return event;
+        const landedShas = event.landedShas.filter(sha => !superseded(event.project, sha, pushCompletedAt(event)));
+        return landedShas.length === event.landedShas.length ? event : { ...event, landedShas, rewound: true };
+    });
+}
+
 export function reduceHarborTrafficState(previous, events, options = {}) {
     const now = Number.isFinite(options.now) ? options.now : Date.now();
     const motionScale = options.motionScale === 0 ? 0 : 1;
@@ -2730,7 +2787,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             || Number(a.type === 'push') - Number(b.type === 'push') || a.id.localeCompare(b.id));
     // Pushes may sit before a long commit tail while still applying to a live
     // docked ship, so transition correctness requires the complete ordered tail.
-    const sorted = sortedEvents;
+    const sorted = reconcileUnpushedScans(state, sortedEvents);
     const pushHistory = landedPushHistory(sorted);
     const relevantProjects = new Set(sorted.map(event => String(event.project || 'unknown')));
     for (const ship of state.ships.values()) {
@@ -2841,7 +2898,8 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         if (event.type === 'commit') {
             // VB-3 — a commit still waiting on its result has not run.
             if (commitEventFailed(event) || !commitEventLanded(event)) continue;
-            const containment = pushHistory.landed.has(event.project) || state.containmentRepos.has(event.project);
+            const containment = pushHistory.landed.has(event.project) || state.containmentRepos.has(event.project)
+                || (hasScanSeq(event) && event.scannedAt > 0);
             const publication = firstPublicationForCommit(event, pushHistory, containment);
             if (publicationIsOld(publication, now)) continue;
             // A fresh publication still waiting on its cargo (a slow push
@@ -2978,7 +3036,11 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 : 0;
             if (eventAge > RECENT_PUSH_REPLAY_MS) continue;
             const inboundId = `inbound:${event.id}`;
-            if (state.ships.has(inboundId)) continue;
+            const existing = state.ships.get(inboundId);
+            if (existing) {
+                existing.inboundCargoCount = parseIncomingCommits(event) || existing.inboundCargoCount;
+                continue;
+            }
             const branch = eventBranch(event);
             const laneIndex = stableHash(`${event.project}:${branch}:${event.id}:inbound`) % HARBOR_LANE_BAND_COUNT;
             const cargoCount = parseIncomingCommits(event);

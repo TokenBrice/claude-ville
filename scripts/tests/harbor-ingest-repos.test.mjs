@@ -258,6 +258,18 @@ test('an observed successful push gets verified landedShas', (t) => {
   assert.ok(observedPush);
   assert.deepEqual(observedPush.landedShas, [sha]);
   assert.equal(observedPush.refs[0].status, 'ok');
+  git(repos.main, 'update-ref', 'refs/remotes/origin/main', 'HEAD^');
+  for (const records of [[observedPush], observed]) {
+    const [rewound] = enrich(g, [session(repos.main, records)]);
+    const push = rewound.gitEvents.find(event => event.id === observedPush.id);
+    assert.deepEqual(push.landedShas, []);
+    assert.ok(push.scanSeq > observedPush.scanSeq);
+  }
+  const [reparsed] = g.parseGitEventsFromCommand('git push origin main', {
+    provider: 'claude', sessionId: 's', sourceId: 'p1', ts: observedPush.ts, project: repos.main,
+    success: true, exitCode: 0, output: result.output,
+  });
+  assert.deepEqual(reparsed.landedShas, []);
 });
 
 test('push transitions are durable across a restart via remote reflogs', (t) => {
@@ -319,4 +331,58 @@ test('worker path normalizes trailing slashes and dot segments without a refresh
     provider: 'codex', sessionId: 'x', sourceId: 'y', ts: 1, project: repos.other,
   });
   assert.equal(push.branch, 'main', 'the branch never defers to a cold worker cache');
+});
+
+test('a remote rewind invalidates cached containment, transitions and reflog replay', t => {
+  const { main } = buildRepos(t);
+  const g = freshGit();
+  const sha = commitFile(main, 'rewind.txt', 'rewind');
+  const events = g.parseGitEventsFromCommand('git commit -m rewind', {
+    project: main, sourceId: 'rewind', success: true, ts: Date.now(), output: '[main ' + sha.slice(0, 8) + '] rewind',
+  });
+  const read = worker => enrich(worker, [session(main, events)])[0].gitEvents;
+  read(g);
+  git(main, 'push', '-q');
+  assert.ok(read(g).some(event => event.landedShas?.includes(sha)));
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD^');
+  for (const worker of [g, freshGit()]) {
+    const result = read(worker);
+    assert.ok(result.some(event => event.type === 'commit' && event.sha === sha));
+    assert.ok(!result.some(event => event.landedShas?.includes(sha)));
+  }
+});
+
+test('a detached checkout loses its deleted branch label', t => {
+  const { main } = buildRepos(t);
+  const g = freshGit();
+  git(main, 'switch', '-q', '-c', 'temporary');
+  const sha = commitFile(main, 'detached.txt', 'detached');
+  const read = () => enrich(g, [session(main)])[0].gitEvents.find(event => event.sha === sha);
+  assert.equal(read().branch, 'temporary');
+  git(main, 'switch', '-q', '--detach');
+  git(main, 'branch', '-D', 'temporary');
+  assert.equal(read().branch, null);
+  assert.equal(read().detached, true);
+});
+
+test('a paused worktree rebase keeps only the original fleet until completion', t => {
+  const { main, worktree } = buildRepos(t);
+  const originals = [
+    commitFile(worktree, 'clean.txt', 'first'),
+    commitFile(worktree, 'conflict.txt', 'second'),
+  ];
+  commitFile(main, 'conflict.txt', 'upstream');
+  git(main, 'push', '-q');
+  const stopped = gitOutput(worktree, 'rebase', 'main');
+  assert.notEqual(stopped.exitCode, 0);
+  assert.match(stopped.output, /CONFLICT/);
+  const g = freshGit();
+  const read = () => byType(enrich(g, [session(worktree)])[0].gitEvents, 'commit');
+  assert.deepEqual(read().map(event => event.sha), originals);
+  fs.writeFileSync(path.join(worktree, 'conflict.txt'), 'resolved\n');
+  git(worktree, 'add', 'conflict.txt');
+  git(worktree, '-c', 'core.editor=true', 'rebase', '--continue');
+  const after = read();
+  assert.equal(after.length, 2);
+  assert.ok(after.every(event => event.branch === 'feature' && !originals.includes(event.sha)));
 });

@@ -32,11 +32,13 @@ function sessionProject(session) {
 }
 
 function isWithinDepartedGrace(session, now) {
-  const ended = session?.turnState === TurnState.AWAITING_INPUT
+  const ended = finiteTimestamp(session?.sessionEndedAt) !== null
+    || session?.turnState === TurnState.AWAITING_INPUT
     || session?.status === 'completed'
     || finiteTimestamp(session?.departedAt) !== null;
   if (!ended) return true;
-  const endedAt = finiteTimestamp(session?.departedAt)
+  const endedAt = finiteTimestamp(session?.sessionEndedAt)
+    || finiteTimestamp(session?.departedAt)
     || finiteTimestamp(session?.lastActivity)
     || finiteTimestamp(session?.lastSessionActivity);
   return endedAt !== null && now - endedAt <= DEPARTED_GRACE_MS;
@@ -87,6 +89,17 @@ function withoutHandoffs(operations, byId) {
   return new Map([...operations].filter(([id]) => !descendsFrom(byId, id, writers[0])));
 }
 
+// Keep the shared key for grouping. When participants name the same file
+// differently, each observation retains its own working-set spelling.
+function collisionObservation(agentId, operation, path, project) {
+  const observation = { agentId, op: operation.op, at: operation.at };
+  if (operation.path !== path || (!operation.worktree && operation.project !== project)) {
+    observation.path = operation.path;
+    observation.project = operation.project;
+  }
+  return observation;
+}
+
 // One repository file written in two of its worktrees. The two copies meet at
 // merge, so the edge never claims the writers are at work on the same file now.
 function worktreeCollisions(repositories) {
@@ -96,14 +109,24 @@ function worktreeCollisions(repositories) {
       .filter(([, writers]) => new Set([...writers.values()].map(writer => writer.worktree)).size > 1)
       .slice(0, MAX_COLLISIONS_PER_PROJECT)
       .map(([path, writers]) => {
-        const agents = [...writers.keys()].sort().slice(0, MAX_AGENTS_PER_COLLISION);
+        // Take one writer per checkout before filling the remaining slots.
+        const ids = [...writers.keys()].sort();
+        const represented = new Set();
+        const representatives = [];
+        const others = [];
+        for (const id of ids) {
+          const { worktree } = writers.get(id);
+          (represented.has(worktree) ? others : representatives).push(id);
+          represented.add(worktree);
+        }
+        const agents = [...representatives, ...others].slice(0, MAX_AGENTS_PER_COLLISION).sort();
         return {
           path,
           project,
           agents,
           kind: 'write-write-worktree',
           overlapKind: 'recent',
-          observations: agents.map(id => ({ agentId: id, op: 'write', at: writers.get(id).at })),
+          observations: agents.map(id => collisionObservation(id, writers.get(id), path, project)),
         };
       }));
   }
@@ -129,21 +152,25 @@ function detectCollisions(sessions, now = Date.now()) {
     if (!id || !project || !isWithinDepartedGrace(session, now)) continue;
     const workingSet = normalizedWorkingSet(session);
     if (!workingSet.size) continue;
-    if (!projects.has(project)) projects.set(project, new Map());
-    const paths = projects.get(project);
-    for (const [path, observation] of workingSet) {
-      if (!paths.has(path)) paths.set(path, new Map());
-      paths.get(path).set(id, observation);
-    }
     const worktree = session.worktree?.path;
-    if (!session.repoRoot || !worktree) continue;
-    if (!repositories.has(session.repoRoot)) repositories.set(session.repoRoot, new Map());
-    const files = repositories.get(session.repoRoot);
-    for (const [path, { op, at }] of workingSet) {
-      const file = op === 'write' ? pathInWorktree(path, project, worktree) : null;
-      if (!file) continue;
+    for (const [path, observation] of workingSet) {
+      const file = worktree && pathInWorktree(path, project, worktree);
+      const root = file ? worktree : project;
+      const key = file || path;
+      if (!projects.has(root)) projects.set(root, new Map());
+      const paths = projects.get(root);
+      if (!paths.has(key)) paths.set(key, new Map());
+      const operations = paths.get(key);
+      const previous = operations.get(id);
+      const { op, at } = observation;
+      if (previous && (previous.op === op ? previous.at >= at : previous.op === 'write')) continue;
+      const operation = { ...observation, project, path };
+      operations.set(id, operation);
+      if (op !== 'write' || !file || !session.repoRoot) continue;
+      if (!repositories.has(session.repoRoot)) repositories.set(session.repoRoot, new Map());
+      const files = repositories.get(session.repoRoot);
       if (!files.has(file)) files.set(file, new Map());
-      files.get(file).set(id, { at, worktree });
+      files.get(file).set(id, { ...operation, worktree });
     }
   }
 
@@ -155,26 +182,36 @@ function detectCollisions(sessions, now = Date.now()) {
       if (paths.get(path).size < 2) continue;
       const operations = withoutHandoffs(paths.get(path), byId);
       if (operations.size < 2) continue;
-      const agents = [...operations.keys()].sort().slice(0, MAX_AGENTS_PER_COLLISION);
-      const observations = agents.map(id => ({
-        agentId: id,
-        op: operations.get(id).op,
-        at: operations.get(id).at,
-      }));
-      const writeCount = observations.filter(entry => entry.op === 'write').length;
-      // Read/read is intentionally silent. A single writer plus readers is a
-      // muted advisory; two or more writers is the loud collision.
-      if (writeCount === 0) continue;
-      const times = observations.map(entry => entry.at);
-      const dated = times.every(at => at !== null);
+      const writers = [...operations.keys()].filter(id => operations.get(id).op === 'write');
+      if (!writers.length) continue;
+      // Classify before bounding the wire record. Keep the writers visible
+      // even when many readers sort ahead of them.
+      const readers = [...operations.keys()].filter(id => operations.get(id).op === 'read');
+      const agents = [...writers.sort(), ...readers.sort()].slice(0, MAX_AGENTS_PER_COLLISION).sort();
+      const participants = writers.length >= 2 ? writers : [...operations.keys()];
+      let earliest = Infinity;
+      let latest = -Infinity;
+      for (const id of participants) {
+        const { at } = operations.get(id);
+        if (at === null) {
+          earliest = -Infinity;
+          latest = Infinity;
+          break;
+        }
+        earliest = Math.min(earliest, at);
+        latest = Math.max(latest, at);
+      }
+      const first = operations.get(agents[0]);
+      const shared = agents.every(id => operations.get(id).project === first.project && operations.get(id).path === first.path);
+      const displayPath = shared ? first.path : path;
+      const displayProject = shared ? first.project : project;
+      const observations = agents.map(id => collisionObservation(id, operations.get(id), displayPath, displayProject));
       collisions.push({
-        path,
-        project,
+        path: displayPath,
+        project: displayProject,
         agents,
-        kind: writeCount >= 2 ? 'write-write' : 'read-write',
-        // Overlap is always real; simultaneity is only claimed when every
-        // participant carries a time and those times sit inside one minute.
-        overlapKind: dated && Math.max(...times) - Math.min(...times) <= CONCURRENT_WINDOW_MS
+        kind: writers.length >= 2 ? 'write-write' : 'read-write',
+        overlapKind: latest - earliest <= CONCURRENT_WINDOW_MS
           ? 'concurrent'
           : 'recent',
         observations,
