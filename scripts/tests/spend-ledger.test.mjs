@@ -971,6 +971,8 @@ test('unpriced spend rows and rates render an absent amount, while known zero re
         assert.match(section.textContent, /—/);
         assert.doesNotMatch(section.textContent, /\$0\.00/);
     }
-    assert.equal(formatCost(ledger.burnRate(T + 180_000).costPerHour), '—');
+    assert.equal(formatCost(projects[0].burnRate.costPerHour), '—');
+    const rate = ledger.burnRate(T + 180_000);
+    assert.deepEqual([rate.costPerHour, rate.costState], [0, 'unavailable']);
     assert.equal(formatCost(0), '$0.00');
 });

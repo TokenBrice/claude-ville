@@ -100,8 +100,7 @@ function withCostState(target, state) {
     // Keep arithmetic and persisted totals numeric, but expose an absent
     // price to views which receive just the amount.
     if (state === 'unavailable') {
-        if ('costPerHour' in target) target.costPerHour = null;
-        else target.cost = null;
+        if ('cost' in target) target.cost = null;
         if ('crewCost' in target) target.crewCost = null;
     }
     Object.defineProperty(target, 'costState', { value: state, enumerable: false, configurable: true, writable: true });
@@ -693,11 +692,15 @@ export class SpendLedger {
         const keys = new Set([...totals.keys(), ...active.keys()]);
         return [...keys].map((key) => {
             const total = totals.get(key) || emptyTotal();
+            const burnRate = this._rateFor(dimension, key, now);
+            // Spend Map rows format only the amount. The aggregate rate keeps
+            // its numeric accumulator and costState for the Mine's coverage KPI.
+            if (burnRate?.costState === 'unavailable') burnRate.costPerHour = null;
             return withCostState({
                 key,
                 ...total,
                 activeSessions: active.get(key) || 0,
-                burnRate: this._rateFor(dimension, key, now),
+                burnRate,
             }, spendCostState(total));
         }).sort((a, b) => {
             const aRate = a.burnRate?.costPerHour || 0;
