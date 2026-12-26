@@ -50,6 +50,13 @@
     overflow: hidden;
 }
 
+/* Leave room for the simulated village link above the rail on short strips. */
+@media (max-height: 360px) {
+    :root[data-cv-profile="strip"] .world-empty__crest {
+        display: none;
+    }
+}
+
 /* Keep toasts clear of the 18 px bottom rail when shown. */
 :root[data-cv-profile="strip"] .toast-container {
     right: 8px;

@@ -463,6 +463,7 @@ export class TopBar {
         // this bar's views of its `audio:sound-state`. A click inside them is
         // theirs, never an unlock gesture as well.
         this._audioOptions = {
+            simulation,
             onVisualBeatChange,
             world: this._audioWorld(),
             ownsGesture: (target) => Boolean(target && (
@@ -1759,7 +1760,7 @@ export class TopBar {
             const activeNoSpend = row.activeSessions > 0 && row.tokens === 0 && row.cost === 0 && !unpriced(row);
             const unknownRate = [...(this.world?.agents?.values?.() || [])].some((agent) => {
                 const key = projects
-                    ? String(agent.projectPath || '').trim() || 'unattributed'
+                    ? String(agent.repoRoot || agent.projectPath || '').trim() || 'unattributed'
                     : String(agent.provider || '').trim().toLowerCase() || 'unknown';
                 return key === row.key && agent.cost?.unknownModel === true;
             });
@@ -2141,6 +2142,15 @@ export class TopBar {
             if (event.newState === 'open') this._closeAllPopovers({ except: 'worldGrammar' });
         };
         this._worldGrammarEl?.addEventListener('toggle', this._onWorldGrammarToggle);
+    }
+
+    dismissOpenPanel() {
+        const panel = [this._soundEls?.panel, this._spendPanelEl, this._connectionPanelEl]
+            .find(node => node?.getAttribute('data-popover-open') === 'true');
+        if (!panel) return false;
+        // A hover-opened panel must leave focus where it was.
+        this._closeAllPopovers({ restoreFocus: panel.contains(document.activeElement) });
+        return true;
     }
 
     // Sound, Spend and Connection are mutually exclusive, and none of them

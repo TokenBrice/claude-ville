@@ -1564,6 +1564,8 @@ export class Sidebar {
         const signature = [
             agent.name,
             agent.status,
+            bucketForAgent(agent),
+            mcpJobLabel(agent),
             agent.waitReason,
             agent.pendingTool,
             agent.currentTool,

@@ -156,6 +156,12 @@ test('mobile: settings & diagnostics stack to one column, buttons drop below lab
     assert.match(MOBILE_CSS, /@media \(max-width: 419px\) \{[\s\S]*?\.world-dock \.topbar__well > \.topbar__sound-btn \{\s*min-width: 44px;/);
 });
 
+test('the 240px strip frees the framed crest space for the simulated village link', () => {
+    assert.match(INDEX_HTML, /class="world-empty__crest [^"]*"[^>]*>\s*<img src="assets\/ui\/empty-village\.png"/);
+    const rule = STRIP_CSS.match(/@media \(max-height: (\d+)px\) \{\s*:root\[data-cv-profile="strip"\] \.world-empty__crest \{\s*display: none;/);
+    assert.ok(Number(rule?.[1]) >= 240);
+});
+
 test('strip: attention and summons toasts fold away visually, focus ring is 2px, the arrow is sized', () => {
     assert.match(STRIP_CSS, /:root\[data-cv-profile="strip"\] \.toast\[data-cue-kind="attention"\]:not\(\.toast--invite\),\s*:root\[data-cv-profile="strip"\] \.toast\[data-cue-kind="summons"\] \{[^}]*clip: rect\(0 0 0 0\);[^}]*\}/);
     assert.match(STRIP_CSS, /#stripRail :is\(button, a\):focus-visible \{\s*outline: 2px solid var\(--cv-focus\);\s*outline-offset: -2px;/);

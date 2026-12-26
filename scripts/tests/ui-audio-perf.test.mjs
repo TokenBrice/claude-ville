@@ -19,6 +19,31 @@ function village(size) {
     return world;
 }
 
+test('a cached sidebar row updates its status and MCP label without a status change', t => {
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        document: {
+            createElement: tag => new MiniElement(tag),
+            createTextNode: nodeValue => Object.assign(new MiniElement(), { nodeType: 3, nodeValue }),
+        },
+    });
+    const sidebar = Object.assign(Object.create(Sidebar.prototype), {
+        _agentRows: new Map(), _startRowClock() {}, _syncBust() {}, selection: { isSelected: () => false },
+    });
+    const agent = { id: 'lead', name: 'Ada', status: 'completed', turnState: 'awaiting_input' };
+    const render = () => sidebar._getAgentRow(agent, {})._sidebarRefs;
+    const refs = render();
+    assert.equal(refs.state.textContent, 'your move');
+    agent.settledAt = Date.now();
+    assert.equal(render(), refs);
+    assert.equal(refs.state.textContent, 'idle');
+    assert.doesNotMatch(refs.select.getAttribute('aria-label'), /your move/);
+    agent.subagentKind = 'mcp';
+    assert.match(render().modelText.nodeValue, /MCP job/);
+    agent.subagentKind = null;
+    assert.doesNotMatch(render().select.getAttribute('aria-label'), /MCP job/);
+});
+
 for (const size of [103, 150]) {
     test(`collapsed sidebar counts ${size} agents without enumerating them, then expands synchronously`, t => {
         t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });

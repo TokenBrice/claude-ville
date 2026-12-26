@@ -298,7 +298,8 @@ test('the Chronicle panel exports the cropped postcard and villagers in a dated 
     fakeWindow.location = new URL('http://localhost/');
     installFolioGlobals(t, { window: fakeWindow });
     const { App } = await import('../../claudeville/src/presentation/App.js');
-    t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 19, 12).getTime() });
+    const noon = new Date(2026, 10, 19, 12).getTime();
+    t.mock.method(Date, 'now', () => noon);
     const postcard = recordingCanvas(320, 204);
     const villagers = ['Atlas', 'Bram'].map(name => ({
         agent: { id: name.toLowerCase(), name },
@@ -371,7 +372,7 @@ test('Retold passes the presentation solar clock to the recorded-day loader', ()
     assert.match(app, /loadChronicleScenario\(params\.get\('retold'\), solarDayFor\)/);
 });
 
-test('Retold Space belongs to the active World, never a scrubber control or modal', async t => {
+test('Retold Space toggles on the active World and playhead, leaving buttons and modals alone', async t => {
     const body = new MiniElement('body');
     const frame = new MiniElement();
     body.append(frame);
@@ -394,20 +395,24 @@ test('Retold Space belongs to the active World, never a scrubber control or moda
     t.after(() => scrubber.destroy());
     const play = t.mock.method(scrubber, 'togglePlay');
     const space = (target = doc.activeElement) => scrubber._handleKeyDown({ code: 'Space', key: ' ', target });
-    for (const control of [scrubber._handleEl, scrubber._playButton, new MiniElement('input')]) {
+    for (const control of [scrubber._playButton, new MiniElement('input')]) {
         doc.activeElement = control;
         space();
         doc.activeElement = body;
         space(control);
     }
+    doc.activeElement = scrubber._handleEl;
     modalOpen = true;
     space();
     assert.equal(play.mock.callCount(), 0);
     modalOpen = false;
     space();
+    assert.equal(play.mock.callCount(), 1, 'Space on the playhead toggles once');
+    doc.activeElement = body;
+    space();
     doc.activeElement = renderer.canvas;
     space();
-    assert.equal(play.mock.callCount(), 2);
+    assert.equal(play.mock.callCount(), 3);
 });
 
 test('Dashboard Locate in World requests one frame of the chosen agent after resuming the World', async t => {

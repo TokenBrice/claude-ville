@@ -1845,11 +1845,15 @@ export class App {
         if (this._onGlobalKeydown) return;
         this._onGlobalKeydown = (event) => {
             if (event.defaultPrevented) return;
-            if (event.key === 'Escape' && (this.modal?.isOpen() || shortcutBlocked(event))) return;
-            if (event.key === 'Escape' && this.sidebar?.clearFilter()) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                return;
+            if (event.key === 'Escape') {
+                if (this.modal?.isOpen()) return;
+                const dismissed = this.topBar?.dismissOpenPanel();
+                if (!dismissed && shortcutBlocked(event)) return;
+                if (dismissed || this.sidebar?.clearFilter()) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    return;
+                }
             }
             if (isKeyboardEditTarget(event.target)) return;
             const searchShortcut = (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey)
@@ -2123,7 +2127,8 @@ export class App {
         if (this.renderer !== renderer || this._destroyed) return;
         const replay = this.agentSimulator;
         const clock = replay.replayClock;
-        const worldFocus = node => node === document.body || node === renderer.canvas;
+        const worldFocus = node => node === document.body || node === renderer.canvas
+            || node === renderer.retoldScrubber?._handleEl;
         renderer.retoldScrubber = new RetoldScrubber({
             container: frame, dateKey: day.dateKey, lower: day.lower, upper: day.upper,
             chapters: day.chapters, pins: day.pins, theatreMode: renderer.theatreMode,
