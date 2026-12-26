@@ -282,6 +282,15 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
     res.end(body);
   }
 
+  function staticFileStat(filePath) {
+    try {
+      return fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+    } catch (err) {
+      if (['ERR_INVALID_ARG_VALUE', 'ENAMETOOLONG', 'ELOOP'].includes(err.code)) return null;
+      throw err;
+    }
+  }
+
   function serveContainedFile(req, res, parsedUrl, { root, realRoot, label = 'Static', allow = null }) {
     if (process.env.DEBUG_STATIC) {
       console.log(`[${label}] request`, req.url);
@@ -314,15 +323,14 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
         return sendError(res, 404, 'Not Found');
       }
 
-      const statOptions = { bigint: true, throwIfNoEntry: false };
-      let stat = fs.statSync(filePath, statOptions);
+      let stat = staticFileStat(filePath);
       if (!stat) return sendError(res, 404, 'Not Found');
       if (stat.isDirectory()) {
         filePath = path.resolve(filePath, 'index.html');
         if (!isContainedPath(root, filePath)) {
           return sendError(res, 403, 'Forbidden');
         }
-        stat = fs.statSync(filePath, statOptions);
+        stat = staticFileStat(filePath);
         if (!stat) return sendError(res, 404, 'Not Found');
       }
 

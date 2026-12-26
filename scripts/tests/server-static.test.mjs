@@ -208,6 +208,15 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
       assert.equal(reads('warm.js'), 1);
       assert.equal(reads('large-a.png'), 2);
     });
+    await t.test('invalid paths and symlink loops return 404 for files and directory indexes', async () => {
+      assert.equal((await request(port, '/bad%00.js')).status, 404);
+      assert.equal((await request(port, '/' + 'x'.repeat(512) + '.js')).status, 404);
+      const directory = path.join(root, 'loop');
+      fs.mkdirSync(directory);
+      fs.symlinkSync('index.html', path.join(directory, 'index.html'));
+      assert.equal((await request(port, '/loop/index.html')).status, 404);
+      assert.equal((await request(port, '/loop/')).status, 404);
+    });
     await t.test('versioned sprites remain immutable through a symlinked static root', async tt => {
       const { createHttpStatic } = require('../../claudeville/server/httpStatic');
       const physical = path.join(root, 'physical');

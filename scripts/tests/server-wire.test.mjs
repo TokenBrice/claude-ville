@@ -741,6 +741,26 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(early._cvDeltaVersion, 2);
       assert.equal(early.messages[0].type, 'init');
       early.emit('close');
+
+      // Both the upgrade head and subsequent data can precede registration.
+      now += 6_000;
+      const joining = new Socket();
+      const peerCount = peer.messages.length;
+      const resync = Buffer.from('{"type":"resync"}');
+      const requestFrame = Buffer.concat([Buffer.from([0x81, 0x80 | resync.length, 0, 0, 0, 0]), resync]);
+      joining.write = (frame, callback) => {
+        if (callback) complete = callback;
+        else return Socket.prototype.write.call(joining, frame);
+      };
+      wire.handleWebSocketUpgrade(request, joining, Buffer.from(requestFrame));
+      joining.emit('data', requestFrame);
+      assert.deepEqual(joining.messages, []);
+      complete();
+      assert.deepEqual(joining.messages.map(message => message.type), ['init']);
+      assert.equal(joining.messages[0].seq, early.messages[0].seq);
+      assert.equal(peer.messages.length, peerCount);
+      joining.emit('close');
+
       const socket = new Socket();
       let finishUpgrade;
       socket.write = (headers, callback) => { finishUpgrade = callback; };

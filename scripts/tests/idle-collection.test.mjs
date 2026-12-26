@@ -15,10 +15,15 @@ function fixture(t) {
   const state = { now: START, live: [], scans: 0, clients: 0, broadcasts: [], deltas: [], sent: [], collected: [], samples: 0 };
   t.mock.method(Date, 'now', () => state.now);
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  t.mock.method(adapters, 'getAllWatchPaths', () => []);
+  t.mock.method(adapters, 'getAllWatchPaths', ({ sessions }) => state.paths?.(sessions) ?? []);
   t.mock.method(adapters, 'getCachedSessionsWithOverlays', () => state.cacheCleared ? null : state.live);
-  t.mock.method(adapters, 'getAllSessions', () => { state.scans++; return state.live; });
-  t.mock.method(adapters, 'invalidateSessionCaches', () => {});
+  t.mock.method(adapters, 'getAllSessions', () => {
+    state.scans++;
+    const live = state.live;
+    state.onScan?.();
+    return live;
+  });
+  const invalidate = t.mock.method(adapters, 'invalidateSessionCaches', () => {});
   t.mock.method(adapters, 'orchestratedThreadState', () => null);
   t.mock.method(require('../../claudeville/services/usageQuota'), 'fetchUsage', () => null);
   delete require.cache[require.resolve('../../claudeville/server/watchManager')];
@@ -46,7 +51,19 @@ function fixture(t) {
       t.mock.timers.tick(2_000);
     }
   };
-  return { state, watch, wait };
+  return { state, watch, wait, invalidate };
+}
+
+function watchFixture(t) {
+  const fixtureState = fixture(t);
+  const root = makeTempDir('watch-events-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const listeners = new Map();
+  t.mock.method(fs, 'watch', (file, listener) => {
+    listeners.set(file, listener);
+    return { close() { listeners.delete(file); } };
+  });
+  return { ...fixtureState, root, listeners };
 }
 
 const finishedLead = () => ({
@@ -111,6 +128,94 @@ test('cold connect collects once and a genuinely empty reopen retires the old ro
   assert.deepEqual(state.sent.at(-1).sessions, []);
   assert.equal(state.sent.at(-1).scanning, false);
   assert.equal(state.scans, 2);
+});
+
+test('the first socket invalidates even a recent REST snapshot without dynamic coverage', t => {
+  const { state, watch, invalidate } = fixture(t);
+  state.live = [{ sessionId: 'one', lastMessage: 'REST' }];
+  assert.equal(watch.collectSessionsForClients().sessions[0].lastMessage, 'REST');
+  state.now++;
+  state.live = [{ sessionId: 'one', lastMessage: 'unwatched append' }];
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  assert.equal(state.sent[0].sessions[0].lastMessage, 'unwatched append');
+  assert.equal(invalidate.mock.callCount(), 1);
+  assert.equal(state.scans, 2);
+});
+
+test('a write during the cold scan triggers a broadcast after dynamic watchers install', t => {
+  const { state, watch, invalidate, root, listeners } = watchFixture(t);
+  const file = path.join(root, 'active.jsonl');
+  const quiet = path.join(root, 'quiet.jsonl');
+  fs.writeFileSync(file, 'before');
+  fs.writeFileSync(quiet, 'unchanged');
+  fs.utimesSync(quiet, new Date(START - 1000), new Date(START - 1000));
+  state.paths = () => [file, quiet].map(path => ({ type: 'file', path, provider: 'codex', scope: 'active', probe: true }));
+  state.live = [{ sessionId: 'one', lastMessage: 'before' }];
+  state.onScan = () => {
+    state.onScan = null;
+    assert.equal(listeners.has(file), false);
+    fs.appendFileSync(file, 'after');
+    fs.utimesSync(file, new Date(START), new Date(START));
+    state.now += 20;
+    state.live = [{ sessionId: 'one', lastMessage: 'after' }];
+  };
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  assert.equal(listeners.has(file), true);
+  assert.equal(state.sent[0].sessions[0].lastMessage, 'before');
+  assert.deepEqual(invalidate.mock.calls.map(call => call.arguments[0].dirty.path), [file]);
+  state.now += 300;
+  t.mock.timers.tick(300);
+  assert.equal(state.broadcasts[0].sessions[0].lastMessage, 'after');
+  assert.equal(state.scans, 2);
+});
+
+test('a directory change picks up a resumed transcript without rebuilding on ordinary appends', t => {
+  const { state, watch, root, listeners } = watchFixture(t);
+  const file = path.join(root, 'resumed.jsonl');
+  fs.writeFileSync(file, '');
+  state.paths = sessions => [
+    { type: 'directory', path: root, provider: 'codex' },
+    ...sessions.map(row => ({ type: 'file', path: file, provider: 'codex', scope: 'active', sessionId: row.sessionId })),
+  ];
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  assert.equal(listeners.has(file), false);
+  for (const lastMessage of ['resumed', 'append']) {
+    state.live = [{ sessionId: 'one', lastMessage }];
+    listeners.get(root)('change', 'resumed.jsonl');
+    state.now += 300;
+    t.mock.timers.tick(300);
+    assert.equal(state.broadcasts.at(-1).sessions[0].lastMessage, lastMessage);
+    assert.equal(listeners.has(file), true);
+    assert.equal(state.samples, 2, 'one initial topology and one resumption');
+  }
+  state.live = [];
+  listeners.get(file)('change');
+  state.now += 300;
+  watch.collectSessionsForClients();
+  assert.equal(listeners.has(file), false, 'REST collection also retires a quiet transcript');
+});
+
+test('a shared WAL event invalidates only the providers using that file', t => {
+  const { watch, invalidate, root, listeners } = watchFixture(t);
+  const file = path.join(root, 'statev2.sqlite-wal');
+  fs.writeFileSync(file, '');
+  const providers = ['antigravity', 'claude', 'codex', 'grok', 'zai'];
+  watch.refreshWatchPaths([{ type: 'file', path: file, providers, kind: 'metadata' }]);
+  listeners.get(file)('change');
+  listeners.get(file)('change');
+  const marks = invalidate.mock.calls.map(call => call.arguments[0]);
+  assert.deepEqual(marks.map(mark => mark.provider), providers);
+  for (const { dirty, provider } of marks) {
+    assert.equal(dirty.provider, provider);
+    assert.equal(dirty.kind, 'metadata');
+    assert.equal(dirty.path, file);
+  }
 });
 
 test('a REST collection between nearby appends leaves the second mark eligible', t => {
@@ -190,6 +295,36 @@ test('a cleared adapter cache still delivers live hooks during global scan backo
   assert.equal(state.broadcasts.at(-1).sessions[0].lastMessage, 'new transcript');
 });
 
+test('after global invalidation all backoff readers use the registry fold on the last disk rows', t => {
+  const { state, watch } = fixture(t);
+  const adapters = require('../../claudeville/adapters');
+  const previous = adapters.foldSessionOverlays;
+  t.after(() => {
+    if (previous) adapters.foldSessionOverlays = previous;
+    else delete adapters.foldSessionOverlays;
+  });
+  const observed = { sessionId: 'one', lastActivity: START, gitEvents: [] };
+  state.live = [observed, { sessionId: 'zai-hbt-old', hobotnica: { pushOnly: true } }];
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  state.now += 10;
+  state.cacheCleared = true;
+  const folds = [];
+  adapters.foldSessionOverlays = (rows, now, threshold) => {
+    folds.push({ rows, now, threshold });
+    return rows.map(row => ({ ...row, waitReason: 'approval' }));
+  };
+  watch.markProviderDataDirty({ kind: 'reconcile' });
+  watch.broadcastUpdate({ overlayOnly: true });
+  for (const rows of [state.broadcasts.at(-1).sessions, watch.collectSessionsForClients({ allowStale: true }).sessions,
+    watch.getLiveSessionsForPortrait()]) {
+    assert.deepEqual(rows, [{ ...observed, waitReason: 'approval' }]);
+  }
+  assert.deepEqual(folds, Array(3).fill({ rows: [observed], now: state.now, threshold: 120_000 }));
+  assert.equal(state.scans, 1);
+  assert.equal(watch.getSessionScanStatus().scanning, true);
+});
+
 test('retained sessions receive hooks and push while the provider scan is deferred', t => {
   const { state, watch } = fixture(t);
   const { hookOverlay } = require('../../claudeville/adapters/hooks');
@@ -227,6 +362,57 @@ test('retained sessions receive hooks and push while the provider scan is deferr
   }
   assert.equal(state.scans, 2);
   assert.equal(watch.getSessionScanStatus().scanning, true);
+});
+
+test('a stopped push or SessionEnd releases a resident approval even after the overlay disappears', t => {
+  const { state, watch } = fixture(t);
+  const { hookOverlay } = require('../../claudeville/adapters/hooks');
+  const { hobotnicaPush } = require('../../claudeville/adapters/hobotnicaPush');
+  t.after(() => hobotnicaPush.clear());
+  state.clients = 1;
+  state.live = ['claude-ended', 'codex-ended', 'codex-accepted'].map(sessionId => ({
+    ...finishedLead(), provider: sessionId.split('-')[0], sessionId, turnState: 'tool_pending',
+    waitReason: 'approval', pendingTool: 'Bash', pendingSince: START, signalObservedAt: START,
+    freshness: { state: 'fresh', observedAt: START },
+  }));
+  watch.sendUpgradeSnapshot({}, true);
+  state.now += 130_000;
+  state.live = [];
+  watch.markProviderDataDirty({ kind: 'reconcile' });
+  assert.equal(watch.collectSessionsForClients().sessions.length, 3);
+
+  state.now += 10;
+  hookOverlay.ingest({ provider: 'codex', sessionId: 'ended', kind: 'SessionEnd' });
+  hookOverlay.ingest({ provider: 'codex', sessionId: 'accepted', kind: 'PostToolUse' });
+  hobotnicaPush.ingest({
+    protocol: 'hobotnica-telemetry.v1', type: 'snapshot', instanceId: 'ended', bootId: 'boot',
+    seq: 1, mode: 'dev', snapshotId: 'snap', chunkIndex: 0, totalChunks: 1, serverTimeMs: state.now,
+    agents: [{
+      key: 'agent', owningThreadId: 'thread', origin: 'root', providerDriver: 'claudeAgent',
+      nativeSessionId: 'claude-ended', phase: 'stopped', updatedAtMs: state.now,
+    }],
+  }, state.now);
+  watch.markProviderDataDirty({ kind: 'transcript' });
+  watch.markProviderDataDirty({ kind: 'overlay', urgent: true });
+  t.mock.timers.tick(0);
+  const resolved = state.broadcasts.at(-1).sessions;
+  assert.equal(resolved.filter(row => row.sessionEndedAt === state.now).length, 2);
+  assert.ok(resolved.every(row => !row.waitReason));
+  assert.equal(watch.getWatchPerf().sessionResidency.residents, 1);
+  assert.equal(state.scans, 2);
+
+  hobotnicaPush.clear();
+  state.now += 31_000;
+  const remaining = watch.collectSessionsForClients().sessions;
+  assert.deepEqual(remaining.map(row => row.sessionId), ['codex-accepted']);
+  assert.equal(remaining[0].turnState, 'working');
+  assert.equal(remaining[0].waitReason, null);
+  assert.equal(remaining[0].freshness.observedAt, START);
+  assert.equal(remaining[0].freshness.state, 'stale');
+  assert.equal(watch.getWatchPerf().sessionResidency.resumed, 0);
+  state.now = START + 300_001;
+  watch.markProviderDataDirty({ kind: 'reconcile' });
+  assert.deepEqual(watch.collectSessionsForClients().sessions, [], 'overlay did not renew the open-turn TTL');
 });
 
 test('ENOSPC retries scale with failed paths, retain backoff, and stop on retirement', t => {

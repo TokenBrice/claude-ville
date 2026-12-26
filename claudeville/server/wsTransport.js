@@ -254,6 +254,9 @@ function createWsTransport({
         // Only v2 clients share the keyed baseline; cached v1 tabs stay on full updates.
         socket._cvDeltaVersion = data.deltas === true && data.deltaVersion === 2 ? 2 : null;
       } else if (data.type === 'resync') {
+        // The upgrade init answers all requests received before registration.
+        // Advancing the shared sequence here would skip an unregistered peer.
+        if (!wsClients.has(socket)) return;
         // A delta client lost its patch baseline (missed frame or seq mismatch)
         // and needs a full snapshot to resume patching. SV-3: a resync burst
         // must not re-collect providers and re-frame every peer per request, so
