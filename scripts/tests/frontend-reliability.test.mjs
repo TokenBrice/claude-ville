@@ -1688,10 +1688,11 @@ test('Escape respects the modal and strip shortcuts never uncollapse search or m
     assert.deepEqual(framed, ['a', 'b', 'a']);
 });
 
-test('a retold rewind discards Harbor history and refreshes its consumers', async t => {
+test('a Retold rewind replaces Harbor traffic when in-place reset is unavailable', async t => {
     const app = await shell(t);
     const { HarborTraffic } = await import('../../claudeville/src/presentation/character-mode/HarborTraffic.js');
     const previous = new HarborTraffic();
+    previous.reset = undefined;
     previous.setMotionScale(0);
     previous.state.commitReplayFloors.set('future', 9000);
     const renderer = { harborTraffic: previous, chronicleMonuments: { harbor: previous }, theatreMode: true };

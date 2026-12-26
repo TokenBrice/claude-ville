@@ -2154,15 +2154,19 @@ export class App {
     _resetRetoldHarbor(renderer, HarborTraffic) {
         const previous = renderer.harborTraffic;
         if (!previous) return;
-        previous.dispose();
-        const harbor = new HarborTraffic({ sprites: renderer.sprites });
-        renderer.harborTraffic = harbor;
-        harbor.setMotionScale(previous.motionScale);
-        harbor.setTheatreMode(renderer.theatreMode);
-        harbor.setWaterMask(renderer.waterTiles, renderer.bridgeTiles);
-        harbor.setMetaStore(renderer.chronicleStore);
-        harbor.setActiveBannerProbe(() => renderer.chronicleMonuments?._activeBanners || null);
-        if (renderer.chronicleMonuments) renderer.chronicleMonuments.harbor = harbor;
+        if (typeof previous.reset === 'function') {
+            previous.reset();
+        } else {
+            previous.dispose();
+            const harbor = new HarborTraffic({ sprites: renderer.sprites });
+            renderer.harborTraffic = harbor;
+            harbor.setMotionScale(previous.motionScale);
+            harbor.setTheatreMode(renderer.theatreMode);
+            harbor.setWaterMask(renderer.waterTiles, renderer.bridgeTiles);
+            harbor.setMetaStore(renderer.chronicleStore);
+            harbor.setActiveBannerProbe(() => renderer.chronicleMonuments?._activeBanners || null);
+            if (renderer.chronicleMonuments) renderer.chronicleMonuments.harbor = harbor;
+        }
         renderer._harborPendingSignature = '';
         renderer._harborFailedPushState = null;
         renderer.villageDirector?.setHarborState?.(null);

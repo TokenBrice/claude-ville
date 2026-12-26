@@ -372,7 +372,7 @@ test('Retold passes the presentation solar clock to the recorded-day loader', ()
     assert.match(app, /loadChronicleScenario\(params\.get\('retold'\), solarDayFor\)/);
 });
 
-test('Retold Space toggles on the active World and playhead, leaving buttons and modals alone', async t => {
+async function mountRetold(t) {
     const body = new MiniElement('body');
     const frame = new MiniElement();
     body.append(frame);
@@ -385,14 +385,39 @@ test('Retold Space toggles on the active World and playhead, leaving buttons and
     installFolioGlobals(t, { document: doc, Node: MiniElement, window: Object.assign(new EventTarget(), { location }), location });
     const { App } = await import('../../claudeville/src/presentation/App.js');
     const renderer = { _worldModeActive: true, canvas: new MiniElement('canvas') };
-    let modalOpen = false;
     const app = Object.assign(Object.create(App.prototype), {
-        renderer, retoldDay: { dateKey: '2026-11-18' }, agentSimulator: { replayClock: {} },
-        modal: { isOpen: () => modalOpen }, _ensureStylesheet: async () => {},
+        renderer, retoldDay: { dateKey: '2026-11-18' }, agentSimulator: { replayClock: { elapsed: 50, duration: 100 } },
+        _ensureStylesheet: async () => {},
     });
     await app._mountWorldTools(renderer);
     const scrubber = renderer.retoldScrubber;
     t.after(() => scrubber.destroy());
+    return { app, renderer, scrubber, doc, body };
+}
+
+test('Retold resets Harbor in place exactly once before replaying a backward seek', async t => {
+    const { app, renderer, scrubber } = await mountRetold(t);
+    const calls = [];
+    const harbor = { reset: () => calls.push('reset') };
+    renderer.harborTraffic = harbor;
+    renderer._invalidateIdleFrame = () => {};
+    renderer._harborPendingSignature = 'future';
+    renderer._harborFailedPushState = { hasFailedPush: true };
+    Object.assign(app.agentSimulator, {
+        stop() { calls.push('stop'); },
+        start() { this.replayClock.elapsed = 0; calls.push('start'); },
+        advanceReplay(dt) { this.replayClock.elapsed += dt; calls.push(dt); },
+    });
+    scrubber.seekToProgress(0.25);
+    scrubber.seekToProgress(0.75);
+    assert.deepEqual(calls, ['stop', 'reset', 'start', 25, 50]);
+    assert.equal(renderer.harborTraffic, harbor);
+    assert.equal(renderer._harborPendingSignature, '');
+    assert.equal(renderer._harborFailedPushState, null);
+});
+
+test('Retold Space toggles on the active World and playhead, leaving buttons and modals alone', async t => {
+    const { app, renderer, scrubber, doc, body } = await mountRetold(t);
     const play = t.mock.method(scrubber, 'togglePlay');
     const space = (target = doc.activeElement) => scrubber._handleKeyDown({ code: 'Space', key: ' ', target });
     for (const control of [scrubber._playButton, new MiniElement('input')]) {
@@ -402,10 +427,10 @@ test('Retold Space toggles on the active World and playhead, leaving buttons and
         space(control);
     }
     doc.activeElement = scrubber._handleEl;
-    modalOpen = true;
+    app.modal = { isOpen: () => true };
     space();
     assert.equal(play.mock.callCount(), 0);
-    modalOpen = false;
+    app.modal = null;
     space();
     assert.equal(play.mock.callCount(), 1, 'Space on the playhead toggles once');
     doc.activeElement = body;
