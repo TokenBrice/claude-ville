@@ -16,8 +16,18 @@ export function isolateGitConfig(test) {
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = 'Fixture Author';
   process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = 'author@claudeville.local';
+  const prevGitEditor = process.env.GIT_EDITOR;
+  const prevSeqEditor = process.env.GIT_SEQUENCE_EDITOR;
+  delete process.env.GIT_EDITOR;
+  delete process.env.GIT_SEQUENCE_EDITOR;
   delete process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT;
-  test.after(() => fs.rmSync(configRoot, { recursive: true, force: true }));
+  test.after(() => {
+    if (prevGitEditor === undefined) delete process.env.GIT_EDITOR;
+    else process.env.GIT_EDITOR = prevGitEditor;
+    if (prevSeqEditor === undefined) delete process.env.GIT_SEQUENCE_EDITOR;
+    else process.env.GIT_SEQUENCE_EDITOR = prevSeqEditor;
+    fs.rmSync(configRoot, { recursive: true, force: true });
+  });
 }
 
 export function git(cwd, ...args) {

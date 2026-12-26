@@ -101,9 +101,7 @@ test('wave and chop envelopes use the same crest for height, noise and packet ga
         assertShaderUses(src, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, chop)');
     }
     assertNearestCrest(WATER_WGSL);
-    // Until the WebGL2 update lands, its body still uses the preceding crest.
-    assertShaderUses(SEA_SWELL_GLSL, 'swellHeight(along, floor(s)) * swellRun(p, along, floor(s))');
-    assertShaderUses(SEA_SWELL_GLSL, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c))');
+    assertNearestCrest(SEA_SWELL_GLSL);
 });
 
 test('SEA-3: the knot wind sets calm, breeze, fresh and storm, with hysteresis', () => {

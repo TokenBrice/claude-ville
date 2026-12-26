@@ -1595,7 +1595,7 @@ export const terrainSceneBuild = {
         if (!this.sprites) return [];
         const sprites = this._buildVillageWallSprites();
         sprites.push(...this._buildBridgeNearRailSprites());
-        const tidalRails = buildTidalRails(this.surfaceRegistry, () => this._wallLanternsLit === true);
+        const tidalRails = buildTidalRails(this.surfaceRegistry, sprite => sprite.lanternLit === true);
         (this._wallLanternSprites ||= []).push(...tidalRails);
         sprites.push(...tidalRails);
         sprites.push(...buildQuarryCoastSprites(this.surfaceRegistry, () => this.propWinter?.bucket ?? 0));
@@ -1971,9 +1971,9 @@ export const terrainSceneBuild = {
                 bounds: { left: -5, right: 8, top: -arm - 3, bottom: 2, splitY: 0 },
                 sortY: wallSortY + 0.5,
                 materialClass: 'metal',
-                drawFn: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: this._wallLanternsLit === true }),
+                drawFn: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true }),
                 channels: {
-                    emissive: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: this._wallLanternsLit === true, emissive: true }),
+                    emissive: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true, emissive: true }),
                 },
             });
             sprite.lanternFoot = { x: fx, y: fy, height: arm - 7 };
@@ -2000,7 +2000,7 @@ export const terrainSceneBuild = {
         const tile = worldToTile(fx, fy);
         let sprite = null;
         const flame = (ctx) => {
-            if (this._wallLanternsLit !== true) return;
+            if (sprite.lanternLit !== true) return;
             const glow = this.assets?.getCompanion?.(WALL_BRAZIER.litId, 'emissive') || null;
             // Repaint once more when the sidecar lands after a lit bake.
             sprite.flamePending = !glow;
@@ -2015,7 +2015,7 @@ export const terrainSceneBuild = {
             bounds: { left: -17, right: 17, top: standY - fy - 30, bottom: 2, splitY: 0 },
             sortY: wallSortY + 0.5,
             materialClass: 'metal',
-            drawFn: (ctx) => this.sprites?.drawSprite(ctx, this._wallLanternsLit === true ? WALL_BRAZIER.litId : WALL_BRAZIER.id, fx, standY),
+            drawFn: (ctx) => this.sprites?.drawSprite(ctx, sprite.lanternLit === true ? WALL_BRAZIER.litId : WALL_BRAZIER.id, fx, standY),
             channels: { emissive: flame },
         });
         sprite.lanternFoot = { x: fx, y: fy, height: fy - (standY - WALL_BRAZIER.flame) };
@@ -2127,10 +2127,10 @@ export const terrainSceneBuild = {
             // the village's lamps are lit (a fixture: never a work light).
             channels: {
                 occluder: (ctx, x, y) => this.sprites.drawCompanion(ctx, id, 'occluder', x, y),
-                emissive: (ctx, x, y) => { if (this._wallLanternsLit === true) this.sprites.drawCompanion(ctx, id, 'emissive', x, y); },
+                emissive: (ctx, x, y) => { if (tower.lanternLit === true) this.sprites.drawCompanion(ctx, id, 'emissive', x, y); },
             },
         });
-        tower.emitterGate = () => (this._wallLanternsLit === true ? 1 : 0);
+        tower.emitterGate = () => (tower.lanternLit === true ? 1 : 0);
         (this._lampGlassSprites ||= []).push(tower);
         return [tower];
     },
@@ -2240,9 +2240,9 @@ export const terrainSceneBuild = {
                 id: `village.gateLantern.${k}`,
                 bounds: { left: -5, right: 8, top: -arm - 3, bottom: 2, splitY: 0 },
                 materialClass: 'metal',
-                drawFn: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: this._wallLanternsLit === true }),
+                drawFn: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true }),
                 channels: {
-                    emissive: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: this._wallLanternsLit === true, emissive: true }),
+                    emissive: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true, emissive: true }),
                 },
             });
             sprite.lanternFoot = { x: fx, y: fy, height: arm - 7 };

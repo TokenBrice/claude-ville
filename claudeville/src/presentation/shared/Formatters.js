@@ -391,7 +391,7 @@ export function claudeQuotaFacts(usage, now = Date.now()) {
 // differ from the weekly reading. Only legacy payloads need that fallback.
 export function codexWindows(codex, now) {
     const minutes = finiteNumberOrNull(codex?.windowMinutes);
-    const legacy = codex && !('weekly' in codex || 'fiveHour' in codex);
+    const legacy = codex && codex.weekly === undefined && codex.fiveHour === undefined;
     const weekly = codex?.weekly ?? (legacy && (minutes === null || minutes >= 1440) ? codex : null);
     const fiveHour = codex?.fiveHour ?? (legacy && minutes > 0 && minutes < 1440 ? codex : null);
     return {

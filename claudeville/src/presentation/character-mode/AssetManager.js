@@ -820,7 +820,9 @@ export class AssetManager {
         else misses.push(miss);
     }
 
-    async _loadStripCompanions(entry, strip, { signal, generation, misses = this._optionalLoadMisses }) {
+    async _loadStripCompanions(entry, strip, {
+        signal, generation, misses = this._optionalLoadMisses, tolerateErrors = false,
+    }) {
         const { image, path, channels } = strip;
         let retryAt = 0;
         const companions = await Promise.allSettled(MATERIAL_CHANNELS.map(async channel => {
@@ -832,10 +834,14 @@ export class AssetManager {
             const key = entry.id + ':' + channel;
             if (this._stripFailures.get(key)?.retryAt === Infinity) return;
             let result;
-            try {
+            if (tolerateErrors) {
+                try {
+                    result = await this._loadOptionalImage(companionPath, { signal });
+                } catch (error) {
+                    result = { ok: false, reason: String(error) };
+                }
+            } else {
                 result = await this._loadOptionalImage(companionPath, { signal });
-            } catch (error) {
-                result = { ok: false, reason: String(error) };
             }
             const { img, ok, reason } = result;
             if (!this._canCommitLoad(signal, generation)) {
@@ -1803,7 +1809,9 @@ export class AssetManager {
         if (temp === this._warmStrip) this._warmStrip = null;
         try {
             if (temp.companionsPending) {
-                await this._loadStripCompanions(this.getEntry(id), temp, { signal, generation: this._loadGeneration });
+                await this._loadStripCompanions(this.getEntry(id), temp, {
+                    signal, generation: this._loadGeneration, tolerateErrors: true,
+                });
             }
             if (signal.aborted || this.actionStrips.get(id) !== strip) return;
             strip.retryAt = temp.retryAt;
@@ -1875,7 +1883,7 @@ export class AssetManager {
         }
         const controller = new AbortController();
         this._actionStripLoadControllers.set(id, controller);
-        const options = { signal: controller.signal, generation: this._loadGeneration };
+        const options = { signal: controller.signal, generation: this._loadGeneration, tolerateErrors: true };
         const operation = (strip
             ? this._loadStripCompanions(entry, strip, options)
             : this._loadActionStrip(entry, options))

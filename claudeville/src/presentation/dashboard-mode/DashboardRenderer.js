@@ -2831,15 +2831,7 @@ export class DashboardRenderer {
     // `Resets 4d 2h · 5h 82% left` (credits, credit delta, and age ride in the tooltip).
     _codexQuotaCard(usage = this._latestUsage) {
         const codex = usage?.codex;
-        const now = Date.now();
-        const activeLimit = window => {
-            const reset = parseResetTimestamp(window?.resetsAt);
-            return window?.limitReached === true && (!reset || reset > now);
-        };
-        const facts = codexQuotaFacts(codex && {
-            ...codex, limitReached: activeLimit(codex),
-            weekly: codex.weekly && { ...codex.weekly, limitReached: activeLimit(codex.weekly) },
-        }, now);
+        const facts = codexQuotaFacts(codex, Date.now());
         if (!facts) return null;
         const part = (className, text = '') => Object.assign(document.createElement('span'), { className, textContent: text });
         const card = part(`dashboard-quota dashboard-quota--codex${facts.limit ? ' dashboard-quota--limit' : ''}${facts.muted ? ' dashboard-quota--muted' : ''}`);

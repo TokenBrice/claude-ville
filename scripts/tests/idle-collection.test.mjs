@@ -389,7 +389,7 @@ test('a stopped push or SessionEnd releases a resident approval even after the o
     seq: 1, mode: 'dev', snapshotId: 'snap', chunkIndex: 0, totalChunks: 1, serverTimeMs: state.now,
     agents: [{
       key: 'agent', owningThreadId: 'thread', origin: 'root', providerDriver: 'claudeAgent',
-      nativeSessionId: 'claude-ended', phase: 'stopped', updatedAtMs: state.now,
+      nativeSessionId: 'claude-ended', phase: 'stopped', completedAtMs: state.now, updatedAtMs: state.now,
     }],
   }, state.now);
   watch.markProviderDataDirty({ kind: 'transcript' });

@@ -3,7 +3,7 @@
 // speaker stays responsible for bells, even under minute-long timer clamps.
 import { storageGet, storageSet } from '../SafeStorage.js';
 
-export const SPEAKER_KEY = 'claudeville.sound.speaker';
+const SPEAKER_KEY = 'claudeville.sound.speaker';
 const ACTIVE_MS = 6000;
 const AWAY_MS = 90000;
 

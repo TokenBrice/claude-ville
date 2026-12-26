@@ -815,7 +815,8 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     assert.doesNotMatch(warned.querySelector('.dashboard-quota__head').allText(), /left/);
     assert.equal(warned.querySelector('.dashboard-quota__facts').children[0].textContent, '14% left');
 
-    // The top-level flag can describe a different window from the weekly card.
+    // An exhausted 5h window must never bleed LIMIT / 0% left onto a healthy weekly card,
+    // and expired windows clear cleanly on tick without resurrecting stale limits.
     const shortLimit = { usedPercent: 100, windowMinutes: 300, limitReached: true, resetsAt: live5h };
     const split = { codex: {
         ...shortLimit, fiveHour: shortLimit,
@@ -823,18 +824,20 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     } };
     dash._renderQuotaRail(split);
     const codexText = () => dash.quotaRailEl.querySelector('.dashboard-quota').allText();
-    assert.match(codexText(), /LIMIT.*0% left/);
+    assert.match(codexText(), /80% left.*5h 0% left/);
+    assert.doesNotMatch(codexText(), /LIMIT/);
     const afterShort = t.mock.method(Date, 'now', () => live5h + 1);
     dash._renderQuotaRail(split);
     assert.match(codexText(), /80% left/);
     assert.doesNotMatch(codexText(), /LIMIT|5h 0% left/);
     dash._renderQuotaRail({ codex: {
         ...shortLimit, resetsAt: liveWeek,
-        weekly: { usedPercent: 100, limitReached: true, resetsAt: live5h },
+        weekly: { usedPercent: 100, limitReached: true, resetsAt: liveWeek },
     } });
-    assert.match(codexText(), /LIMIT.*0% left/, 'weekly expiry leaves an active top-level limit intact');
+    assert.match(codexText(), /LIMIT.*0% left/, 'an active weekly limit displays LIMIT and 0% left');
     dash._renderQuotaRail({ codex: {
-        ...shortLimit, usedPercent: 10, limitReached: false, resetsAt: liveWeek,
+        ...shortLimit,
+        fiveHour: { usedPercent: 10, windowMinutes: 300, limitReached: false, resetsAt: liveWeek },
         weekly: { usedPercent: 100, limitReached: true, resetsAt: live5h },
     } });
     assert.doesNotMatch(codexText(), /LIMIT|\b0% left/);

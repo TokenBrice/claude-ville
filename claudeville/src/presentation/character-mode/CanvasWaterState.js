@@ -51,7 +51,7 @@ import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
 import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
 import * as CanvasGrade from './CanvasGrade.js';
-import { cloudCourseOffset, cloudPlane, cloudSunlitTile, cloudTileSample } from './CloudShadowCourses.js';
+import { cloudPlane, cloudSunlitTile, cloudTileSample } from './CloudShadowCourses.js';
 import { drawCarvedTerrainLayer } from './EmitterCuts.js';
 import { footprintFieldFor } from './FootprintField.js';
 import { waterMaxSaturation } from './GradeEvaluator.js';
@@ -3594,10 +3594,11 @@ function isUniformOneMask(tile) {
 // The sunlit course: the field's clearest share while the sun band is up
 // and the cloud courses cast (the resident `u_seaSunlit` rule), offset by
 // the courses' own drift; null when off.
-function resolveSun(renderer, atmosphere, fx) {
+function resolveSun(renderer, atmosphere, fx, rect) {
     const grade = atmosphere?.lightGrade || {};
     const weather = atmosphere?.weather || {};
     const covered = cloudCoveredShare(clamp01(weather.cloudCover));
+    const motionTimeMs = (renderer.motionScale ?? 1) > 0 ? renderer.motionTimeMs : null;
     // SEA-1 (look `sea1` > 0) — sunlit water lifts by seaSunLiftStops (never
     // past SEA_SUN_LIFT_FLOOR) everywhere outside the cloud shade, also under
     // a clear sky; the lone cloud casts no gap in it (Canvas lower tier).
@@ -3608,9 +3609,9 @@ function resolveSun(renderer, atmosphere, fx) {
         const lift = Math.round(seaSunLift(plane.strength, grade, weather, atmosphere?.solar?.elevationDeg));
         if (!fx.seaWeather || lift <= 0) return null;
         const shade = clamp01(grade.cloudShadow) > 0.02 ? covered : 0;
-        const tile = cloudSunlitTile(shade);
+        const tile = cloudSunlitTile(shade, rect, motionTimeMs, weather);
         const uniform1 = isUniformOneMask(tile);
-        const offset = uniform1 ? { x: 0, y: 0 } : cloudCourseOffset(renderer.motionTimeMs, weather, !((renderer.motionScale ?? 1) > 0));
+        const offset = tile.offset;
         // The cloud shade sits one stop below the lit water (seaLiftedStop).
         const shadeLift = shade > 0 ? lift - 1 : lift;
         return {
@@ -3620,9 +3621,9 @@ function resolveSun(renderer, atmosphere, fx) {
         };
     }
     if (!fx.seaWeather || clamp01(grade.cloudShadow) <= 0.02 || covered <= 0 || !(clamp01(grade.sunBand) > 0.3)) return null;
-    const tile = cloudSunlitTile(covered);
+    const tile = cloudSunlitTile(covered, rect, motionTimeMs, weather);
     const uniform1 = isUniformOneMask(tile);
-    const offset = uniform1 ? { x: 0, y: 0 } : cloudCourseOffset(renderer.motionTimeMs, weather, !((renderer.motionScale ?? 1) > 0));
+    const offset = tile.offset;
     return {
         tile, mask: tile.mask, width: tile.width, height: tile.height, ox: offset.x, oy: offset.y,
         lift: 1, floor: null, uniform1,
@@ -5296,7 +5297,7 @@ export function drawCanvasWaterState(ctx, renderer, atmosphere) {
         if (canvas) ctx.drawImage(canvas, cx * CHUNK_W, cy * CHUNK_H);
     }
     const weather = atmosphere?.weather || {};
-    const sun = resolveSun(renderer, atmosphere, fx);
+    const sun = resolveSun(renderer, atmosphere, fx, rect);
     const gust = resolveGust(state, fx, rect, weather);
     const glint = canvasGlint(atmosphere);
 

@@ -356,7 +356,7 @@ export function buildTidalRails(registry, lampsLit) {
         const y = (u + v) / 2;
         const bounds = { left: -half - 6, right: half + 6, top: -half / 2 - 20, bottom: half / 2 + 3 };
         const lantern = (ctx, x, y, emissive) => drawWallLantern(ctx, x + 9, y - 26,
-            { lit: lampsLit(), wall: 'se', reach: 9, emissive });
+            { lit: lampsLit(sprite), wall: 'se', reach: 9, emissive });
         const sprite = new StaticPropSprite({
             id: 'tidal.' + id, tileX: u / 32, tileY: v / 32, bounds, materialClass: 'timber',
             occlusionColumns: lineOcclusionColumns({ ...bounds, width: 12, originY: y, slope: face / 2 }),

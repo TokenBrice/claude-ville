@@ -315,13 +315,11 @@ export function waterInputs(terrain) {
         const px = x + ox - coast.x, py = y + oy - coast.y;
         const cell = (py >> 1) * coast.cols + (px >> 1);
         const local = (y >> 1) * (w / 2) + (x >> 1);
-        // The smoothed Harbor collar can overlap an existing baked mirror.
-        // Only clean water may be displaced or receive a planar reflection.
-        if (!basin[cell] || coast.reflect?.[cell]) continue;
+        if (!basin[cell]) continue;
         localBasin[local] = 1;
         exposure[local] = terrain.frontierCoast.exposure[cell] || 0;
         const i = y * w + x;
-        edge[i] = Math.min(9, 1 + (edge[i - 1] || 0), 1 + (edge[i - w] || 0));
+        edge[i] = Math.min(9, 1 + (x > 0 ? edge[i - 1] : 0), 1 + (y > 0 ? edge[i - w] : 0));
         if (exposure[local] & (1 << ((px & 1) + 2 * (py & 1)))) mask[i] = 4;
     }
     const samples = new DataView(contacts.buffer, contacts.byteOffset, contacts.byteLength);
@@ -335,9 +333,16 @@ export function waterInputs(terrain) {
     }
     for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
         const i = y * w + x;
-        edge[i] = Math.min(edge[i], 1 + (edge[i + 1] || 0), 1 + (edge[i + w] || 0));
+        if (edge[i]) edge[i] = Math.min(edge[i], 1 + (x + 1 < w ? edge[i + 1] : 0), 1 + (y + 1 < h ? edge[i + w] : 0));
         if (!mask[i]) continue;
-        if (!bayerCollarSelect(edge[i] - 1, ox + x, oy + y)) { mask[i] = 0; continue; }
+        const cell = ((y + oy - coast.y) >> 1) * coast.cols + ((x + ox - coast.x) >> 1);
+        // On the 8 px dithered collar, CoastBake partitions each 2x2 cell per pixel
+        // using the exact same Bayer collar test; only interior cells with a baked
+        // reflection (e.g. non-clean beds) are excluded from the live mirror mask.
+        if (!bayerCollarSelect(edge[i] - 1, ox + x, oy + y) || (edge[i] >= 9 && coast.reflect?.[cell])) {
+            mask[i] = 0;
+            continue;
+        }
         // A physical contact fixes the sample in place; the next two art rows
         // allow at most one texel of displacement.
         for (let d = 0; d < 3; d++) {

@@ -3524,7 +3524,7 @@ export class BuildingSprite {
     // ink is the pane's unlit albedo, and the all-unlit branch already is.
     glassPatchFor(building) {
         const type = building?.type;
-        if (!type) return null;
+        if (!type || !this.roomGlass) return null;
         if (this._nightWindowGate() > 0 && this._emissiveGateFor(building) < 0.98) {
             return this.roomGlass.patch(type, () => 0, () => 0);
         }

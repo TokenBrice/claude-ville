@@ -166,7 +166,7 @@ test('6, 12 and 24 simultaneous visitors keep distinct reachable destinations ac
         const allocator = new VisitTileAllocator();
         const paths = new Pathfinder(ground.slice(), { surfaceRegistry: VILLAGE_SURFACES });
         paths.keepReachableFrom(gate);
-        allocator.updateContext({ buildings, pathfinder: paths });
+        allocator.updateContext({ buildings, pathfinder: paths, bridgeTiles });
         const requests = Array.from({ length: count }, (_, i) => ({
             agent: { id: `${type}-${i}`, status: 'working', position: gate },
             intent: { source: 'tool', building: type, id: `intent-${i}` },

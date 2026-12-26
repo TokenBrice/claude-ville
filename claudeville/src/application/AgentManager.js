@@ -1032,11 +1032,18 @@ export class AgentManager {
         const byAgent = new Map();
         for (const collision of Array.isArray(collisions) ? collisions : []) {
             if (!collision || !Array.isArray(collision.agents)) continue;
+            const obsById = Array.isArray(collision.observations) && collision.kind !== 'write-write-worktree'
+                ? new Map(collision.observations.map((obs) => [String(obs?.agentId || ''), obs]))
+                : null;
             for (const id of collision.agents) {
                 const key = String(id || '');
                 if (!key) continue;
                 if (!byAgent.has(key)) byAgent.set(key, []);
-                byAgent.get(key).push(collision);
+                const obs = obsById?.get(key);
+                const projected = obs && (obs.path || obs.project)
+                    ? { ...collision, path: obs.path ?? collision.path, project: obs.project ?? collision.project }
+                    : collision;
+                byAgent.get(key).push(projected);
             }
         }
         this._collisionIndex = { source: collisions, byAgent };

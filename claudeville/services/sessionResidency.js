@@ -106,12 +106,7 @@ class SessionResidency {
       // return when the shorter PostToolUse or Stop merge window closes.
       const hook = record.session.provider && latestSessionHook(record.session, now);
       if (hook) {
-        const merged = mergeOverlay(record.session, hook, now);
-        if (merged !== record.session && (record.session.signalSource !== 'hook'
-          || record.session.signalObservedAt !== merged.signalObservedAt)) {
-          record.lastLiveAt = Math.max(record.lastLiveAt, hook.lastHookAt);
-        }
-        record.session = merged;
+        record.session = mergeOverlay(record.session, hook, now);
       }
       if (record.session.sessionEndedAt) {
         this._residents.delete(id);
