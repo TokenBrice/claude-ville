@@ -119,10 +119,7 @@ test('departed plaque is an explicit static cue with a complete reduced-motion f
         restore() {},
         translate(...args) { calls.push(['translate', ...args]); },
         scale(...args) { calls.push(['scale', ...args]); },
-        beginPath() {},
-        roundRect(...args) { calls.push(['roundRect', ...args]); },
-        fill() {},
-        stroke() {},
+        fillRect(...args) { calls.push(['fillRect', ...args]); },
         fillText(...args) { calls.push(['fillText', ...args]); },
     };
     const renderer = new AgentGpuOverlayRenderer({ x: 100.4, y: 50.4, motionScale: 0 });
@@ -133,7 +130,10 @@ test('departed plaque is an explicit static cue with a complete reduced-motion f
     // enough for the word in 8 px Press Start 2P (8 px per glyph, C5).
     assert.deepEqual(calls[0], ['translate', 100, 60]);
     assert.deepEqual(calls[1], ['scale', 1, 1]);
-    const plate = calls.find(call => call[0] === 'roundRect');
+    const rows = calls.filter(call => call[0] === 'fillRect');
+    assert.ok(rows.every(row => row[4] === 1 && row.slice(1).every(Number.isInteger)));
+    assert.equal(new Set(rows.map(row => row[2])).size, 14);
+    const plate = rows.find(row => row[2] === 7 && row[3] > 1);
     assert.ok(plate && plate[3] >= 'DEPARTED'.length * 8 + 4, 'plate fits the 8 px word');
     assert.equal(plate[1], -plate[3] / 2);
     const text = calls.filter(call => call[0] === 'fillText');
