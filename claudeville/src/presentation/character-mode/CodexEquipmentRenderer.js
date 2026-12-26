@@ -358,11 +358,17 @@ export const CodexEquipmentRenderer = {
         const flipX = Boolean(pose.flipX);
         const cacheKey = `${sourceKey}|${flipX ? 1 : 0}|${scale.toFixed(4)}|${angle.toFixed(4)}`;
         const existing = codexEquipmentCache.frames.get(cacheKey);
-        if (existing) return existing;
+        if (existing) {
+            codexEquipmentCache.frames.delete(cacheKey);
+            codexEquipmentCache.frames.set(cacheKey, existing);
+            return existing;
+        }
 
         const source = rasterWeaponSource(paint);
         if (!source) return null;
-        const cached = { ...bakeWeaponFrame(source, { angle, scale, flipX }), profileKey: this._spriteProfileKey };
+        // The pose belongs to every wearer of this weapon, independent of
+        // the profile that first painted it.
+        const cached = bakeWeaponFrame(source, { angle, scale, flipX });
         codexEquipmentCache.frames.set(cacheKey, cached);
         codexEquipmentCache.pixels += cached.canvas.width * cached.canvas.height;
         while (

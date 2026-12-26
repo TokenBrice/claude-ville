@@ -6,7 +6,7 @@ import { PNG } from 'pngjs';
 import { collectSpriteEntries, loadSpriteManifest, pathForEntry, actionStripPathsForEntry, spritesRoot } from '../sprites/manifest-utils.mjs';
 import { Compositor, bakeSpriteOutline, downsampleMajorityWithChannels, LOD_OUTLINE_ALPHA } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { AgentPaletteLutTable, CANVAS_CELL_CACHE, agentLayerRecords, canvasPoseCell, modelLayerSheet, finishAgentLayerFrame,
-    clearLayerCaches, outlineHat, paletteIdentity, recolorCellBytes } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
+    clearLayerCaches, headLayer, outlineHat, paletteIdentity, recolorCellBytes } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { GPU_RECORD_FLAGS, normalizeGpuRecord } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { packGeometryPixels } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
@@ -20,6 +20,22 @@ const roster = collectSpriteEntries(loadSpriteManifest()).filter(e => e.id.start
 const read = path => PNG.sync.read(readFileSync(join(spritesRoot, path)));
 const trims = ['#e85d75', '#48b89f', '#d9a441', null];
 const manifest = JSON.parse(readFileSync(join(spritesRoot, 'characters/roster-palettes.json')));
+
+test('character garments have live source texels and only trimmed models spend team LUT rows', () => {
+    for (const { id, paletteSource } of roster) {
+        const first = paletteIdentity(id, 2, trims[0]);
+        const second = paletteIdentity(id, 2, trims[1]);
+        assert.equal(first.key === second.key, !paletteSource.trim, id);
+        assert.ok(manifest.models[id].robeColors.length > 0, id);
+        const pixels = read('characters/' + id + '/sheet.png').data;
+        const colors = new Set();
+        for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3]) colors.add(pixels.readUIntBE(i, 3));
+        for (const swatch of [paletteSource.trim || []].flat()) assert.ok(colors.has(parseInt(swatch.slice(1), 16)), id);
+        if (['agent.codex.gpt6astra', 'agent.kimi.base', 'agent.grok.base'].includes(id)) {
+            for (const swatch of paletteSource.robe) assert.ok(colors.has(parseInt(swatch.slice(1), 16)), id);
+        }
+    }
+});
 
 test('every sheet and strip texel matches the legacy palette swap for all variants and trims', t => {
     assert.equal(roster.length, 46);
@@ -170,6 +186,12 @@ test('hard cache ceilings hold across five hot frames at 100 agents', t => {
         return result;
     }
     globalThis.document = { createElement: canvas };
+    const compositor = { accessoryImage: key => ({ key, image: { width: 48 }, height: 47, anchor: [24, 18] }) };
+    const hat = key => headLayer(compositor, 'agent.gemini.neon.c', key, null, 'idle', 0, 0).source;
+    const first = hat('first');
+    for (let i = 1; i < 192; i++) hat('hat-' + i);
+    assert.equal(hat('first'), first, 'all 192 regular hat stamps survive a crowd frame');
+    clearLayerCaches();
     const sources = new Map(roster.map(({id}) => [id,{width:736,height:920}]));
     const assets = { get: id => sources.get(id) };
     const agents = Array.from({length:100}, (_, i) => paletteIdentity(roster[i%roster.length].id, i%12, trims[i%3]));

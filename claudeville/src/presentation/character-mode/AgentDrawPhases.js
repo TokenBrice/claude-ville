@@ -6,7 +6,7 @@ import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
 import { sourceGeneration } from './Compositor.js';
 import { snapBodyPx } from './MotionClock.js';
 import { FALLBACK_SEAT_DROP, seatLineOffset } from './RestSeats.js';
-import { SpriteSheet, IDLE_FRAMES } from './SpriteSheet.js';
+import { SpriteSheet, IDLE_FRAMES, WALK_FRAMES } from './SpriteSheet.js';
 import { guildWork, observedRequest } from './GuildGestures.js';
 
 // Plan 2.7 — crowd-pressure bodies use the baked 0.5x LOD sheet at world scale 1.
@@ -147,6 +147,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     const budgetMode = renderMode !== 'full' && !this.selected && !this.hovered
         && ![AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
     this._lowZoomImpostor = false;
+    this._snowCap = null;
     this._neonPrismMark = null;
     this._claudeHaloMark = null;
     this._providerRegaliaMark = null;
@@ -376,6 +377,11 @@ function drawCrowdLod(ctx, identity, spriteId, profileKey, renderMode) {
 
 function drawOverview(ctx, zoom) {
     this._lowZoomImpostor = true;
+    const box = BUDGET_IMPOSTOR_BODY_BOX;
+    const scale = zoom > 0 ? 1 / zoom : 1;
+    this._setBodyBox(this._placeX, this._placeY,
+        this._placeX + box.left * scale, this._placeY + box.top * scale,
+        this._placeX + box.right * scale, this._placeY + box.bottom * scale);
     this._gpuFrameRecord = null;
     this._layerFrame = null;
     // Plan 2.3 — the overview keeps the same single contact shadow.
@@ -389,6 +395,11 @@ function drawOverview(ctx, zoom) {
     // overlay's attention beacon and plate (AttentionPlates.js), which
     // hold at every zoom, including this overview.
     if (!this._occludedByWorld && !this._behindBuilding) this._drawToolGlyphBadge(ctx);
+}
+
+function drawEffortMark(ctx, mark, night) {
+    const source = mark.stamp || mark.source;
+    ctx.drawImage(night ? nightBodyCell(source, night) : source, mark.x, mark.y);
 }
 
 function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress) {
@@ -539,19 +550,11 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     }
     this._poseCell.dx = dx;
     this._poseCell.dy = dy;
-    this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize);
-    this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize);
-    this._layoutProviderRegaliaMark(
-        identity,
-        spriteId,
-        dx,
-        dy,
-        bounds,
-        cellSize,
-        pose?.group || null,
-        this.direction,
-        pose?.frame ?? 0,
-    );
+    const headGroup = pose?.group || (seat || distress ? 'idle' : this.animState);
+    const headFrame = pose?.frameIndex ?? renderFrame % (headGroup === 'idle' ? IDLE_FRAMES : WALK_FRAMES);
+    this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame, spriteId);
+    this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame);
+    this._layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame);
     const bodyTopY = dy + bounds.minY;
     const neonTopY = this._neonPrismMark ? this._neonPrismMark.baseY : bodyTopY;
     const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;
@@ -629,10 +632,10 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
         if (seatStones) ctx.drawImage(seatStones.back.canvas, this._placeX + seatStones.back.x, this._placeY + seatStones.back.y);
         if (!sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'back');
         if (this._claudeHaloMark) {
-            ctx.drawImage(this._claudeHaloMark.stamp, this._claudeHaloMark.x, this._claudeHaloMark.y);
+            drawEffortMark(ctx, this._claudeHaloMark, this.canvasBodyNight);
         }
         if (this._providerRegaliaMark) {
-            ctx.drawImage(this._providerRegaliaMark.source, this._providerRegaliaMark.x, this._providerRegaliaMark.y);
+            drawEffortMark(ctx, this._providerRegaliaMark, this.canvasBodyNight);
         }
         // Plan 2.4 — the rim is baked into the sheet; Canvas lifts the
         // tagged half-alpha rim to match the GPU daytime opaque floor.
@@ -648,7 +651,7 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
         else ctx.drawImage(hat.source, hat.sx, hat.sy, hat.sw, hat.sh, dx + hat.x, dy + hat.y, hat.sw, hat.sh);
     }
     if (canvasBody && this._neonPrismMark) {
-        ctx.drawImage(this._neonPrismMark.stamp, this._neonPrismMark.x, this._neonPrismMark.y);
+        drawEffortMark(ctx, this._neonPrismMark, this.canvasBodyNight);
     }
     // Frozen/darkened body tint while rate-limited — static overlay, so it
     // reads identically under reduced motion. One owner per backend: this

@@ -11,7 +11,9 @@ import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
 export const PALETTE_LUT_WIDTH = 64;
 export const PALETTE_LUT_HEIGHT = 256;
 export function paletteIdentity(model, variant, teamTrim, ramp = []) {
-    const trim = parseTrimColor(teamTrim) || parseTrimColor(ramp[trimIndex(variant, ramp.length)]);
+    const trim = palettes.models[model]?.trimAnchors.length
+        ? parseTrimColor(teamTrim) || parseTrimColor(ramp[trimIndex(variant, ramp.length)])
+        : null;
     return { model, variant, trim, key: [model, variant, trim].join('|') };
 }
 
@@ -177,7 +179,7 @@ const MODEL_TILE_CACHE = new RasterCache(256, 6_000_000);
 const MODEL_GROUP_STRIP_CACHE = new RasterCache(48, 12_000_000);
 const MODEL_LOD_CACHE = new RasterCache(40, 7_000_000);
 export const CANVAS_CELL_CACHE = new RasterCache(512, 16.5 * 1024 * 1024 / 4);
-const HAT_CACHE = new RasterCache(192, 65_536);
+const HAT_CACHE = new RasterCache(192, 524_288);
 const GEAR_CACHE = new RasterCache(320, 2_000_000);
 
 // Reserve the bounded pose tiles inside the same 80 MiB model budget.

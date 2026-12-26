@@ -159,13 +159,19 @@ export class AgentGpuOverlayRenderer {
         ctx.scale(scale, scale);
         ctx.globalCompositeOperation = 'source-over';
         ctx.globalAlpha = 1;
-        ctx.fillStyle = 'rgba(18, 20, 24, 0.94)';
-        ctx.strokeStyle = 'rgba(184, 191, 199, 0.92)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(-width / 2, 0, width, height, 3);
-        ctx.fill();
-        ctx.stroke();
+        for (let row = 0; row < height; row++) {
+            const edge = Math.min(row, height - row - 1);
+            const inset = Math.max(0, 2 - edge);
+            const left = -width / 2 + inset;
+            ctx.fillStyle = 'rgba(184, 191, 199, 0.92)';
+            if (!edge) ctx.fillRect(left, row, width - inset * 2, 1);
+            else {
+                ctx.fillRect(left, row, 1, 1);
+                ctx.fillRect(-left - 1, row, 1, 1);
+                ctx.fillStyle = 'rgba(18, 20, 24, 0.94)';
+                ctx.fillRect(left + 1, row, width - inset * 2 - 2, 1);
+            }
+        }
         ctx.fillStyle = '#d8dde3';
         ctx.font = WORLD_DISPLAY_FONT_8;
         ctx.textAlign = 'center';

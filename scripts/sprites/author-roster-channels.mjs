@@ -346,6 +346,43 @@ function waitGripFor(entry, base, actions, cell) {
     return grips;
 }
 
+// A staff or raised hand can win the top-six-row silhouette scan. Recheck
+// suspect cells against the same facing's idle head, including its colours
+// (a solid gauntlet can match a hood's alpha alone). Keep genuine run leans.
+function checkHeadApex(base, actions, cell, col, row, idle, point, group) {
+    if (!idle || !point) return point;
+    const [cx, top] = idle;
+    const raised = group === 'wait' || group === 'strike' || group === 'celebrate';
+    // A runner can lean by a full head width. Northwest DeepSeek frames
+    // also raise a staff beside the hood, so recheck that facing.
+    const lean = group === 'run' && DIRECTIONS[col] !== 'nw';
+    if (top - point[1] < (raised ? 3 : 5)
+        && (lean || Math.abs(cx - point[0]) < (raised ? 5 : 8))) return point;
+    let best = -Infinity, match = point;
+    for (let dy = -6; dy <= 10; dy++) {
+        for (let dx = -12; dx <= 12; dx++) {
+            let score = -3 * (Math.abs(dx) + Math.abs(dy));
+            for (let y = top - 2; y < top + 18; y++) {
+                for (let x = cx - 10; x <= cx + 10; x++) {
+                    const i = ((WALK_FRAMES * cell + y) * base.width + col * cell + x) * 4;
+                    const j = ((row * cell + y + dy) * actions.width + col * cell + x + dx) * 4;
+                    const a = base.data, b = actions.data;
+                    if (a[i + 3] < 16) score -= b[j + 3] >= 16 ? 1 : 0;
+                    else if (b[j + 3] < 16) score -= 2;
+                    else if (a[i] === b[j] && a[i+1] === b[j+1] && a[i+2] === b[j+2]) score += 3;
+                    else score += 1 - (Math.abs(a[i] - b[j]) + Math.abs(a[i+1] - b[j+1])
+                        + Math.abs(a[i+2] - b[j+2])) / 300;
+                }
+            }
+            if (score > best) {
+                best = score;
+                match = [cx + dx, top + dy];
+            }
+        }
+    }
+    return Math.abs(match[0] - point[0]) >= 5 || Math.abs(match[1] - point[1]) >= 4 ? match : point;
+}
+
 function anchorsFor(entry, [base, actions]) {
     const cell = base.width / DIRECTIONS.length;
     const scan = Compositor.prototype;
@@ -360,10 +397,16 @@ function anchorsFor(entry, [base, actions]) {
             const points = [];
             for (let row = first; row <= last; row++) {
                 const x = col * cell, y = row * cell;
-                const apex = image === actions && templates?.[col]
+                // Mythos turns the hood in profile. The idle template finds
+                // the torso, but the central columns still exclude the staff.
+                const profileRun = entry.id === 'agent.claude.mythos' && name === 'run' && direction === 'e';
+                const apex = image === actions && templates?.[col] && !profileRun
                     ? scan._matchHead(image.data, image.width, x, y, cell, templates[col])
                     : scan._cellHeadApex(image.data, image.width, x, y, cell, columns);
-                points.push(apex.found ? [Math.round(apex.centroidX - x), apex.topY - y] : null);
+                const point = apex.found ? [Math.round(apex.centroidX - x), apex.topY - y] : null;
+                if (image === actions && point && !templates) {
+                    points.push(checkHeadApex(base, actions, cell, col, row, headApex.idle[direction][0], point, name));
+                } else points.push(point);
             }
             headApex[name][direction] = points;
         }

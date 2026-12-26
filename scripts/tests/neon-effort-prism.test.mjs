@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import anchors from '../../claudeville/assets/sprites/characters/anchors.json' with { type: 'json' };
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { AgentGpuOverlayRenderer } from '../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
@@ -201,6 +202,15 @@ test('AgentSprite places Neon apex prism centered above head and emits it on lay
     assert.equal(prism.sourceKind, 'individual', 'uses shared individual texture outside agent frame atlas');
     assert.ok(prism.emissiveSource, 'carries emissive companion');
     assert.equal(prism.alpha, 0.9, 'tracks body fade alpha');
+
+    const spriteId = 'agent.gemini.neon.c';
+    sprite._layoutNeonPrismMark({ ...xhighId, spriteId }, 100, 200, { ...bounds, minY: 1 }, 92, 'celebrate', 2, 2);
+    sprite._layerFrame = { hat: { key: 'cap', source: { width: 12, height: 8 }, x: 40, y: 12 } };
+    const heads = sprite.getGpuWorldRecords().filter(r => r.layer === 3);
+    assert.deepEqual(heads.map(r => r.id), [sprite._gpuFrameRecord.id + '-head', prism.id]);
+    const [x, y] = anchors.models[spriteId].headApex.celebrate.e[2];
+    assert.equal(heads[1].x, 100 + x - 3);
+    assert.equal(heads[1].y, 200 + y - 9 - NEON_PRISM_GAP);
 
     // Lower effort tier clears the prism mark.
     const highId = getModelVisualIdentity('gemini-4-neon', 'high', 'antigravity', sprite.agent.id);

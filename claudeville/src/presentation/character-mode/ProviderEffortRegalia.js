@@ -265,17 +265,17 @@ function normalizeAnchorDir(direction) {
     return DIR_ALIASES[raw] || 's';
 }
 
-function headApexYForGroup(headApexMap, group, dirKey, frame = 0) {
-    const groupMap = headApexMap?.[group];
-    if (!groupMap || typeof groupMap !== 'object') return null;
-    const frames = groupMap[dirKey]
-        || groupMap.s
-        || Object.values(groupMap).find((arr) => Array.isArray(arr) && arr.length > 0)
-        || null;
-    if (!Array.isArray(frames) || !frames.length) return null;
-    const idx = Math.max(0, Math.min(frames.length - 1, Math.floor(Number(frame) || 0)));
-    const pt = frames[idx] || frames[0];
-    return Array.isArray(pt) && Number.isFinite(pt[1]) ? pt[1] : null;
+// All three effort marks use the drawn cell's facing and group-local frame.
+export function effortHeadApex(spriteId, group, direction, frame = 0) {
+    const frames = anchors.models[spriteId]?.headApex?.[group]?.[normalizeAnchorDir(direction)];
+    if (!frames?.length) return null;
+    return frames[Math.max(0, Math.min(frames.length - 1, Math.floor(Number(frame) || 0)))] || null;
+}
+
+export function effortHeadDelta(spriteId, group, direction, frame, axis) {
+    const idle = effortHeadApex(spriteId, 'idle', direction);
+    const pose = effortHeadApex(spriteId, group, direction, frame);
+    return idle && pose ? pose[axis] - idle[axis] : 0;
 }
 
 export function providerEffortRegaliaHeadCenterY(
@@ -290,17 +290,7 @@ export function providerEffortRegaliaHeadCenterY(
     let authored = Object.prototype.hasOwnProperty.call(PROVIDER_REGALIA_HEAD_Y, key)
         ? PROVIDER_REGALIA_HEAD_Y[key]
         : (bounds && Number.isFinite(bounds.minY) ? Math.round(bounds.minY + 11) : DEFAULT_HEAD_Y);
-    if (poseGroup && poseGroup !== 'idle') {
-        const headApexMap = anchors?.models?.[key]?.headApex;
-        if (headApexMap) {
-            const dirKey = normalizeAnchorDir(direction);
-            const idleY = headApexYForGroup(headApexMap, 'idle', dirKey, 0);
-            const poseY = headApexYForGroup(headApexMap, poseGroup, dirKey, poseFrame);
-            if (Number.isFinite(idleY) && Number.isFinite(poseY)) {
-                authored += Math.round(poseY - idleY);
-            }
-        }
-    }
+    authored += effortHeadDelta(key, poseGroup, direction, poseFrame, 1);
     if (Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92) {
         return Math.round((authored * cellSize) / 92);
     }

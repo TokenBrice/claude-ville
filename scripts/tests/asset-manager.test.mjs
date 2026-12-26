@@ -301,3 +301,92 @@ test('layered pose demand keeps only active lighting rows and releases them on d
     assert.equal(group.channels.material.width, 0);
     assert.equal(manager.cacheStats().actionStripGroupBytes, 0);
 });
+
+test('concurrent and successive pose groups share one decode per channel and retry partial results', async t => {
+    captureCrops(t);
+    const manager = new AssetManager({ useStripGroups: true });
+    t.after(() => manager.dispose());
+    manager._materialDecodedLoaded = true;
+    const id = 'agent.groups';
+    const image = { width: 80, height: 100 };
+    const meta = { path: 'actions.png', cell: 10, groups: {
+        wait: { rows: [0, 1] }, sit: { rows: [2, 3] }, drink: { rows: [4, 8] },
+    } };
+    const strip = { image, meta, path: meta.path, companionsPending: true, channels: { albedo: image } };
+    manager._entryById.set(id, { id, actionStrip: meta, materialSidecar: true, occluderSidecar: true });
+    manager.actionStrips.set(id, strip);
+    const calls = [], close = t.mock.fn();
+    manager._loadOptionalImage = async path => {
+        calls.push(path);
+        if (calls.length === 2) return { ok: false, reason: 'transient' };
+        return { ok: true, img: { ...image, close } };
+    };
+    const group = name => manager.actionGroupChannels(id, strip, name);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    group('wait');
+    group('sit');
+    await settle();
+    assert.equal(group('sit'), null);
+    assert.equal(manager.cacheStats().actionStripGroupBytes, 0);
+    assert.equal(calls.length, 2);
+    strip.retryAt = 0;
+    group('wait');
+    group('sit');
+    await settle();
+    assert.equal(group('sit').y, 20);
+    assert.equal(group('wait').y, 0);
+    group('drink');
+    await settle();
+    assert.equal(group('drink').y, 40);
+    assert.deepEqual(calls, ['actions.material.png', 'actions.occluder.png', 'actions.occluder.png']);
+    assert.equal(manager.cacheStats().actionStripCompanionEstimateBytes, 80 * 100 * 8);
+    const crop = group('sit').channels.material;
+    manager.evictUnpinnedOptionalSidecars({ highWaterEstimateBytes: 1 });
+    assert.equal(close.mock.callCount(), 2);
+    assert.equal(group('sit').channels.material, crop);
+    assert.equal(manager.cacheStats().actionStripCompanionEstimateBytes, 0);
+    manager._releaseActionStrip(id);
+    assert.equal(crop.width, 0);
+    assert.equal(close.mock.callCount(), 2);
+    assert.equal(manager.cacheStats().actionStripGroupBytes, 0);
+    assert.equal(manager.cacheStats().actionStripEstimateBytes, 0);
+});
+
+test('missing optional strips back off and eventually stop retrying', async t => {
+    const manager = managerFor(t);
+    const id = 'agent.missing';
+    manager._entryById.set(id, { id, actionStrip: { path: 'actions.png' } });
+    manager.bitmaps.set(id, {});
+    const load = manager._loadOptionalImage = t.mock.fn(async () => ({ ok: false, reason: 'missing' }));
+    let now = 100;
+    t.mock.method(Date, 'now', () => now);
+    for (let i = 0; i < 8; i++) {
+        for (let frame = 0; frame < 5; frame++) {
+            assert.equal(manager.getActionStrip(id), null);
+            await manager._actionStripLoads.get(id);
+        }
+        assert.equal(load.mock.callCount(), Math.min(i + 1, 3));
+        now += 120000;
+    }
+});
+
+test('strip albedo stays byte bounded, favors selected and recently drawn models and releases evicted pixels', t => {
+    const manager = managerFor(t);
+    const close = t.mock.fn();
+    const insert = index => {
+        const image = { width: 736, height: 5060, close };
+        manager._commitActionStrip({ id: 'agent.' + index, strip: { image, channels: { albedo: image } } },
+            { generation: manager._loadGeneration });
+    };
+    for (let i = 0; i < 11; i++) insert(i);
+    manager.retainProfileAssets('selected', ['agent.0'], { selected: true });
+    manager.getActionStrip('agent.1');
+    insert(11);
+    assert.equal(manager.actionStrips.has('agent.2'), false);
+    assert.ok(manager.actionStrips.has('agent.0') && manager.actionStrips.has('agent.1'));
+    for (let i = 12; i < 46; i++) insert(i);
+    assert.ok(manager.cacheStats().actionStripAlbedoEstimateBytes <= 160 * 1024 * 1024);
+    assert.equal(close.mock.callCount(), 46 - manager.actionStrips.size);
+    manager.dispose();
+    assert.equal(close.mock.callCount(), 46);
+});

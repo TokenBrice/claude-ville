@@ -12,9 +12,10 @@ const {
 } = require('../src/presentation/shared/ModelVisualIdentity.js');
 const { agentTrimAccent, harnessAccent } = require('../src/presentation/shared/TeamColor.js');
 const {
-  agentPaletteVariant, nearPaletteColor, oklabToSrgb, parseTrimColor, robeHueTurn, robeShifts, robeVariant,
+  agentPaletteVariant, applyPaletteSwap, nearPaletteColor, oklabToSrgb, parseTrimColor, robeHueTurn, robeShifts, robeVariant,
   ROBE_VARIANT_COUNT, shiftRobeColor, shiftTrimColor, srgbToOklab, trimIndex, variantIndex,
 } = require('../src/domain/utils/PaletteSwap.js');
+const { resolveBustFaceWindow, restoreBustTrimSource, portraitExpressionForAgent } = require('../src/presentation/shared/AvatarCanvas.js');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
 const realpathSync = fs.realpathSync.native || fs.realpathSync;
@@ -443,6 +444,8 @@ function parseSpriteManifest(yamlText) {
             currentChar = {
               id,
               portrait: null,
+              portraitAlert: null,
+              portraitCelebrate: null,
               portraitCrop: null,
               portraitFace: null,
               paletteLayer: null,
@@ -460,10 +463,10 @@ function parseSpriteManifest(yamlText) {
       if (indent <= 4) {
         flushNested();
         if (indent === 4) {
-          const bustMatch = line.match(/^    portrait:\s*(.+)$/);
+          const bustMatch = line.match(/^    (portrait(?:Alert|Celebrate)?):\s*(.+)$/);
           if (bustMatch) {
-            const bust = stripYamlScalar(bustMatch[1]);
-            if (bust) currentChar.portrait = bust;
+            const bust = stripYamlScalar(bustMatch[2]);
+            if (bust) currentChar[bustMatch[1]] = bust;
             continue;
           }
           const cropMatch = line.match(/^    portraitCrop:\s*(.*)$/);
@@ -837,6 +840,7 @@ function renderSpritePortrait({
   agentColor = null,
   mood = null,
   size = 64,
+  ...expressionFields
 } = {}) {
   if (typeof spriteId !== 'string' || !SAFE_SPRITE_ID_RE.test(spriteId)) return null;
   const targetSize = normalizePortraitSize(size);
@@ -849,8 +853,13 @@ function renderSpritePortrait({
     ? `#${teamTrim.trim().replace('#', '').toLowerCase()}`
     : agentTrimAccent({ agentColor, teamName });
   const resolvedMood = normalizePortraitMood(mood);
+  const expression = portraitExpressionForAgent({
+    status: resolvedMood === 'blocked' ? 'waiting_on_user' : resolvedMood === 'done' ? 'completed' : null,
+    ...expressionFields,
+    mood,
+  });
 
-  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}`;
+  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}|${expression}`;
   const cached = portraitLruCache.get(cacheKey);
   if (cached) {
     portraitLruCache.delete(cacheKey);
@@ -867,16 +876,22 @@ function renderSpritePortrait({
   const robeColorMap = metadata.robeColorMaps.get(spriteId) || null;
 
   const output = new Uint8Array(targetSize * targetSize * 4);
-  const bust = targetSize >= 64 && entry?.portrait ? loadBustImage(spriteId, entry.portrait) : null;
-  if (bust && bust.width <= targetSize && bust.height <= targetSize) {
+  const reactivePath = expression === 'alert' ? entry?.portraitAlert
+    : expression === 'celebrate' ? entry?.portraitCelebrate : null;
+  const bust = (reactivePath && loadBustImage(spriteId, reactivePath))
+    || (entry?.portrait && loadBustImage(spriteId, entry.portrait));
+  if (bust) {
     const bustWork = new Uint8Array(bust.data);
-    recolorCellInPlace(bustWork, modelPalette, robeColorMap, trimRgb, resolvedVariant);
-    const scale = Math.max(1, Math.min(4, Math.floor(Math.min(targetSize / bust.width, targetSize / bust.height))));
-    const drawW = bust.width * scale;
-    const drawH = bust.height * scale;
-    const dx = Math.round((targetSize - drawW) / 2);
-    const dy = Math.max(0, targetSize - drawH);
-    blitNearest(bustWork, bust.width, bust.height, 0, 0, bust.width, bust.height, output, targetSize, targetSize, dx, dy, scale);
+    // Bust colours can differ from the sheet, so match the same source
+    // ranges and exact piping patches as the dashboard.
+    const trim = trimRgb ? modelPalette?.trimAnchors || [] : [];
+    const turns = modelPalette?.robeTurns;
+    const robe = robeShifts(resolvedVariant, turns) ? modelPalette?.robeAnchors || [] : [];
+    if (bust.width === 64 && bust.height === 64) restoreBustTrimSource(bustWork, spriteId, trim[0]);
+    applyPaletteSwap(bustWork, resolvedVariant, { robe, turns, trim, targetTrim: trimRgb });
+    const { sx, sy, sw, sh } = resolveBustFaceWindow(bust.width, bust.height, targetSize, targetSize);
+    blitNearest(bustWork, bust.width, bust.height, sx, sy, sw, sh, output, targetSize, targetSize,
+      Math.round((targetSize - sw) / 2), targetSize - sh, 1);
   } else {
     const idleCell = loadIdleSouthCell(spriteId);
     if (!idleCell) return null;
@@ -973,6 +988,7 @@ function renderAgentPortrait({
   teamTrim = null,
   mood = null,
   size = 64,
+  ...expressionFields
 } = {}) {
   const identity = getModelVisualIdentity(model, effort, provider, agentId);
   if (!identity.spriteId) return null;
@@ -980,6 +996,7 @@ function renderAgentPortrait({
   const paletteKey = identity.paletteKey || (providerKey !== 'default' ? providerKey : null);
   const variant = agentPaletteVariant(agentId, model, providerKey);
   return renderSpritePortrait({
+    ...expressionFields,
     spriteId: identity.spriteId,
     paletteKey,
     variant,
