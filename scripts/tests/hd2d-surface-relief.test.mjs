@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { scalarShaderFunction } from './support/shader-probe.mjs';
 
 import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
@@ -329,10 +330,9 @@ test('WGSL defines oct64Normal once in SCENE_WGSL, guards sampleSurfaceV1, prote
     assert.match(SURFACE_DEPTH_WGSL, /h = batch\.supportH \+ surfV1\.heightPx;/);
     assert.doesNotMatch(SURFACE_DEPTH_WGSL, /reliefStrength|rawCourse|warmLift/);
     const light = sceneCode.slice(sceneCode.indexOf('fn sceneLight('));
-    assert.match(light, /if \(surfReliefActive && sunlit\)/);
+    assert.match(light, /if \(surfReliefActive\) \{\s*let course = surfaceReliefCourse\(surfV1, reliefStrength, sunlit, \(\*surf\)\.nightCarry\);/);
     assert.match(light, /let diffuse = !fatOn .*emitterWeight == 0\.0/);
-    assert.match(light, /let rawCourse = \(sunGain \* ndots - aoGain \* surfV1\.ao \+ curvTerm\) \* frame\.sun\.w;/);
-    assert.match(light, /round\(rawCourse \* 16\.0\) \/ 16\.0/);
+    assert.match(sceneCode, /round\(rawCourse \* 16\.0\) \/ 16\.0/);
     const hold = light.indexOf('sunLiftGraded(relieved, color)');
     for (const after of ['footprintBlocked(', 'applyMist(', 'color += emission', 'applySeaCourses(', 'sunLiftFinal(sceneLight(']) {
         assert.ok(hold >= 0 && hold < light.indexOf(after), after);
@@ -347,6 +347,23 @@ test('WGSL defines oct64Normal once in SCENE_WGSL, guards sampleSurfaceV1, prote
     assert.ok(Math.abs(aoGainSubtle - 0.14) < 1e-6);
     assert.ok(Math.abs(sunGainRich - 0.264) < 1e-6);
     assert.ok(Math.abs(aoGainRich - 0.21) < 1e-6);
+});
+
+test('baked relief survives shade and overcast without adding highlights or darkening night', () => {
+    const frame = { sun: { z: 0.5, w: 1 } };
+    const course = scalarShaderFunction(assembleScene(), 'surfaceReliefCourse',
+        ['surfV1', 'reliefStrength', 'sunlit', 'nightCarry'], {
+            frame, round: Math.round, vec3f: () => [0, 0, 1], normalize: v => v, dot: normal => normal[2],
+        });
+    const wall = { ao: 1, curvature: 0, normal: [0, 0, 1] };
+    const edge = { ...wall, ao: 0, curvature: 1 };
+    assert.equal(course(wall, 1, false, 0), -2 / 16, 'shaded wall');
+    assert.equal(course(edge, 1, false, 0), 0, 'no convex glint in shade');
+    assert.ok(course(edge, 1.65, true, 0) > course({ ...edge, curvature: 0 }, 1.65, true, 0));
+    frame.sun.w = 0;
+    assert.equal(course(wall, 1, false, 0), -2 / 16, 'overcast');
+    assert.equal(course({ ...edge, curvature: 3 }, 1, false, 0), -1 / 16, 'concavity alone');
+    assert.equal(Math.abs(course({ ...wall, curvature: 3 }, 1.65, false, 1)), 0, 'full night');
 });
 
 test('GpuSceneBuilder attaches surface-v1 pages via assets.getSurface for buildings, offshore standing rocks, and world-tree foliage', () => {

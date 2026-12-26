@@ -972,7 +972,8 @@ fn sampleGroundMicroRelief(uv: vec2f, material: f32, receiverLuma: f32) -> Groun
   if ((v_flags & RECORD_FLAG_RELIEF) == 0u || (frame.frontier.x & 4u) == 0u) { return empty; }
   if (materialNear(material, 8.0) > 0.5 || receiverLuma <= 0.05) { return empty; }
   let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
-  if (reliefStrength <= 0.0 || batch.albedoPaged != 0u || fatOn || terraceHit.y == 2.0) { return empty; }
+  // Terrace walls clear fatOn for nearest albedo even during flight.
+  if (reliefStrength <= 0.0 || batch.albedoPaged != 0u || batch.fatPixels != 0u || terraceHit.y == 2.0) { return empty; }
   if (batch.puddleGround != 0u && frame.puddles > 0.0 && terraceHit.y != 1.0) {
     let local = v_world - frame.puddleRect.xy;
     if (puddleAt(vec2i(floor(local * vec2f(0.5, 1.0)))) > 0.5) { return empty; }
@@ -1005,6 +1006,21 @@ fn sampleGroundMicroRelief(uv: vec2f, material: f32, receiverLuma: f32) -> Groun
   return GroundReliefSample(n, matWeight, crevice, true);
 }
 
+// Baked occlusion survives shade and overcast. Fade it as lamps take
+// over at night, independently of the direct sun and convex highlights.
+fn surfaceReliefCourse(surfV1: SurfaceV1Sample, reliefStrength: f32, sunlit: bool, nightCarry: f32) -> f32 {
+  let aoGain = min(0.21, 0.14 * reliefStrength);
+  let concave = select(select(0.0, -0.02, surfV1.curvature == 2u), -0.04, surfV1.curvature == 3u);
+  var rawCourse = (-aoGain * surfV1.ao + concave * reliefStrength) * (1.0 - nightCarry);
+  if (sunlit) {
+    let sunZ = mix(0.95, 0.45, frame.sun.z);
+    let ndots = dot(surfV1.normal, normalize(vec3f(frame.sun.xy, sunZ)));
+    let convex = select(0.0, 0.04 * max(0.0, ndots), surfV1.curvature == 1u);
+    rawCourse += (0.16 * ndots + convex) * reliefStrength * frame.sun.w;
+  }
+  return clamp(round(rawCourse * 16.0) / 16.0, -0.375, 0.375);
+}
+
 // main() from the receiver classification on: the light loop, the column,
 // ramp, pool and rim landings, fog, emission and the atmosphere
 // courses. Returns the lit colour; the baked rim's night alpha is written
@@ -1027,18 +1043,8 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   let diffuse = !fatOn && !reflectRecord && batch.additive == 0u && (*surf).emitterWeight == 0.0;
   let surfReliefActive = diffuse && surfV1.valid && !surfV1.protectInk && reliefStrength > 0.0;
   let sunlit = frame.sun.w > 0.0 && (frame.shadeRect.w <= 0.0 || (sunVerdict > -0.5 && sunVerdict < 1.5));
-  if (surfReliefActive && sunlit) {
-    let sunZ = mix(0.95, 0.45, frame.sun.z);
-    let ndots = dot(surfV1.normal, normalize(vec3f(frame.sun.xy, sunZ)));
-    let sunGain = 0.16 * reliefStrength;
-    let aoGain = min(0.21, 0.14 * reliefStrength);
-    let curvTerm = select(
-      select(select(0.0, -0.02 * reliefStrength, surfV1.curvature == 2u), -0.04 * reliefStrength, surfV1.curvature == 3u),
-      0.04 * reliefStrength * max(0.0, ndots),
-      surfV1.curvature == 1u
-    );
-    let rawCourse = (sunGain * ndots - aoGain * surfV1.ao + curvTerm) * frame.sun.w;
-    let course = clamp(round(rawCourse * 16.0) / 16.0, -0.375, 0.375);
+  if (surfReliefActive) {
+    let course = surfaceReliefCourse(surfV1, reliefStrength, sunlit, (*surf).nightCarry);
     let warmLift = mix(vec3f(1.0), vec3f(1.06, 1.01, 0.92), frame.sun.z * clamp(course * 3.0, 0.0, 1.0));
     let relieved = clamp(color * (1.0 + course) * warmLift, vec3f(0.0), vec3f(1.0));
     if (course > 0.0) { color = sunLiftGraded(relieved, color); } else { color = relieved; }

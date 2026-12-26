@@ -101,7 +101,7 @@ test('WGSL ground micro-relief guards RECORD_FLAG_RELIEF, frontier bit 4, !surfV
         assert.match(code, /fn sampleGroundMicroRelief\(uv: vec2f, material: f32, receiverLuma: f32\) -> GroundReliefSample/);
         assert.match(code, /\(v_flags & RECORD_FLAG_RELIEF\) == 0u \|\| \(frame\.frontier\.x & 4u\) == 0u/);
         assert.match(code, /materialNear\(material, 8\.0\) > 0\.5 \|\| receiverLuma <= 0\.05/);
-        assert.match(code, /if \(reliefStrength <= 0\.0 \|\| batch\.albedoPaged != 0u \|\| fatOn \|\| terraceHit\.y == 2\.0\) \{ return empty; \}/);
+        assert.match(code, /if \(reliefStrength <= 0\.0 \|\| batch\.albedoPaged != 0u \|\| batch\.fatPixels != 0u \|\| terraceHit\.y == 2\.0\) \{ return empty; \}/);
         assert.match(code, /if \(diffuse && !surfV1\.valid && !waterMaterial && reliefStrength > 0\.0\)/);
         assert.match(code, /let hC = dot\(textureLoad\(albedo, p, 0\)\.rgb, GRADE_LUMA\);\s*if \(hC <= 0\.05\) \{ return empty; \}/);
 

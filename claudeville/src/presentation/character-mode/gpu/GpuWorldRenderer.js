@@ -23,6 +23,7 @@ import {
     LIGHT_TILE_STRIDE,
     MAX_LIGHT_RECORDS,
     WATER_COLUMN_REACH,
+    defaultFrontier,
     effectBudgetMode,
     selectGpuTimingMetrics,
     GRADE_GLSL,
@@ -1196,15 +1197,18 @@ float seaBodyStop(vec2 p, float s, float stop, float excess, float order) {
     float farCalm = clamp((excess - ${SWELL_FAR_CALM_TILES[0].toFixed(1)}) / ${(SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]).toFixed(1)}, 0.0, 1.0);
     float troughCalm = calm * (1.0 - 0.35 * farCalm);
     float along = dot(p, vec2(1.0, -${SWELL_SET_NORMAL[0].toFixed(2)}));
-    float h = swellHeight(along, floor(s)) * swellRun(p, along, floor(s))
-        * (0.24 + 0.62 * seaNoise(vec2(along / 82.0, floor(s) + 5.0)));
+    // Both sides of a crest take their envelope from that crest.
+    float wave = floor(s + 0.5);
+    float h = swellHeight(along, wave) * swellRun(p, along, wave)
+        * (0.24 + 0.62 * seaNoise(vec2(along / 82.0, wave + 5.0)));
     float form = h > 0.0 ? swellForm(fract(s) * ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_SET_PERIOD.toFixed(1)}, ${SWELL_CREST_ROWS.toFixed(1)},
         mix(${SWELL_LIT_ROWS[0].toFixed(1)}, ${SWELL_LIT_ROWS[1].toFixed(1)}, key) * h,
         mix(${SWELL_TROUGH_ROWS[0].toFixed(1)}, ${SWELL_TROUGH_ROWS[1].toFixed(1)}, key) * h * troughCalm, order) : 0.0;
     if (form == 0.0) {
         float c = chopPhase(p);
-        float ch = clamp((seaNoise(vec2(along / ${SWELL_CHOP_RUN.toFixed(1)} + 7.0, floor(c) * 5.1)) - ${SWELL_CHOP_FLOOR.toFixed(2)}) / ${SWELL_AMP_SPAN.toFixed(2)}, 0.0, 1.0)
-            * (1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c));
+        float chop = floor(c + 0.5);
+        float ch = clamp((seaNoise(vec2(along / ${SWELL_CHOP_RUN.toFixed(1)} + 7.0, chop * 5.1)) - ${SWELL_CHOP_FLOOR.toFixed(2)}) / ${SWELL_AMP_SPAN.toFixed(2)}, 0.0, 1.0)
+            * (1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, chop);
         if (ch > 0.0) {
             form = swellForm(fract(c) * ${SWELL_CHOP_PERIOD.toFixed(1)}, ${SWELL_CHOP_PERIOD.toFixed(1)}, 0.0,
                 mix(${SWELL_CHOP_LIT_ROWS[0].toFixed(1)}, ${SWELL_CHOP_LIT_ROWS[1].toFixed(1)}, key) * ch,
@@ -2560,7 +2564,8 @@ struct GroundReliefSample {
 };
 GroundReliefSample sampleGroundMicroRelief(vec2 uv, float material, float receiverLuma, float terraceKind) {
     GroundReliefSample empty = GroundReliefSample(vec3(0.0, 0.0, 1.0), 0.0, 0.0, false);
-    if (!u_terrainBatch || u_albedoPaged || fatOn || terraceKind == 2.0 || u_surfaceReliefStrength <= 0.0
+    // Terrace walls clear fatOn for nearest albedo even during flight.
+    if (!u_terrainBatch || u_albedoPaged || u_fatPixels || terraceKind == 2.0 || u_surfaceReliefStrength <= 0.0
         || materialNear(material, 8.0) > 0.5 || receiverLuma <= 0.05) return empty;
     if (u_puddleGround && u_puddles > 0.0 && terraceKind != 1.0) {
         vec2 local = v_world - u_puddleRect.xy;
@@ -4600,6 +4605,7 @@ export class GpuWorldRenderer {
         this.disposed = false;
         this.suspended = false;
         initializeWorldRenderer(this, canvas);
+        this.groundReliefSupported = defaultFrontier(canvas);
         this.setSurfaceRelief();
         this.timerExtension = null;
         this.pendingGpuQueries = [];
@@ -6198,7 +6204,7 @@ export class GpuWorldRenderer {
 
     setSurfaceRelief(mode = SURFACE_RELIEF_DEFAULT) {
         this.surfaceReliefMode = normalizeSurfaceRelief(mode);
-        this.surfaceReliefStrength = surfaceReliefStrengthFor(this.surfaceReliefMode);
+        this.surfaceReliefStrength = this.groundReliefSupported ? surfaceReliefStrengthFor(this.surfaceReliefMode) : 0;
         return this.surfaceReliefMode;
     }
 

@@ -105,6 +105,40 @@ test('an inactive WebGL2 world cannot block a ready WebGPU swap or reset sea his
     assert.equal(renderer.worldRendererMode, 'canvas', 'a failed swap restores its original mode');
 });
 
+for (const stage of ['pending', 'queued']) {
+    test('crash recovery locks Canvas and releases a ' + stage + ' WebGPU promotion', async t => {
+        const renderer = Object.assign(host({}), {
+            fxCanvas: { cloneNode: () => ({}) }, running: true, worldRendererMode: 'canvas', gpuWorld: null,
+            worldBackendNotes: { webgpu: 'compiling' },
+            _resumeFrameFailures() {}, _invalidateIdleFrame() {}, _setPostFxCanvasVisible() {},
+        });
+        const device = { destroy: t.mock.fn() };
+        const dispose = t.mock.fn(() => device.destroy());
+        const create = t.mock.fn(() => ({ ...world('webgpu'), dispose }));
+        const pending = Promise.withResolvers();
+        const switching = renderer._queueWebGpuSwitch({ promise: pending.promise });
+        if (stage === 'queued') {
+            pending.resolve({ available: true, create, device });
+            await switching;
+            assert.ok(renderer._worldSwap);
+        }
+        await renderer.handleContextRestored({ canvasFallback: true });
+        assert.match(renderer.worldBackendNotes.session, /Canvas world/);
+        assert.equal(renderer.worldBackendNotes.webgpu, 'compiling');
+        assert.equal(renderer._pendingWebGpu, null);
+        assert.equal(renderer._worldSwap, null);
+        if (stage === 'pending') {
+            pending.resolve({ available: true, create, device });
+            await switching;
+        }
+        assert.equal(renderer._beginWorldSwap(), null);
+        assert.equal(renderer.worldRendererMode, 'canvas');
+        assert.equal(create.mock.callCount(), stage === 'queued' ? 1 : 0);
+        assert.equal(dispose.mock.callCount(), stage === 'queued' ? 1 : 0);
+        assert.equal(device.destroy.mock.callCount(), 1);
+    });
+}
+
 test('a pending WebGPU compile can replace Canvas after WebGL2 returns no world', async t => {
     const next = world('webgpu');
     const fxCanvas = { width: 1280, height: 720, cloneNode: () => ({}) };

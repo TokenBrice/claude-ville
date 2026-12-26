@@ -607,10 +607,11 @@ export const worldBackendController = {
         this._contextLost = false;
         this._resumeFrameFailures();
         this._lastFrameTime = performance.now();
-        if (canvasFallback && this.worldRendererMode !== 'canvas') {
-            // A session policy, not a WebGPU outcome: the note sits in the
-            // selection slot (the webgpu/webgl2 slots keep what they said).
+        if (canvasFallback) {
+            // Canvas can still be waiting for WebGPU when WebGL2 failed to
+            // start. Cancel the compile or drop its already queued world.
             this._backendSessionNote = 'GPU process crashed twice in 2 min: Canvas world, no reload';
+            this.releaseResolvedBackend();
             this._dropToCanvasWorld(this.worldBackendNotes?.webgpu ?? 'not probed');
         }
         if (!this._worldModeActive) return Promise.resolve(false);

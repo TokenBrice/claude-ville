@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureWebGlPrograms } from './support/shader-probe.mjs';
+import { assertShaderUses, captureWebGlPrograms, scalarShaderExpression } from './support/shader-probe.mjs';
+import { GpuWorldRenderer, SEA_SWELL_GLSL } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import { prepareSurfacePipelines } from '../../claudeville/src/presentation/character-mode/gpu/wgpu/GpuWgpuPipelines.js';
 import { assembleComposite, assembleScene, BLOOM_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/index.js';
 
@@ -41,15 +42,44 @@ test('both display composites preserve sky bloom at zero coverage and filter wit
     }
 });
 
-test('ground bevels share the daylight, lamp, puddle and flight gates without a new texture', () => {
-    const { renderer, scene } = captureWebGlPrograms();
-    for (const [mode, strength] of [['off', 0], ['subtle', 1], ['rich', 1.65]]) {
-        renderer.setSurfaceRelief(mode);
-        assert.equal(renderer.surfaceReliefStrength, strength);
+test('WebGL2 gates textured terrain relief at integer zoom without losing the selected mode', t => {
+    const { gl } = captureWebGlPrograms();
+    const terrain = {
+        id: 'terrain:static', textureKey: 'stone', source: { width: 8, height: 8 },
+        materialSource: { width: 8, height: 8 }, material: 1, width: 8, height: 8, x: 0, y: 0,
+    };
+    for (const key of ['location', 'document']) {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+        t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
     }
+    for (const [search, profile, supported] of [
+        ['', 'desktop', true], ['?sim=1', 'desktop', false], ['?frontier=0', 'desktop', false],
+        ['?debugCaptureTargets', 'desktop', false], ['?frontier=1', 'mobile', false],
+    ]) {
+        globalThis.location = { search };
+        globalThis.document = { documentElement: { dataset: { cvProfile: profile } } };
+        const renderer = new GpuWorldRenderer({ ownerDocument: document, width: 32, height: 16, style: {}, getContext: () => gl });
+        assert.equal(renderer.groundReliefSupported, supported, search);
+        for (const [mode, strength] of [['off', 0], ['subtle', 1], ['rich', 1.65]]) {
+            assert.equal(renderer.setSurfaceRelief(mode), mode);
+            assert.equal(renderer.render({ records: [terrain], camera: { zoom: 2 }, feed: { timeMs: 1234 } }), true);
+            const uniforms = renderer.sceneProgram.uniforms;
+            assert.deepEqual(uniforms.get('u_terrainBatch'), [1]);
+            assert.deepEqual(uniforms.get('u_hasMaterialMap'), [1]);
+            assert.deepEqual(uniforms.get('u_albedoPaged'), [0]);
+            assert.deepEqual(uniforms.get('u_fatPixels'), [0]);
+            assert.deepEqual(uniforms.get('u_surfaceReliefStrength'), [supported ? Math.fround(strength) : 0], search);
+        }
+        renderer.dispose();
+    }
+});
+
+test('ground bevels share the daylight, lamp, puddle and flight gates without a new texture', () => {
+    const { scene } = captureWebGlPrograms();
     for (const source of [scene, assembleScene()]) {
         const sample = source.slice(source.indexOf('sampleGroundMicroRelief('), source.indexOf('return GroundReliefSample(n,'));
-        assert.match(sample, /fatOn/);
+        assertShaderUses(source, 'if (terraceHit.y == 1.0) fatOn = false');
+        assertShaderUses(sample, source === scene ? '|| u_fatPixels ||' : '|| batch.fatPixels != 0u ||');
         assert.match(sample, /puddleAt\(/);
         assert.equal((sample.match(/(?:texelFetch\(u_albedo|textureLoad\(albedo)/g) || []).length, 5);
         assert.match(source, /sunVerdict > -0\.5 && sunVerdict < 1\.5/);
@@ -57,6 +87,23 @@ test('ground bevels share the daylight, lamp, puddle and flight gates without a 
         assert.match(source, /grazeStep \* 0\.36 \* groundRelief\.weight/);
         assert.match(source, /sunLiftGraded\(relieved, color\)/);
     }
+});
+
+test('WebGL2 swell and chop share a packet across each crest while glints keep the leading row', () => {
+    const body = SEA_SWELL_GLSL.slice(SEA_SWELL_GLSL.indexOf('float seaBodyStop('));
+    for (const [packet, phase] of [['wave', 's'], ['chop', 'c']]) {
+        const index = scalarShaderExpression(body, packet, [phase]);
+        for (const crest of [-2, 0, 3]) {
+            assert.equal(index(crest - 0.01), crest);
+            assert.equal(index(crest + 0.01), crest);
+            assert.equal(index(crest + 0.5), crest + 1);
+        }
+    }
+    assertShaderUses(body, 'swellHeight(along, wave) * swellRun(p, along, wave)');
+    assertShaderUses(body, 'seaNoise(vec2(along / 82.0, wave + 5.0))');
+    assertShaderUses(body, 'chop * 5.1');
+    assertShaderUses(body, 'swellRun(p, along * 1.4, chop)');
+    assertShaderUses(SEA_SWELL_GLSL, 'dx >= halfLen || swellRun(p, along, floor(s)) < 0.5');
 });
 
 test('resident WebGL page uploads restore the default framebuffer without a driver round trip', () => {
