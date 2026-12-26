@@ -75,7 +75,7 @@ function bakeCoast(substrateRevision) {
     for (let x = 8; x < 22; x++) for (let y = 25; y < 29; y++) {
         const key = x + ',' + y;
         renderer.waterTiles.add(key);
-        renderer.waterMeta.set(key, { region: 'river' });
+        renderer.waterMeta.set(key, { region: x < 15 ? 'river' : 'harbor' });
     }
     registerCoastBake(renderer);
     let image;
@@ -87,22 +87,32 @@ function bakeCoast(substrateRevision) {
         putImageData(value) { image = value; },
     };
     for (const pass of passes) pass.draw(ctx, renderer);
-    return { bake: renderer._coastBake, rgba: image.data };
+    return { bake: renderer._coastBake, rgba: image.data, waterMeta: renderer.waterMeta };
 }
 
-test('the opt-in coast keeps real bank contacts out of the bed and registers their fine ownership', () => {
+test('Frontier suppresses painted mirrors only inside the live Harbor mask, including its dithered perimeter', () => {
     const legacy = bakeCoast(0);
     const clean = bakeCoast(1);
     assert.equal(legacy.bake.contacts, undefined);
     assert.ok(clean.bake.contacts.length > 0);
     assert.ok(validTerrainSubstrate({ substrateRevision: 1 }, clean));
     const samples = new DataView(clean.bake.contacts.buffer);
-    let changed = 0;
+    const inputs = waterInputs({ frontierCoast: clean.bake, waterMeta: clean.waterMeta });
+    const [left, top, w, h] = inputs.planarRect;
+    const coast = clean.bake.coast;
+    let changed = 0, retained = 0;
     for (let p = 0; p < samples.byteLength; p += 8) {
         const o = 4 * samples.getUint32(p, true);
-        if (!legacy.rgba.subarray(o, o + 4).every((byte, i) => byte === clean.rgba[o + i])) changed++;
+        const x = coast.x + (o / 4) % (2 * coast.cols) - left;
+        const y = coast.y + Math.floor((o / 4) / (2 * coast.cols)) - top;
+        const owned = x >= 0 && x < w && y >= 0 && y < h && inputs.mask[y * w + x];
+        const same = legacy.rgba.subarray(o, o + 4).every((byte, i) => byte === clean.rgba[o + i]);
+        if (!owned) {
+            assert.ok(same, 'outside live mask at ' + x + ',' + y);
+            retained++;
+        } else if (!same) changed++;
     }
-    assert.ok(changed > 0);
+    assert.ok(changed > 0 && retained > 0);
     clean.bake.exposure[0] |= 16;
     assert.equal(validTerrainSubstrate({ substrateRevision: 1 }, clean), false);
 });

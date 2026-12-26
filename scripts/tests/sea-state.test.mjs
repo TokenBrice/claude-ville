@@ -79,9 +79,13 @@ test('the two GPU paths share the packet, chop and low-sun math', () => {
     for (const fn of ['swellRun', 'chopPhase', 'goldRoad']) {
         assert.deepEqual(body(SEA_SWELL_GLSL, fn), body(WATER_WGSL, fn), fn);
     }
+    assertShaderUses(SEA_SWELL_GLSL, 'swellHeight(along, floor(s)) * swellRun(p, along, floor(s))');
+    assertShaderUses(SEA_SWELL_GLSL, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c))');
+    assertShaderUses(WATER_WGSL, 'let wave = floor(s + 0.5)');
+    assertShaderUses(WATER_WGSL, 'swellHeight(along, wave) * swellRun(p, along, wave)');
+    assertShaderUses(WATER_WGSL, 'let chop = floor(c + 0.5)');
+    assertShaderUses(WATER_WGSL, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, chop)');
     for (const src of [SEA_SWELL_GLSL, WATER_WGSL]) {
-        assertShaderUses(src, 'swellHeight(along, floor(s)) * swellRun(p, along, floor(s))');
-        assertShaderUses(src, '(1.0 - 0.30 * farCalm) * swellRun(p, along * 1.4, floor(c))');
         assertShaderUses(src, 'dx >= halfLen || swellRun(p, along, floor(s)) < 0.5');
         assertShaderUses(src, 'glint.z > 1.5 || goldRoad(p) > 0.5');
     }

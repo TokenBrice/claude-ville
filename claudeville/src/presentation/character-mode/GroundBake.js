@@ -109,6 +109,7 @@ import {
 } from './TerrainTileset.js';
 import { buildingCenterToWorld, tileToWorld } from './Projection.js';
 import { ashlarGrainStop, wallCourseStop } from './TerraceWallPattern.js';
+import { ramp as packedRamp, stamp } from './WorldPixelStamp.js';
 import { planeHeight, tileCoords } from './SurfaceProjection.js';
 import { getCoastField } from './CoastBake.js';
 import { frostQuarterOf, frostRisingOf, snowBucketOf } from './GroundState.js';
@@ -1609,9 +1610,11 @@ export function drawRaisedCoast(ctx, registry) {
     const neighborHeight = (x, y) => x < 0 || y < 0 || x >= MAP_SIZE || y >= MAP_SIZE ? 0 : registry.aggregateHeightAt(x, y);
     const raised = registry.surfaces.filter(s => s.kind === 'water' && s.plane16[0] > 0)
         .map(s => ({ s, ...tileCoords(s.tile) })).sort((a, b) => a.tx + a.ty - b.tx - b.ty);
+    const stone = packedRamp('ashlar'), pool = packedRamp('shallowWater');
     for (const { s, tx, ty } of raised) {
         const h = planeHeight(s.plane16);
         const center = tileToWorld(tx, ty);
+        const layer = stamp(center.x - HALF_W, center.y - HALF_H - h, TILE_WIDTH, TILE_HEIGHT + h + 1);
         for (let dx = -HALF_W; dx < HALF_W; dx++) {
             const x = center.x + dx, east = dx >= 0;
             const span = HALF_H * (1 - Math.abs((dx + 0.5) / HALF_W));
@@ -1625,12 +1628,12 @@ export function drawRaisedCoast(ctx, registry) {
                 let color;
                 if (row < 0) {
                     const rim = (y === top && backExposed) || (y === front - 1 && lower < h);
-                    color = rim ? ART_RAMPS.ashlar[5] : ART_RAMPS.shallowWater[Number(((x >> 2) + 3 * y) % 11 === 0)];
-                } else color = ART_RAMPS.ashlar[wallCourseStop(x, row, end - front, east)];
-                ctx.fillStyle = color;
-                ctx.fillRect(x, y, 1, 1);
+                    color = rim ? stone[5] : pool[Number(((x >> 2) + 3 * y) % 11 === 0)];
+                } else color = stone[wallCourseStop(x, row, end - front, east)];
+                layer.dot(x, y, color);
             }
         }
+        layer.draw(ctx);
     }
 }
 

@@ -113,12 +113,12 @@ const shelves = [
         [-258, 55], [-231, 27]],
 ];
 
-function pool(dot, water, x, y, rx, ry) {
+function pool(dot, water, x, y, rx, ry, bucket) {
     for (let i = -rx; i <= rx; i++) {
         const d = Math.round(ry * Math.sqrt(1 - (i / rx) ** 2));
         const cy = y + (i >> 2) + (grain(i >> 2, x) >> 7);
         dot(x + i, cy - d - 1, wet[0]);
-        dot(x + i, cy + d + 1, lime[8]);
+        dot(x + i, cy + d + 1, snowCovers(bucket, x + i, cy + d + 1) ? snow[4] : lime[8]);
         for (let j = -d; j <= d; j++) {
             const stop = j < 1 - d ? 4 : j <= 0 ? 2 : j < d - 1 ? 1 : 0;
             water(x + i, cy + j, j === 1 && (i >> 2) === -2 ? -1 : stop);
@@ -128,7 +128,7 @@ function pool(dot, water, x, y, rx, ry) {
 
 // Painted before the collar and mirror. The caller advances the actual
 // cliff foot to each shelf's new seaward edge.
-export function paintTideSteps(edgeAt, dot, water) {
+export function paintTideSteps(edgeAt, dot, water, bucket = 0) {
     for (const ledge of shelves) {
         for (let x = ledge[0][0]; x <= ledge[ledge.length - 1][0]; x++) {
             const edge = edgeAt(x);
@@ -147,18 +147,21 @@ export function paintTideSteps(edgeAt, dot, water) {
                     const patch = grain((x + k) >> 4, k >> 3);
                     color = joint ? rock[2] : grit < 15 ? lime[7] : rock[patch < 96 ? 3 : patch < 192 ? 4 : 5];
                 }
+                if (k > 34 && k <= rim && snowCovers(bucket, x, edge + k)) {
+                    color = snow[k === rim ? 4 : grit < 64 ? 2 : 3];
+                }
                 dot(x, edge + k, color);
             }
         }
     }
-    pool(dot, water, -544, edgeAt(-544) + 53, 24, 9);
-    pool(dot, water, -593, edgeAt(-593) + 46, 11, 4);
-    pool(dot, water, -319, edgeAt(-319) + 49, 19, 7);
+    pool(dot, water, -544, edgeAt(-544) + 53, 24, 9, bucket);
+    pool(dot, water, -593, edgeAt(-593) + 46, 11, 4, bucket);
+    pool(dot, water, -319, edgeAt(-319) + 49, 19, 7, bucket);
     for (const [x, depth, radius, height, lean] of [
         [-628, 44, 15, 25, 2], [-611, 48, 10, 17, -1], [-574, 53, 8, 11, 0],
         [-507, 53, 12, 19, 3], [-492, 49, 17, 35, 6], [-471, 40, 11, 14, 1],
         [-373, 40, 9, 12, 2], [-352, 50, 16, 27, -2], [-285, 44, 9, 17, 1],
-    ]) crag(dot, x, edgeAt(x) + depth, radius, height, lean);
+    ]) crag(dot, x, edgeAt(x) + depth, radius, height, lean, false, bucket);
 }
 
 // The sea arch is one small, reusable cutout. Negative space under the

@@ -47,6 +47,7 @@ import {
 import { YARD_MATERIALS } from '../../config/townPlan.js';
 import { BUILDING_GROUNDING_PROFILES } from '../../config/buildingGrounding.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
+import { civicVaultMask, forEachSpringPool, hasCivicMasonry } from './CivicMasonry.js';
 import { HARBOR_PIER_DECKS } from './HarborLayout.js';
 import { offshoreSceneryReflectionSources, SEA_ARCH_ID } from './OffshoreScenery.js';
 import { capeReach, paintCapeRocks, paintTideSteps } from './LimestoneShore.js';
@@ -448,32 +449,91 @@ function coastStepper(begin) {
     return stepFn;
 }
 
-function* boxBlur(src, dst, tmp, radius) {
-    const n = GRID;
+function* boxBlur(src, dst, tmp, radius, width = GRID, height = GRID) {
     const span = radius * 2 + 1;
-    for (let y = 0; y < n; y++) {
+    for (let y = 0; y < height; y++) {
         if ((y & 15) === 0) yield;
-        const row = y * n;
+        const row = y * width;
         let sum = 0;
-        for (let k = -radius; k <= radius; k++) sum += src[row + Math.min(n - 1, Math.max(0, k))];
-        for (let x = 0; x < n; x++) {
+        for (let k = -radius; k <= radius; k++) sum += src[row + Math.min(width - 1, Math.max(0, k))];
+        for (let x = 0; x < width; x++) {
             tmp[row + x] = sum / span;
-            const add = Math.min(n - 1, x + radius + 1);
+            const add = Math.min(width - 1, x + radius + 1);
             const sub = Math.max(0, x - radius);
             sum += src[row + add] - src[row + sub];
         }
     }
-    for (let x = 0; x < n; x++) {
+    for (let x = 0; x < width; x++) {
         if ((x & 15) === 0) yield;
         let sum = 0;
-        for (let k = -radius; k <= radius; k++) sum += tmp[Math.min(n - 1, Math.max(0, k)) * n + x];
-        for (let y = 0; y < n; y++) {
-            dst[y * n + x] = sum / span;
-            const add = Math.min(n - 1, y + radius + 1);
+        for (let k = -radius; k <= radius; k++) sum += tmp[Math.min(height - 1, Math.max(0, k)) * width + x];
+        for (let y = 0; y < height; y++) {
+            dst[y * width + x] = sum / span;
+            const add = Math.min(height - 1, y + radius + 1);
             const sub = Math.max(0, y - radius);
-            sum += tmp[add * n + x] - tmp[sub * n + x];
+            sum += tmp[add * width + x] - tmp[sub * width + x];
         }
     }
+}
+
+// Match waterInputs in the lazily loaded WebGPU renderer. Restrict the
+// blur to the Harbor's padded footprint, then use its exact 1 px Bayer
+// collar. The coast outside the live mask keeps its painted reflections.
+function* planarOwnership(renderer) {
+    const tiles = [];
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let v = 0; v < MAP_SIZE; v++) for (let u = 0; u < MAP_SIZE; u++) {
+        const key = u + ',' + v;
+        if (!renderer.harborWaterApronTiles?.has(key) && renderer.waterMeta?.get(key)?.region !== 'harbor') continue;
+        const x = (u - v) * HALF_W, y = (u + v) * HALF_H;
+        left = Math.min(left, x - HALF_W); right = Math.max(right, x + HALF_W);
+        top = Math.min(top, y - HALF_H); bottom = Math.max(bottom, y + HALF_H);
+        tiles.push({ x, y });
+    }
+    if (!tiles.length) return () => false;
+    const x0 = left - 64, y0 = top - 64;
+    const cols = (right - left) / 2 + 65, rows = (bottom - top) / 2 + 65;
+    const seed = new Uint8Array(cols * rows);
+    for (const { x, y } of tiles) {
+        yield;
+        for (let j = -HALF_H; j < HALF_H; j += 2) for (let i = -HALF_W; i < HALF_W; i += 2) {
+            if (Math.abs(i + 1) / HALF_W + Math.abs(j + 1) / HALF_H <= 1) {
+                seed[((y + j - y0) >> 1) * cols + ((x + i - x0) >> 1)] = 1;
+            }
+        }
+    }
+    const blurred = new Float32Array(seed.length), tmp = new Float32Array(seed.length);
+    yield* boxBlur(seed, blurred, tmp, 14, cols, rows);
+    yield* boxBlur(blurred, blurred, tmp, 14, cols, rows);
+    for (let j = 0; j < rows; j++) {
+        if (!(j & 15)) yield;
+        for (let i = 0; i < cols; i++) {
+            const k = j * cols + i;
+            if (!seed[k] && blurred[k] < 0.24) continue;
+            seed[k] = 1;
+            const x = x0 + i * 2, y = y0 + j * 2;
+            left = Math.min(left, x); right = Math.max(right, x + 2);
+            top = Math.min(top, y); bottom = Math.max(bottom, y + 2);
+        }
+    }
+    left -= 10; top -= 10;
+    const w = Math.min(1024, right + 10 - left), h = Math.min(512, bottom + 10 - top);
+    const edge = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+        if (!(y & 15)) yield;
+        const row = ((y + top - y0) >> 1) * cols;
+        for (let x = 0; x < w; x++) {
+            if (!seed[row + ((x + left - x0) >> 1)]) continue;
+            const k = y * w + x;
+            edge[k] = 1 + Math.min(8, edge[k - 1] || 0, edge[k - w] || 0);
+        }
+    }
+    for (let k = edge.length - 1; k >= 0; k--) {
+        if (!(k & 8191)) yield;
+        if (edge[k]) edge[k] = Math.min(edge[k], 1 + (edge[k + 1] || 0), 1 + (edge[k + w] || 0));
+    }
+    return (x, y) => x >= left && x < left + w && y >= top && y < top + h
+        && bayer(x, y) < (edge[(y - top) * w + x - left] - 1) / 8;
 }
 
 function coastFieldKey(renderer) {
@@ -1924,7 +1984,7 @@ function* paintStratifiedCliff(buf, coast, field, renderer) {
                 const cell = ((y - coast.y) >> 1) * coast.cols + ((x - coast.x) >> 1);
                 coast.classes[cell] = CLASS_WATER + Math.max(0, stop);
                 coast.depth[cell] = stop > 0 ? DEPTH_BOUNDS[stop - 1] + 0.1 : 0.2;
-            });
+            }, snowBucketOf(renderer._groundState?.snowCover));
         }
         // Waterline, lace, the shallow foot and the reflection per column.
         for (let x = x0; x < x1; x++) {
@@ -1993,6 +2053,8 @@ function* paintStratifiedCliff(buf, coast, field, renderer) {
                 const base = buf.role[at] === TEXEL_OPEN ? COAST_WATER_STOPS[stop] : readRgb(data, at * 4);
                 if (coast.contactSamples) {
                     recordContact(coast, at, src, alpha);
+                }
+                if (coast.planarOwns?.(x, ty)) {
                     if (buf.role[at] === TEXEL_OPEN) set(x, ty, base, CLASS_WATER + stop);
                     continue;
                 }
@@ -2036,9 +2098,8 @@ function* fillMirrorCellHoles(buf, coast) {
 
 function recordFoot(coast, x, y) {
     const feet = coast.contactFoot;
-    if (!feet.has(x)) feet.set(x, []);
-    const rows = feet.get(x);
-    if (!rows.includes(y)) rows.push(y);
+    if (!feet.has(x)) feet.set(x, new Set());
+    feet.get(x).add(y);
 }
 
 const ASHLAR_COURSES = [8, 6, 5, 3, 4];
@@ -2362,7 +2423,7 @@ function* paintBanks(buf, coast, field, renderer) {
             const course = Math.min(2, Math.floor(3 * k / (foot - y)));
             if (coast.contactSamples) {
                 recordContact(coast, at, readRgb(data, from * 4), REFLECTION_ALPHAS[course]);
-                continue;
+                if (coast.planarOwns(x, foot + k)) continue;
             }
             const rgb = mirrorRgb(readRgb(data, at * 4), readRgb(data, from * 4), REFLECTION_ALPHAS[course]);
             putRgb(data, at * 4, rgb);
@@ -2435,15 +2496,17 @@ function* paintCoast(ctx, coast, field, renderer, staged) {
     }, bucket);
     yield* paintStratifiedCliff(buf, coast, field, renderer);
     if (pure) {
-        yield* writeCoastImage(ctx, image, px, py);
-        // Settle the write with a one-texel read. When the read above is the
-        // first readback of drawn content, Chrome (156, intermittently on a
-        // loaded GPU) otherwise drops every draw made after this put until the
-        // next read: the bridges, foundations and ground props (the farm
-        // included) vanished from the bake while the ground and water stayed.
-        ctx.getImageData(px, py, 1, 1);
-        // The finish pass mirrors the statics over this exact bake.
-        coast.baked = { data: image.banded ? image.data : image.data.slice(), role: buf.role, w, h };
+        // Keep the coast on the CPU. The intervening terrain draws use
+        // this rect as a transparent overlay, consumed one strip at a time
+        // before the sole upload. A recording context without clearRect
+        // still gets a standalone coast pass.
+        const overlay = typeof ctx.clearRect === 'function';
+        if (overlay) ctx.clearRect(coast.x, coast.y, w, h);
+        else {
+            yield* writeCoastImage(ctx, image, px, py);
+            ctx.getImageData(px, py, 1, 1);
+        }
+        coast.baked = { image, overlay, role: buf.role, w, h };
         return;
     }
     // Uncached fallback (terrain over the surface budget): stamp through a
@@ -2722,35 +2785,85 @@ function* waterlineProfileBands(pixels, y, { bridge = false, pierColumn = null }
             break;
         }
     }
+    // The unrestricted 2:1 envelope is the max of two running slopes.
+    // Only the short, local envelope needs to visit individual neighbours.
+    const ground = bottom.slice();
+    for (let x = 1; x < w; x++) ground[x] = Math.max(ground[x], ground[x - 1] - 0.5);
+    for (let x = w - 2; x >= 0; x--) ground[x] = Math.max(ground[x], ground[x + 1] - 0.5);
     const axis = new Array(w).fill(null);
     const grounded = new Uint8Array(w);
     for (let sx = 0; sx < w; sx++) {
         if ((sx & 15) === 0) yield;
         if (bottom[sx] === -Infinity) continue;
         let best = bottom[sx];
-        let ground = bottom[sx];
         const envelope = pierColumn?.(sx, bottom[sx]) ? 0 : MIRROR_ENVELOPE_PX;
-        for (let k = 1; k < w; k++) {
+        for (let k = 1; k <= envelope; k++) {
             const left = sx - k >= 0 ? bottom[sx - k] - k / 2 : -Infinity;
             const right = sx + k < w ? bottom[sx + k] - k / 2 : -Infinity;
-            const reach = Math.max(left, right);
-            if (k <= envelope) best = Math.max(best, reach);
-            ground = Math.max(ground, reach);
+            best = Math.max(best, left, right);
         }
         axis[sx] = Math.round(best);
-        grounded[sx] = best >= ground - MIRROR_GROUND_TOL ? 1 : 0;
+        grounded[sx] = best >= ground[sx] - MIRROR_GROUND_TOL ? 1 : 0;
     }
     return { axis, grounded };
 }
 
-// A texel the terrain bake painted over baked water (timber, stone): not a
-// water colour and clearly off the baked one.
-function coveredBy(data, baked, o) {
-    const r = data[o];
-    const g = data[o + 1];
-    const b = data[o + 2];
-    if (Math.abs(r - baked[o]) + Math.abs(g - baked[o + 1]) + Math.abs(b - baked[o + 2]) < 24) return false;
-    return !wateryPixel(r, g, b);
+// The overlay is mostly empty. Composite it straight into the retained
+// bed, recording solid coverage before any reflection can change its RGB.
+// 1 = bridge, 2 = arch shadow, 3 = other opaque terrain over water.
+function* mergeCoastOverlay(ctx, baked, px, py, structure) {
+    const { w, h, role, image } = baked;
+    const data = image.data;
+    const words = new Uint32Array(data.buffer, data.byteOffset, w * h);
+    const rows = baked.overlay || image.banded ? COAST_TRANSFER_ROWS : h;
+    for (let y = 0; y < h; y += rows) {
+        yield;
+        const band = ctx.getImageData(px, py + y, w, Math.min(rows, h - y)).data;
+        const overlay = new Uint32Array(band.buffer, band.byteOffset, band.length / 4);
+        for (let i = 0, at = y * w; i < overlay.length; i++, at++) {
+            if (!(i & 16383)) yield;
+            const a = band[i * 4 + 3];
+            if (!a || (!baked.overlay && words[at] === overlay[i])) continue;
+            const kind = role[at], o = at * 4;
+            const wet = kind === TEXEL_MIRROR || (kind >= CLASS_FOAM && kind <= TEXEL_OPEN);
+            if (baked.overlay && a < 255 && data[o + 3]) {
+                // Leave faint foundation washes off exact water stops.
+                const alpha = a / 255;
+                const back = (1 - alpha) * data[o + 3] / 255;
+                const out = alpha + back;
+                if (wet && a < 128) continue;
+                for (let c = 0; c < 3; c++) data[o + c] = (band[i * 4 + c] * alpha + data[o + c] * back) / out;
+                data[o + 3] = out * 255;
+            } else words[at] = overlay[i];
+            if (wet && a >= 128) structure[at] = 3;
+        }
+    }
+}
+
+// Only the painted water inside each lip participates. Masonry and ivy
+// crossing the basin keep their land material and stay dry in the rain.
+function registerSpringPools(buf, coast, structure) {
+    const colors = new Map();
+    for (const [i, rgb] of [...SHALLOW, ...DEEP].entries()) {
+        colors.set((rgb[0] << 16) | (rgb[1] << 8) | rgb[2], [1, 0, 0, 5, 4, 2][i]);
+    }
+    const { data, role } = buf;
+    forEachSpringPool((x, y) => {
+        for (let dx = -32; dx < 32; dx++) {
+            const reach = 16 - (Math.abs(dx) >> 1);
+            for (let dy = -reach; dy < reach; dy++) {
+                if (Math.abs(dy + (dx >> 1)) > 10) continue;
+                const at = bufferIndex(buf, x + dx, y + dy), o = at * 4;
+                const stop = colors.get((data[o] << 16) | (data[o + 1] << 8) | data[o + 2]);
+                if (at < 0 || stop === undefined) continue;
+                const cell = ((y + dy - coast.y) >> 1) * coast.cols + ((x + dx - coast.x) >> 1);
+                role[at] = coast.classes[cell] = CLASS_WATER + stop;
+                coast.depth[cell] = 0.35;
+                structure[at] = 0;
+                putRgb(data, o, COAST_WATER_STOPS[stop]);
+            }
+        }
+    });
 }
 
 function imagePixels(source, cache) {
@@ -3003,6 +3116,7 @@ function* reflectionSources(renderer, field) {
             x: placement.x,
             y: placement.y,
             shape: { reach, squash: 1, tall: 0 },
+            vault: span.id === 'central-river-bridge' ? civicVaultMask(placement.img) : null,
             civic: span.style !== 'rustic',
             sortY: placement.y + pixels.h,
             structure: true,
@@ -3035,15 +3149,6 @@ function* reflectionSources(renderer, field) {
     return out.sort((a, b) => a.sortY - b.sortY);
 }
 
-function* emptyMirrorIndices(length) {
-    const indices = new Int32Array(length);
-    for (let start = 0; start < length; start += 65536) {
-        yield;
-        indices.fill(-1, start, start + 65536);
-    }
-    return indices;
-}
-
 function* staticReflections(ctx, renderer, banded) {
     const bake = renderer._coastBake;
     const coast = bake?.coast;
@@ -3053,31 +3158,14 @@ function* staticReflections(ctx, renderer, banded) {
     const transform = ctx.getTransform?.();
     if (!transform || transform.a !== 1 || transform.d !== 1 || !Number.isInteger(transform.e) || !Number.isInteger(transform.f)) return;
     const field = getCoastField(renderer);
-    const { w, h, role } = baked;
+    const { w, h, role, image } = baked;
     const px = coast.x + transform.e;
     const py = coast.y + transform.f;
-    const image = yield* readCoastImage(ctx, px, py, w, h, banded);
     const data = image.data;
-    // 3.1 palette truth: a translucent overlay the terrain bake laid over the
-    // water after the coast stage (a building foundation's faint fill, a
-    // threshold wash) tints a stop a few levels off the palette, so the
-    // resident cycle never matches it and it reads as a static band (the
-    // Forge front). Anything that light is no structure (coveredBy's rule):
-    // the texel takes its exact baked colour back.
-    const bakedData = baked.data;
-    for (let at = 0; at < w * h; at++) {
-        if ((at & 4095) === 0) yield;
-        const kind = role[at];
-        if (kind < CLASS_FOAM || kind >= TEXEL_OPEN) continue;
-        const o = at * 4;
-        const diff = Math.abs(data[o] - bakedData[o]) + Math.abs(data[o + 1] - bakedData[o + 1]) + Math.abs(data[o + 2] - bakedData[o + 2]);
-        if (diff > 0 && diff < 24) {
-            data[o] = bakedData[o];
-            data[o + 1] = bakedData[o + 1];
-            data[o + 2] = bakedData[o + 2];
-        }
-    }
     const buf = { data, w, h, x: coast.x, y: coast.y, role };
+    const structure = new Uint8Array(w * h);
+    yield* mergeCoastOverlay(ctx, baked, px, py, structure);
+    if (hasCivicMasonry(renderer.surfaceRegistry)) registerSpringPools(buf, coast, structure);
     const sources = yield* reflectionSources(renderer, field);
     // The arch reaches beyond the four-tile shelf. Admit clear ocean under
     // its feet to the normal reflection pass without enlarging the bake.
@@ -3097,16 +3185,10 @@ function* staticReflections(ctx, renderer, banded) {
             }
         }
     }
-    // The coast pass's roles, before any mirror texel replaced them.
-    const role0 = new Uint8Array(role.length);
-    for (let at = 0; at < role.length; at += 65536) {
-        yield;
-        role0.set(role.subarray(at, at + 65536), at);
-    }
     const { cols } = coast;
-    // The texels of the structure sprites the terrain bake painted (the
-    // landmark bridges, arch shadows included), mirrored by the sprite pass.
-    const structure = new Uint8Array(w * h);
+    const accents = new Map();
+    const command = [...renderer.world?.buildings?.values?.() || []].find(b => b.type === 'command');
+    // The structure mask is independent of the original water roles.
     for (const source of sources) {
         yield;
         if (!source.structure) continue;
@@ -3114,59 +3196,80 @@ function* staticReflections(ctx, renderer, banded) {
         for (let sy = 0; sy < pixels.h; sy++) {
             if ((sy & 7) === 0) yield;
             for (let sx = 0; sx < pixels.w; sx++) {
-                if (pixels.data[(sy * pixels.w + sx) * 4 + 3] < 128) continue;
+                const vault = source.vault?.[sy * pixels.w + sx];
+                if (!vault && pixels.data[(sy * pixels.w + sx) * 4 + 3] < 128) continue;
                 const at = bufferIndex(buf, source.x + sx, source.y + sy);
                 if (at >= 0) {
                     const o = (sy * pixels.w + sx) * 4;
                     const shadow = sy >= 0.6 * pixels.h && rgbLuma(readRgb(pixels.data, o)) < 25.5;
                     structure[at] = shadow ? 2 : 1;
+                    // The painted shadow of the Command vault is a dark
+                    // return, broken into short blue runs below the spring.
+                    if (vault && role[at] >= CLASS_WATER && role[at] !== TEXEL_LAND) {
+                        const x = source.x + sx, y = source.y + sy;
+                        const line = hash2(x >> 3, y, 921);
+                        const stop = line < 0.18 ? 3 : line < 0.48 ? 4 : 5;
+                        putRgb(data, at * 4, COAST_WATER_STOPS[stop]);
+                        structure[at] = 2;
+                        markCell(coast, x, y, { water: true, reflect: 1 });
+                        markMirrorBase(coast, w, at, stop);
+                        if (command && line < 0.12 && (x & 7) < 3) {
+                            accents.set(at, { building: command, at, x, y, lamp: true, bridge: true, rgb: hexRgb(ART_RAMPS.trimGold[0]) });
+                        }
+                    }
                 }
             }
         }
     }
-    // Any water the coast pass painted (foam and surf included) or left to
-    // the open sea.
-    const waterKind = at => role0[at] === TEXEL_MIRROR || role0[at] === TEXEL_OPEN || (role0[at] >= CLASS_FOAM && role0[at] < TEXEL_OPEN);
-    // A dock, pier, bridge or foundation the terrain bake painted over it.
-    const covered = at => structure[at] === 1 || (structure[at] !== 2 && role[at] !== TEXEL_MIRROR
-        && (role0[at] === TEXEL_OPEN ? data[at * 4 + 3] !== 0 : coveredBy(data, bakedData, at * 4)));
-    if (coast.contactSamples) {
-        const exposure = bake.exposure = new Uint8Array(coast.classes.length);
-        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-            if (x === 0) yield;
-            const at = y * w + x;
-            if (role0[at] >= CLASS_WATER && role0[at] <= TEXEL_OPEN && !covered(at)) {
-                exposure[(y >> 1) * cols + (x >> 1)] |= 1 << ((x & 1) + 2 * (y & 1));
+    const waterKind = at => role[at] === TEXEL_MIRROR || (role[at] >= CLASS_FOAM && role[at] <= TEXEL_OPEN);
+    const covered = at => structure[at] === 1 || structure[at] === 3;
+    // Keep fine admission for collars on all backends. A bank or plank
+    // in one lane cannot cancel foam in the other three.
+    const exposed = new Uint8Array(coast.classes.length);
+    if (coast.contactSamples) bake.exposure = new Uint8Array(exposed.length);
+    const first = new Int32Array(w).fill(h), last = new Int32Array(w);
+    for (let y = 0; y < h; y++) {
+        yield;
+        for (let x = 0, at = y * w; x < w; x++, at++) {
+            if (!waterKind(at)) continue;
+            const cell = (y >> 1) * cols + (x >> 1);
+            if (covered(at)) {
+                coast.covered ||= new Uint8Array(exposed.length);
+                coast.covered[cell] = 1;
+                if (structure[at] === 3 && role[at] !== TEXEL_OPEN) {
+                    first[x] = Math.min(first[x], y);
+                    last[x] = y + 1;
+                }
+                if (coast.mirrorBase) coast.mirrorBase[at] = 0;
+                continue;
             }
+            const bit = 1 << ((x & 1) + 2 * (y & 1));
+            exposed[cell] |= bit;
+            if (bake.exposure && role[at] >= CLASS_WATER) bake.exposure[cell] |= bit;
         }
     }
-    // Lit accents: `accentAt[at]` is the index of the accent a texel holds
-    // (-1 none), so a nearer mirror written over it retires it.
-    const accents = [];
-    const accentAt = yield* emptyMirrorIndices(w * h);
+    coast.exposed = exposed;
     // Paint one mirror texel over its water stop (under the value floor).
     // Returns the stop's colour.
     const write = (x, y, at, src, glowing, course, alphaScale = 1, drop = MIRROR_STOP_DROP.far) => {
-        const open = role0[at] === TEXEL_OPEN;
+        const open = role[at] === TEXEL_OPEN;
         const stop = open ? openSeaStopAt(openSeaDepthAt(x, y), bayer(x, y))
-            : role0[at] === TEXEL_MIRROR ? Math.max(0, (coast.mirrorBase?.[at] || 1) - 1) : Math.max(0, role0[at] - CLASS_WATER);
-        const base = open ? COAST_WATER_STOPS[stop] : readRgb(bakedData, at * 4);
+            : role[at] === TEXEL_MIRROR ? Math.max(0, (coast.mirrorBase?.[at] || 1) - 1) : Math.max(0, role[at] - CLASS_WATER);
+        const base = COAST_WATER_STOPS[stop];
         const alpha = STATIC_REFLECTION_ALPHAS[course] * alphaScale;
-        if (coast.contactSamples) {
-            recordContact(coast, at, src, alpha);
+        if (coast.contactSamples) recordContact(coast, at, src, alpha);
+        if (coast.planarOwns?.(x, y)) {
             if (open) {
                 putRgb(data, at * 4, base);
-                role[at] = TEXEL_MIRROR;
                 markCell(coast, x, y, { water: true });
             }
-            accentAt[at] = -1;
+            accents.delete(at);
             return base;
         }
         let rgb = staticMirrorRgb(base, src, alpha, glowing);
         if (!glowing) rgb = mirrorFloor(rgb, base, stop, drop, alpha);
         putRgb(data, at * 4, rgb);
-        role[at] = TEXEL_MIRROR;
-        accentAt[at] = -1;
+        accents.delete(at);
         markCell(coast, x, y, { water: true, reflect: course + 1 });
         markMirrorBase(coast, w, at, stop);
         return base;
@@ -3222,13 +3325,13 @@ function* staticReflections(ctx, renderer, banded) {
     for (let i = 0; i < w; i++) {
         if ((i & 3) === 0) yield;
         let run = 0;
-        for (let j = 0; j < h; j++) {
+        for (let j = first[i]; j <= last[i] && j < h; j++) {
             const at = j * w + i;
-            if (structure[at]) {
+            if (structure[at] === 1 || structure[at] === 2) {
                 run = 0;
                 continue;
             }
-            if (waterKind(at) && role0[at] !== TEXEL_OPEN && covered(at)) {
+            if (waterKind(at) && role[at] !== TEXEL_OPEN && covered(at)) {
                 run += 1;
                 continue;
             }
@@ -3250,7 +3353,6 @@ function* staticReflections(ctx, renderer, banded) {
     }
     // Sprites, each column about its own waterline, staged per source so
     // only the pieces joined to its grounded waterline land.
-    const slot = yield* emptyMirrorIndices(w * h);
     for (const source of sources) {
         yield;
         const { pixels, glow, lamp, shape } = source;
@@ -3258,6 +3360,8 @@ function* staticReflections(ctx, renderer, banded) {
         const every = rippleEvery(shape);
         const staged = [];
         const rows = new Map();
+        // Local to one silhouette, including dropped rows for connectivity.
+        const slot = new Map();
         for (let sx = 0; sx < pixels.w; sx++) {
             if ((sx & 7) === 0) yield;
             const base = source.axisAt(sx);
@@ -3282,7 +3386,7 @@ function* staticReflections(ctx, renderer, banded) {
                 const lit = glow ? emission >= MIRROR_EMISSIVE_ALPHA : hotTexel(src);
                 return [src, lit, lit && glow ? { sx: tx, sy, o, emission } : null];
             }, (x, y, at, hit, course, d, wet, keep, broken) => {
-                slot[at] = staged.length;
+                slot.set(at, staged.length);
                 if (!rows.has(y)) rows.set(y, []);
                 rows.get(y).push(staged.length);
                 staged.push({ x, y, at, hit, course, d, wet, keep, broken, core: false, seed: grounded && wet < MIRROR_CRISP_ROWS, reach: colShape.reach, tall: colShape.tall });
@@ -3351,8 +3455,8 @@ function* staticReflections(ctx, renderer, banded) {
             for (let dy = -1; dy <= 1; dy++) {
                 for (let dx = -1; dx <= 1; dx++) {
                     const at = bufferIndex(buf, x + dx, y + dy);
-                    const k = at >= 0 ? slot[at] : -1;
-                    if (k < 0 || joined[k]) continue;
+                    const k = slot.get(at);
+                    if (k === undefined || joined[k]) continue;
                     joined[k] = 1;
                     queue.push(k);
                 }
@@ -3361,7 +3465,6 @@ function* staticReflections(ctx, renderer, banded) {
         for (let k = 0; k < staged.length; k++) {
             if ((k & 255) === 0) yield;
             const { x, y, at, hit, course, wet, keep, core, reach, tall } = staged[k];
-            slot[at] = -1;
             if (!keep || !joined[k]) continue;
             // The core keeps the middle course's alpha and the near value
             // range to the end of its reach (the shaft stays one mass).
@@ -3370,7 +3473,7 @@ function* staticReflections(ctx, renderer, banded) {
             const drop = core || wet < reach * MIRROR_NEAR_SHARE ? MIRROR_STOP_DROP.near : MIRROR_STOP_DROP.far;
             const base = write(x, y, at, hit[0], hit[1] && !glow && !lamp, core ? Math.min(course, MIRROR_CORE_COURSE) : course,
                 core ? colCoreScale : colAlphaScale, drop);
-            if (hit[3] && !coast.contactSamples) {
+            if (hit[3] && !coast.planarOwns?.(x, y)) {
                 const stop = Math.max(0, coast.mirrorBase[at] - 1);
                 putRgb(data, at * 4, COAST_WATER_STOPS[Math.min(5, stop + 2)]);
             }
@@ -3381,8 +3484,7 @@ function* staticReflections(ctx, renderer, banded) {
             const lit = emitter.lamp
                 ? BEACON_MIRROR_RGB.map(c => c * MIRROR_ACCENT_VALUE)
                 : [0, 1, 2].map(c => Math.min(255, (hit[0][c] + ((0.84 * emitter.emission) / 255) * glow.data[emitter.o + c]) * MIRROR_ACCENT_VALUE));
-            accentAt[at] = accents.length;
-            accents.push({ building: source.building, at, x, y, sx: emitter.sx, sy: emitter.sy, lamp: emitter.lamp === true, rgb: mixRgb(base, lit, MIRROR_LIT_ALPHA) });
+            accents.set(at, { building: source.building, at, x, y, sx: emitter.sx, sy: emitter.sy, lamp: emitter.lamp === true, rgb: mixRgb(base, lit, MIRROR_LIT_ALPHA) });
         }
         // Each admitted piling has its own axis, reach and contact collar:
         // scoped strictly to `building.harbor` (its 14 water-standing pier
@@ -3461,28 +3563,18 @@ function* staticReflections(ctx, renderer, banded) {
     coast.eddies = eddies;
     // The accents still standing, per landmark.
     const byBuilding = new Map();
-    for (let k = 0; k < accents.length; k++) {
-        if ((k & 255) === 0) yield;
-        const accent = accents[k];
-        if (accentAt[accent.at] !== k) continue;
+    let visitedAccents = 0;
+    for (const accent of accents.values()) {
+        if (!(visitedAccents++ & 255)) yield;
         let list = byBuilding.get(accent.building);
         if (!list) byBuilding.set(accent.building, list = []);
         list.push(accent);
     }
     coast.mirrorAccents = [...byBuilding].map(([building, texels]) => ({ building, type: building.type, texels }));
-    // (For 2.9's ground casts) water cells a dock, pier deck, bridge span or
-    // foundation covers.
-    for (let at = 0; at < w * h; at++) {
-        if ((at & 4095) === 0) yield;
-        if (!(waterKind(at) && covered(at))) continue;
-        const x = coast.x + (at % w);
-        const y = coast.y + Math.floor(at / w);
-        coast.covered ||= new Uint8Array(coast.classes.length);
-        coast.covered[((y - coast.y) >> 1) * cols + ((x - coast.x) >> 1)] = 1;
-    }
     if (coast.contactSamples) {
         bake.contacts = yield* packCoastContacts(coast.contactSamples, bake.exposure, cols);
         delete coast.contactSamples;
+        delete coast.planarOwns;
     }
     yield* writeCoastImage(ctx, image, px, py);
 }
@@ -3493,6 +3585,7 @@ function* staticReflections(ctx, renderer, banded) {
 const NO_ACCENT_LAYERS = Object.freeze([]);
 // The accent group of a landmark's lamp (withLampLayers): the Pharos lamp.
 const MIRROR_LAMP_GROUP = -2;
+const MIRROR_BRIDGE_GROUP = -3;
 
 /**
  * The bake's lit mirror accents cut per landmark and 6.3 glass group:
@@ -3566,7 +3659,7 @@ export function mirrorAccentLayers(renderer) {
         for (const texel of texels) {
             const gx = texel.sx - (map?.left ?? 0);
             const gy = texel.sy - (map?.top ?? 0);
-            const group = texel.lamp ? MIRROR_LAMP_GROUP
+            const group = texel.bridge ? MIRROR_BRIDGE_GROUP : texel.lamp ? MIRROR_LAMP_GROUP
                 : map && gx >= 0 && gy >= 0 && gx < map.w && gy < map.h ? map.group[gy * map.w + gx] : -1;
             if (group === 0) continue;
             if (!groups.has(group)) groups.set(group, []);
@@ -3574,7 +3667,7 @@ export function mirrorAccentLayers(renderer) {
         }
         for (const [group, panes] of groups) {
             const fields = renderer._coastBake.waterFields;
-            const list = group === MIRROR_LAMP_GROUP || !fields ? panes : ribbonTexels(panes, type === 'forge' && group === -1 ? 2 : 1, sway, fields);
+            const list = group <= MIRROR_LAMP_GROUP || !fields ? panes : ribbonTexels(panes, type === 'forge' && group === -1 ? 2 : 1, sway, fields);
             if (!list.length) continue;
             let x0 = Infinity;
             let y0 = Infinity;
@@ -3621,6 +3714,10 @@ export function mirrorAccentLayers(renderer) {
  * gate: `mirrorAccentRainCut`.
  */
 export function mirrorAccentGate(renderer, layer, atmosphere) {
+    if (layer.group === MIRROR_BRIDGE_GROUP) {
+        const span = renderer.bridgeSpans?.find(s => s.id === 'central-river-bridge');
+        return span && renderer.bridgeLightsLit?.(span) ? 1 : 0;
+    }
     const buildings = renderer?.buildingRenderer;
     if (!buildings) return 0;
     const gate = layer.group === MIRROR_LAMP_GROUP
@@ -3716,7 +3813,10 @@ function* bakeCoastSurface(ctx, r, staged, now = coastNow) {
     const field = yield* prepareCoastField(r, now);
     const coast = yield* classifyCoast(r, field);
     const clean = terrainSubstrateRevision(r) === 1;
-    if (clean && coast) coast.contactSamples = new Map();
+    if (clean && coast) {
+        coast.contactSamples = new Map();
+        coast.planarOwns = yield* planarOwnership(r);
+    }
     if (coast) yield* paintCoast(ctx, coast, field, r, staged);
     r._coastBake = {
         ...(clean ? { exposure: new Uint8Array(0), contacts: new Uint8Array(0) } : {}),
@@ -3957,18 +4057,22 @@ export function riverCurrentAt(renderer, worldX, worldY) {
 }
 
 // One base-three digit per world texel: 0 water, 1 contact row, 2 second row.
-function contactFootCode(coast, c, r) {
-    let code = 0;
-    for (let ox = 0; ox < 2; ox++) {
-        const feet = coast.contactFoot.get(coast.x + c * 2 + ox);
-        if (!feet) continue;
-        for (let oy = 0; oy < 2; oy++) {
-            const y = coast.y + r * 2 + oy;
-            const row = feet.includes(y) ? 1 : feet.includes(y - 1) ? 2 : 0;
-            code += row * 3 ** (oy * 2 + ox);
+function* contactFootCodes(coast) {
+    const codes = new Uint8Array(coast.classes.length);
+    for (const [x, feet] of coast.contactFoot) {
+        if (!(x & 63)) yield;
+        const dx = x - coast.x;
+        if (dx < 0 || dx >= coast.cols * 2) continue;
+        for (const foot of feet) for (let row = 0; row < 2; row++) {
+            const dy = foot + row - coast.y;
+            if (dy < 0 || dy >= coast.rows * 2 || (row && feet.has(foot + 1))) continue;
+            const cell = (dy >> 1) * coast.cols + (dx >> 1);
+            const lane = (dx & 1) + 2 * (dy & 1);
+            if (coast.exposed && !(coast.exposed[cell] & (1 << lane))) continue;
+            codes[cell] += (row + 1) * 3 ** lane;
         }
     }
-    return code;
+    return codes;
 }
 
 function* bakeWaterFields(renderer, coast, field, now) {
@@ -3995,6 +4099,7 @@ function* bakeWaterFields(renderer, coast, field, now) {
         }
     }
     const axes = riverAxes();
+    const collars = yield* contactFootCodes(coast);
     const i0 = coast.x >> 1;
     const j0 = coast.y >> 1;
     for (let r = 0; r < rows; r++) {
@@ -4009,6 +4114,7 @@ function* bakeWaterFields(renderer, coast, field, now) {
             const sd = cls !== CLASS_NONE ? depth[cell] : field.signedDistance(u, v);
             let flags = 0;
             if (reflect?.[cell] > 0) flags |= COAST_FIELD_FLAGS.reflection;
+            if (coast.covered?.[cell] && coast.exposed?.[cell]) coast.covered[cell] = 0;
             if (coast.covered?.[cell]) flags |= COAST_FIELD_FLAGS.covered;
             if (cls >= CLASS_FOAM) flags |= COAST_FIELD_FLAGS.water;
             if (cls === CLASS_WET) flags |= COAST_FIELD_FLAGS.wetSand;
@@ -4029,7 +4135,7 @@ function* bakeWaterFields(renderer, coast, field, now) {
             }
             if (inMap && field.caps[tile] === 3) flags |= COAST_FIELD_FLAGS.lagoon;
             if (cls >= CLASS_WATER && (!inMap || field.caps[tile] > 3)) flags |= COAST_FIELD_FLAGS.sea;
-            const collar = coast.covered?.[cell] ? 0 : contactFootCode(coast, c, r);
+            const collar = collars[cell];
             if (collar) {
                 flags |= COAST_FIELD_FLAGS.cliffSurf | COAST_FIELD_FLAGS.water;
                 flags &= ~COAST_FIELD_FLAGS.swash;
@@ -4053,6 +4159,7 @@ function* bakeWaterFields(renderer, coast, field, now) {
             }
         }
     }
+    delete coast.exposed;
     for (const [cell, mask] of coast.eddies || []) {
         if (coast.covered?.[cell]) continue;
         cycleOffset[cell] = 113;

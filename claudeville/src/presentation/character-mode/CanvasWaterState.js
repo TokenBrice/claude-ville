@@ -748,16 +748,19 @@ function seaField(drift = 0) {
             const farCalm = clamp01((excess - SWELL_FAR_CALM_TILES[0]) / (SWELL_FAR_CALM_TILES[1] - SWELL_FAR_CALM_TILES[0]));
             const troughCalm = calm * (1 - 0.35 * farCalm);
             const along = x - normal * y;
-            const h = swellHeight(height, packet, along, Math.floor(s)) * swellRun(x, y, along, Math.floor(s))
-                * (0.24 + 0.62 * seaNoise(along / 82, Math.floor(s) + 5));
+            // The lit face at the end of a period climbs to the next
+            // crest. Its run, height and trough share that crest's packet.
+            const wave = Math.floor(s + 0.5);
+            const h = swellHeight(height, packet, along, wave) * swellRun(x, y, along, wave)
+                * (0.24 + 0.62 * seaNoise(along / 82, wave + 5));
             let form = swellForm(fract(s) * SWELL_SET_PERIOD, SWELL_SET_PERIOD, SWELL_CREST_ROWS,
                 (SWELL_LIT_ROWS[0] + (SWELL_LIT_ROWS[1] - SWELL_LIT_ROWS[0]) * key) * h,
                 (SWELL_TROUGH_ROWS[0] + (SWELL_TROUGH_ROWS[1] - SWELL_TROUGH_ROWS[0]) * key) * h * troughCalm, order);
             if (form === 0) {
                 const c = (x * normal + y) / SWELL_CHOP_PERIOD
                     + SWELL_CHOP_WARP * chopWarp(x / SWELL_CHOP_WARP_CELL[0] + 41, y / SWELL_CHOP_WARP_CELL[1] + 23);
-                const ch = clamp01((chopHeight(along / SWELL_CHOP_RUN + 7, Math.floor(c) * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN)
-                    * (1 - 0.30 * farCalm) * swellRun(x, y, along * 1.4, Math.floor(c));
+                const ch = clamp01((chopHeight(along / SWELL_CHOP_RUN + 7, Math.floor(c + 0.5) * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN)
+                    * (1 - 0.30 * farCalm) * swellRun(x, y, along * 1.4, Math.floor(c + 0.5));
                 form = swellForm(fract(c) * SWELL_CHOP_PERIOD, SWELL_CHOP_PERIOD, 0,
                     (SWELL_CHOP_LIT_ROWS[0] + (SWELL_CHOP_LIT_ROWS[1] - SWELL_CHOP_LIT_ROWS[0]) * key) * ch,
                     (SWELL_CHOP_TROUGH_ROWS[0] + (SWELL_CHOP_TROUGH_ROWS[1] - SWELL_CHOP_TROUGH_ROWS[0]) * key) * ch * troughCalm, order);
@@ -1592,8 +1595,9 @@ function stepCapColdRows(b, lyStart, lyEnd) {
                     let chopForm = 0;
                     if (cRowsIn < MAX_CHOP_TROUGH || SWELL_CHOP_PERIOD - cRowsIn < MAX_CHOP_LIT) {
                         const along = x - normalY;
-                        const ch = clamp01f((sampleNoise2(chopHeight, along / SWELL_CHOP_RUN + 7, cFloor * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN)
-                            * (1 - 0.30 * farCalm) * swellRun(x, y, along * 1.4, cFloor);
+                        const chop = Math.floor(c + 0.5);
+                        const ch = clamp01f((sampleNoise2(chopHeight, along / SWELL_CHOP_RUN + 7, chop * 5.1) - SWELL_CHOP_FLOOR) / SWELL_AMP_SPAN)
+                            * (1 - 0.30 * farCalm) * swellRun(x, y, along * 1.4, chop);
                         chopForm = swellForm(cRowsIn, SWELL_CHOP_PERIOD, 0,
                             (SWELL_CHOP_LIT_ROWS[0] + chopLitDelta * keyVal) * ch,
                             (SWELL_CHOP_TROUGH_ROWS[0] + chopTroughDelta * keyVal) * ch * tCalm, order);
@@ -1648,9 +1652,10 @@ function stepCapColdRows(b, lyStart, lyEnd) {
                 const inLitBand = (SWELL_SET_PERIOD - rowsIn) < MAX_SWELL_LIT;
                 if (inTroughBand || inLitBand) {
                     const along = x - normalY;
-                    const h = clamp01f((sampleNoise2(height, along / SWELL_AMP_RUN + 17, sFloor * 7.3) - SWELL_AMP_FLOOR) / SWELL_AMP_SPAN)
-                        * clamp01f((sampleNoise2(packet, along / SWELL_PACKET_RUN + sFloor * 3.7 + 53, sFloor * 2.9 + 11) - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN)
-                        * swellRun(x, y, along, sFloor);
+                    const wave = sFloor + Number(inLitBand);
+                    const h = clamp01f((sampleNoise2(height, along / SWELL_AMP_RUN + 17, wave * 7.3) - SWELL_AMP_FLOOR) / SWELL_AMP_SPAN)
+                        * clamp01f((sampleNoise2(packet, along / SWELL_PACKET_RUN + wave * 3.7 + 53, wave * 2.9 + 11) - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN)
+                        * swellRun(x, y, along, wave) * (0.24 + 0.62 * seaNoise(along / 82, wave + 5));
                     form = swellForm(rowsIn, SWELL_SET_PERIOD, SWELL_CREST_ROWS,
                         (SWELL_LIT_ROWS[0] + litDelta * keyVal) * h,
                         inTroughBand ? (SWELL_TROUGH_ROWS[0] + troughDelta * keyVal) * h * tCalm : 0, order);
@@ -1787,17 +1792,18 @@ function stepCapDriftRows(b, lyStart, lyEnd) {
                 const lin = SWELL_SET_PERIOD - rowsIn;
                 const inLitBand = !inTroughBand && lin < MAX_SWELL_LIT;
                 if (inTroughBand || inLitBand) {
-                    if (sFloor !== bSFloor) {
-                        bSFloor = sFloor;
-                        const qyH = sFloor * 7.3;
+                    const wave = sFloor + Number(inLitBand);
+                    if (wave !== bSFloor) {
+                        bSFloor = wave;
+                        const qyH = wave * 7.3;
                         bJyH = Math.floor(qyH);
                         const tH = qyH - bJyH;
                         bFyH = tH * tH * (3 - 2 * tH);
-                        const qyP = sFloor * 2.9 + 11;
+                        const qyP = wave * 2.9 + 11;
                         bJyP = Math.floor(qyP);
                         const tP = qyP - bJyP;
                         bFyP = tP * tP * (3 - 2 * tP);
-                        bPShift = sFloor * 3.7 + 53;
+                        bPShift = wave * 3.7 + 53;
                     }
                     const along = (X0 + lx) - normalY;
                     const qxH = along / SWELL_AMP_RUN + 17;
@@ -1812,7 +1818,7 @@ function stepCapDriftRows(b, lyStart, lyEnd) {
                         const top = hA1 + (hB1 - hA1) * fx;
                         nh = top + (hC1 + (hD1 - hC1) * fx - top) * bFyH;
                     } else {
-                        nh = sampleNoise2(height, qxH, sFloor * 7.3);
+                        nh = sampleNoise2(height, qxH, wave * 7.3);
                         hIx0 = height.ix0; hIy0 = height.iy0; hA0 = height.a0; hB0 = height.b0; hC0 = height.c0; hD0 = height.d0;
                         hIx1 = height.ix1; hIy1 = height.iy1; hA1 = height.a1; hB1 = height.b1; hC1 = height.c1; hD1 = height.d1;
                     }
@@ -1830,12 +1836,12 @@ function stepCapDriftRows(b, lyStart, lyEnd) {
                             const top = pA1 + (pB1 - pA1) * fx;
                             np = top + (pC1 + (pD1 - pC1) * fx - top) * bFyP;
                         } else {
-                            np = sampleNoise2(packet, qxP, sFloor * 2.9 + 11);
+                            np = sampleNoise2(packet, qxP, wave * 2.9 + 11);
                             pIx0 = packet.ix0; pIy0 = packet.iy0; pA0 = packet.a0; pB0 = packet.b0; pC0 = packet.c0; pD0 = packet.d0;
                             pIx1 = packet.ix1; pIy1 = packet.iy1; pA1 = packet.a1; pB1 = packet.b1; pC1 = packet.c1; pD1 = packet.d1;
                         }
                         const h = h1 * clamp01f((np - SWELL_PACKET_FLOOR) / SWELL_PACKET_SPAN)
-                            * swellRun(X0 + lx, y, along, sFloor);
+                            * swellRun(X0 + lx, y, along, wave) * (0.24 + 0.62 * seaNoise(along / 82, wave + 5));
                         if (h > 0) {
                             if (inTroughBand) {
                                 if (tin < MAX_SWELL_TROUGH * h) {

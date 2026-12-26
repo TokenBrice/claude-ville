@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../claudeville/src/config/constants.js';
 import { GROUND_CLASS, restoreGroundArtifact, captureGroundArtifact, validGroundArtifact } from '../../claudeville/src/presentation/character-mode/GroundBake.js';
 import { getCoastField, restoreCoastArtifact, captureCoastArtifact, validCoastArtifact } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
-import { TERRAIN_ARTIFACT_SCHEMA, TerrainArtifactStore, terrainArtifactKey, terrainArtifactInputsSettled, terrainArtifactManifest, terrainContentHash, terrainArtifactConfiguration } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
+import { TERRAIN_ARTIFACT_SCHEMA, TerrainArtifactStore, terrainArtifactKey, winterPreviewMatches, terrainArtifactInputsSettled, terrainArtifactManifest, terrainContentHash, terrainArtifactConfiguration } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
@@ -435,4 +435,40 @@ test('an artifact write cancelled during database opening never starts a storage
     finishOpen({ transaction() { transactions++; throw new Error('cancelled writes cannot open transactions'); } });
     assert.equal(await pending, false);
     assert.equal(transactions, 0);
+});
+
+test('winter preview requires matching geometry, backend, season and phenology', () => {
+    const base = { ...inputs, season: 'winter', phenology: 'winter', groundWeather: true };
+    const key = terrainArtifactKey(base);
+    const preview = { ...base, snowBucket: 3, frost: 2, frostRising: true };
+    assert.ok(winterPreviewMatches(key, terrainArtifactKey(preview)));
+    for (const change of [{ season: 'summer' }, { sceneryRevision: 1 }, { substrateRevision: 1 },
+        { phenology: 'early' }, { groundWeather: false }, { configHash: 'different' }, { dpr: 2 }]) {
+        assert.equal(winterPreviewMatches(key, terrainArtifactKey({ ...preview, ...change })), false);
+    }
+});
+
+test('a winter preview presents once with a distinct cache key while the current snow restages', async t => {
+    const f = terrainFrameFixture(t);
+    f.setSeason('winter');
+    const r = f.renderer;
+    const key = r._persistedTerrainKey(f.artifact.bounds, 1, 'winter');
+    const parts = JSON.parse(key);
+    parts[12] = 3;
+    const preview = JSON.stringify(parts);
+    r._terrainArtifactPrefetch = { key: preview };
+    const reads = [];
+    r._terrainArtifactStore.get = async k => {
+        reads.push(k);
+        return k === preview ? f.artifact : null;
+    };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    assert.equal(f.frame(), null);
+    await settleIO();
+    assert.deepEqual(f.frame(), f.artifact.rgba);
+    assert.ok(r._terrainRestage);
+    assert.notEqual(r.terrainCacheKey, r._terrainRestage.key);
+    assert.deepEqual(f.frame(), f.artifact.rgba);
+    assert.deepEqual(reads, [key, preview]);
+    assert.equal(f.diagnostics().bakes, 0);
 });

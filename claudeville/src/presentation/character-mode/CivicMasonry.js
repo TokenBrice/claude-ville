@@ -244,13 +244,21 @@ export const CIVIC_LAMPS = Object.freeze([
     { x: -488, y: 322 }, { x: -392, y: 370 }, { x: -200, y: 410 }, ...QUAY_LAMPS,
 ]);
 
+// The water mask uses the same stepped diamonds as the masonry. Test
+// against the finished stamp as later spill cheeks and ivy can cross a lip.
+export function forEachSpringPool(visit) {
+    for (let n = 0; n < 3; n++) {
+        const x = -576 - 32 * n, y = 270 + 33 * n, height = 50 - n * 17;
+        visit(x, y, height, n);
+    }
+}
+
 function spring(p, bucket) {
     // Cut-water buttresses descend with the three sluices. Leave the middle
     // of the spill faces free for the animated water and its wet cheeks.
     landing(p, 16, 560, 32, 32, 50);
     wall(p, -544, 270, 32, 50, true);
-    for (let n = 0; n < 3; n++) {
-        const x = -576 - 32 * n, y = 270 + 33 * n, height = 50 - n * 17;
+    forEachSpringPool((x, y, height, n) => {
         wall(p, x, y + 16, 32, height, true);
         for (let dx = -32; dx < 32; dx++) {
             const reach = 16 - (Math.abs(dx) >> 1);
@@ -267,7 +275,7 @@ function spring(p, bucket) {
                 p.dot(x + dx, y + dy, color);
             }
         }
-    }
+    });
     // Wet stone along the sluice. Echo the spill lips in the masonry
     // instead of leaving three disconnected, identical rectangles.
     for (let i = 0; i < 3; i++) {
@@ -378,7 +386,7 @@ function commandTerrace(p, season, bucket) {
 export function civicMasonrySteps(registry, blit, season = 'summer', bucket = 0) {
     if (!hasCivicMasonry(registry)) return [];
     let layer;
-    const steps = [() => { layer = stamp(-664, 156, 830, 540); }];
+    const steps = [() => { layer = stamp(-672, 156, 838, 540); }];
     for (let row = 312; row < 666; row += 48) {
         steps.push(() => court(layer, row, Math.min(row + 48, 666), bucket));
     }
@@ -391,9 +399,32 @@ export function civicMasonrySteps(registry, blit, season = 'summer', bucket = 0)
 // Preserve the authored abutments, four flame anchors and walk profile.
 // Both the terrain and the depth-sliced foreground take the very same span.
 const spanCache = new WeakMap();
+const vaultMasks = new WeakMap();
+
+export function civicVaultMask(image) {
+    return vaultMasks.get(image);
+}
+
+// The foreground parapet replays these rows after the water pass. Lift the
+// flat shadow out of the shared image and let the coast paint the return.
+function openVault(canvas, ctx) {
+    if (!ctx.getImageData) return;
+    const image = ctx.getImageData(114, 110, 85, 54);
+    const data = image.data;
+    const mask = new Uint8Array(canvas.width * canvas.height);
+    for (let y = 0; y < 54; y++) for (let x = 0; x < 85; x++) {
+        const i = (y * 85 + x) * 4;
+        if (data[i] !== 25 || data[i + 1] !== 23 || data[i + 2] !== 34 || !data[i + 3]) continue;
+        mask[(y + 110) * canvas.width + x + 114] = 1;
+        data[i + 3] = 0;
+    }
+    vaultMasks.set(canvas, mask);
+    ctx.putImageData(image, 114, 110);
+}
+
 const snow = ramp('snow');
 
-function crossing(p, bucket) {
+function crossing(p, season, bucket) {
     // Deck crown measured at the five post pairs. The rear coping and the
     // near balustrade share the walk's changing slope up to the keystone.
     const heights = [130, 109, 88, 72, 59];
@@ -502,15 +533,18 @@ function crossing(p, bucket) {
         const lo = j < 5 ? 91 : 90;
         p.block(lo, 108 + j, j < 5 ? 4 : 9, 1, 0);
     }
-    const season = bucket ? 'winter' : 'summer';
     hangingGarden(p, 104, 131, 8, 23, season, bucket);
     hangingGarden(p, 202, 78, 7, 18, season, bucket);
 }
 
-export function civicSpanImage(source, winter = false, bucket = winter ? 2 : 0) {
+export function civicSpanImage(source, season = 'summer', bucket = season === 'winter' || season === true ? 2 : 0) {
     if (!source || source.width !== 256 || source.height !== 208 || typeof document === 'undefined') return source;
     const entry = spanCache.get(source);
-    if (entry?.winter === winter && entry.bucket === bucket) return entry.canvas;
+    // The depth-sliced parapet still supplies a winter flag. Reuse the
+    // season selected by the full span when it shares the same source.
+    if (season === true) season = 'winter';
+    if (season === false) season = entry && entry.season !== 'winter' ? entry.season : 'summer';
+    if (entry?.season === season && entry.bucket === bucket) return entry.canvas;
     const canvas = document.createElement('canvas');
     canvas.width = source.width;
     canvas.height = source.height;
@@ -518,9 +552,10 @@ export function civicSpanImage(source, winter = false, bucket = winter ? 2 : 0) 
     if (!ctx?.createImageData) return source;
     ctx.drawImage(source, 0, 0);
     const layer = stamp(0, 0, 256, 208);
-    crossing(layer, bucket);
+    crossing(layer, season, bucket);
     layer.draw(ctx);
-    spanCache.set(source, { winter, bucket, canvas });
+    openVault(canvas, ctx);
+    spanCache.set(source, { season, bucket, canvas });
     return canvas;
 }
 

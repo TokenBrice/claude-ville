@@ -1003,3 +1003,14 @@ test('W5-A P3: _waterBed scratch is counted in Frontier diagnostics, renderer ac
     assert.equal(unifiedGpu.pinnedBytes, accounting.pinnedBytes);
     assert.equal(unifiedGpu.totalBytes, accounting.totalBytes);
 });
+
+test('fractional wake slopes dither symmetrically and never move the contact row', () => {
+    for (const slopeX of [0.125, -0.125, 0.25, -0.25, 1.25]) {
+        let total = 0;
+        for (let x = 0; x < 4; x++) for (let y = 0; y < 4; y++) {
+            total += computeRippleShift({ x, y, slopeX });
+            assert.equal(computeRippleShift({ x, y, slopeX, contactRow: 0 }), 0);
+        }
+        assert.equal(total, 16 * slopeX);
+    }
+});

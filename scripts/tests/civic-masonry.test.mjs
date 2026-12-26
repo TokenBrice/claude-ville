@@ -1,5 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
+import { withPixelDocument } from './support/canvas-pixel-fixture.mjs';
+import { DISTRICT_PROPS, SCENIC_POINT_PROPS } from '../../claudeville/src/config/scenery.js';
+import { getCoastField, COAST_FIELD_FLAGS, registerCoastBake, mirrorAccentGate } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
+import { drawRaisedCoast } from '../../claudeville/src/presentation/character-mode/GroundBake.js';
+import { terrainSceneBuild } from '../../claudeville/src/presentation/character-mode/TerrainSceneBuild.js';
+import { tidalQuarterSteps } from '../../claudeville/src/presentation/character-mode/TidalQuarter.js';
+import { quarryCoastSteps } from '../../claudeville/src/presentation/character-mode/QuarryCoast.js';
+import { paintTideSteps } from '../../claudeville/src/presentation/character-mode/LimestoneShore.js';
+import { ramp } from '../../claudeville/src/presentation/character-mode/WorldPixelStamp.js';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { STONE_PINES, ashSkerry, stonePine } from '../../claudeville/src/presentation/character-mode/CoastalGardens.js';
 import { SceneryEngine } from '../../claudeville/src/presentation/character-mode/SceneryEngine.js';
@@ -82,7 +93,12 @@ test('bridge and parapet share a single stone image and keep all four authored f
     const summer = civicSpanImage(source);
     assert.equal(civicSpanImage(source), summer);
     assert.notEqual(civicSpanImage(source, true), summer);
-    assert.equal(layers.length, 2);
+    const spring = civicSpanImage(source, 'spring', 0);
+    assert.equal(civicSpanImage(source, false, 0), spring, 'parapet reuses the selected season');
+    civicSpanImage(source, 'autumn', 0);
+    assert.equal(layers.length, 4);
+    assert.notDeepEqual(layers[0], layers[2]);
+    assert.notDeepEqual(layers[2], layers[3]);
     assert.notDeepEqual(layers[0], layers[1]);
     for (const data of layers) {
         const alpha = (x, y) => data[(y * source.width + x) * 4 + 3];
@@ -122,4 +138,119 @@ test('snow reaches the root shelves and coping while a path stays open to the st
     assert.deepEqual(layer.pixels, ashSkerry('summer', 0).layer.pixels);
     assert.notDeepEqual(layer.pixels, ashSkerry('winter', 4).layer.pixels);
     assert.ok(layer.pixels.some(Boolean));
+});
+
+test('the coast keeps one CPU bed, exposes the spring and masks individual deck and foam pixels', () => withPixelDocument(doc => {
+    const r = new SceneryEngine({ world: { buildings: new Map() }, terrainSeed: [], tileNoise: () => 0.5 });
+    const passes = [];
+    r.surfaceRegistry = VILLAGE_SURFACES;
+    r.substrateRevision = 1;
+    r.registerTerrainBakePass = pass => { passes.push(pass); return () => {}; };
+    for (let tx = 15; tx <= 22; tx++) for (let ty = 18; ty <= 27; ty++) {
+        const key = tx + ',' + ty;
+        r.waterTiles.add(key);
+        r.waterMeta.set(key, { region: 'river' });
+    }
+    const canvas = doc.createElement('canvas');
+    canvas.width = 3200;
+    canvas.height = 1700;
+    const ctx = canvas.getContext('2d');
+    ctx.translate(1600, 200);
+    let writes = 0;
+    const put = ctx.putImageData.bind(ctx);
+    ctx.putImageData = (...args) => { writes++; put(...args); };
+    registerCoastBake(r);
+    passes[0].draw(ctx, r);
+    const coast = r._coastBake.coast;
+    const bed = coast.baked.image.data;
+    assert.equal(writes, 0);
+    drawRaisedCoast(ctx, r.surfaceRegistry);
+    const masonry = bake('summer', 0);
+    masonry.draw(ctx);
+    assert.ok(masonry.pixels[(336 - masonry.top) * masonry.width - 670 - masonry.left], 'west rim');
+    coast.contactFoot.set(0, new Set([640]));
+    coast.contactFoot.set(1, new Set([640]));
+    ctx.fillStyle = ART_RAMPS.timber[1];
+    ctx.fillRect(0, 640, 1, 1);
+    const sheet = PNG.sync.read(readFileSync(new URL('../../claudeville/assets/sprites/bridges/bridge.landmark.civic.ns.png', import.meta.url)));
+    const source = doc.makeSprite(sheet.width, sheet.height, data => data.set(sheet.data));
+    const img = civicSpanImage(source, 'summer', 0);
+    const placement = { img, dims: { w: sheet.width, h: sheet.height }, x: -320, y: 550 };
+    r.bridgeSpans = [{ id: 'central-river-bridge', style: 'civic' }];
+    r._bridgeSpritePlacement = () => placement;
+    r.world.buildings.set('command', { type: 'command' });
+    ctx.drawImage(img, placement.x, placement.y);
+    passes[1].draw(ctx, r);
+    assert.equal(writes, 1);
+    const { waterFields, exposure } = r._coastBake;
+    const cell = (x, y) => ((y - coast.y) >> 1) * coast.cols + ((x - coast.x) >> 1);
+    const flags = (x, y) => waterFields.coastField[2 * cell(x, y) + 1];
+    for (const [x, y] of [[-576, 270], [-608, 303], [-640, 336]]) {
+        assert.ok(flags(x, y) & COAST_FIELD_FLAGS.water);
+        assert.ok(exposure[cell(x, y)] & (1 << (2 * (y & 1))));
+    }
+    assert.equal(exposure[cell(0, 640)], 14);
+    assert.equal(flags(0, 640) & COAST_FIELD_FLAGS.covered, 0);
+    const code = waterFields.cycleOffset[cell(0, 640)] - 32;
+    assert.equal(code % 3, 0, 'dry timber');
+    assert.equal(Math.floor(code / 3) % 3, 1, 'foam on the adjacent pixel');
+    const o = 4 * ((640 - coast.y) * 2 * coast.cols - coast.x);
+    assert.equal(bed[o], parseInt(ART_RAMPS.timber[1].slice(1, 3), 16), 'retained buffer receives the deck');
+    const glints = coast.mirrorAccents.flatMap(a => a.texels).filter(t => t.bridge);
+    assert.ok(glints.length > 0 && glints.length < 150);
+    const parapet = civicSpanImage(source, false, 0);
+    const pixels = parapet.getContext('2d').getImageData(0, 0, sheet.width, sheet.height).data;
+    for (const { x, y } of glints) {
+        const index = ((y - placement.y) * sheet.width + x - placement.x) * 4;
+        assert.equal(sheet.data[index + 3], 255);
+        assert.equal(pixels[index + 3], 0, 'the foreground parapet leaves the vault mirror exposed');
+    }
+    assert.equal(mirrorAccentGate(r, { group: -3 }), 0);
+    r.bridgeLightsLit = () => true;
+    assert.equal(mirrorAccentGate(r, { group: -3 }), 1);
+}, { exactFill: true }));
+
+test('winter caps the tidal decks, quarry road and limestone shelves without freezing their pools', () => {
+    const snow = new Set(ramp('snow'));
+    for (const steps of [tidalQuarterSteps, quarryCoastSteps]) {
+        const layers = [];
+        for (const step of steps(VILLAGE_SURFACES, layer => layers.push(layer), 4)) step();
+        for (const layer of layers) assert.ok(layer.pixels.some(v => snow.has(v)));
+    }
+    const pools = [];
+    let caps = 0;
+    const whites = new Set(ART_RAMPS.snow.map(hex => parseInt(hex.slice(1), 16)));
+    for (const bucket of [0, 4]) {
+        const water = [];
+        paintTideSteps(() => 900, (x, y, [r, g, b]) => {
+            if (whites.has(r << 16 | g << 8 | b)) caps++;
+        }, (...args) => water.push(args), bucket);
+        if (!bucket) assert.equal(caps, 0);
+        pools.push(water);
+    }
+    assert.ok(caps > 500);
+    assert.deepEqual(pools[1], pools[0]);
+});
+
+test('causeway, shadows and props use integer palette runs and solid ground', () => {
+    const colors = new Set(Object.values(ART_RAMPS).flat());
+    let runs = 0;
+    const ctx = { save() {}, restore() {}, globalAlpha: 1, fillRect(...args) {
+        assert.ok(args.every(Number.isInteger));
+        assert.ok(colors.has(this.fillStyle));
+        runs++;
+    } };
+    for (const axis of ['NS', 'EW']) terrainSceneBuild._drawHarborCausewayTile(ctx, 0.4, 0.3, axis, 0.5);
+    terrainSceneBuild._drawPropContactShadow(ctx, 22.5, 31.2, 'prop.test', 2, 3);
+    assert.ok(runs > 100);
+    assert.ok(terrainSceneBuild._propVisibleOnScreen.call({
+        buildingRenderer: { getApertureModel: () => ({ buildingType: 'archive' }) },
+    }, { cutawayOwner: 'archive' }, null));
+    const crates = SCENIC_POINT_PROPS.find(p => p.id === 'prop.scrollCrates');
+    for (const dx of [-0.25, 0.25]) for (const dy of [-0.25, 0.25]) {
+        assert.equal(supportHeight(crates.tileX + dx, crates.tileY + dy), 48);
+    }
+    const shore = getCoastField(new SceneryEngine({ world: null, terrainSeed: [], tileNoise: () => 0.5 }));
+    const reeds = DISTRICT_PROPS.find(p => p.id === 'veg.cattailClump' && p.district === 'lagoon' && p.tileX > 14);
+    assert.ok(shore.signedDistance(reeds.tileX, reeds.tileY) < -0.3);
 });

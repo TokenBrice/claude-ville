@@ -52,7 +52,8 @@ import { captureCoastArtifact, restoreCoastArtifact, validCoastArtifact, coastAr
 // visual-terrain-v3.4: quieter paving and turf at the three civic frontages.
 // v3.5: the Archive bluff, spring, court and stone crossing.
 // v3.6: the raised headlands, tidal stonework and seasonal coastal gardens.
-export const TERRAIN_BAKE_ALGORITHM_VERSION = 'visual-terrain-v3.6';
+// v3.7: Harbor-only planar ownership, spring pools and seasonal stonework.
+export const TERRAIN_BAKE_ALGORITHM_VERSION = 'visual-terrain-v3.7';
 const TERRAIN_ARTIFACT_DB = 'claudeville-terrain-artifacts';
 // The ceiling of one entry, and (schema 3) of all stored entries together:
 // at most ENTRY_LIMIT entries whose bytes sum to TERRAIN_ARTIFACT_AGGREGATE_BYTES.
@@ -126,6 +127,53 @@ export async function terrainContentHash(value, allowFunctions = false) {
     return sha256(encoder.encode(JSON.stringify(tree)));
 }
 
+// A read owns its IDB clone. Transfer the planes to a short-lived worker
+// for WebCrypto's input copies and return them with the digest. Writes share
+// live planes and must never detach them. Use native WebCrypto directly on
+// hosts without workers (including the Node fixtures).
+function transferPlanes(value, buffers = new Set()) {
+    if (ArrayBuffer.isView(value)) buffers.add(value.buffer);
+    else if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) transferPlanes(child, buffers);
+    }
+    return buffers;
+}
+
+async function checksumEntry(entry, reading) {
+    if (typeof Worker === 'undefined') return terrainContentHash(entry.artifact);
+    const source = `const encoder = new TextEncoder();
+        ${contentTree}
+        ${sha256}
+        ${terrainContentHash}
+        self.onmessage = async ({ data: { artifact, planes } }) => {
+            const checksum = await terrainContentHash(artifact).catch(() => null);
+            self.postMessage({ checksum, artifact: planes.length ? artifact : null }, planes);
+        };`;
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    let worker, timer;
+    try {
+        try { worker = new Worker(url); }
+        catch { return terrainContentHash(entry.artifact); }
+        const planes = reading ? [...transferPlanes(entry.artifact)] : [];
+        return await new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('Terrain checksum timeout')), 5000);
+            worker.onerror = () => reject(new Error('Terrain checksum worker failed'));
+            worker.onmessage = ({ data }) => {
+                if (data.artifact) entry.artifact = data.artifact;
+                if (data.checksum) resolve(data.checksum);
+                else reject(new Error('Terrain checksum unavailable'));
+            };
+            worker.postMessage({ artifact: entry.artifact, planes }, planes);
+        });
+    } finally {
+        clearTimeout(timer);
+        worker?.terminate();
+        URL.revokeObjectURL(url);
+    }
+}
+
+const verifiedReads = new WeakSet();
+
 /** The v3 manifest a captured artifact carries (and its key names). */
 export function terrainArtifactManifest({ elevationRevision = TERRAIN_ELEVATION_REVISION, substrateRevision = TERRAIN_SUBSTRATE_REVISION } = {}) {
     return { ...TERRAIN_ARTIFACT_PITCH, elevationRevision, substrateRevision };
@@ -163,6 +211,18 @@ export function terrainArtifactKey({ assetVersion, configHash, season, sceneryRe
     // (any of its looks on); nothing is added at looks 0.
     if (groundWeather) key.push('weather');
     return JSON.stringify(key);
+}
+
+// Compare all geometry, source, phenology and backend fields. Only snow,
+// frost and the frost-specific suffix may differ in a first-frame preview.
+export function winterPreviewMatches(key, candidate) {
+    if (!key || !candidate || key === candidate) return false;
+    try {
+        const a = JSON.parse(key), b = JSON.parse(candidate);
+        return Array.isArray(a) && Array.isArray(b) && a[2] === 'pitch' && a[10] === 'winter'
+            && a.length >= 21 && b.length >= 21 && a.includes('weather') === b.includes('weather')
+            && a.slice(0, 20).every((part, i) => i === 12 || i === 13 || part === b[i]);
+    } catch { return false; }
 }
 
 export function terrainArtifactInputsSettled(renderer) {
@@ -264,7 +324,7 @@ export function validTerrainSubstrate(manifest, coastArtifact) {
     const cells = coast ? coast.cols * coast.rows : 0;
     if (!(exposure instanceof Uint8Array) || exposure.length !== cells
         || !(contacts instanceof Uint8Array) || contacts.length % 8 !== 0) return false;
-    if (exposure.some(byte => byte > 15)) return false;
+    for (let i = 0; i < exposure.length; i++) if (exposure[i] > 15) return false;
     if (!coast) return contacts.length === 0;
     const stride = coast.cols * 2;
     const limit = stride * coast.rows * 2;
@@ -297,7 +357,7 @@ export function validTerrainArtifact(artifact) {
 }
 
 export function restoreTerrainArtifact(renderer, artifact) {
-    if (!validTerrainArtifact(artifact)) throw new Error('Invalid terrain artifact');
+    if (!verifiedReads.delete(artifact) && !validTerrainArtifact(artifact)) throw new Error('Invalid terrain artifact');
     const restored = { world: renderer.world };
     // Resolve every building before publishing any semantic state.
     restoreCoastArtifact(restored, artifact.coast);
@@ -357,7 +417,7 @@ function committed(transaction) {
     });
 }
 
-// A stored LRU row: { key, used, bytes, schema }. A row without its exact
+// A stored LRU row: { key, used, bytes, schema, writeId }. A row without its exact
 // byte size or of another schema is stale: purged in the next write's own
 // transaction and never prefetched.
 const liveRow = (row, limit) => typeof row?.key === 'string' && Number.isFinite(row.used)
@@ -382,7 +442,7 @@ export class TerrainArtifactStore {
     _open() {
         if (!this.indexedDB || !globalThis.crypto?.subtle) return Promise.resolve(null);
         if (this._opening) return this._opening;
-        this._opening = new Promise(resolve => {
+        const opening = new Promise(resolve => {
             let settled = false;
             const finish = db => {
                 if (settled) { db?.close(); return; }
@@ -400,13 +460,18 @@ export class TerrainArtifactStore {
                 };
                 request.onsuccess = () => {
                     const db = request.result;
-                    db.onversionchange = () => { db.close(); this._opening = null; };
+                    db.onversionchange = db.onclose = () => {
+                        db.close();
+                        if (this._opening === opening) this._opening = null;
+                    };
                     finish(db);
                 };
                 request.onerror = () => finish(null);
             } catch { finish(null); }
         });
-        return this._opening;
+        this._opening = opening;
+        opening.then(db => { if (!db && this._opening === opening) this._opening = null; });
+        return opening;
     }
 
     async delete(key) {
@@ -421,25 +486,41 @@ export class TerrainArtifactStore {
         } catch { return false; }
     }
 
-    // Read ahead before assets or the frame's season/snow inputs are known.
-    // Keep this unverified candidate out of rendering; get checks the exact
-    // settled key before digesting its large typed fields. Only a live row
-    // (this schema, its exact size within the budget) is a candidate.
-    async prefetchLatest() {
+    // Read ahead during asset decode. Defer validation to the settled key.
+    async prefetchLatest(winterKey = null) {
         try {
             const db = await this._open();
             if (!db) return null;
             const rows = await requested(db.transaction('lru', 'readonly').objectStore('lru').getAll());
-            const newest = rows.filter(row => liveRow(row, this.entryBytes)).sort((a, b) => b.used - a.used)[0];
+            const newest = rows.filter(row => liveRow(row, this.entryBytes)
+                && (!winterKey || winterPreviewMatches(winterKey, row.key))).sort((a, b) => b.used - a.used)[0];
             if (!newest) return null;
             const entry = await requested(db.transaction('artifacts', 'readonly').objectStore('artifacts').get(newest.key));
-            if (!entry || !Number.isFinite(entry.bytes) || entry.bytes > this.entryBytes || entry.bytes !== newest.bytes
-                || !validTerrainArtifact(entry.artifact) || artifactBytes(entry.artifact) !== entry.bytes) {
-                await this.delete(newest.key);
-                return null;
-            }
+            if (!entry || entry.writeId !== newest.writeId || entry.bytes !== newest.bytes) return null;
             return { key: newest.key, entry };
         } catch { return null; }
+    }
+
+    // Compare the write identity inside the same transaction as the touch
+    // or purge. Another tab can replace a key while we verify its old bytes.
+    async _finishRead(db, key, entry, valid) {
+        if (!entry.writeId) return;
+        const tx = db.transaction(valid ? 'lru' : ['lru', 'artifacts'], 'readwrite');
+        const done = committed(tx);
+        const lru = tx.objectStore('lru');
+        lru.getAll().onsuccess = event => {
+            const rows = event.target.result;
+            const row = rows.find(item => item.key === key);
+            if (row?.writeId !== entry.writeId) return;
+            if (!valid) {
+                tx.objectStore('artifacts').delete(key);
+                lru.delete(key);
+                return;
+            }
+            const used = Math.max(this._now(), ...rows.map(item => item.used).filter(Number.isFinite)) + 1;
+            lru.put({ ...row, used });
+        };
+        await done;
     }
 
     async get(key, prefetched = null) {
@@ -449,25 +530,17 @@ export class TerrainArtifactStore {
             if (!db) return null;
             const entry = prefetched?.key === key ? prefetched.entry
                 : await requested(db.transaction('artifacts', 'readonly').objectStore('artifacts').get(key));
-            if (!entry) { await this.delete(key); return null; }
-            if (!Number.isFinite(entry.bytes) || entry.bytes > this.entryBytes || !validTerrainArtifact(entry.artifact)
-                || !weatherMatchesKey(key, entry.artifact) || !manifestMatchesKey(key, entry.artifact)
-                || artifactBytes(entry.artifact) !== entry.bytes || await terrainContentHash(entry.artifact) !== entry.checksum) {
-                await this.delete(key);
-                return null;
-            }
-            const tx = db.transaction('lru', 'readwrite');
-            const done = committed(tx);
-            const lru = tx.objectStore('lru');
-            lru.getAll().onsuccess = event => {
-                const rows = event.target.result;
-                if (!rows.some(row => row.key === key)) return;
-                const used = Math.max(this._now(), ...rows.map(row => row.used).filter(Number.isFinite)) + 1;
-                lru.put({ key, used, bytes: entry.bytes, schema: SCHEMA });
-            };
-            await done;
+            if (!entry) return null;
+            const valid = Number.isFinite(entry.bytes) && entry.bytes <= this.entryBytes
+                && validTerrainArtifact(entry.artifact) && weatherMatchesKey(key, entry.artifact)
+                && manifestMatchesKey(key, entry.artifact) && artifactBytes(entry.artifact) === entry.bytes
+                && await checksumEntry(entry, true) === entry.checksum;
+            // An LRU failure must not discard verified terrain.
+            await this._finishRead(db, key, entry, valid).catch(() => {});
+            if (!valid) return null;
+            verifiedReads.add(entry.artifact);
             return entry.artifact;
-        } catch { await this.delete(key); return null; }
+        } catch { return null; }
     }
 
     // Advisory preflight: refuse only when the origin's quota could not hold
@@ -494,13 +567,13 @@ export class TerrainArtifactStore {
             const db = await this._open();
             if (!db || !canWrite()) return false;
             if (!validTerrainArtifact(artifact) || !weatherMatchesKey(key, artifact) || !manifestMatchesKey(key, artifact)) {
-                await this.delete(key);
                 return false;
             }
             const bytes = artifactBytes(artifact);
             if (bytes > this.entryBytes || bytes > this.aggregateBytes) return false;
             if (!await this._quotaAllows(bytes)) return false;
-            const checksum = await terrainContentHash(artifact);
+            const checksum = await checksumEntry({ artifact }, false);
+            const writeId = globalThis.crypto.randomUUID();
             if (!canWrite()) return false;
             const tx = db.transaction(['artifacts', 'lru'], 'readwrite');
             const done = committed(tx);
@@ -511,8 +584,8 @@ export class TerrainArtifactStore {
                 if (!canWrite()) { tx.abort(); return; }
                 const rows = event.target.result;
                 const used = Math.max(this._now(), ...rows.map(row => row.used).filter(Number.isFinite)) + 1;
-                records.put({ artifact, bytes, checksum, schema: SCHEMA }, key);
-                lru.put({ key, used, bytes, schema: SCHEMA });
+                records.put({ artifact, bytes, checksum, writeId, schema: SCHEMA }, key);
+                lru.put({ key, used, bytes, writeId, schema: SCHEMA });
                 const live = [];
                 for (const row of rows) {
                     if (row.key === key) continue;
