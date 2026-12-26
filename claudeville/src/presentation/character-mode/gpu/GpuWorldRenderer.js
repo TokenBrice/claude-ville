@@ -6655,7 +6655,7 @@ export class GpuWorldRenderer {
         }
     }
 
-    async debugCaptureTargets({ includeAttribution = false } = {}) {
+    async debugCaptureTargets(opts = {}) {
         const { width, height, gl } = this;
         const out = { width, height, composite: null, scene: null, emission: null, attribution: null,
             attributionFormat: null, rowOrder: 'top-left', channelOrder: 'rgba' };
@@ -6674,10 +6674,11 @@ export class GpuWorldRenderer {
         };
         try {
             out.composite = read(null, gl.BACK);
+            if (opts?.compositeOnly === true) return out;
             out.scene = read(this.sceneTarget.framebuffer, gl.COLOR_ATTACHMENT0);
             if (this.sceneTarget.attachments >= 2) out.emission = read(this.sceneTarget.framebuffer, gl.COLOR_ATTACHMENT1);
             gl.readBuffer(gl.COLOR_ATTACHMENT0);
-            if (includeAttribution) {
+            if (opts?.includeAttribution) {
                 out.attribution = this._captureAttribution(read);
                 out.attributionFormat = 'rgba8';
             }

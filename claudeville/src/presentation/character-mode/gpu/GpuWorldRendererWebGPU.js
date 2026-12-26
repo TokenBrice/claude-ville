@@ -3070,15 +3070,17 @@ export class GpuWorldRendererWebGPU {
      * texture (BGRA swizzled to RGBA), `scene`/`emission` the scene targets.
      * 8-bit targets come back as Uint8Array; an rgba16float target (10.2:
      * the HDR canvas and emission attachment) as Float32Array of its values.
-     * `formats` names each target's format.
+     * `formats` names each target's format. Postcards use `compositeOnly`
+     * to skip all other copies, staging buffers and maps.
      */
-    async debugCaptureTargets({ includeAttribution = false } = {}) {
+    async debugCaptureTargets(opts = {}) {
         if (!this.ensureFreshOutput()) {
             return { scene: null, composite: null, emission: null, attribution: null, attributionFormat: null, formats: {}, width: this.width, height: this.height, rowOrder: 'top-left', channelOrder: 'rgba' };
         }
         this._readbackPending = (this._readbackPending || 0) + 1;
         try {
-            return await this._captureTargets(includeAttribution);
+            const compositeOnly = opts?.compositeOnly === true;
+            return await this._captureTargets(!compositeOnly && opts?.includeAttribution, compositeOnly);
         } finally {
             this._readbackPending--;
         }
@@ -3131,7 +3133,7 @@ export class GpuWorldRendererWebGPU {
         return { texture: target.texture, buffer };
     }
 
-    async _captureTargets(includeAttribution) {
+    async _captureTargets(includeAttribution, compositeOnly) {
         const out = { scene: null, composite: null, emission: null, attribution: null, attributionFormat: null, formats: {}, width: this.width, height: this.height, rowOrder: 'top-left', channelOrder: 'rgba' };
         if (!this.isActive() || !this.sceneTarget) return out;
         const device = this.device;
@@ -3140,11 +3142,13 @@ export class GpuWorldRendererWebGPU {
         const u = globalThis.GPUBufferUsage;
         // [name, texture, format, stored in GL row order (the scene targets,
         // wgsl/scene.js) and so read bottom-up]
-        const sources = [
-            ['scene', this.sceneTarget.color.texture, SCENE_COLOR_FORMAT, true],
-            ['emission', this.sceneTarget.emission?.texture, this.sceneTarget.emissionFormat, true],
-            ['composite', this._lastCanvasTexture, this.presentFormat, false],
-        ].filter(([, texture]) => texture);
+        const sources = [];
+        if (!compositeOnly) {
+            const { color, emission, emissionFormat } = this.sceneTarget;
+            if (color.texture) sources.push(['scene', color.texture, SCENE_COLOR_FORMAT, true]);
+            if (emission?.texture) sources.push(['emission', emission.texture, emissionFormat, true]);
+        }
+        if (this._lastCanvasTexture) sources.push(['composite', this._lastCanvasTexture, this.presentFormat, false]);
         device.pushErrorScope('validation');
         const encoder = device.createCommandEncoder({ label: 'world-capture' });
         let attribution;
