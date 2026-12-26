@@ -21,6 +21,7 @@ import {
 } from '../../config/scenery.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { fireflyGroundTiles } from './AmbientGround.js';
+import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
 import { ungradeRgb } from './CanvasGrade.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { ornamentPlan, readCalmGateOverride, sampleFramePressure } from './MarkGovernor.js';
@@ -28,7 +29,7 @@ import { DRAGONFLY_POOL_MAX } from './ParticleSystem.js';
 import { buildingCenterToWorld, tileWorldX, tileWorldY, worldTileX, worldTileY } from './Projection.js';
 import { monthIndexForAtmosphere } from './SeasonalAmbience.js';
 import { dayShiftFor } from './AtmosphereState.js';
-import { ambientEventProgress, dayPartBeatLive } from './AmbientEvents.js';
+import { ambientEventProgress, ambientGates, dayPartBeatLive } from './AmbientEvents.js';
 import { squallApproach } from './CoastBake.js';
 import { canopyPose, canopyRoutes, drawPerchedSongbird } from './SongbirdRoutes.js';
 import { baseWindX } from './Wind.js';
@@ -396,6 +397,8 @@ export class WildlifeRenderer {
         this._tintGrade = null;
         this._tintKey = '';
         this._tintCache = new Map();
+        this._shelter = {};
+        this._gates = {};
         // W1-D — the livestock night key (null by day) and its frames.
         this._faunaNight = null;
         this._faunaNightCache = new Map();
@@ -524,11 +527,12 @@ export class WildlifeRenderer {
                 const fh = fishEntry.frameH;
                 const cols = Math.max(1, (fishImg.width / fw) | 0);
                 const frame = this.host.motionScale ? Math.floor(motionMs / 320 + index) % cols : 0;
-                const sx = frame * fw;
+                const cell = { sx: frame * fw, sy: 0, sw: fw, sh: fh };
                 const [ax, ay] = this.host.assets.getAnchor(fish.id);
                 const dx = Math.round(x - ax);
                 const dy = Math.round(y - ay);
-                const src = this._tinted(fish.id, fishImg);
+                const src = this._cellSource(fish.id, fishImg, cell);
+                const sx = cell.sx;
                 const prev = ctx.globalAlpha;
                 ctx.globalAlpha = prev * alpha;
                 if (split > 0) {
@@ -651,7 +655,8 @@ export class WildlifeRenderer {
                 const cell = faunaSheetFrame(duckEntry, dir, frame, duckImg, this._faunaCell);
                 if (cell) {
                     const [ax, ay] = this.host.assets.getAnchor(duck.id);
-                    ctx.drawImage(this._tinted(duck.id, duckImg), cell.sx, cell.sy, cell.sw, cell.sh, Math.round(x - ax), Math.round(y - ay), cell.sw, cell.sh);
+                    const src = this._cellSource(duck.id, duckImg, cell);
+                    ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, Math.round(x - ax), Math.round(y - ay), cell.sw, cell.sh);
                 }
             } else if (onBank && sleeping) {
                 // Asleep on the bank: body settled a texel, head on the back.
@@ -700,7 +705,7 @@ export class WildlifeRenderer {
                 const cell = faunaSheetFrame(heronEntry, dir, frame, heronImg, this._faunaCell);
                 if (cell) {
                     const [ax, ay] = this.host.assets.getAnchor(heron.id);
-                    const src = this._tinted(heron.id, heronImg);
+                    const src = this._cellSource(heron.id, heronImg, cell);
                     if (cell.mirror) {
                         ctx.save();
                         ctx.translate(gx, 0);
@@ -734,12 +739,37 @@ export class WildlifeRenderer {
         ctx.restore();
     }
 
+    // The same gate holds through the first drops, even when the nearer
+    // timeline knot still says clear. Keep an independent reversible exit
+    // for each actor so a change of phase or pressure cannot restart it.
+    _smallFaunaGates() {
+        const gates = ambientGates(this.host._lastAtmosphere || {}, this._gates);
+        gates.cadence = ornamentPlan({
+            level: sampleFramePressure()?.level,
+            motionScale: this.host.motionScale ?? 1,
+        }).faunaCadence;
+        return gates;
+    }
+
+    _retreat(actor, sheltered, duration) {
+        const now = Number(this.host.motionTimeMs) || 0;
+        const target = sheltered ? 1 : 0;
+        const state = this._shelter[actor] ||= { at: now, share: target };
+        const reduced = this.host.motionScale === 0;
+        if (reduced || state.reduced || now < state.at) state.share = target;
+        else state.share = clamp(state.share + (target ? 1 : -1) * (now - state.at) / duration, 0, 1);
+        state.reduced = reduced;
+        state.at = now;
+        return Math.round(state.share * 12) / 12;
+    }
+
     // Calm daytime river otter looping quietly across the NW lagoon.
     _drawOtter(ctx, visible, motionMs) {
         const assets = this.host.assets;
         if (!assets || !this.host.waterTiles) return;
-        const weatherType = this._weatherType();
-        if (this._phase() !== 'day' || (weatherType !== 'clear' && weatherType !== 'partly-cloudy')) return;
+        const gates = this._smallFaunaGates();
+        const dive = this._retreat('otter', this._phase() !== 'day' || !gates.fair || gates.cadence === 'off', 1200);
+        if (dive >= 1) return;
         const entry = assets.getEntry?.('prop.fauna.otter');
         const img = entry?.frameW ? assets.get?.('prop.fauna.otter') : null;
         if (!img) return;
@@ -758,17 +788,21 @@ export class WildlifeRenderer {
         const [ax, ay] = assets.getAnchor('prop.fauna.otter');
         const x = Math.round(tileWorldX(pt.tileX, pt.tileY));
         const y = Math.round(tileWorldY(pt.tileX, pt.tileY));
-        const src = this._tinted('prop.fauna.otter', img);
+        const src = this._cellSource('prop.fauna.otter', img, cell);
+        // Lower the body beneath a fixed waterline, losing rows at the
+        // bottom instead of rescaling the swim frame.
+        const sink = Math.round(dive * ay);
+        const height = cell.sh - sink;
         const prev = ctx.globalAlpha;
-        ctx.globalAlpha = prev * 0.92;
+        ctx.globalAlpha = prev * 0.92 * (1 - dive);
         if (cell.mirror) {
             ctx.save();
             ctx.translate(x, 0);
             ctx.scale(-1, 1);
-            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, -ax, y - ay, cell.sw, cell.sh);
+            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, height, -ax, y - ay + sink, cell.sw, height);
             ctx.restore();
         } else {
-            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, x - ax, y - ay, cell.sw, cell.sh);
+            ctx.drawImage(src, cell.sx, cell.sy, cell.sw, height, x - ax, y - ay + sink, cell.sw, height);
         }
         ctx.globalAlpha = prev;
     }
@@ -777,8 +811,9 @@ export class WildlifeRenderer {
     _drawOwl(ctx) {
         const assets = this.host.assets;
         if (!this.host.sprites || !assets) return;
-        const weatherType = this._weatherType();
-        if (this._phase() !== 'night' || (weatherType !== 'clear' && weatherType !== 'partly-cloudy')) return;
+        const gates = this._smallFaunaGates();
+        const away = this._retreat('owl', this._phase() !== 'night' || !gates.fair || gates.cadence === 'off', 1800);
+        if (away >= 1) return;
         const entry = assets.getEntry?.('prop.fauna.owl');
         const img = entry?.frameW ? assets.get?.('prop.fauna.owl') : null;
         if (!img) return;
@@ -825,7 +860,9 @@ export class WildlifeRenderer {
         const cell = faunaSheetFrame(entry, dir, frame, img, this._faunaCell);
         if (!cell) return;
         const [ax, ay] = assets.getAnchor('prop.fauna.owl');
-        const src = this._tinted('prop.fauna.owl', img);
+        const src = this._cellSource('prop.fauna.owl', img, cell);
+        const prev = ctx.globalAlpha;
+        ctx.globalAlpha = prev * (1 - away);
         if (cell.mirror) {
             ctx.save();
             ctx.translate(x, 0);
@@ -835,6 +872,7 @@ export class WildlifeRenderer {
         } else {
             ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, x - ax, y - ay, cell.sw, cell.sh);
         }
+        ctx.globalAlpha = prev;
     }
 
     // A heron stands on a shore tile or shallow (not deep) water, never on
@@ -1066,7 +1104,7 @@ export class WildlifeRenderer {
         ctx.fillStyle = LIVESTOCK_SHADOW;
         ctx.fillRect(x - (w >> 1), y, w, 1);
         ctx.fillRect(x - (w >> 1) + 2, y + 1, w - 4, 1);
-        const src = this._faunaFrame(id, img);
+        const src = this._cellSource(id, img, cell, this._faunaNight);
         const parts = !entry?.states && !cell.mirror && pose.frame === 0 && (pose.tailDx || pose.tailDy || pose.headDx || pose.headDy)
             ? FAUNA_IDLE_PARTS[id]?.[pose.dir]
             : null;
@@ -1123,19 +1161,26 @@ export class WildlifeRenderer {
         if (!this.host.sprites) return;
         const visible = this.host._getVisibleTileBounds(2);
         if (visible.startX > 9 || visible.endX < 0 || visible.startY > 6 || visible.endY < -1) return;
-        const weatherType = this._weatherType();
-        const phase = this._phase();
-        if (phase === 'night' || weatherType === 'rain' || weatherType === 'storm') return;
-        const motion = (this.host.motionScale ?? 1) > 0;
+        const gates = this._smallFaunaGates();
+        const motion = gates.cadence !== 'static';
+        const night = this._phase() === 'night';
+        const perch = this._retreat('perch', gates.shelter || night || gates.cadence !== 'on', 1800);
+        const away = this._retreat('doves', gates.wet || night, 2600);
+        const month = monthIndexForAtmosphere(this.host._lastAtmosphere);
+        const bees = this._retreat('bees', !gates.fair || night || gates.cadence !== 'on'
+            || month == null || month < 3 || month > 9, 1400);
+        if (away >= 1 && bees >= 1) return;
         const nowS = (Number(this.host.motionTimeMs) || 0) / 1000;
         const bodyCol = this._gradedColor(FARM_DOVE_BODY);
         const wingCol = this._gradedColor(FARM_DOVE_WING);
         const tailCol = this._gradedColor(FARM_DOVE_TAIL);
 
         ctx.save();
+        const alpha = ctx.globalAlpha ?? 1;
+        ctx.globalAlpha = alpha * (1 - away);
         // Dovecote doves: 3 birds alternating between perching on eaves/posts
         // and fluttering in soft arcs across the farmyard (2 perched when static).
-        for (let i = 0; i < FARM_DOVE_ROUTES.length; i++) {
+        for (let i = 0; away < 1 && i < FARM_DOVE_ROUTES.length; i++) {
             if (!motion && i >= 2) break;
             const r = FARM_DOVE_ROUTES[i];
             const u = motion ? fract(nowS / r.periodS + r.phase) : 0.1;
@@ -1143,12 +1188,13 @@ export class WildlifeRenderer {
             const leg = u < half ? u / half : (u - half) / half;
             const a = u < half ? r.from : r.to;
             const b = u < half ? r.to : r.from;
-            const perched = !motion || leg < r.perchShare;
+            const perched = perch === 1 || (leg < r.perchShare && (perch === 0 || a === r.from));
             if (perched) {
-                const px = Math.round(a[0]);
-                const py = Math.round(a[1]);
-                const bob = motion && Math.floor(nowS * 2.4 + i * 1.7) % 5 === 0 ? 1 : 0;
-                const dir = b[0] >= a[0] ? 1 : -1;
+                const at = perch === 1 ? r.from : a;
+                const px = Math.round(at[0]);
+                const py = Math.round(at[1]);
+                const bob = motion && perch === 0 && Math.floor(nowS * 2.4 + i * 1.7) % 5 === 0 ? 1 : 0;
+                const dir = (at === r.from ? r.to : r.from)[0] >= at[0] ? 1 : -1;
                 ctx.fillStyle = tailCol;
                 ctx.fillRect(px - dir * 2, py - 1, 2, 1);
                 ctx.fillStyle = bodyCol;
@@ -1157,10 +1203,12 @@ export class WildlifeRenderer {
                 ctx.fillStyle = wingCol;
                 ctx.fillRect(px - 1, py - 1, 2, 1);
             } else {
-                const f = (leg - r.perchShare) / (1 - r.perchShare);
+                const f = Math.max(0, leg - r.perchShare) / (1 - r.perchShare);
                 const ease = f * f * (3 - 2 * f);
-                const fx = Math.round(a[0] + (b[0] - a[0]) * ease);
-                const fy = Math.round(a[1] + (b[1] - a[1]) * ease - Math.sin(f * Math.PI) * r.arcH);
+                const x = a[0] + (b[0] - a[0]) * ease;
+                const y = a[1] + (b[1] - a[1]) * ease - Math.sin(f * Math.PI) * r.arcH;
+                const fx = Math.round(x + (r.from[0] - x) * perch);
+                const fy = Math.round(y + (r.from[1] - y) * perch);
                 const wingUp = Math.floor(nowS * 9 + i * 2) % 2 === 0;
                 ctx.fillStyle = wingCol;
                 ctx.fillRect(fx - 3, fy + (wingUp ? -2 : 0), 2, 1);
@@ -1173,16 +1221,15 @@ export class WildlifeRenderer {
         }
 
         // Honeybees around the woven skeps on warm (Apr-Oct) fair days.
-        const month = monthIndexForAtmosphere(this.host._lastAtmosphere);
-        const fair = weatherType === 'clear' || weatherType === 'partly-cloudy';
-        if (motion && fair && month != null && month >= 3 && month <= 9) {
+        if (bees < 1) {
+            ctx.globalAlpha = alpha * (1 - bees);
             const beeCol = this._gradedColor(FARM_BEE_CORE);
             const beeWing = this._gradedColor(FARM_BEE_WING);
             for (let i = 0; i < FARM_BEE_HIVES.length; i++) {
                 const h = FARM_BEE_HIVES[i];
                 const ang = nowS * h.freq + h.phase;
-                const bx = Math.round(h.cx + Math.cos(ang) * h.rx);
-                const by = Math.round(h.cy + Math.sin(ang * 2) * h.ry * 0.5 + Math.sin(ang) * 2);
+                const bx = Math.round(h.cx + Math.cos(ang) * h.rx * (1 - bees));
+                const by = Math.round(h.cy + (Math.sin(ang * 2) * h.ry * 0.5 + Math.sin(ang) * 2) * (1 - bees));
                 ctx.fillStyle = beeCol;
                 ctx.fillRect(bx, by, 2, 1);
                 if (Math.floor(nowS * 16 + i) % 2 === 0) {
@@ -2384,6 +2431,9 @@ export class WildlifeRenderer {
     _prepareTint(lightGrade) {
         if (!lightGrade?.gain || !lightGrade?.purkinje) {
             this._tintGrade = null;
+            this._tintKey = '';
+            releaseCanvasMap(this._tintCache);
+            this._gradedColors.clear();
             return;
         }
         let key = '';
@@ -2394,7 +2444,7 @@ export class WildlifeRenderer {
         this._tintGrade = lightGrade;
         if (key === this._tintKey) return;
         this._tintKey = key;
-        this._tintCache.clear();
+        releaseCanvasMap(this._tintCache);
         this._gradedColors.clear();
     }
 
@@ -2408,11 +2458,12 @@ export class WildlifeRenderer {
         const share = faunaNightShare(atmosphere?.lighting);
         if (!grade?.gain || !grade?.purkinje || share <= 0) {
             this._faunaNight = null;
+            releaseCanvasMap(this._faunaNightCache);
             return null;
         }
         const key = `${overlay ? 'o' : 'c'}|${Math.round(share * FAUNA_NIGHT_STEPS)}|${grade.cacheKey ?? this._tintKey}`;
         if (this._faunaNight?.key === key) return this._faunaNight;
-        if (this._faunaNightCache.size > 64) this._faunaNightCache.clear();
+        releaseCanvasMap(this._faunaNightCache);
         const gradedLuma = (hex) => rgbLuma(applyGradeToRgb(hexUnit(hex), grade));
         this._faunaNight = {
             grade,
@@ -2426,38 +2477,37 @@ export class WildlifeRenderer {
         return this._faunaNight;
     }
 
-    // A livestock sheet as this pass draws it: by day the overlay's tinted
-    // frame (or the authored art on the Canvas pass); by night the held
-    // colours (`faunaNightHold`), as their preimage on the Canvas pass.
-    _faunaFrame(id, img) {
-        const night = this._faunaNight;
-        if (!night || typeof document === 'undefined') return this._tinted(id, img);
-        const cacheKey = `${id}|${night.key}`;
-        const cached = this._faunaNightCache.get(cacheKey);
-        if (cached && cached.source === img) return cached.canvas;
-        const canvas = tintImage(img, rgb => {
-            const graded = applyGradeToRgb(rgb, night.grade);
-            const held = faunaNightHold(graded, night);
-            // Only held texels on the Canvas pass need the preimage.
-            const drawn = night.overlay ? held : (held === graded ? rgb : ungradeRgb(held, night.grade));
-            return packTint(clamp(drawn[0], 0, 1), clamp(drawn[1], 0, 1), clamp(drawn[2], 0, 1));
-        });
-        if (!canvas) return this._tinted(id, img);
-        this._faunaNightCache.set(cacheKey, { source: img, canvas });
-        return canvas;
+    // The sheet cell is scratch owned by the current draw. Rebase it only
+    // after a successful crop, so raw Canvas and failed readbacks keep the
+    // original source coordinates (including split idle poses).
+    _cellSource(id, img, cell, night = null) {
+        const src = this._tinted(id, img, cell, night);
+        if (src !== img) cell.sx = cell.sy = 0;
+        return src;
     }
 
-    _tinted(id, img) {
-        const grade = this._tintGrade;
+    _tinted(id, img, cell = null, night = null) {
+        const grade = night?.grade || this._tintGrade;
         if (!grade || typeof document === 'undefined') return img;
-        const cached = this._tintCache.get(id);
-        if (cached && cached.source === img) return cached.canvas;
+        const cache = night ? this._faunaNightCache : this._tintCache;
+        const key = cell ? `${id}|${cell.sx},${cell.sy},${cell.sw},${cell.sh}` : id;
+        const cached = cache.get(key);
+        if (cached?.source === img) return cached.canvas;
         const canvas = tintImage(img, rgb => {
             const graded = applyGradeToRgb(rgb, grade);
-            return packTint(graded[0], graded[1], graded[2]);
-        });
+            if (!night) return packTint(graded[0], graded[1], graded[2]);
+            const held = faunaNightHold(graded, night);
+            const drawn = night.overlay ? held : (held === graded ? rgb : ungradeRgb(held, grade));
+            return packTint(clamp(drawn[0], 0, 1), clamp(drawn[1], 0, 1), clamp(drawn[2], 0, 1));
+        }, cell);
         if (!canvas) return img;
-        this._tintCache.set(id, { source: img, canvas });
+        if (cached) releaseCanvasBackingStore(cached);
+        else if (cache.size >= 64) {
+            const oldest = cache.keys().next().value;
+            releaseCanvasBackingStore(cache.get(oldest));
+            cache.delete(oldest);
+        }
+        cache.set(key, { source: img, canvas });
         return canvas;
     }
 
@@ -3047,16 +3097,19 @@ function packTint(r, g, b) {
     return (Math.round(r * 255) << 16) | (Math.round(g * 255) << 8) | Math.round(b * 255);
 }
 
-function tintImage(img, tint) {
-    const w = img.width | 0;
-    const h = img.height | 0;
+function tintImage(img, tint, cell) {
+    const w = (cell?.sw ?? img.width) | 0;
+    const h = (cell?.sh ?? img.height) | 0;
     if (!w || !h) return null;
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const tctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!tctx) return null;
-    tctx.drawImage(img, 0, 0);
+    if (!tctx) {
+        releaseCanvasBackingStore(canvas);
+        return null;
+    }
+    tctx.drawImage(img, cell?.sx || 0, cell?.sy || 0, w, h, 0, 0, w, h);
     const data = tctx.getImageData(0, 0, w, h);
     const px = data.data;
     const memo = new Map();

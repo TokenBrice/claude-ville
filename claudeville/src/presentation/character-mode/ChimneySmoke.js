@@ -24,6 +24,7 @@ import { drawSmokePuff, SMOKE_COLUMN_PX, smokePuffAlpha, SMOKE_COOL_COLORS, SMOK
 import { buildingCenterToWorld } from './Projection.js';
 import { applyGradeToRgb, lampCourseAt } from './GradeEvaluator.js';
 import { dayShiftFor, smokeWindDrift } from './AtmosphereState.js';
+import { precipitationIsFrozen } from './GroundState.js';
 import { baseWindX } from './Wind.js';
 
 // Spawn cadence per occupancy tier and worker-count tier (1, 2–4, 5+).
@@ -187,7 +188,8 @@ export class ChimneySmoke {
             && minuteJump(minute, this._lastMinuteOfDay) > SCRUB_MINUTE_JUMP;
         const coldOrScrub = !this._initialized || clockScrub || minuteScrub;
         const weather = atmosphere?.weather?.type;
-        const wet = weather === 'rain' || weather === 'storm';
+        const wet = (weather === 'rain' || weather === 'storm')
+            && !precipitationIsFrozen(atmosphere?.effectiveDate?.getMonth?.(), atmosphere?.weather);
         const dark = Number(atmosphere?.lightGrade?.night) > 0.35
             || atmosphere?.phase === 'night' || atmosphere?.phase === 'dusk';
         const livePool = Array.isArray(particleSystem.particles) ? particleSystem.particles : null;

@@ -13,7 +13,7 @@ import { WEATHER_PRESETS, WEATHER_TYPES } from './AtmosphereState.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { RECEIVER_LUMA_CEILING, WEATHER_SNOW_COLORS } from '../../config/artPalette.js';
 import { ornamentPlan, sampleFramePressure } from './MarkGovernor.js';
-import { baseWindX, cloudCourseDrift, windAt } from './Wind.js';
+import { baseWindX, cloudCourseDrift, SNOW_WIND_SLOPE, windAt } from './Wind.js';
 import { applyGradeToRgb, capSaturation, gradeKeyMinute } from './GradeEvaluator.js';
 import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y, overcastPearlShare, RAIN_START_PRECIPITATION } from './CoastBake.js';
 import { extractPuddleSites, rainReach, rainReachesGround } from './GroundWeatherField.js';
@@ -74,7 +74,6 @@ const CLEAR_TYPES = new Set(['clear', 'partly-cloudy']);
 const RAIN_TYPES = new Set(['rain', 'storm']);
 const WEATHER_TYPE_SET = new Set(WEATHER_TYPES);
 
-const LOOP_MS = 60000;
 const MAX_FRAME_DT = 80;
 // 6.7 — rain streak budget at a 1920×1080 view (scaled by area and smoothly by
 // zoom; relaxed 2026-11-23, operator decision).
@@ -349,6 +348,9 @@ export class WeatherRenderer {
         this.assets = assets;
         this.sceneContext = null;
         this.elapsedMs = 0;
+        this._rainTravel = { t: 0, x: 0, y: 0 };
+        this._windTravel = { t: 0, x: 0 };
+        this._curtainPaths = [];
         this._lastSplashStamp = 0;
         this._splashStampSeed = 0;
         this._splashes = [];
@@ -428,13 +430,11 @@ export class WeatherRenderer {
         const frameDt = particleEnabled ? Math.max(0, Math.min(MAX_FRAME_DT, Number(dt) || 0)) : 0;
         this._lastFrameDt = frameDt;
         if (particleEnabled) {
-            this.elapsedMs = (this.elapsedMs + frameDt) % LOOP_MS;
+            this.elapsedMs += frameDt;
         }
 
         const seed = seedFromAtmosphere(atmosphere, weather);
-        const phaseMs = particleEnabled
-            ? this.elapsedMs
-            : Math.floor(random01(seed, 401) * LOOP_MS);
+        const phaseMs = particleEnabled ? this.elapsedMs : 0;
 
         ctx.save();
         ctx.globalCompositeOperation = 'source-over';
@@ -499,6 +499,9 @@ export class WeatherRenderer {
 
     dispose() {
         this.elapsedMs = 0;
+        this._rainTravel = { t: 0, x: 0, y: 0 };
+        this._windTravel = { t: 0, x: 0 };
+        this._curtainPaths = [];
         this._lastSplashStamp = 0;
         this._splashStampSeed = 0;
         this._splashes.length = 0;
@@ -727,6 +730,16 @@ export class WeatherRenderer {
         return layer;
     }
 
+    // Integrate once per frame. Changes in wind or intensity affect only the
+    // next step, even after hours of continuous precipitation.
+    _travelAt(motion, phaseMs, wind, speed = 1) {
+        const dt = phaseMs - motion.t;
+        motion.t = phaseMs;
+        motion.x += dt * wind * speed;
+        if (motion.y != null) motion.y += dt * speed;
+        return motion.x;
+    }
+
     _drawRain(ctx, canvas, weather, phaseMs, seed, particleEnabled, timeMs = 0, gpuShare = 0, frameDt = this._lastFrameDt, atmosphere = null) {
         const intensity = clamp(weather.intensity, 0, 1);
         const storm = weather.type === 'storm';
@@ -750,6 +763,8 @@ export class WeatherRenderer {
         const pad = 48;
         const travel = canvas.height + pad * 2;
         const speed = particleEnabled ? (0.42 + intensity * 0.34) : 0;
+        const sideways = particleEnabled ? this._travelAt(this._rainTravel, phaseMs, drift, speed) : 0;
+        const fall = particleEnabled ? this._rainTravel.y : 0;
         // The overlay is ungraded: rain at night keeps the hue and gives up
         // some value so it never outshines the lamps.
         const night = clamp(Number(this._lightGrade?.night) || 0, 0, 1);
@@ -763,11 +778,11 @@ export class WeatherRenderer {
             this._drawRainStreakLayer(ctx, canvas, grid, {
                 count: layerCount,
                 seed,
-                drift: drift * layer.windMul,
+                sideways: sideways * layer.windMul * layer.speedMul * 0.34,
                 lean: lean * layer.windMul,
                 pad,
                 travel,
-                fall: (phaseMs * speed * layer.speedMul) % travel,
+                fall: fall * layer.speedMul,
                 layer,
                 alpha: layer.alpha * alphaScale,
             });
@@ -822,7 +837,7 @@ export class WeatherRenderer {
     // One parallax layer: seeded streaks falling on the layer's own offset,
     // each a run of whole cells that steps one cell sideways per 1/|lean|
     // cells down. All cells go into one path, filled once.
-    _drawRainStreakLayer(ctx, canvas, grid, { count, seed, drift, lean: wind, pad, travel, fall, layer, alpha }) {
+    _drawRainStreakLayer(ctx, canvas, grid, { count, seed, sideways, lean: wind, pad, travel, fall, layer, alpha }) {
         const { cell, ox, oy } = grid;
         const xSpan = canvas.width + pad * 2;
         const [minCells, maxCells] = layer.cells;
@@ -834,7 +849,7 @@ export class WeatherRenderer {
             const s = i + layer.saltOffset;
             const cells = minCells + Math.floor(random01(seed, s + 17) * (maxCells - minCells + 1));
             const y = ((random01(seed, s + 211) * travel + fall) % travel) - pad;
-            const rawX = random01(seed, s + 101) * xSpan - pad + fall * drift * 0.34;
+            const rawX = random01(seed, s + 101) * xSpan - pad + sideways;
             const x = wrap(rawX, -pad, canvas.width + pad);
             const headX = ox + Math.floor((x - ox) / cell) * cell;
             const headY = oy + Math.floor((y - oy) / cell) * cell;
@@ -875,7 +890,8 @@ export class WeatherRenderer {
             ? this._visibleWorldRect(camera)
             : { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
         const padW = worldLocked ? Math.ceil(24 / Math.max(0.25, zoom)) : 24;
-        const windX = baseWindX(weather);
+        const windTravel = particleEnabled
+            ? this._travelAt(this._windTravel, phaseMs, baseWindX(weather)) * SNOW_WIND_SLOPE : 0;
         const TILE = 512;
         // The fall is continuous (main's rule; flakes snap to the art grid),
         // the sway steps at 8 Hz.
@@ -924,7 +940,7 @@ export class WeatherRenderer {
                     const swayPhase = random01(seed, k + 521) * Math.PI * 2;
                     const swayAmp = 3 + random01(seed, k + 617) * 4.5;
                     const sway = particleEnabled ? Math.sin(swayMs * 0.0016 + swayPhase) * swayAmp : 0;
-                    const drift = fall * windX * 0.06;
+                    const drift = windTravel * fallSpeed;
                     const wx = tx * TILE + mod(xRand * TILE + sway + drift, TILE);
                     const wy = ty * TILE + mod(yRand * TILE + fall, TILE);
                     const screen = camera.worldToScreen(wx, wy);
@@ -942,7 +958,7 @@ export class WeatherRenderer {
                 const fallSpeed = 0.06 + random01(seed, i + 331) * 0.06;
                 const fall = particleEnabled ? fallMs * fallSpeed : 0;
                 const sway = particleEnabled ? Math.sin(swayMs * 0.0016 + random01(seed, i + 521) * Math.PI * 2) * 5 : 0;
-                const sx = -24 + mod(random01(seed, i + 101) * spanW + sway + fall * windX * 0.06 + 24, spanW);
+                const sx = -24 + mod(random01(seed, i + 101) * spanW + sway + windTravel * fallSpeed + 24, spanW);
                 const sy = -24 + mod(random01(seed, i + 211) * spanH + fall + 24, spanH);
                 flakeX[drawn] = ox + Math.round((sx - ox) / cell) * cell;
                 flakeY[drawn] = oy + Math.round((sy - oy) / cell) * cell;
@@ -989,7 +1005,8 @@ export class WeatherRenderer {
         const span = canvas.width + canvas.width * 0.6;
         const drift = clamp(Number(windX) || 0, -1.4, 1.4);
         const wind = Number.isFinite(lean) ? lean : drift;
-        const shear = clamp(wind * 0.8, -1.5, 1.5);
+        const shear = Math.round(clamp(wind * 0.8, -1.5, 1.5) * 32) / 32;
+        const windTravel = this._travelAt(this._windTravel, phaseMs, drift);
         const { cell } = this._artGrid();
         const totalRows = Math.ceil(canvas.height / cell);
         const screenCols = Math.ceil(canvas.width / cell);
@@ -1005,7 +1022,7 @@ export class WeatherRenderer {
             const phase = random01(seed, curtainSeed + 19);
             // Move with the wind; wrap across an extended span so a curtain
             // re-enters from the upwind edge.
-            const travel = (phaseMs * speed * drift) + phase * span;
+            const travel = (windTravel * speed) + phase * span;
             const leftBase = Math.round((wrap(travel, -width, span) - width * 0.5) / cell) * cell;
             // Anchor mid-height to leftBase so strong wind shear stays framed.
             const left = leftBase - Math.round(totalRows * 0.5 * shear) * cell;
@@ -1016,14 +1033,31 @@ export class WeatherRenderer {
             const innerOffsetCells = Math.round((outerCells - innerCells) / 2);
 
             const drawSheetCourse = (offsetCells, courseCells) => {
-                ctx.beginPath();
+                // Retain the stepped sheet in local coordinates. A moving
+                // curtain costs one translated fill per course, with no new
+                // subpaths until the lean or viewport changes.
+                const slot = i * 2 + Number(offsetCells > 0);
+                const key = `${seed}|${cell}|${totalRows}|${shear}|${offsetCells}|${courseCells}`;
+                const cached = this._curtainPaths[slot];
+                const paint = path => {
+                    ctx.save();
+                    ctx.translate(leftCell * cell, 0);
+                    ctx.fill(path);
+                    ctx.restore();
+                };
+                if (cached?.key === key) return paint(cached.path);
+                const path = typeof Path2D === 'function' ? new Path2D() : ctx;
+                const origin = path === ctx ? leftCell : 0;
+                const minCol = path === ctx ? 0 : -Infinity;
+                const maxCol = path === ctx ? screenCols : Infinity;
+                if (path === ctx) ctx.beginPath();
                 for (let row = 0; row < totalRows; row++) {
                     const rowY = row * cell;
                     const rowShear = Math.round(row * shear);
-                    const c0 = leftCell + offsetCells + rowShear;
+                    const c0 = origin + offsetCells + rowShear;
                     const c1 = c0 + courseCells;
-                    const visStart = Math.max(0, c0);
-                    const visEnd = Math.min(screenCols, c1);
+                    const visStart = Math.max(minCol, c0);
+                    const visEnd = Math.min(maxCol, c1);
                     if (visStart >= visEnd) continue;
                     const bayerRow = (row & 3) * 4;
                     const isTopRagged = row < 4;
@@ -1031,34 +1065,34 @@ export class WeatherRenderer {
 
                     if (!isTopRagged && !isBottomMist) {
                         // Left 2-cell 4×4 Bayer feathered edge.
-                        if (c0 >= 0 && c0 < screenCols && BAYER4[bayerRow + (c0 & 3)] < 5) {
-                            ctx.rect(c0 * cell, rowY, cell, cell);
+                        if (c0 >= minCol && c0 < maxCol && BAYER4[bayerRow + (c0 & 3)] < 5) {
+                            path.rect(c0 * cell, rowY, cell, cell);
                         }
-                        if (c0 + 1 >= 0 && c0 + 1 < screenCols && c0 + 1 < c1 - 2 && BAYER4[bayerRow + ((c0 + 1) & 3)] < 11) {
-                            ctx.rect((c0 + 1) * cell, rowY, cell, cell);
+                        if (c0 + 1 >= minCol && c0 + 1 < maxCol && c0 + 1 < c1 - 2 && BAYER4[bayerRow + ((c0 + 1) & 3)] < 11) {
+                            path.rect((c0 + 1) * cell, rowY, cell, cell);
                         }
                         // Solid interior strip for this row (height === cell).
-                        const midStart = Math.max(0, c0 + 2);
-                        const midEnd = Math.min(screenCols, c1 - 2);
+                        const midStart = Math.max(minCol, c0 + 2);
+                        const midEnd = Math.min(maxCol, c1 - 2);
                         if (midEnd > midStart) {
-                            ctx.rect(midStart * cell, rowY, (midEnd - midStart) * cell, cell);
+                            path.rect(midStart * cell, rowY, (midEnd - midStart) * cell, cell);
                         }
                         // Right 2-cell 4×4 Bayer feathered edge.
-                        if (c1 - 2 >= 0 && c1 - 2 < screenCols && c1 - 2 >= c0 + 2 && BAYER4[bayerRow + ((c1 - 2) & 3)] < 11) {
-                            ctx.rect((c1 - 2) * cell, rowY, cell, cell);
+                        if (c1 - 2 >= minCol && c1 - 2 < maxCol && c1 - 2 >= c0 + 2 && BAYER4[bayerRow + ((c1 - 2) & 3)] < 11) {
+                            path.rect((c1 - 2) * cell, rowY, cell, cell);
                         }
-                        if (c1 - 1 >= 0 && c1 - 1 < screenCols && BAYER4[bayerRow + ((c1 - 1) & 3)] < 5) {
-                            ctx.rect((c1 - 1) * cell, rowY, cell, cell);
+                        if (c1 - 1 >= minCol && c1 - 1 < maxCol && BAYER4[bayerRow + ((c1 - 1) & 3)] < 5) {
+                            path.rect((c1 - 1) * cell, rowY, cell, cell);
                         }
                         continue;
                     }
 
                     // Top 4 ragged cloud-base rows and bottom 6 misty splash rows.
-                    let runStart = -1;
+                    let runStart = null;
                     for (let col = visStart; col < visEnd; col++) {
                         let draw = true;
                         if (isTopRagged) {
-                            const sheetCol = col - leftCell - rowShear;
+                            const sheetCol = col - origin - rowShear;
                             const startRow = hashCurtainColumn(seed, curtainSeed, sheetCol) & 3;
                             if (row < startRow) draw = false;
                         }
@@ -1070,17 +1104,21 @@ export class WeatherRenderer {
                             if (b >= limit) draw = false;
                         }
                         if (draw) {
-                            if (runStart < 0) runStart = col;
-                        } else if (runStart >= 0) {
-                            ctx.rect(runStart * cell, rowY, (col - runStart) * cell, cell);
-                            runStart = -1;
+                            if (runStart === null) runStart = col;
+                        } else if (runStart !== null) {
+                            path.rect(runStart * cell, rowY, (col - runStart) * cell, cell);
+                            runStart = null;
                         }
                     }
-                    if (runStart >= 0) {
-                        ctx.rect(runStart * cell, rowY, (visEnd - runStart) * cell, cell);
+                    if (runStart !== null) {
+                        path.rect(runStart * cell, rowY, (visEnd - runStart) * cell, cell);
                     }
                 }
-                ctx.fill();
+                if (path === ctx) ctx.fill();
+                else {
+                    this._curtainPaths[slot] = { key, path };
+                    paint(path);
+                }
             };
 
             ctx.globalAlpha = alpha * 0.5;
@@ -1202,7 +1240,7 @@ export class WeatherRenderer {
         const activeSites = new Set();
         let kept = 0;
         for (const ring of this._puddleRings) {
-            const age = ringAgeMs(now, ring.born);
+            const age = now - ring.born;
             if (age < 0 || age >= totalLifeMs || !exposed(ring.site)) continue;
             this._puddleRings[kept++] = ring;
             activeSites.add(ring.site);
@@ -1249,7 +1287,7 @@ export class WeatherRenderer {
         const color = puddleRingColor(this._lightGrade, atmosphere?.sky?.palette?.horizon);
         const ringAlpha = clamp((0.55 + precipitation * 0.3) * alphaScale, 0, 1);
         for (const ring of this._puddleRings) {
-            const age = ringAgeMs(now, ring.born);
+            const age = now - ring.born;
             const frame = Math.floor(age / PUDDLE_RING_FRAME_MS);
             if (frame < 0 || frame >= PUDDLE_RING_FRAMES.length) continue;
             this._stampPuddleRing(ctx, grid, ring.x, ring.y, frame, color, ringAlpha);
@@ -1263,7 +1301,7 @@ export class WeatherRenderer {
             || this.sceneContext?.groundWeather
             || this.sceneContext?.groundPuddleMask?.()
             || null;
-        return field ? extractPuddleSites(field) : null;
+        return field ? extractPuddleSites(field, true) : null;
     }
 
     _stampPuddleRing(ctx, grid, worldX, worldY, frame, color, alpha) {
@@ -2153,9 +2191,4 @@ function hashCurtainColumn(seed, curtainSeed, col) {
     h = Math.imul(h, 0x85ebca6b) >>> 0;
     h ^= h >>> 13;
     return h >>> 0;
-}
-
-// Age of a puddle ring in ms, handling the LOOP_MS wrap-around cleanly.
-function ringAgeMs(now, born) {
-    return now >= born ? now - born : (now + LOOP_MS) - born;
 }

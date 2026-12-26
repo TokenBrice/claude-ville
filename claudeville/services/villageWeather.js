@@ -1,31 +1,37 @@
 const { zoneCoordinates } = require('../src/config/zoneCoordinates.js');
 
 const HOUR_MS = 60 * 60_000;
+const RETRY_MS = 60_000;
 const MAX_STALE_MS = 3 * HOUR_MS;
 const MAX_BYTES = 64 * 1024;
 const HOURLY_FIELDS = ['weather_code', 'cloud_cover', 'precipitation', 'snowfall', 'wind_speed_10m', 'wind_direction_10m', 'visibility'];
 const OPTIONAL_FIELDS = ['temperature_2m'];
+// The WMO codes understood by VillageWeather.forecastKnot.
+const WEATHER_CODES = new Set([0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67,
+  71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99]);
 const PAST_HOURS = 72;
 const FORECAST_HOURS = 48;
 
 function readHourly(hourly) {
   const time = hourly?.time;
   if (!Array.isArray(time) || time.length !== PAST_HOURS + FORECAST_HOURS
-      || !time.every((at, i) => Number.isSafeInteger(at) && at > 0 && at < 8.64e12
+      || !Array.from(time).every((at, i) => Number.isSafeInteger(at) && at > 0 && at < 8.64e12
         && (i === 0 || at === time[i - 1] + 3600))) return null;
 
   const result = { time };
   for (const field of HOURLY_FIELDS) {
     const values = hourly[field];
     if (!Array.isArray(values) || values.length !== time.length
-        || !values.every(value => value === null || Number.isFinite(value))) return null;
+        || !Array.from(values).every(Number.isFinite)) return null;
     result[field] = values;
   }
   const temps = hourly.temperature_2m;
   result.temperature_2m = Array.isArray(temps) && temps.length === time.length
     && Array.from(temps).every(value => value === null || (Number.isFinite(value) && value >= -90 && value <= 60))
     ? temps : null;
-  return result.weather_code.some(Number.isFinite) ? result : null;
+  // A partial weather-code column must never displace a usable forecast.
+  return result.weather_code.every(code => WEATHER_CODES.has(code))
+    ? result : null;
 }
 
 async function downloadForecast(site, fetchImpl) {
@@ -59,34 +65,42 @@ function createVillageWeather({
   getZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone,
   fetchImpl = globalThis.fetch,
 } = {}) {
-  let cached = null;
-  let refreshAt = 0;
-  let pending = null;
+  // Each timezone owns its pending request. A late response from the
+  // previous zone cannot overwrite or delay the new city's forecast.
+  let active = null;
 
-  async function refresh(zone) {
+  async function refresh(state) {
     try {
-      const site = zoneCoordinates(zone);
-      if (!site) return;
-      const hourly = await downloadForecast(site, fetchImpl);
-      if (hourly) cached = { zone, fetchedAt: now(), hourly };
+      const site = zoneCoordinates(state.zone);
+      const hourly = site && await downloadForecast(site, fetchImpl);
+      const previous = state.cached;
+      const valid = previous && now() - previous.fetchedAt <= MAX_STALE_MS;
+      const lostTemperatures = valid && previous.hourly.temperature_2m?.some(Number.isFinite)
+        && !hourly?.temperature_2m?.some(Number.isFinite);
+      if (hourly && !lostTemperatures) {
+        state.cached = { fetchedAt: now(), hourly };
+        state.refreshAt = state.cached.fetchedAt + HOUR_MS;
+        return;
+      }
     } catch {
-      // The modeled sky covers outages and malformed responses.
+      // Preserve the last complete forecast through a transient outage.
     }
+    state.refreshAt = now() + RETRY_MS;
   }
 
   return async function getForecast() {
     const zone = getZone();
-    const requestAt = now();
-    if (!pending && requestAt >= refreshAt) {
-      refreshAt = requestAt + HOUR_MS;
-      pending = refresh(zone).finally(() => { pending = null; });
+    if (!active || active.zone !== zone) active = { zone, cached: null, refreshAt: 0, pending: null };
+    const state = active;
+    if (!state.pending && now() >= state.refreshAt) {
+      state.pending = refresh(state).finally(() => { state.pending = null; });
     }
-    await pending;
-    const current = cached?.zone === zone ? cached : null;
+    await state.pending;
+    const current = state.cached;
     return {
       fetchedAt: current?.fetchedAt ?? null,
       hourly: current && now() - current.fetchedAt <= MAX_STALE_MS ? current.hourly : null,
-      refreshAt,
+      refreshAt: state.refreshAt,
     };
   };
 }

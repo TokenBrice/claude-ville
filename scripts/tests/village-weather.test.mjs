@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import {
-    AtmosphereState, WEATHER_TYPES, localDateKey, weatherHistorySampler,
+    AtmosphereState, WEATHER_TYPES, localDateKey, normalizeTimelineKnots, weatherHistorySampler,
 } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { groundOptionsFor, groundStateAt, liquidPrecipitation, snowfallOn } from '../../claudeville/src/presentation/character-mode/GroundState.js';
 import { SeasonalAmbience } from '../../claudeville/src/presentation/character-mode/SeasonalAmbience.js';
@@ -54,6 +54,11 @@ test('Open-Meteo WMO codes map to the six village weather types', () => {
     assert.equal(storm.precipitation, 1);
     assert.ok(rain.precipitation > 0.2 && rain.precipitation < storm.precipitation);
     assert.equal(rain.windX, -0.7);
+    const wind = (windDirection, windSpeed = 60) => forecastKnot({ code: 0, windDirection, windSpeed }).windX;
+    assert.ok(Math.abs(wind(0)) >= 0.7);
+    assert.equal(wind(0), -wind(180));
+    assert.equal(wind(360), wind(0));
+    assert.equal(wind(0, 30), wind(0) / 2);
     assert.equal(storm.windX, 1.4);
     assert.equal(rain.frozen, false);
     assert.equal(forecastKnot({ code: 86 }).frozen, true);
@@ -242,11 +247,11 @@ test('server shares hourly attempts, retains good data on failure and expires it
     assert.equal(attempts, 1);
     for (let hour = 1; hour <= 3; hour++) {
         now = observed + hour * HOUR;
-        assert.deepEqual(await getForecast(), { ...first, refreshAt: now + HOUR });
+        assert.deepEqual(await getForecast(), { ...first, refreshAt: now + 60_000 });
         assert.equal(attempts, hour + 1);
     }
     now++;
-    assert.deepEqual(await getForecast(), { hourly: null, fetchedAt: observed, refreshAt: observed + 4 * HOUR });
+    assert.deepEqual(await getForecast(), { hourly: null, fetchedAt: observed, refreshAt: observed + 3 * HOUR + 60_000 });
     assert.equal(attempts, 4);
 
     let noCityRequests = 0;
@@ -349,4 +354,98 @@ test('idyllic weather mode stays offline, fires onChange against modeled, and ke
     } finally {
         watcher.destroy();
     }
+});
+
+test('a warm Real-Sky winter excludes modeled history, frost and settling flakes, and thaws previous snow', () => {
+    const at = (hour, temperature, code = 0, snowyUntil = -1) => {
+        const date = new Date(2027, 0, 19, hour);
+        const time = Array.from({ length: 72 }, (_, i) => new Date(2027, 0, 18, i).getTime() / 1000);
+        const days = forecastKnotsByDate({
+            time, weather_code: time.map((_, i) => i < snowyUntil ? 75 : code),
+            temperature_2m: time.map((_, i) => i < snowyUntil ? -8 : temperature),
+            precipitation: time.map(() => 3),
+        });
+        return groundStateAt(date, { forecast: { days, fetchedAt: date.getTime() } });
+    };
+    assert.equal(at(3, 14).frost, 0);
+    assert.ok(at(3, -4).frost > 0);
+    assert.equal(at(13, 14).snowCover, 0);
+    assert.equal(at(13, 14, 75).snowCover, 0);
+    assert.equal(at(13, -4, 0, 24).snowCover, 1);
+    assert.equal(at(13, -4, 0, 24).thaw, 0);
+    assert.equal(at(6, 14, 0, 24).snowCover, 0, 'warm air melts overnight');
+});
+
+test('pinned temperatures have distinct ground histories even with equal precipitation', () => {
+    const cover = temperatureC => groundStateAt(new Date(2027, 11, 1, 15), {
+        timelineKnots: normalizeTimelineKnots([{ minute: 0, type: 'rain', precipitation: 1, temperatureC }]),
+    }).snowCover;
+    assert.equal(cover(-4), 1);
+    assert.equal(cover(14), 0);
+});
+
+test('boot errors retry quickly, bad partial data retains the last forecast, and zones refresh immediately', async () => {
+    let now = observed;
+    let zone = 'Europe/London';
+    let calls = 0;
+    const get = villageWeather.createVillageWeather({
+        now: () => now, getZone: () => zone,
+        fetchImpl: async () => {
+            calls++;
+            if (calls === 1) throw new Error('offline');
+            if (calls === 3) return Response.json({ hourly: { ...fixture.hourly,
+                weather_code: fixture.hourly.weather_code.with(73, null) } });
+            return Response.json(fixture);
+        },
+    });
+    const failed = await get();
+    assert.equal(failed.refreshAt, now + 60_000);
+    assert.deepEqual(await get(), failed);
+    now = failed.refreshAt;
+    const good = await get();
+    assert.equal(good.refreshAt, now + HOUR);
+    now += HOUR;
+    assert.deepEqual(await get(), { ...good, refreshAt: now + 60_000 });
+    zone = 'Europe/Belgrade';
+    assert.equal((await get()).fetchedAt, now);
+    assert.equal(calls, 4);
+});
+
+test('changing the timezone during a pending refresh isolates the old response', async () => {
+    let zone = 'Europe/London';
+    let finish;
+    const get = villageWeather.createVillageWeather({
+        getZone: () => zone, now: () => observed,
+        fetchImpl: () => zone === 'Europe/London' ? new Promise(resolve => { finish = resolve; }) : Response.json(fixture),
+    });
+    const old = get();
+    zone = 'Europe/Belgrade';
+    const active = await get();
+    finish(Response.json({ hourly: { ...fixture.hourly, weather_code: fixture.hourly.time.map(() => 95) } }));
+    await old;
+    assert.deepEqual(await get(), active);
+});
+
+test('watcher retries a failed boot and keeps good days through a malformed refresh', async t => {
+    let next;
+    let delay;
+    let response;
+    const root = {
+        localStorage: { getItem: () => 'real-sky' }, addEventListener() {}, removeEventListener() {},
+        fetch: async () => response, clearTimeout() {},
+        setTimeout(fn, ms) { next = fn; delay = ms; return 1; },
+    };
+    response = new Response('', { status: 503 });
+    const watcher = watchVillageWeather({ root });
+    t.after(() => watcher.destroy());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(delay, 60_000);
+    response = Response.json({ hourly: fixture.hourly, fetchedAt: observed, refreshAt: Date.now() + HOUR });
+    await next();
+    const good = readVillageForecast();
+    assert.ok(good.days && delay > HOUR / 2);
+    response = Response.json({ hourly: { time: [] }, fetchedAt: observed + HOUR });
+    await next();
+    assert.equal(readVillageForecast(), good);
+    assert.equal(delay, 60_000);
 });

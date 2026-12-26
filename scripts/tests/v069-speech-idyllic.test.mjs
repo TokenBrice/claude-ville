@@ -619,6 +619,7 @@ test('Idyllic atmosphere holds balmy clear weather and dry frostless winter grou
             wetness: 0,
             puddles: 0,
             snowCover: 0,
+            thaw: 0,
             frost: 0,
             frostRising: false,
             bucketMinute: ground.bucketMinute,

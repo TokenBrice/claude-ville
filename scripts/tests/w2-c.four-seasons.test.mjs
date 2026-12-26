@@ -781,6 +781,7 @@ function landmark(type) {
     const material = read('base.material.png');
     const emissive = read('base.emissive.png');
     const map = roofWeatherMap({
+        type,
         width: albedo.width, height: albedo.height, albedo: albedo.data, occluder: occluder.data,
         material: material?.data || null, emissive: emissive?.data || null,
     });
@@ -869,8 +870,8 @@ test('§4.13: eave icicles hang from shady eaves every 3rd column, elsewhere eve
         }
     }
     t.diagnostic(`icicles: ${counts.join('; ')}`);
-    // The mine's roofs have no eave deep enough (DRIP_MIN_PITCH): none.
-    assert.equal(landmark('mine').map.icicles.length, 0);
+    const lintel = landmark('mine').map.icicles;
+    assert.ok(lintel.length && lintel.every(site => site.x >= 54 && site.x <= 93));
 });
 
 test('§4.13 / §4.11: the roof patch carries icicles on every backend; lightning steps the wet course one stop', (t) => {

@@ -29,7 +29,18 @@ import { roofSnowPixels } from './RoofWeather.js';
 // the bucket steps 1 → 3 and six at 4; a `flat` bed (flower beds, planter
 // tops, the bridge's grass pads, the shrine's islet) faces the sky all over,
 // so its cap runs twice as deep and buries the whole bed at a full cover.
+// Small hard props have neither plant masks nor landmark roof channels.
+const DISTRICT_CAP = Object.freeze({ dormancy: 'evergreen', capOnly: true });
 export const WINTER_PROPS = Object.freeze({
+    ...Object.fromEntries([
+        'prop.plazaBrazier', 'prop.netRack', 'prop.harborBeaconBuoy', 'prop.driftwood.log',
+        'prop.bridgeBannerRune', 'prop.fishRack', 'prop.anchorChain', 'prop.bollardPair',
+        'prop.saltCrates', 'prop.bellowsBench', 'prop.barrelStack', 'prop.slagHeap', 'prop.oreSacks',
+        'prop.fence.nwSe', 'prop.fence.neSw', 'prop.fence.gate', 'prop.milestone', 'prop.noticePillar',
+        'prop.crabPots', 'prop.cairn', 'veg.boulder.granite.small', 'prop.lantern', 'prop.handcart',
+        'prop.wellTrough', 'prop.farm.scarecrow', 'prop.farm.beehives', 'prop.laundryLine',
+        'prop.farm.hayWagon', 'prop.farm.trough',
+    ].map(id => [id, DISTRICT_CAP])),
     'veg.planter': { dormancy: 'plant', surface: 'flat' },
     'veg.flowerBed': { dormancy: 'plant', surface: 'flat' },
     'veg.flower.a': { dormancy: 'plant', surface: 'flat' },
@@ -278,15 +289,41 @@ function isOutline(data, width, height, x, y) {
     return clear(x - 1, y) || clear(x + 1, y) || clear(x, y - 1) || clear(x, y + 1);
 }
 
+// A shallow band just below the top ink, including warm straw and wood
+// that the slate classifier excludes. Skip isolated tips, exposed side
+// edges, dark seams and the bright amber of a lantern or brazier.
+function districtCap(data, width, height, depth) {
+    let changed = 0;
+    const stride = width * 4;
+    for (let x = 1; x < width - 1; x++) {
+        let row = 0;
+        for (let i = x * 4; i < data.length - stride; i += stride) {
+            if (data[i + 3] < 128) {
+                row = 0;
+                continue;
+            }
+            if (++row > 1 + Math.min(depth, 3) || row === 1 || isDark(data, i)) continue;
+            if (data[i - 1] < 128 || data[i + 7] < 128 || data[i + stride + 3] < 128) continue;
+            if (data[i] > 210 && data[i + 2] < 100) continue;
+            const light = lumOf(data, i);
+            const stop = light >= 145 ? 4 : light >= 85 ? 3 : 2;
+            [data[i], data[i + 1], data[i + 2]] = SNOW[stop];
+            changed++;
+        }
+    }
+    return changed;
+}
+
 /**
  * The winter state of one RGBA prop image, in place (pure; Node-safe).
  * `dormancy` and `surface` come from WINTER_PROPS; `winter` is the calendar
  * season; `bucket` the C-W2 snow bucket 0-4. Returns the pixels changed.
  */
-export function winterPropPixels(data, width, height, { dormancy, surface = 'round', winter = false, bucket = 0, roof = false, terraceSnow = false }) {
+export function winterPropPixels(data, width, height, { dormancy, surface = 'round', winter = false, bucket = 0, roof = false, terraceSnow = false, capOnly = false }) {
     const depth = (SNOW_DEPTH[surface] || SNOW_DEPTH.round)[Math.max(0, Math.min(4, bucket | 0))];
     const dormant = winter && (dormancy === 'plant' || dormancy === 'bloom' || dormancy === 'turf');
     if (!depth && !dormant) return 0;
+    if (capOnly) return districtCap(data, width, height, depth);
     // The slate roof first: its snow texels are never plant pixels.
     let roofed = roof ? roofSnowPixels(data, width, height, bucket, roof) : 0;
     if (terraceSnow && bucket > 0) roofed += terraceApronSnowPixels(data, width, height, bucket);
@@ -680,7 +717,7 @@ export class PropWinter {
         if (!assets?.get) return null;
         let overlayId = null;
         if (this.season === 'winter' && this.bucket >= 2) overlayId = sculpted ? sculpted.winter : `${id}.winter`;
-        else if (this.season === 'autumn') overlayId = sculpted ? sculpted.autumn : `${id}.autumn`;
+        else if (this.season === 'autumn' && !this.bucket) overlayId = sculpted ? sculpted.autumn : `${id}.autumn`;
         else return null;
         if (typeof overlayId !== 'string') return null;
         const img = decodedImage(assets.get(overlayId));
@@ -692,7 +729,7 @@ export class PropWinter {
     image(id) {
         const kind = WINTER_PROPS[id];
         const seasonalOverlay = this._seasonalOverlay(id);
-        const autumnTurn = this.season === 'autumn' ? AUTUMN_PROPS[id] || null : null;
+        const autumnTurn = this.season === 'autumn' && !this.bucket ? AUTUMN_PROPS[id] || null : null;
         if (!kind && !seasonalOverlay && !autumnTurn) return null;
         const winter = this.season === 'winter';
         // A loaded sculpted winter sheet owns a hero prop's snow (no double

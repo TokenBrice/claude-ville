@@ -47,7 +47,7 @@ export function watchVillageWeather({ simulation = false, onChange, root = windo
     async function refresh() {
         controller = new AbortController();
         const { signal } = controller;
-        let delay = HOUR_MS;
+        let delay = 60_000;
         try {
             const response = await root.fetch('/api/weather', {
                 headers: { 'X-ClaudeVille-Weather': 'real-sky' },
@@ -66,6 +66,9 @@ export function watchVillageWeather({ simulation = false, onChange, root = windo
                         days = forecastKnotsByDate(result.hourly);
                     }
                 }
+                // Keep the previous hours on malformed responses. An explicit
+                // null from the server means stale or no city in the new zone.
+                if (!days && result.hourly !== null) return;
                 publish({ fetchedAt, days });
                 if (Number.isFinite(result.refreshAt)) {
                     delay = Math.max(10_000, Math.min(HOUR_MS, result.refreshAt - Date.now()));
