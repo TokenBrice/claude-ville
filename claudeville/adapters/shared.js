@@ -937,6 +937,14 @@ function summarizeToolInput(input, options = {}) {
   return fallbackSummary(value, resolved.objectFallback, resolved);
 }
 
+// Summarize one character past the cap to distinguish an exact fit from a
+// clipped command. Two clipped commands can share the same visible prefix.
+function toolHistoryDetail(summary) {
+  return summary.length > 80
+    ? { detail: summary.slice(0, 80), detailTruncated: true }
+    : { detail: summary };
+}
+
 function createDetailResponse({
   provider,
   sessionId,
@@ -1348,6 +1356,7 @@ module.exports = {
   statCacheKey,
   stripShellLocationPrefix,
   summarizeToolInput,
+  toolHistoryDetail,
   readByteRangeText,
   tailGuard,
   trimCache,

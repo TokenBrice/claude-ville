@@ -18,6 +18,7 @@ const {
   clearTailCache,
   createDetailResponse,
   fileSignature,
+  statCacheKey,
   sessionFileReadFailed,
   trimCache,
   normalizeCacheTokens,
@@ -30,6 +31,7 @@ const {
   createJsonlReader,
   stripShellLocationPrefix,
   summarizeToolInput: summarizeSharedToolInput,
+  toolHistoryDetail,
   noteReadFailure,
   sessionFromFiles,
   parseEpochMsRaw,
@@ -989,7 +991,7 @@ function activeRolloutFold(filePath, fullSessionId) {
   const gitEvents = getGitEvents(filePath, {
     provider: 'codex', sessionId: fullSessionId, project: detail.project || null,
   }, context.gitEntries);
-  const tokenUsage = getTokenUsage(filePath, context.gitEntries);
+  const tokenUsage = getTokenUsage(filePath, context.gitEntries, key);
   const fold = {
     key, detail, gitEvents,
     frozen: gitEvents.map(event => [event.id, frozenGitEventFields(event.id)]),
@@ -1410,6 +1412,7 @@ function getToolHistory(filePath, maxItems = 15) {
           item = {
             tool: itemCompletion.tool,
             detail: itemCompletion.detail,
+            ...(itemCompletion.detailTruncated ? { detailTruncated: true } : {}),
             ts: itemCompletion.startedAt || itemCompletion.completedAt || 0,
           };
           tools.push(item);
@@ -1430,10 +1433,9 @@ function getToolHistory(filePath, maxItems = 15) {
       const payload = entry.payload;
 
       if (payload.type === 'function_call' || payload.type === 'command_execution' || payload.type === 'custom_tool_call') {
-        const detail = summarizeCodexToolPayload(payload, { maxLength: 80, missingValue: '' });
         const item = {
           tool: payload.name || payload.type,
-          detail,
+          ...toolHistoryDetail(summarizeCodexToolPayload(payload, { maxLength: 81, missingValue: '' })),
           ts: entry.timestamp ? new Date(entry.timestamp).getTime() : 0,
         };
         const callId = payload.call_id || payload.id || null;
@@ -1588,7 +1590,7 @@ function scanUsage(fd, start, size, state, skipping) {
   return { size: start + (end || bytes.length), skipping: pending && !end, pending };
 }
 
-function getTokenUsage(filePath, entries = null) {
+function getTokenUsage(filePath, entries = null, tailKey = null) {
   const cached = _usageCache.get(filePath);
   const identity = earlyMetadataIdentity(filePath);
   if (identity && sameEarlyMetadataIdentity(cached, identity)) return cached.value;
@@ -1597,6 +1599,8 @@ function getTokenUsage(filePath, entries = null) {
     fd = fs.openSync(filePath, 'r');
     const stat = fs.fstatSync(fd);
     if (!identity || !sameEarlyMetadataIdentity(identity, stat) || !stat.isFile()) throw new Error('Rollout changed');
+    // Never checkpoint newer EOF against rows from an older tail snapshot.
+    if (entries && tailKey !== statCacheKey(filePath, stat)) entries = null;
     const append = (cached?.pending || cached?.guard?.at(-1) === 10) && guardedGrowth(fd, cached, stat);
     const state = append ? structuredClone(cached.state) : emptyUsageState();
     if (!append && entries?.[0]?.type === 'session_meta' && entries.length < GIT_EVENT_SCAN_LINES && stat.size <= MAX_TAIL_BYTES) {
@@ -1612,6 +1616,13 @@ function getTokenUsage(filePath, entries = null) {
       for (const entry of tail) foldUsage(view, entry);
     }
     const value = usageView(view, identity.pending);
+    // The tail knows cumulative tokens, but pricing them all at the current
+    // model would book the later attribution correction as new daily spend.
+    // Keep the counters as a baseline and withhold pricing until caught up.
+    if (identity.pending && (state.thread || view.thread)) {
+      value.provisional = true;
+      value.availability = 'unavailable';
+    }
     _usageCache.delete(filePath);
     _usageCache.set(filePath, { ...identity, state, value });
     trimCache(_usageCache, 256);
@@ -1909,7 +1920,7 @@ function completionFromItemCompleted(entry) {
       ? item.call_id
       : (typeof item.id === 'string' ? item.id : null),
     tool: typeof item.name === 'string' ? item.name : 'Bash',
-    detail: summarizeCodexToolPayload(item, { maxLength: 80, missingValue: '' }),
+    ...toolHistoryDetail(summarizeCodexToolPayload(item, { maxLength: 81, missingValue: '' })),
     exitCode,
     durationMs,
     startedAt,

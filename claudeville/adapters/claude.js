@@ -18,6 +18,7 @@ const {
   createJsonlReader,
   statCacheKey,
   summarizeToolInput: summarizeSharedToolInput,
+  toolHistoryDetail,
   noteReadFailure,
   sessionFromFiles,
   sessionReadPaths,
@@ -601,12 +602,41 @@ function extractCreatedTaskId(toolUseResult, block) {
   return null;
 }
 
+// Keep confirmed fields on the task. Pending calls are patches in call
+// order, so a rename never captures an earlier optimistic status.
+function projectedTask(projection, item) {
+  const view = { ...item };
+  for (const update of projection._pendingTaskUpdates.values()) {
+    if (update.id === item.id) Object.assign(view, update.patch);
+  }
+  return view;
+}
+
+function settleTaskUpdate(projection, toolUseId, failed) {
+  const updates = projection._pendingTaskUpdates;
+  const { id, patch } = updates.get(toolUseId);
+  const index = projection._taskItems.findIndex(item => item.id === id);
+  if (!failed && index >= 0) {
+    if (patch.deleted) projection._taskItems.splice(index, 1);
+    else Object.assign(projection._taskItems[index], patch);
+    // A later success supersedes only the fields it wrote, even if its
+    // result came first. Keep patches immutable across aggregate clones.
+    for (const [key, older] of updates) {
+      if (key === toolUseId) break;
+      if (older.id !== id) continue;
+      const remaining = { ...older.patch };
+      for (const field of Object.keys(patch)) delete remaining[field];
+      updates.set(key, { id, patch: remaining });
+    }
+  }
+  updates.delete(toolUseId);
+}
+
 function syncProjectionTaskTodos(projection) {
-  projection.todos = projection._taskItems.map(item => ({
-    subject: item.subject,
-    status: item.status,
-    phase: null,
-  }));
+  projection.todos = projection._taskItems.flatMap(item => {
+    const { subject, status, deleted } = projectedTask(projection, item);
+    return deleted ? [] : [{ subject, status, phase: null }];
+  });
 }
 
 // List-rate estimates run up to 2% above a sound reported total.
@@ -686,29 +716,23 @@ function addTranscriptProjectionEntry(projection, entry, msg, prompt) {
   if (msg.role === 'user') {
     if (!projection._pendingTaskCreates.size && !projection._pendingTaskUpdates.size) return;
     if (!Array.isArray(projection._taskItems)) projection._taskItems = [];
-    const resultBlocks = msg.content.filter(block => block?.type === 'tool_result' && typeof block.tool_use_id === 'string' && block.tool_use_id.trim());
-    const singleToolUseResult = resultBlocks.length === 1 ? entry.toolUseResult : null;
+    const resultBlocks = msg.content.filter(block => block?.type === 'tool_result');
     let changed = false;
-    for (const block of resultBlocks) {
+    for (const [index, block] of resultBlocks.entries()) {
+      if (typeof block.tool_use_id !== 'string' || !block.tool_use_id.trim()) continue;
       const toolUseId = block.tool_use_id.trim();
-      const update = projection._pendingTaskUpdates.get(toolUseId);
-      if (update) {
-        projection._pendingTaskUpdates.delete(toolUseId);
-        if (block.is_error === true || singleToolUseResult?.success === false) {
-          const index = projection._taskItems.findIndex(item => item.id === update.before.id);
-          if (index < 0 && update.deleted) projection._taskItems.splice(update.index, 0, { ...update.before });
-          else if (index >= 0 && projection._taskItems[index].updateId === toolUseId) {
-            projection._taskItems[index] = { ...update.before };
-          }
-          changed = true;
-        }
+      const result = toolResultMetadata(entry, resultBlocks, index);
+      const failed = block.is_error === true || result?.success === false;
+      if (projection._pendingTaskUpdates.has(toolUseId)) {
+        settleTaskUpdate(projection, toolUseId, failed);
+        changed = true;
         continue;
       }
       const pending = projection._pendingTaskCreates.get(toolUseId);
       if (!pending) continue;
       projection._pendingTaskCreates.delete(toolUseId);
       const idx = projection._taskItems.findIndex(item => item.toolUseId === toolUseId);
-      if (block.is_error === true) {
+      if (failed) {
         if (idx >= 0) {
           projection._taskItems.splice(idx, 1);
           changed = true;
@@ -716,9 +740,12 @@ function addTranscriptProjectionEntry(projection, entry, msg, prompt) {
         continue;
       }
       if (idx < 0) continue;
-      const confirmedId = extractCreatedTaskId(singleToolUseResult, block);
+      const confirmedId = extractCreatedTaskId(result, block);
       const item = projection._taskItems[idx];
       if (confirmedId) {
+        for (const [key, update] of projection._pendingTaskUpdates) {
+          if (update.id === item.id) projection._pendingTaskUpdates.set(key, { ...update, id: confirmedId });
+        }
         const collisionIdx = projection._taskItems.findIndex((other, i) => i !== idx && other.id === confirmedId);
         if (collisionIdx >= 0) {
           projection._taskItems[collisionIdx] = {
@@ -790,25 +817,21 @@ function addTranscriptProjectionEntry(projection, entry, msg, prompt) {
       const taskId = normalizeTaskId(block.input.taskId ?? block.input.id) || '';
       const rawStatus = typeof block.input.status === 'string' ? block.input.status.trim().toLowerCase() : '';
       const rawSubject = typeof block.input.subject === 'string' ? block.input.subject.trim().slice(0, 200) : '';
-      const idx = taskId
-        ? projection._taskItems.findIndex(item => item.id === taskId)
-        : (rawSubject ? projection._taskItems.findIndex(item => item.subject === rawSubject) : -1);
-      if (idx >= 0) {
-        // Older logs can omit results. Keep their optimistic projection,
-        // but undo a failed update unless another update superseded it.
+      const item = taskId
+        ? projection._taskItems.find(item => item.id === taskId)
+        : rawSubject && projection._taskItems.find(item => projectedTask(projection, item).subject === rawSubject);
+      if (item) {
         const deleted = rawStatus === 'deleted' || rawStatus === 'removed';
+        const patch = deleted ? { deleted: true } : {
+          ...(rawStatus ? { status: normalizeTodoStatus(rawStatus) } : {}),
+          ...(rawSubject ? { subject: rawSubject } : {}),
+        };
         const updateId = typeof block.id === 'string' && block.id.trim();
-        if (updateId) {
-          projection._pendingTaskUpdates.set(updateId, { before: { ...projection._taskItems[idx] }, index: idx, deleted });
-          trimCache(projection._pendingTaskUpdates, 64);
-        }
-        if (deleted) {
-          projection._taskItems.splice(idx, 1);
-        } else {
-          projection._taskItems[idx].updateId = updateId;
-          if (rawStatus) projection._taskItems[idx].status = normalizeTodoStatus(rawStatus);
-          if (rawSubject) projection._taskItems[idx].subject = rawSubject;
-        }
+        const updates = projection._pendingTaskUpdates;
+        updates.set(updateId, { id: item.id, patch });
+        // Logs without a matching result retain their optimistic state.
+        if (!updateId) settleTaskUpdate(projection, updateId, false);
+        if (updates.size > 64) settleTaskUpdate(projection, updates.keys().next().value, false);
         syncProjectionTaskTodos(projection);
       }
     }
@@ -899,25 +922,48 @@ function projectToolResultContent(content) {
 function boundedNarration(raw, field, project) {
   // Avoid feeding megabytes of unbroken output to the dialogue matcher.
   // Retain complete words beyond the display cut so a token straddling that
-  // cut reaches the sanitizer intact. A single oversized word is omitted.
+  // cut reaches the sanitizer intact. Space-less prose still gets an
+  // excerpt, but omit oversized runs of opaque token characters.
   const limit = 2048;
   const oversized = raw.length > limit;
   let source = raw;
   if (oversized) {
     let end = limit;
-    while (end && !/\s/.test(raw[end])) end--;
-    source = boundedProjectionString(raw, end);
+    while (end > limit / 2 && !/\s/.test(raw[end])) end--;
+    source = end > limit / 2 ? boundedProjectionString(raw, end)
+      : boundedProjectionString(raw, limit).replace(/[A-Za-z0-9_+/=-]{1024,}$/, '');
   }
   const { text, redacted } = sanitizeDialogueText(source, { project });
   return {
     type: field,
     [field]: text.length > TRANSCRIPT_PROJECTION_TEXT_BYTES || (oversized && text.length > 0)
-      ? `${boundedProjectionString(text, TRANSCRIPT_PROJECTION_TEXT_BYTES - 1)}…` : text,
+      ? `${boundedProjectionString(text, TRANSCRIPT_PROJECTION_TEXT_BYTES - 1).replace(/[\ud800-\udbff]$/, '')}…` : text,
     ...(redacted ? { redacted } : {}),
   };
 }
 
-function projectTranscriptContentBlock(block, project) {
+function toolResultMetadata(entry, blocks, index) {
+  return blocks[index].toolUseResult ?? (Array.isArray(entry.toolUseResult)
+    ? entry.toolUseResult[index] : blocks.length === 1 ? entry.toolUseResult : null);
+}
+
+function projectToolUseResult(result) {
+  if (!result || typeof result !== 'object') return undefined;
+  const projected = {};
+  for (const field of ['stdout', 'stderr']) {
+    if (typeof result[field] === 'string') {
+      projected[field] = boundedProjectionString(result[field], TRANSCRIPT_PROJECTION_RESULT_BYTES, { keepTail: true });
+    }
+  }
+  if (result.interrupted === true) projected.interrupted = true;
+  if (result.isAsync === true || result.status === 'async_launched') projected.isAsync = true;
+  if (typeof result.backgroundTaskId === 'string' && result.backgroundTaskId) {
+    projected.backgroundTaskId = boundedProjectionString(result.backgroundTaskId, TRANSCRIPT_PROJECTION_FIELD_BYTES);
+  }
+  return projected;
+}
+
+function projectTranscriptContentBlock(block, project, result) {
   if (!block || typeof block !== 'object') return null;
   if (block.type === 'text' || block.type === 'thinking') {
     const raw = block[block.type];
@@ -938,6 +984,7 @@ function projectTranscriptContentBlock(block, project) {
       tool_use_id: boundedProjectionString(block.tool_use_id, TRANSCRIPT_PROJECTION_FIELD_BYTES),
       is_error: typeof block.is_error === 'boolean' ? block.is_error : undefined,
       content: projectToolResultContent(block.content),
+      toolUseResult: projectToolUseResult(result),
     };
   }
   return null;
@@ -996,35 +1043,16 @@ function projectClaudeTailEntry(entry) {
   if (typeof entry.display === 'string') {
     projected.display = boundedProjectionString(entry.display, TRANSCRIPT_PROJECTION_FIELD_BYTES);
   }
-  if (entry.toolUseResult && typeof entry.toolUseResult === 'object') {
-    projected.toolUseResult = {
-      stderr: boundedProjectionString(
-        typeof entry.toolUseResult.stderr === 'string' ? entry.toolUseResult.stderr : '',
-        TRANSCRIPT_PROJECTION_RESULT_BYTES,
-        { keepTail: true },
-      ),
-      stdout: boundedProjectionString(
-        typeof entry.toolUseResult.stdout === 'string' ? entry.toolUseResult.stdout : '',
-        TRANSCRIPT_PROJECTION_RESULT_BYTES,
-        { keepTail: true },
-      ),
-    };
-    if (entry.toolUseResult.interrupted === true) projected.toolUseResult.interrupted = true;
-    if (entry.toolUseResult.isAsync === true) projected.toolUseResult.isAsync = true;
-    if (typeof entry.toolUseResult.backgroundTaskId === 'string' && entry.toolUseResult.backgroundTaskId) {
-      projected.toolUseResult.backgroundTaskId = boundedProjectionString(
-        entry.toolUseResult.backgroundTaskId,
-        TRANSCRIPT_PROJECTION_FIELD_BYTES,
-      );
-    }
-  }
   if (isClaudeConversationRecord(entry) && entry.message && typeof entry.message === 'object') {
     const needsSourceHash = !entry.uuid
       && !entry.id
       && Array.isArray(entry.message.content)
       && entry.message.content.some((block) => block?.type === 'tool_use' && !block.id);
+    const blocks = Array.isArray(entry.message.content) ? entry.message.content.filter(block => block?.type === 'tool_result') : [];
+    let resultIndex = 0;
     const content = Array.isArray(entry.message.content)
-      ? entry.message.content.map(block => projectTranscriptContentBlock(block, entry.cwd)).filter(Boolean)
+      ? entry.message.content.map(block => projectTranscriptContentBlock(block, entry.cwd,
+        block?.type === 'tool_result' ? toolResultMetadata(entry, blocks, resultIndex++) : null)).filter(Boolean)
       : boundedProjectionString(
         typeof entry.message.content === 'string' ? entry.message.content : '',
         TRANSCRIPT_PROJECTION_TEXT_BYTES,
@@ -1623,8 +1651,7 @@ function foldBackgroundWork(items, entry, stops) {
     const blocks = entry.message.content.filter(item => item?.type === 'tool_result');
     for (const [index, block] of blocks.entries()) {
       const toolUseId = backgroundId(block.tool_use_id);
-      const result = block.toolUseResult ?? (Array.isArray(entry.toolUseResult)
-        ? entry.toolUseResult[index] : blocks.length === 1 ? entry.toolUseResult : null);
+      const result = toolResultMetadata(entry, blocks, index);
       const target = stops.get(toolUseId);
       stops.delete(toolUseId);
       if (block.is_error === true || result?.success === false || result?.status === 'failed' || result?.interrupted) {
@@ -1719,7 +1746,7 @@ function addTranscriptEntry(aggregate, entry) {
   }
   foldTranscriptList(aggregate.list, entry);
   const msg = isClaudeConversationRecord(entry) ? entry.message : null;
-  const prompt = msg && foldClaudeActivity(aggregate.activity, entry, msg);
+  const prompt = msg && foldClaudeActivity(aggregate.activity, entry, msg, aggregate.projection);
   addTranscriptProjectionEntry(aggregate.projection, entry, msg, prompt);
   aggregate.background = foldBackgroundWork(aggregate.background || [], entry, aggregate.pendingStops);
   if (entry.type === 'call-started') foldStartedCall(aggregate.activity, entry);
@@ -2798,9 +2825,9 @@ function getToolHistory(sessionFilePath, maxItems = 15) {
 
       for (const block of content) {
         if (block.type !== 'tool_use') continue;
-        const detail = summarizeToolInput(block.input, { maxLength: 80, basenameFile: false }) || '';
+        const detail = summarizeToolInput(block.input, { maxLength: 81, basenameFile: false }) || '';
         const outcome = outcomes?.get(block.id);
-        tools.push({ tool: block.name || 'unknown', detail, ts: entry.timestamp || 0, ...outcome });
+        tools.push({ tool: block.name || 'unknown', ...toolHistoryDetail(detail), ts: entry.timestamp || 0, ...outcome });
       }
     }
   } catch { /* ignore */ }
@@ -2948,21 +2975,45 @@ function cloneClaudeActivity(activity) {
   const clone = { ...activity };
   for (const key of ['main', 'whole']) {
     const turn = activity[key];
-    if (turn) clone[key] = { ...turn, pending: turn.pending.slice(), earlyResults: turn.earlyResults.slice() };
+    if (turn) clone[key] = { ...turn, pending: turn.pending.slice(), recentResults: turn.recentResults.slice() };
   }
   return clone;
 }
 
-function foldClaudeActivity(activity, entry, msg) {
+function foldClaudeActivity(activity, entry, msg, projection) {
+  // A custom slash command may start a real model turn. Only its local
+  // output proves otherwise, sometimes on a later transcript append.
+  const text = msg.role === 'user' && (Array.isArray(msg.content)
+    ? msg.content.find(block => block?.type === 'text')?.text : msg.content);
+  if (typeof text === 'string' && /^\s*<local-command-(?:stdout|stderr)>/i.test(text)) {
+    const saved = activity.beforeCommand;
+    if (saved && !entry.isSidechain) {
+      const previous = cloneClaudeActivity(saved.activity);
+      activity.main = previous.main;
+      activity.whole = previous.whole;
+      if (projection) projection.lastTurnDurationMs = saved.duration;
+      delete activity.beforeCommand;
+    }
+    return false;
+  }
+  if (typeof text === 'string' && /^\s*<local-command-caveat>/i.test(text)) return false;
+  if (!entry.isSidechain) delete activity.beforeCommand;
+  if (typeof text === 'string') {
+    if (/^\s*(?:<command-name>\s*)?\/(?:effort|model|compact)(?:\s|<\/command-name>|$)/i.test(text)) return false;
+    if (!entry.isSidechain && /^\s*<command-name>/i.test(text)) {
+      activity.beforeCommand = { activity: cloneClaudeActivity(activity), duration: projection?.lastTurnDurationMs };
+    }
+  }
+
   // Until a main-thread assistant appears, a subagent may still be the only
   // speaker. Its unmarked prompts and results belong to the whole-file turn.
   let prompt = false;
   if (!entry.isSidechain) {
-    activity.main ??= { pending: [], earlyResults: [] };
+    activity.main ??= { pending: [], recentResults: [] };
     prompt = foldClaudeTurn(activity.main, entry, msg);
   }
   if (!activity.main?.hasAssistant) {
-    activity.whole ??= { pending: [], earlyResults: [] };
+    activity.whole ??= { pending: [], recentResults: [] };
     foldClaudeTurn(activity.whole, entry, msg);
   } else if (activity.whole) {
     delete activity.whole;
@@ -3009,7 +3060,7 @@ function turnClosed(turn) {
 function closeTurn(turn, at) {
   turn.closedAt = at ?? turn.lastMessageAt ?? 0;
   turn.pending = [];
-  turn.earlyResults = [];
+  turn.recentResults = [];
   turn.replDescription = null;
 }
 
@@ -3044,23 +3095,18 @@ function foldStartedCall(activity, entry) {
   const turn = activity.main;
   if (!turn || entry.isSidechain || turnClosed(turn) || typeof entry.toolUseId !== 'string' || !entry.toolUseId) return;
   const id = entry.toolUseId.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
-  if (turn.pending.some(call => call.id === id) || turn.earlyResults.some(result => result.id === id)) return;
+  if (turn.pending.some(call => call.id === id) || turn.recentResults.some(result => result.id === id)) return;
   const name = typeof entry.name === 'string' ? entry.name.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES) : null;
   const at = toEpochMs(entry.timestamp);
   if (at != null) turn.lastMessageAt = Math.max(turn.lastMessageAt || 0, at);
   turn.hasAssistant = true;
   delete activity.whole;
+  delete activity.beforeCommand;
   noteCalledTool(turn, name, entry.input, entry.cwd);
   pushPendingCall(turn, { id, name, at, started: true, input: summarizeToolInput(entry.input) });
 }
 
-function isLocalCommand(content) {
-  const text = Array.isArray(content) ? content.find(block => block?.type === 'text')?.text : content;
-  return typeof text === 'string' && /^\s*(?:<local-command-(?:caveat|stdout|stderr)>|(?:<command-name>\s*)?\/(?:effort|model|compact)(?:\s|<\/command-name>|$))/i.test(text);
-}
-
 function foldClaudeTurn(turn, entry, msg) {
-  if (msg.role === 'user' && isLocalCommand(msg.content)) return false;
   // The newest process decides: a `claude -p` run someone reopened is theirs.
   if (entry.entrypoint) turn.headless = entry.entrypoint === 'sdk-cli';
   const at = toEpochMs(entry.timestamp ?? entry.created_at);
@@ -3086,7 +3132,7 @@ function foldClaudeTurn(turn, entry, msg) {
       turn.interrupted = false;
       turn.replDescription = null;
       turn.pending = [];
-      turn.earlyResults = [];
+      turn.recentResults = [];
       return true;
     }
     for (const block of msg.content) {
@@ -3100,16 +3146,35 @@ function foldClaudeTurn(turn, entry, msg) {
         if (fleet) recordMcpLaunch(turn, fleet, resultJobIds(block, entry.toolUseResult));
         if (call.name === 'StructuredOutput' && answered) closeTurn(turn, at);
       }
-      if (!call || call.started) {
-        // A buffered result can be written before the corresponding call.
-        turn.earlyResults.push({ id, answered, at, jobIds: entry.isSidechain ? [] : resultJobIds(block, entry.toolUseResult) });
-        if (turn.earlyResults.length > PENDING_CALL_LIMIT) turn.earlyResults.shift();
-      }
+      // Remember completed ids too: a delayed copy of an already paired
+      // call is no more a new response than a result-before-use pair.
+      turn.recentResults.push(!call || call.started
+        ? { id, answered, at, jobIds: entry.isSidechain ? [] : resultJobIds(block, entry.toolUseResult) }
+        : { id });
+      if (turn.recentResults.length > PENDING_CALL_LIMIT) turn.recentResults.shift();
     }
     return false;
   }
   if (msg.role !== 'assistant') return false;
   turn.hasAssistant = true;
+  // Resolve buffered calls before treating a message id as a new response.
+  // An older row can arrive after a question that still needs an answer.
+  const fresh = [];
+  let delayed = false;
+  for (const block of Array.isArray(msg.content) ? msg.content : []) {
+    if (block?.type !== 'tool_use') continue;
+    const id = typeof block.id === 'string' && block.id.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
+    const result = id && turn.recentResults.find(item => item.id === id);
+    if (!result) {
+      fresh.push(block);
+      continue;
+    }
+    delayed = true;
+    const fleet = !entry.isSidechain && FLEET_LAUNCH.exec(block.name)?.[1];
+    if (fleet && result.jobIds) recordMcpLaunch(turn, fleet, result.jobIds);
+    if (block.name === 'StructuredOutput' && result.answered) closeTurn(turn, result.at);
+  }
+  if (delayed && !fresh.length) return false;
   turn.assistantAt = at;
   turn.closedAt = null;
   turn.interrupted = false;
@@ -3138,21 +3203,11 @@ function foldClaudeTurn(turn, entry, msg) {
     turn.pending.length = 0;
     turn.replDescription = null;
   }
-  if (!Array.isArray(msg.content)) return false;
-  for (const block of msg.content) {
-    if (block?.type !== 'tool_use') continue;
+  for (const block of fresh) {
     const name = typeof block.name === 'string' ? block.name.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES) : null;
     noteCalledTool(turn, name, block.input, entry.cwd);
     if (typeof block.id !== 'string' || !block.id) continue;
     const id = block.id.slice(0, TRANSCRIPT_PROJECTION_FIELD_BYTES);
-    const early = turn.earlyResults.findIndex(result => result.id === id);
-    if (early >= 0) {
-      const [result] = turn.earlyResults.splice(early, 1);
-      const fleet = !entry.isSidechain && FLEET_LAUNCH.exec(name)?.[1];
-      if (fleet) recordMcpLaunch(turn, fleet, result.jobIds);
-      if (name === 'StructuredOutput' && result.answered) closeTurn(turn, result.at);
-      continue;
-    }
     const known = turn.pending.findIndex(call => call.id === id);
     if (known < 0) pushPendingCall(turn, { id, name, at });
     // The tool row takes over from its `call-started` row.
@@ -3247,7 +3302,7 @@ const CLAUDE_EXIT_CODE_PATTERN = /^(?:Error: )?Exit code (\d+)/m;
 const CLAUDE_REJECTED_RESULT_PATTERN = /^\s*(?:The user doesn't want to proceed with this tool use|\[Request interrupted by user)/;
 
 function claudeToolCompletion(entry, block) {
-  const tur = entry.toolUseResult;
+  const tur = block.toolUseResult;
   const parts = [];
   if (tur && typeof tur === 'object') {
     if (typeof tur.stdout === 'string') parts.push(tur.stdout);
@@ -3266,7 +3321,7 @@ function claudeToolCompletion(entry, block) {
   const exitMatch = CLAUDE_EXIT_CODE_PATTERN.exec(output);
   const completion = {
     output: output.length > 64 * 1024 ? output.slice(-64 * 1024) : output,
-    completedAt: entry.timestamp || null,
+    completedAt: entry.timestamp ?? entry.created_at ?? null,
   };
   if (interrupted) {
     completion.status = 'cancelled';
@@ -3299,20 +3354,19 @@ function claudeToolCompletion(entry, block) {
  *   agent launches (`isAsync`) only report that something started; interrupted
  *   or user-rejected calls never ran to an end. None of them is published.
  */
-function foldToolResult(list, entry, block, use, completion) {
-  const tur = entry.toolUseResult;
-  if (use.background || tur?.backgroundTaskId || tur?.isAsync || typeof block.is_error !== 'boolean') return;
-  if ((entry.isVirtual || use.virtual) && !block.is_error && !['Bash', 'PowerShell'].includes(use.name)) return;
-  const completedAt = toEpochMs(entry.timestamp);
-  if (!completedAt || completion.status === 'cancelled' || CLAUDE_REJECTED_RESULT_PATTERN.test(completion.output)) return;
-  const exitMatch = block.is_error ? CLAUDE_EXIT_CODE_PATTERN.exec(completion.output) : null;
+function foldToolResult(list, use, { id, isError, virtual, background, completion }) {
+  if (use.background || background || typeof isError !== 'boolean') return;
+  if ((virtual || use.virtual) && !isError && !['Bash', 'PowerShell'].includes(use.name)) return;
+  const completedAt = toEpochMs(completion.completedAt);
+  if (!completedAt || completion.status === 'cancelled' || completion.rejected) return;
+  const reportedExit = isError && completion.exitCodeSource === 'exit';
   const result = {
     line: use.line,
-    callId: block.tool_use_id,
+    callId: id,
     tool: use.name || 'unknown',
     detail: use.detail,
-    exitCode: exitMatch ? Number(exitMatch[1]) : (block.is_error ? 1 : 0),
-    exitCodeSource: exitMatch ? 'exit' : 'flag',
+    exitCode: reportedExit ? completion.exitCode : (isError ? 1 : 0),
+    exitCodeSource: reportedExit ? 'exit' : 'flag',
     durationMs: use.at ? Math.max(0, completedAt - use.at) : null,
     completedAt,
     source: 'transcript',
@@ -3321,7 +3375,8 @@ function foldToolResult(list, entry, block, use, completion) {
   };
   // Detail history is chronological and longer than either result bucket.
   list.outcomes.set(result.callId, {
-    toolExitCode: result.exitCode,
+    ...(!isError || reportedExit ? { toolExitCode: result.exitCode } : {}),
+    exitCodeSource: result.exitCodeSource,
     ...(result.durationMs != null ? { durationMs: result.durationMs } : {}),
   });
   trimCache(list.outcomes, 100);
@@ -3330,7 +3385,7 @@ function foldToolResult(list, entry, block, use, completion) {
   const index = bucket.findIndex(item => item.completedAt <= completedAt);
   bucket.splice(index < 0 ? bucket.length : index, 0, result);
   if (bucket.length > 10) bucket.pop();
-  list.uses.delete(block.tool_use_id);
+  list.uses.delete(id);
 }
 
 function getClaudeToolResults(filePath, sessionId) {
@@ -3433,11 +3488,12 @@ function foldTranscriptList(list, raw) {
           if (list.edges.length > SEND_MESSAGE_MAX_EDGES) list.edges.shift();
         }
       }
+      // A repeated tool row must not erase its already paired completion.
+      if (id && list.outcomes.has(id)) continue;
       if (id && !isClaudeWrapper(name)) {
-        list.outcomes.delete(id);
         list.uses.delete(id);
         list.uses.set(id, {
-          line, name, at: toEpochMs(timestamp), virtual: isVirtual, background: input?.run_in_background === true,
+          line, name, at: toEpochMs(timestamp ?? entry.created_at), virtual: isVirtual, background: input?.run_in_background === true,
           detail: summarizeToolInput(input, { maxLength: 80, basenameFile: false }) || '',
           location: toolResultLocation({ cwd: entry.cwd, command: input?.command }),
         });
@@ -3454,6 +3510,8 @@ function foldTranscriptList(list, raw) {
           cwd: entry.cwd, branchHint: entry.gitBranch,
         });
       }
+      const early = list.early.get(id);
+      if (early && list.uses.has(id)) foldToolResult(list, list.uses.get(id), early);
       list.early.delete(id);
     }
   } else if (Array.isArray(msg?.content)) {
@@ -3462,13 +3520,17 @@ function foldTranscriptList(list, raw) {
       if (block.type !== 'tool_result' || !id) continue;
       const use = list.uses.get(id);
       const completion = claudeToolCompletion(entry, block);
-      if (use) foldToolResult(list, entry, block, use, completion);
+      const result = {
+        line, id, completion, isError: block.is_error, virtual: entry.isVirtual,
+        background: Boolean(block.toolUseResult?.backgroundTaskId || block.toolUseResult?.isAsync),
+      };
+      if (use) foldToolResult(list, use, result);
       if (msg.role !== 'user') continue;
       const index = use && !use.git ? -1 : list.gitCalls.findLastIndex(call => call.id === id);
       if (index >= 0) list.gitCalls[index] = { ...list.gitCalls[index], completion };
       else if (!use) {
         list.early.delete(id);
-        list.early.set(id, { line, completion });
+        list.early.set(id, result);
         trimCache(list.early, 8);
       }
     }

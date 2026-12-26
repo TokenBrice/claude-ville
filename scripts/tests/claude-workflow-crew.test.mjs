@@ -724,3 +724,133 @@ test('Haiku 5.5 prices the whole request above 100k once, including repeated usa
   const expected = (100_000 * 0.1 + 10 * 0.5 + 99_900 * 0.5 + 100 * 0.05 + 10 * 2.5 + 6 * 0.625 + 4) / 1e6;
   assert.ok(Math.abs(claudeTranscript.projection(file).estimatedCost - expected) < 1e-10);
 });
+
+test('Claude history distinguishes reported exits from flags and exact-fit details from clipped prefixes', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('flags');
+  const prefix = 'a'.repeat(80);
+  write(file, [
+    said(5000, 'tool_use', [
+      call('read', 'Read', { file_path: prefix }), call('edit', 'Edit', { file_path: prefix + 'b' }),
+      call('guard', 'Bash', { command: 'blocked' }), call('exit', 'Bash', { command: 'check' }),
+    ]),
+    result(4000, 'read', { is_error: true, content: 'Missing file' }),
+    result(3000, 'edit', { is_error: true, content: 'No match' }),
+    result(2000, 'guard', { is_error: true, content: 'Permission denied' }),
+    result(1000, 'exit', { is_error: true, content: 'Exit code 1' }),
+  ]);
+  const history = claudeTranscript.toolHistory(file);
+  assert.deepEqual(history.map(row => [row.toolExitCode, row.exitCodeSource, row.durationMs]), [
+    [undefined, 'flag', 1000], [undefined, 'flag', 2000], [undefined, 'flag', 3000], [1, 'exit', 4000],
+  ]);
+  assert.deepEqual(history.slice(0, 2).map(row => [row.detail, row.detailTruncated]), [[prefix, undefined], [prefix, true]]);
+});
+
+test('delayed completed calls keep outcomes without retiring a newer question or its siblings', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('delayed');
+  const message = (ago, id, ...blocks) => {
+    const row = said(ago, 'tool_use', blocks);
+    row.message.id = id;
+    return row;
+  };
+  const old = message(8000, 'old', call('shell', 'Bash', { command: 'test' }));
+  write(file, [
+    user(9000, 'Go'),
+    { type: 'call-started', timestamp: iso(8000), toolUseId: 'shell', name: 'Bash' },
+    result(6500, 'shell', { is_error: true, content: 'Exit code 7' }),
+    result(6000, 'early', { is_error: false }),
+    message(5000, 'live', call('ask', 'AskUserQuestion')),
+  ]);
+  const turn = () => claudeTranscript.turnState(file);
+  assert.equal(turn().waitReason, 'question');
+  append(file, [old, message(7500, 'old', call('early', 'Read'))]);
+  assert.equal(turn().waitReason, 'question');
+  assert.deepEqual(claudeTranscript.toolHistory(file).slice(-2).map(row => [row.toolExitCode, row.durationMs]), [[7, 1500], [0, 1500]]);
+  assert.equal(claudeTranscript.toolResults(file, 'delayed')[0].completedAt, now - 6000);
+  append(file, [old, message(4000, 'live', call('sibling', 'Read'))]);
+  assert.equal(turn().waitReason, 'question');
+  assert.equal(claudeTranscript.toolHistory(file).find(row => row.tool === 'Bash').toolExitCode, 7);
+  append(file, [result(3000, 'ask'), result(2000, 'sibling')]);
+  assert.equal(turn().turnState, 'working');
+});
+
+test('batched Claude launches and interruptions never publish a completion for a live or cancelled tool', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('batch');
+  const block = (id, toolUseResult) => ({ type: 'tool_result', tool_use_id: id, is_error: false, toolUseResult });
+  write(file, [
+    said(5000, 'tool_use', [call('bg', 'Bash'), call('agent', 'Agent'), call('cancel', 'Bash'), call('done', 'Bash')]),
+    user(4000, [
+      block('bg', { backgroundTaskId: 'running' }), block('agent', { isAsync: true }),
+      block('cancel', { interrupted: true }), block('done'),
+    ]),
+    user(2000, [block('async'), block('stopped')], { toolUseResult: [{ isAsync: true }, { interrupted: true }] }),
+    said(3000, 'tool_use', [call('async', 'Agent'), call('stopped', 'Bash')]),
+  ]);
+  const history = claudeTranscript.toolHistory(file);
+  assert.deepEqual(history.map(row => row.durationMs), [undefined, undefined, undefined, 1000, undefined, undefined]);
+  assert.deepEqual(history.map(row => row.toolExitCode), [undefined, undefined, undefined, 0, undefined, undefined]);
+  assert.deepEqual(claudeTranscript.toolResults(file, 'batch').map(row => row.id), ['claude:batch:done']);
+});
+
+test('Claude task updates replay only changed fields across failed and out-of-order results', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('updates');
+  const update = (id, patch) => call(id, 'TaskUpdate', { taskId: '1', ...patch });
+  const todos = () => claudeTranscript.projection(file).todos.map(row => [row.subject, row.status]);
+  write(file, [
+    said(9000, 'tool_use', [call('create', 'TaskCreate', { subject: 'First' })]),
+    result(8000, 'create', {}, { task: { id: '1' } }),
+    said(7000, 'tool_use', [update('finish', { status: 'completed' }), update('rename', { subject: 'Second' })]),
+  ]);
+  assert.deepEqual(todos(), [['Second', 'completed']]);
+  append(file, [result(6000, 'finish', { is_error: true })]);
+  assert.deepEqual(todos(), [['Second', 'pending']]);
+  append(file, [
+    result(5000, 'rename'), said(4000, 'tool_use', [
+      update('old', { subject: 'Third', status: 'completed' }), update('new', { subject: 'Fourth' }),
+    ]),
+    result(3000, 'new'),
+  ]);
+  assert.deepEqual(todos(), [['Fourth', 'completed']]);
+  append(file, [result(2000, 'old', {}, { success: false })]);
+  assert.deepEqual(todos(), [['Fourth', 'pending']]);
+  append(file, [said(1000, 'tool_use', [update('remove', { status: 'deleted' })])]);
+  assert.deepEqual(todos(), []);
+  append(file, [result(500, 'remove', { is_error: true })]);
+  assert.deepEqual(todos(), [['Fourth', 'pending']]);
+});
+
+test('local command output restores the previous turn across appends while a model command opens a turn', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('command');
+  const command = name => user(6000, [text(`<command-name>/${name}</command-name>`)]);
+  write(file, [
+    user(9000, 'Go'), said(8000, 'end_turn', [text('Finished')]),
+    { type: 'system', subtype: 'turn_duration', durationMs: 1000 },
+  ]);
+  const turn = () => claudeTranscript.turnState(file);
+  const closed = turn();
+  for (const [index, name] of ['context', 'cost', 'mcp', 'color'].entries()) {
+    append(file, [command(name)]);
+    assert.equal(turn().turnStartedAt, now - 6000);
+    append(file, [user(5000, index % 2 ? [text('<local-command-stderr>Error')] : '<local-command-stdout>OK')]);
+    assert.deepEqual(turn(), closed);
+    assert.equal(claudeTranscript.projection(file).lastTurnDurationMs, 1000);
+    assert.equal(claudeTranscript.finalMessage(file).text, 'Finished');
+  }
+  append(file, [command('review'), said(3000, 'tool_use', [call('ask', 'AskUserQuestion')])]);
+  assert.equal(turn().waitReason, 'question');
+  append(file, [command('custom-local'), user(2000, '<local-command-stdout>Done')]);
+  assert.equal(turn().waitReason, 'question');
+  assert.equal(turn().turnStartedAt, now - 6000);
+});
+
+test('space-less Claude narration keeps a bounded excerpt without splitting a surrogate pair', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('narration');
+  const prose = '今日は'.repeat(66) + '🚀' + '继续检查'.repeat(800);
+  write(file, [said(1000, 'end_turn', [text(prose)])]);
+  assert.equal(claudeTranscript.summary(file).dialogue.full, '今日は'.repeat(66) + '…');
+});

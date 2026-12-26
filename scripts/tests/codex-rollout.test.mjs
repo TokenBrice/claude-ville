@@ -129,3 +129,74 @@ test('a long rollout finishes its bounded usage scan even without another append
   assert.equal(tokenUsage.availability, 'observed');
   assert.equal(tokenUsage.turnCount, 2);
 });
+
+test('Codex history marks clipped calls and standalone completions, leaving exact fits intact', () => {
+  const prefix = 'a'.repeat(80);
+  const command = (id, command) => event('item_completed', {
+    item: { type: 'CommandExecution', id, command: ['bash', '-lc', command], exit_code: 0 },
+  });
+  const { session, detail } = rollout('history', [
+    item('function_call', { name: 'exec_command', arguments: prefix }),
+    item('function_call', { name: 'exec_command', arguments: prefix + 'b' }),
+    command('short', prefix), command('long', prefix + 'c'),
+  ]);
+  session(true);
+  assert.deepEqual(detail().toolHistory.map(row => [row.detail, row.detailTruncated]),
+    [[prefix, undefined], [prefix, true], [prefix, undefined], [prefix, true]]);
+});
+
+test('Codex first usage read cannot checkpoint an append absent from the shared tail', t => {
+  const count = input_tokens => event('token_count', { info: { total_token_usage: { input_tokens } } });
+  const { file, session, detail } = rollout('append-race', [count(10)]);
+  const original = fs.readFileSync(file);
+  const read = fs.readSync;
+  let appended = false;
+  t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+    const bytes = read(fd, buffer, offset, length, position);
+    if (!appended && bytes === original.length && buffer.subarray(offset, offset + bytes).equals(original)) {
+      appended = true;
+      fs.appendFileSync(file, jsonl([count(20)]));
+    }
+    return bytes;
+  });
+  const first = session(true);
+  assert.ok(appended);
+  assert.equal(first.tokenUsage.totalInput, 20);
+  assert.equal(session().tokenUsage.turnCount, 2);
+  fs.appendFileSync(file, jsonl([count(30)]));
+  assert.equal(detail().tokenUsage.turnCount, 3);
+});
+
+test('settling a mixed-model Codex rollout does not book lifetime re-pricing as daily spend', async () => {
+  const { SpendLedger } = await import('../../claudeville/src/application/SpendLedger.js');
+  const { normalizeSession } = require('../../claudeville/adapters/index');
+  const ledger = new SpendLedger();
+  const record = (model, total) => ({
+    type: 'token_usage_record',
+    payload: { model, usage: { input_tokens: 1_000_000 }, thread_token_usage: { input_tokens: total } },
+  });
+  const { session, file } = rollout('mixed', [
+    record('gpt-5.4', 1_000_000),
+    event('progress', { padding: 'x'.repeat(8 * 1024 * 1024) }),
+    { type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+    record('gpt-6.3-astra', 2_000_000),
+  ]);
+  function observe(force) {
+    const row = normalizeSession(session(force));
+    ledger.observe({ ...row, id: row.sessionId, tokens: row.tokenUsage, projectPath: row.project });
+    return row;
+  }
+  const first = observe(true);
+  assert.equal(first.model, 'gpt-6.3-astra');
+  assert.equal(first.tokenUsage.totalInput, 2_000_000);
+  assert.equal(first.cost.usd, null);
+  observe();
+  const settled = observe();
+  assert.equal(settled.cost.usd, 18);
+  assert.equal(ledger.today.tokens, 0);
+  assert.equal(ledger.today.cost, 0);
+  fs.appendFileSync(file, jsonl([record('gpt-6.3-astra', 3_000_000)]));
+  observe();
+  assert.equal(ledger.today.tokens, 1_000_000);
+  assert.equal(ledger.today.cost, 8);
+});
