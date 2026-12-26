@@ -888,3 +888,42 @@ test('2.3 (Opus Minor 4): the anchorage water patch is authored on Canvas and C2
     assert.equal(overlay.fills.includes(glow), false);
     harbor.dispose();
 });
+
+test('anchored cutters reef, a rejected sortie unfurls, and the mast marks follow west wind', async t => {
+    const { setPennantWeather } = await import('../../claudeville/src/presentation/character-mode/PixelPennant.js');
+    const { FULL_SAIL } = await import('../../claudeville/src/presentation/character-mode/HarborHulls.js');
+    const harbor = new HarborTraffic({});
+    t.after(() => { harbor.dispose(); setPennantWeather(null, 0); });
+    for (const arrivingKind of ['pr', 'fetch']) {
+        assert.equal(harbor._sailStep({ isInbound: true, status: 'anchored', arrivingKind }), 0);
+        assert.equal(harbor._sailStep({ isInbound: true, status: 'arriving', arrivingKind }), FULL_SAIL);
+    }
+    assert.equal(harbor._sailStep({ status: 'rejecting', boomerangOutbound: true }), FULL_SAIL);
+    assert.equal(harbor._sailStep({ status: 'rejecting', boomerangOutbound: false }), 0);
+    setPennantWeather({ windX: -0.5 }, 0);
+    const ctx = recordingCtx();
+    const marks = ship({ amendCount: 1 });
+    const { x } = harbor._flagAnchor(marks);
+    harbor._drawForceIncludesUnderline(ctx, marks, 2);
+    assert.ok(ctx.rects[0].x + ctx.rects[0].w <= x);
+    harbor._drawAmendSuperscript(ctx, marks, 2);
+    assert.ok(ctx.getTransform().e < x);
+    assert.equal(ctx.textAlign, 'right');
+});
+
+test('amend and collision marks hold whole texels in 2:1 steps', t => {
+    const harbor = new HarborTraffic({});
+    t.after(() => harbor.dispose());
+    const ctx = recordingCtx();
+    harbor._drawAmendFlash(ctx, ship({ x: 40.4, y: 50.2 }), { accent: '#123456' }, 2);
+    assert.equal(ctx.globalAlpha, 1);
+    assert.equal(ctx.globalCompositeOperation, 'source-over');
+    assert.equal(ctx.rects.length, 10);
+    assert.ok(ctx.rects.every(r => Number.isInteger(r.x) && Number.isInteger(r.y) && r.w === 2 && r.h === 1));
+    const flare = recordingCtx();
+    harbor._drawCollisionFlare(flare, 100, 100, 0.55);
+    const ring = flare.rects.slice(0, -6);
+    const extent = field => Math.max(...ring.map(r => r[field])) - Math.min(...ring.map(r => r[field]));
+    assert.ok(Math.abs(extent('x') - 2 * extent('y')) <= 2);
+    assert.equal(flare.globalAlpha, 1);
+});

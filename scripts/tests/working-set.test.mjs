@@ -371,3 +371,23 @@ test('OMP caps output at 16 paths and remembers only the latest 64 path observat
         { path: 'src/file-19.js', op: 'write', at: 1788264020063, source: 'transcript' },
     ]);
 });
+
+test('root and subdirectory writers share a worktree path and outrank stale readers beyond the display cap', () => {
+    const project = '/work/repo';
+    const tree = { worktree: { path: project }, repoRoot: project };
+    const readers = Array.from({ length: 20 }, (_, n) => session('r' + n, project, [file('sub/a', 'read', 1)], tree));
+    const writers = [
+        session('x', project, [file('sub/a', 'write', 100_000)], tree),
+        session('y', project + '/sub', [file('a', 'write', 100_001)], tree),
+    ];
+    const [edge] = detectCollisions([...readers, ...writers]);
+    assert.equal(edge.path, 'sub/a');
+    assert.equal(edge.project, project);
+    assert.equal(edge.kind, 'write-write');
+    assert.equal(edge.overlapKind, 'concurrent');
+    assert.equal(edge.agents.length, 16);
+    assert.deepEqual(edge.agents.slice(-2), ['x', 'y']);
+    assert.equal(detectCollisions([...readers, writers[0]])[0].kind, 'read-write');
+    writers[0].sessionEndedAt = 1;
+    assert.deepEqual(detectCollisions(writers, DEPARTED_GRACE_MS + 2), []);
+});

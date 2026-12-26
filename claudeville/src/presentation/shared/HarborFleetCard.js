@@ -562,6 +562,11 @@ export class HarborFleetCard {
             this.el.addEventListener('pointerdown', event => event.stopPropagation());
             this.el.addEventListener('click', event => event.stopPropagation());
             this.host.append(this.el);
+            if (typeof ResizeObserver === 'function') {
+                this._resizeObserver = new ResizeObserver(() => { this._dimensions = null; });
+                this._resizeObserver.observe(this.host);
+                this._resizeObserver.observe(this.el);
+            }
         }
         this._render(model);
         if (focus && !sameCard) {
@@ -581,6 +586,10 @@ export class HarborFleetCard {
         if (!this.el) return;
         const hadFocus = this.el.contains(document.activeElement);
         this.el.removeEventListener('keydown', this._onKeyDown);
+        this._resizeObserver?.disconnect();
+        this._resizeObserver = null;
+        this._dimensions = null;
+        this._renderedKey = null;
         this.el.remove();
         this.el = null;
         this.model = null;
@@ -614,9 +623,14 @@ export class HarborFleetCard {
             this._placedSide = null;
             return;
         }
-        const hostRect = this.host.getBoundingClientRect();
-        const width = this.el.offsetWidth;
-        const height = this.el.offsetHeight;
+        // The anchor moves every frame. Read layout only after a content
+        // change or resize, before writing the new position.
+        this._dimensions ??= {
+            hostRect: this.host.getBoundingClientRect(),
+            width: this.el.offsetWidth,
+            height: this.el.offsetHeight,
+        };
+        const { hostRect, width, height } = this._dimensions;
         const side = this._chooseSide(point.x, width, hostRect.width);
         this._placedSide = side;
         let x = side === 'right' ? point.x + FLEET_CARD_GAP_PX : point.x - width - FLEET_CARD_GAP_PX;
@@ -758,7 +772,15 @@ export class HarborFleetCard {
     }
 
     _finishRender(el, body, hadFocus, focusKey) {
+        const sameCard = this._renderedKey === this.model.key;
+        const scrollTop = sameCard ? el.querySelector('.harbor-fleet-card__commits')?.scrollTop : 0;
+        this._renderedKey = this.model.key;
+        this._dimensions = null;
         el.replaceChildren(...body);
+        if (scrollTop) {
+            const list = el.querySelector('.harbor-fleet-card__commits');
+            if (list) list.scrollTop = scrollTop;
+        }
         if (hadFocus) {
             const target = focusKey ? el.querySelector(`[data-focus-key="${cssEscape(focusKey)}"]`) : null;
             (target || el).focus({ preventScroll: true });

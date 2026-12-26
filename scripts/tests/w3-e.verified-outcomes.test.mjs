@@ -178,3 +178,10 @@ test('reduced motion causes zero Chronicler movement', () => {
     assert.equal(chronicler.routeState.phase, 'home');
     chronicler.destroy();
 });
+
+test('no-op pushes, deletions and blank exit codes cannot verify a delivery', () => {
+    for (const fields of [{ upToDate: true, success: true }, { deleted: true, exitCode: 0 }, { exitCode: '' }, { exit_code: '  ', success: true }]) {
+        assert.equal(verifiedOutcomeFromGitEvent({ type: 'push', ...fields }), null);
+    }
+    assert.equal(verifiedOutcomeFromGitEvent({ type: 'push', exitCode: '0' }).kind, 'push');
+});

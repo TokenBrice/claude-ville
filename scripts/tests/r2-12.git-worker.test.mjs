@@ -43,10 +43,16 @@ const args = process.argv.slice(2).join(' ');
 if (process.env.FAKE_GIT_MODE === 'hang') {
   setTimeout(() => {}, 2000);
 } else if (args.includes('for-each-ref')) {
+  if (args.includes('upstream:track')) process.exit(1);
+  if (process.env.FAKE_GIT_MODE === 'large') process.stdout.write(' '.repeat(300 * 1024));
   const now = String(Math.floor(Date.now() / 1000));
   const nul = String.fromCharCode(0);
-  process.stdout.write(['refs/heads/main', 'a'.repeat(40), 'origin/main', '[ahead 1]', now, ''].join(nul) + '\\n'
-    + ['refs/remotes/origin/main', 'b'.repeat(40), '', '', now, ''].join(nul) + '\\n');
+  process.stdout.write(['refs/heads/main', 'a'.repeat(40), 'origin/main', now, ''].join(nul) + '\\n'
+    + ['refs/remotes/origin/main', 'b'.repeat(40), '', now, ''].join(nul) + '\\n');
+} else if (args.includes('diff --raw') && process.env.FAKE_GIT_MODE === 'large') {
+  process.stdout.write('x'.repeat(5 * 1024 * 1024));
+} else if (args.includes('diff --raw') && process.env.FAKE_GIT_MODE === 'slow') {
+  setTimeout(() => {}, 2000);
 } else if (args.includes('log ')) {
   const unit = String.fromCharCode(31);
   process.stdout.write(['a'.repeat(40), '1700000000', 'refs/heads/main', 'Fixture', 'fixture@example.com', 'cached commit', ''].join(unit) + String.fromCharCode(30) + '\\n');
@@ -92,6 +98,18 @@ if (mode === 'queue') {
     git.shutdownGitEnrichmentWorker();
     console.log(JSON.stringify({ phase: 'timeout', stats }));
   }, 250);
+} else if (mode === 'large' || mode === 'slow') {
+  process.env.FAKE_GIT_MODE = mode;
+  const session = { project: projects[0], gitEvents: [] };
+  git.inferUnpushedGitEventsForSessions([session]);
+  const poll = () => {
+    if (git.getGitWorkerPerfStats().activeJobs) return setTimeout(poll, 10);
+    const events = git.inferUnpushedGitEventsForSessions([session])[0].gitEvents;
+    const stats = git.getGitEnrichmentPerfStats();
+    git.shutdownGitEnrichmentWorker();
+    console.log(JSON.stringify({ events, stats }));
+  };
+  poll();
 } else if (mode === 'stale') {
   process.env.FAKE_GIT_MODE = 'good';
   const session = { project: projects[0], gitEvents: [] };
@@ -185,4 +203,15 @@ test('the exported worker limits are visible in Git enrichment diagnostics', () 
   assert.equal(worker.maxConcurrency, 2);
   assert.equal(worker.maxQueueDepth, 32);
   assert.equal(worker.timeoutMs, 750);
+});
+
+test('large listings survive an overflowing or timed-out optional landing diff', () => {
+  const fakeGit = writeFakeGit(makeTempDir('git-worker-large'));
+  for (const mode of ['large', 'slow']) {
+    const { events, stats } = runWorkerChild(mode, { fakeGit });
+    assert.equal(events[0]?.label, 'cached commit');
+    assert.equal(stats.worker.failures, 0);
+    assert.ok(stats.gitCommandErrors > 0);
+    if (mode === 'slow') assert.ok(stats.gitCommandTimeouts > 0);
+  }
 });

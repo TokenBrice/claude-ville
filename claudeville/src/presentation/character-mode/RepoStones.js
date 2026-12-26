@@ -14,7 +14,7 @@
 
 import { lifetimeTierFor, repoStoneSpriteFor } from '../../application/MonumentRules.js';
 import { REPO_STONE_ANCHORS } from '../../config/townPlan.js';
-import { repoProfile } from '../shared/RepoColor.js';
+import { repoAccent } from '../shared/RepoColor.js';
 import { fillPixelEllipse } from './PixelShapes.js';
 import { tileToWorld } from './Projection.js';
 
@@ -92,7 +92,7 @@ export class RepoStones {
             .then((pairs) => {
                 this.stones = repoStoneLayout(entries, new Map(pairs)).map((stone) => {
                     const world = tileToWorld(stone.tileX, stone.tileY);
-                    return { ...stone, worldX: world.x, worldY: world.y, accent: repoProfile(stone.project).accent };
+                    return { ...stone, worldX: world.x, worldY: world.y, get accent() { return repoAccent(this.project); } };
                 });
             })
             .finally(() => {

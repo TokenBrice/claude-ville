@@ -32,11 +32,13 @@ function sessionProject(session) {
 }
 
 function isWithinDepartedGrace(session, now) {
-  const ended = session?.turnState === TurnState.AWAITING_INPUT
+  const ended = finiteTimestamp(session?.sessionEndedAt) !== null
+    || session?.turnState === TurnState.AWAITING_INPUT
     || session?.status === 'completed'
     || finiteTimestamp(session?.departedAt) !== null;
   if (!ended) return true;
-  const endedAt = finiteTimestamp(session?.departedAt)
+  const endedAt = finiteTimestamp(session?.sessionEndedAt)
+    || finiteTimestamp(session?.departedAt)
     || finiteTimestamp(session?.lastActivity)
     || finiteTimestamp(session?.lastSessionActivity);
   return endedAt !== null && now - endedAt <= DEPARTED_GRACE_MS;
@@ -129,19 +131,22 @@ function detectCollisions(sessions, now = Date.now()) {
     if (!id || !project || !isWithinDepartedGrace(session, now)) continue;
     const workingSet = normalizedWorkingSet(session);
     if (!workingSet.size) continue;
-    if (!projects.has(project)) projects.set(project, new Map());
-    const paths = projects.get(project);
-    for (const [path, observation] of workingSet) {
-      if (!paths.has(path)) paths.set(path, new Map());
-      paths.get(path).set(id, observation);
-    }
     const worktree = session.worktree?.path;
-    if (!session.repoRoot || !worktree) continue;
-    if (!repositories.has(session.repoRoot)) repositories.set(session.repoRoot, new Map());
-    const files = repositories.get(session.repoRoot);
-    for (const [path, { op, at }] of workingSet) {
-      const file = op === 'write' ? pathInWorktree(path, project, worktree) : null;
-      if (!file) continue;
+    for (const [path, observation] of workingSet) {
+      const file = worktree && pathInWorktree(path, project, worktree);
+      const root = file ? worktree : project;
+      const key = file || path;
+      if (!projects.has(root)) projects.set(root, new Map());
+      const paths = projects.get(root);
+      if (!paths.has(key)) paths.set(key, new Map());
+      const operations = paths.get(key);
+      const previous = operations.get(id);
+      const { op, at } = observation;
+      if (previous && (previous.op === op ? previous.at >= at : previous.op === 'write')) continue;
+      operations.set(id, observation);
+      if (op !== 'write' || !file || !session.repoRoot) continue;
+      if (!repositories.has(session.repoRoot)) repositories.set(session.repoRoot, new Map());
+      const files = repositories.get(session.repoRoot);
       if (!files.has(file)) files.set(file, new Map());
       files.get(file).set(id, { at, worktree });
     }
@@ -155,26 +160,36 @@ function detectCollisions(sessions, now = Date.now()) {
       if (paths.get(path).size < 2) continue;
       const operations = withoutHandoffs(paths.get(path), byId);
       if (operations.size < 2) continue;
-      const agents = [...operations.keys()].sort().slice(0, MAX_AGENTS_PER_COLLISION);
+      const writers = [...operations.keys()].filter(id => operations.get(id).op === 'write');
+      if (!writers.length) continue;
+      // Classify before bounding the wire record. Keep the writers visible
+      // even when many readers sort ahead of them.
+      const readers = [...operations.keys()].filter(id => operations.get(id).op === 'read');
+      const agents = [...writers.sort(), ...readers.sort()].slice(0, MAX_AGENTS_PER_COLLISION).sort();
+      const participants = writers.length >= 2 ? writers : [...operations.keys()];
+      let earliest = Infinity;
+      let latest = -Infinity;
+      for (const id of participants) {
+        const { at } = operations.get(id);
+        if (at === null) {
+          earliest = -Infinity;
+          latest = Infinity;
+          break;
+        }
+        earliest = Math.min(earliest, at);
+        latest = Math.max(latest, at);
+      }
       const observations = agents.map(id => ({
         agentId: id,
         op: operations.get(id).op,
         at: operations.get(id).at,
       }));
-      const writeCount = observations.filter(entry => entry.op === 'write').length;
-      // Read/read is intentionally silent. A single writer plus readers is a
-      // muted advisory; two or more writers is the loud collision.
-      if (writeCount === 0) continue;
-      const times = observations.map(entry => entry.at);
-      const dated = times.every(at => at !== null);
       collisions.push({
         path,
         project,
         agents,
-        kind: writeCount >= 2 ? 'write-write' : 'read-write',
-        // Overlap is always real; simultaneity is only claimed when every
-        // participant carries a time and those times sit inside one minute.
-        overlapKind: dated && Math.max(...times) - Math.min(...times) <= CONCURRENT_WINDOW_MS
+        kind: writers.length >= 2 ? 'write-write' : 'read-write',
+        overlapKind: latest - earliest <= CONCURRENT_WINDOW_MS
           ? 'concurrent'
           : 'recent',
         observations,

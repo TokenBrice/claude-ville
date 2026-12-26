@@ -1617,6 +1617,7 @@ function mergeCommitIntoShip(ship, event) {
     }
     if (!ship.sha && event.sha) ship.sha = event.sha;
     if (isNewEvent && !sha) ship.shalessEvents = Number(ship.shalessEvents || 0) + 1;
+    const newerScan = hasScanSeq(event) && scanIsNewer(ship.branchEvidence?.scan, event, branchEvidenceTime(event));
     applyBranchEvidence(ship, event);
     if (!ship.targetRef && event.targetRef) ship.targetRef = event.targetRef;
     if (event.worktree && JSON.stringify(event.worktree) !== JSON.stringify(ship.worktree)) ship.worktree = { ...event.worktree };
@@ -1629,11 +1630,14 @@ function mergeCommitIntoShip(ship, event) {
     // D5 — an observed report (the session ran the commit) outranks a
     // scanned one (the session only saw it); a richer author is kept.
     const attribution = commitAttribution(event);
+    if (attribution.attribution === 'observed' && ship.attribution === 'scanned') {
+        Object.assign(ship, gitEventDebugMetadata(event, ship.branch));
+    }
     if (attribution.attribution === 'observed' || !ship.attribution) ship.attribution = attribution.attribution;
     if (attribution.author && !ship.author) ship.author = attribution.author;
     if (attribution.coAuthors?.length && !ship.coAuthors?.length) ship.coAuthors = attribution.coAuthors;
     // Track upstream hint when an adapter forwards it on commits
-    if (typeof event.hasUpstream === 'boolean' && ship.hasUpstreamHint == null) {
+    if (typeof event.hasUpstream === 'boolean' && (ship.hasUpstreamHint == null || newerScan)) {
         ship.hasUpstreamHint = event.hasUpstream;
     }
 }
@@ -1689,6 +1693,8 @@ function harborEventSignature(event = {}) {
         event.author?.email || '',
         Array.isArray(event.coAuthors) ? event.coAuthors.join(',') : '',
         event.attribution || '',
+        event.hasUpstream ?? '',
+        event.type === 'pull' || event.type === 'fetch' ? event.stderr || '' : '',
         event.worktree ? `${event.worktree.name || ''}:${event.worktree.path || ''}:${event.worktree.isMain === true}` : '',
     ].join('\x1f');
 }
@@ -2978,7 +2984,11 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 : 0;
             if (eventAge > RECENT_PUSH_REPLAY_MS) continue;
             const inboundId = `inbound:${event.id}`;
-            if (state.ships.has(inboundId)) continue;
+            const existing = state.ships.get(inboundId);
+            if (existing) {
+                existing.inboundCargoCount = parseIncomingCommits(event) || existing.inboundCargoCount;
+                continue;
+            }
             const branch = eventBranch(event);
             const laneIndex = stableHash(`${event.project}:${branch}:${event.id}:inbound`) % HARBOR_LANE_BAND_COUNT;
             const cargoCount = parseIncomingCommits(event);

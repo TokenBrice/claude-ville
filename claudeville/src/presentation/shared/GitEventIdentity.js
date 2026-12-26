@@ -289,6 +289,8 @@ function optionalWireFields(event) {
     const fields = {};
     // A bare push can have no refspecs for the adapter to annotate.
     if (event.upToDate === true || /^Everything up-to-date\b/i.test(event.stderr || '')) fields.upToDate = true;
+    if ((event.type === 'pull' || event.type === 'fetch') && event.stderr) fields.stderr = String(event.stderr);
+    if (typeof event.hasUpstream === 'boolean') fields.hasUpstream = event.hasUpstream;
     if (event.deleted === true) fields.deleted = true;
     if (event.tagsOnly === true) fields.tagsOnly = true;
     if (event.tag) fields.tag = String(event.tag);

@@ -240,7 +240,7 @@ function createGitWorker(repo, parser, wire) {
           stdio: ['ignore', 'pipe', 'ignore'],
           timeout: GIT_WORKER_TIMEOUT_MS,
           killSignal: 'SIGTERM',
-          maxBuffer: 256 * 1024,
+          maxBuffer: 4 * 1024 * 1024,
         }, (error, stdout) => finish(error, stdout));
         _gitWorker.activeChildren.add(child);
         hardTimeout = setTimeout(() => {
@@ -281,9 +281,7 @@ function createGitWorker(repo, parser, wire) {
 
     try {
       if (state.signature !== undefined && startSignature !== state.signature) {
-        for (const [sha, entry] of state.containment) {
-          if (!entry.contained) state.containment.delete(sha);
-        }
+        state.containment.clear();
       }
       const cwd = scanCwd(identity);
       const result = await runStepsAsync(cwd, scanRepositorySteps(state, {
@@ -656,6 +654,10 @@ function createGitWorker(repo, parser, wire) {
         merged.branch = inferred.branch || merged.branches[0] || null;
       }
     }
+    if (inferred.detached && inferred.scannedAt >= eventTime(observed)) {
+      merged.branch = merged.targetRef = null;
+      merged.detached = true;
+    }
     if (observed.inferred !== true) merged.inferred = false;
     return merged;
   }
@@ -763,7 +765,7 @@ function createGitWorker(repo, parser, wire) {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 750,
-        maxBuffer: 1024 * 1024,
+        maxBuffer: 4 * 1024 * 1024,
       }).trim();
     } catch (err) {
       _perf.gitCommandErrors++;
@@ -787,7 +789,7 @@ function createGitWorker(repo, parser, wire) {
   // (reset, amend, rebase, deleted branch). Recent `update by push` entries in
   // the remote-tracking reflogs give real push times and survive a restart.
 
-  const REF_LISTING_FORMAT = '%(refname)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(symref)';
+  const REF_LISTING_FORMAT = '%(refname)%00%(objectname)%00%(upstream:short)%00%(committerdate:unix)%00%(symref)';
   const UNPUSHED_LOG_FORMAT = '%H%x1f%ct%x1f%P%x1f%an%x1f%ae%x1f%s%x1f%(trailers:key=Co-authored-by,valueonly,separator=%x1d)%x1e';
   const OBSERVED_PUSH_MATCH_WINDOW_MS = 5 * 60 * 1000;
   // A sha-less observed commit made this long before the latest scan should
@@ -829,7 +831,7 @@ function createGitWorker(repo, parser, wire) {
     const remotes = new Map();
     let defaultRemote = null;
     for (const line of String(output || '').split('\n')) {
-      const [refname, objectname, upstream, track, date, symref] = line.split('\0');
+      const [refname, objectname, upstream, date, symref] = line.split('\0');
       if (!refname || !objectname) continue;
       if (refname === 'refs/remotes/origin/HEAD' && symref?.startsWith('refs/remotes/')) {
         defaultRemote = symref.slice('refs/remotes/'.length);
@@ -838,7 +840,6 @@ function createGitWorker(repo, parser, wire) {
         heads.set(refname.slice('refs/heads/'.length), {
           tip: objectname,
           upstream: upstream || '',
-          track: track || '',
           date: (Number(date) || 0) * 1000,
         });
       } else if (refname.startsWith('refs/remotes/') && !symref && !refname.endsWith('/HEAD')) {
@@ -929,11 +930,11 @@ function createGitWorker(repo, parser, wire) {
   function scannedCommitEvent(state, commit, meta) {
     const repoRoot = state.repoRoot;
     const id = `git-unpushed-${stableHash(`${repoRoot}:${commit.sha}`)}`;
-    // The first named branch seen is frozen; it stays the label while the
+    // The first named branch seen stays the label while the
     // commit is still on it. A branch-less observation is never frozen, so a
     // detached commit later put on a branch gains its name.
     const frozen = frozenFields(id);
-    const branch = frozen?.branch && (commit.branches.includes(frozen.branch) || !commit.branches.length)
+    const branch = frozen?.branch && commit.branches.includes(frozen.branch)
       ? frozen.branch
       : commit.branch;
     if (branch && branch !== frozen?.branch) freezeFields(id, { branch });
@@ -1153,7 +1154,6 @@ function createGitWorker(repo, parser, wire) {
       if (!head) return false;
       if (!hasRemotes) return Boolean(defaultLocal) && name !== defaultLocal;
       if (remoteTips.has(head.tip)) return false;
-      if (head.upstream && remotes.has(head.upstream) && !/ahead|gone/.test(head.track)) return false;
       return true;
     };
     const recentBranches = [...heads.entries()]
@@ -1391,6 +1391,15 @@ function createGitWorker(repo, parser, wire) {
       }
     }
 
+    // A remote rewind can put cargo back on the quay, even on our first
+    // scan when a push was reconstructed from an older reflog entry.
+    for (const [id, event] of state.recent) {
+      if (event.type !== 'push' || !event.landedShas.some(sha => current.has(sha))) continue;
+      const landedShas = event.landedShas.filter(sha => !current.has(sha));
+      if (!landedShas.length) state.recent.delete(id);
+      else state.recent.set(id, { ...event, landedShas, refs: event.refs.map(ref => ({ ...ref, sha: landedShas.at(-1) })) });
+    }
+
     state.lists = new Map(unpushed.map((event) => [event.sha, { sha: event.sha, branch: event.branch, label: event.label }]));
     state.lastMembership = new Map(unpushed.map((event) => [event.sha, event.branches || []]));
     state.scanSeq = scanStamp.scanSeq;
@@ -1494,11 +1503,12 @@ function createGitWorker(repo, parser, wire) {
       try {
         output = await runGitWorkerCommand(cwd, step.value);
       } catch (error) {
-        if (
-          isGitWorkerTimeout(error)
-          || error?.code === 'ENOENT'
-          || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-        ) throw error;
+        // Landing checks are optional. Losing a large diff or its history
+        // leaves equivalence unknown without discarding the commit listing.
+        const optional = step.value[0] === 'diff' || step.value.includes('--raw') || step.value.includes('--cherry-mark');
+        if (error?.code === 'ENOENT' || (!optional && (
+          isGitWorkerTimeout(error) || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+        ))) throw error;
         output = null;
       }
       step = steps.next(output);
@@ -1619,9 +1629,7 @@ function createGitWorker(repo, parser, wire) {
     const changed = state.signature !== undefined && signature !== state.signature;
     if (changed) {
       _perf.headInvalidations++;
-      for (const [sha, entry] of state.containment) {
-        if (!entry.contained) state.containment.delete(sha);
-      }
+      state.containment.clear();
     }
     const unseenBranch = rememberObservedBranches(state, info.branches);
     const stale = !state.snapshot
@@ -1695,6 +1703,7 @@ function createGitWorker(repo, parser, wire) {
   function repositoryContribution(state, info, now) {
     expireRecentRepositoryEvents(state, now);
     const unpushed = state.snapshot?.unpushed || [];
+    const unpushedIndex = shaIndex(unpushed.map(event => event.sha));
     const recent = [...state.recent.values()].sort((left, right) => eventTime(left) - eventTime(right));
     const absorbed = new Set();
     const pushLanded = new Map();
@@ -1702,9 +1711,9 @@ function createGitWorker(repo, parser, wire) {
     // An observed successful push takes the landed shas of the matching
     // transition; the duplicate synthetic departure is dropped.
     for (const push of info.observedPushes) {
-      if (push.success !== true || push.tagsOnly || push.deleted) continue;
+      if (push.success !== true || push.tagsOnly || push.deleted || push.upToDate) continue;
       const frozen = frozenFields(push.id);
-      const landed = new Set(frozen?.landedShas || []);
+      const landed = new Set((frozen?.landedShas || []).filter(sha => !listedSha(unpushedIndex, sha)));
       // The push output names the pushed tip (`old..new main -> main`); without
       // it, only the transition nearest in time on the same lane matches.
       const pushedTips = (push.refs || []).map((ref) => ref?.sha).filter(Boolean);
@@ -1719,7 +1728,10 @@ function createGitWorker(repo, parser, wire) {
         absorbed.add(synthetic.id);
         for (const sha of synthetic.landedShas || []) landed.add(sha);
       }
-      if (!landed.size) continue;
+      if (!landed.size) {
+        if (frozen?.landedShas?.length) freezeFields(push.id, { landedShas: [] });
+        continue;
+      }
       const list = [...landed].slice(-GIT_LANDED_SHAS_MAX);
       pushLanded.set(push.id, list);
       if (!sameList(frozen?.landedShas, list)) freezeFields(push.id, { landedShas: list });
@@ -1734,7 +1746,7 @@ function createGitWorker(repo, parser, wire) {
     const inferredByBranch = new Map();
     for (const commit of info.observedCommits) {
       const sha = eventSha(commit);
-      if (!sha || commit.success === false) continue;
+      if (!sha || commit.success === false || listedSha(unpushedIndex, sha)) continue;
       const entry = containmentFor(state, sha);
       if (!entry?.contained && !state.equivalentShas?.has(entry?.full)) continue;
       const full = entry.full || sha;
@@ -1836,6 +1848,7 @@ function createGitWorker(repo, parser, wire) {
 
     return {
       unpushed,
+      unpushedIndex,
       recent: recent.filter((event) => !absorbed.has(event.id)),
       pushLanded,
       inferred,
@@ -1883,7 +1896,15 @@ function createGitWorker(repo, parser, wire) {
         if (!roots.size) return next;
         let patched = pruned;
         const own = kept.map((event) => {
-          if (event?.type !== 'push' || event.landedShas) return event;
+          if (event?.type !== 'push') return event;
+          if (Array.isArray(event.landedShas)) {
+            const contribution = contributions.get(event.repoRoot || identity?.repoRoot);
+            if (!contribution) return event;
+            const landedShas = event.landedShas.filter(sha => !listedSha(contribution.unpushedIndex, sha));
+            if (landedShas.length === event.landedShas.length) return event;
+            patched = true;
+            return { ...event, landedShas };
+          }
           for (const root of roots) {
             const landed = contributions.get(root)?.pushLanded.get(event.id);
             if (!landed) continue;

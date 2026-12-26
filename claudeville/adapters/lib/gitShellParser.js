@@ -48,6 +48,7 @@ function createGitShellParser(repo, wire) {
   const GIT_GLOBAL_FLAGS_WITH_VALUE = new Set([
     '-C',
     '-c',
+    '--config-env',
     '--exec-path',
     '--git-dir',
     '--work-tree',
@@ -269,12 +270,13 @@ function createGitShellParser(repo, wire) {
     const items = [];
     let current = '';
     let quote = null;
-    let substitution = 0;
+    let substitutions = [];
     const flush = (next) => {
       const trimmed = current.trim();
       current = '';
       if (trimmed) {
-        items.push({ kind: 'command', text: trimmed, next });
+        items.push({ kind: 'command', text: trimmed, next, substitutions });
+        substitutions = [];
         return;
       }
       const last = items[items.length - 1];
@@ -290,6 +292,32 @@ function createGitShellParser(repo, wire) {
         i++;
         continue;
       }
+      // Substitutions run in their own shell, including inside double
+      // quotes. Balance nested parentheses without treating quoted ')' as
+      // the end or reparsing a single-quoted example as a command.
+      if (quote !== "'" && ch === '$' && next === '(') {
+        const quotes = [null];
+        let end = i + 2;
+        for (; end < text.length; end++) {
+          const inner = text[end];
+          const active = quotes.at(-1);
+          if (inner === '\\' && active !== "'") end++;
+          else if (inner === active) quotes[quotes.length - 1] = null;
+          else if (!active && (inner === '"' || inner === "'")) quotes[quotes.length - 1] = inner;
+          else if (inner === '(' && (!active || (active === '"' && text[end - 1] === '$'))) quotes.push(null);
+          else if (!active && inner === ')') {
+            quotes.pop();
+            if (!quotes.length) break;
+          }
+        }
+        const script = text.slice(i + 2, end);
+        if (end < text.length && !script.startsWith('(') && mayNameGitCommand(script)) {
+          substitutions.push(script);
+          current += '$()';
+        } else current += text.slice(i, end + 1);
+        i = end;
+        continue;
+      }
       if (quote) {
         current += ch;
         if (ch === quote) quote = null;
@@ -297,18 +325,6 @@ function createGitShellParser(repo, wire) {
       }
       if (ch === '"' || ch === "'") {
         quote = ch;
-        current += ch;
-        continue;
-      }
-      if (ch === '$' && next === '(') {
-        substitution++;
-        current += '$(';
-        i++;
-        continue;
-      }
-      if (substitution > 0) {
-        if (ch === '(') substitution++;
-        else if (ch === ')') substitution--;
         current += ch;
         continue;
       }
@@ -528,6 +544,7 @@ function createGitShellParser(repo, wire) {
   function collectShellSegments(text, cwd, walk, depth = 0, groups = []) {
     const subshells = [];
     const dirStack = [];
+    const controls = [];
     groups = groups.slice();
     const openGroup = () => {
       walk.groupSeq = (walk.groupSeq || 0) + 1;
@@ -550,6 +567,36 @@ function createGitShellParser(repo, wire) {
         continue;
       }
       let tokens = tokenizeShellSegment(item.text);
+      // Walk a loop body once. Only literal guards are decidable without
+      // executing the script. Never use a skipped arm's cwd or output.
+      const keyword = /^(if|then|elif|else|fi|while|until|for|do|done)(?=\s|$)/.exec(item.text)?.[1];
+      if (keyword === 'fi' || keyword === 'done') {
+        controls.pop();
+        continue;
+      }
+      if (keyword === 'if' || keyword === 'while' || keyword === 'until' || keyword === 'for') {
+        const literal = tokens.length === 2 && ['true', 'false'].includes(tokens[1]) ? tokens[1] === 'true' : null;
+        controls.push({ guard: keyword === 'until' && literal !== null ? !literal : literal, skip: false });
+      } else if (keyword && controls.length) {
+        const control = controls.at(-1);
+        if (keyword === 'else') control.skip = control.guard === true;
+        else if (keyword === 'elif') {
+          control.skip = control.guard === true;
+          if (!control.skip) control.guard = null;
+        } else control.skip = control.guard === false;
+      }
+      if (controls.some(control => control.skip)) continue;
+      if (keyword) tokens = tokens.slice(1);
+      if (item.substitutions.length && depth < 3) {
+        const before = walk.segments.length;
+        openGroup();
+        for (const script of item.substitutions) collectShellSegments(script, cwd, walk, depth + 1, groups);
+        const assignment = tokens.every(isEnvAssignment);
+        if (walk.segments.length > before) walk.segments.at(-1).next = assignment ? item.next : ';';
+        closeGroup(null);
+        if (assignment) continue;
+      }
+      if (!tokens.length || keyword === 'for') continue;
       if (tokens.length === 1 && tokens[0] === '}') {
         closeGroup(item.next);
         continue;
@@ -596,35 +643,26 @@ function createGitShellParser(repo, wire) {
   function parseGitInvocation(tokens, start, cwd) {
     if (start < 0 || path.basename(tokens[start] || '') !== 'git') return null;
     let dir = cwd;
-    let workTree = false;
-    // `--git-dir` names the repository; its checkout is the parent of a
-    // `.git` directory (an explicit work tree wins).
-    const useGitDir = (value) => {
-      const gitDir = resolveShellPath(dir, value);
-      if (workTree) return;
-      if (!gitDir || gitDir === UNKNOWN_DIR) dir = UNKNOWN_DIR;
-      else dir = path.basename(gitDir) === '.git' ? path.dirname(gitDir) : gitDir;
-    };
+    // Git resolves relative environment paths after applying all -C flags.
+    let gitDir;
+    let workTree;
+    for (const token of tokens.slice(0, start)) {
+      if (token.startsWith('GIT_DIR=')) gitDir = token.slice('GIT_DIR='.length);
+      if (token.startsWith('GIT_WORK_TREE=')) workTree = token.slice('GIT_WORK_TREE='.length);
+    }
     for (let index = start + 1; index < tokens.length; index++) {
       const token = tokens[index];
-      if (token === '-C' || token === '--work-tree') {
-        const value = tokens[++index];
-        if (token === '-C' && value === '') continue;
-        dir = resolveShellPath(dir, value) || UNKNOWN_DIR;
-        if (token === '--work-tree') workTree = true;
+      if (token.startsWith('-C')) {
+        const value = token === '-C' ? tokens[++index] : token.slice(2);
+        if (value !== '') dir = resolveShellPath(dir, value) || UNKNOWN_DIR;
         continue;
       }
-      if (token.startsWith('--work-tree=')) {
-        dir = resolveShellPath(dir, token.slice('--work-tree='.length)) || UNKNOWN_DIR;
-        workTree = true;
+      if (token === '--work-tree' || token.startsWith('--work-tree=')) {
+        workTree = token === '--work-tree' ? tokens[++index] : token.slice('--work-tree='.length);
         continue;
       }
-      if (token === '--git-dir') {
-        useGitDir(tokens[++index]);
-        continue;
-      }
-      if (token.startsWith('--git-dir=')) {
-        useGitDir(token.slice('--git-dir='.length));
+      if (token === '--git-dir' || token.startsWith('--git-dir=')) {
+        gitDir = token === '--git-dir' ? tokens[++index] : token.slice('--git-dir='.length);
         continue;
       }
       if (GIT_GLOBAL_FLAGS_WITH_VALUE.has(token)) {
@@ -632,6 +670,11 @@ function createGitShellParser(repo, wire) {
         continue;
       }
       if (token.startsWith('-')) continue;
+      if (workTree !== undefined) dir = resolveShellPath(dir, workTree) || UNKNOWN_DIR;
+      else if (gitDir !== undefined) {
+        dir = resolveShellPath(dir, gitDir) || UNKNOWN_DIR;
+        if (path.basename(dir) === '.git') dir = path.dirname(dir);
+      }
       return { subcommand: token, subcommandIndex: index, dir };
     }
     return null;
@@ -939,6 +982,7 @@ function createGitShellParser(repo, wire) {
 
   const COMMIT_OUTPUT_RE = /^\[([^\]\n]+?) ([0-9a-f]{7,40})\] ?(.*)$/gm;
   const NOTHING_TO_COMMIT_RE = /nothing to commit|no changes added to commit|nothing added to commit/i;
+  const PUSH_PORCELAIN_RE = /^([ +*=!-])\t([^:\t]*):([^\t]+)\t(.+)$/;
   const PUSH_REF_LINE_RE = /^\s*([+*=!-])?\s*(\[[^\]]+\]|[0-9a-f]{4,40}\.\.\.?[0-9a-f]{4,40})\s+(\S+)\s+->\s+(\S+)(?:\s+\((.+)\))?\s*$/;
   const PUSH_DELETED_LINE_RE = /^\s*-\s+\[deleted\]\s+(\S+)/;
   const PUSH_RELEVANT_LINE_RE = /^(?:To \S|\s*[+*=!-]?\s*(?:\[[^\]]+\]|[0-9a-f]{4,40}\.\.)|error:|fatal:|hint:|remote:|Everything up-to-date|Updates were rejected|branch '.*' set up to track)/i;
@@ -962,9 +1006,20 @@ function createGitShellParser(repo, wire) {
     let upToDate = false;
     for (const line of String(output || '').split('\n')) {
       if (/Everything up-to-date/.test(line)) upToDate = true;
+      const porcelain = PUSH_PORCELAIN_RE.exec(line);
+      if (porcelain) {
+        const [, flag, from, to, summary] = porcelain;
+        refs.push({
+          from: shortRefName(from), to: shortRefName(to),
+          status: flag === '!' ? 'rejected' : flag === '=' ? 'up-to-date' : 'ok',
+          sha: /\.\.\.?([0-9a-f]+)\b/.exec(summary)?.[1],
+          deleted: flag === '-',
+        });
+        continue;
+      }
       const deleted = PUSH_DELETED_LINE_RE.exec(line);
       if (deleted) {
-        refs.push({ from: '', to: shortRefName(deleted[1]), status: 'ok' });
+        refs.push({ from: '', to: shortRefName(deleted[1]), status: 'ok', deleted: true });
         continue;
       }
       const match = PUSH_REF_LINE_RE.exec(line);
@@ -989,7 +1044,7 @@ function createGitShellParser(repo, wire) {
   }
 
   function pushRelevantLines(output) {
-    return String(output || '').split('\n').filter((line) => PUSH_RELEVANT_LINE_RE.test(line));
+    return String(output || '').split('\n').filter((line) => PUSH_RELEVANT_LINE_RE.test(line) || PUSH_PORCELAIN_RE.test(line));
   }
 
   function firstReasonLine(lines) {
@@ -1141,7 +1196,11 @@ function createGitShellParser(repo, wire) {
     if (forge && parsed.action) event.action = parsed.action;
     if (forge && parsed.url) event.url = parsed.url;
     if (type === 'pr' && parsed.number) event.number = parsed.number;
-    if (!forge && parsed.state) applyIdentityFields(event, parsed.state, parsed.cwd);
+    // gh can run outside a checkout. Keep the session project as a fallback
+    // only when the command has not moved to a different directory.
+    if (parsed.state && (!forge || parsed.state.repoRoot || parsed.cwd !== project)) {
+      applyIdentityFields(event, parsed.state, parsed.cwd);
+    }
     if (parsed.targetRef) event.targetRef = parsed.targetRef;
     if (parsed.refspec) event.refspec = parsed.refspec;
     if (Array.isArray(parsed.refspecs) && parsed.refspecs.length) event.refspecs = parsed.refspecs;
@@ -1156,6 +1215,7 @@ function createGitShellParser(repo, wire) {
       if (parsed.tagsOnly) event.tagsOnly = true;
       if (parsed.force) event.force = parsed.force;
       if (parsed.deleted) event.deleted = true;
+      if (parsed.upToDate) event.upToDate = true;
       if (parsed.remote) event.remote = parsed.remote;
       if (Array.isArray(parsed.landedShas) && parsed.landedShas.length) {
         event.landedShas = parsed.landedShas.slice(0, GIT_LANDED_SHAS_MAX);
@@ -1487,7 +1547,9 @@ function createGitShellParser(repo, wire) {
 
   function pushEvidence(parsed, output) {
     const { refs: lines, upToDate } = pushOutputRefs(output);
-    let rejected = false;
+    if (lines.length ? lines.every(line => line.status === 'up-to-date') : upToDate) parsed.upToDate = true;
+    if (lines.length && lines.every(line => line.deleted)) parsed.deleted = true;
+    let rejected = lines.some(line => line.status === 'rejected');
     let ok = false;
     for (const ref of parsed.refs) {
       const src = shortRefName(ref.src);
@@ -1547,6 +1609,7 @@ function createGitShellParser(repo, wire) {
     const forgeUrls = forgeUrlsByType(output);
     const forgeUrlIndexes = new Map();
     const ignoreDryRun = options.ignoreDryRun !== false;
+    if (typeof context.exitCode === 'string' && !context.exitCode.trim()) context = { ...context, exitCode: undefined };
     const exit = callExitStatus(context);
     const { text, bodies } = stripHeredocs(command);
     const project = normalizeProjectPath(context.project);
@@ -1705,7 +1768,7 @@ function createGitShellParser(repo, wire) {
           flags: GIT_PULL_FETCH_TRACKED_FLAGS.filter((flag) => scan.flags.has(flag)),
         };
       }
-      if (segment.candidate.dryRun && ignoreDryRun) segment.candidate = null;
+      if (type !== 'push' && segment.candidate.dryRun && ignoreDryRun) segment.candidate = null;
     }
 
     // Output evidence, attributed per segment. Several pushes in one call each
@@ -1748,18 +1811,22 @@ function createGitShellParser(repo, wire) {
       : null;
     for (const segment of walk.segments) {
       const candidate = segment.candidate;
-      if (!candidate) continue;
+      if (!candidate || segment.outcome === 'notRun' || (candidate.dryRun && ignoreDryRun)) continue;
       if (isForgeEventType(candidate.type)) {
         const urls = forgeUrls.get(candidate.type) || [];
         const urlIndex = forgeUrlIndexes.get(candidate.type) || 0;
-        const parsed = { action: candidate.forge.action, segmentIndex: segment.index };
+        const parsed = {
+          action: candidate.forge.action, segmentIndex: segment.index,
+          cwd: segment.cwd, state: observationState(segment.cwd),
+        };
         if (urls[urlIndex]) parsed.url = urls[urlIndex];
         else if (candidate.number) parsed.number = candidate.number;
         forgeUrlIndexes.set(candidate.type, urlIndex + 1);
         // A deferred forge action carries no outcome from the call: the merge
         // or release it armed may never happen, and the client and monument
         // gates already treat a pending event as landed-nothing.
-        const forgeContext = candidate.deferred
+        // An unrelated command's exit does not verify a forge action.
+        const forgeContext = candidate.deferred || (walk.segments.length > 1 && !segment.outcomeFromExit)
           ? { ...context, inferred: true, observed: false, success: undefined, exitCode: undefined, status: undefined }
           : { ...context, inferred: true, observed: false };
         events.push(createGitEvent(segment.text, candidate.type, candidate.dryRun, forgeContext, parsed));
@@ -1773,7 +1840,7 @@ function createGitShellParser(repo, wire) {
           || context.status === 'canceled'
           || context.status === 'rejected'
           || GH_CHECKS_REJECTED_OUTPUT_RE.test(output);
-        if (cancelledOrRejected || segment.outcome === 'notRun') continue;
+        if (cancelledOrRejected) continue;
         const completedAt = parseEpochMsRaw(context.completedAt);
         const hasCompletion = completedAt > 0
           || exit !== null
@@ -1861,7 +1928,6 @@ function createGitShellParser(repo, wire) {
       }
 
       const outcome = segment.outcome;
-      if (outcome === 'notRun') continue;
       if (candidate.type === 'commit' && ['failed', 'rejected', 'nothing'].includes(outcome)) continue;
 
       const state = candidate.state;
