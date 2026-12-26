@@ -28,14 +28,6 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
-import { apertureCutContains } from '../../claudeville/src/presentation/character-mode/BuildingApertureModel.js';
-import {
-    ARCHIVE_CUTAWAY_PROFILE,
-    COMMAND_CUTAWAY_PROFILE,
-    HARBOR_CUTAWAY_PROFILE,
-    MINE_CUTAWAY_PROFILE,
-    WATCHTOWER_CUTAWAY_PROFILE,
-} from '../../claudeville/src/presentation/character-mode/BuildingCutaways.js';
 import { isCanopyPixel } from '../../claudeville/src/presentation/character-mode/FoliageRenderer.js';
 import { measureGrainDensity } from './art-analyze.mjs';
 import { hexToRgb, luminance, rgbKey, rgbToHsv, rgbToOklab } from './lib/color.mjs';
@@ -64,14 +56,6 @@ const DIRECTION_INDEX = Object.freeze({
     'south-west': 7,
 });
 
-const CUTAWAY_PROFILES_BY_BUILDING = Object.freeze({
-    command: COMMAND_CUTAWAY_PROFILE,
-    archive: ARCHIVE_CUTAWAY_PROFILE,
-    harbor: HARBOR_CUTAWAY_PROFILE,
-    watchtower: WATCHTOWER_CUTAWAY_PROFILE,
-    mine: MINE_CUTAWAY_PROFILE,
-});
-
 const UI_CHROME_HEXES = Object.freeze([
     '#060402', '#0b0908', '#15100d', '#1c1510', '#241911', '#2a1f16',
     '#351f19', '#372f17', '#381e2f', '#3a291c', '#4a3524', '#5a4330',
@@ -96,7 +80,6 @@ const PALETTE_PRESET_KEYS = Object.freeze({
     'vegetation-pine-snow': ['foliageDeep', 'foliage', 'timber', 'snow'],
     'vegetation-bare': ['timber', 'ashlar', 'stone'],
     fauna: ['timber', 'dirt', 'sand', 'plaza', 'ashlar', 'stone', 'clothCrimson', 'clothOchre'],
-    cutaway: Object.keys(ART_RAMPS),
     medallion: [
         'ashlar', 'stone', 'roofSlate', 'domeSlate', 'slate', 'timber',
         'clothCrimson', 'clothOchre', 'sand', 'plaza', 'trimGold',
@@ -1061,169 +1044,6 @@ export function extractCharacterCell(sheetPng, direction, row = CHARACTER_IDLE_R
 }
 
 /**
- * Parse a cutaway spec either from a named building (`command`, `archive`,
- * `harbor`, `watchtower`, `mine`) or an explicit `"x0,x1,top,bottom,slope"`
- * string / `{ x0, x1, top, bottom, slope }` object.
- */
-export function resolveCutawaySpec(spec) {
-    if (!spec) throw new Error('Cutaway spec is required (--building=<name> or --cut=x0,x1,top,bottom,slope)');
-    if (typeof spec === 'object') {
-        const { x0, x1, top, bottom, slope } = spec;
-        if (![x0, x1, top, bottom, slope].every(Number.isFinite)) {
-            throw new RangeError('Cutaway spec requires finite x0, x1, top, bottom, slope');
-        }
-        return { x0, x1, top, bottom, slope };
-    }
-    const key = String(spec).trim().toLowerCase().replace(/^building\./, '');
-    if (CUTAWAY_PROFILES_BY_BUILDING[key]) {
-        return { ...CUTAWAY_PROFILES_BY_BUILDING[key].cut };
-    }
-    const parts = String(spec).split(',').map(Number);
-    if (parts.length !== 5 || !parts.every(Number.isFinite)) {
-        throw new Error(`Invalid cutaway spec "${spec}" (use command|archive|harbor|watchtower|mine or x0,x1,top,bottom,slope)`);
-    }
-    return { x0: parts[0], x1: parts[1], top: parts[2], bottom: parts[3], slope: parts[4] };
-}
-
-function buildCutawayMask(cut, basePng) {
-    const { width: w, height: h, data } = basePng;
-    const mask = new Uint8Array(w * h);
-    let count = 0;
-    for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-            const idx = y * w + x;
-            if (data[idx * 4 + 3] >= 128 && apertureCutContains(cut, x + 0.5, y + 0.5)) {
-                mask[idx] = 1;
-                count++;
-            }
-        }
-    }
-    return { mask, count };
-}
-
-/**
- * Prepare a 1024x1024 pixel-locked edit canvas for a lifted-roof cutaway:
- * upscales `basePng` via `prepareCanvas('edit')` and highlights the exact
- * 1-logical-px border immediately outside `cutawayMask(cut, basePng)` in gold
- * so NB3 paints richly inside the window while keeping surrounding walls intact.
- */
-export function prepareCutawayCanvas(basePng, cutSpec, {
-    targetSize = 1024,
-    guideColor = [235, 183, 84],
-    clearInterior = false,
-} = {}) {
-    const cut = resolveCutawaySpec(cutSpec);
-    const prep = prepareCanvas(basePng, { mode: 'edit', targetSize });
-    const { mask, count } = buildCutawayMask(cut, basePng);
-    const { width: bw, height: bh } = basePng;
-    const { png: out, scale, padX, padY } = prep;
-
-    for (let y = 0; y < bh; y++) {
-        for (let x = 0; x < bw; x++) {
-            const idx = y * bw + x;
-            if (clearInterior && mask[idx]) {
-                for (let dy = 0; dy < scale; dy++) {
-                    for (let dx = 0; dx < scale; dx++) {
-                        const di = (((y + padY) * scale + dy) * out.width + ((x + padX) * scale + dx)) * 4;
-                        out.data[di] = 28;
-                        out.data[di + 1] = 20;
-                        out.data[di + 2] = 14;
-                        out.data[di + 3] = 255;
-                    }
-                }
-                continue;
-            }
-            if (mask[idx]) continue;
-            const touchesCut = (x > 0 && mask[idx - 1])
-                || (x + 1 < bw && mask[idx + 1])
-                || (y > 0 && mask[idx - bw])
-                || (y + 1 < bh && mask[idx + bw]);
-            if (!touchesCut) continue;
-            for (let dy = 0; dy < scale; dy++) {
-                for (let dx = 0; dx < scale; dx++) {
-                    const di = (((y + padY) * scale + dy) * out.width + ((x + padX) * scale + dx)) * 4;
-                    out.data[di] = guideColor[0];
-                    out.data[di + 1] = guideColor[1];
-                    out.data[di + 2] = guideColor[2];
-                    out.data[di + 3] = 255;
-                }
-            }
-        }
-    }
-
-    return { ...prep, cut, maskCount: count };
-}
-
-/**
- * Extract and finish a Nano Banana 3 cutaway interior source strictly inside
- * `cutawayMask(cut, basePng)`, locked to `ART_RAMPS` + `#060402` binary alpha.
- */
-export function finishCutaway(rawPng, basePng, cutSpec, {
-    scale = null,
-    phase = [0, 0],
-    padX = null,
-    padY = null,
-    palette = null,
-    maxTierAShare = 0.05,
-    minIslandSize = 2,
-    fillUnpainted = false,
-} = {}) {
-    const cut = resolveCutawaySpec(cutSpec);
-    const maxDim = Math.max(basePng.width, basePng.height);
-    const logicalSize = maxDim <= 256 ? 256 : (maxDim <= 512 ? 512 : maxDim);
-    const expectedScale = scale ?? Math.max(1, Math.floor(rawPng.width / logicalSize));
-    const expectedPadX = padX ?? Math.floor((logicalSize - basePng.width) / 2);
-    const expectedPadY = padY ?? Math.floor((logicalSize - basePng.height) / 2);
-
-    const grid = detectPixelGrid(rawPng, { forceScale: expectedScale, forcePhase: phase });
-    let working = unzoomPng(rawPng, { scale: grid.scale, ox: grid.ox, oy: grid.oy });
-    if (working.width !== basePng.width || working.height !== basePng.height) {
-        working = cropPng(working, expectedPadX, expectedPadY, basePng.width, basePng.height);
-    }
-
-    const { mask, count } = buildCutawayMask(cut, basePng);
-    const clipped = blankPng(basePng.width, basePng.height);
-    let painted = 0;
-    for (let y = 0; y < basePng.height; y++) {
-        for (let x = 0; x < basePng.width; x++) {
-            const idx = y * basePng.width + x;
-            if (!mask[idx]) continue;
-            const i = idx * 4;
-            if (working.data[i + 3] >= 128) {
-                clipped.data[i] = working.data[i];
-                clipped.data[i + 1] = working.data[i + 1];
-                clipped.data[i + 2] = working.data[i + 2];
-                clipped.data[i + 3] = 255;
-                painted++;
-            } else if (fillUnpainted) {
-                clipped.data[i] = 42;
-                clipped.data[i + 1] = 28;
-                clipped.data[i + 2] = 20;
-                clipped.data[i + 3] = 255;
-                painted++;
-            }
-        }
-    }
-
-    let cleaned = minIslandSize > 1 ? cleanIsolatedIslands(clipped, { minSize: minIslandSize }) : clipped;
-    const pal = palette || resolvePalette('cutaway');
-    const q = quantizePng(cleaned, pal, { maxTierAShare });
-    cleaned = q.png;
-
-    return {
-        png: cleaned,
-        grid,
-        cut,
-        maskCount: count,
-        paintedCount: painted,
-        coveragePct: count ? +(painted / count * 100).toFixed(2) : 0,
-        meanDeltaE: q.meanDeltaE,
-        offRampShare: q.offRampShare,
-        stats: inspectArtGateMetrics(cleaned),
-    };
-}
-
-/**
  * Finish a Nano Banana 3 tree or vegetation sprite to exact `targetWidth x targetHeight`
  * dimensions: fits cleanly, seats the lowest root pixel flush on `targetHeight - 1`,
  * locks pixels onto species `ART_RAMPS`, applies `#060402` selective ink, optionally
@@ -1814,8 +1634,6 @@ function parseArgs(argv) {
         basePath: null,
         compositePath: null,
         pairTrunkPath: null,
-        building: null,
-        cut: null,
         character: null,
         dir: 's',
         palette: null,
@@ -1838,7 +1656,6 @@ function parseArgs(argv) {
         maxTierA: null,
         outline: false,
         crop: false,
-        clearInterior: false,
         dryRun: false,
         help: false,
     };
@@ -1849,7 +1666,6 @@ function parseArgs(argv) {
         if (arg === '--help' || arg === '-h') opts.help = true;
         else if (arg === '--outline') opts.outline = true;
         else if (arg === '--crop') opts.crop = true;
-        else if (arg === '--clear-interior') opts.clearInterior = true;
         else if (arg === '--dry-run') opts.dryRun = true;
         else if (arg === '--mode' || arg.startsWith('--mode=')) opts.mode = nextVal();
         else if (arg === '--prepare-canvas' || arg.startsWith('--prepare-canvas=')) opts.prepareCanvas = nextVal();
@@ -1858,8 +1674,6 @@ function parseArgs(argv) {
         else if (arg === '--base' || arg.startsWith('--base=')) opts.basePath = resolve(nextVal());
         else if (arg === '--composite' || arg.startsWith('--composite=')) opts.compositePath = resolve(nextVal());
         else if (arg === '--pair-trunk' || arg.startsWith('--pair-trunk=')) opts.pairTrunkPath = resolve(nextVal());
-        else if (arg === '--building' || arg.startsWith('--building=')) opts.building = nextVal();
-        else if (arg === '--cut' || arg.startsWith('--cut=')) opts.cut = nextVal();
         else if (arg === '--character' || arg.startsWith('--character=')) opts.character = nextVal();
         else if (arg === '--dir' || arg.startsWith('--dir=')) opts.dir = nextVal();
         else if (arg === '--palette' || arg.startsWith('--palette=')) opts.palette = nextVal();
@@ -1905,10 +1719,6 @@ Usage:
   node scripts/sprites/finish-nb3.mjs --mode=action-strip --in=<sheet.png> --character=<id>
       --dir=<s|se|e|ne|n|nw|w|sw> [--cols=2] [--rows=2] [--pre-padded-cell=128] [--out=<strip.png>]
 
-  node scripts/sprites/finish-nb3.mjs --mode=cutaway --in=<raw.png> --base=<base.png>
-      (--building=command|archive|harbor|watchtower|mine | --cut=x0,x1,top,bottom,slope)
-      [--out=<source.png>] [--scale=<k>] [--pad-x=<px>] [--pad-y=<px>] [--max-tier-a=0.05]
-
   node scripts/sprites/finish-nb3.mjs --mode=vegetation --in=<raw.png> --width=<w> --height=<h>
       [--palette=vegetation-leafy|vegetation-birch|vegetation-pine|vegetation-pine-snow|vegetation-bare]
       [--pair-trunk=<leafy.png>] [--outline] [--max-tier-a=0.05] [--out=<out.png>]
@@ -1925,39 +1735,20 @@ Usage:
   node scripts/sprites/finish-nb3.mjs --mode=horizon-band --in=<raw.png> --width=512 --height=64
       [--courses=3] [--no-seamless] [--out=<out.png>]
 
-  node scripts/sprites/finish-nb3.mjs --prepare-canvas=edit|quad-sheet|cutaway --in=<src.png>
-      [--character=<id> --dir=<facing>] [--building=<name>|--cut=<spec>] [--clear-interior]
+  node scripts/sprites/finish-nb3.mjs --prepare-canvas=edit|quad-sheet --in=<src.png>
+      [--character=<id> --dir=<facing>]
       --out=<canvas.png> [--cell-pad=128]
 `);
 }
 
 function runCli(argv = process.argv.slice(2)) {
     const opts = parseArgs(argv);
-    if (opts.help) {
+    if (opts.help || !argv.length) {
         printHelp();
         return 0;
     }
 
     if (opts.prepareCanvas) {
-        if (opts.prepareCanvas === 'cutaway') {
-            const cutSpec = opts.cut || opts.building;
-            const basePath = opts.inPath || (opts.building
-                ? join(spritesRoot, 'buildings', `building.${opts.building.replace(/^building\./, '')}`, 'base.png')
-                : null);
-            if (!basePath) throw new Error('--in or --building is required for --prepare-canvas=cutaway');
-            const src = readPng(basePath);
-            const prepared = prepareCutawayCanvas(src, cutSpec, { clearInterior: opts.clearInterior });
-            if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, prepared.png);
-            console.log('[finish-nb3] prepared cutaway canvas:', {
-                size: `${prepared.png.width}x${prepared.png.height}`,
-                scale: prepared.scale,
-                padX: prepared.padX,
-                padY: prepared.padY,
-                maskCount: prepared.maskCount,
-                out: opts.dryRun ? '(dry-run)' : opts.outPath,
-            });
-            return 0;
-        }
         let src;
         if (opts.character && opts.prepareCanvas === 'quad-sheet') {
             const sheet = readPng(join(spritesRoot, 'characters', opts.character, 'sheet.png'));
@@ -2091,35 +1882,6 @@ function runCli(argv = process.argv.slice(2)) {
         return 0;
     }
 
-    if (opts.mode === 'cutaway') {
-        const cutSpec = opts.cut || opts.building;
-        const basePath = opts.basePath || (opts.building
-            ? join(spritesRoot, 'buildings', `building.${opts.building.replace(/^building\./, '')}`, 'base.png')
-            : null);
-        if (!basePath) throw new Error('--base or --building is required for --mode=cutaway');
-        const base = readPng(basePath);
-        const pal = opts.palette ? resolvePalette(opts.palette) : resolvePalette('cutaway');
-        const res = finishCutaway(raw, base, cutSpec, {
-            scale: opts.scale,
-            phase: opts.phase || [0, 0],
-            padX: opts.padX,
-            padY: opts.padY,
-            palette: pal,
-            maxTierAShare: opts.maxTierA ?? 0.05,
-        });
-        if (!opts.dryRun && opts.outPath) writePngWithParents(opts.outPath, res.png);
-        console.log('[finish-nb3] cutaway:', {
-            grid: res.grid,
-            maskCount: res.maskCount,
-            paintedCount: res.paintedCount,
-            coveragePct: res.coveragePct,
-            meanDeltaE: res.meanDeltaE,
-            metrics: res.stats,
-            out: opts.dryRun ? '(dry-run)' : opts.outPath,
-        });
-        return 0;
-    }
-
     if (opts.mode === 'vegetation') {
         const pal = resolvePalette(opts.palette || 'vegetation-leafy');
         const pairTrunk = opts.pairTrunkPath ? readPng(opts.pairTrunkPath) : null;
@@ -2228,7 +1990,7 @@ function runCli(argv = process.argv.slice(2)) {
     }
 
     throw new Error(
-        `Unknown --mode="${opts.mode}" (use sprite, overlay, portrait, action-strip, cutaway, vegetation, fauna-sheet, medallion, nine-slice, or horizon-band)`,
+        `Unknown --mode="${opts.mode}" (use sprite, overlay, portrait, action-strip, vegetation, fauna-sheet, medallion, nine-slice, or horizon-band)`,
     );
 }
 

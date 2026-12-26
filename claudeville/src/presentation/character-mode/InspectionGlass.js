@@ -38,17 +38,19 @@ export function normalizeGlassSetting(value) {
     return value === 'on' ? 'on' : GLASS_DEFAULT_MODE;
 }
 
-export function readGlassSetting(storage = globalThis.window?.localStorage) {
+export function readGlassSetting(storage) {
     try {
+        if (storage === undefined) storage = globalThis.window?.localStorage;
         return normalizeGlassSetting(storage?.getItem(GLASS_STORAGE_KEY) ?? null);
     } catch {
         return GLASS_DEFAULT_MODE;
     }
 }
 
-export function writeGlassSetting(value, storage = globalThis.window?.localStorage) {
+export function writeGlassSetting(value, storage) {
     const mode = normalizeGlassSetting(value);
     try {
+        if (storage === undefined) storage = globalThis.window?.localStorage;
         storage?.setItem(GLASS_STORAGE_KEY, mode);
     } catch {
         /* storage is optional */

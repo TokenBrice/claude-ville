@@ -2,9 +2,10 @@ import { readPng } from '../sprites/lib/png.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { loadArtBudget, runArtAnalysis } from '../sprites/art-analyze.mjs';
 
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
@@ -141,6 +142,20 @@ test('Forge and Tavern retain their open fronts and every landmark declares a su
         assert.equal(hasBuildingSurfaceSidecar(type), true, `${type} declares surfaceSidecar`);
     }
     assert.equal(hasBuildingSurfaceSidecar('nonexistent'), false);
+});
+
+test('retired interiors leave no checked bakers, source images or art allowances', () => {
+    const dir = path.join(ROOT, 'scripts/sprites');
+    const checks = readFileSync(path.join(dir, 'check-bakers.mjs'), 'utf8');
+    assert.match(checks, /bake-forge-openfront\.mjs/);
+    assert.doesNotMatch(checks, /bake-cutaway-/);
+    assert.deepEqual(readdirSync(path.join(dir, 'sources')).filter(name => name.startsWith('cutaway-')), []);
+    assert.deepEqual(Object.keys(loadArtBudget().legacyAllowlist).filter(id => id.startsWith('prop.interior.')), []);
+});
+
+test('Command stays within the original Tier A cap on its surviving layers', () => {
+    const { results: [command] } = runArtAnalysis({ ids: ['building.command'] });
+    assert.ok(command.tierA <= 0.05, `Command Tier A share ${command.tierA}`);
 });
 
 test('the Forge open front is a two-arch arcade: the bake reproduces every file, and OpenFront holds its one profile', () => {

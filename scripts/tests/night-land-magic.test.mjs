@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { WildlifeRenderer, fireflyBudget, ashMoteBudget } from '../../claudeville/src/presentation/character-mode/WildlifeRenderer.js';
 import { ambientDebugSnapshot } from '../../claudeville/src/presentation/character-mode/AmbientEvents.js';
 import { drawMineCrystalGlow, drawCarvedBuildingLayer } from '../../claudeville/src/presentation/character-mode/EmitterCuts.js';
+import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 
 const NIGHT = { zoom: 1, phase: 'night', weatherType: 'clear', month: 6, motionScale: 1, level: 0 };
 const bounds = { startX: -20, endX: 80, startY: -20, endY: 80 };
@@ -78,7 +79,9 @@ test('ambient diagnostics report both night populations and reasons consistently
     assert.deepEqual(held.actors['ash motes'], { live: 0, cap: 12, reason: 'reduced-motion' });
 });
 
-test('Mine glow restores only existing cool crystal texels and caches its exact cut', () => {
+test('Mine glow restores only cool crystal texels and releases both cached canvases', () => {
+    const buildings = new BuildingSprite({}, {}, {});
+    let cut;
     const previous = globalThis.document;
     const mask = { width: 3, height: 1, pixels: new Uint8ClampedArray([80, 190, 190, 255, 220, 160, 60, 255, 70, 95, 115, 0]) };
     const image = { width: 3, height: 1, pixels: new Uint8ClampedArray([80, 190, 190, 255, 220, 160, 60, 255, 70, 95, 115, 255]) };
@@ -92,8 +95,10 @@ test('Mine glow restores only existing cool crystal texels and caches its exact 
     try {
         const mine = { type: 'mine' };
         const drawable = { building: mine, entry: { id: 'building.mine' }, wx: 10, wy: 20, sortY: 20 };
+        buildings.enumerateDrawables = () => [drawable];
+        buildings._openApertureFor = () => assert.fail('the Mine has no opening');
         const renderer = {
-            villageLampsLit: () => true, buildingRenderer: { enumerateDrawables: () => [drawable] },
+            villageLampsLit: () => true, buildingRenderer: buildings,
             assets: { get: () => image, getCompanion: () => mask, getAnchor: () => [1, 1] },
         };
         const draws = [];
@@ -103,9 +108,19 @@ test('Mine glow restores only existing cool crystal texels and caches its exact 
         assert.deepEqual([...draws[0][0].pixels], [0, 0, 0, 0, 0, 0, 0, 0, 103, 190, 191, 76], 'cyan inner halo excludes warm emission and crystal core');
         assert.equal(ctx.globalAlpha, 0.65);
         drawMineCrystalGlow(ctx, renderer); assert.equal(built, 2, 'core and halo cached once each');
+        const first = buildings._mineCrystalCut;
+        renderer.assets.assetVersion = 'next';
+        drawMineCrystalGlow(ctx, renderer);
+        assert.deepEqual([first.canvas.width, first.halo.width], [0, 0]);
         renderer.villageLampsLit = () => false;
-        drawMineCrystalGlow(ctx, renderer); assert.equal(draws.length, 4);
-    } finally { globalThis.document = previous; }
+        drawMineCrystalGlow(ctx, renderer); assert.equal(draws.length, 6);
+        cut = buildings._mineCrystalCut;
+    } finally {
+        globalThis.document = previous;
+        buildings.dispose();
+    }
+    assert.deepEqual([cut.canvas.width, cut.canvas.height, cut.halo.width, cut.halo.height], [0, 0, 0, 0]);
+    assert.equal(buildings._mineCrystalCut, null);
 });
 
 test('building cut excludes its owner from occlusion', () => {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 
 import {
     BuildingSprite,
@@ -429,10 +430,17 @@ test('only a live smith on the contact frame strikes sparks and an empty roster 
     const forge = { type: 'forge', isAgentVisiting: () => true };
     sprite.buildings = [forge];
     sprite.roomGlass.roomCount = () => 1;
-    const smith = {
-        agent: { id: 'one', project: 'flint', status: 'working' }, ...tileToWorld(0, 0),
-        _poseCell: { source: 'strip', group: 'strike', sy: 0, meta: { cell: 92, groups: { strike: { rows: [0, 4], contactFrame: 2 } } } },
-    };
+    const meta = { cell: 92, groups: { strike: { rows: [0, 4], contactFrame: 2 } } };
+    let frame = 0;
+    const smith = new AgentSprite({ id: 'one', project: 'flint', status: 'working', currentTool: 'Edit' }, {
+        assets: { getActionStrip: id => id === 'smith' ? { image: {}, meta } : null },
+        deferInitialTarget: true,
+    });
+    Object.assign(smith, tileToWorld(0, 0), {
+        _lastBuildingType: 'forge', _spriteIdentity: { spriteId: 'smith' },
+        _poseCell: { source: 'strip', group: 'strike', sy: 0, meta },
+        _actionStripFrame: () => frame,
+    });
     sprite.agentSprites = [smith];
     sprite.assets.getEntry = () => ({ emitters: { forgeSpark: [104, 198] } });
     sprite.assets.getAnchor = () => [0, 0];
@@ -450,8 +458,21 @@ test('only a live smith on the contact frame strikes sparks and an empty roster 
         return ctx.fills.length;
     };
     assert.equal(sparks(), 0);
+    frame = 2;
+    assert.ok(sparks() > 0, 'contact starts before the next body draw');
     smith._poseCell.sy = 184;
-    assert.ok(sparks() > 0);
+    sprite.setZoom(0.75);
+    assert.equal(sparks(), 0, 'Canvas overview has no visible hammer');
+    smith.selected = true;
+    assert.ok(sparks() > 0, 'selected smiths retain their full body');
+    smith.selected = false;
+    smith.gpuWorldEnabled = true;
+    assert.ok(sparks() > 0, 'the GPU still draws the strike strip');
+    smith.gpuWorldEnabled = false;
+    frame = 3;
+    sprite.setZoom(2);
+    assert.equal(sparks(), 0, 'zooming back in cannot replay the last drawn contact');
+    frame = 2;
     assert.equal(sprite._visitorRepoByType.get('forge').project, 'flint');
     smith.observation = { state: 'stale' };
     assert.equal(sparks(), 0);

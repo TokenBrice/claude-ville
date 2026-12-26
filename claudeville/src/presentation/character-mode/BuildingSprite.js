@@ -175,13 +175,23 @@ function livePoseCell(sprite) {
     return (typeof sprite?.currentPoseCell === 'function' ? sprite.currentPoseCell() : sprite?._poseCell) || null;
 }
 
-// True while `sprite` shows its `strike` strip's contact frame (the frame
-// WorkDownbeats and ScoreTap land on). A stale observation holds the strip,
-// so it never strikes.
-export function onStrikeContact(sprite) {
+// Buildings update before bodies draw. Sample the same strip clock as the
+// smith, since currentPoseCell() still describes the previous draw. Canvas
+// overview skips the body entirely and leaves that cell unchanged.
+export function onStrikeContact(sprite, zoom = 1, nowMs = Date.now()) {
+    if (!sprite || sprite.observation?.state === 'stale' || sprite.motionScale <= 0) return false;
+    if (zoom < 1 && !sprite.gpuWorldEnabled && !sprite.selected) return false;
+    if (typeof sprite._actionStripFrame === 'function') {
+        if (sprite.moving || sprite.chatting || sprite.animState !== 'idle' || sprite.actionStripGroup() !== 'strike') return false;
+        const spriteId = sprite._committedDrawProfile?.spriteId || sprite._spriteIdentity?.spriteId;
+        const strip = spriteId && sprite.assets?.getActionStrip?.(spriteId, { request: false });
+        if (!strip?.image || !sprite._stripAuthors(strip.meta, 'strike')) return false;
+        const contact = strip.meta.groups.strike.contactFrame;
+        return sprite._actionStripFrame(strip.meta, 'strike', nowMs) === (Number.isInteger(contact) ? contact : 0);
+    }
+    // Pose-only renderers supply an already resolved strip cell.
     const cell = livePoseCell(sprite);
     if (cell?.source !== 'strip' || cell.group !== 'strike') return false;
-    if (sprite?.observation?.state === 'stale') return false;
     const contact = cell.meta?.groups?.strike?.contactFrame;
     return poseStripFrame(cell) === (Number.isInteger(contact) ? contact : 0);
 }
@@ -574,9 +584,12 @@ export class BuildingSprite {
         this._statusCloths?.clear();
         releaseCanvasBackingStore(this._taskboardSlateRaster?.canvas);
         releaseCanvasBackingStore(this._forgeWorkloadCache?.canvas);
+        releaseCanvasBackingStore(this._mineCrystalCut?.canvas);
+        releaseCanvasBackingStore(this._mineCrystalCut?.halo);
         releaseCanvasBackingStore(this._surfaceCodeCanvas);
         this._taskboardSlateRaster = null;
         this._forgeWorkloadCache = null;
+        this._mineCrystalCut = null;
         this._surfaceCodeCanvas = null;
         this._seasonalLayerCache.clear();
         this._plaqueStamps?.clear?.();
@@ -3263,7 +3276,7 @@ export class BuildingSprite {
                     role: sprite.visitRole,
                 })) {
                     tally.working++;
-                    if (building.type === 'forge' && this.motionScale > 0 && onStrikeContact(sprite)) {
+                    if (building.type === 'forge' && this.motionScale > 0 && onStrikeContact(sprite, this._zoom)) {
                         this._forgeStrikeContact = true;
                     }
                     if (sprite.agent?.id) {
@@ -3576,7 +3589,7 @@ export class BuildingSprite {
             if (nightLitStep(this.roomGate(type, roomIndex)) < ROOM_SHADOW_MIN_NIGHT) continue;
             const sprite = spriteById().get(agentId) || null;
             if (cls === 'R') {
-                if (motion && onStrikeContact(sprite)) {
+                if (motion && onStrikeContact(sprite, this._zoom, nowMs)) {
                     dips.add(roomIndex);
                     key += `R${roomIndex};`;
                 }

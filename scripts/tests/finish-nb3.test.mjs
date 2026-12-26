@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { blankPng, setPx } from '../sprites/lib/png.mjs';
 import {
     alphaBounds,
@@ -21,6 +23,21 @@ import {
     resolvePalette,
     unzoomPng,
 } from '../sprites/finish-nb3.mjs';
+
+test('the NB3 CLI boots with only the supported finish and canvas modes', () => {
+    const script = fileURLToPath(new URL('../sprites/finish-nb3.mjs', import.meta.url));
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    const help = run();
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /--prepare-canvas=edit\|quad-sheet/);
+    assert.doesNotMatch(help.stdout, /cutaway|--building|--cut=|--clear-interior/);
+    const input = fileURLToPath(new URL('../../claudeville/assets/sprites/buildings/building.command/portrait.png', import.meta.url));
+    for (const option of ['--mode=cutaway', '--prepare-canvas=cutaway']) {
+        const result = run(option, '--in', input, '--dry-run');
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /Unknown .*mode.*cutaway/);
+    }
+});
 
 function paintRect(png, x0, y0, w, h, rgb, a = 255) {
     for (let y = y0; y < y0 + h; y++) {

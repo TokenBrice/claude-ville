@@ -77,32 +77,6 @@
       "minGrainRatio": 0,
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
-    "prop.interior.anvilBench": {
-      "maxColours": 57,
-      "minGrainRatio": 0.6809,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.interior.archiveShelf": {
-      "maxColours": 57,
-      "minGrainRatio": 0.6715,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.interior.cargoBench": {
-      "maxColours": 50,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.interior.instrumentStand": {
-      "maxColours": 55,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.interior.planningTable": {
-      "maxTierA": 0.0875,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
-    "prop.interior.readingDesk": {
-      "minGrainRatio": 0.5823,
-      "reason": "pre-Wave-0 props baseline; ratchet down on touch"
-    },
     "terrain.cobble-square": {
       "maxOffRamp": 0.5486,
       "minEdgeContinuity": 0.548,

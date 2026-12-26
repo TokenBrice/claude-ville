@@ -346,10 +346,9 @@ thresholding as a substitute for authored emission.
 Nano Banana 3 produces `1024x1024` native-RGBA PNGs (alpha=0 background when prompted), often on an exact `4x`, `8x`, or `13x`–`16x` macro-pixel grid. Raw outputs carry diffusion softness and never pass `npm run art:gate` directly. Use `npm run sprites:finish-nb3` to convert them deterministically:
 
 ```bash
-# 1. Prepare a pixel-locked 1024x1024 input canvas (4x padded building, 2x2 character quad sheet, or lifted-roof cutaway)
+# 1. Prepare a pixel-locked 1024x1024 input canvas (4x padded building or 2x2 character quad sheet)
 npm run sprites:finish-nb3 -- --prepare-canvas=edit --in=claudeville/assets/sprites/buildings/building.forge/base.png --out=/tmp/forge_4x.png
 npm run sprites:finish-nb3 -- --prepare-canvas=quad-sheet --character=agent.claude.opus --dir=e --cell-pad=128 --out=/tmp/opus_e_quad.png
-npm run sprites:finish-nb3 -- --prepare-canvas=cutaway --building=command --out=/tmp/command_cutaway.png
 
 # 2. Finish a standalone landmark/prop (unzoom -> ART_RAMPS quantize -> #060402 outline)
 npm run sprites:finish-nb3 -- --mode=sprite --in=<raw.png> --palette=building --outline --out=<out.png>
@@ -364,32 +363,27 @@ npm run sprites:finish-nb3 -- --mode=portrait --in=<raw.png> --character=<sprite
 # 5. Slice a pre-padded 2x2 action sheet into foot-locked 92x92 cells
 npm run sprites:finish-nb3 -- --mode=action-strip --in=<sheet.png> --character=<sprite-id> --dir=e --pre-padded-cell=128 --out=/tmp/strip.png
 
-# 6. Lift-roof cutaway interior (masked to cutawayMask; ART_RAMPS + #060402, binary alpha)
-npm run sprites:finish-nb3 -- --mode=cutaway --in=<raw.png> --building=command --out=<source.png>
-
-# 7. Species-locked vegetation with optional bare-trunk pairing
+# 6. Species-locked vegetation with optional bare-trunk pairing
 npm run sprites:finish-nb3 -- --mode=vegetation --in=<raw.png> --width=<w> --height=<h> --palette=vegetation-leafy --out=<out.png>
 
-# 8. Fauna sprite sheet (shared cell pitch) and UI medallion
+# 7. Fauna sprite sheet (shared cell pitch) and UI medallion
 npm run sprites:finish-nb3 -- --mode=fauna-sheet --in=<raw.png> --cols=5 --rows=4 --cell-w=<w> --cell-h=<h> --out=<out.png>
 npm run sprites:finish-nb3 -- --mode=medallion --in=<raw.png> --size=64 --out=<medallion.png>
 
-# 9. Repeated-edge 9-slice UI chrome tile and seamless parallax horizon band
+# 8. Repeated-edge 9-slice UI chrome tile and seamless parallax horizon band
 npm run sprites:finish-nb3 -- --mode=nine-slice --in=<raw.png> --size=15 --slice=5 --out=<tile.png>
 npm run sprites:finish-nb3 -- --mode=horizon-band --in=<raw.png> --width=512 --height=64 --courses=3 --out=<band.png>
 ```
 
 `finish-nb3.mjs` modes are `sprite`, `overlay`, `portrait`, `action-strip`,
-`cutaway`, `vegetation`, `fauna-sheet`, `medallion`, `nine-slice`, and
-`horizon-band`. `cutaway` extracts an interior strictly inside `cutawayMask` on
-`ART_RAMPS` with binary alpha; `vegetation` fits a species palette (with
-`--pair-trunk` coupling); `fauna-sheet` slices `cols`×`rows` cells at a shared
-pitch; `medallion` centers a 64px emblem; `nine-slice` builds a symmetric
-repeated-edge UI tile; `horizon-band` chroma-keys and enforces a seamless
-`x=0`/`x=w-1` wrap with 2–4 stepped luminance courses. `--prepare-canvas` takes
-`edit` (padded/upscaled base sprite), `quad-sheet` (character cell), or
-`cutaway` (gold border immediately outside the cutaway mask; `--clear-interior`
-optional).
+`vegetation`, `fauna-sheet`, `medallion`, `nine-slice`, and `horizon-band`.
+Use `vegetation` to fit a species palette and optionally pair a trunk with
+`--pair-trunk`. Use `fauna-sheet` to slice `cols`×`rows` cells at a shared pitch,
+`medallion` to center a 64px emblem, and `nine-slice` to build a symmetric
+repeated-edge UI tile. The `horizon-band` mode chroma-keys and enforces a
+seamless `x=0`/`x=w-1` wrap with 2–4 stepped luminance courses.
+`--prepare-canvas` takes `edit` (padded/upscaled base sprite) or `quad-sheet`
+(character cell).
 
 Reactive character portraits ship as a trio of `64x64` binary-alpha PNGs:
 `portrait.png`, `portrait.alert.png`, and `portrait.celebrate.png` (manifest

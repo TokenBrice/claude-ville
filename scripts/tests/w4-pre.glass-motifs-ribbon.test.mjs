@@ -220,6 +220,18 @@ test('InspectionGlass row spans, hard clip (zero arc/ellipse), and inGlass predi
     assert.equal(inGlass(300, 251, 300, 251 + 110), false);
 });
 
+test('InspectionGlass can boot and change mode when the storage getter throws', t => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'window', previous);
+        else delete globalThis.window;
+    });
+    globalThis.window = { get localStorage() { throw new Error('Storage disabled'); } };
+    assert.equal(readGlassSetting(), 'off');
+    assert.equal(writeGlassSetting('on'), 'on');
+    assert.equal(readGlassSetting({ getItem: () => 'on' }), 'on');
+});
+
 test('InspectionGlass setting gate, mouse/touch/pen contract, L unbound, and postcard stand-down', () => {
     // Storage defaults to 'off'.
     const store = new Map();

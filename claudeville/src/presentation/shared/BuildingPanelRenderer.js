@@ -193,6 +193,59 @@ function findFocusKey(root, key) {
     return null;
 }
 
+// Locate the focused control in the new model before building the section.
+// Only its enclosing disclosures should create rows and elapsed tickers.
+function revealFocusedOverflow(section, key, openKeys) {
+    const agent = row => key === `agent:${row.agentId}`;
+    const lane = row => key === `lane:${row.key}`;
+    const chip = (agents, scope) => agents?.some(ref => key === `chip:${scope}:${ref.agentId}`);
+    const rows = section.overflow || [];
+    switch (section.key) {
+    case 'roster':
+    case 'longest-waiting':
+        if (rows.some(agent)) openKeys.add(section.key);
+        break;
+    case 'crews':
+        if (rows.some(row => row.targetAgentId && key === `squad:${row.parentId}`)) openKeys.add(section.key);
+        break;
+    case 'taskboard-plans':
+        if (rows.some(row => key === `plan:${row.agentId}`
+            || (row.phases?.length && key === `phases:${row.agentId}`))) openKeys.add('plans');
+        break;
+    case 'forge-anvil':
+    case 'archive-files': {
+        const field = section.key === 'forge-anvil' ? 'writers' : 'readers';
+        if (rows.some(row => chip(row[field] || row.agents, row.key || row.path))) openKeys.add(section.key);
+        break;
+    }
+    case 'portal-hosts':
+        if (rows.some(row => chip(row.agents, row.key || row.host))) openKeys.add('hosts');
+        break;
+    case 'mine-sessions':
+        if (rows.some(row => row.targetAgentId && key === `session:${row.key}`)) openKeys.add('sessions');
+        break;
+    case 'archive-compactions':
+        if (rows.some(row => key === `compaction:${row.agentId}`)) openKeys.add('compactions');
+        break;
+    case 'beacon':
+        if (section.overflowDistressed?.some(agent)) openKeys.add('beacon-distressed');
+        if (section.overflowFailedLanes?.some(lane)) openKeys.add('beacon-lanes');
+        break;
+    case 'harbor-quay': {
+        const containsFocus = group => {
+            const disclosure = `harbor:${group.key || group.name}`;
+            if (group.overflowLanes?.some(lane)) {
+                openKeys.add(disclosure);
+                return true;
+            }
+            return group.lanes?.some(lane) || (group.hiddenLaneCount > 0 && key === `more:${disclosure}`);
+        };
+        if (!section.groups?.some(containsFocus) && section.overflowGroups?.some(containsFocus)) openKeys.add('repos');
+        break;
+    }
+    }
+}
+
 /** Signature of a section as painted: the model's own plus what the renderer adds. */
 function buildingSectionSignature(section, model) {
     if (section?.key === 'roster') return `${section.signature}|${JSON.stringify(model?.capacitySummary || null)}`;
@@ -375,7 +428,7 @@ export class BuildingPanelRenderer {
             specs.push({
                 key: section.key,
                 signature: buildingSectionSignature(section, model),
-                overflow: section.key === 'roster' || section.key === 'longest-waiting' ? section.overflow : null,
+                section,
                 build: (track, openKeys) => this._section(section, model, track, openKeys),
             });
         }
@@ -408,8 +461,8 @@ export class BuildingPanelRenderer {
 
     _rebuild(container, spec, previous, focus) {
         const openKeys = previous ? openDetailKeys(previous.el) : new Set();
-        if (focus?.section === spec.key && spec.overflow?.some(row => `agent:${row.agentId}` === focus.key)) {
-            openKeys.add(spec.key);
+        if (spec.section && focus?.section === spec.key && focus.key) {
+            revealFocusedOverflow(spec.section, focus.key, openKeys);
         }
         // The old handles stop before the new ones start.
         if (previous) disposeScope(previous.scope);

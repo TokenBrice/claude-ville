@@ -59,7 +59,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { samePixels } from './lib/png.mjs';
+import { hexToRgb, rgbKey } from './lib/color.mjs';
+import { encodePng, readPng as readPngFile, samePixels } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
@@ -70,13 +71,12 @@ import {
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
 import { OPEN_FRONT_PROFILES, splitOpenFrontMask } from '../../claudeville/src/presentation/character-mode/OpenFront.js';
 import { DEFAULT_PHOTOMETRIC_DIR, bakeBuildingSurfaceV1, checkAoMonotonicity, validateSurfaceV1Buffer } from './bake-depth-channels.mjs';
-import { BUILDINGS_DIR, CUTAWAY_PALETTE_KEYS, REPO_ROOT, encodePng, hexToRgb, hash2, readPng } from './bake-cutaway-command.mjs';
 import { nearestRampStop } from './emissive-sidecars.mjs';
-import { loadSpriteManifest } from './manifest-utils.mjs';
+import { loadSpriteManifest, repoRoot, spritesRoot } from './manifest-utils.mjs';
 import { facadeMaterial } from './paint-facade-materials.mjs';
 
-export const FORGE_DIR = join(BUILDINGS_DIR, 'building.forge');
-export const OPEN_FRONT_PATH = join(REPO_ROOT, 'claudeville/src/presentation/character-mode/OpenFront.js');
+export const FORGE_DIR = join(spritesRoot, 'buildings', 'building.forge');
+export const OPEN_FRONT_PATH = join(repoRoot, 'claudeville/src/presentation/character-mode/OpenFront.js');
 export const BLOCK_OPEN = '// <forge-open-front>';
 export const BLOCK_CLOSE = '// </forge-open-front>';
 
@@ -99,6 +99,18 @@ const SCARLET = ART_RAMPS.canopyScarlet;
 // Firelight on stone: the warm earth ramp (receivers, never emitters).
 const LIT = ART_RAMPS.dirt;
 export const INK = '#060402';
+const FORGE_PALETTE_KEYS = new Set([...Object.values(ART_RAMPS).flat(), INK].map(hex => rgbKey(...hexToRgb(hex))));
+
+function readPng(path) {
+    const { width, height, data } = readPngFile(path);
+    return { width, height, data: new Uint8Array(data) };
+}
+
+function hash2(x, y, seed = 0) {
+    let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 2246822519)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return (h ^ (h >>> 16)) >>> 0;
+}
 
 const STONE = materialClassId('stone');
 const TIMBER = materialClassId('timber');
@@ -1043,8 +1055,8 @@ export function verifyForgeBake(bake, { original = null, manifest = loadSpriteMa
         if (!painted.region[i]) continue;
         const o = i * 4;
         if (base.data[o + 3] !== 255) semi++;
-        const key = (base.data[o] << 16) | (base.data[o + 1] << 8) | base.data[o + 2];
-        if (!CUTAWAY_PALETTE_KEYS.has(key)) offPalette++;
+        const key = rgbKey(base.data[o], base.data[o + 1], base.data[o + 2]);
+        if (!FORGE_PALETTE_KEYS.has(key)) offPalette++;
     }
     if (offPalette) errors.push(`arcade: ${offPalette} texel(s) off ART_RAMPS / #060402`);
     if (semi) errors.push(`arcade: ${semi} semi-transparent texel(s)`);
@@ -1144,7 +1156,7 @@ export function verifyForgeBake(bake, { original = null, manifest = loadSpriteMa
 
 /** Verify a building's surface-v1 page: H16/B/valid contract + AO pairs. */
 export function verifySurfacePage(type, pairs = getBuildingSurfaceAoPairs(type)) {
-    const dir = join(BUILDINGS_DIR, `building.${type}`);
+    const dir = join(spritesRoot, 'buildings', `building.${type}`);
     const surfacePath = join(dir, 'base.surface.png');
     if (!existsSync(surfacePath)) return [`${type}: base.surface.png missing (run bake-depth-channels.mjs --id=building.${type})`];
     const surface = readPng(surfacePath);
