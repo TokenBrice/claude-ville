@@ -6,8 +6,9 @@
 // probe-bytes.html) it lands exactly the bytes WebGL2's
 // `texImage2D(canvas|image)` with UNPACK_PREMULTIPLY_ALPHA false does (0 of
 // 16,384 texels differ over every alpha 0-255), while a getImageData decode
-// differs by 1 on 576 translucent texels — so this call *is* "the same decoded
-// bytes" the WebGL2 backend uploads, and no atlas byte changes.
+// differs by 1 on 576 translucent texels. On ANGLE Vulkan, the two uploads
+// can round a half-byte apart. The scene shaders recover the stored canvas
+// byte for sun trails and emission before filtering (canvasStraight).
 import { ALBEDO_PAGE_SIZE, GpuAlbedoPage, ShelfPacker } from '../GpuAlbedoPage.js';
 
 export const WGPU_TEXTURE_FORMATS = Object.freeze({
@@ -51,7 +52,7 @@ export function writeTextureRows(device, texture, data, width, height, bytesPerT
 
 /**
  * A canvas/image source (or its `sx, sy` sub-rect) into `texture` at `x, y`
- * (array `layer`), byte-for-byte as WebGL2's texImage2D/texSubImage2D.
+ * (array `layer`), with the same straight-alpha convention as WebGL2.
  */
 export function copySourceToTexture(device, texture, source, { sx = 0, sy = 0, width, height, x = 0, y = 0, layer = 0 } = {}) {
     device.queue.copyExternalImageToTexture(
@@ -65,7 +66,7 @@ export function copySourceToTexture(device, texture, source, { sx = 0, sy = 0, w
  * B.1b's albedo texture-array page on WebGPU: the shelf packing, placement and
  * repack policy are GpuAlbedoPage's own; only the allocation and the slot
  * uploads differ. A slot takes its source (or a patch) straight into its layer
- * through the same byte-exact external copy the 2D cache uses, so a paged
+ * through the same external copy the 2D cache uses, so a paged
  * record samples the texels its unpaged twin would.
  */
 export class GpuWgpuAlbedoPage extends GpuAlbedoPage {

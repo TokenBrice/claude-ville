@@ -4,6 +4,28 @@ import { assertShaderUses, captureWebGlPrograms, scalarShaderExpression } from '
 import { GpuWorldRenderer, SEA_SWELL_GLSL } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import { prepareSurfacePipelines } from '../../claudeville/src/presentation/character-mode/gpu/wgpu/GpuWgpuPipelines.js';
 import { assembleComposite, assembleScene, BLOOM_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/index.js';
+import { GPU_RECORD_FLAGS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
+
+test('sun trails recover the same canvas red before nearest sampling or fat-tap blending', () => {
+    const { scene } = captureWebGlPrograms();
+    for (const source of [scene, assembleScene()]) {
+        const flag = source === scene ? `${GPU_RECORD_FLAGS.sunSelf}u` : 'RECORD_FLAG_SUN_SELF';
+        assertShaderUses(source, `if ((v_flags & ${flag}) != 0u && v_receiver.x < -0.5) return canvasStraight(c)`);
+        assertShaderUses(source, 'return trailAlbedo(albedoTexture(uv))');
+        assertShaderUses(source, 'trailAlbedo(albedoTexel(p))');
+        const recover = source.slice(source.indexOf('canvasStraight('), source.indexOf('trailAlbedo('));
+        const alpha = scalarShaderExpression(recover, 'a', ['c']);
+        const straight = scalarShaderExpression(recover, 'straight', ['c', 'a']);
+        // ANGLE Vulkan and WebGPU resolve 25.5 to opposite bytes on dawn trails.
+        for (const a of [40, 80, 120]) {
+            for (const red of [25, 26]) {
+                const c = { rgb: red / 255, a: a / 255 };
+                assert.equal(straight(c, alpha(c)), 0.1);
+            }
+        }
+        assert.equal(straight({ rgb: 0 }, 0), 0);
+    }
+});
 
 test('opaque emitter-role writes replace a concealed lamp, translucent batches still blend', async t => {
     const previous = globalThis.GPUColorWrite;
