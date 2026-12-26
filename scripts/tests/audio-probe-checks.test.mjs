@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    avSync, duckedTime, frameCostDelta, judgeAirT60, judgeBank, judgeLane, judgeQuietMix, judgeSceneTargets,
+    avSync, compareBaseline, duckedTime, frameCostDelta, judgeAirT60, judgeBank, judgeLane, judgeQuietMix, judgeSceneTargets,
     judgeTransport, laneWindow, limiterGainReduction, maxGrIn, onsetNear, quietStemRow, resumeBurst,
     presetSwitch,
 } from '../audio/lib/checks.mjs';
@@ -253,4 +253,18 @@ test('the Town band quiet mix is judged on its blur level and on how fast focus 
     assert.equal(judgeQuietMix({ music: { levelDb: -3, restoreLagSec: 1.4, want: -3 } }).pass, false);
     assert.equal(judgeQuietMix({ music: { levelDb: -6, restoreLagSec: 0.2, want: -3 } }).pass, false);
     assert.equal(judgeQuietMix({ music: { levelDb: -3, restoreLagSec: null, want: -3 } }).pass, false);
+});
+
+test('baseline drift requires a finite counterpart for every referenced metric', () => {
+    const current = { scene: { lufsI: -20, stMax: -16 } };
+    for (const baseline of [{}, { scene: { lufsI: -20 } }, { scene: { lufsI: -20, stMax: null } }]) {
+        const rows = compareBaseline(current, baseline);
+        assert.equal(rows.find(r => r.metric === 'stMax').pass, false);
+        assert.equal(compareBaseline({ scene: baseline.scene }, current).find(r => r.metric === 'stMax').pass, false);
+    }
+    const missingScene = compareBaseline(current, { ...current, other: { margin: 5 } });
+    assert.equal(missingScene.find(row => row.key === 'other').pass, false);
+    const rows = compareBaseline(current, current);
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every(row => row.pass));
 });

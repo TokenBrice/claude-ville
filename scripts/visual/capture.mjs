@@ -36,7 +36,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
-import { structuralFailures } from './compare.mjs';
+import { metadataFailures, structuralFailures } from './compare.mjs';
 import { launchChromium } from '../smoke/support/chromium.mjs';
 import { BENCH_WEATHER, benchLaunchArgs, resolveServer } from '../smoke/support/world-bench.mjs';
 import { GPU_RECORD_FLAGS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
@@ -707,7 +707,11 @@ function installVisualCaptureHelpers(observeStructure) {
         };
     };
 
-    C.pinAndPose = async ({ scenario, hour, weather, knots = null, zoom, authoredSolar = null }) => {
+    C.pinAndPose = async ({ scenario, hour, weather, knots = null, zoom, authoredSolar = null, cameraPose, lookStrengths }) => {
+        if (lookStrengths) {
+            const { setLookStrength } = await import('/src/presentation/character-mode/LookStrengths.js');
+            for (const [id, strength] of Object.entries(lookStrengths)) setLookStrength(id, strength);
+        }
         const r = window.__claudeVilleApp.renderer;
         r._startLoop?.();
         r.cameraDirector?.setAutoMode?.(false);
@@ -734,9 +738,9 @@ function installVisualCaptureHelpers(observeStructure) {
         const { tileToWorld } = await import('/src/presentation/character-mode/Projection.js');
         const { getWorldScenario } = await import('/src/presentation/character-mode/__simfixture__/WorldScenarios.js');
         const meta = getWorldScenario(scenario);
-        const tile = meta?.metadata?.camera?.centerTile || { tileX: 20, tileY: 20 };
+        const tile = cameraPose?.centerTile || meta?.metadata?.camera?.centerTile || { tileX: 20, tileY: 20 };
         const point = tileToWorld({ tileX: tile.tileX, tileY: tile.tileY });
-        r.setCameraPose({ x: point.x, y: point.y, zoom: camera.tierZoom(zoom) });
+        r.setCameraPose({ x: point.x, y: point.y, zoom: cameraPose?.zoom ?? camera.tierZoom(zoom) });
         r.gpuWorld?.qualityLadder?.setOverride?.(0);
 
         const before = C.readFenceState();
@@ -1102,6 +1106,9 @@ export function writeCaseAttribution(caseDir, base64) {
 }
 
 export function acceptVisualCase(caseDir, goldenCaseDir) {
+    const meta = JSON.parse(readFileSync(path.join(caseDir, 'meta.json'), 'utf8'));
+    const failures = metadataFailures(meta);
+    if (failures.length) throw new Error(`Refusing --accept for ${meta.caseId}: ${failures.join('; ')}`);
     mkdirSync(goldenCaseDir, { recursive: true });
     cpSync(caseDir, goldenCaseDir, { recursive: true, force: true });
     const rawPath = path.join(caseDir, 'attribution.bin');
@@ -1189,9 +1196,11 @@ export async function captureVisualRun(options) {
                     const posed = await page.evaluate((a) => window.__cvVisualCapture.pinAndPose(a), {
                         scenario: item.scenario,
                         hour: item.hour,
-                        weather: weather.profile,
+                        weather: item.weatherProfile ?? weather.profile,
                         knots: weather.knots,
                         zoom: item.zoom,
+                        cameraPose: item.cameraPose,
+                        lookStrengths: item.lookStrengths,
                         authoredSolar: options.authoredSolar ? { zone: CAPTURE_TIMEZONE, dayShift: AUTHORED_DAY_SHIFT } : null,
                     });
 
@@ -1222,6 +1231,7 @@ export async function captureVisualRun(options) {
                             }) && (d.featureMask & 5) === 5;
                         }, null, { timeout: 60000 });
                     }
+                    if (item.ready) await page.waitForFunction(item.ready, null, { timeout: 60_000 });
                     const captured = await page.evaluate(
                         (a) => window.__cvVisualCapture.freezeAndCapture(a),
                         { settleFrames: options.settleFrames, seaSettleMs: CANVAS_SEA_SETTLE_MS, seaSettleRenders: CANVAS_SEA_SETTLE_RENDERS },
@@ -1284,7 +1294,7 @@ export async function captureVisualRun(options) {
                         afterglow: fenced.state.grade?.afterglow ?? null,
                         rimStrength: fenced.state.grade?.rimStrength ?? null,
                         solar: { authored: options.authoredSolar, ...(fenced.state.solar || {}) },
-                        weatherProfile: weather.profile,
+                        weatherProfile: item.weatherProfile ?? weather.profile,
                         snow: weather.snow ? { cover: fenced.state.snowCover, bucket: fenced.state.snowBucket, minBucket: weather.minSnowBucket } : null,
                         backing: [captured.width, captured.height],
                         dpr: size.dpr,
@@ -1313,6 +1323,7 @@ export async function captureVisualRun(options) {
                     };
                     writeFileSync(path.join(caseDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
 
+                    if (meta.pageErrors.length) throw new Error(`${caseId} pageErrors: ${meta.pageErrors.join('; ')}`);
                     if (options.accept) {
                         if (!captured.selfStableBytes) {
                             throw new Error(`Refusing --accept for ${caseId}: readback was not byte-identical across settle passes (selfStableBytes=false)`);

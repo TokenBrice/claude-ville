@@ -12,11 +12,13 @@ import { startIsolatedServer } from './support/isolated-server.mjs';
 import { prepareNightCapture } from './support/night-capture.mjs';
 import { makeTempDir } from '../tests/support/tmp.mjs';
 
-// Flags: `--boot` (CI) stops after the Canvas World, Dashboard and panel;
+// Flags: `--boot` (CI) checks the Canvas World, Dashboard, panel and Village Strip.
+// `--require-webgpu` also requires a successful hardware WebGPU capture.
 // `--sound` adds the sound-control matrix, minutes on a software renderer;
 // `--shots=<dir>` also copies its screenshots there (implies `--sound`).
 const VIEWPORT = { width: 1440, height: 900 };
 const STEP_TIMEOUT_MS = process.env.CI ? 30_000 : 8_000;
+const REQUIRE_WEBGPU = process.argv.includes('--require-webgpu');
 const BOOT_ONLY = process.argv.includes('--boot');
 
 const artifactDir = makeTempDir('claudeville-render-');
@@ -702,8 +704,23 @@ async function run() {
 
       await timedStep('mobile-touch', () => mobileTouch(browser, server.baseUrl));
       await timedStep('dpr-scaling', () => runDprChecks({ browser, baseUrl: server.baseUrl }));
-      await timedStep('webgpu-world', () => webgpuWorld(server.baseUrl));
+    } else {
+      // Reuse the desktop page with its console, exception and request listeners.
+      await timedStep('strip', async () => {
+        await page.setViewportSize({ width: VIEWPORT.width, height: 240 });
+        await page.goto(`${server.baseUrl}/strip/?sim=1&renderer=canvas`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => {
+          const app = window.__claudeVilleApp;
+          return app?._bootState === 'ready' && app.renderer?.stripProfile && app.world?.agents?.size > 0;
+        });
+        await page.locator('#worldCanvas').waitFor({ state: 'visible' });
+        diagnostics.backends.strip = await page.evaluate(() => window.__claudeVilleApp.renderer.worldRendererMode);
+        assert.equal(diagnostics.backends.strip, 'canvas');
+        await page.screenshot({ path: path.join(artifactDir, 'strip.png') });
+      });
     }
+    if (!BOOT_ONLY || REQUIRE_WEBGPU) await timedStep('webgpu-world', () => webgpuWorld(server.baseUrl));
+    if (REQUIRE_WEBGPU) assert.equal(diagnostics.backends.webgpu, 'webgpu', 'Hardware WebGPU required');
 
     const browserFailures = [
       ...diagnostics.consoleErrors.map(message => `console error: ${message}`),

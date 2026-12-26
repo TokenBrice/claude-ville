@@ -14,26 +14,31 @@ import {
 import { createAtlasPlan, resolveAtlasDefinition } from '../sprites/atlas-layout.mjs';
 import { packFrames } from '../sprites/atlas-packing.mjs';
 
-test('manifest validation allows cube warnings and fails on an unreferenced ID', (t) => {
+test('manifest validation warns only on unexpected cube sprites and fails on an unreferenced ID', (t) => {
     const manifest = loadSpriteManifest();
     const warn = t.mock.method(console, 'warn', () => {});
     const error = t.mock.method(console, 'error', () => {});
     const summary = t.mock.method(console, 'log', () => {});
     assert.equal(validateManifest(manifest), 0);
-    assert.ok(warn.mock.calls.some(({ arguments: [message] }) => message.startsWith('WARN CUBE?:')));
-    assert.match(summary.mock.calls[0].arguments[0], /unreferenced IDs: 0\s+warnings: [1-9]/);
+    assert.equal(warn.mock.calls.length, 0);
+    assert.match(summary.mock.calls[0].arguments[0], /unreferenced IDs: 0\s+warnings: 0/);
 
     const effort = manifest.statusOverlays.find(({ id }) => id === 'overlay.status.effortLow');
     assert.ok(effort);
     // One character keeps this second pass short; the dropped ones' files read as orphans.
     manifest.characters = manifest.characters.slice(0, 1);
     manifest.statusOverlays.push({ ...effort, id: 'overlay.unusedTest', assetPath: pathForEntry(effort) });
+    // Reuse the tightly cropped carving atlas under a new, isolated prop ID.
+    const carving = manifest.props.find(entry => entry.id === 'prop.carvedMotifs');
+    manifest.props.push({ ...carving, id: 'prop.unexpectedCube', assetPath: pathForEntry(carving) });
     assert.equal(validateManifest(manifest), 1);
+    assert.ok(warn.mock.calls.some(({ arguments: [message] }) => message.startsWith('WARN CUBE?: prop.unexpectedCube')));
     const errors = error.mock.calls.map(({ arguments: args }) => args);
     assert.deepEqual(errors.filter(([message]) => !message.startsWith('ORPHAN: characters/')), [
+        ['UNREFERENCED: prop.unexpectedCube has no code reference'],
         ['UNREFERENCED: overlay.unusedTest has no code reference'],
     ]);
-    assert.match(summary.mock.calls[1].arguments[0], /unreferenced IDs: 1\s/);
+    assert.match(summary.mock.calls[1].arguments[0], /unreferenced IDs: 2\s/);
 });
 
 test('atlas packing fails loudly when the power-of-two page exceeds max height', () => {

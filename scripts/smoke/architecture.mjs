@@ -197,8 +197,45 @@ function isScopedToProfile(selector, prefix) {
   return next === ' ' || next === ':' || next === '.' || next === '[' || next === '>' || next === '+' || next === '~';
 }
 
-function collectDynamicImportSpecifiers(source) {
-  const tokens = tokenizeJavaScript(source);
+const forbiddenPrimitives = new Set(['arc', 'ellipse', 'createRadialGradient']);
+// Exact, single-use call sites. New calls in these files still fail.
+const exceptions = {
+  // Debug geometry, never drawn as world art.
+  'DebugOverlay.js': [
+    'ctx.arc(point.x, point.y - 4, 6, 0, Math.PI * 2);',
+    'ctx.arc(x, y, radius, 0, Math.PI * 2);',
+    'ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);',
+  ],
+  'BuildingSprite.js': [
+    'ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);',
+  ],
+  // Semantic extent instrumentation forwards a caller's path to its context.
+  'WorldFrameRenderer.js': ['ctx.arc(x, y, r, ...a);', 'ctx.ellipse(x, y, rx, ry, ...a);'],
+  // Record builder delegates to its own geometry method, not Canvas.
+  'GroundCueRecords.js': ['this.ellipse(x, y, radius, radius, 0, start, end, counterclockwise);'],
+};
+
+function mediumViolations(source, file, tokens) {
+  const violations = [];
+  if (!/\b(?:arc|ellipse|createRadialGradient)\b/.test(source)) return violations;
+  const allowed = new Set(exceptions[file]);
+  for (const [i, token] of tokens.entries()) {
+    if (!forbiddenPrimitives.has(token.value)) continue;
+    const computed = token.type === 'string' && tokens[i - 1]?.value === '[' && tokens[i + 1]?.value === ']';
+    if (!computed && token.type !== 'prop') continue;
+    let next = i + (computed ? 2 : 1);
+    if (tokens[next]?.value === '?.') next++;
+    if (tokens[next]?.value !== '(') continue;
+    const start = tokens[i - 2]?.start ?? token.start;
+    const exception = [...allowed].find(call => source.startsWith(call, start));
+    if (exception && allowed.delete(exception)) continue;
+    const line = source.slice(0, token.start).split('\n').length;
+    violations.push(`${file}:${line} Medium Contract Rule 1 forbids ${token.value}()`);
+  }
+  return violations;
+}
+
+function collectDynamicImportSpecifiers(tokens) {
   return tokens.flatMap((token, index) => {
     const open = tokens[index + 1];
     const specifier = tokens[index + 2];
@@ -221,7 +258,12 @@ function checkLayerImports(baseline, fail) {
     const module = new vm.SourceTextModule(source, { identifier: sourcePath });
     const [layer] = sourcePath.split('/');
     const specifiers = new Set(module.dependencySpecifiers);
-    for (const dynamicSpecifier of collectDynamicImportSpecifiers(source)) {
+    const tokens = tokenizeJavaScript(source);
+    const world = 'presentation/character-mode/';
+    if (sourcePath.startsWith(world)) {
+      for (const issue of mediumViolations(source, sourcePath.slice(world.length), tokens)) fail(world + issue);
+    }
+    for (const dynamicSpecifier of collectDynamicImportSpecifiers(tokens)) {
       specifiers.add(dynamicSpecifier);
     }
     for (const specifier of specifiers) {

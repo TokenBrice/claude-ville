@@ -135,7 +135,7 @@ const sheetTiles = [];
 for (const id of targets) {
     const entry = byId.get(id);
     const sheetPath = join(spritesRoot, 'characters', id, 'sheet.png');
-    if (!existsSync(sheetPath)) continue;
+    if (!existsSync(sheetPath)) fail(`${id}: missing base sheet`);
     const sheet = readPng(sheetPath);
     const anchors = anchorsFor(sheet);
     const strips = [];
@@ -150,7 +150,7 @@ for (const id of targets) {
     } else if (entry.actionStrip?.path) {
         strips.push({
             path: join(spritesRoot, entry.actionStrip.path),
-            groups: Object.entries(entry.actionStrip.groups || {}).map(([name, group]) => ({ name, rows: group.rows })),
+            groups: Object.entries(entry.actionStrip.groups || {}).map(([name, group]) => ({ name, rows: group.rows, directions: group.directions })),
             label: 'shipped',
             keypoints: loadKeypoints(keypointsOption && ids.length === 1
                 ? resolvePath(keypointsOption)
@@ -184,8 +184,20 @@ const failures = report.flatMap((character) => character.strips.flatMap((strip) 
     .filter((group) => !group.pass)
     .map((group) => `${character.id} ${group.name}: ${group.failingFrames.join(' ')}`)));
 
+const coverage = { authored: 0, unauthored: 0, identityChecked: 0, identityMissingKeypoints: 0 };
+for (const character of report) for (const strip of character.strips) for (const group of strip.groups) {
+    for (const direction of Object.values(group.directions)) for (const row of direction.frames) {
+        if (row.skipped) coverage.unauthored++;
+        else if (!row.empty) {
+            coverage.authored++;
+            if (row.identity) coverage.identityChecked++;
+            else if (group.reference === 'anchor' && !GAIT_GROUPS.has(group.name)) coverage.identityMissingKeypoints++;
+        }
+    }
+}
+
 if (flag('json')) {
-    console.log(JSON.stringify({ tolerance, reference, failures, characters: report }, (key, value) => (key === 'drift' ? undefined : value), 2));
+    console.log(JSON.stringify({ tolerance, reference, failures, coverage, characters: report }, (key, value) => (key === 'drift' ? undefined : value), 2));
 } else {
     printReport(report);
 }
@@ -342,7 +354,12 @@ function auditGroup(png, group, anchors, { reference: requested = reference, key
         const flicker = gait ? cycleDrift(frames.map((_, index) => cellHistogram(png, col, group.rows[0] + index))) : null;
         const flickerMax = flickerMaxOption !== null ? Number(flickerMaxOption) : Math.max(0.3, 1.5 * anchor.walkDrift);
         const rows = frames.map((frame, index) => {
-            if (!frame) return { frame: index, empty: true, pass: false, why: ['empty'] };
+            // Only the shipped manifest can declare a facing unauthored.
+            // Always measure painted cells, even outside declared directions.
+            if (!frame && group.directions && !group.directions.includes(dir)) {
+                return { frame: index, empty: true, skipped: 'unauthored' };
+            }
+            if (!frame) return { frame: index, empty: true, pass: false, why: ['missing authored frame'] };
             const shift = gait
                 ? { dx: heads[index] - headMedian, dy: frame.maxY - anchor.maxY, iou: 1 }
                 : feetShift(ref, frame);
@@ -354,7 +371,7 @@ function auditGroup(png, group, anchors, { reference: requested = reference, key
             // Seat poses (`--reference=group`) redraw hips and legs by design,
             // so the non-arm identity diff applies to standing work poses.
             let identity = null;
-            if (mode !== 'group' && poses && poses.frames[index]) {
+            if (mode !== 'group' && !gait && poses && poses.frames[index]) {
                 identity = identityDiff(anchor.idle, frame, armEnvelope(poses.base, poses.frames[index], poses.pad, poses.offset));
                 if (identity.added + identity.removed > identityMax) why.push(`identity ${identity.added}+${identity.removed}px>${identityMax}`);
             }
@@ -377,19 +394,19 @@ function auditGroup(png, group, anchors, { reference: requested = reference, key
                 why,
             };
         });
-        const worst = rows.reduce((acc, row) => ({
+        const worst = rows.filter(row => !row.skipped).reduce((acc, row) => ({
             dx: Math.max(acc.dx, row.empty ? Infinity : Math.abs(row.dx)),
             dy: Math.max(acc.dy, row.empty ? Infinity : Math.abs(row.dy)),
             identity: Math.max(acc.identity, row.identity ? row.identity.added + row.identity.removed : 0),
         }), { dx: 0, dy: 0, identity: 0 });
-        const entry = { worst, identityMax: poses ? identityMax : null, frames: rows };
+        const entry = { worst, identityMax: rows.some(row => row.identity) ? identityMax : null, frames: rows };
         if (mode === 'group' && first) {
             const pose = feetShift(anchor.idle, first);
             entry.offsetFromAnchor = { dx: pose.dx, dy: pose.dy, line: first.maxY - anchor.maxY };
         }
         result.directions[dir] = entry;
         for (const row of rows) {
-            if (row.pass) continue;
+            if (row.skipped || row.pass) continue;
             result.pass = false;
             result.failingFrames.push(`${dir}#${row.frame}(${row.why.join('; ')})`);
         }
@@ -513,7 +530,8 @@ function printReport(characters) {
     }
     console.log(failures.length
         ? `\n[feet-audit] ${failures.length} group(s) fail (feet outside ±${tolerance}px, fragment ≥ ${islandMin}px, identity, or wait clearance < ${clearance}px):\n  ${failures.join('\n  ')}`
-        : `\n[feet-audit] every audited strip frame passes (feet within ±${tolerance}px, no fragment, identity held, wait clearance)`);
+        : `\n[feet-audit] every audited strip frame passes (feet within ±${tolerance}px, no fragment, wait clearance)`);
+    console.log(`[feet-audit] ${coverage.unauthored} unauthored cells skipped, identity checked on ${coverage.identityChecked} frames, n/a on ${coverage.identityMissingKeypoints} without keypoints`);
 }
 
 function printGroup(status, group) {
@@ -584,7 +602,7 @@ function writeContactSheet(path, tiles) {
                 setPixel(out, ox + (p % CELL) * scale, oy + ((p / CELL) | 0) * scale, [236, 64, 220, 255]);
                 setPixel(out, ox + (p % CELL) * scale + 1, oy + ((p / CELL) | 0) * scale, [236, 64, 220, 255]);
             }
-            const colour = !ok ? [240, 80, 70, 255] : row && !row.pass ? [240, 180, 60, 255] : [110, 220, 110, 255];
+            const colour = row?.skipped ? [120, 120, 120, 255] : !ok ? [240, 80, 70, 255] : row && !row.pass ? [240, 180, 60, 255] : [110, 220, 110, 255];
             const barY = oy + CELL * scale - 4;
             for (let x = 4; x < CELL * scale - 4; x++) {
                 setPixel(out, ox + x, barY, colour);

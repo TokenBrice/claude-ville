@@ -1237,8 +1237,8 @@ function targetCell(target) {
   return `${pct(target.shareLe1)} max ${target.maxAbsDiff} ${target.status}`;
 }
 
-function caseVerdict(row) {
-  if (row.error) return 'fail';
+export function caseVerdict(row) {
+  if (row.error || row.pageErrors?.length) return 'fail';
   if (row.webglSelfStable === false) return 'fail';
   if (row.targets?.emission?.status === 'fail') return 'fail';
   const composite = row.targets?.composite;

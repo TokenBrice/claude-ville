@@ -39,6 +39,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hexToRgb, luminance, rgbToHsv, rgbToOklab as oklab } from './lib/color.mjs';
 import { readPng } from './lib/png.mjs';
+import { bakeGround } from '../../claudeville/src/presentation/character-mode/GroundBake.js';
 import * as artPalette from '../../claudeville/src/config/artPalette.js';
 import {
     CANOPY_SEASONS,
@@ -53,6 +54,8 @@ import { PHENOLOGY_STAGES } from '../../claudeville/src/presentation/character-m
 import {
     collectSpriteEntries,
     expectedPathsForEntry,
+    PORTRAIT_FIELDS,
+    portraitPathForEntry,
     loadSpriteManifest,
     repoRoot,
     spritesRoot,
@@ -686,7 +689,7 @@ export function computeTavernGrainBenchmark() {
     return measureGrainDensity(png).densityPer32x32;
 }
 
-function analyzeEntry(entry, group, tavernGrainDensity = null) {
+function analyzeEntry(entry, group, tavernGrainDensity, paths = expectedPathsForEntry(entry)) {
     const stats = newStats();
     const files = [];
     const missing = [];
@@ -695,7 +698,7 @@ function analyzeEntry(entry, group, tavernGrainDensity = null) {
     const statusRole = group === 'statusOverlays';
     const measureGrain = GRAIN_CHECKED_CLASSES.has(group) || group === 'buildings';
 
-    for (const relPath of expectedPathsForEntry(entry)) {
+    for (const relPath of paths) {
         if (SIDECAR_SUFFIX.test(relPath)) continue;
         const absPath = join(spritesRoot, relPath);
         if (!existsSync(absPath)) {
@@ -798,6 +801,64 @@ function table(rows, columns) {
 function resolveGroundBand(season = 'summer') {
     const band = GROUND_SATURATION_BY_SEASON[season] || GROUND_SATURATION_BY_SEASON.summer || GROUND_SATURATION;
     return Array.isArray(band) ? { min: band[0], max: band[1] } : band;
+}
+
+// The shipped road is a procedural stone lattice. Measure the pixels GroundBake
+// actually publishes, independently of any legacy Wang source sheet.
+function bakedGroundMetrics(season) {
+    const townSquareTiles = new Set();
+    const mainAvenueTiles = new Set();
+    for (let y = 19; y <= 21; y++) for (let x = 18; x <= 26; x++) {
+        (x <= 20 ? townSquareTiles : mainAvenueTiles).add(`${x},${y}`);
+    }
+    const { document, ImageData } = globalThis;
+    let pixels;
+    let surfaces;
+    try {
+        globalThis.ImageData = class {
+            constructor(width, height) {
+                this.width = width;
+                this.height = height;
+                this.data = new Uint8ClampedArray(width * height * 4);
+            }
+        };
+        globalThis.document = { createElement: () => ({
+            getContext: () => ({ putImageData(image) { pixels = image.data; } }),
+        }) };
+        const base = bakeGround({
+            _terrainSeason: season, townSquareTiles, mainAvenueTiles,
+            _coastField: { key: 'land', signedDistance: () => -9 },
+            world: { buildings: new Map() }, scenery: { getTreeProps: () => [] },
+        });
+        surfaces = base.color.surfaces;
+    } finally {
+        if (document === undefined) delete globalThis.document;
+        else globalThis.document = document;
+        if (ImageData === undefined) delete globalThis.ImageData;
+        else globalThis.ImageData = ImageData;
+    }
+    const turf = new Uint32Array(SAT_BINS);
+    const paving = { road: { pairs: 0, split: 0 }, plaza: { pairs: 0, split: 0 } };
+    const rgb = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4);
+    let holes = 0;
+    for (let i = 0; i < surfaces.length; i++) {
+        const surface = surfaces[i];
+        if (surface === 255) continue;
+        const offset = i * 4;
+        if (pixels[offset + 3] !== 255) holes++;
+        if (surface === 0) {
+            const r = pixels[offset], g = pixels[offset + 1], b = pixels[offset + 2];
+            const max = Math.max(r, g, b);
+            const sat = max ? 1 - Math.min(r, g, b) / max : 0;
+            turf[Math.min(SAT_BINS - 1, Math.floor(sat * SAT_BINS))]++;
+        } else if (i % 2 === 0 && surfaces[i + 1] === surface && (surface === 3 || surface === 4)) {
+            // A doubled 2×1 field sample would erase the fine joints and lips.
+            const cell = surface === 3 ? paving.road : paving.plaza;
+            cell.pairs++;
+            if (rgb[i] !== rgb[i + 1]) cell.split++;
+        }
+    }
+    return { season, turfSaturation: histMedian(turf), holes, paving };
 }
 
 function summarize(results, { season = 'summer', tavernGrainDensity = null } = {}) {
@@ -1189,7 +1250,21 @@ export function evaluateGate(results, summary, budget, { season = 'summer' } = {
         }
     }
 
-    // Character strip V7 feet audit (non-empty frame failures in e,w,se,sw)
+    for (const { season, turfSaturation, holes, paving } of summary?.bakedGround || []) {
+        const band = resolveGroundBand(season);
+        // Meadow-only medians exclude low-saturation roads and plaza stone.
+        const [min, max] = budget.bakedTurfSaturationBySeason?.[season] || [band.min, band.max];
+        const fail = message => violations.push({ id: `ground.${season}`, rule: 'bakedGround', message });
+        if (!Number.isFinite(turfSaturation) || turfSaturation < min || turfSaturation > max) {
+            fail(`baked turf saturation ${turfSaturation} outside [${min}, ${max}]`);
+        }
+        if (holes) fail(`${holes} non-opaque land pixels`);
+        for (const [name, { pairs, split }] of Object.entries(paving)) {
+            if (pairs < 1000 || split / pairs < 0.15) fail(`${name}: ${split}/${pairs} distinct adjacent paving pairs, need ≥15% of ≥1000`);
+        }
+    }
+
+    // Character strip V7 feet audit (authored frame failures in s,se,e,ne,n,nw,w,sw)
     const feetAudit = summary?.feetAudit;
     if (feetAudit && !feetAudit.skipped) {
         if (feetAudit.parseError || feetAudit.exitCode === 2) {
@@ -1438,7 +1513,7 @@ export function updateBudgetMonotonic(currentBudget, results, summary, { allowLo
     return { budget: next, tightened, loosened };
 }
 
-function parseNonEmptyFeetFailures(parsed) {
+function parseFeetFailures(parsed) {
     const failingGroupsByCharacter = {};
     const detailsByCharacter = {};
     for (const character of parsed?.characters || []) {
@@ -1449,15 +1524,8 @@ function parseNonEmptyFeetFailures(parsed) {
                 const reasons = [];
                 for (const [dir, entry] of Object.entries(group.directions || {})) {
                     for (const frame of entry.frames || []) {
-                        if (frame.empty || frame.pass !== false) continue;
-                        const parts = [];
-                        if (Math.abs(frame.dx) > (parsed.tolerance ?? 2) || Math.abs(frame.dy) > (parsed.tolerance ?? 2)) {
-                            parts.push(`dx${frame.dx >= 0 ? '+' : ''}${frame.dx},dy${frame.dy >= 0 ? '+' : ''}${frame.dy}`);
-                        }
-                        if (frame.fragments?.length) parts.push(`fragment×${frame.fragments.length}`);
-                        if (frame.clearancePass === false) parts.push(`clearance=${frame.rise}`);
-                        if (frame.identityPass === false) parts.push('identity');
-                        if (frame.flickerPass === false) parts.push('flicker');
+                        if (frame.pass !== false) continue;
+                        const parts = frame.why || [];
                         reasons.push(`${dir}#${frame.frame ?? frame.index ?? '?'}(${parts.join(';') || 'fail'})`);
                     }
                 }
@@ -1489,7 +1557,7 @@ export function runFeetAuditCheck(characterIds = null) {
         };
     }
     const scriptPath = join(repoRoot, 'scripts', 'sprites', 'feet-audit.mjs');
-    const args = [scriptPath, '--directions=e,w,se,sw', '--json'];
+    const args = [scriptPath, '--directions=s,se,e,ne,n,nw,w,sw', '--json'];
     if (Array.isArray(characterIds) && characterIds.length > 0) {
         args.push(`--ids=${characterIds.join(',')}`);
     }
@@ -1503,12 +1571,13 @@ export function runFeetAuditCheck(characterIds = null) {
         parseError = true;
     }
     const { failingGroupsByCharacter, detailsByCharacter } = parsed
-        ? parseNonEmptyFeetFailures(parsed)
+        ? parseFeetFailures(parsed)
         : { failingGroupsByCharacter: {}, detailsByCharacter: {} };
     return {
         skipped: false,
         exitCode: run.status,
         parseError,
+        coverage: parsed?.coverage,
         charactersAudited: parsed?.characters?.length ?? 0,
         failures: parsed?.failures || [],
         failingGroupsByCharacter,
@@ -1543,8 +1612,8 @@ function printReport(results, summary, opts, gateResult = null) {
 
     const terrainRows = results.filter((r) => r.terrain);
     if (terrainRows.length && !opts.gate) {
-        const band = resolveGroundBand(opts.season);
-        console.log(`\nTerrain vs C1 (season=${opts.season} ground band S ${band.min}-${band.max}, water S <= ${WATER_VOID_SATURATION_MAX}, off-ramp dE_OK > ${THRESHOLDS.offRampDistance}):`);
+        const band = resolveGroundBand(summary.ground?.season);
+        console.log(`\nTerrain vs C1 (source sheet ground band S ${band.min}-${band.max}, water S <= ${WATER_VOID_SATURATION_MAX}, off-ramp dE_OK > ${THRESHOLDS.offRampDistance}):`);
         console.log(table(terrainRows, [
             { label: 'id', get: (r) => r.id },
             { label: 'ramps', get: (r) => r.terrain.ramps.join('+') },
@@ -1617,14 +1686,21 @@ function printReport(results, summary, opts, gateResult = null) {
         }
     }
 
+    for (const { season, turfSaturation, paving } of summary.bakedGround || []) {
+        const split = Object.entries(paving).map(([name, p]) => `${name} ${pct(p.split / p.pairs, 1)}`).join(', ');
+        console.log(`Baked ${season}: turf S ${num(turfSaturation, 3)}, distinct paving pairs ${split}`);
+    }
     const flagged = results.filter((r) => r.flags.length).length;
     if (gateResult) {
         if (summary.tavernGrainDensity) {
             console.log(`Tavern 32x32 OKLab grain benchmark (mean4 dE >= ${THRESHOLDS.grainOklabDeltaE}): ${num(summary.tavernGrainDensity, 1)} edge px / 1024 interior px`);
         }
         if (summary.feetAudit && !summary.feetAudit.skipped) {
-            console.log(`Feet audit (e,w,se,sw): ${summary.feetAudit.charactersAudited} character(s) checked (${Object.keys(summary.feetAudit.failingGroupsByCharacter || {}).length} with ratcheted legacy failures).`);
+            const coverage = summary.feetAudit.coverage;
+            console.log(`Feet audit (s,se,e,ne,n,nw,w,sw): ${summary.feetAudit.charactersAudited} characters, ${coverage?.authored} authored frames, ${coverage?.unauthored} unauthored cells skipped.`);
+            console.log(`Identity: ${coverage?.identityChecked} checked, ${coverage?.identityMissingKeypoints} n/a without keypoints.`);
         }
+        console.log(`Portraits checked individually: ${results.filter(r => r.class === 'portraits').length}`);
         console.log(`Checked ${gateResult.assetsChecked} assets (${gateResult.allowlistedCount} ratcheted legacy allowlist entries, ${flagged} advisory flags).`);
         if (gateResult.pass) {
             console.log('[art:gate] PASS — zero budget regressions or new-asset violations.');
@@ -1662,11 +1738,28 @@ export function runArtAnalysis(opts = {}) {
     const results = [];
     for (const group of ANALYZED_GROUPS) {
         for (const entry of collectSpriteEntries(manifest, [group])) {
-            if (!entry?.id || !matches(entry.id)) continue;
-            results.push(analyzeEntry(entry, group, tavernGrainDensity));
+            if (!entry?.id) continue;
+            const selected = matches(entry.id);
+            if (selected) results.push(analyzeEntry(entry, group, tavernGrainDensity));
+            // Keep the combined palette cap and also gate each expression on its own.
+            if (group === 'characters') for (const field of PORTRAIT_FIELDS) {
+                const id = `${entry.id}.${field}`;
+                if (!selected && !matches(id)) continue;
+                const path = portraitPathForEntry(entry, field);
+                const portrait = analyzeEntry({ id }, 'portraits', tavernGrainDensity, path ? [path] : []);
+                if (!path) portrait.missing.push(field);
+                else if (!portrait.visiblePixels) portrait.errors.push(`${path}: empty portrait`);
+                results.push(portrait);
+            }
         }
     }
-    const summary = summarize(results, { season: opts.season || 'summer', tavernGrainDensity });
+    // Source sheets never change with the season. Apply the selected season
+    // to the live bake, retaining both seasonal controls on every full run.
+    const summary = summarize(results, { tavernGrainDensity });
+    if (results.some(r => r.class === 'terrain')) {
+        const seasons = new Set(['summer', 'winter', opts.season || 'summer']);
+        summary.bakedGround = [...seasons].map(bakedGroundMetrics);
+    }
     if (!opts.ids || Object.values(TREE_SPRITES).some((sprite) => matches(sprite.id))) {
         summary.seasonalRamps = seasonalRampReport();
         summary.canopyRemaps = canopyRemapReport();
@@ -1700,6 +1793,7 @@ function main() {
                 globalRules: {
                     maxColoursNewAsset: {
                         characters: 64,
+                        portraits: 64,
                         equipment: 48,
                         accessories: 48,
                         statusOverlays: 48,
@@ -1718,7 +1812,7 @@ function main() {
                     mediumContractGrainRatioBand: [0.70, 1.30],
                     styleDistanceSigmaCap: 2.0,
                     feetAuditRequired: true,
-                    feetAuditInvocation: 'node scripts/sprites/feet-audit.mjs --ids=<id> --directions=e,w,se,sw',
+                    feetAuditInvocation: 'node scripts/sprites/feet-audit.mjs --ids=<id> --directions=s,se,e,ne,n,nw,w,sw',
                 },
                 groundSaturationBySeason: Object.fromEntries(
                     Object.entries(GROUND_SATURATION_BY_SEASON).map(([k, v]) => [k, [v.min, v.max]]),
@@ -1731,7 +1825,7 @@ function main() {
         }
         const { budget: nextBudget, tightened } = updateBudgetMonotonic(currentBudget, results, summary, {
             allowLoosen: opts.allowLoosen,
-            season: opts.season,
+            season: summary.ground?.season,
         });
         writeFileSync(opts.budgetPath, `${JSON.stringify(nextBudget, null, 2)}\n`);
         console.log(`[art-analyze] updated ${opts.budgetPath} (${Object.keys(nextBudget.legacyAllowlist).length} allowlisted entries, ${tightened.length} tightened).`);
@@ -1745,7 +1839,7 @@ function main() {
         if (shouldRunFeet) {
             summary.feetAudit = runFeetAuditCheck(selectedCharacterIds);
         }
-        gateResult = evaluateGate(results, summary, budget, { season: opts.season });
+        gateResult = evaluateGate(results, summary, budget, { season: summary.ground?.season });
         if (summary.feetAudit) gateResult.feetAudit = summary.feetAudit;
     }
 

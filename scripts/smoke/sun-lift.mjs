@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SD-3 (look `sd3`) render check: the sun's lift as it renders, on every
-// World backend. Drives `scripts/world/golden-hours.mjs` (its isolated
+// World backend. Both WebGPU arms use the visual capture's readiness checks.
+// Canvas and WebGL drive `scripts/world/golden-hours.mjs` (its isolated
 // server, pinned clear noon on 2026-10-24, reduced motion, frames read back
 // per backend: WebGPU through debugCaptureTargets) and compares the frames:
 //
@@ -27,11 +28,13 @@
 // Exit: 0 pass, 1 a check failed or a backend produced no fresh frame.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
+import { GOLDEN_SCENES } from '../world/golden-hours-metrics.mjs';
+import { captureCaseId, captureVisualRun, parseArgs as captureArgs } from '../visual/capture.mjs';
 import { BRIGHT_RISE, CANDLE, GLOW_BAND, liftVerdict, lumaAt } from './support/sun-lift-check.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -48,15 +51,47 @@ const args = Object.fromEntries(process.argv.slice(2).map((arg) => {
   return [flag.replace(/^--/, ''), value];
 }));
 const renderers = (args.renderers || 'webgpu,webgl,canvas').split(',').map(s => s.trim()).filter(Boolean);
+// Exercise both WebGPU policies whenever WebGPU is requested.
+const FRONTIER = 'webgpu-frontier';
+if (renderers.includes('webgpu') && !renderers.includes(FRONTIER)) renderers.push(FRONTIER);
 const maxDiff = Number(args['max-diff'] || 0);
 const out = path.resolve(args.out || path.join(process.env.CLAUDEVILLE_TEST_TMPDIR || os.tmpdir(), `sun-lift-${Date.now()}`));
 mkdirSync(out, { recursive: true });
 
-// Every capture goes through this tree's golden-hours.mjs with
-// `--settle=frames` (no pending restage, two byte-identical captures in a
-// row); the baseline's pages come from its own isolated server (`url`). An
-// inherited CLAUDEVILLE_URL is dropped, so the two never share a server.
-function frames(dir, look, only = renderers, url = null) {
+// Two stable pixel reads alone cannot tell whether Frontier's async passes
+// have started. Require the same readiness and backend checks as our goldens.
+async function frames(dir, look, only = renderers, url = null) {
+  for (const renderer of only) {
+    if (renderer !== FRONTIER && renderer !== 'webgpu') continue;
+    const options = captureArgs(['--case=no-agents:12:clear:1:2026-10-24']);
+    options.frontier = renderer === FRONTIER;
+    options.url = url;
+    options.out = path.join(dir, renderer);
+    const [scene] = options.scenarios;
+    scene.weatherProfile = GOLDEN_SCENES.find(item => item.id === SCENE).weather;
+    // The sun-shade field is sliced over frames and uploads its receiver
+    // texture one frame after landing. A frozen frame cannot finish this job.
+    scene.ready = () => {
+      const r = window.__claudeVilleApp.renderer;
+      return !r._shadeFieldState?.job && Boolean(r._gpuRenderContext?.feed?.sunShade?.texture);
+    };
+    scene.cameraPose = { centerTile: { tileX: 18, tileY: 20 }, zoom: 1 };
+    if (look) scene.lookStrengths = { sd3: Number(look.split(':')[1]) };
+    try {
+      const { cases } = await captureVisualRun(options);
+      const id = captureCaseId(scene, options.sizes[0], options);
+      const result = cases.find(entry => entry.caseId === id);
+      if (!result?.selfStableBytes) throw new Error('captures never settled');
+      copyFileSync(path.join(options.out, result.caseId, 'composite.png'), path.join(dir, `${renderer}-${SCENE}.png`));
+    } catch (error) {
+      console.error(`${renderer} capture failed: ${error.message}`);
+    }
+  }
+  const normal = only.filter(renderer => renderer !== FRONTIER && renderer !== 'webgpu');
+  if (normal.length) capture(dir, look, normal, url);
+}
+
+function capture(dir, look, only, url) {
   const runArgs = ['scripts/world/golden-hours.mjs', `--scenes=${SCENE}`, `--renderers=${only.join(',')}`, `--frames=${dir}`, '--settle=frames'];
   if (look) runArgs.push(`--look=${look}`);
   if (url) runArgs.push(`--url=${url}`);
@@ -69,20 +104,20 @@ const read = file => PNG.sync.read(readFileSync(file));
 const luma = lumaAt;
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
 
-frames(path.join(out, 'zero'), 'sd3:0');
-frames(path.join(out, 'one'), 'sd3:1');
+await frames(path.join(out, 'zero'), 'sd3:0');
+await frames(path.join(out, 'one'), 'sd3:1');
 // The baseline tree serves its own pages from its own isolated server.
 let baseServer = null;
 if (args['baseline-root']) {
   const { startIsolatedServer } = await import(pathToFileURL(path.join(path.resolve(args['baseline-root']), 'scripts/smoke/support/isolated-server.mjs')).href);
   baseServer = await startIsolatedServer();
-  frames(path.join(out, 'base'), null, renderers, baseServer.baseUrl);
+  await frames(path.join(out, 'base'), null, renderers, baseServer.baseUrl);
 }
 
 // A frame captured while a progressive bake (the Canvas sea) is still
 // landing can differ from the baseline: the strength-zero frame is captured
 // once more before it is judged.
-function zeroDiff(renderer, name) {
+async function zeroDiff(renderer, name) {
   const base = read(path.join(out, 'base', name));
   const count = file => {
     const zero = read(file);
@@ -96,10 +131,10 @@ function zeroDiff(renderer, name) {
   if (diff > maxDiff) {
     // Both sides once more (a frame can also catch a bake mid-flight on the base).
     const again = path.join(out, `zero-${renderer}`);
-    frames(again, 'sd3:0', [renderer]);
+    await frames(again, 'sd3:0', [renderer]);
     if (fresh(path.join(again, name))) diff = Math.min(diff, count(path.join(again, name)));
     const baseAgain = path.join(out, `base-${renderer}`);
-    frames(baseAgain, null, [renderer], baseServer.baseUrl);
+    await frames(baseAgain, null, [renderer], baseServer.baseUrl);
     if (fresh(path.join(baseAgain, name))) {
       const zeroNow = path.join(fresh(path.join(again, name)) ? again : path.join(out, 'zero'), name);
       const rebased = read(path.join(baseAgain, name));
@@ -135,7 +170,7 @@ for (const renderer of renderers) {
   };
   if (darkened(one) > 0) {
     const again = path.join(out, `one-${renderer}`);
-    frames(again, 'sd3:1', [renderer]);
+    await frames(again, 'sd3:1', [renderer]);
     if (fresh(path.join(again, name))) {
       const retry = read(path.join(again, name));
       if (darkened(retry) < darkened(one)) one = retry;
@@ -174,7 +209,7 @@ for (const renderer of renderers) {
     if (!fresh(baseFile)) {
       failures.push(`${renderer}: the baseline tree produced no fresh frame`);
     } else {
-      const diff = zeroDiff(renderer, name);
+      const diff = await zeroDiff(renderer, name);
       row.zeroHash = hash(zeroFile);
       row.baseHash = hash(baseFile);
       row.zeroDiff = diff;

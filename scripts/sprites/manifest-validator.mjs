@@ -46,6 +46,12 @@ const UNREFERENCED_ALLOWLIST = new Set([
 // Visually verified non-cubes that the fill heuristic still flags (bulky by
 // design); keeps the warning channel free of explained noise.
 const CUBE_FILL_ALLOWLIST = new Set([
+    // Tightly cropped facade patches and animated parts, not standalone silhouettes.
+    'building.command.gate', 'building.command.banner', 'building.command.bannerError', 'building.command.bannerLimit',
+    'building.watchtower.door', 'building.harbor.door', 'building.archive.door',
+    'building.harbor.crane', 'building.mine.sheave', 'building.portal.portalGlow',
+    'building.taskboard.lanternWest', 'building.taskboard.lanternEast',
+    'prop.carvedMotifs', // Packed carving atlas, not an isolated object.
     'prop.flowerCart', // 75% fill — the cart crate body is boxy by design; re-hued in 6.5
 ]);
 

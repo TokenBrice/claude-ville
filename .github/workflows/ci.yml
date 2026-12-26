@@ -33,6 +33,8 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Run validation
         run: npm run validate:full
+      - name: Check sprite bakers
+        run: npm run sprites:check-bakers
       - name: Run art and visual gates
         run: npm run art:gate && npm run visual:gate
 
@@ -53,5 +55,5 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
-      - name: Boot the World, Dashboard and panel
+      - name: Boot the World, Dashboard, panel and Village Strip
         run: npm run verify:render -- --boot

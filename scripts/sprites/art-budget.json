@@ -3,6 +3,7 @@
   "globalRules": {
     "maxColoursNewAsset": {
       "characters": 64,
+      "portraits": 64,
       "equipment": 48,
       "accessories": 48,
       "statusOverlays": 48,
@@ -24,7 +25,7 @@
     ],
     "styleDistanceSigmaCap": 2,
     "feetAuditRequired": true,
-    "feetAuditInvocation": "node scripts/sprites/feet-audit.mjs --ids=<id> --directions=e,w,se,sw"
+    "feetAuditInvocation": "node scripts/sprites/feet-audit.mjs --ids=<id> --directions=s,se,e,ne,n,nw,w,sw"
   },
   "groundSaturationBySeason": {
     "spring": [
@@ -44,7 +45,77 @@
       0.36
     ]
   },
+  "bakedTurfSaturationBySeason": {
+    "spring": [0.48, 0.55],
+    "summer": [0.45, 0.545],
+    "autumn": [0.40, 0.5372],
+    "winter": [0.22, 0.30]
+  },
   "legacyAllowlist": {
+    "agent.codex.gpt56luna.b.portrait": {
+      "maxTierA": 0.1298,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.codex.gpt56luna.b.portraitAlert": {
+      "maxTierA": 0.1292,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.codex.gpt56luna.b.portraitCelebrate": {
+      "maxTierA": 0.0965,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.codex.gpt56sol.portraitAlert": {
+      "maxTierA": 0.0501,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.deepseek.flash.high.b.portrait": {
+      "maxTierA": 0.0783,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.deepseek.flash.high.b.portraitAlert": {
+      "maxTierA": 0.0652,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.deepseek.flash.high.b.portraitCelebrate": {
+      "maxTierA": 0.0624,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.gemini.helium.portrait": {
+      "maxTierA": 0.115,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.gemini.helium.portraitAlert": {
+      "maxTierA": 0.1187,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.gemini.helium.portraitCelebrate": {
+      "maxTierA": 0.1191,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.gemini.neon.c.portrait": {
+      "maxTierA": 0.0559,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.gemini.neon.c.portraitAlert": {
+      "maxTierA": 0.0565,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.gemini.neon.c.portraitCelebrate": {
+      "maxTierA": 0.0559,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.zai.flash.portrait": {
+      "maxTierA": 0.0508,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.zai.flash.portraitAlert": {
+      "maxTierA": 0.0508,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
+    "agent.zai.flash.portraitCelebrate": {
+      "maxTierA": 0.0508,
+      "reason": "Legacy portrait above 5% Tier A, capped at measured share"
+    },
     "atmosphere.light.fire-glow": {
       "maxColours": 163,
       "reason": "pre-Wave-0 atmosphere baseline; ratchet down on touch"
@@ -78,42 +149,42 @@
       "reason": "pre-Wave-0 props baseline; ratchet down on touch"
     },
     "terrain.cobble-square": {
-      "maxOffRamp": 0.5486,
+      "maxOffRamp": 0.5303,
       "minEdgeContinuity": 0.548,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "terrain.grass-cobble": {
       "maxColours": 67,
       "maxTierA": 0.118,
-      "maxOffRamp": 0.9018,
+      "maxOffRamp": 0.8526,
       "minEdgeContinuity": 0.3505,
-      "minGrainRatio": 0.6055,
+      "minGrainRatio": 0.6162,
       "reason": "pre-Wave-0 luminance-only sheet; superseded by Wave 1.1 1x1 stone lattice"
     },
     "terrain.grass-dirt": {
       "maxTierA": 0.1329,
-      "maxOffRamp": 0.249,
+      "maxOffRamp": 0.2414,
       "minEdgeContinuity": 0.6551,
-      "minGrainRatio": 0.1034,
+      "minGrainRatio": 0.121,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "terrain.grass-shore": {
-      "maxTierA": 0.2174,
-      "maxOffRamp": 0.8777,
+      "maxTierA": 0.2105,
+      "maxOffRamp": 0.825,
       "minEdgeContinuity": 0.6401,
-      "minGrainRatio": 0.3566,
+      "minGrainRatio": 0.4255,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "terrain.marsh-reed": {
-      "maxOffRamp": 0.3191,
+      "maxOffRamp": 0.3188,
       "minEdgeContinuity": 0.2777,
-      "minGrainRatio": 0.0832,
+      "minGrainRatio": 0.1654,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "terrain.sand-alt": {
-      "maxOffRamp": 0.3222,
+      "maxOffRamp": 0.3065,
       "minEdgeContinuity": 0.3076,
-      "minGrainRatio": 0.4898,
+      "minGrainRatio": 0.5377,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     },
     "terrain.shallow-deep": {
@@ -132,12 +203,6 @@
       "minGrainRatio": 0.063,
       "reason": "pre-Wave-0 terrain baseline; ratchet down on touch"
     }
-  },
-  "legacyPooledGroundSaturationBand": {
-    "summer": [
-      0.45,
-      0.5176
-    ]
   },
   "tavernGrainBenchmark": {
     "asset": "buildings/building.tavern/base.png",

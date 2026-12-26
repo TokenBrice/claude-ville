@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
+import { collectSpriteEntries, loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 import {
     REGION_CLASS_NAMES,
     bucketAttributionDiffs,
@@ -29,7 +30,32 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const DEFAULT_GOLDEN_DIR = path.join(ROOT, 'claudeville', 'visual', 'golden');
-const REQUIRED_GOLDEN_CASES = ['readme-night-1920x1080-webgpu', 'readme-noon-1920x1080-webgpu'];
+export const REQUIRED_GOLDEN_CASES = Object.freeze([
+    'readme-night-1920x1080-webgpu',
+    'readme-noon-1920x1080-webgpu',
+    'readme-night-1920x1080-webgpu-frontier',
+    'readme-showcase-h15-snow-z1-1920x1080-webgpu-frontier',
+    'dense-100-noon-1920x1080-webgpu-frontier',
+    'harbor-blue-1920x1080-webgpu-frontier',
+]);
+
+// Records use colon-separated render IDs. Nested cache keys also carry sprite
+// IDs, followed by pipe-separated equipment, model and palette fields.
+function manifestIds() {
+    return new Set(collectSpriteEntries(loadSpriteManifest()).map(entry => entry.id));
+}
+
+export function metadataFailures(meta, ids = manifestIds()) {
+    const failures = [];
+    if (meta?.pageErrors?.length) failures.push(`pageErrors: ${JSON.stringify(meta.pageErrors)}`);
+    const references = JSON.stringify(meta ?? {}).match(/\b(?:agent|equipment|overlay|building|prop|veg|terrain|bridge|dock|atmosphere|fauna|lut)\.[\w.-]+/g);
+    for (const id of new Set(references)) {
+        // BridgeParapet and TerrainSceneBuild generate one record per span.
+        if (id.startsWith('bridge.rail.')) continue;
+        if (!ids.has(id)) failures.push(`unknown manifest sprite ID ${id}`);
+    }
+    return failures;
+}
 
 // 100 * OKLab Euclidean distance: 2.3 corresponds to 1 perceptual JND (Spec 03 §3.3).
 export const OKLAB_JND_SCALE = 100;
@@ -618,12 +644,13 @@ export function extractTelemetryBudgets(meta) {
     return out;
 }
 
-function checkGoldenCase(goldenDir, caseId, thresholds) {
+function checkGoldenCase(goldenDir, caseId, thresholds, ids) {
     const dir = path.join(goldenDir, caseId);
     const extraFailures = [];
     let meta;
     try {
         meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+        extraFailures.push(...metadataFailures(meta, ids));
     } catch (error) {
         extraFailures.push(`meta.json: ${error.message}`);
     }
@@ -697,6 +724,7 @@ export function runVisualGate({
     candidateDir = null,
     thresholds = DEFAULT_THRESHOLDS,
 } = {}) {
+    const ids = manifestIds();
     const directories = statSync(goldenDir, { throwIfNoEntry: false })?.isDirectory()
         ? readdirSync(goldenDir, { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
@@ -706,7 +734,7 @@ export function runVisualGate({
     if (!candidateDir) {
         const failures = REQUIRED_GOLDEN_CASES.filter((id) => !directories.includes(id))
             .map((id) => `required golden case missing: ${path.join(goldenDir, id)}`);
-        const verdicts = directories.map((id) => checkGoldenCase(goldenDir, id, thresholds));
+        const verdicts = directories.map((id) => checkGoldenCase(goldenDir, id, thresholds, ids));
         return {
             pass: failures.length === 0 && verdicts.every((v) => v.verdict === 'pass'),
             mode: 'golden-integrity',
@@ -758,6 +786,8 @@ export function runVisualGate({
                 schemaVersion: candMeta.schemaVersion ?? null,
                 structural: candMeta.structural || {},
                 extraFailures: [
+                    ...metadataFailures(refMeta, ids).map(f => 'golden ' + f),
+                    ...metadataFailures(candMeta, ids).map(f => 'candidate ' + f),
                     ...structuralFailures(refMeta, thresholds).map(f => 'golden ' + f),
                     ...(candMeta.caseId !== caseId || candMeta.backend !== refMeta.backend
                         ? ['candidate must identify the same case and backend'] : []),
@@ -859,6 +889,7 @@ function main() {
             schemaVersion: meta ? (meta.schemaVersion ?? null) : 1,
             structural: meta?.structural || {},
             telemetryBudgets: meta ? extractTelemetryBudgets(meta) : {},
+            extraFailures: meta ? metadataFailures(meta) : [],
         });
         if (opts.out) {
             mkdirSync(path.dirname(opts.out), { recursive: true });

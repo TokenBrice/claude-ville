@@ -10,12 +10,13 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { ratesForModel } from '../../claudeville/src/config/models.generated.js';
 
 const HELP = `Usage: npm run truth:check -- [--hours=24]
 
-Compares tokens, cost, final turn state and parent links of recent Claude, Codex
-and Hobotnica sessions with the logs, and lists unknown record types and missing
-fields or columns. Prints counts, session id prefixes and field names only.
+Checks recent local sessions across all installed adapters. Compares usage,
+cost and, where available, final turn state and parent links with local records.
+Lists unknown record types and missing fields or columns for Claude, Codex and GLM. Prints counts, session id prefixes and field names only.
 
 Exit 0: everything compared agrees, or there was nothing to compare.
 Exit 1: a session disagrees, or a field or column the adapters need is gone.`;
@@ -84,21 +85,14 @@ function noteFields(drift, scope, value) {
   for (const key of Object.keys(value || {})) drift.seen.add(`${scope}.${key}`);
 }
 
-const { models: MODELS } = JSON.parse(fs.readFileSync(
-  new URL('../../claudeville/src/config/models.json', import.meta.url), 'utf8',
-));
-
-// US dollars at the registry's list price, null for a model it does not list.
+// Share model resolution (including multi-provider clients), but calculate
+// the charge separately so a regression in sessionPresentation is visible.
 export function priceOf(provider, model, tokens) {
-  const name = String(model || '').toLowerCase().replace(/[._]/g, '-');
-  const [match, rate] = MODELS.filter(row => row.provider === provider)
-    .flatMap(row => row.match.map(alias => [alias, row.pricing]))
-    .filter(([alias]) => name.includes(alias))
-    .sort((a, b) => b[0].length - a[0].length)[0] || [];
-  // A further version number means a model without a row: the village guesses its price.
-  if (!rate || /^-\d{1,3}(?!\d)/.test(name.slice(name.indexOf(match) + match.length))) return null;
-  const longWrites = tokens.cacheCreate1h || 0;
-  return (tokens.input * rate.input + tokens.output * rate.output + (tokens.cacheRead || 0) * rate.cacheRead
+  const { rate, isDefault, isGuess } = ratesForModel(model, provider);
+  if (!rate || isDefault || isGuess || tokens.availability === 'unavailable') return null;
+  const longWrites = provider === 'claude' ? tokens.cacheCreate1h || 0 : 0;
+  const reasoning = tokens.reasoningInOutput ? 0 : tokens.reasoningTokens || 0;
+  return (tokens.input * rate.input + (tokens.output + reasoning) * rate.output + (tokens.cacheRead || 0) * rate.cacheRead
     + ((tokens.cacheCreate || 0) - longWrites) * rate.cacheCreate + longWrites * 2 * rate.input) / 1e6;
 }
 
@@ -219,6 +213,25 @@ export function createCodexFold(drift) {
   const row = { parent: null, tokens: null, cost: null, ended: null, failed: false };
   let meta = null;
   let model = null;
+  let thread = null;
+  const billed = { input: 0, output: 0, cacheRead: 0 };
+  let spent = 0;
+  const counts = usage => ({
+    input: Math.max(0, usage.input_tokens - (usage.cached_input_tokens || 0)),
+    output: usage.output_tokens, cacheRead: usage.cached_input_tokens || 0,
+    reasoningTokens: usage.reasoning_output_tokens || 0, reasoningInOutput: true,
+  });
+  function result() {
+    // Thread records include compaction requests missing from token_count.
+    // Attribute only the unpriced remainder to the final model.
+    const tokens = thread || row.tokens;
+    if (!tokens) return row;
+    const rest = { reasoningInOutput: true };
+    for (const key of Object.keys(billed)) rest[key] = tokens[key] - billed[key];
+    const remainder = Object.keys(billed).some(k => rest[k] !== 0) ? priceOf('codex', model, rest) : 0;
+    const cost = spent == null || remainder == null ? null : spent + remainder;
+    return { ...row, tokens, cost };
+  }
   return {
     add({ type, payload }) {
       const kind = payload?.type;
@@ -231,21 +244,33 @@ export function createCodexFold(drift) {
       } else if (type === 'turn_context') {
         noteFields(drift, 'turn_context', payload);
         model = payload.model || model;
+      } else if ((type === 'token_usage_record' || kind === 'token_usage_record') && payload.thread_token_usage) {
+        const usage = payload.thread_token_usage;
+        noteFields(drift, 'total_token_usage', usage);
+        const total = counts(usage);
+        if (payload.model) {
+          const request = payload.usage ? counts(payload.usage) : { ...total };
+          for (const key of Object.keys(billed)) {
+            if (!payload.usage && thread) request[key] = Math.max(0, total[key] - thread[key]);
+            billed[key] += request[key];
+          }
+          const price = priceOf('codex', payload.model, request);
+          spent = spent == null || price == null ? null : spent + price;
+        }
+        thread = total;
       } else if (type !== 'event_msg') {
         return;
       } else if (kind === 'token_count' && payload.info?.total_token_usage) {
         const total = payload.info.total_token_usage;
         noteFields(drift, 'total_token_usage', total);
-        row.tokens = {
-          input: total.input_tokens - total.cached_input_tokens, output: total.output_tokens, cacheRead: total.cached_input_tokens,
-        };
+        row.tokens = counts(total);
       } else if (kind === 'task_started') {
         Object.assign(row, { ended: false, failed: false });
       } else if (['task_complete', 'turn_complete', 'turn_aborted'].includes(kind)) {
         Object.assign(row, { ended: true, failed: Boolean(payload.error) });
       }
     },
-    result: () => ({ ...row, cost: row.tokens && priceOf('codex', model, row.tokens) }),
+    result,
   };
 }
 
@@ -338,6 +363,175 @@ export function readHarnessTruth(db, sinceMs, drift) {
   return { rows, parents };
 }
 
+// ─── Other local stores ──────────────────────────────────
+
+// Use the adapter's discovery paths, then independently read the counters.
+// No message text, command arguments or project paths belong in the report.
+function addCounts(total, input, output, read, write, reasoning) {
+  total.input += Number(input) || 0;
+  total.output += Number(output) || 0;
+  total.cacheRead += Number(read) || 0;
+  total.cacheCreate += Number(write) || 0;
+  if (reasoning != null) total.reasoningTokens = (total.reasoningTokens || 0) + (Number(reasoning) || 0);
+}
+
+async function geminiMessages(file) {
+  if (file.endsWith('.json')) return JSON.parse(fs.readFileSync(file, 'utf8')).messages || [];
+  const messages = new Map();
+  await eachRecord(file, record => {
+    if (record.$rewindTo) {
+      const ids = [...messages.keys()];
+      const index = ids.indexOf(record.$rewindTo);
+      if (index >= 0) for (const id of ids.slice(index)) messages.delete(id);
+    }
+    for (const id of record.$patch?.removeIds || []) messages.delete(id);
+    if (record.$set?.messages) messages.clear();
+    for (const msg of record.$set?.messages || record.messages || [record]) {
+      if (msg.id) messages.set(msg.id, msg.type === 'gemini' ? msg.tokens : null);
+    }
+  });
+  return [...messages.values()].filter(Boolean).map(tokens => ({ type: 'gemini', tokens }));
+}
+
+export async function readLocalUsage(provider, file) {
+  const totals = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
+  if (provider === 'gemini') {
+    for (const { type, tokens: t } of await geminiMessages(file)) {
+      if (type !== 'gemini' || !t) continue;
+      const cached = t.cached ?? t.cachedContentTokenCount ?? t.cached_input_tokens ?? t.cache_read_input_tokens ?? t.cacheReadInputTokens;
+      const prompt = t.promptTokenCount ?? t.input;
+      const input = t.input_tokens ?? t.inputTokens ?? t.prompt_tokens ?? t.promptTokens
+        ?? (prompt == null ? t.total_input_tokens : Math.max(0, prompt - (cached || 0)));
+      addCounts(totals, input, t.output ?? t.candidatesTokenCount ?? t.output_tokens ?? t.outputTokens ?? t.completion_tokens ?? t.completionTokens ?? t.total_output_tokens,
+        cached, t.cache_creation_input_tokens ?? t.cacheCreationInputTokens ?? t.cache_write,
+        t.thoughts ?? t.thoughtsTokenCount ?? t.reasoning_output_tokens ?? t.reasoningOutputTokens ?? t.reasoning_tokens);
+    }
+    return totals;
+  }
+  let line = 0;
+  let contextLine = 0;
+  let usageRecords = 0;
+  await eachRecord(file, row => {
+    line++;
+    if (provider === 'omp' && row.type === 'message' && row.message?.usage) {
+      usageRecords++;
+      const t = row.message.usage;
+      addCounts(totals, t.input ?? t.totalInput ?? t.input_tokens, t.output ?? t.totalOutput ?? t.output_tokens,
+        t.cacheRead ?? t.cache_read, t.cacheWrite ?? t.cacheCreate ?? t.cache_create, t.reasoningTokens ?? t.reasoning_tokens);
+    } else if (provider === 'antigravity' && row.type === 'PLANNER_RESPONSE') {
+      if (row.input_tokens || row.output_tokens || row.cache_read_tokens || row.cache_creation_tokens || row.cache_write_tokens) usageRecords++;
+      addCounts(totals, row.input_tokens, row.output_tokens, row.cache_read_tokens, row.cache_creation_tokens || row.cache_write_tokens);
+    } else if (provider === 'kimi') {
+      const t = row.type === 'usage.record' ? row.usage
+        : row.message?.type === 'StatusUpdate' ? row.message.payload?.token_usage : null;
+      if (t) addCounts(totals, t.inputOther ?? t.input_other, t.output ?? t.output_tokens,
+        t.inputCacheRead ?? t.input_cache_read, t.inputCacheCreation ?? t.input_cache_creation);
+    } else if (provider === 'grok') {
+      const context = Number((row.params?._meta ?? row._meta)?.totalTokens);
+      if (context > 0) {
+        contextLine = line;
+        totals.contextWindow = context;
+      }
+    }
+  });
+  if (!usageRecords && ['omp', 'antigravity'].includes(provider)) return null;
+  // Grok exposes only context occupancy in its 400-record update tail.
+  if (provider === 'grok') return { contextWindow: line - contextLine < 400 ? totals.contextWindow || 0 : 0 };
+  return totals;
+}
+
+function openCodeTruth(db, id) {
+  const row = db.prepare('SELECT tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, cost, parent_id FROM session WHERE id = ?').get(id);
+  if (!row) throw new Error('Missing OpenCode session');
+  const tokens = { input: row.tokens_input || 0, output: row.tokens_output || 0, reasoningTokens: row.tokens_reasoning || 0,
+    cacheRead: row.tokens_cache_read || 0, cacheCreate: row.tokens_cache_write || 0 };
+  return { tokens, parent: row.parent_id || null, cost: row.cost == null ? null : Number(row.cost) };
+}
+
+async function deepSeekBills(file) {
+  const jobs = new Map();
+  await eachRecord(file, row => {
+    if (!row.job_id) return;
+    const job = jobs.get(row.job_id) || {};
+    job.thread = row.session_id || row.thread_id || job.thread;
+    if (row.event === 'started') job.started = true;
+    if (row.event === 'finished') job.usage = row.usage;
+    jobs.set(row.job_id, job);
+  });
+  const bills = new Map();
+  for (const { thread, started, usage } of jobs.values()) {
+    if (!started || !thread) continue;
+    const bill = bills.get(thread) || { tokens: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 }, cost: null };
+    if (!usage) bill.incomplete = true;
+    else {
+      addCounts(bill.tokens, usage.input_cache_miss_tokens, usage.output_tokens, usage.input_cache_hit_tokens, 0, usage.reasoning_tokens);
+      if (usage.cost_usd != null) bill.cost = (bill.cost ?? 0) + Number(usage.cost_usd);
+    }
+    bills.set(thread, bill);
+  }
+  return bills;
+}
+
+async function checkLocalAdapter(registry, adapter, since, startedAt) {
+  const { provider, name } = adapter;
+  const { sessionReadPaths, observeReads } = createRequire(import.meta.url)('../../claudeville/adapters/shared.js');
+  const scan = observeReads(() => adapter.isAvailable() ? adapter.getActiveSessions(Date.now() - since) : []);
+  if (scan.providerError || scan.failedPaths.size) throw new Error('Local provider read failed');
+  const sessions = scan.value;
+  const rows = [];
+  const village = new Map();
+  let skipped = 0;
+  let bills, db;
+  try {
+    for (const raw of sessions.slice(0, MAX_FILES)) {
+      const files = sessionReadPaths.get(raw) || [];
+      const file = provider === 'grok' ? files.find(f => f.endsWith('updates.jsonl')) : files[0];
+      const stamp = () => {
+        const stat = file && fs.statSync(file, { throwIfNoEntry: false });
+        return stat?.isFile() ? stat.mtimeMs : null;
+      };
+      const before = stamp();
+      const sharedStore = provider === 'opencode' || provider === 'deepseek';
+      if (raw.lastActivity >= startedAt - MINUTE || (!sharedStore && before >= startedAt - MINUTE)) { skipped++; continue; }
+      const session = registry.normalizeSession(raw, { provider });
+      let facts;
+      if (provider === 'opencode' && before != null) {
+        const { DatabaseSync } = await import('node:sqlite');
+        db ??= new DatabaseSync(file, { readOnly: true });
+        facts = openCodeTruth(db, raw.agentId);
+      } else if (provider === 'deepseek' && before != null) {
+        bills ??= await deepSeekBills(file);
+        const bill = bills.get(raw.agentId);
+        if (bill && !bill.incomplete) facts = bill;
+      } else if (before != null && ['gemini', 'grok', 'kimi', 'omp', 'antigravity'].includes(provider)) {
+        const tokens = await readLocalUsage(provider, file);
+        facts = { tokens, cost: !tokens || provider === 'grok' || session.tokenUsage?.availability === 'unavailable'
+          ? null : priceOf(provider, session.model, tokens) };
+      }
+      // Unfinished MCP jobs and standalone GLM can lack an independent bill.
+      // Check their separate detail projection without manufacturing a price.
+      if (!facts) {
+        const detail = adapter.getSessionDetail(raw.sessionId, raw.project);
+        const usage = detail?.tokenUsage;
+        const tokens = usage && { ...usage, input: usage.input ?? usage.totalInput, output: usage.output ?? usage.totalOutput };
+        facts = { tokens: tokens && Object.fromEntries([...TOKEN_FIELDS, 'reasoningTokens'].filter(k => tokens[k] != null).map(k => [k, tokens[k]])) };
+      }
+      if (before !== stamp()) { skipped++; continue; }
+      if (!facts.tokens && !session.tokenUsage) continue;
+      if (!facts.tokens) throw new Error('Missing detail usage');
+      village.set(raw.sessionId, session);
+      rows.push({ id: raw.sessionId, ended: null, ...facts });
+    }
+  } finally {
+    db?.close();
+  }
+  if (!rows.length && !skipped) {
+    console.log(`\n${name}: no recent local counters, nothing to compare`);
+    return 0;
+  }
+  return report({ name, rows, skipped, capped: Math.max(0, sessions.length - MAX_FILES), drift: createDrift(provider), village });
+}
+
 // ─── Comparison ───────────────────────────────────────────
 
 // Codex ids start with the time, so siblings share their first characters.
@@ -425,6 +619,11 @@ async function settledSessions(registry, provider, windowMs) {
     await new Promise(resolve => setTimeout(resolve, 200));
     if (!pending()) sessions = adapter.getActiveSessions(windowMs);
   }
+  // Codex consumes long rollouts one bounded window per poll. Wait for the
+  // per-model prices before comparing, but never spin indefinitely on a writer.
+  for (let pass = 0; pass < 32 && sessions.some(s => s.tokenUsage?.provisional); pass++) {
+    sessions = adapter.getActiveSessions(windowMs);
+  }
   return new Map(sessions.map(session => [session.sessionId, registry.normalizeSession(session, { provider })]));
 }
 
@@ -489,6 +688,16 @@ async function main() {
     for (const { name, rows, drift } of harnesses) {
       const still = rows.filter(quiet);
       problems += report({ name: `${name} (GLM)`, rows: still, skipped: rows.length - still.length, drift, village });
+    }
+  }
+
+  for (const adapter of registry.adapters) {
+    if (['claude', 'codex'].includes(adapter.provider)) continue;
+    try {
+      problems += await checkLocalAdapter(registry, adapter, since, startedAt);
+    } catch (error) {
+      problems++;
+      console.log(`\n${adapter.name}: local check failed (${error.code || 'unreadable session'})`);
     }
   }
 

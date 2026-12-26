@@ -19,6 +19,7 @@ import {
     loadArtBudget,
     measureGrainDensity,
     measureWangEdgeContinuity,
+    runArtAnalysis,
     updateBudgetMonotonic,
     validateSurfaceSidecar,
 } from '../sprites/art-analyze.mjs';
@@ -49,6 +50,7 @@ import {
 } from '../visual/capture.mjs';
 import {
     DEFAULT_TELEMETRY_CAPS,
+    REQUIRED_GOLDEN_CASES,
     JND_DELTA_E,
     comparePngBuffers,
     evaluateVerdict,
@@ -62,6 +64,7 @@ import {
 } from '../visual/board.mjs';
 import {
     applyStrictAttributionPolicy,
+    caseVerdict,
     summarizeParityAttribution,
 } from '../smoke/webgpu-parity.mjs';
 
@@ -141,7 +144,11 @@ test('art-budget.json locks X-7 seasonal saturation bands, calibrated Tavern gra
         encoding: 'utf8',
     });
     assert.equal(run.status, 0, `expected art:gate exit 0, got ${run.status}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
-    assert.match(run.stdout, /Feet audit \(e,w,se,sw\):/);
+    assert.match(run.stdout, /Feet audit \(s,se,e,ne,n,nw,w,sw\): 46 characters/);
+    assert.match(run.stdout, /Portraits checked individually: 138/);
+    assert.match(run.stdout, /Baked summer:.*road.*plaza/);
+    assert.match(run.stdout, /Baked winter:.*road.*plaza/);
+    assert.ok(Object.values(budget.legacyAllowlist).every(row => !row.legacyFeetAuditGroups));
     assert.match(run.stdout, /\[art:gate\] PASS/);
 });
 
@@ -826,7 +833,10 @@ test('v2 integrity and candidate gates require observations and reject schema do
     const png = makePng(16, 12, () => [80, 120, 90]);
     const structural = observeVisualStructure(visualRenderer(), isAttentionStatus);
     const metadata = { schemaVersion: 2, structural };
-    writeVisualCase(goldenDir, NIGHT_GOLDEN, png);
+    for (const id of REQUIRED_GOLDEN_CASES) {
+        writeVisualCase(goldenDir, id, png);
+        writeVisualCase(candidateDir, id, png);
+    }
     writeVisualCase(goldenDir, NOON_GOLDEN, png, metadata);
     assert.equal(runVisualGate({ goldenDir }).pass, true);
     writeVisualCase(candidateDir, NIGHT_GOLDEN, png, metadata);
@@ -886,7 +896,7 @@ test('golden-integrity fails on missing or empty golden directories and requires
         assert.equal(report.mode, 'golden-integrity');
         assert.equal(report.pass, false);
         assert.equal(report.goldenCases, 0);
-        assert.equal(report.failures.length, 2);
+        assert.equal(report.failures.length, 6);
     }
     const cli = runGateCli(`--golden-dir=${goldenDir}`);
     assert.equal(cli.status, 1, cli.stdout);
@@ -904,6 +914,7 @@ test('golden-integrity checks all PNGs, backing size, attribution and capture me
     const goldenDir = makeTempDir('cv-w0d-golden-');
     t.after(() => rmSync(goldenDir, { recursive: true, force: true }));
     const base = makePng(16, 12, () => [80, 120, 90]);
+    for (const id of REQUIRED_GOLDEN_CASES.slice(2)) writeVisualCase(goldenDir, id, base);
     const noon = writeVisualCase(goldenDir, NOON_GOLDEN, base);
     const night = writeVisualCase(goldenDir, NIGHT_GOLDEN, base);
     const scene = path.join(noon, 'scene.png');
@@ -915,7 +926,7 @@ test('golden-integrity checks all PNGs, backing size, attribution and capture me
 
     const valid = runVisualGate({ goldenDir });
     assert.equal(valid.pass, true, JSON.stringify(valid.verdicts));
-    assert.equal(valid.goldenCases, 2);
+    assert.equal(valid.goldenCases, 6);
     assert.ok(valid.verdicts.every((v) => !Object.hasOwn(v, 'perceptualByRegion')));
 
     writeFileSync(scene, PNG.sync.write(base).subarray(0, -1));
@@ -1087,4 +1098,76 @@ test('board.mjs generates valid 1x/2x/3x nearest-neighbor PNGs, heatmap, and sel
     } finally {
         rmSync(tmpDir, { recursive: true, force: true });
     }
+});
+
+test('missing Frontier references, page exceptions and deleted sprites fail visual gates', t => {
+    const root = makeTempDir('cv-metadata-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const goldenDir = path.join(root, 'golden');
+    const candidateDir = path.join(root, 'candidate');
+    const png = makePng(16, 12, () => [80, 120, 90]);
+    for (const id of REQUIRED_GOLDEN_CASES.slice(0, 2)) writeVisualCase(goldenDir, id, png);
+    const missing = runVisualGate({ goldenDir });
+    assert.equal(missing.failures.length, 4);
+    assert.ok(missing.failures.every(message => message.endsWith('-frontier')));
+    for (const id of REQUIRED_GOLDEN_CASES) {
+        for (const dir of [goldenDir, candidateDir]) writeVisualCase(dir, id, png, { records: [{ id: 'building.command:column:1' }] });
+    }
+    assert.equal(runVisualGate({ goldenDir }).pass, true);
+    for (const [meta, expected] of [
+        [{ pageErrors: ['render threw'] }, /pageErrors/],
+        [{ telemetry: { caches: ['agent.missing.example|test|raw'] } }, /agent.missing.example/],
+        [{ records: [{ id: 'prop:prop.gone:whole' }] }, /prop.gone/],
+    ]) {
+        const dir = writeVisualCase(candidateDir, NOON_GOLDEN, png, meta);
+        assert.throws(() => acceptVisualCase(dir, path.join(goldenDir, NOON_GOLDEN)), expected);
+        assert.match(runVisualGate({ goldenDir, candidateDir }).verdicts.flatMap(v => v.failures).join(), expected);
+        writeVisualCase(goldenDir, NOON_GOLDEN, png, meta);
+        const report = runVisualGate({ goldenDir });
+        assert.equal(report.pass, false);
+        assert.match(report.verdicts.flatMap(v => v.failures).join(), expected);
+        writeVisualCase(goldenDir, NOON_GOLDEN, png);
+    }
+    assert.equal(caseVerdict({ targets: { composite: { status: 'pass' } }, pageErrors: ['render threw'] }), 'fail');
+});
+
+test('feet audit skips declared unauthored cells but fails an empty candidate facing', t => {
+    const root = makeTempDir('cv-feet-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const audit = (...args) => spawnSync(process.execPath, [
+        path.join(ROOT, 'scripts/sprites/feet-audit.mjs'), '--id=agent.claude.fable', '--json', ...args,
+    ], { cwd: ROOT, encoding: 'utf8' });
+    const shipped = audit();
+    assert.equal(shipped.status, 0, shipped.stderr);
+    const report = JSON.parse(shipped.stdout);
+    const wait = report.characters[0].strips[0].groups.find(g => g.name === 'wait');
+    assert.equal(wait.directions.n.frames[0].skipped, 'unauthored');
+    assert.equal(wait.directions.e.frames[0].pass, true);
+    assert.ok(report.coverage.authored > 0 && report.coverage.unauthored > 0);
+    const blank = path.join(root, 'blank.png');
+    writeFileSync(blank, PNG.sync.write(new PNG({ width: 8 * 92, height: 92, fill: true })));
+    const missing = audit('--directions=n', `--strip=${blank}`, '--groups=strike:0-0');
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.match(JSON.parse(missing.stdout).failures[0], /n#0.*missing authored frame/);
+});
+
+test('baked terrain rejects blank paving, missing land and out-of-band seasonal turf', () => {
+    const metrics = { season: 'winter', turfSaturation: 0.55, holes: 1, paving: { road: { pairs: 2000, split: 0 } } };
+    const result = evaluateGate([], { bakedGround: [metrics] }, loadArtBudget());
+    assert.equal(result.violations.filter(v => v.rule === 'bakedGround').length, 3);
+});
+
+test('a legacy portrait cannot borrow Tier A headroom from another expression or its body sheet', () => {
+    const id = 'agent.gemini.helium.portraitAlert';
+    const { results, summary } = runArtAnalysis({ ids: [id] });
+    const budget = loadArtBudget();
+    assert.equal(results.length, 1);
+    assert.equal(results[0].id, id);
+    assert.equal(evaluateGate(results, summary, budget).pass, true);
+    // Keep the fixture valid when this expression improves and loses its exception.
+    budget.legacyAllowlist[id] = { maxTierA: 0.11 };
+    results[0].tierA = 0.11;
+    assert.equal(evaluateGate(results, summary, budget).pass, true);
+    results[0].tierA = 0.1101;
+    assert.equal(evaluateGate(results, summary, budget).pass, false);
 });

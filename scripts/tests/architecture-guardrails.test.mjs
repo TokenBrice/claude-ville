@@ -278,3 +278,28 @@ test('desktop CSS rejects width upper bounds and preserves profile and wide-scre
     check('desktop CSS width upper-bound media query: claudeville/css/dashboard.css');
   }
 });
+
+test('Rule 1 checks Canvas calls, including expressions, but skips literal text and comments', t => {
+  const source = [
+    '// ctx.arc(0, 0, 2)',
+    '/* ctx.ellipse() */ const label = "ctx.createRadialGradient()";',
+    'const pattern = /ctx.arc\\(/; const text = `ctx.arc()`;',
+    'ctx.arcTo(1,2,3,4,5);',
+    'ctx /* stroke */ .arc (0,0,2);',
+    'sky?.ellipse?.(1, 2);',
+    'const colour = `gradient: ${paint.createRadialGradient(1)}`;',
+    'canvas["arc"]();',
+  ].join('\n');
+  const { module, check } = fixture(t);
+  const world = 'presentation/character-mode/';
+  module(world + 'sky/Sky', source);
+  const call = 'ctx.arc(x, y, radius, 0, Math.PI * 2);';
+  module(world + 'DebugOverlay', call + call);
+  check(
+    ...['5 arc', '6 ellipse', '7 createRadialGradient', '8 arc'].map(entry => {
+      const [line, method] = entry.split(' ');
+      return `${world}sky/Sky.js:${line} Medium Contract Rule 1 forbids ${method}()`;
+    }),
+    `${world}DebugOverlay.js:1 Medium Contract Rule 1 forbids arc()`,
+  );
+});

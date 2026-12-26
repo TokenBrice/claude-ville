@@ -313,12 +313,18 @@ export const BASELINE_TOLERANCE = Object.freeze({ lufsI: 1.5, margin: 1.5, stMax
 
 export function compareBaseline(current, baseline, tolerance = BASELINE_TOLERANCE) {
     const rows = [];
-    for (const [key, cur] of Object.entries(current)) {
+    for (const key of new Set([...Object.keys(current), ...Object.keys(baseline || {})])) {
+        const cur = current[key];
         const base = baseline?.[key];
         for (const [metric, tol] of Object.entries(tolerance)) {
             const a = cur?.[metric];
             const b = base?.[metric];
-            if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+            // The baseline probe schedules every scene, but each scene uses only a subset of metrics.
+            if (!Object.hasOwn(cur || {}, metric) && !Object.hasOwn(base || {}, metric)) continue;
+            if (!Number.isFinite(a) || !Number.isFinite(b)) {
+                rows.push({ key, metric, current: a, baseline: b, delta: NaN, pass: false, tolerance: tol });
+                continue;
+            }
             rows.push({ key, metric, current: a, baseline: b, delta: a - b, pass: Math.abs(a - b) <= tol, tolerance: tol });
         }
     }

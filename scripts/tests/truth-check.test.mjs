@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { compareSession } from '../adapters/truth-check.mjs';
+import { compareSession, priceOf, readLocalUsage, createCodexFold, createDrift } from '../adapters/truth-check.mjs';
 
 const { makeTempDir } = createRequire(import.meta.url)('./support/tmp.cjs');
 const SCRIPT = fileURLToPath(new URL('../adapters/truth-check.mjs', import.meta.url));
@@ -107,7 +107,7 @@ test('a home without logs passes with a note for each provider', (t) => {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const { status, output } = run(home);
   assert.equal(status, 0, output);
-  assert.equal(output.match(/nothing to compare/g).length, 4);
+  assert.equal(output.match(/nothing to compare/g).length, 12);
 });
 
 test('a new record type is listed, a renamed field or column fails', (t) => {
@@ -143,4 +143,81 @@ test('each fact is compared on its own', () => {
   assert.deepEqual(compareSession(open, session).map(item => item.field), ['turn']);
   assert.deepEqual(compareSession({ ...open, subagent: true }, session).map(item => item.field), []);
   assert.deepEqual(compareSession(truth, undefined).map(item => item.field), ['session']);
+});
+
+test('local counters separate Gemini thinking and cache reads and price reasoning exactly once', async t => {
+  const home = makeHome(t);
+  const file = path.join(home, '.gemini/tmp/project/chats/session-example.jsonl');
+  writeLog(file, [
+    { sessionId: 'example' },
+    { id: '1', type: 'gemini', model: 'gemini-2.5-pro', tokens: { input: 500, cached: 100, output: 30, thoughts: 20 } },
+    { id: '2', type: 'gemini', tokens: { input: 700, output: 200 } },
+    { $rewindTo: '2' },
+  ]);
+  const tokens = await readLocalUsage('gemini', file);
+  assert.deepEqual(tokens, { input: 400, output: 30, cacheRead: 100, cacheCreate: 0, reasoningTokens: 20 });
+  const normal = priceOf('gemini', 'gemini-2.5-pro', tokens);
+  const included = priceOf('gemini', 'gemini-2.5-pro', { ...tokens, reasoningInOutput: true });
+  assert.ok(Math.abs(normal - included - 20 * 10 / 1e6) < 1e-10);
+  const { status, output } = run(home);
+  assert.equal(status, 0, output);
+  assert.match(output, /Gemini CLI: 1 sessions compared.*\n.*tokens 1\/1.*cost 1\/1/);
+});
+
+test('other installed clients read their own local wire formats', async t => {
+  const home = makeHome(t);
+  for (const [provider, record] of [
+    ['omp', { type: 'message', message: { usage: { input: 7, output: 5, cacheRead: 3, cacheWrite: 1 } } }],
+    ['kimi', { type: 'usage.record', usage: { inputOther: 7, output: 5, inputCacheRead: 3, inputCacheCreation: 1 } }],
+    ['kimi', { message: { type: 'StatusUpdate', payload: { token_usage: { input_other: 7, output: 5, input_cache_read: 3, input_cache_creation: 1 } } } }],
+    ['antigravity', { type: 'PLANNER_RESPONSE', input_tokens: 7, output_tokens: 5, cache_read_tokens: 3, cache_creation_tokens: 1 }],
+    ['grok', { params: { _meta: { totalTokens: 37 } } }],
+  ]) {
+    const file = path.join(home, provider + '.jsonl');
+    writeLog(file, [record]);
+    assert.deepEqual(await readLocalUsage(provider, file), provider === 'grok'
+      ? { contextWindow: 37 } : { input: 7, output: 5, cacheRead: 3, cacheCreate: 1 });
+  }
+});
+
+test('Codex compaction bills follow thread records and per-request models, not the final context total', () => {
+  const fold = createCodexFold(createDrift('codex'));
+  const usage = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 50, reasoning_output_tokens: 25 };
+  fold.add({ type: 'turn_context', payload: { model: 'gpt-6.2-sol' } });
+  fold.add({ type: 'token_usage_record', payload: { model: 'gpt-6.2-sol', usage, thread_token_usage: usage } });
+  fold.add({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { ...usage, output_tokens: 45 } } } });
+  const { tokens, cost } = fold.result();
+  assert.deepEqual(tokens, { input: 60, cacheRead: 40, output: 50, reasoningTokens: 25, reasoningInOutput: true });
+  assert.ok(cost > 0);
+  assert.equal(cost, priceOf('codex', 'gpt-6.2-sol', { input: 60, cacheRead: 40, output: 50 }));
+});
+
+test('OpenCode and DeepSeek compare provider bills without modifying their stores', t => {
+  const home = makeHome(t);
+  const file = path.join(home, '.local/share/opencode/opencode.db');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(`
+    CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+    CREATE TABLE session (id TEXT PRIMARY KEY, project_id, parent_id, directory, title, version, agent, model, cost,
+      tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, time_created, time_updated, time_archived);
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id, time_created, time_updated, data);
+    CREATE TABLE part (id TEXT PRIMARY KEY, message_id, session_id, time_created, time_updated, data);
+  `);
+  db.prepare('INSERT INTO session (id, cost, tokens_input, tokens_output, tokens_reasoning, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('opentest', 1.25, 2500, 400, 50, +at, +at);
+  db.close();
+  const journal = path.join(home, '.local/state/deepseek-cc-mcp/journal.jsonl');
+  const job = { job_id: 'ds_1_12345678', thread_id: 'dsth_1_12345678' };
+  writeLog(journal, [
+    { ...job, event: 'started', ts: +at },
+    { ...job, event: 'finished', status: 'completed', ts: +at + 10,
+      usage: { input_cache_miss_tokens: 2500, input_cache_hit_tokens: 10, output_tokens: 400, reasoning_tokens: 50, cost_usd: 1.25 } },
+  ]);
+  const before = [file, journal].map(f => fs.readFileSync(f));
+  const { status, output } = run(home);
+  assert.equal(status, 0, output);
+  assert.match(output, /OpenCode: 1 sessions compared.*\n.*tokens 1\/1.*cost 1\/1/);
+  assert.match(output, /DeepSeek MCP: 1 sessions compared.*\n.*tokens 1\/1.*cost 1\/1/);
+  assert.deepEqual([file, journal].map(f => fs.readFileSync(f)), before);
 });
