@@ -28,6 +28,7 @@ export function nextRetoldSpeed(current = 1) {
 }
 
 export function formatRetoldClock(clockMs, { lower = null, upper = null, progress = 0 } = {}) {
+    if (progress === 1) return '24:00';
     let ts = Number(clockMs);
     if (!Number.isFinite(ts)) {
         const start = Number(lower);
@@ -124,6 +125,7 @@ export class RetoldScrubber {
         this.speed = RETOLD_SPEEDS.includes(Number(speed)) ? Number(speed) : RETOLD_SPEEDS[0];
         this.paused = Boolean(paused);
         this.progress = clampScrubProgress(progress);
+        if (this.progress === 1) this.paused = true;
         this.clockMs = this._clockMsForProgress(this.progress);
         this.theatreMode = Boolean(theatreMode);
         this.revealThresholdPx = Math.max(16, Number(revealThresholdPx) || THEATRE_REVEAL_BOTTOM_PX);
@@ -377,13 +379,17 @@ export class RetoldScrubber {
     _handleKeyDown(event) {
         if (this._destroyed || !event) return;
         const isSpace = event.code === 'Space' || event.key === ' ';
-        if (!isSpace || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (!isSpace || event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
         if (this.isShortcutBlocked?.(event)) return;
         if (hasOpenModal(this.documentRef)) return;
         const target = event.target || this.documentRef?.activeElement;
-        if (isEditableTarget(target)) return;
-        // Let native Space activation handle focused buttons without double-toggling.
-        if (String(target?.tagName || '').toUpperCase() === 'BUTTON') return;
+        // A focused control owns Space, including keyboard activation of
+        // buttons. The playhead itself is part of the playback shortcut.
+        for (const node of [target, this.documentRef?.activeElement]) {
+            if (node === this._handleEl) continue;
+            if (isEditableTarget(node) || node?.closest?.('button, a[href], [role="button"]')
+                || String(node?.tagName || '').toUpperCase() === 'BUTTON') return;
+        }
         event.preventDefault?.();
         this.togglePlay();
     }
@@ -499,6 +505,7 @@ export class RetoldScrubber {
     setPaused(paused, { notify = true } = {}) {
         if (this._destroyed) return this.paused;
         const next = Boolean(paused);
+        if (!next && this.progress === 1) this.seekToProgress(0, { notify });
         this.paused = next;
         this._syncState();
         if (notify) this.onTogglePlay?.(next);
@@ -523,6 +530,7 @@ export class RetoldScrubber {
         if (this._destroyed) return this.progress;
         const next = clampScrubProgress(progress);
         this.progress = next;
+        if (next === 1) this.paused = true;
         this.clockMs = pin && Number.isFinite(Number(pin.clockMs))
             ? Number(pin.clockMs)
             : this._clockMsForProgress(next);
@@ -575,7 +583,8 @@ export class RetoldScrubber {
         } else if (progress !== undefined && !this._dragging) {
             this.clockMs = this._clockMsForProgress(this.progress);
         }
-        if (paused !== undefined) this.paused = Boolean(paused);
+        if (this.progress === 1) this.paused = true;
+        else if (paused !== undefined) this.paused = Boolean(paused);
         if (speed !== undefined && RETOLD_SPEEDS.includes(Number(speed))) this.speed = Number(speed);
         this._syncState();
     }

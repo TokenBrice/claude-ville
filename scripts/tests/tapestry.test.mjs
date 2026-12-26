@@ -292,3 +292,13 @@ test('renderChronicleTapestry is deterministic and handles empty Loom warp grace
     const stats = extractTapestryStats({ events: input.events, cast: input.cast });
     assert.deepEqual(stats, { commits: 1, pushes: 0, mends: 0, turns: 1, hours: 2, villagers: 2 });
 });
+
+test('a historical Tapestry ignores live World captures and accepts the selected plate', () => {
+    const diorama = { width: 640, height: 360, tag: 'live' };
+    for (const plate of [null, { ...diorama, tag: 'plate' }]) {
+        const { canvas, ops } = createRecordingCanvas();
+        renderChronicleTapestry({ dateKey: '2000-06-01', canvas, diorama, dioramaImage: plate });
+        assert.equal(ops.some(op => op[1] === 'live'), false);
+        assert.equal(ops.some(op => op[1] === 'plate'), Boolean(plate));
+    }
+});

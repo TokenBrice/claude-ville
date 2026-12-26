@@ -27,6 +27,9 @@ export const LifeEpisodeKind = Object.freeze({
     RATE_LIMITED: 'rate_limited',
     COMMIT: 'commit',
     PUSH: 'push',
+    RELEASE: 'release',
+    MENDED: 'mended',
+    COMPACTED: 'compacted',
 });
 
 export const LifeEpisodeLabel = Object.freeze({
@@ -39,6 +42,9 @@ export const LifeEpisodeLabel = Object.freeze({
     [LifeEpisodeKind.RATE_LIMITED]: 'Paused at a rate limit',
     [LifeEpisodeKind.COMMIT]: 'Recorded a commit',
     [LifeEpisodeKind.PUSH]: 'Pushed changes',
+    [LifeEpisodeKind.RELEASE]: 'Shipped a release',
+    [LifeEpisodeKind.MENDED]: 'Mended a failing command',
+    [LifeEpisodeKind.COMPACTED]: 'Compacted context',
 });
 
 const FIRST_SEEN_MILESTONE = { id: 'first-seen', kind: 'milestone', label: 'Settled in the village' };
@@ -213,11 +219,15 @@ export class AgentBiography {
         milestones,
         extensions,
         displayName,
+        model,
+        effort,
     } = {}) {
         this.identityKey = String(identityKey || '');
         // XP-8 — the name the lineage last wore, for the Hall of Lives.
         // Legacy rows have none.
         this.displayName = boundedString(displayName, 80);
+        this.model = boundedString(model, 120);
+        this.effort = boundedString(effort, 32);
         this.schemaVersion = Number(schemaVersion) || BIOGRAPHY_SCHEMA_VERSION;
         this.firstSeenAt = nonNegativeNumber(firstSeenAt);
         this.lastSeenAt = nonNegativeNumber(lastSeenAt) || this.firstSeenAt;
@@ -332,6 +342,8 @@ export class AgentBiography {
             errorsRecovered: this.errorsRecovered,
             milestones: this.milestones.map(m => ({ ...m })),
             ...(this.displayName ? { displayName: this.displayName } : {}),
+            ...(this.model ? { model: boundedString(this.model, 120) } : {}),
+            ...(this.effort ? { effort: boundedString(this.effort, 32) } : {}),
             extensions: {
                 ...this.extensions,
                 biographyEvents: {

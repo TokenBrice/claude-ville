@@ -277,9 +277,7 @@ test('stop drains delayed day-book writes', async () => {
     assert.equal(store.rows.some((row) => row.label === 'fix: keep the last line'), true);
 });
 
-test('commit records whose subjects differ only in trailing text still collapse', async () => {
-    // The real pairing seen in the wild: the scan gives a clean subject, the
-    // tool command gives the same subject with heredoc leftovers glued on.
+test('a heredoc tool command and its clean scanned subject still collapse', async () => {
     const store = fakeStore();
     const log = new ChronicleLog({ store }).start();
     await log.flush();
@@ -289,7 +287,7 @@ test('commit records whose subjects differ only in trailing text still collapse'
             { id: 'e1', type: 'commit', sha: 'aa11', ts,
               label: 'feat(world): break the onion, and stop the fleet rafting' },
             { id: 'e2', type: 'commit', commandHash: 'bb22', ts,
-              label: 'feat(world): break the onion, and stop the fleet rafting R6 ' },
+              label: `git commit -F - <<'EOF'\nfeat(world): break the onion, and stop the fleet rafting\nR6\nEOF` },
         ],
     }));
     await log.flush();
@@ -318,4 +316,210 @@ test('a squashed commit body is cut to one readable subject', () => {
 
 test('a short subject is left exactly as written', () => {
     assert.equal(commitSubject({ label: 'fix: one line' }), 'fix: one line');
+});
+
+test('the first reload after midnight carries residents forward but honours departures', async () => {
+    const midnight = new Date().setHours(0, 0, 0, 0);
+    const store = fakeStore([
+        { kind: 'arrived', agentId: 'here', ts: midnight - 2000 },
+        { kind: 'completed', agentId: 'here', ts: midnight - 1000 },
+        { kind: 'arrived', agentId: 'returning', ts: midnight - 900 },
+        { kind: 'departed', agentId: 'returning', ts: midnight - 800 },
+        { kind: 'completed', agentId: 'multi-day', ts: midnight - 700 },
+    ]);
+    store.queryRange = async (_, { lower, upper }) => store.rows.filter(row => row.ts >= lower && row.ts <= upper);
+    const log = new ChronicleLog({ store }).start();
+    log._onAdded(agent('here', { status: 'completed' }));
+    log._onAdded(agent('multi-day', { status: 'completed' }));
+    log._onAdded(agent('returning'));
+    await log.flush();
+    log._onAdded(agent('old', { status: 'completed', lastSessionActivity: midnight - 100 }));
+    const ended = agent('ended', { status: 'completed', sessionEndedAt: midnight - 100 });
+    log._onAdded(ended);
+    log._onRemoved(ended);
+    log._onAdded(agent('fresh', { status: 'completed', lastSessionActivity: Date.now() }));
+    await log.stop();
+    assert.deepEqual(store.rows.slice(5).map(row => [row.agentId, row.kind]), [
+        ['returning', 'arrived'], ['fresh', 'arrived'], ['fresh', 'completed'],
+    ]);
+});
+
+test('SHA identity survives subject-prefix collisions, repository changes, and replay', async () => {
+    const store = fakeStore();
+    const ts = Date.now();
+    const label = 'A commit subject long enough to share the exact same prefix';
+    const commit = (id, repoRoot, sha) => ({ id, repoRoot, type: 'commit', label, sha, ts });
+    const source = agent('a', { gitEvents: [
+        commit('first', '/first/app', 'aaaa'),
+        commit('second', '/first/app', 'bbbb'),
+        commit('third', '/other/app', 'aaaa'),
+        commit('fourth', '/other/app', 'cccc'),
+        commit('tool', '/first/app', null),
+    ] });
+    for (let i = 0; i < 2; i++) {
+        const log = new ChronicleLog({ store }).start();
+        log._onAdded(source);
+        await log.flush();
+        await log.stop();
+    }
+    assert.deepEqual(store.rows.filter(row => row.kind === 'commit').map(row => row.sha), ['aaaa', 'bbbb', 'aaaa', 'cccc']);
+});
+
+test('repeated compaction polls during startup wait for the durable dedupe keys', async () => {
+    const at = Date.now() - 100;
+    const store = fakeStore([{ kind: 'compacted', ts: at, agentId: 'ada', compactionKey: 'ada:' + at }]);
+    const log = new ChronicleLog({ store }).start();
+    log._onAdded(agent('ada', { compactions: [{ at }] }));
+    log._onUpdated(agent('ada', { compactions: [{ at }, { at: at + 1 }] }));
+    await log.flush();
+    await log.stop();
+    assert.deepEqual(store.rows.filter(row => row.kind === 'compacted').map(row => row.ts), [at, at + 1]);
+});
+
+test('recovered failures close digest alerts without counting answered waits', async () => {
+    const store = fakeStore();
+    const log = new ChronicleLog({ store }).start();
+    await log.flush();
+    for (const status of ['errored', 'rate_limited', 'waiting_on_user']) {
+        log._onAdded(agent(status, { status, awaitingSince: Date.now() - 1000 }));
+        log._onUpdated(agent(status, { status: 'working' }));
+    }
+    const digest = await log.readDigest(0);
+    await log.stop();
+    assert.deepEqual(digest.unresolved, { waitingAgents: 0, errorAgentCount: 0, rateLimitAgentCount: 0 });
+    assert.equal(digest.resolved, 1);
+    assert.deepEqual(store.rows.filter(row => row.kind === 'resolved').map(row => row.resolvedFrom),
+        ['errored', 'rate_limited', 'waiting']);
+});
+
+test('Chronicle bounds model and effort and attributes verified releases to the live lineage', async () => {
+    const store = fakeStore();
+    const log = new ChronicleLog({ store }).start();
+    const ada = agent('Ada', { agentName: 'Ada', model: 'x'.repeat(201), effort: 'y'.repeat(201) });
+    log._onAdded(ada);
+    await log.flush();
+    log._noteVerifiedOutcome({ kind: 'release', project: ada.projectPath, agentId: ada.id, at: Date.now() });
+    await log.stop();
+    assert.deepEqual(store.rows.map(row => row.kind), ['arrived', 'release']);
+    for (const row of store.rows) {
+        assert.equal(row.model.length, 120);
+        assert.equal(row.effort.length, 32);
+        assert.equal(row.identityKey, 'named:claude:ada');
+    }
+});
+
+test('an old completed session can resume in place and depart once, including during startup', async () => {
+    const midnight = new Date().setHours(0, 0, 0, 0);
+    for (const duringReplay of [false, true]) {
+        const store = fakeStore();
+        const log = new ChronicleLog({ store }).start();
+        const old = agent('ada', { status: 'completed', lastSessionActivity: midnight - 1 });
+        log._onAdded(old);
+        if (!duringReplay) await log.flush();
+        log._onUpdated(old);
+        const resumed = { ...old, status: 'working' };
+        log._onUpdated(resumed);
+        await log.flush();
+        log._onUpdated(resumed);
+        log._onRemoved(resumed);
+        log._onAdded(old);
+        const activeToday = { ...old, lastSessionActivity: Date.now() };
+        log._onUpdated(activeToday);
+        log._onRemoved(activeToday);
+        await log.stop();
+        assert.deepEqual(store.rows.map(row => row.kind), ['arrived', 'departed', 'arrived', 'departed']);
+    }
+});
+
+test('an abbreviated SHA can grow across polls and reloads without swallowing another full SHA', async () => {
+    const ts = Date.now() - 1000;
+    const short = 'abcdef0';
+    const full = short.padEnd(40, '1');
+    const scan = (sha, repoRoot = '/first/app') => agent('repo', {
+        gitEvents: [{ id: sha, sha, type: 'commit', repoRoot, ts }],
+    });
+    const store = fakeStore();
+    const log = new ChronicleLog({ store }).start();
+    log._onRepositoryGit(scan(short.toUpperCase()));
+    await log.flush();
+    log._onRepositoryGit(scan(full));
+    await log.stop();
+    assert.equal(store.rows.length, 1);
+    const first = store.rows[0];
+    for (const row of [first, { ...first, sha: undefined, gitRepo: undefined }, { kind: 'commit', ts, sha: short, project: 'app' }]) {
+        const book = fakeStore([row]);
+        const replay = new ChronicleLog({ store: book }).start();
+        replay._onRepositoryGit(scan(full));
+        await replay.flush();
+        replay._onRepositoryGit(scan(short.padEnd(40, '2')));
+        replay._onRepositoryGit(scan(full, '/second/app'));
+        replay._onRepositoryGit(scan(short.slice(0, 6)));
+        await replay.stop();
+        assert.deepEqual(book.rows.slice(1).map(event => event.sha), [short.padEnd(40, '2'), full, short.slice(0, 6)]);
+    }
+});
+
+test('subject matching uses complete normalized text, nearby timestamps and one occurrence per scan', async () => {
+    const ts = Date.now() - 600_000;
+    const prefix = 'feat(world): break the onion, and stop the fleet rafting ';
+    const long = prefix.repeat(3);
+    const commit = (id, label, sha, offset = 0) => ({ id, commandHash: 'same', label, type: 'commit', sha, ts: ts + offset });
+    const store = fakeStore();
+    const log = new ChronicleLog({ store }).start();
+    const report = (...gitEvents) => log._onRepositoryGit(agent('repo', { gitEvents }));
+    await log.flush();
+    report(commit('tool1', prefix), commit('tool2', prefix), commit('tool3', long + 'one'));
+    report(commit('scan1', prefix + 'R6', 'aaaaaaa'), commit('scan2', long + 'two', 'bbbbbbb'));
+    report(commit('old', prefix, 'ccccccc', 300_000));
+    report(commit('pair1', prefix.toUpperCase(), 'ddddddd', 1000), commit('pair2', prefix, 'eeeeeee', 2000));
+    report(commit('extra', prefix, 'fffffff', 3000));
+    report(commit('tool4', prefix + 'R6'), commit('tool5', prefix + 'R6'));
+    report(commit('tool4', prefix + 'R6'), commit('tool5', prefix + 'R6'));
+    await log.stop();
+    assert.deepEqual(store.rows.map(row => row.sha), [null, null, null, 'aaaaaaa', 'bbbbbbb', 'ccccccc', 'fffffff', null]);
+
+    const replay = new ChronicleLog({ store }).start();
+    replay._onRepositoryGit(agent('repo', { gitEvents: [
+        commit('scan3', long + 'ONE', '1111111'), commit('scan4', long + 'three', '2222222'),
+    ] }));
+    await replay.flush();
+    await replay.stop();
+    assert.equal(store.rows.length, 9);
+    assert.equal(store.rows.at(-1).sha, '2222222');
+});
+
+test('a paired commit remains claimed after reload with only one side of the pair present', async () => {
+    const { ChronicleStore } = await import('../../claudeville/src/infrastructure/ChronicleStore.js');
+    const store = fakeStore();
+    store.updateCommitIdentity = ChronicleStore.prototype.updateCommitIdentity;
+    store.open = async () => {};
+    store.db = {
+        transaction() {
+            const tx = { objectStore: () => ({
+                get(id) {
+                    const request = { result: store.rows.find(row => row.id === id) };
+                    queueMicrotask(() => request.onsuccess());
+                    return request;
+                },
+                put(row) { store.rows[store.rows.findIndex(record => record.id === row.id)] = row; },
+            }) };
+            setImmediate(() => tx.oncomplete());
+            return tx;
+        },
+    };
+    const ts = Date.now() - 1000;
+    const tool = { type: 'commit', label: 'update docs', id: 'tool', ts };
+    const scan = { ...tool, id: 'scan', sha: 'abc1234' };
+    const poll = async (...gitEvents) => {
+        const log = new ChronicleLog({ store }).start();
+        log._onRepositoryGit(agent('repo', { gitEvents }));
+        await log.flush();
+        await log.stop();
+    };
+    await poll(tool, scan);
+    await poll({ ...scan, label: null, sha: scan.sha.padEnd(40, '0') });
+    assert.equal(store.rows.length, 1);
+    assert.equal(store.rows[0].sha, scan.sha.padEnd(40, '0'));
+    await poll({ ...scan, id: 'other', sha: 'abc1235', ts: ts + 1 });
+    assert.equal(store.rows.length, 2);
 });

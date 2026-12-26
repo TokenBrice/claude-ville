@@ -281,7 +281,8 @@ export function buildRetoldChapters({ lower, upper }, { events = [] } = {}, { so
     return { chapters, pins, bands, lower: startMs, upper: endMs, spanMs };
 }
 
-export async function loadChronicleScenario(dateKey) {
+// Inject the same local solar curve as the Day Book without importing the renderer.
+export async function loadChronicleScenario(dateKey, optionsOrSolarDayFor = null) {
     const bounds = dayBounds(dateKey);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || chronicleDateKey(bounds.lower) !== dateKey) {
         throw Object.assign(new Error('Invalid Chronicle date'), { code: 'retold-date-invalid' });
@@ -293,7 +294,10 @@ export async function loadChronicleScenario(dateKey) {
         throw Object.assign(new Error('Could not read recorded day', { cause }), { code: 'retold-read-failed' });
     }
     if (!rows.samples.some(hasTile)) return null;
-    const scenario = buildChronicleScenario(bounds, rows);
+    const solarDayFor = typeof optionsOrSolarDayFor === 'function'
+        ? optionsOrSolarDayFor : optionsOrSolarDayFor?.solarDayFor;
+    const solar = solarDayFor?.(new Date(bounds.lower)) ?? null;
+    const scenario = buildChronicleScenario(bounds, rows, { solar });
     return {
         ...bounds,
         dateKey,
@@ -367,7 +371,7 @@ export function buildChronicleScenario({ lower, upper }, { events, samples }, { 
         if (!previous) {
             const agent = {
                 id: agentId, name: row.agentName || agentId, provider: row.provider || 'unknown',
-                projectPath: row.project || null, model: row.model || 'unknown',
+                projectPath: row.project || null, model: row.model || 'unknown', effort: row.effort || null,
                 position: position || VILLAGE_GATE.inside, status: status || AgentStatus.IDLE,
                 tokens: null,
             };
@@ -382,6 +386,10 @@ export function buildChronicleScenario({ lower, upper }, { events, samples }, { 
                         previous.gateArrival[key] = previous[key];
                     }
                 }
+                if (!previous.gateArrival.effort && row.effort) {
+                    previous.effort ||= row.effort;
+                    previous.gateArrival.effort = previous.effort;
+                }
                 previous.gateArrival = null;
             }
             const update = {};
@@ -391,6 +399,7 @@ export function buildChronicleScenario({ lower, upper }, { events, samples }, { 
                 || (position.surfaceId ?? null) !== (previous.position.surfaceId ?? null)
             )) update.position = position;
             if (row.model && row.model !== previous.model) update.model = row.model;
+            if (row.effort !== undefined && row.effort !== previous.effort) update.effort = row.effort;
             if (row.provider && row.provider !== previous.provider) update.provider = row.provider;
             if (row.agentName && row.agentName !== previous.name) update.name = row.agentName;
             if (row.project && row.project !== previous.projectPath) update.projectPath = row.project;

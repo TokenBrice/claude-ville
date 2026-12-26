@@ -102,7 +102,6 @@ const RETENTION_MS = {
     manifests: 24 * 60 * 60 * 1000,
     pinnedManifest: 7 * 24 * 60 * 60 * 1000,
     monuments: 30 * 24 * 60 * 60 * 1000,
-    trailSamples: 24 * 60 * 60 * 1000,
     affinities: 30 * 24 * 60 * 60 * 1000,
     // EN-2 — a villager nobody has seen for half a year leaves the book of
     // lives; a returning identity is re-founded on sight.
@@ -458,6 +457,20 @@ export class ChronicleStore {
         return record;
     }
 
+    // Enrich a recorded commit in place without resurrecting a cleared row.
+    async updateCommitIdentity(id, { gitRepo, sha, gitToolKey }) {
+        await this.open();
+        const tx = this.db.transaction('events', 'readwrite');
+        const done = txDone(tx);
+        const events = tx.objectStore('events');
+        const row = events.get(id);
+        row.onsuccess = () => {
+            if (row.result?.kind !== 'commit') return;
+            events.put({ ...row.result, gitRepo, sha, gitToolKey });
+        };
+        await done;
+    }
+
     async bulkPut(storeName, records = []) {
         if (!records.length) return 0;
         await this.open();
@@ -572,7 +585,8 @@ export class ChronicleStore {
         );
         deleteByCursor(
             indexOrStore(tx.objectStore('trailSamples'), 'ts'),
-            this._range(null, now - RETENTION_MS.trailSamples),
+            // Retold needs all of yesterday, including across a DST change.
+            this._range(null, eventRetentionCutoff(now, 2) - 1),
             {},
             count => { deleted.trailSamples = count; },
         );
@@ -685,7 +699,7 @@ export class ChronicleStore {
         if (this._lifetimeCounts) return this._lifetimeCounts;
         if (this._lifetimeCountsLoad) return this._lifetimeCountsLoad;
         this._lifetimeCountsLoad = (async () => {
-            const raw = await this.getMeta(LIFETIME_COUNTS_META_KEY, null).catch(() => null);
+            const raw = await this.getMeta(LIFETIME_COUNTS_META_KEY, null);
             const map = new Map();
             const projects = raw?.version === 2 ? raw.projects : raw;
             if (projects && typeof projects === 'object') {
@@ -716,7 +730,7 @@ export class ChronicleStore {
                     .map(id => String(id)),
             );
             return map;
-        })();
+        })().finally(() => { this._lifetimeCountsLoad = null; });
         return this._lifetimeCountsLoad;
     }
 
@@ -738,8 +752,15 @@ export class ChronicleStore {
                 projects: out,
                 recentCommitIds: [...(this._recentCommitIds || [])],
             });
+        } catch (error) {
+            // Discard the uncommitted counters and let the next poll retry.
+            this._lifetimeCounts = null;
+            this._recentCommitIds = null;
+            throw error;
+        }
+        try {
             this.channel?.postMessage?.({ type: 'lifetime-counts-updated' });
-        } catch { /* persist is best-effort */ }
+        } catch { /* the counts are already durable */ }
     }
 
     async recordCommit(projectId, now = nowMs()) {
@@ -1125,6 +1146,14 @@ export class ChronicleStore {
 
     async getAffinity(pairKey) {
         return this.get('affinities', pairKey);
+    }
+
+    /** Read evicted pairs in one transaction before merging new interactions. */
+    async getAffinities(keys) {
+        await this.open();
+        const tx = this.db.transaction('affinities', 'readonly');
+        const store = tx.objectStore('affinities');
+        return Promise.all(keys.map(key => requestToPromise(store.get(key))));
     }
 
     async getAllAffinities({ since = null, limit = Infinity } = {}) {

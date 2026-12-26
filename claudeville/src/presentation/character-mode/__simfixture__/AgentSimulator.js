@@ -132,7 +132,7 @@ export async function loadAuthoredScenario(input) {
 }
 
 export default class AgentSimulator {
-    constructor({ world, agentManager = null, eventBus = null, scenario = null, recordedDay = null, timelapse = false } = {}) {
+    constructor({ world, agentManager = null, eventBus = null, scenario = null, recordedDay = null, timelapse = false, onRewind = null } = {}) {
         if (!world || typeof world.addAgent !== 'function') {
             throw new Error('AgentSimulator requires a World with addAgent()');
         }
@@ -140,6 +140,8 @@ export default class AgentSimulator {
         this.agentManager = agentManager;
         this.eventBus = eventBus;
         this.recorded = Boolean(recordedDay);
+        this._onRewind = onRewind;
+        this._rewindPending = false;
         this.replayClock = timelapse || recordedDay ? new ReplayClock(recordedDay) : null;
         this.pendingGit = [];
         this._scenarioInput = recordedDay ? recordedDay.scenario : scenario;
@@ -171,6 +173,12 @@ export default class AgentSimulator {
             throw new Error('AgentSimulator.start() requires a materialized scenario');
         }
         const scenario = this.recorded ? source : clonePlain(source);
+        // Both a backward scrub in App and a negative delta restart the day.
+        // Reset the renderer's consumed Harbor history before seeding any steps.
+        if (this._rewindPending) {
+            this._onRewind?.();
+            this._rewindPending = false;
+        }
         this._active = true;
         this._scenario = scenario;
         const configuredTimeBase = Number(scenario.timeBase);
@@ -212,6 +220,13 @@ export default class AgentSimulator {
     advanceReplay(dt, reduced) {
         if (!this._active || !this.replayClock) return;
         const clock = this.replayClock;
+        if (this.recorded && dt < 0) {
+            // Rebuild from the immutable day. Neither an already-consumed git
+            // batch nor villagers from later in the day belong at the new time.
+            dt = Math.max(0, clock.elapsed + dt);
+            this.stop();
+            this.start();
+        }
         clock.advance(dt, reduced);
         const offset = clock.playhead / clock.duration * this._timelineSpan;
         while (this._nextStep < this._timeline.length && this._timeline[this._nextStep].ts <= offset) {
@@ -229,6 +244,11 @@ export default class AgentSimulator {
         }
         this._agentIds.clear();
         this.pendingGit.length = 0;
+        if (this.recorded) {
+            this._nextStep = 0;
+            this.replayClock.reset();
+            this._rewindPending = true;
+        }
         this._timeline = null;
         this._scenario = null;
         debug('stopped');
@@ -254,7 +274,10 @@ export default class AgentSimulator {
                 return;
             }
             if (step.event === 'agent:observed') {
-                this.world.updateAgent(step.agentId, step.update);
+                // A moving body must not mutate the next replay's saved tile.
+                const update = step.update.position
+                    ? { ...step.update, position: { ...step.update.position } } : step.update;
+                this.world.updateAgent(step.agentId, update);
                 return;
             }
             if (this.recorded && step.event === 'git:event') {

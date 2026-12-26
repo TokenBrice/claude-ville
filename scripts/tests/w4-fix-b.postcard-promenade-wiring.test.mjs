@@ -6,7 +6,7 @@ import { CameraDirector } from '../../claudeville/src/presentation/character-mod
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { postcardFrame, recordLivingPostcard, withPostcardFrame } from '../../claudeville/src/presentation/character-mode/Postcard.js';
 
-function startRecording() {
+function startRecording({ empty = false, failed = false } = {}) {
     const events = new EventEmitter();
     const controller = new AbortController();
     const scheduled = Promise.withResolvers();
@@ -29,6 +29,8 @@ function startRecording() {
         stop() {
             this.state = 'inactive';
             state.recorderStops++;
+            this.ondataavailable({ data: new Blob(empty ? [] : ['video']) });
+            if (failed) this.onerror();
             this.onstop();
         }
     }
@@ -148,5 +150,22 @@ test('momentary READ restores full attention layout in Theatre and releasing it 
         renderer._assignAgentOverlaySlots([]);
         assert.equal(renderer._attentionLayout.theatre, !held);
         assert.ok(renderer._attentionLayout.plates.length);
+    }
+});
+
+test('Living Postcard rejects empty, failed and resized recordings and releases tracks', async () => {
+    for (const reason of ['empty-recording', 'recording-failed', 'resized']) {
+        const { state, renderer, scheduled, done } = startRecording({
+            empty: reason === 'empty-recording', failed: reason === 'recording-failed',
+        });
+        await scheduled;
+        if (reason === 'resized') renderer.canvas.width++;
+        state.now = 100;
+        await state.tick();
+        const result = await done;
+        assert.equal(result.ok, false);
+        assert.equal(result.reason, reason);
+        assert.equal(state.trackStops, 1);
+        assert.equal(postcardFrame(), false);
     }
 });

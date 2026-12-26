@@ -847,3 +847,189 @@ test('mood waits for sustained token telemetry and calms without another agent u
     t.mock.timers.tick(MOOD_TUNING.errorDecayMs);
     assert.equal(villager.mood.type, Mood.NEUTRAL);
 });
+
+test('a failed biography read cannot replace a durable row and the next observation retries', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const store = biographyStore();
+    const key = 'named:claude:ada';
+    store.biographies.set(key, { identityKey: key, lifetimeTokens: 123 });
+    const read = store.getBiography;
+    store.getBiography = async () => { throw new Error('temporary read abort'); };
+    const service = new AgentBiographyService({ store }).start();
+    service._mutate(key, bio => bio.noteSeen());
+    await service._drainMutations();
+    assert.ok(!service._biographies.has(key));
+    assert.ok(!service._dirty.has(key));
+    store.getBiography = read;
+    service._handleAgentSeen(agent('Ada', { model: 'm'.repeat(200), effort: 'e'.repeat(80) }));
+    await service.stop();
+    const row = store.biographies.get(key);
+    assert.equal(row.lifetimeTokens, 123);
+    assert.equal(row.model, 'm'.repeat(120));
+    assert.equal(row.effort, 'e'.repeat(32));
+});
+
+test('failed biography writes retain a bounded retry set and release evictable residents', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const store = biographyStore();
+    store.putBiographies = async () => { throw new Error('quota'); };
+    const service = new AgentBiographyService({ store }).start();
+    for (let i = 0; i < BIOGRAPHY_CACHE_LIMIT + 70; i++) {
+        service._mutate('former-' + i, bio => bio.noteSeen());
+    }
+    await service._drainMutations();
+    await service.flush();
+    assert.equal(service._dirty.size, BIOGRAPHY_CACHE_LIMIT);
+    assert.equal(service._biographies.size, BIOGRAPHY_CACHE_LIMIT);
+    await service.stop();
+});
+
+test('failed preload and point reads preserve durable friendship and interaction dedupe on retry', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const store = affinityStore();
+    const old = PairAffinity.create('ada', 'bea');
+    old.recordInteraction('chat', Date.now(), 'chat:old');
+    store.affinities.set(old.pairKey, old.toRecord());
+    store.getAllAffinities = async () => { throw new Error('preload aborted'); };
+    const read = store.getAffinity;
+    store.getAffinity = async () => { throw new Error('read aborted'); };
+    const service = new RelationshipAffinityService({ store }).start();
+    await service._ready;
+    const pair = [{ identityKey: 'ada' }, { identityKey: 'bea' }];
+    service._mutatePair(...pair, 'chat', 'chat:old');
+    service._mutatePair(...pair, 'meeting', 'meeting:new');
+    await service.flush();
+    assert.deepEqual(store.affinities.get(old.pairKey), old.toRecord());
+    assert.equal(service._dirty.size, 1);
+    store.getAffinity = read;
+    await service.flush();
+    assert.equal(service.getAffinity('ada', 'bea').chats, 1);
+    assert.equal(store.affinities.get(old.pairKey).meetings, 1);
+    assert.equal(service._pendingInteractions.size, 0);
+    await service.stop();
+});
+
+test('an evicted affinity merges the new interaction into the existing durable friendship', async () => {
+    const store = affinityStore();
+    let transactions = 0;
+    store.getAffinities = ChronicleStore.prototype.getAffinities;
+    store.open = async () => {};
+    store.db = {
+        transaction(name, mode) {
+            assert.equal(name, 'affinities');
+            assert.equal(mode, 'readonly');
+            transactions++;
+            return { objectStore: () => ({
+                get(key) {
+                    const request = { result: store.affinities.get(key) };
+                    queueMicrotask(() => request.onsuccess());
+                    return request;
+                },
+            }) };
+        },
+    };
+    const service = new RelationshipAffinityService({ store }).start();
+    await service._ready;
+    const first = { identityKey: 'first' };
+    const peer = i => ({ identityKey: 'peer-' + i });
+    for (let i = 0; i < AFFINITY_CACHE_LIMIT; i++) {
+        service._mutatePair(first, peer(i), 'meeting', 'meeting:' + i);
+    }
+    await service.flush();
+    service._mutatePair(first, peer(AFFINITY_CACHE_LIMIT), 'meeting', 'meeting:extra');
+    assert.equal(service.getAffinity('first', 'peer-0'), null);
+    service._mutatePair(first, peer(0), 'chat', 'chat:new');
+    service._mutatePair(first, peer(0), 'sharedCommit', 'git:history', { baseline: true });
+    await service.stop();
+    const row = store.affinities.get(affinityPairKey('first', 'peer-0'));
+    assert.equal(transactions, 1);
+    assert.equal(row.meetings, 1);
+    assert.equal(row.chats, 1);
+    assert.equal(row.sharedCommits, 0);
+    assert.deepEqual(row.recentInteractionKeys, ['meeting:0', 'chat:new', 'git:history']);
+});
+
+test('a failed lifetime count read never commits an empty baseline', async () => {
+    const store = Object.assign(Object.create(ChronicleStore.prototype), {
+        _lifetimeWriteTail: Promise.resolve(),
+        getMeta: async () => { throw new Error('read aborted'); },
+        setMeta: async () => assert.fail('must not write after a failed read'),
+    });
+    await assert.rejects(store.recordCommit('app'), /read aborted/);
+    store.getMeta = async () => ({ app: { commits: 9 } });
+    assert.equal(await store.getLifetimeCommitCount('app'), 9);
+});
+
+test('channel notifications check lease ownership without acquiring an expired lease', async () => {
+    for (const Service of [AgentBiographyService, RelationshipAffinityService]) {
+        const store = Service === AgentBiographyService ? biographyStore() : affinityStore();
+        let notify;
+        store.channel = { addEventListener(type, fn) { notify = fn; } };
+        const service = new Service({ store }).start();
+        await service._ready;
+        let checks = 0;
+        service._writeLease.holds = () => { checks++; return true; };
+        service._holdsWriteLease = () => assert.fail('notification cannot take the lease');
+        notify({ data: { type: Service === AgentBiographyService ? 'biography-updated' : 'affinity-updated' } });
+        assert.equal(checks, 1);
+        await service.stop();
+    }
+});
+
+test('a full biography retry queue keeps new and re-edited keys from the failed transaction', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const store = biographyStore();
+    const service = new AgentBiographyService({ store }).start();
+    service._scheduleFlush = () => {};
+    const mutate = key => service._mutate(key, bio => bio.addLifetimeTokens(1, Date.now()));
+    for (let i = 0; i < BIOGRAPHY_CACHE_LIMIT; i++) mutate('resident-' + i);
+    await service._drainMutations();
+
+    const save = store.putBiographies;
+    store.putBiographies = async () => {
+        mutate('newcomer');
+        await service._drainMutations();
+        mutate('resident-0');
+        await service._drainMutations();
+        throw new Error('transaction aborted');
+    };
+    await service.flush();
+    assert.equal(service._dirty.size, BIOGRAPHY_CACHE_LIMIT);
+    assert.deepEqual([...service._dirty].slice(-2), ['newcomer', 'resident-0']);
+    assert.ok(!service._dirty.has('resident-1'));
+    store.putBiographies = save;
+    await service.stop();
+    assert.equal(store.biographies.get('newcomer').lifetimeTokens, 1);
+    assert.equal(store.biographies.get('resident-0').lifetimeTokens, 2);
+});
+
+test('milestones retry failed lifetime reads and writes without double-counting the batch', async t => {
+    const { ChronicleMonuments } = await import('../../claudeville/src/presentation/character-mode/ChronicleMonuments.js');
+    let saved = { version: 2, projects: { app: { commits: 9 } } };
+    let reads = 0;
+    let writes = 0;
+    const store = Object.assign(Object.create(ChronicleStore.prototype), {
+        _lifetimeWriteTail: Promise.resolve(),
+        getMeta: async () => {
+            if (++reads === 1) throw new Error('read aborted');
+            return saved;
+        },
+        setMeta: async (_, value) => {
+            if (++writes === 1) throw new Error('write aborted');
+            saved = value;
+        },
+    });
+    const monuments = new ChronicleMonuments({ chronicleStore: store, eventTarget: null });
+    t.after(() => monuments.dispose());
+    const events = ['one', 'two'].map(id => ({ id, project: 'app', type: 'commit', ts: 100 }));
+    const poll = () => monuments._processCommitMilestones(events, 100);
+    await assert.rejects(poll(), /read aborted/);
+    assert.equal(writes, 0);
+    await assert.rejects(poll(), /write aborted/);
+    assert.equal(await store.getLifetimeCommitCount('app'), 9);
+    await Promise.all([poll(), poll()]);
+    await poll();
+    assert.equal(saved.projects.app.commits, 11);
+    assert.equal(writes, 2);
+    assert.equal(monuments.getDiagnostics().seenCommitIds, 2);
+});

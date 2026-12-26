@@ -125,6 +125,7 @@ export class AgentBiographyService {
         this._sessions = new Map(); // agent.id -> { identityKey, tokenBaseline, countedPushKeys, completed }
         this._removedSessions = new Map(); // bounded late-return evidence; listener order is unspecified
         this._dirty = new Set();
+        this._writeFailed = false;
         this._foundingPromise = null;
         this._flushTimer = null;
         this._flushTail = Promise.resolve();
@@ -154,7 +155,8 @@ export class AgentBiographyService {
                 if (event.data?.type !== 'biography-updated') return;
                 // Another tab wrote this biography; drop the cached copy so
                 // follower-tab reads pick up the fresh record.
-                if (!this._holdsWriteLease()) {
+                const writer = this._writeLease?.holds ? this._writeLease.holds() : this._holdsWriteLease();
+                if (!writer) {
                     this._biographies.delete(event.data.identityKey);
                 }
             };
@@ -202,10 +204,19 @@ export class AgentBiographyService {
 
     /** Read access for renderers and later systems (nicknames, mood, affinity). */
     async getBiography(identityKey) {
+        // Renderers can fall back to an empty view. Writers must distinguish a
+        // missing row from a failed read before creating a new biography.
+        return this._readBiography(identityKey).catch(() => null);
+    }
+
+    async _readBiography(identityKey) {
         if (!identityKey || !this.store) return null;
         if (!this._biographies.has(identityKey)) {
             this._loadingKeys.add(identityKey);
-            const pending = this._load(identityKey).finally(() => {
+            const pending = this._load(identityKey).catch(error => {
+                if (this._biographies.get(identityKey) === pending) this._biographies.delete(identityKey);
+                throw error;
+            }).finally(() => {
                 this._loadingKeys.delete(identityKey);
                 this._pruneBiographyCache();
             });
@@ -256,15 +267,30 @@ export class AgentBiographyService {
             const biographies = await Promise.all(keys.map(key => this._biographies.get(key)));
             const records = biographies.filter(Boolean).map(biography => biography.toRecord());
             if (records.length) await this.store.putBiographies(records);
+            this._writeFailed = false;
         } catch (err) {
-            // The transaction is atomic; retry the entire snapshot. Mutations
-            // made while it was in flight already remain in the dirty set.
-            for (const identityKey of keys) this._dirty.add(identityKey);
+            // Retry in mutation order so the cap evicts the oldest snapshot
+            // entries first, including when a key was touched again mid-write.
+            this._writeFailed = true;
+            const newer = this._dirty;
+            this._dirty = new Set();
+            for (const identityKey of keys) this._markDirty(identityKey);
+            for (const identityKey of newer) this._markDirty(identityKey);
             console.warn('[AgentBiographyService] flush failed:', err?.message || err);
         } finally {
             for (const identityKey of keys) this._flushingKeys.delete(identityKey);
         }
         this._pruneBiographyCache();
+    }
+
+    _markDirty(identityKey) {
+        this._dirty.delete(identityKey);
+        this._dirty.add(identityKey);
+        // A broken store can pin every former resident forever. Only bound
+        // retries during a failure, never truncate a healthy burst.
+        if (this._writeFailed || this.store.isDegraded) {
+            while (this._dirty.size > BIOGRAPHY_CACHE_LIMIT) this._dirty.delete(this._dirty.values().next().value);
+        }
     }
 
     _handleAgentSeen(agent) {
@@ -312,8 +338,12 @@ export class AgentBiographyService {
 
         const now = Date.now();
         const displayName = String(agent.name || agent.agentName || '').trim().slice(0, 80);
+        const model = String(agent.model || '').trim().slice(0, 120);
+        const effort = agent.effort === undefined ? null : String(agent.effort || '').trim().slice(0, 32);
         this._mutate(identityKey, (biography) => {
             biography.noteSeen(now);
+            if (model && model !== 'unknown') biography.model = model;
+            if (effort !== null) biography.effort = effort;
             if (displayName) biography.displayName = displayName;
             const earned = [];
             if (tokenDelta > 0) earned.push(...biography.addLifetimeTokens(tokenDelta, now));
@@ -414,7 +444,7 @@ export class AgentBiographyService {
         const tail = this._mutationTails.get(identityKey) || Promise.resolve();
         const next = tail
             .then(() => legacyIdentityKey ? this._migrateProjectIdentity(identityKey, legacyIdentityKey) : null)
-            .then(() => this.getBiography(identityKey))
+            .then(() => this._readBiography(identityKey))
             .then(async (existing) => {
                 let biography = existing;
                 if (!biography) {
@@ -423,7 +453,7 @@ export class AgentBiographyService {
                 }
                 this._touchBiography(identityKey);
                 const earned = mutator(biography) || [];
-                this._dirty.add(identityKey);
+                this._markDirty(identityKey);
                 if (earned.length) {
                     eventBus.emit(EVENTS.BIOGRAPHY_UPDATED, { identityKey, biography, milestones: earned });
                     await this.flush();
@@ -450,13 +480,7 @@ export class AgentBiographyService {
     }
 
     async _load(identityKey) {
-        try {
-            const record = await this.store.getBiography(identityKey);
-            return AgentBiography.fromRecord(record);
-        } catch (err) {
-            console.warn('[AgentBiographyService] load failed:', err?.message || err);
-            return null;
-        }
+        return AgentBiography.fromRecord(await this.store.getBiography(identityKey));
     }
 
     /**
@@ -473,7 +497,7 @@ export class AgentBiographyService {
         // Drain queued snapshots before replacing the cached project object.
         // Otherwise an in-flight flush could commit its older target afterward.
         await this.flush();
-        const existing = await this.getBiography(identityKey);
+        const existing = await this._readBiography(identityKey);
         const biography = AgentBiography.fromRecord(existing?.toRecord())
             || AgentBiography.create(identityKey);
         biography.absorbLegacyRecord(record);

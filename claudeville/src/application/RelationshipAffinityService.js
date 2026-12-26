@@ -15,6 +15,7 @@ const WRITE_LEASE_KEY = 'claudeville.affinity.writeLease';
 const WRITE_LEASE_TTL_MS = 15000;
 const AFFINITY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const AFFINITY_CACHE_LIMIT = 1024;
+const PENDING_INTERACTIONS_PER_PAIR = 192;
 const MET_SESSION_PAIR_LIMIT = AFFINITY_CACHE_LIMIT;
 const ROSTER_LIMIT = AFFINITY_CACHE_LIMIT;
 const WARMTH_KINDLED_MS = AFFINITY_HALF_LIFE_MS / 4;
@@ -227,6 +228,8 @@ export class RelationshipAffinityService {
         this._metSessionPairs = new Set();
         this._pendingGit = new Set(); // roster IDs whose pair admission must retry
         this._dirty = new Set();
+        this._partialCache = Boolean(store);
+        this._pendingInteractions = new Map();
         this._flushing = new Set();
         this._flushTimer = null;
         this._flushTail = Promise.resolve();
@@ -280,7 +283,8 @@ export class RelationshipAffinityService {
                 if (event.data?.type !== 'affinity-updated') return;
                 // Another tab wrote this pair; refresh the cached record so
                 // follower-tab reads (and renderers) stay current.
-                if (!this._holdsWriteLease()) this._refreshFromStore(event.data.pairKey);
+                const writer = this._writeLease?.holds ? this._writeLease.holds() : this._holdsWriteLease();
+                if (!writer) this._refreshFromStore(event.data.pairKey);
             };
             this.store.channel.addEventListener('message', this._channelListener);
         }
@@ -312,6 +316,7 @@ export class RelationshipAffinityService {
                 this._metSessionPairs.clear();
                 this._pendingGit.clear();
                 this._dirty.clear();
+                this._pendingInteractions.clear();
                 this._flushing.clear();
                 this._saturated = false;
                 this._readyState = 'stopped';
@@ -391,6 +396,8 @@ export class RelationshipAffinityService {
         this._dirty.clear();
         for (const pairKey of keys) this._flushing.add(pairKey);
         try {
+            const missing = keys.filter(key => this._pendingInteractions.has(key));
+            if (missing.length) await this._mergeMissingPairs(missing);
             const records = keys.map(key => this._affinities.get(key))
                 .filter(Boolean).map(affinity => affinity.toRecord());
             if (records.length) await this.store.putAffinities(records);
@@ -401,6 +408,30 @@ export class RelationshipAffinityService {
             for (const pairKey of keys) this._flushing.delete(pairKey);
         }
         this._pruneAffinityCache();
+    }
+
+    // Once the preload is incomplete, a miss can be a lifelong friendship.
+    // Keep live signals synchronous, then replay them against the durable
+    // dedupe window before writing. A failed read leaves the batch retryable.
+    async _mergeMissingPairs(keys) {
+        const rows = typeof this.store.getAffinities === 'function'
+            ? await this.store.getAffinities(keys)
+            : await Promise.all(keys.map(key => this.store.getAffinity(key)));
+        for (const [index, key] of keys.entries()) {
+            const affinity = PairAffinity.fromRecord(rows[index]);
+            if (affinity) {
+                for (const { kind, at, id, baseline } of this._pendingInteractions.get(key)) {
+                    if (baseline || affinity.schemaVersion < 2) {
+                        affinity.rememberInteraction(id);
+                        affinity.schemaVersion = 2;
+                    } else {
+                        affinity.recordInteraction(kind, at, id);
+                    }
+                }
+                this._affinities.set(key, affinity);
+            }
+            this._pendingInteractions.delete(key);
+        }
     }
 
     _handleAgentSeen(agent) {
@@ -663,9 +694,12 @@ export class RelationshipAffinityService {
             affinity = PairAffinity.create(entryA.identityKey, entryB.identityKey, now);
             if (!affinity) return null;
             this._affinities.set(pairKey, affinity);
+            if (this._partialCache) this._pendingInteractions.set(pairKey, []);
         } else {
             this._touchAffinity(pairKey);
         }
+        const pending = this._pendingInteractions.get(pairKey);
+        if (pending?.length >= PENDING_INTERACTIONS_PER_PAIR) return null;
         // Legacy records had counters but no identities. Baseline their first
         // observed event rather than incrementing once during migration.
         const legacy = affinity.schemaVersion < 2;
@@ -673,14 +707,13 @@ export class RelationshipAffinityService {
             const remembered = affinity.rememberInteraction(interactionKey);
             affinity.schemaVersion = 2;
             if (!remembered && !legacy) return false;
-            this._dirty.add(pairKey);
-            this._scheduleFlush();
-            return true;
+        } else if (!affinity.recordInteraction(kind, now, interactionKey)) {
+            return false;
         }
-        if (!affinity.recordInteraction(kind, now, interactionKey)) return false;
+        pending?.push({ kind, at: now, id: interactionKey, baseline });
         this._dirty.add(pairKey);
         this._scheduleFlush();
-        eventBus.emit(EVENTS.AFFINITY_CHANGED, { pairKey, affinity, kind });
+        if (!baseline && !legacy) eventBus.emit(EVENTS.AFFINITY_CHANGED, { pairKey, affinity, kind });
         return true;
     }
 
@@ -697,6 +730,7 @@ export class RelationshipAffinityService {
                 const affinity = PairAffinity.fromRecord(record);
                 if (affinity) this._affinities.set(affinity.pairKey, affinity);
             }
+            this._partialCache = !Array.isArray(records) || records.length >= AFFINITY_CACHE_LIMIT;
             this._pruneAffinityCache();
         } catch (err) {
             console.warn('[RelationshipAffinityService] preload failed:', err?.message || err);
@@ -707,7 +741,7 @@ export class RelationshipAffinityService {
         if (!this._accepting || !pairKey || !this.store) return;
         this.store.getAffinity(pairKey)
             .then((record) => {
-                if (!this._accepting) return;
+                if (!this._accepting || this._dirty.has(pairKey) || this._flushing.has(pairKey)) return;
                 const affinity = PairAffinity.fromRecord(record);
                 if (!affinity) return;
                 this._affinities.set(pairKey, affinity);
@@ -739,6 +773,7 @@ export class RelationshipAffinityService {
             for (const pairKey of this._affinities.keys()) {
                 if (this._dirty.has(pairKey) || this._flushing.has(pairKey)) continue;
                 this._affinities.delete(pairKey);
+                this._partialCache = Boolean(this.store);
                 return true;
             }
             this._saturated = true;
@@ -771,6 +806,7 @@ export class RelationshipAffinityService {
             if (this._affinities.size <= AFFINITY_CACHE_LIMIT) break;
             if (this._dirty.has(pairKey) || this._flushing.has(pairKey)) continue;
             this._affinities.delete(pairKey);
+            this._partialCache = Boolean(this.store);
         }
     }
 

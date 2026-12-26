@@ -20,6 +20,7 @@
 // Any other string (agent name, repo name, branch, path, prompt, commit
 // message) throws synchronously before touching the canvas context.
 
+import { chronicleDateKey } from '../../application/ChronicleLog.js';
 import { ART_RAMPS, EFFECT_COLORS, PENNANT_PALETTE } from '../../config/artPalette.js';
 import {
     THEME,
@@ -848,7 +849,10 @@ export function renderChronicleTapestry({
     targetCtx.imageSmoothingEnabled = false;
     drawWalnutBorder(targetCtx, resolvedFrameAssets);
     drawMasthead(targetCtx, masthead, textDrawn, resolvedFrameAssets);
-    drawDioramaSlot(targetCtx, dioramaImage || diorama);
+    // An explicit plate belongs to the selected day. A live World frame
+    // belongs only to today, even if midnight passed during the export.
+    const liveFrame = effectiveDateKey === chronicleDateKey() ? diorama : null;
+    drawDioramaSlot(targetCtx, dioramaImage || liveFrame);
     drawSunArcSlot(targetCtx, sunArc, dayEvents, coverage);
     drawLedgerBand(targetCtx, stats, effectiveRepoColors, textDrawn);
     const loomDay = drawLoomBand(targetCtx, preWovenLoom ?? loom, {

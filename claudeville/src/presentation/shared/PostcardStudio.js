@@ -490,7 +490,7 @@ export class PostcardStudio {
             const timer = setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
             timer?.unref?.();
         }
-        return { ok: true, canvas, caption, fileName };
+        return { ok: true, canvas, caption: '', fileName };
     }
 
     updateCropOverlay() {

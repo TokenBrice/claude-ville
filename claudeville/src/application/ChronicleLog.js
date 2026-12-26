@@ -1,5 +1,6 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { EVENTS } from '../domain/events/eventNames.js';
+import { fnv1aHash } from '../domain/utils/ColorMath.js';
 import { AgentBiography } from '../domain/value-objects/AgentBiography.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { VERIFIED_OUTCOME_EVENT } from '../domain/services/VerifiedOutcome.js';
@@ -66,6 +67,7 @@ const STATUS_EVENTS = {
     [AgentStatus.RATE_LIMITED]: ChronicleEventKind.RATE_LIMITED,
     [AgentStatus.COMPLETED]: ChronicleEventKind.COMPLETED,
 };
+const PRESENCE_EVENTS = new Set([ChronicleEventKind.ARRIVED, ChronicleEventKind.RESOLVED, ...Object.values(STATUS_EVENTS)]);
 
 const DIGEST_DETAIL_LIMIT = 8;
 const DIGEST_STATE_LIMIT = 2048;
@@ -124,12 +126,28 @@ function projectName(path) {
 // and will dig a subject out of the latter rather than print a heredoc.
 const SHELL_LOOKING = /^\s*git\b|<<\s*'?EOF|\$\(/;
 
-// Identity key for a commit subject. The two records for one commit rarely
-// agree character-for-character — one carries trailing heredoc text, the other
-// a clean subject — so they are compared on a normalized prefix.
+// Match the repository scanner's two-minute correlation window. A subject
+// can connect a tool occurrence to a scan only once, in either order.
+const COMMIT_MATCH_MS = 120_000;
+const COMMIT_HISTORY_LIMIT = 2000;
+
 function subjectKey(subject) {
     if (!subject) return null;
-    return String(subject).toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 48);
+    const normalized = String(subject).toLowerCase().replace(/\s+/g, ' ').trim();
+    // Keep the stored key bounded even for a squashed body. Hash the entire
+    // normalized text before shortening the label for display.
+    return normalized.length > SUBJECT_MAX
+        ? `long:${normalized.length}:${fnv1aHash(normalized)}`
+        : normalized;
+}
+
+function commitSha(value) {
+    return String(value || '').trim().toLowerCase().slice(0, 200);
+}
+
+function shasMatch(left, right) {
+    return left === right || (/^[0-9a-f]{7,}$/.test(left) && /^[0-9a-f]{7,}$/.test(right)
+        && (left.startsWith(right) || right.startsWith(left)));
 }
 
 // A commit subject is one line. Some commits arrive as a whole squashed body
@@ -144,18 +162,23 @@ function trimSubject(text) {
     return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
 }
 
-export function commitSubject(event) {
+function fullCommitSubject(event) {
     const label = String(event?.label || '').trim();
-    if (label && !SHELL_LOOKING.test(label)) return trimSubject(label);
+    if (label && !SHELL_LOOKING.test(label)) return label;
 
     const source = label || String(event?.command || '');
     // `git commit -m "subject"` / `-m 'subject'`
     const flag = source.match(/-m\s+["']([^"'\n]{3,})["']/);
-    if (flag && !SHELL_LOOKING.test(flag[1])) return trimSubject(flag[1]);
+    if (flag && !SHELL_LOOKING.test(flag[1])) return flag[1];
     // Heredoc bodies put the subject on the line after the opener.
     const heredoc = source.match(/<<\s*'?EOF'?\s*\n?\s*([^\n]{3,})/);
-    if (heredoc && !SHELL_LOOKING.test(heredoc[1])) return trimSubject(heredoc[1]);
+    if (heredoc && !SHELL_LOOKING.test(heredoc[1])) return heredoc[1];
     return null;
+}
+
+export function commitSubject(event) {
+    const subject = fullCommitSubject(event);
+    return subject ? trimSubject(subject) : null;
 }
 
 export class ChronicleLog {
@@ -164,17 +187,20 @@ export class ChronicleLog {
         this.retentionDays = Number(store?.eventRetentionDays) || 14;
         this.running = false;
         this._statusById = new Map();
+        this._liveAgents = new Map();
         this._waitingSince = new Map();
         this._seenGitEvents = new Set();
+        this._commits = new Map();
         this._seenCompactions = new Set();
         this._seenReleases = new Map();
-        this._presentIds = new Set();   // arrived today, no departure since
+        this._presentIds = new Set();   // arrived without a subsequent departure
         this._writeTail = Promise.resolve();
         this._seq = 0;
         this._replayed = false;
         this._replayPromise = null;
         this._pendingArrivals = new Map();
         this._pendingRemovals = new Map();
+        this._pendingHistory = new Map();
         this._stopPromise = null;
         this._mendSeen = new Set();
         this._skyProvider = typeof skyProvider === 'function' ? skyProvider : null;
@@ -196,12 +222,17 @@ export class ChronicleLog {
         this.running = true;
         activeChronicleLog = this;
         eventBus.emit(EVENTS.CHRONICLE_LOG_READY, this);
-        // Reloading the tab is not an arrival. Replay today's book so agents
-        // that were already in town stay in town across a refresh.
+        // Reloading the tab is not an arrival, including across midnight.
         this._replayToday();
 
         this._onAdded = (agent) => {
-            if (!isDepartedAgent(agent)) this._statusById.set(agent.id, agent.status);
+            if (!isDepartedAgent(agent)) {
+                this._liveAgents.set(agent.id, agent);
+                this._statusById.set(agent.id, agent.status);
+                if (agent.status === AgentStatus.WAITING_ON_USER && agent.awaitingSince) {
+                    this._waitingSince.set(agent.id, agent.awaitingSince);
+                }
+            }
             const arrived = this._noteArrival(agent);
             // A genuinely new resident may already be waiting, errored,
             // rate-limited, or complete when it enters the town. Preserve that
@@ -211,20 +242,25 @@ export class ChronicleLog {
                 this._statusById.delete(agent.id);
                 this._noteStatus(agent);
             }
-            this._noteGitEvents(agent);
-            this._noteCompactions(agent);
+            this._noteHistory(agent);
         };
         this._onUpdated = (agent) => {
+            if (!isDepartedAgent(agent)) this._liveAgents.set(agent.id, agent);
+            // A completed resident skipped at startup may resume in place.
+            if (!this._presentIds.has(agent.id) && (agent.status !== AgentStatus.COMPLETED
+                || agent.sessionEndedAt > 0 || agent.lastSessionActivity > 0)) {
+                this._noteArrival(agent);
+            }
             this._noteStatus(agent);
-            this._noteGitEvents(agent);
-            this._noteCompactions(agent);
+            this._noteHistory(agent);
         };
-        this._onRepositoryGit = source => this._noteGitEvents(source);
+        this._onRepositoryGit = source => this._noteHistory(source);
         this._onRemoved = (agent) => {
             if (!this._replayed && this._pendingArrivals.has(agent.id)) {
                 this._pendingRemovals.set(agent.id, agent);
                 return;
             }
+            this._liveAgents.delete(agent.id);
             this._statusById.delete(agent.id);
             this._waitingSince.delete(agent.id);
             this._pendingArrivals.delete(agent.id);
@@ -272,6 +308,7 @@ export class ChronicleLog {
             eventBus.off(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
             // At once, not after the flush: a closing page may never get that far.
             clearInterval(this._leaseTimer);
+            this._liveAgents.clear();
             this._writeLease.release();
             if (activeChronicleLog === this) {
                 activeChronicleLog = null;
@@ -296,6 +333,10 @@ export class ChronicleLog {
             return null;
         }
         if (this._presentIds.has(agent.id)) return false;
+        // A completed session may outlive even the retained arrival row.
+        const lastActivity = Math.max(Number(agent.sessionEndedAt) || 0, Number(agent.lastSessionActivity) || 0);
+        if (agent.status === AgentStatus.COMPLETED && lastActivity > 0
+            && lastActivity < dayBounds(Date.now()).lower) return false;
         this._presentIds.add(agent.id);
         this.record(ChronicleEventKind.ARRIVED, agent);
         return true;
@@ -311,6 +352,8 @@ export class ChronicleLog {
                 this._noteStatus(agent);
             }
         }
+        for (const source of this._pendingHistory.values()) this._noteHistory(source);
+        this._pendingHistory.clear();
         const removals = [...this._pendingRemovals.values()];
         this._pendingRemovals.clear();
         for (const agent of removals) this._onRemoved(agent);
@@ -323,7 +366,7 @@ export class ChronicleLog {
     }
 
     // Rebuild "who is already here" and "which commits are already recorded"
-    // from today's entries, so a refresh does not re-announce the whole town.
+    // across the local midnight boundary, including the commit watching window.
     _replayToday() {
         if (this._replayPromise) return this._replayPromise;
         this._replayPromise = this._runReplay().finally(() => {
@@ -336,17 +379,32 @@ export class ChronicleLog {
     async _runReplay() {
         if (!this.store) return;
         try {
-            await this._foldDay(null, (_unused, event) => {
-                if (event.kind === ChronicleEventKind.ARRIVED && event.agentId) {
-                    this._presentIds.add(event.agentId);
-                } else if ((event.kind === ChronicleEventKind.DEPARTED
+            const today = new Date();
+            const yesterday = new Date(today);
+            yesterday.setDate(today.getDate() - 1);
+            const replay = (_unused, event) => {
+                if ((event.kind === ChronicleEventKind.DEPARTED
                     || (event.kind === ChronicleEventKind.COMPLETED && event.sessionEndedAt)) && event.agentId) {
                     this._presentIds.delete(event.agentId);
-                } else if (event.kind === ChronicleEventKind.COMMIT || event.kind === ChronicleEventKind.PUSH) {
-                    if (event.sha) this._seenGitEvents.add(event.sha);
+                } else if (event.agentId && PRESENCE_EVENTS.has(event.kind)) {
+                    // A multi-day resident's original arrival may predate yesterday.
+                    this._presentIds.add(event.agentId);
+                } else if (event.kind === ChronicleEventKind.COMMIT) {
+                    const parts = /^commit:([^:]+):(.+)$/.exec(event.gitKey);
+                    const repo = event.gitRepo ?? parts?.[1];
+                    // Explicit null distinguishes older command hashes from SHAs.
+                    const keySha = event.sha === undefined && /^[a-f0-9]{7,}$/i.test(parts?.[2]) ? parts[2] : '';
+                    const sha = commitSha(event.sha || keySha);
+                    const key = event.gitKey || `legacy:${event.project}:${sha || event.id}`;
+                    const commit = {
+                        id: event.id, repo, project: event.project, sha, ts: event.ts,
+                        subject: event.gitSubject ?? subjectKey(event.label),
+                        toolKey: event.gitToolKey || (!sha ? key : null),
+                    };
+                    this._rememberCommit(key, commit);
+                    if (event.gitToolKey) this._rememberCommit(event.gitToolKey, commit);
+                } else if (event.kind === ChronicleEventKind.PUSH) {
                     if (event.gitKey) this._seenGitEvents.add(event.gitKey);
-                    const replayKey = subjectKey(event.label);
-                    if (replayKey) this._seenGitEvents.add(gitReplayKey(event.kind, event.outcome || null, replayKey));
                 } else if (event.kind === ChronicleEventKind.COMPACTED) {
                     if (event.compactionKey) this._seenCompactions.add(event.compactionKey);
                     else if (event.agentId && event.ts) this._seenCompactions.add(`${event.agentId}:${event.ts}`);
@@ -354,7 +412,9 @@ export class ChronicleLog {
                     this._rememberRelease(event.releaseProject ?? event.project, event.agentId, event.ts);
                 }
                 return null;
-            });
+            };
+            await this._foldDay(null, replay, yesterday);
+            await this._foldDay(null, replay, today);
         } catch { /* an unreadable book just starts empty */ }
     }
 
@@ -378,6 +438,7 @@ export class ChronicleLog {
             this._waitingSince.delete(agent.id);
             if (since) {
                 this.record(ChronicleEventKind.RESOLVED, agent, {
+                    resolvedFrom: ChronicleEventKind.WAITING,
                     waitedMs: Math.max(0, Date.now() - since),
                 });
             }
@@ -389,7 +450,7 @@ export class ChronicleLog {
             && status !== AgentStatus.ERRORED
             && status !== AgentStatus.RATE_LIMITED
         ) {
-            this.record(ChronicleEventKind.RESOLVED, agent, { waitedMs: 0 });
+            this.record(ChronicleEventKind.RESOLVED, agent, { resolvedFrom: STATUS_EVENTS[previous] });
         }
 
         const kind = STATUS_EVENTS[status];
@@ -400,11 +461,27 @@ export class ChronicleLog {
         this.record(kind, agent, { reason: agent.waitReason || null, tool: agent.pendingTool || null });
     }
 
+    _noteHistory(agent) {
+        if (!agent.gitEvents?.length && !agent.compactions?.length) return;
+        // Polls repeat retained history while the book opens. Keep only the
+        // latest snapshot per source until its durable keys are known.
+        if (!this._replayed) {
+            this._pendingHistory.set(agent.id || agent.sessionId || agent.projectPath, agent);
+            if (this._pendingHistory.size > PENDING_ARRIVAL_LIMIT) {
+                this._pendingHistory.delete(this._pendingHistory.keys().next().value);
+            }
+            return;
+        }
+        this._noteGitEvents(agent);
+        this._noteCompactions(agent);
+    }
+
     _noteGitEvents(agent) {
         // One commit reaches us twice: once parsed from the tool command and
         // once from the repository scan. Collapse on the commit identity and
         // keep the copy that carries a real subject line rather than the raw
         // `git commit -m "$(cat <<'EOF' ...` shell text.
+        if (!agent.gitEvents?.length) return;
         const best = new Map();
         for (const event of agent.gitEvents || []) {
             if (!event?.id) continue;
@@ -416,7 +493,7 @@ export class ChronicleLog {
             // transition pushes).
             const key = type === 'push'
                 ? pushOccurrenceKey(event)
-                : event.sha || event.commandHash || event.id;
+                : `commit:${commitRepo(agent, event)}:${commitSha(event.sha) || 'event:' + boundedText(event.id)}`;
             const existing = best.get(key);
             if (!existing || this._gitEventScore(event) > this._gitEventScore(existing)) {
                 best.set(key, event);
@@ -431,28 +508,74 @@ export class ChronicleLog {
                 this._notePush(agent, key, event);
                 continue;
             }
-            const subject = commitSubject(event);
-            // One commit can still reach us as two records that share neither
-            // sha nor commandHash, so identity is "any of these keys seen".
-            const keys = [key];
-            if (event.sha) keys.push(event.sha);
-            const subjectId = subjectKey(subject);
-            if (subjectId) keys.push(gitReplayKey(kind, null, subjectId));
-            // A commit we can neither name nor identify by sha tells the
-            // reader nothing, and its named twin will cover it.
-            if (!subjectId && !event.sha) continue;
-            if (keys.some((k) => this._seenGitEvents.has(k))) continue;
-            keys.forEach((k) => this._seenGitEvents.add(k));
-            // Backfilled repository scans surface history, not news; only log
-            // what happened while this page was watching.
-            const ts = Number(event.completedAt || event.ts || 0);
+            if (this._commits.has(key)) continue;
+            const subject = fullCommitSubject(event);
+            const sha = commitSha(event.sha);
+            if (!subject && !sha) continue;
+            const ts = Number(event.completedAt || event.ts || event.timestamp || 0);
             if (!ts || Date.now() - ts > 60 * 60 * 1000) continue;
-            this.record(kind, agent, { label: subject, ts, sha: event.sha || null });
+            const repo = commitRepo(agent, event);
+            const project = projectName(event.repoRoot || agent.repoRoot || event.project || agent.projectPath);
+            const gitSubject = subjectKey(subject);
+            const commit = { repo, project, sha, ts, subject: gitSubject, toolKey: sha ? null : key };
+            const match = this._matchCommit(commit);
+            this._rememberCommit(key, match || commit);
+            if (match) continue;
+            commit.id = this.record(kind, agent, {
+                label: subject ? trimSubject(subject) : null, ts, sha: sha || null, gitKey: key, gitRepo: repo, gitSubject,
+            });
         }
         // Keep the dedupe set from growing without bound across a long day.
         if (this._seenGitEvents.size > 2000) {
             this._seenGitEvents = new Set([...this._seenGitEvents].slice(-1000));
         }
+    }
+
+    _rememberCommit(key, commit) {
+        this._commits.set(key, commit);
+        if (this._commits.size > COMMIT_HISTORY_LIMIT) this._commits.delete(this._commits.keys().next().value);
+    }
+
+    _matchCommit(commit) {
+        let closest = null;
+        let distance = Infinity;
+        for (const other of this._commits.values()) {
+            // Legacy rows predate the repository hash and only have a project name.
+            if (other.repo != null ? other.repo !== commit.repo : other.project && other.project !== commit.project) continue;
+            if (other.sha && commit.sha) {
+                if (!shasMatch(other.sha, commit.sha)) continue;
+                // Retain the longest form so a second full SHA sharing the
+                // abbreviation cannot be folded into this commit.
+                other.repo = commit.repo;
+                if (commit.sha.length > other.sha.length) {
+                    other.sha = commit.sha;
+                    this._persistCommitMatch(other);
+                }
+                return other;
+            }
+            if ((other.toolKey && commit.toolKey) || !commit.subject || other.subject !== commit.subject) continue;
+            const delta = Math.abs(other.ts - commit.ts);
+            if (delta <= COMMIT_MATCH_MS && delta < distance) {
+                closest = other;
+                distance = delta;
+            }
+        }
+        if (closest) {
+            closest.repo = commit.repo;
+            closest.sha ||= commit.sha;
+            closest.toolKey ||= commit.toolKey;
+            this._persistCommitMatch(closest);
+        }
+        return closest;
+    }
+
+    _persistCommitMatch({ id, repo, sha, toolKey }) {
+        // Keep a claimed scan paired on reload even when the next poll contains
+        // only one side of the pair. Enrichment never emits another commit.
+        if (!id || !this.store?.updateCommitIdentity || !this._writeLease.acquire().acquired) return;
+        this._writeTail = this._writeTail
+            .then(() => this.store.updateCommitIdentity(id, { gitRepo: repo, sha, gitToolKey: toolKey }))
+            .catch(() => { /* keep the original entry on a failed enrichment */ });
     }
 
     // D2 — `outcome:mended` (World mode's event stream): `label` is the
@@ -515,7 +638,7 @@ export class ChronicleLog {
         if (Date.now() - ts > 60 * 60 * 1000) return;
         const proj = projectName(outcome.project) || (outcome.project ? String(outcome.project) : null);
         if (!this._rememberRelease(outcome.project, outcome.agentId, ts)) return;
-        this.record(ChronicleEventKind.RELEASE, {
+        this.record(ChronicleEventKind.RELEASE, this._liveAgents.get(outcome.agentId) || {
             id: outcome.agentId || null,
             name: null,
             provider: null,
@@ -667,6 +790,8 @@ export class ChronicleLog {
             provider: agent?.provider || null,
             project: projectName(agent?.projectPath),
             ...extra,
+            model: boundedText(agent?.model, 120),
+            effort: boundedText(agent?.effort, 32),
             identityKey: AgentBiography.identityKeyFor(agent),
         };
         delete record.ts_;
@@ -683,6 +808,7 @@ export class ChronicleLog {
         this._writeTail = this._writeTail
             .then(() => this.store.put('events', record))
             .catch(() => { /* the day book is best effort; never break the app */ });
+        return record.id;
     }
 
     async hasTrailSamples(date) {
@@ -1016,10 +1142,18 @@ function accumulateDigestSummary(summary, event) {
         case ChronicleEventKind.COMMIT:
             addDigestCommitDetail(summary, event);
             break;
-        case ChronicleEventKind.RESOLVED:
-            summary.resolved++;
-            clearDigestAgentState(summary, digestAgentKey(event), ['waiting']);
+        case ChronicleEventKind.RESOLVED: {
+            const key = digestAgentKey(event);
+            // Older rows only carry waitedMs. An open failure identifies a
+            // legacy recovery when the matching transition is in the interval.
+            const recovery = event.resolvedFrom === ChronicleEventKind.ERRORED
+                || event.resolvedFrom === ChronicleEventKind.RATE_LIMITED
+                || (!event.resolvedFrom && !event.waitedMs
+                    && (summary._detailMaps.errorAgents.has(key) || summary._detailMaps.rateLimitAgents.has(key)));
+            if (!recovery) summary.resolved++;
+            clearDigestAgentState(summary, key, ['waiting', 'errorAgents', 'rateLimitAgents']);
             break;
+        }
         case ChronicleEventKind.COMPLETED:
             clearDigestAgentState(summary, digestAgentKey(event), [
                 'waiting',
@@ -1129,8 +1263,8 @@ function pushLabel(event = {}) {
     return boundedText(label || String(event.label || '').replace(/^push\s+/i, '') || 'a branch');
 }
 
-function gitReplayKey(kind, outcome, subjectId) {
-    return outcome ? `${kind}:${outcome}:${subjectId}` : `${kind}:${subjectId}`;
+function commitRepo(agent, event) {
+    return fnv1aHash(String(event.repoRoot || agent.repoRoot || event.project || agent.projectPath || '')).toString(36);
 }
 
 function accumulateDaySummary(summary, event) {

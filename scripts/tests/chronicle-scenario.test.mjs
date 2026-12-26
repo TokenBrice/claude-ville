@@ -192,3 +192,104 @@ test('25 agents at 1 Hz for 24 hours produce at most one position per five minut
     assert.equal(scenario.timeline.length, 25 * 288);
     assert.ok(bytes < 1024 * 1024);
 });
+
+test('a backward seek rebuilds the recorded cast, effort, positions and harbor batch from scratch', () => {
+    const scenario = buildChronicleScenario(bounds, {
+        events: [
+            { ts: time(1), kind: 'arrived', agentId: 'one', model: 'gpt-6-astra', effort: 'high' },
+            { ts: time(2), kind: 'commit', id: 'early', agentId: 'one' },
+            { ts: time(5), kind: 'completed', agentId: 'one', effort: 'low' },
+            { ts: time(6), kind: 'push', id: 'late', agentId: 'one' },
+            { ts: time(7), kind: 'arrived', agentId: 'two' },
+        ],
+        samples: [{ ts: time(3), agentId: 'one', tileX: 7, tileY: 9 }],
+    });
+    const world = new World();
+    const sim = new AgentSimulator({ world, recordedDay: { ...bounds, scenario } });
+    sim.start();
+    const minute = sim.replayClock.duration * 60_000 / (bounds.upper - bounds.lower);
+    sim.advanceReplay(8 * minute, false);
+    assert.equal(world.agents.get('one').effort, 'low');
+    world.agents.get('one').position.tileX = 50;
+    sim.advanceReplay(-4 * minute, false);
+    assert.deepEqual([...world.agents.keys()], ['one']);
+    assert.equal(world.agents.get('one').position.tileX, 7);
+    assert.equal(world.agents.get('one').effort, 'high');
+    assert.deepEqual(sim.pendingGit.map(event => event.id), ['early']);
+    sim.advanceReplay(-10 * minute, false);
+    assert.equal(sim.replayClock.elapsed, 0);
+    assert.equal(sim.pendingGit.length, 0);
+    assert.equal(world.agents.size, 0);
+    sim.stop();
+});
+
+test('Retold loads the solar curve for the recorded local date via either injection signature', async t => {
+    const { solarDayFor } = await import('../../claudeville/src/presentation/character-mode/SolarClock.js');
+    const previous = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange };
+    t.after(() => Object.assign(globalThis, previous));
+    const request = result => {
+        const req = { result };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+    };
+    const sample = { agentId: 'one', tileX: 1, tileY: 2, ts: time(1) };
+    globalThis.IDBKeyRange = { bound: lower => lower, lowerBound: id => id };
+    globalThis.indexedDB = { open: () => request({
+        objectStoreNames: { contains: name => name === 'trailSamples' },
+        transaction() {
+            const tx = { objectStore: () => ({
+                index: () => ({
+                    getKey: () => request('one'),
+                    openKeyCursor: key => request(key ? null : { key: 'one' }),
+                }),
+                get: () => request(sample),
+            }) };
+            setImmediate(() => tx.oncomplete());
+            return tx;
+        },
+        close() {},
+    }) };
+    const expected = buildChronicleScenario(bounds, { events: [], samples: [sample] },
+        { solar: solarDayFor(new Date(bounds.lower)) });
+    for (const options of [solarDayFor, { solarDayFor }]) {
+        const result = await loadChronicleScenario('2026-11-17', options);
+        assert.deepEqual(result.chapters, expected.chapters);
+        assert.deepEqual(result.pins, expected.pins);
+    }
+});
+
+test('recorded restarts clear consumed Harbor history before replay, including App stop/start seeks', t => {
+    const scenario = buildChronicleScenario(bounds, { samples: [], events: [
+        { ts: time(1), kind: 'commit', id: 'early', sha: 'abcd123', project: 'dock' },
+        { ts: time(3), kind: 'commit', id: 'late', sha: 'def4567', project: 'dock' },
+    ] });
+    let harbor = new HarborTraffic();
+    t.after(() => harbor.dispose());
+    const resets = [];
+    const sim = new AgentSimulator({
+        world: new World(), recordedDay: { ...bounds, scenario },
+        onRewind() {
+            resets.push([sim.replayClock.elapsed, sim.pendingGit.length, harbor.state.ships.size]);
+            harbor.dispose();
+            harbor = new HarborTraffic();
+        },
+    });
+    const minute = sim.replayClock.duration * 60_000 / (bounds.upper - bounds.lower);
+    const advance = minutes => {
+        sim.advanceReplay(minutes * minute, false);
+        if (sim.pendingGit.length) {
+            harbor.reconcile([{ gitEvents: sim.pendingGit.splice(0) }], Date.now(), { incremental: true });
+        }
+        return [...harbor.state.ships.values()].map(ship => ship.sha).sort();
+    };
+    sim.start();
+    assert.deepEqual(advance(4), ['abcd123', 'def4567']);
+    assert.deepEqual(advance(-2), ['abcd123']);
+    sim.stop();
+    sim.start();
+    assert.deepEqual(advance(0), []);
+    assert.equal(harbor.state.seenEventIds.size, 0);
+    assert.deepEqual(advance(4), ['abcd123', 'def4567']);
+    sim.stop();
+    assert.deepEqual(resets, [[0, 0, 2], [0, 0, 1]]);
+});
