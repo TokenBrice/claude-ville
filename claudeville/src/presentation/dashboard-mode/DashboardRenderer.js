@@ -1278,6 +1278,7 @@ export class DashboardRenderer {
     }
 
     _paintCardTape(cardEl, now = Date.now()) {
+        if (document.hidden) return;
         const canvas = cardEl?._elements?.tapeCanvas;
         const id = cardEl?.dataset?.agentId;
         if (!canvas || !id || !this._tapes) return;
@@ -1305,6 +1306,7 @@ export class DashboardRenderer {
     // is selected (never for every row), repainted on the tape clock, on a
     // tape change and when a transcript fetch lands.
     _paintStrip(cardEl, id, now = Date.now()) {
+        if (document.hidden) return;
         const refs = cardEl?._elements;
         if (!refs?.strip || !this._tapes) return;
         if (!refs.stripCanvas) {
@@ -1564,8 +1566,7 @@ export class DashboardRenderer {
     }
 
     _columnSortValue(agent) {
-        const detailUsage = this.selection?.isSelected(agent.id) ? this.detailUsage.get(agent.id) : null;
-        return this._usageFooterFor(agent, detailUsage).sortValues[this._columnSort.key];
+        return this._currentUsageFooter(agent).sortValues[this._columnSort.key];
     }
 
     _cycleColumnSort(key) {
@@ -1860,6 +1861,7 @@ export class DashboardRenderer {
     }
 
     _paintSectionHours(sectionEl, projectPath, now = Date.now()) {
+        if (document.hidden) return;
         const canvas = sectionEl?._sectionRefs?.hoursCanvas;
         if (!canvas || !this._hours) return;
         const signature = this._hours.signature(projectPath, now);
@@ -2829,11 +2831,15 @@ export class DashboardRenderer {
     // `Resets 4d 2h · 5h 82% left` (credits, credit delta, and age ride in the tooltip).
     _codexQuotaCard(usage = this._latestUsage) {
         const codex = usage?.codex;
-        const reset = parseResetTimestamp(codex?.weekly?.resetsAt ?? codex?.resetsAt);
-        const facts = codexQuotaFacts(reset && reset <= Date.now() ? {
-            ...codex, limitReached: false,
-            weekly: codex.weekly && { ...codex.weekly, limitReached: false },
-        } : codex);
+        const now = Date.now();
+        const activeLimit = window => {
+            const reset = parseResetTimestamp(window?.resetsAt);
+            return window?.limitReached === true && (!reset || reset > now);
+        };
+        const facts = codexQuotaFacts(codex && {
+            ...codex, limitReached: activeLimit(codex),
+            weekly: codex.weekly && { ...codex.weekly, limitReached: activeLimit(codex.weekly) },
+        }, now);
         if (!facts) return null;
         const part = (className, text = '') => Object.assign(document.createElement('span'), { className, textContent: text });
         const card = part(`dashboard-quota dashboard-quota--codex${facts.limit ? ' dashboard-quota--limit' : ''}${facts.muted ? ' dashboard-quota--muted' : ''}`);
@@ -3242,10 +3248,7 @@ export class DashboardRenderer {
             this._renderToolHistory(cardEl, agent.id, history);
         }
 
-        // The compact row always uses the live session payload. Detail fetches
-        // are reserved for the one selected row and may refine token totals.
-        const detailUsage = this.selection.isSelected(agent.id) ? this.detailUsage.get(agent.id) : null;
-        this._renderUsageFooter(cardEl, this._usageFooterFor(agent, detailUsage));
+        this._renderUsageFooter(cardEl, this._currentUsageFooter(agent));
 
         this._updateStaleBadge(cardEl, agent);
     }
@@ -3550,7 +3553,7 @@ export class DashboardRenderer {
                     this._syncHero(card, agent);
                     this._paintStrip(card, id);
                 }
-                this._renderUsageFooter(card, this._usageFooterFor(agent, selected ? this.detailUsage.get(id) : null));
+                this._renderUsageFooter(card, this._currentUsageFooter(agent));
             }
         }
         const focusIsInDashboard = this.gridEl?.contains?.(document.activeElement);
@@ -3744,6 +3747,13 @@ export class DashboardRenderer {
         });
     }
 
+    _currentUsageFooter(agent) {
+        // A live update can supersede an accepted detail between polls.
+        const detail = this.selection?.isSelected(agent.id) ? this.detailUsage.get(agent.id) : null;
+        const current = detail && detail.stamp === sessionDetailsService.detailStamp(agent);
+        return this._usageFooterFor(agent, current ? detail.usage : null);
+    }
+
     _usageFooterFor(agent, detailUsage) {
         const usage = TokenUsage.normalize(detailUsage || agent?.tokens || null);
         const cells = rowTokenCells(usage);
@@ -3898,9 +3908,12 @@ export class DashboardRenderer {
         try {
             const candidates = this._detailCandidates(agents);
             if (!candidates.length) return;
+            const stamps = new Map(candidates.map(agent => [agent.id, sessionDetailsService.detailStamp(agent)]));
             const detailsByAgentId = await sessionDetailsService.fetchSessionDetailsBatch(candidates);
             if (!this.active || generation !== this._detailFetchGeneration) return;
-            for (const agent of candidates) {
+            for (const { id } of candidates) {
+                const agent = this.world.agents.get(id);
+                if (!agent) continue;
                 const data = detailsByAgentId.get(agent.id);
                 const cardEl = this.cards.get(agent.id);
                 if (!data) {
@@ -3911,10 +3924,10 @@ export class DashboardRenderer {
                     continue;
                 }
                 const cache = sessionDetailsService.detailCacheState(agent);
-                const stale = cache?.entry?.stamp != null && cache.entry.stamp !== sessionDetailsService.detailStamp(agent);
-                const usage = stale ? null : data.tokenUsage || data.tokens || data.usage || null;
-                this.detailUsage.set(agent.id, usage);
-                if (cardEl) this._renderUsageFooter(cardEl, this._usageFooterFor(agent, usage));
+                const stamp = cache?.entry?.stamp ?? stamps.get(id);
+                const usage = data.tokenUsage || data.tokens || data.usage || null;
+                this.detailUsage.set(id, { stamp, usage });
+                if (cardEl) this._renderUsageFooter(cardEl, this._currentUsageFooter(agent));
                 // The strip places every fetched call; the list shows the newest.
                 const toolHistory = Array.isArray(data.toolHistory) ? data.toolHistory : [];
                 this.toolHistories.set(agent.id, toolHistory);

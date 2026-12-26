@@ -182,8 +182,11 @@ function causalBaseEvents(session, options) {
         const completedAt = causalFirstTimestamp(entry.completedAt, entry.endedAt, entry.endAt);
         const durationMs = causalDuration(entry.durationMs ?? entry.duration_ms);
         const tool = causalToolName(entry);
-        const target = entry.target ?? entry.path ?? entry.command ?? entry.input ?? entry.detail;
-        const key = target && !entry.detailTruncated && !entry.truncated && (entry.tool || entry.name)
+        // Some adapters silently cap the display detail at 80 characters.
+        const identity = entry.target ?? entry.path ?? entry.command ?? entry.input;
+        const target = identity ?? entry.detail;
+        const comparable = identity != null || (typeof entry.detail === 'string' && entry.detail.length < 80);
+        const key = comparable && target && !entry.detailTruncated && !entry.truncated && (entry.tool || entry.name)
             ? JSON.stringify([entry.tool || entry.name, target]) : null;
         const prior = key && previous.get(key);
         const toolExitCode = causalExitCode(entry.toolExitCode ?? entry.exitCode);
@@ -276,6 +279,7 @@ export function buildCausalWaterfall(session, { now = Date.now(), toolHistory, c
         && (['working', 'tool_pending'].includes(session?.turnState)
             || ((!session?.turnState || session.turnState === 'unknown')
                 && (['working', 'active'].includes(session?.status) || (session?.waitReason && session?.pendingTool))));
+    const pendingSince = causalTimestamp(session?.pendingSince);
     const resolved = [];
     for (let index = 0; index < candidates.length; index++) {
         const event = candidates[index];
@@ -283,7 +287,8 @@ export function buildCausalWaterfall(session, { now = Date.now(), toolHistory, c
             && event.at >= (causalTimestamp(session.turnStartedAt) || 0)
             && (event.kind === 'turn' || event.kind === 'permission'
                 || (event.kind === 'tool' && !event.failed && event.toolExitCode === undefined
-                    && event.label === (session.pendingTool || session.currentTool))));
+                    && event.label === session.pendingTool
+                    && (pendingSince === null || pendingSince === event.at))));
         let endAt = event.endAt;
         if (endAt === null) {
             // Timestamp-only history is a point on the timeline. Only a
@@ -304,14 +309,15 @@ export function buildCausalWaterfall(session, { now = Date.now(), toolHistory, c
     }
 
     const withStalls = [];
-    let previousEnd = null;
+    let latestEnd = 0;
+    let canInferGap = false;
     for (const event of resolved) {
-        if (previousEnd !== null && event.at - previousEnd >= CAUSAL_WATERFALL_STALL_MIN_MS) {
+        if (canInferGap && event.at - latestEnd >= CAUSAL_WATERFALL_STALL_MIN_MS) {
             withStalls.push({
                 kind: 'stall',
-                at: previousEnd,
+                at: latestEnd,
                 endAt: event.at,
-                durationMs: event.at - previousEnd,
+                durationMs: event.at - latestEnd,
                 durationReported: false,
                 provenance: 'inferred',
                 label: 'Stall',
@@ -322,8 +328,8 @@ export function buildCausalWaterfall(session, { now = Date.now(), toolHistory, c
         withStalls.push(event);
         // A timestamp marks a call, not its completion. Its unknown running
         // time cannot establish the start of a subsequent idle interval.
-        if (event.durationMs === null) previousEnd = null;
-        else previousEnd = Math.max(previousEnd || 0, event.endAt);
+        canInferGap = event.durationMs !== null;
+        if (canInferGap) latestEnd = Math.max(latestEnd, event.endAt);
     }
 
     const maxDuration = Math.max(...withStalls.map(event => event.durationMs), 0);

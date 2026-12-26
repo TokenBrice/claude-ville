@@ -565,6 +565,41 @@ function livePanel(t) {
     return { panel, agent, doc, world };
 }
 
+test('ActivityPanel opens and keeps tab and pin changes when the storage getter throws', t => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        get() { throw new DOMException('Storage denied', 'SecurityError'); },
+    });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+        else delete globalThis.localStorage;
+    });
+    const { panel, agent } = livePanel(t);
+    assert.equal(panel._activeTab, 'live');
+    assert.equal(panel._pinned.size, 0);
+    panel.setActiveTab('work');
+    panel._togglePinnedAgent(agent);
+    assert.equal(panel._activeTab, 'work');
+    assert.ok(panel._pinned.has(agent.id));
+});
+
+test('a departed answer survives mode changes and is revalidated when work resumes', t => {
+    const { panel, agent } = livePanel(t);
+    agent.turnState = 'awaiting_input';
+    panel._setClosedTurnDetail({ finalMessage: { text: 'Finished the map' } });
+    Object.assign(agent, { isDeparted: true, lastSessionActivity: Date.now() });
+    panel._onAgentUpdated(agent);
+    panel._onModeChanged('dashboard');
+    panel._onModeChanged('character');
+    assert.equal(panel._finalMessageTextEl.textContent, 'Finished the map');
+    assert.equal(panel._finalMessageSectionEl.style.display, '');
+    Object.assign(agent, { isDeparted: false, turnState: 'working' });
+    panel._onAgentUpdated(agent);
+    assert.equal(panel._finalMessageTextEl.textContent, '');
+    assert.equal(panel._finalMessageSectionEl.style.display, 'none');
+});
+
 test('the live panel ingests narration and rejects a late answer from another turn', async t => {
     const { panel, agent } = livePanel(t);
     agent.dialogue = { text: 'Checking the map', observedAt: Date.now(), actionId: 'map' };
@@ -648,6 +683,22 @@ test('hidden pins pause, departed records stay frozen through mode switches, and
     panel._onModeChanged('character');
     assert.equal(panel._heldDepartedId, null);
     assert.ok(panel._pollTimer);
+});
+
+test('advancing a plan opens the next phase and respects manual toggles between advances', t => {
+    const { panel, agent } = livePanel(t);
+    agent.todos = [{ subject: 'Read', phase: 'First' }, { subject: 'Edit', phase: 'Second' }];
+    const phases = () => {
+        panel._updatePromptPlan(agent);
+        return panel._promptPlanBodyEl.querySelectorAll('details');
+    };
+    assert.deepEqual(phases().map(row => row.open), [true, false]);
+    agent.todos[0].status = 'completed';
+    const advanced = phases();
+    assert.deepEqual(advanced.map(row => row.open), [false, true]);
+    advanced[0].open = true;
+    advanced[1].open = false;
+    assert.deepEqual(phases().map(row => row.open), [true, false]);
 });
 
 test('polling keeps focus and open state inside earlier tools, messages and plan phases', t => {

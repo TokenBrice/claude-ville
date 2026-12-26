@@ -1233,9 +1233,8 @@ export class ActivityPanel {
     }
 
     _loadActiveTab() {
-        if (typeof localStorage === 'undefined') return 'live';
         try {
-            const stored = localStorage.getItem(ACTIVITY_TAB_STORAGE_KEY);
+            const stored = globalThis.localStorage?.getItem(ACTIVITY_TAB_STORAGE_KEY);
             return ACTIVITY_PANEL_TABS.includes(stored) ? stored : 'live';
         } catch {
             return 'live';
@@ -1243,16 +1242,14 @@ export class ActivityPanel {
     }
 
     _persistActiveTab(tab) {
-        if (typeof localStorage === 'undefined') return;
         try {
-            localStorage.setItem(ACTIVITY_TAB_STORAGE_KEY, tab);
+            globalThis.localStorage?.setItem(ACTIVITY_TAB_STORAGE_KEY, tab);
         } catch { /* ignore */ }
     }
 
     _loadPinnedAgentIds() {
-        if (typeof localStorage === 'undefined') return [];
         try {
-            const parsed = JSON.parse(localStorage.getItem(PINNED_AGENTS_STORAGE_KEY) || '[]');
+            const parsed = JSON.parse(globalThis.localStorage?.getItem(PINNED_AGENTS_STORAGE_KEY) || '[]');
             if (!Array.isArray(parsed)) return [];
             return parsed
                 .map(id => String(id || '').trim())
@@ -1264,9 +1261,8 @@ export class ActivityPanel {
     }
 
     _persistPinnedAgentIds() {
-        if (typeof localStorage === 'undefined') return;
         try {
-            localStorage.setItem(PINNED_AGENTS_STORAGE_KEY, JSON.stringify([...this._pinned].slice(0, PIN_COMPARE_LIMIT)));
+            globalThis.localStorage?.setItem(PINNED_AGENTS_STORAGE_KEY, JSON.stringify([...this._pinned].slice(0, PIN_COMPARE_LIMIT)));
         } catch { /* ignore */ }
     }
 
@@ -1491,8 +1487,10 @@ export class ActivityPanel {
         }
         const section = this._finalMessageSectionEl;
         if (!section) return;
-        // A new prompt reopens the turn: the old answer goes at once.
-        if (this._finalMessageStamp !== closedTurnStamp(agent)) this._finalMessage = null;
+        // Departure can change the turn fields. Revalidate the frozen answer on resume.
+        if (this._heldDepartedId !== agent?.id && this._finalMessageStamp !== closedTurnStamp(agent)) {
+            this._finalMessage = null;
+        }
         const message = this._finalMessage;
         section.style.display = message ? '' : 'none';
         this._finalMessageNoteEl.hidden = !message?.truncated;
@@ -2528,7 +2526,7 @@ export class ActivityPanel {
                     const details = el('details', {
                         className: 'activity-panel__todo-phase',
                         dataset: {
-                            detailKey: JSON.stringify([agent.id, group.phase, phaseNumber]),
+                            detailKey: JSON.stringify([agent.id, group.phase, phaseNumber, index === activeIndex]),
                             detailSignature: JSON.stringify(group.items),
                         },
                     }, [

@@ -169,11 +169,11 @@ test('retry evidence requires a failed matching target and ends on success', () 
     { tool: 'Read', detail: 'two', retry: true },
     { tool: 'Read', detail: 'three' },
     { tool: 'Read', detail: 'three' },
-    { tool: 'Bash', detail: long + 'x', exitCode: 2, durationMs: 123 },
-    { tool: 'Bash', detail: long + 'y' },
-    { tool: 'Edit', detail: long + 'x' },
-    { tool: 'Bash', detail: long + 'x', exitCode: 0 },
-    { tool: 'Bash', detail: long + 'x', attempt: 2 },
+    { tool: 'Bash', command: long + 'x', exitCode: 2, durationMs: 123 },
+    { tool: 'Bash', command: long + 'y' },
+    { tool: 'Edit', command: long + 'x' },
+    { tool: 'Bash', command: long + 'x', exitCode: 0 },
+    { tool: 'Bash', command: long + 'x', attempt: 2 },
     { tool: 'Read', detail: 'f', error: true },
     { tool: 'Read', detail: 'f' },
   ].map((item, i) => ({ ...item, ts: NOW - 15_000 + i * 1000 }));
@@ -182,6 +182,43 @@ test('retry evidence requires a failed matching target and ends on success', () 
   const failure = rows.find(row => row.toolExitCode === 2);
   assert.equal(failure.durationMs, 123);
   assert.equal(failure.source, 'reported');
+});
+
+test('a potentially clipped display detail cannot establish a retry', () => {
+  const retries = entry => build({ toolHistory: [
+    { tool: 'Bash', ts: NOW - 2000, ...entry, exitCode: 1 },
+    { tool: 'Bash', ts: NOW - 1000, ...entry },
+  ] }).filter(row => row.kind === 'retry').length;
+  const detail = 'x'.repeat(80);
+  assert.equal(retries({ detail }), 0);
+  assert.equal(retries({ detail: detail + 'y' }), 0);
+  assert.equal(retries({ detail: 'short', detailTruncated: true }), 0);
+  assert.equal(retries({ detail: detail.slice(1) }), 1);
+  assert.equal(retries({ detail, command: detail + 'full' }), 1);
+});
+
+test('a remembered tool during thinking cannot extend a completed call to now', () => {
+  const session = { status: 'working', turnState: 'working', currentTool: 'Read',
+    toolHistory: [{ tool: 'Read', ts: NOW - 41_000 }] };
+  const [read] = build(session);
+  assert.equal(read.ongoing, false);
+  assert.equal(read.durationMs, null);
+  const pending = { ...session, turnState: 'tool_pending', pendingTool: 'Read' };
+  assert.equal(build({ ...pending, pendingSince: NOW - 1000 })[0].ongoing, false);
+  assert.equal(build({ ...pending, pendingSince: NOW - 41_000 })[0].ongoing, true);
+});
+
+test('timestamp-only events and shorter nested calls cannot erase a measured interval', () => {
+  const start = NOW - 15_000;
+  const rows = build({ toolHistory: [
+    { tool: 'Bash', ts: start, durationMs: 10_000 },
+    { tool: 'Read', ts: start + 1000 },
+    { tool: 'Edit', ts: start + 2000, durationMs: 500 },
+    { tool: 'Read', ts: start + 8000, durationMs: 500 },
+    { tool: 'Edit', ts: start + 12_000 },
+  ] });
+  assert.deepEqual(rows.filter(row => row.kind === 'stall').map(row => [row.at, row.durationMs]),
+    [[start + 10_000, 2000]]);
 });
 
 test('only a live turn or its pending call can run up to the present', () => {

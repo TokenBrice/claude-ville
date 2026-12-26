@@ -534,14 +534,66 @@ test('selection supersedes an in-flight request and uses live tokens until its o
     t.mock.method(sessionDetailsService, 'fetchSessionDetailsBatch', ([agent]) =>
         new Promise(resolve => pending.set(agent.id, resolve)));
     eventBus.emit(EVENTS.AGENT_SELECTED, agents[0]);
-    dash.detailUsage.set('b', { input: 999 });
+    dash.detailUsage.set('b', { stamp: sessionDetailsService.detailStamp(agents[1]), usage: { input: 999 } });
     eventBus.emit(EVENTS.AGENT_SELECTED, agents[1]);
     assert.equal(dash.detailUsage.has('b'), false);
     pending.get('b')(new Map([['b', { tokens: { input: 100 } }]]));
     await Promise.resolve();
     pending.get('a')(new Map([['a', { tokens: { input: 50 } }]]));
     await Promise.resolve();
-    assert.deepEqual([...dash.detailUsage], [['b', { input: 100 }]]);
+    assert.deepEqual([...dash.detailUsage.keys()], ['b']);
+    assert.equal(dash._currentUsageFooter(agents[1]).sortValues.tokens, 100);
+});
+
+test('a newer token snapshot supersedes accepted detail in the selected row and column sort', async t => {
+    const agent = { id: 'lead', status: 'working', tokens: { input: 10, output: 0 } };
+    const dash = dashboard(t, [agent]);
+    const card = dash._createCard(agent);
+    dash.cards.set(agent.id, card);
+    const refs = card._elements;
+    for (const key of ['usageTokens', 'usageNew', 'usageCost', 'tools', 'toolList']) refs[key] = new Element();
+    dash._columnSort = { key: 'tokens', direction: 'descending' };
+    eventBus.emit(EVENTS.AGENT_SELECTED, agent);
+    document.hidden = false;
+    t.mock.method(sessionDetailsService, 'fetchSessionDetailsBatch', async () =>
+        new Map([[agent.id, { tokenUsage: { input: 20, output: 0 } }]]));
+    await dash._fetchAllDetails();
+    assert.equal(refs.usageNew.textContent, '20');
+    assert.equal(dash._columnSortValue(agent), 20);
+    agent.tokens.input = 30;
+    dash._updateCard(card, agent);
+    assert.equal(refs.usageNew.textContent, '30');
+    assert.equal(dash._columnSortValue(agent), 30);
+    dash._syncSelectionControls(agent.id, null);
+    assert.equal(refs.usageNew.textContent, '30');
+});
+
+test('hidden calls and project outcomes are observed but all three canvases wait for visibility', async t => {
+    const agent = { id: 'lead', status: 'working', projectPath: '/repo' };
+    const dash = dashboard(t, [agent]);
+    dash._tapes.openedAt -= 20_000; // Allow the initial 15 s observation bucket to pass.
+    const card = dash._createCard(agent);
+    dash.cards.set(agent.id, card);
+    const canvas = () => ({ getContext: t.mock.fn(() => null) });
+    const tapeCanvas = canvas(), stripCanvas = canvas(), hoursCanvas = canvas();
+    Object.assign(card._elements, { tapeCanvas, stripCanvas, strip: new Element() });
+    const section = new Element();
+    section._sectionRefs = { hoursCanvas };
+    dash._sectionEls.set(dash._projectKeyFor(agent), section);
+    dash._updateCard(card, agent);
+    eventBus.emit(EVENTS.AGENT_SELECTED, agent);
+    agent.currentTool = 'Read';
+    dash._onAgentUpdated(agent);
+    dash._onOutcomeVerified({ kind: 'commit', agentId: agent.id, at: Date.now() });
+    await Promise.resolve();
+    const paints = () => [tapeCanvas, stripCanvas, hoursCanvas].map(c => c.getContext.mock.callCount());
+    assert.deepEqual(paints(), [0, 0, 0]);
+    t.mock.method(dash, '_fetchAllDetails', async () => {});
+    document.hidden = false;
+    dash._onVisibilityChange();
+    assert.deepEqual(paints(), [1, 1, 1]);
+    assert.equal(card._elements.strip.hidden, false);
+    assert.match(hoursCanvas.title, /1 observed call · 1 verified commit/);
 });
 
 test('hidden dashboard pauses tape paints and arrows leave open sound controls alone', t => {
