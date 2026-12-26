@@ -122,7 +122,7 @@ test('unregistered OMP and OpenCode models have usage without a cost estimate', 
     assert.equal(estimatedCost, null);
     assert.deepEqual(cost, {
       usd: null,
-      availability: 'observed',
+      availability: 'unavailable',
       source: 'estimate',
       rateMatch: ratesForModel(session.model, session.provider).match || null,
       rateRevision: MODEL_REVISION,
@@ -222,4 +222,55 @@ test('redecorating a session reprices estimates but keeps a reported multi-model
   const reported = decorateSessionPresentation({ ...switched, cost });
   assert.equal(reported.cost, cost);
   assert.equal(reported.estimatedCost, cost.usd);
+});
+
+test('session estimates use Codex per-model totals and include reasoning exactly once', () => {
+  const byModel = {
+    'gpt-5.4': { totalInput: 60, cacheRead: 40, totalOutput: 8, reasoningTokens: 2 },
+    'gpt-6.3-astra': { totalInput: 120, cacheRead: 80, totalOutput: 16, reasoningTokens: 6 },
+  };
+  const tokenUsage = {
+    totalInput: 180, cacheRead: 120, totalOutput: 24, reasoningTokens: 8,
+    reasoningInOutput: true, byModel,
+  };
+  const session = { provider: 'codex', model: 'gpt-6.3-astra', tokenUsage, estimatedCost: 0 };
+  const decorated = decorateSessionPresentation(session);
+  const usd = Object.entries(byModel).reduce((sum, [model, usage]) =>
+    sum + estimateServerCost({ ...usage, reasoningInOutput: true }, model, 'codex').usd, 0);
+  assert.deepEqual(decorated.cost, {
+    usd, availability: 'observed', source: 'estimate', rateMatch: null,
+    rateRevision: MODEL_REVISION, unknownModel: false,
+  });
+  assert.equal(decorated.estimatedCost, usd);
+  assert.deepEqual(decorateSessionPresentation({ ...decorated, model: 'gpt-5.4' }).cost, decorated.cost);
+  assert.deepEqual(decorateSessionPresentation({
+    ...decorated, model: 'unknown', tokenUsage: { ...tokenUsage, reasoningTokens: 10 },
+  }).cost, decorated.cost);
+  const partial = decorateSessionPresentation({
+    ...decorated, tokenUsage: { ...tokenUsage, totalInput: 200, availability: 'partial' },
+  });
+  assert.equal(partial.cost.availability, 'partial');
+  assert.equal(partial.estimatedCost, usd + estimateServerCost({ input: 20, output: 0 }, session.model, 'codex').usd);
+  const fallback = decorateSessionPresentation({ ...decorated, tokenUsage: { ...tokenUsage, byModel: {} } });
+  assert.equal(fallback.estimatedCost, estimateServerCost(tokenUsage, session.model, 'codex').usd);
+});
+
+test('unpriced model usage and missing usage cannot become observed zero-dollar estimates', () => {
+  const zero = { input: 0, output: 0 };
+  const session = { provider: 'codex', model: 'gpt-5.4', estimatedCost: 0 };
+  for (const row of [
+    { ...session, model: 'unknown', tokenUsage: zero },
+    { ...session, tokenUsage: { byModel: { 'gpt-5.4': SAMPLE_USAGE, unknown: SAMPLE_USAGE } } },
+    { ...session, tokenUsage: { ...zero, availability: 'unavailable' } },
+    session,
+  ]) {
+    const { cost, estimatedCost } = decorateSessionPresentation(row);
+    assert.equal(estimatedCost, null);
+    assert.equal(cost.usd, null);
+    assert.equal(cost.availability, 'unavailable');
+    assert.equal(cost.rateRevision, MODEL_REVISION);
+  }
+  const observed = decorateSessionPresentation({ ...session, tokenUsage: zero });
+  assert.equal(observed.cost.usd, 0);
+  assert.equal(observed.cost.availability, 'observed');
 });

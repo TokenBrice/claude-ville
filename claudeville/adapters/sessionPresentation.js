@@ -116,6 +116,41 @@ function modelIdentity(model, effort, provider = '') {
   };
 }
 
+function estimateByModel(usage, model, provider) {
+  if (!usage?.byModel || usage.availability === 'unavailable') return null;
+  const parts = Object.entries(usage.byModel);
+  if (!parts.length) return null;
+
+  const remaining = normalizeTokenUsage(usage);
+  const fields = ['input', 'output', 'cacheRead', 'cacheCreate', 'reasoningTokens'];
+  const estimates = parts.map(([name, part]) => {
+    const normalized = normalizeTokenUsage(part);
+    for (const field of fields) remaining[field] -= normalized[field];
+    return estimateCost({
+      ...part,
+      reasoningInOutput: part?.reasoningInOutput ?? usage.reasoningInOutput,
+    }, name, provider);
+  });
+
+  // Older Codex records can contribute to the thread total without naming
+  // a model. Only the unattributed remainder uses the session's rate.
+  if (remaining.reasoningInOutput) remaining.reasoningTokens = 0;
+  if (remaining.availability !== 'unavailable' && fields.some(field => remaining[field] > 0)) {
+    for (const field of fields) remaining[field] = Math.max(0, remaining[field]);
+    estimates.push(estimateCost(remaining, model, provider));
+  }
+
+  const unknownModel = estimates.some(row => row.unknownModel);
+  const unavailable = unknownModel || estimates.some(row => row.usd == null);
+  const partial = usage.availability === 'partial' || estimates.some(row => row.availability === 'partial');
+  return {
+    usd: unavailable ? null : estimates.reduce((sum, row) => sum + row.usd, 0),
+    availability: unavailable ? 'unavailable' : partial ? 'partial' : 'observed',
+    rateMatch: estimates.every(row => row.rateMatch === estimates[0].rateMatch) ? estimates[0].rateMatch : null,
+    unknownModel,
+  };
+}
+
 function sessionCost(session) {
   // Provider and mixed totals may already span multiple models. Preserve
   // their attribution instead of attaching the final model's rate to them.
@@ -125,12 +160,16 @@ function sessionCost(session) {
 
   // A previous decoration is not an explicit price. Recompute after a push
   // supplies missing usage or a provider switches models.
+  const usage = session.tokenUsage ?? session.tokens ?? session.usage;
+  const breakdown = estimateByModel(usage, session.model, session.provider);
+  const estimate = breakdown ?? estimateCost(usage, session.model, session.provider);
   const explicit = session.estimatedCost == null || cost?.source === 'estimate' ? NaN : Number(session.estimatedCost);
-  const estimate = estimateCost(session.tokenUsage ?? session.tokens ?? session.usage, session.model, session.provider);
-  const hasExplicit = Number.isFinite(explicit) && explicit >= 0;
+  const hasExplicit = !breakdown && !estimate.unknownModel && Number.isFinite(explicit)
+    && (explicit > 0 || (explicit === 0 && estimate.usd === 0));
+  const usd = hasExplicit ? explicit : estimate.unknownModel ? null : estimate.usd;
   return {
-    usd: hasExplicit ? explicit : estimate.usd,
-    availability: hasExplicit ? cost?.availability || 'observed' : estimate.availability,
+    usd,
+    availability: usd == null ? 'unavailable' : hasExplicit ? cost?.availability || 'observed' : estimate.availability,
     source: 'estimate',
     rateMatch: estimate.rateMatch,
     rateRevision: MODEL_REVISION,
