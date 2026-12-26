@@ -140,7 +140,7 @@ export default class AgentSimulator {
         this.agentManager = agentManager;
         this.eventBus = eventBus;
         this.recorded = Boolean(recordedDay);
-        this.onRewind = onRewind;
+        this._onRewind = onRewind;
         this._rewindPending = false;
         this.replayClock = timelapse || recordedDay ? new ReplayClock(recordedDay) : null;
         this.pendingGit = [];
@@ -176,7 +176,7 @@ export default class AgentSimulator {
         // Both a backward scrub in App and a negative delta restart the day.
         // Reset the renderer's consumed Harbor history before seeding any steps.
         if (this._rewindPending) {
-            this.onRewind?.();
+            this._onRewind?.();
             this._rewindPending = false;
         }
         this._active = true;
