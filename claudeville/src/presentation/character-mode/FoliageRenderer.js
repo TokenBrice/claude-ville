@@ -4,6 +4,7 @@ import { StaticPropSprite } from './StaticPropDrawables.js';
 import { canvasMapPixelCount, releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
 import { baseWindX, gustStepAt } from './Wind.js';
 import { snowBucketOf } from './GroundState.js';
+import { postcardFrame } from './Postcard.js';
 
 // Trees: one shared image per (sprite, canopy variant, season, lean frame),
 // drawn at 1× on one pixel grid (contract C3) by both backends.
@@ -477,13 +478,9 @@ function turningMask(width, height, indices, label, turned) {
     return mask;
 }
 
-/**
- * Recolours the canopy of one RGBA tree image in place (pure; Node-safe for
- * `art:analyze`). Every pixel it writes is a stop of the plan's ramps.
- * Returns the number of canopy pixels.
- */
-export function recolorCanopy(data, width, height, canopy) {
-    if (!canopy) return 0;
+// Both colouring and shedding need the original sheet's watershed. Compute
+// it before the first recolour and share it across the sheet's variants.
+function canopyPixels(data, width, height, withClumps) {
     const indices = [];
     let lo = Infinity;
     let hi = -Infinity;
@@ -501,11 +498,23 @@ export function recolorCanopy(data, width, height, canopy) {
             if (y > bottom) bottom = y;
         }
     }
+    const groups = withClumps ? canopyClumps(data, width, height, indices) : null;
+    return { indices, lo, hi, top, bottom, groups };
+}
+
+/**
+ * Recolours the canopy of one RGBA tree image in place (pure; Node-safe for
+ * `art:analyze`). Every pixel it writes is a stop of the plan's ramps.
+ * Returns the number of canopy pixels.
+ */
+export function recolorCanopy(data, width, height, canopy, pixels = null) {
+    if (!canopy) return 0;
+    const { indices, lo, hi, top, bottom, groups: clumps } = pixels
+        ?? canopyPixels(data, width, height, canopy.turning || canopy.blossom);
     const span = hi - lo || 1;
     const ramp = canopy.ramp ? canopyRamp(canopy.ramp, canopy.stops) : null;
     const turning = canopy.turning ? canopyRamp(canopy.turning, canopy.turningStops) : null;
     const blossom = canopy.blossom ? canopyRamp(blossomRampKey(canopy)) : null;
-    const clumps = turning || blossom ? canopyClumps(data, width, height, indices) : null;
     const turned = turning ? turningMask(width, height, indices, clumps.label, clumps.clumps.map((c) => turnedClump(c, top, bottom, canopy.line))) : null;
     const flowering = blossom ? clumps.clumps.map((c) => (pixelHash(Math.round(c.x), Math.round(c.y), 8) < BLOSSOM_CLUMPS ? BLOSSOM_FULL : BLOSSOM_OPEN)) : null;
     const ranks = indices.map((i) => (lumOf(data[i], data[i + 1], data[i + 2]) - lo) / span);
@@ -708,14 +717,7 @@ export function shedCanopy(data, leafy, bare, width, height, share, salt, option
         return n;
     }
     const species = options?.species ?? null;
-    const indices = [];
-    for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const i = (y * width + x) * 4;
-            if (isCanopyPixel(leafy, i, y, height)) indices.push(i);
-        }
-    }
-    const { label, clumps } = canopyClumps(leafy, width, height, indices);
+    const { indices, groups: { label, clumps } } = options?.pixels ?? canopyPixels(leafy, width, height, true);
     let gone;
     let marcescent = false;
     if (species == null) {
@@ -1020,7 +1022,9 @@ export class FoliageRenderer {
         this._previous = new Map();
         this._warming = new Map();
         this._ready = new Set();
+        this._warmPixels = new Map();
         this._idle = null;
+        this._warmedOnce = false;
         this.season = 'summer';
         // BI-2 — the woods' weekly stage (SeasonalAmbience PHENOLOGY_STAGES),
         // or null for the season's own plans (bare all winter).
@@ -1034,9 +1038,14 @@ export class FoliageRenderer {
 
     releaseCache() {
         this._cancelWarmup();
+        this._warmedOnce = false;
         releaseCanvasMap(this._previous);
         releaseCanvasMap(this.cache);
         this._canopies.clear();
+    }
+
+    hasPendingWork() {
+        return this._warming.size > 0 || this._idle !== null;
     }
 
     getRetainedPixels() {
@@ -1153,6 +1162,7 @@ export class FoliageRenderer {
         this._idle = null;
         this._warming.clear();
         this._ready.clear();
+        this._warmPixels.clear();
     }
 
     // Keep one pose per tree family until the new canopy is ready. The
@@ -1160,6 +1170,7 @@ export class FoliageRenderer {
     // the motion clock is stopped. Only visible variants enter the queue.
     _transition() {
         this._cancelWarmup();
+        this._warmedOnce = false;
         for (const entry of this.cache.values()) {
             const prior = this._previous.get(entry.family);
             if (prior) releaseCanvasBackingStore(prior);
@@ -1172,19 +1183,21 @@ export class FoliageRenderer {
     _warm(key, tree, frame, turned) {
         if (!this._warming.has(key)) this._warming.set(key, { tree, frame, turned });
         if (this._idle) return;
-        const run = () => {
+        const run = (deadline) => {
             this._idle = null;
             const start = performance.now();
             for (const [id, pose] of this._warming) {
                 this._warming.delete(id);
                 if (this._frame(pose.tree, pose.frame, pose.turned, true)) this._ready.add(id);
-                if (performance.now() - start >= 3) break;
+                if (performance.now() - start >= 3 || deadline?.timeRemaining?.() <= 0) break;
             }
             this.host._invalidateIdleFrame?.();
             if (this._warming.size) this._scheduleWarmup(run);
             else {
+                this._warmedOnce = true;
                 releaseCanvasMap(this._previous);
                 this._ready.clear();
+                this._warmPixels.clear();
             }
         };
         this._scheduleWarmup(run);
@@ -1200,6 +1213,33 @@ export class FoliageRenderer {
         }
     }
 
+    // Keep a cold tree visible at its planted foot until its first idle
+    // slice. Copy just the authored crop, without a pixel readback. Never
+    // resize or release the asset manager's original sheet.
+    _coldFrame(leafy, shown) {
+        const assets = this.host.assets;
+        if (!assets?.get || typeof document === 'undefined') return null;
+        const sprite = TREE_SPRITES[shown];
+        const source = assets.get(sprite.id);
+        if (!source) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = sprite.width + 2 * LEAN_PAD;
+        canvas.height = sprite.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+            releaseCanvasBackingStore(canvas);
+            return null;
+        }
+        ctx.drawImage(source, 0, 0, sprite.width, sprite.height, LEAN_PAD, 0, sprite.width, sprite.height);
+        const entry = { family: leafy, canvas, anchorX: canvas.width / 2, anchorY: sprite.height - 1, textureKey: `tree:${shown}|authored` };
+        this._previous.set(leafy, entry);
+        return entry;
+    }
+
+    _canopyKey(spriteKey, variant, dust, shed) {
+        return `${spriteKey}|${variant}|${this.season}|${this.phenology?.id ?? ''}${dust ? `|snow${dust}` : ''}${shed ? '|shed' : ''}`;
+    }
+
     // Reflection bakes and idle rebuilds need the current canopy immediately.
     _frame(tree, frame, turned, noFallback = false) {
         const leafy = treeSpriteKey(tree);
@@ -1212,26 +1252,37 @@ export class FoliageRenderer {
         const dust = state === TREE_SPRITES[leafy].snow && this._snowBucket < 4 ? this._snowBucket : 0;
         const shown = dust ? leafy : state;
         const part = shown === leafy && shed < 1 ? shed : 0;
-        if (!noFallback && this._previous.size) {
-            const fallback = this._previous.get(leafy);
+        const variant = TREE_SPRITES[shown].canopy === false ? 0 : canopyVariantOf(tree);
+        const key = this._canopyKey(shown, variant, dust, part);
+        const forceSync = noFallback
+            || Boolean(this.host?._forceFreshGpuOutput || this.host?._terrainCaptureSync)
+            || postcardFrame();
+        if (!forceSync && !this._canopies.has(key) && !this._ready.has(key)) {
+            // Until a secondary sheet loads, warm the whole leafy pose
+            // just once. Its own cache hit must not start another idle job.
+            const secondary = part ? TREE_SPRITES[leafy].bare : state !== leafy ? state : null;
+            const waiting = secondary && this.host.assets?.get && !this.host.assets.get(TREE_SPRITES[secondary].id);
+            const warmKey = waiting ? this._canopyKey(leafy, canopyVariantOf(tree), 0, 0) : key;
+            if (waiting && this._canopies.has(warmKey)) return this._frameOf(leafy, tree, frame);
+            const previous = this._previous.get(leafy);
+            // After initial warmup settles, build newly panned variants
+            // synchronously instead of flashing raw summer crops.
+            const fallback = previous || (!this._warmedOnce ? this._coldFrame(leafy, waiting ? leafy : shown) : null);
             if (fallback) {
-                const key = `${leafy}|${canopyVariantOf(tree)}`;
-                if (!this._ready.has(key)) {
-                    this._warm(key, tree, frame, turned);
-                    return fallback;
-                }
+                this._warm(warmKey, tree, frame, turned);
+                return fallback;
             }
         }
-        return this._frameOf(shown, tree, frame, dust, part, turned)
+        return this._frameOf(shown, tree, frame, dust, part, turned, key)
             || (shown !== leafy || dust || part ? this._frameOf(leafy, tree, frame) : null);
     }
 
-    _frameOf(spriteKey, tree, frame, dust = 0, shed = 0, turned = false) {
+    _frameOf(spriteKey, tree, frame, dust = 0, shed = 0, turned = false, preparedKey = null) {
         const sprite = TREE_SPRITES[spriteKey];
         const variant = sprite.canopy === false ? 0 : canopyVariantOf(tree);
         // The BI-2 stage keys the image (and its GPU texture), so a new stage
         // uploads new frames.
-        const canopyKey = `${spriteKey}|${variant}|${this.season}|${this.phenology?.id ?? ''}${dust ? `|snow${dust}` : ''}${shed ? '|shed' : ''}`;
+        const canopyKey = preparedKey ?? this._canopyKey(spriteKey, variant, dust, shed);
         const key = `${canopyKey}${turned ? '|lit' : ''}|${frame}`;
         const existing = this.cache.get(key);
         if (existing) return existing;
@@ -1291,14 +1342,22 @@ export class FoliageRenderer {
         const species = spriteKey.slice(0, spriteKey.indexOf('.'));
         const plan = sprite.canopy === false ? null : this._planOf(spriteKey, species, variant);
         const leafy = bare ? image.data.slice() : null;
-        recolorCanopy(image.data, sprite.width, sprite.height, plan);
+        let pixels = null;
+        if (bare || plan?.turning || plan?.blossom) {
+            pixels = this._warmPixels.get(spriteKey);
+            if (!pixels) {
+                pixels = canopyPixels(image.data, sprite.width, sprite.height, true);
+                if (this._warming.size) this._warmPixels.set(spriteKey, pixels);
+            }
+        }
+        recolorCanopy(image.data, sprite.width, sprite.height, plan, pixels);
         if (laden) dustSnowCanopy(image.data, laden.data, sprite.width, sprite.height, dust);
         // W2.4 — the shed is species-aware (outer clumps fall first, an oak
         // holds marcescent bronze late in the year, the rest leave no outer
         // remnant); spring runs it back as leaf-out, green.
         if (bare) {
             shedCanopy(image.data, leafy, bare.data, sprite.width, sprite.height, shed, SHED_SALT + variant * 7,
-                { species, leafOut: this.season === 'spring' });
+                { species, leafOut: this.season === 'spring', pixels });
         }
         const crown = sprite.canopy === false ? image : lightCrown(image.data, sprite.width, sprite.height, species);
         this._canopies.set(canopyKey, crown);

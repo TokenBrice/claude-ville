@@ -59,19 +59,34 @@ fn rainU01(h: u32) -> f32 {
   let h = rainHash((u32(cx + 32768) * 0x8da6b343u) ^ (u32(cy + 32768) * 0xd8163841u) ^ u32(rain.view.w));
   let flags = u32(rain.splash.w + 0.5);
   let still = (flags & ${RAIN_UNIFORM_FLAGS.static}u) != 0u;
+  // Most cells draw nothing. Gate them on their hashes alone, above the ground
+  // point: the terrace variant (GpuWgpuPipelines.js) loads rainMask right after it.
+  let streak = rainU01(h) < rain.fall.x;
+  var drawn = false;
+  if (quad == 0 && streak) {
+    drawn = true;
+  } else if (quad == 1 && (flags & ${RAIN_UNIFORM_FLAGS.mask}u) != 0u
+    && rainU01(rainHash(h + 5u)) < rain.splash.x) {
+    drawn = true;
+  }
+  var out: RainOut;
+  if (!drawn) {
+    out.shape = vec4i(-1, 0, 0, 0);
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
   let pick = rainU01(rainHash(h ^ 0x68e31da4u));
   let layer = select(select(select(2, 1, pick < ${f5(RT.cut1)}), 0, pick < ${f5(RT.cut0)}), 1, still);
   let ground = vec2f(f32(cx), f32(cy)) * ${RAIN_GROUND_CELL}.0
     + floor(vec2f(rainU01(rainHash(h + 1u)), rainU01(rainHash(h + 2u))) * ${RAIN_GROUND_CELL}.0);
   let phase = select(select(rain.phase.z, rain.phase.y, layer == 1), rain.phase.x, layer == 0);
   let fall = fract(phase + rainU01(rainHash(h + 3u)));
-  let streak = rainU01(h) < rain.fall.x;
   var origin = vec2f(0.0);
   var size = vec2f(0.0);
   var color = vec4f(0.0);
   var shape = vec4i(-1, 0, 0, 0);
   var leanOut = 0.0;
-  if (quad == 0 && streak) {
+  if (quad == 0) {
     let windMul = ${choice(RT.windMul)};
     let lean = clamp(rain.fall.w * 0.8 * windMul, -1.5, 1.5);
     let minCells = ${choice(RT.minCells)};
@@ -87,8 +102,7 @@ fn rainU01(h: u32) -> f32 {
     color = vec4f(${choice(RT.rgb.map(rgb => `vec3f(${rgb})`))}, ${choice(RT.alpha)} * rain.phase.w);
     shape = vec4i(0, i32(left), ${choice(RT.dashed)}, 0);
     leanOut = lean;
-  } else if (quad == 1 && (flags & ${RAIN_UNIFORM_FLAGS.mask}u) != 0u
-    && rainU01(rainHash(h + 5u)) < rain.splash.x) {
+  } else {
     let speedMul = ${choice(RT.speedMul)};
     let frame = select(i32(floor(fall / max(rain.splash.y * speedMul, 0.000001))), 2, still);
     let iso = vec2f(ground.x / ${TILE_WIDTH / 2}.0 + ground.y / ${TILE_HEIGHT / 2}.0, ground.y / ${TILE_HEIGHT / 2}.0 - ground.x / ${TILE_WIDTH / 2}.0) * 0.5;
@@ -102,7 +116,6 @@ fn rainU01(h: u32) -> f32 {
       }
     }
   }
-  var out: RainOut;
   out.local = corner * size;
   out.color = color;
   out.shape = shape;

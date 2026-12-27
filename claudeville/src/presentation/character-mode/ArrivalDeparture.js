@@ -61,7 +61,10 @@ const COMPACTION_CHIT_PAD = 3;
 const COMPACTION_RITE_DURATION_MS = 1600;
 const COMPACTION_REDUCED_DURATION_MS = 1200;
 const MAX_COMPACTION_RITES = 4;
-const MAX_SEEN_COMPACTIONS = 512;
+// Seen compactions are one watermark per agent. A watermark older than the
+// rite window blocks nothing the window does not, so departed agents are
+// pruned on that age alone and a session that returns never replays a rite.
+const COMPACTION_PRUNE_INTERVAL_MS = 60_000;
 // 2.5 — snapshot pixels of a child's idle row travel with its dispatch and its
 // return. Bounded so the cache can never grow with the session: 24 crops of at
 // most 14 px stay far under the 64 KiB the proposal budgeted.
@@ -390,6 +393,16 @@ function drawCometFlight(ctx, arc, t, { zoom = 1, ramp = MAGIC_RAMP, miniature =
     ctx.restore();
 }
 
+// Drop entries past their own duration, in place and in order.
+function dropExpired(items, now) {
+    if (!items.length) return;
+    let kept = 0;
+    for (const item of items) {
+        if (now - item.startedAt <= item.duration) items[kept++] = item;
+    }
+    items.length = kept;
+}
+
 function hashId(value) {
     const text = String(value || '');
     let h = 2166136261;
@@ -413,9 +426,10 @@ export class ArrivalDepartureController {
         this.completionCues = [];
         this.orphanReturns = [];
         this.compactions = new Map();
-        this._seenCompactions = new Set();
-        this._compactionBaselinePrimed = new Set();
+        // Agent id → newest compaction `at` already seen (0: primed, none yet).
+        this._newestCompactionAt = new Map();
         this._compactionsPrimed = false;
+        this._compactionsPrunedAt = null;
         // 2.5 — snapshot crops keyed by child id, captured while the child is
         // alive and reused by its merge or completion return.
         this.miniatures = new Map();
@@ -671,20 +685,34 @@ export class ArrivalDepartureController {
     primeCompactions(agents = []) {
         this._compactionsPrimed = true;
         for (const agent of agents || []) {
-            if (!agent?.id) continue;
-            this._compactionBaselinePrimed.add(agent.id);
-            if (!Array.isArray(agent.compactions)) continue;
-            for (const item of agent.compactions) {
-                const at = Number(item?.at);
-                if (Number.isFinite(at) && at > 0) this._rememberCompactionKey(`${agent.id}:${at}`);
-            }
+            if (agent?.id) this._rememberCompactions(agent);
         }
     }
 
-    _rememberCompactionKey(key) {
-        this._seenCompactions.add(key);
-        while (this._seenCompactions.size > MAX_SEEN_COMPACTIONS) {
-            this._seenCompactions.delete(this._seenCompactions.values().next().value);
+    // Raise the agent's watermark to its newest compaction; returns the
+    // previous watermark (0 when the agent was unknown).
+    _rememberCompactions(agent) {
+        const seen = this._newestCompactionAt.get(agent.id);
+        let newest = seen ?? 0;
+        if (Array.isArray(agent.compactions)) {
+            for (const item of agent.compactions) {
+                const at = Number(item?.at);
+                if (Number.isFinite(at) && at > newest) newest = at;
+            }
+        }
+        if (newest !== seen) this._newestCompactionAt.set(agent.id, newest);
+        return seen ?? 0;
+    }
+
+    // Forget agents whose newest compaction has left the rite window. A live
+    // one is simply remembered again, without a rite, on its next observation.
+    _pruneCompactions(wallNow) {
+        if (!this._compactionsPrimed || !Number.isFinite(wallNow)) return;
+        if (this._compactionsPrunedAt !== null
+            && Math.abs(wallNow - this._compactionsPrunedAt) < COMPACTION_PRUNE_INTERVAL_MS) return;
+        this._compactionsPrunedAt = wallNow;
+        for (const [id, at] of this._newestCompactionAt) {
+            if (wallNow - at > COMPACTION_RITE_WINDOW_MS) this._newestCompactionAt.delete(id);
         }
     }
 
@@ -708,23 +736,16 @@ export class ArrivalDepartureController {
     } = {}) {
         if (!agent?.id || !Array.isArray(agent.compactions) || !agent.compactions.length) return [];
         const baselineOnly = initialLoad === true
-            || (!this._compactionsPrimed && !this._compactionBaselinePrimed.has(agent.id));
-        if (baselineOnly) {
-            this._compactionBaselinePrimed.add(agent.id);
-            for (const item of agent.compactions) {
-                const at = Number(item?.at);
-                if (Number.isFinite(at) && at > 0) this._rememberCompactionKey(`${agent.id}:${at}`);
-            }
-            return [];
-        }
-        this._compactionBaselinePrimed.add(agent.id);
+            || (!this._compactionsPrimed && !this._newestCompactionAt.has(agent.id));
+        this._pruneCompactions(Number(wallNow));
+        // Records arrive oldest first, so the watermark walks up the list.
+        let seenAt = this._rememberCompactions(agent);
+        if (baselineOnly) return [];
         const started = [];
         for (const item of agent.compactions) {
             const at = Number(item?.at);
-            if (!Number.isFinite(at) || at <= 0) continue;
-            const key = `${agent.id}:${at}`;
-            if (this._seenCompactions.has(key)) continue;
-            this._rememberCompactionKey(key);
+            if (!Number.isFinite(at) || at <= seenAt) continue;
+            seenAt = at;
             const ageMs = Number(wallNow) - at;
             if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > COMPACTION_RITE_WINDOW_MS) continue;
             if (Number(wallNow) >= this._pageStartWallMs && at < this._pageStartWallMs) continue;
@@ -845,9 +866,9 @@ export class ArrivalDepartureController {
             this.miniatures.delete(id);
             this.merges.delete(id);
         }
-        this.sigils = this.sigils.filter(sigil => now - sigil.startedAt <= sigil.duration);
-        this.completionCues = this.completionCues.filter(cue => now - cue.startedAt <= cue.duration);
-        this.orphanReturns = this.orphanReturns.filter(entry => now - entry.startedAt <= entry.duration);
+        dropExpired(this.sigils, now);
+        dropExpired(this.completionCues, now);
+        dropExpired(this.orphanReturns, now);
         for (const [id, rite] of this.compactions.entries()) {
             if (now - rite.startedAt >= rite.duration) this.compactions.delete(id);
         }

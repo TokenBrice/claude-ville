@@ -1,3 +1,5 @@
+import { Agent } from '../../domain/entities/Agent.js';
+
 function agentSpritesList(agentSprites) {
     if (agentSprites instanceof Map) return agentSprites.values();
     return Array.isArray(agentSprites) ? agentSprites : [];
@@ -16,8 +18,16 @@ function latestActivity(agent) {
     return Number(agent?.lastSessionActivity) || 0;
 }
 
-// Compare scalar fields even on a reused array. Providers may edit a
-// phase or complete a todo in place without changing the list identity.
+// Agent.update normalizes every incoming plan into a new array. Other
+// providers can supply a revision, or edit unversioned rows in place.
+function unchangedPlan(state, agent, revision) {
+    const todos = agent.todos;
+    if (state.todos === todos && state.revision === revision
+        && state.rows.length === (Array.isArray(todos) ? todos.length : 0)
+        && (revision != null || agent instanceof Agent)) return true;
+    return matchesTodos(state.rows, todos);
+}
+
 function matchesTodos(rows, todos) {
     if (rows.length !== (Array.isArray(todos) ? todos.length : 0)) return false;
     for (let i = 0; i < rows.length; i++) {
@@ -92,7 +102,7 @@ function resolveTaskboardAgent({
  * passed them) and then by agent id, so a tab keeps its place while sessions
  * come and go instead of churning with activity.
  */
-function taskboardPlanSummaries({ candidates, agentSprites } = {}) {
+function taskboardPlanSummaries({ candidates, agentSprites, states } = {}) {
     const preferred = [];
     const seen = new Set();
     for (const candidate of Array.isArray(candidates) ? candidates : []) {
@@ -106,10 +116,7 @@ function taskboardPlanSummaries({ candidates, agentSprites } = {}) {
     for (const sprite of agentSpritesList(agentSprites)) {
         const agent = sprite?.agent || null;
         if (!hasTodos(agent) || byId.has(agent.id)) continue;
-        let done = 0;
-        for (const todo of agent.todos) {
-            if (todo?.status === 'completed') done += 1;
-        }
+        const { done } = planProgress(agent, states);
         byId.set(agent.id, {
             agentId: agent.id,
             name: String(agent.displayName || agent.name || agent.id),
@@ -137,6 +144,20 @@ function projectLabel(agent) {
     return segments.at(-1) || String(agent?.teamName || agent?.provider || '').trim();
 }
 
+// Tabs and the fleet share the same counts. An activity or label change
+// can reorder the fleet without regrouping any unchanged owner's tasks.
+function planProgress(agent, states) {
+    const state = states?.get(agent.id);
+    if (state?.progress) return state.progress;
+    const groups = groupTodosByPhase(agent.todos);
+    const named = groups.filter((group) => group.phase !== null);
+    const active = named.find((group) => group.done < group.total) || named.at(-1);
+    const done = groups.reduce((count, group) => count + group.done, 0);
+    const progress = { done, phase: active?.phase || '' };
+    if (state) state.progress = progress;
+    return progress;
+}
+
 /**
  * W7.10a — the fleet rollup the slate shows when nothing selected or pinned
  * owns a plan: one row per live plan (`project · phase · done/total`), most
@@ -147,21 +168,22 @@ function projectLabel(agent) {
  * session's plan, not a project backlog.
  */
 export function taskboardFleetRollup({ agentSprites, todosUpdatedAt } = {}) {
+    return fleetRollup(agentSprites, todosUpdatedAt);
+}
+
+function fleetRollup(agentSprites, todosUpdatedAt, states) {
     const plans = [];
     const seen = new Set();
     for (const sprite of agentSpritesList(agentSprites)) {
         const agent = sprite?.agent || null;
         if (!hasTodos(agent) || seen.has(agent.id)) continue;
         seen.add(agent.id);
-        const groups = groupTodosByPhase(agent.todos);
-        const named = groups.filter((group) => group.phase !== null);
-        const active = named.find((group) => group.done < group.total) || named.at(-1) || null;
-        const done = groups.reduce((count, group) => count + group.done, 0);
+        const { done, phase } = planProgress(agent, states);
         plans.push({
             agentId: agent.id,
             name: String(agent.displayName || agent.name || agent.id),
             project: projectLabel(agent),
-            phase: active?.phase || '',
+            phase,
             done,
             total: agent.todos.length,
             updatedAt: Number(todosUpdatedAt?.get?.(agent.id)) || 0,
@@ -192,6 +214,7 @@ export class TaskboardBoardModel {
         this.todosUpdatedAt = new Map();
         this._generation = 0;
         this._fleet = null;
+        this._summaries = null;
     }
 
     updateAgentSprites(agentSprites, now = this._now()) {
@@ -202,13 +225,17 @@ export class TaskboardBoardModel {
             const id = typeof agent?.id === 'string' ? agent.id : '';
             if (!id) continue;
             let state = this._todoStateByAgent.get(id);
-            if (!state || !matchesTodos(state.rows, agent.todos)) {
+            const revision = agent.todosRevision ?? agent.todosVersion;
+            if (!state || !unchangedPlan(state, agent, revision)) {
                 const rows = todoRows(agent.todos);
                 state = { id, rows, signature: JSON.stringify(rows) };
                 this._todoStateByAgent.set(id, state);
                 this.todosUpdatedAt.set(id, Number(now) || 0);
                 this._fleet = null;
+                this._summaries = null;
             }
+            state.todos = agent.todos;
+            state.revision = revision;
             state.generation = generation;
             if (!state.rows.length) continue;
             const name = agent.displayName || agent.name || id;
@@ -217,8 +244,13 @@ export class TaskboardBoardModel {
             const active = hasTodos(agent);
             const activity = latestActivity(agent);
             if (state.name !== name || state.project !== project || state.fallback !== fallback
-                || state.active !== active || state.activity !== activity) {
-                Object.assign(state, { name, project, fallback, active, activity });
+                || state.active !== active) {
+                Object.assign(state, { name, project, fallback, active });
+                this._summaries = null;
+                this._fleet = null;
+            }
+            if (state.activity !== activity) {
+                state.activity = activity;
                 this._fleet = null;
             }
         }
@@ -227,6 +259,7 @@ export class TaskboardBoardModel {
             this._todoStateByAgent.delete(state.id);
             this.todosUpdatedAt.delete(state.id);
             this._fleet = null;
+            this._summaries = null;
         }
     }
 
@@ -244,21 +277,30 @@ export class TaskboardBoardModel {
      * rollup; a lone live plan is the whole fleet, shown in full.
      */
     board({ candidates, agentSprites } = {}) {
+        const ids = Array.isArray(candidates) ? candidates : [];
+        const indexed = agentSprites === this._roster;
+        if (indexed && this._fleet?.length >= 2 && !ids.some(id => this._todoStateByAgent.get(id)?.active)) {
+            return { agent: null, fleet: this._fleet };
+        }
         const agent = this.resolve({ candidates, agentSprites });
         if (!agent) return null;
-        const ids = Array.isArray(candidates) ? candidates : [];
         if (ids.includes(agent.id)) return { agent, fleet: null };
-        const indexed = agentSprites === this._roster;
         let fleet = indexed && this._fleet;
         if (!fleet) {
-            fleet = taskboardFleetRollup({ agentSprites, todosUpdatedAt: this.todosUpdatedAt });
+            fleet = fleetRollup(agentSprites, this.todosUpdatedAt, indexed ? this._todoStateByAgent : null);
             if (indexed) this._fleet = fleet;
         }
         return fleet.length >= 2 ? { agent: null, fleet } : { agent, fleet: null };
     }
 
     summaries({ candidates, agentSprites } = {}) {
-        return taskboardPlanSummaries({ candidates, agentSprites });
+        if (agentSprites !== this._roster) return taskboardPlanSummaries({ candidates, agentSprites });
+        const ids = Array.isArray(candidates) ? candidates : [];
+        const cached = this._summaries;
+        if (cached && cached.ids.length === ids.length && ids.every((id, i) => id === cached.ids[i])) return cached.rows;
+        const rows = taskboardPlanSummaries({ candidates, agentSprites, states: this._todoStateByAgent });
+        this._summaries = { ids: ids.slice(), rows };
+        return rows;
     }
 
     signatureFor(agentId) {

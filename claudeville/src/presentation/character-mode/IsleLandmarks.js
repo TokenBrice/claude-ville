@@ -37,6 +37,7 @@
 
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { baseWindX, windAt } from './Wind.js';
 import { DISTRICT_PROPS, QUOTA_TERRACE_CENTER, QUOTA_TERRACE_PROVIDERS } from '../../config/scenery.js';
 import { tileToWorld } from './Projection.js';
@@ -181,7 +182,7 @@ class WindmillSprite extends StaticPropSprite {
         if (snowKey !== this._snowKey || glow !== this._glowKey) {
             this._snowKey = snowKey;
             this._glowKey = glow;
-            this._frames = new Array(SAIL_FRAMES).fill(null);
+            this._releaseFrames();
             this._gpuCacheRevision++;
         }
         const f = this.sailFrame();
@@ -225,8 +226,8 @@ class WindmillSprite extends StaticPropSprite {
         const sails = this.host.assets?.get?.('prop.windmillSails');
         if (!Number.isInteger(frame) || !sails || !page || typeof document === 'undefined') return null;
         if (this._sailSurfaceSource !== page) {
+            this._releaseSurfacePages();
             this._sailSurfaceSource = page;
-            this._sailSurfacePages = new Array(SAIL_FRAMES).fill(null);
         }
         if (this._sailSurfacePages[frame]) return this._sailSurfacePages[frame];
         const w = page.naturalWidth || page.width || 0;
@@ -236,18 +237,27 @@ class WindmillSprite extends StaticPropSprite {
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return null;
+        if (!ctx) {
+            releaseCanvasBackingStore(canvas);
+            return null;
+        }
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(page, 0, 0);
         // The sail frame alone, at its sprite-local placement (`_paint`).
         const mask = document.createElement('canvas');
         mask.width = SAIL_FRAME_PX;
         mask.height = SAIL_FRAME_PX;
-        const mctx = mask.getContext('2d', { willReadFrequently: true });
-        if (!mctx) return null;
-        mctx.imageSmoothingEnabled = false;
-        mctx.drawImage(sails, frame * SAIL_FRAME_PX, 0, SAIL_FRAME_PX, SAIL_FRAME_PX, 0, 0, SAIL_FRAME_PX, SAIL_FRAME_PX);
-        const sail = mctx.getImageData(0, 0, SAIL_FRAME_PX, SAIL_FRAME_PX).data;
+        let sail;
+        try {
+            const mctx = mask.getContext('2d', { willReadFrequently: true });
+            if (!mctx) return null;
+            mctx.imageSmoothingEnabled = false;
+            mctx.drawImage(sails, frame * SAIL_FRAME_PX, 0, SAIL_FRAME_PX, SAIL_FRAME_PX, 0, 0, SAIL_FRAME_PX, SAIL_FRAME_PX);
+            sail = mctx.getImageData(0, 0, SAIL_FRAME_PX, SAIL_FRAME_PX).data;
+        } finally {
+            releaseCanvasBackingStore(mask);
+            if (!sail) releaseCanvasBackingStore(canvas);
+        }
         const image = ctx.getImageData(0, 0, w, h);
         const data = image.data;
         const ox = WINDMILL_SAIL_HUB[0] - SAIL_FRAME_PX / 2 + dx;
@@ -266,8 +276,6 @@ class WindmillSprite extends StaticPropSprite {
             }
         }
         ctx.putImageData(image, 0, 0);
-        mask.width = 0;
-        mask.height = 0;
         const out = { page: canvas, key: `prop.windmill#sails${frame}` };
         this._sailSurfacePages[frame] = out;
         return out;
@@ -287,9 +295,25 @@ class WindmillSprite extends StaticPropSprite {
         ctx.restore();
     }
 
+    _releaseFrames() {
+        for (const frame of this._frames) {
+            releaseCanvasBackingStore(frame?.canvas);
+            releaseCanvasBackingStore(frame?.emissive);
+        }
+        this._frames.fill(null);
+        this._alphaMask = null;
+    }
+
+    _releaseSurfacePages() {
+        for (const entry of this._sailSurfacePages) releaseCanvasBackingStore(entry?.page);
+        this._sailSurfacePages.fill(null);
+        this._sailSurfaceSource = null;
+    }
+
     releaseCache() {
         super.releaseCache();
-        this._frames = new Array(SAIL_FRAMES).fill(null);
+        this._releaseFrames();
+        this._releaseSurfacePages();
     }
 }
 
@@ -817,10 +841,15 @@ export class IsleLandmarks {
         const canvas = document.createElement('canvas');
         canvas.width = image.width;
         canvas.height = image.height;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return null;
-        ctx.drawImage(image, 0, 0);
-        const data = ctx.getImageData(0, 0, image.width, image.height).data;
+        let data;
+        try {
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (!ctx) return null;
+            ctx.drawImage(image, 0, 0);
+            data = ctx.getImageData(0, 0, image.width, image.height).data;
+        } finally {
+            releaseCanvasBackingStore(canvas);
+        }
         terrace.opaque = new Uint8Array(image.width * image.height);
         for (let i = 0; i < terrace.opaque.length; i++) terrace.opaque[i] = data[i * 4 + 3] > 0 ? 1 : 0;
         return terrace.opaque;

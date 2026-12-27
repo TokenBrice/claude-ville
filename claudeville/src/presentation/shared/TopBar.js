@@ -469,7 +469,7 @@ export class TopBar {
             ownsGesture: (target) => Boolean(target && (
                 this.els.soundGroup?.contains?.(target) || this._soundEls?.panel?.contains?.(target)
             )),
-            reducedMotion: () => globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true,
+            reducedMotion: () => this._reducedMotionQuery?.matches === true,
         };
         this._audioIdleHandle = null;
         this._audioIdleTimer = null;
@@ -1040,10 +1040,10 @@ export class TopBar {
         this._soundView = storedSoundView();
         this._soundChipKey = null;
         this._soundTogglePending = false;
-        // 7.4: a hand approaching the note or a preset warms the context and
-        // worklets (suspended, silent) once the controller exists, so the
-        // first press sounds within 150 ms. Never at boot: armed keeps no
-        // AudioContext.
+        // 7.4: a press on the note (or the presets opening) warms the context
+        // and worklets, suspended and silent, ahead of the click that starts
+        // sound. Never at boot and never on hover: a pointer passing over the
+        // bar must not build an AudioContext and its buffers.
         this._onSoundPrewarm = () => this.audio?.prewarm?.();
         this._buildSoundPanel();
         this._onSoundToggleClick = (event) => {
@@ -1051,8 +1051,7 @@ export class TopBar {
             this._onSoundChip();
         };
         this.els.soundToggle?.addEventListener('click', this._onSoundToggleClick);
-        this.els.soundGroup?.addEventListener('pointerenter', this._onSoundPrewarm);
-        this.els.soundGroup?.addEventListener('focusin', this._onSoundPrewarm);
+        this.els.soundGroup?.addEventListener('pointerdown', this._onSoundPrewarm);
         this._onSoundState = (view) => this._applySoundView(view);
         eventBus.on(EVENTS.AUDIO_SOUND_STATE, this._onSoundState);
         // 7.5: the invite's accept runs inside its click, so the activation holds.
@@ -1282,8 +1281,6 @@ export class TopBar {
         listeners.listen(panel, 'click', this._onSoundPanelClick);
         listeners.listen(panel, 'input', this._onSoundPanelInput);
         listeners.listen(panel, 'focusout', this._onSoundFocusOut);
-        listeners.listen(panel, 'pointerenter', this._onSoundPrewarm);
-        listeners.listen(panel, 'focusin', this._onSoundPrewarm);
         listeners.listen(document, 'pointerdown', this._onSoundOutside);
         listeners.listen(window, 'resize', this._onSoundResize);
     }
@@ -1317,6 +1314,7 @@ export class TopBar {
 
     _showSoundPanel() {
         if (this._destroyed || !this._soundEls || !this.els.soundMenu) return;
+        this._onSoundPrewarm?.();
         this._closeSettings?.();
         this._closeAllPopovers({ except: 'sound' });
         const { panel } = this._soundEls;
@@ -1713,8 +1711,8 @@ export class TopBar {
             text: 'SPEND MAP',
             className: 'topbar__spend-heading',
         });
-        const hasUnknownModel = [...(this.world?.agents?.values?.() || [])]
-            .some((agent) => agent.cost?.unknownModel === true);
+        const defaultRated = this._defaultRatedKeys();
+        const hasUnknownModel = defaultRated.projects.size > 0;
         const note = el('div', {
             className: 'topbar__spend-note',
             dataset: { tip: `Estimated API pricing where available · revision ${TokenUsage.rateRevision}` },
@@ -1726,14 +1724,27 @@ export class TopBar {
         const columns = el('div', {
             className: 'topbar__spend-columns',
         }, [
-            this._spendSection('PROJECTS', rollups.projects, true),
-            this._spendSection('PROVIDERS', rollups.providers, false),
+            this._spendSection('PROJECTS', rollups.projects, true, defaultRated),
+            this._spendSection('PROVIDERS', rollups.providers, false, defaultRated),
             this._spendJobsSection(rollups.jobs || []),
         ]);
         replaceChildren(panel, [heading, note, columns]);
     }
 
-    _spendSection(title, rows, projects) {
+    // The project and provider rows with a live agent priced at the default
+    // rate, gathered in one pass over the roster.
+    _defaultRatedKeys() {
+        const projects = new Set();
+        const providers = new Set();
+        for (const agent of this.world?.agents?.values?.() || []) {
+            if (agent.cost?.unknownModel !== true) continue;
+            projects.add(String(agent.repoRoot || agent.projectPath || '').trim() || 'unattributed');
+            providers.add(String(agent.provider || '').trim().toLowerCase() || 'unknown');
+        }
+        return { projects, providers };
+    }
+
+    _spendSection(title, rows, projects, defaultRated = this._defaultRatedKeys()) {
         const section = el('section', {
             className: `topbar__spend-section topbar__spend-section--${projects ? 'projects' : 'providers'}`,
         });
@@ -1758,12 +1769,7 @@ export class TopBar {
                 : this._providerLabel(row.key);
             const burning = row.burnRate && row.burnRate.tokensPerHour > 0;
             const activeNoSpend = row.activeSessions > 0 && row.tokens === 0 && row.cost === 0 && !unpriced(row);
-            const unknownRate = [...(this.world?.agents?.values?.() || [])].some((agent) => {
-                const key = projects
-                    ? String(agent.repoRoot || agent.projectPath || '').trim() || 'unattributed'
-                    : String(agent.provider || '').trim().toLowerCase() || 'unknown';
-                return key === row.key && agent.cost?.unknownModel === true;
-            });
+            const unknownRate = defaultRated[projects ? 'projects' : 'providers'].has(row.key);
             const primary = burning
                 ? `${formatNumber(Math.round(row.burnRate.tokensPerHour))}/h · ${spendLabel(row.burnRate, row)}`
                 : activeNoSpend ? 'WATCHING · no spend observed' : 'QUIET';
@@ -2427,8 +2433,7 @@ export class TopBar {
             () => this._soundEls?.panel.remove(),
             () => { this._soundEls = null; },
             () => this.els.soundToggle?.removeEventListener('click', this._onSoundToggleClick),
-            () => this.els.soundGroup?.removeEventListener('pointerenter', this._onSoundPrewarm),
-            () => this.els.soundGroup?.removeEventListener('focusin', this._onSoundPrewarm),
+            () => this.els.soundGroup?.removeEventListener('pointerdown', this._onSoundPrewarm),
             () => document.removeEventListener('keydown', this._onSoundKey),
             () => eventBus.off(EVENTS.AUDIO_SOUND_STATE, this._onSoundState),
             () => eventBus.off(EVENTS.SOUND_INVITE_ACCEPTED, this._onSoundInviteAccepted),

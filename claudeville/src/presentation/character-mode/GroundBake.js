@@ -904,9 +904,14 @@ function getWorldAshRootField(r, tree) {
         canvas.width = w;
         canvas.height = ASH_ROOT_ROWS;
         const ctx = canvas.getContext?.('2d', { willReadFrequently: true });
-        if (!ctx?.drawImage || !ctx?.getImageData) return null;
-        ctx.drawImage(source, 0, yStart, w, ASH_ROOT_ROWS, 0, 0, w, ASH_ROOT_ROWS);
-        const rgba = ctx.getImageData(0, 0, w, ASH_ROOT_ROWS).data;
+        let rgba;
+        try {
+            if (!ctx?.drawImage || !ctx?.getImageData) return null;
+            ctx.drawImage(source, 0, yStart, w, ASH_ROOT_ROWS, 0, 0, w, ASH_ROOT_ROWS);
+            rgba = ctx.getImageData(0, 0, w, ASH_ROOT_ROWS).data;
+        } finally {
+            releaseCanvasBackingStore(canvas);
+        }
         if (!rgba) return null;
         let opaqueCount = 0;
         const opaque = new Uint8Array(w * ASH_ROOT_ROWS);
@@ -3813,6 +3818,11 @@ export function groundWeatherWanted(renderer, frost = frostQuarterOf(renderer?._
 export function installGroundBake(renderer) {
     let cached = null;
     let winter = null;
+    let generation = 0;
+    const releaseWinter = () => {
+        releaseCanvasBackingStore(winter?.canvas);
+        winter = null;
+    };
     let sheetsReady = false;
     const sheetsKey = () => {
         const revision = renderer.surfaceRegistry?.revision || 'flat';
@@ -3867,6 +3877,14 @@ export function installGroundBake(renderer) {
     return renderer.registerTerrainBakePass({
         id: 'ground-splat',
         stage: 'ground',
+        // The composited terrain owns the pixels. Leave the published class,
+        // weather, dew and puddle fields in place for the live scene.
+        release() {
+            generation++;
+            releaseWinter();
+            releaseCanvasBackingStore(cached?.canvas);
+            cached = null;
+        },
         // GW: 'w' while the ground weather field is wanted ('' at looks 0).
         revision: () => `${sheetsKey()}${winterKeyOf(renderer)}${groundWeatherWanted(renderer) ? 'w' : ''}`,
         // EY-5 — the revision without the winter stage: a change of snow
@@ -3881,6 +3899,7 @@ export function installGroundBake(renderer) {
         // the stage brings it, then the winter canvas. `draw` then only
         // blits it.
         prepare() {
+            const preparedGeneration = generation;
             const withWeather = groundWeatherWanted(renderer);
             const key = baseKeyOf(withWeather);
             const steps = [];
@@ -3894,7 +3913,7 @@ export function installGroundBake(renderer) {
                 const frost = frostQuarterOf(ground);
                 steps.push(stepper(winterGroundBands(renderer, cached, snowBucketOf(ground?.snowCover), frost,
                     frost ? frostPatchStrength() : 0, frostRisingOf(ground)), (canvas, ms) => {
-                    if (winter) releaseCanvasBackingStore(winter.canvas);
+                    releaseWinter();
                     winter = { key: `${key}|${winterKey}`, canvas };
                     renderer.groundWinterBakeMs = Math.round(ms);
                 }));
@@ -3902,6 +3921,7 @@ export function installGroundBake(renderer) {
             });
             if (cached?.key === key && winter?.key === `${key}|${winterKeyOf(renderer)}`) return null;
             return () => {
+                if (preparedGeneration !== generation) return true;
                 if (steps[0]()) steps.shift();
                 return steps.length === 0;
             };
@@ -3913,13 +3933,12 @@ export function installGroundBake(renderer) {
             publish();
             const winterKey = winterKeyOf(renderer);
             if (!winterKey) {
-                if (winter) releaseCanvasBackingStore(winter.canvas);
-                winter = null;
+                releaseWinter();
                 ctx.drawImage(cached.canvas, cached.x0, cached.y0);
                 return;
             }
             if (!winter || winter.key !== `${key}|${winterKey}`) {
-                if (winter) releaseCanvasBackingStore(winter.canvas);
+                releaseWinter();
                 const ground = renderer._groundState;
                 const started = performance.now();
                 winter = {
@@ -3929,7 +3948,14 @@ export function installGroundBake(renderer) {
                 };
                 renderer.groundWinterBakeMs = Math.round(performance.now() - started);
             }
-            ctx.drawImage(winter.canvas, cached.x0, cached.y0);
+            // Keep the source valid through this synchronous composite only.
+            // A newer stage may have replaced it before the microtask runs.
+            const drawn = winter;
+            try {
+                ctx.drawImage(drawn.canvas, cached.x0, cached.y0);
+            } finally {
+                queueMicrotask(() => { if (winter === drawn) releaseWinter(); });
+            }
         },
     });
 }
@@ -4026,6 +4052,10 @@ export function paintGroundMaterial(ctx, renderer, cached, scale, idForClass) {
     const layer = document.createElement('canvas');
     layer.width = w;
     layer.height = h;
-    layer.getContext('2d').putImageData(image, 0, 0);
-    ctx.drawImage(layer, x0, y0);
+    try {
+        layer.getContext('2d').putImageData(image, 0, 0);
+        ctx.drawImage(layer, x0, y0);
+    } finally {
+        releaseCanvasBackingStore(layer);
+    }
 }

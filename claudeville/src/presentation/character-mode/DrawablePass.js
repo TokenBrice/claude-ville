@@ -686,13 +686,19 @@ function occludersInFront(item, sortY, occluders) {
 // `sprites.hitTest` when available) so a neighbouring building can never steal
 // a villager standing in another building's yard.
 const _splitBuildingScratch = [];
+const _frontByBuilding = new Map();
 function collectSplitBuildings(buildingDrawables, assets = null) {
     const out = _splitBuildingScratch;
     out.length = 0;
+    for (const d of buildingDrawables) {
+        if (d?.kind === 'building-front' && d.building && !_frontByBuilding.has(d.building)) {
+            _frontByBuilding.set(d.building, d);
+        }
+    }
     for (const drawable of buildingDrawables) {
         if (drawable?.kind !== 'building-back' || !drawable.building) continue;
         const building = drawable.building;
-        const front = buildingDrawables.find(entry => entry?.kind === 'building-front' && entry.building === building);
+        const front = _frontByBuilding.get(building);
         if (!front) continue;
         const x0 = Number(building.x ?? building.position?.tileX);
         const y0 = Number(building.y ?? building.position?.tileY);
@@ -726,18 +732,22 @@ function collectSplitBuildings(buildingDrawables, assets = null) {
             spriteBottom: spriteTop != null ? spriteTop + dims.h : null,
         });
     }
+    _frontByBuilding.clear();
     return out;
 }
 
 const _allBuildingScratch = [];
+const _seenBuildings = new Set();
 function collectAllBuildings(buildingDrawables) {
     const out = _allBuildingScratch;
     out.length = 0;
     for (const drawable of buildingDrawables) {
         const building = drawable?.building;
-        if (!building || out.includes(building)) continue;
+        if (!building || _seenBuildings.has(building)) continue;
+        _seenBuildings.add(building);
         out.push(building);
     }
+    _seenBuildings.clear();
     return out;
 }
 
@@ -930,6 +940,10 @@ export function isWorldOccluderPropId(id) {
 const _worldOccluderScratch = [];
 const _worldOccluderPool = [];
 const _worldOccluderColumnPool = [];
+const OCCLUDER_CELL = 128;
+const _worldGrid = new Map();
+const _worldBuckets = [];
+let _worldQuery = 0;
 const _occluderByBuilding = new Map();
 const _occluderByProp = new Map();
 const _clipRangeRaw = [];
@@ -960,6 +974,8 @@ function acquireWorldOccluder(index) {
             _colList: [],
             sortY: 0,
             rowStart: 0,
+            index,
+            visited: 0,
         };
         _worldOccluderPool[index] = occ;
     }
@@ -1078,7 +1094,60 @@ function collectWorldOccluders(buildingDrawables, propDrawables, assets, zoom) {
     }
     byBuilding.clear();
     byProp.clear();
-    return occluders;
+    // Each mask covers a half-open rectangle. Pool buckets by checkout order
+    // so a moving scene retains only the peak number of occupied cells.
+    _worldGrid.clear();
+    for (const occ of occluders) {
+        const x0 = Math.floor(occ.left / OCCLUDER_CELL);
+        const x1 = Math.ceil(occ.right / OCCLUDER_CELL);
+        const y0 = Math.floor(occ.top / OCCLUDER_CELL);
+        const y1 = Math.ceil(occ.bottom / OCCLUDER_CELL);
+        if (!Number.isFinite(x1 - x0) || !Number.isFinite(y1 - y0)) continue;
+        for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) {
+                const key = y * 65536 + x;
+                let bucket = _worldGrid.get(key);
+                if (!bucket) {
+                    const slot = _worldGrid.size;
+                    bucket = _worldBuckets[slot] ??= [];
+                    bucket.length = 0;
+                    _worldGrid.set(key, bucket);
+                }
+                bucket.push(occ);
+            }
+        }
+    }
+}
+
+function nearbyWorldOccluders(left, right, top, bottom, depth, nearby) {
+    const query = ++_worldQuery;
+    const x0 = Math.floor(left / OCCLUDER_CELL);
+    const x1 = Math.ceil(right / OCCLUDER_CELL);
+    const y0 = Math.floor(top / OCCLUDER_CELL);
+    const y1 = Math.ceil(bottom / OCCLUDER_CELL);
+    if (!Number.isFinite(x1 - x0) || !Number.isFinite(y1 - y0)) return 0;
+    let count = 0;
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+            const bucket = _worldGrid.get(y * 65536 + x);
+            if (!bucket) continue;
+            for (const occ of bucket) {
+                if (occ.visited === query) continue;
+                occ.visited = query;
+                if (!(occ.sortY > depth)) continue;
+                if (right <= occ.left || left >= occ.right || bottom <= occ.top || top >= occ.bottom) continue;
+                // A body straddling a cell edge can encounter a later mask
+                // first. Preserve the original first-building and clip order.
+                let i = count++;
+                while (i && nearby[i - 1].index > occ.index) {
+                    nearby[i] = nearby[i - 1];
+                    i--;
+                }
+                nearby[i] = occ;
+            }
+        }
+    }
+    return count;
 }
 
 function clearWorldOccluderScratch() {
@@ -1243,7 +1312,7 @@ export function updateAgentWorldOcclusion({
     zoom = 1,
 } = {}) {
     const resolvedAssets = assets || sprites?.assets || null;
-    const occluders = collectWorldOccluders(buildingDrawables, propDrawables, resolvedAssets, zoom);
+    collectWorldOccluders(buildingDrawables, propDrawables, resolvedAssets, zoom);
     const staticHitTest = typeof sprites?.hitTest !== 'function'
         || (sprites.hitTest === SpriteRenderer.prototype.hitTest && sprites.assets === resolvedAssets);
     // SpriteRenderer reads exactly the same mask and dimensions collected
@@ -1287,13 +1356,7 @@ export function updateAgentWorldOcclusion({
         const boxH = Math.max(1, boxBottom - boxTop);
         const agentDepth = Number.isFinite(sprite._depthSortY) ? sprite._depthSortY : sprite.y;
 
-        let count = 0;
-        for (let oi = 0; oi < occluders.length; oi++) {
-            const occ = occluders[oi];
-            if (!(occ.sortY > agentDepth)) continue;
-            if (boxRight <= occ.left || boxLeft >= occ.right || boxBottom <= occ.top || boxTop >= occ.bottom) continue;
-            nearby[count++] = occ;
-        }
+        const count = nearbyWorldOccluders(boxLeft, boxRight, boxTop, boxBottom, agentDepth, nearby);
         if (!count && !hits.length && !hitPool[0]?.drawable) {
             memo.valid = false;
             memo.firstBuilding = null;
@@ -1305,16 +1368,55 @@ export function updateAgentWorldOcclusion({
         }
         const pose = sprite._poseCell;
         const canvas = sourceGeneration(pose?.canvas);
+        // Key by the actual floor-sampled mask texels (matching occluderPointOpaque)
+        // so sub-pixel motion at high zoom never crosses a mask cell boundary
+        // while hitting the cache. Selected x-ray keeps exact placement.
+        const exact = sprite.selected;
+        const keyX = exact ? sprite.x : Math.floor(sprite.x);
+        const keyY = exact ? sprite.y : Math.floor(sprite.y);
+        const keyLift = exact ? lift : Math.floor(lift);
+        const keyLeft = exact ? boxLeft : Math.floor(boxLeft);
+        const keyRight = exact ? boxRight : Math.floor(boxRight);
+        const keyTop = exact ? boxTop : Math.floor(boxTop);
+        const keyBottom = exact ? boxBottom : Math.floor(boxBottom);
+        const px0 = Math.floor(boxLeft + boxW * OCCLUSION_GRID_X[0]);
+        const px1 = Math.floor(boxLeft + boxW * OCCLUSION_GRID_X[1]);
+        const px2 = Math.floor(boxLeft + boxW * OCCLUSION_GRID_X[2]);
+        const py0 = Math.floor(boxTop + boxH * OCCLUSION_GRID_Y[0]);
+        const py1 = Math.floor(boxTop + boxH * OCCLUSION_GRID_Y[1]);
+        const py2 = Math.floor(boxTop + boxH * OCCLUSION_GRID_Y[2]);
+        const keyDepth = exact ? agentDepth : Math.floor(agentDepth);
         let unchanged = staticHitTest && memo.valid && memo.hits === hits && memo.count === hits.length
-            && memo.x === sprite.x && memo.y === sprite.y && memo.lift === lift
-            && memo.left === boxLeft && memo.right === boxRight && memo.top === boxTop && memo.bottom === boxBottom
-            && memo.depth === agentDepth && memo.selected === sprite.selected && memo.zoom === zoom
+            && memo.x === keyX && memo.y === keyY && memo.lift === keyLift
+            && memo.left === keyLeft && memo.right === keyRight && memo.top === keyTop && memo.bottom === keyBottom
+            && memo.px0 === px0 && memo.px1 === px1 && memo.px2 === px2
+            && memo.py0 === py0 && memo.py1 === py1 && memo.py2 === py2
+            && memo.depth === keyDepth && memo.selected === sprite.selected && memo.zoom === zoom
             && memo.group === pose?.group && memo.sx === pose?.sx && memo.sy === pose?.sy
             && memo.sw === pose?.sw && memo.sh === pose?.sh && memo.canvas === canvas
             && memo.assetVersion === resolvedAssets?.assetVersion;
         for (let i = 0; i < count; i++) {
-            const revision = occluderRevision(nearby[i]);
+            const occ = nearby[i];
+            const revision = occluderRevision(occ);
             if (memo.revisions[i] !== revision) unchanged = false;
+            // Fractional occluder origins shift floor(px - occ.dx) off integer boundaries.
+            if (unchanged && ((occ.dx !== Math.trunc(occ.dx) && memo.exactLeft !== boxLeft)
+                || (occ.dy !== Math.trunc(occ.dy) && memo.exactTop !== boxTop))) {
+                unchanged = false;
+            }
+            // Any depth threshold crossed inside the same floored pixel invalidates.
+            if (unchanged && memo.probeDepth !== agentDepth) {
+                if (occ.columns) {
+                    for (const col of occ.columns) {
+                        if ((col.sortY > memo.probeDepth) !== (col.sortY > agentDepth)) {
+                            unchanged = false;
+                            break;
+                        }
+                    }
+                } else if ((occ.sortY > memo.probeDepth) !== (occ.sortY > agentDepth)) {
+                    unchanged = false;
+                }
+            }
             memo.revisions[i] = revision;
         }
         if (unchanged && count === memo.revisions.length) {
@@ -1404,14 +1506,23 @@ export function updateAgentWorldOcclusion({
         memo.valid = staticHitTest;
         memo.hits = hits;
         memo.count = hits.length;
-        memo.x = sprite.x;
-        memo.y = sprite.y;
-        memo.lift = lift;
-        memo.left = boxLeft;
-        memo.right = boxRight;
-        memo.top = boxTop;
-        memo.bottom = boxBottom;
-        memo.depth = agentDepth;
+        memo.x = keyX;
+        memo.y = keyY;
+        memo.lift = keyLift;
+        memo.left = keyLeft;
+        memo.right = keyRight;
+        memo.top = keyTop;
+        memo.bottom = keyBottom;
+        memo.px0 = px0;
+        memo.px1 = px1;
+        memo.px2 = px2;
+        memo.py0 = py0;
+        memo.py1 = py1;
+        memo.py2 = py2;
+        memo.exactLeft = boxLeft;
+        memo.exactTop = boxTop;
+        memo.depth = keyDepth;
+        memo.probeDepth = agentDepth;
         memo.selected = sprite.selected;
         memo.zoom = zoom;
         memo.group = pose?.group;
@@ -1669,11 +1780,18 @@ function pushDepthDrawable(target, drawable) {
     target.push(drawable);
 }
 
+function compareKeys(a, b) {
+    if (a === b) return 0;
+    const left = String(a || '');
+    const right = String(b || '');
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function compareDepthDrawables(a, b) {
     return (a.sortY - b.sortY)
         || (a.sortBand - b.sortBand)
-        || (a.kind !== b.kind && String(a.kind || '').localeCompare(String(b.kind || '')))
-        || (a.stableKey !== b.stableKey && String(a.stableKey || '').localeCompare(String(b.stableKey || '')))
+        || compareKeys(a.kind, b.kind)
+        || compareKeys(a.stableKey, b.stableKey)
         || ((a.sequence || 0) - (b.sequence || 0));
 }
 

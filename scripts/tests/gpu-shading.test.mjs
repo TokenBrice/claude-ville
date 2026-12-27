@@ -57,11 +57,13 @@ test('both display composites preserve sky bloom at zero coverage and filter wit
     assert.match(p3, /scale = a > 0\.0 .*\? a : 1\.0/);
     assert.match(hdr, /scale = select\(1\.0, a, a > 0\.0/);
     for (const source of [p3, hdr]) assert.ok(source.includes('srgbOetf(lin) * scale, a'));
-    for (const source of [code(renderer.bloomProgram), BLOOM_WGSL]) {
-        const samples = source.slice(source.indexOf('if (')).split('sampleAt(').length - 1;
-        assert.equal(samples, 4 + 9);
-        assert.match(source, /\* 4\.0 \+ crossTaps \* 2\.0 \+ corners\) \/ 16\.0/);
-    }
+    // WebGL2 keeps the 9-tap tent; WGSL folds it into four half-texel linear taps.
+    const glsl = code(renderer.bloomProgram);
+    assert.equal(glsl.slice(glsl.indexOf('if (')).split('sampleAt(').length - 1, 4 + 9);
+    assert.match(glsl, /\* 4\.0 \+ crossTaps \* 2\.0 \+ corners\) \/ 16\.0/);
+    const wgsl = BLOOM_WGSL.slice(BLOOM_WGSL.indexOf('fn bloomFs'));
+    assert.equal(wgsl.split('sampleAt(').length - 1, 4);
+    assert.match(wgsl, /bloom\.texel \* select\(0\.5, 0\.75, bloom\.blur == 0u\)/);
 });
 
 test('WebGL2 gates textured terrain relief at integer zoom without losing the selected mode', t => {

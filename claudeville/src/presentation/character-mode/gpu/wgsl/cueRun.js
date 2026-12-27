@@ -37,7 +37,8 @@ fn cueRunVertex(vertexId: i32, flags: u32, corner: ptr<function, i32>, rect: ptr
     }
     *rect = vec4f((*rect).xy + vec2f(at), f32(((head >> 6u) & 3u) + 1u), f32(((head >> 8u) & 3u) + 1u));
     let atlas = batch.albedoSize;
-    let swatch = vec2f(${SWATCH_X}.25, f32(head & 63u) * ${BAND_HEIGHT}.0 + 0.25);
+    let band = (head & 63u) | (((head >> 22u) & 3u) << 6u);
+    let swatch = vec2f(${SWATCH_X}.25, f32(band) * ${BAND_HEIGHT}.0 + 0.25);
     *uvRect = vec4f(swatch / atlas, (swatch + 0.5) / atlas);
 }
 `;

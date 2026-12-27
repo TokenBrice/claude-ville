@@ -1614,7 +1614,15 @@ function drawGroundSemantics(renderer, groundCtx, { villageSnapshot, renderNow, 
 // records on the art-pixel grid; nothing here uploads a texture unless a cue
 // colour is seen for the first time.
 export function recordLiveGroundCues(renderer, options) {
-    const recorder = renderer._groundCueRecorder || (renderer._groundCueRecorder = new GroundCueRecorder());
+    let recorder = renderer._groundCueRecorder;
+    if (!recorder) {
+        const gpu = renderer.gpuWorld;
+        const maxTextureSize = gpu?.device?.limits?.maxTextureDimension2D
+            ?? (gpu?.gl?.MAX_TEXTURE_SIZE && typeof gpu.gl.getParameter === 'function'
+                ? gpu.gl.getParameter(gpu.gl.MAX_TEXTURE_SIZE)
+                : null);
+        recorder = renderer._groundCueRecorder = new GroundCueRecorder({ maxTextureSize });
+    }
     const camera = renderer.camera;
     const zoom = Math.max(0.01, Number(camera?.zoom) || 1);
     const viewport = options.viewport;

@@ -22,12 +22,64 @@ const FLEET_CARD_VOYAGE_REFRESH_MS = 1000;
 
 const KEYBOARD_PAN_STEP = 90;
 
+function inputRect(renderer, canvas = renderer.canvas) {
+    return renderer._worldInputRect ??= canvas.getBoundingClientRect();
+}
+
+function pickList(renderer) {
+    // Prefer the last rendered depth-sorted drawables so hit-testing matches
+    // DrawablePass paint order (adjusted depth and equal-Y stable tie-breaks).
+    const drawables = renderer._drawables;
+    if (Array.isArray(drawables) && drawables.length > 0) {
+        const agents = renderer._pickAgentList || (renderer._pickAgentList = []);
+        agents.length = 0;
+        for (let i = 0; i < drawables.length; i++) {
+            const drawable = drawables[i];
+            if (drawable?.kind === 'agent' && drawable.payload) agents.push(drawable.payload);
+        }
+        if (agents.length > 0) return agents;
+    }
+    if (Array.isArray(renderer._sortedSprites) && renderer._sortedSprites.length > 0) return renderer._sortedSprites;
+    if (Array.isArray(renderer._visibleSortedSprites) && renderer._visibleSortedSprites.length > 0) return renderer._visibleSortedSprites;
+    // Before first paint or on a standalone input host: sort ascending by Y so
+    // reverse iteration checks front-most sprites first.
+    const sprites = renderer.agentSprites ? [...renderer.agentSprites.values()] : [];
+    if (sprites.length > 1) sprites.sort((a, b) => (a?.y ?? 0) - (b?.y ?? 0));
+    return sprites;
+}
+
+// Pick in reverse paint order, including the renderer's tie-break for equal Y.
+// A sprite can be removed between the last paint and a pointer event.
+function agentAt(renderer, worldX, worldY, surface) {
+    const visible = pickList(renderer);
+    for (let i = visible.length - 1; i >= 0; i--) {
+        const sprite = visible[i];
+        if (renderer._isGateTransit(sprite, 'departure')) continue;
+        if (sprite.hitTest(worldX, worldY) && renderer.agentSprites.get(sprite.agent.id) === sprite
+            && !renderer._surfaceHidesBody(surface, sprite)) return sprite;
+    }
+    return null;
+}
+
 export const worldInput = {
     _bindWorldInput(canvas) {
         canvas.tabIndex = 0;
+        this._worldInputRect = null;
+        this._invalidateWorldInputRect = () => { this._worldInputRect = null; };
+        if (typeof ResizeObserver === 'function') {
+            this._worldInputObserver = new ResizeObserver(this._invalidateWorldInputRect);
+            this._worldInputObserver.observe(canvas);
+        }
+        // Scrollable ancestors, window resize, and visualViewport zoom/pan can
+        // move the canvas without triggering a ResizeObserver callback.
+        window.addEventListener('scroll', this._invalidateWorldInputRect, true);
+        window.addEventListener('resize', this._invalidateWorldInputRect);
+        window.visualViewport?.addEventListener?.('resize', this._invalidateWorldInputRect);
+        window.visualViewport?.addEventListener?.('scroll', this._invalidateWorldInputRect);
         // Click handler for agent selection
         this._onClick = (e) => {
-            const rect = canvas.getBoundingClientRect();
+            this._worldInputRect = null;
+            const rect = inputRect(this, canvas);
             const screenX = e.clientX - rect.left;
             const screenY = e.clientY - rect.top;
             const worldPos = this.camera.screenToWorld(screenX, screenY);
@@ -49,7 +101,8 @@ export const worldInput = {
                 e.stopImmediatePropagation();
                 return;
             }
-            const rect = canvas.getBoundingClientRect();
+            this._worldInputRect = null;
+            const rect = inputRect(this, canvas);
             const id = attentionAgentAt(this._attentionLayout, e.clientX - rect.left, e.clientY - rect.top);
             if (!id) return;
             e.stopImmediatePropagation();
@@ -70,7 +123,7 @@ export const worldInput = {
         this._agentHoverRafId = null;
         this._onMouseMoveMain = (e) => {
             this._invalidateIdleFrame();
-            const rect = canvas.getBoundingClientRect();
+            const rect = inputRect(this, canvas);
             const screenX = e.clientX - rect.left;
             const screenY = e.clientY - rect.top;
             this._hoverPoint = { x: screenX, y: screenY };
@@ -79,13 +132,14 @@ export const worldInput = {
         canvas.addEventListener('mousemove', this._onMouseMoveMain);
         // FP-1b — any pointer input holds 60 fps for a second.
         this._onPointerInputMain = event => {
+            if (event.type === 'pointerdown') this._worldInputRect = null;
             this._pointerInputAt = performance.now();
             this._wakeLoop();
             const glass = this.inspectionGlass;
             if (event.type === 'wheel') return;
             const mouseMove = event.type === 'pointermove' && event.pointerType === 'mouse';
             if (!glass.enabled && !mouseMove) return;
-            const rect = canvas.getBoundingClientRect();
+            const rect = inputRect(this, canvas);
             const x = event.clientX - rect.left;
             const y = event.clientY - rect.top;
             if (event.type === 'pointerdown') glass.onPointerDown(x, y, event);
@@ -146,6 +200,15 @@ export const worldInput = {
     },
 
     _unbindWorldInput() {
+        this._worldInputObserver?.disconnect();
+        this._worldInputObserver = null;
+        window.removeEventListener('scroll', this._invalidateWorldInputRect, true);
+        window.removeEventListener('resize', this._invalidateWorldInputRect);
+        window.visualViewport?.removeEventListener?.('resize', this._invalidateWorldInputRect);
+        window.visualViewport?.removeEventListener?.('scroll', this._invalidateWorldInputRect);
+        this._invalidateWorldInputRect = null;
+        this._worldInputRect = null;
+        this._pickAgentList = null;
         if (this.canvas) {
             this.canvas.removeEventListener('click', this._onClick);
             this.canvas.removeEventListener('click', this._onAttentionClick, true);
@@ -391,19 +454,8 @@ export const worldInput = {
         if (!this.agentSprites.size && !this.buildingRenderer) return;
         this._invalidateIdleFrame();
 
-        let clicked = null;
         const surface = pickSurfaceAtWorld(worldX, worldY, this.surfaceRegistry, this.waterTiles);
-
-        // Per-pixel agent hit test (sorted: most front first)
-        const sorted = Array.from(this.agentSprites.values())
-            .sort((a, b) => b.y - a.y);            // front-most first
-        for (const sprite of sorted) {
-            if (this._isGateTransit(sprite, 'departure')) continue;
-            if (sprite.hitTest(worldX, worldY) && !this._surfaceHidesBody(surface, sprite)) {
-                clicked = sprite;
-                break;
-            }
-        }
+        let clicked = agentAt(this, worldX, worldY, surface);
 
         // 4.4 / 4.7 — a selectable building instrument (a Forge result tile, a
         // task-board plan tab) selects the session it belongs to through the
@@ -428,7 +480,9 @@ export const worldInput = {
         if (!clicked && touch && !this.buildingRenderer?.hitTest(worldX, worldY)) {
             const radius = 22 / this.camera.zoom;
             let nearest = radius * radius;
-            for (const sprite of sorted) {
+            const visible = pickList(this);
+            for (let i = visible.length - 1; i >= 0; i--) {
+                const sprite = visible[i];
                 if (this._isGateTransit(sprite, 'departure') || sprite.isArrivalPending() || this._surfaceHidesBody(surface, sprite)) continue;
                 const box = sprite._bodyBox;
                 const x = sprite._placeX ?? sprite.x;
@@ -436,7 +490,7 @@ export const worldInput = {
                 const dx = Math.max(x + (box?.left ?? -17) - worldX, 0, worldX - x - (box?.right ?? 17));
                 const dy = Math.max(y + (box?.top ?? -58) - worldY, 0, worldY - y - Math.max(box?.bottom ?? 3, 4));
                 const distance = dx * dx + dy * dy;
-                if (distance < nearest) {
+                if (distance < nearest && this.agentSprites.get(sprite.agent.id) === sprite) {
                     nearest = distance;
                     clicked = sprite;
                 }
@@ -527,18 +581,7 @@ export const worldInput = {
 
     _applyAgentHover(worldX, worldY) {
         const surface = pickSurfaceAtWorld(worldX, worldY, this.surfaceRegistry, this.waterTiles);
-        let hit = null;
-        if (this.agentSprites.size) {
-            const sorted = Array.from(this.agentSprites.values())
-                .sort((a, b) => b.y - a.y);            // front-most first
-            for (const sprite of sorted) {
-                if (this._isGateTransit(sprite, 'departure')) continue;
-                if (sprite.hitTest(worldX, worldY) && !this._surfaceHidesBody(surface, sprite)) {
-                    hit = sprite;
-                    break;
-                }
-            }
-        }
+        const hit = agentAt(this, worldX, worldY, surface);
         this._setHoveredAgentSprite(hit);
         if (hit) {
             // Agents win over buildings/ships/monuments, same precedence as
@@ -812,7 +855,7 @@ export const worldInput = {
     },
 
     _showTouchInfo(clientX, clientY) {
-        const rect = this.canvas.getBoundingClientRect();
+        const rect = inputRect(this);
         const world = this.camera.screenToWorld(clientX - rect.left, clientY - rect.top);
         // A held finger reads the same plate as mouse hover, ships included
         // (a tap still opens the fleet card). The agent pass uses the same

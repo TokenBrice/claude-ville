@@ -738,6 +738,12 @@ export const worldBackendController = {
             this._releaseWorldShade();
         }
         this._releaseTerrainArtifactWork();
+        for (const pass of this._terrainBakePasses || []) pass.release?.();
+        for (const entry of this._wallPaintCache?.values?.() || []) {
+            releaseCanvasBackingStore(entry?.albedo);
+            releaseCanvasBackingStore(entry?.surface);
+        }
+        this._wallPaintCache?.clear?.();
         releaseCanvasBackingStore(this.terrainCache);
         this.terrainCache = null;
         this._terrainResident = null;
@@ -1068,6 +1074,7 @@ export const worldBackendController = {
             || assets?._materialLoadPromise
             || assets?._characterLoads?.size
             || assets?._derivedArtQueue?.size
+            || this.foliageRenderer?.hasPendingWork?.()
             || this.buildingRenderer?.roofWeather?.hasPendingWork
             || this.gpuWorld?.hasPendingGpuQueries?.()
             || this._firstFrameReason

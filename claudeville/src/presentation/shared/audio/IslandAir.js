@@ -117,9 +117,13 @@ export function unitEnergyScale(channels) {
     return energy > 0 ? 1 / Math.sqrt(energy) : 1;
 }
 
-// Equal-power day/night gains for a night amount 0..1.
+// Equal-power day/night gains for a night amount 0..1. The ends are exact:
+// cos(π/2) is 6e-17, not 0, and a convolver is only cut at a gain of 0.
 export function airCrossfadeGains(night) {
-    const x = Math.max(0, Math.min(1, Number(night) || 0)) * Math.PI / 2;
+    const amount = Number(night) || 0;
+    if (amount <= 0) return { day: 1, night: 0 };
+    if (amount >= 1) return { day: 0, night: 1 };
+    const x = amount * Math.PI / 2;
     return { day: Math.cos(x), night: Math.sin(x) };
 }
 
@@ -252,6 +256,16 @@ export class IslandAir {
         const now = this.context.currentTime;
         this._applyMix(now, AIR_CROSSFADE_TAU_SEC);
         this._applyColour(now, AIR_CROSSFADE_TAU_SEC);
+    }
+
+    // Finish a running glide at once. Only for a silent moment: the engine
+    // calls it when it freezes the audio clock, which would stop the glide
+    // part-way while the wall-clock disconnect below went on.
+    settle() {
+        if (this._destroyed) return;
+        const now = this.context.currentTime;
+        this._applyMix(now, 0);
+        this._applyColour(now, 0);
     }
 
     destroy() {

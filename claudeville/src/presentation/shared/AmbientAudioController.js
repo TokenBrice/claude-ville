@@ -625,10 +625,10 @@ export class AmbientAudioController {
     }
 
     /**
-     * A hand on the sound control (hover, focus): build the context, its
-     * worklets and graph ahead of the click, silent and suspended, so the
-     * click's awakening does not wait for them (7.4). Never on its own: a
-     * context exists only once the listener reaches for sound.
+     * A hand on the sound control (a press, or the presets opening): build the
+     * context, its worklets and graph ahead of the enable click, silent and
+     * suspended, so the click's awakening does not wait for them (7.4). Never
+     * on its own: a context exists only once the listener reaches for sound.
      */
     prewarm() {
         if (!this.available || this._destroyed || this.isRunning()) return;
@@ -1109,7 +1109,11 @@ export class AmbientAudioController {
     // While a foreground speaker is resuming, submitting to the governor
     // would spend the entry cooldown on a silent score. Recheck the lease
     // even if the other window's storage event has not arrived yet.
-    _deferUrgent(kind, details) {
+    _deferUrgent(kind, details, { retryIdle = true } = {}) {
+        if (retryIdle && !this._activation && this.enabled && !this._pageInactive()
+            && this._speaker.owns() && this.engine.idleResumeFailed) {
+            this._startActivation();
+        }
         if (!this._activation || this._pageInactive()) return false;
         void this._activation.then(() => {
             if (this._destroyed) return;
@@ -1118,7 +1122,7 @@ export class AmbientAudioController {
                 return;
             }
             // A second handoff may have started while the first was pending.
-            if (this._deferUrgent(kind, details)) return;
+            if (this._deferUrgent(kind, details, { retryIdle: false })) return;
             const audible = this._signalsAudible() && this._speaker.owns() && this.engine.running && this.engine.started;
             this.directors.signals.cue(kind, audible ? details : { ...details, announceOnly: true });
         });
@@ -1333,7 +1337,11 @@ export class AmbientAudioController {
     // OS alerts in every tab stay quiet when the elected speaker carries
     // the bell. Muting the effective preset hands sound back to the OS.
     _emitBellState() {
-        const rings = Boolean(this.available && this._bellsEnabled() && (this._otherSpeaker || this.mayStart));
+        const rings = Boolean(
+            this.available
+            && this._bellsEnabled()
+            && (this._otherSpeaker || (this.mayStart && !this.engine.idleResumeFailed)),
+        );
         if (rings === this._bellRings) return;
         this._bellRings = rings;
         eventBus.emit(EVENTS.AUDIO_BELL_STATE, { rings });

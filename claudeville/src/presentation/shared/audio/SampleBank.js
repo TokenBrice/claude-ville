@@ -1,8 +1,8 @@
 // Runtime-baked voices (plan S8, ENG-14) and the noise buffer pool (AMB-3).
 //
 // SampleBank: `bake(key, { client, seconds, channels, sampleRate, render })`
-// queues a recipe; each idle slice (requestIdleCallback with a timeout, the
-// AssetManager pattern) builds one OfflineAudioContext graph on the main
+// queues a recipe; each idle slice (requestIdleCallback; a busy page puts a
+// bake off rather than land it mid-frame, see BAKE_DEFERRALS) builds one OfflineAudioContext graph on the main
 // thread, and the render itself runs off it. Nothing ever waits on a bake:
 // `has(key)` / `play(key, …)` answer "not yet" and the caller synthesises
 // live. Resident bytes (length × channels × 4) are accounted per client
@@ -17,6 +17,11 @@
 import { MEMORY_BUDGET } from './Loudness.js';
 
 const IDLE_TIMEOUT_MS = 2000;
+// An idle callback that fires on its timeout runs inside a busy frame, so a
+// bake goes back in the queue. After this many timeouts in a row (~30 s
+// without one idle moment) it runs anyway: a page that never rests must
+// still get its Island Air.
+const BAKE_DEFERRALS = 14;
 const BYTES_PER_SAMPLE = 4;
 
 export function bufferBytes(length, channels) {
@@ -136,14 +141,14 @@ export class SampleBank {
         this._jobs = new Map();
         this._idle = idle || (typeof requestIdleCallback === 'function'
             ? (fn) => requestIdleCallback(fn, { timeout: IDLE_TIMEOUT_MS })
-            : (fn) => setTimeout(() => fn({ didTimeout: true, timeRemaining: () => 0 }), 0));
+            : (fn) => setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 0 }), 0));
         this._cancelIdle = cancelIdle || (typeof cancelIdleCallback === 'function' && !idle
             ? cancelIdleCallback
             : (handle) => clearTimeout(handle));
         this._now = now;
         this._createOffline = createOffline || ((channels, length, sampleRate) =>
             new OfflineAudioContext({ numberOfChannels: channels, length, sampleRate }));
-        this._handle = null;
+        this._cancelPump = null;
         this._rendering = false;
         this._destroyed = false;
         this._stats = { bakes: 0, slices: 0, sliceMsMax: 0, failed: 0, bakeMsTotal: 0, bakeMsMax: 0 };
@@ -230,15 +235,31 @@ export class SampleBank {
         };
     }
 
-    // Run `fn` in its own idle slice (the noise pool's chunked build).
+    // Run `fn` in its own idle slice (an instrument's take, a chunk of the
+    // noise pool). `deferrals: 0` suits work small enough for a busy frame.
     // Returns a cancel function.
-    slice(fn) {
+    slice(fn, { deferrals = BAKE_DEFERRALS } = {}) {
         if (this._destroyed) return () => {};
-        let handle = this._idle(() => {
+        return this._whenIdle(() => {
+            if (!this._destroyed) this.timed(fn);
+        }, deferrals);
+    }
+
+    // Call `fn` once the page is idle, putting it off up to `deferrals` times
+    // when the callback only came because it timed out. Returns a cancel.
+    _whenIdle(fn, deferrals = BAKE_DEFERRALS) {
+        let handle = null;
+        let left = deferrals;
+        const run = (deadline) => {
+            if (deadline?.didTimeout && left > 0 && !this._destroyed) {
+                left--;
+                handle = this._idle(run);
+                return;
+            }
             handle = null;
-            if (this._destroyed) return;
-            this.timed(fn);
-        });
+            fn();
+        };
+        handle = this._idle(run);
         return () => {
             if (handle !== null) this._cancelIdle(handle);
             handle = null;
@@ -247,8 +268,8 @@ export class SampleBank {
 
     destroy() {
         this._destroyed = true;
-        if (this._handle !== null) this._cancelIdle(this._handle);
-        this._handle = null;
+        this._cancelPump?.();
+        this._cancelPump = null;
         for (const job of this._jobs.values()) job.resolve(false);
         this._jobs.clear();
         this._queue = [];
@@ -269,9 +290,9 @@ export class SampleBank {
     }
 
     _schedule() {
-        if (this._destroyed || this._handle !== null || this._rendering || !this._queue.length) return;
-        this._handle = this._idle(() => {
-            this._handle = null;
+        if (this._destroyed || this._cancelPump || this._rendering || !this._queue.length) return;
+        this._cancelPump = this._whenIdle(() => {
+            this._cancelPump = null;
             this._pump();
         });
     }
@@ -357,6 +378,7 @@ const LANE_RESERVE_SEC = 2;
 // beyond LANE_SEPARATION_SEC against rounding in the heads' rates and starts.
 const PLACE_STEP_SEC = 0.05;
 const PLACE_SLACK_SEC = 0.1;
+// One build step, and the length of a cold pool's stand-in grain (≈ 2 s of white).
 const CHUNK_FRAMES = 65536;
 
 function xorshiftSeed(rng) {
@@ -559,46 +581,69 @@ export class NoisePool {
         this._rngFor = rngFor;
         this._buffers = new Map();
         this._builds = new Map();
+        // Colour → the first chunk of its unfinished build, for one-shots.
+        this._cold = new Map();
+        this._wanted = new Set();
         this._cancel = null;
         this._lanes = new Map();
         this._destroyed = false;
     }
 
     // The band and cues use white. Keep the unused brown pool unallocated.
-    prebuild() {
-        if (this._destroyed || this._cancel) return;
-        const keys = NOISE_POOL.white.frames.map((_, i) => `white:${i}`);
-        const next = () => {
-            this._cancel = null;
-            const key = keys.find(k => !this._buffers.has(k));
-            if (!key || this._destroyed) return;
-            this._cancel = this.bank.slice(() => {
-                // A lane may have finished this buffer synchronously meanwhile.
-                if (!this._buffers.has(key) && this._build(key).step()) this._complete(key);
-                next();
-            });
-        };
-        next();
+    prebuild(color = 'white') {
+        if (this._destroyed) return;
+        NOISE_POOL[color].frames.forEach((_, i) => {
+            if (!this._buffers.has(`${color}:${i}`)) this._wanted.add(`${color}:${i}`);
+        });
+        if (!this._cancel) this._buildNext();
     }
 
-    // The colour's buffers; any a lane needs before the idle build finished
-    // are finished now, timed as a slice in the bank's stats.
+    _buildNext() {
+        this._cancel = null;
+        const [key] = this._wanted;
+        if (!key || this._destroyed) return;
+        // A chunk is ~1 ms: small enough to keep going on a busy page.
+        this._cancel = this.bank.slice(() => {
+            if (this._build(key).step()) {
+                this._wanted.delete(key);
+                this._complete(key);
+            }
+            this._buildNext();
+        }, { deferrals: 0 });
+    }
+
+    // The colour's buffers, null for each one still building. Never finishes
+    // a build here: that would block the caller's frame for 10 ms or more.
     buffers(color) {
         const spec = NOISE_POOL[color];
         if (!spec) throw new Error(`Unknown noise colour: ${color}`);
-        const keys = spec.frames.map((_, i) => `${color}:${i}`);
-        if (keys.some(k => !this._buffers.has(k))) {
-            this.bank.timed(() => {
-                for (const key of keys) if (!this._buffers.has(key)) this._complete(key);
-            });
+        const buffers = spec.frames.map((_, i) => this._buffers.get(`${color}:${i}`) ?? null);
+        if (buffers.some(b => !b)) this.prebuild(color);
+        return buffers;
+    }
+
+    // A cold pool's stand-in for one-shots: the first chunk of the build
+    // under way, copied out. At most one chunk of work, which the build
+    // keeps. Too short a loop for a continuous lane.
+    _coldGrain(color) {
+        let grain = this._cold.get(color);
+        if (!grain && !this._destroyed) {
+            const build = this._build(`${color}:0`);
+            const missing = CHUNK_FRAMES - build.i;
+            if (missing > 0) this.bank.timed(() => build.step(missing));
+            grain = new AudioBuffer({ numberOfChannels: 2, length: CHUNK_FRAMES, sampleRate: build.spec.sampleRate });
+            grain.copyToChannel(build.left.subarray(0, CHUNK_FRAMES), 0);
+            grain.copyToChannel(build.right.subarray(0, CHUNK_FRAMES), 1);
+            this._cold.set(color, grain);
         }
-        return keys.map(k => this._buffers.get(k) ?? null);
+        return grain ?? null;
     }
 
     // An unstarted, looping continuous source of `color`. Its buffer and
     // start offset are chosen (pickLane) when first needed — reading
     // `startOffset` or calling `start(t)`. One-shot grains take
-    // reserveOneShot instead.
+    // reserveOneShot instead. Null while the pool is still building; an
+    // instrument asks again at its next note.
     source(ctx, color, { rng } = {}) {
         if (typeof rng !== 'function') throw new Error('noiseSource needs an rng stream');
         const buffers = this.buffers(color);
@@ -618,12 +663,22 @@ export class NoisePool {
     // starts at audio time `at` (start it then; it stops by `at + seconds`),
     // placed now by placeOneShot: ≥ 5 s from every live lane's head for its
     // whole read and from each `avoid` read ({ index, offset, span }).
-    // `src.read` is its own read, for the caller's next `avoid`. Null while
-    // the pool cannot be built.
+    // `src.read` is its own read, for the caller's next `avoid`. While the
+    // pool is still building it reads the stand-in grain instead.
     reserveOneShot(ctx, color, seconds, { rate = 1, at = ctx.currentTime, avoid = [] } = {}) {
-        const buffers = this.buffers(color);
-        if (buffers.some(b => !b)) return null;
-        const lanes = this._lanesOf(color);
+        let buffers = this.buffers(color);
+        let lanes = this._lanesOf(color);
+        const ready = buffers.filter(Boolean);
+        if (ready.length < buffers.length) {
+            if (ready.length > 0) {
+                buffers = ready;
+            } else {
+                const grain = this._coldGrain(color);
+                if (!grain) return null;
+                buffers = [grain];
+                lanes = this._lanesOf(`${color}:cold`);
+            }
+        }
         const start = Math.max(ctx.currentTime, at);
         dropExpired(lanes, ctx.currentTime);
         const life = { start, rate, end: start + seconds, oneShot: true };
@@ -649,6 +704,8 @@ export class NoisePool {
         this._cancel = null;
         this._builds.clear();
         this._buffers.clear();
+        this._cold.clear();
+        this._wanted.clear();
         this._lanes.clear();
     }
 
@@ -718,6 +775,9 @@ export class NoisePool {
         buffer.copyToChannel(right, 1);
         if (!this.bank.adopt(`noise:${key}`, 'noise', buffer, { pinned: true })) return null;
         this._buffers.set(key, buffer);
+        if (NOISE_POOL[build.color].frames.every((_, i) => this._buffers.has(`${build.color}:${i}`))) {
+            this._cold.delete(build.color);
+        }
         return buffer;
     }
 }

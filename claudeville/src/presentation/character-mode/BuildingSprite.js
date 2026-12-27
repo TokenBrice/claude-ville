@@ -147,7 +147,7 @@ const WORKER_SCALED_EMITTERS = new Set(['forgeSpark', 'forgeEmber', 'archiveMote
 // The newest few keep their own tile, everything older is coalesced into an
 // exact count so a busy Forge never rains stamps.
 const RESULT_SHELF_RETAINED = 24;
-
+const OPEN_FRONT_CLOSE_MS = 500;
 
 // W3.1 — shadow-theatre windows (spec 04 §1.5). A building's stamps and
 // rhythm dips change together, at most once per quantum (<= 3.1 Hz), and at
@@ -229,7 +229,7 @@ export function roomShadowDescriptor(sprite, { motion = true, nowMs = Date.now()
     return { family, frame, dx };
 }
 
-const EMPTY_ROOM_SHADOWS = Object.freeze({ key: '', byGroup: new Map(), dips: new Set(), at: -Infinity });
+const EMPTY_ROOM_SHADOWS = Object.freeze({ key: '', byGroup: new Map(), dips: new Set(), at: -Infinity, checkedAt: -Infinity });
 const PARTICLE_ALIASES = {
     sparkle2: 'sparkle',
     sparkle3: 'sparkle',
@@ -422,6 +422,17 @@ function sameOccupants(previous, ids) {
     return true;
 }
 
+function spriteIndex(renderer) {
+    if (renderer._spriteById) return renderer._spriteById;
+    // Standalone paint passes can supply sprites without a live roster pass.
+    const index = new Map();
+    for (const sprite of renderer.agentSprites || []) {
+        const id = sprite?.agent?.id;
+        if (id != null && !index.has(id)) index.set(id, sprite);
+    }
+    return index;
+}
+
 export class BuildingSprite {
     constructor(assets, spriteRenderer, particleSystem) {
         this.assets = assets;
@@ -489,12 +500,11 @@ export class BuildingSprite {
         this._pendingCommits = 0;
         this._onHarborUpdated = (repos) => { this._pendingCommits = harborLedger(repos).total; };
         eventBus.on('harbor:updated', this._onHarborUpdated);
-        // W5-B (D6) — open-front arch split drawables (the Forge; the Tavern's
-        // come from OpenFront), emitted only while a smith stands in the bay.
-        // `_openFrontActive` is the Set of building types with a body in
-        // their bay this frame.
+        // W5-B (D6) — the Forge arch opens on entry and stays open through
+        // short gaps between smiths. The Tavern's slices come from OpenFront.
         this._openFrontSprites = new Map();
         this._openFrontActive = new Set();
+        this._openFrontEmptySince = new Map();
         // 6.3 — every building's room slots (`_updateRoomSlots`), each room's
         // stepped lit share, and the glass the rooms light (RoomGlass). A
         // worker keeps its window while it works: leaving work extinguishes
@@ -568,6 +578,10 @@ export class BuildingSprite {
             for (const sprite of sprites) sprite.releaseCache();
         }
         this._openFrontSprites.clear();
+        this._openFrontEmptySince.clear();
+        this._spriteById?.clear();
+        this._spriteByRef = null;
+        this._baseDrawables = null;
         this._drawablesCache = null;
         this._frameColumnPartCache?.clear();
         this._columnGlass?.clear();
@@ -663,6 +677,9 @@ export class BuildingSprite {
     setBuildings(map) {
         // Accepts a Map (preferred — matches world.buildings) or an Array.
         this.buildings = map instanceof Map ? Array.from(map.values()) : Array.from(map);
+        this._openFrontActive?.clear();
+        this._openFrontEmptySince?.clear();
+        this._baseDrawables = null;
         this._drawablesCache = null;
         this._frameColumnPartCache?.clear();
         this._columnGlass?.clear();
@@ -676,6 +693,8 @@ export class BuildingSprite {
         this.agentSprites = sprites;
         this._taskboardBoardModel.updateAgentSprites(sprites);
         const cache = this._readAgentCache || (this._readAgentCache = new Map());
+        const byId = this._spriteById ??= new Map();
+        let index = 0;
         let changed = cache.size !== sprites.length;
         let seen = 0;
         const generation = this._readGeneration = (this._readGeneration || 0) + 1;
@@ -692,6 +711,16 @@ export class BuildingSprite {
                 || String(agent.lastKnownBuildingType || '').trim()
                 || null;
             const prior = cache.get(agent.id);
+            // Maintain the ritual and room index in the existing roster pass.
+            if (byId.get(agent.id) !== sprite) {
+                byId.set(agent.id, sprite);
+                this._spriteByRef = null;
+            }
+            if (this._spriteByRef) {
+                const source = this._spriteByRef.sources[index++];
+                if (source?.sprite !== sprite || source.agentId !== agent.agentId
+                    || source.agentName !== agent.agentName || source.name !== agent.name) this._spriteByRef = null;
+            }
             if (prior && prior.tool === tool && prior.input === input
                 && prior.status === agent.status && prior.departed === agent.isDeparted
                 && prior.arrivalPending === arrivalPending
@@ -725,7 +754,11 @@ export class BuildingSprite {
         }
         if (changed || seen !== cache.size) {
             for (const [id, entry] of cache) {
-                if (entry.generation !== generation) cache.delete(id);
+                if (entry.generation !== generation) {
+                    cache.delete(id);
+                    byId.delete(id);
+                    this._spriteByRef = null;
+                }
             }
             const counts = this._readCounts || (this._readCounts = new Map());
             counts.clear();
@@ -1365,18 +1398,29 @@ export class BuildingSprite {
     // building list changes or sprite alpha masks finish loading; hover and
     // animation state are read live by drawDrawable().
     enumerateDrawables() {
-        if (this._drawablesCache) {
-            if (!this._drawablesMaskPending) return this._drawablesCache;
-            let newlyReady = false;
-            for (const id of this._drawablesMissingMasks || []) {
+        if (this._drawablesMaskPending) {
+            for (const id of this._drawablesMissingMasks) {
                 if (this.assets.getMask?.(id)) {
-                    newlyReady = true;
+                    this._baseDrawables = null;
+                    this._drawablesCache = null;
                     break;
                 }
             }
-            if (!newlyReady) return this._drawablesCache;
-            this._drawablesCache = null;
         }
+        if (this._drawablesCache) return this._drawablesCache;
+        const base = this._baseDrawables ??= this._buildBaseDrawables();
+        if (!this._openFrontActive?.size) {
+            this._drawablesCache = base;
+            return base;
+        }
+        const out = base.slice();
+        this._appendOpenFrontDrawables(out);
+        out.sort(compareBuildingDrawableDepth);
+        this._drawablesCache = out;
+        return out;
+    }
+
+    _buildBaseDrawables() {
         const out = [];
         const missingMasks = [];
         for (const b of this.buildings) {
@@ -1467,11 +1511,9 @@ export class BuildingSprite {
                 out.push({ kind: 'building', building: b, entry, wx, wy, sortY: this._buildingWholeSortY(b, wy) });
             }
         }
-        this._appendOpenFrontDrawables(out);
         out.sort(compareBuildingDrawableDepth);
         this._drawablesMissingMasks = missingMasks;
         this._drawablesMaskPending = missingMasks.length > 0 && typeof this.assets?.getMask === 'function';
-        this._drawablesCache = out;
         return out;
     }
 
@@ -3019,7 +3061,7 @@ export class BuildingSprite {
     _chatTargetForRitual(ritual) {
         const explicitTarget = this._targetSpriteForRitual(ritual);
         if (explicitTarget) return explicitTarget;
-        const source = this.agentSprites.find(sprite => sprite?.agent?.id === ritual.agentId);
+        const source = spriteIndex(this).get(ritual.agentId);
         return source?.chatPartner || null;
     }
 
@@ -3027,20 +3069,29 @@ export class BuildingSprite {
         const lifecycle = ritual?.commandLifecycle || null;
         const targetId = lifecycle?.targetAgentId || null;
         if (targetId) {
-            const exact = this.agentSprites.find(sprite => sprite?.agent?.id === targetId);
+            const exact = spriteIndex(this).get(targetId);
             if (exact) return exact;
         }
         const targetRef = lifecycle?.targetRef || null;
         if (!targetRef) return null;
-        const ref = String(targetRef).toLowerCase();
-        return this.agentSprites.find((sprite) => {
-            const agent = sprite?.agent;
-            if (!agent) return false;
-            return String(agent.id || '').toLowerCase() === ref
-                || String(agent.agentId || '').toLowerCase() === ref
-                || String(agent.agentName || '').toLowerCase() === ref
-                || String(agent.name || '').toLowerCase() === ref;
-        }) || null;
+        // Build aliases only for rituals without a resolved id. A shared
+        // name still resolves to the first sprite in roster order.
+        if (!this._spriteByRef) {
+            const byRef = new Map();
+            const sources = [];
+            for (const sprite of this.agentSprites) {
+                if (!sprite?.agent) continue;
+                const { id, agentId, agentName, name } = sprite.agent;
+                sources.push({ sprite, agentId, agentName, name });
+                for (const value of [id, agentId, agentName, name]) {
+                    if (!value) continue;
+                    const key = String(value).toLowerCase();
+                    if (!byRef.has(key)) byRef.set(key, sprite);
+                }
+            }
+            this._spriteByRef = { byRef, sources };
+        }
+        return this._spriteByRef.byRef.get(String(targetRef).toLowerCase()) || null;
     }
 
     _mineSeamColor() {
@@ -3615,25 +3666,27 @@ export class BuildingSprite {
         }
         if (!types.length) return null;
         const states = this._roomShadowState || (this._roomShadowState = new Map());
-        let index = null;
-        const spriteById = () => {
-            if (index) return index;
-            index = new Map();
-            for (const sprite of this.agentSprites || []) {
-                const id = sprite?.agent?.id;
-                if (id != null && !index.has(id)) index.set(id, sprite);
-            }
-            return index;
-        };
+        let index;
+        const spriteById = () => index ??= spriteIndex(this);
         const start = (this._roomShadowCursor || 0) % types.length;
         for (let step = 0; step < types.length; step++) {
             const at = (start + step) % types.length;
             const type = types[at];
             const applied = states.get(type) || EMPTY_ROOM_SHADOWS;
             if (nowMs - applied.at < ROOM_SHADOW_QUANTUM_MS) continue;
+            // After a no-op, sample just past the boundary to avoid locking
+            // onto the same pose in strips whose period divides the quantum.
+            // Any active Forge strike contact bypasses the wait so an overflow
+            // smith cannot mask an assigned room holder's strike dip.
+            const strike = type === 'forge' && this._forgeStrikeContact;
+            if (applied.checkedAt !== applied.at && nowMs - applied.checkedAt <= ROOM_SHADOW_QUANTUM_MS
+                && !strike) continue;
             const next = this._desiredRoomShadows(type, nowMs, spriteById, applied);
-            if (next.key === applied.key) continue;
-            states.set(type, { key: next.key, byGroup: next.byGroup, dips: next.dips, at: nowMs });
+            if (next.key === applied.key) {
+                states.set(type, { ...applied, checkedAt: nowMs, strike });
+                continue;
+            }
+            states.set(type, { ...next, at: nowMs, checkedAt: nowMs, strike });
             this._roomShadowCursor = (at + 1) % types.length;
             return type;
         }
@@ -3942,20 +3995,29 @@ export class BuildingSprite {
         return record?.drawables === 'BuildingSprite' ? resolveOpenFrontProfile(record) : null;
     }
 
-    // Once per frame: which open bays hold a body. The arch drawables exist
-    // only while one does, so an empty bay leaves the default frame (and its
-    // GPU records) exactly as it ships.
-    _updateOpenFrontOccupancy() {
+    // Open immediately. Hold the arch across brief boundary crossings, but
+    // restore the empty-village frame as soon as the whole roster is gone.
+    _updateOpenFrontOccupancy(nowMs = Date.now()) {
         let changed = false;
-        const active = this._openFrontActive instanceof Set ? this._openFrontActive : (this._openFrontActive = new Set());
+        const active = this._openFrontActive ??= new Set();
+        const emptySince = this._openFrontEmptySince ??= new Map();
         for (const building of this.buildings || []) {
             const type = building?.type;
             if (!type) continue;
             const profile = this._openFrontProfileFor(type);
-            const occupied = Boolean(profile && this._openFrontBayOccupied(building, profile));
-            if (occupied === active.has(type)) continue;
-            if (occupied) active.add(type);
-            else active.delete(type);
+            if (profile && this._openFrontBayOccupied(building, profile)) {
+                emptySince.delete(type);
+                if (active.has(type)) continue;
+                active.add(type);
+            } else {
+                if (!active.has(type)) continue;
+                if (profile && this.agentSprites?.length) {
+                    if (!emptySince.has(type)) emptySince.set(type, nowMs);
+                    if (nowMs - emptySince.get(type) < OPEN_FRONT_CLOSE_MS) continue;
+                }
+                emptySince.delete(type);
+                active.delete(type);
+            }
             changed = true;
         }
         if (changed) this._drawablesCache = null;

@@ -45,6 +45,9 @@ export function ambientFileKnots(sprites, { limit = AMBIENT_KNOT_LIMIT } = {}) {
     let drawable = null;
     let knots = null;
     const seen = new Set();
+    // Every participant carries its own copy of a collision: reduce each
+    // (project, file) once, before its observations are filtered and sorted.
+    const filesByProject = new Map();
     for (const sprite of sprites || []) {
         const collisions = sprite?.agent?.collisions;
         if (!Array.isArray(collisions) || !collisions.length) continue;
@@ -61,6 +64,10 @@ export function ambientFileKnots(sprites, { limit = AMBIENT_KNOT_LIMIT } = {}) {
             const write = collision.kind === 'write-write';
             const concurrent = collision.overlapKind === 'concurrent';
             if (!write && !concurrent) continue;
+            let files = filesByProject.get(collision.project);
+            if (!files) filesByProject.set(collision.project, files = new Set());
+            if (files.has(path)) continue;
+            files.add(path);
             const observations = (Array.isArray(collision.observations) ? collision.observations : [])
                 .filter(entry => drawable.has(String(entry?.agentId ?? '')))
                 .sort((a, b) => (Number(b?.at) || 0) - (Number(a?.at) || 0));
@@ -113,6 +120,14 @@ function knotsOnlyOverlap(knots) {
         : null;
 }
 
+function squadLabel(agent) {
+    return String(agent.displayName || agent.name || agent.id);
+}
+
+function squadProject(agent) {
+    return String(agent.projectPath || agent.project || '');
+}
+
 function isDepartedAgent(agent) {
     return agent?.isDeparted === true
         || (agent?.departedAt !== null
@@ -157,8 +172,8 @@ export function squadRollups({ parentToChildren = null, returnedByParent = null,
         if (out === 0 && returned.size === 0) continue;
         rows.push({
             parentId,
-            name: String(parent.displayName || parent.name || parentId),
-            project: String(parent.projectPath || parent.project || ''),
+            name: squadLabel(parent),
+            project: squadProject(parent),
             out,
             returned: returned.size,
         });
@@ -199,9 +214,17 @@ export class RelationshipState {
         // observation evidence about files, not a family/team/advisor bond, and
         // it never stacks onto those rings.
         this.fileOverlap = null;
+        // The ambient knots' inputs as last read: id, collisions, pending per
+        // sprite, flat. The knots are recomputed only when one of them moves.
+        this._knotInputs = [];
+        this._knots = NO_KNOTS;
+        this._knotsOverlap = null;
         // W7.5 — child ids seen to leave, per parent, held while the parent
         // lives (recentDepartures is a 12 s cue window, too short to muster).
         this._returnedByParent = new Map();
+        // The muster rows, held until a membership, return, departure, name or
+        // project behind them changes (the World reads them every frame).
+        this._squads = null;
         this._lastSpriteTiles = new Map();
         this._currentSpriteIds = new Set();
         this._membershipDirty = true;
@@ -215,7 +238,11 @@ export class RelationshipState {
                 this._membershipDirty = true;
             }),
             eventBus.on('agent:updated', (agent) => {
-                if (!agent || !agent.id) { this._membershipDirty = true; return; }
+                if (!agent || !agent.id) {
+                    this._membershipDirty = true;
+                    this._squads = null;
+                    return;
+                }
                 const prev = this._lastMembership.get(agent.id);
                 const nextParent = agent.parentSessionId || null;
                 const nextTeam = agent.teamName || null;
@@ -223,6 +250,12 @@ export class RelationshipState {
                     || prev.isAdvisor !== Boolean(agent.isAdvisor)) {
                     this._membershipDirty = true;
                 }
+                const departed = isDepartedAgent(agent);
+                const label = squadLabel(agent);
+                const project = squadProject(agent);
+                if (prev && prev.departed === departed && prev.label === label && prev.project === project) return;
+                if (prev) Object.assign(prev, { departed, label, project });
+                this._squads = null;
             }),
             eventBus.on('agent:removed', (agent) => {
                 const lastTile = this._lastSpriteTiles.get(agent.id) || (
@@ -246,6 +279,7 @@ export class RelationshipState {
                     returned.add(agent.id);
                 }
                 this._returnedByParent.delete(agent.id);
+                this._squads = null;
                 if (this.recentDepartures.length > MAX_RECENT_DEPARTURES) {
                     this.recentDepartures.splice(0, this.recentDepartures.length - MAX_RECENT_DEPARTURES);
                 }
@@ -272,6 +306,10 @@ export class RelationshipState {
         this._currentSpriteIds.clear();
         this._lastMembership.clear();
         this._cachedSnapshotTeamToMembersArrays.clear();
+        this._knotInputs = [];
+        this._knots = NO_KNOTS;
+        this._knotsOverlap = null;
+        this._squads = null;
         this._snapshot = null;
         this.world = null;
     }
@@ -297,6 +335,7 @@ export class RelationshipState {
                     if (!worldAgents.has(parentId)) this._returnedByParent.delete(parentId);
                 }
             }
+            this._squads = null;
         }
         this._rebuildChatPairs(sprites);
         this._rebuildFileOverlap(sprites);
@@ -320,7 +359,7 @@ export class RelationshipState {
     }
 
     getSquadRollups() {
-        return squadRollups({
+        return this._squads ||= squadRollups({
             parentToChildren: this.parentToChildren,
             returnedByParent: this._returnedByParent,
             agents: this.world?.agents || null,
@@ -356,7 +395,14 @@ export class RelationshipState {
             const parentSessionId = agent.parentSessionId || null;
             const teamName = agent.teamName || null;
             const isAdvisor = Boolean(agent.isAdvisor);
-            this._lastMembership.set(agent.id, { parentSessionId, teamName, isAdvisor });
+            this._lastMembership.set(agent.id, {
+                parentSessionId,
+                teamName,
+                isAdvisor,
+                departed: isDepartedAgent(agent),
+                label: squadLabel(agent),
+                project: squadProject(agent),
+            });
             if (parentSessionId) {
                 this.childToParent.set(agent.id, parentSessionId);
                 let bucket = this.parentToChildren.get(parentSessionId);
@@ -404,6 +450,32 @@ export class RelationshipState {
         this.chatPairs = out;
     }
 
+    // Bring `_knotInputs` up to date with the sprites; true when any moved.
+    // Collision lists are replaced, never edited, when the roster changes.
+    _syncKnotInputs(sprites) {
+        const inputs = this._knotInputs;
+        let changed = false;
+        let i = 0;
+        const put = (value) => {
+            if (i >= inputs.length || inputs[i] !== value) {
+                inputs[i] = value;
+                changed = true;
+            }
+            i += 1;
+        };
+        for (const sprite of sprites) {
+            const collisions = sprite.agent?.collisions;
+            put(sprite.agent?.id ?? null);
+            put(Array.isArray(collisions) && collisions.length ? collisions : null);
+            put(Boolean(sprite.isArrivalPending?.()));
+        }
+        if (inputs.length !== i) {
+            inputs.length = i;
+            changed = true;
+        }
+        return changed;
+    }
+
     /**
      * 4.5 — the shared-file overlap snapshot for the selected agent.
      *
@@ -416,7 +488,11 @@ export class RelationshipState {
     _rebuildFileOverlap(sprites) {
         // W7.6 — the loudest knots stand with or without a selection; the
         // single-selection thread below covers the rest.
-        const knots = ambientFileKnots(sprites);
+        if (this._syncKnotInputs(sprites)) {
+            this._knots = ambientFileKnots(sprites);
+            this._knotsOverlap = knotsOnlyOverlap(this._knots);
+        }
+        const knots = this._knots;
         let selected = null;
         let hoveredId = '';
         for (const sprite of sprites) {
@@ -427,7 +503,7 @@ export class RelationshipState {
         }
         const collisions = Array.isArray(selected?.agent?.collisions) ? selected.agent.collisions : [];
         if (!selected || !collisions.length) {
-            this.fileOverlap = knotsOnlyOverlap(knots);
+            this.fileOverlap = this._knotsOverlap;
             return;
         }
 
@@ -479,7 +555,7 @@ export class RelationshipState {
             }
         }
         if (!candidates.length) {
-            this.fileOverlap = knotsOnlyOverlap(knots);
+            this.fileOverlap = this._knotsOverlap;
             return;
         }
 

@@ -1426,11 +1426,15 @@ export const terrainSceneBuild = {
     },
 
     // The plug-in point for later terrain bakes (splat ground, coast field).
-    // A pass is `{ id, stage, draw(ctx, renderer), revision?(renderer) }`:
+    // A pass is `{ id, stage, draw(ctx, renderer), revision?(renderer),
+    // prepareInputs?(renderer), prepare?(renderer), release?() }`:
     // `stage` is 'ground' (after the tile stamps), 'coast' (right after the
     // ground: water, shore and the land-only island cliff, before bridges,
     // foundations and props draw over them) or 'finish' (last). Its revision
     // joins the cache key, so a pass rebakes only when its own inputs change.
+    // Optional `prepareInputs`/`prepare` return step functions for incremental
+    // off-frame staging; optional `release()` drops cached canvases on suspend
+    // or teardown while leaving the pass able to rebuild cleanly on demand.
     // Passes paint at 1 texel per world pixel and must not read phase, weather
     // or the camera: the grade owns time of day.
     registerTerrainBakePass(pass) {
@@ -2319,7 +2323,13 @@ export const terrainSceneBuild = {
         const key = `${x1},${y1},${x2},${y2}|${runSeed}|${piers ? 1 : 0}${ivy ? 1 : 0}${endFace ? 1 : 0}${openStart ? 1 : 0}${openEnd ? 1 : 0}${startTurret ? 1 : 0}|${snowBucket}|${ivyImage ? 1 : 0}${seasonalIvy ? `:${this.propWinter?.key ?? ''}` : ''}${ashlarGrainImage ? 1 : 0}`;
         const cache = this._wallPaintCache || (this._wallPaintCache = new Map());
         if (cache.has(key)) return cache.get(key);
-        if (cache.size > 24) cache.clear();
+        if (cache.size > 24) {
+            for (const entry of cache.values()) {
+                releaseCanvasBackingStore(entry?.albedo);
+                releaseCanvasBackingStore(entry?.surface);
+            }
+            cache.clear();
+        }
         const out = paintWallRun({ x1, y1, x2, y2, seed: runSeed, piers, ivy, endFace, snowBucket, openStart, openEnd, startTurret, ivyImage, ashlarGrainImage });
         cache.set(key, out);
         return out;

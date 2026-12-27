@@ -126,8 +126,8 @@ async function openApp(browser, server, scenario, hour, seed) {
 // click of a profile opens the SOUND panel's presets instead, so the preset
 // is then picked there (the Town band unless asked) and the panel closed.
 async function enableSound(h, preset = 'townBand') {
-    // A pointer reaches the control before it presses it: the hover prewarms
-    // the engine (a suspended context and its worklets), as a visitor's does.
+    // A pointer reaches the control before pressing it; pointerdown (or opening
+    // the popover) prewarms the engine (a suspended context and its worklets).
     await h.page.hover('#topbarSoundToggle');
     await h.page.waitForTimeout(ENABLE_HOVER_MS);
     await h.page.click('#topbarSoundToggle');

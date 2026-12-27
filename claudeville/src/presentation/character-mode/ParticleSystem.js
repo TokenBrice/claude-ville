@@ -18,6 +18,25 @@ import {
 
 const PARTICLE_GRAVITY = 0.05;
 const MAX_PARTICLES = 240;
+const AMBIENT_LIMIT = 180;
+// Pool priority is separate from the governor's visual pressure policy.
+// Footfalls and token-flow motes can fill the village even at full quality.
+const AMBIENT_EFFECTS = new Set([
+    'footstep', 'cobbleScuff', 'grassMote', 'shallowSplash', 'rainSplash',
+    'archiveMote', 'beaconMote', 'smoke', 'torch', 'buoyTorch',
+]);
+
+function defaultMarkTier(type) {
+    // A region full of footfalls must still admit distress and recovery.
+    if (type === 'fretMote' || type === 'distressRelief') return MarkTier.PRIMARY;
+    return particleRole(type) === 'semantic' ? MarkTier.SECONDARY : MarkTier.AMBIENT;
+}
+
+function poolPriority(type, tier) {
+    if (tier === MarkTier.PRIMARY || type === 'sweatDrop') return 2;
+    return tier === MarkTier.AMBIENT || AMBIENT_EFFECTS.has(type) ? 0 : 1;
+}
+
 // 0.6 — open-air drift (snow) sorts in front of the whole village: a flake
 // between the camera and a roof is in front of that roof. Finite, so the
 // Canvas sort and the GPU depth key (clamped to its nearest step) agree.
@@ -117,7 +136,8 @@ function darkenHex(hex) {
 }
 
 class Particle {
-    constructor(x, y, vx, vy, life, color, size, gravity, alpha = 1, opts = {}) {
+    reset(x, y, vx, vy, life, color, size, gravity, alpha, opts) {
+        this.priority = opts.priority;
         this.x = x;
         this.y = y;
         this.vx = vx;
@@ -946,7 +966,10 @@ class Dragonfly {
 export class ParticleSystem {
     constructor({ maxParticles = MAX_PARTICLES } = {}) {
         this.particles = [];
-        this.maxParticles = maxParticles;
+        this.maxParticles = Math.max(0, Math.min(MAX_PARTICLES, Math.floor(maxParticles)));
+        // Lazily populate the fixed pool. The live array stays dense and in
+        // spawn order for both Canvas and GPU depth ties.
+        this._free = [];
         this.motionEnabled = true;
         // AW-P8a — the dragonfly sub-pool (see Dragonfly); outside `particles`.
         this.dragonflies = [];
@@ -960,6 +983,34 @@ export class ParticleSystem {
         }
     }
 
+    _recycle(particle) {
+        particle.afloat = null;
+        particle.tag = null;
+        this._free.push(particle);
+    }
+
+    // Only a saturated semantic burst needs eviction. Release oldest first
+    // within each eligible priority, preserving the order of all survivors.
+    _makeRoom(count, priority) {
+        const live = this.particles;
+        let needed = live.length + count - this.maxParticles;
+        for (let tier = 0; needed > 0 && tier <= priority; tier++) {
+            let next = 0;
+            for (let i = 0; i < live.length; i++) {
+                const particle = live[i];
+                if (needed && particle.priority === tier) {
+                    this._recycle(particle);
+                    needed--;
+                } else {
+                    if (next !== i) live[next] = particle;
+                    next++;
+                }
+            }
+            live.length = next;
+        }
+        return count - needed;
+    }
+
     spawn(type, x, y, count = 3, options = {}) {
         if (count && typeof count === 'object') {
             options = count;
@@ -967,6 +1018,10 @@ export class ParticleSystem {
         }
         const preset = PARTICLE_PRESETS[type];
         if (!preset || !this.motionEnabled) return;
+        const semanticTier = options.semanticTier || defaultMarkTier(type);
+        const priority = poolPriority(type, semanticTier);
+        const limit = priority ? this.maxParticles : Math.min(this.maxParticles, AMBIENT_LIMIT);
+        if (!priority && this.particles.length >= limit) return;
 
         const pressureLevel = Number.isFinite(Number(options.pressureLevel))
             ? Number(options.pressureLevel)
@@ -980,18 +1035,15 @@ export class ParticleSystem {
             motionEnabled: this.motionEnabled,
         })) return;
 
-        const semanticTier = options.semanticTier || (particleRole(type) === 'semantic' ? MarkTier.SECONDARY : MarkTier.AMBIENT);
         const gate = getActiveMarkGovernor()?.admit(semanticTier, x, y);
         if (gate && !gate.draw) return;
         if (gate && semanticTier === MarkTier.AMBIENT) count = Math.ceil(count * gate.alpha);
 
-        const spawnCount = Math.min(Math.max(0, Math.floor(count)), this.maxParticles);
-        if (spawnCount === 0) return;
-
-        const overflow = this.particles.length + spawnCount - this.maxParticles;
-        if (overflow > 0) {
-            this.particles.splice(0, overflow);
+        let spawnCount = Math.min(Math.floor(count), priority ? limit : limit - this.particles.length);
+        if (this.particles.length + spawnCount > this.maxParticles) {
+            spawnCount = this._makeRoom(spawnCount, priority);
         }
+        if (!(spawnCount > 0)) return;
 
         const colors = Array.isArray(options.colors) && options.colors.length ? options.colors : preset.colors;
         const sizeRange = normalizeRange(options.size, preset.size);
@@ -1031,6 +1083,8 @@ export class ParticleSystem {
         // working agent toward its bound building). Defaults to 0.
         const driftY = Number.isFinite(Number(options.driftY)) ? Number(options.driftY) : 0;
 
+        const opts = { priority, lit, tag, baseColor, sortY, originY: y, gradedColor: null };
+        if (landY !== null) Object.assign(opts, { landY, afloat: options.afloat, fadeLife: options.fadeLife });
         for (let i = 0; i < spawnCount; i++) {
             let seedIndex = i * 11;
             const rng = Number.isFinite(Number(seed))
@@ -1068,15 +1122,15 @@ export class ParticleSystem {
 
             // Drawn shapes get a deterministic flap/tumble phase seeded from
             // the spawn rng so animation never calls Math.random in draw.
-            const opts = { lit, tag, baseColor, sortY, originY: y, gradedColor: gradedColors ? gradedColors[colorIndex] : null };
-            if (landY !== null) Object.assign(opts, { landY, afloat: options.afloat, fadeLife: options.fadeLife });
+            if (gradedColors) opts.gradedColor = gradedColors[colorIndex];
             if (shape === 'butterfly' || shape === 'tumble' || shape === 'puff' || shape === 'smoke') {
                 opts.shape = shape;
                 opts.phase = rng() * Math.PI * 2;
                 opts.animRate = (shape === 'butterfly' ? 0.35 : 0.12) * (0.85 + 0.3 * rng());
             }
 
-            this.particles.push(new Particle(
+            const particle = this._free.pop() || new Particle();
+            particle.reset(
                 x + randFrom(rng, -spread, spread),
                 y + randFrom(rng, -spread, spread),
                 vx,
@@ -1087,7 +1141,8 @@ export class ParticleSystem {
                 gravity,
                 alpha,
                 opts,
-            ));
+            );
+            this.particles.push(particle);
         }
     }
 
@@ -1098,6 +1153,8 @@ export class ParticleSystem {
             particle.update(dt);
             if (particle.alive) {
                 this.particles[next++] = particle;
+            } else {
+                this._recycle(particle);
             }
         }
         this.particles.length = next;
@@ -1168,6 +1225,7 @@ export class ParticleSystem {
     }
 
     clear() {
-        this.particles = [];
+        for (const particle of this.particles) this._recycle(particle);
+        this.particles.length = 0;
     }
 }

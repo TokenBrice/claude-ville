@@ -14,6 +14,7 @@
 
 import { baseWindX, gustStepAt } from './Wind.js';
 import { gradeTone } from './EffectStamps.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 
 const PENNANT_STRIP_URL = 'assets/sprites/overlays/pennant.strip.png';
 const PENNANT_FRAME_W = 24;
@@ -40,6 +41,26 @@ let strip = null;
 let stripPixels = null;
 const cache = new Map();
 
+function trimRasters(rasters, limit) {
+    while (rasters.size > limit) {
+        const oldest = rasters.keys().next().value;
+        releaseCanvasBackingStore(rasters.get(oldest));
+        rasters.delete(oldest);
+    }
+}
+
+// Ignore the low three bits of each graded channel for cache lookup only.
+// A miss still paints the exact C2 tones. Authored colours key at full depth.
+function gradedToneKey(rgb) {
+    const value = typeof rgb === 'string' ? Number.parseInt(rgb.slice(1), 16)
+        : (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+    return value & 0xf8f8f8;
+}
+
+function gradedPaletteKey(cloth, hem, edge, pole, finial) {
+    return `${gradedToneKey(cloth)}|${gradedToneKey(hem)}|${gradedToneKey(edge)}|${gradedToneKey(pole)}|${gradedToneKey(finial)}`;
+}
+
 function loadStrip() {
     if (strip || typeof Image === 'undefined') return;
     strip = new Image();
@@ -47,9 +68,14 @@ function loadStrip() {
         const canvas = document.createElement('canvas');
         canvas.width = strip.width;
         canvas.height = strip.height;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        ctx.drawImage(strip, 0, 0);
-        stripPixels = ctx.getImageData(0, 0, strip.width, strip.height);
+        try {
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (!ctx) return;
+            ctx.drawImage(strip, 0, 0);
+            stripPixels = ctx.getImageData(0, 0, strip.width, strip.height);
+        } finally {
+            releaseCanvasBackingStore(canvas);
+        }
     };
     strip.src = PENNANT_STRIP_URL;
 }
@@ -108,10 +134,12 @@ function tonesFor({ accent, shade = null, rim = null, grade = null }) {
 
 // The recoloured strip for one set of tones, mirrored or not: a canvas of
 // PENNANT_FRAMES frames. Null until the strip has loaded.
-function recoloured(tones, mirror) {
+function recoloured(tones, mirror, graded) {
     loadStrip();
     if (!stripPixels) return null;
-    const key = `${tones.accent}|${tones.shade}|${tones.rim}|${tones.pole}|${tones.finial}|${mirror ? 1 : 0}`;
+    const palette = graded ? gradedPaletteKey(tones.accent, tones.shade, tones.rim, tones.pole, tones.finial)
+        : `${tones.accent}|${tones.shade}|${tones.rim}|${tones.pole}|${tones.finial}`;
+    const key = `${palette}|${mirror ? 1 : 0}`;
     const hit = cache.get(key);
     if (hit) {
         cache.delete(key);
@@ -123,6 +151,10 @@ function recoloured(tones, mirror) {
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
+    if (!ctx) {
+        releaseCanvasBackingStore(canvas);
+        return null;
+    }
     const out = ctx.createImageData(width, height);
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
@@ -147,7 +179,7 @@ function recoloured(tones, mirror) {
     }
     ctx.putImageData(out, 0, 0);
     cache.set(key, canvas);
-    while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+    trimRasters(cache, CACHE_LIMIT);
     return canvas;
 }
 
@@ -175,7 +207,7 @@ export function pennantWind(weather) {
  */
 export function drawPennant(ctx, x, y, { accent, shade = null, rim = null, grade = null, frame = PENNANT_REST_FRAME, windX = 1, withPole = true } = {}) {
     const mirror = Number(windX) < 0;
-    const canvas = recoloured(tonesFor({ accent, shade, rim, grade }), mirror);
+    const canvas = recoloured(tonesFor({ accent, shade, rim, grade }), mirror, typeof grade === 'function');
     if (!canvas) return false;
     const poleLeft = mirror ? PENNANT_FRAME_W - 2 - POLE_X : POLE_X;
     const dx = Math.round(x) - poleLeft;
@@ -382,12 +414,14 @@ export function drawBranchPennon(ctx, x, y, options = {}) {
 }
 
 const pennonRasters = new Map();
-const PENNON_RASTER_LIMIT = 96;
+const PENNON_RASTER_LIMIT = 256; // 35 × 19 × 4 × 256 = 680,960 bytes
 
-function branchPennonRaster(tones, { kind = 'default', frame = PENNANT_REST_FRAME, windX = 1 } = {}) {
+function branchPennonRaster(tones, { kind = 'default', frame = PENNANT_REST_FRAME, windX = 1, lightGrade } = {}) {
     if (typeof document === 'undefined') return null;
     const dir = Number(windX) < 0 ? -1 : 1;
-    const key = `${tones.cloth}|${tones.hem}|${tones.edge}|${tones.pole}|${tones.finial}|${kind}|${frame}|${dir}`;
+    const palette = lightGrade && typeof lightGrade === 'object' ? gradedPaletteKey(tones.cloth, tones.hem, tones.edge, tones.pole, tones.finial)
+        : `${tones.cloth}|${tones.hem}|${tones.edge}|${tones.pole}|${tones.finial}`;
+    const key = `${palette}|${kind}|${frame}|${dir}`;
     let raster = pennonRasters.get(key);
     if (raster) {
         pennonRasters.delete(key);
@@ -402,11 +436,14 @@ function branchPennonRaster(tones, { kind = 'default', frame = PENNANT_REST_FRAM
     canvas.width = originX * 2 + 1;
     canvas.height = originY + 1;
     const rctx = canvas.getContext('2d');
-    if (!rctx) return null;
+    if (!rctx) {
+        releaseCanvasBackingStore(canvas);
+        return null;
+    }
     paintBranchPennon(rctx, originX, originY, tones, { kind, frame, windX });
     raster = { canvas, originX, originY };
     pennonRasters.set(key, raster);
-    while (pennonRasters.size > PENNON_RASTER_LIMIT) pennonRasters.delete(pennonRasters.keys().next().value);
+    trimRasters(pennonRasters, PENNON_RASTER_LIMIT);
     return raster;
 }
 

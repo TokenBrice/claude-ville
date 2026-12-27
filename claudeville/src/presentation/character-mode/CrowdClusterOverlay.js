@@ -215,6 +215,11 @@ const CHIP_SLOT_SCREEN_HALF_W = 14;
 const BADGE_BODY_GAP = 4;
 const _badgeSpans = [];
 const _badgeClear = { y: 0 };
+// A tab holds its cleared spot this long. Entries are keyed by the cluster
+// object, which CrowdClusters rebuilds on every summary, so a new summary, a
+// zoom step, a resized tab or a changed roster clears it sooner.
+const BADGE_CLEAR_TTL_MS = 125;
+const _badgeClearCache = new WeakMap();
 
 // 0.8 — the `+N` tab must never sit on a body: over a crowd it read as that
 // one body wearing the tab on top of its own chip. Keep the tab at its
@@ -222,15 +227,21 @@ const _badgeClear = { y: 0 };
 // clear of every body column its band crosses; when the cluster is packed
 // wall to wall across its aura, lift it just above the tallest column so the
 // count stays visible. Scratch arrays are reused (hot path).
-function badgeClearX(cx, cy, bw, bh, s, reach, agentSprites) {
+function badgeClearX(cx, cy, bw, bh, s, reach, agentSprites, watch = null) {
     const spans = _badgeSpans;
     let count = 0;
     const top = cy - bh / 2;
     const bottom = cy + bh / 2;
     let highest = top;
+    // Watch margin covers the maximum distance any walker can cover within BADGE_CLEAR_TTL_MS.
+    const watchMargin = reach + bw + 24;
+    if (watch) watch.length = 0;
     for (const sprite of agentSprites?.values?.() || []) {
         if (!sprite || sprite.agent?.isDeparted || !Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
-        if (Math.abs(sprite.x - cx) > reach + bw) continue;
+        const dx = Math.abs(sprite.x - cx);
+        if (dx > watchMargin) continue;
+        if (watch) watch.push(sprite, sprite.x, sprite.y);
+        if (dx > reach + bw) continue;
         const box = sprite._bodyBox;
         const headTop = typeof sprite._headTopY === 'function' ? sprite._headTopY() : sprite.y - 58;
         const columnTop = headTop - CHIP_SLOT_SCREEN_H * s;
@@ -262,6 +273,51 @@ function badgeClearX(cx, cy, bw, bh, s, reach, agentSprites) {
     if (Math.abs(best - cx) <= reach) return best;
     _badgeClear.y = highest - bh / 2 - BADGE_BODY_GAP * s;
     return cx;
+}
+
+// `badgeClearX` for one cluster's tab, cached while nearby sprites stay put.
+// Leaves the tab's y in `_badgeClear.y`, as `badgeClearX` does.
+function clusterBadgeX(cluster, bw, bh, s, agentSprites, now) {
+    const size = agentSprites?.size ?? 0;
+    const revision = agentSprites?.revision ?? null;
+    let entry = _badgeClearCache.get(cluster);
+    if (entry && entry.bw === bw && entry.bh === bh && entry.s === s
+        && entry.sprites === agentSprites && entry.size === size && entry.revision === revision
+        && now >= entry.at && now - entry.at < BADGE_CLEAR_TTL_MS) {
+        let moved = false;
+        const watch = entry.watch;
+        for (let i = 0; i < watch.length; i += 3) {
+            const sprite = watch[i];
+            if (sprite.x !== watch[i + 1] || sprite.y !== watch[i + 2] || sprite.agent?.isDeparted) {
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) {
+            _badgeClear.y = entry.y;
+            return entry.x;
+        }
+    }
+    if (!entry) {
+        entry = { watch: [] };
+        _badgeClearCache.set(cluster, entry);
+    }
+    const reach = auraRadiusX(cluster);
+    const x = badgeClearX(
+        clusterWorldX(cluster),
+        clusterWorldY(cluster) - reach * 0.5 - 12,
+        bw, bh, s, reach, agentSprites, entry.watch,
+    );
+    entry.x = x;
+    entry.y = _badgeClear.y;
+    entry.bw = bw;
+    entry.bh = bh;
+    entry.s = s;
+    entry.sprites = agentSprites;
+    entry.size = size;
+    entry.revision = revision;
+    entry.at = now;
+    return x;
 }
 
 // W4-A (Spec 04 §4.2 T5) — `plaqueDrawnTypes` (the building types whose
@@ -351,6 +407,7 @@ export function drawCrowdClusterBadges(ctx, {
         else owned.set(key, (owned.get(key) || 0) + 1);
     }
     const s = 1 / (zoom || 1);
+    const now = performance.now();
     ctx.save();
     ctx.font = BADGE_FONT;
     ctx.textAlign = 'center';
@@ -370,15 +427,7 @@ export function drawCrowdClusterBadges(ctx, {
         const h = pipCount > 0
             ? BADGE_HEIGHT + STANDARD_PADDING_TOP + PIP_ROW_HEIGHT
             : BADGE_HEIGHT;
-        const x = badgeClearX(
-            clusterWorldX(cluster),
-            clusterWorldY(cluster) - auraRadiusX(cluster) * 0.5 - 12,
-            w * s,
-            h * s,
-            s,
-            auraRadiusX(cluster),
-            agentSprites,
-        );
+        const x = clusterBadgeX(cluster, w * s, h * s, s, agentSprites, now);
         const y = _badgeClear.y;
         const aura = statusAura(cluster.dominantStatus);
 

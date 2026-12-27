@@ -31,10 +31,17 @@
 // `globalThis.__claudevilleAudioNoWorklets = true`) a DynamicsCompressor and
 // a tanh WaveShaper stand in.
 //
+// Idle: a running context costs a render thread even when nothing sounds, so
+// the engine suspends its own once it has been silent for a while (Signals
+// between calls) or is muted, and resumes it when a voice, a band or the
+// volume needs it. That is still "on" to everyone else: the context reads
+// `running` meanwhile (idleAwareContext), and the frozen audio clock holds a
+// new voice's notes until the resume lands, so none is lost.
+//
 // Side branches (never in series): the pre-duck bed tap (attention out
 // plus the Island Air wet return: the bed as heard) that
 // `bedLoudness()` reads (K-weighting IIR ×2 → per-channel square → one-pole
-// mean → a 32-sample analyser), the `rms()` analyser on the output, and the
+// mean → a 32-sample analyser), the `rms()` analyser on the output (built on its first read), and the
 // debug meters (ENG-10), which exist only while enabled:
 //   output / bed tap / music / cue bus → K-weighting IIR ×2 ─┐
 //                                  (unweighted, peak) ──────┴→ meter worklet
@@ -59,6 +66,10 @@ const DUCKED_BUSES = Object.freeze(['music']);
 
 const CUE_TRIM_TAU_SEC = 0.017;
 const RESUME_TIMEOUT_MS = 1000;
+// Silence before the engine suspends its context: past every cue's tail and
+// the Island Air's (≤ 2.3 s). Muted, only the volume's 50 ms glide must end.
+const IDLE_SUSPEND_MS = 10_000;
+const MUTED_SUSPEND_MS = 500;
 
 const METER_TAPS = Object.freeze(['program', 'bed', 'music', 'cue']);
 const WAKE_OPEN_SEC = 0.015;
@@ -272,13 +283,46 @@ function needsResume(context) {
     return context?.state === 'suspended' || context?.state === 'interrupted';
 }
 
+function monotonicMs() {
+    return globalThis.performance?.now?.() ?? Date.now();
+}
+
+// Contexts the engine itself has suspended because nothing sounds.
+const idleContexts = new WeakSet();
+
+// The page's AudioContext class with one difference: a context in
+// `idleContexts` reads `running` while it is suspended, because the engine
+// resumes it by itself. An interruption or a close still shows. Its output
+// timestamp is reported as unavailable, being as old as the suspension.
+function idleAwareContext(Ctor) {
+    const hasOutputTimestamp = typeof Ctor?.prototype?.getOutputTimestamp === 'function';
+    const Subclass = class extends Ctor {
+        get state() {
+            const state = super.state;
+            return state === 'suspended' && idleContexts.has(this) ? 'running' : state;
+        }
+    };
+    if (hasOutputTimestamp) {
+        Object.defineProperty(Subclass.prototype, 'getOutputTimestamp', {
+            configurable: true,
+            writable: true,
+            value() {
+                return idleContexts.has(this)
+                    ? { contextTime: 0, performanceTime: 0 }
+                    : Ctor.prototype.getOutputTimestamp.call(this);
+            },
+        });
+    }
+    return Subclass;
+}
+
 export class AudioEngine {
     constructor() {
         this.context = null;
         this.bedGate = null;
         this.fadeGain = null;
         this.volumeGain = null;
-        this.analyser = null;
+        this._analyser = null;
         this.volumeStep = STANDARD_VOLUME_STEP;
         this.started = false;
         this.limiterKind = null;
@@ -335,6 +379,20 @@ export class AudioEngine {
         this._pendingWake = null;
         this._wakeOpen = false;
         this._suspending = null;
+        // Idle suspension: whether this context supports it, the pending
+        // check, the last moment something sounded, the cue voices alive.
+        this._canIdle = false;
+        this._idleTimer = null;
+        this._idleResume = null;
+        this._idleResumeFailed = false;
+        this._wantRunning = false;
+        this._nativeResume = null;
+        this._pendingIdleVoices = new Set();
+        this._activeAt = 0;
+        this._wasBusy = false;
+        this._liveVoices = 0;
+        // Bumped by ensureContext: a suspend that had to wait sees it is stale.
+        this._runEpoch = 0;
         this._meters = null;
         this._metersPending = null;
         this._meterToken = null;
@@ -347,6 +405,17 @@ export class AudioEngine {
         return Boolean(this.context && this.context.state === 'running');
     }
 
+    // Suspended by the engine itself for want of anything to play.
+    get idle() {
+        return Boolean(this.context) && idleContexts.has(this.context);
+    }
+
+    // Set when an automatic idle wake failed so controllers can release OS
+    // alert suppression and retry on the next urgent cue.
+    get idleResumeFailed() {
+        return this._idleResumeFailed;
+    }
+
     now() {
         return this.context ? this.context.currentTime : 0;
     }
@@ -357,6 +426,9 @@ export class AudioEngine {
     async ensureContext() {
         if (this._disposed) return false;
         if (!this._contextPromise && !this._createContext()) return false;
+        this._runEpoch++;
+        this._wantRunning = true;
+        if (this.context) idleContexts.delete(this.context);
         // A suspend already submitted to Web Audio can still report running.
         if (this._suspending) await this._suspending;
         if (this._disposed) return false;
@@ -367,19 +439,41 @@ export class AudioEngine {
         if (!context || this._disposed) return false;
         if (resume) await resume;
         else if (needsResume(context)) await this._resumeContext(context);
-        return !this._disposed && this.context === context && context.state === 'running';
+        const ok = !this._disposed && this.context === context && context.state === 'running';
+        if (ok) this._idleResumeFailed = false;
+        return ok;
     }
 
-    async _resumeContext(context) {
+    async _resumeContext(context, { bounded = context.state === 'interrupted' } = {}) {
         let timer;
+        const epoch = this._runEpoch;
+        let native;
         try {
-            if (context.state !== 'interrupted') {
-                await context.resume();
+            native = Promise.resolve(context.resume());
+        } catch (err) {
+            native = Promise.reject(err);
+        }
+        this._nativeResume = native;
+        // Reconcile a late native resume if suspend/stop/dispose superseded it
+        // after a bounded wait timed out.
+        native.then(() => {
+            if (this._nativeResume === native) this._nativeResume = null;
+            if ((this._disposed || !this._wantRunning || this._runEpoch !== epoch)
+                && this.context === context && !idleContexts.has(context)
+                && context.state === 'running' && typeof context.suspend === 'function') {
+                void Promise.resolve(context.suspend()).catch(() => {});
+            }
+        }, () => {
+            if (this._nativeResume === native) this._nativeResume = null;
+        });
+        try {
+            if (!bounded) {
+                await native;
                 return;
             }
             // Safari can leave an interrupted context's resume pending.
             await Promise.race([
-                context.resume(),
+                native,
                 new Promise(resolve => { timer = setTimeout(resolve, RESUME_TIMEOUT_MS); }),
             ]);
         } catch { /* needs a user gesture */ } finally {
@@ -390,11 +484,25 @@ export class AudioEngine {
     // Create the (suspended) context and start loading the worklets and
     // building the graph before the click that enables sound, so the click
     // only has to resume it (7.4: first sound ≤ 150 ms after the click). Call
-    // on hover or focus of the sound control; no sound, no resume. Idempotent.
+    // on a press of the sound control; no sound, no resume. Idempotent.
     async prewarm() {
         if (this._disposed || this._contextPromise) return;
+        const epoch = this._runEpoch;
         try {
-            if (this._createContext()) await this._contextPromise;
+            if (this._createContext()) {
+                const ctx = this._pendingContext;
+                // A gesture-triggered prewarm can start the context running;
+                // suspend it unless start()/ensureContext()/wake() claims it.
+                if (ctx && ctx.state === 'running' && typeof ctx.suspend === 'function'
+                    && !this._wantRunning && !this.started && !this._pendingWake) {
+                    void Promise.resolve(ctx.suspend()).catch(() => {});
+                }
+                await this._contextPromise;
+                if (!this._disposed && this.context === ctx && ctx.state === 'running'
+                    && this._runEpoch === epoch && !this._wantRunning && !this.started && !this._pendingWake) {
+                    await this.suspend();
+                }
+            }
         } catch (error) {
             console.warn('[audio] Could not prewarm the audio context', error);
         }
@@ -403,7 +511,11 @@ export class AudioEngine {
     _createContext() {
         const Ctor = globalThis.window?.AudioContext || globalThis.window?.webkitAudioContext;
         if (!Ctor) return false;
-        const ctx = new Ctor();
+        // 'balanced': the calls and the band are placed ahead of the clock,
+        // so nothing here needs the smallest (and costliest) output buffer.
+        const IdleAware = idleAwareContext(Ctor);
+        const ctx = new IdleAware({ latencyHint: 'balanced' });
+        this._canIdle = ctx instanceof IdleAware;
         this._ownsContext = true;
         this._pendingContext = ctx;
         this._contextPromise = this._attach(ctx);
@@ -516,11 +628,6 @@ export class AudioEngine {
         this.fadeGain = gain(MIN_GAIN);
         this._limiterOut.connect(this.volumeGain).connect(this.fadeGain).connect(ctx.destination);
 
-        this.analyser = ctx.createAnalyser();
-        this.analyser.fftSize = 2048;
-        this._analyserData = new Float32Array(this.analyser.fftSize);
-        this.fadeGain.connect(this.analyser);
-
         this._groups.clear();
         this._groupAir.clear();
         for (const name of AUDIO_GROUPS) {
@@ -534,8 +641,9 @@ export class AudioEngine {
         this._directorGroups.clear();
         this._directorAir.clear();
         // The noise pool (the band's noise lanes, the cues' one-shot grains)
-        // builds in idle slices from here on (a voice that asks first
-        // finishes it synchronously).
+        // builds in idle slices from here on: a voice asking early gets the
+        // first-chunk stand-in grain (one-shots) or null until its next note
+        // (continuous lanes), never a synchronous full build.
         // Queued after the graph so no idle slice is pending across the
         // worklet load that enabling awaits. Nothing that sounds ever waits
         // for it (or for a bake).
@@ -707,6 +815,9 @@ export class AudioEngine {
     connectVoice(node, { bus = 'cue', pan = 0, air = 0, lowpassHz = null } = {}) {
         const ctx = this.context;
         if (!ctx || !node) return { output: null, dispose() {} };
+        const wasIdleOrWaking = this.idle || Boolean(this._idleResume);
+        this._liveVoices++;
+        this._keepAwake();
         const nodes = [];
         let head = node;
         if (Number(lowpassHz) > 0) {
@@ -723,14 +834,21 @@ export class AudioEngine {
         const amount = Math.max(0, Number(air) || 0);
         if (amount > 0) nodes.push(this.airSendFrom(panner, amount, { cue: bus === 'cue' }));
         let disposed = false;
+        const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            this._pendingIdleVoices.delete(dispose);
+            if (this.context === ctx) {
+                this._liveVoices--;
+                this._activeAt = monotonicMs();
+            }
+            try { node.disconnect(nodes[0]); } catch { /* already disconnected */ }
+            disconnectAll(nodes);
+        };
+        if (wasIdleOrWaking) this._pendingIdleVoices.add(dispose);
         return {
             output: panner,
-            dispose: () => {
-                if (disposed) return;
-                disposed = true;
-                try { node.disconnect(nodes[0]); } catch { /* already disconnected */ }
-                disconnectAll(nodes);
-            },
+            dispose,
         };
     }
 
@@ -754,8 +872,8 @@ export class AudioEngine {
     setAirPhase(phase) {
         this._airPhase = phase;
         this.air?.setPhase(phase);
+        if (this.idle) this.air?.settle();
     }
-
 
     // Probe taps: the bed and cue send sums and the wet return (pre-trim).
     get airReturns() {
@@ -799,8 +917,11 @@ export class AudioEngine {
         this._pendingWake = null;
         this._wakeOpen = false;
         if (this._disposed || !this.context || !this.fadeGain) return;
+        this._wantRunning = true;
+        this._idleResumeFailed = false;
         this.started = true;
         this._fadeEpoch++;
+        this._keepAwake();
         const now = this.now();
         const fade = this.fadeGain.gain;
         // Reopen the bed after a wake. If the fade is already open (a start
@@ -819,6 +940,9 @@ export class AudioEngine {
     stop() {
         this._pendingWake = null;
         this._wakeOpen = false;
+        this._wantRunning = false;
+        this._idleResumeFailed = false;
+        this._clearIdleTimer();
         if (!this.context || !this.fadeGain) return;
         this.started = false;
         this._fadeEpoch++;
@@ -892,9 +1016,27 @@ export class AudioEngine {
         });
     }
 
+    // Suspend because the caller has left (off, a hidden page): unlike the
+    // engine's own idle suspension, the context then reads `suspended`.
     async suspend() {
         const context = this.context;
-        if (!context || context.state !== 'running') return;
+        if (!context) return;
+        this._wantRunning = false;
+        this._idleResumeFailed = false;
+        this._runEpoch++;
+        this._clearIdleTimer();
+        const wasIdle = idleContexts.delete(context);
+        if (this._idleResume) {
+            // A cue was just reopening it: wait, unless a newer start took over.
+            const epoch = this._runEpoch;
+            await this._idleResume;
+            if (epoch !== this._runEpoch || this.context !== context) return;
+        }
+        if (context.state !== 'running') {
+            // It was suspended already, so the browser has no change to report.
+            if (wasIdle) context.dispatchEvent(new Event('statechange'));
+            return;
+        }
         if (this._suspending) return this._suspending;
         try {
             this._suspending = Promise.resolve(context.suspend()).catch(() => {});
@@ -904,12 +1046,105 @@ export class AudioEngine {
         }
     }
 
+    // Something is about to sound (or the listener touched the volume):
+    // resume an idle context and restart the wait for silence.
+    _keepAwake() {
+        this._activeAt = monotonicMs();
+        if (this.idle) void this._resumeIdle();
+        else this._armIdle();
+    }
+
+    _idleAfterMs() {
+        return this.volumeStep === 0 ? MUTED_SUSPEND_MS : IDLE_SUSPEND_MS;
+    }
+
+    _armIdle(ms = this._idleAfterMs()) {
+        if (this._idleTimer !== null || !this._canIdle || !this.started || this._disposed) return;
+        this._idleTimer = setTimeout(() => {
+            this._idleTimer = null;
+            this._checkIdle();
+        }, ms);
+    }
+
+    _clearIdleTimer() {
+        if (this._idleTimer !== null) clearTimeout(this._idleTimer);
+        this._idleTimer = null;
+    }
+
+    // Suspend after enough silence; otherwise look again when it could be
+    // enough. A hidden-tab wake suspends by itself; the debug meters need
+    // the clock running. A muted band is frozen in place and plays on.
+    _checkIdle() {
+        if (!this.started || this._wakeOpen || this.idle || this.context?.state !== 'running') return;
+        const after = this._idleAfterMs();
+        const now = monotonicMs();
+        const busy = this._liveVoices > 0 || Boolean(this._meters)
+            || (this.volumeStep > 0 && this.transport.diagnostics().running);
+        // The silence is counted from the first check that found none.
+        if (busy || this._wasBusy) this._activeAt = now;
+        this._wasBusy = busy;
+        const left = this._activeAt + after - now;
+        if (left > 0) this._armIdle(left);
+        else this._suspendIdle();
+    }
+
+    _suspendIdle() {
+        const context = this.context;
+        this.air?.settle();
+        idleContexts.add(context);
+        const suspending = Promise.resolve(context.suspend()).catch(() => {}).finally(() => {
+            if (this._suspending === suspending) this._suspending = null;
+        });
+        this._suspending = suspending;
+    }
+
+    // Reopen an idle context. It reads `running` until this settles; if the
+    // browser refuses, stale voices are dropped, `started` clears so future
+    // cues stop scheduling onto a frozen clock, and `idleResumeFailed` lets
+    // the controller release OS alert suppression and retry on the next alert.
+    _resumeIdle() {
+        if (this._idleResume) return this._idleResume;
+        const context = this.context;
+        if (!context || !idleContexts.has(context) || this._disposed) return Promise.resolve(false);
+        const epoch = this._runEpoch;
+        const resuming = (async () => {
+            if (this._suspending) await this._suspending;
+            if (!idleContexts.has(context) || this._disposed || !this.started || this._runEpoch !== epoch) {
+                if (this._idleResume === resuming) this._idleResume = null;
+                return false;
+            }
+            this._wantRunning = true;
+            await this._resumeContext(context, { bounded: true });
+            if (this._idleResume === resuming) this._idleResume = null;
+            if (!idleContexts.delete(context)) return false;
+            if (this._disposed || this.context !== context || this._runEpoch !== epoch) return false;
+            if (context.state === 'running') {
+                this._pendingIdleVoices.clear();
+                this._idleResumeFailed = false;
+                this._armIdle();
+                return true;
+            }
+            for (const dispose of [...this._pendingIdleVoices]) dispose();
+            this._pendingIdleVoices.clear();
+            this.started = false;
+            this._idleResumeFailed = true;
+            if (context.state !== 'closed') context.dispatchEvent(new Event('statechange'));
+            return false;
+        })();
+        this._idleResume = resuming;
+        return resuming;
+    }
+
     // Master volume on the step law (UX-8): 0 = off, 3.6 dB per step,
     // step 10 = unity. The last gain before the fade.
     setVolumeStep(step) {
         const n = Math.round(Number(step));
         this.volumeStep = Number.isFinite(n) ? Math.max(0, Math.min(10, n)) : STANDARD_VOLUME_STEP;
         if (!this.volumeGain) return;
+        // The wait for silence depends on whether the sound is muted.
+        this._clearIdleTimer();
+        if (this.volumeStep > 0) this._keepAwake();
+        else if (!this.idle) this._armIdle();
         this.volumeGain.gain.setTargetAtTime(this._volumeGainValue(), this.now(), 0.05);
     }
 
@@ -937,6 +1172,7 @@ export class AudioEngine {
     groupInput(name, director) {
         const fader = this._groups.get(name);
         if (!fader) throw new Error(`Unknown audio group: ${name}`);
+        this._keepAwake();
         let groups = this._directorGroups.get(director);
         if (!groups) {
             groups = new Map();
@@ -1098,6 +1334,7 @@ export class AudioEngine {
             monoCompDb: this._output.monoCompDb,
             softened: this._softened,
             cueTrimDb: this._cueTrimDb,
+            idle: this.idle,
         };
     }
 
@@ -1219,11 +1456,25 @@ export class AudioEngine {
         return now + sec;
     }
 
+    // The output analyser behind rms(), built on its first read: nothing but
+    // QA reads it, and a connected analyser costs render time.
+    get analyser() {
+        if (!this._analyser && this.fadeGain && this.context) {
+            this._analyser = this.context.createAnalyser();
+            this._analyser.fftSize = 2048;
+            this._analyserData = new Float32Array(this._analyser.fftSize);
+            this.fadeGain.connect(this._analyser);
+        }
+        return this._analyser;
+    }
+
     // Post-mix RMS, for QA: lets a headless browser check "is sound actually
-    // playing" without ears.
+    // playing" without ears. The first read only starts the measurement.
     rms() {
-        if (!this.analyser || !this._analyserData) return 0;
-        this.analyser.getFloatTimeDomainData(this._analyserData);
+        if (this.idle) this._keepAwake();
+        const analyser = this.analyser;
+        if (!analyser) return 0;
+        analyser.getFloatTimeDomainData(this._analyserData);
         let sum = 0;
         for (let i = 0; i < this._analyserData.length; i++) {
             sum += this._analyserData[i] * this._analyserData[i];
@@ -1253,6 +1504,7 @@ export class AudioEngine {
                 if (this._meterToken !== token || this.context !== ctx) return false;
                 this._meters = this._buildMeters(ctx);
                 this._limiterReporting(true);
+                if (this.idle) this._keepAwake();
                 return true;
             } catch {
                 return false;
@@ -1354,6 +1606,11 @@ export class AudioEngine {
     _clearGraph() {
         if (this._limiterNode?.port) this._limiterNode.port.onmessage = null;
         disconnectAll([this.fadeGain]);
+        this._clearIdleTimer();
+        if (this.context) idleContexts.delete(this.context);
+        this._canIdle = false;
+        this._wasBusy = false;
+        this._liveVoices = 0;
         this.context = null;
         this._pendingContext = null;
         this._contextPromise = null;
@@ -1361,7 +1618,7 @@ export class AudioEngine {
         this.bedGate = null;
         this.fadeGain = null;
         this.volumeGain = null;
-        this.analyser = null;
+        this._analyser = null;
         this._analyserData = null;
         this.limiterKind = null;
         this._limiterIn = null;

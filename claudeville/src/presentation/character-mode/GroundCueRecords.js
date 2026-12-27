@@ -43,25 +43,33 @@ export const BAND_HEIGHT = STAMP_SPAN * 2;
 export const SWATCH_X = STAMP_SPAN * STAMP_VARIANTS;
 const ATLAS_WIDTH = SWATCH_X + 4;
 const ATLAS_START_BANDS = 16;
-const ATLAS_MAX_BANDS = 64;
+// 256 bands are 8192 texels tall, the 2D texture limit WebGPU guarantees.
+const ATLAS_MAX_BANDS = 256;
+// Frames between two resets of a full atlas: a live palette that keeps
+// overflowing repaints and re-uploads it at most this often.
+const ATLAS_RESET_COOLDOWN = 600;
 const COLOR_CACHE_LIMIT = 1024;
 const MIN_RECORD_ALPHA = 0.004;
 // A safety ceiling, not a budget: dropping cues would hide truth, so it sits
 // far above any observed frame (dense-100 at the overview stays under 3k).
 const GROUND_CUE_RECORD_LIMIT = 32768;
+// The record pool follows the peak use of each window of this many frames.
+const POOL_TRIM_FRAMES = 600;
+const POOL_MIN_RECORDS = 256;
 export const GROUND_CUE_TEXTURE_KEY = 'ground:cue-atlas';
 
 // B.3 — dot runs. A run holds up to CUE_RUN_DOTS dots of one paint and one
 // size (at most CUE_RUN_MAX_DOT texels a side). Its rect is the dots'
 // bounding box; loc1 carries four 24-bit integer words (exact in float32):
-//   w0  band (6 bits) | dot w-1 (2) | dot h-1 (2) | count-1 (4)
-//       | base step x + 8 (4) | base step y + 8 (4)
+//   w0  band low (6 bits) | dot w-1 (2) | dot h-1 (2) | count-1 (4)
+//       | base step x + 8 (4) | base step y + 8 (4) | band high (2)
 //   w1  first dot x (8) | first dot y (8), both from the rect origin
 //       | steps 0-1 (4 bits each)
 //   w2  steps 2-7    w3  steps 8-13
 // Step j moves dot j to dot j+1 by (base x + bits 0-1, base y + bits 2-3), so
 // every step of a run lies within 3 texels of the run's smallest one per
 // axis; a step outside that window, or outside -8..10, starts a new run.
+// All 256 atlas bands (0..255) pack into w0 via low 6 bits + high 2 bits.
 export const CUE_RUN_DOTS = 15;
 const CUE_RUN_MAX_DOT = 4;
 export const CUE_RUN_STEP_MIN = -8;
@@ -106,17 +114,14 @@ void cueRunVertex(int vertexId, uint flags, inout int corner, inout vec4 rect, i
     }
     rect = vec4(rect.xy + vec2(at), float(((head >> 6u) & 3u) + 1u), float(((head >> 8u) & 3u) + 1u));
     vec2 atlas = vec2(textureSize(u_albedo, 0));
-    vec2 swatch = vec2(${SWATCH_X}.25, float(head & 63u) * ${BAND_HEIGHT}.0 + 0.25);
+    uint band = (head & 63u) | (((head >> 22u) & 3u) << 6u);
+    vec2 swatch = vec2(${SWATCH_X}.25, float(band) * ${BAND_HEIGHT}.0 + 0.25);
     uvRect = vec4(swatch / atlas, (swatch + 0.5) / atlas);
 }`;
 
 const COORD_BIAS = 32768;
 const COORD_SPAN = 65536;
 const TAU = Math.PI * 2;
-
-function identity() {
-    return [1, 0, 0, 1, 0, 0];
-}
 
 function parseColor(text) {
     if (typeof text !== 'string') return null;
@@ -163,46 +168,106 @@ function stampOffset(minor, step) {
     return Math.round(minor * step / STAMP_SPAN);
 }
 
-function stampExtent(minor) {
+// Per stamp column: the topmost offset of its line, and the rows it spans.
+const STAMP_MIN = new Int8Array(STAMP_VARIANTS);
+const STAMP_SIZE = new Int8Array(STAMP_VARIANTS);
+for (let minor = -STAMP_SPAN; minor <= STAMP_SPAN; minor++) {
     const last = stampOffset(minor, STAMP_SPAN - 1);
-    return { min: Math.min(0, last), size: Math.abs(last) + 1 };
+    STAMP_MIN[minor + STAMP_SPAN] = Math.min(0, last);
+    STAMP_SIZE[minor + STAMP_SPAN] = Math.abs(last) + 1;
 }
 
 class CueAtlas {
-    constructor() {
+    constructor(maxTextureSize = null) {
+        const limit = Number.isFinite(maxTextureSize) && maxTextureSize > 0
+            ? Math.floor(maxTextureSize / BAND_HEIGHT)
+            : ATLAS_MAX_BANDS;
+        this.maxBands = Math.max(ATLAS_START_BANDS, Math.min(ATLAS_MAX_BANDS, limit));
         this.canvas = null;
         this.ctx = null;
         this.bands = new Map();
         this.colors = [];
         this.capacity = 0;
         this.revision = 0;
+        // Colours a full atlas could not take, each drawn as its nearest band.
+        this.nearest = new Map();
+        this.overflowed = false;
+        this.frame = 0;
+        this.usedFrame = new Uint32Array(this.maxBands);
+        this.resetCooldown = 0;
+    }
+
+    /**
+     * Start a frame. A full atlas that turned colours away in the last frame
+     * drops the bands that frame did not use, here and only here: records hold
+     * band positions, so a band never moves between `begin` and `end`.
+     */
+    begin() {
+        const last = this.frame++;
+        if (this.resetCooldown > 0) this.resetCooldown--;
+        if (!this.overflowed) return;
+        this.overflowed = false;
+        if (this.resetCooldown > 0) return;
+        const live = this.colors.filter((_, band) => this.usedFrame[band] === last);
+        if (live.length === this.colors.length) return;
+        this.resetCooldown = ATLAS_RESET_COOLDOWN;
+        this.colors = live;
+        this.bands.clear();
+        this.nearest.clear();
+        for (let band = 0; band < live.length; band++) this.bands.set(live[band], band);
+        let capacity = ATLAS_START_BANDS;
+        while (capacity <= live.length) capacity *= 2;
+        // Setting the canvas size clears it; the live bands repaint.
+        this._resize(Math.min(capacity, this.maxBands));
+        this.revision++;
     }
 
     band(rgb) {
         let band = this.bands.get(rgb);
-        if (band !== undefined) return band;
+        if (band !== undefined) {
+            this.usedFrame[band] = this.frame;
+            return band;
+        }
         if (!this.canvas) {
             if (typeof document === 'undefined') return -1;
             this.canvas = document.createElement('canvas');
-            this._resize(ATLAS_START_BANDS);
+            this._resize(Math.min(ATLAS_START_BANDS, this.maxBands));
         }
         if (this.colors.length >= this.capacity) {
-            if (this.capacity < ATLAS_MAX_BANDS) {
-                this._resize(this.capacity * 2);
-            } else {
-                // A full atlas restarts once; the live palette re-registers
-                // over the next frame. Snapped cue colours make this rare.
-                this.bands.clear();
-                this.colors.length = 0;
-                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-            }
+            if (this.capacity >= this.maxBands) return this._nearestBand(rgb);
+            this._resize(Math.min(this.capacity * 2, this.maxBands));
         }
         band = this.colors.length;
         this.colors.push(rgb);
         this.bands.set(rgb, band);
+        this.usedFrame[band] = this.frame;
         this._paintBand(band, rgb);
         this.revision++;
         return band;
+    }
+
+    // Bands only append until the next reset, and only a full atlas asks, so
+    // an answer holds until then. Standing in does not mark a band as used: a
+    // reset gives the colour its own.
+    _nearestBand(rgb) {
+        this.overflowed = true;
+        let best = this.nearest.get(rgb);
+        if (best !== undefined) return best;
+        best = 0;
+        let bestDistance = Infinity;
+        for (let band = 0; band < this.colors.length; band++) {
+            const color = this.colors[band];
+            const dr = ((color >> 16) & 0xff) - ((rgb >> 16) & 0xff);
+            const dg = ((color >> 8) & 0xff) - ((rgb >> 8) & 0xff);
+            const db = (color & 0xff) - (rgb & 0xff);
+            // Weighted for the eye: green, then blue-red.
+            const distance = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+            if (distance >= bestDistance) continue;
+            bestDistance = distance;
+            best = band;
+        }
+        this.nearest.set(rgb, best);
+        return best;
     }
 
     _resize(bands) {
@@ -220,7 +285,7 @@ class CueAtlas {
         ctx.fillRect(SWATCH_X, top, 1, 1);
         for (let minor = -STAMP_SPAN; minor <= STAMP_SPAN; minor++) {
             const cell = (minor + STAMP_SPAN) * STAMP_SPAN;
-            const { min } = stampExtent(minor);
+            const min = STAMP_MIN[minor + STAMP_SPAN];
             // Shallow (x-major): runs along x, one row per minor offset.
             let runStart = 0;
             for (let step = 1; step <= STAMP_SPAN; step++) {
@@ -239,17 +304,32 @@ class CueAtlas {
     }
 }
 
+const NO_DASH = Object.freeze([]);
+
 export class GroundCueRecorder {
-    constructor() {
-        this.atlas = new CueAtlas();
+    constructor({ maxTextureSize = null } = {}) {
+        this.atlas = new CueAtlas(maxTextureSize);
         this.records = [];
         this._pool = [];
         this._colors = new Map();
         this._pixels = new Float64Array(4096);
         this._pixelCount = 0;
+        this._poolPeak = 0;
+        this._poolFrames = 0;
+        // Saved states, reused by depth.
         this._stack = [];
+        this._depth = 0;
+        this._t = new Float64Array([1, 0, 0, 1, 0, 0]);
+        // A subpath is { points, size, closed }: `size` numbers of `points`
+        // are live, so a recycled one keeps its storage. `beginPath` returns
+        // the path's subpaths to `_spare`. `_rectPath` stands in for the
+        // caller's path while fillRect and strokeRect draw their own.
         this._subpaths = [];
+        this._rectPath = [];
+        this._spare = [];
         this._current = null;
+        this._paintScratch = { top: 0, alpha: 0, add: false };
+        this._dashScratch = [];
         this.bounds = null;
         this.unsupported = 0;
         this.dropped = 0;
@@ -260,21 +340,22 @@ export class GroundCueRecorder {
             ys: new Int32Array(CUE_RUN_DOTS),
             w: 0,
             h: 0,
-            paint: null,
+            // The run's paint, by value: `_emit` reads a run as a paint.
+            top: 0, alpha: 0, add: false,
             minDx: 0, maxDx: 0, minDy: 0, maxDy: 0,
         };
         this._resetState();
     }
 
     _resetState() {
-        this._t = identity();
+        this.resetTransform();
         this.fillStyle = '#000000';
         this.strokeStyle = '#000000';
         this.globalAlpha = 1;
         this.globalCompositeOperation = 'source-over';
         this.lineWidth = 1;
         this.lineDashOffset = 0;
-        this._dash = [];
+        this._dash = NO_DASH;
         this.lineCap = 'butt';
         this.lineJoin = 'miter';
         this.font = '10px sans-serif';
@@ -290,16 +371,28 @@ export class GroundCueRecorder {
 
     /** Start a frame. `bounds` is the visible world rect; pixels outside it are culled. */
     begin(bounds = null) {
+        this._trimPool(this.records.length);
+        this.atlas.begin();
         this.records.length = 0;
-        this._stack.length = 0;
-        this._subpaths.length = 0;
-        this._current = null;
+        this._depth = 0;
+        this.beginPath();
         this.bounds = bounds;
         this.unsupported = 0;
         this.dropped = 0;
         this._run.count = 0;
         this._resetState();
         return this;
+    }
+
+    // Drop pooled records above twice a whole window's peak use, so one crowded
+    // moment does not hold its records for the rest of the session.
+    _trimPool(used) {
+        if (used > this._poolPeak) this._poolPeak = used;
+        if (++this._poolFrames < POOL_TRIM_FRAMES) return;
+        const keep = Math.max(POOL_MIN_RECORDS, this._poolPeak * 2);
+        if (this._pool.length > keep) this._pool.length = keep;
+        this._poolPeak = 0;
+        this._poolFrames = 0;
     }
 
     end() {
@@ -339,35 +432,35 @@ export class GroundCueRecorder {
 
     // --- state ---------------------------------------------------------
     save() {
-        this._stack.push({
-            t: this._t.slice(),
-            fillStyle: this.fillStyle,
-            strokeStyle: this.strokeStyle,
-            globalAlpha: this.globalAlpha,
-            globalCompositeOperation: this.globalCompositeOperation,
-            lineWidth: this.lineWidth,
-            lineDashOffset: this.lineDashOffset,
-            dash: this._dash,
-            lineCap: this.lineCap,
-            lineJoin: this.lineJoin,
-            font: this.font,
-            textAlign: this.textAlign,
-            textBaseline: this.textBaseline,
-            filter: this.filter,
-        });
+        const state = this._stack[this._depth] || (this._stack[this._depth] = { t: new Float64Array(6) });
+        this._depth++;
+        state.t.set(this._t);
+        state.dash = this._dash;
+        state.fillStyle = this.fillStyle;
+        state.strokeStyle = this.strokeStyle;
+        state.globalAlpha = this.globalAlpha;
+        state.globalCompositeOperation = this.globalCompositeOperation;
+        state.lineWidth = this.lineWidth;
+        state.lineDashOffset = this.lineDashOffset;
+        state.lineCap = this.lineCap;
+        state.lineJoin = this.lineJoin;
+        state.font = this.font;
+        state.textAlign = this.textAlign;
+        state.textBaseline = this.textBaseline;
+        state.filter = this.filter;
     }
 
     restore() {
-        const state = this._stack.pop();
-        if (!state) return;
-        this._t = state.t;
+        if (!this._depth) return;
+        const state = this._stack[--this._depth];
+        this._t.set(state.t);
+        this._dash = state.dash;
         this.fillStyle = state.fillStyle;
         this.strokeStyle = state.strokeStyle;
         this.globalAlpha = state.globalAlpha;
         this.globalCompositeOperation = state.globalCompositeOperation;
         this.lineWidth = state.lineWidth;
         this.lineDashOffset = state.lineDashOffset;
-        this._dash = state.dash;
         this.lineCap = state.lineCap;
         this.lineJoin = state.lineJoin;
         this.font = state.font;
@@ -377,7 +470,8 @@ export class GroundCueRecorder {
     }
 
     setLineDash(segments) {
-        this._dash = Array.isArray(segments) ? segments.filter(v => Number.isFinite(v) && v >= 0) : [];
+        this._dash = Array.isArray(segments) && segments.length
+            ? segments.filter(v => Number.isFinite(v) && v >= 0) : NO_DASH;
         if (this._dash.length % 2) this._dash = this._dash.concat(this._dash);
     }
 
@@ -388,23 +482,34 @@ export class GroundCueRecorder {
     // --- transform -----------------------------------------------------
     setTransform(a = 1, b = 0, c = 0, d = 1, e = 0, f = 0) {
         if (typeof a === 'object' && a) {
-            this._t = [a.a ?? 1, a.b ?? 0, a.c ?? 0, a.d ?? 1, a.e ?? 0, a.f ?? 0];
+            this._setT(a.a ?? 1, a.b ?? 0, a.c ?? 0, a.d ?? 1, a.e ?? 0, a.f ?? 0);
             return;
         }
-        this._t = [a, b, c, d, e, f];
+        this._setT(a, b, c, d, e, f);
     }
 
     resetTransform() {
-        this._t = identity();
+        this._setT(1, 0, 0, 1, 0, 0);
     }
 
     transform(a, b, c, d, e, f) {
-        const [ta, tb, tc, td, te, tf] = this._t;
-        this._t = [
+        const t = this._t;
+        const ta = t[0], tb = t[1], tc = t[2], td = t[3];
+        this._setT(
             ta * a + tc * b, tb * a + td * b,
             ta * c + tc * d, tb * c + td * d,
-            ta * e + tc * f + te, tb * e + td * f + tf,
-        ];
+            ta * e + tc * f + t[4], tb * e + td * f + t[5],
+        );
+    }
+
+    _setT(a, b, c, d, e, f) {
+        const t = this._t;
+        t[0] = a;
+        t[1] = b;
+        t[2] = c;
+        t[3] = d;
+        t[4] = e;
+        t[5] = f;
     }
 
     translate(x, y) {
@@ -421,11 +526,6 @@ export class GroundCueRecorder {
         this.transform(cos, sin, -sin, cos, 0, 0);
     }
 
-    _tx(x, y) {
-        const t = this._t;
-        return [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]];
-    }
-
     _linearScale() {
         const t = this._t;
         return Math.sqrt(Math.abs(t[0] * t[3] - t[1] * t[2])) || 1;
@@ -433,75 +533,91 @@ export class GroundCueRecorder {
 
     // --- path ----------------------------------------------------------
     beginPath() {
-        this._subpaths.length = 0;
+        const subpaths = this._subpaths;
+        for (let i = 0; i < subpaths.length; i++) this._spare.push(subpaths[i]);
+        subpaths.length = 0;
         this._current = null;
+    }
+
+    // Open a subpath at a device-space point.
+    _open(x, y) {
+        const subpath = this._spare.pop() || { points: [], size: 0, closed: false };
+        subpath.points[0] = x;
+        subpath.points[1] = y;
+        subpath.size = 2;
+        subpath.closed = false;
+        this._current = subpath;
+        this._subpaths.push(subpath);
     }
 
     moveTo(x, y) {
         const t = this._t;
-        this._current = { points: [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]], closed: false };
-        this._subpaths.push(this._current);
+        this._open(t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]);
     }
 
     lineTo(x, y) {
-        if (!this._current) {
+        const current = this._current;
+        if (!current) {
             this.moveTo(x, y);
             return;
         }
         const t = this._t;
-        this._current.points.push(t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]);
+        current.points[current.size++] = t[0] * x + t[2] * y + t[4];
+        current.points[current.size++] = t[1] * x + t[3] * y + t[5];
     }
 
-    _lastUserPoint() {
-        // Curves need the previous point in device space; the recorder keeps
-        // device-space points only, so curve control points are transformed and
-        // the curve is flattened in device space (affine maps preserve Béziers).
-        const points = this._current?.points;
-        return points ? [points[points.length - 2], points[points.length - 1]] : null;
-    }
-
+    // Curves start from the previous point in device space: the recorder keeps
+    // device-space points only, so control points are transformed and the curve
+    // is flattened there (affine maps preserve Béziers).
     quadraticCurveTo(cx, cy, x, y) {
-        const start = this._lastUserPoint();
-        if (!start) {
+        const current = this._current;
+        if (!current) {
             this.moveTo(cx, cy);
             this.lineTo(x, y);
             return;
         }
-        const [qx, qy] = this._tx(cx, cy);
-        const [ex, ey] = this._tx(x, y);
-        const length = Math.hypot(qx - start[0], qy - start[1]) + Math.hypot(ex - qx, ey - qy);
+        const points = current.points;
+        const sx = points[current.size - 2];
+        const sy = points[current.size - 1];
+        const m = this._t;
+        const qx = m[0] * cx + m[2] * cy + m[4];
+        const qy = m[1] * cx + m[3] * cy + m[5];
+        const ex = m[0] * x + m[2] * y + m[4];
+        const ey = m[1] * x + m[3] * y + m[5];
+        const length = Math.hypot(qx - sx, qy - sy) + Math.hypot(ex - qx, ey - qy);
         const steps = Math.max(2, Math.min(96, Math.ceil(length / 3)));
-        const points = this._current.points;
         for (let i = 1; i <= steps; i++) {
             const t = i / steps;
             const inv = 1 - t;
-            points.push(
-                inv * inv * start[0] + 2 * inv * t * qx + t * t * ex,
-                inv * inv * start[1] + 2 * inv * t * qy + t * t * ey,
-            );
+            points[current.size++] = inv * inv * sx + 2 * inv * t * qx + t * t * ex;
+            points[current.size++] = inv * inv * sy + 2 * inv * t * qy + t * t * ey;
         }
     }
 
     bezierCurveTo(c1x, c1y, c2x, c2y, x, y) {
-        const start = this._lastUserPoint();
-        if (!start) {
+        const current = this._current;
+        if (!current) {
             this.moveTo(c1x, c1y);
             this.lineTo(x, y);
             return;
         }
-        const [ax, ay] = this._tx(c1x, c1y);
-        const [bx, by] = this._tx(c2x, c2y);
-        const [ex, ey] = this._tx(x, y);
-        const length = Math.hypot(ax - start[0], ay - start[1]) + Math.hypot(bx - ax, by - ay) + Math.hypot(ex - bx, ey - by);
+        const points = current.points;
+        const sx = points[current.size - 2];
+        const sy = points[current.size - 1];
+        const m = this._t;
+        const ax = m[0] * c1x + m[2] * c1y + m[4];
+        const ay = m[1] * c1x + m[3] * c1y + m[5];
+        const bx = m[0] * c2x + m[2] * c2y + m[4];
+        const by = m[1] * c2x + m[3] * c2y + m[5];
+        const ex = m[0] * x + m[2] * y + m[4];
+        const ey = m[1] * x + m[3] * y + m[5];
+        const length = Math.hypot(ax - sx, ay - sy) + Math.hypot(bx - ax, by - ay) + Math.hypot(ex - bx, ey - by);
         const steps = Math.max(2, Math.min(128, Math.ceil(length / 3)));
-        const points = this._current.points;
         for (let i = 1; i <= steps; i++) {
             const t = i / steps;
             const inv = 1 - t;
-            points.push(
-                inv * inv * inv * start[0] + 3 * inv * inv * t * ax + 3 * inv * t * t * bx + t * t * t * ex,
-                inv * inv * inv * start[1] + 3 * inv * inv * t * ay + 3 * inv * t * t * by + t * t * t * ey,
-            );
+            points[current.size++] = inv * inv * inv * sx + 3 * inv * inv * t * ax + 3 * inv * t * t * bx + t * t * t * ex;
+            points[current.size++] = inv * inv * inv * sy + 3 * inv * inv * t * ay + 3 * inv * t * t * by + t * t * t * ey;
         }
     }
 
@@ -535,7 +651,8 @@ export class GroundCueRecorder {
         if (!this._current) this.moveTo(startX, startY);
         else this.lineTo(startX, startY);
         const t = this._t;
-        const points = this._current.points;
+        const current = this._current;
+        const points = current.points;
         for (let i = 1; i <= steps; i++) {
             const nextCos = unitCos * stepCos - unitSin * stepSin;
             unitSin = unitSin * stepCos + unitCos * stepSin;
@@ -544,7 +661,8 @@ export class GroundCueRecorder {
             const ey = unitSin * ry;
             const px = x + ex * cos - ey * sin;
             const py = y + ex * sin + ey * cos;
-            points.push(t[0] * px + t[2] * py + t[4], t[1] * px + t[3] * py + t[5]);
+            points[current.size++] = t[0] * px + t[2] * py + t[4];
+            points[current.size++] = t[1] * px + t[3] * py + t[5];
         }
     }
 
@@ -568,11 +686,12 @@ export class GroundCueRecorder {
         if (!this._current) return;
         this._current.closed = true;
         const points = this._current.points;
-        this._current = { points: [points[0], points[1]], closed: false };
-        this._subpaths.push(this._current);
+        this._open(points[0], points[1]);
     }
 
     // --- paint ---------------------------------------------------------
+    // The paint for `style`, in one shared scratch object: read it before the
+    // next `_paint` call, or copy it.
     _paint(style) {
         const parsed = this._color(style);
         if (!parsed) return null;
@@ -581,7 +700,11 @@ export class GroundCueRecorder {
         const band = this.atlas.band(style === DEW_GLINT_COLOR ? parsed.rgb : quantizeRgb(parsed.rgb));
         if (band < 0) return null;
         const op = this.globalCompositeOperation;
-        return { top: band * BAND_HEIGHT, alpha, add: op === 'screen' || op === 'lighter' || op === 'plus-lighter' };
+        const paint = this._paintScratch;
+        paint.top = band * BAND_HEIGHT;
+        paint.alpha = alpha;
+        paint.add = op === 'screen' || op === 'lighter' || op === 'plus-lighter';
+        return paint;
     }
 
     _color(style) {
@@ -693,9 +816,8 @@ export class GroundCueRecorder {
         }
         const count = run.count;
         if (count) {
-            const last = run.paint;
             if (count < CUE_RUN_DOTS && width === run.w && height === run.h
-                && paint.top === last.top && paint.alpha === last.alpha && paint.add === last.add) {
+                && paint.top === run.top && paint.alpha === run.alpha && paint.add === run.add) {
                 const dx = x - run.xs[count - 1];
                 const dy = y - run.ys[count - 1];
                 const minDx = count > 1 ? Math.min(run.minDx, dx) : dx;
@@ -716,7 +838,9 @@ export class GroundCueRecorder {
             }
             this._flushRun();
         }
-        run.paint = paint;
+        run.top = paint.top;
+        run.alpha = paint.alpha;
+        run.add = paint.add;
         run.w = width;
         run.h = height;
         run.xs[0] = x;
@@ -729,11 +853,10 @@ export class GroundCueRecorder {
         const count = run.count;
         if (!count) return;
         run.count = 0;
-        const paint = run.paint;
         const xs = run.xs;
         const ys = run.ys;
         if (count === 1) {
-            this._emit(xs[0], ys[0], run.w, run.h, paint);
+            this._emit(xs[0], ys[0], run.w, run.h, run);
             return;
         }
         let minX = xs[0];
@@ -748,9 +871,11 @@ export class GroundCueRecorder {
         }
         const baseX = Math.min(run.minDx, CUE_RUN_BASE_MAX);
         const baseY = Math.min(run.minDy, CUE_RUN_BASE_MAX);
-        const w0 = (paint.top / BAND_HEIGHT)
+        const band = run.top / BAND_HEIGHT;
+        const w0 = (band & 63)
             | ((run.w - 1) << 6) | ((run.h - 1) << 8) | ((count - 1) << 10)
-            | ((baseX - CUE_RUN_STEP_MIN) << 14) | ((baseY - CUE_RUN_STEP_MIN) << 18);
+            | ((baseX - CUE_RUN_STEP_MIN) << 14) | ((baseY - CUE_RUN_STEP_MIN) << 18)
+            | (((band >> 6) & 3) << 22);
         let w1 = (xs[0] - minX) | ((ys[0] - minY) << 8);
         let w2 = 0;
         let w3 = 0;
@@ -760,7 +885,7 @@ export class GroundCueRecorder {
             else if (j < 8) w2 |= bits << (4 * (j - 2));
             else w3 |= bits << (4 * (j - 8));
         }
-        const record = this._emit(minX, minY, maxX - minX + run.w, maxY - minY + run.h, paint);
+        const record = this._emit(minX, minY, maxX - minX + run.w, maxY - minY + run.h, run);
         if (!record) return;
         // loc1 stages sx, sy, sx + sw, sy + sh over a unit source: the words.
         record.flags = GPU_RECORD_FLAGS.cueRun;
@@ -773,7 +898,8 @@ export class GroundCueRecorder {
     }
 
     _emitChord(minX, minY, minor, xMajor, paint) {
-        const { min, size } = stampExtent(minor);
+        const min = STAMP_MIN[minor + STAMP_SPAN];
+        const size = STAMP_SIZE[minor + STAMP_SPAN];
         const cell = (minor + STAMP_SPAN) * STAMP_SPAN;
         const x = xMajor ? minX : minX + min;
         const y = xMajor ? minY + min : minY;
@@ -788,11 +914,11 @@ export class GroundCueRecorder {
     // min-end pixel and not its far end, so a monotone chain covers every
     // pixel once; turning points left uncovered are plotted explicitly, and
     // the short tail chord is rasterized pixel by pixel.
-    _strokeHairline(points, closed, paint, width = 1) {
+    _strokeHairline({ points, size, closed }, paint, width) {
         // Wider strokes repeat the chord chain across the minor axis.
         const lo = -Math.floor((width - 1) / 2);
         const hi = lo + width;
-        const n = points.length / 2;
+        const n = size / 2;
         const segments = closed ? n : n - 1;
         if (n < 1) return;
         const chain = this._chain || (this._chain = []);
@@ -930,24 +1056,32 @@ export class GroundCueRecorder {
         const scale = this._linearScale();
         const width = Math.max(1, Math.round((Number(this.lineWidth) || 1) * scale));
         const half = (width - 1) / 2;
-        const dash = this._dash.length ? this._dash.map(v => Math.max(1, v * scale)) : null;
-        const dashTotal = dash ? dash.reduce((sum, v) => sum + v, 0) : 0;
+        const dash = this._dash.length ? this._dashScratch : null;
+        let dashTotal = 0;
+        if (dash) {
+            dash.length = this._dash.length;
+            for (let i = 0; i < dash.length; i++) {
+                dash[i] = Math.max(1, this._dash[i] * scale);
+                dashTotal += dash[i];
+            }
+        }
         if (width <= 3 && !dash) {
             for (const subpath of this._subpaths) {
-                if (subpath.points.length < 4 && !subpath.closed) continue;
-                this._strokeHairline(subpath.points, subpath.closed, paint, width);
+                if (subpath.size < 4 && !subpath.closed) continue;
+                this._strokeHairline(subpath, paint, width);
             }
             this._flushPixels(paint);
             return;
         }
         for (const subpath of this._subpaths) {
             const points = subpath.points;
-            if (points.length < 4 && !subpath.closed) continue;
+            const pointCount = subpath.size / 2;
+            if (pointCount < 2 && !subpath.closed) continue;
             // Canvas restarts the dash pattern for every subpath.
             let travelled = dash ? (((Number(this.lineDashOffset) || 0) * scale) % dashTotal + dashTotal) % dashTotal : 0;
-            const count = points.length / 2 + (subpath.closed ? 1 : 0);
+            const count = pointCount + (subpath.closed ? 1 : 0);
             for (let i = 1; i < count; i++) {
-                const j = i % (points.length / 2);
+                const j = i % pointCount;
                 const x0 = points[(i - 1) * 2];
                 const y0 = points[(i - 1) * 2 + 1];
                 const x1 = points[j * 2];
@@ -985,7 +1119,7 @@ export class GroundCueRecorder {
         let maxY = -Infinity;
         for (const subpath of this._subpaths) {
             const points = subpath.points;
-            const n = points.length / 2;
+            const n = subpath.size / 2;
             if (n < 3) continue;
             for (let i = 0; i < n; i++) {
                 const j = (i + 1) % n;
@@ -1103,20 +1237,16 @@ export class GroundCueRecorder {
     fillRect(x, y, w, h) {
         const t = this._t;
         if (t[1] !== 0 || t[2] !== 0) {
-            const saved = this._subpaths;
-            const current = this._current;
-            this._subpaths = [];
-            this._current = null;
-            this.rect(x, y, w, h);
-            this.fill();
-            this._subpaths = saved;
-            this._current = current;
+            this._drawRect(x, y, w, h, false);
             return;
         }
         const paint = this._paint(this.fillStyle);
         if (!paint) return;
-        const [ax, ay] = this._tx(x, y);
-        const [bx, by] = this._tx(x + w, y + h);
+        // No rotation or skew here (t[1] and t[2] are 0).
+        const ax = t[0] * x + t[4];
+        const ay = t[3] * y + t[5];
+        const bx = t[0] * (x + w) + t[4];
+        const by = t[3] * (y + h) + t[5];
         let left = Math.round(Math.min(ax, bx));
         let top = Math.round(Math.min(ay, by));
         let right = Math.round(Math.max(ax, bx));
@@ -1132,13 +1262,20 @@ export class GroundCueRecorder {
     }
 
     strokeRect(x, y, w, h) {
-        const saved = this._subpaths;
+        this._drawRect(x, y, w, h, true);
+    }
+
+    // Draw a rect as its own path, leaving the caller's untouched.
+    _drawRect(x, y, w, h, stroke) {
+        const subpaths = this._subpaths;
         const current = this._current;
-        this._subpaths = [];
+        this._subpaths = this._rectPath;
         this._current = null;
         this.rect(x, y, w, h);
-        this.stroke();
-        this._subpaths = saved;
+        if (stroke) this.stroke();
+        else this.fill();
+        this.beginPath();
+        this._subpaths = subpaths;
         this._current = current;
     }
 
@@ -1183,10 +1320,12 @@ function dashOn(dash, position) {
 }
 
 /**
- * Splice the frame's ground-cue records into an ordered GPU record list, right
+ * Merge the frame's ground-cue records into an ordered GPU record list, right
  * after the terrain and retained cue texture and ahead of every other ground
  * record (agent contact shadows), so buildings and bodies occlude them exactly
- * as they occluded the retained texture.
+ * as they occluded the retained texture. Returns a new list (`ordered` itself
+ * without cues): three bulk copies cost a third of shifting the thousands of
+ * records behind the cues, or of filling a reused list one by one.
  */
 export function insertGroundCueRecords(ordered, cueRecords) {
     if (!Array.isArray(ordered) || !cueRecords?.length) return ordered;
@@ -1196,10 +1335,5 @@ export function insertGroundCueRecords(ordered, cueRecords) {
         if (id === 'terrain:static' || id === 'ground:semantics' || isOffshoreRecordId(id)) at++;
         else break;
     }
-    const tail = ordered.length - at;
-    const count = cueRecords.length;
-    ordered.length += count;
-    for (let i = tail - 1; i >= 0; i--) ordered[at + count + i] = ordered[at + i];
-    for (let i = 0; i < count; i++) ordered[at + i] = cueRecords[i];
-    return ordered;
+    return ordered.slice(0, at).concat(cueRecords, ordered.slice(at));
 }

@@ -15,6 +15,10 @@ const TOOL_EVENT_LIMIT = 40;
 const REPLAY_RETENTION_MS = 60_000;
 const REPLAY_SAMPLE_INTERVAL_MS = 750;
 const SNAPSHOT_EMIT_INTERVAL_MS = 650;
+// The roster scan (agent facts, cohorts, building signals, incident chapter)
+// runs at the World's slow-systems cadence. Positions, incidents and every
+// staged scene stay per frame, and an incident status forces a scan at once.
+const SEMANTIC_SCAN_INTERVAL_MS = 250;
 const BUILDING_SIGNAL_TTL_MS = 45_000;
 const SOCIAL_TTL_MS = 14_000;
 const INCIDENT_TTL_MS = 18_000;
@@ -31,6 +35,10 @@ const RECOVERY_TTL_MS = 2_400;
 const MAX_REPLAY_AGENTS = 72;
 const MAX_SELECTED_ROUTES = 9;
 const MAX_HOVER_ROUTES = 3;
+const MAX_INCIDENTS = 6;
+// Far beyond a session's milestones; a banner holds the stage nine seconds.
+const MAX_SEEN_BIOGRAPHY_MILESTONES = 1024;
+const MAX_PENDING_BIOGRAPHY_BANNERS = 24;
 
 function clamp(value, min = 0, max = 1) {
     const n = Number(value);
@@ -125,7 +133,12 @@ export class VillageDirector {
         this._recoveries = new Map();
         this.buildingPresence = new Map();
         this.lastSnapshot = this._emptySnapshot(Date.now());
-        this._lastStats = this._emptyStats();
+        // The last roster scan: its agent facts by id (positions refreshed
+        // every frame) and what was derived from them.
+        this._snapshotById = new Map();
+        this._scan = null;
+        this._scanAt = 0;
+        this._scanDirty = true;
         // Scenes beyond SCENE_LIMIT are dropped by salience; the count feeds
         // the debug overlay only (SM-7 retired the on-screen overflow chip).
         this._sceneDropCount = 0;
@@ -173,7 +186,9 @@ export class VillageDirector {
         this.buildingPresence.clear();
         this.hoveredBuilding = null;
         this._lastCueSignatures?.clear?.();
-        this._snapshotById?.clear();
+        this._snapshotById.clear();
+        this._scan = null;
+        this._scanDirty = true;
     }
 
     setMotionScale(scale) {
@@ -214,6 +229,7 @@ export class VillageDirector {
 
     setSelectedBuilding(building) {
         this.selectedBuilding = building || null;
+        this._scanDirty = true;
         if (building?.type) {
             this._touchBuildingSignal(building.type, {
                 reason: 'selected',
@@ -231,6 +247,7 @@ export class VillageDirector {
         const next = Boolean(active);
         if (this.replayActive === next) return this.replayActive;
         this.replayActive = next;
+        this._scanDirty = true;
         return this.replayActive;
     }
 
@@ -263,6 +280,10 @@ export class VillageDirector {
             this._seenBiographyMilestones.add(key);
             earned.push(milestone);
         }
+        for (const key of this._seenBiographyMilestones) {
+            if (this._seenBiographyMilestones.size <= MAX_SEEN_BIOGRAPHY_MILESTONES) break;
+            this._seenBiographyMilestones.delete(key);
+        }
         if (!earned.length) return;
 
         const agent = this._agentForBiography(identityKey);
@@ -271,13 +292,23 @@ export class VillageDirector {
             ? String(nickname)
             : String(earned.at(-1)?.label || 'Milestone earned');
         const name = agent ? displayName(agent) : this._nameFromIdentityKey(identityKey);
-        this._pendingBiographyBanners.push({
+        this._queueBanner({
             identityKey,
             milestoneIds: earned.map(entry => String(entry.id)),
             agentId: agent?.id || null,
             building: agentBuilding(agent) || 'command',
             label: `${name} · ${featured}`.slice(0, 42),
         });
+    }
+
+    // A full queue sheds its oldest milestone, and a return only when nothing
+    // else waits (V8 caption priority).
+    _queueBanner(banner) {
+        const queue = this._pendingBiographyBanners;
+        queue.push(banner);
+        while (queue.length > MAX_PENDING_BIOGRAPHY_BANNERS) {
+            queue.splice(Math.max(0, queue.findIndex(entry => entry.kind !== 'return-banner')), 1);
+        }
     }
 
     _agentForBiography(identityKey) {
@@ -329,23 +360,26 @@ export class VillageDirector {
         this._sampleReplay(renderer, now);
         this._prune(now);
         this._stageNextBiographyBanner(now);
-        const byId = this._snapshotById ||= new Map();
-        byId.clear();
-        const agents = this._agentSnapshots(renderer, byId);
-        const teams = this._teamClusters(agents, perfNow);
+        const emitDue = now - this._lastSnapshotEmitAt >= SNAPSHOT_EMIT_INTERVAL_MS;
+        const byId = this._snapshotById;
+        // Every emitted payload is scanned fresh; between scans the same facts
+        // follow their sprites.
+        const scanDue = this._scanDirty || !this._scan || emitDue
+            || now < this._scanAt || now - this._scanAt >= SEMANTIC_SCAN_INTERVAL_MS
+            || !this._followSprites(renderer?.agentSprites);
+        if (scanDue) this._scanRoster(renderer, now);
+        const {
+            agents, attentionAgents, incidentAgents,
+            workCohorts, buildingSignals, incidentChapter,
+            replaySamples, replayAgentCount,
+        } = this._scan;
         const handoffs = this._handoffScenes(byId, now, renderer?.agentSprites);
-        const incidents = this._incidentScenes(agents, now, byId);
+        const incidents = this._incidentScenes(incidentAgents, now, byId);
         const recoveries = this._recoveryScenes(byId, now);
         const lifecycle = this._lifecycleScenes(byId, now);
-        const buildingSignals = this._buildingSignals(agents, now);
         const selectedBuildingSignal = this._selectedBuildingSignal(agents, buildingSignals);
         const hoverBuildingSignal = this._hoverBuildingSignal(agents, buildingSignals);
         const releaseParade = this._releaseScene(now, byId);
-        const replaySamples = this.replayActive ? this._recentReplaySamples(now) : [];
-        // 5.1/5.2 — the two facts Ambient composes from: where real work is
-        // concentrated right now, and whether an incident has earned a chapter.
-        const workCohorts = this._workCohorts(agents);
-        const incidentChapter = this._incidentChapter(agents, incidents, now);
 
         this.lastSnapshot = {
             now,
@@ -354,10 +388,9 @@ export class VillageDirector {
             motionScale: this.motionScale,
             replayActive: this.replayActive,
             replaySamples,
-            replayAgentCount: this._replayAgentCount(replaySamples),
+            replayAgentCount,
             selectedAgentId: renderer?.selectedAgent?.id || null,
-            attentionAgents: agents.filter(agent => isIncidentStatus(agent.status)),
-            teams,
+            attentionAgents,
             handoffs,
             incidents,
             recoveries,
@@ -373,9 +406,8 @@ export class VillageDirector {
             squads: renderer?.relationshipState?.getSnapshot?.()?.squads || [],
             incidentChapter,
         };
-        this._lastStats = this._statsForSnapshot(this.lastSnapshot);
 
-        if (now - this._lastSnapshotEmitAt >= SNAPSHOT_EMIT_INTERVAL_MS) {
+        if (emitDue) {
             this._lastSnapshotEmitAt = now;
             eventBus.emit('village:director', this.lastSnapshot);
             if (selectedBuildingSignal) eventBus.emit('village:building-signal', selectedBuildingSignal);
@@ -389,6 +421,52 @@ export class VillageDirector {
 
     getSnapshot() {
         return this.lastSnapshot;
+    }
+
+    _scanRoster(renderer, now) {
+        const byId = this._snapshotById;
+        byId.clear();
+        const agents = this._agentSnapshots(renderer, byId);
+        const attentionAgents = agents.filter(agent => isIncidentStatus(agent.status));
+        // `_incidentScenes` keeps the last MAX_INCIDENTS and skips agents whose
+        // scene is already staged (at most SCENE_LIMIT), so this tail is enough.
+        const incidentAgents = attentionAgents.slice(-(MAX_INCIDENTS + SCENE_LIMIT));
+        const replaySamples = this.replayActive ? this._recentReplaySamples(now) : [];
+        this._scan = {
+            agents,
+            attentionAgents,
+            incidentAgents,
+            // 5.1/5.2 — the two facts Ambient composes from: where real work is
+            // concentrated right now, and whether an incident has earned a chapter.
+            workCohorts: this._workCohorts(agents),
+            incidentChapter: this._incidentChapter(agents, this._incidentScenes(incidentAgents, now, byId), now),
+            buildingSignals: this._buildingSignals(agents, now),
+            replaySamples,
+            replayAgentCount: this._replayAgentCount(replaySamples),
+        };
+        this._scanAt = now;
+        this._scanDirty = false;
+    }
+
+    // Move the scanned agents to where their sprites stand now. False when the
+    // scan no longer holds: a body came or went, or an agent entered or left
+    // an incident status, which never waits for the next scan.
+    _followSprites(sprites) {
+        const byId = this._snapshotById;
+        let followed = 0;
+        for (const sprite of sprites?.values?.() || []) {
+            const agent = sprite?.agent;
+            if (!agent?.id) continue;
+            const snapshot = byId.get(agent.id);
+            if (!snapshot) return false;
+            const status = agent.status || '';
+            if (status !== snapshot.status && (isIncidentStatus(status) || isIncidentStatus(snapshot.status))) return false;
+            snapshot.x = Number(sprite.x) || 0;
+            snapshot.y = Number(sprite.y) || 0;
+            snapshot.moving = Boolean(sprite.moving);
+            followed += 1;
+        }
+        return followed === byId.size;
     }
 
     // 5.1 — group live agents into work cohorts by the building they are at.
@@ -599,7 +677,7 @@ export class VillageDirector {
     }
 
     getStats() {
-        return { ...this._lastStats };
+        return this._statsForSnapshot(this.lastSnapshot);
     }
 
     _emptySnapshot(now) {
@@ -612,7 +690,6 @@ export class VillageDirector {
             replaySamples: [],
             replayAgentCount: 0,
             selectedAgentId: null,
-            teams: [],
             handoffs: [],
             incidents: [],
             recoveries: [],
@@ -625,22 +702,6 @@ export class VillageDirector {
             activeSceneCount: 0,
             workCohorts: [],
             incidentChapter: null,
-        };
-    }
-
-    _emptyStats() {
-        return {
-            activeScenes: 0,
-            sceneDrops: 0,
-            buildingSignals: 0,
-            hoverPreview: 0,
-            selectedRoutes: 0,
-            replaySamples: 0,
-            replayPoints: 0,
-            replayAgents: 0,
-            replayActive: false,
-            handoffs: 0,
-            incidents: 0,
         };
     }
 
@@ -810,7 +871,7 @@ export class VillageDirector {
         const parent = this.world?.agents?.get?.(event?.parentId) || null;
         const childName = child ? (child.label || displayName(child)) : '';
         if (!childName || !parent) return;
-        this._pendingBiographyBanners.push({
+        this._queueBanner({
             kind: 'return-banner',
             agentId: parent.id,
             building: agentBuilding(parent) || 'command',
@@ -914,6 +975,8 @@ export class VillageDirector {
         }
         this._lastSceneSignatures.add(signature);
         this.scenes.push(normalized);
+        // A new failure reaches the chapter and the signals on the next frame.
+        if (normalized.type === 'incident') this._scanDirty = true;
         while (this.scenes.length > SCENE_LIMIT) {
             let removeAt = 0;
             for (let index = 1; index < this.scenes.length; index++) {
@@ -977,7 +1040,10 @@ export class VillageDirector {
         this.scenes = this.scenes.filter(scene => (scene.expiresAt || 0) > now);
         this.toolEvents = this.toolEvents.filter(event => now - (Number(event.ts) || 0) <= BUILDING_SIGNAL_TTL_MS);
         for (const [type, entry] of this.buildingPresence.entries()) {
-            if (now - (Number(entry.updatedAt) || 0) > BUILDING_SIGNAL_TTL_MS) this.buildingPresence.delete(type);
+            if (now - (Number(entry.updatedAt) || 0) > BUILDING_SIGNAL_TTL_MS) {
+                this.buildingPresence.delete(type);
+                this._scanDirty = true;
+            }
         }
         if (this._lastSceneSignatures.size > SCENE_LIMIT * 2) {
             this._lastSceneSignatures = new Set(this.scenes.map(scene => (
@@ -1030,36 +1096,6 @@ export class VillageDirector {
             out.push(snapshot);
         }
         return out;
-    }
-
-    _teamClusters(agents, now) {
-        const clusters = new Map();
-        for (const agent of agents) {
-            const key = agent.teamName || (agent.parentSessionId ? `parent:${agent.parentSessionId}` : null);
-            if (!key) continue;
-            const cluster = clusters.get(key) || {
-                id: key,
-                label: String(agent.teamName || 'Subagents').slice(0, 30),
-                members: [],
-                x: 0,
-                y: 0,
-                pulse: 0,
-            };
-            cluster.members.push(agent.id);
-            cluster.x += agent.x;
-            cluster.y += agent.y;
-            clusters.set(key, cluster);
-        }
-        const out = [];
-        for (const cluster of clusters.values()) {
-            if (cluster.members.length < 2) continue;
-            cluster.x /= cluster.members.length;
-            cluster.y /= cluster.members.length;
-            cluster.radius = 26 + Math.min(5, cluster.members.length) * 6;
-            cluster.pulse = this.motionScale ? (0.5 + Math.sin(now / 420 + cluster.members.length) * 0.5) : 0.55;
-            out.push(cluster);
-        }
-        return out.slice(0, 8);
     }
 
     _handoffScenes(byId, now, sprites) {
@@ -1151,7 +1187,7 @@ export class VillageDirector {
             const mine = this._buildingFor('mine');
             out.push({ ...this.quotaScene, center: mine ? buildingCenterToWorld(mine) : null });
         }
-        return out.slice(-6);
+        return out.slice(-MAX_INCIDENTS);
     }
 
     // #40 — short-lived relief cues for agents that just left an incident
@@ -1246,6 +1282,22 @@ export class VillageDirector {
         return out.sort((a, b) => b.heat - a.heat).slice(0, 12);
     }
 
+    _routesTo(type, center, agents, limit) {
+        const routes = [];
+        for (const agent of agents) {
+            if (agent.building !== type) continue;
+            routes.push({
+                agentId: agent.id,
+                label: agent.name,
+                status: agent.status,
+                from: { x: agent.x, y: agent.y },
+                to: center,
+            });
+            if (routes.length >= limit) break;
+        }
+        return routes;
+    }
+
     _selectedBuildingSignal(agents, buildingSignals) {
         if (!this.selectedBuilding?.type) return null;
         const type = normalizeBuildingType(this.selectedBuilding.type);
@@ -1259,16 +1311,7 @@ export class VillageDirector {
             recentTools: [],
             center,
         };
-        const routes = agents
-            .filter(agent => agent.building === type)
-            .slice(0, MAX_SELECTED_ROUTES)
-            .map(agent => ({
-                agentId: agent.id,
-                label: agent.name,
-                status: agent.status,
-                from: { x: agent.x, y: agent.y },
-                to: center,
-            }));
+        const routes = this._routesTo(type, center, agents, MAX_SELECTED_ROUTES);
         return {
             ...signal,
             selected: true,
@@ -1292,16 +1335,7 @@ export class VillageDirector {
             recentTools: [],
             center,
         };
-        const routes = agents
-            .filter(agent => agent.building === type)
-            .slice(0, MAX_HOVER_ROUTES)
-            .map(agent => ({
-                agentId: agent.id,
-                label: agent.name,
-                status: agent.status,
-                from: { x: agent.x, y: agent.y },
-                to: center,
-            }));
+        const routes = this._routesTo(type, center, agents, MAX_HOVER_ROUTES);
         return {
             ...signal,
             hover: true,

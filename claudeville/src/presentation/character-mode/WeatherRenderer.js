@@ -80,6 +80,10 @@ const MAX_FRAME_DT = 80;
 const RAIN_REFERENCE_AREA = 1920 * 1080;
 const RAIN_STREAKS = 240;
 const STORM_STREAKS = 420;
+// Split by the layers' typical cell counts, discounting the dashed far
+// layer. A wide view should still have all three depths of rain.
+const STORM_RECT_BUDGETS = [2000, 3400, 2600];
+const STORM_RECT_LIMIT = STORM_RECT_BUDGETS.reduce((total, budget) => total + budget, 0);
 // Smooth zoom gain compensating for thinner 1-px streaks at wide zoom without
 // an abrupt step above zoom 1.5, while staying within one candidate per
 // RAIN_GROUND_CELL at zoom 3 in a full storm.
@@ -351,6 +355,8 @@ export class WeatherRenderer {
         this._rainTravel = { t: 0, x: 0, y: 0 };
         this._windTravel = { t: 0, x: 0 };
         this._curtainPaths = [];
+        this._curtainCursor = 0;
+        this._curtainWarming = false;
         this._lastSplashStamp = 0;
         this._splashStampSeed = 0;
         this._splashes = [];
@@ -502,6 +508,8 @@ export class WeatherRenderer {
         this._rainTravel = { t: 0, x: 0, y: 0 };
         this._windTravel = { t: 0, x: 0 };
         this._curtainPaths = [];
+        this._curtainCursor = 0;
+        this._curtainWarming = false;
         this._lastSplashStamp = 0;
         this._splashStampSeed = 0;
         this._splashes.length = 0;
@@ -771,12 +779,16 @@ export class WeatherRenderer {
         const alphaScale = (0.8 + intensity * 0.2) * (1 - night * 0.4);
 
         ctx.save();
-        const layers = particleEnabled ? RAIN_LAYERS : RAIN_LAYERS.slice(1, 2);
-        for (const layer of layers) {
+        for (let i = 0; i < RAIN_LAYERS.length; i++) {
+            if (!particleEnabled && i !== 1) continue;
+            const layer = RAIN_LAYERS[i];
             const layerCount = particleEnabled ? Math.round(count * layer.frac) : count;
             if (layerCount <= 0) continue;
             this._drawRainStreakLayer(ctx, canvas, grid, {
                 count: layerCount,
+                rectBudget: storm && overlayShare === 1
+                    ? (particleEnabled ? STORM_RECT_BUDGETS[i] : STORM_RECT_LIMIT)
+                    : Infinity,
                 seed,
                 sideways: sideways * layer.windMul * layer.speedMul * 0.34,
                 lean: lean * layer.windMul,
@@ -837,7 +849,7 @@ export class WeatherRenderer {
     // One parallax layer: seeded streaks falling on the layer's own offset,
     // each a run of whole cells that steps one cell sideways per 1/|lean|
     // cells down. All cells go into one path, filled once.
-    _drawRainStreakLayer(ctx, canvas, grid, { count, seed, sideways, lean: wind, pad, travel, fall, layer, alpha }) {
+    _drawRainStreakLayer(ctx, canvas, grid, { count, seed, sideways, lean: wind, pad, travel, fall, layer, alpha, rectBudget = STORM_RECT_LIMIT }) {
         const { cell, ox, oy } = grid;
         const xSpan = canvas.width + pad * 2;
         const [minCells, maxCells] = layer.cells;
@@ -848,14 +860,31 @@ export class WeatherRenderer {
         for (let i = 0; i < count; i++) {
             const s = i + layer.saltOffset;
             const cells = minCells + Math.floor(random01(seed, s + 17) * (maxCells - minCells + 1));
+            // Reserve a complete streak. A solid run changes column at most
+            // once per row, and every change starts one more rectangle.
+            const runs = layer.dashed ? Math.ceil(cells / 2)
+                : Math.min(cells, 1 + Math.abs(Math.round((cells - 1) * lean)));
+            if (rectBudget < runs) break;
+            rectBudget -= runs;
             const y = ((random01(seed, s + 211) * travel + fall) % travel) - pad;
             const rawX = random01(seed, s + 101) * xSpan - pad + sideways;
             const x = wrap(rawX, -pad, canvas.width + pad);
             const headX = ox + Math.floor((x - ox) / cell) * cell;
             const headY = oy + Math.floor((y - oy) / cell) * cell;
-            for (let k = 0; k < cells; k++) {
-                if (layer.dashed && k % 2 === 1) continue;
-                ctx.rect(headX + Math.round(k * lean) * cell, headY + k * cell, cell, cell);
+            if (layer.dashed) {
+                for (let k = 0; k < cells; k += 2) {
+                    ctx.rect(headX + Math.round(k * lean) * cell, headY + k * cell, cell, cell);
+                }
+                continue;
+            }
+            let start = 0;
+            let column = 0;
+            for (let k = 1; k <= cells; k++) {
+                const next = Math.round(k * lean);
+                if (next === column && k !== cells) continue;
+                ctx.rect(headX + column * cell, headY + start * cell, cell, (k - start) * cell);
+                column = next;
+                start = k;
             }
         }
         ctx.fill();
@@ -1005,13 +1034,29 @@ export class WeatherRenderer {
         const span = canvas.width + canvas.width * 0.6;
         const drift = clamp(Number(windX) || 0, -1.4, 1.4);
         const wind = Number.isFinite(lean) ? lean : drift;
-        const shear = Math.round(clamp(wind * 0.8, -1.5, 1.5) * 32) / 32;
+        const shear = Math.round(clamp(wind * 0.8, -1.5, 1.5) * 8) / 8;
         const windTravel = this._travelAt(this._windTravel, phaseMs, drift);
         const { cell } = this._artGrid();
         const totalRows = Math.ceil(canvas.height / cell);
         const screenCols = Math.ceil(canvas.width / cell);
         if (!(totalRows > 0) || !(screenCols > 0)) return;
         const bottomBandStart = Math.max(0, totalRows - 6);
+        const retained = typeof Path2D === 'function';
+        const key = `${seed}|${cell}|${totalRows}|${canvas.width}|${shear}`;
+        // Each course is one Path2D. Rotate the first candidate so even
+        // consecutive gusts give every sheet a turn. On cold start leave
+        // a travel-only frame between courses as the front builds up.
+        let rebuild = -1;
+        if (retained && !this._curtainWarming) {
+            for (let j = 0; j < count * 2; j++) {
+                const slot = (this._curtainCursor + j) % (count * 2);
+                if (this._curtainPaths[slot]?.key === key) continue;
+                rebuild = slot;
+                this._curtainCursor = slot + 1;
+                break;
+            }
+        }
+        this._curtainWarming = rebuild >= 0 && !this._curtainPaths[rebuild];
 
         ctx.save();
         ctx.fillStyle = 'rgb(18, 26, 38)';
@@ -1025,8 +1070,8 @@ export class WeatherRenderer {
             const travel = (windTravel * speed) + phase * span;
             const leftBase = Math.round((wrap(travel, -width, span) - width * 0.5) / cell) * cell;
             // Anchor mid-height to leftBase so strong wind shear stays framed.
-            const left = leftBase - Math.round(totalRows * 0.5 * shear) * cell;
-            const leftCell = Math.round(left / cell);
+            const anchor = Math.round(totalRows * 0.5 * shear) * cell;
+            const leftCell = Math.round((leftBase - anchor) / cell);
             const alpha = baseAlpha * (0.7 + random01(seed, curtainSeed + 29) * 0.5);
             const outerCells = Math.max(4, Math.round(width / cell));
             const innerCells = Math.max(2, Math.round((width * 0.5) / cell));
@@ -1037,16 +1082,19 @@ export class WeatherRenderer {
                 // curtain costs one translated fill per course, with no new
                 // subpaths until the lean or viewport changes.
                 const slot = i * 2 + Number(offsetCells > 0);
-                const key = `${seed}|${cell}|${totalRows}|${shear}|${offsetCells}|${courseCells}`;
-                const cached = this._curtainPaths[slot];
-                const paint = path => {
+                const paint = cached => {
                     ctx.save();
-                    ctx.translate(leftCell * cell, 0);
-                    ctx.fill(path);
+                    // A queued path keeps its own mid-height anchor.
+                    ctx.translate(leftBase - cached.anchor, 0);
+                    ctx.fill(cached.path);
                     ctx.restore();
                 };
-                if (cached?.key === key) return paint(cached.path);
-                const path = typeof Path2D === 'function' ? new Path2D() : ctx;
+                if (retained && slot !== rebuild) {
+                    const cached = this._curtainPaths[slot];
+                    if (cached) paint(cached);
+                    return;
+                }
+                const path = retained ? new Path2D() : ctx;
                 const origin = path === ctx ? leftCell : 0;
                 const minCol = path === ctx ? 0 : -Infinity;
                 const maxCol = path === ctx ? screenCols : Infinity;
@@ -1116,8 +1164,9 @@ export class WeatherRenderer {
                 }
                 if (path === ctx) ctx.fill();
                 else {
-                    this._curtainPaths[slot] = { key, path };
-                    paint(path);
+                    const cached = { key, path, anchor };
+                    this._curtainPaths[slot] = cached;
+                    paint(cached);
                 }
             };
 

@@ -301,6 +301,7 @@ export function evaluateCaptureFenceState(state, {
     if (state.revealSnapshotPending) pendingReasons.push('renderer._revealSnapshotPending=true');
     if (state.assetsLoading === true) pendingReasons.push('assets still loading');
     if (state.terrainRestaging === true) pendingReasons.push('terrain restage in progress');
+    if (state.foliageWarming === true) pendingReasons.push('foliage warmup in progress');
     if (expectedBackend && state.activeBackend !== expectedBackend) {
         pendingReasons.push(`activeBackend ${state.activeBackend} != expected ${expectedBackend}`);
     }
@@ -687,6 +688,7 @@ function installVisualCaptureHelpers(observeStructure) {
             revealSnapshotPending: Boolean(r?._revealSnapshotPending),
             assetsLoading,
             terrainRestaging: Boolean(r?._terrainRestage),
+            foliageWarming: Boolean(r?.foliageRenderer?.hasPendingWork?.()),
             lampSilhouetteMode: r?._lampSilhouetteMode ?? r?._lampSilhouetteGate ?? null,
             season: r?._terrainSeason || atmosphere?.getSeason?.() || atmosphere?.season || null,
             terrainKey,
@@ -904,7 +906,7 @@ function installVisualCaptureHelpers(observeStructure) {
         const settleDeadline = performance.now() + 10_000;
         while (performance.now() < settleDeadline) {
             const state = C.readFenceState();
-            if (!state.assetsLoading && !state.terrainRestaging) break;
+            if (!state.assetsLoading && !state.terrainRestaging && !state.foliageWarming) break;
             await nextRaf();
         }
         let prevLampMode = r._lampSilhouetteMode ?? r._lampSilhouetteGate ?? null;
