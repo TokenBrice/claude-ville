@@ -434,6 +434,10 @@ class PostFxInstance {
         this.pendingGpuQueries = [];
         this.timerExtension = null;
         this.ladder = createPostFxLadder();
+        this._onVisibilityChange = () => {
+            this._lastRenderEndMs = null;
+            this.ladder.clearPacing();
+        };
         this.sourceTexture = null;
         this.waterMaskTexture = null;
         this.poolMaskTexture = null;
@@ -496,6 +500,7 @@ class PostFxInstance {
                 canvas.removeEventListener?.('webglcontextrestored', this._onContextRestored, false);
                 return;
             }
+            globalThis.document?.addEventListener?.('visibilitychange', this._onVisibilityChange);
             this.supported = true;
             this.contextHealthy = true;
             this._initResources();
@@ -660,6 +665,8 @@ class PostFxInstance {
         this.compositeProgram = null;
         this.vao = null;
         this.pendingGpuQueries.length = 0;
+        this.gpuMs = null;
+        this.ladder.invalidateTimer();
         this.timerExtension = null;
         this.textureBytes = 0;
         this.resourceBytes = gpuResourceAccounting();
@@ -774,6 +781,9 @@ class PostFxInstance {
         if (this.disposed || !this.suspended || !this.gl) return this.isActive();
         try {
             this.suspended = false;
+            this._lastRenderEndMs = null;
+            this.gpuMs = null;
+            this.ladder.resume();
             this._initResources();
             this.contextHealthy = true;
             this.resize(this.width, this.height);
@@ -1051,12 +1061,19 @@ class PostFxInstance {
     _pollGpuQueries() {
         if (!this.timerExtension) return;
         const gl = this.gl;
-        const disjoint = gl.getParameter(this.timerExtension.GPU_DISJOINT_EXT);
+        if (gl.getParameter(this.timerExtension.GPU_DISJOINT_EXT)) {
+            // A pending result can straddle the disjoint even if unavailable.
+            for (const query of this.pendingGpuQueries) gl.deleteQuery(query);
+            this.pendingGpuQueries.length = 0;
+            this.gpuMs = null;
+            this.ladder.invalidateTimer();
+            return;
+        }
         for (let i = this.pendingGpuQueries.length - 1; i >= 0; i--) {
             const query = this.pendingGpuQueries[i];
             if (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) continue;
             this.pendingGpuQueries.splice(i, 1);
-            if (!disjoint) this.gpuMs = setEma(this.gpuMs, gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6);
+            this.gpuMs = setEma(this.gpuMs, gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6);
             gl.deleteQuery(query);
         }
     }
@@ -1313,6 +1330,7 @@ class PostFxInstance {
     dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        globalThis.document?.removeEventListener?.('visibilitychange', this._onVisibilityChange);
         this.canvas?.removeEventListener?.('webglcontextlost', this._onContextLost, false);
         this.canvas?.removeEventListener?.('webglcontextrestored', this._onContextRestored, false);
         if (this.gl && !this.gl.isContextLost?.()) {

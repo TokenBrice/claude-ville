@@ -88,7 +88,7 @@ test('every sheet and strip texel matches the legacy palette swap for all varian
     assert.ok(overlap >= 0);
     const fire = read('luts/light-ramp.command.png').data;
     for (let y = 0; y < 3; y++) assert.deepEqual([...lut.data.subarray(y*256, y*256+44)], [...fire.subarray(y*44, (y+1)*44)]);
-    assert.equal(lut.data.byteLength, 65536);
+    assert.equal(lut.data.byteLength, 262144);
     t.diagnostic(`${images} images, ${pixels} pixels, ${overlap} overlapping robe/trim color, max byte difference 0`);
 });
 
@@ -280,10 +280,10 @@ test('the 72-byte scalar record preserves all eight extended flags and both adja
     assert.equal(u[35],11);
     assert.equal(u[36+34],0);
     assert.equal(u[36+35],102);
-    // Keep every admitted row stable while a frame has 253 distinct identities.
+    // Keep every admitted row stable while a frame has 1,021 distinct identities.
     const lut = new AgentPaletteLutTable();
     const identity = paletteIdentity(roster[0].id,0,null);
-    for (let i=0;i<252;i++) assert.equal(lut.rowFor({...identity,key:String(i)}),i+4);
+    for (let i=0;i<1020;i++) assert.equal(lut.rowFor({...identity,key:String(i)}),i+4);
     assert.equal(lut.rowFor({...identity,key:'overflow'}),0);
     lut.used.clear();
     assert.equal(lut.rowFor({...identity,key:'next'}),4);

@@ -4,10 +4,9 @@
 //
 // Plan 0.1 / V2: the ladder's authority is display pacing, in both
 // directions. It latches the display period from the fastest warm-up frame
-// gaps, demotes one level only while frames are really being missed AND the
-// timing score confirms the GPU is involved (the veto), keeps a demotion only
-// if it cut the misses, and climbs back through one-level probes that must hold
-// the pacing (a probe reverts on misses the same veto confirms). The timer
+// gaps, tests one cheaper level when frames are missed, and climbs back through
+// one-level probes. A healthy timer vetoes occasional hitches. Sustained stalls
+// can still try a step, which must improve misses or frame time. The timer
 // never demotes or promotes on its own: ANGLE-Metal's TIME_ELAPSED is a
 // command-buffer wall span that grows with contention and DVFS, not with this
 // frame's work.
@@ -44,17 +43,15 @@ export const POST_FX_LADDER_REASONS = Object.freeze({
     OVERRIDE: 'override',
 });
 
-// The pacing ring is two 30-bit words of miss flags: allocation-free, and a
-// plain value inside the immutable state.
-const WORD_BITS = 30;
-const WORD_MASK = 0x3fffffff;
-const MAX_PACING_WINDOW = WORD_BITS * 2;
-// Warm-up gaps outside this range are not display intervals (an out-of-band
-// render, a stall, a hidden tab), so they never reach the latch.
+const MAX_PACING_WINDOW = 60;
 const MIN_LATCH_GAP_MS = 2;
-const MAX_LATCH_GAP_MS = 100;
-// After the latch, intervals above 4x the period are pauses, not misses.
-const STALE_GAP_PERIODS = 4;
+const MAX_SAMPLE_MS = 250;
+const FALLBACK_PERIOD_MS = 1000 / 60;
+// A steady 30 fps with a healthy timer can be intentional. Require most
+// frames to be slower still before overriding the timer veto.
+const SEVERE_GAP_MS = 45;
+const SEVERE_SHARE = 0.75;
+const MAX_WARMUP_MS = 3000;
 
 const DEFAULT_OPTIONS = Object.freeze({
     // Timer veto budget until a period is latched: half a 60 Hz period (M26).
@@ -65,16 +62,15 @@ const DEFAULT_OPTIONS = Object.freeze({
     maxLevel: POST_FX_LEVELS.DISABLED,
     // Warm-up display intervals whose p5 latches the period.
     latchSamples: 60,
-    // Intervals the miss share is read over, and the length of a probe or
-    // post-demotion window (at most 60).
-    pacingWindow: 60,
+    // Half a second at 60 Hz for decisions and probes. A longer window
+    // would take several seconds to react at severely degraded frame rates.
+    pacingWindow: 30,
     // An interval above this multiple of the latched period is a missed frame
     // (a missed vsync lands at 2x; jitter stays well under 1.5x).
     missRatio: 1.5,
     demoteMissShare: 0.2,
     probeMissShare: 0.05,
-    // A demotion is kept only if the miss share falls to this share of its
-    // pre-step value (a quarter fewer misses).
+    // Keep a step for a quarter fewer misses or a quarter less frame time.
     stepHelpedRatio: 0.75,
     probeBackoffMs: 8000,
     probeBackoffMaxMs: 64000,
@@ -170,7 +166,8 @@ export function snapRefreshRateHz(hz) {
  */
 export function latchDisplayPeriod(gapsMs = []) {
     const gaps = gapsMs.map(Number)
-        .filter(gap => Number.isFinite(gap) && gap >= MIN_LATCH_GAP_MS && gap <= MAX_LATCH_GAP_MS)
+        .filter(gap => Number.isFinite(gap) && gap >= MIN_LATCH_GAP_MS)
+        .map(gap => Math.min(MAX_SAMPLE_MS, gap))
         .sort((a, b) => a - b);
     if (!gaps.length) return null;
     const p5 = gaps[Math.floor((gaps.length - 1) * 0.05)];
@@ -218,7 +215,7 @@ export function assessPostFxTimings(metrics = {}) {
     // timer the gap is wall time the GPU did not spend (a main-thread stall,
     // a busy host): counting it would shed bloom and lamp pools at 0.5 ms of
     // GPU work for no gain (plan T1).
-    const frameGap = finite(metrics.frameGapMs);
+    const frameGap = Math.min(MAX_SAMPLE_MS, finite(metrics.frameGapMs));
     if (frameGap > 35 && !hasTimer(metrics)) {
         components.frameGapPenaltyMs = frameGap - 33;
         if (components.frameGapPenaltyMs > score) driver = 'frameGapMs';
@@ -259,69 +256,82 @@ function medianAssessment(samples) {
     };
 }
 
-function popcount(value) {
-    let v = value - ((value >>> 1) & 0x55555555);
-    v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-    return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
-}
-
-function lowMask(bits) {
-    return bits >= WORD_BITS ? WORD_MASK : (1 << bits) - 1;
-}
-
-/** Misses among the newest `window` intervals of the pacing ring. */
-function pacingMisses(state, window) {
-    const intervals = Math.min(window, state.pacingCount);
-    let misses = popcount(state.pacingLo & lowMask(Math.min(intervals, WORD_BITS)));
-    if (intervals > WORD_BITS) misses += popcount(state.pacingHi & lowMask(intervals - WORD_BITS));
-    return misses;
-}
-
-function pushInterval(state, miss) {
-    const carry = (state.pacingLo >>> (WORD_BITS - 1)) & 1;
-    state.pacingLo = ((state.pacingLo << 1) | (miss ? 1 : 0)) & WORD_MASK;
-    state.pacingHi = ((state.pacingHi << 1) | carry) & WORD_MASK;
-    state.pacingCount = Math.min(MAX_PACING_WINDOW, state.pacingCount + 1);
+// The private ring holds only this level's bounded display intervals. Its
+// cursor and rolling totals are reset together, so old slots need no clearing.
+function pushInterval(state, gap, ring) {
+    const slot = state.windowIntervals % ring.length;
+    const old = state.pacingCount === ring.length ? ring[slot] : 0;
+    const threshold = (state.periodMs ?? FALLBACK_PERIOD_MS) * state.options.missRatio;
+    ring[slot] = gap;
+    state.pacingCount = Math.min(ring.length, state.pacingCount + 1);
+    state.pacingMs += gap - old;
+    state.pacingMisses += Number(gap > threshold) - Number(old > threshold);
+    state.severeCount += Number(gap >= SEVERE_GAP_MS) - Number(old >= SEVERE_GAP_MS);
     state.windowIntervals += 1;
-    if (miss) state.windowMisses += 1;
+    if (gap > threshold) state.windowMisses += 1;
+}
+
+// A sudden overload can trigger a step before the older, paced frames
+// have rolled out. Compare against the run that triggered it when that
+// run alone accounts for enough misses to demote.
+function stepBaselineMs(state, ring) {
+    const threshold = state.periodMs * state.options.missRatio;
+    let total = 0;
+    let count = 0;
+    while (count < state.pacingCount) {
+        const gap = ring[(state.windowIntervals - count - 1) % ring.length];
+        if (gap <= threshold) break;
+        total += gap;
+        count++;
+    }
+    return count && count >= ring.length * state.options.demoteMissShare
+        ? total / count : state.pacingMs / state.pacingCount;
 }
 
 function clearPacingFields(state) {
-    state.pacingLo = 0;
-    state.pacingHi = 0;
+    state.pacingMs = 0;
+    state.pacingMisses = 0;
+    state.severeCount = 0;
     state.pacingCount = 0;
     state.windowIntervals = 0;
     state.windowMisses = 0;
 }
 
-function applyLatch(state, gaps, config) {
-    const latched = latchDisplayPeriod(gaps);
-    state.latchSamples = [];
-    if (!latched) return;
-    state.refreshHz = latched.refreshHz;
-    state.periodMs = latched.periodMs;
-    // M26: the timer veto budget is half the latched period.
-    state.budgetMs = latched.periodMs * 0.5;
-    clearPacingFields(state);
-    // The warm-up gaps are pacing evidence at the warm-up level.
-    for (const gap of gaps) {
-        if (gap <= state.periodMs * STALE_GAP_PERIODS) pushInterval(state, gap > state.periodMs * config.missRatio);
-    }
-}
-
-function recordInterval(state, interval, config) {
-    if (interval === null || interval === undefined) return;
-    const gap = Number(interval);
-    if (!Number.isFinite(gap) || gap <= 0) return;
-    if (state.periodMs === null) {
-        if (gap < MIN_LATCH_GAP_MS || gap > MAX_LATCH_GAP_MS) return;
-        const gaps = [...state.latchSamples, gap];
-        if (gaps.length < config.latchSamples) state.latchSamples = gaps;
-        else applyLatch(state, gaps, config);
+function recordInterval(state, interval, ring, now) {
+    if (state.skipInterval) {
+        state.skipInterval = false;
         return;
     }
-    if (gap > state.periodMs * STALE_GAP_PERIODS) return;
-    pushInterval(state, gap > state.periodMs * config.missRatio);
+    const raw = Number(interval);
+    if (!Number.isFinite(raw) || raw <= 0) return;
+    const gap = Math.min(MAX_SAMPLE_MS, raw);
+    const config = state.options;
+    if (state.periodMs === null && gap < MIN_LATCH_GAP_MS) return;
+    pushInterval(state, gap, ring);
+
+    // Count stalls even while measuring the display. Slow warm-ups snap to
+    // 60 Hz. Refine that estimate only with plausible display intervals.
+    if (state.periodMs !== null && !state.provisional) return;
+    const smoothLimit = FALLBACK_PERIOD_MS * config.missRatio;
+    const cooling = state.holdUntilMs !== null && now < state.holdUntilMs;
+    if (gap < MIN_LATCH_GAP_MS || ((state.provisional || cooling) && gap > smoothLimit)) return;
+    const gaps = state.latchSamples;
+    gaps.push(gap);
+    if (gaps.length < config.latchSamples) {
+        if (state.provisional || gaps.length < ring.length) return;
+        if (gaps.reduce((sum, ms) => sum + ms, 0) < MAX_WARMUP_MS) return;
+    }
+    const latched = latchDisplayPeriod(gaps);
+    state.refreshHz = latched.refreshHz;
+    state.periodMs = latched.periodMs;
+    state.budgetMs = latched.periodMs * 0.5;
+    state.provisional = latched.p5Ms > smoothLimit;
+    state.latchSamples = [];
+    // Reclassify only the current level's intervals against the real period.
+    state.pacingMisses = 0;
+    for (let i = 0; i < state.pacingCount; i++) {
+        if (ring[i] > state.periodMs * config.missRatio) state.pacingMisses++;
+    }
 }
 
 function normalizePending(pending) {
@@ -333,6 +343,7 @@ function normalizePending(pending) {
         kind: pending.kind,
         fromLevel,
         baselineShare: share(pending.baselineShare, 0),
+        baselineMs: finite(pending.baselineMs),
         atMs: finite(pending.atMs),
     };
 }
@@ -348,11 +359,14 @@ function normalizeState(state = {}, options = {}) {
         periodMs,
         refreshHz: periodMs === null ? null : positiveOrNull(state.refreshHz),
         budgetMs: positive(state.budgetMs, config.budgetMs),
-        latchSamples: periodMs === null && Array.isArray(state.latchSamples)
+        skipInterval: Boolean(state.skipInterval),
+        provisional: Boolean(state.provisional),
+        latchSamples: Array.isArray(state.latchSamples)
             ? state.latchSamples.map(Number).filter(Number.isFinite).slice(-config.latchSamples)
             : [],
-        pacingLo: (Math.floor(finite(state.pacingLo)) & WORD_MASK) >>> 0,
-        pacingHi: (Math.floor(finite(state.pacingHi)) & WORD_MASK) >>> 0,
+        pacingMs: finite(state.pacingMs),
+        pacingMisses: count(state.pacingMisses),
+        severeCount: count(state.severeCount),
         pacingCount: Math.min(MAX_PACING_WINDOW, count(state.pacingCount)),
         windowIntervals: count(state.windowIntervals),
         windowMisses: count(state.windowMisses),
@@ -419,7 +433,10 @@ function evaluatePending(state, now, median, config, gpuConfirmed) {
         // misses with a healthy timer are main-thread hitches (boot decodes,
         // uploads), not the level the probe added, and must not park the
         // village a level down behind an exponential backoff.
-        if (state.windowMisses >= limit * window && gpuConfirmed) {
+        // Miss share can already be 100% at the cheaper level.
+        const slower = state.pacingCount === window
+            && state.pacingMs / window * config.stepHelpedRatio > pending.baselineMs;
+        if ((state.pacingMisses >= limit * window || slower) && gpuConfirmed) {
             // The probe can no longer finish under its limit: revert now.
             state.pending = null;
             state.probeFailures += 1;
@@ -439,9 +456,10 @@ function evaluatePending(state, now, median, config, gpuConfirmed) {
         state.lastDecisionReason = POST_FX_LADDER_REASONS.STEP_EVALUATING;
         return;
     }
-    const postShare = state.windowMisses / state.windowIntervals;
     state.pending = null;
-    if (postShare <= pending.baselineShare * config.stepHelpedRatio) {
+    const meanMs = state.pacingMs / state.pacingCount;
+    if (state.missShare <= pending.baselineShare * config.stepHelpedRatio
+        || meanMs <= pending.baselineMs * config.stepHelpedRatio) {
         state.stepFailures = 0;
         state.nextProbeAtMs = now + backoff(config.probeBackoffMs, config.probeBackoffMaxMs, state.probeFailures + 1);
         state.lastDecisionReason = POST_FX_LADDER_REASONS.STEP_KEPT;
@@ -451,6 +469,14 @@ function evaluatePending(state, now, median, config, gpuConfirmed) {
     state.stepFailures += 1;
     state.holdUntilMs = now + backoff(config.coolDownMs, config.coolDownMaxMs, state.stepFailures);
     transition(state, pending.fromLevel, POST_FX_LADDER_REASONS.STEP_REVERTED, now, median);
+    if (state.provisional && meanMs === MAX_SAMPLE_MS) {
+        // A full window of capped durations cannot establish a refresh
+        // rate. During cool-down wait for a measurable display cadence.
+        state.periodMs = null;
+        state.refreshHz = null;
+        state.provisional = false;
+        state.latchSamples = [];
+    }
 }
 
 function finish(state) {
@@ -466,11 +492,12 @@ function finish(state) {
  * and without a timer (Safari, Firefox) the veto is waived, so pacing and the
  * shed-did-not-help guard decide alone. Returns a new state.
  */
-function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), options = {}) {
-    const next = normalizeState(state, options);
+function advancePostFxLadder(state, metrics, nowMs, ring) {
+    const next = normalizeState(state);
     const config = next.options;
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
 
+    if (next.skipInterval) metrics = { ...metrics, frameGapMs: 0 };
     const rawAssessment = assessPostFxTimings(metrics);
     next.uploadGraceUntilMs ??= now + config.uploadGraceMs;
     const uploadDriven = rawAssessment.driver === 'uploadMs' || rawAssessment.driver === 'auxUploadMs';
@@ -482,14 +509,16 @@ function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), optio
     next.lastSampleAtMs = now;
     next.lastScore = median.score;
     next.lastDriver = median.driver;
-    const vetoWaived = !hasTimer(metrics);
+    recordInterval(next, metrics.intervalMs !== undefined ? metrics.intervalMs : metrics.frameGapMs, ring, now);
+    const window = config.pacingWindow;
+    // Both renderers increase timer sampling on misses. A single slow boot
+    // frame is insufficient evidence until the latch or a full window.
+    const windowFull = next.pacingCount >= window;
+    next.missShare = next.pacingCount && (next.periodMs !== null || windowFull)
+        ? next.pacingMisses / next.pacingCount : 0;
+    const vetoWaived = !hasTimer(metrics) || next.severeCount >= window * SEVERE_SHARE;
     const timerOver = median.score > next.budgetMs;
     next.timerVeto = vetoWaived ? 'waived' : timerOver ? 'over-budget' : 'under-budget';
-
-    recordInterval(next, metrics.intervalMs !== undefined ? metrics.intervalMs : metrics.frameGapMs, config);
-    const window = config.pacingWindow;
-    const intervals = Math.min(window, next.pacingCount);
-    next.missShare = intervals ? pacingMisses(next, window) / intervals : 0;
 
     if (next.override !== null) {
         next.lastDecisionReason = POST_FX_LADDER_REASONS.OVERRIDE;
@@ -504,7 +533,6 @@ function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), optio
         return finish(next);
     }
 
-    const windowFull = next.pacingCount >= window;
     // Misses with a healthy timer are main-thread-bound. Below FULL they must
     // not hold the ladder down either (T1): fall through to the probe, whose
     // revert takes the same veto, so a busy host climbs back to FULL.
@@ -518,7 +546,10 @@ function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), optio
         } else if (next.holdUntilMs !== null && now < next.holdUntilMs) {
             next.lastDecisionReason = POST_FX_LADDER_REASONS.MISSING_COOL_DOWN;
         } else {
-            next.pending = { kind: 'step', fromLevel: next.level, baselineShare: next.missShare, atMs: now };
+            next.pending = {
+                kind: 'step', fromLevel: next.level, baselineShare: next.missShare,
+                baselineMs: stepBaselineMs(next, ring), atMs: now,
+            };
             next.lastDegradationReason = `missed-frames:${median.driver}`;
             transition(next, next.level + 1, POST_FX_LADDER_REASONS.DEMOTE, now, median);
         }
@@ -534,7 +565,10 @@ function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), optio
             // Frames already miss and the timer says the GPU is the reason.
             next.lastDecisionReason = POST_FX_LADDER_REASONS.HOLD_GPU_OVER_BUDGET;
         } else {
-            next.pending = { kind: 'probe', fromLevel: next.level, baselineShare: next.missShare, atMs: now };
+            next.pending = {
+                kind: 'probe', fromLevel: next.level, baselineShare: next.missShare,
+                baselineMs: next.pacingMs / next.pacingCount, atMs: now,
+            };
             transition(next, next.level - 1, POST_FX_LADDER_REASONS.PROBE, now, median);
         }
         return finish(next);
@@ -546,14 +580,19 @@ function advancePostFxLadder(state = {}, metrics = {}, nowMs = Date.now(), optio
 
 export function createPostFxLadder(options = {}) {
     let state = normalizeState({}, options);
+    const ring = new Float64Array(state.options.pacingWindow);
 
     return {
         update(metrics = {}, nowMs = Date.now()) {
-            state = advancePostFxLadder(state, metrics, nowMs);
+            state = advancePostFxLadder(state, metrics, nowMs, ring);
             return this.getState();
         },
         step(metrics = {}, nowMs = Date.now()) {
             return this.update(metrics, nowMs);
+        },
+        /** A disjoint GPU clock invalidates the median, but not display pacing. */
+        invalidateTimer() {
+            state = { ...state, scoreWindow: [], lastScore: 0, lastDriver: 'none', timerVeto: 'waived' };
         },
         getLevel() {
             return state.override ?? state.level;
@@ -576,6 +615,7 @@ export function createPostFxLadder(options = {}) {
                 ...state,
                 periodMs: null,
                 refreshHz: null,
+                provisional: false,
                 latchSamples: [],
                 pending: null,
                 lastDecisionReason: POST_FX_LADDER_REASONS.LATCHING,
@@ -585,7 +625,7 @@ export function createPostFxLadder(options = {}) {
         },
         /** Drop the pacing window (the page was hidden); a pending probe or step restarts its window. */
         clearPacing() {
-            state = { ...state };
+            state = { ...state, skipInterval: true, latchSamples: [], missShare: 0 };
             clearPacingFields(state);
             return this.getState();
         },
@@ -598,6 +638,9 @@ export function createPostFxLadder(options = {}) {
             state = {
                 ...state,
                 level: state.pacedLevel,
+                skipInterval: true,
+                latchSamples: [],
+                missShare: 0,
                 pending: null,
                 scoreWindow: [],
                 uploadGraceUntilMs: null,
@@ -607,7 +650,8 @@ export function createPostFxLadder(options = {}) {
             return this.getState();
         },
         reset(level = POST_FX_LEVELS.FULL) {
-            state = normalizeState({ level, override: null }, state.options);
+            const skipInterval = state.lastSampleAtMs !== null;
+            state = normalizeState({ level, override: null, skipInterval }, state.options);
             return this.getState();
         },
     };

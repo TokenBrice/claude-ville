@@ -2386,8 +2386,27 @@ export class AssetManager {
 
     _optionalSidecarPins() {
         const pins = new Set();
+        // World draws have no character profile to retain their sources.
+        // Evicting them would make the next draw request the same decode.
+        for (const [channel, images] of this.companions) {
+            for (const id of images.keys()) {
+                if (!id.startsWith('agent.')) pins.add(`companion:${channel}:${id}`);
+            }
+        }
+        const atlases = new Set();
+        for (const atlas of this.manifest?.atlases || []) {
+            if (atlas.ids?.some(id => !id.startsWith('agent.')) || /^world(?:[.-]|$)/.test(atlas.id)) {
+                atlases.add(atlas.id);
+            }
+        }
+        for (const id of this.bitmaps.keys()) {
+            if (id.startsWith('agent.')) continue;
+            const atlas = normalizeAtlasFrame(this.getEntry(id)?.atlasFrame)?.atlas;
+            if (atlas) atlases.add(atlas);
+        }
         for (const pin of this._activeProfilePins.values()) {
             for (const id of pin.assetIds) {
+                pins.add(`strip-decode:${id}`);
                 for (const channel of MATERIAL_CHANNELS) {
                     if (channel === 'albedo') continue;
                     pins.add(`companion:${channel}:${id}`);
@@ -2397,9 +2416,11 @@ export class AssetManager {
                     pins.add(`companion:${channel}:${id}`);
                 }
                 const atlasId = normalizeAtlasFrame(this.getEntry(id)?.atlasFrame)?.atlas;
-                if (!atlasId) continue;
-                for (const channel of MATERIAL_CHANNELS) pins.add(`atlas:${atlasId}:${channel}`);
+                if (atlasId) atlases.add(atlasId);
             }
+        }
+        for (const atlasId of atlases) {
+            for (const channel of MATERIAL_CHANNELS) pins.add(`atlas:${atlasId}:${channel}`);
         }
         return pins;
     }

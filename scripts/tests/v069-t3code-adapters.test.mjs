@@ -427,11 +427,11 @@ test('t3code.js bounds cached query results and keeps recently used keys', {
 
     let queries = 0;
     const read = id => t3code._test.cachedStateQuery(dbPath, `renamed:[${id}]`, () => ++queries, null);
-    for (let id = 0; id < 128; id++) assert.equal(read(id), id + 1);
+    for (let id = 0; id < 1024; id++) assert.equal(read(id), id + 1);
     assert.equal(read(0), 1);
-    assert.equal(read(128), 129);
+    assert.equal(read(1024), 1025);
     assert.equal(read(0), 1, 'a hit moves the oldest key to the back of the cache');
-    assert.equal(read(1), 130, 'the least recent key is evicted at 128 entries');
+    assert.equal(read(1), 1026, 'the least recent key is evicted at 1024 entries');
   });
 });
 

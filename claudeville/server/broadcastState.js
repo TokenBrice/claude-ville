@@ -10,7 +10,12 @@ const DELTA_SNAPSHOT_INTERVAL_MS = Math.min(600_000, Math.max(
   Number(process.env.CLAUDEVILLE_DELTA_SNAPSHOT_INTERVAL_MS || 120_000) || 120_000,
 ));
 const DELTA_MAX_PATCH_OPS = 4000;
+// A patch this small is always worth sending. Above it, a patch may grow to
+// half of the full state, up to the absolute ceiling, so a busy large village
+// stays on deltas instead of re-sending its whole roster.
 const DELTA_MAX_PATCH_BYTES = 65_536;
+const DELTA_MAX_PATCH_RATIO = 0.5;
+const DELTA_MAX_PATCH_CEILING_BYTES = 1024 * 1024;
 const GIT_EVENT_TABLE_KEYS = new Set(['gitEventFields', 'gitEventStringTables', 'gitEventsById']);
 
 function buildFullFrame(state, { type = 'update', server, seq, scanning, staleAt, timestamp = Date.now() }) {
@@ -207,13 +212,20 @@ function createJsonPatch(prevState, nextState) {
   }
 }
 
+function deltaPatchByteLimit(fullBytes) {
+  return Math.min(
+    Math.max(DELTA_MAX_PATCH_BYTES, Math.floor(fullBytes * DELTA_MAX_PATCH_RATIO)),
+    DELTA_MAX_PATCH_CEILING_BYTES,
+  );
+}
+
 function serializeDelta(patch, serializedState, broadcastSeq, timestamp, { scanning = false, staleAt = null } = {}) {
   let serializedDelta = null;
   if (patch && patch.length <= DELTA_MAX_PATCH_OPS) {
     const serializedPatch = JSON.stringify(patch);
     const patchBytes = Buffer.byteLength(serializedPatch);
     const fullBytes = typeof serializedState === 'string' ? Buffer.byteLength(serializedState) : serializedState;
-    if (patchBytes <= DELTA_MAX_PATCH_BYTES && patchBytes < fullBytes) {
+    if (patchBytes <= deltaPatchByteLimit(fullBytes) && patchBytes < fullBytes) {
       const nextSeq = broadcastSeq + 1;
       serializedDelta = `{"type":"update-delta","deltaVersion":2,"baseSeq":${broadcastSeq},"seq":${nextSeq},"patch":${serializedPatch},"scanning":${scanning},"staleAt":${staleAt},"timestamp":${timestamp}}`;
     }
@@ -225,6 +237,7 @@ module.exports = {
   buildFullFrame,
   createJsonPatch,
   DELTA_MAX_PATCH_BYTES,
+  DELTA_MAX_PATCH_CEILING_BYTES,
   DELTA_MAX_PATCH_OPS,
   DELTA_SNAPSHOT_INTERVAL_MS,
   digestBroadcastState,

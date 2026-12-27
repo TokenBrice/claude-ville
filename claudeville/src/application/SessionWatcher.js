@@ -1,8 +1,43 @@
 import { createUsagePublisher, eventBus } from '../domain/events/DomainEvent.js';
 import { EVENTS } from '../domain/events/eventNames.js';
+import { isAttentionStatus, resolveAgentStatus } from '../domain/services/StatusResolver.js';
 import { REFRESH_INTERVAL } from '../config/constants.js';
 
 const POLL_TIMEOUT_MS = Math.max(5000, REFRESH_INTERVAL * 2);
+const ROSTER_TICK_MS = 16;
+
+function alertStatus(session) {
+    if (session.status === 'error' || isAttentionStatus(session.status)) return session.status;
+    const status = resolveAgentStatus(session);
+    return isAttentionStatus(status) ? status : null;
+}
+
+function needsImmediateUpdate(previous, data) {
+    if (!Array.isArray(data.sessions) || previous.sessions.length !== data.sessions.length
+        || data.error || data.urgent) return true;
+    // A shared Git table can change a referenced outcome without touching its row.
+    if (data.gitEventsById && data.gitEventsById !== previous.gitEventsById
+        && Object.keys(data.gitEventsById).length) return true;
+    if (!previous.byId) {
+        previous.byId = new Map();
+        for (const session of previous.sessions) previous.byId.set(session?.sessionId, session);
+    }
+    for (const session of data.sessions) {
+        const before = previous.byId.get(session?.sessionId);
+        if (!before || !session) return true;
+        // Unchanged delta rows share identity, including any standing prompts.
+        if (session === before) continue;
+        if (session.sessionEndedAt !== before.sessionEndedAt || session.waitReason !== before.waitReason
+            || session.openQuestion !== before.openQuestion || session.apiError !== before.apiError
+            || session.error !== before.error || session.permissionPrompt !== before.permissionPrompt
+            || session.approvalPrompt !== before.approvalPrompt || session.promptDetail !== before.promptDetail) return true;
+        const status = alertStatus(session);
+        if (status !== alertStatus(before)) return true;
+        if ((status || session.waitReason) && (session.awaitingSince !== before.awaitingSince
+            || session.pendingSince !== before.pendingSince || session.pendingTool !== before.pendingTool)) return true;
+    }
+    return false;
+}
 
 export class SessionWatcher {
     constructor(agentManager, wsClient, dataSource, { publishUsage = createUsagePublisher() } = {}) {
@@ -15,10 +50,20 @@ export class SessionWatcher {
         this._pendingPolls = new Map();
         this._pollGeneration = 0;
 
-        this._onWsInit = (data) => this.agentManager.handleWebSocketMessage(data);
-        this._onWsUpdate = (data) => this.agentManager.handleWebSocketMessage(data);
-        this._onWsDisconnected = () => this._startPolling('socket-disconnected');
-        this._onWsConnected = () => this._stopPolling('websocket-active');
+        this._resetUpdates();
+        this._onWsInit = (data) => {
+            this._resetUpdates();
+            this.agentManager.handleWebSocketMessage(data);
+        };
+        this._onWsUpdate = (data) => this._receiveUpdate(data);
+        this._onWsDisconnected = () => {
+            this._resetUpdates();
+            this._startPolling('socket-disconnected');
+        };
+        this._onWsConnected = () => {
+            this._resetUpdates();
+            this._stopPolling('websocket-active');
+        };
     }
 
     start() {
@@ -42,6 +87,7 @@ export class SessionWatcher {
 
     stop() {
         this.running = false;
+        this._resetUpdates();
         this._stopPolling('watcher-stopped');
 
         eventBus.off(EVENTS.WS_INIT, this._onWsInit);
@@ -50,6 +96,58 @@ export class SessionWatcher {
         eventBus.off(EVENTS.WS_CONNECTED, this._onWsConnected);
 
         this.wsClient.disconnect();
+    }
+
+    _resetUpdates() {
+        if (this._updateTimer != null) clearTimeout(this._updateTimer);
+        this._updateTimer = null;
+        this._pendingUpdate = null;
+        this._lastRoster = null;
+        this._nextUpdateAt = 0;
+    }
+
+    _receiveUpdate(data) {
+        const remaining = this._nextUpdateAt - performance.now();
+        if (!this._lastRoster || remaining <= 0 || needsImmediateUpdate(this._lastRoster, data)) {
+            this._applyUpdate(data);
+            return;
+        }
+
+        // Every delta contains a reconstructed roster. Keep just the latest,
+        // accumulating dirty IDs until delivery. A full frame invalidates all.
+        const pending = this._pendingUpdate ??= { ids: new Set(), order: false };
+        pending.data = data;
+        if (!data.changes || data.changes.shared || !Array.isArray(data.changes.sessionIds)) pending.ids = null;
+        else if (pending.ids) {
+            for (const id of data.changes.sessionIds) pending.ids.add(id);
+            pending.order ||= data.changes.order;
+        }
+        if (this._updateTimer === null) {
+            this._updateTimer = setTimeout(() => this._applyUpdate(pending.data), remaining);
+        }
+    }
+
+    _applyUpdate(data) {
+        const pending = this._pendingUpdate;
+        if (pending && data.changes && !data.changes.shared) {
+            // An urgent frame can overtake the timer. Include earlier changes
+            // in that same synchronous delivery without changing the bus payload.
+            const changes = { ...data.changes };
+            if (pending.ids && Array.isArray(changes.sessionIds)) {
+                for (const id of changes.sessionIds) pending.ids.add(id);
+                changes.sessionIds = [...pending.ids];
+                changes.order ||= pending.order;
+            } else changes.shared = true;
+            data = { ...data, changes };
+        }
+        this._resetUpdates();
+        this.agentManager.handleWebSocketMessage(data);
+        // Expensive roster work can itself consume a frame. Leave a tick for
+        // queued socket tasks to collapse even in that case.
+        if (this.running && Array.isArray(data.sessions)) {
+            this._lastRoster = { sessions: data.sessions, gitEventsById: data.gitEventsById };
+            this._nextUpdateAt = performance.now() + ROSTER_TICK_MS;
+        }
     }
 
     _startPolling(reason = 'websocket-unavailable') {

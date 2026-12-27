@@ -84,7 +84,7 @@ test('a lead that finishes with no client connected is still listed when one com
   assert.equal(state.broadcasts.length + state.sent.length, 0, 'nothing is broadcast');
 });
 
-test('the first client gets a fresh collection, later ones share it', (t) => {
+test('the first client gets a new baseline, later ones share it', (t) => {
   const { state, watch } = fixture(t);
   state.live = [{ sessionId: 'gone', provider: 'codex', turnState: 'working', lastActivity: START }];
   state.clients = 1;
@@ -106,7 +106,7 @@ test('the first client gets a fresh collection, later ones share it', (t) => {
   assert.equal(state.scans, scans);
 });
 
-test('cold connect collects once and a genuinely empty reopen retires the old roster', t => {
+test('cold connect collects once and the queued scan of an empty reopen retires the old roster', t => {
   const { state, watch, wait } = fixture(t);
   state.live = [{ sessionId: 'gone', lastActivity: START }];
   state.clients = 1;
@@ -125,9 +125,88 @@ test('cold connect collects once and a genuinely empty reopen retires the old ro
   state.clients = 1;
   watch.sendUpgradeSnapshot({}, true);
   watch.onFirstWebSocketClient();
-  assert.deepEqual(state.sent.at(-1).sessions, []);
-  assert.equal(state.sent.at(-1).scanning, false);
+  assert.equal(state.sent.at(-1).scanning, true);
+  assert.equal(state.scans, 1, 'the reopen is not held up by a scan');
+  state.now += 250;
+  t.mock.timers.tick(250);
   assert.equal(state.scans, 2);
+  assert.deepEqual(state.broadcasts.at(-1).sessions, []);
+  assert.equal(state.broadcasts.at(-1).scanning, false);
+  assert.equal(state.broadcasts.at(-1).staleAt, null);
+});
+
+test('a solo reconnect or resync serves retained rows with current hooks and queues one backed-off scan', t => {
+  const { state, watch } = fixture(t);
+  const { hookOverlay } = require('../../claudeville/adapters/hooks');
+  state.clients = 1;
+  const quiet = { sessionId: 'codex-quiet', provider: 'codex', lastActivity: START - 1, turnState: 'working' };
+  state.live = [{ sessionId: 'codex-solo', provider: 'codex', lastActivity: START, turnState: 'working', lastMessage: 'before' }, quiet];
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  state.clients = 0;
+  watch.onLastWebSocketClient();
+
+  // An approval arrives while nobody is connected; the transcript moves too.
+  state.now += 5_000;
+  hookOverlay.ingest({ provider: 'codex', sessionId: 'solo', kind: 'PermissionRequest', tool: 'Bash' });
+  watch.markProviderDataDirty({ kind: 'overlay', urgent: true });
+  state.cacheCleared = true;
+  state.live = [{ ...state.live[0], lastMessage: 'after' }, quiet];
+  state.clients = 1;
+  let { seq } = state.sent.at(-1);
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  const reconnect = state.sent.at(-1);
+  assert.equal(reconnect.type, 'init');
+  assert.equal(reconnect.scanning, true);
+  assert.ok(reconnect.staleAt);
+  assert.ok(reconnect.seq > seq);
+  assert.equal(reconnect.sessions[0].lastMessage, 'before');
+  assert.equal(reconnect.sessions[0].waitReason, 'approval', 'an urgent wait never waits for the scan');
+  seq = reconnect.seq;
+  for (let i = 0; i < 3; i++) {
+    watch.sendInitialData({}, { forceFresh: true });
+    assert.equal(state.sent.at(-1).seq, ++seq);
+    assert.equal(state.sent.at(-1).scanning, true);
+  }
+  assert.equal(state.scans, 1, 'no connect or resync scans inline');
+
+  state.now += 250;
+  t.mock.timers.tick(250);
+  assert.equal(state.scans, 2, 'the burst shares one queued scan');
+  const delta = state.deltas.at(-1);
+  assert.equal(delta.baseSeq, seq);
+  assert.equal(delta.scanning, false);
+  assert.equal(state.broadcasts.at(-1).sessions[0].lastMessage, 'after');
+  assert.equal(watch.getSessionScanStatus().scanning, false);
+});
+
+test('a write during the queued reopen scan of a new session is picked up after its watcher installs', t => {
+  const { state, watch, root, listeners } = watchFixture(t);
+  const file = path.join(root, 'late.jsonl');
+  fs.writeFileSync(file, 'before');
+  fs.utimesSync(file, new Date(START - 1000), new Date(START - 1000));
+  state.paths = sessions => sessions.map(() => ({ type: 'file', path: file, provider: 'codex', scope: 'active' }));
+  state.clients = 1;
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  state.now += 1_000;
+  watch.sendUpgradeSnapshot({}, true);
+  watch.onFirstWebSocketClient();
+  assert.equal(listeners.has(file), false);
+  state.live = [{ sessionId: 'late', lastMessage: 'before' }];
+  state.onScan = () => {
+    state.onScan = null;
+    fs.utimesSync(file, new Date(state.now), new Date(state.now));
+    state.live = [{ sessionId: 'late', lastMessage: 'after' }];
+  };
+  for (const lastMessage of ['before', 'after']) {
+    state.now += 300;
+    t.mock.timers.tick(300);
+    assert.equal(state.broadcasts.at(-1).sessions[0].lastMessage, lastMessage);
+  }
+  assert.equal(listeners.has(file), true);
+  assert.equal(state.scans, 3);
 });
 
 test('the first socket invalidates even a recent REST snapshot without dynamic coverage', t => {

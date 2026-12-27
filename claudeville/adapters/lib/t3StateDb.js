@@ -3,8 +3,14 @@ const os = require('os');
 const path = require('path');
 const { hobotnicaHomeDir, loadNodeSqlite, noteReadFailure, readFailures, trimCache } = require('../shared');
 
-const T3_QUERY_CACHE_MAX = 128;
+const T3_QUERY_CACHE_MAX = 1_024;
 const T3_WAL_REQUERY_MS = 2_000;
+// These reads run on the server's main thread: give up on a locked database
+// quickly, then leave it alone for a while and serve what was last read.
+const T3_BUSY_TIMEOUT_MS = 40;
+const T3_BUSY_BACKOFF_MIN_MS = 1_000;
+const T3_BUSY_BACKOFF_MAX_MS = 15_000;
+const T3_STATE_PROVIDERS = Object.freeze(['claude', 'codex', 'zai', 'antigravity', 'grok']);
 const T3_DISCOVERY_CACHE_MAX = 16;
 const T3_MIRROR_ROW_LIMIT = 50_000;
 
@@ -31,13 +37,16 @@ function resolveSourceDbPaths(source = 'all') {
   return [...new Set([t3StateDbPath(), hobotnicaStateDbPath()])];
 }
 
+// A running orchestrator appends to its WAL many times a second, faster than
+// T3_WAL_REQUERY_MS lets a reader look. `probeOnly` keeps these files away from
+// `fs.watch`; `pollStateDbChanges` reports their changes instead.
 function stateDbWatchPaths() {
   return resolveSourceDbPaths().filter(dbPathExists).flatMap(dbPath =>
     [dbPath, dbPath + '-wal'].map(file => ({
       // A shared transcript change refreshes all consumers while preserving
       // each adapter's directory and append caches.
-      type: 'file', path: file, scope: 'discovery', kind: 'transcript', probe: true,
-      providers: ['claude', 'codex', 'zai', 'antigravity', 'grok'],
+      type: 'file', path: file, scope: 'discovery', kind: 'transcript', probe: true, probeOnly: true,
+      providers: [...T3_STATE_PROVIDERS],
     })));
 }
 
@@ -76,7 +85,7 @@ function resetFile(before, after) {
 
 // One read-only handle and statement pool per file. Never keep a transaction
 // open between polls (that would pin the writer's WAL).
-function createSqliteReader(dbPath, walFloor = 0) {
+function createSqliteReader(dbPath, walFloor = 0, busyTimeoutMs = 250) {
   let current;
   function close() {
     try { current?.connection.close(); } catch { /* already closed */ }
@@ -97,9 +106,9 @@ function createSqliteReader(dbPath, walFloor = 0) {
     const sqlite = loadNodeSqlite();
     if (!sqlite?.DatabaseSync) return null;
     if (!current) {
-      const connection = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 250 });
+      const connection = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: busyTimeoutMs });
       // Node 22.13 accepts the options object but predates the timeout option.
-      connection.exec('PRAGMA busy_timeout = 250');
+      connection.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
       const statements = new Map();
       current = {
         connection, revision: 0,
@@ -123,67 +132,138 @@ function createSqliteReader(dbPath, walFloor = 0) {
         },
       };
     }
-    current.dataVersion = current.prepare('PRAGMA data_version').get().data_version;
+    // Commit both versions together: a lock between the two reads must not make
+    // the next sync believe that this change was already seen.
+    const dataVersion = current.prepare('PRAGMA data_version').get().data_version;
     const version = current.prepare('PRAGMA schema_version').get().schema_version;
     if (current.version != null && version !== current.version) {
       close();
       return sync(reportFailure, now);
     }
-    Object.assign(current, { main, wal, version, at: time, revision: current.revision + 1 });
+    Object.assign(current, { main, wal, dataVersion, version, at: time, revision: current.revision + 1 });
     return current;
   }
-  return { sync, close };
+  return { sync, close, peek: () => current };
 }
 
-const _readers = new Map();
+const _readers = new Map(); // dbPath → { reader, failures, retryAt, goodAt, error }
 
 function clearT3Cache() {
-  for (const reader of _readers.values()) reader.close();
+  for (const { reader } of _readers.values()) reader.close();
   _readers.clear();
 }
 
-function withStateDb(dbPath, fn, fallback, reportFailure = false, now = Date.now) {
-  let reader = _readers.get(dbPath);
-  if (!reader) {
+// Node reports the SQLite result code in `errcode`, extended codes included.
+function isBusyError(error) {
+  return error?.code === 'SQLITE_BUSY' || (Number(error?.errcode) & 0xff) === 5;
+}
+
+function stateDbReader(dbPath) {
+  let entry = _readers.get(dbPath);
+  if (!entry) {
     if (_readers.size >= 8) {
       const oldest = _readers.keys().next().value;
-      _readers.get(oldest).close();
+      _readers.get(oldest).reader.close();
       _readers.delete(oldest);
     }
-    reader = createSqliteReader(dbPath, T3_WAL_REQUERY_MS);
-    _readers.set(dbPath, reader);
+    const reader = createSqliteReader(dbPath, T3_WAL_REQUERY_MS, T3_BUSY_TIMEOUT_MS);
+    entry = { reader, failures: 0, retryAt: 0, goodAt: 0, error: null };
+    _readers.set(dbPath, entry);
   }
+  return entry;
+}
+
+function backingOff(entry, time) {
+  const wait = entry.retryAt - time;
+  // A longer wait than the maximum means the clock jumped backward.
+  return wait > 0 && wait <= T3_BUSY_BACKOFF_MAX_MS;
+}
+
+function loadStateDb(db) {
+  if (!db.loaded) db.connection.exec('PRAGMA temp_store = MEMORY');
+  const { sequence, hasCursor, marks } = db;
   try {
-    const db = reader.sync(reportFailure, now);
-    if (!db) return fallback;
-    if (!db.loaded) db.connection.exec('PRAGMA temp_store = MEMORY');
-    if (db.loaded !== db.revision) {
-      db.snapshot(() => {
-        const schema = db.schema ??= readSchemaInfo(db);
-        const changes = projectionChanges(db, schema);
-        if (!changes) {
-          db.glmDiscovery = new Map();
-          db.nativeIndex = false;
-        } else if (changes.size) {
-          for (const [key, entry] of db.glmDiscovery) {
-            if (entry.dirty.size > 512) db.glmDiscovery.delete(key);
-            else for (const id of changes) entry.dirty.add(id);
-          }
-          if (db.nativeIndex) updateNativeIndex(db, changes);
+    db.snapshot(() => {
+      const schema = db.schema ??= readSchemaInfo(db);
+      const changes = projectionChanges(db, schema);
+      if (!changes) {
+        db.glmDiscovery = new Map();
+        db.nativeIndex = false;
+      } else if (changes.size) {
+        for (const [key, entry] of db.glmDiscovery) {
+          if (entry.dirty.size > 512) db.glmDiscovery.delete(key);
+          else for (const id of changes) entry.dirty.add(id);
         }
-        if (!changes || changes.size) db.entries = new Map();
-        db.loaded = db.revision;
-      });
-    }
-    return fn(db, db.schema);
+        if (db.nativeIndex) updateNativeIndex(db, changes);
+      }
+      if (!changes || changes.size) {
+        if (db.entries?.size) db.previousEntries = db.entries;
+        db.entries = new Map();
+      }
+      db.loaded = db.revision;
+    });
   } catch (error) {
-    reader.close();
-    if (reportFailure) noteReadFailure(error, dbPath);
-    return fallback;
+    // The connection can outlive this failure. Rewind the watermarks so the
+    // next load sees the same changes again.
+    Object.assign(db, { sequence, hasCursor, marks });
+    throw error;
   }
 }
 
-function cachedStateQuery(dbPath, cacheKey, compute, fallback, now = Date.now) {
+/**
+ * Run `fn` on the loaded database. `fallback` answers for a database that does
+ * not exist, `unavailable` for one that could not be read. A lock keeps the
+ * connection and its caches, and `lastGood(db)` answers from them (undefined
+ * when it cannot) until the backoff allows another try. A lock that leaves
+ * nothing to serve starts no backoff, so the next call tries again.
+ */
+function withStateDb(dbPath, fn, {
+  fallback, unavailable = fallback, lastGood = () => undefined, reportFailure = false, now = Date.now,
+}) {
+  const entry = stateDbReader(dbPath);
+  const serveLastGood = (error, value) => {
+    const age = now() - entry.goodAt;
+    if (reportFailure && (value === undefined || age < 0 || age > T3_BUSY_BACKOFF_MAX_MS)) {
+      noteReadFailure(error, dbPath);
+    }
+    return value === undefined ? unavailable : value;
+  };
+  const cachedValue = () => {
+    const db = entry.reader.peek();
+    return db?.loaded ? lastGood(db) : undefined;
+  };
+  if (backingOff(entry, now()) && dbPathExists(dbPath)) return serveLastGood(entry.error, cachedValue());
+  try {
+    const db = entry.reader.sync(reportFailure, now);
+    if (!db) return stateDbUnreadable(dbPath) ? unavailable : fallback;
+    if (db.loaded !== db.revision) loadStateDb(db);
+    const value = fn(db, db.schema);
+    Object.assign(entry, { failures: 0, retryAt: 0, goodAt: now(), error: null });
+    return value;
+  } catch (error) {
+    if (isBusyError(error)) {
+      const value = cachedValue();
+      const backoff = Math.min(T3_BUSY_BACKOFF_MAX_MS, T3_BUSY_BACKOFF_MIN_MS * 2 ** entry.failures);
+      Object.assign(entry, { failures: entry.failures + 1, retryAt: now() + backoff, error });
+      return serveLastGood(error, value);
+    }
+    entry.reader.close();
+    if (reportFailure) noteReadFailure(error, dbPath);
+    return unavailable;
+  }
+}
+
+// A missing database is an answer. One that exists but cannot be examined is not.
+function stateDbUnreadable(dbPath) {
+  try {
+    fs.statSync(dbPath);
+    return false;
+  } catch (error) {
+    return !['ENOENT', 'ENOTDIR'].includes(error.code);
+  }
+}
+
+function cachedStateQuery(dbPath, cacheKey, compute, fallback, now = Date.now, unavailable = fallback) {
   return withStateDb(dbPath, (db, schema) => {
     const value = db.entries.has(cacheKey)
       ? db.entries.get(cacheKey)
@@ -192,7 +272,45 @@ function cachedStateQuery(dbPath, cacheKey, compute, fallback, now = Date.now) {
     db.entries.set(cacheKey, value);
     trimCache(db.entries, T3_QUERY_CACHE_MAX);
     return value;
-  }, fallback, cacheKey.startsWith('acpGlmDetail:'), now);
+  }, {
+    fallback, unavailable, now,
+    // Root-state queries depend on the exact batch subset and can change across
+    // revisions (e.g. a reopened thread); never serve a stale previous-revision
+    // rootState entry that could falsely expire a live resident.
+    lastGood: db => (db.entries.has(cacheKey)
+      ? db.entries.get(cacheKey)
+      : (cacheKey.startsWith('rootState:') ? undefined : db.previousEntries?.get(cacheKey))),
+    reportFailure: cacheKey.startsWith('acpGlmDetail:'),
+  });
+}
+
+const _probes = new Map(); // dbPath → { main, wal, owed }
+
+/**
+ * State databases that changed since the previous call. Call it every
+ * T3_WAL_REQUERY_MS. A change that readers cannot see yet, because of the WAL
+ * floor or a lock, is reported again once they can.
+ */
+function pollStateDbChanges(now = Date.now) {
+  const changed = [];
+  for (const dbPath of resolveSourceDbPaths()) {
+    const main = statPart(dbPath);
+    const wal = main && statPart(dbPath + '-wal');
+    const seen = _probes.get(dbPath);
+    const pending = seen && (seen.owed || !sameVersion(seen.main, main) || !sameVersion(seen.wal, wal));
+    const time = now();
+    const entry = _readers.get(dbPath);
+    const locked = Boolean(main && entry && backingOff(entry, time));
+    const db = entry?.reader.peek();
+    const elapsed = db ? time - db.at : -1;
+    const behind = db && !(sameVersion(db.main, main) && sameVersion(db.wal, wal));
+    if (pending && !locked) changed.push({ path: dbPath, providers: T3_STATE_PROVIDERS });
+    _probes.set(dbPath, {
+      main, wal, owed: Boolean(locked || (pending && behind && elapsed >= 0 && elapsed < T3_WAL_REQUERY_MS)),
+    });
+    trimCache(_probes, 8);
+  }
+  return changed;
 }
 
 function readSchemaInfo(db) {
@@ -403,16 +521,37 @@ function readCachedAcpGlmDiscoveryRecordsForPath(dbPath, query, { cutoffMs = nul
     db.glmDiscovery.set(key, { cutoffMs, records, dirty: new Set() });
     trimCache(db.glmDiscovery, T3_DISCOVERY_CACHE_MAX);
     return records;
-  }, [], true);
+  }, {
+    fallback: [],
+    reportFailure: true,
+    lastGood: (db) => {
+      const cached = db.glmDiscovery.get(JSON.stringify(keepNativeIds));
+      const covers = cached && (cached.cutoffMs === null || (cutoffMs !== null && cutoffMs >= cached.cutoffMs));
+      return covers ? cached.records : undefined;
+    },
+  });
+}
+
+function resetT3ColdBusyBackoff() {
+  for (const entry of _readers.values()) {
+    if (entry.goodAt === 0) {
+      entry.retryAt = 0;
+      entry.failures = 0;
+      entry.error = null;
+    }
+  }
 }
 
 module.exports = {
+  T3_WAL_REQUERY_MS,
   cachedStateQuery,
   createSqliteReader,
   clearT3Cache,
   hobotnicaStateDbPath,
   hobotnicaUserDataDir,
+  pollStateDbChanges,
   readCachedAcpGlmDiscoveryRecordsForPath,
+  resetT3ColdBusyBackoff,
   resolveSourceDbPaths,
   stateDbWatchPaths,
   t3StateDbExists,

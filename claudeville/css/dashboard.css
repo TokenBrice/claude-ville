@@ -14,6 +14,7 @@
     flex-direction: column;
     gap: 12px;
     --dash-row-pad: 13px;   /* 5px spine + 8px air */
+    --dash-row-height: 46px;
     --dash-col-gap: 12px;
     --dash-col-niche: 44px;
     --dash-cols-lead: var(--dash-col-niche) minmax(150px, 200px) minmax(180px, 1fr);
@@ -68,8 +69,8 @@
        leave room to spare: a 64 px face window at 2x in a 66 px row. */
     #dashboardGrid.dashboard__grid--roomy {
         --dash-col-niche: 64px;
+        --dash-row-height: 66px;
     }
-    .dashboard__grid--roomy .dash-card__row { grid-template-rows: 66px; }
     .dashboard__grid--roomy .dash-card__niche { width: 64px; height: 64px; }
     .dashboard__grid--roomy .dash-card__kid { grid-template-columns: 64px 26px auto minmax(0, 1fr) auto auto; }
 }
@@ -577,7 +578,7 @@
     display: grid;
     align-items: center;
     column-gap: var(--dash-col-gap);
-    grid-template-rows: 46px;
+    grid-template-rows: var(--dash-row-height);
     grid-auto-rows: auto;
     width: 100%;
     padding: 0 14px 0 var(--dash-row-pad);
@@ -588,6 +589,18 @@
     cursor: pointer;
 }
 .dash-card__row > * { min-width: 0; }
+/* Skip only fixed-height desktop buttons. Keep the card, its expandable
+   details, search matches and the bell lane free to size and paint outside
+   the row. Hover and keyboard focus restore unrestricted painting. */
+:root:not([data-cv-profile]) .dashboard__section-grid > .dash-card:not(.dash-card--selected, .dash-card--flying, .dash-card--call)
+    > .dash-card__row:has(> .dash-card__search-context:empty):not(:hover, :focus-within) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto var(--dash-row-height);
+}
+:root:not([data-cv-profile]) .dashboard__section-grid .dash-card__kid:not(:hover, :focus-within) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 32px;
+}
 .dash-card__row:hover { background: var(--bg-2); }
 .dash-card__select {
     scroll-margin-top: calc(var(--dash-attention-height, 40px) + 36px);

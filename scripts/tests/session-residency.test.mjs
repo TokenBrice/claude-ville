@@ -6,7 +6,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
+import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const { SessionResidency } = require('../../claudeville/services/sessionResidency.js');
@@ -214,4 +218,149 @@ test('hook approvals and resolutions fold over absent rows without resurrecting 
     assert.equal(send('SessionEnd').sessionEndedAt, now);
     assert.equal(read(), undefined);
     assert.equal(residency.size, 0);
+});
+
+// A Hobotnica state database in a rollback journal, so that another connection's
+// `BEGIN EXCLUSIVE` really locks readers out.
+function stateDbFixture(t, threads) {
+    const t3 = require('../../claudeville/adapters/t3code.js');
+    const stateDb = require('../../claudeville/adapters/lib/t3StateDb.js');
+    const registry = require('../../claudeville/adapters/index.js');
+    const home = makeTempDir('cv-residency-');
+    const saved = { HOME: process.env.HOME, HOBOTNICA_HOME: process.env.HOBOTNICA_HOME };
+    process.env.HOME = home;
+    process.env.HOBOTNICA_HOME = home;
+    t3.clearT3Cache();
+    const file = t3.hobotnicaStateDbPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const db = new DatabaseSync(file);
+    db.exec(`
+        CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, updated_at INTEGER, payload_json TEXT);
+        CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider TEXT, payload_json TEXT, updated_at INTEGER);
+    `);
+    for (const [provider, id, payload = {}] of threads) {
+        db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, 1, ?)').run('t-' + id, JSON.stringify(payload));
+        db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, 1)')
+            .run('t-' + id, provider, JSON.stringify({ nativeThreadId: id }));
+    }
+    const clock = { now: T };
+    t.mock.method(Date, 'now', () => clock.now);
+    t.after(() => {
+        t3.clearT3Cache();
+        db.close();
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+        fs.rmSync(home, { recursive: true, force: true });
+    });
+    return { clock, db, file, registry, stateDb, t3 };
+}
+
+const lead = (provider, id) => session(id, 'awaiting_input', { provider, awaitingSince: T });
+
+test('one merge asks each provider once for all finished leads, live and retained', t => {
+    const leads = Array.from({ length: 40 }, (_, i) => lead(i % 2 ? 'codex' : 'claude', `lead-${i}`));
+    const { clock, registry } = stateDbFixture(t, leads.map(s => [s.provider === 'claude' ? 'claudeAgent' : 'codex', s.sessionId]));
+    const { all } = StatementSync.prototype;
+    let queries = 0;
+    t.mock.method(StatementSync.prototype, 'all', function (...args) {
+        if (this.sourceSQL.includes('AS settledOverride')) queries++;
+        return all.apply(this, args);
+    });
+    const residency = new SessionResidency({ threadState: registry.orchestratedThreadState, maxResidents: 100 });
+    residency.merge(leads, clock.now);
+    assert.equal(queries, 2);
+    // Half of them leave: the same leads are asked about, so the cache answers.
+    assert.equal(residency.merge(leads.slice(20), clock.now + 1).length, 40);
+    assert.equal(queries, 2);
+    assert.equal(residency.merge([lead('claude', 'new'), ...leads.slice(20)], clock.now + 2).length, 41);
+    assert.equal(queries, 3, 'a new lead refreshes its own provider only');
+    assert.equal(residency.merge([], clock.now + 3 * 60 * 60_000).length, 40, 'every open thread was matched to its lead');
+});
+
+test('a state database that cannot be read never expires a resident', async t => {
+    for (const failure of ['cold lock', 'warm lock', 'corrupt']) {
+        await t.test(failure, tt => {
+            const { clock, db, file, registry, t3 } = stateDbFixture(tt, [['claudeAgent', 'open']]);
+            const residency = new SessionResidency({ threadState: registry.orchestratedThreadState });
+            residency.merge([lead('claude', 'open'), lead('claude', 'plain')], clock.now);
+            clock.now += 60 * 60_000;
+            if (failure !== 'warm lock') t3.clearT3Cache();
+            let bytes;
+            if (failure === 'corrupt') {
+                bytes = fs.readFileSync(file);
+                fs.writeFileSync(file, 'not a database'.repeat(100));
+            } else db.exec('BEGIN EXCLUSIVE');
+            const held = ids(residency.merge([], clock.now));
+            // The warm cache still knows that no thread runs `plain`.
+            assert.equal(held, failure === 'warm lock' ? 'open' : 'open,plain');
+            if (bytes) fs.writeFileSync(file, bytes);
+            else db.exec('ROLLBACK');
+            clock.now += 60_000;
+            assert.equal(ids(residency.merge([], clock.now)), 'open', 'absence counts once it can be read');
+        });
+    }
+});
+
+test('an unreadable database keeps the thread state known before', () => {
+    let thread = { isSubagent: true, settledAt: null };
+    const residency = new SessionResidency({ threadState: () => thread });
+    residency.merge([session('delegate', 'awaiting_input')], T);
+    thread = { isSubagent: false, settledAt: null, unavailable: true };
+    for (const at of [1, 2]) {
+        const [live] = residency.merge([session('delegate', 'awaiting_input')], T + at);
+        assert.equal(live.headless, true, 'a lock must not turn a delegate into a lead');
+    }
+});
+
+test('a locked state database is left alone with growing backoff while its cache answers', t => {
+    const { clock, db, file, t3 } = stateDbFixture(t, [['claudeAgent', 'a']]);
+    const cached = () => t3._test.cachedStateQuery(file, 'handle', reader => reader.connection ?? reader, null);
+    const read = id => t3.readT3RootThreadState('claudeAgent', [id]).size;
+    const handle = cached();
+    assert.equal(read('a'), 1);
+    clock.now += 3_000;
+    db.exec("BEGIN EXCLUSIVE; UPDATE orchestration_v2_projection_threads SET updated_at = 2, payload_json = '{\"settledAt\":\"2026-01-01T00:00:00Z\"}'");
+    let attempts = 0;
+    const { get } = StatementSync.prototype;
+    t.mock.method(StatementSync.prototype, 'get', function (...args) {
+        if (this.sourceSQL === 'PRAGMA data_version') attempts++;
+        return get.apply(this, args);
+    });
+    const openedAt = clock.now;
+    const tries = [];
+    for (; clock.now < openedAt + 50_000; clock.now += 500) {
+        const before = attempts;
+        assert.equal(read('a'), 1);
+        if (attempts > before) tries.push(clock.now - openedAt);
+    }
+    assert.deepEqual(tries, [0, 1_000, 3_000, 7_000, 15_000, 30_000, 45_000]);
+    db.exec('COMMIT');
+    clock.now += 15_000;
+    assert.equal(t3.readT3RootThreadState('claudeAgent', ['a']).get('a').settledAt, '2026-01-01T00:00:00Z');
+    assert.equal(cached(), handle, 'the connection outlives the lock');
+});
+
+test('state databases are polled, not watched, and a change under the WAL floor is reported again', t => {
+    const { clock, db, file, registry, stateDb, t3 } = stateDbFixture(t, [['claudeAgent', 'a']]);
+    db.exec('PRAGMA journal_mode = WAL');
+    const watched = stateDb.stateDbWatchPaths();
+    assert.deepEqual(watched.map(entry => [entry.path, entry.probeOnly]), [[file, true], [file + '-wal', true]]);
+    assert.ok(!registry.getAllWatchPaths().some(entry => entry.path.startsWith(file)));
+
+    const read = () => t3.readT3RootThreadState('claudeAgent', ['a']);
+    const poll = () => stateDb.pollStateDbChanges().map(entry => entry.path);
+    read();
+    stateDb.pollStateDbChanges();
+    assert.deepEqual(poll(), []);
+    clock.now += 1_000;
+    db.exec('UPDATE orchestration_v2_projection_threads SET updated_at = 2');
+    assert.deepEqual(poll(), [file]);
+    read();
+    clock.now += 2_000;
+    assert.deepEqual(poll(), [file], 'the reader was still inside its floor');
+    read();
+    clock.now += 2_000;
+    assert.deepEqual(poll(), []);
 });

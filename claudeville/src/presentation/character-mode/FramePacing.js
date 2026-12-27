@@ -14,6 +14,13 @@
 // still shows for at least two frames; what would visibly step at 30 fps
 // holds the World at 60 (`ambientFrame` below). `AMBIENT_FRAME_PACING` is the
 // one switch: false renders every frame at 60 fps, as FP-1a alone did.
+//
+// FP-1c: a crowd whose frames overrun the 60 fps budget cannot show 60 fps
+// anyway, yet a single fast walker kept every tick rendering, with no idle
+// time left on the main thread. While the rolling frame work says so
+// (`recordWorkMs`), a fast walker alone no longer refuses the 30 fps cadence.
+// 30 fps is the floor: nothing here paces slower, and window focus is never
+// an input.
 
 export const FRAME_PACING_FPS = 60;
 export const FRAME_PACING_INTERVAL_MS = 1000 / FRAME_PACING_FPS;
@@ -31,11 +38,53 @@ export const AMBIENT_INPUT_HOLD_MS = 1000;
 // frame, the stroll rung) holds the World at 60 fps, like a fast walker.
 export const FAST_VESSEL_PX_PER_FRAME = 0.5625;
 
+// FP-1c — the crowd overrun latches while at least CROWD_PACING_AGENTS bodies
+// are in view and the rolling frame work is over CROWD_OVERRUN_ENTER_MS, and
+// clears at either exit bound. The gaps keep the cadence from flapping.
+export const CROWD_PACING_AGENTS = 24;
+const CROWD_PACING_EXIT_AGENTS = 18;
+export const CROWD_OVERRUN_ENTER_MS = 14;
+export const CROWD_OVERRUN_EXIT_MS = 11;
+const WORK_EMA_ALPHA = 0.05; // About the last 20 frames.
+// One long task (a terrain bake, a GC pause) must not latch by itself.
+const WORK_SAMPLE_CAP_MS = 50;
+const WORK_MIN_SAMPLES = 60;
+
+// The pacing state whose crowd overruns (one World renders at a time).
+// `ambientFrame` reads it, as its callers judge a frame without the state.
+let overrunPacing = null;
+
 export function createFramePacing() {
     return {
         lastRenderMs: null, lastTickMs: null, carryMs: 0, intervalMs: null, ambient: false,
         heldTickMs: null, refreshMs: null, slept: false,
+        workMs: 0, workEmaMs: 0, workSamples: 0, crowdOverrun: false,
     };
+}
+
+/**
+ * FP-1c: note one frame's main-thread work (update plus render, ms) and how
+ * many bodies it had in view. Keeps `pacing.workMs` (the last sample),
+ * `pacing.workEmaMs` (the rolling mean, each sample capped at
+ * WORK_SAMPLE_CAP_MS) and `pacing.crowdOverrun`; returns the rolling mean.
+ */
+export function recordWorkMs(pacing, workMs, visibleAgents = 0) {
+    if (!pacing) return 0;
+    if (!(workMs >= 0 && workMs < Infinity)) return pacing.workEmaMs;
+    const sample = Math.min(WORK_SAMPLE_CAP_MS, workMs);
+    pacing.workMs = workMs;
+    pacing.workEmaMs = pacing.workSamples
+        ? pacing.workEmaMs + (sample - pacing.workEmaMs) * WORK_EMA_ALPHA
+        : sample;
+    pacing.workSamples++;
+    pacing.crowdOverrun = pacing.crowdOverrun
+        ? visibleAgents >= CROWD_PACING_EXIT_AGENTS && pacing.workEmaMs > CROWD_OVERRUN_EXIT_MS
+        : visibleAgents >= CROWD_PACING_AGENTS
+            && pacing.workSamples >= WORK_MIN_SAMPLES
+            && pacing.workEmaMs > CROWD_OVERRUN_ENTER_MS;
+    if (pacing.crowdOverrun) overrunPacing = pacing;
+    else if (overrunPacing === pacing) overrunPacing = null;
+    return pacing.workEmaMs;
 }
 
 /**
@@ -46,6 +95,9 @@ export function createFramePacing() {
  * zoom ease; the idle breath is allowed), no comet or lightning strike is in
  * flight, no C4 moment is playing, and the last pointer input is at least
  * AMBIENT_INPUT_HOLD_MS old (`msSinceInput`; NaN or Infinity = none).
+ * FP-1c: while a crowd overruns the 60 fps budget (`crowdOverrun`, by default
+ * the live verdict of `recordWorkMs`) a fast walker does not count; every
+ * other cause still holds 60.
  */
 export function ambientFrame({
     fastWalker = false,
@@ -55,9 +107,10 @@ export function ambientFrame({
     strikeActive = false,
     momentPlaying = false,
     msSinceInput = Infinity,
+    crowdOverrun = overrunPacing !== null,
 } = {}) {
     return AMBIENT_FRAME_PACING
-        && !fastWalker
+        && (!fastWalker || crowdOverrun)
         && !fastVessel
         && !cameraMoving
         && !cometInFlight
@@ -66,7 +119,7 @@ export function ambientFrame({
         && !(msSinceInput < AMBIENT_INPUT_HOLD_MS);
 }
 
-/** Forget the cadence (the loop stopped): the next tick renders at once. */
+/** Forget the cadence and the rolling work (the loop stopped): the next tick renders at once. */
 export function resetFramePacing(pacing) {
     pacing.lastRenderMs = null;
     pacing.lastTickMs = null;
@@ -76,6 +129,11 @@ export function resetFramePacing(pacing) {
     pacing.heldTickMs = null;
     pacing.refreshMs = null;
     pacing.slept = false;
+    pacing.workMs = 0;
+    pacing.workEmaMs = 0;
+    pacing.workSamples = 0;
+    pacing.crowdOverrun = false;
+    if (overrunPacing === pacing) overrunPacing = null;
     return pacing;
 }
 

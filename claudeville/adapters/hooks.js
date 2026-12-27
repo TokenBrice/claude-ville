@@ -7,7 +7,7 @@
 const { hash } = require('node:crypto');
 const { PROMPT_DETAIL_MAX_LENGTH, redactSecrets, truncatePromptDetail } = require('./lib/hookRedaction');
 
-const MAX_HOOK_SESSIONS = 256;
+const MAX_HOOK_SESSIONS = 2048;
 const HOOK_EXPIRY_MS = 30_000;
 const HOOK_MERGE_WINDOW_MS = 10_000;
 const HOOK_WAIT_RETENTION_MS = 30 * 60_000;
@@ -142,6 +142,10 @@ function urgency(value = {}) {
 
 function hookExpiresAt(entry, ttl = HOOK_EXPIRY_MS) {
   return entry.lastHookAt + (entry.waitReason || entry.sessionEndedAt ? HOOK_WAIT_RETENTION_MS : ttl);
+}
+
+function isLiveWait(entry) {
+  return Boolean(entry.waitReason) && !entry.sessionEndedAt;
 }
 
 function shouldMergeOverlay(session, overlay, now = Date.now()) {
@@ -291,13 +295,7 @@ class HookOverlay {
       return this.overlayFor(sessionId, now, provider);
     }
 
-    if (this._entries.has(key)) this._entries.delete(key);
-    while (this._entries.size >= MAX_HOOK_SESSIONS) {
-      const oldest = this._entries.keys().next().value;
-      if (oldest === undefined) break;
-      this._entries.delete(oldest);
-    }
-    this._entries.set(key, {
+    const entry = {
       ...next,
       provider,
       fromSubagent,
@@ -310,8 +308,28 @@ class HookOverlay {
       eventAt,
       signalSource: 'hook',
       lastHookAt: now,
-    });
+    };
+    this._entries.delete(key);
+    if (!this._makeRoom(entry)) return { provider, sessionId };
+    this._entries.set(key, entry);
     return this.overlayFor(sessionId, now, provider);
+  }
+
+  // Expired entries are already pruned. Ended sessions go first, then the
+  // oldest ordinary entry. A live wait yields only to another live wait, so a
+  // registry full of waits declines an ordinary newcomer.
+  _makeRoom(incoming) {
+    if (this._entries.size < MAX_HOOK_SESSIONS) return true;
+    let ordinary = null;
+    let wait = null;
+    // Map order is reception order: every ingest re-inserts its entry.
+    for (const [key, entry] of this._entries) {
+      if (entry.sessionEndedAt) return this._entries.delete(key);
+      if (!isLiveWait(entry)) ordinary ??= key;
+      else wait ??= key;
+    }
+    const victim = ordinary ?? (isLiveWait(incoming) ? wait : null);
+    return victim !== null && this._entries.delete(victim);
   }
 
   overlayFor(sessionId, now = this._now(), provider = null) {

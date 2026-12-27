@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const {
@@ -13,6 +17,10 @@ const {
   promptDetailFrom,
 } = require('../../claudeville/adapters/hooks.js');
 const { normalizeSession } = require('../../claudeville/adapters/index.js');
+const {
+  HobotnicaPushStore, MAX_ENTRIES_PER_INSTANCE, PUSH_STALE_TTL_MS, hobotnicaPush,
+} = require('../../claudeville/adapters/hobotnicaPush.js');
+const { createHobotnicaBridge } = require('../../claudeville/server/hobotnicaBridge.js');
 
 function fixture() {
   let now = 1_800_000_000_000;
@@ -327,4 +335,176 @@ test('repeated tool name alone cannot attach a previous command to an inputless 
   const merged = mergeOverlay(session, next, now());
   assert.equal(merged.lastToolInput, null);
   assert.equal(merged.awaitingSince, session.openQuestion.since);
+});
+
+const approvalHook = index => ({
+  provider: 'claude', sessionId: `wait-${index}`, kind: 'PermissionRequest', tool: 'Bash', input: { command: 'npm test' },
+});
+const heldApprovals = overlay => Array.from({ length: 20 }, (_, index) => overlay.overlayFor(`wait-${index}`, undefined, 'claude'))
+  .filter(entry => entry?.waitReason === 'approval').length;
+
+for (const later of [320, MAX_HOOK_SESSIONS + 50]) {
+  test(`20 approvals survive ${later} later hook sessions`, () => {
+    const { overlay } = fixture();
+    for (let index = 0; index < 20; index++) overlay.ingest(approvalHook(index));
+    for (let index = 0; index < later; index++) {
+      overlay.ingest({ provider: 'codex', sessionId: `busy-${index}`, kind: 'PreToolUse', tool: 'Read' });
+    }
+    assert.equal(heldApprovals(overlay), 20);
+    assert.equal(overlay.size, Math.min(MAX_HOOK_SESSIONS, later + 20));
+    assert.ok(overlay.overlayFor(`busy-${later - 1}`), 'the newest ordinary session is kept');
+  });
+}
+
+test('a full hook registry drops ended sessions first and waits only for waits', () => {
+  const { overlay } = fixture();
+  overlay.ingest({ provider: 'claude', sessionId: 'oldest', kind: 'SessionStart' });
+  overlay.ingest({ provider: 'claude', sessionId: 'ended', kind: 'SessionEnd' });
+  for (let index = 0; index < MAX_HOOK_SESSIONS - 2; index++) overlay.ingest(approvalHook(index));
+  overlay.ingest(approvalHook('a'));
+  assert.equal(overlay.overlayFor('ended'), null);
+  assert.ok(overlay.overlayFor('oldest'));
+  overlay.ingest(approvalHook('b'));
+  assert.equal(overlay.overlayFor('oldest'), null);
+
+  const late = { provider: 'claude', sessionId: 'late' };
+  assert.deepEqual(overlay.ingest({ ...late, kind: 'SessionStart' }), late);
+  assert.equal(overlay.overlayFor('late'), null);
+  assert.ok(overlay.overlayFor('wait-0'));
+  overlay.ingest(approvalHook('c'));
+  assert.equal(overlay.overlayFor('wait-0'), null, 'the oldest wait yields to a newer one');
+  assert.ok(overlay.overlayFor('wait-c'));
+  assert.equal(overlay.size, MAX_HOOK_SESSIONS);
+});
+
+const PUSH_NOW = 1_800_000_000_000;
+const pushAgent = (key, overrides = {}) => ({
+  key, owningThreadId: key, origin: 'root', provider: 'zai', phase: 'working', updatedAtMs: PUSH_NOW, ...overrides,
+});
+const pushWait = (key, kind = 'approval', overrides = {}) => pushAgent(key, {
+  phase: 'awaiting_approval',
+  waitAudience: 'operator',
+  pendingActions: [{ kind, audience: 'operator', summary: 'npm test', awaitingSinceMs: PUSH_NOW - 1000 }],
+  // Older than every ordinary row, so recency alone would evict it.
+  updatedAtMs: PUSH_NOW - 1000,
+  ...overrides,
+});
+const pushFrame = (type, fields = {}) => ({
+  protocol: 'hobotnica-telemetry.v1', instanceId: 'instance', bootId: 'boot', type, ...fields,
+});
+const pushedWaits = store => store.fold([]).filter(row => row.waitReason === 'approval').length;
+
+test('20 pushed approvals survive later sessions in deltas and truncated snapshots', () => {
+  const waits = Array.from({ length: 20 }, (_, index) => pushWait(`wait-${index}`));
+  const busy = Array.from({ length: MAX_ENTRIES_PER_INSTANCE + 50 }, (_, index) => pushAgent(`busy-${index}`));
+
+  const store = new HobotnicaPushStore({ now: () => PUSH_NOW });
+  store.ingest(pushFrame('delta', { upserts: waits }));
+  store.ingest(pushFrame('delta', { upserts: busy.slice(0, 320) }));
+  assert.equal(store.fold([]).length, 340);
+  assert.equal(pushedWaits(store), 20);
+  store.ingest(pushFrame('delta', { upserts: busy }));
+  assert.equal(store.fold([]).length, MAX_ENTRIES_PER_INSTANCE);
+  assert.equal(pushedWaits(store), 20);
+
+  store.ingest(pushFrame('snapshot', { agents: [...busy, ...waits] }));
+  assert.equal(store.fold([]).length, MAX_ENTRIES_PER_INSTANCE);
+  assert.equal(pushedWaits(store), 20, 'waits at the end of an oversized snapshot are kept');
+});
+
+test('a full push instance drops ended entries before older ordinary ones', () => {
+  const store = new HobotnicaPushStore({ now: () => PUSH_NOW });
+  const agents = Array.from({ length: MAX_ENTRIES_PER_INSTANCE - 1 }, (_, index) => pushAgent(`busy-${index}`, { updatedAtMs: PUSH_NOW - 5000 }));
+  store.ingest(pushFrame('snapshot', { agents: [...agents, pushAgent('ended', { phase: 'stopped' })] }));
+  store.ingest(pushFrame('delta', { upserts: [pushAgent('new')] }));
+  const ids = new Set(store.fold([]).map(row => row.sessionId));
+  assert.equal(ids.size, MAX_ENTRIES_PER_INSTANCE);
+  assert.equal(ids.has('zai-hbt-ended'), false);
+  assert.ok(ids.has('zai-hbt-busy-0') && ids.has('zai-hbt-new'));
+});
+
+test('a new push instance never displaces one holding a live approval', () => {
+  let now = PUSH_NOW;
+  const store = new HobotnicaPushStore({ now: () => now });
+  store.ingest(pushFrame('snapshot', { instanceId: 'waiting', agents: [pushWait('wait')] }));
+  for (let index = 0; index < 10; index++) {
+    now += 1;
+    store.ingest(pushFrame('snapshot', { instanceId: `other-${index}`, agents: [pushAgent(`busy-${index}`)] }));
+  }
+  assert.equal(store.instanceCount, 8);
+  assert.equal(pushedWaits(store), 1);
+});
+
+test('push marks entering, replacing and clearing an alert urgent, but not its repeats', () => {
+  for (const alert of [pushWait('a'), pushWait('a', 'question'), pushWait('a', 'plan_review'), pushAgent('a', { phase: 'failed' })]) {
+    let now = PUSH_NOW;
+    const store = new HobotnicaPushStore({ now: () => now });
+    const send = (type, fields) => store.ingest(pushFrame(type, fields)).urgent === true;
+    assert.equal(send('snapshot', { agents: [pushAgent('a')] }), false);
+    assert.equal(send('delta', { upserts: [alert] }), true, 'entering');
+    assert.equal(send('delta', { upserts: [{ ...alert, updatedAtMs: PUSH_NOW + 10 }] }), false, 'repeat');
+    assert.equal(send('snapshot', { agents: [alert, pushAgent('b')] }), false, 'unrelated change');
+    assert.equal(send('heartbeat'), false);
+    now += PUSH_STALE_TTL_MS;
+    assert.equal(send('heartbeat'), true, 'revival presents the alert again');
+    assert.equal(send('delta', { upserts: [pushAgent('a')] }), true, 'clearing');
+    assert.equal(send('delta', { upserts: [alert] }), true);
+    assert.equal(send('delta', { removes: ['a'] }), true, 'removal');
+  }
+  const store = new HobotnicaPushStore({ now: () => PUSH_NOW });
+  const request = summary => pushFrame('delta', {
+    upserts: [pushWait('a', 'approval', { pendingActions: [{ kind: 'approval', audience: 'operator', summary }] })],
+  });
+  assert.equal(store.ingest(request('npm test')).urgent, true);
+  assert.equal(store.ingest(request('npm publish')).urgent, true, 'the next approval');
+  const parent = pushWait('p', 'approval', { waitAudience: 'parent', pendingActions: [] });
+  assert.equal(store.ingest(pushFrame('delta', { upserts: [parent] })).urgent, undefined, 'a parent-facing wait');
+});
+
+test('push detail is redacted and bounded when read', () => {
+  const store = new HobotnicaPushStore({ now: () => PUSH_NOW });
+  const secret = 'abcdefghijklmnopqrstuvwxyzABCDEF1234567890';
+  store.ingest(pushFrame('snapshot', { agents: [pushAgent('a', {
+    recentTools: [{ tool: 'Bash', detail: `run token=small ${'x '.repeat(400)}`, stderr: secret, exitCode: 1 }, { tool: 'Read' }],
+    recentMessages: [{ role: 'user', content: `use ${secret}` }, { content: '   ' }],
+  })] }));
+  const read = () => store.getDetail('zai', 'zai-hbt-a');
+  const detail = read();
+  assert.match(detail.toolHistory[0].detail, /^run token=\[REDACTED\] x/);
+  assert.ok(detail.toolHistory[0].detail.length <= 200);
+  assert.equal(detail.toolHistory[0].toolStderr, '[REDACTED]');
+  assert.deepEqual(detail.toolHistory[1], { tool: 'Read', detail: '', ts: PUSH_NOW });
+  assert.deepEqual(detail.messages, [{ role: 'user', content: 'use [REDACTED]', ts: PUSH_NOW }]);
+  assert.deepEqual(read(), detail);
+  assert.doesNotMatch(JSON.stringify([detail, store.fold([])]), new RegExp(secret));
+});
+
+test('the bridge forwards push alert transitions as urgent dirty marks', async (t) => {
+  const tokenFile = path.join(fs.realpathSync(makeTempDir('claudeville-push-urgent-')), 'token');
+  fs.writeFileSync(tokenFile, 'test-token', { mode: 0o600 });
+  const previous = process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
+  process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE = tokenFile;
+  // The bridge's store reads the real clock and clamps timestamps ahead of it.
+  t.mock.method(Date, 'now', () => PUSH_NOW);
+  const marks = [];
+  const bridge = createHobotnicaBridge({
+    bootId: 'test', loopbackHost: '127.0.0.1', getClientCount: () => 0, sendFocus() {}, wsSend() {},
+    markProviderDataDirty: (dirty, provider, options) => marks.push([dirty.kind, dirty.urgent, options.coalesce]),
+    isShuttingDown: () => false, sanitizeErrorCode: code => code,
+  });
+  t.after(() => {
+    bridge.stopBridgeTimers();
+    hobotnicaPush.clear();
+    if (previous === undefined) delete process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
+    else process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE = previous;
+  });
+  for (const agent of [pushAgent('a'), pushWait('a'), pushWait('a'), pushAgent('a')]) {
+    const req = Readable.from([Buffer.from(JSON.stringify(pushFrame('snapshot', { agents: [agent] })))]);
+    req.headers = { authorization: 'Bearer test-token' };
+    let status = null;
+    const res = { req, setHeader() {}, writeHead(code) { status = code; }, end() {} };
+    await bridge.handlePostIngestHobotnica(req, res);
+    assert.equal(status, 200);
+  }
+  assert.deepEqual(marks, [false, true, false, true].map(urgent => ['overlay', urgent, false]));
 });

@@ -206,6 +206,7 @@ function createHobotnicaBridge({
             provider: null,
             kind: 'overlay',
             reason: 'hobotnica-push',
+            urgent: result.urgent === true,
           }, null, { coalesce: false });
         }
         scheduleHobotnicaPushExpiry();

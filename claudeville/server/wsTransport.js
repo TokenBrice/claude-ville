@@ -2,13 +2,18 @@ const crypto = require('crypto');
 const { normalizedHeader } = require('./httpStatic');
 
 const WEBSOCKET_PATH = '/ws';
-const WS_BACKPRESSURE_BYTES = 1024 * 1024;
+// Above this much unsent data a socket only coalesces until it drains.
+const WS_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
+// A socket is dropped for backpressure only past this hard ceiling, or when one
+// write has not drained within the stall timeout (checked by the heartbeat).
+const WS_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+const WS_DRAIN_STALL_MS = 30_000;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 const WS_STALE_AFTER_MS = 90_000;
 const WS_MAX_PAYLOAD_BYTES = 256 * 1024;
 const WS_MAX_BUFFER_BYTES = WS_MAX_PAYLOAD_BYTES + 32;
-// SV-3 — within this window of the last fresh resync collect, the canonical
-// snapshot answers further resyncs without collecting again. The client's
+// SV-3 — within this window of the last resync that published a new baseline,
+// the canonical snapshot answers further resyncs at its current sequence. The client's
 // watchdog re-sends an unanswered resync after 10 s, past this window.
 const RESYNC_FRESH_WINDOW_MS = 5_000;
 
@@ -19,7 +24,7 @@ function createWsTransport({
   const wsClients = new Set();
   let heartbeatTimer = null;
   let lastHeartbeatAt = 0;
-  // SV-3 — when a resync last took the fresh-collect path (see RESYNC_FRESH_WINDOW_MS).
+  // SV-3 — when a resync last published a new baseline (see RESYNC_FRESH_WINDOW_MS).
   let lastResyncFreshAt = 0;
 
   // ─── WebSocket implementation (RFC 6455) ──────────────────────────
@@ -95,6 +100,7 @@ function createWsTransport({
 
     socket._cvLastSeen = Date.now();
     socket._cvDraining = false;
+    socket._cvDrainingSince = 0;
     socket._cvNeedsFullUpdate = false;
     socket._cvPendingControls = null;
     socket._cvDeltaVersion = null;
@@ -259,10 +265,10 @@ function createWsTransport({
         if (!wsClients.has(socket)) return;
         // A delta client lost its patch baseline (missed frame or seq mismatch)
         // and needs a full snapshot to resume patching. SV-3: a resync burst
-        // must not re-collect providers and re-frame every peer per request, so
+        // must not advance the sequence and re-frame every peer per request, so
         // within the fresh window the canonical snapshot answers instead — still
         // a full init, so the client rebuilds its baseline and its watchdog
-        // clears; a watchdog retry (10 s) lands past the window and collects.
+        // clears; a watchdog retry (10 s) lands past the window and republishes.
         const fresh = Date.now() - lastResyncFreshAt >= RESYNC_FRESH_WINDOW_MS;
         if (fresh) lastResyncFreshAt = Date.now();
         sendInitialData(socket, fresh ? { forceFresh: true } : {});
@@ -333,11 +339,16 @@ function createWsTransport({
       closeWebSocket(socket, null, { sendFrame: false });
       return false;
     }
-    if ((socket.writableLength || 0) > WS_BACKPRESSURE_BYTES) {
+    const bufferedBytes = socket.writableLength || 0;
+    if (bufferedBytes > WS_MAX_BUFFERED_BYTES) {
       recordSkippedWrite();
-      closeWebSocket(socket, null);
+      dropStalledSocket(socket);
       return false;
     }
+    // One accepted snapshot can exceed any soft threshold by itself. Closing on
+    // it would make the client reconnect, receive the same snapshot and be
+    // closed again, so a draining socket coalesces and recovers on drain.
+    if (!socket._cvDraining && bufferedBytes > WS_BACKPRESSURE_BYTES) beginDraining(socket);
     if (socket._cvDraining) {
       recordSkippedWrite();
       if (kind === 'update') {
@@ -351,15 +362,25 @@ function createWsTransport({
     }
     try {
       const ok = socket.write(frame);
-      if (!ok) {
-        socket._cvDraining = true;
-        socket.once('drain', () => flushWebSocket(socket));
-      }
+      if (!ok) beginDraining(socket);
       return ok;
     } catch {
       closeWebSocket(socket, null, { sendFrame: false });
       return false;
     }
+  }
+
+  function beginDraining(socket) {
+    socket._cvDraining = true;
+    socket._cvDrainingSince = Date.now();
+    socket.once('drain', () => flushWebSocket(socket));
+  }
+
+  // The peer is not reading, so a close frame would only queue behind the
+  // stuck data and keep all of it in memory. Release the socket outright.
+  function dropStalledSocket(socket) {
+    closeWebSocket(socket, null, { sendFrame: false });
+    socket.destroy();
   }
 
   function flushWebSocket(socket) {
@@ -379,7 +400,8 @@ function createWsTransport({
   // EN-9 — a tick this late means the server process itself was paused (laptop
   // sleep, SIGSTOP), not that every client went silent: on wake the timer runs
   // before the sockets' queued frames are read. Such a tick refreshes every
-  // socket's last-seen time and only pings, so a wake never closes every tab.
+  // socket's last-seen and drain-start times and only pings, so a wake never
+  // closes every tab.
   function heartbeatTick(now = Date.now()) {
     const paused = lastHeartbeatAt > 0 && now - lastHeartbeatAt > 2 * WS_HEARTBEAT_INTERVAL_MS;
     lastHeartbeatAt = now;
@@ -391,6 +413,10 @@ function createWsTransport({
       }
       if (paused) {
         socket._cvLastSeen = now;
+        if (socket._cvDraining) socket._cvDrainingSince = now;
+      } else if (socket._cvDraining && now - socket._cvDrainingSince >= WS_DRAIN_STALL_MS) {
+        dropStalledSocket(socket);
+        continue;
       } else if (now - (socket._cvLastSeen || now) > WS_STALE_AFTER_MS) {
         closeWebSocket(socket, null);
         continue;
@@ -429,4 +455,6 @@ function createWsTransport({
   };
 }
 
-module.exports = { createWsTransport, RESYNC_FRESH_WINDOW_MS, WS_BACKPRESSURE_BYTES };
+module.exports = {
+  createWsTransport, RESYNC_FRESH_WINDOW_MS, WS_BACKPRESSURE_BYTES, WS_DRAIN_STALL_MS, WS_MAX_BUFFERED_BYTES,
+};

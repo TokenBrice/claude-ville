@@ -86,6 +86,7 @@ const WORKING_SET_TILE_LIMIT = 4;
 const DIRECTOR_FEED_LIMIT = 12;
 export const PANEL_DIRECTOR_FEED_VISIBLE = 5;
 const BUILDING_SIGNAL_REFRESH_INTERVAL = 5000;
+const AGENT_REFRESH_INTERVAL = 200;
 const JOURNEY_BREADCRUMB_LIMIT = 5;
 const PIN_COMPARE_LIMIT = 2;
 const NARRATION_ENTRY_LIMIT = 20;
@@ -491,6 +492,11 @@ export class ActivityPanel {
         this._ownsToast = !toast;
         this._buildingSignalByType = new Map();
         this._villageDirectorByType = new Map();
+        this._agentRefreshTimer = null;
+        this._agentRefreshAt = -Infinity;
+        this._agentInfoPending = false;
+        this._executionMemberIds = new Set();
+        this._waterfallChildren = [];
         this._pollTimer = null;
         this._buildingPollTimer = null;
         this.dom = {
@@ -770,35 +776,12 @@ export class ActivityPanel {
             if (agent?.id && this._pinned.has(agent.id)) {
                 this._refreshPinCompare({ fetch: true });
             }
-            if (this._mode === 'agent'
-                && this.currentAgent
-                && String(agent?.parentSessionId || '') === String(this.currentAgent.id || '')) {
-                this._updateExecutionTree(this.currentAgent);
-                this._updateCausalWaterfall(this.currentAgent);
-            }
-            if (this._mode === 'agent' && this.currentAgent && agent.id === this.currentAgent.id) {
-                const nextBiographyIdentityKey = this._biographyIdentityKey(agent);
-                const biographyIdentityChanged = nextBiographyIdentityKey !== this._currentBiographyIdentityKey;
+            if (this._mode === 'agent' && agent?.id && agent.id === this.currentAgent?.id) {
+                // Keep every dialogue entry and retire a stale answer even during a burst.
                 this._ingestNarration(agent);
-                this._renderNarration(agent);
-                this._updateInfo(agent);
-                this._updateCurrentTool(agent);
-                this._updatePromptPlan(agent);
-                this._updateExecutionTree(agent);
-                this._updateCausalWaterfall(agent);
-                this._updateWorkingSet(agent);
-                this._updateHarborLog(agent);
-                this._updateMessageEdges(agent);
-                if (biographyIdentityChanged) {
-                    this._currentBiographyIdentityKey = nextBiographyIdentityKey;
-                    this._setChronicleState('Loading biography…');
-                    this._fetchAndRenderChronicle(agent);
-                }
-                this._renderRelationships(agent);
-                this._updatePinToggle(agent);
-                this._updateOpenExternalBtn(agent);
-                this._syncTabEmptyStates();
+                if (this._finalMessage) this._renderClosedTurn(agent);
             }
+            this._requestAgentRefresh(agent);
         };
         this._onAgentRemoved = (agent) => {
             this._scheduleBuildingRefresh();
@@ -808,13 +791,8 @@ export class ActivityPanel {
             const holdOpen = agent?.id && agent.id === this.currentAgent?.id;
             if (agent?.id && agent.id === this._narrationAgentId && !holdOpen) this._resetNarration();
             sessionDetailsService.deleteForAgent(agent);
-            if (this._mode === 'agent'
-                && this.currentAgent
-                && String(agent?.parentSessionId || '') === String(this.currentAgent.id || '')) {
-                this._updateExecutionTree(this.currentAgent);
-                this._updateCausalWaterfall(this.currentAgent);
-            }
             if (holdOpen) this._holdDepartedRecord(agent);
+            else this._requestAgentRefresh(agent);
             this._refreshPinCompare();
         };
         this._onAgentSuperseded = ({ fromId, toId, agent } = {}) => {
@@ -871,7 +849,10 @@ export class ActivityPanel {
         this._onAgentRoster = (agent) => {
             if (agent?.id && agent.id === this._heldDepartedId && agent.id === this.currentAgent?.id) {
                 this._onAgentUpdated(agent);
-            } else this._scheduleBuildingRefresh();
+            } else {
+                this._scheduleBuildingRefresh();
+                this._requestAgentRefresh(agent);
+            }
         };
         this._onVillageDirector = (payload) => {
             this._cacheVillageDirectorPayload(payload);
@@ -962,6 +943,68 @@ export class ActivityPanel {
         this._listeners.add(() => this._tabListEl?.removeEventListener('keydown', this._onTabListKeydown));
     }
 
+    // Paint the first change immediately, then sample the latest world once per
+    // interval. A child-only burst should never repaint the lead's other sections.
+    _requestAgentRefresh(agent) {
+        if (this._mode !== 'agent' || !this.currentAgent || !agent?.id || this._heldDepartedId) return;
+        const selected = agent.id === this.currentAgent.id;
+        const id = String(this.currentAgent.id);
+        if (!selected && String(agent.parentSessionId || '') !== id
+            && String(agent.rootSessionId || '') !== id && !this._executionMemberIds.has(agent.id)) return;
+        this._agentInfoPending ||= selected;
+        const urgent = isActionableStatus(agent.status) || agent.waitReason || agent.openQuestion || agent.apiError;
+        const remaining = this._agentRefreshAt + AGENT_REFRESH_INTERVAL - performance.now();
+        if (urgent || remaining <= 0) {
+            this._flushAgentRefresh();
+        } else if (this._agentRefreshTimer === null) {
+            this._agentRefreshTimer = setTimeout(() => this._flushAgentRefresh(), remaining);
+        }
+    }
+
+    _flushAgentRefresh() {
+        clearTimeout(this._agentRefreshTimer);
+        this._agentRefreshTimer = null;
+        const updateInfo = this._agentInfoPending;
+        this._agentInfoPending = false;
+        const agent = this.currentAgent;
+        if (this._destroyed || this._mode !== 'agent' || !agent || this._heldDepartedId) return;
+        if (updateInfo) {
+            this._renderNarration(agent);
+            this._updateInfo(agent);
+            this._updateCurrentTool(agent);
+            this._updatePromptPlan(agent);
+            this._updateWorkingSet(agent);
+            this._updateHarborLog(agent);
+            this._updateMessageEdges(agent);
+            const identityKey = this._biographyIdentityKey(agent);
+            if (identityKey !== this._currentBiographyIdentityKey) {
+                this._currentBiographyIdentityKey = identityKey;
+                this._setChronicleState('Loading biography…');
+                this._fetchAndRenderChronicle(agent);
+            }
+            this._renderRelationships(agent);
+            this._updatePinToggle(agent);
+            this._updateOpenExternalBtn(agent);
+        }
+        const { executionTree, causalWaterfall } = this._renderSignatures;
+        this._updateExecutionViews(agent);
+        if (updateInfo || executionTree !== this._renderSignatures.executionTree
+            || causalWaterfall !== this._renderSignatures.causalWaterfall) {
+            this._syncTabEmptyStates();
+        }
+        // Count the cooldown from the end, even if a large first paint was slow.
+        this._agentRefreshAt = performance.now();
+    }
+
+    _cancelAgentRefresh() {
+        clearTimeout(this._agentRefreshTimer);
+        this._agentRefreshTimer = null;
+        this._agentRefreshAt = -Infinity;
+        this._agentInfoPending = false;
+        this._executionMemberIds?.clear();
+        this._waterfallChildren = [];
+    }
+
     _recordSelectionIntent(origin, trigger) {
         const intent = { origin, trigger };
         this._selectionIntent = intent;
@@ -1016,8 +1059,8 @@ export class ActivityPanel {
             messages: '',
             tokenUsage: '',
             harborLog: '',
-            executionTree: '',
-            causalWaterfall: '',
+            executionTree: null,
+            causalWaterfall: null,
             chronicle: '',
             directorFeed: '',
             narration: '',
@@ -1179,6 +1222,7 @@ export class ActivityPanel {
     }
 
     setActiveTab(tab, { focus = false, persist = true } = {}) {
+        if (this._agentRefreshTimer != null) this._flushAgentRefresh();
         const next = ACTIVITY_PANEL_TABS.includes(tab) ? tab : 'live';
         this._activeTab = next;
         this._applyActiveTab();
@@ -1753,6 +1797,7 @@ export class ActivityPanel {
             this.currentAgent = agent;
             return;
         }
+        this._cancelAgentRefresh();
         this._flushExitCleanup();
         this._preparePanelFocus();
         const agentId = agent?.id ?? null;
@@ -1790,8 +1835,8 @@ export class ActivityPanel {
         this._updateInfo(agent);
         this._updateCurrentTool(agent);
         this._updatePromptPlan(agent);
-        this._updateExecutionTree(agent);
-        this._updateCausalWaterfall(agent);
+        if (held || departed(agent)) this._holdDepartedRecord(agent);
+        else this._updateExecutionViews(agent);
         this._updateWorkingSet(agent);
         this._updateJourney(agent);
         this._updateHarborLog(agent);
@@ -1804,14 +1849,14 @@ export class ActivityPanel {
         this._applyActiveTab();
         this._syncTabEmptyStates();
         this._refreshPinCompare();
-        if (held || departed(agent)) this._holdDepartedRecord(agent);
-        else this._startPolling();
+        if (!this._heldDepartedId) this._startPolling();
     }
 
     showBuilding(building) {
         if (this._destroyed) return;
         // A lazily loaded panel can settle after the Dashboard took over.
         if (this._viewMode === 'dashboard') return;
+        this._cancelAgentRefresh();
         this._flushExitCleanup();
         this._preparePanelFocus();
         this._detailFetchSeq++;
@@ -1864,6 +1909,7 @@ export class ActivityPanel {
 
     _close({ origin = 'panel' } = {}) {
         if (this._destroyed) return;
+        this._cancelAgentRefresh();
         if (origin !== 'mode') this._heldDepartedId = null;
         this._clearCausalWaterfallSubscriptions();
         this._elapsedUnsubscribe?.();
@@ -2033,7 +2079,8 @@ export class ActivityPanel {
         this._clearCausalWaterfallSubscriptions();
         if (this._mode !== 'agent') return;
         this._updateCallCard(null);
-        this._updateCausalWaterfall(agent);
+        this._cancelAgentRefresh();
+        this._updateExecutionViews(agent);
         this.dom.panelAgentStatus.textContent = DEPARTED_WORD;
         this._statusElapsedEl.textContent = this._statusAgeText();
         if (this._detailFreshnessEl) {
@@ -2244,25 +2291,47 @@ export class ActivityPanel {
         ]);
     }
 
-    _updateExecutionTree(agent) {
-        if (!this._executionTreeSectionEl || !this._executionTreeBodyEl || !agent) return;
-        const parentId = String(agent.id || '');
-        if (!parentId) return;
-        const worldAgents = this._getWorld()?.agents;
-        const agents = [...worldAgents?.values?.() || []];
-        const tree = buildExecutionTree(agent, agents);
+    _updateExecutionViews(agent) {
+        if (!this._executionTreeSectionEl && !this._causalWaterfallSectionEl) return;
+        const id = String(agent.id);
+        const childrenByParent = new Map();
+        const indexChild = (parent, child) => {
+            if (!childrenByParent.has(parent)) childrenByParent.set(parent, []);
+            childrenByParent.get(parent).push(child);
+        };
+        this._executionMemberIds.clear();
+        for (const child of this._getWorld()?.agents?.values?.() || []) {
+            if (!child || String(child.id) === id) continue;
+            const parent = String(child.parentSessionId || '');
+            const root = String(child.rootSessionId || parent);
+            if (parent !== id && root !== id) continue;
+            // Remember membership so reparenting also invalidates the old lead.
+            this._executionMemberIds.add(child.id);
+            if (parent) indexChild(parent, child);
+            if (root && root !== parent) indexChild(root, child);
+        }
+        // The tree resolves rootSessionId in roster order. Detail polls can
+        // reuse the direct children until a roster or agent event refreshes them.
+        const crew = childrenByParent.get(id) || [];
+        this._waterfallChildren = crew.filter(child => String(child.parentSessionId || '') === id);
+        this._updateExecutionTree(agent, crew);
+        this._updateCausalWaterfall(agent);
+    }
 
+    _updateExecutionTree(agent, crew) {
+        if (!this._executionTreeSectionEl || !this._executionTreeBodyEl || !agent) return;
+        const tree = buildExecutionTree(agent, crew);
+
+        const signature = tree.hasChildren ? JSON.stringify([tree.progress, tree.children]) : '';
+        if (signature === this._renderSignatures.executionTree) return;
+        this._renderSignatures.executionTree = signature;
         if (!tree.hasChildren) {
             this._executionTreeSectionEl.style.display = 'none';
-            this._renderSignatures.executionTree = '';
-            replaceChildren(this._executionTreeBodyEl, []);
+            if (this._executionTreeBodyEl.childNodes.length) replaceChildren(this._executionTreeBodyEl, []);
             return;
         }
 
-        const signature = JSON.stringify(tree);
         this._executionTreeSectionEl.style.display = '';
-        if (signature === this._renderSignatures.executionTree) return;
-        this._renderSignatures.executionTree = signature;
         const progress = tree.progress || { done: 0, total: 0, source: 'inferred', unknown: 0 };
         const source = progress.source === 'exact' ? 'EXACT' : 'INFERRED';
         const summary = el('div', { className: 'activity-panel__execution-summary' }, [
@@ -2305,18 +2374,6 @@ export class ActivityPanel {
         this._causalWaterfallSummaryEl = summary;
         this._causalWaterfallBodyEl = body;
         this._registerAgentSection(section);
-    }
-
-    _causalWaterfallChildren(agent) {
-        const parentId = String(agent?.id || '');
-        if (!parentId) return [];
-        const worldAgents = this._getWorld()?.agents;
-        return [...worldAgents?.values?.() || []]
-            .filter(child => (
-                child
-                && String(child.id || '') !== parentId
-                && String(child.parentSessionId || '') === parentId
-            ));
     }
 
     _clearCausalWaterfallSubscriptions() {
@@ -2414,44 +2471,26 @@ export class ActivityPanel {
 
     _updateCausalWaterfall(agent, now = Date.now()) {
         if (!this._causalWaterfallSectionEl || !this._causalWaterfallBodyEl) return;
-        if (this._mode !== 'agent' || !agent) {
-            this._causalWaterfallSectionEl.style.display = 'none';
-            this._renderSignatures.causalWaterfall = '';
-            this._causalWaterfallRows = [];
-            this._clearCausalWaterfallSubscriptions();
-            if (this._causalWaterfallBodyEl.childNodes.length) {
-                replaceChildren(this._causalWaterfallBodyEl, []);
-            }
-            return;
-        }
-
-        const session = this._heldDepartedId === agent.id ? { ...agent, isDeparted: true } : agent;
-        const rows = buildCausalWaterfall(session, {
+        const session = agent && this._heldDepartedId === agent.id ? { ...agent, isDeparted: true } : agent;
+        const rows = this._mode === 'agent' && session ? buildCausalWaterfall(session, {
             now,
             toolHistory: this._causalWaterfallToolHistory.length
                 ? this._causalWaterfallToolHistory
                 : undefined,
-            children: this._causalWaterfallChildren(agent),
-        });
-        if (!rows.length) {
-            this._causalWaterfallSectionEl.style.display = 'none';
-            this._renderSignatures.causalWaterfall = '';
-            this._causalWaterfallRows = [];
-            this._clearCausalWaterfallSubscriptions();
-            if (this._causalWaterfallBodyEl.childNodes.length) {
-                replaceChildren(this._causalWaterfallBodyEl, []);
-            }
-            return;
-        }
-
-        this._causalWaterfallSectionEl.style.display = '';
-        this._causalWaterfallRows = rows;
+            children: this._waterfallChildren,
+        }) : [];
         const signature = this._causalWaterfallSignature(rows);
         if (signature === this._renderSignatures.causalWaterfall) return;
         this._renderSignatures.causalWaterfall = signature;
+        this._causalWaterfallRows = rows;
+        this._causalWaterfallSectionEl.style.display = rows.length ? '' : 'none';
+        this._clearCausalWaterfallSubscriptions();
+        if (!rows.length) {
+            if (this._causalWaterfallBodyEl.childNodes.length) replaceChildren(this._causalWaterfallBodyEl, []);
+            return;
+        }
         this._causalWaterfallSummaryEl.textContent =
             `CAUSAL WATERFALL · ${rows.length} EVENT${rows.length === 1 ? '' : 'S'}`;
-        this._clearCausalWaterfallSubscriptions();
         replaceChildren(this._causalWaterfallBodyEl, rows.map(row => this._causalWaterfallRow(row)));
     }
 
@@ -2765,7 +2804,6 @@ export class ActivityPanel {
         this._updateJourney(agent);
         this._updateHarborLog(agent);
         this._updateMessageEdges(agent);
-        this._updateCausalWaterfall(agent);
         const data = await sessionDetailsService.fetchSessionDetail(agent);
         if (
             this._destroyed
@@ -4869,6 +4907,7 @@ export class ActivityPanel {
         new DisposerRegistry('ActivityPanel').add(
             () => this._unpublishReservedRect?.(),
             () => { this._focusRequestVersion++; },
+            () => this._cancelAgentRefresh(),
             () => this._stopPolling(),
             () => this._stopBuildingPolling(),
             () => this._cancelBuildingRefresh(),

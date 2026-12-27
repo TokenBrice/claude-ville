@@ -94,15 +94,20 @@ const visibleSlots = new Map();  // repo key -> resolved pennant index
 const checkoutRepo = new Map();  // checkout path -> repoRoot
 const MAX_CHECKOUT_REPOS = 512;
 let registryDirty = false;
+// Display names derived from visibleSlots: `labels` holds each visible repo's
+// name, `basenames` every visible basename. Null until the next lookup
+// rebuilds them, so a name costs one Map read instead of a registry scan.
+let displayNames = null;
 
 function learnCheckout(agent) {
     const checkout = agent?.projectPath ? String(agent.projectPath) : '';
     const repoRoot = agent?.repoRoot ? String(agent.repoRoot) : '';
     if (!checkout || !repoRoot || checkoutRepo.get(checkout) === repoRoot) return;
-    checkoutRepo.delete(checkout);
+    const hadAlias = checkoutRepo.delete(checkout);
     // P2-12 — a path that is now its own repo drops any old worktree alias.
+    // A main checkout never has one, so its every refresh lands here as a no-op.
     if (checkout === repoRoot) {
-        registryDirty = true;
+        if (hadAlias) registryDirty = true;
         return;
     }
     checkoutRepo.set(checkout, repoRoot);
@@ -153,6 +158,7 @@ export function uninstallRepoColors() {
     visibleSlots.clear();
     checkoutRepo.clear();
     registryDirty = false;
+    displayNames = null;
 }
 
 installRepoColors();
@@ -170,6 +176,7 @@ export function setHarborRepos(owner, projects) {
 function resolveVisibleSlots() {
     if (!registryDirty) return;
     registryDirty = false;
+    displayNames = null;
     const live = new Set(liveAgentRepo.values());
     for (const keys of harborRepos.values()) for (const key of keys) live.add(key);
     for (const key of [...visibleSlots.keys()]) {
@@ -215,19 +222,41 @@ function projectName(project) {
     return shorten(projectNameFromPath(project), 26);
 }
 
+function parentQualifiedName(key, name) {
+    const parent = key.split(/[\\/]/).filter(Boolean).at(-2);
+    return parent ? `${parent}/${name}` : name;
+}
+
+function resolveDisplayNames() {
+    resolveVisibleSlots();
+    if (displayNames) return displayNames;
+    const labels = new Map();
+    const basenames = new Set();
+    const shared = new Set();
+    for (const key of visibleSlots.keys()) {
+        const name = projectNameFromPath(key);
+        if (basenames.has(name)) shared.add(name);
+        basenames.add(name);
+        labels.set(key, name);
+    }
+    for (const [key, name] of labels) {
+        if (shared.has(name)) labels.set(key, parentQualifiedName(key, name));
+    }
+    displayNames = { labels, basenames };
+    return displayNames;
+}
+
 // U-1.1 — the display name of a repo: its raw basename (never title-cased),
 // with the parent directory only when another visible repo shares that
 // basename (`work/beta` beside `other/beta`).
 export function repoDisplayName(project) {
     const key = repoKeyFor(project) || 'unknown';
+    const { labels, basenames } = resolveDisplayNames();
+    const label = labels.get(key);
+    if (label !== undefined) return label;
+    // Off screen (chronicle history): any visible namesake is another repo.
     const name = projectNameFromPath(key);
-    resolveVisibleSlots();
-    for (const other of visibleSlots.keys()) {
-        if (other === key || projectNameFromPath(other) !== name) continue;
-        const parent = String(key).split(/[\\/]/).filter(Boolean).at(-2);
-        return parent ? `${parent}/${name}` : name;
-    }
-    return name;
+    return basenames.has(name) ? parentQualifiedName(key, name) : name;
 }
 
 // Read the current accent without rebuilding the full label profile.

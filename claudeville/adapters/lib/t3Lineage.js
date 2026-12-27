@@ -460,12 +460,21 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
  * Return per-nativeId `{ settledAt, archivedAt, deletedAt, isSubagent, activeRun }`
  * from `orchestration_v2_projection_threads` + `orchestration_v2_projection_runs`.
  */
-function readT3RootThreadState(provider, nativeIds, { source = 'all' } = {}) {
+function readT3RootThreadState(provider, nativeIds, options) {
+  return readT3RootThreadStates(provider, nativeIds, options).states;
+}
+
+/**
+ * The same states with `unavailable`: true when a database that exists could
+ * not be read, so an id missing from `states` is unknown rather than absent.
+ */
+function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
   const uniqueIds = normalizedIdsKey(nativeIds);
-  if (!provider || uniqueIds.length === 0) return new Map();
+  if (!provider || uniqueIds.length === 0) return { states: new Map(), unavailable: false };
   const idsJson = JSON.stringify(uniqueIds);
   const key = `rootState:${provider}:${idsJson}`;
   const merged = new Map();
+  let unavailable = false;
   for (const dbPath of resolveSourceDbPaths(source)) {
     const result = cachedStateQuery(dbPath, key, (db, schema) => {
       const states = new Map();
@@ -530,11 +539,12 @@ function readT3RootThreadState(provider, nativeIds, { source = 'all' } = {}) {
         });
       }
       return states;
-    }, new Map());
-    for (const [k, v] of result) merged.set(k, { ...v });
+    }, new Map(), Date.now, null);
+    if (!result) unavailable = true;
+    else for (const [k, v] of result) merged.set(k, { ...v });
   }
 
-  return merged;
+  return { states: merged, unavailable };
 }
 
 /**
@@ -580,4 +590,5 @@ module.exports = {
   readT3Lineage,
   readT3RenamedTitles,
   readT3RootThreadState,
+  readT3RootThreadStates,
 };

@@ -21,7 +21,8 @@ const { decorateSessionPresentation } = require('./sessionPresentation');
 const { normalizeDialogue } = require('./dialogue');
 const { hookOverlay, sessionAliases, latestSessionHook, mergeOverlay, withoutLauncherWait, HOOK_MERGE_WINDOW_MS } = require('./hooks');
 const { foldHobotnicaPush, getHobotnicaDetail } = require('./hobotnicaPush');
-const { parseTs, readT3RootThreadState } = require('./lib/t3Lineage');
+const { normalizedIdsKey, parseTs, readT3RootThreadStates } = require('./lib/t3Lineage');
+const { pollStateDbChanges, resetT3ColdBusyBackoff, T3_WAL_REQUERY_MS } = require('./lib/t3StateDb');
 const { normalizeToolResults } = require('./toolResults');
 const {
   getGitEnrichmentPerfStats,
@@ -602,12 +603,23 @@ function linkMcpSession(session) {
 const THREAD_PROVIDERS = { claude: 'claudeAgent', codex: 'codex', antigravity: 'antigravity', grok: 'grok', zai: 'glm-acp' };
 
 // The Hobotnica or T3 Code thread that runs a session: whether it is a delegate
-// and when the operator settled, archived or deleted it. Null when neither runs it.
-function orchestratedThreadState(session) {
+// and when the operator settled, archived or deleted it. Null when neither runs
+// it; `unavailable: true` when a state database could not be read and nothing is
+// known. Pass one `batch` object, whose `sessions` lists every session to be
+// asked about, across calls: each provider is then queried once for all of them.
+function orchestratedThreadState(session, batch = { sessions: [session] }) {
   const provider = THREAD_PROVIDERS[session?.provider];
   if (!provider) return null;
-  const [state] = readT3RootThreadState(provider, sessionAliases(session)).values();
-  if (!state) return null;
+  batch.results ??= new Map();
+  let result = batch.results.get(provider);
+  if (!result) {
+    const peers = batch.sessions.filter(peer => peer?.provider === session.provider);
+    result = readT3RootThreadStates(provider, peers.flatMap(sessionAliases));
+    batch.results.set(provider, result);
+  }
+  const alias = normalizedIdsKey(sessionAliases(session)).find(id => result.states.has(id));
+  const state = result.states.get(alias);
+  if (!state) return result.unavailable ? { isSubagent: false, settledAt: null, unavailable: true } : null;
   return {
     isSubagent: state.isSubagent,
     settledAt: parseTs(state.settledAt || state.archivedAt || state.deletedAt) || null,
@@ -655,6 +667,7 @@ function getCachedSessionsWithOverlays(activeThresholdMs) {
  */
 function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false } = {}) {
   const now = Date.now();
+  if (force) resetT3ColdBusyBackoff();
   if (overlayOnly && !force
     && _sessionListCache.threshold === activeThresholdMs
     && _sessionListCache.normalizedSessions
@@ -945,7 +958,24 @@ function invalidateSessionCaches({ details = true, provider = null, dirty = null
   }
 }
 
+// Hobotnica and T3 Code state databases have no `fs.watch` (see stateDbWatchPaths):
+// this poll reports their changes, at the rate their readers can follow.
+let _stateDbPollTimer = null;
+
 function setAdapterDataReadyCallback(callback) {
+  clearInterval(_stateDbPollTimer);
+  _stateDbPollTimer = null;
+  if (typeof callback === 'function') {
+    pollStateDbChanges();
+    _stateDbPollTimer = setInterval(() => {
+      for (const { path: file, providers } of pollStateDbChanges()) {
+        for (const provider of providers) {
+          callback({ provider, path: file, kind: 'transcript', reason: `state-db:${path.basename(file)}` });
+        }
+      }
+    }, T3_WAL_REQUERY_MS);
+    _stateDbPollTimer.unref?.();
+  }
   for (const adapter of adapters) {
     try {
       adapter.setDataReadyCallback?.(callback);
@@ -984,7 +1014,7 @@ function getAllWatchPaths({ sessions = [], activeThresholdMs = null } = {}) {
         sessions: providerSessions,
         activeThresholdMs,
       });
-      paths.push(...watchPaths.map((watchPath) => ({
+      paths.push(...watchPaths.filter((watchPath) => !watchPath.probeOnly).map((watchPath) => ({
         ...watchPath,
         provider: adapter.provider,
       })));

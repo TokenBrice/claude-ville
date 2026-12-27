@@ -37,7 +37,7 @@ function createGitShellParser(repo, wire) {
     run: new Set(['watch']),
   });
   const GH_CHECKS_FAIL_EVIDENCE_RE = /(?:^|\s)fail(?:\s|$)/im;
-  const GH_CHECKS_FAILING_COUNT_RE = /[1-9]\d* failing/;
+  const GH_CHECKS_FAILING_COUNT_RE = /(?<!\d)0*[1-9]\d* failing/;
   const GH_CHECKS_REJECTED_OUTPUT_RE = /^\s*(?:The user doesn't want to proceed with this tool use|\[Request interrupted by user)/;
   const GH_GLOBAL_FLAGS_WITH_VALUE = new Set([
     '--repo',
@@ -61,6 +61,10 @@ function createGitShellParser(repo, wire) {
   const GIT_TAG_FLAGS_WITH_VALUE = new Set(['-m', '--message', '-F', '--file', '-u', '--local-user']);
   const GIT_EVENT_STDERR_MAX_CHARS = 2048;
   const GIT_EVENT_REASON_MAX_CHARS = 200;
+  const GIT_OUTPUT_MAX_CHARS = 64 * 1024;
+  const GIT_STDERR_RESERVE_CHARS = 16 * 1024;
+  const GIT_COMMAND_MAX_CHARS = 64 * 1024;
+  const GIT_HEREDOC_RAW_MAX_CHARS = 512 * 1024;
   const GIT_FROZEN_EVENT_MAX = 20_000;
 
   function tryParseJson(value) {
@@ -96,7 +100,13 @@ function createGitShellParser(repo, wire) {
   // element joins as exactly one quoted shell word, so argument data can never
   // become a second command.
   function commandFromArgvArray(parts) {
-    if (!Array.isArray(parts) || !parts.length || !parts.every(part => typeof part === 'string')) return null;
+    if (!Array.isArray(parts) || !parts.length || parts.length > GIT_COMMAND_MAX_CHARS) return null;
+    let length = parts.length - 1;
+    for (const part of parts) {
+      if (typeof part !== 'string') return null;
+      length += part.length;
+      if (length > GIT_COMMAND_MAX_CHARS) return null;
+    }
     if (SHELL_ARGV0_RE.test(parts[0])) {
       for (let i = 1; i < parts.length; i++) {
         const part = parts[i];
@@ -104,18 +114,19 @@ function createGitShellParser(repo, wire) {
         if (/^-[^-]*c/.test(part)) return typeof parts[i + 1] === 'string' ? parts[i + 1] : null;
       }
     }
-    return parts.map(shellQuoteArgvWord).join(' ');
+    const command = parts.map(shellQuoteArgvWord).join(' ');
+    return command.length <= GIT_COMMAND_MAX_CHARS ? command : null;
   }
 
   function extractCommand(value, depth = 0) {
     if (!value || depth > 4) return null;
     const parsed = tryParseJson(value);
 
-    if (typeof parsed === 'string') return parsed;
+    if (typeof parsed === 'string') return parsed.length <= GIT_COMMAND_MAX_CHARS ? parsed : null;
     if (Array.isArray(parsed)) return commandFromArgvArray(parsed);
     if (parsed && typeof parsed === 'object') {
       for (const key of ['command', 'cmd']) {
-        if (typeof parsed[key] === 'string') return parsed[key];
+        if (typeof parsed[key] === 'string') return parsed[key].length <= GIT_COMMAND_MAX_CHARS ? parsed[key] : null;
         const argv = commandFromArgvArray(parsed[key]);
         if (argv) return argv;
       }
@@ -141,32 +152,51 @@ function createGitShellParser(repo, wire) {
     'toolUseResult',
   ]);
 
-  function collectOutputStrings(value, parts, depth = 0, active = false) {
-    if (value == null || depth > 6) return;
+  function outputBuffer(remaining = GIT_OUTPUT_MAX_CHARS) {
+    return { parts: [], seen: new Set(), remaining, truncated: false };
+  }
+
+  function appendOutput(output, value) {
+    // Keep the first occurrence without hashing an oversized string. The
+    // newline between distinct parts also counts against the shared budget.
+    if (value.length <= GIT_OUTPUT_MAX_CHARS && output.seen.has(value)) return;
+    if (output.parts.length) {
+      if (output.remaining <= 0) {
+        output.truncated = true;
+        return;
+      }
+      output.remaining--;
+    }
+    if (value.length > output.remaining) output.truncated = true;
+    const part = value.slice(0, output.remaining);
+    output.parts.push(part);
+    output.remaining -= part.length;
+    if (output.remaining) output.seen.add(part);
+  }
+
+  function collectOutputStrings(value, output, depth = 0, active = false) {
+    if (!output.remaining || value == null || depth > 6) return;
     if (typeof value === 'string') {
-      if (active && value.trim()) parts.push(value);
+      if (active && /\S/.test(value)) appendOutput(output, value);
       return;
     }
     if (Array.isArray(value)) {
-      for (const item of value) collectOutputStrings(item, parts, depth + 1, active);
+      for (const item of value) {
+        collectOutputStrings(item, output, depth + 1, active);
+        if (!output.remaining) break;
+      }
       return;
     }
     if (typeof value !== 'object') return;
 
-    for (const [key, child] of Object.entries(value)) {
-      const normalizedKey = String(key || '');
-      if (/^(?:command|cmd|input|arguments|args)$/i.test(normalizedKey)) continue;
+    for (const key in value) {
+      if (!Object.hasOwn(value, key) || /^(?:command|cmd|input|arguments|args)$/i.test(key)) continue;
       const childIsOutput = active
-        || OUTPUT_FIELD_KEYS.has(normalizedKey)
-        || /(?:output|result|stdout|stderr)/i.test(normalizedKey);
-      collectOutputStrings(child, parts, depth + 1, childIsOutput);
+        || OUTPUT_FIELD_KEYS.has(key)
+        || /(?:output|result|stdout|stderr)/i.test(key);
+      collectOutputStrings(value[key], output, depth + 1, childIsOutput);
+      if (!output.remaining) break;
     }
-  }
-
-  function extractToolOutput(value, { direct = false } = {}) {
-    const parts = [];
-    collectOutputStrings(tryParseJson(value), parts, 0, direct);
-    return [...new Set(parts)].join('\n').slice(0, 64 * 1024);
   }
 
   // ─── Shell command parsing ──────────────────────────────────────────
@@ -1015,14 +1045,15 @@ function createGitShellParser(repo, wire) {
   const COMMIT_OUTPUT_RE = /^\[([^\]\n]+?) ([0-9a-f]{7,40})\] ?(.*)$/gm;
   const NOTHING_TO_COMMIT_RE = /nothing to commit|no changes added to commit|nothing added to commit/i;
   const PUSH_PORCELAIN_RE = /^([ +*=!-])\t([^:\t]*):([^\t]+)\t(.+)$/;
-  const PUSH_REF_LINE_RE = /^\s*([+*=!-])?\s*(\[[^\]]+\]|[0-9a-f]{4,40}\.\.\.?[0-9a-f]{4,40})\s+(\S+)\s+->\s+(\S+)(?:\s+\((.+)\))?\s*$/;
-  const PUSH_DELETED_LINE_RE = /^\s*-\s+\[deleted\]\s+(\S+)/;
-  const PUSH_RELEVANT_LINE_RE = /^(?:To \S|\s*[+*=!-]?\s*(?:\[[^\]]+\]|[0-9a-f]{4,40}\.\.)|error:|fatal:|hint:|remote:|Everything up-to-date|Updates were rejected|branch '.*' set up to track)/i;
+  const PUSH_REF_LINE_RE = /^(?:([+*=!-])\s*)?(\[[^\]]+\]|[0-9a-f]{4,40}\.\.\.?[0-9a-f]{4,40})\s+(\S+)\s+->\s+(\S+)(?:\s+\((.+)\))?\s*$/;
+  const PUSH_DELETED_LINE_RE = /^-\s+\[deleted\]\s+(\S+)/;
+  const PUSH_REF_PREFIX_RE = /^(?:[+*=!-]\s*)?(?:\[[^\]]+\]|[0-9a-f]{4,40}\.\.)/i;
+  const PUSH_RELEVANT_LINE_RE = /^(?:To \S|error:|fatal:|hint:|remote:|Everything up-to-date|Updates were rejected|branch '.*' set up to track)/i;
   const PUSH_FAILURE_LINE_RE = /^(?:fatal:|error:|ERROR:)|Permission denied|Could not read from remote repository|Authentication failed/;
 
   function commitOutputLines(output) {
     return [...String(output || '').matchAll(COMMIT_OUTPUT_RE)].map((match) => {
-      const head = match[1].replace(/\s*\(root-commit\)\s*/, '').trim();
+      const head = match[1].replace(/\(root-commit\)\s*/, '').trim();
       const detached = head === 'detached HEAD';
       return {
         branch: detached ? '' : head,
@@ -1035,11 +1066,15 @@ function createGitShellParser(repo, wire) {
 
   function pushOutputRefs(output) {
     const refs = [];
+    const relevant = [];
     let upToDate = false;
     for (const line of String(output || '').split('\n')) {
       if (/Everything up-to-date/.test(line)) upToDate = true;
+      // A leading space is itself a porcelain status. Only human-readable
+      // ref lines accept indentation, which we skip once before matching.
       const porcelain = PUSH_PORCELAIN_RE.exec(line);
       if (porcelain) {
+        relevant.push(line);
         const [, flag, from, to, summary] = porcelain;
         refs.push({
           from: shortRefName(from), to: shortRefName(to),
@@ -1051,12 +1086,14 @@ function createGitShellParser(repo, wire) {
         });
         continue;
       }
-      const deleted = PUSH_DELETED_LINE_RE.exec(line);
+      const refLine = line.trimStart();
+      if (PUSH_RELEVANT_LINE_RE.test(line) || PUSH_REF_PREFIX_RE.test(refLine)) relevant.push(line);
+      const deleted = PUSH_DELETED_LINE_RE.exec(refLine);
       if (deleted) {
         refs.push({ from: '', to: shortRefName(deleted[1]), status: 'ok', deleted: true });
         continue;
       }
-      const match = PUSH_REF_LINE_RE.exec(line);
+      const match = PUSH_REF_LINE_RE.exec(refLine);
       if (!match) continue;
       const flag = match[1] || ' ';
       const summary = match[2];
@@ -1067,18 +1104,14 @@ function createGitShellParser(repo, wire) {
         status: flag === '!' ? 'rejected' : (flag === '=' || /up to date/i.test(summary) ? 'up-to-date' : 'ok'),
         sha: sha || undefined,
         reason: match[5] || null,
-        line: line.trim(),
+        line: refLine.trimEnd(),
       });
     }
-    return { refs, upToDate };
+    return { refs, upToDate, relevant };
   }
 
   function shortRefName(ref) {
     return String(ref || '').replace(/^refs\/(?:heads|tags)\//, '');
-  }
-
-  function pushRelevantLines(output) {
-    return String(output || '').split('\n').filter((line) => PUSH_RELEVANT_LINE_RE.test(line) || PUSH_PORCELAIN_RE.test(line));
   }
 
   function firstReasonLine(lines) {
@@ -1277,8 +1310,15 @@ function createGitShellParser(repo, wire) {
     return scrubEventStrings(event);
   }
 
-  function collectParserOutput(context, options) {
-    const outputValues = [];
+  function collectParserOutput(context, options, commandSource) {
+    // Reserve bounded space for stderr when present so verbose stdout cannot
+    // hide a rejected ref or fatal push error on stderr.
+    const hasExplicitStderr = options?.stderr != null || context?.stderr != null;
+    const mainBudget = hasExplicitStderr
+      ? GIT_OUTPUT_MAX_CHARS - GIT_STDERR_RESERVE_CHARS
+      : GIT_OUTPUT_MAX_CHARS;
+    const output = outputBuffer(mainBudget);
+    const stderrBuf = hasExplicitStderr ? outputBuffer(GIT_STDERR_RESERVE_CHARS) : null;
     for (const source of [options, context]) {
       for (const key of [
         'output',
@@ -1291,13 +1331,41 @@ function createGitShellParser(repo, wire) {
         'tool_result',
         'aggregated_output',
       ]) {
-        if (source?.[key] !== undefined) outputValues.push(source[key]);
+        const target = key === 'stderr' && stderrBuf ? stderrBuf : output;
+        if (!target.remaining) {
+          target.truncated = true;
+          continue;
+        }
+        const raw = source?.[key];
+        const includeSource = source === context && key === 'output' && commandSource != null;
+        if (raw == null && !includeSource) continue;
+        const value = tryParseJson(raw);
+        if (typeof value === 'string' && !includeSource) {
+          collectOutputStrings(value, target, 0, true);
+          continue;
+        }
+        // Deduplicate within each field and then across complete fields.
+        // The completion and the command source can report distinct pushes
+        // with identical lines, so concatenate those two reports in order.
+        const field = outputBuffer(target.remaining - (target.parts.length ? 1 : 0));
+        collectOutputStrings(value, field, 0, typeof raw === 'string');
+        if (includeSource && field.remaining) {
+          field.seen.clear();
+          collectOutputStrings(commandSource, field);
+        } else if (includeSource && !field.remaining) {
+          field.truncated = true;
+        }
+        if (field.truncated) target.truncated = true;
+        if (field.parts.length) appendOutput(target, field.parts.join('\n'));
       }
     }
-    return [...new Set(outputValues
-      .map(value => extractToolOutput(value, { direct: typeof value === 'string' }))
-      .filter(Boolean))]
-      .join('\n');
+    const parts = [...output.parts];
+    if (stderrBuf?.parts.length) {
+      for (const part of stderrBuf.parts) {
+        if (!output.seen.has(part)) parts.push(part);
+      }
+    }
+    return { text: parts.join('\n'), truncated: output.truncated || Boolean(stderrBuf?.truncated) };
   }
 
   function callExitStatus(context) {
@@ -1603,7 +1671,7 @@ function createGitShellParser(repo, wire) {
   }
 
   function pushEvidence(parsed, output) {
-    const { refs: lines, upToDate } = pushOutputRefs(output);
+    const { refs: lines, upToDate, relevant } = pushOutputRefs(output);
     if (lines.length && lines.every(line => line.deleted)) parsed.deleted = true;
     else if (lines.length ? lines.every(line => line.deleted || line.status === 'up-to-date') : upToDate) parsed.upToDate = true;
     if (!parsed.refspecs.length && lines.length && lines.every(line => line.porcelain)) {
@@ -1633,7 +1701,6 @@ function createGitShellParser(repo, wire) {
       ok = !rejected;
     }
     if (!parsed.refs.length && upToDate) ok = true;
-    const relevant = pushRelevantLines(output);
     if (rejected) return { evidence: 'rejected', relevant };
     if (ok) return { evidence: 'ok', relevant };
     if (relevant.some((line) => PUSH_FAILURE_LINE_RE.test(line) || /! \[/.test(line))) {
@@ -1663,17 +1730,23 @@ function createGitShellParser(repo, wire) {
     return /["'\\]/.test(command) && namesGitEventCommand(command.replace(SHELL_QUOTING_RE, ''));
   }
 
-  function parseGitEventsFromCommand(command, context = {}, options = {}) {
-    if (typeof command !== 'string' || !command.trim()) return [];
+  function parseGitEventsFromCommand(command, context = {}, options = {}, commandSource) {
+    // A partial shell script can silently lose a guard, quote or --dry-run.
+    if (typeof command !== 'string') return [];
+    const hasHeredoc = command.includes('<<');
+    if (command.length > (hasHeredoc ? GIT_HEREDOC_RAW_MAX_CHARS : GIT_COMMAND_MAX_CHARS)) return [];
     if (!mayNameGitCommand(command)) return [];
 
-    const output = collectParserOutput(context, options);
+    const { text, bodies } = stripHeredocs(command.trimStart());
+    if (text.length > GIT_COMMAND_MAX_CHARS) return [];
+    const collected = collectParserOutput(context, options, commandSource);
+    const output = collected.text;
+    const outputTruncated = collected.truncated;
     const forgeUrls = forgeUrlsByType(output);
     const forgeUrlIndexes = new Map();
     const ignoreDryRun = options.ignoreDryRun !== false;
     if (typeof context.exitCode === 'string' && !context.exitCode.trim()) context = { ...context, exitCode: undefined };
     const exit = callExitStatus(context);
-    const { text, bodies } = stripHeredocs(command);
     const project = normalizeProjectPath(context.project);
     const initialCwd = typeof context.cwd === 'string' && context.cwd
       ? (resolveShellPath(project, context.cwd.trim()) || UNKNOWN_DIR)
@@ -1878,7 +1951,12 @@ function createGitShellParser(repo, wire) {
       } else if (candidate.type === 'push') {
         const evidence = pushEvidence(candidate.push, candidate.output || '');
         candidate.pushLines = evidence.relevant;
-        if (evidence.evidence) segment.evidence = evidence.evidence;
+        if (evidence.evidence) {
+          // Never let truncated stdout override an explicit failing push exit.
+          if (!(outputTruncated && exit === false && evidence.evidence === 'ok' && segment.index === walk.segments.length - 1)) {
+            segment.evidence = evidence.evidence;
+          }
+        }
       }
     }
     chainOutcomes(walk.segments, exit);
@@ -2073,8 +2151,8 @@ function createGitShellParser(repo, wire) {
   }
 
   function commitSubjectFromCommand(command) {
-    if (!command) return '';
-    const { text, bodies } = stripHeredocs(String(command));
+    if (typeof command !== 'string' || command.length > GIT_COMMAND_MAX_CHARS) return '';
+    const { text, bodies } = stripHeredocs(command.trimStart());
     for (const item of splitShellItems(text)) {
       if (item.kind !== 'command') continue;
       const tokens = tokenizeShellSegment(item.text);
@@ -2089,20 +2167,18 @@ function createGitShellParser(repo, wire) {
   function extractGitEventsFromCommandSource(source, context = {}, options = {}) {
     const parsedSource = tryParseJson(source);
     const command = extractCommand(parsedSource);
-    const sourceOutput = extractToolOutput(parsedSource);
-    const output = sourceOutput
-      ? [context.output, sourceOutput].filter(Boolean).join('\n')
-      : context.output;
-    const parserContext = output ? { ...context, output } : { ...context };
+    if (!command) return [];
+    let parserContext = context;
     // Tool inputs may name their own working directory (Codex `workdir`).
     const workdir = parsedSource && typeof parsedSource === 'object' && !Array.isArray(parsedSource)
       ? [parsedSource.workdir, parsedSource.cwd, parsedSource.working_directory].find((value) => typeof value === 'string' && value.trim())
       : null;
     if (workdir) {
       const base = normalizeProjectPath(context.cwd) || normalizeProjectPath(context.project);
-      parserContext.cwd = resolveShellPath(base, workdir.replace(/^file:\/\//, '')) || UNKNOWN_DIR;
+      const cwd = resolveShellPath(base, workdir.replace(/^file:\/\//, '')) || UNKNOWN_DIR;
+      parserContext = { ...context, cwd };
     }
-    return parseGitEventsFromCommand(command, parserContext, options);
+    return parseGitEventsFromCommand(command, parserContext, options, parsedSource);
   }
 
   return {

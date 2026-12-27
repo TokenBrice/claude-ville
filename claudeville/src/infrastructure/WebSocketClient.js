@@ -106,6 +106,7 @@ const RESYNC_MAX_MISSES = 2;
 const LINK_PING_INTERVAL_MS = 20_000;
 const LINK_PONG_TIMEOUT_MS = 10_000;
 const LINK_MAX_MISSED_PINGS = 2;
+const RECONNECT_STABILITY_MS = 5_000;
 
 function sessionsFromKeyedState(state) {
     if (
@@ -130,10 +131,11 @@ export class WebSocketClient {
         this.connected = false;
         this.reconnectTimer = null;
         this.reconnectAttempts = 0;
+        this._receivedInit = false;
+        this._stabilityTimer = null;
         this._retryWhenVisible = () => {
             if (!this.reconnectTimer || document.visibilityState !== 'visible') return;
             this._clearReconnect();
-            this.reconnectAttempts = 0;
             this._publishState({ attempts: 0, nextRetryAt: null });
             this.connect();
         };
@@ -275,10 +277,9 @@ export class WebSocketClient {
             case 'init':
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
                 this._noteServerIdentity(data.server);
-                // Reset reconnect attempts only after server confirms a healthy session,
-                // so half-open TCPs that never deliver init keep backing off.
-                this.reconnectAttempts = 0;
                 this._rememberSnapshot(data);
+                this._receivedInit = Boolean(this._state && Array.isArray(data.sessions));
+                if (this._receivedInit) this._watchStability();
                 this._publishSnapshot(receivedAt);
                 eventBus.emit('ws:init', data);
                 this._publishUsage(data.usage);
@@ -287,7 +288,7 @@ export class WebSocketClient {
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
                 this._noteServerIdentity(data.server);
                 this._rememberSnapshot(data);
-                this.reconnectAttempts = 0;
+                if (this._state && Array.isArray(data.sessions)) this._confirmUpdate();
                 this._publishSnapshot(receivedAt);
                 eventBus.emit('ws:update', data);
                 this._publishUsage(data.usage);
@@ -351,11 +352,39 @@ export class WebSocketClient {
     }
 
     _clearProtocolState() {
+        this._receivedInit = false;
+        this._clearStability();
         this._state = null;
         this._seq = null;
         this._resyncRequested = false;
         this._clearResyncWatchdog();
         this._deltasDisabled = false;
+    }
+
+    // Init makes the roster live, but even a flapping server can send it.
+    // Keep the retry exponent until a follow-up update or a quiet, stable link.
+    _watchStability() {
+        if (!this.reconnectAttempts || this._stabilityTimer !== null) return;
+        const socket = this.ws;
+        this._stabilityTimer = setTimeout(() => {
+            this._stabilityTimer = null;
+            if (this.ws === socket && this.connected && socket?.readyState === WebSocket.OPEN
+                && !this.state.lastErrorCode) {
+                this._confirmUpdate();
+            }
+        }, RECONNECT_STABILITY_MS);
+        this._stabilityTimer?.unref?.();
+    }
+
+    _confirmUpdate() {
+        if (!this._receivedInit || this._resyncRequested || !this._state) return;
+        this._clearStability();
+        this.reconnectAttempts = 0;
+    }
+
+    _clearStability() {
+        if (this._stabilityTimer !== null) clearTimeout(this._stabilityTimer);
+        this._stabilityTimer = null;
     }
 
     // EN-4 — a full frame from a server other than the first one this page saw
@@ -461,7 +490,7 @@ export class WebSocketClient {
         if (deltaPerf) metrics.markPatchApplied?.(deltaPerf, data.patch.length);
         this._state = next;
         this._seq = data.seq;
-        this.reconnectAttempts = 0;
+        this._confirmUpdate();
         this._publishSnapshot(receivedAt);
         const payload = {
             type: 'update',
@@ -626,7 +655,8 @@ export class WebSocketClient {
     _publishState(updates = {}) {
         const next = {
             state: updates.state ?? this.state.state,
-            attempts: updates.attempts ?? this.reconnectAttempts,
+            // The visible reconnect count clears as soon as a snapshot arrives.
+            attempts: updates.attempts ?? this.state.attempts,
             nextRetryAt: updates.nextRetryAt !== undefined
                 ? updates.nextRetryAt
                 : this.state.nextRetryAt,

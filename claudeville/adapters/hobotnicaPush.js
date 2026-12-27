@@ -19,8 +19,8 @@ const DEFAULT_ACTIVE_THRESHOLD_MS = 2 * 60 * 1000;
 
 const MAX_INSTANCES = 8;
 const MAX_RETIRED_BOOTS_PER_INSTANCE = 32;
-const MAX_ENTRIES_PER_INSTANCE = 256;
-const MAX_TOMBSTONES = 256;
+const MAX_ENTRIES_PER_INSTANCE = 2048;
+const MAX_TOMBSTONES = 2048;
 const TOMBSTONE_TTL_MS = 5 * 60_000;
 const MAX_SNAPSHOT_CHUNKS = 32;
 const MAX_PENDING_SNAPSHOTS_PER_INSTANCE = 4;
@@ -322,6 +322,7 @@ function normalizePendingActions(raw, now) {
   return actions;
 }
 
+// Raw, bounded text: `redactDetail` must run before any of it is served.
 function normalizeRecentTools(raw, fallbackTs, now) {
   if (!Array.isArray(raw)) return null;
   return raw.slice(-MAX_RECENT_TOOLS).flatMap((item) => {
@@ -331,7 +332,7 @@ function normalizeRecentTools(raw, fallbackTs, now) {
     const rawDetail = safeStr(item.detail) || safeStr(item.summary) || safeStr(item.input);
     const entry = {
       tool,
-      detail: safeTruncateDetail(rawDetail) || '',
+      detail: rawDetail.slice(0, MAX_RAW_REDACT_LEN),
       ts: clampTs(item.ts ?? item.at ?? item.timestamp, now, fallbackTs),
     };
     const exitCode = safeFiniteNumber(item.toolExitCode ?? item.exitCode);
@@ -339,8 +340,7 @@ function normalizeRecentTools(raw, fallbackTs, now) {
       entry.toolExitCode = exitCode;
     }
     const rawStderr = safeStr(item.toolStderr) || safeStr(item.stderr);
-    const stderr = rawStderr ? safeTruncateDetail(rawStderr) : null;
-    if (stderr) entry.toolStderr = stderr.slice(0, 200);
+    if (rawStderr) entry.toolStderr = rawStderr.slice(0, MAX_RAW_REDACT_LEN);
     return [entry];
   });
 }
@@ -353,14 +353,35 @@ function normalizeRecentMessages(raw, fallbackTs, now) {
       ? item.role
       : 'assistant';
     const rawContent = safeStr(item.content) || safeStr(item.text) || safeStr(item.message);
-    const content = safeRedactBoundStr(rawContent, 1000);
-    if (!content) return [];
+    if (!rawContent) return [];
     return [{
       role,
-      content,
+      content: rawContent.slice(0, MAX_RAW_REDACT_LEN),
       ts: clampTs(item.ts ?? item.at ?? item.timestamp, now, fallbackTs),
     }];
   });
+}
+
+// Every push repeats an agent's recent tools and messages, but only an open
+// detail panel reads them. Ingest keeps bounded raw text private to the store;
+// this is the only way out of it.
+function redactDetail({ toolHistory, messages, updatedAtMs }) {
+  return {
+    toolHistory: toolHistory.map(({ toolStderr, ...item }) => {
+      const stderr = toolStderr ? safeTruncateDetail(toolStderr) : null;
+      return {
+        ...item,
+        detail: safeTruncateDetail(item.detail) || '',
+        ...(stderr ? { toolStderr: stderr.slice(0, 200) } : {}),
+      };
+    }),
+    messages: messages.flatMap((item) => {
+      const content = safeRedactBoundStr(item.content, 1000);
+      return content ? [{ ...item, content }] : [];
+    }),
+    updatedAtMs,
+    redacted: true,
+  };
 }
 
 function derivePushLifecycle(raw, origin, pendingActions, { updatedAtMs, turnActivityAtMs, completedAtMs, now }) {
@@ -600,6 +621,36 @@ function sanitizeAgentEntry(raw, instanceId, now) {
   return { entry, detail };
 }
 
+function isLiveWait(entry) {
+  return Boolean(entry.waitReason) && !entry.sessionEndedAt;
+}
+
+// Ended entries leave first, then ordinary ones, errors, and live waits last.
+function retentionRank(entry) {
+  if (entry.sessionEndedAt) return 0;
+  if (isLiveWait(entry)) return 3;
+  return entry.apiError ? 2 : 1;
+}
+
+function trimEntries(entries, details) {
+  const excess = entries.size - MAX_ENTRIES_PER_INSTANCE;
+  if (excess <= 0) return;
+  const victims = [...entries.values()]
+    .sort((a, b) => retentionRank(a) - retentionRank(b) || a.updatedAtMs - b.updatedAtMs)
+    .slice(0, excess);
+  for (const { key } of victims) {
+    entries.delete(key);
+    details.delete(key);
+  }
+}
+
+// Identifies one alert, so a later frame repeating it is not a new transition.
+// Display timestamps can follow every frame; use only explicit ones.
+function alertSignature(entry) {
+  if (isLiveWait(entry)) return JSON.stringify([entry.waitReason, entry.lifecycleAtMs, entry.promptDetail]);
+  return entry.apiError ? JSON.stringify(['error', entry.apiError.kind, entry.completedAtMs]) : null;
+}
+
 function makeValidationError(code, message) {
   const err = new Error(message);
   err.code = code;
@@ -616,19 +667,28 @@ class HobotnicaPushStore {
     this._diskMatchedCanonicals = new Set();
   }
 
-  _getOrCreateInstance(instanceId, bootId, mode, now) {
+  _getOrCreateInstance(instanceId, bootId, mode, now, { incomingHasLiveWait = false } = {}) {
     let instance = this._instances.get(instanceId);
     if (!instance) {
+      let evictedWait = false;
       while (this._instances.size >= MAX_INSTANCES) {
         let oldestId = null;
         let oldestAt = Infinity;
+        let oldestWaits = true;
         for (const [id, candidate] of this._instances) {
-          if (candidate.lastSeenAt < oldestAt) {
+          const waits = now - candidate.lastSeenAt < PUSH_STALE_TTL_MS
+            && [...candidate.entries.values()].some(isLiveWait);
+          if (waits === oldestWaits ? candidate.lastSeenAt < oldestAt : oldestWaits) {
             oldestAt = candidate.lastSeenAt;
             oldestId = id;
+            oldestWaits = waits;
           }
         }
         if (oldestId === null) break;
+        if (oldestWaits && !incomingHasLiveWait) {
+          return { instance: null, reset: false, revived: false, declined: true, evictedWait: false };
+        }
+        if (oldestWaits) evictedWait = true;
         this._instances.delete(oldestId);
       }
       instance = {
@@ -645,7 +705,7 @@ class HobotnicaPushStore {
         lastFoldCanonicals: new Map(),
       };
       this._instances.set(instanceId, instance);
-      return { instance, reset: false, revived: false };
+      return { instance, reset: false, revived: false, declined: false, evictedWait };
     }
 
     const revived = now - instance.lastSeenAt >= PUSH_STALE_TTL_MS;
@@ -753,48 +813,52 @@ class HobotnicaPushStore {
     return `${prefix}${entry.childThreadId || entry.subagentId || entry.key}`;
   }
 
-  _enforceEntryLimit(instance) {
-    while (instance.entries.size > MAX_ENTRIES_PER_INSTANCE) {
-      let oldestKey = null;
-      let oldestAt = Infinity;
-      for (const [key, entry] of instance.entries) {
-        if (entry.updatedAtMs < oldestAt) {
-          oldestAt = entry.updatedAtMs;
-          oldestKey = key;
-        }
-      }
-      if (oldestKey === null) break;
-      instance.entries.delete(oldestKey);
-      instance.details.delete(oldestKey);
-    }
-  }
-
   _commitSnapshot(instance, items, now) {
-    if (instance.entries.size > 0) {
-      const incomingKeys = new Set();
-      for (const item of items) {
-        if (incomingKeys.size >= MAX_ENTRIES_PER_INSTANCE) break;
-        incomingKeys.add(item.entry.key);
-      }
-      for (const [oldKey, oldEntry] of instance.entries) {
-        if (incomingKeys.has(oldKey)) continue;
-        const canonicalId = this._resolveEntryRemovalCanonical(instance, oldKey, oldEntry, now);
-        if (canonicalId) this._recordEntryTombstones(instance, oldEntry, canonicalId, now);
-      }
+    const entries = new Map();
+    const details = new Map();
+    for (const { entry, detail } of items) {
+      entries.set(entry.key, entry);
+      if (detail) details.set(entry.key, detail);
     }
-    instance.entries.clear();
-    instance.details.clear();
+    trimEntries(entries, details);
+    for (const [oldKey, oldEntry] of instance.entries) {
+      if (entries.has(oldKey)) continue;
+      const canonicalId = this._resolveEntryRemovalCanonical(instance, oldKey, oldEntry, now);
+      if (canonicalId) this._recordEntryTombstones(instance, oldEntry, canonicalId, now);
+    }
+    instance.entries = entries;
+    instance.details = details;
     instance.pendingChunks.clear();
-    for (const item of items) {
-      if (instance.entries.size >= MAX_ENTRIES_PER_INSTANCE) break;
-      instance.entries.set(item.entry.key, item.entry);
-      if (item.detail) instance.details.set(item.entry.key, item.detail);
-    }
   }
 
+  // A stale instance's alerts no longer reach the roster, so its revival
+  // presents them again.
+  _alerts(instanceId, now) {
+    const alerts = new Map();
+    const instance = this._instances.get(instanceId);
+    if (!instance || now - instance.lastSeenAt >= PUSH_STALE_TTL_MS) return alerts;
+    for (const [key, entry] of instance.entries) {
+      const signature = alertSignature(entry);
+      if (signature) alerts.set(key, signature);
+    }
+    return alerts;
+  }
+
+  // `urgent` marks a frame that raises, replaces or clears an operator wait or
+  // an error. The server delivers it without the overlay coalescing window.
   ingest(envelope, nowOverride = null) {
     const now = nowOverride !== null ? nowOverride : this._now();
+    const instanceId = boundStr(envelope?.instanceId, 128);
+    const before = this._alerts(instanceId, now);
+    const result = this._applyEnvelope(envelope, now);
+    if (!result.changed) return result;
+    const after = this._alerts(instanceId, now);
+    const urgent = before.size !== after.size
+      || [...after].some(([key, signature]) => before.get(key) !== signature);
+    return urgent ? { ...result, urgent: true } : result;
+  }
 
+  _applyEnvelope(envelope, now) {
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
       throw makeValidationError('INVALID_ENVELOPE', 'invalid hobotnica telemetry envelope');
     }
@@ -866,11 +930,20 @@ class HobotnicaPushStore {
       return { accepted: true, changed: false, committed: false };
     }
 
-    const { instance, reset, revived } = this._getOrCreateInstance(instanceId, bootId, mode, now);
+    const incomingHasLiveWait = !current && (
+      (type === 'snapshot' && Array.isArray(envelope.agents) && envelope.agents.some(a => isLiveWait(a)))
+      || (type === 'delta' && Array.isArray(envelope.upserts) && envelope.upserts.some(a => isLiveWait(a)))
+    );
+    const { instance, reset, revived, declined, evictedWait } = this._getOrCreateInstance(
+      instanceId, bootId, mode, now, { incomingHasLiveWait },
+    );
+    if (declined || !instance) {
+      return { accepted: true, changed: false, committed: false };
+    }
     if (seq !== undefined) instance.lastSeq = seq;
 
     if (type === 'heartbeat') {
-      return { accepted: true, changed: reset || revived };
+      return { accepted: true, changed: reset || revived || Boolean(evictedWait), ...(evictedWait ? { urgent: true } : {}) };
     }
 
     if (type === 'clear') {
@@ -977,7 +1050,7 @@ class HobotnicaPushStore {
       }
       changed = true;
     }
-    this._enforceEntryLimit(instance);
+    trimEntries(instance.entries, instance.details);
 
     return { accepted: true, changed };
   }
@@ -1594,8 +1667,12 @@ class HobotnicaPushStore {
     if (!entry) return null;
     if (provider && safeStr(provider).toLowerCase() !== entry.provider) return null;
 
-    const detail = instance.details.get(entryRef.entryKey);
+    let detail = instance.details.get(entryRef.entryKey);
     if (!isSynthetic && !detail) return null;
+    if (detail && !detail.redacted) {
+      detail = redactDetail(detail);
+      instance.details.set(entryRef.entryKey, detail);
+    }
 
     return createDetailResponse({
       provider: entry.provider,
@@ -1620,6 +1697,7 @@ function getHobotnicaDetail(provider, sessionId, project = '') {
 }
 
 module.exports = {
+  MAX_ENTRIES_PER_INSTANCE,
   PUSH_STALE_TTL_MS,
   PUSH_DROP_TTL_MS,
   HobotnicaPushStore,

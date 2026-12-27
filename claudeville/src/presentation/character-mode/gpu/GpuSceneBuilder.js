@@ -2102,7 +2102,7 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
         record.recolorRow = agentPaletteLut.rowFor(record.paletteIdentity);
         record.recolorIndex = record.recolorRow !== 0;
         if (!record.recolorIndex) {
-            // More than 252 distinct identities visible in this frame.
+            // More than 1,020 distinct identities visible in this frame.
             canvasOverflowRecord(record);
         }
     }

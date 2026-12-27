@@ -55,6 +55,7 @@ import { drawCouncilScrim, RETOLD_SCRUBBER_RESERVED_NAME, COUNCIL_RIBBON_RESERVE
 import { drawQuillPip, resolveSpeechDisplay, scribeSpeaker, THOUGHT_PAINT } from './ThoughtColumn.js';
 import { getReservedRect, getReservedRects, publishReservedBox } from '../shared/ReservedRects.js';
 import { postcardFrame } from './Postcard.js';
+import { recordWorkMs } from './FramePacing.js';
 
 const FRAME_TIMING_RING_CAPACITY = 90;
 const FRAME_TIMER_MAX_MARKS = 48;
@@ -1383,6 +1384,7 @@ function renderOverlayPass(renderer, {
             annotationMode,
         });
     }
+    recordLiveRenderStats(renderer, collectStructuralDiagnostics, sortedSprites.length, agentRenderMode, annotationMode);
     markFrameTiming(frameTimer, 'labels');
 
     renderer._resetScreenTransform(overlayCtx);
@@ -1419,8 +1421,7 @@ function renderOverlayPass(renderer, {
     drawDebugOverlay(renderer, overlayCtx, atmosphere, viewport);
     const timings = finishFrameTiming(renderer, frameTimer);
     if (frameTimer) {
-        const renderStats = renderer._lastRenderStats || (renderer._lastRenderStats = {});
-        renderStats.timings = timings;
+        renderer._lastRenderStats.timings = timings;
     }
     return true;
 }
@@ -2731,6 +2732,40 @@ function buildRenderStats(renderer, {
         terrainCache: renderer.getTerrainCacheDiagnostics?.() || null,
         timings: renderer._lastRenderStats?.timings || null,
     };
+}
+
+// The counters every frame keeps on `_lastRenderStats`, debug overlay or not:
+// the ritual throttle (IsometricRenderer._syncToolRitualPoses and
+// _replayActiveToolRituals) reads `quality.agentRenderMode` in production.
+// Reads only counts that already exist and reuses one object. The structural
+// report (`buildRenderStats`) replaces that object while the overlay is open.
+function recordLiveRenderStats(renderer, structural, visibleAgents, agentRenderMode, annotationMode) {
+    let stats = renderer._lastRenderStats;
+    if (!structural) {
+        const live = renderer._liveRenderStats || (renderer._liveRenderStats = {
+            quality: { agentRenderMode: 'full', annotationMode: 'full' },
+            timings: null,
+        });
+        if (stats !== live) live.timings = stats?.timings || null;
+        live.quality.agentRenderMode = agentRenderMode;
+        live.quality.annotationMode = annotationMode;
+        stats = renderer._lastRenderStats = live;
+    }
+    // The envelope closes after the paint, so its newest total is the last
+    // frame's whole update and render. A frame drawn twice counts it once.
+    const envelope = renderer._frameEnvelope;
+    const pacing = renderer._framePacing;
+    if (envelope?.sampleCount > 0 && renderer._workSampleCount !== envelope.sampleCount) {
+        renderer._workSampleCount = envelope.sampleCount;
+        recordWorkMs(pacing, envelope.appTotalMs, visibleAgents);
+    }
+    stats.visibleAgents = visibleAgents;
+    stats.totalAgents = renderer.agentSprites?.size || 0;
+    stats.congestedAgents = Number(renderer._crowdStats?.congestedAgents) || 0;
+    stats.activeRituals = renderer.ritualConductor?.rituals?.length || 0;
+    stats.frameWorkMs = pacing?.workMs || 0;
+    stats.frameWorkEmaMs = pacing?.workEmaMs || 0;
+    stats.crowdOverrun = pacing?.crowdOverrun === true;
 }
 
 function sceneCommandBackend(renderer, backend) {

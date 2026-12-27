@@ -127,6 +127,9 @@ function createWatchManager({
   let nextSessionScanAt = 0;
   let pendingWatchPathRefresh = false;
   let pendingBroadcastReason = null;
+  // The first client was served retained state: check for writes missed by the
+  // watchers once its queued scan has run.
+  let watchGapCheckPending = false;
   const activeProjectGitState = new Map();
   const lastCanonicalActiveProjects = new Set();
   const recentDirtyMarks = new Map();
@@ -329,6 +332,10 @@ function createWatchManager({
       }
       if (refresh) refreshWatchPaths(null, { sessions: snapshot.live });
       if (reason && getClientCount() > 0) broadcastUpdate({ reason });
+      if (watchGapCheckPending) {
+        watchGapCheckPending = false;
+        if (dynamicWatchersEnabled) closeInitialWatchGap();
+      }
     } catch (err) {
       console.error('[Watch] Failed to coordinate session refresh:', err.message);
       if (refresh) pendingWatchPathRefresh = true;
@@ -535,6 +542,8 @@ function createWatchManager({
     sendInitialData(socket, { forceFresh: wasEmpty });
   }
 
+  // A recovery frame joins the shared patch chain at its current sequence, so it
+  // must be the canonical state exactly; it never refolds or collects.
   function buildRecoveryFrame() {
     // A queued init can report a pending scan before the next broadcast does.
     return buildFullFrame(lastBroadcastState, {
@@ -549,24 +558,28 @@ function createWatchManager({
     try {
       // Serve the canonical delta baseline immediately whenever one exists, so a
       // connecting client never waits on a scan and every delta client shares the
-      // same patch baseline. Three cases must instead collect inline and advance the
-      // sequence:
-      //   - a cold server with no snapshot, because the init frame is the client's
-      //     first full state and must carry real sessions/teams/usage;
-      //   - the first client after none, because the baseline stopped with the last; and
+      // same patch baseline. Two cases replace that baseline and advance the
+      // sequence, without a transcript scan:
+      //   - the first client after none, because the baseline stopped with the last
+      //     while hooks, pushes and idle collections moved on; and
       //   - an explicit `resync`, where the client has lost its patch baseline and
       //     needs one that strictly supersedes the delta it failed on. Re-sending
       //     the current sequence would leave it unable to resume patching.
-      // These passes are bounded (active transcripts only) and no longer the
-      // multi-second scan that originally justified deferring them.
+      // Both publish the last collected rows with current overlays folded in. If
+      // a scan is pending the frame says so, and the scan runs on the ordinary
+      // backed-off schedule and arrives as a delta on this sequence.
+      // Only a server with no baseline collects inline, because its init frame is
+      // the client's first full state and must carry real sessions/teams/usage.
       let state = lastBroadcastState;
       let seq = broadcastSeq;
       const replacesBaseline = !state || forceFresh;
-      if (replacesBaseline) {
-        const clientSnapshot = collectSessionSnapshot({
-          force: true,
-          reason: forceFresh ? 'ws-resync' : 'ws-init',
-        });
+      if (state && forceFresh) {
+        // A resync raised from inside a scan must not publish around it.
+        const retained = sessionScanRunning ? null : collectBroadcastState({ overlayOnly: true });
+        if (!retained?.state) return replySnapshotUnavailable(socket);
+        state = retained.state;
+      } else if (!state) {
+        const clientSnapshot = collectSessionSnapshot({ force: true, reason: 'ws-init' });
         // A superseded or re-entrant scan has no result. A completed empty
         // collection is authoritative, including on the first tab after idle.
         if (!clientSnapshot) return replySnapshotUnavailable(socket);
@@ -576,13 +589,17 @@ function createWatchManager({
           teams: getTeamsCached({ force: true }),
           usage: usageQuota.fetchUsage(),
         };
+      }
+      if (replacesBaseline) {
         seq = ++broadcastSeq;
         lastBroadcastState = state;
         lastBroadcastKeyedState = keyedBroadcastState(state);
         const serializedState = JSON.stringify(state);
         lastUnkeyedSignature = lastBroadcastKeyedState ? null : digestBroadcastState(serializedState);
-        lastBroadcastStamp = cacheStampCounter;
+        lastBroadcastStamp = providerSessionsDirty ? -1 : cacheStampCounter;
         serverPerf.lastBroadcastStateBytes = Buffer.byteLength(serializedState);
+        // Every client gets this state in full, so the snapshot floor restarts.
+        lastDeltaSnapshotAt = Date.now();
       }
       const isScanning = scanning ?? (replacesBaseline ? getSessionScanStatus().scanning : providerDataDirty);
       const snapshotStaleAt = isScanning
@@ -592,7 +609,6 @@ function createWatchManager({
         provisionalInitStaleAt = snapshotStaleAt;
       } else if (replacesBaseline) {
         provisionalInitStaleAt = null;
-        lastDeltaSnapshotAt = Date.now();
         providerDataDirty = false;
       }
       const initialMessage = buildFullFrame(state, {
@@ -605,13 +621,18 @@ function createWatchManager({
         // but not the requesting client's init/boot semantics.
         lastBroadcastScan = { scanning: isScanning, staleAt: snapshotStaleAt };
         if (hasPeers) wsBroadcast({ ...initialMessage, type: 'update' }, null, socket);
+        if (providerSessionsDirty) {
+          // Leave the event loop free to deliver the frame before the scan.
+          nextSessionScanAt = Math.max(nextSessionScanAt, Date.now() + SESSION_SCAN_BACKOFF_MIN_MS);
+          scheduleCoordinatedSessionWork({ broadcastReason: 'ws-refresh' });
+        }
       }
     } catch (err) {
       replySnapshotUnavailable(socket, err);
     }
   }
 
-  // VB-8 — the reply to an init or resync whose fresh collection failed, so the
+  // VB-8 — the reply to an init or resync whose new baseline failed, so the
   // client never waits on a swallowed failure: the retained canonical baseline,
   // marked scanning until the next broadcast, or an explicit `snapshot-error`
   // when no baseline exists yet.
@@ -1325,6 +1346,22 @@ function createWatchManager({
     return changed;
   }
 
+  // Close the gap between reading each transcript and installing its watcher.
+  // Seed probes now so their first tick also catches later writes.
+  function closeInitialWatchGap() {
+    const { startedAt } = sessionCollectionSnapshot;
+    for (const wp of latestWatchDescriptors) {
+      if (!wp.dynamic || wp.type !== 'file') continue;
+      const key = watchKey(wp);
+      const stat = watchProbeStat(wp);
+      if (activeProbeDescriptors.has(key)) watchProbeSignatures.set(key, watchProbeSignature(stat));
+      if (stat && stat.mtimeMs >= startedAt) {
+        markWatchDescriptorDirty(wp, 'initial-scan-write');
+        debouncedBroadcast();
+      }
+    }
+  }
+
   function onFirstWebSocketClient() {
     if (dynamicWatchRetireTimer) {
       clearTimeout(dynamicWatchRetireTimer);
@@ -1332,20 +1369,11 @@ function createWatchManager({
     }
     dynamicWatchersEnabled = true;
     if (sessionCollectionSnapshot) {
-      const { live, startedAt } = sessionCollectionSnapshot;
-      refreshWatchPaths(null, { sessions: live });
-      // Close the gap between reading each transcript and installing its
-      // watcher. Seed probes now so their first tick also catches later writes.
-      for (const wp of latestWatchDescriptors) {
-        if (!wp.dynamic || wp.type !== 'file') continue;
-        const key = watchKey(wp);
-        const stat = watchProbeStat(wp);
-        if (activeProbeDescriptors.has(key)) watchProbeSignatures.set(key, watchProbeSignature(stat));
-        if (stat && stat.mtimeMs >= startedAt) {
-          markWatchDescriptorDirty(wp, 'initial-scan-write');
-          debouncedBroadcast();
-        }
-      }
+      refreshWatchPaths(null, { sessions: sessionCollectionSnapshot.live });
+      // Retained state is older than the watchers by design and its scan is
+      // already queued, so the check follows that scan instead.
+      watchGapCheckPending = providerSessionsDirty;
+      if (!watchGapCheckPending) closeInitialWatchGap();
     } else {
       refreshWatchPaths(latestWatchDescriptors);
     }

@@ -207,6 +207,8 @@ export function chronicleSkyCode(snap) {
 
 const LIFECYCLE_DRAIN_TIMEOUT_MS = 2000;
 const INITIAL_WEBSOCKET_TIMEOUT_MS = 2500;
+// Matches AssetManager's shortest character retry backoff.
+const CHARACTER_REQUEST_RETRY_MS = 5_000;
 const FIRST_RUN_HINT_STORAGE_KEY = 'claudeville.firstRunHint.worldControls.v1';
 // FREE | AUTO | AMBIENT (9.1 / 4.4): the Auto-camera preference (shared with
 // SET and the renderer) and Ambient's standing choice.
@@ -1755,15 +1757,25 @@ export class App {
     _bindCharacterAssetRequests() {
         if (this._characterAssetsBound) return;
         this._characterAssetsBound = true;
+        // Sprite id -> earliest next attempt; Infinity while a request is in
+        // flight. Updates arrive far more often than sheets load.
+        const requestedIds = new Map();
         const request = (agent) => {
             const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, agent?.id);
             const id = identity?.spriteId;
             if (!id?.startsWith('agent.')) return;
+            if (this.assets?.has?.(id, { request: false })) return;
+            if (Date.now() < requestedIds.get(id)) return;
+            requestedIds.set(id, Infinity);
             void this._loadYamlParser().then(() => (
                 this.assets?.requestCharacterAssets?.(id, {
                     signal: this._bootController?.signal,
                 })
-            )).catch((error) => {
+            )).then((loaded) => {
+                if (loaded) requestedIds.delete(id);
+                else requestedIds.set(id, Date.now() + CHARACTER_REQUEST_RETRY_MS);
+            }, (error) => {
+                requestedIds.set(id, Date.now() + CHARACTER_REQUEST_RETRY_MS);
                 if (!this._destroyed) {
                     console.warn('[App] Character assets failed to load:', error.message);
                 }

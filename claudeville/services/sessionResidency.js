@@ -49,7 +49,10 @@ class SessionResidency {
     registrySettled = () => false, threadState = () => null,
   } = {}) {
     this.registrySettled = registrySettled;
+    // (session, batch) → state or null. `batch.sessions` holds every session the
+    // current merge asks about, so the lookup can answer them all in one query.
     this.threadState = threadState;
+    this._threads = new Map(); // sessionId → thread state of the last merge
     this.ttlMs = ttlMs;
     this.maxResidents = maxResidents;
     this._residents = new Map(); // sessionId → { session, lastLiveAt, absent }
@@ -62,13 +65,21 @@ class SessionResidency {
    * @returns {Array<object>} live sessions followed by still-valid residents
    */
   merge(liveSessions, now = Date.now()) {
-    const live = (Array.isArray(liveSessions) ? liveSessions : []).map(session => this._withThreadState(session));
-    const liveIds = new Set();
+    const observed = Array.isArray(liveSessions) ? liveSessions : [];
+    const liveIds = new Set(observed.map(session => session?.sessionId).filter(Boolean));
+    for (const [id, record] of this._residents) {
+      if (liveIds.has(id)) continue;
+      // Commit hook resolutions to the backup. Otherwise the old wait would
+      // return when the shorter PostToolUse or Stop merge window closes.
+      const hook = record.session.provider && latestSessionHook(record.session, now);
+      if (hook) record.session = mergeOverlay(record.session, hook, now);
+    }
+    const threads = this._resolveThreads(observed, liveIds);
+    const live = observed.map(session => this._withThreadState(session, threads));
 
     for (const session of live) {
       const id = session?.sessionId;
       if (!id) continue;
-      liveIds.add(id);
       const previous = this._residents.get(id);
       // Only a session we were actually serving from residency counts as
       // resumed; refreshing a still-live retained session is not a resumption.
@@ -79,7 +90,7 @@ class SessionResidency {
       // Registry presence is checked live on each scan; push-only synthetic
       // villagers own their own 30s stale / 60s drop lifecycle. Overlaid
       // disk-backed sessions retain normal residency while awaiting approval.
-      if (this._retentionMs(session) > 0
+      if (this._retentionMs(session, threads) > 0
         && session.signalSource !== 'registry'
         && !isPushOnly
         && !session.sessionEndedAt && session.freshness?.state !== 'stale') {
@@ -102,12 +113,6 @@ class SessionResidency {
     const retained = [];
     for (const [id, record] of this._residents) {
       if (liveIds.has(id)) continue;
-      // Commit hook resolutions to the backup. Otherwise the old wait would
-      // return when the shorter PostToolUse or Stop merge window closes.
-      const hook = record.session.provider && latestSessionHook(record.session, now);
-      if (hook) {
-        record.session = mergeOverlay(record.session, hook, now);
-      }
       if (record.session.sessionEndedAt) {
         this._residents.delete(id);
         live.push(record.session);
@@ -115,8 +120,8 @@ class SessionResidency {
       }
       const hookExpired = record.session.signalSource === 'hook' && record.session.waitReason
         && record.session.signalObservedAt != null && now - record.session.signalObservedAt >= HOOK_WAIT_RETENTION_MS;
-      record.session = this._withThreadState(record.session);
-      const retention = this._retentionMs(record.session);
+      record.session = this._withThreadState(record.session, threads);
+      const retention = this._retentionMs(record.session, threads);
       if (hookExpired || !retention || this.registrySettled(record.session)
         || now - record.lastLiveAt > retention) {
         this._residents.delete(id);
@@ -130,11 +135,28 @@ class SessionResidency {
     return live.concat(retained.filter(session => this._residents.has(session.sessionId)));
   }
 
+  // Ask once per merge for every finished lead, live or retained. A state
+  // database that could not be read says nothing: keep the state known before,
+  // or the `unavailable` one, which holds the lead like an open thread.
+  _resolveThreads(live, liveIds) {
+    const residents = [...this._residents].filter(([id]) => !liveIds.has(id)).map(([, record]) => record.session);
+    const sessions = live.concat(residents).filter(session => session?.sessionId && isFinishedLead(session));
+    const batch = { sessions };
+    const threads = new Map();
+    for (const session of sessions) {
+      const thread = this.threadState(session, batch);
+      const known = thread?.unavailable ? this._threads.get(session.sessionId) || thread : thread;
+      if (known) threads.set(session.sessionId, known);
+    }
+    this._threads = threads;
+    return threads;
+  }
+
   // Hobotnica and T3 Code know what a transcript cannot: whether the operator
   // settled a finished thread, and whether it is a delegate nobody types into.
-  _withThreadState(session) {
+  _withThreadState(session, threads) {
     if (!session || !isFinishedLead(session)) return session;
-    const thread = this.threadState(session);
+    const thread = threads.get(session.sessionId);
     if (thread?.isSubagent) return { ...session, headless: true };
     if (thread?.settledAt && thread.settledAt >= (session.turnStartedAt || 0)) {
       return { ...session, settledAt: thread.settledAt };
@@ -142,9 +164,9 @@ class SessionResidency {
     return session;
   }
 
-  _retentionMs(session) {
+  _retentionMs(session, threads) {
     if (session.turnState === TurnState.TOOL_PENDING || session.openQuestion) return this.ttlMs;
-    if (isFinishedLead(session)) return this.threadState(session) ? OPEN_THREAD_TTL_MS : this.ttlMs;
+    if (isFinishedLead(session)) return threads.has(session.sessionId) ? OPEN_THREAD_TTL_MS : this.ttlMs;
     if (session.turnState === TurnState.WORKING && isLead(session)
       && (session.turnStartedAt || (session.signalSource === 'hook' && session.signalObservedAt))) return OPEN_TURN_TTL_MS;
     return 0;

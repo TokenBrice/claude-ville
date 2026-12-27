@@ -9,7 +9,8 @@ import { bodyNightPreimage } from './CanvasGrade.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
 
 export const PALETTE_LUT_WIDTH = 64;
-export const PALETTE_LUT_HEIGHT = 256;
+// Rows 0-2 hold the firelight ramp and row 3 is spare: 1,020 identity rows.
+export const PALETTE_LUT_HEIGHT = 1024;
 export function paletteIdentity(model, variant, teamTrim, ramp = []) {
     const trim = palettes.models[model]?.trimAnchors.length
         ? parseTrimColor(teamTrim) || parseTrimColor(ramp[trimIndex(variant, ramp.length)])

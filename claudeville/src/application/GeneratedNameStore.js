@@ -32,16 +32,47 @@ function parseStoredNameRow(raw) {
     return { name: raw, lastUsedMs: 0 };
 }
 
+// Stores in the same document share writes immediately. Other documents
+// notify us through one listener that never retains a manager or its world.
+const storageIndexes = new WeakMap();
+
+function syncStoredName({ storageArea, key, newValue }) {
+    const rows = storageIndexes.get(storageArea);
+    if (!rows) return;
+    if (key === null) {
+        rows.clear();
+    } else if (key.startsWith(GENERATED_NAME_STORAGE_PREFIX)) {
+        const identity = key.slice(GENERATED_NAME_STORAGE_PREFIX.length);
+        if (newValue === null) rows.delete(identity);
+        else rows.set(identity, parseStoredNameRow(newValue));
+    }
+}
+
 export class GeneratedNameStore {
     constructor(world, now) {
         this.world = world;
         this._now = now;
         this.names = new Map();
         this._generatedNamesMigrationDone = false;
+        this._legacyNames = null;
         // EN-2 (r3) — the identity keys of the roster batch being ingested,
         // protected from stored-name prunes until the batch completes.
-        this.rosterBatchIdentities = null;
+        this._rosterBatchIdentities = null;
         this._initStoredGeneratedNames();
+    }
+
+    get rosterBatchIdentities() {
+        return this._rosterBatchIdentities;
+    }
+
+    set rosterBatchIdentities(identities) {
+        // AgentManager closes the batch synchronously. Keep its identities
+        // guarded until the single eviction pass has finished.
+        if (this._rosterBatchIdentities) this._pruneStoredGeneratedNames();
+        this._rosterBatchIdentities = identities;
+        // On a cold roster every new resident goes through assign(). Later
+        // snapshots can also rename existing agents outside this store.
+        this._arrivalNames = identities && this.world.agents.size === 0 ? new Set() : null;
     }
 
     assign(agent) {
@@ -53,10 +84,14 @@ export class GeneratedNameStore {
         if (!agent._customName) {
             const initialIdentityKey = AgentBiography.identityKeyFor(agent);
             agent.name = this.lookup(initialIdentityKey)
-                || agent.generateName(this._usedAgentNames());
+                || agent.generateName(this._arrivalNames ?? this._usedAgentNames());
             const identityKey = AgentBiography.identityKeyFor(agent);
             this.remember(initialIdentityKey, agent.name);
-            this.remember(identityKey, agent.name);
+            if (identityKey !== initialIdentityKey) this.remember(identityKey, agent.name);
+        }
+        if (this._arrivalNames) {
+            const name = String(agent.name || '').trim();
+            if (name) this._arrivalNames.add(name);
         }
     }
 
@@ -71,10 +106,10 @@ export class GeneratedNameStore {
 
     _migrateGeneratedNames() {
         if (this._generatedNamesMigrationDone) return;
-        this._generatedNamesMigrationDone = true;
         try {
             if (typeof localStorage === 'undefined') return;
             const legacy = localStorage.getItem(LEGACY_GENERATED_NAMES_STORAGE_KEY);
+            this._generatedNamesMigrationDone = true;
             if (legacy === null) return;
             const parsed = JSON.parse(legacy);
             const entries = new Map(Array.isArray(parsed) ? parsed.filter(entry => (
@@ -82,6 +117,7 @@ export class GeneratedNameStore {
                 && typeof entry[0] === 'string'
                 && typeof entry[1] === 'string'
             )) : []);
+            this._legacyNames = entries;
             for (const [identityKey, name] of entries) {
                 const key = `${GENERATED_NAME_STORAGE_PREFIX}${identityKey}`;
                 if (localStorage.getItem(key) === null && !this._storeGeneratedName(identityKey, name)) return;
@@ -89,6 +125,7 @@ export class GeneratedNameStore {
             // Keep the legacy record if any write failed, so quota-limited
             // profiles never lose names that have not yet been migrated.
             localStorage.removeItem(LEGACY_GENERATED_NAMES_STORAGE_KEY);
+            this._legacyNames = null;
         } catch {
             // Storage can be unavailable in private or restricted contexts.
         }
@@ -96,41 +133,19 @@ export class GeneratedNameStore {
 
     lookup(identityKey) {
         if (!identityKey) return null;
-        if (this.names.has(identityKey)) {
+        const cached = this.names.get(identityKey);
+        if (cached != null) {
             // EN-2 (VT-fix-3) — a cache hit refreshes the LRU recency; EN-2
             // (r2) — a read also refreshes the stored row's `t`, throttled.
-            const cached = this.names.get(identityKey);
             this._touchGeneratedName(identityKey, cached);
             this._refreshStoredGeneratedName(identityKey, cached);
             return cached;
         }
         this._migrateGeneratedNames();
-        let name = null;
-        let lastUsedMs = 0;
-        try {
-            if (typeof localStorage !== 'undefined') {
-                const stored = parseStoredNameRow(localStorage.getItem(`${GENERATED_NAME_STORAGE_PREFIX}${identityKey}`));
-                if (stored) {
-                    name = stored.name;
-                    lastUsedMs = stored.lastUsedMs;
-                } else {
-                    // Only degraded/partially migrated storage retains v1.
-                    const record = localStorage.getItem(LEGACY_GENERATED_NAMES_STORAGE_KEY);
-                    if (record !== null) {
-                        const legacy = JSON.parse(record);
-                        if (Array.isArray(legacy)) {
-                            for (const entry of legacy) {
-                                if (Array.isArray(entry) && entry[0] === identityKey && typeof entry[1] === 'string') {
-                                    name = entry[1];
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch {
-            // In-memory naming remains available even when reads fail.
-        }
+        const stored = this._storedName(identityKey);
+        // Only a partial migration retains the v1 fallback.
+        const name = stored?.name ?? this._legacyNames?.get(identityKey) ?? null;
+        const lastUsedMs = stored?.lastUsedMs ?? 0;
         // EN-2 (VT-fix-3) — a stored row joins the cache through the same
         // capped path as a write, so loading persisted identities cannot
         // outgrow the cache.
@@ -171,28 +186,63 @@ export class GeneratedNameStore {
         }
     }
 
-    // EN-2 (r2) — startup bounds the stored set from the real keys, not a
-    // cached index: the retired order-index key goes away, and rows a
-    // previous session (or another tab) left past the cap are pruned.
+    // Snapshot only generated rows. Even malformed values occupy a slot,
+    // and Map insertion order breaks ties between equally old rows.
     _initStoredGeneratedNames() {
         try {
             if (typeof localStorage === 'undefined') return;
             localStorage.removeItem(GENERATED_NAME_ORDER_STORAGE_KEY);
-            this._pruneStoredGeneratedNames(new Set());
+            const rows = new Map();
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key?.startsWith(GENERATED_NAME_STORAGE_PREFIX)) {
+                    rows.set(key.slice(GENERATED_NAME_STORAGE_PREFIX.length), parseStoredNameRow(localStorage.getItem(key)));
+                }
+            }
+            storageIndexes.set(localStorage, rows);
+            globalThis.window?.addEventListener?.('storage', syncStoredName);
+            this._pruneStoredGeneratedNames();
         } catch {
             // Storage can be unavailable in private or restricted contexts.
         }
     }
 
-    // Writes the row, then keeps the stored set bounded; false when any write
-    // failed, so the v1 migration keeps the legacy record recoverable.
+    _storedName(identityKey) {
+        try {
+            if (typeof localStorage === 'undefined') return null;
+            const rows = storageIndexes.get(localStorage);
+            if (rows) return rows.get(identityKey);
+            // Restricted storage may allow individual reads but not enumeration.
+            return parseStoredNameRow(localStorage.getItem(GENERATED_NAME_STORAGE_PREFIX + identityKey));
+        } catch {
+            return null;
+        }
+    }
+
+    // Publish only successful writes. If deferred evictions consumed the
+    // remaining quota, release that excess and retry the write once.
     _storeGeneratedName(identityKey, name) {
         try {
             if (typeof localStorage === 'undefined') return false;
-            const key = `${GENERATED_NAME_STORAGE_PREFIX}${identityKey}`;
-            const existed = localStorage.getItem(key) !== null;
-            localStorage.setItem(key, JSON.stringify({ n: name, t: this._now() }));
-            if (!existed) this._pruneStoredGeneratedNames(this._liveGeneratedNameIdentities(identityKey));
+            const key = GENERATED_NAME_STORAGE_PREFIX + identityKey;
+            if (!storageIndexes.has(localStorage)) {
+                // Do not overwrite an unreadable row. Retry indexing once
+                // storage becomes accessible again.
+                localStorage.getItem(key);
+                this._initStoredGeneratedNames();
+            }
+            const rows = storageIndexes.get(localStorage);
+            const lastUsedMs = this._now();
+            const value = JSON.stringify({ n: name, t: lastUsedMs });
+            try {
+                localStorage.setItem(key, value);
+            } catch {
+                if (!rows || rows.size <= GENERATED_NAME_CACHE_LIMIT) return false;
+                this._pruneStoredGeneratedNames(identityKey);
+                localStorage.setItem(key, value);
+            }
+            rows?.set(identityKey, { name, lastUsedMs });
+            if (!this.rosterBatchIdentities) this._pruneStoredGeneratedNames(identityKey);
             return true;
         } catch {
             // Names still persist for the lifetime of this manager in memory.
@@ -200,17 +250,12 @@ export class GeneratedNameStore {
         }
     }
 
-    // EN-2 (r2) — refreshes a row's `t` when it is at least a day stale (or
-    // missing while the name stayed cached), through the capped store path.
+    // Refresh a stale row or restore a missing row from the memory cache.
     _refreshStoredGeneratedName(identityKey, name) {
-        try {
-            if (typeof localStorage === 'undefined' || name == null) return;
-            const stored = parseStoredNameRow(localStorage.getItem(`${GENERATED_NAME_STORAGE_PREFIX}${identityKey}`));
-            if (stored && this._now() - stored.lastUsedMs < GENERATED_NAME_REFRESH_MS) return;
-            this._storeGeneratedName(identityKey, stored ? stored.name : name);
-        } catch {
-            // In-memory naming remains available even when reads fail.
-        }
+        if (name == null) return;
+        const stored = this._storedName(identityKey);
+        if (stored && this._now() - stored.lastUsedMs < GENERATED_NAME_REFRESH_MS) return;
+        this._storeGeneratedName(identityKey, stored ? stored.name : name);
     }
 
     // The identities a live roster can still read: every resident's identity
@@ -250,37 +295,28 @@ export class GeneratedNameStore {
         return keys;
     }
 
-    // Evicts the least recently used rows while the real prefixed keys exceed
-    // the cap. Scanning storage, not a cached index, is what keeps other tabs
-    // and failed writes honest. A live roster identity is never evicted while
-    // a colder row can go instead; only when every row is live does the cap
-    // win, still taking the oldest-used rows first.
-    _pruneStoredGeneratedNames(protectedIdentities) {
+    // Prefer cold rows, then the oldest protected rows if the entire
+    // remaining roster cannot fit. Stable sorting preserves storage order.
+    _pruneStoredGeneratedNames(identityKey) {
         try {
             if (typeof localStorage === 'undefined') return;
-            const rows = [];
-            for (let index = 0; index < localStorage.length; index++) {
-                const key = localStorage.key(index);
-                if (typeof key === 'string' && key.startsWith(GENERATED_NAME_STORAGE_PREFIX)) {
-                    rows.push({ key, index });
-                }
+            const rows = storageIndexes.get(localStorage);
+            if (!rows || rows.size <= GENERATED_NAME_CACHE_LIMIT) return;
+            const live = this._liveGeneratedNameIdentities(identityKey);
+            const byOldest = (a, b) => live.has(a) - live.has(b)
+                || (rows.get(a)?.lastUsedMs ?? 0) - (rows.get(b)?.lastUsedMs ?? 0);
+            const candidates = [...rows.keys()];
+            const excess = rows.size - GENERATED_NAME_CACHE_LIMIT;
+            // A standalone write needs only the minimum, not a full sort.
+            const victims = excess === 1
+                ? [candidates.reduce((oldest, key) => byOldest(key, oldest) < 0 ? key : oldest)]
+                : candidates.sort(byOldest).slice(0, excess);
+            for (const identity of victims) {
+                localStorage.removeItem(GENERATED_NAME_STORAGE_PREFIX + identity);
+                rows.delete(identity);
             }
-            const excess = rows.length - GENERATED_NAME_CACHE_LIMIT;
-            if (excess <= 0) return;
-            const byOldestUse = (a, b) => a.lastUsedMs - b.lastUsedMs || a.index - b.index;
-            const evictable = [];
-            const guarded = [];
-            for (const row of rows) {
-                const stored = parseStoredNameRow(localStorage.getItem(row.key));
-                const entry = { ...row, lastUsedMs: stored ? stored.lastUsedMs : 0 };
-                if (protectedIdentities.has(row.key.slice(GENERATED_NAME_STORAGE_PREFIX.length))) guarded.push(entry);
-                else evictable.push(entry);
-            }
-            evictable.sort(byOldestUse);
-            guarded.sort(byOldestUse);
-            for (const row of [...evictable, ...guarded].slice(0, excess)) localStorage.removeItem(row.key);
         } catch {
-            // Storage can be unavailable in private or restricted contexts.
+            // Failed removals remain indexed for the next prune.
         }
     }
 }

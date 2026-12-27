@@ -131,7 +131,10 @@ const SIGNATURE_COLLECTION_FIELDS = new Set(['sendMessages', 'workingSet', 'coll
 const SIGNATURE_KEYED_FIELDS = new Set(['gitEvents', 'lastResults']);
 const SIGNATURE_KEYED_ROW_LIMIT = 2048;
 const SIGNATURE_KEY_PART_CHARACTERS = 160;
-const VERIFIED_OUTCOME_KEY_LIMIT = 512;
+// Outcomes stay live for 10 s. Remembering a key well past that means it can
+// only be forgotten once a re-scan could no longer emit it again. A count cap
+// would forget live keys during a burst and replay them.
+const VERIFIED_OUTCOME_KEY_TTL_MS = 30_000;
 const EXECUTION_TASK_LIMIT = 12;
 // Mirrors the adapter contract's bounded last-result summary (adapters/toolResults.js).
 const LAST_RESULT_LIMIT = 5;
@@ -402,9 +405,9 @@ export class AgentManager {
         this._teamMembers = new Map();
         this._agentSignatures = new Map();
         this._generatedNameStore = new GeneratedNameStore(world, () => this._now());
-        this._verifiedOutcomeKeys = new Set();
+        // Emitted outcome key -> emission time, oldest first.
+        this._verifiedOutcomeKeys = new Map();
         this._verifiedGitScans = new WeakMap();
-        this._outcomeEvictions = 0;
         this._sessionGitEvents = new Map();
         this._departureSweepTimer = null;
         this._statusTickTimer = null;
@@ -625,7 +628,14 @@ export class AgentManager {
      */
     startDepartureSweep({ intervalMs = DEPARTED_SWEEP_INTERVAL_MS } = {}) {
         if (this._departureSweepTimer || typeof setInterval !== 'function') return;
-        this._departureSweepTimer = setInterval(() => this._sweepDepartedAgents(), intervalMs);
+        this._departureSweepTimer = setInterval(() => {
+            // One batch per sweep: a wave of departures costs batch-aware
+            // listeners a single refresh.
+            eventBus.runBatch(() => {
+                this._pruneVerifiedOutcomeKeys(this._now());
+                this._sweepDepartedAgents();
+            });
+        }, intervalMs);
         this._departureSweepTimer.unref?.();
     }
 
@@ -792,10 +802,9 @@ export class AgentManager {
         const now = this._now();
         const cached = this._verifiedGitScans.get(gitEvents);
         if (cached && cached.agentId === agentId && cached.project === project
-            && cached.length === gitEvents.length && cached.evictions === this._outcomeEvictions
+            && cached.length === gitEvents.length
             && now >= cached.checkedAt && now < cached.recheckAt) return;
 
-        const evictions = this._outcomeEvictions;
         let recheckAt = Infinity;
         for (const event of gitEvents) {
             // A repository scan can be attached to every session in a checkout.
@@ -814,7 +823,7 @@ export class AgentManager {
             this._emitVerifiedOutcome(outcome, event?.id || event?.commandHash || event?.sha || 'git');
         }
         this._verifiedGitScans.set(gitEvents, {
-            agentId, project, length: gitEvents.length, checkedAt: now, recheckAt, evictions,
+            agentId, project, length: gitEvents.length, checkedAt: now, recheckAt,
         });
     }
 
@@ -830,15 +839,21 @@ export class AgentManager {
     }
 
     _emitVerifiedOutcome(outcome, sourceId) {
-        if (!outcome || !verifiedOutcomeIsLive(outcome, this._now())) return;
+        const now = this._now();
+        if (!outcome || !verifiedOutcomeIsLive(outcome, now)) return;
         const key = verifiedOutcomeKey(outcome, sourceId);
         if (!key || this._verifiedOutcomeKeys.has(key)) return;
-        this._verifiedOutcomeKeys.add(key);
-        while (this._verifiedOutcomeKeys.size > VERIFIED_OUTCOME_KEY_LIMIT) {
-            this._verifiedOutcomeKeys.delete(this._verifiedOutcomeKeys.values().next().value);
-            this._outcomeEvictions++;
-        }
+        this._pruneVerifiedOutcomeKeys(now);
+        this._verifiedOutcomeKeys.set(key, now);
         eventBus.emit(VERIFIED_OUTCOME_EVENT, outcome);
+    }
+
+    _pruneVerifiedOutcomeKeys(now) {
+        for (const [key, emittedAt] of this._verifiedOutcomeKeys) {
+            // The absolute age also drops keys stranded by a clock set back.
+            if (Math.abs(now - emittedAt) < VERIFIED_OUTCOME_KEY_TTL_MS) break;
+            this._verifiedOutcomeKeys.delete(key);
+        }
     }
 
     get _generatedNames() {

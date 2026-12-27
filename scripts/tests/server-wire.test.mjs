@@ -9,7 +9,10 @@ import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { WebSocketClient } from '../../claudeville/src/infrastructure/WebSocketClient.js';
 
 const require = createRequire(import.meta.url);
-const { createJsonPatch, DELTA_MAX_PATCH_BYTES, DELTA_MAX_PATCH_OPS, keyedBroadcastState, serializeDelta } = require('../../claudeville/server/broadcastState.js');
+const {
+  createJsonPatch, DELTA_MAX_PATCH_BYTES, DELTA_MAX_PATCH_CEILING_BYTES, DELTA_MAX_PATCH_OPS, keyedBroadcastState, serializeDelta,
+} = require('../../claudeville/server/broadcastState.js');
+const { WS_BACKPRESSURE_BYTES, WS_DRAIN_STALL_MS, WS_MAX_BUFFERED_BYTES } = require('../../claudeville/server/wsTransport.js');
 
 function applyPatch(document, patch) {
   let result = structuredClone(document);
@@ -159,6 +162,38 @@ test('v2 accepts 600 granular edits and enforces inclusive operation and UTF-8 b
   assert.equal(serializeDelta([op], full, 1, 0), null);
 });
 
+test('the delta byte budget grows to half of a large full state, up to 1 MiB', () => {
+  assert.equal(DELTA_MAX_PATCH_CEILING_BYTES, 1024 * 1024);
+  const patchOf = (bytes) => {
+    const op = { op: 'replace', path: '/value', value: '' };
+    op.value = 'x'.repeat(bytes - Buffer.byteLength(JSON.stringify([op])));
+    return [op];
+  };
+  for (const [fullBytes, limit] of [
+    [100_000, DELTA_MAX_PATCH_BYTES],
+    [400_001, 200_000],
+    [8 * 1024 * 1024, DELTA_MAX_PATCH_CEILING_BYTES],
+  ]) {
+    assert.ok(serializeDelta(patchOf(limit), fullBytes, 1, 0), `${limit} of ${fullBytes} bytes is a delta`);
+    assert.equal(serializeDelta(patchOf(limit + 1), fullBytes, 1, 0), null, `${limit + 1} of ${fullBytes} bytes is a full frame`);
+  }
+});
+
+test('a 500-agent update that changes 20 % of the roster stays a delta', (t) => {
+  const sessions = Array.from({ length: 500 }, (_, i) => ({
+    sessionId: `agent-${i}`, lastActivity: i, lastMessage: 'm'.repeat(1_500), history: 'h'.repeat(3_000),
+  }));
+  const next = { sessions: sessions.map((row, i) => i % 5 ? row : { ...row, lastActivity: i + 1, lastMessage: 'n'.repeat(1_500) }) };
+  const before = keyedBroadcastState({ sessions });
+  const after = keyedBroadcastState(next);
+  const full = JSON.stringify(next);
+  const delta = serializeDelta(createJsonPatch(before, after), full, 1, 0);
+  assert.ok(delta, 'the update must not fall back to a full frame');
+  assert.ok(Buffer.byteLength(delta) > DELTA_MAX_PATCH_BYTES);
+  assert.deepEqual(applyPatch(before, JSON.parse(delta).patch), structuredClone(after));
+  t.diagnostic(`${Buffer.byteLength(delta)} delta bytes for ${Buffer.byteLength(full)} full bytes`);
+});
+
 test('v2 keyed updates reconstruct the full roster and survive fresh resync baselines', async (t) => {
   const home = makeTempDir('claudeville-server-wire-');
   const originalHome = process.env.HOME;
@@ -240,7 +275,8 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.ok(message.patch.some(op => op.op === 'add' && op.path === '/sessionsById/claude-new~1id~0'));
     });
 
-    await t.test('fresh init collection replaces both baselines before the next delta', () => {
+    await t.test('a resync publishes the retained rows under a fresh sequence and the next scan patches it', () => {
+      const retained = coreState(legacy.messages.at(-1));
       rows = rows.map((row, index) => ({ ...row, lastMessage: `resync ${index}` }));
       now += 300;
       wire.markProviderDataDirty({ provider: 'claude', kind: 'transcript', reason: 'resync-append' }, null, { coalesce: false });
@@ -248,23 +284,29 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       const fresh = modern.messages.at(-1);
       assert.equal(fresh.type, 'init');
       assert.ok(fresh.seq > previous.seq);
-      assert.equal(fresh.sessions[0].lastMessage, 'resync 0');
-      assert.equal(fresh.scanning, false);
-      assert.equal(fresh.staleAt, null);
+      assert.deepEqual(coreState(fresh), retained, 'a resync never waits on a transcript scan');
+      assert.equal(fresh.scanning, true);
+      assert.equal(fresh.staleAt, now);
       for (const recipient of [peer, legacy]) {
         const replacement = recipient.messages.at(-1);
         assert.equal(replacement.type, 'update');
         assert.equal(replacement.seq, fresh.seq);
         assert.deepEqual(coreState(replacement), coreState(fresh));
       }
-      const framesAfterResync = modern.messages.length;
-      wire.broadcastUpdate({ force: true, reason: 'unchanged-after-resync' });
-      assert.equal(modern.messages.length, framesAfterResync, 'The fresh baseline must not trigger an unchanged update');
       previous = fresh;
       keyed = wire.keyedBroadcastState(coreState(fresh));
+      const refreshed = update(rows);
+      assert.equal(refreshed.type, 'update-delta');
+      assert.equal(refreshed.baseSeq, fresh.seq);
+      assert.equal(refreshed.scanning, false);
+      assert.equal(refreshed.staleAt, null);
+      assert.equal(legacy.messages.at(-1).sessions[0].lastMessage, 'resync 0');
+      const framesAfterResync = modern.messages.length;
+      wire.broadcastUpdate({ force: true, reason: 'unchanged-after-resync' });
+      assert.equal(modern.messages.length, framesAfterResync, 'The refreshed baseline must not trigger an unchanged update');
       const next = update(rows.map((row, index) => ({ ...row, lastMessage: `after resync ${index}` })));
       assert.equal(next.type, 'update-delta');
-      assert.equal(next.baseSeq, fresh.seq);
+      assert.equal(next.baseSeq, refreshed.seq);
     });
 
     await t.test('a fresh resync restarts an already-due full snapshot floor', () => {
@@ -283,34 +325,42 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(next.baseSeq, fresh.seq);
     });
 
-    await t.test('a completed empty resync replaces the baseline for every peer', () => {
+    await t.test('a resync keeps the known roster until a completed scan retires it for every peer', () => {
       const preservedRows = rows;
       rows = [];
       now += 300 + wire.RESYNC_FRESH_WINDOW_MS;
       wire.markProviderDataDirty({ provider: 'claude', kind: 'transcript', reason: 'empty-resync' }, null, { coalesce: false });
       wire.handleTextMessage(modern, JSON.stringify({ type: 'resync' }));
-      const empty = modern.messages.at(-1);
-      assert.equal(empty.type, 'init');
-      assert.ok(empty.seq > previous.seq);
+      const kept = modern.messages.at(-1);
+      assert.equal(kept.type, 'init');
+      assert.ok(kept.seq > previous.seq);
+      assert.equal(kept.sessions.length, preservedRows.length);
+      assert.equal(kept.scanning, true);
+      for (const socket of [peer, legacy]) assert.deepEqual(socket.messages.at(-1), { ...kept, type: 'update' });
+      previous = kept;
+      keyed = wire.keyedBroadcastState(coreState(kept));
+      const emptied = update([]);
+      const empty = legacy.messages.at(-1);
+      assert.equal(emptied.baseSeq ?? kept.seq, kept.seq);
       assert.deepEqual(empty.sessions, []);
       assert.equal(empty.scanning, false);
-      for (const socket of [peer, legacy]) assert.deepEqual(socket.messages.at(-1), { ...empty, type: 'update' });
       rows = preservedRows.map(row => ({ ...row, lastMessage: 'recovered resync' }));
       now += 300 + wire.RESYNC_FRESH_WINDOW_MS;
       wire.markProviderDataDirty({ provider: 'claude', kind: 'transcript', reason: 'returned' });
       wire.handleTextMessage(modern, JSON.stringify({ type: 'resync' }));
       const recovered = modern.messages.at(-1);
-      assert.equal(recovered.scanning, false);
+      assert.equal(recovered.scanning, true);
       assert.ok(recovered.seq > empty.seq);
-      assert.equal(recovered.sessions[0].lastMessage, 'recovered resync');
+      assert.deepEqual(recovered.sessions, []);
       previous = recovered;
       keyed = wire.keyedBroadcastState(coreState(recovered));
       const next = update(rows.map(row => ({ ...row, lastMessage: 'after recovered resync' })));
-      assert.equal(next.type, 'update-delta');
-      assert.equal(next.baseSeq, recovered.seq);
+      assert.equal(next.baseSeq ?? recovered.seq, recovered.seq);
+      assert.equal(next.scanning, false);
+      assert.equal(legacy.messages.at(-1).sessions[0].lastMessage, 'after recovered resync');
     });
 
-    await t.test('SV-3: rapid resyncs share one fresh collect and still converge on a genuine gap', () => {
+    await t.test('SV-3: rapid resyncs collect nothing, share one sequence and still converge on a genuine gap', () => {
       const adapter = registry.adapters.find(candidate => candidate.provider === 'claude');
       const collect = adapter.getActiveSessions;
       let collects = 0;
@@ -326,14 +376,13 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
         wire.handleTextMessage(modern, JSON.stringify({ type: 'resync' }));
         const fresh = modern.messages.at(-1);
         assert.equal(fresh.type, 'init');
-        assert.equal(fresh.scanning, false);
-        assert.equal(fresh.sessions[0].lastMessage, 'burst 0');
-        assert.equal(collects, 1);
+        assert.equal(fresh.scanning, true);
+        assert.notEqual(fresh.sessions[0].lastMessage, 'burst 0');
+        assert.equal(collects, 0, 'a resync never collects inline');
         const peerFramesAfterFresh = peer.messages.length;
         const baselineSeq = fresh.seq;
         // A second resync inside the window, with fresh dirty state behind it,
-        // is answered by the canonical snapshot: no collect, no new sequence,
-        // no peer frames.
+        // is answered by the canonical snapshot: no new sequence, no peer frames.
         rows = rows.map((row, index) => ({ ...row, lastMessage: `burst again ${index}` }));
         now += 300;
         wire.markProviderDataDirty({ provider: 'claude', kind: 'transcript', reason: 'burst-append-2' }, null, { coalesce: false });
@@ -341,19 +390,22 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
         const throttled = modern.messages.at(-1);
         assert.equal(throttled.type, 'init');
         assert.equal(throttled.seq, baselineSeq, 'the shared snapshot keeps the canonical sequence');
-        assert.equal(collects, 1, 'two rapid resyncs produce one collect');
+        assert.equal(throttled.scanning, true);
+        assert.equal(collects, 0, 'two rapid resyncs produce no collect');
         assert.equal(peer.messages.length, peerFramesAfterFresh, 'peers are not re-framed for the burst');
         previous = throttled;
         keyed = wire.keyedBroadcastState(coreState(throttled));
         // The dirty state behind the throttled serve still reaches everyone,
-        // and a resync past the window collects fresh again (watchdog path).
+        // and a resync past the window republishes (watchdog path).
         const next = update(rows.map(row => ({ ...row, lastMessage: 'after burst' })));
         assert.ok(next.seq > throttled.seq);
+        assert.equal(collects, 1);
         now += wire.RESYNC_FRESH_WINDOW_MS;
         wire.handleTextMessage(modern, JSON.stringify({ type: 'resync' }));
         const recovered = modern.messages.at(-1);
-        assert.equal(collects, 2, 'a resync past the fresh window collects again');
-        assert.ok(recovered.seq > next.seq);
+        assert.equal(collects, 1, 'a clean resync has nothing to collect');
+        assert.ok(recovered.seq > next.seq, 'a resync past the window supersedes the failed delta');
+        assert.equal(recovered.sessions[0].lastMessage, 'after burst');
         assert.equal(recovered.scanning, false);
         previous = recovered;
         keyed = wire.keyedBroadcastState(coreState(recovered));
@@ -366,7 +418,7 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       const adapter = registry.adapters.find(candidate => candidate.provider === 'claude');
       const collect = adapter.getActiveSessions;
       // Age past the resync fresh window so the re-entrant resync below takes
-      // the fresh-collect path this subtest exercises.
+      // the publishing path this subtest exercises.
       now += wire.RESYNC_FRESH_WINDOW_MS;
       const baseline = coreState(legacy.messages.at(-1));
       const peerFrames = peer.messages.length;
@@ -565,7 +617,7 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       for (const message of deltas) assert.equal(Object.hasOwn(message, 'server'), false);
     });
 
-    await t.test('VB-8: a resync whose fresh collection fails is answered with the retained baseline', () => {
+    await t.test('VB-8: a resync whose new baseline fails is answered with the retained baseline', () => {
       const adapter = registry.adapters.find(candidate => candidate.provider === 'claude');
       const getTeams = adapter.getTeams;
       const retained = legacy.messages.at(-1);
@@ -680,17 +732,72 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       wire.wsClients.delete(slow);
     });
 
-    await t.test('a draining socket closes above the writable byte cap', () => {
+    await t.test('an undrained snapshot over 1 MiB survives later broadcasts and recovers on drain', () => {
+      previous = modern.messages.at(-1);
+      const slow = new Socket();
+      wire.wsClients.add(slow);
+      wire.handleTextMessage(slow, JSON.stringify({ type: 'hello', deltas: true, deltaVersion: 2 }));
+      slow.blockWrites = true;
+      wire.sendInitialData(slow, { scanning: false });
+      const skipped = wire.serverPerf.skippedWrites;
+      for (const bytes of [1024 * 1024 + 1, 2.3 * 1024 * 1024, WS_BACKPRESSURE_BYTES + 1, WS_MAX_BUFFERED_BYTES]) {
+        slow.writableLength = bytes;
+        update(rows.map(row => ({ ...row, lastMessage: `buffered ${bytes}` })));
+        assert.equal(wire.wsClients.has(slow), true, `${bytes} buffered bytes keep the socket`);
+        assert.equal(slow.writable, true);
+      }
+      assert.equal(wire.serverPerf.skippedWrites, skipped + 4);
+      assert.equal(slow.messages.length, 1, 'broadcasts coalesce instead of queueing');
+      slow.writableLength = 0;
+      slow.blockWrites = false;
+      slow.emit('drain');
+      assert.equal(slow.messages.length, 2);
+      assert.deepEqual(slow.messages.at(-1), legacy.messages.at(-1));
+      const resumed = update(rows.map(row => ({ ...row, lastMessage: 'after the large frame' })));
+      assert.deepEqual(slow.messages.at(-1), resumed);
+      assert.equal(resumed.type, 'update-delta');
+      wire.wsClients.delete(slow);
+    });
+
+    await t.test('a socket that never drains is dropped by the heartbeat after the stall timeout', () => {
+      const stalled = new Socket();
+      const recovering = new Socket();
+      for (const socket of [stalled, recovering]) {
+        wire.wsClients.add(socket);
+        socket.blockWrites = true;
+        wire.sendInitialData(socket, { scanning: false });
+      }
+      wire.heartbeatTick(now);
+      wire.heartbeatTick(now + WS_DRAIN_STALL_MS - 1);
+      assert.equal(wire.wsClients.has(stalled), true);
+      // A drain that ends in another blocked write is progress, not a stall.
+      now += WS_DRAIN_STALL_MS - 1;
+      update(rows.map(row => ({ ...row, lastMessage: 'during the stall' })));
+      recovering.emit('drain');
+      now += 1;
+      wire.heartbeatTick(now);
+      assert.equal(wire.wsClients.has(stalled), false);
+      assert.equal(stalled.destroyed, true, 'its buffered frame is released');
+      assert.equal(wire.wsClients.has(recovering), true);
+      // A process pause says nothing about the peer.
+      wire.heartbeatTick(now + 10 * WS_DRAIN_STALL_MS);
+      assert.equal(wire.wsClients.has(recovering), true);
+      wire.heartbeatTick(now + 11 * WS_DRAIN_STALL_MS);
+      assert.equal(wire.wsClients.has(recovering), false);
+      for (const socket of [modern, peer, legacy]) delete socket._cvLastSeen;
+    });
+
+    await t.test('a draining socket closes only above the hard byte ceiling', () => {
       const slow = new Socket();
       wire.wsClients.add(slow);
       slow.blockWrites = true;
       wire.handleTextMessage(slow, '{"type":"ping"}');
-      slow.writableLength = wire.WS_BACKPRESSURE_BYTES;
+      slow.writableLength = WS_MAX_BUFFERED_BYTES;
       wire.handleTextMessage(slow, '{"type":"ping"}');
       assert.equal(slow.writable, true);
       slow.writableLength++;
       wire.handleTextMessage(slow, '{"type":"ping"}');
-      assert.equal(slow.writable, false);
+      assert.equal(slow.destroyed, true);
       assert.equal(wire.wsClients.has(slow), false);
       slow.emit('drain');
       assert.equal(slow.messages.length, 1, 'closing discards the pending controls');

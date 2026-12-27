@@ -4620,6 +4620,7 @@ export class GpuWorldRenderer {
         this._activePassQuery = null;
         this._onVisibilityChange = () => {
             this._pendingPresentIntervalMs = null;
+            this._lastRenderAtMs = null;
             this.qualityLadder.clearPacing();
         };
         const debugParams = new URLSearchParams(globalThis.location?.search || '');
@@ -5143,8 +5144,7 @@ export class GpuWorldRenderer {
         this.vertexBufferBytes = 0;
         this.pendingGpuQueries.length = 0;
         this.timerExtension = null;
-        this.gpuMs = null;
-        this.qualityTimingSource = 'cpu-fallback';
+        this._invalidateGpuTimer();
     }
 
     _ensureTargets(needsEmission = this._targetNeedsEmission, needsBloom = this._targetNeedsBloom) {
@@ -5261,8 +5261,8 @@ export class GpuWorldRenderer {
             // display period stays latched) instead of re-climbing from
             // MINIMAL; the timer ring holds pre-suspend spans, so it restarts.
             this.qualityLadder.resume();
-            this._gpuTimerRing = null;
-            this.gpuMsP25 = null;
+            this._invalidateGpuTimer();
+            this._lastRenderAtMs = null;
             this._pendingPresentIntervalMs = null;
             this.contextHealthy = true;
             return true;
@@ -5545,6 +5545,14 @@ export class GpuWorldRenderer {
         }
     }
 
+    _invalidateGpuTimer() {
+        this.gpuMs = null;
+        this._gpuTimerRing = null;
+        this.gpuMsP25 = null;
+        this.qualityTimingSource = 'cpu-fallback';
+        this.qualityLadder?.invalidateTimer();
+    }
+
     _pollGpuQueries() {
         if (!this.timerExtension || !this.pendingGpuQueries.length) return;
         const gl = this.gl;
@@ -5553,7 +5561,7 @@ export class GpuWorldRenderer {
             this.gpuDisjointDiscards += this.pendingGpuQueries.length;
             for (const sample of this.pendingGpuQueries) gl.deleteQuery?.(sample.query);
             this.pendingGpuQueries.length = 0;
-            this.gpuMs = null;
+            this._invalidateGpuTimer();
             return;
         }
         for (let index = 0; index < this.pendingGpuQueries.length;) {

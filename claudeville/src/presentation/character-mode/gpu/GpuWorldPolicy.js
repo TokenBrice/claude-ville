@@ -1868,7 +1868,7 @@ export function assignGpuRecordV9Fields(target, record, alpha, blend) {
     target.landmarkId = uint16Field(record.landmarkId);
     target.paletteRamp = Boolean(record.paletteRamp);
     const indexed = (target.flags & GPU_RECORD_FLAGS.recolorIndex) !== 0;
-    target.recolorRow = indexed ? Math.min(255, uint16Field(record.recolorRow)) : 0;
+    target.recolorRow = indexed ? uint16Field(record.recolorRow) : 0;
     target.meta = indexed ? Math.min(11, uint16Field(record.variant ?? record.meta)) : uint16Field(record.alpenglowRow ?? record.meta);
     return target;
 }

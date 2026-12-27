@@ -244,9 +244,12 @@ class Reservations extends Map {
     columns = new Map();
     buildings = new Map();
     overflowCounts = new Map();
+    // An added reservation can only shrink the free pool. A released tile
+    // starts a new generation for every door, since spill ground is shared.
+    exhaustedOverflow = new Map();
 
     set(key, value) {
-        if (this.has(key)) this.delete(key);
+        if (this.has(key)) this.delete(key, value);
         addMember(this.columns, poseColumn(value), value);
         addMember(this.buildings, value.buildingType, value);
         if (value.queueOverflow) {
@@ -256,9 +259,12 @@ class Reservations extends Map {
         return super.set(key, value);
     }
 
-    delete(key) {
+    delete(key, replacement = null) {
         const value = this.get(key);
         if (!value) return false;
+        if (value.tileX !== replacement?.tileX || value.tileY !== replacement?.tileY) {
+            this.exhaustedOverflow.clear();
+        }
         removeMember(this.columns, poseColumn(value), value);
         removeMember(this.buildings, value.buildingType, value);
         if (value.queueOverflow) {
@@ -271,6 +277,7 @@ class Reservations extends Map {
     }
 
     clear() {
+        this.exhaustedOverflow.clear();
         this.columns.clear();
         this.buildings.clear();
         this.overflowCounts.clear();
@@ -710,7 +717,7 @@ export class VisitTileAllocator {
         }
 
         const previousReservationId = this.agentReservationIds.get(agentId);
-        if (previousReservationId) this.reservations.delete(previousReservationId);
+        if (previousReservationId) this.reservations.delete(previousReservationId, best);
 
         const reservationId = this._nextReservationId(agentId);
         const expiresAt = now + this._reservationTtl(intent);
@@ -1361,7 +1368,7 @@ export class VisitTileAllocator {
             const clustered = relatedDistance <= RELATED_CLUSTER_RADIUS;
 
             const previousReservationId = this.agentReservationIds.get(it.agentId);
-            if (previousReservationId) this.reservations.delete(previousReservationId);
+            if (previousReservationId) this.reservations.delete(previousReservationId, slot);
 
             const reservationId = this._nextReservationId(it.agentId);
             const expiresAt = now + this._reservationTtl(it.intent);
@@ -1538,7 +1545,7 @@ export class VisitTileAllocator {
         if (!place) {
             // A long line can exhaust even the court. Continue outside
             // the door instead of falling through to the scored work slot.
-            place = this._freeOverflowTiles(file.at(-1), agentId, building?.visitTiles).next().value;
+            place = this._availableOverflowTiles(buildingType, file.at(-1), agentId, building?.visitTiles, buildingCapacity).next().value;
             if (!place) return null;
             slotId = `${buildingType}:spill:${tileKey(place.tileX, place.tileY)}`;
         }
@@ -1752,6 +1759,37 @@ export class VisitTileAllocator {
         return found;
     }
 
+    // A context refresh can reuse the same building objects and edit their
+    // tiles in place. Only compare layouts once a pool actually runs out.
+    _overflowLayout(extra, capacity) {
+        let key = `${capacity}|${this.pathfinder?._topologyVersion}|`;
+        for (const building of this.buildings.values()) {
+            key += `${building.type}:${this._buildingCapacity(building, building.type, building.visitTiles?.length || 1)}:`;
+            for (const tile of building.visitTiles || EMPTY) key += `${tile.tileX},${tile.tileY};`;
+        }
+        key += '|';
+        for (const tile of extra) key += `${tile.tileX},${tile.tileY};`;
+        return key;
+    }
+
+    *_availableOverflowTiles(pool, origin, agentId, extra = EMPTY, capacity = 0) {
+        const exhausted = this.reservations.exhaustedOverflow;
+        const memo = exhausted.get(pool);
+        // The search ignores the requester's own reservation. It can still
+        // reclaim its place when a new visitor would find nothing.
+        if (memo && !this._reservationForAgent(agentId)
+            && memo.pathfinder === this.pathfinder && memo.bridges === this.bridgeTiles
+            && memo.bridgeCount === this.bridgeTiles?.size && memo.layout === this._overflowLayout(extra, capacity)) return;
+
+        yield* this._freeOverflowTiles(origin, agentId, extra);
+        // Only natural exhaustion reaches here. Command appends each yielded
+        // tile to its plan, so snapshot the remaining pool after that append.
+        exhausted.set(pool, {
+            pathfinder: this.pathfinder, bridges: this.bridgeTiles, bridgeCount: this.bridgeTiles?.size,
+            layout: this._overflowLayout(extra, capacity),
+        });
+    }
+
     // Both long queues grow in stable rings. The caller can also reserve
     // places assigned to ranks that have not requested their tiles yet.
     *_freeOverflowTiles(origin, agentId, extra = []) {
@@ -1793,7 +1831,7 @@ export class VisitTileAllocator {
             // A different queue may have taken a planned tile since ranking.
             const occupied = cached && this.reservations.heldByOther(cached, agentId);
             if (!cached || occupied) {
-                const free = this._freeOverflowTiles(COMMAND_QUEUE.overflow[0], agentId, overflow);
+                const free = this._availableOverflowTiles(COMMAND_QUEUE_BUILDING_TYPE, COMMAND_QUEUE.overflow[0], agentId, overflow);
                 if (occupied) {
                     const replacement = free.next().value;
                     if (!replacement) return null;
@@ -1853,7 +1891,7 @@ export class VisitTileAllocator {
 
     _storePlace(agentId, place, now) {
         const previousReservationId = this.agentReservationIds.get(agentId);
-        if (previousReservationId) this.reservations.delete(previousReservationId);
+        if (previousReservationId) this.reservations.delete(previousReservationId, place);
         const reservation = {
             ...place,
             id: this._nextReservationId(agentId),

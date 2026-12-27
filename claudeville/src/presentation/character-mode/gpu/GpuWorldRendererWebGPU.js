@@ -146,6 +146,8 @@ function destroySourceTexture(_renderer, texture) {
 }
 
 const DRAIN_TIMEOUT_MS = 2000;
+const MAX_IN_FLIGHT_SUBMITS = 2;
+const FRAME_SCOPE_WINDOW = 5;
 const ZERO4 = Object.freeze([0, 0, 0, 0]);
 // Precomputed dword offsets into BatchUniforms (derived from BATCH_UNIFORM_LAYOUT
 // so direct slot writes stay locked to the WGSL struct).
@@ -445,7 +447,9 @@ export class GpuWorldRendererWebGPU {
         this._onVisibilityChange = () => {
             this._frontierVisibilityReset = true;
             this.lastFrameReused = false;
+            this._lastRenderAtMs = null;
             this._pendingPresentIntervalMs = null;
+            this._skippedPresentMs = 0;
             this.qualityLadder.clearPacing();
         };
         this.fatPixelsOverride = null;
@@ -494,7 +498,10 @@ export class GpuWorldRendererWebGPU {
         this._rebuildPromise = null;
         // An unrecoverable failure (`_fail`): `{ stage, message, summary, atMs }`.
         this.failure = null;
-        // GPU errors outside the frame's scopes (diagnostics only).
+        this.inFlightSubmits = 0;
+        this._skippedPresentMs = 0;
+        this._scopeFramesRemaining = 0;
+        // GPU errors outside a scope cannot be attributed to the world.
         this.uncapturedErrors = 0;
         this.lastUncapturedError = null;
         this._lastCanvasTexture = null;
@@ -593,6 +600,13 @@ export class GpuWorldRendererWebGPU {
     // canvas, watch for loss, build every resident resource.
     _adoptDevice(device, adapter, pipelines) {
         this.device = device;
+        this.inFlightSubmits = 0;
+        this._skippedPresentMs = 0;
+        this._lastRenderAtMs = null;
+        this._scopeFramesRemaining = FRAME_SCOPE_WINDOW;
+        this._submitDone = () => {
+            if (device === this.device && this.inFlightSubmits > 0) this.inFlightSubmits--;
+        };
         this.adapter = adapter || null;
         this.adapterInfo = adapter ? adapterInfo(adapter) : this.adapterInfo;
         this.pipelines = pipelines;
@@ -600,16 +614,17 @@ export class GpuWorldRendererWebGPU {
         this._display = null;
         this._configureCanvas();
         device.lost.then((info) => this._onDeviceLost(device, info));
-        // An error outside our frame scopes (`_openFrameScope`) is not our
-        // frame's: Chrome's own work on this device (its copy of the canvas
-        // for a page readback, an extension) reports here. It is diagnosed
-        // (`uncapturedErrors`, Shift-D), never a world failure.
+        // Browser readbacks can also report here. Recheck the next frames
+        // under scopes so only an error from our own work triggers fallback.
         device.onuncapturederror = (event) => {
-            if (device !== this.device) return;
+            if (device !== this.device || this.disposed) return;
+            this._scopeFramesRemaining = FRAME_SCOPE_WINDOW;
+            this.lastFrameReused = false;
+            this._frameReuse?.invalidate();
             const message = String(event?.error?.message || 'unknown').replace(/\s+/g, ' ').trim();
             this.uncapturedErrors++;
             this.lastUncapturedError = message.length > 200 ? `${message.slice(0, 199)}…` : message;
-            if (this.uncapturedErrors <= 3) console.warn('[GpuWorldRendererWebGPU] GPU error outside the frame (the world keeps drawing):', event?.error);
+            if (this.uncapturedErrors <= 3) console.warn('[GpuWorldRendererWebGPU] Uncaptured GPU error:', event?.error);
         };
         this._initResources();
         this.contextHealthy = true;
@@ -636,10 +651,26 @@ export class GpuWorldRendererWebGPU {
         console.warn(`[GpuWorldRendererWebGPU] ${stage} failure; WebGL2 takes over:`, error);
     }
 
-    // The frame's own GPU work (uploads, encode, submit) runs inside a
-    // validation and an out-of-memory error scope: an error there means the
-    // frame drew wrong or nothing while render() returned true, so the world
-    // fails (`_fail`, WebGL2 takes over) once the scope reports.
+    // Fence the world submission after its uploads and any texture copies.
+    // Synchronous harnesses without completion notifications need no fence.
+    _submitFrame(device, commands) {
+        if (typeof device.queue.onSubmittedWorkDone !== 'function') {
+            device.queue.submit([commands]);
+            return;
+        }
+        const done = this._submitDone;
+        this.inFlightSubmits++;
+        try {
+            device.queue.submit([commands]);
+            device.queue.onSubmittedWorkDone().then(done, done);
+        } catch (error) {
+            done();
+            throw error;
+        }
+    }
+
+    // A scoped error means the submitted frame may be invalid even though
+    // render() returned true. Keep the scope IPCs off the steady-state path.
     _openFrameScope(device) {
         device.pushErrorScope('out-of-memory');
         device.pushErrorScope('validation');
@@ -658,6 +689,8 @@ export class GpuWorldRendererWebGPU {
     // (rgba16float + extended) or a P3 variant (display-p3) is active. The
     // HDR canvas is also sampled, by its SDR readout (`readoutSurface`).
     _configureCanvas() {
+        this._lastCanvasTexture = null;
+        this._freshOutputThisTask = false;
         const display = this._display;
         const u = globalThis.GPUTextureUsage;
         const config = {
@@ -749,6 +782,7 @@ export class GpuWorldRendererWebGPU {
     // (`onDisplayChange`) re-publishes the display status so SET says so.
     _applyDisplay(variant) {
         this.lastFrameReused = false;
+        this._scopeFramesRemaining = Math.max(this._scopeFramesRemaining, 1);
         this._display = variant;
         this._compositeRolesBindGroup = null;
         if (!this._configureCanvas()) {
@@ -767,7 +801,11 @@ export class GpuWorldRendererWebGPU {
     // an extension), is unrecoverable (`_fail`): the app takes WebGL2. A
     // caller may still `_rebuildDevice()` a standalone world.
     _onDeviceLost(device, info) {
-        if (this.disposed || !device || device !== this.device || this.failure) return;
+        if (this.disposed || !device || device !== this.device) return;
+        this.inFlightSubmits = 0;
+        this._skippedPresentMs = 0;
+        this._lastRenderAtMs = null;
+        if (this.failure) return;
         this.deviceLost = { reason: info?.reason || 'unknown', message: String(info?.message || ''), atMs: performance.now() };
         this.contextHealthy = false;
         this._abandonGpuResources();
@@ -1083,6 +1121,8 @@ export class GpuWorldRendererWebGPU {
 
     resize(width, height) {
         this.lastFrameReused = false;
+        this._lastCanvasTexture = null;
+        this._freshOutputThisTask = false;
         resizeWorldBacking(this, width, height);
         if (this.canvas) {
             if (this.canvas.style) {
@@ -1215,6 +1255,7 @@ export class GpuWorldRendererWebGPU {
                 if (name === 'mirror') this._frontierPreparedBytes += pass.mirrorUniformBuffer.size + pass.resolveUniformBuffer.size;
                 if (name === 'ripples') this._frontierPreparedBytes += pass.paramsBuffer.size + pass.impulseBuffer.size;
                 entry.ready = true;
+                this._scopeFramesRemaining = Math.max(this._scopeFramesRemaining, 1);
                 // Preparation can finish after the idle loop stopped staging frames.
                 this.lastFrameReused = false;
             }).catch(error => {
@@ -1295,7 +1336,9 @@ export class GpuWorldRendererWebGPU {
             this.qualityLadder.resume();
             this._gpuTimerRing = null;
             this.gpuMsP25 = null;
+            this._lastRenderAtMs = null;
             this._pendingPresentIntervalMs = null;
+            this._skippedPresentMs = 0;
             return true;
         } catch (error) {
             this.suspended = true;
@@ -2510,14 +2553,41 @@ export class GpuWorldRendererWebGPU {
         // inputs equal the presented frame's (IsometricRenderer._canSkipIdleFrame).
         this.lastFrameReused = false;
         if (!this.isActive() || !camera || !records.length) return false;
+        if (!repeatOutput && this.inFlightSubmits >= MAX_IN_FLIGHT_SUBMITS) {
+            // Hold the canvas without claiming byte reuse or fresh output,
+            // while accumulating the skipped display interval so PostFxLadder
+            // sees the true effective frame cadence on the next submitted frame.
+            const heldNow = performance.now();
+            const heldGapMs = this._lastRenderAtMs == null ? 0 : heldNow - this._lastRenderAtMs;
+            this._lastRenderAtMs = heldNow;
+            const heldIntervalMs = this._presentIntervalsNoted
+                ? (this._pendingPresentIntervalMs ?? heldGapMs)
+                : heldGapMs;
+            this._pendingPresentIntervalMs = null;
+            if (Number.isFinite(heldIntervalMs) && heldIntervalMs > 0) {
+                this._skippedPresentMs += heldIntervalMs;
+            }
+            this._preparedFeed = null;
+            this._frameReuse?.invalidate();
+            this.markRecords = this.markRoleRecords = 0;
+            this.lateMarkRecords = this.lateMarkRoleRecords = 0;
+            return this._lastCanvasTexture !== null;
+        }
         const device = this.device;
         const timerWasPending = this.hasPendingGpuQueries();
         const started = performance.now();
         const frameGapMs = repeatOutput || this._lastRenderAtMs == null ? 0 : started - this._lastRenderAtMs;
         if (!repeatOutput) this._lastRenderAtMs = started;
-        const presentIntervalMs = repeatOutput ? null
+        const rawPresentIntervalMs = repeatOutput ? null
             : this._presentIntervalsNoted ? this._pendingPresentIntervalMs : frameGapMs;
-        if (!repeatOutput) this._pendingPresentIntervalMs = null;
+        const skippedPresentMs = repeatOutput ? 0 : this._skippedPresentMs;
+        if (!repeatOutput) {
+            this._pendingPresentIntervalMs = null;
+            this._skippedPresentMs = 0;
+        }
+        const presentIntervalMs = repeatOutput ? null
+            : (rawPresentIntervalMs != null ? rawPresentIntervalMs + skippedPresentMs
+                : (skippedPresentMs > 0 ? skippedPresentMs : null));
         this._frameUploadMs = 0;
         const occluderChannelEnabled = this._preparedFeed === feed ? resolveOccluderChannel(feed) : this.prepareFrame(feed);
         const qualityLevel = this._preparedQualityLevel;
@@ -2535,7 +2605,10 @@ export class GpuWorldRendererWebGPU {
         }
         this._occluderChannelSkipped = !occluderChannelEnabled;
         this.fatPixelsFrame = resolveFatPixels(camera, this.fatPixelsOverride);
-        this._openFrameScope(device);
+        const scoped = this._scopeFramesRemaining > 0 || this.passSamplingEnabled || this._debugLoad
+            || this._readbackPending || (marks?.length && !this._markRecordBuffer);
+        if (scoped) this._openFrameScope(device);
+        if (this._scopeFramesRemaining > 0) this._scopeFramesRemaining--;
         try {
             this._prepareFrontier(records[0]?.id === 'terrain:static' ? records[0] : null, feed);
             const page = this._albedoPage;
@@ -2860,7 +2933,8 @@ export class GpuWorldRendererWebGPU {
             present.end();
             passCpu.present = { cpuMs: performance.now() - mark, draws: 1, bytes: this.width * this.height * 4 };
             timer?.resolve(encoder, slot);
-            device.queue.submit([encoder.finish()]);
+            this._submitFrame(device, encoder.finish());
+            this._lastFrameScoped = scoped;
             if (reuse) reuse.commit();
             else this._frameReuse?.invalidate();
             this._stagedShaderTimeMs = shaderTimeMs;
@@ -2902,7 +2976,7 @@ export class GpuWorldRendererWebGPU {
             this._fail('frame', error);
             return false;
         } finally {
-            this._closeFrameScope(device);
+            if (scoped) this._closeFrameScope(device);
         }
     }
 
@@ -2949,8 +3023,10 @@ export class GpuWorldRendererWebGPU {
         this.lateMarkRecords = 0;
         this.lateMarkRoleRecords = 0;
         if (!this._freshOutputThisTask || !this.isActive() || !marks?.length || !this._lastCanvasTexture) return 0;
+        if (this.inFlightSubmits >= MAX_IN_FLIGHT_SUBMITS) return 0;
         const device = this.device;
-        this._openFrameScope(device);
+        const scoped = this._lastFrameScoped || !this._markRecordBuffer;
+        if (scoped) this._openFrameScope(device);
         try {
             const markBatches = this._stageMarks(marks);
             this._ensureBatchSlots(markBatches.length);
@@ -2963,7 +3039,7 @@ export class GpuWorldRendererWebGPU {
             });
             this._drawMarkBatches(pass, markBatches, 0, true);
             pass.end();
-            device.queue.submit([encoder.finish()]);
+            this._submitFrame(device, encoder.finish());
             this._frameReuse?.invalidate();
             return this.lateMarkRecords;
         } catch (error) {
@@ -2975,7 +3051,7 @@ export class GpuWorldRendererWebGPU {
             this.lateMarkRoleRecords = 0;
             return 0;
         } finally {
-            this._closeFrameScope(device);
+            if (scoped) this._closeFrameScope(device);
         }
     }
 
@@ -3265,6 +3341,7 @@ export class GpuWorldRendererWebGPU {
             deviceLost: this.deviceLost,
             failure: this.failure,
             deviceRebuilds: this.deviceRebuilds,
+            inFlightSubmits: this.inFlightSubmits,
             deviceRebuildError: this.deviceRebuildError,
             initError: this.initError,
             timestamps: {
@@ -3350,6 +3427,7 @@ export class GpuWorldRendererWebGPU {
     dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        this.inFlightSubmits = 0;
         globalThis.document?.removeEventListener?.('visibilitychange', this._onVisibilityChange);
         this.setDebugLoad(null);
         this._releaseGpuResources();
