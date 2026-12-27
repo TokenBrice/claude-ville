@@ -15,6 +15,8 @@ const DECAY_INTERVAL_MS = 15_000;
 const INTENSITY_EMIT_STEP = 0.15;
 const STREAK_EVENT_TYPES = new Set(['commit', 'push']);
 const AGENT_STREAK_KEY_LIMIT = 256;
+// A sliding window drops its expired front once this many have piled up there.
+const WINDOW_COMPACT_MIN = 32;
 
 function tokenTotal(agent) {
     const tokens = agent?.tokens || {};
@@ -58,20 +60,60 @@ function eventTimestamp(event) {
     return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function prune(timestamps, cutoff) {
-    while (timestamps.length && timestamps[0] < cutoff) timestamps.shift();
+// The sliding windows are plain arrays with a head index: expiry moves the
+// head, and the dead front is cut off only once it is half the array. Returns
+// the head to keep.
+function compactWindow(items, head) {
+    if (head < WINDOW_COMPACT_MIN || head * 2 < items.length) return head;
+    items.splice(0, head);
+    return 0;
 }
 
-function pruneEventKeys(keys, cutoff) {
-    for (const [key, timestamp] of keys) {
-        if (timestamp < cutoff) keys.delete(key);
+/**
+ * Count the new commits and pushes of `record.agent`. `AgentManager` hands
+ * over the same array until a session's events change, so an array already
+ * read is skipped, unless an event stamped ahead of this clock has come due.
+ */
+function countStreakEvents(record, now) {
+    const events = record.agent.gitEvents;
+    if (events === record.gitEvents && events?.length === record.gitEventCount && now < record.nextEventAt) return;
+    record.gitEvents = events;
+    record.gitEventCount = events?.length;
+    record.nextEventAt = Infinity;
+
+    const cutoff = now - MOOD_TUNING.streakWindowMs;
+    const { countedStreakKeys: keys, pushTimestamps } = record;
+    for (const [key, timestamp] of keys) if (timestamp < cutoff) keys.delete(key);
+    let sorted = true;
+    for (const event of events || []) {
+        if (!isCountableStreakEvent(event)) continue;
+        const at = eventTimestamp(event);
+        // Repository enrichment can surface old history in one batch. It
+        // is useful context, but not a current mood or weather signal.
+        if (!at || at < cutoff) continue;
+        if (at > now) {
+            record.nextEventAt = Math.min(record.nextEventAt, at);
+            continue;
+        }
+        const key = streakEventKey(event);
+        if (keys.has(key)) {
+            const recordedAt = keys.get(key);
+            if (at > recordedAt) {
+                record.nextEventAt = Math.min(record.nextEventAt, recordedAt + MOOD_TUNING.streakWindowMs + 1);
+            }
+            continue;
+        }
+        keys.set(key, at);
+        if (at < pushTimestamps[pushTimestamps.length - 1]) sorted = false;
+        pushTimestamps.push(at);
     }
     while (keys.size > AGENT_STREAK_KEY_LIMIT) keys.delete(keys.keys().next().value);
-}
 
-function capTimestamps(timestamps, limit) {
-    timestamps.sort((a, b) => a - b);
-    if (timestamps.length > limit) timestamps.splice(0, timestamps.length - limit);
+    if (!sorted) pushTimestamps.sort((a, b) => a - b);
+    // An expired front sorts first, so the cap takes it before anything live.
+    const excess = pushTimestamps.length - AGENT_STREAK_KEY_LIMIT;
+    if (excess > 0) pushTimestamps.splice(0, excess);
+    if (excess > 0 || !sorted) record.pushHead = 0;
 }
 
 /**
@@ -129,10 +171,16 @@ export class MoodService {
         if (!record) {
             record = {
                 tokenSamples: [],
+                tokenHead: 0,
                 wasErrored: false,
                 lastErrorAt: 0,
                 countedStreakKeys: new Map(),
                 pushTimestamps: [],
+                pushHead: 0,
+                // The last event array read, and when to read it again anyway.
+                gitEvents: null,
+                gitEventCount: 0,
+                nextEventAt: Infinity,
                 mood: normalizeMood(null),
             };
             this._records.set(agent.id, record);
@@ -147,31 +195,22 @@ export class MoodService {
         record.wasErrored = isErrored;
 
         // Commit/push streak from git events (deduped by event identity).
-        const streakCutoff = now - MOOD_TUNING.streakWindowMs;
-        pruneEventKeys(record.countedStreakKeys, streakCutoff);
-        for (const event of agent.gitEvents || []) {
-            if (!isCountableStreakEvent(event)) continue;
-            const at = eventTimestamp(event);
-            // Repository enrichment can surface old history in one batch. It
-            // is useful context, but not a current mood or weather signal.
-            if (!at || at < streakCutoff || at > now) continue;
-            const key = streakEventKey(event);
-            if (record.countedStreakKeys.has(key)) continue;
-            record.countedStreakKeys.set(key, at);
-            record.pushTimestamps.push(at);
-        }
-        pruneEventKeys(record.countedStreakKeys, streakCutoff);
-        capTimestamps(record.pushTimestamps, AGENT_STREAK_KEY_LIMIT);
+        countStreakEvents(record, now);
         this._updateMood(record, now);
     }
 
     _updateMood(record, now) {
-        const { agent, tokenSamples } = record;
-        prune(record.pushTimestamps, now - MOOD_TUNING.streakWindowMs);
-        while (tokenSamples.length > 1 && tokenSamples[0].at < now - TOKEN_RATE_WINDOW_MS) {
-            tokenSamples.shift();
-        }
-        const oldest = tokenSamples[0];
+        const { agent, tokenSamples, pushTimestamps } = record;
+        const pushCutoff = now - MOOD_TUNING.streakWindowMs;
+        let pushHead = record.pushHead;
+        while (pushHead < pushTimestamps.length && pushTimestamps[pushHead] < pushCutoff) pushHead++;
+        record.pushHead = pushHead = compactWindow(pushTimestamps, pushHead);
+        const pushStreak = pushTimestamps.length - pushHead;
+        const tokenCutoff = now - TOKEN_RATE_WINDOW_MS;
+        let tokenHead = record.tokenHead;
+        while (tokenHead < tokenSamples.length - 1 && tokenSamples[tokenHead].at < tokenCutoff) tokenHead++;
+        record.tokenHead = tokenHead = compactWindow(tokenSamples, tokenHead);
+        const oldest = tokenSamples[tokenHead];
         const latest = tokenSamples[tokenSamples.length - 1];
         // Require a real observation interval. A timer alone cannot turn a
         // short initial burst into evidence of sustained token spend.
@@ -181,8 +220,8 @@ export class MoodService {
         const mood = deriveAgentMood({
             isErrored: record.wasErrored,
             lastErrorAt: record.lastErrorAt,
-            pushStreak: record.pushTimestamps.length,
-            lastPushAt: record.pushTimestamps[record.pushTimestamps.length - 1] || 0,
+            pushStreak,
+            lastPushAt: pushStreak > 0 ? pushTimestamps[pushTimestamps.length - 1] : 0,
             tokensPerMinute,
             sessionTokens: latest.total,
             contextRatio: contextRatio(agent),

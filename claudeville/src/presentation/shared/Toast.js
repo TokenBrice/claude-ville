@@ -481,26 +481,39 @@ export class Toast {
             burst.last = now;
             return burst;
         }
-        this._attentionBurst = { at: now, last: now, entries: [], summary: null, notices: new Map(), agentIds: new Set(), oldestMs: 0 };
+        this._attentionBurst = {
+            at: now, last: now, entries: [], summary: null, oldestMs: 0,
+            notices: new Map(), detailLength: 0, agentIds: new Set(), sampleNames: new Map(),
+        };
         return this._attentionBurst;
+    }
+
+    _recordBurstNotice(burst, agentId, message) {
+        if (!agentId) return;
+        const previous = burst.notices.get(agentId);
+        if (previous !== undefined) burst.detailLength -= previous.length;
+        else if (burst.notices.size) burst.detailLength += 2; // "; " between notices
+        burst.detailLength += message.length;
+        burst.notices.set(agentId, message);
+        burst.agentIds.add(agentId);
+        // Keep the first named agents even after the bounded label cache rolls over.
+        if (burst.sampleNames.size < BURST_NAME_LIMIT || burst.sampleNames.has(agentId)) {
+            const name = this._agentLabels.get(agentId);
+            if (name) burst.sampleNames.set(agentId, name);
+        }
     }
 
     // #15 — the third notice in one burst replaces the burst's notices with a
     // single summary that keeps every folded agent and expected message, so
     // the direct notices and summons captions that follow still land on it.
     _collapseBurst(burst, payload) {
-        const agentIds = new Set();
         const expected = new Set();
         for (const entry of burst.entries) {
-            if (entry.attentionAgentId) {
-                agentIds.add(entry.attentionAgentId);
-                burst.notices.set(entry.attentionAgentId, entry.message);
-            }
+            this._recordBurstNotice(burst, entry.attentionAgentId, entry.message);
             for (const message of entry.attentionExpectedMessages || []) expected.add(message);
             this._remove(entry);
         }
         burst.entries = [];
-        burst.agentIds = agentIds;
         burst.oldestMs = Math.max(0, Number(payload?.oldestWaitMs) || 0);
         const summary = this._show(this._burstSummaryText(burst), 'warning', {
             dismissMs: PRIMARY_CUE_DISMISS_MS,
@@ -514,7 +527,7 @@ export class Toast {
         });
         if (!summary) return null;
         summary.summary = true;
-        summary.attentionAgentIds = agentIds;
+        summary.attentionAgentIds = burst.agentIds;
         burst.summary = summary;
         this._offerInvite(summary, payload);
         return summary;
@@ -522,10 +535,7 @@ export class Toast {
 
     _absorbIntoSummary(burst, agentId, message, payload) {
         const summary = burst.summary;
-        if (agentId) {
-            burst.agentIds.add(agentId);
-            burst.notices.set(agentId, message);
-        }
+        this._recordBurstNotice(burst, agentId, message);
         summary.attentionExpectedMessages.add(message);
         summary.attentionAt = Date.now();
         burst.oldestMs = Math.max(burst.oldestMs, Number(payload?.oldestWaitMs) || 0);
@@ -537,12 +547,12 @@ export class Toast {
         const minutes = burst.oldestMs > 0 ? Math.max(1, Math.round(burst.oldestMs / 60_000)) : 0;
         const age = minutes ? ` · oldest ${minutes} min` : '';
         const head = `${burst.agentIds.size} agents need you`;
-        const detailed = `${head}: ${[...burst.notices.values()].join('; ')}${age}`;
-        if (burst.notices.size && detailed.length <= BURST_DETAIL_MAX_CHARS) return detailed;
-        const names = [...burst.agentIds].map(id => this._agentLabels.get(id)).filter(Boolean);
-        if (!names.length) return `${head}${age}`;
-        const more = burst.agentIds.size - Math.min(names.length, BURST_NAME_LIMIT);
-        return `${head}: ${names.slice(0, BURST_NAME_LIMIT).join(', ')}${more ? ` +${more}` : ''}${age}`;
+        if (burst.notices.size && head.length + 2 + burst.detailLength + age.length <= BURST_DETAIL_MAX_CHARS) {
+            return `${head}: ${[...burst.notices.values()].join('; ')}${age}`;
+        }
+        if (!burst.sampleNames.size) return `${head}${age}`;
+        const more = burst.agentIds.size - burst.sampleNames.size;
+        return `${head}: ${[...burst.sampleNames.values()].join(', ')}${more ? ` +${more}` : ''}${age}`;
     }
 
     // 7.5: sound off, the page open ≥ 2 min and visible, never invited → the
@@ -957,6 +967,10 @@ export class Toast {
         while (this._agentLabels.size > 256) {
             this._agentLabels.delete(this._agentLabels.keys().next().value);
         }
+        const burst = this._attentionBurst;
+        if (burst?.agentIds?.has(id) && (burst.sampleNames.has(id) || burst.sampleNames.size < BURST_NAME_LIMIT)) {
+            burst.sampleNames.set(id, label);
+        }
     }
 
     _rememberCueContext(scene) {
@@ -986,6 +1000,7 @@ export class Toast {
 
     _remove(entry) {
         if (!entry) return;
+        if (this._attentionBurst?.summary === entry) this._attentionBurst = null;
         if (entry.dismissTimer) clearTimeout(entry.dismissTimer);
         if (entry.removalTimer) clearTimeout(entry.removalTimer);
         entry.dismissTimer = null;
@@ -1006,6 +1021,7 @@ export class Toast {
         this._eventTarget = null;
         this._agentLabels.clear();
         this._recentCueContext.clear();
+        this._attentionBurst = null;
         for (const entry of [...this.toasts]) this._remove(entry);
         this._unpublishReservedRect?.();
         this._unpublishReservedRect = null;

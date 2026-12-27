@@ -431,22 +431,21 @@ export class AudioEngine {
         if (this.context) idleContexts.delete(this.context);
         // A suspend already submitted to Web Audio can still report running.
         if (this._suspending) await this._suspending;
-        if (this._disposed) return false;
+        if (this._disposed || !this._wantRunning) return false;
         const pending = this.context ?? this._pendingContext;
         const resume = needsResume(pending) ? this._resumeContext(pending) : null;
         if (!(await this._contextPromise)) return false;
         const context = this.context;
-        if (!context || this._disposed) return false;
+        if (!context || this._disposed || !this._wantRunning) return false;
         if (resume) await resume;
         else if (needsResume(context)) await this._resumeContext(context);
-        const ok = !this._disposed && this.context === context && context.state === 'running';
+        const ok = !this._disposed && this._wantRunning && this.context === context && context.state === 'running';
         if (ok) this._idleResumeFailed = false;
         return ok;
     }
 
     async _resumeContext(context, { bounded = context.state === 'interrupted' } = {}) {
         let timer;
-        const epoch = this._runEpoch;
         let native;
         try {
             native = Promise.resolve(context.resume());
@@ -455,13 +454,18 @@ export class AudioEngine {
         }
         this._nativeResume = native;
         // Reconcile a late native resume if suspend/stop/dispose superseded it
-        // after a bounded wait timed out.
+        // after a bounded wait timed out or while worklets were still attaching
+        // (never suspend if a newer start wants the context running).
         native.then(() => {
             if (this._nativeResume === native) this._nativeResume = null;
-            if ((this._disposed || !this._wantRunning || this._runEpoch !== epoch)
-                && this.context === context && !idleContexts.has(context)
+            if ((this._disposed || !this._wantRunning)
+                && (this.context === context || this._pendingContext === context)
+                && !idleContexts.has(context)
                 && context.state === 'running' && typeof context.suspend === 'function') {
-                void Promise.resolve(context.suspend()).catch(() => {});
+                const suspending = Promise.resolve(context.suspend()).catch(() => {}).finally(() => {
+                    if (this._suspending === suspending) this._suspending = null;
+                });
+                this._suspending = suspending;
             }
         }, () => {
             if (this._nativeResume === native) this._nativeResume = null;
@@ -487,19 +491,22 @@ export class AudioEngine {
     // on a press of the sound control; no sound, no resume. Idempotent.
     async prewarm() {
         if (this._disposed || this._contextPromise) return;
-        const epoch = this._runEpoch;
         try {
             if (this._createContext()) {
                 const ctx = this._pendingContext;
                 // A gesture-triggered prewarm can start the context running;
-                // suspend it unless start()/ensureContext()/wake() claims it.
+                // track the suspend in _suspending so ensureContext() awaits
+                // it before checking needsResume() and never races it.
                 if (ctx && ctx.state === 'running' && typeof ctx.suspend === 'function'
                     && !this._wantRunning && !this.started && !this._pendingWake) {
-                    void Promise.resolve(ctx.suspend()).catch(() => {});
+                    const suspending = Promise.resolve(ctx.suspend()).catch(() => {}).finally(() => {
+                        if (this._suspending === suspending) this._suspending = null;
+                    });
+                    this._suspending = suspending;
                 }
                 await this._contextPromise;
                 if (!this._disposed && this.context === ctx && ctx.state === 'running'
-                    && this._runEpoch === epoch && !this._wantRunning && !this.started && !this._pendingWake) {
+                    && !this._wantRunning && !this.started && !this._pendingWake) {
                     await this.suspend();
                 }
             }
@@ -1019,18 +1026,18 @@ export class AudioEngine {
     // Suspend because the caller has left (off, a hidden page): unlike the
     // engine's own idle suspension, the context then reads `suspended`.
     async suspend() {
-        const context = this.context;
-        if (!context) return;
         this._wantRunning = false;
         this._idleResumeFailed = false;
         this._runEpoch++;
         this._clearIdleTimer();
+        const context = this.context ?? this._pendingContext;
+        if (!context) return;
         const wasIdle = idleContexts.delete(context);
         if (this._idleResume) {
             // A cue was just reopening it: wait, unless a newer start took over.
             const epoch = this._runEpoch;
             await this._idleResume;
-            if (epoch !== this._runEpoch || this.context !== context) return;
+            if (epoch !== this._runEpoch || (this.context !== context && this._pendingContext !== context)) return;
         }
         if (context.state !== 'running') {
             // It was suspended already, so the browser has no change to report.

@@ -33,8 +33,44 @@ function parseStoredNameRow(raw) {
 }
 
 // Stores in the same document share writes immediately. Other documents
-// notify us through one listener that never retains a manager or its world.
+// notify us through one per-window ref-counted listener that detaches on app
+// teardown and never retains a manager or its world.
 const storageIndexes = new WeakMap();
+const activeStorageStoresByWindow = new WeakMap();
+
+function attachStorageListener(store) {
+    if (store._disposed) return;
+    const win = globalThis.window;
+    if (!win || typeof win.addEventListener !== 'function') return;
+    if (store._storageWindow === win) return;
+    if (store._storageWindow) detachStorageListener(store);
+    let set = activeStorageStoresByWindow.get(win);
+    if (!set) {
+        set = new Set();
+        activeStorageStoresByWindow.set(win, set);
+    }
+    const wasEmpty = set.size === 0;
+    set.add(store);
+    store._storageWindow = win;
+    if (wasEmpty) win.addEventListener('storage', syncStoredName);
+}
+
+function detachStorageListener(store) {
+    const win = store._storageWindow;
+    if (!win) return;
+    store._storageWindow = null;
+    const set = activeStorageStoresByWindow.get(win);
+    if (!set || !set.delete(store)) return;
+    if (set.size === 0) {
+        activeStorageStoresByWindow.delete(win);
+        win.removeEventListener?.('storage', syncStoredName);
+        try {
+            if (typeof localStorage !== 'undefined') storageIndexes.delete(localStorage);
+        } catch {
+            // Storage can be unavailable in restricted contexts.
+        }
+    }
+}
 
 function syncStoredName({ storageArea, key, newValue }) {
     const rows = storageIndexes.get(storageArea);
@@ -53,6 +89,7 @@ export class GeneratedNameStore {
         this.world = world;
         this._now = now;
         this.names = new Map();
+        this._disposed = false;
         this._generatedNamesMigrationDone = false;
         this._legacyNames = null;
         // EN-2 (r3) — the identity keys of the roster batch being ingested,
@@ -189,6 +226,7 @@ export class GeneratedNameStore {
     // Snapshot only generated rows. Even malformed values occupy a slot,
     // and Map insertion order breaks ties between equally old rows.
     _initStoredGeneratedNames() {
+        if (this._disposed) return;
         try {
             if (typeof localStorage === 'undefined') return;
             localStorage.removeItem(GENERATED_NAME_ORDER_STORAGE_KEY);
@@ -200,11 +238,18 @@ export class GeneratedNameStore {
                 }
             }
             storageIndexes.set(localStorage, rows);
-            globalThis.window?.addEventListener?.('storage', syncStoredName);
+            attachStorageListener(this);
             this._pruneStoredGeneratedNames();
         } catch {
             // Storage can be unavailable in private or restricted contexts.
         }
+    }
+
+    dispose() {
+        this._disposed = true;
+        detachStorageListener(this);
+        this.names.clear();
+        this._rosterBatchIdentities = null;
     }
 
     _storedName(identityKey) {
@@ -222,6 +267,7 @@ export class GeneratedNameStore {
     // Publish only successful writes. If deferred evictions consumed the
     // remaining quota, release that excess and retry the write once.
     _storeGeneratedName(identityKey, name) {
+        if (this._disposed) return false;
         try {
             if (typeof localStorage === 'undefined') return false;
             const key = GENERATED_NAME_STORAGE_PREFIX + identityKey;

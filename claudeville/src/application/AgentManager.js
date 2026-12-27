@@ -411,6 +411,7 @@ export class AgentManager {
         this._sessionGitEvents = new Map();
         this._departureSweepTimer = null;
         this._statusTickTimer = null;
+        this._stopped = false;
         this._unsubscribeVerifiedMilestones = [
             eventBus.on(EVENTS.CHRONICLE_MILESTONE, (record) => this._noteVerifiedMilestone(record)),
             eventBus.on(EVENTS.CHRONICLE_MILESTONE_BANNER, (record) => this._noteVerifiedMilestone(record)),
@@ -439,7 +440,7 @@ export class AgentManager {
             this.dataSource.getSessions({ signal }),
             this.dataSource.getTeams({ signal }),
         ]);
-        if (signal?.aborted) return;
+        if (signal?.aborted || this._stopped) return;
         this.handleWebSocketMessage({ sessions, teams });
         return sessions;
     }
@@ -688,10 +689,12 @@ export class AgentManager {
     }
 
     stop() {
+        this._stopped = true;
         this.stopDepartureSweep();
         this.stopStatusTick();
         for (const unsubscribe of this._unsubscribeVerifiedMilestones) unsubscribe?.();
         this._unsubscribeVerifiedMilestones = [];
+        this._generatedNameStore?.dispose?.();
     }
 
     _evictDepartedOverflow() {

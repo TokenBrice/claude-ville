@@ -983,7 +983,7 @@ export function openErrorsAt(events = [], endTs = Infinity) {
         const raw = list[i];
         if (!raw || typeof raw !== 'object') continue;
         const kind = normalizeKind(raw.kind ?? raw.type);
-        if (!kind) continue;
+        if (kind !== LOOM_EVENT_KIND.ERRORED && !ERROR_RESOLVING_KIND_SET.has(kind)) continue;
         const ts = extractEventTimestamp(raw);
         if (hasCutoff && ts !== null && ts > cutoff) continue;
         const explicitAgent = extractExplicitAgentKey(raw);
@@ -1010,37 +1010,50 @@ export function openErrorsAt(events = [], endTs = Infinity) {
         || compareStrings(a.id, b.id)
         || (a.index - b.index));
 
-    const open = [];
+    // Keep chronological order in one Set. A resolution visits only its
+    // matches, removing each from all indexes so later lookups stay current.
+    const open = new Set();
+    const byAgent = new Map();
+    const byRepo = new Map();
+    const anonymous = new Set();
+    const index = (map, key, ev) => {
+        let bucket = map.get(key);
+        if (!bucket) {
+            bucket = new Set();
+            map.set(key, bucket);
+        }
+        bucket.add(ev);
+    };
+    const unindex = (map, key, ev) => {
+        const bucket = map.get(key);
+        bucket.delete(ev);
+        if (!bucket.size) map.delete(key);
+    };
     for (const ev of ordered) {
         if (ev.kind === LOOM_EVENT_KIND.ERRORED) {
-            if (!ev.explicitResolved) open.push(ev);
+            if (ev.explicitResolved) continue;
+            open.add(ev);
+            index(byAgent, ev.agentKey, ev);
+            if (ev.repoKey) index(byRepo, ev.repoKey, ev);
+            if (!ev.hasExplicitAgent) anonymous.add(ev);
             continue;
         }
-        if (!ERROR_RESOLVING_KIND_SET.has(ev.kind) || open.length === 0) continue;
+        if (!open.size) continue;
 
-        if (ev.hasExplicitAgent) {
-            for (let i = open.length - 1; i >= 0; i--) {
-                if (open[i].agentKey === ev.agentKey) open.splice(i, 1);
-            }
-        } else if (ev.repoKey) {
-            let matched = false;
-            for (let i = open.length - 1; i >= 0; i--) {
-                if (open[i].repoKey === ev.repoKey) {
-                    open.splice(i, 1);
-                    matched = true;
-                }
-            }
-            if (!matched) {
-                for (let i = open.length - 1; i >= 0; i--) {
-                    if (!open[i].hasExplicitAgent) open.splice(i, 1);
-                }
-            }
-        } else {
-            open.length = 0;
+        // A repo-only resolution falls back to anonymous errors on a miss.
+        let matches = open;
+        if (ev.hasExplicitAgent) matches = byAgent.get(ev.agentKey);
+        else if (ev.repoKey) matches = byRepo.get(ev.repoKey) ?? anonymous;
+        if (!matches) continue;
+        for (const error of matches) {
+            open.delete(error);
+            unindex(byAgent, error.agentKey, error);
+            if (error.repoKey) unindex(byRepo, error.repoKey, error);
+            if (!error.hasExplicitAgent) anonymous.delete(error);
         }
     }
 
-    return open.map(entry => entry.raw);
+    return Array.from(open, entry => entry.raw);
 }
 
 function resolveHourAndMinute(event, options) {

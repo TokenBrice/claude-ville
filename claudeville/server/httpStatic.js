@@ -5,6 +5,7 @@ const zlib = require('zlib');
 
 const realpathSync = fs.realpathSync.native || fs.realpathSync;
 const JSON_BODY_LIMIT_BYTES = 256 * 1024;
+const MIN_GZIP_BYTES = 1024;
 
 // ─── MIME type mapping ─────────────────────────────────────
 const MIME_TYPES = {
@@ -48,12 +49,29 @@ function acceptsGzip(req) {
   return wildcardQuality !== null && wildcardQuality > 0;
 }
 
+function acceptsIdentity(req) {
+  const header = normalizedHeader(req?.headers?.['accept-encoding']);
+  if (!header) return true;
+  let wildcardQuality = null;
+  for (const entry of header.split(',')) {
+    const [name, ...parameters] = entry.split(';').map(part => part.trim());
+    let quality = 1;
+    for (const parameter of parameters) {
+      const match = parameter.match(/^q\s*=\s*(0(?:\.\d*)?|1(?:\.0*)?)$/);
+      if (match) quality = Number(match[1]);
+    }
+    if (name === 'identity') return quality > 0;
+    if (name === '*') wildcardQuality = quality;
+  }
+  return wildcardQuality === null || wildcardQuality > 0;
+}
+
 function gzipResponse(req, res, statusCode, body, headers = {}) {
   const source = Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf-8');
   const responseHeaders = { ...headers, Vary: 'Accept-Encoding' };
   const isHead = req?.method === 'HEAD';
 
-  if (!acceptsGzip(req)) {
+  if ((source.length < MIN_GZIP_BYTES && acceptsIdentity(req)) || !acceptsGzip(req)) {
     responseHeaders['Content-Length'] = source.length;
     res.writeHead(statusCode, responseHeaders);
     res.end(isHead ? undefined : source);

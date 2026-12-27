@@ -56,7 +56,7 @@ If you change this, update: `claudeville/CLAUDE.md` and the boot path described 
 
 `claudeville/server/httpStatic.js` gzip-compresses CSS, JavaScript, MJS, JSON, HTML, YAML/YML, SVG, and webmanifest text when accepted; PNGs remain uncompressed. YAML/YML use `text/yaml; charset=utf-8`, and webmanifest uses `application/manifest+json; charset=utf-8`.
 
-Strong identity/gzip ETags are distinct, byte equality validates cached content, and compressible responses carry `Vary: Accept-Encoding`. Versioned sprite/font URLs keep immutable caching; expanding text compression does not change their cache policy.
+Strong identity/gzip ETags are distinct, byte equality validates cached content, and compressible responses carry `Vary: Accept-Encoding`. Versioned sprite/font URLs keep immutable caching; expanding text compression does not change their cache policy. Dynamic JSON responses (`gzipResponse`) skip gzip below 1,024 bytes when `identity` is acceptable; static files are unaffected.
 
 If this changes, update: `server/httpStatic.js` MIME/compression handling, static serving tests, and browser asset-cache troubleshooting.
 

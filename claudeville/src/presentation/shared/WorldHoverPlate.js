@@ -146,6 +146,8 @@ export class WorldHoverPlate {
         this._closedAt = -Infinity;
         this._point = null;
         this._target = null;
+        this._dimensions = null;
+        this._resizeObserver = null;
     }
 
     get visible() {
@@ -245,6 +247,9 @@ export class WorldHoverPlate {
 
     dispose() {
         this.hide();
+        this._resizeObserver?.disconnect();
+        this._resizeObserver = null;
+        this._dimensions = null;
         this.el?.remove();
         this.el = null;
     }
@@ -256,6 +261,14 @@ export class WorldHoverPlate {
             this.el.className = 'world-hover-plate cv-frame cv-frame--bg2';
             this.el.setAttribute('role', 'tooltip');
             this.host.append(this.el);
+            if (typeof ResizeObserver === 'function') {
+                this._resizeObserver = new ResizeObserver(() => {
+                    this._dimensions = null;
+                    this._place();
+                });
+                this._resizeObserver.observe(this.host);
+                this._resizeObserver.observe(this.el);
+            }
         }
         this._render(text);
         this.el.hidden = false;
@@ -268,14 +281,14 @@ export class WorldHoverPlate {
 
     _render(text) {
         this.text = text;
+        this._dimensions = null;
         const compact = this.isCompact;
         this.el.classList?.toggle?.('world-hover-plate--compact', compact);
         // A compact plate never outgrows its host: one line, ellipsed by
         // width (the style is inline, so no profile stylesheet is needed).
         const style = this.el.style;
         if (style && (compact || this._compactStyled)) {
-            const maxWidth = compact && this.host?.clientWidth ? Math.max(0, this.host.clientWidth - COMPACT_EDGE * 2) : 0;
-            style.maxWidth = maxWidth ? `${maxWidth}px` : '';
+            style.maxWidth = compact ? `calc(100% - ${COMPACT_EDGE * 2}px)` : '';
             style.overflow = compact ? 'hidden' : '';
             style.whiteSpace = compact ? 'nowrap' : '';
             style.textOverflow = compact ? 'ellipsis' : '';
@@ -291,13 +304,19 @@ export class WorldHoverPlate {
 
     _place() {
         if (!this.visible || !this._point) return;
-        const { x, y } = placeHoverPlate({
-            point: this._point,
-            target: this._target,
+        const measure = () => ({
             width: this.el.offsetWidth,
             height: this.el.offsetHeight,
             hostWidth: this.host.clientWidth,
             hostHeight: this.host.clientHeight,
+        });
+        const dimensions = this._resizeObserver
+            ? (this._dimensions ??= measure())
+            : measure();
+        const { x, y } = placeHoverPlate({
+            point: this._point,
+            target: this._target,
+            ...dimensions,
             reserved: this.reservedRects(),
             edge: this.isCompact ? COMPACT_EDGE : EDGE,
         });

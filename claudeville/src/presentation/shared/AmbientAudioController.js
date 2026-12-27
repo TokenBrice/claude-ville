@@ -13,7 +13,9 @@
 // also carries the urgency ladder (plan 3.3): a 1 Hz timer, alive from boot
 // whether or not sound is on, reminds an unanswered wait — as a caption with
 // sound off, through the wake on a hidden page. The same tick re-reads hush
-// and quiet hours and the popover's line; nothing here runs per frame.
+// and quiet hours and the popover's line; nothing here runs per frame. The
+// tick reads memory only: settings and the speaker lease come from storage
+// when an event says they changed, or when the lease is due.
 
 import { createVisualBeat } from './audio/VisualBeat.js';
 import { SpeakerLease } from './audio/SpeakerLease.js';
@@ -122,6 +124,8 @@ const PAUSE_SUSPEND_MARGIN_MS = 20;
 const SIGNAL_TICK_MS = 1000;
 // Input that marks the operator as looking (reminders defer; L1 speaks softly).
 const PRESENCE_INPUT_EVENTS = Object.freeze(['pointerdown', 'keydown', 'wheel']);
+// The ladder with nobody waiting.
+const NO_WAIT = Object.freeze(nextReminder(0, []));
 // An entry cue's trim is the wait's held trim when it was placed this recently.
 const ENTRY_TRIM_WINDOW_SEC = 1;
 const ENTRY_CUE_KINDS = new Set(['summons', 'distress', 'limit']);
@@ -163,6 +167,13 @@ function nowPlayingLine(playing) {
     const counter = INSTRUMENT_LABELS[playing.counter] ?? playing.counter;
     const players = counter && counter !== lead ? `${lead} & ${counter}` : lead;
     return `Now · ${title} · ${players}`;
+}
+
+// Every field of the sound view is a primitive.
+function sameView(a, b) {
+    if (!a) return false;
+    for (const key in b) if (!Object.is(a[key], b[key])) return false;
+    return true;
 }
 
 function clockTime(ms) {
@@ -238,8 +249,11 @@ export class AmbientAudioController {
         this._ladder = null;
         this._lastInputAt = 0;
         this._bellRings = null;
-        this._viewKey = null;
         this._view = null;
+        // The Reminders choice, null until read again. SET writes it straight
+        // to storage, and a page hears no storage event for its own write:
+        // the select's `change`, a reset and each new wait drop it too.
+        this._reminders = null;
 
         this._visualBeat = null;
         this._onVisualBeatChange = onVisualBeatChange;
@@ -323,10 +337,12 @@ export class AmbientAudioController {
             window.addEventListener('pageshow', this._onPageShow);
         }
         this._onPresenceInput = () => { this._lastInputAt = Date.now(); };
+        this._onSettingChange = () => { this._reminders = null; };
         if (typeof document !== 'undefined') {
             for (const type of PRESENCE_INPUT_EVENTS) {
                 document.addEventListener(type, this._onPresenceInput, { capture: true, passive: true });
             }
+            document.addEventListener('change', this._onSettingChange, true);
         }
         this._onAcknowledged = (payload) => {
             if (payload?.agentId != null) this._acks.set(payload.agentId, Date.now());
@@ -470,6 +486,7 @@ export class AmbientAudioController {
     /** Reset the remembered mode (used by Reset to defaults while sound is off). */
     resetMode(mode = DEFAULT_SOUND_MODE) {
         if (this._destroyed) return this.mode;
+        this._reminders = null;
         this.mode = writeStoredSoundMode(mode);
         this._applyVolume();
         if (this.enabled && this.isRunning()) this._applyEffectiveMode();
@@ -970,6 +987,7 @@ export class AmbientAudioController {
         this.soften = readSoundSoften();
         this.hushedUntil = readHushUntil();
         this.quietHours = readQuietHours();
+        this._reminders = null;
         this._quietActive = this._quietHoursNow();
         this.engine.setCueTrim(this._quietActive ? QUIET_HOURS_CUE_DB : 0);
         this.engine.setOutput(this.output);
@@ -992,17 +1010,18 @@ export class AmbientAudioController {
         this._publishView();
     }
 
-    _syncSpeaker(claim = false) {
+    // `poll` (the 1 Hz tick) lets the lease answer from memory.
+    _syncSpeaker(claim = false, { poll = false } = {}) {
         if (!this._speaker) return;
         const wasOther = this._otherSpeaker;
-        if (!this.enabled || !this.available || this._pageAway || !this.mayStart) {
-            this._speaker.release();
-            this._otherSpeaker = this.enabled && !this._pageAway && !this._speaker.owns();
-        } else {
+        let state = null;
+        if (this.enabled && this.available && !this._pageAway && this.mayStart) {
             const hidden = Boolean(globalThis.document?.hidden);
             const focused = !hidden && !this._windowBlurred && (globalThis.document?.hasFocus?.() ?? true);
-            this._otherSpeaker = !this._speaker.sync({ focused, hidden, claim });
+            state = { focused, hidden, claim };
         }
+        const speaks = poll ? this._speaker.poll(state) : this._speaker.sync(state);
+        this._otherSpeaker = this.enabled && !this._pageAway && !speaks;
         if (wasOther === this._otherSpeaker) return;
         if (this._otherSpeaker) {
             // The cue bus bypasses the paused director gains. Close it too,
@@ -1020,9 +1039,9 @@ export class AmbientAudioController {
     // background setting. Hidden (or blurred with "Signals only") pauses
     // playing sound in place and routes urgent cues through the wake;
     // returning resumes it. Blurred with "Keep playing" is the quiet mix.
-    _syncPresence(claim = false) {
+    _syncPresence(claim = false, { poll = false } = {}) {
         if (this._destroyed) return;
-        this._syncSpeaker(claim);
+        this._syncSpeaker(claim, { poll });
         this._syncQuietMix();
         // Visibility can change while another tab keeps the lease.
         const hidden = this._signalsHidden();
@@ -1253,6 +1272,7 @@ export class AmbientAudioController {
     // bed swells. Without a heard entry the first reminder's trim is held.
     _openLadderWait() {
         if (this._destroyed || this._ladderWait) return;
+        this._reminders = null;
         this._ladderWait = { heldTrimDb: null, openedAt: this.engine.now() };
         this._captureEntryTrim();
     }
@@ -1281,17 +1301,31 @@ export class AmbientAudioController {
         this._acks.clear();
     }
 
+    // The audible agents the ladder can follow. The audio view names the
+    // actionable ones, so a village where nobody waits costs nothing;
+    // without that list the whole roster is read.
+    _ladderAgents(now) {
+        const ids = this.world?.actionableIds;
+        if (!ids) return audibleAgents(this.world, now);
+        const agents = [];
+        for (const id of ids) {
+            const agent = this.world.agents.get(id);
+            if (isAudibleAgent(agent, now)) agents.push(agent);
+        }
+        return agents;
+    }
+
     // The ladder, once a second, sound or no sound: never from stale data,
     // never while the feed is lost (SIG-9), never for a wait nobody is in.
     _ladderTick() {
         if (this._destroyed) return;
         const now = Date.now();
         if (this.directors.signals.linkLost) return;
-        const agents = audibleAgents(this.world, now);
-        const ladder = nextReminder(now, agents, this._acks, {
-            reminders: readReminderSetting(),
+        const agents = this._ladderAgents(now);
+        const ladder = agents.length ? nextReminder(now, agents, this._acks, {
+            reminders: this._reminders ??= readReminderSetting(),
             presence: this._presence(),
-        }, this._ladderHistory);
+        }, this._ladderHistory) : NO_WAIT;
         this._ladder = ladder;
         if (!ladder.count) {
             if (this._ladderWait) this._closeLadderWait();
@@ -1299,8 +1333,11 @@ export class AmbientAudioController {
         }
         this._openLadderWait();
         this._captureEntryTrim();
-        const present = new Set(agents.map(agent => agent.id));
-        for (const agentId of this._acks.keys()) if (!present.has(agentId)) this._acks.delete(agentId);
+        for (const agentId of this._acks.keys()) {
+            // An agent that is only between waits keeps its acknowledgement.
+            const agent = this.world.agents?.get?.(agentId) ?? agents.find(({ id }) => id === agentId);
+            if (!isAudibleAgent(agent, now)) this._acks.delete(agentId);
+        }
         this._ladderHistory = this._ladderHistory.filter((entry, index, all) => (
             index === all.length - 1 || now - entry.at < REMINDER_CAPS.windowMs
         ));
@@ -1387,7 +1424,7 @@ export class AmbientAudioController {
     // is re-read and emitted only when it changed.
     _signalTick() {
         if (this._destroyed) return;
-        if (this.enabled) this._syncPresence();
+        if (this.enabled) this._syncPresence(false, { poll: true });
         if (this.hushedUntil && !hushActive(this.hushedUntil, Date.now())) {
             // Another tab may already have renewed this hush.
             const stored = readHushUntil();
@@ -1478,9 +1515,7 @@ export class AmbientAudioController {
         if (this._destroyed) return;
         this.getVisualBeat();
         const view = this.soundView();
-        const key = JSON.stringify(view);
-        if (key === this._viewKey) return;
-        this._viewKey = key;
+        if (sameView(this._view, view)) return;
         this._view = view;
         eventBus.emit(EVENTS.AUDIO_SOUND_STATE, view);
     }
@@ -1598,6 +1633,7 @@ export class AmbientAudioController {
             for (const type of PRESENCE_INPUT_EVENTS) {
                 document.removeEventListener(type, this._onPresenceInput, { capture: true });
             }
+            document.removeEventListener('change', this._onSettingChange, true);
         }
         if (typeof window !== 'undefined') {
             window.removeEventListener('blur', this._onWindowBlur);

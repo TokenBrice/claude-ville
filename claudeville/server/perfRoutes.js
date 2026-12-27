@@ -89,6 +89,7 @@ function createPerfRoutes({ getClientCount, getWatchPerf, WATCH_DYNAMIC_CAP, WAT
     const gitEnrichment = getGitEnrichmentPerfStats();
     sendApiPayload(res, 'Failed to fetch perf counters', () => {
       const watch = getWatchPerf();
+      sampleLinuxWatcherCount(Date.now(), { requested: true });
       return {
         websocketClients: getClientCount(),
         activeWatchPaths: serverPerf.activeWatchPaths,
@@ -235,9 +236,12 @@ function createPerfRoutes({ getClientCount, getWatchPerf, WATCH_DYNAMIC_CAP, WAT
     uncaughtExceptions.lastMessage = null;
   }
 
-  function sampleLinuxWatcherCount(now = Date.now(), { force = false } = {}) {
+  function sampleLinuxWatcherCount(now = Date.now(), { force = false, requested = false } = {}) {
     if (process.platform !== 'linux') return;
-    if (!force && now - lastLinuxWatchSampleAt < LINUX_WATCH_SAMPLE_INTERVAL_MS) return;
+    // Watch reconciliation also calls this hook. While the server is running,
+    // leave /proc reads to /api/perf and explicit diagnostic probes.
+    if (perfSampleTimer && !requested && !force) return;
+    if (!force && lastLinuxWatchSampleAt && now - lastLinuxWatchSampleAt < LINUX_WATCH_SAMPLE_INTERVAL_MS) return;
     lastLinuxWatchSampleAt = now;
 
     let inotifyFds = 0;
@@ -354,7 +358,6 @@ function createPerfRoutes({ getClientCount, getWatchPerf, WATCH_DYNAMIC_CAP, WAT
       rejectedEntries: Number(tail.rejectedEntries) || 0,
       bytesRead: Number(tail.bytesRead) || 0,
     };
-    sampleLinuxWatcherCount(now);
   }
 
   function startRuntimePerfSampling() {

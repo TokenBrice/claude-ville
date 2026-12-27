@@ -389,6 +389,15 @@ test('AudioEngine handles failed idle wake, late native resume, running prewarm 
     await pre.prewarm();
     await settle();
     assert.equal(pre.context.state, 'suspended', 'unclaimed running prewarm suspends');
+
+    // 3. ensureContext() racing a running prewarm must wait for suspend then resume cleanly.
+    const raced = stubGraph(new AudioEngine());
+    t.after(() => raced.dispose());
+    const prewarmDone = raced.prewarm();
+    assert.equal(await raced.ensureContext(), true, 'raced ensureContext finishes running');
+    await prewarmDone;
+    await settle();
+    assert.equal(raced.context.state, 'running', 'prewarm never suspends after ensureContext claimed it');
 });
 
 test('AudioEngine drops stale voices on rejected idle resume and suspends a late native resume after suspend()', async (t) => {

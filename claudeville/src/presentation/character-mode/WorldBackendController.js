@@ -827,6 +827,7 @@ export const worldBackendController = {
         AgentSprite.releaseSharedCaches?.();
         this.compositor?.releaseCache?.();
         this.foliageRenderer?.releaseCache?.();
+        this.councilRibbon?.releaseCache?.();
         this._atmosphereEffectSpriteCache.clear();
         const staticSprites = new Set(
             this._staticPropDrawables.map(drawable => drawable?.payload?.sprite).filter(Boolean),

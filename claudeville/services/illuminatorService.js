@@ -19,6 +19,7 @@ const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 // Base64-encoded 12 MB image + JSON envelope (~4/3x + overhead).
 const MAX_RESPONSE_BYTES = 18 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 4096;
+const READ_CACHE_TTL_MS = 5_000;
 
 function resolveIlluminatorModel(env) {
   const override = typeof env?.CLAUDEVILLE_ILLUMINATOR_MODEL === 'string'
@@ -126,6 +127,28 @@ function writeFileAtomic(filePath, data, { mode = 0o600 } = {}) {
   }
 }
 
+// A single entry per read type. Drop large buffers even if the client never
+// polls again, and check the deadline on access in case the timer runs late.
+function createReadCache() {
+  let entry = null;
+  function clear() {
+    clearTimeout(entry?.timer);
+    entry = null;
+  }
+  return {
+    get(key) {
+      if (entry?.key === key && Date.now() < entry.expiresAt) return entry.value;
+    },
+    set(key, value) {
+      clear();
+      const timer = setTimeout(clear, READ_CACHE_TTL_MS).unref();
+      entry = { key, value, timer, expiresAt: Date.now() + READ_CACHE_TTL_MS };
+      return value;
+    },
+    clear,
+  };
+}
+
 function createIlluminatorService({
   baseDir = null,
   env = process.env,
@@ -148,6 +171,11 @@ function createIlluminatorService({
   const buildingsRoot = path.join(resolvedSpritesRoot, 'buildings');
 
   let busy = false;
+  // The GET routes consume synchronous results. Share one sorted index across
+  // dates and status polls, and retain at most one recently served image.
+  const plateIndex = createReadCache();
+  const lastPlate = createReadCache();
+  const localKeyStatus = createReadCache();
 
   function readLocalKeyFile() {
     const { keyFilePath } = getStoragePaths();
@@ -165,24 +193,18 @@ function createIlluminatorService({
     }
   }
 
-  function resolveApiKey() {
+  function getEnvApiKey() {
     // Only honor explicit ClaudeVille opt-in env var or the local 0600 key file;
     // never silently bill an ambient GEMINI_API_KEY belonging to another CLI.
-    const cvKey = typeof env?.CLAUDEVILLE_GEMINI_API_KEY === 'string'
+    return typeof env?.CLAUDEVILLE_GEMINI_API_KEY === 'string'
       ? env.CLAUDEVILLE_GEMINI_API_KEY.trim()
       : '';
-    if (cvKey) return { apiKey: cvKey, keySource: 'env' };
-
-    const localKey = readLocalKeyFile();
-    if (localKey) return { apiKey: localKey, keySource: 'local-file' };
-
-    return { apiKey: null, keySource: 'none' };
   }
 
-  function listKnownCharacterDirs() {
+  async function listKnownCharacterDirs() {
     const known = new Set();
     try {
-      for (const entry of fs.readdirSync(charactersRoot, { withFileTypes: true })) {
+      for (const entry of await fs.promises.readdir(charactersRoot, { withFileTypes: true })) {
         if (entry.isDirectory()) known.add(entry.name);
       }
     } catch {
@@ -230,19 +252,33 @@ function createIlluminatorService({
     };
   }
 
-  function listPlates({ dateKey = null } = {}) {
-    if (dateKey !== null && dateKey !== undefined && dateKey !== '') {
-      if (typeof dateKey !== 'string' || !DATE_KEY_RE.test(dateKey)) {
-        throw new IlluminatorError(400, 'dateKey must match YYYY-MM-DD.');
-      }
+  function statIdentity(filePath, { lstat = false } = {}) {
+    try {
+      const st = (lstat ? fs.lstatSync : fs.statSync)(filePath, { bigint: true });
+      const mtime = st.mtimeNs ?? st.mtimeMs;
+      const ctime = st.ctimeNs ?? st.ctimeMs;
+      return `${st.dev}:${st.ino}:${st.mode}:${st.size}:${mtime}:${ctime}`;
+    } catch (err) {
+      return err?.code === 'ENOENT' ? 'ENOENT' : null;
     }
-    const { platesDir } = getStoragePaths();
+  }
+
+  function readPlateIndex(platesDir) {
     let entries;
     try {
       entries = fs.readdirSync(platesDir, { withFileTypes: true });
     } catch {
-      return [];
+      entries = [];
     }
+    const dirStamp = statIdentity(platesDir);
+    const names = [];
+    for (const entry of entries) {
+      if (entry.isFile()) names.push(entry.name);
+    }
+    names.sort();
+    const indexKey = `${platesDir}|${dirStamp ?? ''}|${names.join('\0')}`;
+    const cached = plateIndex.get(indexKey);
+    if (cached) return cached;
 
     const plates = [];
     for (const entry of entries) {
@@ -254,7 +290,6 @@ function createIlluminatorService({
         if (!isContainedPath(platesDir, metaPath)) continue;
         const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
         if (!meta || meta.id !== id) continue;
-        if (dateKey && meta.dateKey !== dateKey) continue;
         if (!findPlateImagePath(platesDir, id, meta)) continue;
         plates.push(formatPublicMeta(meta));
       } catch {
@@ -268,17 +303,41 @@ function createIlluminatorService({
       if (bTime !== aTime) return bTime - aTime;
       return String(b.id).localeCompare(String(a.id));
     });
-    return plates;
+    return plateIndex.set(indexKey, plates);
+  }
+
+  function listPlates({ dateKey = null } = {}) {
+    if (dateKey !== null && dateKey !== undefined && dateKey !== '') {
+      if (typeof dateKey !== 'string' || !DATE_KEY_RE.test(dateKey)) {
+        throw new IlluminatorError(400, 'dateKey must match YYYY-MM-DD.');
+      }
+    }
+    const plates = readPlateIndex(getStoragePaths().platesDir);
+    return structuredClone(dateKey ? plates.filter(plate => plate.dateKey === dateKey) : plates);
   }
 
   function getStatus() {
-    const { apiKey, keySource } = resolveApiKey();
+    const { keyFilePath, platesDir } = getStoragePaths();
+    // Only cache presence keyed by live lstat identity (catches unlink/chmod/replace).
+    // Generation always checks current permissions and key directly.
+    let keySource;
+    if (getEnvApiKey()) {
+      keySource = 'env';
+    } else {
+      const keyStamp = statIdentity(keyFilePath, { lstat: true });
+      const keyCacheKey = keyStamp ? `${keyFilePath}|${keyStamp}` : null;
+      keySource = (keyCacheKey ? localKeyStatus.get(keyCacheKey) : undefined)
+        ?? (() => {
+          const resolved = readLocalKeyFile() ? 'local-file' : 'none';
+          return keyCacheKey ? localKeyStatus.set(keyCacheKey, resolved) : resolved;
+        })();
+    }
     const model = resolveIlluminatorModel(env);
     return {
-      configured: Boolean(apiKey),
+      configured: keySource !== 'none',
       keySource,
       model,
-      plateCount: listPlates().length,
+      plateCount: readPlateIndex(platesDir).length,
       busy,
     };
   }
@@ -296,6 +355,7 @@ function createIlluminatorService({
     }
     const { keyFilePath } = getStoragePaths();
     writeFileAtomic(keyFilePath, JSON.stringify({ apiKey: trimmed }, null, 2) + '\n', { mode: 0o600 });
+    localKeyStatus.clear();
     return getStatus();
   }
 
@@ -306,6 +366,7 @@ function createIlluminatorService({
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
     }
+    localKeyStatus.clear();
     return getStatus();
   }
 
@@ -314,8 +375,17 @@ function createIlluminatorService({
       throw new IlluminatorError(400, 'Invalid plate id.');
     }
     const { platesDir } = getStoragePaths();
-    let meta = null;
     const metaPath = path.join(platesDir, `${id}.json`);
+    const cached = lastPlate.get(metaPath);
+    if (cached) {
+      const imageStamp = statIdentity(cached.realImagePath);
+      const metaStamp = statIdentity(metaPath);
+      if (imageStamp && imageStamp === cached.imageStamp && metaStamp === cached.metaStamp) {
+        return { id, buffer: Buffer.from(cached.buffer), contentType: cached.contentType };
+      }
+      lastPlate.clear();
+    }
+    let meta = null;
     if (isContainedPath(platesDir, metaPath)) {
       try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { meta = null; }
     }
@@ -327,9 +397,20 @@ function createIlluminatorService({
     if (!isContainedPath(realPlatesDir, realImagePath)) {
       throw new IlluminatorError(400, 'Invalid plate path.');
     }
+    const imageStamp = statIdentity(realImagePath);
+    const metaStamp = statIdentity(metaPath);
     const buffer = fs.readFileSync(realImagePath);
     const detected = detectImageFormat(buffer);
     const contentType = detected?.mimeType || (found.ext === '.jpg' ? 'image/jpeg' : 'image/png');
+    if (buffer.length <= MAX_IMAGE_BYTES && imageStamp && imageStamp !== 'ENOENT') {
+      lastPlate.set(metaPath, {
+        buffer: Buffer.from(buffer),
+        contentType,
+        realImagePath,
+        imageStamp,
+        metaStamp,
+      });
+    }
     return { id, buffer, contentType };
   }
 
@@ -339,6 +420,8 @@ function createIlluminatorService({
     }
     const { platesDir } = getStoragePaths();
     let deleted = false;
+    plateIndex.clear();
+    lastPlate.clear();
     for (const ext of ['.json', '.png', '.jpg']) {
       const target = path.join(platesDir, `${id}${ext}`);
       if (!isContainedPath(platesDir, target)) continue;
@@ -352,13 +435,13 @@ function createIlluminatorService({
     return { ok: true, id, deleted };
   }
 
-  function loadReferenceImageParts(sanitized) {
+  async function loadReferenceImageParts(sanitized) {
     const parts = [];
     for (const spriteId of sanitized.cast.slice(0, 4)) {
       const portraitPath = path.resolve(charactersRoot, spriteId, 'portrait.png');
       if (!isContainedPath(charactersRoot, portraitPath)) continue;
       try {
-        const bytes = fs.readFileSync(portraitPath);
+        const bytes = await fs.promises.readFile(portraitPath);
         if (bytes.length > 0 && bytes.length <= 2 * 1024 * 1024) {
           parts.push({
             inlineData: {
@@ -382,7 +465,7 @@ function createIlluminatorService({
     const landmarkPath = path.resolve(buildingsRoot, landmarkDir, 'base.png');
     if (isContainedPath(buildingsRoot, landmarkPath)) {
       try {
-        const bytes = fs.readFileSync(landmarkPath);
+        const bytes = await fs.promises.readFile(landmarkPath);
         if (bytes.length > 0 && bytes.length <= 2 * 1024 * 1024) {
           parts.push({
             inlineData: {
@@ -433,34 +516,44 @@ function createIlluminatorService({
       throw err;
     }
 
-    // 2. Verify every cast spriteId against known local character sprite directories.
-    if (sanitized.cast.length > 0) {
-      const knownDirs = listKnownCharacterDirs();
-      for (const spriteId of sanitized.cast) {
-        if (!knownDirs.has(spriteId)) {
-          throw new IlluminatorError(400, `Unknown character sprite ID: "${spriteId}".`);
-        }
-      }
-    }
-
-    // 3. Enforce max-1 concurrent generation.
+    // 2. Reserve the single generation slot before the first async read.
     if (busy) {
       throw new IlluminatorError(429, 'An illuminated plate is already being painted.');
     }
-
-    // 4. Resolve local/env API key — zero network calls when unconfigured.
-    const { apiKey } = resolveApiKey();
-    if (!apiKey) {
-      throw new IlluminatorError(400, 'Gemini API key is not configured. Configure one in Settings.');
-    }
-    if (typeof fetchImpl !== 'function') {
-      throw new IlluminatorError(500, 'HTTP fetch client is unavailable.');
-    }
-
     busy = true;
     try {
+      // 3. Verify every cast spriteId against known local character sprite directories.
+      if (sanitized.cast.length > 0) {
+        const knownDirs = await listKnownCharacterDirs();
+        for (const spriteId of sanitized.cast) {
+          if (!knownDirs.has(spriteId)) {
+            throw new IlluminatorError(400, `Unknown character sprite ID: "${spriteId}".`);
+          }
+        }
+      }
+
+      // 4. Resolve local/env API key — zero network calls when unconfigured.
+      const apiKey = getEnvApiKey() || readLocalKeyFile();
+      if (!apiKey) {
+        throw new IlluminatorError(400, 'Gemini API key is not configured. Configure one in Settings.');
+      }
+      if (typeof fetchImpl !== 'function') {
+        throw new IlluminatorError(500, 'HTTP fetch client is unavailable.');
+      }
+
       const compiled = compileChronicleStory(sanitized);
-      const refParts = loadReferenceImageParts(sanitized);
+      const refParts = await loadReferenceImageParts(sanitized);
+
+      // Recheck key right before network dispatch: clearing or rotating the
+      // key during async reference reads must never send a stale key upstream.
+      const currentKey = getEnvApiKey() || readLocalKeyFile();
+      if (!currentKey) {
+        throw new IlluminatorError(400, 'Gemini API key is not configured. Configure one in Settings.');
+      }
+      if (currentKey !== apiKey) {
+        throw new IlluminatorError(409, 'Gemini API key configuration changed while preparing the request.');
+      }
+
       const requestBody = {
         contents: [
           {
@@ -556,6 +649,8 @@ function createIlluminatorService({
       fs.mkdirSync(platesDir, { recursive: true, mode: 0o700 });
       writeFileAtomic(path.join(platesDir, `${id}${ext}`), imageBuffer, { mode: 0o600 });
       writeFileAtomic(path.join(platesDir, `${id}.json`), JSON.stringify(metadata, null, 2) + '\n', { mode: 0o600 });
+      plateIndex.clear();
+      lastPlate.clear();
 
       return formatPublicMeta(metadata);
     } finally {

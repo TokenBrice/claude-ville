@@ -27,6 +27,7 @@
 // complete stand-down during `postcardFrame()`).
 
 import { STATUS_VISUALS, THEME } from '../../config/theme.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { getReservedRect, publishReservedBox } from '../shared/ReservedRects.js';
 import { LABEL_INK, WALNUT } from './WorldLabelKit.js';
 import { postcardFrame } from './Postcard.js';
@@ -613,7 +614,14 @@ function paintRibbonCell(ctx, cell) {
     );
 }
 
+// Backing-resolution surface (33 MB at 3840x2160), held only while a council
+// is in focus; the next scrim draw allocates it again.
 let cachedScrimCanvas = null;
+
+function releaseScrimSurface() {
+    releaseCanvasBackingStore(cachedScrimCanvas);
+    cachedScrimCanvas = null;
+}
 
 function obtainScrimSurface(width, height, options) {
     if (options.scrimCanvas) {
@@ -811,6 +819,7 @@ export class CouncilRibbon {
         if (!this._lead) {
             this._layout = null;
             this._publishBox(COUNCIL_RIBBON_RESERVED_NAME, null);
+            releaseScrimSurface();
         }
         return this.isActive();
     }
@@ -821,6 +830,11 @@ export class CouncilRibbon {
         this._selectedId = null;
         this._layout = null;
         this._publishBox(COUNCIL_RIBBON_RESERVED_NAME, null);
+        releaseScrimSurface();
+    }
+
+    releaseCache() {
+        releaseScrimSurface();
     }
 
     dispose() {

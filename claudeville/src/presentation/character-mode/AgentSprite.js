@@ -63,6 +63,7 @@ import {
     actionNeededRingColor,
     drawSelectionChevron,
     groundMarkDepth,
+    releaseGroundMarkCaches,
     resolveGroundMarks,
     routineStatusGate,
     selectionChevronClearance,
@@ -1287,6 +1288,7 @@ export class AgentSprite {
         SHEET_CONTENT_METADATA.clear();
         FOOT_ANCHORS.clear();
         AgentSprite.clearOverlayStampCache();
+        releaseGroundMarkCaches();
         clearAgentSignatureCache();
         clearEventShapeCache();
         processedSpriteCachePixels = 0;
@@ -1631,6 +1633,7 @@ export class AgentSprite {
         this._frameGeometry = null;
         this._poseCell = null;
         this._groundMarks = null;
+        this._groundMarkMemo = null;
         this._neonPrismMark = null;
         this._neonPrismGpuRecord = null;
         this._claudeHaloMark = null;

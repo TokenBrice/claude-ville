@@ -4,7 +4,7 @@ const SAMPLE_MS = 250;
 // Sampled residence, not routed/assigned population. Rings and public result
 // objects are allocated once; only new agent/destination identities enter Maps.
 export class BehaviorTelemetry {
-    constructor({ buildingTypes, windowMs = WINDOW_MS, sampleMs = SAMPLE_MS, maxAgents = 256, maxDestinations = 64 } = {}) {
+    constructor({ buildingTypes, windowMs = WINDOW_MS, sampleMs = SAMPLE_MS, maxAgents = 512, maxDestinations = 64 } = {}) {
         this.windowMs = windowMs;
         this.sampleMs = sampleMs;
         this.maxAgents = maxAgents;
@@ -17,6 +17,9 @@ export class BehaviorTelemetry {
         this._destinationIndices = new Map();
         this._agentIndices = new Map();
         this._ids = new Array(maxAgents).fill(null);
+        this._freeSlots = new Uint32Array(maxAgents);
+        this._freeCount = maxAgents;
+        for (let i = 0; i < maxAgents; i++) this._freeSlots[i] = maxAgents - 1 - i;
         this._agentSamples = new Uint32Array(maxAgents);
         this._destinationCounts = new Uint32Array(maxAgents * maxDestinations);
         this._distinct = new Uint16Array(maxAgents);
@@ -71,14 +74,6 @@ export class BehaviorTelemetry {
             const trim = cutoff - (this._times[this._head] - this._durations[this._head]);
             if (trim > 0) this._trimOldest(trim);
         }
-        for (let agent = 0; agent < this.maxAgents; agent++) {
-            if (this._ids[agent] == null || this._agentSamples[agent]) continue;
-            const id = this._ids[agent];
-            this._agentIndices.delete(id);
-            delete this.metrics.distinctDestinationsByAgent[id];
-            this._ids[agent] = null;
-            this._lastSlot[agent] = null;
-        }
         const index = (this._head + this._count) % this.capacity;
         this._writing = index;
         this._times[index] = now;
@@ -104,11 +99,11 @@ export class BehaviorTelemetry {
         if (index < 0 || id == null) return;
         let agent = this._agentIndices.get(id);
         if (agent == null) {
-            agent = this._ids.indexOf(null);
-            if (agent < 0) {
+            if (!this._freeCount) {
                 this.metrics.droppedAgentSamples++;
                 return;
             }
+            agent = this._freeSlots[--this._freeCount];
             this._ids[agent] = id;
             this._agentIndices.set(id, agent);
         }
@@ -211,13 +206,20 @@ export class BehaviorTelemetry {
             const continues = this._count > 1 && this._continuous[next]
                 && this._occupancy[next * this.maxAgents + agent] === occupancy;
             if (!continues) this._dwells[occupancy - 1]--;
-            this._agentSamples[agent]--;
             const destination = this._destinations[base + agent];
             if (destination && --this._destinationCounts[agent * this.maxDestinations + destination - 1] === 0) {
                 this._distinct[agent]--;
             }
             this._occupancy[base + agent] = 0;
             this._destinations[base + agent] = 0;
+            if (--this._agentSamples[agent] === 0) {
+                const id = this._ids[agent];
+                this._agentIndices.delete(id);
+                delete this.metrics.distinctDestinationsByAgent[id];
+                this._ids[agent] = null;
+                this._lastSlot[agent] = null;
+                this._freeSlots[this._freeCount++] = agent;
+            }
         }
         this.metrics.agentSamples -= this._samples[index];
         this._movingSamples -= this._moving[index];

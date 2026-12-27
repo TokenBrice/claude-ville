@@ -2,6 +2,7 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import {
     applyPaletteSwap, paletteSwapColors, parseTrimColor, robeShifts, robeTurn, robeVariant, sourceList, trimIndex, variantIndex,
 } from '../../domain/utils/PaletteSwap.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES, IDLE_FRAMES } from './SpriteSheet.js';
 import { defaultSpriteIdForProvider } from '../shared/ModelVisualIdentity.js';
 
@@ -202,6 +203,11 @@ export class Compositor {
         this.assets = assetManager;
         this.cache = new Map();
         this.cachePixels = 0;
+        // Hat stamps by source, palette and facing: private to this compositor
+        // and only borrowed while a head layer bakes.
+        this._hatImages = new Map();
+        // One-byte alpha masks of the base sheets strips match heads against.
+        this._baseAlphaCache = new Map();
         Compositor._shared = this;
         for (const cb of Compositor._sharedListeners.splice(0)) cb(this);
     }
@@ -364,6 +370,10 @@ export class Compositor {
         // same output. Drop ownership; never invalidate their backing stores.
         this.cache.clear();
         this.cachePixels = 0;
+        // Hat stamps never leave this compositor, so theirs can go at once.
+        for (const stamp of this._hatImages?.values() || []) releaseCanvasBackingStore(stamp.image);
+        this._hatImages?.clear();
+        this._baseAlphaCache?.clear();
     }
 
     dispose() {
@@ -405,9 +415,15 @@ export class Compositor {
         const pair = this._harmonizeOverlay(image, dims, palette, {
             tint: !COSMETIC_SET.has(name), fillBack: ACCESSORY_BACK_FILL.has(name),
         });
+        // The stamp keeps one facing; the other has its own key and bake.
+        releaseCanvasBackingStore(backFacing ? pair.front : pair.back);
         const height = backFacing ? Math.max(1, Math.round(dims.h * (ACCESSORY_BACK_CROP[name] ?? DEFAULT_BACK_CROP))) : dims.h;
         const stamp = { key, image: backFacing ? pair.back : pair.front, bounds: pair.opaque, height, anchor: this.assets.getAnchor(id) };
-        if (this._hatImages.size >= 128) this._hatImages.delete(this._hatImages.keys().next().value);
+        if (this._hatImages.size >= 128) {
+            const [oldestKey, oldest] = this._hatImages.entries().next().value;
+            releaseCanvasBackingStore(oldest.image);
+            this._hatImages.delete(oldestKey);
+        }
         this._hatImages.set(key, stamp);
         return stamp;
     }
@@ -514,8 +530,8 @@ export class Compositor {
         }
     }
 
-    // The base sheet's alpha (any channel layout with RGBA `data` and
-    // `width`), read once per sprite for strip head matching.
+    // The base sheet's alpha, read once per sprite for strip head matching:
+    // `{ data, width, channels: 1 }`, one byte a texel instead of RGBA's four.
     _baseSheetAlpha(baseId) {
         this._baseAlphaCache ??= new Map();
         if (this._baseAlphaCache.has(baseId)) return this._baseAlphaCache.get(baseId);
@@ -528,21 +544,26 @@ export class Compositor {
             canvas.height = dims.h;
             const ctx = canvas.getContext('2d', { willReadFrequently: true });
             ctx.drawImage(img, 0, 0);
-            const { data } = ctx.getImageData(0, 0, dims.w, dims.h);
-            sheet = { data, width: dims.w };
+            const rgba = ctx.getImageData(0, 0, dims.w, dims.h).data;
+            const data = new Uint8Array(dims.w * dims.h);
+            for (let i = 0; i < data.length; i++) data[i] = rgba[i * 4 + 3];
+            releaseCanvasBackingStore(canvas);
+            sheet = { data, width: dims.w, channels: 1 };
         }
         this._baseAlphaCache.set(baseId, sheet);
         return sheet;
     }
 
     // One head template per facing, from the idle row-6 cell: the apex
-    // centroid and top, plus the alpha mask of the head's top rows.
+    // centroid and top, plus the alpha mask of the head's top rows. `sheet`
+    // is an alpha mask (`channels: 1`) or RGBA pixels (no `channels`).
     _headTemplates(sheet, cellSize, columns) {
         if (!sheet) return null;
         const idleY = WALK_FRAMES * cellSize;
+        const channels = sheet.channels || 4;
         return DIRECTIONS.map((_, c) => {
             const cellX = c * cellSize;
-            const apex = this._cellHeadApex(sheet.data, sheet.width, cellX, idleY, cellSize, columns);
+            const apex = this._cellHeadApex(sheet.data, sheet.width, cellX, idleY, cellSize, columns, channels);
             if (!apex.found) return null;
             const cx = apex.centroidX - cellX;
             const top = apex.topY - idleY;
@@ -554,7 +575,7 @@ export class Compositor {
                     const lx = x0 + x;
                     const ly = top + y;
                     if (lx < 0 || lx >= cellSize || ly >= cellSize) continue;
-                    mask[y * w + x] = sheet.data[((idleY + ly) * sheet.width + cellX + lx) * 4 + 3] >= 16 ? 1 : 0;
+                    mask[y * w + x] = sheet.data[((idleY + ly) * sheet.width + cellX + lx + 1) * channels - 1] >= 16 ? 1 : 0;
                 }
             }
             return { cx, top, x0, w, mask };
@@ -590,8 +611,9 @@ export class Compositor {
 
     // Scans one cell of the accessory-free sheet: topmost opaque row and the
     // alpha-weighted centroid X of the top ~6 opaque rows (the head apex the
-    // overlay anchors to). `columns` limits the scan to [x0, x1] in the cell.
-    _cellHeadApex(data, width, cellX, cellY, cellSize, columns = null) {
+    // overlay anchors to). `columns` limits the scan to [x0, x1] in the cell;
+    // alpha is the last of `channels` bytes per texel (4: RGBA, 1: a mask).
+    _cellHeadApex(data, width, cellX, cellY, cellSize, columns = null, channels = 4) {
         const x0 = columns ? columns[0] : 0;
         const x1 = columns ? columns[1] + 1 : cellSize;
         let topY = -1;
@@ -602,9 +624,9 @@ export class Compositor {
         let found = false;
         for (let y = 0; y < cellSize; y++) {
             let rowHas = false;
-            const base = ((cellY + y) * width + cellX) * 4;
+            const base = ((cellY + y) * width + cellX + 1) * channels - 1;
             for (let x = x0; x < x1; x++) {
-                if (data[base + x * 4 + 3] < 16) continue;
+                if (data[base + x * channels] < 16) continue;
                 rowHas = true;
                 found = true;
                 if (x < minX) minX = x;
@@ -619,9 +641,9 @@ export class Compositor {
         let sumAX = 0;
         const bandEnd = Math.min(cellSize, topY + 6);
         for (let y = topY; y < bandEnd; y++) {
-            const base = ((cellY + y) * width + cellX) * 4;
+            const base = ((cellY + y) * width + cellX + 1) * channels - 1;
             for (let x = x0; x < x1; x++) {
-                const a = data[base + x * 4 + 3];
+                const a = data[base + x * channels];
                 if (a < 16) continue;
                 sumA += a;
                 sumAX += a * x;

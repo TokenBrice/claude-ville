@@ -1,5 +1,5 @@
 import { BUILDING_DEFS } from '../../config/buildings.js';
-import { classifyTool } from '../../domain/services/ToolIdentity.js';
+import { placedBuildingForTool } from '../../domain/services/ToolIdentity.js';
 
 export const WORK_DISTRICTS = Object.freeze(BUILDING_DEFS
     .filter(building => building.type !== 'watchtower'
@@ -9,6 +9,7 @@ export const WORK_DISTRICTS = Object.freeze(BUILDING_DEFS
 
 const HOME_DISTRICT_HOLD_MS = 120000;
 const homeBySession = new Map();
+const toolBySession = new Map();
 let projectMix = new Map();
 let districtLoads = new Map();
 let contextBucket = -1;
@@ -27,6 +28,29 @@ function hashOf(value) {
     return hash >>> 0;
 }
 
+function projectToolBuilding(id, agent) {
+    const tool = agent.currentTool || agent.lastTool;
+    if (!tool) return null;
+    const input = agent.currentToolInput || agent.lastToolInput;
+    // Wire inputs are usually strings. Snapshot structured commands so edits
+    // in place invalidate the cached building even when the tool stays the same.
+    let value = input;
+    if (input !== null && typeof input === 'object') {
+        try {
+            value = JSON.stringify(input);
+        } catch {
+            return placedBuildingForTool(tool, input);
+        }
+    }
+    const cached = toolBySession.get(id);
+    if (cached && cached.tool === tool && cached.inputType === typeof input && cached.value === value) {
+        return cached.building;
+    }
+    const building = placedBuildingForTool(tool, input);
+    toolBySession.set(id, { tool, inputType: typeof input, value, building });
+    return building;
+}
+
 // The allocator supplies live observations, not guessed itinerary stops. A
 // two-second context snapshot is shared by every unchanged routing call site.
 export function updateHomeDistrictContext(sprites, now = Date.now()) {
@@ -39,14 +63,11 @@ export function updateHomeDistrictContext(sprites, now = Date.now()) {
     for (const sprite of sprites) {
         const agent = sprite?.agent;
         if (!agent) continue;
-        activeIds.add(sessionKeyFor(agent));
+        const id = sessionKeyFor(agent);
+        activeIds.add(id);
         const project = projectKeyFor(agent);
-        const tool = agent.currentTool || agent.lastTool;
-        const classified = tool ? classifyTool(tool, agent.currentToolInput || agent.lastToolInput) : null;
-        // Command's unknown-shell fallback is no evidence of a place (AG-3,
-        // `placedToolBuilding`), so it never pulls a project's home there.
-        const building = classified?.building === 'command' && classified.reason === 'run-shell' ? null : classified?.building;
-        if (project && WORK_DISTRICTS.includes(building)) {
+        const building = project && projectToolBuilding(id, agent);
+        if (building && WORK_DISTRICTS.includes(building)) {
             let mix = projectMix.get(project);
             if (!mix) projectMix.set(project, mix = new Map());
             mix.set(building, (mix.get(building) || 0) + 1);
@@ -57,6 +78,7 @@ export function updateHomeDistrictContext(sprites, now = Date.now()) {
         }
     }
     for (const id of homeBySession.keys()) if (!activeIds.has(id)) homeBySession.delete(id);
+    for (const id of toolBySession.keys()) if (!activeIds.has(id)) toolBySession.delete(id);
 }
 
 /**

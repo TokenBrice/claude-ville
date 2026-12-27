@@ -211,6 +211,26 @@ function makeImageData(ctx, width, height) {
     return { width, height, data: new Uint8ClampedArray(width * height * 4) };
 }
 
+// Every pooled lamp cast shares one high-water backing size, seeded above the
+// largest trail pointCastSpecFor can ask for (86x46), so a turning or
+// lengthening cast rewrites its canvas and GPU texture in place. The cast sits
+// at the top left; the rest stays transparent. One scratch image serves them all.
+let pointPoolWidth = 88;
+let pointPoolHeight = 48;
+let pointScratch = null;
+
+function pointScratchImage(ctx) {
+    if (pointScratch?.width === pointPoolWidth && pointScratch.height === pointPoolHeight) {
+        pointScratch.image.data.fill(0);
+    } else {
+        pointScratch = {
+            width: pointPoolWidth, height: pointPoolHeight,
+            image: makeImageData(ctx, pointPoolWidth, pointPoolHeight),
+        };
+    }
+    return pointScratch.image;
+}
+
 // Compose directly from the typed courses. The merged API and the pooled
 // residual use identical bounds, anchors and strongest-course comparisons.
 function paintContact(mask, raster, rgb, slot = null, lampBase = false) {
@@ -221,14 +241,22 @@ function paintContact(mask, raster, rgb, slot = null, lampBase = false) {
     const height = Math.max(top + h, raster ? raster.offsetY + raster.height : 0) - minY;
     const canvas = slot?.canvas || makeCanvas(width, height);
     if (!canvas) return null;
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
+    let stride = width;
+    if (slot) {
+        if (width > pointPoolWidth) pointPoolWidth = Math.ceil(width / 8) * 8;
+        if (height > pointPoolHeight) pointPoolHeight = Math.ceil(height / 8) * 8;
+        if (canvas.width !== pointPoolWidth) canvas.width = pointPoolWidth;
+        if (canvas.height !== pointPoolHeight) canvas.height = pointPoolHeight;
+        canvas.__cvContentWidth = width;
+        canvas.__cvContentHeight = height;
+        stride = pointPoolWidth;
+    }
     const ctx = slot ? (slot.ctx ||= canvas.getContext('2d')) : canvas.getContext('2d');
-    const image = makeImageData(ctx, width, height);
+    const image = slot ? pointScratchImage(ctx) : makeImageData(ctx, width, height);
     const data = image.data;
     if (raster) {
         for (let y = 0; y < raster.height; y++) {
-            let dst = (raster.offsetY - minY + y) * width + raster.offsetX - minX;
+            let dst = (raster.offsetY - minY + y) * stride + raster.offsetX - minX;
             let src = y * raster.width;
             for (let x = 0; x < raster.width; x++, dst++, src++) {
                 if (raster.alpha[src]) setPixel(data, dst, rgb, raster.alpha[src]);
@@ -236,7 +264,7 @@ function paintContact(mask, raster, rgb, slot = null, lampBase = false) {
         }
     }
     for (let y = 0; y < h; y++) {
-        let dst = (top - minY + y) * width + left - minX;
+        let dst = (top - minY + y) * stride + left - minX;
         let src = y * w;
         for (let x = 0; x < w; x++, dst++, src++) {
             if (!alpha[src]) continue;
@@ -251,6 +279,7 @@ function paintContact(mask, raster, rgb, slot = null, lampBase = false) {
             }
         }
     }
+    // Replaces every backing texel, so a slot's previous cast needs no clear.
     ctx.putImageData(image, 0, 0);
     canvas.__anchorX = -minX;
     canvas.__anchorY = -minY;
@@ -344,7 +373,7 @@ function pointTrailStamp(spec) {
         return slot.canvas;
     }
     if (pointSlots.length < POINT_CAST_POOL_SIZE) {
-        const canvas = makeCanvas(1, 1);
+        const canvas = makeCanvas(pointPoolWidth, pointPoolHeight);
         if (!canvas) return null;
         canvas.__cvGroundKey = `pc-slot:${pointSlots.length}`;
         canvas.__cvPageable = false;
@@ -366,6 +395,16 @@ function pointTrailStamp(spec) {
     slot.key = spec.key;
     pointByKey.set(spec.key, slot);
     return slot.canvas;
+}
+
+// Drops the shared ground stamps and the lamp-cast pool. Like
+// AgentSprite.releaseSharedCaches it leaves backing stores intact: an
+// overlapping renderer may still draw marks that hold them.
+export function releaseGroundMarkCaches() {
+    STAMP_CACHE.clear();
+    pointSlots.length = 0;
+    pointByKey.clear();
+    pointScratch = null;
 }
 
 // Keep only the current sun bucket's trail stamps.
@@ -648,10 +687,23 @@ export function resolveGroundMarks({
         && memo.wake === wake && memo.wakeFrame === wake?.frame
         && previous[0].stamp.width && (!clipTrail || previous[1]?.stamp.width)) return previous;
     if (memo) {
-        Object.assign(memo, {
-            x, y, contentWidth, status, selected, hovered, repo, crew, routineStatus, arcAlpha, moving,
-            castKey: cast?.key, clipTrail, trail, revision: trail?.__cvRevision, wake, wakeFrame: wake?.frame,
-        });
+        memo.x = x;
+        memo.y = y;
+        memo.contentWidth = contentWidth;
+        memo.status = status;
+        memo.selected = selected;
+        memo.hovered = hovered;
+        memo.repo = repo;
+        memo.crew = crew;
+        memo.routineStatus = routineStatus;
+        memo.arcAlpha = arcAlpha;
+        memo.moving = moving;
+        memo.castKey = cast?.key;
+        memo.clipTrail = clipTrail;
+        memo.trail = trail;
+        memo.revision = trail?.__cvRevision;
+        memo.wake = wake;
+        memo.wakeFrame = wake?.frame;
     }
     const marks = [];
     const push = (stamp, kind, sunCast = false) => {
@@ -715,7 +767,13 @@ export function groundMarkDepth({
 
 export function drawGroundMarks(ctx, marks) {
     if (!ctx || !marks?.length) return;
-    for (const mark of marks) ctx.drawImage(mark.stamp, mark.x, mark.y);
+    for (const { stamp, x, y } of marks) {
+        // A pooled lamp cast fills only the top left of its backing store.
+        const w = stamp.__cvContentWidth;
+        const h = stamp.__cvContentHeight;
+        if (w && h) ctx.drawImage(stamp, 0, 0, w, h, x, y, w, h);
+        else ctx.drawImage(stamp, x, y);
+    }
 }
 
 // Selected-agent chevron: a 9x6 downward marker floating above the head on

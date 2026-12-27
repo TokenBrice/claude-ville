@@ -1181,14 +1181,7 @@ export class ChroniclePanel {
         if (!this.modal.open('Village Chronicle', '', {
             wide: true,
             request,
-            onClose: () => {
-                this._cancelPendingLoomScroll();
-                this._abortIlluminatorRequest();
-                this._illuminatorOpen = false;
-                this._illuminatorDrawerEl = null;
-                this._releaseAvatars();
-                this._resetHallState();
-            },
+            onClose: () => this._releaseView(),
         })) return;
         this._selectedDateKey = dateKey;
         this._selectedSpend = page.spend;
@@ -1769,20 +1762,28 @@ export class ChroniclePanel {
         this._avatars = [];
     }
 
+    _releaseView() {
+        this._dateReadSeq++;
+        this._viewSeq++;
+        this._cancelPendingLoomScroll();
+        this._abortIlluminatorRequest();
+        this._illuminatorOpen = false;
+        this._illuminatorDrawerEl = null;
+        this._selectedDateKey = null;
+        this._selectedSpend = null;
+        this._selectedPage = null;
+        this._selectedHour = null;
+        this._hourSyncListeners = [];
+        this._resetHallState();
+        this._releaseAvatars();
+    }
+
     destroy() {
         if (this._destroyed) return;
         this._destroyed = true;
-        this._cancelPendingLoomScroll();
-        this._abortIlluminatorRequest();
-        this._illuminatorDrawerEl = null;
-        this._dateReadSeq++;
-        this._viewSeq++;
+        this._releaseView();
         this.modal?.invalidateRequest?.(this._request);
         this._request = null;
-        this._selectedSpend = null;
-        this._selectedPage = null;
-        this._resetHallState();
-        this._releaseAvatars();
         this.modal = null;
         this.log = null;
         this.spendLedger = null;
@@ -1794,7 +1795,6 @@ export class ChroniclePanel {
         this.loomMiniatureResolver = null;
         this.solarProvider = null;
         this.fetchImpl = null;
-        this._hourSyncListeners = [];
     }
 
     _abortIlluminatorRequest() {
