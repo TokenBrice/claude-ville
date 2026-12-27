@@ -152,6 +152,16 @@ function commitTimestamp(event, fallback) {
     return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function compareCommitOrder(a, b) {
+    return a.orderAt - b.orderAt || (a.commitId < b.commitId ? -1 : a.commitId > b.commitId ? 1 : 0);
+}
+
+function watermarkCoversCommit(watermark, entry) {
+    if (!watermark) return false;
+    if (entry.orderAt < watermark.at) return true;
+    return entry.orderAt === watermark.at && watermark.seenAtBoundary.has(entry.commitId);
+}
+
 function reducedMotionPreferred() {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     try {
@@ -193,7 +203,10 @@ export class ChronicleMonuments {
         // (current IsometricRenderer wiring), the aurora is omitted but the
         // banner still appears.
         this.auroraGate = auroraGate;
-        this._seenCommitIds = new Set();
+        this._gitSources = new WeakMap();
+        this._seenCommitIds = new Map();
+        this._pendingCommitIds = new Map();
+        this._commitWatermarks = new Map();
         // 6.4 — the one release crown (queued, playing, or holding its residue).
         this._crown = null;
         this._activeBanners = [];
@@ -242,9 +255,8 @@ export class ChronicleMonuments {
         const generation = this._lifecycleGeneration;
         await this.hydrate(now);
         if (this._disposed || generation !== this._lifecycleGeneration) return [];
-        const gitEvents = collectCommitEvents(agents);
-        const pushEvents = this._collectPushEvents(agents);
-        const sourceEvents = [...gitEvents, ...pushEvents].slice(-MAX_PLANTER_SEEN);
+        const { gitEvents, pushEvents, sources } = this._changedGitEvents(agents);
+        const sourceEvents = gitEvents.concat(pushEvents).slice(-MAX_PLANTER_SEEN);
         // 8.2 / M16 — a planted release's bunting pennant waits for its crown
         // (`_endReleaseCrown` reveals it), like the day pennant. The crown is
         // scheduled at the plant itself, in the task that emits the milestone
@@ -252,7 +264,7 @@ export class ChronicleMonuments {
         const planted = await this.planter.processEvents(sourceEvents, {
             ...context,
             now,
-            monuments: [...this.records.values()],
+            monuments: sourceEvents.length ? [...this.records.values()] : [],
             holdReleases: true,
             isActive: () => !this._disposed && generation === this._lifecycleGeneration,
             onPlanted: (record, event) => {
@@ -265,8 +277,13 @@ export class ChronicleMonuments {
             this.planter.seen = new Set([...this.planter.seen].slice(-MAX_PLANTER_SEEN));
         }
         for (const record of planted) this.records.set(record.id, record);
-        await this._processCommitMilestones(gitEvents, now, generation);
+        const complete = await this._processCommitMilestones(gitEvents, now, generation);
         if (this._disposed || generation !== this._lifecycleGeneration) return [];
+        if (complete) {
+            // The array is the snapshot. Retain only a receipt once its
+            // normalized events have been consumed, including empty batches.
+            for (const source of sources) source.events = null;
+        }
         await this.repoStones?.refresh(this.harbor, this.chronicleStore, now);
         if (this._disposed || generation !== this._lifecycleGeneration) return [];
         this._dropExpired(now);
@@ -300,7 +317,10 @@ export class ChronicleMonuments {
         this._unsubscribeRepoChristened = null;
         this._onRepoChristened = null;
         this.records.clear();
+        this._gitSources = new WeakMap();
         this._seenCommitIds.clear();
+        this._pendingCommitIds.clear();
+        this._commitWatermarks.clear();
         this.planter?.seen?.clear?.();
         this.planter?.dressing?.reveal?.();
         this._christenedRepos.clear();
@@ -649,71 +669,86 @@ export class ChronicleMonuments {
     }
 
     async _processCommitMilestones(gitEvents, now, generation = this._lifecycleGeneration) {
-        if (
-            !this.chronicleStore
-            || (
-                typeof this.chronicleStore.recordCommit !== 'function'
-                && typeof this.chronicleStore.recordCommitEvents !== 'function'
-            )
-        ) return;
-        // Group fresh commits by project so a burst of N commits from one repo
-        // increments lifetimeCounts N times in order.
+        const store = this.chronicleStore;
+        if (!store || (!store.recordCommit && !store.recordCommitEvent && !store.recordCommitEvents)) return true;
+        if (this._disposed || generation !== this._lifecycleGeneration) return false;
         const fresh = [];
-        const sourceEvents = (gitEvents || [])
-            .filter(event => event?.type === 'commit');
-        for (const event of sourceEvents) {
-            if (this._disposed || generation !== this._lifecycleGeneration) return;
-            const id = commitIdentity(event);
-            if (this._seenCommitIds.has(id)) continue;
-            this._seenCommitIds.add(id);
-            fresh.push(event);
-        }
-        if (this._seenCommitIds.size > MAX_COMMIT_SEEN) {
-            this._seenCommitIds = new Set([...this._seenCommitIds].slice(-MAX_COMMIT_SEEN));
-        }
-        if (typeof this.chronicleStore.recordCommitEvents === 'function' && fresh.length) {
-            const batch = fresh.map(event => ({
+        const batch = [];
+        let complete = true;
+        for (const event of gitEvents || []) {
+            if (event?.type !== 'commit') continue;
+            const commitId = commitIdentity(event);
+            if (this._seenCommitIds.has(commitId)) continue;
+            const entry = {
                 projectId: event.project,
-                commitId: commitIdentity(event),
+                commitId,
+                orderAt: commitTimestamp(event, 0),
                 observedAt: commitTimestamp(event, now),
-            }));
-            let results;
-            try {
-                results = await this.chronicleStore.recordCommitEvents(batch);
-            } catch (error) {
-                // IDs reserve in-flight observations against overlapping polls.
-                // A failed read or atomic write must release the whole batch.
-                for (const { commitId } of batch) this._seenCommitIds.delete(commitId);
-                throw error;
+            };
+            const watermark = this._commitWatermarks.get(entry.projectId);
+            if (watermarkCoversCommit(watermark, entry)) continue;
+            if (this._pendingCommitIds.has(commitId)) {
+                // A concurrent poll may still fail. Leave this source retryable.
+                if (this._pendingCommitIds.get(commitId) !== batch) complete = false;
+                continue;
             }
-            if (this._disposed || generation !== this._lifecycleGeneration) return;
-            for (let index = 0; index < fresh.length; index++) {
-                const result = results[index];
+            this._pendingCommitIds.set(commitId, batch);
+            fresh.push(event);
+            batch.push(entry);
+        }
+        if (!batch.length) return complete;
+
+        try {
+            const bulk = typeof store.recordCommitEvents === 'function';
+            const results = bulk ? await store.recordCommitEvents(batch) : null;
+            for (let index = 0; index < batch.length; index++) {
+                if (this._disposed || generation !== this._lifecycleGeneration) return false;
+                const entry = batch[index];
+                let result;
+                if (bulk) {
+                    result = results?.[index];
+                } else {
+                    try {
+                        result = typeof store.recordCommitEvent === 'function'
+                            ? await store.recordCommitEvent(entry.projectId, entry.commitId, entry.observedAt)
+                            : { count: await store.recordCommit(entry.projectId, now), recorded: true };
+                    } catch {
+                        complete = false;
+                        continue;
+                    }
+                    if (this._disposed || generation !== this._lifecycleGeneration) return false;
+                }
+                this._seenCommitIds.set(entry.commitId, entry);
                 if (!result?.recorded) continue;
                 const tier = this.rules?.classifyMilestone?.(result.count) ?? null;
                 if (tier) this._spawnMilestone(tier, fresh[index], result.count, now);
             }
-            return;
+            return complete;
+        } finally {
+            for (const entry of batch) this._pendingCommitIds.delete(entry.commitId);
+            this._pruneCommitIds();
         }
+    }
 
-        for (const event of fresh) {
-            if (this._disposed || generation !== this._lifecycleGeneration) return;
-            const id = commitIdentity(event);
-            let result;
-            try {
-                const store = this.chronicleStore;
-                if (!store) return;
-                result = typeof store.recordCommitEvent === 'function'
-                    ? await store.recordCommitEvent(event.project, id, commitTimestamp(event, now))
-                    : { count: await store.recordCommit(event.project, now), recorded: true };
-            } catch {
-                this._seenCommitIds.delete(id);
-                continue;
+    _pruneCommitIds() {
+        const excess = this._seenCommitIds.size - MAX_COMMIT_SEEN;
+        if (excess <= 0) return;
+        // Seal only evicted history, in event time. Track exact identities at
+        // the boundary timestamp so a later, lexically-smaller SHA at the same
+        // instant is still recorded instead of skipped.
+        const oldest = [...this._seenCommitIds.values()].sort(compareCommitOrder);
+        for (let i = 0; i < excess; i++) {
+            const entry = oldest[i];
+            this._seenCommitIds.delete(entry.commitId);
+            const previous = this._commitWatermarks.get(entry.projectId);
+            if (!previous || entry.orderAt > previous.at) {
+                this._commitWatermarks.set(entry.projectId, {
+                    at: entry.orderAt,
+                    seenAtBoundary: new Set([entry.commitId]),
+                });
+            } else if (entry.orderAt === previous.at && previous.seenAtBoundary.size < MAX_COMMIT_SEEN) {
+                previous.seenAtBoundary.add(entry.commitId);
             }
-            if (this._disposed || generation !== this._lifecycleGeneration) return;
-            if (!result.recorded) continue;
-            const tier = this.rules?.classifyMilestone?.(result.count) ?? null;
-            if (tier) this._spawnMilestone(tier, event, result.count, now);
         }
     }
 
@@ -934,6 +969,30 @@ export class ChronicleMonuments {
             }
         }
         ctx.restore();
+    }
+
+    _changedGitEvents(agents) {
+        const gitEvents = [];
+        const pushEvents = [];
+        const sources = new Set();
+        for (const agent of agents || []) {
+            const raw = agent?.gitEvents;
+            if (!Array.isArray(raw) || !raw.length) continue;
+            let source = this._gitSources.get(raw);
+            if (!source || source.length !== raw.length || source.first !== raw[0] || source.last !== raw.at(-1)) {
+                source = {
+                    length: raw.length, first: raw[0], last: raw.at(-1),
+                    events: { commits: collectCommitEvents([agent]), pushes: this._collectPushEvents([agent]) },
+                };
+                this._gitSources.set(raw, source);
+            }
+            if (!source.events || sources.has(source)) continue;
+            sources.add(source);
+            for (const event of source.events.commits) gitEvents.push(event);
+            for (const event of source.events.pushes) pushEvents.push(event);
+        }
+        if (sources.size > 1) gitEvents.sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id));
+        return { gitEvents, pushEvents, sources };
     }
 
     _collectPushEvents(agents) {

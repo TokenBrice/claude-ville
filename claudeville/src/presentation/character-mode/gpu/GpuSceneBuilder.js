@@ -9,6 +9,7 @@ import {
     validGpuRecord,
     isDaytimeHighEnergyBuilding,
     materialClassId,
+    setAttentionLightFocus,
 } from './GpuWorldPolicy.js';
 import { sourceEnergyFor } from '../AtmosphereState.js';
 import { MAP_SIZE } from '../../../config/constants.js';
@@ -18,7 +19,7 @@ import { landmarkFootprint } from '../FootprintField.js';
 import { ownerSlotFor } from '../LightSourceRegistry.js';
 import { lookStrength } from '../LookStrengths.js';
 import { lampSilhouetteFor, setLampSilhouetteMode } from '../RakingLight.js';
-import { lampSilhouetteRecords, releaseLampSilhouettes } from '../LampSilhouette.js';
+import { lampSilhouetteRecords, releaseLampSilhouettes, selectLampCasters } from '../LampSilhouette.js';
 import {
     atlasSourceRect,
     shouldUseAtlasForCategory,
@@ -2079,6 +2080,156 @@ function agentBandVictim(band) {
     return victim;
 }
 
+// The atlas is as large as the bodies it draws. Up to AGENT_ATLAS_ROSTER_RESERVE
+// residents each keep a slot, on screen or not, so a small village never
+// reallocates as the camera moves. A larger roster gets slots only as its
+// bodies are drawn: a new body takes a free slot, then the slot of a body no
+// longer drawn, and only then grows the atlas by a quantum. An atlas at least
+// twice the size it needs for AGENT_ATLAS_SLACK_PACKS packs in a row is packed
+// again from empty, and one with nothing to draw that long is released.
+const AGENT_ATLAS_ROSTER_RESERVE = 32;
+const AGENT_ATLAS_SLOT_QUANTUM = 16;
+const AGENT_ATLAS_SLACK_PACKS = 240;
+
+// The sorted roster, or null while it is the one the slots were assigned for.
+function changedAgentRoster(renderer) {
+    const sprites = renderer.agentSprites;
+    const known = renderer._gpuAgentAtlasRoster;
+    if (renderer._gpuAgentAtlasRosterSignature && known?.length === (sprites?.size || 0)) {
+        let index = 0;
+        let same = true;
+        for (const id of sprites?.keys?.() || []) {
+            if (known[index++] !== id) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return null;
+    }
+    const roster = renderer._gpuAgentAtlasRoster = [...(sprites?.keys?.() || [])];
+    // Cleared by a volatile release (WorldBackendController), which also
+    // empties the slots.
+    renderer._gpuAgentAtlasRosterSignature = 'assigned';
+    return [...roster].sort();
+}
+
+function forgetAgentSlot(renderer, id) {
+    renderer._gpuAgentAtlasSlots?.delete(id);
+    renderer._gpuAgentAtlasFrameKeys?.delete(id);
+    renderer._gpuAgentAtlasBands?.delete(id);
+    renderer._gpuAgentAtlasPoses?.delete(id);
+}
+
+function resetAgentSlots(renderer) {
+    renderer._gpuAgentAtlasSlots?.clear();
+    renderer._gpuAgentAtlasFrameKeys?.clear();
+    renderer._gpuAgentAtlasBands?.clear();
+    renderer._gpuAgentAtlasPoses?.clear();
+    renderer._gpuAgentAtlasFreeSlots = [];
+    renderer._gpuAgentAtlasNextSlot = 0;
+    renderer._gpuAgentAtlasCapacity = 0;
+    renderer._gpuAgentAtlasRosterSignature = '';
+    renderer._gpuAgentAtlasSlackPacks = 0;
+}
+
+function releaseAtlasCanvas(canvas) {
+    if (!canvas) return;
+    canvas.width = 0;
+    canvas.height = 0;
+}
+
+function releaseIdleAgentAtlas(renderer) {
+    if (!renderer?._gpuAgentFrameAtlas) return;
+    renderer._gpuAgentAtlasIdlePacks = (renderer._gpuAgentAtlasIdlePacks || 0) + 1;
+    if (renderer._gpuAgentAtlasIdlePacks < AGENT_ATLAS_SLACK_PACKS) return;
+    for (const page of ['_gpuAgentFrameAtlas', '_gpuAgentMaterialAtlas', '_gpuAgentEmissiveAtlas']) {
+        releaseAtlasCanvas(renderer[page]);
+        renderer[page] = null;
+    }
+    renderer._gpuAgentMaterialAtlasState = null;
+    renderer._gpuAgentEmissiveAtlasState = null;
+    resetAgentSlots(renderer);
+}
+
+/**
+ * Gives every record of this frame a slot and drops the departed. Returns
+ * `{ slots, capacity, newSlot, rosterChanged }`: `capacity` slots cover every
+ * index handed out.
+ */
+function assignAgentSlots(renderer, agentRecords) {
+    const count = agentRecords.length;
+    const rosterSize = renderer.agentSprites?.size || 0;
+    const reserved = rosterSize <= AGENT_ATLAS_ROSTER_RESERVE ? rosterSize : 0;
+    const wanted = Math.max(count, reserved);
+    const oversized = (renderer._gpuAgentAtlasNextSlot || 0) > AGENT_ATLAS_ROSTER_RESERVE
+        && wanted * 2 <= renderer._gpuAgentAtlasNextSlot;
+    renderer._gpuAgentAtlasSlackPacks = oversized ? (renderer._gpuAgentAtlasSlackPacks || 0) + 1 : 0;
+    if (renderer._gpuAgentAtlasSlackPacks >= AGENT_ATLAS_SLACK_PACKS) resetAgentSlots(renderer);
+
+    const slots = renderer._gpuAgentAtlasSlots ||= new Map();
+    const roster = changedAgentRoster(renderer);
+    const free = renderer._gpuAgentAtlasFreeSlots ||= [];
+    let nextSlot = renderer._gpuAgentAtlasNextSlot || 0;
+    let newSlot = false;
+    if (roster) {
+        // Keep surviving bands in place. A new body or attachment takes a
+        // departed slot before the atlas grows, even if it sorts first.
+        const live = new Set(roster.map(id => `agent:${id}`));
+        for (const record of agentRecords) live.add(record.id);
+        const occupied = new Set();
+        nextSlot = 0;
+        for (const [id, index] of slots) {
+            if (live.has(id)) {
+                occupied.add(index);
+                nextSlot = Math.max(nextSlot, index + 1);
+            } else {
+                forgetAgentSlot(renderer, id);
+            }
+        }
+        free.length = 0;
+        for (let i = nextSlot - 1; i >= 0; i--) if (!occupied.has(i)) free.push(i);
+        if (reserved) {
+            for (const id of live) {
+                if (slots.has(id)) continue;
+                slots.set(id, free.pop() ?? nextSlot++);
+                newSlot = true;
+            }
+        }
+    }
+    let idle = null;
+    for (const record of agentRecords) {
+        if (slots.has(record.id)) continue;
+        let slot = free.pop();
+        if (slot === undefined && !reserved && nextSlot >= (renderer._gpuAgentAtlasCapacity || 0)) {
+            if (!idle) {
+                const drawn = new Set();
+                for (const other of agentRecords) drawn.add(other.id);
+                idle = [];
+                for (const id of slots.keys()) if (!drawn.has(id)) idle.push(id);
+                // The longest-held slot goes first.
+                idle.reverse();
+            }
+            const id = idle.pop();
+            if (id !== undefined) {
+                slot = slots.get(id);
+                forgetAgentSlot(renderer, id);
+            }
+        }
+        slots.set(record.id, slot ?? nextSlot++);
+        newSlot = true;
+    }
+    renderer._gpuAgentAtlasNextSlot = nextSlot;
+    // The grid holds every assigned slot: an extra record id (a candle, a
+    // tankard, a seat stone) keeps its slot until the roster changes, so the
+    // records present can be fewer than the slots handed out.
+    let capacity = Math.max(wanted, nextSlot, 1);
+    if (rosterSize > AGENT_ATLAS_ROSTER_RESERVE) {
+        capacity = Math.ceil(capacity / AGENT_ATLAS_SLOT_QUANTUM) * AGENT_ATLAS_SLOT_QUANTUM;
+    }
+    renderer._gpuAgentAtlasCapacity = capacity;
+    return { slots, capacity, newSlot, rosterChanged: Boolean(roster) };
+}
+
 function agentCellOrigin(cellIndex, columns, cell) {
     return { x: (cellIndex % columns) * cell, y: Math.floor(cellIndex / columns) * cell };
 }
@@ -2107,7 +2258,12 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
         }
     }
     agentRecords.length = count;
-    if (!count || typeof document === 'undefined') return records;
+    if (typeof document === 'undefined') return records;
+    if (!count) {
+        releaseIdleAgentAtlas(renderer);
+        return records;
+    }
+    renderer._gpuAgentAtlasIdlePacks = 0;
     let cell = 1;
     let hasMaterialSource = false;
     let hasEmissiveSource = false;
@@ -2116,50 +2272,7 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
         hasMaterialSource ||= Boolean(record.materialSource);
         hasEmissiveSource ||= Boolean(record.emissiveSource);
     }
-    const slots = renderer._gpuAgentAtlasSlots ||= new Map();
-    const roster = [...(renderer?.agentSprites?.keys?.() || [])].sort();
-    const rosterSignature = roster.join('|');
-    let nextSlot = renderer._gpuAgentAtlasNextSlot || 0;
-    let newSlot = false;
-    const rosterChanged = rosterSignature !== renderer._gpuAgentAtlasRosterSignature;
-    if (rosterChanged) {
-        // Keep surviving bands in place. A new body or attachment takes a
-        // departed slot before the atlas grows, even if it sorts first.
-        const live = new Set(roster.map(id => `agent:${id}`));
-        for (const record of agentRecords) live.add(record.id);
-        const occupied = new Set();
-        nextSlot = 0;
-        for (const [id, index] of slots) {
-            if (live.has(id)) {
-                occupied.add(index);
-                nextSlot = Math.max(nextSlot, index + 1);
-                continue;
-            }
-            slots.delete(id);
-            renderer._gpuAgentAtlasFrameKeys?.delete(id);
-            renderer._gpuAgentAtlasBands?.delete(id);
-            renderer._gpuAgentAtlasPoses?.delete(id);
-        }
-        const free = renderer._gpuAgentAtlasFreeSlots = [];
-        for (let i = nextSlot - 1; i >= 0; i--) if (!occupied.has(i)) free.push(i);
-        for (const id of live) {
-            if (slots.has(id)) continue;
-            slots.set(id, free.pop() ?? nextSlot++);
-            newSlot = true;
-        }
-        renderer._gpuAgentAtlasRosterSignature = rosterSignature;
-    } else {
-        for (const record of agentRecords) {
-            if (slots.has(record.id)) continue;
-            slots.set(record.id, renderer._gpuAgentAtlasFreeSlots?.pop() ?? nextSlot++);
-            newSlot = true;
-        }
-    }
-    renderer._gpuAgentAtlasNextSlot = nextSlot;
-    // The grid holds every assigned slot: an extra record id (a candle, a
-    // tankard, a seat stone) keeps its slot until the roster changes, so the
-    // records present can be fewer than the slots handed out.
-    const capacity = Math.max(agentRecords.length, renderer?.agentSprites?.size || 0, nextSlot, 1);
+    const { slots, capacity, newSlot, rosterChanged } = assignAgentSlots(renderer, agentRecords);
     const bandCells = agentBandCells(capacity, cell);
     const stripBase = capacity * bandCells;
     const columns = Math.ceil(Math.sqrt(stripBase));
@@ -2175,6 +2288,7 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
     let atlas = renderer._gpuAgentFrameAtlas;
     let resized = false;
     if (!atlas || atlas.width !== width || atlas.height !== height) {
+        releaseAtlasCanvas(atlas);
         atlas = createAgentAtlasCanvas();
         atlas.width = width;
         atlas.height = height;
@@ -2226,12 +2340,14 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
         ensureAgentChannelAtlas(renderer, '_gpuAgentMaterialAtlas', width, height, cell, materialAtlasState);
     } else {
         materialAtlasState.atlas = null;
+        if (resized) releaseAtlasCanvas(renderer._gpuAgentMaterialAtlas);
         materialAtlasState.resized = false;
     }
     if (hasEmissiveSource) {
         ensureAgentChannelAtlas(renderer, '_gpuAgentEmissiveAtlas', width, height, cell, emissiveAtlasState);
     } else {
         emissiveAtlasState.atlas = null;
+        if (resized) releaseAtlasCanvas(renderer._gpuAgentEmissiveAtlas);
         emissiveAtlasState.resized = false;
     }
     const rebuild = resized || layoutChanged || channelAppeared;
@@ -2513,7 +2629,8 @@ function equippedLampRecord(sprite, body, layers, frameKey) {
             bottom = Math.max(bottom, dy + l.height);
             return [l.textureKey, l.sx, l.sy, l.sw, l.sh, dx, dy, l.width, l.height];
         });
-        const canvas = createAgentAtlasCanvas();
+        // Repainted in place: the raster cache reads it by content key.
+        const canvas = mask?.canvas || createAgentAtlasCanvas();
         canvas.width = Math.ceil(right - x);
         canvas.height = Math.ceil(bottom - y);
         const ctx = canvas.getContext('2d');
@@ -2531,6 +2648,21 @@ function equippedLampRecord(sprite, body, layers, frameKey) {
     return { x: body.x + x, y: body.y + y, width, height, source: canvas, sx: 0, sy: 0, sw: width, sh: height, key };
 }
 
+// Where a body stands in the view, in CSS px: whether any of it shows, and its
+// foot's distance from the centre.
+function lampCasterPlace(renderer, record) {
+    const width = renderer._screenWidth?.() || 0;
+    const height = renderer._screenHeight?.() || 0;
+    const zoom = renderer.camera?.zoom || 1;
+    const foot = renderer.camera?.worldToScreen?.(record.x + record.width / 2, record.y + record.height);
+    if (!foot || !(width > 0) || !(height > 0)) return { onScreen: true, distance: 0 };
+    const half = record.width * zoom / 2;
+    return {
+        onScreen: foot.x + half >= 0 && foot.x - half <= width && foot.y >= 0 && foot.y - record.height * zoom <= height,
+        distance: Math.hypot(foot.x - width / 2, foot.y - height / 2),
+    };
+}
+
 function insertLampSilhouetteRecords(renderer, records, at) {
     const strength = lookStrength('nl3');
     const level = renderer?.gpuWorld?._compositeQualityLevel ?? 0;
@@ -2540,24 +2672,30 @@ function insertLampSilhouetteRecords(renderer, records, at) {
         releaseLampSilhouettes();
         return;
     }
-    const bodies = [];
-    const layers = [];
-    const frameKeys = renderer._gpuAgentAtlasFrameKeys;
+    let bodies = [];
     let recordsById = null;
     for (const [agentId, sprite] of renderer.agentSprites) {
         const cast = lampSilhouetteFor(sprite);
         if (!cast) continue;
-        const id = `agent:${agentId}`;
         if (!recordsById) {
             recordsById = renderer._gpuLampRecordsById ||= new Map();
             recordsById.clear();
             for (let index = 0; index < records.length; index++) {
                 const rec = records[index];
-                recordsById.set(rec.id, rec);
+                if (typeof rec.id === 'string' && rec.id.startsWith('agent:')) recordsById.set(rec.id, rec);
             }
         }
-        const record = recordsById.get(id);
+        const record = recordsById.get(`agent:${agentId}`);
         if (!record?.source || !(record.width > 0) || !(record.height > 0)) continue;
+        bodies.push({ agentId, sprite, record, cast });
+    }
+    // The cap comes before any gear mask, readback or raster.
+    bodies = selectLampCasters(bodies, ({ record }) => lampCasterPlace(renderer, record));
+    const layers = [];
+    const frameKeys = renderer._gpuAgentAtlasFrameKeys;
+    for (const body of bodies) {
+        const { sprite, record } = body;
+        const id = `agent:${body.agentId}`;
         // The frame in the body's atlas cell: its walk-strip key and frame,
         // else the packer's frame key for the slot.
         let contentKey = record.walkStrip
@@ -2576,8 +2714,10 @@ function insertLampSilhouetteRecords(renderer, records, at) {
             mask = equippedLampRecord(sprite, record, layers, contentKey);
             contentKey = mask.key;
         }
-        bodies.push({ agentId, sprite, record: mask, cast, contentKey });
+        body.record = mask;
+        body.contentKey = contentKey;
     }
+    recordsById?.clear();
     const shadows = lampSilhouetteRecords(bodies, {
         strength,
         field: renderer._footprintField || null,
@@ -2669,6 +2809,7 @@ export function terrainSurfaceRecords(renderer, records = [], frontier = true) {
 export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     const decision = decideAtlasCategories(renderer, drawables);
     if (renderer) renderer._gpuAtlasDecision = decision;
+    setAttentionLightFocus(renderer?.selectedAgent?.id);
     const records = renderer?._gpuWorldRecordScratch || [];
     records.length = 0;
     const frontier = Boolean(renderer?.gpuWorld?.frontierEnabled);

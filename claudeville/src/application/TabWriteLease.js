@@ -1,7 +1,17 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
 
-// A successful claim only needs one write per synchronous commit. Still read
-// the owner on every acquire so an overwrite or expiry takes effect immediately.
+// One claim answers a whole synchronous commit. A roster batch can ask for the
+// same lease thousands of times, so an answer read from storage stands in for
+// further reads, within strict limits:
+// - only while eventBus is batching, and never into the next batch;
+// - a fresh claim is read back once more on its first reuse, because two tabs
+//   that claim together both see their own write;
+// - storage is read again every BATCH_REVALIDATE_MS, so a long batch still
+//   notices another tab;
+// - expiry is checked on every call, and renew() or release() drops the answer.
+// lease -> { raw, token, expiresAt, acquired, checkedAt }; a null checkedAt
+// marks a claim that still needs its second read.
+const BATCH_REVALIDATE_MS = 16;
 const batchClaims = new Map();
 eventBus.onBatchEnd(() => batchClaims.clear());
 
@@ -15,6 +25,10 @@ function parseRecord(raw) {
     } catch {
         return null;
     }
+}
+
+function batchResult({ token, expiresAt, acquired }) {
+    return { token, expiresAt, acquired };
 }
 
 // shortcut: localStorage claims are best effort across tabs, use a transactional store if writes need strict exclusion.
@@ -33,33 +47,45 @@ export class TabWriteLease {
     // An expired owner also needs to refresh its cache before writing again.
     holds() {
         try {
-            const current = parseRecord(this.getStorage()?.getItem(this.key));
+            const raw = this.getStorage()?.getItem(this.key);
+            const cached = batchClaims.get(this);
+            if (cached && cached.raw !== raw) batchClaims.delete(this);
+            const current = parseRecord(raw);
             return current?.token === this.token && current.expiresAt > this.now();
         } catch {
+            batchClaims.delete(this);
             return false;
         }
     }
 
     acquire() {
         const now = this.now();
+        const cached = eventBus.isBatching ? batchClaims.get(this) : null;
+        const reusable = cached && cached.expiresAt > now ? cached : null;
+        if (reusable && reusable.checkedAt !== null) {
+            const age = now - reusable.checkedAt;
+            if (age >= 0 && age < BATCH_REVALIDATE_MS) return batchResult(reusable);
+        }
         const record = { token: this.token, expiresAt: now + this.ttlMs };
         try {
             const storage = this.getStorage();
             const raw = storage?.getItem(this.key);
-            const cached = batchClaims.get(this);
-            if (cached && cached.raw === raw && cached.expiresAt > now && eventBus.isBatching) {
-                return { token: this.token, expiresAt: cached.expiresAt, acquired: true };
+            if (reusable && reusable.raw === raw) {
+                reusable.checkedAt = now;
+                return batchResult(reusable);
             }
-            if (cached) batchClaims.delete(this);
+            batchClaims.delete(this);
             if (!storage) return { ...record, acquired: this.failOpen };
             const current = parseRecord(raw);
             if (current && current.token !== this.token && current.expiresAt > now) {
-                return { token: current.token, expiresAt: current.expiresAt, acquired: false };
+                const denied = { token: current.token, expiresAt: current.expiresAt, acquired: false };
+                if (eventBus.isBatching) batchClaims.set(this, { ...denied, raw, checkedAt: now });
+                return denied;
             }
             const claim = JSON.stringify(record);
             storage.setItem(this.key, claim);
             const acquired = parseRecord(storage.getItem(this.key))?.token === this.token;
-            if (acquired && eventBus.isBatching) batchClaims.set(this, { raw: claim, expiresAt: record.expiresAt });
+            if (acquired && eventBus.isBatching) batchClaims.set(this, { ...record, acquired, raw: claim, checkedAt: null });
             if (acquired) this._notify('lease-acquired', record);
             return { ...record, acquired };
         } catch {

@@ -11,7 +11,7 @@ const { foldHobotnicaPush } = require('../adapters/hobotnicaPush');
 const { pruneTailStates } = require('../adapters/shared');
 const { compactGitEventsForWire, projectGitStateSignature } = require('../adapters/gitEvents');
 const { SessionResidency } = require('../services/sessionResidency');
-const { detectCollisions } = require('../services/workingSet');
+const { DEPARTED_GRACE_MS, detectCollisions } = require('../services/workingSet');
 const usageQuota = require('../services/usageQuota');
 const {
   buildFullFrame, createJsonPatch, DELTA_MAX_PATCH_OPS, DELTA_SNAPSHOT_INTERVAL_MS,
@@ -34,7 +34,13 @@ const WATCH_RECONCILIATION_INTERVAL_MS = 30_000;
 const TAIL_PRUNE_GRACE_MS = 10 * 60 * 1000;
 const GIT_STATE_SCAN_INTERVAL_MS = 5000;
 const GIT_STATE_MAX_PROJECTS = 40;
-const HOOK_OVERLAY_COALESCE_MS = 100;
+// Ordinary overlay broadcasts wait this long after the previous one completed.
+// The window widens for a large roster or a slow previous broadcast. Urgent
+// transitions (approvals, questions, errors) never wait for it.
+const OVERLAY_COALESCE_MS = 250;
+const OVERLAY_COALESCE_LOADED_MS = 750;
+const OVERLAY_LOADED_SESSIONS = 150;
+const OVERLAY_LOADED_BROADCAST_MS = 50;
 
 const PROVIDER_HEALTH_STATES = new Set(['unavailable', 'empty', 'healthy', 'degraded']);
 const PROVIDER_WATCH_STATES = new Set(['unavailable', 'pending', 'idle', 'watching', 'failed']);
@@ -79,6 +85,74 @@ function handleGetProviders(req, res) {
   sendApiPayload(res, 'Failed to fetch providers', buildProvidersPayload, 'Unable to load provider information.');
 }
 
+const sameItems = (left, right) => left.length === right.length && left.every((item, index) => item === right[index]);
+
+function sameWorkingSet(left, right) {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((item, index) => item?.path === right[index]?.path
+    && item?.op === right[index]?.op && item?.at === right[index]?.at);
+}
+
+// Everything detectCollisions reads from a session. A row's clock counts only
+// once it has ended, when it starts the departed grace.
+function collisionInput(session) {
+  const ended = Boolean(session.sessionEndedAt || session.departedAt
+    || session.turnState === 'awaiting_input' || session.status === 'completed');
+  return {
+    workingSet: Array.isArray(session.workingSet) && session.workingSet.length ? session.workingSet : null,
+    fields: [
+      session.project ?? session.projectPath, session.worktree?.path, session.repoRoot,
+      session.parentSessionId, session.rootSessionId, ended,
+    ],
+    clocks: ended
+      ? [session.sessionEndedAt, session.departedAt, session.lastActivity, session.lastSessionActivity]
+      : [],
+  };
+}
+
+// Hooks and pushes rarely touch a working set, so an overlay tick usually has
+// the collisions of the tick before it.
+function createCollisionCache() {
+  let inputs = null;
+  let collisions = [];
+  let computedAt = 0;
+  let validUntil = 0;
+
+  return function collisionsFor(sessions) {
+    const now = Date.now();
+    const next = new Map();
+    let reusable = inputs !== null && now >= computedAt && now <= validUntil;
+    for (const session of sessions) {
+      const id = session.sessionId ?? session.id ?? session.agentId;
+      const input = collisionInput(session);
+      next.set(id, input);
+      if (!reusable) continue;
+      const previous = inputs.get(id);
+      reusable = Boolean(previous)
+        && sameItems(previous.fields, input.fields)
+        && sameItems(previous.clocks, input.clocks)
+        && sameWorkingSet(previous.workingSet, input.workingSet);
+    }
+    if (reusable && next.size === sessions.length && next.size === inputs.size) return collisions;
+
+    collisions = detectCollisions(sessions, now);
+    // Duplicate ids cannot be told apart by the lookup above.
+    inputs = next.size === sessions.length ? next : null;
+    computedAt = now;
+    // An ended row leaves when its departed grace runs out, with no new input.
+    validUntil = Infinity;
+    for (const { clocks, workingSet } of next.values()) {
+      if (!workingSet) continue;
+      for (const at of clocks) {
+        const graceEndsAt = Number(at) + DEPARTED_GRACE_MS;
+        if (graceEndsAt >= now) validUntil = Math.min(validUntil, graceEndsAt);
+      }
+    }
+    return collisions;
+  };
+}
+
 function createWatchManager({
   SERVER_IDENTITY, claudeAdapter, getClientCount, isShuttingDown, wsBroadcast, wsSend,
   serverPerf, recordBroadcast, recordWatchFailureDetail, sampleLinuxWatcherCount,
@@ -92,9 +166,11 @@ function createWatchManager({
     threadState: orchestratedThreadState,
   });
 
+  const collisionsFor = createCollisionCache();
   let hookOverlayBroadcastTimer = null;
   let hookOverlayDelayed = false;
   let lastOverlayBroadcastAt = -Infinity;
+  let lastOverlayBroadcastMs = 0;
   const overlayReasons = new Set();
   let dynamicWatchRetireTimer = null;
   let watcherSchedulerTimer = null;
@@ -277,25 +353,34 @@ function createWatchManager({
     );
   }
 
+  function overlayCoalesceMs() {
+    const loaded = (lastBroadcastState?.sessions.length ?? 0) >= OVERLAY_LOADED_SESSIONS
+      || lastOverlayBroadcastMs > OVERLAY_LOADED_BROADCAST_MS;
+    return loaded ? OVERLAY_COALESCE_LOADED_MS : OVERLAY_COALESCE_MS;
+  }
+
   function scheduleHookOverlayBroadcast(reason, urgent = false) {
     if (isShuttingDown()) return;
     overlayReasons.add(reason);
     // Deliver the first change immediately, then at most once per window.
-    // Entering or clearing an approval always advances a pending deadline.
+    // Raising or clearing an operator wait or error always advances a pending deadline.
     if (hookOverlayBroadcastTimer) {
       if (!urgent || !hookOverlayDelayed) return;
       clearTimeout(hookOverlayBroadcastTimer);
     }
     const elapsed = Date.now() - lastOverlayBroadcastAt;
-    const delay = urgent || elapsed < 0 ? 0 : Math.max(0, HOOK_OVERLAY_COALESCE_MS - elapsed);
+    const delay = urgent || elapsed < 0 ? 0 : Math.max(0, overlayCoalesceMs() - elapsed);
     hookOverlayDelayed = delay > 0;
     hookOverlayBroadcastTimer = setTimeout(() => {
       hookOverlayBroadcastTimer = null;
       const reasons = [...overlayReasons].join(',');
       overlayReasons.clear();
       if (isShuttingDown()) return;
-      lastOverlayBroadcastAt = Date.now();
+      const startedAt = Date.now();
       broadcastUpdate({ overlayOnly: true, reason: reasons });
+      // Count the window from completion, or a slow broadcast would use up its own.
+      lastOverlayBroadcastAt = Date.now();
+      lastOverlayBroadcastMs = lastOverlayBroadcastAt - startedAt;
       // Hook delivery never consumes or postpones the pending transcript pass.
       if (providerSessionsDirty && getClientCount() > 0) {
         scheduleCoordinatedSessionWork({ broadcastReason: 'hook-transcript-follow-up' });
@@ -443,7 +528,7 @@ function createWatchManager({
       const live = getAllSessions(ACTIVE_THRESHOLD_MS, { force, overlayOnly });
       updateCanonicalActiveProjects(live);
       const sessions = mergeResidents(live);
-      const collisions = detectCollisions(sessions);
+      const collisions = collisionsFor(sessions);
       const elapsed = Date.now() - startedAt;
       if (!overlayOnly) {
         lastSessionScanDurationMs = elapsed;
@@ -500,7 +585,7 @@ function createWatchManager({
     if (allowStale && sessionCollectionSnapshot) {
       // Keep the original observation intact so a temporary hook can expire.
       const sessions = sessionsDuringBackoff();
-      return { sessions, collisions: detectCollisions(sessions) };
+      return { sessions, collisions: collisionsFor(sessions) };
     }
     return { sessions: [], collisions: [] };
   }
@@ -666,7 +751,7 @@ function createWatchManager({
       if (!pendingTranscript) return collectSessionSnapshot({ force, reason: 'broadcast' });
       const sessions = sessionsDuringBackoff();
       if (!sessions) return null;
-      return { sessions, collisions: detectCollisions(sessions), generation: sessionDirtyGeneration };
+      return { sessions, collisions: collisionsFor(sessions), generation: sessionDirtyGeneration };
     });
     if (!sessionSnapshot || sessionSnapshot.generation !== sessionDirtyGeneration) {
       return { state: null, stages, generation: null };
@@ -1527,6 +1612,7 @@ function createWatchManager({
     }
     clearInterval(watcherSchedulerTimer);
     lastOverlayBroadcastAt = -Infinity;
+    lastOverlayBroadcastMs = 0;
     overlayReasons.clear();
     hookOverlayBroadcastTimer = null;
     sessionScanTimer = null;

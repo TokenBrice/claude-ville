@@ -124,6 +124,7 @@ export class AgentBiographyService {
         this._mutationTails = new Map(); // identityKey -> Promise (serializes mutations)
         this._sessions = new Map(); // agent.id -> { identityKey, tokenBaseline, countedPushKeys, completed }
         this._removedSessions = new Map(); // bounded late-return evidence; listener order is unspecified
+        this._departed = new Set(); // identityKeys to drop from the cache once their last write lands
         this._dirty = new Set();
         this._writeFailed = false;
         this._foundingPromise = null;
@@ -192,6 +193,7 @@ export class AgentBiographyService {
                 this._mutationTails.clear();
                 this._sessions.clear();
                 this._removedSessions.clear();
+                this._departed.clear();
                 this._dirty.clear();
             }
         })();
@@ -259,7 +261,11 @@ export class AgentBiographyService {
     }
 
     async _flushDirty() {
-        if (!this.store || !this._dirty.size) return;
+        if (!this.store) return;
+        if (!this._dirty.size) {
+            this._evictDeparted();
+            return;
+        }
         const keys = [...this._dirty];
         this._dirty.clear();
         for (const identityKey of keys) this._flushingKeys.add(identityKey);
@@ -280,6 +286,7 @@ export class AgentBiographyService {
         } finally {
             for (const identityKey of keys) this._flushingKeys.delete(identityKey);
         }
+        this._evictDeparted();
         this._pruneBiographyCache();
     }
 
@@ -311,8 +318,11 @@ export class AgentBiographyService {
                 completed: false,
             };
             this._sessions.set(agent.id, session);
+            this._removedSessions.delete(agent.id);
             firstObservation = true;
         }
+        // A renamed resident leaves its old identity behind.
+        if (session.identityKey !== identityKey) this._departed.add(session.identityKey);
         session.identityKey = identityKey;
         session.parentId = agent.parentSessionId || null;
         session.cleanReturn = isCleanReturn(agent);
@@ -396,14 +406,26 @@ export class AgentBiographyService {
         if (!this._accepting || !agent?.id) return;
         const session = this._sessions.get(agent.id);
         this._sessions.delete(agent.id);
+        const identityKey = session?.identityKey || AgentBiography.identityKeyFor(agent);
+        if (identityKey) this._departed.add(identityKey);
+        // Follower tabs cache biographies for name tags too, so every tab
+        // sweeps. The debounce folds a mass departure into one pass.
+        this._scheduleFlush();
         this._pruneBiographyCache();
         if (!session || !this._holdsWriteLease()) return;
         const now = Date.now();
         const subagent = Boolean(agent.isSubagent || agent.parentSessionId
             || (agent.agentType && agent.agentType !== 'main'));
         if (subagent) {
-            session.cleanReturn = isCleanReturn(agent);
-            this._removedSessions.set(agent.id, session);
+            if (session.completed) return;
+            // Keep only what a late return reads, not the push-key history.
+            this._removedSessions.set(agent.id, {
+                identityKey: session.identityKey,
+                sessionKey: session.sessionKey,
+                parentId: session.parentId,
+                cleanReturn: isCleanReturn(agent),
+                completed: false,
+            });
             while (this._removedSessions.size > BIOGRAPHY_CACHE_LIMIT) {
                 this._removedSessions.delete(this._removedSessions.keys().next().value);
             }
@@ -423,6 +445,7 @@ export class AgentBiographyService {
         if (!session || session.completed || session.parentId !== parentId
             || !this._sessions.has(parentId) || !session.cleanReturn || !this._holdsWriteLease()) return;
         session.completed = true;
+        if (this._removedSessions.delete(childId)) this._departed.add(session.identityKey);
         const now = Number(ts) || Date.now();
         this._mutate(session.identityKey, (biography) => {
             biography.noteSeen(now);
@@ -468,6 +491,7 @@ export class AgentBiographyService {
         next.then(() => {
             if (this._mutationTails.get(identityKey) === next) {
                 this._mutationTails.delete(identityKey);
+                if (this._departed.has(identityKey)) this._evictDeparted();
                 this._pruneBiographyCache();
             }
         });
@@ -518,6 +542,26 @@ export class AgentBiographyService {
         if (!pending) return;
         this._biographies.delete(identityKey);
         this._biographies.set(identityKey, pending);
+    }
+
+    /**
+     * Drop the cached biographies of departed residents after their last write.
+     * The durable row stays; a later read or return loads it again. A key with
+     * work in flight waits for the next flush, and one that is live again (or
+     * shared with a live session) is forgotten here.
+     */
+    _evictDeparted() {
+        if (!this._departed.size) return;
+        const live = new Set();
+        for (const session of this._sessions.values()) live.add(session.identityKey);
+        for (const identityKey of this._departed) {
+            if (!live.has(identityKey)) {
+                if (this._dirty.has(identityKey) || this._loadingKeys.has(identityKey)
+                    || this._flushingKeys.has(identityKey) || this._mutationTails.has(identityKey)) continue;
+                this._biographies.delete(identityKey);
+            }
+            this._departed.delete(identityKey);
+        }
     }
 
     _pruneBiographyCache() {

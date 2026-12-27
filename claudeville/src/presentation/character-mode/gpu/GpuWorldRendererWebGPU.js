@@ -188,6 +188,29 @@ const FRONTIER_BITS = Object.freeze({ mirror: 1, ripples: 2, surfaceDepth: 4, wi
 const FRONTIER_CALM_WINDOWS = Object.freeze({ first: 8, max: 256 });
 const FRONTIER_CALM_SHARE = 0.6;
 const FRONTIER_PASSES = { mirror: PlanarWaterPass, ripples: WaterRippleCompute, wind: WindFieldCompute, shafts: VolumetricShaftsPass };
+const FRONTIER_PASS_NAMES = ['surfaceDepth', 'mirror', 'ripples', 'wind', 'shafts'];
+
+// Wind, ripples and shafts build fixed, uniquely labelled programs inside
+// prepare(). Scope these factories to one pass, device and attachment format.
+// Only immutable objects survive suspension. Each new pass owns fresh storage,
+// bind groups and simulation state. PlanarWaterPass caches its own programs.
+function frontierPassDevice(device) {
+    const factories = { queue: device.queue, limits: device.limits };
+    for (const method of ['createBuffer', 'createTexture', 'createBindGroup']) {
+        factories[method] = descriptor => device[method](descriptor);
+    }
+    for (const method of ['createBindGroupLayout', 'createPipelineLayout', 'createShaderModule',
+        'createRenderPipelineAsync', 'createComputePipelineAsync']) {
+        const objects = new Map();
+        factories[method] = descriptor => {
+            const key = descriptor.label;
+            if (!key) return device[method](descriptor);
+            if (!objects.has(key)) objects.set(key, device[method](descriptor));
+            return objects.get(key);
+        };
+    }
+    return factories;
+}
 
 function sceneUniformBytes(renderer) {
     return (renderer._frameBuffer?.size || 0) + (renderer._batchBuffer?.size || 0)
@@ -413,7 +436,7 @@ export const MAX_SURFACE_PAGES = 96;
 const MAX_FRAME_GROUPS = 4;
 // Both wind phases fit all pages plus the water mask and empty view.
 const MAX_SURFACE_GROUPS = 2 * (MAX_SURFACE_PAGES + 2);
-const MAX_BATCH_ALBEDOS = 1024;
+const MAX_BATCH_BIND_GROUPS = 512;
 const MAX_BATCH_VARIANTS = 8;
 
 export class GpuWorldRendererWebGPU {
@@ -491,6 +514,7 @@ export class GpuWorldRendererWebGPU {
         this._attributionPipelines = null;
         this._frameBindKey = '';
         this._batchBindGroups = new Map();
+        this._batchGroupLru = new Set();
         this._batchOffsets = [];
         this.deviceLost = null;
         this.deviceRebuilds = 0;
@@ -900,7 +924,7 @@ export class GpuWorldRendererWebGPU {
         this._timer = this.timerSupported ? new GpuWgpuTimer(device) : null;
         this._textureEntries.clear();
         this._textureCacheState?.clearResident();
-        this._batchBindGroups.clear();
+        this._clearBatchBindGroups();
         this._frameBindGroup = null;
         this._attributionPipelines = null;
         this._frameBindKey = '';
@@ -938,6 +962,7 @@ export class GpuWorldRendererWebGPU {
 
     _abandonGpuResources() {
         this._releaseFrontier();
+        if (!this.contextHealthy || this.disposed) this._frontierPrograms = null;
         this._frameDescriptor = null;
         this.sceneTarget = null;
         this.bloomA = null;
@@ -973,7 +998,7 @@ export class GpuWorldRendererWebGPU {
         this._lightRecordBuffer = null;
         this._lightRecordsSource = null;
         this._particleMotifTexture = null;
-        this._batchBindGroups.clear();
+        this._clearBatchBindGroups();
         this._frameBindGroup = null;
         this._attributionPipelines = null;
         this._frameBindKey = '';
@@ -1214,7 +1239,7 @@ export class GpuWorldRendererWebGPU {
         this.gpuMsP95 = null;
     }
 
-    _prepareFrontier(terrain, feed) {
+    _prepareFrontier(terrain, feed, tier = this.qualityLadder.getLevel()) {
         if (!this.frontierEnabled) return;
         const device = this.device;
         const roles = this._display?.emissionFormat || null;
@@ -1223,19 +1248,38 @@ export class GpuWorldRendererWebGPU {
             this._releaseFrontier();
             this._frontierFormat = roles;
         }
-        for (const name of ['surfaceDepth', 'mirror', 'ripples', 'wind', 'shafts']) {
-            if (!this.frontierConfig[name] || this._frontierPasses.has(name)) continue;
+        const mirrorEnabled = this.frontierConfig.mirror && tier < POST_FX_LEVELS.MINIMAL;
+        let mask = 0;
+        for (const name of FRONTIER_PASS_NAMES) {
+            if (!this.frontierConfig[name]) continue;
+            if (name === 'mirror' && !mirrorEnabled) continue;
             if (name === 'shafts' && !this.frontierConfig.surfaceDepth) continue;
+            const existing = this._frontierPasses.get(name);
+            if (existing) {
+                if (existing.ready) mask |= FRONTIER_BITS[name];
+                continue;
+            }
+            const layouts = this.pipelines.layouts;
+            let programs = this._frontierPrograms;
+            if (!programs || programs.device !== device || programs.layouts !== layouts || programs.roles !== roles) {
+                programs = this._frontierPrograms = { device, layouts, roles };
+            }
             const pass = FRONTIER_PASSES[name] ? new FRONTIER_PASSES[name]() : null;
             const entry = { pass, ready: false, error: null };
             this._frontierPasses.set(name, entry);
+            const cached = programs[name];
+            const passDevice = !pass || name === 'mirror' ? device : cached?.passDevice || frontierPassDevice(device);
             const prepare = async () => {
                 if (pass) {
-                    await pass.prepare(device, { emissionFormat: format });
-                    if (name === 'wind' && this._frontierPasses.get(name) === entry) entry.embers = await prepareEmberPipelines(device, this.pipelines.layouts, roles);
-                    if (name === 'mirror' && this._frontierPasses.get(name) === entry) await prepareWorldWaterBed(device, pass, this.pipelines.layouts, roles);
+                    await pass.prepare(passDevice, { emissionFormat: format });
+                    if (this._frontierPasses.get(name) !== entry) return;
+                    if (name === 'wind') entry.embers = cached?.embers || await prepareEmberPipelines(device, layouts, roles);
+                    if (name === 'mirror') {
+                        if (cached) Object.assign(pass, cached.bed);
+                        else await prepareWorldWaterBed(device, pass, layouts, roles);
+                    }
                 } else {
-                    entry.pipelines = await prepareSurfacePipelines(device, this.pipelines.layouts, roles);
+                    entry.pipelines = cached?.pipelines || await prepareSurfacePipelines(device, layouts, roles);
                 }
             };
             // The synchronous GPU allocations belong to this optional pass's validation scope.
@@ -1248,6 +1292,11 @@ export class GpuWorldRendererWebGPU {
                     pass?.release();
                     return;
                 }
+                // Publish only validated programs, never a pass or its attachments.
+                programs[name] = {
+                    passDevice, pipelines: entry.pipelines, embers: entry.embers,
+                    bed: name === 'mirror' ? { bedPipeline: pass.bedPipeline, bedColorPipeline: pass.bedColorPipeline } : null,
+                };
                 // Prepared allocations live until the pass is released. The mirror vertex
                 // buffer and water bed change size independently and are counted at use.
                 const diag = pass?.getDiagnostics();
@@ -1263,18 +1312,23 @@ export class GpuWorldRendererWebGPU {
                 pass?.release();
             });
         }
-        if (terrain?.frontierCoast?.coast && this._waterInputs?.bake !== terrain.frontierCoast) this._waterInputs = waterInputs(terrain);
-        let mask = 0;
-        for (const [name, entry] of this._frontierPasses) if (entry.ready) mask |= FRONTIER_BITS[name];
-        if (!terrain?.frontierCoast?.coast || !this._waterInputs?.planarRect[2]) mask &= ~FRONTIER_BITS.mirror;
-        const tier = this.qualityLadder.getLevel();
-        const policyKey = tier + '/' + Boolean(feed.reducedMotion);
+        if (mirrorEnabled && terrain?.frontierCoast?.coast && this._waterInputs?.bake !== terrain.frontierCoast) this._waterInputs = waterInputs(terrain);
+        // Keep the baked substrate stable across ladder changes. Dropping the
+        // bit bypasses the clean bed, mirror staging, resolve and scene split.
+        if (!mirrorEnabled || !terrain?.frontierCoast?.coast || !this._waterInputs?.planarRect[2]) {
+            if (this._frontierMask & FRONTIER_BITS.mirror) this._frontierPasses.get('mirror')?.pass?.markMirrorStale();
+            mask &= ~FRONTIER_BITS.mirror;
+        }
+        const ultrawide = this.width >= 3840;
+        const policyKey = tier * 4 + (feed.reducedMotion ? 2 : 0) + (ultrawide ? 1 : 0);
         const previous = policyKey === this._frontierPolicyKey && this._frontierPolicy;
         this._frontierPolicyKey = policyKey;
         const measured = this._frontierWindow >= GPU_TIMER_RING;
-        this._frontierPolicy = resolveFrontierPolicy({ backend: 'webgpu', qualityTier: tier, reducedMotion: feed.reducedMotion,
-            frontierFlags: previous?.frontierFlags || this.frontierConfig, frameTimeMs: measured ? this.gpuMsP25 : 0,
-            ultrawide: this.width >= 3840 });
+        if (!previous || measured || previous.shed) {
+            this._frontierPolicy = resolveFrontierPolicy({ backend: 'webgpu', qualityTier: tier, reducedMotion: feed.reducedMotion,
+                frontierFlags: previous?.frontierFlags || this.frontierConfig, frameTimeMs: measured ? this.gpuMsP25 : 0, ultrawide });
+            this._frontierPolicy.frontierFlags.mirror = mirrorEnabled;
+        }
         if (measured) {
             this._frontierWindow = 0;
             const { shed, frameCeilingMs } = this._frontierPolicy;
@@ -2072,12 +2126,24 @@ export class GpuWorldRendererWebGPU {
         const size = Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, byteLength))));
         this[name] = this.device.createBuffer({ size, usage, label });
         this[bytesName] = size;
-        this._batchBindGroups.clear();
+        this._clearBatchBindGroups();
         return true;
     }
 
     _buildSceneBatches(records) {
         return buildStableGpuBatches(records, this._batchScratch, this._normalizedRecordScratch, this._pageRecord, true);
+    }
+
+    _clearBatchBindGroups() {
+        this._batchBindGroups.clear();
+        this._batchGroupLru?.clear();
+    }
+
+    _evictBatchGroup(entry) {
+        this._batchGroupLru.delete(entry);
+        const variants = this._batchBindGroups.get(entry.albedo);
+        variants.splice(variants.indexOf(entry), 1);
+        if (!variants.length) this._batchBindGroups.delete(entry.albedo);
     }
 
     _batchBindGroup(recordBuffer, batch) {
@@ -2090,24 +2156,32 @@ export class GpuWorldRendererWebGPU {
         const emissive = batch.emissiveTexture || empty;
         const occluder = batch.occluderTexture || empty;
         const groups = this._batchBindGroups;
+        // One global LRU across all texture combinations. Keep the short
+        // per-albedo lists for allocation-free lookups, newest variant last.
+        const lru = this._batchGroupLru;
         let variants = groups.get(albedo);
         if (variants) {
-            for (let i = 0; i < variants.length; i++) {
+            for (let i = variants.length - 1; i >= 0; i--) {
                 const entry = variants[i];
                 if (entry.recordBuffer === recordBuffer && entry.batchBuffer === this._batchBuffer
                     && entry.page === page && entry.material === material && entry.emissive === emissive
                     && entry.occluder === occluder) {
                     entry.lastUsedFrame = this.frames;
+                    lru.delete(entry);
+                    lru.add(entry);
+                    if (i !== variants.length - 1) {
+                        for (; i < variants.length - 1; i++) variants[i] = variants[i + 1];
+                        variants[i] = entry;
+                    }
                     return entry.group;
                 }
             }
-            if (variants.length >= MAX_BATCH_VARIANTS) variants.shift();
+            if (variants.length >= MAX_BATCH_VARIANTS) this._evictBatchGroup(variants[0]);
         } else {
-            if (groups.size >= MAX_BATCH_ALBEDOS) groups.delete(groups.keys().next().value);
             groups.set(albedo, variants = []);
         }
         const cached = {
-            recordBuffer, batchBuffer: this._batchBuffer, page, material, emissive, occluder,
+            recordBuffer, batchBuffer: this._batchBuffer, albedo, page, material, emissive, occluder,
             group: this.device.createBindGroup({
                 layout: this.pipelines.layouts.batch,
                 entries: [
@@ -2124,16 +2198,16 @@ export class GpuWorldRendererWebGPU {
             lastUsedFrame: this.frames,
         };
         variants.push(cached);
+        lru.add(cached);
+        if (lru.size > MAX_BATCH_BIND_GROUPS) this._evictBatchGroup(lru.values().next().value);
         return cached.group;
     }
 
     _pruneBindGroups() {
         if (this.frames % 120 !== 0) return;
-        for (const [albedo, variants] of this._batchBindGroups) {
-            for (let i = variants.length - 1; i >= 0; i--) {
-                if (this.frames - variants[i].lastUsedFrame > 120) variants.splice(i, 1);
-            }
-            if (!variants.length) this._batchBindGroups.delete(albedo);
+        for (const entry of this._batchGroupLru) {
+            if (this.frames - entry.lastUsedFrame <= 120) break;
+            this._evictBatchGroup(entry);
         }
     }
 
@@ -2498,16 +2572,16 @@ export class GpuWorldRendererWebGPU {
             reuse.scalar(weather && baseWindX(weather));
             reuse.scalar(wind._revision);
             reuse.scalar(wind.getCurrentFieldView());
-            const emitters = normalizeEmitters(windEmitters, wind.worldBounds, wind.gridSize);
+            const emitters = windEmitters.length ? normalizeEmitters(windEmitters, wind.worldBounds, wind.gridSize) : windEmitters;
             reuse.scalar(emitters.length);
             for (const emitter of emitters) for (const value of Object.values(emitter)) reuse.scalar(value);
         }
-        if (mask & FRONTIER_BITS.ripples) {
+        if (mirror && (mask & FRONTIER_BITS.ripples)) {
             const ripple = this._frontierPasses.get('ripples').pass;
             reuse.scalar(ripple._revision);
             reuse.scalar(ripple.getReadView());
         }
-        if (mask & (FRONTIER_BITS.mirror | FRONTIER_BITS.ripples)) {
+        if (mask & FRONTIER_BITS.mirror) {
             reuse.scalar(this._waterInputs);
             reuse.scalar(this._waterInputs?.bake.key);
         }
@@ -2610,14 +2684,14 @@ export class GpuWorldRendererWebGPU {
         if (scoped) this._openFrameScope(device);
         if (this._scopeFramesRemaining > 0) this._scopeFramesRemaining--;
         try {
-            this._prepareFrontier(records[0]?.id === 'terrain:static' ? records[0] : null, feed);
+            this._prepareFrontier(records[0]?.id === 'terrain:static' ? records[0] : null, feed, qualityLevel);
             const page = this._albedoPage;
             page?.beginFrame(this.frames);
             let batches = this._buildSceneBatches(records);
             if (page?.repackIfOverflowed()) {
                 batches = this._buildSceneBatches(records);
                 page.endRepackPass();
-                this._batchBindGroups.clear();
+                this._clearBatchBindGroups();
                 this._updateTextureBytes();
             }
             if (!batches.length) return false;
@@ -2690,7 +2764,7 @@ export class GpuWorldRendererWebGPU {
             const shaderTimeMs = this._frameState.timeMs;
             const clockMoved = this._stagedShaderTimeMs !== undefined && !Object.is(shaderTimeMs, this._stagedShaderTimeMs);
             const frontierNeedsSubmit = mask && (!feed.reducedMotion || this._frontierVisibilityReset
-                || (feed.waterImpulses && feed.waterImpulses.length !== 0));
+                || (basinVisible && (mask & FRONTIER_BITS.ripples) && feed.waterImpulses?.length));
             const fresh = frontierNeedsSubmit || forceFreshOutput || clockMoved || timerWasPending
                 || this.hasPendingGpuQueries() || this._readbackPending || this._debugLoad || this.passSamplingEnabled;
             let reuse = null;
@@ -2705,8 +2779,10 @@ export class GpuWorldRendererWebGPU {
                 const particleBytes = this._particleCount * GPU_PARTICLE_INSTANCE_BYTES;
                 const rainBytes = this.rainInstances > 0 ? RAIN_UNIFORM_BYTES : 0;
                 reuse = (this._frameReuse ||= new GpuFrameReuse()).begin();
-                reuse.bytes(this._recordStaging.f32, byteLength);
+                // Camera and lighting changes can rule out reuse before comparing
+                // the much larger stream of scene records.
                 reuse.bytes(this._frameViews.buffer);
+                reuse.bytes(this._recordStaging.f32, byteLength);
                 reuse.bytes(this._batchViews.buffer, batchByteLength);
                 reuse.bytes(this._particleBytes, particleBytes);
                 // RN-1 — the rain field's uniforms and instance count.
@@ -2781,7 +2857,7 @@ export class GpuWorldRendererWebGPU {
                         { view: target.emission.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
                     ] : []),
                 ],
-                depthStencilAttachment: { view: target.depth.view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: (mask & 16) || basinVisible ? 'store' : 'discard' },
+                depthStencilAttachment: { view: target.depth.view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: (shafts?.length || basinVisible) ? 'store' : 'discard' },
                 timestampWrites: timer?.writes(slot, 'scene'),
             };
             let scene = encoder.beginRenderPass(sceneDescriptor);
@@ -2838,7 +2914,7 @@ export class GpuWorldRendererWebGPU {
                     this._encodeFrontierWater(encoder, records, target, writeEmission, feed, basinRect, stagedMirror);
                     scene = encoder.beginRenderPass({ label: 'world-over-water',
                         colorAttachments: sceneDescriptor.colorAttachments.map(a => ({ ...a, loadOp: 'load' })),
-                        depthStencilAttachment: { ...sceneDescriptor.depthStencilAttachment, depthLoadOp: 'load', depthStoreOp: mask & 16 ? 'store' : 'discard' } });
+                        depthStencilAttachment: { ...sceneDescriptor.depthStencilAttachment, depthLoadOp: 'load', depthStoreOp: shafts?.length ? 'store' : 'discard' } });
                     scene.setBindGroup(0, frameBindGroup);
                     boundGroup0 = frameBindGroup;
                     bound = null;

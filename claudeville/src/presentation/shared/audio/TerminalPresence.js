@@ -18,7 +18,10 @@
 import { bucketForStatus } from '../../../domain/services/SignalLedger.js';
 
 export const TERMINAL_PRESENCE_MS = 90_000;
-const MEMORY_LIMIT = 256;
+// Memory follows the roster (`forget` on `agent:removed`); the ceiling only
+// bounds a missed removal. It must stay well above any live roster: a smaller
+// LRU evicts every agent just before its next observation.
+const MEMORY_LIMIT = 2_048;
 
 function finite(value) {
     const number = Number(value);
@@ -60,6 +63,7 @@ export class TerminalPresence {
         return at;
     }
 
+    /** A departed agent leaves nothing behind. */
     forget(agentId) {
         const id = agentId == null ? null : String(agentId);
         this._seen.delete(id);

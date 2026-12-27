@@ -12,8 +12,11 @@ import { footprintFieldFor } from '../FootprintField.js';
 import { GPU_LANDMARK_IDS } from '../gpu/GpuSceneBuilder.js';
 
 // 2.4 — the resident light texture holds 256 records (GpuWorldPolicy
-// MAX_LIGHT_RECORDS); the hybrid PostFx walks its own first 48.
-const MAX_LIGHTS = 256;
+// MAX_LIGHT_RECORDS) and the hybrid PostFx walks its own first 48. The feed
+// keeps a higher ceiling so an attention storm (>256 visible alerting agents)
+// cannot drop the selected agent or fixed lamps/apertures before
+// clampGpuLights / binGpuLights rank and cap attention lights.
+const MAX_LIGHTS = 2048;
 const MAX_HAZE = 8;
 const LIGHT_CULL_MARGIN_CSS = 120;
 // WHY: water mask is 1/4 backing res — cheap to sample, coarse enough for

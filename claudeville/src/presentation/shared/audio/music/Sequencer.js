@@ -607,8 +607,41 @@ export class Sequencer extends BaseLayer {
         return dropped;
     }
 
-    _scheduleWindow(from, to) {
+    // Moves the playhead over what lies wholly behind `from`, uncompiled: an
+    // hour's gap (a stalled page, a slept machine) costs one window, not
+    // every chunk of the hour. A segment that still sounds at `from` is
+    // rejoined at its four-bar chunk, on its own grid; a visit that ended in
+    // the gap hands over to one new visit. Returns the notes dropped from the
+    // chunk that was open; skipped chunks were never compiled, so they count
+    // none. Without a gap nothing is behind `from` and nothing moves.
+    _skipGap(from) {
         let dropped = 0;
+        while (this._seg) {
+            const seg = this._seg;
+            if (seg.openBar === seg.bar && seg.t0 + seg.chunkEnd * seg.barSec <= from) {
+                for (; seg.index < seg.events.length; seg.index++) {
+                    const ev = seg.events[seg.index];
+                    if (seg.t0 + ev.beat * seg.beatSec + (ev.jitter || 0) >= this._skipBefore) dropped++;
+                }
+                seg.bar = seg.chunkEnd;
+            }
+            const endT = seg.t0 + seg.toBar * seg.barSec;
+            if (endT > from) {
+                const behind = (from - seg.t0) / seg.barSec - seg.bar;
+                if (behind >= CHUNK_BARS) seg.bar += Math.floor(behind / CHUNK_BARS) * CHUNK_BARS;
+                return dropped;
+            }
+            // At most the few segments left of this visit.
+            const next = this._queue.shift();
+            this._seg = next ? next(endT) : null;
+            if (!next) this._endVisit(endT, from);
+        }
+        if (this._nextAt !== null && this._nextAt < from) this._nextAt = from + FIRST_PIECE_SEC;
+        return dropped;
+    }
+
+    _scheduleWindow(from, to) {
+        let dropped = this._skipGap(from);
         for (;;) {
             if (!this._seg) {
                 if (this._nextAt === null || this._nextAt >= to) return dropped;
@@ -650,7 +683,7 @@ export class Sequencer extends BaseLayer {
             if (next) {
                 this._seg = next(endT);
             } else {
-                this._endVisit(endT);
+                this._endVisit(endT, from);
             }
         }
     }
@@ -664,7 +697,8 @@ export class Sequencer extends BaseLayer {
         this._mark({ kind: 'start', t, what: visit.kind, name: visit.name, piece: visit.piece, reason: visit.reason }, true);
     }
 
-    _endVisit(endT) {
+    // `from`: the open window's start; the next visit never begins behind it.
+    _endVisit(endT, from) {
         const visit = this._visit;
         this._visit = null;
         this._seg = null;
@@ -684,7 +718,8 @@ export class Sequencer extends BaseLayer {
             kind: 'end', t: endT, what: visit.kind, name: visit.name, piece: visit.piece, reason: visit.reason,
         }, true);
         if (this.running) {
-            const next = endT + BREATH_SEC;
+            const written = endT + BREATH_SEC;
+            const next = written < from ? from + FIRST_PIECE_SEC : written;
             this._mark({ kind: 'breath', t: endT, until: next }, true);
             this._planTownBand(next);
         }

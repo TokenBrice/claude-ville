@@ -1,3 +1,4 @@
+import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { classifyTool } from './VisitIntentManager.js';
 import { placedToolBuilding } from './MovementRouting.js';
@@ -21,6 +22,8 @@ function toolKey(agent) {
 function snapshotAgent(agent) {
     return {
         id: agent.id,
+        active: !agent.isDeparted && agent.status === 'working',
+        urgent: isAttentionStatus(agent.status) || agent.status === 'error',
         tool: agent.currentTool || null,
         input: agent.currentToolInput || null,
         toolKey: toolKey(agent),
@@ -198,9 +201,14 @@ function commandLifecycleFor(agent, tool, input, world) {
 }
 
 function pairKey(aId, bId) {
-    return [aId, bId].sort().join('|');
+    return aId < bId ? `${aId}|${bId}` : `${bId}|${aId}`;
 }
 
+// Count admission attempts, including blocked walk-ins. The renderer
+// retries pending rituals every frame, even while a building is full.
+const DENSE_ACTIVE_AGENTS = 160;
+const RITUAL_WINDOW_MS = 250;
+const BACKGROUND_ATTEMPTS = 48;
 const MAX_EMITTED_TOOL_KEYS_PER_AGENT = 32;
 const MAX_EMITTED_TOOL_KEYS_TOTAL = 2048;
 const MAX_OBSERVED_RESULT_IDS_PER_AGENT = 16;
@@ -210,9 +218,16 @@ export class AgentEventStream {
         this.world = world;
         this.snapshots = new Map();
         this._pendingRituals = new Set();
+        this._pendingAttention = new Set();
         this._ritualOrder = 0;
         this._pendingOrder = null;
+        this._activeAgents = 0;
+        this._selectedAgentId = null;
+        this._ritualWindowEnd = -Infinity;
+        this._backgroundAttempts = 0;
+        this._retryOffset = 0;
         this.chatPairs = new Set();
+        this._nextChatPairs = new Set();
         this.emittedToolKeys = new Set();
         this._emittedToolKeysByAgent = new Map();
         this._emittedToolKeyOwners = new Map();
@@ -236,6 +251,8 @@ export class AgentEventStream {
         }
 
         this.unsubscribers.push(
+            eventBus.on('agent:selected', agent => { this._selectedAgentId = agent?.id ?? null; }),
+            eventBus.on('agent:deselected', () => { this._selectedAgentId = null; }),
             eventBus.on('agent:added', (agent) => this._onAdded(agent)),
             eventBus.on('agent:updated', (agent) => this._onUpdated(agent)),
             eventBus.on('agent:removed', (agent) => this._onRemoved(agent)),
@@ -247,8 +264,12 @@ export class AgentEventStream {
         this.unsubscribers = [];
         this.snapshots.clear();
         this._pendingRituals.clear();
+        this._pendingAttention.clear();
         this._pendingOrder = null;
         this.chatPairs.clear();
+        this._nextChatPairs.clear();
+        this._activeAgents = 0;
+        this._selectedAgentId = null;
         this.emittedToolKeys.clear();
         this._emittedToolKeysByAgent.clear();
         this._emittedToolKeyOwners.clear();
@@ -271,15 +292,30 @@ export class AgentEventStream {
     // while a gate (e.g. a walk-in) has kept that key from being emitted.
     _trackTool(agent) {
         const snap = snapshotAgent(agent);
-        snap.order = this.snapshots.get(agent.id)?.order ?? this._ritualOrder++;
+        const previous = this.snapshots.get(agent.id);
+        this._activeAgents += Number(snap.active) - Number(previous?.active ?? false);
+        snap.order = previous?.order ?? this._ritualOrder++;
         this.snapshots.set(agent.id, snap);
         const pending = Boolean(snap.tool) && !this.emittedToolKeys.has(this._emittedToolKey(agent.id, snap.toolKey));
+        if (pending && snap.urgent) this._pendingAttention.add(agent.id);
+        else this._pendingAttention.delete(agent.id);
         if (pending !== this._pendingRituals.has(agent.id)) {
             if (pending) this._pendingRituals.add(agent.id);
             else this._pendingRituals.delete(agent.id);
             this._pendingOrder = null;
         }
         return snap;
+    }
+
+    _admitRitual(snap, now) {
+        if (this._activeAgents < DENSE_ACTIVE_AGENTS || snap.urgent || snap.id === this._selectedAgentId) return true;
+        if (now >= this._ritualWindowEnd) {
+            this._ritualWindowEnd = now + RITUAL_WINDOW_MS;
+            this._backgroundAttempts = 0;
+        }
+        if (this._backgroundAttempts >= BACKGROUND_ATTEMPTS) return false;
+        this._backgroundAttempts++;
+        return true;
     }
 
     emitInitialToolEvents({ force = false, shouldEmit = null } = {}) {
@@ -289,15 +325,27 @@ export class AgentEventStream {
         if (!agents) return 0;
         const refresh = force || agents.size !== this.snapshots.size;
         if (!refresh && this._pendingRituals.size === 0) return 0;
-        // A blocked ritual may become pending later than its neighbours.
-        // Preserve roster order when they compete for admission.
-        const ids = refresh ? agents.keys() : (this._pendingOrder ||= [...this._pendingRituals]
+        if (refresh) {
+            for (const agent of agents.values()) this._trackTool(agent);
+        }
+        const dense = this._activeAgents >= DENSE_ACTIVE_AGENTS;
+        const now = nowMs();
+        // A full window with no priority work needs no roster walk at all.
+        if (!force && dense && now < this._ritualWindowEnd && this._backgroundAttempts >= BACKGROUND_ATTEMPTS
+            && !this._pendingAttention.size && !this._pendingRituals.has(this._selectedAgentId)) return 0;
+        // Keep roster order for ordinary crowds. In dense crowds rotate
+        // retries so blocked walk-ins at the front cannot starve later ones.
+        const ids = force ? [...agents.keys()] : (this._pendingOrder ||= [...this._pendingRituals]
             .sort((a, b) => this.snapshots.get(a).order - this.snapshots.get(b).order));
-        for (const id of ids) {
+        const start = dense && !force ? this._retryOffset : 0;
+        for (let i = 0; i < ids.length; i++) {
+            const index = (start + i) % ids.length;
+            const id = ids[index];
+            const snap = this.snapshots.get(id);
+            if (!snap?.tool || !this._admitRitual(snap, now)) continue;
+            if (dense && !snap.urgent && id !== this._selectedAgentId) this._retryOffset = index + 1;
             const agent = agents.get(id);
             if (!agent) continue;
-            const snap = refresh ? this._trackTool(agent) : this.snapshots.get(id);
-            if (!snap?.tool) continue;
 
             const emittedKey = this._emittedToolKey(agent.id, snap.toolKey);
             if (!force && this.emittedToolKeys.has(emittedKey)) continue;
@@ -357,7 +405,9 @@ export class AgentEventStream {
 
     _onRemoved(agent) {
         const previous = this.snapshots.get(agent.id) || snapshotAgent(agent);
-        this.snapshots.delete(agent.id);
+        if (this.snapshots.delete(agent.id) && previous.active) this._activeAgents--;
+        if (agent.id === this._selectedAgentId) this._selectedAgentId = null;
+        this._pendingAttention.delete(agent.id);
         if (this._pendingRituals.delete(agent.id)) this._pendingOrder = null;
         if (previous.parentId && this.world?.agents?.has?.(previous.parentId)) {
             const event = {
@@ -379,6 +429,7 @@ export class AgentEventStream {
         if (!next.tool) return;
         if (String(agent.status || '').toLowerCase() !== 'working') return;
         if (previous && previous.toolKey === next.toolKey) return;
+        if (!this._admitRitual(next, nowMs())) return;
         const event = this._toolEvent(agent, next);
         if (!this._canEmit('tool:invoked', event, agent)) return;
         if (typeof this.shouldEmitToolEvent === 'function' && !this.shouldEmitToolEvent(event, agent)) return;
@@ -515,7 +566,10 @@ export class AgentEventStream {
         if (this.emittedToolKeys.has(key)) this.emittedToolKeys.delete(key);
         this.emittedToolKeys.add(key);
         this._emittedToolKeyOwners.set(key, owner);
-        if (this._isCurrentToolKey(key) && this._pendingRituals.delete(agentId)) this._pendingOrder = null;
+        if (this._isCurrentToolKey(key) && this._pendingRituals.delete(agentId)) {
+            this._pendingAttention.delete(agentId);
+            this._pendingOrder = null;
+        }
 
         while (keys.size > MAX_EMITTED_TOOL_KEYS_PER_AGENT) {
             const oldestRetired = this._oldestRetiredToolKey(keys);
@@ -575,9 +629,9 @@ export class AgentEventStream {
     }
 
     reconcileChatPairs(agentSprites) {
-        const nextPairs = new Set();
-        const sprites = agentSprites?.values ? Array.from(agentSprites.values()) : [];
-        for (const sprite of sprites) {
+        const nextPairs = this._nextChatPairs;
+        nextPairs.clear();
+        for (const sprite of agentSprites?.values?.() || []) {
             const aId = sprite.agent?.id;
             const bId = sprite.chatPartner?.agent?.id;
             if (!aId || !bId || aId === bId) continue;
@@ -591,12 +645,15 @@ export class AgentEventStream {
             if (this._canEmit('chat:started', event, null)) eventBus.emit('chat:started', event);
         }
 
+        this._nextChatPairs = this.chatPairs;
         this.chatPairs = nextPairs;
     }
 
     _clearChatPairsFor(agentId) {
-        for (const key of Array.from(this.chatPairs)) {
-            if (!key.split('|').includes(agentId)) continue;
+        const prefix = `${agentId}|`;
+        const suffix = `|${agentId}`;
+        for (const key of this.chatPairs) {
+            if (!key.startsWith(prefix) && !key.endsWith(suffix)) continue;
             this.chatPairs.delete(key);
         }
     }

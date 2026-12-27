@@ -5,12 +5,29 @@ function createGitRepoIdentity() {
   const REPO_IDENTITY_TTL_MS = 60_000;
   const REPO_IDENTITY_MAX_ENTRIES = 2048;
   const GIT_STATE_MAX_REF_ENTRIES = 800;
-  const GIT_METADATA_MAX_PROJECTS = 128;
+  const GIT_METADATA_MAX_PROJECTS = 1024;
+  // Entries used this recently belong to the active set. A working set larger
+  // than a cache's limit would otherwise evict every entry just before its
+  // next use; twice the limit stays a hard bound.
+  const ACTIVE_CACHE_ENTRY_MS = 30_000;
   // Four server ref/reflog roots in each of the checkout/common git dirs.
   const GIT_METADATA_MAX_CACHED_ENTRIES = 8 * GIT_STATE_MAX_REF_ENTRIES;
   const _gitMetadataSnapshots = new Map();
   const _repoIdentityCache = new Map();
   const _packedRefsCache = new Map();
+
+  // Mark an entry as the most recently used, then evict the oldest idle ones.
+  function touchCacheEntry(cache, key, entry, limit) {
+    const now = Date.now();
+    entry.usedAt = now;
+    cache.delete(key);
+    cache.set(key, entry);
+    while (cache.size > limit) {
+      const [oldestKey, oldest] = cache.entries().next().value;
+      if (now - oldest.usedAt < ACTIVE_CACHE_ENTRY_MS && cache.size <= 2 * limit) break;
+      cache.delete(oldestKey);
+    }
+  }
 
   // ─── Repository identity (filesystem only, no subprocess) ───────────
   //
@@ -167,17 +184,16 @@ function createGitRepoIdentity() {
     try { stat = fs.statSync(file); } catch { return new Set(); }
     const key = `${stat.mtimeMs}:${stat.size}`;
     const cached = _packedRefsCache.get(commonDir);
-    if (cached?.key === key) return cached.refs;
+    if (cached?.key === key) {
+      touchCacheEntry(_packedRefsCache, commonDir, cached, GIT_METADATA_MAX_PROJECTS);
+      return cached.refs;
+    }
     const refs = new Set();
     for (const line of readFileSafe(file).split('\n')) {
       const match = /^[0-9a-f]{40,64} (refs\/\S+)$/.exec(line.trim());
       if (match) refs.add(match[1]);
     }
-    _packedRefsCache.delete(commonDir);
-    _packedRefsCache.set(commonDir, { key, refs });
-    while (_packedRefsCache.size > GIT_METADATA_MAX_PROJECTS) {
-      _packedRefsCache.delete(_packedRefsCache.keys().next().value);
-    }
+    touchCacheEntry(_packedRefsCache, commonDir, { key, refs }, GIT_METADATA_MAX_PROJECTS);
     return refs;
   }
 
@@ -207,11 +223,7 @@ function createGitRepoIdentity() {
   function gitMetadataSnapshot(project) {
     let snapshot = _gitMetadataSnapshots.get(project);
     if (!snapshot) snapshot = { directories: new Map(), entryCount: 0 };
-    _gitMetadataSnapshots.delete(project);
-    _gitMetadataSnapshots.set(project, snapshot);
-    while (_gitMetadataSnapshots.size > GIT_METADATA_MAX_PROJECTS) {
-      _gitMetadataSnapshots.delete(_gitMetadataSnapshots.keys().next().value);
-    }
+    touchCacheEntry(_gitMetadataSnapshots, project, snapshot, GIT_METADATA_MAX_PROJECTS);
     // Never retain leaf stats between probes: a nested ref can be rewritten
     // without changing its directory. Only directory listings are reusable.
     const stats = new Map();
@@ -316,34 +328,87 @@ function createGitRepoIdentity() {
     if (entries >= GIT_STATE_MAX_REF_ENTRIES) parts.push(`${label}:truncated`);
   }
 
+  const REF_ROOTS = ['refs/heads', 'refs/remotes', 'logs/refs/heads', 'logs/refs/remotes'];
+
+  // The server signs every active project in one synchronous pass, and many of
+  // them are worktrees or subdirectories of one repository. Within a pass each
+  // common dir's refs and reflogs are walked once, and each git dir is signed
+  // once. A pass ends with its event-loop turn, or when a project is signed
+  // again, so a repeated probe always reads fresh leaf metadata.
+  let signaturePass = null;
+
+  function currentSignaturePass(project) {
+    if (!signaturePass || signaturePass.projects.has(project)) {
+      const pass = { projects: new Set(), commonParts: new Map(), signatures: new Map() };
+      signaturePass = pass;
+      setImmediate(() => {
+        if (signaturePass === pass) signaturePass = null;
+      }).unref();
+    }
+    signaturePass.projects.add(project);
+    return signaturePass;
+  }
+
+  // Packed refs, branches, remote-tracking refs and their reflogs: the state
+  // every worktree of a repository shares.
+  function commonRefParts(pass, identity) {
+    let common = pass.commonParts.get(identity.commonDir);
+    if (common) return common;
+    const metadata = gitMetadataSnapshot(identity.repoRoot);
+    const parts = [];
+    const packed = gitStateFilePart(metadata, path.join(identity.commonDir, 'packed-refs'), 'packed-refs');
+    if (packed) parts.push(packed);
+    for (const label of REF_ROOTS) {
+      appendGitRefDirParts(metadata, parts, path.join(identity.commonDir, label), label);
+    }
+    parts.sort();
+    common = { parts, linked: null };
+    pass.commonParts.set(identity.commonDir, common);
+    return common;
+  }
+
   function projectGitStateSignature(project) {
     if (!project) return null;
     // Subdirectory sessions walk up to their checkout's git dir.
     const identity = resolveRepoIdentity(project);
     if (!identity) return null;
-    const gitDir = identity.gitDir;
-    const metadata = gitMetadataSnapshot(normalizeProjectPath(project));
+    const { gitDir, commonDir } = identity;
+    const projectKey = normalizeProjectPath(project);
+    const pass = currentSignaturePass(projectKey);
+    const signed = pass.signatures.get(gitDir);
+    if (signed !== undefined) return signed;
+
+    const common = commonRefParts(pass, identity);
+    const metadata = gitMetadataSnapshot(projectKey);
     const parts = [];
-    for (const fileName of ['HEAD', 'FETCH_HEAD', 'ORIG_HEAD', 'packed-refs', path.join('logs', 'HEAD')]) {
+    for (const fileName of ['HEAD', 'FETCH_HEAD', 'ORIG_HEAD', path.join('logs', 'HEAD')]) {
       const part = gitStateFilePart(metadata, path.join(gitDir, fileName), fileName);
       if (part) parts.push(part);
     }
-    const refRoots = ['refs/heads', 'refs/remotes', 'logs/refs/heads', 'logs/refs/remotes'];
-    for (const label of refRoots) {
-      appendGitRefDirParts(metadata, parts, path.join(gitDir, label), label);
-    }
-    // A linked worktree keeps HEAD and its reflog in its own git dir, but its
-    // branches, remote-tracking refs and packed refs live in the common dir, so
-    // a push from the worktree changes only those.
-    const commonDir = identity.commonDir;
-    if (commonDir !== gitDir) {
-      const part = gitStateFilePart(metadata, path.join(commonDir, 'packed-refs'), 'common/packed-refs');
-      if (part) parts.push(part);
-      for (const label of refRoots) {
-        appendGitRefDirParts(metadata, parts, path.join(commonDir, label), `common/${label}`);
+    let signature;
+    if (commonDir === gitDir) {
+      signature = [...parts, ...common.parts].sort().join('|');
+    } else {
+      // A linked worktree keeps HEAD and its reflog in its own git dir, but its
+      // branches, remote-tracking refs and packed refs live in the common dir,
+      // so a push from the worktree changes only those.
+      const packed = gitStateFilePart(metadata, path.join(gitDir, 'packed-refs'), 'packed-refs');
+      if (packed) parts.push(packed);
+      for (const label of REF_ROOTS) {
+        appendGitRefDirParts(metadata, parts, path.join(gitDir, label), label);
       }
+      // The sorted `common/…` parts are contiguous in the sorted signature, so
+      // every worktree inserts the same joined block.
+      common.linked ??= common.parts.map((part) => `common/${part}`).join('|');
+      parts.sort();
+      signature = [
+        ...parts.filter((part) => part < 'common/'),
+        ...(common.linked ? [common.linked] : []),
+        ...parts.filter((part) => part >= 'common/'),
+      ].join('|');
     }
-    return parts.sort().join('|');
+    pass.signatures.set(gitDir, signature);
+    return signature;
   }
 
   // SV-9 — the enrichment path signs every repository on every rescan, a stat
@@ -354,7 +419,7 @@ function createGitRepoIdentity() {
   // re-signed within REPO_SIGNATURE_LEAF_TTL_MS; the five-second project probe
   // (`projectGitStateSignature`) still signs every leaf.
   const REPO_SIGNATURE_LEAF_TTL_MS = 5000;
-  const REPO_SIGNATURE_CACHE_MAX = 256;
+  const REPO_SIGNATURE_CACHE_MAX = 1024;
   const _repoSignatureCache = new Map();
 
   // Repository-wide ref state: the shared branches, remote-tracking refs and
@@ -389,7 +454,10 @@ function createGitRepoIdentity() {
           break;
         }
       }
-      if (valid) return cached.signature;
+      if (valid) {
+        touchCacheEntry(_repoSignatureCache, identity.repoRoot, cached, REPO_SIGNATURE_CACHE_MAX);
+        return cached.signature;
+      }
     }
     const directories = new Map();
     for (const label of ['refs/heads', 'refs/remotes']) {
@@ -400,11 +468,7 @@ function createGitRepoIdentity() {
       for (const [dir, stamp] of directories) structure.push(`dir:${dir}:${stamp}`);
     }
     const signature = structure.sort().join('|');
-    _repoSignatureCache.delete(identity.repoRoot);
-    _repoSignatureCache.set(identity.repoRoot, { key, signature, directories, at: now });
-    while (_repoSignatureCache.size > REPO_SIGNATURE_CACHE_MAX) {
-      _repoSignatureCache.delete(_repoSignatureCache.keys().next().value);
-    }
+    touchCacheEntry(_repoSignatureCache, identity.repoRoot, { key, signature, directories, at: now }, REPO_SIGNATURE_CACHE_MAX);
     return signature;
   }
 

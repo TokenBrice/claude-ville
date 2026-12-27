@@ -8,13 +8,10 @@
 // and break on texture as before (docs/material-channel-contract.md, sampler
 // table: unit 14).
 //
-// Slots are shelf-packed once and never moved while the page lives. A frame
-// whose sources do not fit repacks: the page is reallocated (zeroed) at the
-// layer count its live set needs, every slot is dropped, and the frame is
-// batched again, re-uploading only what that frame draws. Stale slots (an
-// agent stamp nobody stands on, a lean frame out of view) are reclaimed only
-// by a repack; a repack cooldown keeps an over-full page from thrashing (its
-// overflow simply stays on 2D textures until the next repack).
+// Slots are shelf-packed once and reused only for exact-size replacements.
+// When a repack is due, the page is reallocated (zeroed) at the layer count
+// its live set needs and the frame is batched again, re-uploading only what
+// that frame draws. Overflow stays on 2D textures during the cooldown.
 
 export const ALBEDO_PAGE_SIZE = 1024;
 // Transparent texels right of and below every slot. Sampling never leaves a
@@ -26,8 +23,8 @@ const ALBEDO_PAGE_UNIT_KEY = 'albedo-page';
 // A repack sizes the page so its live set fills at most this share of it.
 const REPACK_FILL = 0.6;
 const REPACK_COOLDOWN_FRAMES = 90;
-// Stale slots obey the same cooldown as other overflow.
-const STALE_REPACK_COOLDOWN_FRAMES = 90;
+// Give pose churn more time to reuse slots before re-uploading a mostly live page.
+const HEALTHY_REPACK_COOLDOWN_FRAMES = 6 * REPACK_COOLDOWN_FRAMES;
 // Shelves are snapped to 4 texels and accept items up to a quarter shorter.
 const SHELF_SNAP = 4;
 
@@ -121,6 +118,8 @@ export class GpuAlbedoPage {
         this.layers = 0;
         this.packer = null;
         this.entries = new Map();
+        this._slotsBySize = new Map();
+        this._staleQueues = new Map();
         this._pending = [];
         this.frame = -1;
         this.lastRepackFrame = -Infinity;
@@ -149,6 +148,7 @@ export class GpuAlbedoPage {
 
     beginFrame(frame) {
         this.frame = frame;
+        if (this._staleQueues.size) this._staleQueues.clear();
         this.pagedRecords = 0;
         this.overflowRecords = 0;
         this.liveArea = 0;
@@ -162,22 +162,29 @@ export class GpuAlbedoPage {
     // texture. Requiring exact dimensions overwrites 100% of the slot rect and
     // preserves the 2-texel transparent gutter; requiring `lastUsedFrame < frame - 1`
     // guarantees no current-frame draw or continuous sub-rect patch touches it.
-    _recycleStaleSlot(width, height) {
-        let oldestKey = null;
-        let oldestEntry = null;
+    _recycleStaleSlot(slots) {
         const staleBefore = this.frame - 1;
-        for (const [key, entry] of this.entries) {
-            if (entry.pending || entry.lastUsedFrame >= staleBefore) continue;
-            if (entry.width !== width || entry.height !== height) continue;
-            if (!oldestEntry || entry.lastUsedFrame < oldestEntry.lastUsedFrame) {
-                oldestKey = key;
-                oldestEntry = entry;
+        // Build each requested size's queue once per frame, including empty
+        // results. Stable sort keeps insertion order for equally old slots.
+        let queue = this._staleQueues.get(slots);
+        if (!queue) {
+            queue = { candidates: [], next: 0 };
+            for (const entry of slots) {
+                if (!entry.pending && entry.lastUsedFrame < staleBefore) queue.candidates.push(entry);
             }
+            queue.candidates.sort((a, b) => a.lastUsedFrame - b.lastUsedFrame);
+            this._staleQueues.set(slots, queue);
         }
-        if (!oldestEntry) return null;
-        this.entries.delete(oldestKey);
-        this.recycledSlots++;
-        return { layer: oldestEntry.layer, x: oldestEntry.x, y: oldestEntry.y };
+        while (queue.next < queue.candidates.length) {
+            const entry = queue.candidates[queue.next++];
+            // A later record may have revived or resized this candidate.
+            if (!slots.has(entry) || entry.pending || entry.lastUsedFrame >= staleBefore) continue;
+            slots.delete(entry);
+            this.entries.delete(entry.key);
+            this.recycledSlots++;
+            return entry;
+        }
+        return null;
     }
 
     /**
@@ -195,11 +202,16 @@ export class GpuAlbedoPage {
         if (entry?.lastUsedFrame === this.frame && (entry.source !== record.source
             || entry.revision !== (record.textureRevision ?? null) || entry.width !== width || entry.height !== height)) return null;
         if (entry && (entry.width !== width || entry.height !== height)) {
+            const slots = this._slotsBySize.get(entry.sizeKey);
+            slots.delete(entry);
+            if (!slots.size) this._slotsBySize.delete(entry.sizeKey);
             this.entries.delete(key);
             entry = null;
         }
         if (!entry) {
-            const slot = this.packer ? (this.packer.place(width, height) || this._recycleStaleSlot(width, height)) : null;
+            const sizeKey = `${width}x${height}`;
+            let slots = this._slotsBySize.get(sizeKey);
+            const slot = this.packer?.place(width, height) || (slots && this._recycleStaleSlot(slots));
             if (!slot) {
                 this.overflowRecords++;
                 const keys = this._overflowKeys || (this._overflowKeys = new Set());
@@ -210,9 +222,14 @@ export class GpuAlbedoPage {
                 return null;
             }
             entry = {
-                layer: slot.layer, x: slot.x, y: slot.y, width, height,
+                key, sizeKey, layer: slot.layer, x: slot.x, y: slot.y, width, height,
                 source: null, revision: undefined, lastUsedFrame: -1, lastUploadFrame: -1, pending: false,
             };
+            if (!slots) {
+                slots = new Set();
+                this._slotsBySize.set(sizeKey, slots);
+            }
+            slots.add(entry);
             this.entries.set(key, entry);
         }
         // A patch list holds only this revision's changes, so it applies only
@@ -263,17 +280,18 @@ export class GpuAlbedoPage {
      */
     repackIfOverflowed() {
         if (!this.overflowRecords) return false;
-        const stale = Math.max(0, (this.packer?.usedArea || 0) - this.liveArea);
-        const staleEntries = Math.max(0, this.entries.size - this.liveEntries);
-        const cooldown = (stale > this.liveArea || staleEntries > this.liveEntries)
-            ? STALE_REPACK_COOLDOWN_FRAMES
-            : REPACK_COOLDOWN_FRAMES;
-        if (this.texture && this.frame - this.lastRepackFrame < cooldown) return false;
+        const elapsed = this.frame - this.lastRepackFrame;
+        if (this.texture && elapsed < REPACK_COOLDOWN_FRAMES) return false;
         const capacity = ALBEDO_PAGE_SIZE * ALBEDO_PAGE_SIZE;
         const wanted = this.liveArea + this.overflowArea;
         const estimate = Math.ceil(wanted / (capacity * REPACK_FILL));
         const layers = Math.max(1, this._layerFloor, Math.min(ALBEDO_PAGE_MAX_LAYERS, estimate));
-        if (this.texture && layers <= this.layers && stale <= 0) return false;
+        if (this.texture && layers <= this.layers) {
+            const stale = this.packer.usedArea - this.liveArea;
+            if (stale <= 0 || (stale <= this.liveArea && elapsed < HEALTHY_REPACK_COOLDOWN_FRAMES)) return false;
+        }
+        // WebGPU overrides _allocate. Both backends discard every slot here.
+        this._slotsBySize.clear();
         this._allocate(layers);
         this.lastRepackFrame = this.frame;
         this.repacks++;
@@ -324,22 +342,23 @@ export class GpuAlbedoPage {
         const started = performance.now();
         const gl = this.gl;
         const readBinding = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
-        if (!this._scratch) {
+        const createScratch = !this._scratch;
+        if (createScratch) {
             this._scratch = gl.createTexture();
             this._readFramebuffer = gl.createFramebuffer();
         }
         gl.activeTexture(gl.TEXTURE0 + this.unit);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
         gl.bindTexture(gl.TEXTURE_2D, this._scratch);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this._readFramebuffer);
-        const copy = (x, y, layer, width, height) => {
+        if (createScratch) {
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            // The attachment tracks level 0 even as texImage2D resizes it.
             gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._scratch, 0);
-            gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, x, y, layer, 0, 0, width, height);
-        };
+        }
         let bytes = 0;
         for (let index = 0; index < pending.length; index++) {
             const entry = pending[index];
@@ -361,12 +380,15 @@ export class GpuAlbedoPage {
                     } else {
                         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, update.source);
                     }
-                    copy(entry.x + Math.floor(update.x || 0), entry.y + Math.floor(update.y || 0), entry.layer, width, height);
+                    gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0,
+                        entry.x + Math.floor(update.x || 0), entry.y + Math.floor(update.y || 0),
+                        entry.layer, 0, 0, width, height);
                     bytes += width * height * 4;
                 }
             } else {
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, entry.source);
-                copy(entry.x, entry.y, entry.layer, entry.width, entry.height);
+                gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0,
+                    entry.x, entry.y, entry.layer, 0, 0, entry.width, entry.height);
                 bytes += entry.width * entry.height * 4;
             }
             entry.updates = null;
@@ -400,6 +422,8 @@ export class GpuAlbedoPage {
         this.layers = 0;
         this.packer = null;
         this.entries.clear();
+        this._slotsBySize.clear();
+        this._staleQueues.clear();
         this._pending.length = 0;
         this.lastRepackFrame = -Infinity;
         this._layerFloor = 1;

@@ -11,7 +11,7 @@
           },
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -34,7 +34,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -57,7 +57,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -81,7 +81,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -103,7 +103,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -125,7 +125,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]
@@ -136,7 +136,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-hooks/claude-hook.cjs ingest",
+            "command": "[ \"${CLAUDEVILLE_DOGFOOD_HOOKS:-}\" = \"1\" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true",
             "timeout": 1
           }
         ]

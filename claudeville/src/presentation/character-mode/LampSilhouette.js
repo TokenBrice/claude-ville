@@ -26,10 +26,14 @@
 
 import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import { COAST_FIELD_FLAGS } from './CoastBake.js';
-import { POINT_CAST_RGB } from './RakingLight.js';
+import { POINT_CAST_CAP, POINT_CAST_RGB } from './RakingLight.js';
 import { materialClassId } from './gpu/GpuWorldPolicy.js';
 
 const LAMP_SHADOW_ALPHA = 0.7;
+// `pointCastFor` ranks by last frame's crowd, so a dusk, a zoom or a pan can
+// pass every standing body for a frame. This holds the cap in the frame itself,
+// inside the raster cache (RASTER_CACHE_MAX).
+export const LAMP_SHADOW_CASTER_CAP = POINT_CAST_CAP;
 // The share of the shadow's reach whose texels dither out to the tip.
 export const LAMP_SHADOW_TIP = 0.2;
 // World px of clearance round a building footprint (its contact shade).
@@ -39,6 +43,27 @@ const MIN_LAMP_HEIGHT = 10;
 
 function bayer(x, y) {
     return (BAYER4[((y & 3) << 2) | (x & 3)] + 0.5) / 16;
+}
+
+/**
+ * The bodies that lay a silhouette this frame, at most `cap`: on screen first,
+ * then nearest the view centre, then deepest in their lamp's pool (`ratio`,
+ * the brightest), then by id. `placeOf(body)` gives `{ onScreen, distance }`
+ * and is only asked when there are too many. Returns `bodies` itself, trimmed.
+ */
+export function selectLampCasters(bodies, placeOf, cap = LAMP_SHADOW_CASTER_CAP) {
+    if (bodies.length <= cap) return bodies;
+    const ranked = bodies.map((body) => {
+        const { onScreen, distance } = placeOf(body);
+        return { body, onScreen, distance, ratio: Number(body.cast.ratio) || 0, id: String(body.agentId) };
+    });
+    ranked.sort((a, b) => (b.onScreen ? 1 : 0) - (a.onScreen ? 1 : 0)
+        || a.distance - b.distance
+        || a.ratio - b.ratio
+        || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    bodies.length = cap;
+    for (let index = 0; index < cap; index++) bodies[index] = ranked[index].body;
+    return bodies;
 }
 
 /**
@@ -75,10 +100,11 @@ export function rasterSilhouette({ footX, footY, rect, top, geometry, alphaAt, p
     const x1 = Math.ceil(Math.max(...corners.map(c => c[0])));
     const y0 = Math.floor(Math.min(...corners.map(c => c[1])));
     const y1 = Math.ceil(Math.max(...corners.map(c => c[1])));
+    const box = { x0, y0, x1, y1 };
     for (let ty = y0; ty <= y1; ty++) {
+        const oy = ty + 0.5 - footY;
         for (let tx = x0; tx <= x1; tx++) {
             const ox = tx + 0.5 - footX;
-            const oy = ty + 0.5 - footY;
             // Inverse of o = a * (-gy, gx / 2) + z * k * (gx, gy / 2).
             const a = -gy * ox + 2 * gx * oy;
             const z = (gx * ox + 2 * gy * oy) / k;
@@ -87,10 +113,10 @@ export function rasterSilhouette({ footX, footY, rect, top, geometry, alphaAt, p
             if (along > 1 - LAMP_SHADOW_TIP
                 && bayer(tx, ty) > (1 - along) / LAMP_SHADOW_TIP) continue;
             if (alphaAt(footX + a, footY - z) < 0.3) continue;
-            plot(tx, ty, { x0, y0, x1, y1 });
+            plot(tx, ty);
         }
     }
-    return { x0, y0, x1, y1 };
+    return box;
 }
 
 // ─── records ────────────────────────────────────────────────────────────────
@@ -106,9 +132,13 @@ export function rasterSilhouette({ footX, footY, rect, top, geometry, alphaAt, p
 // LRU of RASTER_CACHE_MAX keys. The atlas pixels are read (getImageData)
 // once per source cell across cast angles. A group's mask canvas is redrawn and
 // re-uploaded when a member's key or foot, the footprints or the coast
-// change. Canvases are reused by index and released past this frame's group count.
+// change. A group keeps the canvas that already holds its mask, so one body
+// arriving or leaving never repaints the others; an unclaimed canvas is
+// released.
 
 const _canvases = [];
+// Never restarts: a texture key must not meet an old revision again.
+let _maskRevision = 0;
 const _rasters = new Map();
 const RASTER_CACHE_MAX = 64;
 const BUCKETS_PER_RADIAN = 16;
@@ -286,13 +316,15 @@ export function lampSilhouetteRecords(bodies, { strength = 0, field = null, coas
     }
     const out = [];
     const fieldRevision = field?.revision;
-    clusters.forEach((cluster, index) => {
+    const keys = clusters.map(cluster => cluster.members.map(m => m.key).join(';'));
+    const slotIndexes = claimCanvases(keys);
+    clusters.forEach((cluster, order) => {
+        const index = slotIndexes[order];
         const { x0, y0, x1, y1 } = cluster.box;
         const w = x1 - x0 + 1;
         const h = y1 - y0 + 1;
-        const key = cluster.members.map(m => m.key).join(';');
-        let slot = _canvases[index];
-        if (!slot) slot = _canvases[index] = { canvas: document.createElement('canvas'), key: '', revision: 0 };
+        const key = keys[order];
+        const slot = _canvases[index];
         if (slot.key !== key || slot.field !== field || slot.fieldRevision !== fieldRevision || slot.coast !== coast || slot.coastRevision !== coast?.revision) {
             slot.canvas.width = w;
             slot.canvas.height = h;
@@ -317,7 +349,7 @@ export function lampSilhouetteRecords(bodies, { strength = 0, field = null, coas
             slot.fieldRevision = fieldRevision;
             slot.coast = coast;
             slot.coastRevision = coast?.revision;
-            slot.revision++;
+            slot.revision = ++_maskRevision;
         }
         const id = `ground:lampshade:${index}`;
         out.push({
@@ -348,8 +380,39 @@ export function lampSilhouetteRecords(bodies, { strength = 0, field = null, coas
             castCount: cluster.members.length,
         });
     });
-    releaseCanvases(clusters.length);
     return out;
+}
+
+// One canvas slot per mask key: the slot that holds it already, else a free
+// one. Slots nobody claims give their pixels back.
+function claimCanvases(keys) {
+    const claimed = new Set();
+    const indexes = keys.map((key) => {
+        const index = _canvases.findIndex(slot => slot.key === key);
+        if (index >= 0) claimed.add(index);
+        return index;
+    });
+    let next = 0;
+    for (let order = 0; order < indexes.length; order++) {
+        if (indexes[order] >= 0) continue;
+        while (claimed.has(next)) next++;
+        if (!_canvases[next]) _canvases[next] = { canvas: document.createElement('canvas'), key: '', revision: 0 };
+        claimed.add(next);
+        indexes[order] = next;
+    }
+    let keep = 0;
+    for (let index = 0; index < _canvases.length; index++) {
+        if (claimed.has(index)) {
+            keep = index + 1;
+            continue;
+        }
+        const slot = _canvases[index];
+        slot.key = '';
+        slot.canvas.width = 0;
+        slot.canvas.height = 0;
+    }
+    releaseCanvases(keep);
+    return indexes;
 }
 
 function releaseCanvases(keep) {

@@ -64,21 +64,51 @@ function createGitWireCodec() {
     return Array.isArray(session.gitEvents) ? session.gitEvents : [];
   }
 
-  function matchesPreviousWire(session, index) {
+  // One key per row, whatever its position. Rows sharing an id (or lacking
+  // one) are told apart by their occurrence.
+  function sessionWireKeys(sessions) {
+    const occurrences = new Map();
+    return sessions.map((session) => {
+      const id = `${session?.provider || ''}\0${session?.sessionId || ''}`;
+      const occurrence = occurrences.get(id) || 0;
+      occurrences.set(id, occurrence + 1);
+      return occurrence ? `${id}\0${occurrence}` : id;
+    });
+  }
+
+  function matchesPreviousWire(session, key) {
+    if (!previousWire.rows.has(key)) return false;
     const events = sessionEvents(session);
-    const previous = previousWire.events[index];
-    if (!events || !previous) return events === previous;
-    if (events.length !== previous.length) return false;
+    const previous = previousWire.rows.get(key).events;
+    // Only frozen lists are kept by reference, so identity proves equality.
+    if (events === previous) return true;
+    if (!events || !previous || events.length !== previous.length) return false;
     for (let i = 0; i < events.length; i++) {
       if (events[i] !== previous[i]) return false;
     }
     return true;
   }
 
-  function wirePayload(sessions, { table, sessionRefLists }) {
+  // Encounter order decides which of several distinct events under one id gets
+  // the plain key, so the rows holding them must keep their relative order.
+  // Every other row can move without changing the encoded table.
+  function keepsTieOrder(keys) {
+    const { tiedRows } = previousWire;
+    if (!tiedRows.length) return true;
+    const tied = new Set(tiedRows);
+    let next = 0;
+    for (const key of keys) {
+      if (tied.has(key) && key !== tiedRows[next++]) return false;
+    }
+    return true;
+  }
+
+  function wirePayload(sessions, keys, { table, rows }) {
     return {
-      sessions: sessions.map((session, index) => sessionRefLists[index]
-        ? { ...session, gitEvents: sessionRefLists[index] } : session),
+      sessions: sessions.map((session, index) => {
+        const { refs } = rows.get(keys[index]);
+        return refs ? { ...session, gitEvents: refs } : session;
+      }),
       ...table,
     };
   }
@@ -275,16 +305,24 @@ function createGitWireCodec() {
     }
 
     // Overlay folds replace session metadata but retain the event objects.
-    // Compare in encounter order since it breaks ties between duplicate ids.
-    if (previousWire && sessions.length === previousWire.events.length && sessions.every(matchesPreviousWire)) {
-      return wirePayload(sessions, previousWire);
+    // Rows are matched by session, so an activity reorder reuses the table.
+    const keys = sessionWireKeys(sessions);
+    if (previousWire && sessions.length === previousWire.rows.size
+      && sessions.every((session, index) => matchesPreviousWire(session, keys[index]))
+      && keepsTieOrder(keys)) {
+      return wirePayload(sessions, keys, previousWire);
     }
 
     const gitEventsById = Object.create(null);
     const entriesById = new Map();
+    const referenceByEvent = new Map();
+    const baseKeyByKey = new Map();
+    const tiedIds = new Set();
 
     const referenceFor = (event) => {
       if (!event || typeof event !== 'object' || Array.isArray(event)) return null;
+      const known = referenceByEvent.get(event);
+      if (known) return known;
       const eventId = String(event.id || '').trim();
       let serialized = null;
       const serialize = () => {
@@ -294,11 +332,17 @@ function createGitWireCodec() {
       const baseKey = eventId || `git-event-${stableHash(serialize())}`;
       const existing = entriesById.get(baseKey) || [];
       for (const entry of existing) {
-        if (entry.event === event || isDeepStrictEqual(entry.event, event)) return entry.key;
+        if (!isDeepStrictEqual(entry.event, event)) continue;
+        // Equal copies still encode differently when nested keys are ordered
+        // differently, and the first copy met is the one encoded.
+        if (JSON.stringify(entry.event) !== serialize()) tiedIds.add(baseKey);
+        referenceByEvent.set(event, entry.key);
+        return entry.key;
       }
 
       let key = baseKey;
       if (existing.length > 0) {
+        tiedIds.add(baseKey);
         const contentHash = stableHash(serialize());
         key = `${baseKey}~${contentHash}`;
         let suffix = 2;
@@ -309,20 +353,33 @@ function createGitWireCodec() {
       gitEventsById[key] = event;
       existing.push({ key, event });
       entriesById.set(baseKey, existing);
+      baseKeyByKey.set(key, baseKey);
+      referenceByEvent.set(event, key);
       return key;
     };
 
-    // Copy the lists so an in-place insertion or reorder invalidates the cache.
-    const eventLists = sessions.map(session => sessionEvents(session)?.slice() ?? null);
-    const sessionRefLists = eventLists.map((list) => {
-      if (!list) return null;
+    // Copy mutable lists so an in-place insertion or reorder invalidates the
+    // cache. A frozen list is shared by every session of its repository.
+    const refsByList = new Map();
+    const tiedLists = new Set();
+    const lists = sessions.map((session) => {
+      const list = sessionEvents(session);
+      return !list || Object.isFrozen(list) ? list : list.slice();
+    });
+    for (const list of lists) {
+      if (!list || refsByList.has(list)) continue;
       const references = [];
       for (const event of list) {
         const reference = referenceFor(event);
         if (reference) references.push(reference);
       }
-      return references;
-    });
+      refsByList.set(list, references);
+    }
+    if (tiedIds.size) {
+      for (const [list, references] of refsByList) {
+        if (references.some((reference) => tiedIds.has(baseKeyByKey.get(reference)))) tiedLists.add(list);
+      }
+    }
 
     const gitEventIds = Object.keys(gitEventsById).sort();
     const gitEventReferenceById = new Map();
@@ -347,12 +404,18 @@ function createGitWireCodec() {
         .map((event) => event[field]);
       if (!values.length || values.some((value) => typeof value !== 'string')) continue;
 
-      const uniqueValues = [...new Set(values)];
+      const counts = new Map();
+      for (const value of values) counts.set(value, (counts.get(value) || 0) + 1);
+      const uniqueValues = [...counts.keys()];
       const indexByValue = new Map(uniqueValues.map((value, index) => [value, index]));
-      const rawBytes = values.reduce((total, value) => total + Buffer.byteLength(JSON.stringify(value)), 0);
-      const indexedBytes = Buffer.byteLength(JSON.stringify(uniqueValues))
-        + values.reduce((total, value) => total + String(indexByValue.get(value)).length, 0)
-        + 10;
+      let rawBytes = 0;
+      // The brackets and commas of the serialized table, plus its row overhead.
+      let indexedBytes = uniqueValues.length + 1 + 10;
+      for (const [value, count] of counts) {
+        const bytes = Buffer.byteLength(JSON.stringify(value));
+        rawBytes += bytes * count;
+        indexedBytes += bytes + String(indexByValue.get(value)).length * count;
+      }
       if (indexedBytes >= rawBytes) continue;
 
       stringTableByField.set(field, indexByValue);
@@ -384,13 +447,16 @@ function createGitWireCodec() {
       encodedGitEventsById[gitEventIds[eventIndex]] = row;
     }
 
-    for (const refs of sessionRefLists) {
-      if (!refs) continue;
+    for (const refs of refsByList.values()) {
       for (let i = 0; i < refs.length; i++) refs[i] = gitEventReferenceById.get(refs[i]);
     }
     const table = { gitEventFields, gitEventStringTables, gitEventsById: encodedGitEventsById };
-    previousWire = { events: eventLists, sessionRefLists, table };
-    return wirePayload(sessions, previousWire);
+    const rows = new Map(keys.map((key, index) => [key, {
+      events: lists[index],
+      refs: refsByList.get(lists[index]) || null,
+    }]));
+    previousWire = { rows, table, tiedRows: keys.filter((_, index) => tiedLists.has(lists[index])) };
+    return wirePayload(sessions, keys, previousWire);
   }
 
   function eventTime(event) {

@@ -2366,7 +2366,7 @@ export class App {
     }
 
     _stopDashboardObservers() {
-        for (const off of this._dashboardObserverUnsubs) off?.();
+        for (const off of this._dashboardObserverUnsubs || []) off?.();
         this._dashboardObserverUnsubs = [];
     }
 

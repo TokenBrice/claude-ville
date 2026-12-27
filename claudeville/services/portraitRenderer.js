@@ -46,7 +46,8 @@ const PORTRAIT_MOOD_TINTS = {
   done: [137, 206, 156],
 };
 
-const MAX_PORTRAIT_CACHE_ENTRIES = 256;
+const MAX_PORTRAIT_CACHE_ENTRIES = 512;
+const METADATA_TTL_MS = 5_000;
 const MAX_IDLE_CELL_CACHE_ENTRIES = 64;
 
 // ─── CRC32 + Pure-Node PNG Decode / Encode ─────────────────────────────────
@@ -679,8 +680,13 @@ function statSignature(filePath) {
 }
 
 function loadMetadata() {
+  const now = Date.now();
+  if (metadataCache && now >= metadataCache.checkedAt && now - metadataCache.checkedAt < METADATA_TTL_MS) {
+    return metadataCache;
+  }
   const sig = `${statSignature(MANIFEST_PATH)}|${statSignature(ROSTER_PALETTES_PATH)}`;
   if (metadataCache && metadataCache.sig === sig) {
+    metadataCache.checkedAt = now;
     return metadataCache;
   }
 
@@ -719,6 +725,7 @@ function loadMetadata() {
   portraitLruCache.clear();
 
   metadataCache = {
+    checkedAt: now,
     sig,
     manifest,
     rosterModels,

@@ -104,6 +104,12 @@ const scratch = {
 const GRID_BUCKET_COUNT = 1024;
 const GRID_BUCKET_MASK = GRID_BUCKET_COUNT - 1;
 const GRID_CELL_SIZE = 96;
+// From this many agents on, half-size cells cover the same guaranteed 96 px of
+// reach per `queryCells` with a tighter window (240 px instead of 288 px):
+// about 30% fewer candidates. Bridge knots are sensitive to the candidate set,
+// so smaller crowds keep the one their scenarios are tuned on.
+export const DENSE_CROWD_AGENTS = 120;
+const DENSE_CELL_SIZE = 48;
 const INITIAL_STEP_CAP = 256;
 
 const stepPool = {
@@ -116,8 +122,7 @@ const stepPool = {
     agentCellY: new Int32Array(INITIAL_STEP_CAP),
     velX: new Float64Array(INITIAL_STEP_CAP),
     velY: new Float64Array(INITIAL_STEP_CAP),
-    nearby: new Array(INITIAL_STEP_CAP),
-    nearbyCount: 0,
+    nearby: new Array(INITIAL_STEP_CAP).fill(null),
 };
 
 function ensureStepCapacity(count) {
@@ -130,7 +135,7 @@ function ensureStepCapacity(count) {
     stepPool.agentCellY = new Int32Array(nextCap);
     stepPool.velX = new Float64Array(nextCap);
     stepPool.velY = new Float64Array(nextCap);
-    stepPool.nearby = new Array(nextCap);
+    stepPool.nearby = new Array(nextCap).fill(null);
 }
 
 function hashCell(cx, cy) {
@@ -1144,10 +1149,15 @@ const stepSolveOptions = {
 
 /**
  * Allocation-free multi-agent simulation step over an array of agents using a
- * flat typed-array spatial hash grid (48 px cells) + Context Steering + ORCA LP.
+ * flat typed-array spatial hash grid + Context Steering + ORCA LP.
  *
  * Updates velocities synchronously (Jacobi) and optionally integrates positions
  * (`options.integrate !== false`), keeping planted bodies strictly stationary.
+ *
+ * An agent with a boolean `holdVelocity` opts into solve reuse: true integrates
+ * its `heldVx`/`heldVy` without a solve; false solves and records the result
+ * there, with the squared scaled distance to its nearest body in `nearestSq`.
+ * The pools hold no agent once the step returns.
  * Returns total ORCA half-plane count solved across the frame.
  */
 export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = null) {
@@ -1160,6 +1170,8 @@ export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = n
     const useContextSteering = !options || options.contextSteering !== false;
     const arrivalRadius = options && Number.isFinite(options.arrivalRadius) ? options.arrivalRadius : 1.5;
     const queryCells = options && Number.isInteger(options.queryCells) ? options.queryCells : 1;
+    const cellSize = count >= DENSE_CROWD_AGENTS ? DENSE_CELL_SIZE : GRID_CELL_SIZE;
+    const cellReach = queryCells * (GRID_CELL_SIZE / cellSize);
     const strideSteer = options && typeof options.strideSteer === 'function' ? options.strideSteer : null;
     const isWalkable = options && typeof options.isWalkable === 'function' ? options.isWalkable : null;
 
@@ -1179,8 +1191,8 @@ export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = n
     for (let i = 0; i < count; i++) {
         const a = agents[i];
         if (!a) continue;
-        const cx = Math.floor(a.x / GRID_CELL_SIZE);
-        const cy = Math.floor(a.y / GRID_CELL_SIZE);
+        const cx = Math.floor(a.x / cellSize);
+        const cy = Math.floor(a.y / cellSize);
         agentCellX[i] = cx;
         agentCellY[i] = cy;
         const h = hashCell(cx, cy);
@@ -1199,6 +1211,7 @@ export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = n
     const velX = stepPool.velX;
     const velY = stepPool.velY;
     let totalLines = 0;
+    let nearbyPeak = 0;
     stepSolveOptions.dt = stepDt;
 
     for (let i = 0; i < count; i++) {
@@ -1206,6 +1219,11 @@ export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = n
         if (!a || isAgentPlanted(a)) {
             velX[i] = 0;
             velY[i] = 0;
+            continue;
+        }
+        if (a.holdVelocity === true) {
+            velX[i] = a.heldVx;
+            velY[i] = a.heldVy;
             continue;
         }
 
@@ -1243,9 +1261,9 @@ export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = n
         const cx = agentCellX[i];
         const cy = agentCellY[i];
         let nearbyCount = 0;
-        for (let oy = -queryCells; oy <= queryCells; oy++) {
+        for (let oy = -cellReach; oy <= cellReach; oy++) {
             const ny = cy + oy;
-            for (let ox = -queryCells; ox <= queryCells; ox++) {
+            for (let ox = -cellReach; ox <= cellReach; ox++) {
                 const nx = cx + ox;
                 const h = hashCell(nx, ny);
                 if (bucketGen[h] !== gen) continue;
@@ -1258,6 +1276,8 @@ export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = n
                 }
             }
         }
+
+        if (nearbyCount > nearbyPeak) nearbyPeak = nearbyCount;
 
         stepSolveOptions.neighborCount = nearbyCount;
         stepSolveOptions.maxSpeed = gaitSpeed;
@@ -1273,7 +1293,20 @@ export function stepCrowdOrca(agents, dt = 1 / 30, obstacles = null, options = n
         totalLines += solveOrcaVelocity(a, pvx, pvy, nearby, obstacles, scratch.outVel, stepSolveOptions);
         velX[i] = scratch.outVel[0];
         velY[i] = scratch.outVel[1];
+        if (a.holdVelocity === false) {
+            let nearestSq = Infinity;
+            for (let k = 0; k < nearbyCount; k++) {
+                const dx = nearby[k].x - a.x;
+                const dy = (nearby[k].y - a.y) * ORCA_Y_SCALE;
+                const distSq = dx * dx + dy * dy;
+                if (distSq < nearestSq) nearestSq = distSq;
+            }
+            a.heldVx = velX[i];
+            a.heldVy = velY[i];
+            a.nearestSq = nearestSq;
+        }
     }
+    nearby.fill(null, 0, nearbyPeak);
 
     // 3. Apply solved velocities and optional stride-lock / walkability integration.
     for (let i = 0; i < count; i++) {

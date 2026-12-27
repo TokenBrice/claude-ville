@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+if (require.main === module && process.env.CLAUDEVILLE_DISABLE_HOOKS === '1') {
+  process.stdout.write('{}\n');
+  return;
+}
+
 // Optional read-only observability forwarder for Google Antigravity (`hooks.json`).
 // Maps Antigravity camelCase stdin payloads into ClaudeVille's POST /api/ingest/hook
 // schema and prints `{}` on stdout. `{}` is a valid answer only for SessionStart,

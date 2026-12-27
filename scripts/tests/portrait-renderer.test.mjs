@@ -465,7 +465,7 @@ test('path traversal and malicious inputs are rejected cleanly', () => {
   }
 });
 
-test('LRU cache returns stable Buffer/ETag on hit and stays bounded at 256 entries', () => {
+test('LRU cache returns stable Buffer/ETag on hit and stays bounded at 512 entries', () => {
   portraitRenderer.clearPortraitCache();
   const first = portraitRenderer.renderAgentPortrait({
     model: 'claude-opus-5-5',
@@ -484,18 +484,20 @@ test('LRU cache returns stable Buffer/ETag on hit and stays bounded at 256 entri
   assert.equal(first.png, second.png, 'cache hit must reuse PNG Buffer');
   assert.equal(first.etag, second.etag);
 
-  // Render > 256 distinct (sprite, variant, size) keys to exercise LRU eviction.
+  // Render > 512 distinct (sprite, variant, size) keys to exercise LRU eviction.
   const expected = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   let generated = 0;
   for (const entry of expected.characters) {
-    for (let variant = 0; variant < 8; variant++) {
-      portraitRenderer.renderSpritePortrait({
-        spriteId: entry.id,
-        paletteKey: entry.palette_layer,
-        variant,
-        size: 64,
-      });
-      generated++;
+    for (const size of [32, 64]) {
+      for (let variant = 0; variant < 8; variant++) {
+        portraitRenderer.renderSpritePortrait({
+          spriteId: entry.id,
+          paletteKey: entry.palette_layer,
+          variant,
+          size,
+        });
+        generated++;
+      }
     }
   }
   assert.ok(generated > portraitRenderer.MAX_PORTRAIT_CACHE_ENTRIES);

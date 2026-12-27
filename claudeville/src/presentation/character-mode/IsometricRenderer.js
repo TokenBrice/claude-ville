@@ -92,7 +92,7 @@ import { applyTeamPlazaPreferences, getCouncilRingDiagnostics, releaseCouncilRin
 import { ArrivalDepartureController } from './ArrivalDeparture.js';
 import { agentPathAlias, extractRecipientName } from '../../domain/services/RecipientResolver.js';
 import { isAgentMessageTool } from '../../domain/services/ToolIdentity.js';
-import { bucketCounts } from '../../domain/services/SignalLedger.js';
+import { bucketForAgent, SIGNAL_BUCKETS } from '../../domain/services/SignalLedger.js';
 import { BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
 import { ChronicleMonuments } from './ChronicleMonuments.js';
 import { TrailRenderer } from './TrailRenderer.js';
@@ -143,7 +143,7 @@ import { LIGHT_FADE_COLOR_CACHE_LIMIT, LIGHT_COLOR_RGB_CACHE_LIMIT, worldLightSo
 import { worldInput } from './WorldInput.js';
 import { overlaySlotPlanner } from './OverlaySlotPlanner.js';
 import { terrainSceneBuild } from './TerrainSceneBuild.js';
-import { crowdStepper, PORTAL_COLD_SETTLE_LIMIT } from './CrowdStepper.js';
+import { createTrackedRosterMap, crowdStepper, PORTAL_COLD_SETTLE_LIMIT } from './CrowdStepper.js';
 
 export { GATE_ENTRY_LANES } from './CrowdStepper.js';
 
@@ -195,6 +195,38 @@ function readVisitLine(reservations, buildingType, now) {
 function isAgentDeparted(agent) {
     return agent?.isDeparted === true
         || (agent?.departedAt != null && Number.isFinite(Number(agent.departedAt)));
+}
+
+// Older services expose the live pair map. Index it once per nod pass instead
+// of asking for a ranked collaborator list for each nearby villager.
+function allyLookup(affinity, now) {
+    if (typeof affinity?.isAllies === 'function') return (a, b) => affinity.isAllies(a, b, now);
+    const pairs = affinity?.getSnapshot?.();
+    const allies = new Map();
+    if (typeof pairs?.values === 'function') {
+        for (const pair of pairs.values()) {
+            if (pair?.tier?.(now) !== 'allies') continue;
+            if (pair.meetings === 0 && pair.chats === 0 && pair.sharedCommits === 0) continue;
+            const { identityA: a, identityB: b } = pair;
+            if (!allies.has(a)) allies.set(a, new Set());
+            if (!allies.has(b)) allies.set(b, new Set());
+            allies.get(a).add(b);
+            allies.get(b).add(a);
+        }
+        return (a, b) => allies.get(a)?.has(b);
+    }
+    if (typeof affinity?.collaboratorsFor !== 'function') return null;
+    return (a, b) => {
+        let set = allies.get(a);
+        if (!set) {
+            set = new Set();
+            for (const other of affinity.collaboratorsFor(a, now) || []) {
+                if (other?.tier === 'allies') set.add(other.identityKey);
+            }
+            allies.set(a, set);
+        }
+        return set.has(b);
+    };
 }
 
 function nearestBuildingDoorKey(buildings, footX, footY) {
@@ -290,6 +322,10 @@ const ARCHIVE_FADE_DURATION_MS = 800;
 const LONG_FRAME_GAP_MS = 10_000;
 const STALE_TRANSIT_MS = 30_000;
 const SLOW_SYSTEMS_INTERVAL_MS = 250;
+const ALLY_NOD_RADIUS = 38;
+const STATIONARY_COHORTS = 4;
+// AgentMotionController clamps frameScale to three 16 ms steps per update.
+const MAX_DWELL_STEP_MS = 3 * 16;
 const STATIONARY_OVERLAP_INTERVAL_MS = 420;
 // 2.4 — affinity proximity: how often ally pairs are re-evaluated, and how
 // many warm pairs get a shared plaza preference per pass (keeps idle
@@ -431,7 +467,7 @@ export class IsometricRenderer {
         // can consult it without the frame orchestrator threading it through.
         this.markGovernor = new MarkGovernor();
         setActiveMarkGovernor(this.markGovernor);
-        this.agentSprites = new Map();
+        this.agentSprites = createTrackedRosterMap();
         this.gateTransits = new Map();
         this.gateDoorsOpen = false;
         this._gateDoorsOpenUntilMs = 0;
@@ -574,10 +610,14 @@ export class IsometricRenderer {
         this._frameLightSources = null;
         this.selectedAgent = null;
         this.onAgentSelect = null;
-        // Visit immediately, sample crowds half a period later. Keep the
-        // longer passes off those boundaries too, even at a steady 60 Hz.
-        this._chatMatchAccumulator = SLOW_SYSTEMS_INTERVAL_MS;
-        this._crowdStatsAccumulator = SLOW_SYSTEMS_INTERVAL_MS / 2;
+        // Five staggered passes share a 250 ms period. Visits always go first.
+        const phase = SLOW_SYSTEMS_INTERVAL_MS / 5;
+        this._visitAccumulator = SLOW_SYSTEMS_INTERVAL_MS;
+        this._chatMatchAccumulator = 4 * phase;
+        this._activityAccumulator = 3 * phase;
+        this._crowdStatsAccumulator = 2 * phase;
+        this._summaryAccumulator = phase;
+        this._nextStationaryCohort = 0;
         this._affinityProximityAccumulator = SLOW_SYSTEMS_INTERVAL_MS / 4;
         this._stationaryOverlapAccumulator = STATIONARY_OVERLAP_INTERVAL_MS / 2;
         this._activeAgentsSnapshot = [];
@@ -1220,6 +1260,7 @@ export class IsometricRenderer {
         this.relationshipState = new RelationshipState(this.world);
         this._replayActiveToolRituals({ force: true });
         this._updateVisitSystems(Date.now());
+        this._refreshOccupancySummary();
         this._coldPortalSettled = this.world.agents.size > 0;
         if (initialSubagents.length > PORTAL_COLD_SETTLE_LIMIT && !this.replay?.recorded) {
             this._settlePortalColdBurst(initialSubagents);
@@ -1283,6 +1324,7 @@ export class IsometricRenderer {
                 }
                 if (sprite.applyAgentUpdate) sprite.applyAgentUpdate(agent);
                 else sprite.agent = agent;
+                this._updateSummaryBucket(sprite);
                 this._markSpritesDirty();
                 if (agent.isDeparted) {
                     // No lingering ghost: a departed villager leaves at once.
@@ -1624,6 +1666,8 @@ export class IsometricRenderer {
         this._restSeatBackProps?.clear?.();
         this._seatedSeatByAgent?.clear?.();
         this._allyNodCooldowns?.clear?.();
+        this._occupancySummary = null;
+        this._cairnScratch = null;
         this._childTrimById?.clear?.();
         this._workflowRibbons?.byAgentId?.clear?.();
         this._workflowRibbons?.byParentId?.clear?.();
@@ -3039,6 +3083,7 @@ export class IsometricRenderer {
         if (existing) {
             if (existing.applyAgentUpdate) existing.applyAgentUpdate(agent);
             else existing.agent = agent;
+            this._updateSummaryBucket(existing);
             if (this._isGateTransit(existing, 'departure')) {
                 this._returnFromGateDeparture(agent, existing);
             }
@@ -3084,6 +3129,7 @@ export class IsometricRenderer {
             sprite.addedAt = performance.now();
             // Registered first: the gate entry queue lets in live sprites only.
             this.agentSprites.set(agent.id, sprite);
+            this._updateSummaryBucket(sprite);
             this._beginAgentGateArrival(agent, sprite);
             this._primeNickname(sprite);
             this._markSpritesDirty();
@@ -3344,6 +3390,7 @@ export class IsometricRenderer {
         }
         sprite.releaseRenderResources?.();
         this.agentSprites.delete(agentId);
+        this._updateSummaryBucket(sprite, true);
         this._markSpritesDirty();
     }
 
@@ -3358,6 +3405,7 @@ export class IsometricRenderer {
                 this.gateTransits.delete(agentId);
                 sprite.releaseRenderResources?.();
                 this.agentSprites.delete(agentId);
+                this._updateSummaryBucket(sprite, true);
                 removed = true;
             }
         }
@@ -4449,6 +4497,40 @@ export class IsometricRenderer {
         this._inspectionPose = null;
     }
 
+    _updateStationarySprite(sprite, particleSink, dt, stagger) {
+        const elapsed = (sprite._deferredDwellMs || 0) + Math.min(dt, MAX_DWELL_STEP_MS);
+        // A zero timer picks a new route. Wake on the exact frame a dwell
+        // expires, even when this sprite's cohort isn't due yet.
+        const dwellDue = sprite.waitTimer <= 0 || (!sprite.visitRole && sprite.waitTimer <= elapsed / 16);
+        if (stagger && !dwellDue && !sprite._lineAdvance && !sprite.selected
+            && this.selectedAgent?.id !== sprite.agent.id && !isAttentionStatus(sprite.agent.status)) {
+            if (sprite._stationaryCohort == null) {
+                sprite._stationaryCohort = this._nextStationaryCohort;
+                this._nextStationaryCohort = (this._nextStationaryCohort + 1) % STATIONARY_COHORTS;
+            }
+            if (sprite._stationaryCohort !== this._ritualSyncFrame % STATIONARY_COHORTS) {
+                sprite._deferredDwellMs = elapsed;
+                return;
+            }
+        }
+
+        if (!sprite._deferredDwellMs) {
+            sprite.update(particleSink, dt);
+            return;
+        }
+
+        // Split only stationary time. Never replay a stride if an intent,
+        // reservation or dwell transition starts a walk during catch-up.
+        sprite._deferredDwellMs = 0;
+        let remaining = elapsed;
+        while (remaining > MAX_DWELL_STEP_MS) {
+            sprite.update(null, MAX_DWELL_STEP_MS);
+            if (sprite.moving || sprite.chatPartner || sprite.chatting) return;
+            remaining -= MAX_DWELL_STEP_MS;
+        }
+        sprite.update(particleSink, remaining);
+    }
+
     _update(dt = 16) {
         this._ritualSyncFrame = (this._ritualSyncFrame + 1) % 1000000;
 
@@ -4474,32 +4556,62 @@ export class IsometricRenderer {
         if (this._quotaLedgerCard?.isOpen) this._updateQuotaLedgerCard();
         this._refreshHoverPlate();
 
-        // Chat matching only depends on session/tool state, not frame-perfect motion.
+        const now = performance.now();
+        const chronicleNow = Date.now();
+        // Never defer the visit tick (including waiting_on_user). Reconcile
+        // intents and allocate from that same snapshot in _updateVisitSystems.
+        this._visitAccumulator += dt;
         this._chatMatchAccumulator += dt;
-        const slowSystemsTick = this._chatMatchAccumulator >= SLOW_SYSTEMS_INTERVAL_MS;
-        if (slowSystemsTick) {
+        this._activityAccumulator += dt;
+        this._summaryAccumulator += dt;
+        // Pick the most overdue 250 ms slow pass (tie-break: visit > chat >
+        // activity > summary) so synthetic high-dt frames cannot starve peers.
+        let periodicWorkRan = true;
+        let relationshipTick = false;
+        let activityTick = false;
+        let dueSlowPass = -1;
+        let maxSlowOverdue = SLOW_SYSTEMS_INTERVAL_MS;
+        if (this._visitAccumulator >= maxSlowOverdue) {
+            dueSlowPass = 0;
+            maxSlowOverdue = this._visitAccumulator;
+        }
+        if (this._chatMatchAccumulator > maxSlowOverdue || (dueSlowPass < 0 && this._chatMatchAccumulator >= SLOW_SYSTEMS_INTERVAL_MS)) {
+            dueSlowPass = 1;
+            maxSlowOverdue = this._chatMatchAccumulator;
+        }
+        if (this._activityAccumulator > maxSlowOverdue || (dueSlowPass < 0 && this._activityAccumulator >= SLOW_SYSTEMS_INTERVAL_MS)) {
+            dueSlowPass = 2;
+            maxSlowOverdue = this._activityAccumulator;
+        }
+        if (this._summaryAccumulator > maxSlowOverdue || (dueSlowPass < 0 && this._summaryAccumulator >= SLOW_SYSTEMS_INTERVAL_MS)) {
+            dueSlowPass = 3;
+        }
+        if (dueSlowPass === 0) {
+            this._visitAccumulator %= SLOW_SYSTEMS_INTERVAL_MS;
+            this._updateVisitSystems(chronicleNow);
+        } else if (dueSlowPass === 1) {
+            relationshipTick = true;
             this._chatMatchAccumulator %= SLOW_SYSTEMS_INTERVAL_MS;
             if (!this.replay?.recorded) {
                 this._updateChatMatching();
                 this.agentEventStream?.reconcileChatPairs?.(this.agentSprites);
             }
-        }
-        const now = performance.now();
-        const chronicleNow = Date.now();
-        // Visit allocation and relationship clustering share the same semantic cadence.
-        const agents = slowSystemsTick
-            ? this._updateVisitSystems(chronicleNow)
-            : this._activeAgentsSnapshot;
-        if (slowSystemsTick) {
             this.relationshipState?.reconcile?.({ agentSprites: this.agentSprites, now });
             applyTeamPlazaPreferences(this.relationshipState, this.agentSprites);
+        } else if (dueSlowPass === 2) {
+            activityTick = true;
+            this._activityAccumulator %= SLOW_SYSTEMS_INTERVAL_MS;
+        } else if (dueSlowPass === 3) {
+            this._summaryAccumulator %= SLOW_SYSTEMS_INTERVAL_MS;
+            this._refreshOccupancySummary();
+        } else {
+            periodicWorkRan = false;
         }
         this._releaseGateEntries();
         this._releasePortalEntries();
         if (!this._coldPortalSettled && this.agentSprites.size > 0) this._coldPortalSettled = true;
         // Admit one periodic pass per frame. Leave collisions due for the
         // next frame and carry overshoot so frame jitter cannot lock phases.
-        let periodicWorkRan = slowSystemsTick;
         this._affinityProximityAccumulator += dt;
         if (!periodicWorkRan && this._affinityProximityAccumulator >= AFFINITY_PROXIMITY_INTERVAL_MS) {
             this._affinityProximityAccumulator %= AFFINITY_PROXIMITY_INTERVAL_MS;
@@ -4514,11 +4626,9 @@ export class IsometricRenderer {
             this._updateChronicleSystems(chronicleNow);
         }
 
-        // Update agent sprites. Routing, reservations, chat convergence and
-        // arrival/departure completion remain global: skipping those off-screen
-        // would make villagers jump or arrive in the wrong state when revealed.
-        // Particle emission is purely visual, so sprites beyond the generous
-        // screen apron advance against a null sink while keeping all state.
+        // Walkers, chat and transit always run at the admitted frame rate.
+        // Only stationary bodies beyond the full screen apron may defer.
+        const staggerDwell = this.agentSprites.size >= 100;
         let shouldResort = false;
         const completedDepartures = this._completedDepartures;
         completedDepartures.length = 0;
@@ -4530,19 +4640,25 @@ export class IsometricRenderer {
             sprite._motionTimeMs = frameMotionTimeMs;
             sprite.overlayLightGrade = frameLightGrade;
             sprite.nightPhase = frameNightPhase;
-            const particleSink = this._agentVisibleOnScreen(sprite, viewport)
-                ? this.particleSystem
-                : null;
+            const visible = this._agentVisibleOnScreen(sprite, viewport);
+            const particleSink = visible ? this.particleSystem : null;
+            const transit = this.gateTransits.get(sprite.agent?.id);
             if (this.replay?.recorded) {
+                sprite._deferredDwellMs = 0;
                 const position = sprite.agent.position;
                 if (position !== sprite._lastRecordedPosition) {
                     sprite.setTilePosition(position.tileX, position.tileY, position);
                     sprite._lastRecordedPosition = position;
                 }
+            } else if (((staggerDwell && !visible) || sprite._deferredDwellMs)
+                && !sprite.moving && !transit && !sprite.leaving && !sprite._straightWalk
+                && !sprite._archiveAnim && !sprite.isArrivalPending?.()
+                && !sprite.chatting && !sprite.chatPartner && !this._chatApproachClaims?.has(sprite)) {
+                this._updateStationarySprite(sprite, particleSink, dt, staggerDwell && !visible);
             } else {
+                if (sprite._deferredDwellMs) sprite._deferredDwellMs = 0;
                 sprite.update(particleSink, dt);
             }
-            const transit = this.gateTransits.get(sprite.agent?.id);
             if (transit && !sprite.moving && sprite.hasReachedTarget?.()) {
                 if (transit.type === 'departure') {
                     completedDepartures.push(sprite.agent.id);
@@ -4603,9 +4719,11 @@ export class IsometricRenderer {
         // only need the existing 250ms application cadence.
         this.harborTraffic?.advance?.(dt);
         const pendingGit = this.replay?.pendingGit;
-        if (slowSystemsTick || pendingGit?.length) {
+        this.landmarkActivity?.advance?.(dt);
+        if (activityTick || pendingGit?.length) {
+            const agents = snapshotWorldAgents(this.world, this._activeAgentsSnapshot);
             const harborSources = pendingGit?.length
-                ? [...this.world.agents.values(), { gitEvents: pendingGit.splice(0) }] : agents;
+                ? [...agents, { gitEvents: pendingGit.splice(0) }] : agents;
             this.harborTraffic?.reconcile?.(harborSources, chronicleNow, this.replay?.recorded
                 ? { incremental: true } : { repositorySources: this.world?.repositoryGitSources });
             this._harborFailedPushState = this.harborTraffic?.getFailedPushState?.(chronicleNow) || null;
@@ -4623,12 +4741,8 @@ export class IsometricRenderer {
                 this.buildingRenderer?.triggerWatchtowerChecksFlash?.(Date.now());
             }
             this._syncWave3LiveSystems(agents, allSpritesSnapshot, Date.now());
+            if (activityTick) this.landmarkActivity?.reconcile?.(agents, allSpritesSnapshot, chronicleNow);
         }
-        // VB-9 — the clock advances every frame; reconcile (four observers per
-        // agent and the building counts) runs on the 250 ms tick, where its
-        // input `agents` changes, as harborTraffic.reconcile does.
-        this.landmarkActivity?.advance?.(dt);
-        if (slowSystemsTick) this.landmarkActivity?.reconcile?.(agents, allSpritesSnapshot, chronicleNow);
         const updateNow = Date.now();
         this.villageDirector?.update?.(this, dt, updateNow);
         this.buildingRenderer?.setZoom?.(this.camera?.zoom, this.restZoom);
@@ -4636,7 +4750,7 @@ export class IsometricRenderer {
         // Update building renderer (pass agent sprite positions)
         this.buildingRenderer?.setAgentSprites(allSpritesSnapshot);
         this.buildingRenderer?.update(dt);
-        if (slowSystemsTick && this.focusedSquadIds) this._refreshCouncilFocus();
+        if (relationshipTick && this.focusedSquadIds) this._refreshCouncilFocus();
         this._updateAmbientEffects(dt);
         this._updateChimneySmoke();
         // 6.5 — every pennant and flag steps from this frame's wind and clock.
@@ -5013,15 +5127,16 @@ export class IsometricRenderer {
             this._semanticSummaryEl = el;
         }
         if (!el) return;
-        const agents = this._semanticSummaryAgents || (this._semanticSummaryAgents = []);
-        agents.length = 0;
-        for (const sprite of this.agentSprites.values()) {
-            if (sprite?.agent) agents.push(sprite.agent);
-        }
-        const counts = bucketCounts(agents);
+        const summary = this._occupancySummary?.size === this.agentSprites.size
+            ? this._occupancySummary : this._refreshOccupancySummary();
+        if (!summary.dirty && summary.selected === this.selectedAgent?.name && summary.element === el) return;
+        summary.dirty = false;
+        summary.selected = this.selectedAgent?.name;
+        summary.element = el;
+        const { counts } = summary;
         const selected = this.selectedAgent?.name ? ` Selected ${this.selectedAgent.name}.` : '';
-        const text = `Village: ${agents.length} agents. ${counts.needsYou} need you, ${counts.errors} errored, ${counts.quota} quota-limited, ${counts.yourMove} your move, ${counts.watchlist} waiting, ${counts.working} working.${selected}`;
-        if (text !== this._semanticSummaryText) { this._semanticSummaryText = text; el.textContent = text; }
+        const text = `Village: ${counts.total} agents. ${counts.needsYou} need you, ${counts.errors} errored, ${counts.quota} quota-limited, ${counts.yourMove} your move, ${counts.watchlist} waiting, ${counts.working} working.${selected}`;
+        if (el.textContent !== text) el.textContent = text;
     }
 
     _reconcileHarborWhileWorldStopped(now = Date.now()) {
@@ -5948,109 +6063,109 @@ export class IsometricRenderer {
             }
         }
         if (hasMovingAgent && this.motionScale > 0 && allSprites.length >= 2) {
-            const nodNow = hasMotionTime ? motionTimeMs : now;
-            // Dense clusters can compare one villager with dozens of neighbors.
-            const keys = this._allyNodKeys ||= [];
-            keys.length = allSprites.length;
-            for (let i = 0; i < allSprites.length; i++) {
-                keys[i] = AgentBiography.identityKeyFor(allSprites[i]?.agent);
-            }
-            let collaboratorsByKey = null;
-            for (let i = 0; i < allSprites.length; i++) {
-                const a = allSprites[i];
-                const keyA = keys[i];
-                if (!keyA) continue;
-                for (let j = i + 1; j < allSprites.length; j++) {
-                    const b = allSprites[j];
-                    if (!b?.agent) continue;
-                    if (!a.moving && !b.moving) continue;
-                    const dx = a.x - b.x;
-                    const dy = a.y - b.y;
-                    if (dx * dx + dy * dy > 38 * 38) continue;
-                    const keyB = keys[j];
-                    if (!keyB || keyB === keyA) continue;
-                    const pairKey = keyA < keyB ? `${keyA}|${keyB}` : `${keyB}|${keyA}`;
-                    if (now < (this._allyNodCooldowns.get(pairKey) || 0)) continue;
-                    let isAlly = false;
-                    if (typeof this.affinityService?.collaboratorsFor === 'function') {
-                        collaboratorsByKey ||= new Map();
-                        let collaborators = collaboratorsByKey.get(keyA);
-                        if (!collaborators) {
-                            collaborators = this.affinityService.collaboratorsFor(keyA, now) || [];
-                            collaboratorsByKey.set(keyA, collaborators);
-                        }
-                        isAlly = collaborators.some(other => other?.identityKey === keyB && other?.tier === 'allies');
-                    } else if (typeof a._patina?.allyNodEligible === 'function') {
-                        isAlly = a._patina.allyNodEligible(keyB);
+            this._syncAllyNods(allSprites, now, hasMotionTime ? motionTimeMs : now);
+        }
+    }
+
+    _syncAllyNods(sprites, now, nodNow) {
+        // Only walkers probe the nine cells within reach. Store roster indices
+        // so the first sprite still owns the patina fallback, even if planted.
+        const heads = this._allyNodHeads ||= new Map();
+        const next = this._allyNodNext ||= [];
+        const keys = this._allyNodKeys ||= [];
+        heads.clear();
+        keys.length = next.length = sprites.length;
+        const radius = ALLY_NOD_RADIUS;
+        const rowStride = 65536; // Much wider than the island in 38 px cells.
+        for (let i = 0; i < sprites.length; i++) {
+            const sprite = sprites[i];
+            keys[i] = AgentBiography.identityKeyFor(sprite?.agent);
+            if (!keys[i]) continue;
+            const cell = Math.floor(sprite.y / radius) * rowStride + Math.floor(sprite.x / radius);
+            next[i] = heads.get(cell) ?? -1;
+            heads.set(cell, i);
+        }
+
+        let isAlly;
+        for (let i = 0; i < sprites.length; i++) {
+            const walker = sprites[i];
+            if (!keys[i] || !walker.moving) continue;
+            const cell = Math.floor(walker.y / radius) * rowStride + Math.floor(walker.x / radius);
+            for (let y = -1; y <= 1; y++) {
+                for (let x = -1; x <= 1; x++) {
+                    const head = heads.get(cell + y * rowStride + x) ?? -1;
+                    for (let j = head; j >= 0; j = next[j]) {
+                        const other = sprites[j];
+                        if ((j <= i && other.moving) || keys[i] === keys[j]) continue;
+                        const dx = walker.x - other.x;
+                        const dy = walker.y - other.y;
+                        if (dx * dx + dy * dy > radius * radius) continue;
+                        const a = Math.min(i, j);
+                        const b = Math.max(i, j);
+                        const keyA = keys[a];
+                        const keyB = keys[b];
+                        if (isAlly === undefined) isAlly = allyLookup(this.affinityService, now);
+                        if (!(isAlly ? isAlly(keyA, keyB) : sprites[a]._patina?.allyNodEligible?.(keyB))) continue;
+                        const pairKey = keyA < keyB ? `${keyA}|${keyB}` : `${keyB}|${keyA}`;
+                        if (now < (this._allyNodCooldowns.get(pairKey) || 0)) continue;
+                        this._allyNodCooldowns.set(pairKey, now + 30_000);
+                        sprites[a].triggerAllyNod?.(nodNow);
+                        sprites[b].triggerAllyNod?.(nodNow);
                     }
-                    if (!isAlly) continue;
-                    this._allyNodCooldowns.set(pairKey, now + 30_000);
-                    a.triggerAllyNod?.(nodNow);
-                    b.triggerAllyNod?.(nodNow);
                 }
             }
         }
     }
 
-    _admitFrameReportCairns(sortedSprites, zoom = this.camera?.zoom || 1) {
-        for (const sprite of this.agentSprites?.values?.() || []) {
-            if (sprite) sprite._cairnSpec = null;
-        }
-        for (const sprite of sortedSprites || []) {
-            if (sprite) sprite._cairnSpec = null;
-        }
-        if (Number(zoom) < ARTIFACT_MIN_ZOOM || !sortedSprites?.length) return [];
+    // Keep live alerts and roster changes visible between periodic snapshots.
+    _updateSummaryBucket(sprite, removed = false) {
+        const summary = this._occupancySummary;
+        if (!summary) return;
+        const before = sprite._summaryBucket;
+        const after = removed ? null : bucketForAgent(sprite.agent);
+        if (before === after) return;
+        if (before) summary.counts[before]--;
+        if (after) summary.counts[after]++;
+        if (!before) summary.counts.total++;
+        if (!after) summary.counts.total--;
+        summary.dirty = true;
+        summary.size = this.agentSprites.size;
+        sprite._summaryBucket = after;
+    }
 
+    _refreshOccupancySummary() {
         const returnedByParent = this.relationshipState?._returnedByParent;
         const rollupRows = this.relationshipState?.getSquadRollups?.()
             || this.relationshipState?.getSnapshot?.()?.squads
             || [];
-        let hasSquadInput = Boolean(
-            (returnedByParent && returnedByParent.size > 0)
-            || rollupRows.length > 0,
-        );
-        if (!hasSquadInput) {
-            for (const agent of this.world?.agents?.values?.() || []) {
-                if (agent?.parentSessionId) { hasSquadInput = true; break; }
-            }
-        }
-        if (!hasSquadInput) {
-            for (const sprite of sortedSprites) {
-                const agent = sprite?.agent;
-                if (agent?.parentSessionId) { hasSquadInput = true; break; }
-            }
-        }
-        if (!hasSquadInput) {
-            this._childTrimById?.clear?.();
-            return [];
-        }
-
         const childTrims = this._childTrimById ||= new Map();
-        const { spriteById, agentsById, squadsByParent, squads, retainedChildIds, rollupByParent, doorCounts, returnedTrims } =
-            this._cairnScratch ||= {
-                spriteById: new Map(), agentsById: new Map(), squadsByParent: new Map(), squads: [],
-                retainedChildIds: new Set(), rollupByParent: new Map(), doorCounts: new Map(), returnedTrims: [],
-            };
-        spriteById.clear();
-        agentsById.clear();
+        const summary = this._occupancySummary ||= {
+            counts: {}, squadsByParent: new Map(), squads: [], children: new Map(),
+            retainedChildIds: new Set(), rollupByParent: new Map(),
+        };
+        const { counts, squadsByParent, squads, children, retainedChildIds, rollupByParent } = summary;
         squadsByParent.clear();
         retainedChildIds.clear();
         rollupByParent.clear();
-        doorCounts.clear();
-        for (const sprite of this.agentSprites?.values?.() || []) {
-            if (sprite?.agent?.id) spriteById.set(sprite.agent.id, sprite);
-        }
-        for (const sprite of sortedSprites) {
-            if (sprite?.agent?.id && !spriteById.has(sprite.agent.id)) {
-                spriteById.set(sprite.agent.id, sprite);
-            }
-        }
+        summary.dirty = true;
+        counts.total = 0;
+        for (const name of SIGNAL_BUCKETS) counts[name] = 0;
+        summary.size = this.agentSprites.size;
 
+        // World order includes children without a visible body. A fading sprite
+        // can outlive its world entry, so append those children in roster order.
         for (const agent of this.world?.agents?.values?.() || []) {
-            if (agent?.id) agentsById.set(agent.id, agent);
+            if (agent?.id && agent.parentSessionId) children.set(agent.id, agent);
         }
-        for (const [id, sprite] of spriteById) {
-            if (!agentsById.has(id) && sprite?.agent) agentsById.set(id, sprite.agent);
+        for (const sprite of this.agentSprites.values()) {
+            const agent = sprite?.agent;
+            if (!agent) continue;
+            sprite._summaryBucket = bucketForAgent(agent);
+            counts[sprite._summaryBucket]++;
+            counts.total++;
+            if (agent.id && agent.parentSessionId && !this.world?.agents?.has?.(agent.id)) {
+                children.set(agent.id, agent);
+            }
         }
 
         const ensureSquad = (parentId) => {
@@ -6080,10 +6195,10 @@ export class IsometricRenderer {
             }
         };
 
-        for (const agent of agentsById.values()) {
+        for (const agent of children.values()) {
             const parentId = agent.parentSessionId || null;
             if (!parentId) continue;
-            const childSprite = spriteById.get(agent.id) || null;
+            const childSprite = this.agentSprites.get(agent.id) || null;
             const trim = childSprite?._providerTrimColor?.() || null;
             if (trim) childTrims.set(agent.id, trim);
             retainedChildIds.add(agent.id);
@@ -6121,6 +6236,28 @@ export class IsometricRenderer {
             if (!retainedChildIds.has(childId)) childTrims.delete(childId);
         }
 
+        children.clear();
+        return summary;
+    }
+
+    _admitFrameReportCairns(sortedSprites, zoom = this.camera?.zoom || 1) {
+        // Only previously admitted leads (at most CAIRN_VIEW_CAP) can carry a
+        // stale mark. Clear those even if they just left the screen apron.
+        if (!this._cairnScratch) {
+            this._cairnScratch = { previous: [], doorCounts: new Map(), returnedTrims: [] };
+            for (const sprite of sortedSprites || []) {
+                if (sprite) sprite._cairnSpec = null;
+            }
+        }
+        const { previous, doorCounts, returnedTrims } = this._cairnScratch;
+        for (const sprite of previous) sprite._cairnSpec = null;
+        previous.length = 0;
+        if (Number(zoom) < ARTIFACT_MIN_ZOOM || !sortedSprites?.length) return [];
+
+        const { squadsByParent, rollupByParent } = this._occupancySummary || this._refreshOccupancySummary();
+        if (!squadsByParent.size && !rollupByParent.size) return [];
+        const childTrims = this._childTrimById;
+        doorCounts.clear();
         const gov = this.markGovernor || getActiveMarkGovernor();
         const admittedCairns = [];
         let viewCount = 0;
@@ -6145,7 +6282,7 @@ export class IsometricRenderer {
             returnedTrims.length = 0;
             if (entry) {
                 for (const childId of entry.returnedOrder) {
-                    const childSprite = spriteById.get(childId) || null;
+                    const childSprite = this.agentSprites.get(childId) || null;
                     returnedTrims.push(childSprite?._providerTrimColor?.() || childTrims.get(childId) || null);
                 }
             }
@@ -6176,13 +6313,11 @@ export class IsometricRenderer {
             });
             if (!admitted) continue;
             sprite._cairnSpec = admitted;
+            previous.push(sprite);
             admittedCairns.push(admitted);
             viewCount += 1;
             if (doorKey) doorCounts.set(doorKey, doorCount + 1);
         }
-        spriteById.clear();
-        agentsById.clear();
-        rollupByParent.clear();
         return admittedCairns;
     }
 

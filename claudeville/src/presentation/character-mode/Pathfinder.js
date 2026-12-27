@@ -93,6 +93,13 @@ const PATH_CACHE_LIMIT = 384;
 const BRIDGE_MAP_CODE_LIMIT = 1024;
 export const FLOW_REBUILD_WINDOW_MS = 2000;
 export const FLOW_TRACE_STEP_LIMIT = 128;
+// Crowd rebuilds admitted per frame-long slice. Every sink comes due together
+// when a window opens; the rest keep their last field until a later slice.
+const FLOW_REBUILD_BUDGET = 4;
+const FLOW_REBUILD_SLICE_MS = 16;
+const SINK_STALE = 0;
+const SINK_FRESH = 1;
+const SINK_QUEUED = 2;
 
 // The 16 fixed semantic sinks. Their seed tiles come from the town config, so
 // the Pathfinder needs no renderer hook; VisitTileAllocator re-registers the
@@ -317,6 +324,8 @@ export class Pathfinder {
         this._sinkBuiltSeedVersion = new Uint32Array(SINK_COUNT);
         this._sinkBuiltTopology = new Uint32Array(SINK_COUNT);
         this._sinkBuiltWindow = new Float64Array(SINK_COUNT);
+        this._sliceStart = -Infinity;
+        this._sliceRebuilds = 0;
         this._refreshSinkOf();
 
         this._roleHash = new Uint32Array(STATIC_ROLE_FLAGS.length);
@@ -372,6 +381,7 @@ export class Pathfinder {
             lastRebuildMs: 0,
             maxRebuildMs: 0,
             deferredRebuilds: 0,
+            budgetDeferrals: 0,
             crowdIngests: 0,
             crowdChanges: 0,
             staticLoads: 0,
@@ -631,6 +641,7 @@ export class Pathfinder {
                 lastRebuildMs: flow.lastRebuildMs,
                 maxRebuildMs: flow.maxRebuildMs,
                 deferredRebuilds: flow.deferredRebuilds,
+                budgetDeferrals: flow.budgetDeferrals,
                 crowdIngests: flow.crowdIngests,
                 crowdChanges: flow.crowdChanges,
                 staticLoads: flow.staticLoads,
@@ -880,7 +891,7 @@ export class Pathfinder {
             if (ms > flow.maxLookupMs) flow.maxLookupMs = ms;
             if (this._lastLookupKind === 1) flow.traceMs += ms;
             else if (this._lastLookupKind === 2) flow.guidedMs += ms;
-            else flow.adhocMs += ms;
+            else if (this._lastLookupKind === 3) flow.adhocMs += ms;
             if (weightedResult.length > 0 || this._nodeCount > CELLS) return weightedResult;
         }
 
@@ -1040,7 +1051,8 @@ export class Pathfinder {
             const target = this._targets[0];
             const sink = this.sinkOf[target] - 1;
             if (sink >= 0) {
-                if (this._ensureSink(sink, staticMask, crowdMask, staticKey, crowdKey)) {
+                const state = this._ensureSink(sink, staticMask, crowdMask, staticKey, crowdKey);
+                if (state === SINK_FRESH) {
                     flow.sinkLookups++;
                     tiles = this._traceToTarget(sink, startIdx, target, policy, staticMask, crowdMask);
                     if (tiles) {
@@ -1053,6 +1065,13 @@ export class Pathfinder {
                     }
                 } else {
                     flow.staleFieldFallbacks++;
+                    // Over budget only: the previous crowd's field still
+                    // descends legally to its seeds, and a trace costs far less
+                    // than the rebuild it postpones. A* here would not.
+                    if (state === SINK_QUEUED) {
+                        tiles = this._traceToTarget(sink, startIdx, target, policy, staticMask, crowdMask);
+                        if (tiles) this._lastLookupKind = 4;
+                    }
                 }
             }
         }
@@ -1475,26 +1494,48 @@ export class Pathfinder {
         const primary = this._primary;
         const staticMask = primary?.staticMask || 0;
         const crowdMask = primary?.crowdMask || 0;
-        return this._ensureSink(id, staticMask, crowdMask, this._contextStaticKey(staticMask), this._contextCrowdKey(crowdMask));
+        return this._ensureSink(id, staticMask, crowdMask, this._contextStaticKey(staticMask), this._contextCrowdKey(crowdMask)) === SINK_FRESH;
     }
 
-    // Fresh field → true. A structural change (walk grid, seeds, route
-    // layers) rebuilds at once; a crowd change rebuilds a sink at most once
-    // per FLOW_REBUILD_WINDOW_MS window (aligned like the allocator's
-    // congestion buckets; callers take A* meanwhile), and an unchanged
-    // occupancy fingerprint never rebuilds.
+    // SINK_FRESH when the field answers for this context. A structural change
+    // (walk grid, seeds, route layers) rebuilds at once; a crowd change
+    // rebuilds a sink at most once per FLOW_REBUILD_WINDOW_MS window (aligned
+    // like the allocator's congestion buckets; until the next one it is
+    // SINK_STALE and callers take A*), and an unchanged occupancy fingerprint
+    // never rebuilds. SINK_QUEUED is a rebuild that is due but over this
+    // slice's FLOW_REBUILD_BUDGET; the sink's next use in a later slice runs it.
     _ensureSink(sink, staticMask, crowdMask, staticKey, crowdKey) {
         const structural = !this._sinkBuilt[sink]
             || this._sinkStaticKey[sink] !== staticKey
             || this._sinkBuiltSeedVersion[sink] !== this._sinkSeedVersion[sink]
             || this._sinkBuiltTopology[sink] !== this._topologyVersion;
-        if (!structural && this._sinkCrowdKey[sink] === crowdKey) return true;
-        const window = Math.floor(Number(this._clock()) / FLOW_REBUILD_WINDOW_MS);
-        if (!structural && window === this._sinkBuiltWindow[sink]) {
-            this._flow.deferredRebuilds++;
-            return false;
+        if (!structural && this._sinkCrowdKey[sink] === crowdKey) return SINK_FRESH;
+        const now = Number(this._clock());
+        const window = Math.floor(now / FLOW_REBUILD_WINDOW_MS);
+        if (!structural) {
+            if (window === this._sinkBuiltWindow[sink]) {
+                this._flow.deferredRebuilds++;
+                return SINK_STALE;
+            }
+            if (!this._takeRebuildSlot(now)) {
+                this._flow.budgetDeferrals++;
+                return SINK_QUEUED;
+            }
         }
         this._rebuildSink(sink, staticMask, crowdMask, staticKey, crowdKey, window);
+        return SINK_FRESH;
+    }
+
+    // A slice opens with its first rebuild, so one frame's burst cannot
+    // straddle two. A clock that steps back opens a new slice.
+    _takeRebuildSlot(now) {
+        const elapsed = now - this._sliceStart;
+        if (!(elapsed >= 0 && elapsed < FLOW_REBUILD_SLICE_MS)) {
+            this._sliceStart = now;
+            this._sliceRebuilds = 0;
+        }
+        if (this._sliceRebuilds >= FLOW_REBUILD_BUDGET) return false;
+        this._sliceRebuilds++;
         return true;
     }
 

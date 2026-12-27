@@ -1043,6 +1043,9 @@ export function toolVerbLabel(tool, input = '', session = null) {
 }
 
 const AGENT_MESSAGE_REASONS = new Set(['message-agent', 'send-agent-input']);
+// Only an exact TOOL_METADATA name carries a message reason; no name pattern or
+// shell rule in classifyTool() returns one.
+const AGENT_MESSAGE_TOOLS = toolNamesWhere((metadata) => AGENT_MESSAGE_REASONS.has(metadata.classification?.reason));
 
 /**
  * True for a call that sends a message to another agent: Claude
@@ -1051,7 +1054,10 @@ const AGENT_MESSAGE_REASONS = new Set(['message-agent', 'send-agent-input']);
  */
 export function isAgentMessageTool(tool, input = '') {
     if (!tool) return false;
-    return AGENT_MESSAGE_REASONS.has(classifyTool(tool, input)?.reason);
+    const name = canonicalToolName(tool);
+    if (AGENT_MESSAGE_TOOLS.has(name)) return true;
+    // A multi-tool wrapper is a message when its winning inner call is one.
+    return MULTI_TOOL_NAMES.has(name) && AGENT_MESSAGE_REASONS.has(classifyTool(name, input)?.reason);
 }
 
 export function isTaskCommandInput(input) {

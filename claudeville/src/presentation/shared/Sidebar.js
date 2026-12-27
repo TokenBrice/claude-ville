@@ -72,6 +72,7 @@ const WORKFLOW_STATE_GRACE_MS = 60 * 1000;
 const WORKFLOW_STATE_GRACE_LIMIT = 32;
 // FK-4 — a crew past this many rows folds behind its 'N crew' toggle.
 const CREW_FOLD_ROWS = 8;
+const REACTIVE_RENDER_INTERVAL_MS = 220;
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'claudeville.sidebarCollapsed';
 
 // One agent's part of the list render signature: every field that moves a
@@ -93,6 +94,7 @@ export function sidebarListRowKey(agent, extras = {}) {
         agent.repoRoot,
         worktreeLabel(agent),
         agent.teamName,
+        agent.agentColor,
         agent.workflowName,
         crewProgressText(agent.crewProgress),
         agent.crewProgress?.phase,
@@ -116,9 +118,9 @@ function hasDeparted(agent) {
 // ancestor. A departed parent leads no one: its child stands on its own with
 // the ended-parent link.
 export function crewLeadsById(agents) {
-    const byId = new Map(agents.map(agent => [agent.id, agent]));
+    const byId = agents instanceof Map ? agents : new Map(agents.map(agent => [agent.id, agent]));
     const leads = new Map();
-    for (const agent of agents) {
+    for (const agent of byId.values()) {
         if (!agent?.parentSessionId) continue;
         const root = agent.rootSessionId && agent.rootSessionId !== agent.id ? byId.get(agent.rootSessionId) : null;
         if (root && !hasDeparted(root)) {
@@ -141,6 +143,12 @@ export function crewLeadsById(agents) {
 // A crew member the fold must never hide: it needs the operator.
 function needsAttention(agent) {
     return !hasDeparted(agent) && isActionableStatus(agent?.status);
+}
+
+// Agent objects mutate in place. Compare with the last painted request so
+// a new approval in the same bucket interrupts batching, but a repeat does not.
+function incidentDetailKey(agent, detail = safePromptDetail(agent)) {
+    return [agent.name, waitAnchor(agent), agent.waitReason, agent.pendingTool, detail].join('\u0001');
 }
 
 // FK-4 — how a lead's crew reads: rows as the operator sees them (each direct
@@ -283,6 +291,8 @@ export class Sidebar {
         this._detailIndexTimer = null;
         this._reactiveFrame = null;
         this._reactiveFrameGeneration = 0;
+        this._reactiveTimer = null;
+        this._lastReactiveRender = null;
         this._pendingAgentChanges = new Map();
         this._reactiveRenderPending = false;
         this._destroyed = false;
@@ -300,15 +310,13 @@ export class Sidebar {
         this._mobileDrawer = isMobileProfile();
         this.isCollapsed = this._mobileDrawer || safeStorageGet(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
         this._indexDirty = true;
-        if (!this.isCollapsed && (this.world?.agents?.size ?? 0) > 0) {
-            this._syncIncidentsFromAgents(this.world.agents.values());
-        }
         this.selection = new AgentSelectionMirror({
             onChange: (nextId, previousId) => {
                 if (this.isCollapsed) {
                     this._indexDirty = true;
                     return;
                 }
+                if (this._flushPendingReactiveChanges()) this.render();
                 this._syncSelection(previousId, nextId);
                 this._scheduleSelectedDetailIndex(nextId);
                 // A pick hands the screen back to the world and the agent's sheet.
@@ -409,7 +417,10 @@ export class Sidebar {
         const prev = map.get(key) || null;
         const raw = type === 'remove' ? null : bucketForAgent(agent);
         const next = (raw === 'needsYou' || raw === 'errors' || raw === 'quota') ? raw : null;
-        if (prev === next) return false;
+        if (prev === next) {
+            return Boolean(next && !this.isCollapsed && this.shelfEl
+                && this._shelfRows.get(id)?.incidentKey !== incidentDetailKey(agent));
+        }
         if (prev) counts[prev] = Math.max(0, counts[prev] - 1);
         if (next) {
             map.set(key, next);
@@ -424,19 +435,23 @@ export class Sidebar {
         const map = this._incidentBucketById || (this._incidentBucketById = new Map());
         map.clear();
         const counts = { needsYou: 0, errors: 0, quota: 0 };
+        // Keep the shelf's age sort limited to the four buckets it displays.
+        const shelfAgents = [];
         for (const agent of agents || []) {
             if (!agent || agent.id == null) continue;
             const raw = bucketForAgent(agent);
             if (raw === 'needsYou' || raw === 'errors' || raw === 'quota') {
                 map.set(String(agent.id), raw);
                 counts[raw] += 1;
-            }
+            } else if (raw !== 'yourMove') continue;
+            shelfAgents.push(agent);
         }
         this._incidentCounts = counts;
+        return shelfAgents;
     }
 
     _queueAgentChange(agent, type) {
-        this._trackIncident?.(agent, type);
+        const urgent = this._trackIncident(agent, type);
         if (this.isCollapsed) {
             const count = this.world.agents.size;
             if (count !== this._collapsedCount) {
@@ -452,25 +467,43 @@ export class Sidebar {
         }
         const id = agent?.id;
         if (id) {
-            // Keep only the final operation for each agent in this frame. This
+            // Keep only the final operation for each agent in this batch. This
             // preserves the final world state while avoiding repeated index work.
             this._pendingAgentChanges.set(id, { agent, type });
         } else {
             // A malformed event can still mean the resident list changed.
             this._reactiveRenderPending = true;
         }
-        this._scheduleReactiveRender();
+        this._scheduleReactiveRender(urgent);
     }
 
-    _scheduleReactiveRender() {
+    _scheduleReactiveRender(urgent = false) {
         if (this._destroyed || this._reactiveFrame !== null) return;
+        if (this._reactiveTimer != null) {
+            if (!urgent) return;
+            this._cancelReactiveFrame();
+        }
 
         const generation = ++this._reactiveFrameGeneration;
+        // Lead with a frame, then use one fixed deadline for the entire
+        // trailing batch. An incident can promote that batch to the next frame.
+        if (!urgent && this._lastReactiveRender != null) {
+            const elapsed = Date.now() - this._lastReactiveRender;
+            if (elapsed >= 0 && elapsed < REACTIVE_RENDER_INTERVAL_MS) {
+                this._reactiveTimer = setTimeout(() => {
+                    if (generation !== this._reactiveFrameGeneration) return;
+                    this._reactiveTimer = null;
+                    this._scheduleReactiveRender(true);
+                }, REACTIVE_RENDER_INTERVAL_MS - elapsed);
+                return;
+            }
+        }
         const callback = () => {
             if (generation !== this._reactiveFrameGeneration) return;
             this._reactiveFrame = null;
             if (this._destroyed) return;
             if (!this._reindexPendingAgentChanges()) return;
+            this._lastReactiveRender = Date.now();
             // Read selection only after all queued events have been applied so
             // the frame cannot paint an intermediate cross-mode selection.
             if (!this._destroyed) this.render();
@@ -495,9 +528,11 @@ export class Sidebar {
     }
 
     _cancelReactiveFrame() {
-        if (this._reactiveFrame === null) return;
+        if (this._reactiveFrame === null && this._reactiveTimer == null) return;
         this._reactiveFrameGeneration++;
-        this._cancelAnimationFrame(this._reactiveFrame);
+        if (this._reactiveTimer != null) clearTimeout(this._reactiveTimer);
+        this._reactiveTimer = null;
+        if (this._reactiveFrame !== null) this._cancelAnimationFrame(this._reactiveFrame);
         this._reactiveFrame = null;
     }
 
@@ -774,7 +809,8 @@ export class Sidebar {
         const highlighted = preferred || selected || selects[0];
         this._highlightedAgentId = highlighted.dataset.agentId;
         for (const select of selects) {
-            select.tabIndex = select === highlighted ? 0 : -1;
+            const tabIndex = select === highlighted ? 0 : -1;
+            if (select.tabIndex !== tabIndex) select.tabIndex = tabIndex;
         }
     }
 
@@ -894,7 +930,7 @@ export class Sidebar {
         this._renderYourMoveShelf(buckets.yourMove);
         const exceptions = [...buckets.needsYou, ...buckets.errors, ...buckets.quota];
         const previousFocus = document.activeElement;
-        this.shelfEl.hidden = exceptions.length === 0;
+        if (this.shelfEl.hidden !== !exceptions.length) this.shelfEl.hidden = !exceptions.length;
         if (!this._shelfList) {
             this._shelfHeading = el('div', { className: 'attention-shelf__heading' });
             this._shelfList = el('div', { className: 'attention-shelf__list' });
@@ -924,7 +960,7 @@ export class Sidebar {
             ]));
         }
         const lead = buckets.needsYou.length ? 'needsYou' : buckets.errors.length ? 'errors' : 'quota';
-        if (this.shelfEl.dataset) this.shelfEl.dataset.lead = lead;
+        if (this.shelfEl.dataset && this.shelfEl.dataset.lead !== lead) this.shelfEl.dataset.lead = lead;
         // 9.5 / one ask, one frame: the shelf wears the attn slice of its lead.
         const shelfClass = `attention-shelf cv-frame ${SHELF_FRAME[lead]}`;
         if (this.shelfEl.className !== shelfClass) this.shelfEl.className = shelfClass;
@@ -947,7 +983,7 @@ export class Sidebar {
     _renderYourMoveShelf(leads) {
         const shelf = this._yourMoveShelf;
         if (!shelf) return;
-        shelf.el.hidden = leads.length === 0;
+        if (shelf.el.hidden !== !leads.length) shelf.el.hidden = !leads.length;
         if (!shelf.list) {
             shelf.heading = el('div', { className: 'attention-shelf__heading' });
             shelf.list = el('div', { className: 'attention-shelf__list' });
@@ -1001,9 +1037,12 @@ export class Sidebar {
             this._setText(row.age, waitAnchor(agent) ? formatElapsed(Date.now() - waitAnchor(agent)) : '');
             const bucket = bucketForAgent(agent);
             const signal = shelf.lineOf(agent);
+            const detail = shelf.tipOf(agent);
+            if (shelf.el === this.shelfEl) row.incidentKey = incidentDetailKey(agent, detail);
             this._setText(row.signal, signal);
             if (row.button.dataset.bucket !== bucket) row.button.dataset.bucket = bucket;
-            row.button.dataset.tip = [agent.name || agent.id, signal, shelf.tipOf(agent)].filter(Boolean).join(' · ');
+            const tip = [agent.name || agent.id, signal, detail].filter(Boolean).join(' · ');
+            if (row.button.dataset.tip !== tip) row.button.dataset.tip = tip;
             return row.button;
         });
         if (!focused && !this._childrenInOrder(shelf.list, buttons)) shelf.list.append(...buttons);
@@ -1014,9 +1053,10 @@ export class Sidebar {
             const hidden = !shelf.expanded && i >= shelf.visible;
             if (ordered[i].hidden !== hidden) ordered[i].hidden = hidden;
         }
-        shelf.expand.hidden = agents.length <= shelf.visible;
+        const hideExpand = agents.length <= shelf.visible;
+        if (shelf.expand.hidden !== hideExpand) shelf.expand.hidden = hideExpand;
         this._setText(shelf.expand, shelf.expanded ? shelf.fewerLabel : `Show all · +${Math.max(0, agents.length - shelf.visible)}`);
-        shelf.expand.setAttribute('aria-expanded', String(Boolean(shelf.expanded)));
+        this._setAttribute(shelf.expand, 'aria-expanded', Boolean(shelf.expanded));
         if (hadFocus && (!shelf.el.contains(previousFocus) || previousFocus.hidden || shelf.el.hidden)) {
             (ordered[0] || this.toggleEl)?.focus();
         }
@@ -1034,10 +1074,10 @@ export class Sidebar {
         }
         if (this._filter && this._indexDirty) this._refreshDirtyIndex();
         const agents = Array.from(this.world.agents.values());
-        this._syncIncidentsFromAgents?.(agents);
+        const shelfAgents = this._syncIncidentsFromAgents?.(agents);
         // The shelf runs before the suspended-render bail-out so the exception
         // list stays honest while row rendering is paused.
-        this._renderAttentionShelf?.(agents);
+        this._renderAttentionShelf?.(shelfAgents);
         const searchResults = this._filter ? this.searchIndex.search(this._filter, this.world.agents.keys()) : [];
         this._publishSharedFilter(searchResults);
         if (this._isRenderHidden()) {
@@ -1070,11 +1110,8 @@ export class Sidebar {
                 .map(agent => sidebarListRowKey(agent, rowExtras.get(agent.id)))
                 .join('\n'),
         ].join('');
-        if (signature === this._renderSignature) {
-            this._syncSelection(null, this.selection.selectedId);
-            this._syncRovingTabindex();
-            return;
-        }
+        // Selection and keyboard navigation patch their own rows synchronously.
+        if (signature === this._renderSignature) return;
         this._renderSignature = signature;
         // UI-3 — scroll, focus and selection are captured only before a
         // placement that moves a node: reading scrollTop after the other
@@ -1090,32 +1127,38 @@ export class Sidebar {
         // FK-4 — a crew nests under its lead (its topmost live ancestor), in
         // the lead's project group even when a child works in another
         // directory, as the Dashboard folds it.
-        const crewLeadOf = crewLeadsById(agents);
+        const crewLeadOf = crewLeadsById(this.world.agents);
+        const teams = new Map();
         const groupMap = new Map();
         for (const agent of agents) {
+            // Implicit squads depend on the entire team, including filtered
+            // members and members displayed under another project.
+            const team = agent.teamName;
+            if (team) {
+                if (!teams.has(team)) teams.set(team, []);
+                teams.get(team).push(agent);
+            }
             const key = projectKeyForAgent(crewLeadOf.get(agent.id) || agent);
-            if (!groupMap.has(key)) groupMap.set(key, []);
-            groupMap.get(key).push(agent);
+            if (!groupMap.has(key)) groupMap.set(key, { visible: [], bestScore: -1 });
+            const group = groupMap.get(key);
+            const match = matchesById.get(agent.id);
+            if (this._filter && !match) continue;
+            group.visible.push(agent);
+            if (match) group.bestScore = Math.max(group.bestScore, match.score);
+        }
+        for (const [team, members] of teams) {
+            if (isImplicitSessionTeam(team, members)) teams.delete(team);
         }
         const groups = [...groupMap];
-        if (this._filter) {
-            groups.sort((a, b) => {
-                const bestScore = group => Math.max(
-                    ...group[1].map(agent => matchesById.get(agent.id)?.score ?? -1),
-                );
-                return bestScore(b) - bestScore(a);
-            });
-        }
+        if (this._filter) groups.sort((a, b) => b[1].bestScore - a[1].bestScore);
 
         const nodes = [];
         const visibleProjectPaths = new Set();
         const visibleWorkflowKeys = new Set();
         const visibleCrewLeads = new Set();
-        for (const [projectPath, groupAgents] of groups) {
-            const visible = this._filter ? groupAgents
-                .filter(agent => matchesById.has(agent.id))
-                .sort((a, b) => matchesById.get(b.id).score - matchesById.get(a.id).score) : groupAgents;
+        for (const [projectPath, { visible }] of groups) {
             if (visible.length === 0) continue;
+            if (this._filter) visible.sort((a, b) => matchesById.get(b.id).score - matchesById.get(a.id).score);
             visibleProjectPaths.add(projectPath);
 
             const { topLevel, workflows, crews } = nestCrewRows(visible, crewLeadOf);
@@ -1128,8 +1171,7 @@ export class Sidebar {
                 this._projectGroups.set(projectPath, groupEl);
             }
             // FK-3 — an implicit `session-` team is its parent's squad: no swatch.
-            const teamNames = [...new Set(visible.map(agent => agent.teamName).filter(Boolean))]
-                .filter(teamName => !isImplicitSessionTeam(teamName, agents.filter(agent => agent.teamName === teamName)));
+            const teamNames = [...new Set(visible.map(agent => agent.teamName).filter(team => teams.has(team)))];
             this._patchProjectGroup(groupEl, projectName, visible.length, profile, teamNames);
             const groupNodes = [groupEl._sidebarRefs.header];
 
@@ -1339,7 +1381,7 @@ export class Sidebar {
 
     _setAttribute(node, name, value) {
         const text = String(value);
-        if (node.getAttribute(name) !== text) node.setAttribute(name, text);
+        if (node.getAttribute?.(name) !== text) node.setAttribute(name, text);
     }
 
     _setStyle(node, property, value) {

@@ -61,6 +61,13 @@ const SYNTHETIC_PROVIDERS = Object.freeze([
 // Aligned with the server's 2s BROADCAST_POLL_INTERVAL so interval broadcasts
 // never serve a list staler than one poll tick.
 const SESSION_LIST_CACHE_TTL_MS = 2000;
+// The watch manager waits three scan durations between scans, so once scans
+// cost more than 667 ms a fixed two-second TTL expires before every pass and
+// each one becomes a full sweep. Stretch a clean provider's TTL with the cost
+// of sweeping them all, up to the 30-second reconciliation. The cap also
+// outlasts the longest scan backoff (15 s).
+const PROVIDER_SCAN_TTL_FACTOR = 15;
+const PROVIDER_SCAN_TTL_MAX_MS = 30_000;
 const SESSION_DETAIL_CACHE_TTL_MS = 5000;
 const SESSION_DETAIL_MAX_CACHE = 256;
 const DEGRADED_RETENTION_MS = 60_000;
@@ -87,7 +94,6 @@ const _providerHealth = new Map(adapters.map((adapter) => [adapter.provider, {
 }]));
 
 const _sessionListCache = {
-  at: 0,
   threshold: null,
   sessions: [],
   normalizedSessions: null,
@@ -97,6 +103,26 @@ const _sessionsByProvider = new Map();
 // Keep the actual per-session scan time and transcript paths off the wire.
 const _sessionObservations = new WeakMap();
 const _dirtySessionProviders = new Set();
+// provider -> { lastScannedAt, durationMs } of its last completed scan.
+const _providerScans = new Map();
+// Git state changed: enrich the cached provider rows again, without a rescan.
+let _gitEnrichmentDirty = false;
+
+function providerScanTtlMs() {
+  let sweepMs = 0;
+  for (const { durationMs } of _providerScans.values()) sweepMs += durationMs;
+  return Math.min(PROVIDER_SCAN_TTL_MAX_MS, Math.max(SESSION_LIST_CACHE_TTL_MS, sweepMs * PROVIDER_SCAN_TTL_FACTOR));
+}
+
+function providerScanExpired(provider, now, ttlMs) {
+  const scan = _providerScans.get(provider);
+  if (!scan) return true;
+  // A failed provider is retried, and an absent one looked for, at the base
+  // TTL: neither can rely on its watchers to report a change.
+  const { health } = _providerHealth.get(provider);
+  const limit = health === 'degraded' || health === 'unavailable' ? SESSION_LIST_CACHE_TTL_MS : ttlMs;
+  return now - scan.lastScannedAt >= limit;
+}
 
 function sameObservedValue(left, right) {
   if (left === right) return true;
@@ -671,26 +697,24 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
   if (overlayOnly && !force
     && _sessionListCache.threshold === activeThresholdMs
     && _sessionListCache.normalizedSessions
-    && _dirtySessionProviders.size === 0) {
+    && _dirtySessionProviders.size === 0
+    && !_gitEnrichmentDirty) {
     // Overlay reception is not a provider observation: retain the original
     // freshness and scan timestamp, even after the normal list TTL expires.
     _sessionListCache.sessions = getCachedSessionsWithOverlays(activeThresholdMs);
     return _sessionListCache.sessions;
   }
-  const canRefreshProviders = !force
-    && _sessionListCache.threshold === activeThresholdMs
-    && (now - _sessionListCache.at) < SESSION_LIST_CACHE_TTL_MS;
-  if (canRefreshProviders && _dirtySessionProviders.size === 0) {
-    return _sessionListCache.sessions;
-  }
-
-  const adaptersToScan = canRefreshProviders
-    ? adapters.filter((adapter) => _dirtySessionProviders.has(adapter.provider))
+  // Scan dirty and expired providers only. The others keep their cached rows,
+  // merged below in the original adapter order. A forced, first or globally
+  // invalidated collection scans every adapter.
+  const listReusable = !force && _sessionListCache.threshold === activeThresholdMs;
+  const ttlMs = providerScanTtlMs();
+  const adaptersToScan = listReusable
+    ? adapters.filter(({ provider }) => _dirtySessionProviders.has(provider) || providerScanExpired(provider, now, ttlMs))
     : adapters;
-  const refreshedProviders = new Set(adaptersToScan.map((adapter) => adapter.provider));
-  // TTL expiry still reconciles every adapter. Within that window, refresh only
-  // dirty provider slices, then merge them in the original adapter order.
-  for (const adapter of adaptersToScan) {
+  if (listReusable && adaptersToScan.length === 0 && !_gitEnrichmentDirty) return _sessionListCache.sessions;
+
+  const scanProvider = (adapter) => {
     const previous = _sessionsByProvider.get(adapter.provider) || [];
     const lastScanStartedAt = Date.now();
     const retainOnProviderFailure = (errorCode) => {
@@ -704,13 +728,13 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
     } catch (err) {
       retainOnProviderFailure(boundedErrorCode(err, 'ADAPTER_AVAILABILITY_FAILED'));
       console.error(`[${adapter.name}] Failed to check availability:`, err.message);
-      continue;
+      return;
     }
     if (!available) {
       updateProviderHealth(adapter, { lastScanStartedAt });
       recordProviderUnavailable(adapter);
       _sessionsByProvider.set(adapter.provider, []);
-      continue;
+      return;
     }
     try {
       const { value: sessions, failedPaths, providerError } = observeReads(() => adapter.getActiveSessions(activeThresholdMs));
@@ -719,11 +743,11 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
       }
       if (providerError) {
         retainOnProviderFailure(boundedErrorCode({ code: providerError }, 'ADAPTER_READ_FAILED'));
-        continue;
+        return;
       }
       if (!Array.isArray(sessions)) {
         retainOnProviderFailure('INVALID_SESSION_RESULT');
-        continue;
+        return;
       }
       const previousById = new Map(previous.map(session => [session.sessionId, session]));
       const observed = [];
@@ -767,6 +791,12 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
       retainOnProviderFailure(boundedErrorCode(err, 'ADAPTER_READ_FAILED'));
       console.error(`[${adapter.name}] Failed to fetch sessions:`, err.message);
     }
+  };
+  for (const adapter of adaptersToScan) {
+    const startedAt = Date.now();
+    scanProvider(adapter);
+    const lastScannedAt = Date.now();
+    _providerScans.set(adapter.provider, { lastScannedAt, durationMs: Math.max(0, lastScannedAt - startedAt) });
   }
   const allSessions = adapters.flatMap((adapter) => _sessionsByProvider.get(adapter.provider) || []);
   // Enrichment and overlay folding copy changed sessions. Provider cache entries stay read-only.
@@ -800,16 +830,12 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
   });
   const sessions = foldSessionOverlays(normalizedSessions, now, activeThresholdMs);
 
-  if (!canRefreshProviders) _sessionListCache.at = Date.now();
   _sessionListCache.threshold = activeThresholdMs;
   _sessionListCache.sessions = sessions;
   _sessionListCache.normalizedSessions = normalizedSessions;
   _sessionListCache.normalizedThreshold = activeThresholdMs;
-  if (canRefreshProviders) {
-    for (const provider of refreshedProviders) _dirtySessionProviders.delete(provider);
-  } else {
-    _dirtySessionProviders.clear();
-  }
+  _dirtySessionProviders.clear();
+  _gitEnrichmentDirty = false;
   return sessions;
 }
 
@@ -902,8 +928,12 @@ function invalidateSessionCaches({ details = true, provider = null, dirty = null
   const isProviderScoped = !!scopedProvider && descriptor.kind !== 'reconcile';
   if (isProviderScoped) {
     _dirtySessionProviders.add(scopedProvider);
+  } else if (descriptor.kind === 'git' && !normalizedProvider) {
+    // Enrichment adds the repository state, so provider rows stay valid. Keep
+    // them, their scan ages and any pending provider marks.
+    _gitEnrichmentDirty = true;
   } else {
-    _sessionListCache.at = 0;
+    _providerScans.clear();
     _sessionListCache.threshold = null;
     _sessionListCache.sessions = [];
     // A scheduled reconciliation can be in backoff. Keep its last snapshot

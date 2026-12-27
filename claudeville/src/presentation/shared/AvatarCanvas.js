@@ -15,7 +15,8 @@ let PORTRAIT_ENTRIES = new Map();
 let MANIFEST_PALETTES = {};
 const AVATAR_CANVASES = new Set();
 const RECOLORED_BUST_CACHE = new Map();
-const RECOLORED_BUST_CACHE_LIMIT = 128;
+// 512 distinct 64 × 64 RGBA portraits use up to 8 MiB of pixel data.
+const RECOLORED_BUST_CACHE_LIMIT = 512;
 
 /** Resolve the reactive portrait expression for an agent (`'alert' | 'celebrate' | 'default'`). */
 export function portraitExpressionForAgent(agent, now = Date.now()) {
@@ -78,62 +79,56 @@ async function yamlParser() {
     return globalThis.jsyaml?.load ? globalThis.jsyaml : null;
 }
 
-// One manifest read serves both the asset version (cache-busting) and the
-// per-character portrait metadata (2.6). A parse failure still yields the
-// asset version, so avatars never lose their cache key over portrait data.
+// Start on first use so a ready World can supply its parsed sprite manifest.
+// Dashboard cards and Chronicle requests share both the in-flight load and
+// the resulting portrait index, including when Dashboard starts on its own.
 function loadSpriteMetadata() {
-    if (!SPRITE_METADATA_PROMISE) {
-        SPRITE_METADATA_PROMISE = (async () => {
-            let text = '';
-            try {
-                text = await fetch('assets/sprites/manifest.yaml').then(r => r.text());
-            } catch {
-                return { assetVersion: 'unknown', portraits: new Map() };
-            }
-            const portraits = new Map();
-            let palettes = {};
-            let assetVersion = null;
-            try {
-                const manifest = (await yamlParser())?.load(text);
-                assetVersion = manifest?.style?.assetVersion || null;
-                if (manifest?.palettes && typeof manifest.palettes === 'object') {
-                    palettes = manifest.palettes;
-                }
-                for (const entry of manifest?.characters || []) {
-                    if (!entry?.id) continue;
-                    const crop = normalizeCrop(entry.portraitCrop);
-                    const bust = typeof entry.portrait === 'string' && entry.portrait ? entry.portrait : null;
-                    const alert = typeof entry.portraitAlert === 'string' && entry.portraitAlert ? entry.portraitAlert : null;
-                    const celebrate = typeof entry.portraitCelebrate === 'string' && entry.portraitCelebrate ? entry.portraitCelebrate : null;
-                    const paletteSource = entry.paletteSource && typeof entry.paletteSource === 'object'
-                        ? entry.paletteSource
-                        : null;
-                    if (crop || bust || alert || celebrate || paletteSource) {
-                        portraits.set(entry.id, {
-                            crop,
-                            bust,
-                            alert,
-                            celebrate,
-                            face: crop ? normalizeFace(entry.portraitFace) : null,
-                            paletteSource,
-                        });
-                    }
-                }
-            } catch {
-                // Manifest shape or parser unavailable: portraits stay empty
-                // and every avatar keeps its full-body rendering.
-            }
-            if (!assetVersion) {
-                const m = text.match(/^\s*assetVersion:\s*"([^"]+)"/m);
-                assetVersion = m ? m[1] : 'unknown';
-            }
-            return { assetVersion, portraits, palettes };
-        })();
-    }
-    return SPRITE_METADATA_PROMISE;
+    return SPRITE_METADATA_PROMISE ??= initializeSpriteMetadata();
 }
 
-if (typeof document !== 'undefined') loadSpriteMetadata().then(({ assetVersion, portraits, palettes }) => {
+async function initializeSpriteMetadata() {
+    let text = '';
+    const portraits = new Map();
+    let palettes = {};
+    let assetVersion = null;
+    try {
+        let manifest = Compositor.shared()?.assets?.manifest;
+        if (!manifest) {
+            text = await fetch('assets/sprites/manifest.yaml').then(r => r.text());
+            manifest = (await yamlParser())?.load(text);
+        }
+        assetVersion = manifest?.style?.assetVersion || null;
+        if (manifest?.palettes && typeof manifest.palettes === 'object') {
+            palettes = manifest.palettes;
+        }
+        for (const entry of manifest?.characters || []) {
+            if (!entry?.id) continue;
+            const crop = normalizeCrop(entry.portraitCrop);
+            const bust = typeof entry.portrait === 'string' && entry.portrait ? entry.portrait : null;
+            const alert = typeof entry.portraitAlert === 'string' && entry.portraitAlert ? entry.portraitAlert : null;
+            const celebrate = typeof entry.portraitCelebrate === 'string' && entry.portraitCelebrate ? entry.portraitCelebrate : null;
+            const paletteSource = entry.paletteSource && typeof entry.paletteSource === 'object'
+                ? entry.paletteSource
+                : null;
+            if (crop || bust || alert || celebrate || paletteSource) {
+                portraits.set(entry.id, {
+                    crop,
+                    bust,
+                    alert,
+                    celebrate,
+                    face: crop ? normalizeFace(entry.portraitFace) : null,
+                    paletteSource,
+                });
+            }
+        }
+    } catch {
+        // Manifest shape or parser unavailable: portraits stay empty
+        // and every avatar keeps its full-body rendering.
+    }
+    if (!assetVersion) {
+        const m = text.match(/^\s*assetVersion:\s*"([^"]+)"/m);
+        assetVersion = m ? m[1] : 'unknown';
+    }
     const previousVersion = SPRITE_ASSET_VERSION;
     SPRITE_ASSET_VERSION = assetVersion;
     PORTRAIT_ENTRIES = portraits;
@@ -142,7 +137,7 @@ if (typeof document !== 'undefined') loadSpriteMetadata().then(({ assetVersion, 
     for (const avatar of AVATAR_CANVASES) {
         avatar._onSpriteMetadataLoaded(previousVersion !== assetVersion);
     }
-});
+}
 
 // Portrait source for one sprite, from the manifest: a generated 64 px bust
 // (`portrait`) wins over the authored head-and-shoulders crop
@@ -277,8 +272,8 @@ export async function resolvePortraitBustCanvas({
     const identity = getModelVisualIdentity(model, effort, provider, id || null);
     const spriteId = identity?.spriteId;
     if (!spriteId) return null;
-    const meta = await loadSpriteMetadata();
-    const entry = meta?.portraits?.get?.(spriteId) || PORTRAIT_ENTRIES.get(spriteId) || null;
+    await loadSpriteMetadata();
+    const entry = PORTRAIT_ENTRIES.get(spriteId);
     const preferredPath = selectBustPath(entry, expression) || `characters/${spriteId}/portrait.png`;
     let record = loadPortraitImage(preferredPath);
     if (!record.loaded && !record.failed) await record.promise;
@@ -415,6 +410,7 @@ export class AvatarCanvas {
         // 2.6 — last painted identity signature; repeated draw() calls from the
         // 1 Hz panel refresh repaint nothing while the signature holds.
         this._paintedKey = null;
+        loadSpriteMetadata();
         AVATAR_CANVASES.add(this);
         // 1.7 — redraw once the world's shared Compositor registers (avatars
         // can be created before the world renderer boots); the composited

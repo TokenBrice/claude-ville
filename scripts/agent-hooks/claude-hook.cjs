@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 
+if (require.main === module && process.argv[2] === 'ingest' && process.env.CLAUDEVILLE_DOGFOOD_HOOKS !== '1') {
+  return;
+}
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');

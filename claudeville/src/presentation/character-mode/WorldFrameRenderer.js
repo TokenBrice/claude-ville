@@ -547,22 +547,41 @@ export function residentCoversBackdrop(camera) {
     return camera.worldToScreen(0, OCEAN_HORIZON_WORLD_Y + 1).y < -1;
 }
 
+function clipResidentBackdrop(renderer, { ctx, canvas }) {
+    const { camera, fxCanvas } = renderer;
+    // Latch once before the first consumer of the resident offset. In flight
+    // the sea can start a fraction of a backing pixel past the 2D horizon.
+    const flight = camera.latchGpuFrame?.();
+    let rows = 0;
+    if (!residentCoversBackdrop(camera)) {
+        // Only trim a visible sky plate against a matching resident surface.
+        if (fxCanvas?.width !== canvas.width || fxCanvas.height !== canvas.height) return false;
+        const horizonY = camera.worldToScreen(0, OCEAN_HORIZON_WORLD_Y).y
+            + (flight ? camera.renderOffsetGpuY - camera.renderOffsetY : 0);
+        // Keep the entire partially covered seam pixel, with no antialiased clip.
+        rows = Math.max(0, Math.ceil(horizonY * renderer._screenDpr()));
+        if (!(rows < canvas.height)) return false;
+    }
+    // Even with an empty clip the passes advance their clocks and caches.
+    ctx.save();
+    ctx.beginPath();
+    if (rows) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.rect(0, 0, canvas.width, rows);
+    }
+    ctx.clip();
+    return true;
+}
+
 // Follow-up after layer extraction: move private renderer calls used here into
 // explicit layer/context methods so this module stays a frame orchestrator.
 export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = false, options = null) {
     const frame = prepareFrame(renderer, dt, allowTerrainArtifactWait, options);
     if (frame === false) return false;
-    const backdropHidden = frame.gpuWorldActive && residentCoversBackdrop(renderer.camera);
-    if (backdropHidden) {
-        // An empty clip: the passes keep their clocks and caches, and an
-        // untouched canvas gives the browser nothing to upload.
-        frame.ctx.save();
-        frame.ctx.beginPath();
-        frame.ctx.clip();
-    }
+    const backdropClipped = frame.gpuWorldActive && clipResidentBackdrop(renderer, frame);
     renderTerrainPass(renderer, frame);
     const entities = renderEntitiesPass(renderer, frame);
-    if (backdropHidden) frame.ctx.restore();
+    if (backdropClipped) frame.ctx.restore();
     const composition = renderAtmospherePass(renderer, frame, entities);
     // A deferred GPU fallback or a completed Canvas rescue ends this frame here.
     if (typeof composition === 'boolean') return composition;
@@ -667,7 +686,14 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
     // Settle the terrain key before any presented surface changes. Only the
     // initial boot loop may briefly wait for a matching artifact read.
     if (renderer._prepareTerrainArtifactFrame?.(allowTerrainArtifactWait) === false) return false;
-    renderer._setPostFxCanvasVisible?.(gpuWorldActive || postFxActive);
+    const fxActive = gpuWorldActive || postFxActive;
+    if (renderer._postFxCanvasVisible !== fxActive) renderer._setPostFxCanvasVisible?.(fxActive);
+    // Resize can recreate an unused FX backing store on a Canvas-only world.
+    // A temporary Canvas rescue or an upcoming backend swap still needs its size.
+    if (!fxActive && !renderer.gpuWorld && !renderer.postFx && !renderer._pendingWebGpu && !renderer._worldSwap
+        && (renderer.fxCanvas?.width || renderer.fxCanvas?.height)) {
+        releaseCanvasBackingStore(renderer.fxCanvas);
+    }
     renderer._resetScreenTransform(overlayCtx);
     overlayCtx.clearRect(0, 0, viewport.width, viewport.height);
     // EN-4 — live wetness from liquid rain only (winter snow keeps it dry).
@@ -703,6 +729,9 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
         sprite.canvasBodyNight = bodyNight;
         sprite.nightPhase = nightPhase;
         sprite._motionTimeMs = motionTimeMs;
+        // Only a body that survives both viewport and depth culling will
+        // publish a frame record again. The sprite keeps its pooled storage.
+        if (sprite._gpuFrameRecord) sprite._gpuFrameRecord = null;
     }
     // #3 — grade authority: harbor anchorage glows lerp toward the time-of-day tint.
     renderer.harborTraffic?.setGradeState?.(atmosphere?.grade);
@@ -1003,10 +1032,6 @@ function renderAtmospherePass(renderer, {
         markFrameTiming(frameTimer, 'hybrid-pool-mask');
     }
     if (gpuWorldActive) {
-        // 4.6 — the camera feed: whether this GL frame is a flight frame (the
-        // unrounded `renderOffsetGpuX/Y` and fat-pixel sampling) is decided
-        // once, before any GL consumer reads the offset.
-        renderer.camera?.latchGpuFrame?.();
         const gpuBuildContext = renderer._gpuBuildContext || (renderer._gpuBuildContext = {});
         gpuBuildContext.drawables = drawables;
         const gpuFeed = Object.assign(renderer._gpuFeedEnvelope ||= {}, feed || {});
@@ -1300,7 +1325,7 @@ function renderOverlayPass(renderer, {
     });
     if (gpuWorldRendered) {
         for (const sprite of sortedSprites) {
-            if (sprite.drawGpuWorldOverlay) {
+            if (sprite._gpuFrameRecord && sprite.drawGpuWorldOverlay) {
                 sprite.drawGpuWorldOverlay(overlayCtx, zoom, annotationMode);
                 if (paintCounts) paintCounts.upper.agent = (paintCounts.upper.agent || 0) + 1;
             }
@@ -1704,9 +1729,18 @@ export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) 
             baseRevision: renderer._semanticGroundBaseRevision,
         }));
     };
-    return { ctx: paintBoundsContext(ctx, extent, width, height), dirty: true, finish };
+    let bounds = semanticPaintContexts.get(ctx);
+    if (!bounds) {
+        bounds = paintBoundsContext(ctx);
+        semanticPaintContexts.set(ctx, bounds);
+    }
+    bounds.begin(extent, width, height);
+    return { ctx: bounds.ctx, dirty: true, finish };
 }
 
+// A backing-store resize keeps the context. A released canvas and its bound
+// methods can be collected together when the renderer drops the context.
+const semanticPaintContexts = new WeakMap();
 const EMPTY_EXTENT = Object.freeze({ empty: true, x0: 0, y0: 0, x1: 0, y1: 0 });
 const MAX_SEMANTIC_DIRTY_RECTS = 16;
 const SEMANTIC_MERGE_GAP = 12;
@@ -1751,7 +1785,8 @@ const UNBOUNDED_COMPOSITES = new Set(['copy', 'source-in', 'source-out', 'destin
 // destinations. Path2D arguments, shadows and unbounded composites mark the
 // whole canvas. Filters are not tracked: the pixel grammar admits only
 // per-pixel colour filters (never blur), which paint inside the shape.
-function paintBoundsContext(ctx, extent, width, height) {
+function paintBoundsContext(ctx) {
+    let extent, width, height;
     let path = null;
     const grow = (box, pad = 0) => {
         if (!box || extent.full) return;
@@ -1823,7 +1858,7 @@ function paintBoundsContext(ctx, extent, width, height) {
         return deviceBox(x - m.actualBoundingBoxLeft, y - m.actualBoundingBoxAscent, x - m.actualBoundingBoxLeft + w, y + m.actualBoundingBoxDescent);
     }
     const bound = new Map();
-    return new Proxy(ctx, {
+    const proxy = new Proxy(ctx, {
         get(target, prop) {
             if (Object.hasOwn(wrap, prop)) return wrap[prop];
             const value = Reflect.get(target, prop, target);
@@ -1836,6 +1871,16 @@ function paintBoundsContext(ctx, extent, width, height) {
             return Reflect.set(target, prop, value, target);
         },
     });
+    return {
+        ctx: proxy,
+        begin(nextExtent, nextWidth, nextHeight) {
+            extent = nextExtent;
+            width = nextWidth;
+            height = nextHeight;
+            path = null;
+            ctx.beginPath?.();
+        },
+    };
 }
 
 // 5.7 — cinematic letterbox bars while a release/incident camera cue glide

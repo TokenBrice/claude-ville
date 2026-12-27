@@ -18,6 +18,7 @@ function createGitWorkerState() {
     retries: 0,
     sheds: 0,
     coalesced: 0,
+    deferredRescans: 0,
     staleCompletions: 0,
     droppedOnShutdown: 0,
     callbackErrors: 0,
@@ -32,7 +33,12 @@ function createGitWorkerState() {
   function gitWorkerState(project) {
     const normalizedProject = path.resolve(String(project));
     let state = _gitWorker.states.get(normalizedProject);
-    if (state) return state;
+    if (state) {
+      // Most recently used last, so trimming drops idle repositories first.
+      _gitWorker.states.delete(normalizedProject);
+      _gitWorker.states.set(normalizedProject, state);
+      return state;
+    }
 
     state = {
       project: normalizedProject,
@@ -43,6 +49,8 @@ function createGitWorkerState() {
       retryAttempt: 0,
       nextRetryAt: 0,
       retryTimer: null,
+      lastRescanAt: 0,
+      rescanTimer: null,
       observedBranches: new Set(),
       jobObservedBranches: new Set(),
       lastRequestedAt: null,
@@ -62,6 +70,7 @@ function createGitWorkerState() {
       if (project === protectedProject) continue;
       if (state.running || state.queued) continue;
       if (state.retryTimer) clearTimeout(state.retryTimer);
+      if (state.rescanTimer) clearTimeout(state.rescanTimer);
       _gitWorker.states.delete(project);
     }
   }

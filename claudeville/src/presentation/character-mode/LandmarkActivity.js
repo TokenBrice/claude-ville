@@ -1,4 +1,5 @@
 import { hash31 as stableHash } from '../../domain/utils/ColorMath.js';
+import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { labelFontRevision, measureLabelText } from './WorldLabelKit.js';
@@ -337,6 +338,10 @@ export class LandmarkActivity {
         this.frame = 0;
         this.items = new Map();
         this.seenSnapshots = new Set();
+        this._activityByAgent = new Map();
+        this._activityTick = 0;
+        this._burstCounts = new Map();
+        this._lastHandoffAt = -Infinity;
         this.previousTokenTotals = new Map();
         this.previousTokenClassTotals = new Map();
         this._tokenHitEntries = [];
@@ -416,40 +421,69 @@ export class LandmarkActivity {
         this.agentSprites = Array.isArray(agentSprites)
             ? agentSprites
             : Array.from(agentSprites || []);
-        const agentList = Array.from(agents || []);
-        this._pruneAgentState(agentList, now);
-
+        const agentList = Array.isArray(agents) ? agents : Array.from(agents || []);
+        this._burstCounts.clear();
+        this._activityTick++;
         for (const agent of agentList) {
-            this._observeTokens(agent, now);
-            this._observeAssay(agent, now);
-            this._observeToolActivity(agent, now);
+            if (!agent?.id) continue;
+            let state = this._activityByAgent.get(agent.id);
+            if (!state) {
+                state = {};
+                this._activityByAgent.set(agent.id, state);
+            }
+            state.tick = this._activityTick;
+            state.sprite = null;
+            state.visiting = null;
+            const classes = tokenClassTotals(agent);
+            this._observeTokens(agent, now, classes);
+            this._observeAssay(agent, now, classes);
+            // The rolling history can be smaller than one live roster. Keep
+            // the held snapshot with its agent so eviction never replays it.
+            const tool = agent.currentTool;
+            const input = agent.currentToolInput || agent.lastToolInput;
+            const building = tool && agent.targetBuildingType;
+            if (state.tool === tool && state.input === input && state.building === building
+                && state.stamp === agent.lastSessionActivity) continue;
+            state.tool = tool;
+            state.input = input;
+            state.building = building;
+            state.stamp = agent.lastSessionActivity;
+            state.arrived = null;
+            this._observeToolActivity(agent, now, building);
             this._observeArchiveReadActivity(agent, now);
         }
 
+        this._pruneAgentState(now);
+        this._refreshBuildingCounts();
         this._observeCommandRelationships(agentList, now);
         this._reconcileWorktables(now);
         this._refreshArrivedItemTtls(now);
         this._expireItems(now);
-        this._refreshBuildingCounts();
         this._maybeEmitPresence(now);
     }
 
-    _pruneAgentState(agents, now) {
-        const liveIds = new Set(agents.map(agent => agent?.id).filter(Boolean));
-        for (const agentId of this.previousTokenTotals.keys()) {
-            if (!liveIds.has(agentId)) this.previousTokenTotals.delete(agentId);
-        }
-        for (const agentId of this.previousTokenClassTotals.keys()) {
-            if (!liveIds.has(agentId)) this.previousTokenClassTotals.delete(agentId);
-        }
-        for (const agentId of this._assayByAgent.keys()) {
-            if (!liveIds.has(agentId)) this._assayByAgent.delete(agentId);
+    _pruneAgentState(now) {
+        for (const [id, state] of this._activityByAgent) {
+            if (state.tick === this._activityTick) continue;
+            this._activityByAgent.delete(id);
+            this.previousTokenTotals.delete(id);
+            this.previousTokenClassTotals.delete(id);
+            this._assayByAgent.delete(id);
+            this.lastForgeByAgent.delete(id);
         }
         for (const [agentId, forge] of this.lastForgeByAgent) {
-            if (!liveIds.has(agentId) || now - Number(forge?.at || 0) > FORGE_HANDOFF_WINDOW_MS) {
-                this.lastForgeByAgent.delete(agentId);
-            }
+            if (now - forge.at > FORGE_HANDOFF_WINDOW_MS) this.lastForgeByAgent.delete(agentId);
         }
+    }
+
+    // Avoid constructing hundreds of labels and carts that the per-kind
+    // cap would immediately discard. Counters and baselines still see all.
+    _admitStamp(kind, agent) {
+        const count = this._burstCounts.get(kind) || 0;
+        if (count >= MAX_ITEMS_PER_KIND && agent.id !== this._selectedAgentId
+            && !(kind === 'token' && isAttentionStatus(agent.status))) return false;
+        this._burstCounts.set(kind, count + 1);
+        return true;
     }
 
     getDiagnostics() {
@@ -475,6 +509,8 @@ export class LandmarkActivity {
         this._forgeCarveScratch = null;
         this.items.clear();
         this.seenSnapshots.clear();
+        this._activityByAgent.clear();
+        this._burstCounts.clear();
         this.previousTokenTotals.clear();
         this.previousTokenClassTotals.clear();
         this._tokenHitEntries = [];
@@ -793,9 +829,8 @@ export class LandmarkActivity {
         return Boolean(selected) && (selected === item.agentId || selected === item.partnerId);
     }
 
-    _observeToolActivity(agent, now) {
+    _observeToolActivity(agent, now, building = agent?.targetBuildingType) {
         if (!agent?.currentTool) return;
-        const building = agent.targetBuildingType;
         if (building === 'forge') this._addForgeItem(agent, now);
         if (building === 'taskboard') this._addTaskItem(agent, now);
         // Subagent transitions now manifest as Portal summon rituals (handled
@@ -847,9 +882,8 @@ export class LandmarkActivity {
     // between two consecutive observations of the *same* session: a first
     // observation is a baseline, a counter that went backwards is a reset, and
     // a provider that reports no usage split at all never enters the window.
-    _observeAssay(agent, now) {
+    _observeAssay(agent, now, classes = tokenClassTotals(agent)) {
         if (!agent?.id) return;
-        const classes = tokenClassTotals(agent);
         let record = this._assayByAgent.get(agent.id);
         if (!record) {
             record = {
@@ -1103,10 +1137,9 @@ export class LandmarkActivity {
         };
     }
 
-    _observeTokens(agent, now) {
+    _observeTokens(agent, now, currentClasses = tokenClassTotals(agent)) {
         if (!agent?.id) return;
         const current = tokenTotal(agent);
-        const currentClasses = tokenClassTotals(agent);
         const previous = this.previousTokenTotals.get(agent.id);
         const previousClasses = this.previousTokenClassTotals.get(agent.id);
         this.previousTokenTotals.set(agent.id, current);
@@ -1114,7 +1147,7 @@ export class LandmarkActivity {
         if (previous == null || !previousClasses || current <= previous) return;
         const delta = current - previous;
         if (currentClasses.cacheRead < previousClasses.cacheRead || currentClasses.input < previousClasses.input) return;
-        if (delta < 128) return;
+        if (delta < 128 || !this._admitStamp('token', agent)) return;
         const cargo = cargoFromTokenBeat(currentClasses, previousClasses, delta);
         if (delta >= RITUAL_TOKEN_DELTA_THRESHOLD) {
             eventBus.emit('tool:invoked', {
@@ -1147,16 +1180,15 @@ export class LandmarkActivity {
     }
 
     _observeCommandRelationships(agents, now) {
-        const byId = new Map();
-        for (const sprite of this.agentSprites) {
-            if (sprite?.agent?.id) byId.set(sprite.agent.id, sprite);
-        }
-
         for (const agent of agents) {
             if (!agent?.parentSessionId) continue;
             if (Number.isFinite(agent.activityAgeMs) && agent.activityAgeMs > COMMAND_ITEM_TTL_MS) continue;
-            const sprite = byId.get(agent.id);
-            if (!sprite) continue;
+            const state = this._activityByAgent.get(agent.id);
+            const sprite = state?.sprite;
+            if (!sprite || (state.dispatchedTo === agent.parentSessionId && state.dispatchedAt === agent.lastSessionActivity)) continue;
+            state.dispatchedTo = agent.parentSessionId;
+            state.dispatchedAt = agent.lastSessionActivity;
+            if (!this._admitStamp('dispatch-line', agent)) continue;
             const id = `dispatch-line:${agent.parentSessionId}:${agent.id}:${agent.lastSessionActivity || 'live'}`;
             if (this.seenSnapshots.has(id)) continue;
             this.seenSnapshots.add(id);
@@ -1182,7 +1214,11 @@ export class LandmarkActivity {
         for (const sprite of this.agentSprites) {
             if (!sprite?.agent) continue;
             const agent = sprite.agent;
-            if (sprite.chatPartner && isAgentMessageTool(agent.currentTool, agent.currentToolInput)) {
+            if (!sprite.chatPartner) continue;
+            // Connections only paint for the selected endpoint.
+            if (this.agentSprites.length > MAX_ITEMS_PER_KIND && this._selectedAgentId !== agent.id
+                && this._selectedAgentId !== sprite.chatPartner.agent?.id) continue;
+            if (isAgentMessageTool(agent.currentTool, agent.currentToolInput)) {
                 const id = `chat-line:${agent.id}:${sprite.chatPartner.agent?.id || 'target'}`;
                 const activityStamp = agent.lastSessionActivity || null;
                 const existing = this.items.get(id);
@@ -1199,7 +1235,7 @@ export class LandmarkActivity {
                         existing.activityStamp = activityStamp;
                         existing.messageAt = now;
                     }
-                } else {
+                } else if (this._admitStamp('chat-line', agent)) {
                     this.items.set(id, {
                         id,
                         type: 'chat-line',
@@ -1217,6 +1253,7 @@ export class LandmarkActivity {
                         color: providerColor(agent.provider),
                         sortOffset: -60,
                     });
+                    this._capKind('chat-line', MAX_ITEMS_PER_KIND, id);
                 }
             }
         }
@@ -1226,6 +1263,9 @@ export class LandmarkActivity {
         const id = activityKey(agent, 'forge');
         if (this.seenSnapshots.has(id)) return;
         this.seenSnapshots.add(id);
+        const previous = this.lastForgeByAgent.get(agent.id);
+        if (previous?.id !== id) this.lastForgeByAgent.set(agent.id, { id, at: now });
+        if (!this._admitStamp('forge', agent)) return;
         const slot = stableHash(id) % CHIP_SLOTS;
         this.items.set(id, {
             id,
@@ -1239,7 +1279,6 @@ export class LandmarkActivity {
             detail: fileBaseName(agent.currentToolInput),
             sortOffset: 6,
         });
-        this.lastForgeByAgent.set(agent.id, { id, at: now });
         this._recencyByType.set('forge', now);
         this._capKind('forge', MAX_ITEMS_PER_KIND, id);
     }
@@ -1248,6 +1287,16 @@ export class LandmarkActivity {
         const id = activityKey(agent, 'task');
         if (this.seenSnapshots.has(id)) return;
         this.seenSnapshots.add(id);
+        const forge = this.lastForgeByAgent.get(agent.id);
+        if (forge && now - forge.at <= FORGE_HANDOFF_WINDOW_MS) {
+            // Consume the edit once. Simultaneous crates would share every
+            // pixel of the same path from the Forge to the Task board.
+            this.lastForgeByAgent.delete(agent.id);
+            if (now !== this._lastHandoffAt) this._addHandoff(agent, now);
+        }
+        if (!this._admitStamp('task', agent)) return;
+        const isCheck = isTaskCommand(agent);
+
         const slot = stableHash(id) % CHIP_SLOTS;
         this.items.set(id, {
             id,
@@ -1257,31 +1306,34 @@ export class LandmarkActivity {
             createdAt: now,
             expiresAt: now + SNAPSHOT_TTL_MS,
             slot,
-            label: isTaskCommand(agent) ? 'verify' : toolVerbLabel(agent.currentTool, agent.currentToolInput, agent),
-            isCheck: isTaskCommand(agent),
+            label: isCheck ? 'verify' : toolVerbLabel(agent.currentTool, agent.currentToolInput, agent),
+            isCheck,
             sortOffset: 5,
         });
-        const forge = this.lastForgeByAgent.get(agent.id);
-        if (forge && now - forge.at <= FORGE_HANDOFF_WINDOW_MS) {
-            const handoffId = `handoff:${agent.id}:${forge.id}:${id}`;
-            this.items.set(handoffId, {
-                id: handoffId,
-                type: 'handoff',
-                building: 'forge',
-                agentId: agent.id,
-                createdAt: now,
-                expiresAt: now + 14000,
-                sortOffset: 2,
-            });
-        }
         this._recencyByType.set('taskboard', now);
         this._capKind('task', MAX_ITEMS_PER_KIND, id);
+    }
+
+    _addHandoff(agent, now) {
+        this._lastHandoffAt = now;
+        const handoffId = `handoff:${now}`;
+        this.items.set(handoffId, {
+            id: handoffId,
+            type: 'handoff',
+            building: 'forge',
+            agentId: agent.id,
+            createdAt: now,
+            expiresAt: now + 14000,
+            sortOffset: 2,
+        });
+        this._capKind('handoff', MAX_ITEMS_PER_KIND, handoffId);
     }
 
     _addCommandItem(agent, now) {
         const id = activityKey(agent, 'command');
         if (this.seenSnapshots.has(id)) return;
         this.seenSnapshots.add(id);
+        if (!this._admitStamp('command', agent)) return;
         const slot = stableHash(id) % CHIP_SLOTS;
         this.items.set(id, {
             id,
@@ -1410,37 +1462,15 @@ export class LandmarkActivity {
     // Refresh ground-stamp TTLs once when an agent physically arrives at the
     // building (so billets, notes, letters and handoffs do not expire mid-walk).
     _refreshArrivedItemTtls(now) {
-        const buildings = this.world?.buildings;
-        if (!buildings || typeof buildings.get !== 'function' || !this.agentSprites.length) return;
-        const positioned = this._positionedAgent ||= { position: null };
-        const arrivedByAgent = new Map();
-        for (const sprite of this.agentSprites) {
-            const agent = sprite?.agent;
-            if (!agent?.id || sprite.moving) continue;
-            if (!Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
-            const tile = worldToTile(sprite.x, sprite.y);
-            positioned.position = tile;
-            for (const type of ['forge', 'taskboard', 'command']) {
-                const building = buildings.get(type);
-                if (!building) continue;
-                const visiting = typeof building.isAgentVisiting === 'function'
-                    ? building.isAgentVisiting(positioned)
-                    : building.containsPoint?.(tile.tileX, tile.tileY);
-                if (visiting) {
-                    arrivedByAgent.set(agent.id, { building: type, agent });
-                    break;
-                }
-            }
-        }
-        if (!arrivedByAgent.size) return;
+        if (!this.agentSprites.length || !this.world?.buildings) return;
         for (const item of this.items.values()) {
             if (item.arrivedRefreshed || !item.agentId) continue;
             if (item.type !== 'forge' && item.type !== 'task' && item.type !== 'command' && item.type !== 'handoff') continue;
-            const hit = arrivedByAgent.get(item.agentId);
-            if (!hit) continue;
+            const visiting = this._activityByAgent.get(item.agentId)?.visiting;
+            if (!visiting) continue;
             const matches = item.type === 'handoff'
-                ? (hit.building === 'forge' || hit.building === 'taskboard')
-                : item.building === hit.building;
+                ? (visiting === 'forge' || visiting === 'taskboard')
+                : item.building === visiting;
             if (!matches) continue;
             const ttl = item.type === 'command'
                 ? COMMAND_ITEM_TTL_MS
@@ -1452,14 +1482,16 @@ export class LandmarkActivity {
         }
         // If an active tool's ground stamp already expired during a long commute,
         // re-stamp it once upon arrival so the workshop shows the billet/note/letter.
-        for (const { building, agent } of arrivedByAgent.values()) {
+        for (const state of this._activityByAgent.values()) {
+            const building = state.visiting;
+            if (!building || state.arrived === building) continue;
+            const agent = state.sprite.agent;
             if (!agent.currentTool) continue;
+            state.arrived = building;
             const kind = building === 'forge' ? 'forge' : building === 'taskboard' ? 'task' : 'command';
             if (kind === 'command' && (agent.currentTool === 'Task' || agent.currentTool === 'Agent')) continue;
             const id = activityKey(agent, kind);
-            const arrivedKey = `${id}|arrived`;
-            if (this.items.has(id) || this.seenSnapshots.has(arrivedKey)) continue;
-            this.seenSnapshots.add(arrivedKey);
+            if (this.items.has(id)) continue;
             this.seenSnapshots.delete(id);
             if (kind === 'forge') this._addForgeItem(agent, now);
             else if (kind === 'task') this._addTaskItem(agent, now);
@@ -1498,23 +1530,27 @@ export class LandmarkActivity {
 
     _refreshBuildingCounts() {
         this._countByType.clear();
-        const buildings = this.world?.buildings;
-        if (!buildings || typeof buildings.values !== 'function') return;
-        // VB-9 — `isAgentVisiting` reads only the position: one reused
-        // carrier instead of a copy of the whole Agent per sprite.
-        const positionedAgent = this._positionedAgent ||= { position: null };
+        // Materialize map entries once, outside the sprite loop.
+        const buildings = this.world?.buildings ? Array.from(this.world.buildings) : null;
+        // Share the sprite lookup and visit checks with dispatch lines
+        // and arrivals. Only stationary visitors can refresh a stamp.
+        const positioned = this._positionedAgent ||= { position: null };
         for (const sprite of this.agentSprites) {
             if (!sprite?.agent) continue;
-            if (!Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
+            const state = this._activityByAgent.get(sprite.agent.id);
+            if (state) state.sprite = sprite;
+            if (!buildings || !Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
             const tile = worldToTile(sprite.x, sprite.y);
-            positionedAgent.position = tile;
-            for (const building of buildings.values()) {
-                if (!building?.type) continue;
-                const visiting = typeof building.isAgentVisiting === 'function'
-                    ? building.isAgentVisiting(positionedAgent)
-                    : building.containsPoint(tile.tileX, tile.tileY);
-                if (visiting) {
-                    this._countByType.set(building.type, (this._countByType.get(building.type) || 0) + 1);
+            positioned.position = tile;
+            for (const [key, building] of buildings) {
+                const visiting = typeof building?.isAgentVisiting === 'function'
+                    ? building.isAgentVisiting(positioned)
+                    : building?.containsPoint?.(tile.tileX, tile.tileY);
+                if (!visiting) continue;
+                const type = building.type || key;
+                this._countByType.set(type, (this._countByType.get(type) || 0) + 1);
+                if (state && !sprite.moving && (type === 'forge' || type === 'taskboard' || type === 'command')) {
+                    state.visiting = type;
                 }
             }
         }

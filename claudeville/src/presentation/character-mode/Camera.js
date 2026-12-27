@@ -91,17 +91,13 @@ const SHOT_SCALE_NAMES = Object.freeze(['survey', 'wide', 'medium', 'close']);
 const FALLBACK_SHOT_TIER = Object.freeze({ survey: null, wide: 1, medium: 2, close: 3 });
 const SURVEY_ISLAND_SHARE = 0.95;
 
-// The island diamond (tile-centre corners) as a cyclic polygon, its area and
-// its centroid: the land the shot scales and 4.2's sea share are measured on.
-const ISLAND_POLYGON = Object.freeze((() => {
-    const [north, east, west, south] = mapWorldCorners(MAP_SIZE);
-    return [north, east, south, west];
-})());
-const ISLAND_CENTROID = Object.freeze({
-    x: ISLAND_POLYGON.reduce((sum, p) => sum + p.x, 0) / 4,
-    y: ISLAND_POLYGON.reduce((sum, p) => sum + p.y, 0) / 4,
-});
-const ISLAND_AREA = polygonArea(ISLAND_POLYGON);
+// The island diamond (tile-centre corners) used for shot scales and sea share.
+const [ISLAND_NORTH, ISLAND_EAST] = mapWorldCorners(MAP_SIZE);
+const ISLAND_CENTROID = Object.freeze({ x: ISLAND_NORTH.x, y: ISLAND_EAST.y });
+const ISLAND_HALF_WIDTH = ISLAND_EAST.x - ISLAND_CENTROID.x;
+const ISLAND_HALF_HEIGHT = ISLAND_CENTROID.y - ISLAND_NORTH.y;
+const ISLAND_ASPECT = ISLAND_HALF_WIDTH / ISLAND_HALF_HEIGHT;
+const ISLAND_AREA = 2 * ISLAND_HALF_WIDTH * ISLAND_HALF_HEIGHT;
 
 // 4.2 — automatic shots keep at most this much sea: the centre steps toward
 // the island centroid in 16 world px steps, never pushing the subject's box
@@ -145,6 +141,7 @@ const ISLE_LANDMARK_PROPS = Object.freeze(DISTRICT_PROPS.filter((prop) => prop.l
 const LANDMARK_PLATE_HALF_WIDTH_PX = 80;
 const LANDMARK_EDGE_AIR_PX = 4;
 const LANDMARK_SEARCH_STEPS = 24;
+const LANDMARK_COARSE_STRIDE = 4; // 64 world px
 // A villager's body over its feet (the tallest stands 76 texels, plus its
 // contact shadow): a body the frame shows whole stays whole.
 const LANDMARK_BODY = Object.freeze({ side: 20, up: 76, down: 6 });
@@ -264,43 +261,23 @@ function ladderHasScaledTierOne(steps, tiers) {
     return Number.isFinite(tierOneZoom) && tierOneZoom > 1 + 1e-6;
 }
 
-function polygonArea(points) {
-    let twice = 0;
-    for (let index = 0; index < points.length; index++) {
-        const a = points[index];
-        const b = points[(index + 1) % points.length];
-        twice += a.x * b.y - b.x * a.y;
-    }
-    return Math.abs(twice) / 2;
-}
-
-// One Sutherland–Hodgman pass: keep the side of the axis line `value` where
-// `sign · (p[axis] − value) ≥ 0`.
-function clipPolygonToAxis(points, axis, value, sign) {
-    const other = axis === 'x' ? 'y' : 'x';
-    const out = [];
-    for (let index = 0; index < points.length; index++) {
-        const a = points[index];
-        const b = points[(index + 1) % points.length];
-        const aIn = sign * (a[axis] - value) >= 0;
-        const bIn = sign * (b[axis] - value) >= 0;
-        if (aIn) out.push(a);
-        if (aIn !== bIn) {
-            const t = (value - a[axis]) / (b[axis] - a[axis]);
-            out.push({ [axis]: value, [other]: a[other] + (b[other] - a[other]) * t });
-        }
-    }
-    return out;
+// Signed area from the diamond centre to a corner within its bounding box.
+// Each quadrant is a rectangle minus the triangle beyond the sloping shore.
+function islandCornerArea(x, y) {
+    const excess = Math.max(0, Math.abs(x) + Math.abs(y) * ISLAND_ASPECT - ISLAND_HALF_WIDTH);
+    return x * y - Math.sign(x * y) * excess * excess / (2 * ISLAND_ASPECT);
 }
 
 // World px² of the island diamond inside an axis-aligned world rect.
 export function islandAreaInWorldRect(minX, minY, maxX, maxY) {
-    let points = ISLAND_POLYGON;
-    for (const [axis, value, sign] of [['x', minX, 1], ['x', maxX, -1], ['y', minY, 1], ['y', maxY, -1]]) {
-        points = clipPolygonToAxis(points, axis, value, sign);
-        if (points.length < 3) return 0;
-    }
-    return polygonArea(points);
+    const left = Math.max(-ISLAND_HALF_WIDTH, minX - ISLAND_CENTROID.x);
+    const right = Math.min(ISLAND_HALF_WIDTH, maxX - ISLAND_CENTROID.x);
+    const top = Math.max(-ISLAND_HALF_HEIGHT, minY - ISLAND_CENTROID.y);
+    const bottom = Math.min(ISLAND_HALF_HEIGHT, maxY - ISLAND_CENTROID.y);
+    if (left >= right || top >= bottom) return 0;
+    const area = islandCornerArea(right, bottom) - islandCornerArea(left, bottom)
+        - islandCornerArea(right, top) + islandCornerArea(left, top);
+    return Math.max(0, Math.min(area, (right - left) * (bottom - top)));
 }
 
 // 4.1 — the resting zoom of each shot scale for a viewport (CSS px):
@@ -412,13 +389,20 @@ function islandCentred(left, top, viewW, viewH) {
 // margin (or, for an edge already in it, deeper toward the frame edge)?
 // Edges already outside the frame, as on a fixed-scale wide, never hold it.
 function pushesIntoMargin(box, viewW, viewH, left, top, nextLeft, nextTop) {
-    const margins = [viewW * LAND_WEIGHT_MARGIN, viewW * LAND_WEIGHT_MARGIN, viewH * LAND_WEIGHT_MARGIN, viewH * LAND_WEIGHT_MARGIN];
-    const gaps = (x, y) => [box.minX - x, x + viewW - box.maxX, box.minY - y, y + viewH - box.maxY];
-    const before = gaps(left, top);
-    const after = gaps(nextLeft, nextTop);
-    return before.some((gap, side) => (
-        gap >= margins[side] ? after[side] < margins[side] : gap >= 0 && after[side] < gap
-    ));
+    const horizontal = viewW * LAND_WEIGHT_MARGIN;
+    const vertical = viewH * LAND_WEIGHT_MARGIN;
+    return reducesGap(box.minX - left, box.minX - nextLeft, horizontal)
+        || reducesGap(left + viewW - box.maxX, nextLeft + viewW - box.maxX, horizontal)
+        || reducesGap(box.minY - top, box.minY - nextTop, vertical)
+        || reducesGap(top + viewH - box.maxY, nextTop + viewH - box.maxY, vertical);
+}
+
+function reducesGap(before, after, margin) {
+    return before >= 0 && after < Math.min(before, margin);
+}
+
+function compareLandmarkOffsets(a, b) {
+    return a.crown - b.crown || a.plate - b.plate || a.distance2 - b.distance2 || a.dx - b.dx || a.dy - b.dy;
 }
 
 // 4.5 — CSS px a whole sun or moon disc needs above the sea horizon.
@@ -943,8 +927,8 @@ export class Camera {
         // never at the expense of a whole body in `bodies` (feet points).
         keepLandmarks = false,
         bodies = null,
-    } = {}) {
-        const pose = this._poseForWorldBox(box, {
+    } = {}, solvedPose = null) {
+        const pose = solvedPose ?? this._poseForWorldBox(box, {
             paddingPx,
             maxZoom,
             minZoom,
@@ -1996,10 +1980,13 @@ export class Camera {
     }
 
     worldToScreen(worldX, worldY) {
-        return {
-            x: worldX * this.zoom + this.renderOffsetX,
-            y: worldY * this.zoom + this.renderOffsetY,
-        };
+        return this.worldToScreenInto(worldX, worldY, {});
+    }
+
+    worldToScreenInto(worldX, worldY, out) {
+        out.x = worldX * this.zoom + this.renderOffsetX;
+        out.y = worldY * this.zoom + this.renderOffsetY;
+        return out;
     }
 
     screenToWorld(screenX, screenY) {
@@ -2365,7 +2352,8 @@ export class Camera {
         // At street scale, frame the building the people stand beside.
         // Trying to save a sliver of a distant roof can otherwise shove the
         // entire group to one edge, or pan until that roof disappears.
-        const local = district && landWeightSeaCap(viewW, viewH) === LAND_WEIGHT_MAX_SEA;
+        const cap = landWeightSeaCap(viewW, viewH);
+        const local = district && cap === LAND_WEIGHT_MAX_SEA;
         if (local) {
             const x = (box.minX + box.maxX) / 2;
             const y = box.maxY;
@@ -2373,8 +2361,8 @@ export class Camera {
             marks = marks.filter(mark => !mark.noPlate).sort((a, b) => distance(a) - distance(b)).slice(0, 1);
         }
         const reserved = getReservedRects().filter(rect => rect.bottom <= h / 2);
-        // [crown overshoot, plate overshoot] in screen px, summed over marks.
-        const overshoot = (left, top) => {
+        // Crown and plate overshoot in screen px, summed over marks.
+        const overshoot = (left, top, out) => {
             let crown = 0;
             let plate = 0;
             for (const mark of marks) {
@@ -2399,39 +2387,92 @@ export class Camera {
                 crown += Math.max(0, limit - crownY);
                 plate += Math.max(0, limit - (mark.noPlate ? crownY : crownY - LANDMARK_PLATE_CLEARANCE_PX));
             }
-            return [crown, plate];
+            out.crown = crown;
+            out.plate = plate;
         };
         const left = -pose.x;
         const top = -pose.y;
-        let best = { dx: 0, dy: 0, cost: overshoot(left, top), distance: 0 };
-        if (best.cost[1] <= 0) return pose;
-        const bodyWhole = (body, l, t) => body.x - LANDMARK_BODY.side >= l && body.x + LANDMARK_BODY.side <= l + viewW
-            && body.y - LANDMARK_BODY.up >= t && body.y + LANDMARK_BODY.down <= t + viewH;
-        const shown = (Array.isArray(bodies) ? bodies : [])
-            .filter(body => Number.isFinite(body?.x) && Number.isFinite(body?.y) && bodyWhole(body, left, top));
-        const sea = (l, t) => 1 - islandAreaInWorldRect(l, t, l + viewW, t + viewH) / area;
-        const seaCap = Math.max(landWeightSeaCap(viewW, viewH), sea(left, top));
-        // W5.1 — a roomy view that starts centred stays centred.
-        const holdCentre = landWeightSeaCap(viewW, viewH) > LAND_WEIGHT_MAX_SEA && islandCentred(left, top, viewW, viewH);
-        for (let i = -LANDMARK_SEARCH_STEPS; i <= LANDMARK_SEARCH_STEPS; i++) {
-            for (let j = -LANDMARK_SEARCH_STEPS; j <= LANDMARK_SEARCH_STEPS; j++) {
-                const dx = i * LAND_WEIGHT_STEP_PX;
-                const dy = j * LAND_WEIGHT_STEP_PX;
-                if (local && (Math.abs(dx) > viewW * LAND_WEIGHT_MARGIN || Math.abs(dy) > viewH * LAND_WEIGHT_MARGIN)) continue;
-                const distance = Math.hypot(dx, dy);
-                const cost = overshoot(left + dx, top + dy);
-                const better = cost[0] < best.cost[0]
-                    || (cost[0] === best.cost[0] && (cost[1] < best.cost[1]
-                        || (cost[1] === best.cost[1] && distance < best.distance)));
-                if (!better) continue;
-                if (shown.some(body => !bodyWhole(body, left + dx, top + dy))) continue;
-                if (pushesIntoMargin(box, viewW, viewH, left, top, left + dx, top + dy)) continue;
-                if (sea(left + dx, top + dy) > seaCap) continue;
-                if (holdCentre && !islandCentred(left + dx, top + dy, viewW, viewH)) continue;
-                best = { dx, dy, cost, distance };
+        let best = { dx: 0, dy: 0, distance2: 0, crown: 0, plate: 0 };
+        overshoot(left, top, best);
+        if (best.plate <= 0) return pose;
+
+        // Containing the union's bounds keeps every initially whole body whole.
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        if (Array.isArray(bodies)) {
+            for (const body of bodies) {
+                if (!Number.isFinite(body?.x) || !Number.isFinite(body?.y)) continue;
+                const x0 = body.x - LANDMARK_BODY.side;
+                const x1 = body.x + LANDMARK_BODY.side;
+                const y0 = body.y - LANDMARK_BODY.up;
+                const y1 = body.y + LANDMARK_BODY.down;
+                if (x0 < left || x1 > left + viewW || y0 < top || y1 > top + viewH) continue;
+                minX = Math.min(minX, x0);
+                maxX = Math.max(maxX, x1);
+                minY = Math.min(minY, y0);
+                maxY = Math.max(maxY, y1);
             }
         }
-        return best.distance ? { ...pose, x: -(left + best.dx), y: -(top + best.dy) } : pose;
+        const sea = (l, t) => 1 - islandAreaInWorldRect(l, t, l + viewW, t + viewH) / area;
+        const seaCap = Math.max(cap, sea(left, top));
+        // W5.1 — a roomy view that starts centred stays centred.
+        const holdCentre = cap > LAND_WEIGHT_MAX_SEA && islandCentred(left, top, viewW, viewH);
+        const range = LANDMARK_SEARCH_STEPS * LAND_WEIGHT_STEP_PX;
+        const limitX = local ? Math.min(range, viewW * LAND_WEIGHT_MARGIN) : range;
+        const limitY = local ? Math.min(range, viewH * LAND_WEIGHT_MARGIN) : range;
+
+        // Reuse three records throughout the search. Break exact ties in the
+        // same left-to-right, top-to-bottom order as a full 16 px scan.
+        let second = { ...best, crown: Infinity };
+        let trial = { ...best };
+        const consider = (dx, dy) => {
+            if (Math.abs(dx) > limitX || Math.abs(dy) > limitY) return;
+            const l = left + dx;
+            const t = top + dy;
+            if (l > minX || l + viewW < maxX || t > minY || t + viewH < maxY) return;
+            if (pushesIntoMargin(box, viewW, viewH, left, top, l, t)) return;
+            if (holdCentre && !islandCentred(l, t, viewW, viewH)) return;
+            if (sea(l, t) > seaCap) return;
+            trial.dx = dx;
+            trial.dy = dy;
+            trial.distance2 = dx * dx + dy * dy;
+            overshoot(l, t, trial);
+            if (compareLandmarkOffsets(trial, second) >= 0) return;
+            const spare = second;
+            if (compareLandmarkOffsets(trial, best) < 0) {
+                second = best;
+                best = trial;
+            } else {
+                second = trial;
+            }
+            trial = spare;
+        };
+
+        // Probe every 64 px, then the intervening 16 px steps around the
+        // two best feasible samples. The starting pose is always a candidate.
+        const stride = LANDMARK_COARSE_STRIDE * LAND_WEIGHT_STEP_PX;
+        for (let dx = -range; dx <= range; dx += stride) {
+            for (let dy = -range; dy <= range; dy += stride) {
+                if (dx || dy) consider(dx, dy);
+            }
+        }
+        const radius = stride - LAND_WEIGHT_STEP_PX;
+        const { dx: firstX, dy: firstY } = best;
+        const { dx: secondX, dy: secondY, crown } = second;
+        const refine = (cx, cy, skipOverlap) => {
+            for (let dx = cx - radius; dx <= cx + radius; dx += LAND_WEIGHT_STEP_PX) {
+                for (let dy = cy - radius; dy <= cy + radius; dy += LAND_WEIGHT_STEP_PX) {
+                    if (dx === cx && dy === cy) continue;
+                    if (skipOverlap && Math.abs(dx - firstX) <= radius && Math.abs(dy - firstY) <= radius) continue;
+                    consider(dx, dy);
+                }
+            }
+        };
+        refine(firstX, firstY, false);
+        if (Number.isFinite(crown)) refine(secondX, secondY, true);
+        return best.distance2 ? { ...pose, x: -(left + best.dx), y: -(top + best.dy) } : pose;
     }
 
     _compositionAnchor(composition = null) {

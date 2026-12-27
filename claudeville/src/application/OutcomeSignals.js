@@ -53,7 +53,12 @@ const TURN_END_STATUSES = new Set([
 // the Town band as the commit's bar reached by one resolving step, and is a
 // caption in Signals.
 const VERIFIED_KINDS = new Set(['commit', 'push', 'release', 'mended']);
-const MEMORY_LIMIT = 256;
+// Per-agent memory follows the roster: `removed` drops a departed agent. The
+// ceiling only bounds what no departure clears (dispatch and return history,
+// repos, a missed removal). It must stay well above any live roster: an LRU
+// smaller than the roster evicts every agent just before its next update, so
+// no transition is seen at all.
+const MEMORY_LIMIT = 2_048;
 
 function finite(value) {
     const number = Number(value);

@@ -108,6 +108,41 @@ const WALK_PIXELS_PER_FRAME = 4.5;
 export const RUN_STRIP_GROUP = TravelGait.RUN;
 const RUN_PIXELS_PER_FRAME = 9;
 
+// A strip the asset budget refuses (or is still decoding) is demanded again
+// only after this long per model: every demand re-ranks the profile pins, and
+// a crowd of one model asked on every frame. A resident strip is found by a
+// demand-free peek, so one that lands mid-cooldown shows on the next frame.
+const STRIP_REFUSAL_COOLDOWN_MS = 1500;
+const STRIP_PEEK = Object.freeze({ request: false, companions: false });
+const STRIP_DEMAND = Object.freeze({ companions: false });
+const stripRefusals = new WeakMap(); // assets -> Map(sprite id -> { until, generation })
+
+export function demandActionStrip(assets, spriteId, options = STRIP_DEMAND) {
+    if (!spriteId || !assets?.getActionStrip) return null;
+    let refusals = stripRefusals.get(assets);
+    const refused = refusals?.get(spriteId);
+    // A suspension moves the load generation: the resumed World asks at once.
+    if (refused && refused.generation === assets._loadGeneration && performance.now() < refused.until
+        && !assets.getActionStrip(spriteId, STRIP_PEEK)) return null;
+    const strip = assets.getActionStrip(spriteId, options) || null;
+    if (strip) {
+        if (refused) refusals.delete(spriteId);
+        return strip;
+    }
+    if (!refusals) stripRefusals.set(assets, refusals = new Map());
+    const until = performance.now() + STRIP_REFUSAL_COOLDOWN_MS;
+    if (refused) {
+        refused.until = until;
+        refused.generation = assets._loadGeneration;
+    } else refusals.set(spriteId, { until, generation: assets._loadGeneration });
+    return null;
+}
+
+// A selected or action-needed body outranks the strips that refused it.
+export function clearActionStripRefusal(assets, spriteId) {
+    stripRefusals.get(assets)?.delete(spriteId);
+}
+
 // W8.7 — a run starts only after this much unbroken travel on a due run (two
 // walk cycles, 0.6 s at the top rung): the body sets off on walk frames, and
 // a trailing walker in a file (a hold or a rung drop every few hundred ms)
@@ -3189,7 +3224,7 @@ export const AgentMotionController = {
         }
         if (!group) return null;
         const spriteId = this._spriteIdentity?.spriteId;
-        const strip = spriteId ? this.assets?.getActionStrip?.(spriteId, { companions: false }) : null;
+        const strip = demandActionStrip(this.assets, spriteId);
         const groupMeta = strip?.meta?.groups?.[group];
         if (groupMeta) {
             if (!Array.isArray(groupMeta.directions) || groupMeta.directions.length === 0) return null;
@@ -3477,30 +3512,26 @@ export const AgentMotionController = {
     // The loaded strip when this profile ships a `run` group, else null: a
     // profile without one walks byte-identically at every rung.
     _runStrip(spriteId = this._spriteIdentity?.spriteId) {
-        const strip = spriteId ? this.assets?.getActionStrip?.(spriteId, { companions: false }) : null;
+        const strip = demandActionStrip(this.assets, spriteId);
         return strip?.image && strip.meta?.groups?.[RUN_STRIP_GROUP] ? strip : null;
     },
 
     // W8.7 — the gait for this stride (`resolveTravelGait`): a run needs the
-    // top rung, an urgent trip and this profile's `run` strip.
+    // top rung, an urgent trip and this profile's `run` strip. The strip is
+    // asked for last, so a body that would walk anyway never demands one.
     _runGaitDue() {
-        const topRung = this._gaitSpeed === SPEED_RUNGS[SPEED_RUNGS.length - 1];
-        const departed = departedTableau(this);
-        const hasRunStrip = Boolean(this._runStrip());
+        if (this._gaitSpeed !== SPEED_RUNGS[SPEED_RUNGS.length - 1] || departedTableau(this)) return false;
         // W3-D — an urgent routine leg (a squall shelter run, a think's
         // one-beat return to a real tool) runs as an urgent trip does: on the
         // top rung, with this profile's run strip.
-        const gait = this._urgentRunDue() && topRung && !departed && hasRunStrip
-            ? TravelGait.RUN
-            : resolveTravelGait({
-                status: this.agent?.status,
-                chatApproach: Boolean(this.chatPartner),
-                errand: Boolean(this._crowd?.place),
-                topRung,
-                departed,
-                hasRunStrip,
-            });
-        return gait === TravelGait.RUN;
+        const eligible = this._urgentRunDue() || resolveTravelGait({
+            status: this.agent?.status,
+            chatApproach: Boolean(this.chatPartner),
+            errand: Boolean(this._crowd?.place),
+            topRung: true,
+            hasRunStrip: true,
+        }) === TravelGait.RUN;
+        return eligible && Boolean(this._runStrip());
     },
 
     // Current action vocabulary including any mid-walk verified win latched

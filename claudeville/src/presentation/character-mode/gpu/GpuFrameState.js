@@ -12,6 +12,7 @@ import {
     buildCloudShadowTile,
     cumulusCount,
     clampGpuLights,
+    getAttentionLightFocus,
     clearDayHazeWeight,
     clearNightHazeWeight,
     CLOUD_FIELD_PERIOD,
@@ -891,9 +892,11 @@ function reuseLightBins(state, ranked, view, width, height, cap, wet) {
     const inputs = state.binInputs;
     const { lights } = inputs;
     const { admitted } = state.bins;
+    const focus = getAttentionLightFocus();
     let same = inputs.count === ranked.length && inputs.cap === cap && inputs.wet === wet
         && inputs.width === width && inputs.height === height && inputs.scale === view.scale
-        && inputs.cameraX === view.xy[0] && inputs.cameraY === view.xy[1];
+        && inputs.cameraX === view.xy[0] && inputs.cameraY === view.xy[1]
+        && inputs.focus === focus;
     for (let i = 0; i < ranked.length; i++) {
         const light = ranked[i];
         const prev = lights[i] ||= {};
@@ -924,6 +927,7 @@ function reuseLightBins(state, ranked, view, width, height, cap, wet) {
     inputs.scale = view.scale;
     inputs.cameraX = view.xy[0];
     inputs.cameraY = view.xy[1];
+    inputs.focus = focus;
     binGpuLights(ranked, inputs, state.bins);
     // Admission is an ordered subsequence of ranked.
     for (let i = 0, slot = 0; i < ranked.length && slot < admitted.length; i++) {
@@ -1000,9 +1004,10 @@ export function resolveLights(feed, camera, level, {
     const lightLimit = daylightSuppressesLights
         ? 0
         : Math.min(MAX_LIGHT_RECORDS, effectBudgetMode('light-admission', level));
+    const candidateCap = Math.max(MAX_LIGHT_RECORDS, Array.isArray(feed.lights) ? feed.lights.length : 0);
     const ranked = daylightSuppressesLights
         ? NO_LIGHTS
-        : clampGpuLights(feed.lights, MAX_LIGHT_RECORDS, MAX_LIGHT_RECORDS, state.admissionCache);
+        : clampGpuLights(feed.lights, candidateCap, candidateCap, state.admissionCache);
     // The scene pass's own camera (backing px = (world + xy) x scale), so a
     // tile holds exactly the lights that can reach its fragments.
     const frameView = view || resolveCamera(camera);

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile, execFileSync } = require('child_process');
+const { isDeepStrictEqual } = require('util');
 const { GIT_LANDED_SHAS_MAX, MAX_UNPUSHED_COMMITS_PER_BRANCH } = require('./gitWireCodec');
 const { createGitWorkerState, GIT_TRACKING_MAX_PROJECTS } = require('./gitWorkerState');
 
@@ -40,6 +41,7 @@ function createGitWorker(repo, parser, wire) {
   const MAX_SQUASH_CHECK_PATHS = 1000;
   const MAX_UNPUSHED_COMMITS_PER_SCAN = 600;
   const GIT_TRACKING_TTL_MS = 6 * 60 * 60 * 1000;
+  const NO_EVENTS = Object.freeze([]);
   const GIT_REMOTE_REF_SCAN_MAX_ENTRIES = 800;
   const GIT_REMOTE_REF_SCAN_MAX_DEPTH = 8;
   const GIT_WORKER_MAX_CONCURRENCY = boundedIntegerEnv(
@@ -71,6 +73,15 @@ function createGitWorker(repo, parser, wire) {
     30_000,
     GIT_WORKER_RETRY_BASE_MS,
     5 * 60_000,
+  );
+  // Least time between two rescans of one repository. The initial scan and the
+  // rescan after it start at once; a burst of ref changes then costs one
+  // trailing rescan per interval.
+  const GIT_WORKER_MIN_RESCAN_MS = boundedIntegerEnv(
+    'CLAUDEVILLE_GIT_WORKER_MIN_RESCAN_MS',
+    2_000,
+    0,
+    60_000,
   );
   const _repoScans = new Map();
   const _gitTrackingLastSeen = new Map();
@@ -124,10 +135,12 @@ function createGitWorker(repo, parser, wire) {
     for (const [repoRoot, seenAt] of _gitTrackingLastSeen) {
       if ((now - seenAt) > GIT_TRACKING_TTL_MS) expired.add(repoRoot);
     }
-    while ((_gitTrackingLastSeen.size - expired.size) > GIT_TRACKING_MAX_PROJECTS) {
-      const repoRoot = [..._gitTrackingLastSeen.keys()].find((candidate) => !expired.has(candidate));
-      if (!repoRoot) break;
-      expired.add(repoRoot);
+    // Repositories in use this poll are never dropped: rebuilding their scan
+    // on every poll would cost far more than tracking them.
+    const active = new Set(activeRepoRoots);
+    for (const repoRoot of _gitTrackingLastSeen.keys()) {
+      if ((_gitTrackingLastSeen.size - expired.size) <= GIT_TRACKING_MAX_PROJECTS) break;
+      if (!active.has(repoRoot)) expired.add(repoRoot);
     }
 
     for (const repoRoot of expired) {
@@ -185,6 +198,15 @@ function createGitWorker(repo, parser, wire) {
       requestGitWorkerRefresh(project, { reason: 'retry' });
     }, delay);
     state.retryTimer.unref?.();
+  }
+
+  function scheduleTrailingRescan(project, state, delay) {
+    if (state.rescanTimer) return;
+    state.rescanTimer = setTimeout(() => {
+      state.rescanTimer = null;
+      requestGitWorkerRefresh(project, { reason: 'trailing-rescan' });
+    }, delay);
+    state.rescanTimer.unref?.();
   }
 
   function addObservedGitBranches(state, events = []) {
@@ -257,11 +279,97 @@ function createGitWorker(repo, parser, wire) {
     });
   }
 
-  function scanSnapshotFingerprint(state) {
-    return JSON.stringify([
-      state.snapshot?.unpushed || [],
-      [...state.recent.keys()].sort(),
-    ]);
+  // Everything `repositoryContribution` derives events from. It says what a
+  // scan found, not when: `scanSeq` and `scannedAt` move on every scan, so
+  // including them would make each no-op rescan look like a change.
+  function scanSnapshotFingerprint(state, unpushed) {
+    return stableHash(JSON.stringify([
+      unpushed.map(({ scanSeq, scannedAt, ...content }) => content),
+      [...state.recent.values()].map((event) => [event.id, event.landedShas]).sort(([left], [right]) => (left < right ? -1 : 1)),
+      Boolean(state.lastScanFailed),
+      Boolean(state.scanSaturated),
+      [...(state.equivalentShas || [])].sort(),
+      [...(state.scannedBranches || [])].sort(),
+      [...(state.headNames || [])].sort(),
+    ]));
+  }
+
+  // Observed commits and pushes the published scan does not cover yet. If a
+  // later unchanged scan already confirmed the snapshot at a newer `scannedAt`,
+  // promote that confirmed evidence so late-arriving pushes dated before the
+  // confirmation cannot sail commits confirmed unpushed after them.
+  function noteObservationTimes(state, info) {
+    let publishedAt = state.snapshot?.scannedAt || 0;
+    const confirmed = state.confirmedScan;
+    if (state.snapshot && confirmed && confirmed.scannedAt > publishedAt) {
+      let needsPromotion = false;
+      for (const events of [info.observedCommits, info.observedPushes]) {
+        for (const event of events) {
+          const at = eventTime(event);
+          if (at <= confirmed.scannedAt && at + SHA_LESS_SCAN_GRACE_MS > publishedAt) {
+            needsPromotion = true;
+            break;
+          }
+        }
+        if (needsPromotion) break;
+      }
+      if (needsPromotion) {
+        state.snapshot = {
+          ...state.snapshot,
+          unpushed: confirmed.unpushed,
+          scanSeq: confirmed.scanSeq,
+          scannedAt: confirmed.scannedAt,
+        };
+        publishedAt = confirmed.scannedAt;
+      }
+    }
+    state.observedTimes = [];
+    for (const events of [info.observedCommits, info.observedPushes]) {
+      for (const event of events) {
+        const at = eventTime(event);
+        if (at + SHA_LESS_SCAN_GRACE_MS > publishedAt) state.observedTimes.push(at);
+      }
+    }
+  }
+
+  // The harbor orders scan evidence against observed commits and pushes by
+  // `scannedAt`: a scan that finds nothing new still settles an observation
+  // made since the published one (`SHA_LESS_SCAN_GRACE_MS` included). An
+  // observation dated after this scan waits for the next.
+  function settlesObservation(state) {
+    const publishedAt = state.snapshot?.scannedAt || 0;
+    return state.observedTimes.some((at) => at <= state.scannedAt && at + SHA_LESS_SCAN_GRACE_MS > publishedAt);
+  }
+
+  // Publish a successful scan, or keep the published events (same objects,
+  // same stamp) when it only confirms them. Returns whether it published.
+  function adoptScan(state, unpushed, { at, generation, force = false }) {
+    // Compared with the last publication rather than the start of this scan: a
+    // scan that timed out halfway may already have moved part of the state.
+    const fingerprint = scanSnapshotFingerprint(state, unpushed);
+    const changed = !state.snapshot || force
+      || fingerprint !== state.publishedFingerprint
+      || settlesObservation(state);
+    const frozenUnpushed = Object.freeze(unpushed);
+    state.confirmedScan = {
+      unpushed: frozenUnpushed,
+      scanSeq: state.scanSeq,
+      scannedAt: state.scannedAt,
+    };
+    if (changed) {
+      state.publishedFingerprint = fingerprint;
+      state.snapshot = {
+        at,
+        generation,
+        unpushed: frozenUnpushed,
+        scanSeq: state.scanSeq,
+        scannedAt: state.scannedAt,
+      };
+    } else {
+      state.snapshot.at = at;
+      state.snapshot.generation = generation;
+    }
+    return changed;
   }
 
   async function refreshGitWorkerProject(job, workerState) {
@@ -277,7 +385,6 @@ function createGitWorker(repo, parser, wire) {
     const pendingShas = [...state.pendingShas];
     state.pendingShas.clear();
     const previous = state.snapshot;
-    const fingerprintBefore = scanSnapshotFingerprint(state);
 
     try {
       if (state.signature !== undefined && startSignature !== state.signature) {
@@ -293,16 +400,29 @@ function createGitWorker(repo, parser, wire) {
       }
       const completedAt = Date.now();
       state.lastScanFailed = !result?.ok;
+      let changed;
       if (result?.ok) {
-        state.snapshot = { at: completedAt, generation, unpushed: result.unpushed };
+        changed = adoptScan(state, result.unpushed, {
+          at: completedAt,
+          generation,
+          force: pendingShas.length > 0,
+        });
         state.signature = startSignature;
       } else if (!previous) {
         // Not a repository (or git refused): an empty, authoritative answer.
-        state.snapshot = { at: completedAt, generation, unpushed: [] };
+        state.snapshot = { at: completedAt, generation, unpushed: NO_EVENTS };
+        state.publishedFingerprint = scanSnapshotFingerprint(state, NO_EVENTS);
+        changed = true;
       } else {
         previous.at = completedAt;
         previous.generation = generation;
+        const fingerprint = scanSnapshotFingerprint(state, previous.unpushed);
+        changed = pendingShas.length > 0 || fingerprint !== state.publishedFingerprint;
+        state.publishedFingerprint = fingerprint;
       }
+      // A poll during this refresh kept retired cargo in view; let the next
+      // one apply the evidence this scan confirmed.
+      changed ||= state.evidenceWithheld;
 
       const endSignature = repoStateSignature(identity);
       if (workerState.generation !== generation || startSignature !== endSignature) {
@@ -322,7 +442,6 @@ function createGitWorker(repo, parser, wire) {
       _gitWorker.lastRefreshProject = repoRoot;
       _gitWorker.lastRefreshReason = reason;
 
-      const changed = !previous || fingerprintBefore !== scanSnapshotFingerprint(state) || pendingShas.length > 0;
       if (changed) {
         const rerunBeforePublish = workerState.rerunRequested;
         const generationBeforePublish = workerState.generation;
@@ -365,6 +484,7 @@ function createGitWorker(repo, parser, wire) {
       if (!state || !state.queued) continue;
       state.queued = false;
       state.running = true;
+      if (_repoScans.get(job.project)?.snapshot) state.lastRescanAt = Date.now();
       state.lastRequestedAt = job.requestedAt;
       state.lastReason = job.reason;
       _gitWorker.activeJobs++;
@@ -408,6 +528,14 @@ function createGitWorker(repo, parser, wire) {
       _gitWorker.coalesced++;
       return true;
     }
+    // Clamped so a clock moved backwards never parks a repository.
+    const rescanDelay = Math.min(GIT_WORKER_MIN_RESCAN_MS, state.lastRescanAt + GIT_WORKER_MIN_RESCAN_MS - Date.now());
+    if (state.lastRescanAt && rescanDelay > 0) {
+      _gitWorker.coalesced++;
+      if (!state.rescanTimer) _gitWorker.deferredRescans++;
+      scheduleTrailingRescan(normalizedProject, state, rescanDelay);
+      return true;
+    }
     if (_gitWorker.queue.length >= GIT_WORKER_MAX_QUEUE_DEPTH) {
       _gitWorker.sheds++;
       state.observedBranches.clear();
@@ -446,6 +574,8 @@ function createGitWorker(repo, parser, wire) {
       if (state.retryTimer) clearTimeout(state.retryTimer);
       state.retryTimer = null;
       state.nextRetryAt = 0;
+      if (state.rescanTimer) clearTimeout(state.rescanTimer);
+      state.rescanTimer = null;
       state.queued = false;
       state.rerunRequested = false;
     }
@@ -472,6 +602,7 @@ function createGitWorker(repo, parser, wire) {
       timeoutMs: GIT_WORKER_TIMEOUT_MS,
       retryBaseMs: GIT_WORKER_RETRY_BASE_MS,
       retryMaxMs: GIT_WORKER_RETRY_MAX_MS,
+      minRescanMs: GIT_WORKER_MIN_RESCAN_MS,
       activeJobs: _gitWorker.activeJobs,
       activeSubprocesses: _gitWorker.activeChildren.size,
       queueDepth: _gitWorker.queue.length,
@@ -483,6 +614,7 @@ function createGitWorker(repo, parser, wire) {
       retries: _gitWorker.retries,
       shedCount: _gitWorker.sheds,
       coalescedRequests: _gitWorker.coalesced,
+      deferredRescans: _gitWorker.deferredRescans,
       staleCompletions: _gitWorker.staleCompletions,
       droppedOnShutdown: _gitWorker.droppedOnShutdown,
       callbackErrors: _gitWorker.callbackErrors,
@@ -667,8 +799,8 @@ function createGitWorker(repo, parser, wire) {
 
   // Index only the SHA lengths present in this merge. Full hashes can share
   // their first seven characters and must still have distinct lookup keys.
-  function commitIndex(events, observed) {
-    const repos = new Map();
+  // `shared` keeps the indexes of one event list for its other sessions.
+  function commitIndex(events, observed, shared = new Map()) {
     const lengths = new Set();
     let needText = false;
     for (const event of observed) {
@@ -677,6 +809,19 @@ function createGitWorker(repo, parser, wire) {
       if (!sha) needText = true;
       else if (sha.length >= 7) lengths.add(sha.length);
     }
+    const shape = `${needText}:${[...lengths].sort((left, right) => left - right).join(',')}`;
+    let lookup = shared.get(shape);
+    if (!lookup) shared.set(shape, lookup = buildCommitIndex(events, lengths, needText));
+    const used = new Set();
+    return (event, consume = false) => {
+      const index = lookup(event, used);
+      if (consume && index !== -1) used.add(index);
+      return index;
+    };
+  }
+
+  function buildCommitIndex(events, lengths, needText) {
+    const repos = new Map();
     const inferredLengths = new Set();
     const keys = (event, lookup) => {
       const result = [];
@@ -712,7 +857,7 @@ function createGitWorker(repo, parser, wire) {
       }
     });
 
-    return (event, consume = false) => {
+    return (event, used) => {
       const buckets = repos.get(eventRepoKey(event));
       if (!buckets) return -1;
       const lookup = keys(event, true);
@@ -722,41 +867,38 @@ function createGitWorker(repo, parser, wire) {
       for (const key of lookup) {
         for (const index of buckets.get(key) || []) {
           if (index >= best) break;
+          if (used.has(index)) continue;
           if (!sameCommitEvent(event, events[index])) continue;
           best = index;
           break;
         }
       }
-      if (best === events.length) return -1;
-      if (consume) {
-        const match = events[best];
-        for (const key of keys(match, false)) buckets.get(key).delete(best);
-      }
-      return best;
+      return best === events.length ? -1 : best;
     };
+  }
+
+  // Fold each inferred commit into the observed one it matches. `used` holds
+  // the inferred events that are now part of an observed one.
+  function mergeObservedCommits(observed, inferred, sharedIndexes) {
+    const used = new Set();
+    let findCommit;
+    const events = observed.map((event) => {
+      if (event?.type !== 'commit') return event;
+      findCommit ??= commitIndex(inferred, observed, sharedIndexes);
+      const index = findCommit(event, true);
+      if (index === -1) return event;
+      used.add(inferred[index]);
+      return mergeCommitEvents(event, inferred[index]);
+    });
+    return { events, used };
   }
 
   function mergeUnpushedGitEvents(observedEvents, inferredEvents) {
     const observed = Array.isArray(observedEvents) ? observedEvents : [];
     const inferred = Array.isArray(inferredEvents) ? inferredEvents : [];
     if (!inferred.length) return dedupeGitEvents(observed);
-
-    let findCommit;
-    const usedInferred = new Set();
-    const merged = observed.map((event) => {
-      if (event?.type !== 'commit') return event;
-      findCommit ??= commitIndex(inferred, observed);
-      const index = findCommit(event, true);
-      if (index === -1) return event;
-      usedInferred.add(index);
-      return mergeCommitEvents(event, inferred[index]);
-    });
-
-    inferred.forEach((event, index) => {
-      if (!usedInferred.has(index)) merged.push(event);
-    });
-
-    return dedupeGitEvents(merged);
+    const { events, used } = mergeObservedCommits(observed, inferred);
+    return dedupeGitEvents([...events, ...inferred.filter((event) => !used.has(event))]);
   }
 
   function runGit(project, args) {
@@ -802,6 +944,15 @@ function createGitWorker(repo, parser, wire) {
   const MAX_CONTAINMENT_SHAS_PER_CHECK = 100;
   const MAX_CONTAINMENT_ENTRIES = 4000;
 
+  // Repository events are shared by reference between every session of the
+  // repository and across polls, so nothing downstream may edit them.
+  function deepFreeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+    return value;
+  }
+
   function repoScanState(identity) {
     let state = _repoScans.get(identity.repoRoot);
     if (!state) {
@@ -815,6 +966,7 @@ function createGitWorker(repo, parser, wire) {
         commits: null,
         logKey: null,
         scannedAt: 0,
+        confirmedScan: null,
         hasRemotes: false,
         recent: new Map(),
         reflogSeen: new Set(),
@@ -822,6 +974,11 @@ function createGitWorker(repo, parser, wire) {
         pendingShas: new Set(),
         observedBranches: new Set(),
         seenBranches: new Set(),
+        observedTimes: [],
+        publishedFingerprint: null,
+        evidenceWithheld: false,
+        group: null,
+        inferredEvents: new Map(),
       };
       _repoScans.set(identity.repoRoot, state);
     }
@@ -983,9 +1140,9 @@ function createGitWorker(repo, parser, wire) {
       event.checkout = worktree.path;
       event.worktree = { name: path.basename(worktree.path), path: worktree.path, isMain: worktree.path === repoRoot };
     }
-    if (commit.author) event.author = commit.author;
+    if (commit.author) event.author = { ...commit.author };
     if (commit.coAuthors.length) event.coAuthors = commit.coAuthors;
-    return scrubEventStrings(event);
+    return deepFreeze(scrubEventStrings(event));
   }
 
   function transitionPushEvent(state, { branch, targetRef, shas, tip, ts }) {
@@ -1021,7 +1178,7 @@ function createGitWorker(repo, parser, wire) {
     };
   }
 
-  function rewrittenEvent(state, branch, previousList, appeared, now, stamp = { scanSeq: state.scanSeq, scannedAt: state.scannedAt }) {
+  function rewrittenEvent(state, branch, previousList, appeared, now, stamp) {
     const repoRoot = state.repoRoot;
     const oldShas = previousList.map((previous) => previous.sha);
     const used = new Set();
@@ -1201,7 +1358,6 @@ function createGitWorker(repo, parser, wire) {
       hasRemotes ? [...remotes.entries()].sort() : [defaultLocal, heads.get(defaultLocal)?.tip],
     ]));
     let commits = state.commits;
-    let landingComplete = true;
     const maxCount = Math.min(MAX_UNPUSHED_COMMITS_PER_SCAN, MAX_UNPUSHED_COMMITS_PER_BRANCH * (candidates.length + detachedTips.length));
     if (logKey !== state.logKey || !commits) {
       if (!candidates.length && !detachedTips.length) {
@@ -1220,13 +1376,22 @@ function createGitWorker(repo, parser, wire) {
         if (output === null) return { ok: false };
         commits = parseUnpushedLog(output);
       }
+      // The listing is kept as soon as it is read: a later step that times out
+      // repeats only itself on the next scan, never the log.
       state.scanSaturated = maxCount > 0 && commits.length >= maxCount;
+      state.commits = commits;
+      state.logKey = logKey;
+      state.landingKey = null;
+      state.membershipKey = null;
+    }
+    if (state.landingKey !== logKey) {
       // Work can land on the default branch under other shas, so the branch's
       // own shas never reach a remote: a squash merge lands the whole branch,
       // a rebase merge or a cherry-pick the commits whose patch it carries.
       // Settled once per (branch tip, default tip).
-      state.equivalentShas = new Set();
-      state.squashedBranches = new Set();
+      const equivalentShas = new Set();
+      const squashedBranches = new Set();
+      let landingComplete = true;
       const defaultTip = defaultRemote ? remotes.get(defaultRemote) : null;
       const equivalence = new Map();
       if (defaultTip) {
@@ -1239,11 +1404,18 @@ function createGitWorker(repo, parser, wire) {
             continue;
           }
           equivalence.set(key, entry);
-          if (entry.squashed) state.squashedBranches.add(name);
-          for (const sha of entry.shas) state.equivalentShas.add(sha);
+          if (entry.squashed) squashedBranches.add(name);
+          for (const sha of entry.shas) equivalentShas.add(sha);
         }
       }
+      state.equivalentShas = equivalentShas;
+      state.squashedBranches = squashedBranches;
       state.equivalence = equivalence;
+      // A failed optional probe leaves the listing usable, but is retried on
+      // the next scan even when no refs have moved.
+      state.landingKey = landingComplete ? logKey : null;
+    }
+    if (state.membershipKey !== logKey) {
       // A saturated listing may omit a connecting parent, so the parent walk
       // can miss membership: each branch's own unpushed list settles it. Only
       // when the log is re-read, and at most one call per scanned branch.
@@ -1282,6 +1454,7 @@ function createGitWorker(repo, parser, wire) {
           if (!state.membershipOverrides.has(commit.sha)) state.membershipIncomplete.add(commit.sha);
         }
       }
+      state.membershipKey = logKey;
     }
     assignBranchMembership(commits, candidates.map((name) => [name, heads.get(name).tip]), state.branchSets);
     for (const commit of commits) {
@@ -1354,12 +1527,12 @@ function createGitWorker(repo, parser, wire) {
             tip: tip.sha,
             ts: moved && moved.ts <= now ? moved.ts : now,
           });
-          state.recent.set(event.id, event);
+          state.recent.set(event.id, deepFreeze(event));
           for (const previous of landed) landedNow.add(previous.sha);
         }
         if (rewritten.length) {
           const event = rewrittenEvent(state, branch, rewritten, appeared.filter((candidate) => candidate.branch === branch), now, scanStamp);
-          state.recent.set(event.id, event);
+          state.recent.set(event.id, deepFreeze(event));
         }
       }
     }
@@ -1390,7 +1563,7 @@ function createGitWorker(repo, parser, wire) {
           const localBranch = [...heads.entries()].find(([, head]) => head.upstream === remoteRef)?.[0]
             || remoteRef.replace(/^[^/]+\//, '');
           const event = transitionPushEvent(state, { branch: localBranch, targetRef: remoteRef, shas, tip: entry.next, ts: entry.ts });
-          state.recent.set(event.id, event);
+          state.recent.set(event.id, deepFreeze(event));
           for (const sha of shas) alreadyLanded.add(sha);
         }
       }
@@ -1405,7 +1578,7 @@ function createGitWorker(repo, parser, wire) {
       if (event.type !== 'push' || !event.landedShas.some(sha => current.has(sha))) continue;
       const landedShas = event.landedShas.filter(sha => !current.has(sha));
       if (!landedShas.length) state.recent.delete(id);
-      else state.recent.set(id, { ...event, landedShas, refs: event.refs.map(ref => ({ ...ref, sha: landedShas.at(-1) })) });
+      else state.recent.set(id, deepFreeze({ ...event, landedShas, refs: event.refs.map(ref => ({ ...ref, sha: landedShas.at(-1) })) }));
     }
 
     state.lists = new Map(unpushed.map((event) => [event.sha, { sha: event.sha, branch: event.branch, label: event.label }]));
@@ -1415,10 +1588,6 @@ function createGitWorker(repo, parser, wire) {
     // ones, and those a remote already contains (nothing unpushed).
     state.scannedBranches = new Set([...candidateSet, ...landed, ...[...heads.keys()].filter((name) => !eligible(name))]);
     state.headNames = new Set(heads.keys());
-    state.commits = commits;
-    // A failed optional probe leaves this listing usable, but retry the
-    // missing equivalence on the next scan even when no refs have moved.
-    state.logKey = landingComplete ? logKey : null;
     state.scannedAt = now;
     state.hasRemotes = hasRemotes;
     return { ok: true, unpushed };
@@ -1547,6 +1716,14 @@ function createGitWorker(repo, parser, wire) {
     return index;
   }
 
+  const _unpushedShaIndexes = new WeakMap();
+
+  function unpushedShaIndex(unpushed) {
+    let index = _unpushedShaIndexes.get(unpushed);
+    if (!index) _unpushedShaIndexes.set(unpushed, index = shaIndex(unpushed.map(event => event.sha)));
+    return index;
+  }
+
   function listedSha(index, sha) {
     const matches = index.get(String(sha || '').slice(0, 7));
     return matches?.some(full => shasMatch(full, sha)) || false;
@@ -1603,7 +1780,7 @@ function createGitWorker(repo, parser, wire) {
   }
 
   function pendingContainmentShas(state, info) {
-    const index = shaIndex((state.snapshot?.unpushed || []).map(event => event.sha));
+    const index = unpushedShaIndex(state.snapshot?.unpushed || NO_EVENTS);
     const pending = [];
     for (const commit of info.observedCommits) {
       const sha = eventSha(commit);
@@ -1635,6 +1812,7 @@ function createGitWorker(repo, parser, wire) {
 
   function refreshRepositorySync(info, now) {
     const state = repoScanState(info.identity);
+    noteObservationTimes(state, info);
     const signature = repoStateSignature(info.identity);
     const changed = state.signature !== undefined && signature !== state.signature;
     if (changed) {
@@ -1652,7 +1830,7 @@ function createGitWorker(repo, parser, wire) {
       const result = runStepsSync(cwd, scanRepositorySteps(state, { observedBranches: state.observedBranches, now }));
       state.lastScanFailed = !result?.ok;
       if (result?.ok) {
-        state.snapshot = { at: now, generation: 0, unpushed: result.unpushed };
+        adoptScan(state, result.unpushed, { at: now, generation: 0 });
         state.signature = signature;
         state.forceRescan = false;
       }
@@ -1667,6 +1845,7 @@ function createGitWorker(repo, parser, wire) {
 
   function refreshRepositoryAsync(info, now) {
     const state = repoScanState(info.identity);
+    noteObservationTimes(state, info);
     const worker = gitWorkerState(state.repoRoot);
     const signature = repoStateSignature(info.identity);
     if (state.signature !== undefined && signature !== state.signature && worker.lastSignatureSeen !== signature) {
@@ -1712,8 +1891,11 @@ function createGitWorker(repo, parser, wire) {
   // Everything one repository contributes to its sessions this poll.
   function repositoryContribution(state, info, now) {
     expireRecentRepositoryEvents(state, now);
-    const unpushed = state.snapshot?.unpushed || [];
-    const unpushedIndex = shaIndex(unpushed.map(event => event.sha));
+    const unpushed = state.snapshot?.unpushed || NO_EVENTS;
+    const unpushedIndex = unpushedShaIndex(unpushed);
+    // Evidence is dated by the published scan, not by a later one that only
+    // confirmed it, so the events stay identical between publications.
+    const stamp = { scanSeq: state.snapshot?.scanSeq, scannedAt: state.snapshot?.scannedAt || 0 };
     const recent = [...state.recent.values()].sort((left, right) => eventTime(left) - eventTime(right));
     const absorbed = new Set();
     const pushLanded = new Map();
@@ -1742,7 +1924,7 @@ function createGitWorker(repo, parser, wire) {
       // An empty verified set after a rewind is distinct from no evidence.
       if (!landed.size && !Array.isArray(previous)) continue;
       const list = [...landed].slice(-GIT_LANDED_SHAS_MAX);
-      pushLanded.set(push.id, { landedShas: list, scanSeq: state.scanSeq, scannedAt: state.scannedAt });
+      pushLanded.set(push.id, { landedShas: list, ...stamp });
       if (!sameList(frozen?.landedShas, list)) freezeFields(push.id, { landedShas: list });
     }
 
@@ -1769,7 +1951,7 @@ function createGitWorker(repo, parser, wire) {
       const shas = [...new Set(entries.map((entry) => entry.full))];
       const ts = Math.max(...entries.map((entry) => eventTime(entry.commit) || 0)) || now;
       const id = `git-push-inferred-${stableHash([state.repoRoot, branch || 'HEAD', ...[...shas].sort()].join('|'))}`;
-      inferred.push({
+      inferred.push({ commitIds: entries.map((entry) => entry.commit.id), event: {
         id,
         type: 'push',
         command: `git push (a remote already contains ${shas.length} commit${shas.length === 1 ? '' : 's'})`,
@@ -1794,8 +1976,7 @@ function createGitWorker(repo, parser, wire) {
         observed: false,
         synthetic: 'inferred',
         landedShas: shas.slice(-GIT_LANDED_SHAS_MAX),
-        commitIds: entries.map((entry) => entry.commit.id),
-      });
+      } });
     }
 
     // Observed commits that are not real cargo retire as rewritten and leave
@@ -1806,6 +1987,7 @@ function createGitWorker(repo, parser, wire) {
     const ghostIds = new Set();
     const ghostsByBranch = new Map();
     let findUnpushed;
+    state.evidenceWithheld = false;
     for (const commit of info.observedCommits) {
       if (commit.success === false) continue;
       const sha = eventSha(commit);
@@ -1820,15 +2002,19 @@ function createGitWorker(repo, parser, wire) {
         // after the commit, has nothing matching it. In doubt it stays.
         // Both rules need a successful listing newer than the observation;
         // a failed or pending refresh proves nothing.
-        if (state.lastScanFailed || state.refreshPending) continue;
+        if (state.lastScanFailed) continue;
         const observedAt = eventTime(commit);
-        if (!observedAt || !state.scannedAt || observedAt + SHA_LESS_SCAN_GRACE_MS > state.scannedAt) continue;
+        if (!observedAt || !stamp.scannedAt || observedAt + SHA_LESS_SCAN_GRACE_MS > stamp.scannedAt) continue;
         const branch = eventBranch(commit);
         const branchGone = Boolean(branch && state.headNames && !state.headNames.has(branch));
         if (!branchGone) {
           if (state.scanSaturated || !branch || !state.scannedBranches?.has(branch)) continue;
           findUnpushed ??= commitIndex(unpushed, info.observedCommits);
           if (findUnpushed(commit) !== -1) continue;
+        }
+        if (state.refreshPending) {
+          state.evidenceWithheld = true;
+          continue;
         }
       }
       ghostIds.add(commit.id);
@@ -1846,16 +2032,23 @@ function createGitWorker(repo, parser, wire) {
       ].filter((event) => !ghostShas.has(event.sha));
       const withSha = ghosts.filter((ghost) => ghost.sha);
       const ts = Math.max(...ghosts.map((ghost) => eventTime(ghost.commit) || 0)) || now;
-      const event = rewrittenEvent(state, branch, withSha, successors, ts);
+      const event = rewrittenEvent(state, branch, withSha, successors, ts, stamp);
       event.oldIds = ghosts.map((ghost) => ghost.commit.id);
       if (withSha.length !== ghosts.length) {
         event.id = `git-rewritten-${stableHash([state.repoRoot, branch || 'HEAD', ...withSha.map((ghost) => ghost.sha), ...event.oldIds].join('|'))}`;
       }
-      event.commitIds = event.oldIds;
-      inferred.push(event);
+      inferred.push({ commitIds: event.oldIds, event });
+    }
+    // An event derived again with the same content stays the same object.
+    const previousInferred = state.inferredEvents;
+    state.inferredEvents = new Map();
+    for (const entry of inferred) {
+      const previous = previousInferred.get(entry.event.id);
+      entry.event = isDeepStrictEqual(previous, entry.event) ? previous : deepFreeze(entry.event);
+      state.inferredEvents.set(entry.event.id, entry.event);
     }
 
-    return {
+    const contribution = {
       unpushed,
       unpushedIndex,
       recent: recent.filter((event) => !absorbed.has(event.id)),
@@ -1863,6 +2056,68 @@ function createGitWorker(repo, parser, wire) {
       inferred,
       ghostIds,
     };
+    if (state.group?.unpushed !== unpushed || !sameList(state.group.recent, contribution.recent)) {
+      state.group = repositoryGroup([contribution]);
+    }
+    contribution.group = state.group;
+    return contribution;
+  }
+
+  // The events a set of repositories gives to each of its sessions: every
+  // unpushed list, then every recent departure. Sessions with no git events of
+  // their own share the frozen `events` list itself.
+  function repositoryGroup(contributions) {
+    const unpushed = contributions.length === 1
+      ? contributions[0].unpushed
+      : Object.freeze(contributions.flatMap((contribution) => contribution.unpushed));
+    const recent = contributions.flatMap((contribution) => contribution.recent);
+    return {
+      unpushed,
+      recent,
+      events: Object.freeze(dedupeGitEvents([...unpushed, ...recent], { scrubbed: true })),
+      commitIndexes: new Map(),
+    };
+  }
+
+  // A session's observed event enriched with repository evidence is rebuilt on
+  // every poll; unchanged content keeps the earlier frozen object, so the wire
+  // codec recognizes it.
+  const _enrichedEvents = new WeakMap();
+
+  function stableEnrichedEvent(source, enriched) {
+    const previous = _enrichedEvents.get(source);
+    if (previous && isDeepStrictEqual(previous, enriched)) return previous;
+    _enrichedEvents.set(source, Object.freeze(enriched));
+    return enriched;
+  }
+
+  // One session's list: its observed events first, then the repository events
+  // they did not absorb, the first of each id winning.
+  function mergeSessionEvents(own, group, contributions, inferredFor) {
+    const { events, used } = mergeObservedCommits(own.map(({ event }) => event), group.unpushed, group.commitIndexes);
+    const sources = new Map();
+    events.forEach((event, index) => {
+      if (event !== own[index].source) sources.set(event, own[index].source);
+    });
+    // Deduplication also scrubs the events, so it comes before the freeze.
+    const merged = dedupeGitEvents(events)
+      .map((event) => (sources.has(event) ? stableEnrichedEvent(sources.get(event), event) : event));
+    const seen = new Set(merged.map((event) => event.id));
+    const add = (event) => {
+      if (seen.has(event.id) || used.has(event)) return;
+      seen.add(event.id);
+      merged.push(event);
+    };
+    if (!inferredFor.size) {
+      group.events.forEach(add);
+      return merged;
+    }
+    group.unpushed.forEach(add);
+    for (const contribution of contributions) {
+      contribution.recent.forEach(add);
+      inferredFor.get(contribution)?.forEach(add);
+    }
+    return merged;
   }
 
   function enrichSessionsWithRepositories(sessions, extraProjects, label, refresh) {
@@ -1892,6 +2147,19 @@ function createGitWorker(repo, parser, wire) {
         return !ghostIds.has(event.id);
       };
 
+      // Sessions touching the same repositories share one group.
+      const groups = new Map();
+      const groupFor = (roots) => {
+        const key = [...roots].join('\0');
+        let entry = groups.get(key);
+        if (!entry) {
+          const members = [...roots].map((root) => contributions.get(root)).filter(Boolean);
+          entry = { members, group: members.length === 1 ? members[0].group : repositoryGroup(members) };
+          groups.set(key, entry);
+        }
+        return entry;
+      };
+
       const enrichedSessions = sessions.map((session, index) => {
         const { identity, roots } = sessionRepos[index];
         const sourceEvents = Array.isArray(session?.gitEvents) ? session.gitEvents : [];
@@ -1905,35 +2173,34 @@ function createGitWorker(repo, parser, wire) {
         if (!roots.size) return next;
         let patched = pruned;
         const own = kept.map((event) => {
-          if (event?.type !== 'push') return event;
+          if (event?.type !== 'push') return { source: event, event };
           const contribution = contributions.get(event.repoRoot || identity?.repoRoot);
           const verified = contribution?.pushLanded.get(event.id);
           if (verified) {
             patched = true;
-            return { ...event, ...verified };
+            return { source: event, event: { ...event, ...verified } };
           }
           if (contribution && Array.isArray(event.landedShas)) {
             const landedShas = event.landedShas.filter(sha => !listedSha(contribution.unpushedIndex, sha));
-            if (landedShas.length === event.landedShas.length) return event;
+            if (landedShas.length === event.landedShas.length) return { source: event, event };
             patched = true;
-            return { ...event, landedShas };
+            return { source: event, event: { ...event, landedShas } };
           }
-          return event;
+          return { source: event, event };
         });
-        const ownIds = new Set(sourceEvents.map((event) => event?.id));
-        const unpushed = [];
-        const extra = [];
-        for (const root of roots) {
-          const contribution = contributions.get(root);
-          if (!contribution) continue;
-          unpushed.push(...contribution.unpushed);
-          extra.push(...contribution.recent);
-          extra.push(...contribution.inferred
-            .filter((push) => push.commitIds.some((id) => ownIds.has(id)))
-            .map(({ commitIds, ...push }) => push));
+        const { group, members } = groupFor(roots);
+        const inferredFor = new Map();
+        if (sourceEvents.length) {
+          const ownIds = new Set(sourceEvents.map((event) => event?.id));
+          for (const contribution of members) {
+            const matching = contribution.inferred.filter(({ commitIds }) => commitIds.some((id) => ownIds.has(id)));
+            if (matching.length) inferredFor.set(contribution, matching.map(({ event }) => event));
+          }
         }
-        if (!unpushed.length && !extra.length && !patched) return next;
-        next.gitEvents = dedupeGitEvents([...mergeUnpushedGitEvents(own, unpushed), ...extra]);
+        if (!group.events.length && !inferredFor.size && !patched) return next;
+        next.gitEvents = own.length || inferredFor.size
+          ? mergeSessionEvents(own, group, members, inferredFor)
+          : group.events;
         return next;
       });
 
@@ -1941,10 +2208,10 @@ function createGitWorker(repo, parser, wire) {
       for (const [repoRoot, info] of repos) {
         if (!info.watch || covered.has(repoRoot)) continue;
         const contribution = contributions.get(repoRoot);
-        const events = dedupeGitEvents([
-          ...recentRepositoryUnpushedEvents(contribution.unpushed, now),
-          ...contribution.recent,
-        ]);
+        const unpushed = recentRepositoryUnpushedEvents(contribution.unpushed, now);
+        const events = unpushed.length === contribution.unpushed.length
+          ? contribution.group.events
+          : dedupeGitEvents([...unpushed, ...contribution.recent], { scrubbed: true });
         if (!events.length) continue;
         enrichedSessions.push(createRepositoryGitSession(repoRoot, events));
       }

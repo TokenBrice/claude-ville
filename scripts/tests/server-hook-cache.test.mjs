@@ -317,7 +317,7 @@ test('cached hook folds preserve provider freshness, transcript precedence and e
         }
         assert.ok(adapterPasses > beforeDeferredOverlay.adapterPasses, 'The deferred provider pass must still run');
 
-        await tt.test('ordinary hooks flush at most every 100 ms and approvals bypass the throttle', async () => {
+        await tt.test('ordinary hooks flush at most every 250 ms and approvals bypass the throttle', async () => {
           const tick = ms => {
             now += ms;
             tt.mock.timers.tick(ms);
@@ -330,25 +330,25 @@ test('cached hook folds preserve provider freshness, transcript precedence and e
           for (let i = 0; i < 100; i++) {
             await hook('codex', 'PreToolUse', 0);
             tick(10);
-            assert.equal(socket.messages.length - start, Math.floor((i + 1) / 10));
+            assert.equal(socket.messages.length - start, Math.floor((i + 1) / 25));
           }
           assert.equal(find(socket.messages.at(-1), 'codex').signalObservedAt, now - 10);
 
           await hook('codex', 'PreToolUse');
           tick(0);
-          assert.equal(socket.messages.length, start + 10);
+          assert.equal(socket.messages.length, start + 4);
           await hook('codex', 'PermissionRequest');
           tick(0);
           assert.equal(find(socket.messages.at(-1), 'codex').waitReason, 'approval');
           await hook('codex', 'PostToolUse');
           tick(0);
           assert.equal(find(socket.messages.at(-1), 'codex').waitReason, null);
-          tick(100);
-          assert.equal(socket.messages.length, start + 12);
+          tick(250);
+          assert.equal(socket.messages.length, start + 6);
           tick(250);
           await hook('codex', 'PreToolUse');
           tick(0);
-          assert.equal(socket.messages.length, start + 13, 'quiet delivery resumes');
+          assert.equal(socket.messages.length, start + 7, 'quiet delivery resumes');
         });
 
         await tt.test('directory appends broadcast without rebuilding topology and rename refreshes it', (watchTest) => {

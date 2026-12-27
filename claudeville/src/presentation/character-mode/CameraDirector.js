@@ -162,8 +162,11 @@ function agentActionWeight(agent) {
 // A crowd of spectators must not outvote a single real decision. With no
 // decision, find the busiest group at work, or a resting group on a quiet day.
 function villageFocus(agents, previous, now) {
-    const urgent = agents.filter(agent => isAttentionStatus(agent.status)).sort(compareWaitAge);
-    if (urgent.length) return focusFromCandidate({ agentId: urgent[0].id, score: 0, nearbyCount: 0 }, now);
+    let oldest = null;
+    for (const agent of agents) {
+        if (isAttentionStatus(agent.status) && (!oldest || compareWaitAge(agent, oldest) < 0)) oldest = agent;
+    }
+    if (oldest) return focusFromCandidate({ agentId: oldest.id, score: 0, nearbyCount: 0 }, now);
     const active = agents.filter(agent => agentActionWeight(agent) > ACTION_WEIGHT[AgentStatus.COMPLETED]);
     return selectFocus(previous, scoreAgentCandidates(active.length ? active : agents), now);
 }
@@ -261,9 +264,10 @@ function attentionRouteFit(camera, tier) {
     return (body, dest) => Math.abs(dest.x - body.x) <= dx && Math.abs(dest.y - body.y) <= dy;
 }
 
-function collectLiveAgents(agentSprites, { includePending = false } = {}) {
+function collectLiveAgents(agentSprites, { includePending = false, attentionOnly = false } = {}) {
     const agents = [];
-    for (const sprite of valuesOfAgentSprites(agentSprites)) {
+    for (const sprite of agentSprites?.values?.() ?? []) {
+        if (attentionOnly && !isAttentionStatus(sprite?.agent?.status)) continue;
         if (!sprite || sprite._archiveAnim || sprite.agent?.isDeparted || (!includePending && sprite.isArrivalPending?.())) continue;
         const source = sprite.agent;
         const id = String(source?.id || '');
@@ -281,55 +285,79 @@ function collectLiveAgents(agentSprites, { includePending = false } = {}) {
             moving: Boolean(sprite.moving),
         });
     }
-    return agents.sort((a, b) => a.id.localeCompare(b.id));
+    return agents;
 }
 
-function scoreAgentCandidates(agents) {
+// A cell spans the full falloff radius. Insert each candidate after scoring
+// it against earlier occupants of the surrounding nine cells, once per pair.
+export function scoreAgentCandidates(agents) {
     const candidates = [];
+    const columns = new Map();
     for (const agent of agents || []) {
-        let nearbyCount = 0;
-        let centrality = 0;
-
-        for (const other of agents) {
-            if (other.id === agent.id) continue;
-            const distance = Math.hypot(other.x - agent.x, other.y - agent.y);
-            if (distance <= CENTRAL_RADIUS) {
-                nearbyCount += 1;
-                centrality += 1 + (CENTRAL_RADIUS - distance) / CENTRAL_RADIUS * 0.6;
-            } else if (distance <= CENTRAL_FALLOFF_RADIUS) {
-                centrality += (CENTRAL_FALLOFF_RADIUS - distance)
-                    / Math.max(1, CENTRAL_FALLOFF_RADIUS - CENTRAL_RADIUS)
-                    * 0.5;
-            }
-        }
-
-        const action = agentActionWeight(agent);
-        const score = centrality * 10 + nearbyCount * 4 + action + 1;
-        candidates.push({
+        const candidate = {
             agentId: agent.id,
             x: agent.x,
             y: agent.y,
-            score,
-            nearbyCount,
-            centrality,
-            action,
-        });
+            score: 0,
+            nearbyCount: 0,
+            centrality: 0,
+            action: agentActionWeight(agent),
+        };
+        const cx = Math.floor(agent.x / CENTRAL_FALLOFF_RADIUS);
+        const cy = Math.floor(agent.y / CENTRAL_FALLOFF_RADIUS);
+        for (let i = -1; i <= 1; i++) {
+            const column = columns.get(cx + i);
+            if (!column) continue;
+            for (let j = -1; j <= 1; j++) {
+                const cell = column.get(cy + j);
+                if (!cell) continue;
+                for (const other of cell) {
+                    const dx = other.x - agent.x;
+                    const dy = other.y - agent.y;
+                    const squared = dx * dx + dy * dy;
+                    if (squared > CENTRAL_FALLOFF_RADIUS ** 2 || other.agentId === agent.id) continue;
+                    const distance = Math.sqrt(squared);
+                    let weight;
+                    if (distance <= CENTRAL_RADIUS) {
+                        candidate.nearbyCount++;
+                        other.nearbyCount++;
+                        weight = 1 + (CENTRAL_RADIUS - distance) / CENTRAL_RADIUS * 0.6;
+                    } else {
+                        weight = (CENTRAL_FALLOFF_RADIUS - distance) / (CENTRAL_FALLOFF_RADIUS - CENTRAL_RADIUS) * 0.5;
+                    }
+                    candidate.centrality += weight;
+                    other.centrality += weight;
+                }
+            }
+        }
+        if (!columns.has(cx)) columns.set(cx, new Map());
+        const column = columns.get(cx);
+        if (!column.has(cy)) column.set(cy, []);
+        column.get(cy).push(candidate);
+        candidates.push(candidate);
     }
+    for (const candidate of candidates) {
+        candidate.score = candidate.centrality * 10 + candidate.nearbyCount * 4 + candidate.action + 1;
+    }
+    return candidates;
+}
 
-    return candidates.sort((a, b) => (
-        b.score - a.score
-        || b.nearbyCount - a.nearbyCount
-        || a.agentId.localeCompare(b.agentId)
-    ));
+function compareCandidates(a, b) {
+    // Cell traversal can add equal sets of weights in different orders.
+    const delta = b.score - a.score;
+    if (Math.abs(delta) > 1e-9) return delta;
+    return b.nearbyCount - a.nearbyCount || a.agentId.localeCompare(b.agentId);
 }
 
 function selectFocus(previousFocus, candidates, now = nowMs()) {
-    const top = candidates?.[0] || null;
+    // Only the winner and the incumbent enter the dwell decision.
+    let top = null;
+    let current = null;
+    for (const candidate of candidates) {
+        if (!top || compareCandidates(candidate, top) < 0) top = candidate;
+        if (candidate.agentId === previousFocus?.agentId) current = candidate;
+    }
     if (!top) return null;
-
-    const current = previousFocus
-        ? candidates.find(candidate => candidate.agentId === previousFocus.agentId)
-        : null;
 
     if (!previousFocus || !current) {
         return focusFromCandidate(top, now);
@@ -569,7 +597,7 @@ function occupiedPromenadeTypes({ agentSprites, snapshot, plaqueCounts, plaquePa
             || (Number(c.working || 0) + Number(c.waiting || 0) + Number(c.errored || 0));
         if (count > 0) mark(signal?.type);
     }
-    for (const sprite of valuesOfAgentSprites(agentSprites)) {
+    for (const sprite of agentSprites?.values?.() ?? []) {
         const agent = sprite?.agent;
         if (!agent || agent.isDeparted || sprite._archiveAnim || sprite.isArrivalPending?.()) continue;
         if (sprite.visitRole === 'rest') {
@@ -615,19 +643,13 @@ function nextOccupiedStationIndex(currentIndex, occupiedTypes) {
 }
 
 function collectPromenadeAttentionAgents(agentSprites, snapshot) {
-    const isActionNeeded = (status) => (
-        status === AgentStatus.WAITING_ON_USER
-        || status === AgentStatus.ERRORED
-        || status === AgentStatus.RATE_LIMITED
-    );
-    let agents = collectLiveAgents(agentSprites, { includePending: true })
-        .filter((agent) => isActionNeeded(agent.status));
-    if (!agents.length && Array.isArray(snapshot?.attentionAgents)) {
+    let agents = collectLiveAgents(agentSprites, { includePending: true, attentionOnly: true });
+    if (!agents.length && Array.isArray(snapshot?.attentionAgents) && snapshot.attentionAgents.length) {
         agents = snapshot.attentionAgents
             .filter((agent) => (
                 agent
                 && agent.id
-                && isActionNeeded(agent.status)
+                && isAttentionStatus(agent.status)
                 && finiteNumber(agent.x) != null
                 && finiteNumber(agent.y) != null
             ))
@@ -640,7 +662,7 @@ function collectPromenadeAttentionAgents(agentSprites, snapshot) {
                 awaitingSince: agent.awaitingSince || agent.lastSessionActivity || null,
             }));
     }
-    return agents.sort(compareWaitAge);
+    return agents.length > 1 ? agents.sort(compareWaitAge) : agents;
 }
 
 export class CameraDirector {
@@ -814,7 +836,7 @@ export class CameraDirector {
     frameAttention(agentSprites) {
         const camera = this.camera;
         if (!camera) return null;
-        const candidates = collectLiveAgents(agentSprites, { includePending: true }).filter(agent => isAttentionStatus(agent.status));
+        const candidates = collectLiveAgents(agentSprites, { includePending: true, attentionOnly: true });
         if (!candidates.length) {
             this.attentionFrame = null;
             return null;
@@ -1054,10 +1076,11 @@ export class CameraDirector {
         if (distance > ORDINARY_MAX_DISTANCE) return;
 
         const options = this._ordinaryGlideOptions(agents);
-        if (!this._wouldMoveEnough(box, options)) return;
+        const pose = this._wouldMoveEnough(box, options);
+        if (!pose) return;
         if (!this._canCameraMove(now, { snapshot, ordinary: true })) return;
 
-        if (this.camera.glideToWorld(box, options)) {
+        if (this.camera.glideToWorld(box, options, pose)) {
             this._lastMoveAt = now;
             this._lastScoreAt = now;
         }
@@ -1241,7 +1264,8 @@ export class CameraDirector {
                 this._extendAmbientHold(state, now);
                 return false;
             }
-            if (!this._wouldMoveEnough(box, options)) {
+            const pose = this._wouldMoveEnough(box, options);
+            if (!pose) {
                 state.phase = 'wide';
                 state.chapters = 0;
                 state.wideKey = key;
@@ -1251,7 +1275,7 @@ export class CameraDirector {
                 this._extendAmbientHold(state, now);
                 return false;
             }
-            started = camera.glideToWorld(box, options);
+            started = camera.glideToWorld(box, options, pose);
             if (started) {
                 state.wide = null;
                 state.wideKey = key;
@@ -1293,7 +1317,8 @@ export class CameraDirector {
         }
         const cohortSubject = this._cohortSubject(candidate, agentSprites);
         const subject = cohortSubject?.box || candidate.box;
-        if (!this._wouldMoveEnough(subject, options) || !this.camera.glideToWorld(subject, options)) {
+        const pose = this._wouldMoveEnough(subject, options);
+        if (!pose || !this.camera.glideToWorld(subject, options, pose)) {
             this._extendAmbientHold(state, now);
             return false;
         }
@@ -1356,9 +1381,8 @@ export class CameraDirector {
         });
         const subject = ambientSubjectBox([chapter.center]) || chapter.box;
         // Already in frame: the chapter is its caption, not a pointless move.
-        if (this._isFrameComfortable(chapter.box, { event: true })
-            || !this._wouldMoveEnough(subject, options)
-            || !camera.glideToWorld(subject, options)) {
+        const pose = this._isFrameComfortable(chapter.box, { event: true }) ? null : this._wouldMoveEnough(subject, options);
+        if (!pose || !camera.glideToWorld(subject, options, pose)) {
             state.caption = caption;
             this._extendAmbientHold(state, now);
             return false;
@@ -1641,10 +1665,11 @@ export class CameraDirector {
         if (this._isFrameComfortable(cue.box, { event: true })) return;
 
         const options = this._eventGlideOptions(kind, cue.letterbox === true);
-        if (!this._wouldMoveEnough(cue.box, options)) return;
+        const pose = this._wouldMoveEnough(cue.box, options);
+        if (!pose) return;
         if (!this._canCameraMove(now, { snapshot: this._latestSnapshot, event: true })) return;
 
-        if (this.camera.glideToWorld(cue.box, options)) {
+        if (this.camera.glideToWorld(cue.box, options, pose)) {
             this._focus = null;
             this._lastMoveAt = now;
             this._lastScoreAt = now;
@@ -1713,7 +1738,7 @@ export class CameraDirector {
             urgent(agent) || (!mobile && sparse) || distance(agent) <= FOCUS_NEIGHBOR_RADIUS
         )).sort((a, b) => {
             if (urgent(a) !== urgent(b)) return urgent(a) ? -1 : 1;
-            return urgent(a) ? compareWaitAge(a, b) : distance(a) - distance(b);
+            return urgent(a) ? compareWaitAge(a, b) : distance(a) - distance(b) || a.id.localeCompare(b.id);
         });
         for (const neighbor of neighbors) {
             const next = bounds(neighbor);
@@ -1779,14 +1804,15 @@ export class CameraDirector {
         return Math.hypot(point.x - current.x, point.y - current.y);
     }
 
+    // Pass a qualifying pose straight to glideToWorld in this same update.
     _wouldMoveEnough(box, options) {
         const camera = this.camera;
         const pose = camera?._poseForWorldBox?.(box, options);
-        if (!pose) return true;
+        if (!pose) return null;
         const zoom = Math.max(0.1, Number(camera.zoom) || 1);
         const screenDistance = Math.hypot(pose.x - camera.x, pose.y - camera.y) * zoom;
         const zoomDistance = Math.abs((pose.zoom || zoom) - zoom);
-        return screenDistance >= 120 || zoomDistance >= 0.05;
+        return screenDistance >= 120 || zoomDistance >= 0.05 ? pose : null;
     }
 
     // `ordinary` widens the centring dead zone for ordinary Auto (W5.2); the
@@ -1833,6 +1859,10 @@ export class CameraDirector {
         const w = camera?._viewportWidth?.() || camera?.canvas?.clientWidth || 0;
         const h = camera?._viewportHeight?.() || camera?.canvas?.clientHeight || 0;
         if (!camera?.worldToScreen || !w || !h) return false;
-        return frameShowsVillage(agents, (x, y) => camera.worldToScreen(x, y), w, h);
+        const point = {};
+        const project = camera.worldToScreenInto
+            ? (x, y) => camera.worldToScreenInto(x, y, point)
+            : (x, y) => camera.worldToScreen(x, y);
+        return frameShowsVillage(agents, project, w, h);
     }
 }

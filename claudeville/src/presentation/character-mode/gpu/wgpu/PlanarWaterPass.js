@@ -945,6 +945,139 @@ async function compileShaderModule(device, code, label) {
     return module;
 }
 
+// Compiled state per device. World suspend/resume and Frontier toggles release the
+// pass and construct another on the same device, so shader modules, layouts and
+// pipelines (no attachment memory) outlive the instance. A replaced device misses.
+const devicePrograms = new WeakMap();
+
+function createProgram(device) {
+    const stage = gpuShaderStage();
+    const vf = stage.VERTEX | stage.FRAGMENT;
+    const sampler = device.createSampler({
+        label: 'planar-water-mirror-nearest',
+        magFilter: 'nearest',
+        minFilter: 'nearest',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+    });
+
+    const mirrorBindGroupLayout = device.createBindGroupLayout({
+        label: 'planar-water-mirror-bgl',
+        entries: [
+            { binding: PLANAR_MIRROR_BINDING.params, visibility: vf, buffer: { type: 'uniform', minBindingSize: PLANAR_MIRROR_UNIFORM_LAYOUT.size } },
+            { binding: PLANAR_MIRROR_BINDING.albedo, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: PLANAR_MIRROR_BINDING.albedoSampler, visibility: stage.FRAGMENT, sampler: { type: 'filtering' } },
+        ],
+    });
+
+    const resolveParamsLayout = device.createBindGroupLayout({
+        label: 'planar-water-resolve-params-bgl',
+        entries: [
+            { binding: 0, visibility: vf, buffer: { type: 'uniform', minBindingSize: PLANAR_WATER_PARAMS_LAYOUT.size } },
+        ],
+    });
+
+    const B = PLANAR_WATER_RESOLVE_BINDING;
+    const resolveTexturesLayout = device.createBindGroupLayout({
+        label: 'planar-water-resolve-textures-bgl',
+        entries: [
+            { binding: B.bed, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: B.contacts, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: B.occupancy, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: B.coast, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: B.planarColor, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: B.rippleState, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: B.basinMap, visibility: stage.FRAGMENT, texture: { sampleType: 'uint' } },
+        ],
+    });
+
+    const mirrorPipelineLayout = device.createPipelineLayout({
+        label: 'planar-water-mirror-layout',
+        bindGroupLayouts: [mirrorBindGroupLayout],
+    });
+    const resolvePipelineLayout = device.createPipelineLayout({
+        label: 'planar-water-resolve-layout',
+        bindGroupLayouts: [resolveParamsLayout, resolveTexturesLayout],
+    });
+
+    const mirrorPipeline = compileShaderModule(device, PLANAR_MIRROR_CAPTURE_WGSL, 'planar-mirror.wgsl')
+        .then(module => device.createRenderPipelineAsync({
+            label: 'planar-water-mirror-pipeline',
+            layout: mirrorPipelineLayout,
+            vertex: {
+                module,
+                entryPoint: 'planarMirrorVs',
+                buffers: [{
+                    arrayStride: 48,
+                    stepMode: 'instance',
+                    attributes: [
+                        { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                        { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                        { shaderLocation: 2, offset: 32, format: 'float32x4' },
+                    ],
+                }],
+            },
+            primitive: { topology: 'triangle-strip', cullMode: 'none' },
+            depthStencil: {
+                format: PLANAR_DEPTH_FORMAT,
+                depthWriteEnabled: true,
+                depthCompare: 'less',
+            },
+            fragment: {
+                module,
+                entryPoint: 'planarMirrorFs',
+                targets: [{ format: PLANAR_COLOR_FORMAT }],
+            },
+        }));
+
+    return {
+        sampler, mirrorBindGroupLayout, resolveParamsLayout, resolveTexturesLayout, resolvePipelineLayout,
+        mirrorPipeline,
+        resolveModule: compileShaderModule(device, PLANAR_WATER_RESOLVE_WGSL, 'planar-water-resolve.wgsl'),
+        resolvePipelines: new Map(),
+    };
+}
+
+// `emissionFormat` null builds the colour-only variant.
+function resolvePipelineFor(device, program, colorFormat, emissionFormat) {
+    const key = `${colorFormat}/${emissionFormat}`;
+    let pipeline = program.resolvePipelines.get(key);
+    if (!pipeline) {
+        pipeline = program.resolveModule.then(module => device.createRenderPipelineAsync({
+            label: emissionFormat ? 'planar-water-resolve-mrt-pipeline' : 'planar-water-resolve-color-pipeline',
+            layout: program.resolvePipelineLayout,
+            vertex: { module, entryPoint: 'fullscreenVs' },
+            primitive: { topology: 'triangle-list' },
+            fragment: {
+                module,
+                entryPoint: emissionFormat ? 'planarWaterResolveFs' : 'planarWaterResolveColorFs',
+                targets: emissionFormat ? [{ format: colorFormat }, { format: emissionFormat }] : [{ format: colorFormat }],
+            },
+        }));
+        program.resolvePipelines.set(key, pipeline);
+    }
+    return pipeline;
+}
+
+// Uniform staging whose last uploaded bytes are kept, so an unchanged block
+// (reduced motion, a held camera) costs no queue write.
+function createUniformBlock(layout) {
+    return { layout, views: createUniformViews(layout.size), uploaded: new Uint32Array(layout.size >> 2), valid: false };
+}
+
+function uploadUniformBlock(device, buffer, block, state) {
+    writeUniforms(block.layout, block.views, state);
+    const { uploaded, views: { u32 } } = block;
+    if (block.valid) {
+        let word = 0;
+        while (word < u32.length && uploaded[word] === u32[word]) word++;
+        if (word === u32.length) return;
+    }
+    device.queue.writeBuffer(buffer, 0, block.views.buffer);
+    uploaded.set(u32);
+    block.valid = true;
+}
+
 export class PlanarWaterPass {
     constructor({
         width = PLANAR_WIDTH,
@@ -971,8 +1104,10 @@ export class PlanarWaterPass {
         this.resolveColorOnlyPipeline = null;
         this.resolveParamsBindGroup = null;
 
-        this._mirrorViews = createUniformViews(PLANAR_MIRROR_UNIFORM_LAYOUT.size);
-        this._resolveViews = createUniformViews(PLANAR_WATER_PARAMS_LAYOUT.size);
+        this._mirrorUniforms = createUniformBlock(PLANAR_MIRROR_UNIFORM_LAYOUT);
+        this._resolveUniforms = createUniformBlock(PLANAR_WATER_PARAMS_LAYOUT);
+        this._prepareSerial = 0;
+        this._resetDescriptors();
         this._allocatedBytes = 0;
         this._mirrorClearCount = 0;
         this._admittedRecords = 0;
@@ -981,6 +1116,25 @@ export class PlanarWaterPass {
         this._activeBasin = 0;
         this._revision = 0;
         this._mirrorStale = true;
+    }
+
+    // Descriptors for the mirror pass and every resolve strip. WebGPU reads them
+    // during the call, so one set is rewritten instead of allocated per strip.
+    _resetDescriptors() {
+        this._mirrorDescriptor = {
+            label: 'planar-water-mirror-capture',
+            colorAttachments: [{ view: null, clearValue: PLANAR_CLEAR_COLOR, loadOp: 'clear', storeOp: 'store' }],
+            depthStencilAttachment: {
+                view: null, depthClearValue: PLANAR_CLEAR_DEPTH, depthLoadOp: 'clear', depthStoreOp: 'store',
+            },
+        };
+        const color = { view: null, loadOp: 'load', storeOp: 'store' };
+        const emission = { view: null, loadOp: 'load', storeOp: 'store' };
+        this._resolveDescriptor = { label: 'planar-water-resolve', colorAttachments: [color, emission] };
+        this._resolveColorDescriptor = { label: 'planar-water-resolve', colorAttachments: [color] };
+        this._stripSource = { texture: null, origin: [0, 0] };
+        this._stripTarget = { texture: null };
+        this._stripSize = [0, 0];
     }
 
     /**
@@ -1003,12 +1157,11 @@ export class PlanarWaterPass {
     } = {}) {
         if (!device) throw new Error('PlanarWaterPass.prepare requires a WebGPU device');
         this.release();
+        const serial = this._prepareSerial;
         this.device = device;
 
         const tu = gpuTextureUsage();
         const bu = gpuBufferUsage();
-        const stage = gpuShaderStage();
-        const vf = stage.VERTEX | stage.FRAGMENT;
 
         this.colorTexture = device.createTexture({
             label: 'planar-water-mirror-color',
@@ -1036,114 +1189,29 @@ export class PlanarWaterPass {
             size: PLANAR_WATER_PARAMS_LAYOUT.size,
             usage: bu.UNIFORM | bu.COPY_DST,
         });
-        this.mirrorSampler = device.createSampler({
-            label: 'planar-water-mirror-nearest',
-            magFilter: 'nearest',
-            minFilter: 'nearest',
-            addressModeU: 'clamp-to-edge',
-            addressModeV: 'clamp-to-edge',
-        });
+        let program = devicePrograms.get(device);
+        if (!program) devicePrograms.set(device, program = createProgram(device));
+        this.mirrorSampler = program.sampler;
+        this.mirrorBindGroupLayout = program.mirrorBindGroupLayout;
+        this.resolveParamsLayout = program.resolveParamsLayout;
+        this.resolveTexturesLayout = program.resolveTexturesLayout;
 
-        this.mirrorBindGroupLayout = device.createBindGroupLayout({
-            label: 'planar-water-mirror-bgl',
-            entries: [
-                { binding: PLANAR_MIRROR_BINDING.params, visibility: vf, buffer: { type: 'uniform', minBindingSize: PLANAR_MIRROR_UNIFORM_LAYOUT.size } },
-                { binding: PLANAR_MIRROR_BINDING.albedo, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: PLANAR_MIRROR_BINDING.albedoSampler, visibility: stage.FRAGMENT, sampler: { type: 'filtering' } },
-            ],
-        });
+        let pipelines;
+        try {
+            pipelines = await Promise.all([
+                program.mirrorPipeline,
+                withEmission ? resolvePipelineFor(device, program, colorFormat, emissionFormat) : null,
+                resolvePipelineFor(device, program, colorFormat, null),
+            ]);
+        } catch (error) {
+            // Never hand a failed compile to the next instance.
+            if (devicePrograms.get(device) === program) devicePrograms.delete(device);
+            throw error;
+        }
+        // Released (or prepared again) while compiling: this preparation owns nothing now.
+        if (serial !== this._prepareSerial) return this;
 
-        this.resolveParamsLayout = device.createBindGroupLayout({
-            label: 'planar-water-resolve-params-bgl',
-            entries: [
-                { binding: 0, visibility: vf, buffer: { type: 'uniform', minBindingSize: PLANAR_WATER_PARAMS_LAYOUT.size } },
-            ],
-        });
-
-        const B = PLANAR_WATER_RESOLVE_BINDING;
-        this.resolveTexturesLayout = device.createBindGroupLayout({
-            label: 'planar-water-resolve-textures-bgl',
-            entries: [
-                { binding: B.bed, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.contacts, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.occupancy, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.coast, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.planarColor, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.rippleState, visibility: stage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: B.basinMap, visibility: stage.FRAGMENT, texture: { sampleType: 'uint' } },
-            ],
-        });
-
-        const mirrorPipelineLayout = device.createPipelineLayout({
-            label: 'planar-water-mirror-layout',
-            bindGroupLayouts: [this.mirrorBindGroupLayout],
-        });
-        const resolvePipelineLayout = device.createPipelineLayout({
-            label: 'planar-water-resolve-layout',
-            bindGroupLayouts: [this.resolveParamsLayout, this.resolveTexturesLayout],
-        });
-
-        const [mirrorModule, resolveModule] = await Promise.all([
-            compileShaderModule(device, PLANAR_MIRROR_CAPTURE_WGSL, 'planar-mirror.wgsl'),
-            compileShaderModule(device, PLANAR_WATER_RESOLVE_WGSL, 'planar-water-resolve.wgsl'),
-        ]);
-
-        const mirrorVertexBufferLayout = {
-            arrayStride: 48,
-            stepMode: 'instance',
-            attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-                { shaderLocation: 2, offset: 32, format: 'float32x4' },
-            ],
-        };
-
-        const pipelines = await Promise.all([
-            device.createRenderPipelineAsync({
-                label: 'planar-water-mirror-pipeline',
-                layout: mirrorPipelineLayout,
-                vertex: { module: mirrorModule, entryPoint: 'planarMirrorVs', buffers: [mirrorVertexBufferLayout] },
-                primitive: { topology: 'triangle-strip', cullMode: 'none' },
-                depthStencil: {
-                    format: PLANAR_DEPTH_FORMAT,
-                    depthWriteEnabled: true,
-                    depthCompare: 'less',
-                },
-                fragment: {
-                    module: mirrorModule,
-                    entryPoint: 'planarMirrorFs',
-                    targets: [{ format: PLANAR_COLOR_FORMAT }],
-                },
-            }),
-            withEmission
-                ? device.createRenderPipelineAsync({
-                    label: 'planar-water-resolve-mrt-pipeline',
-                    layout: resolvePipelineLayout,
-                    vertex: { module: resolveModule, entryPoint: 'fullscreenVs' },
-                    primitive: { topology: 'triangle-list' },
-                    fragment: {
-                        module: resolveModule,
-                        entryPoint: 'planarWaterResolveFs',
-                        targets: [{ format: colorFormat }, { format: emissionFormat }],
-                    },
-                })
-                : null,
-            device.createRenderPipelineAsync({
-                label: 'planar-water-resolve-color-pipeline',
-                layout: resolvePipelineLayout,
-                vertex: { module: resolveModule, entryPoint: 'fullscreenVs' },
-                primitive: { topology: 'triangle-list' },
-                fragment: {
-                    module: resolveModule,
-                    entryPoint: 'planarWaterResolveColorFs',
-                    targets: [{ format: colorFormat }],
-                },
-            }),
-        ]);
-
-        this.mirrorPipeline = pipelines[0];
-        this.resolvePipeline = pipelines[1];
-        this.resolveColorOnlyPipeline = pipelines[2];
+        [this.mirrorPipeline, this.resolvePipeline, this.resolveColorOnlyPipeline] = pipelines;
 
         this.resolveParamsBindGroup = device.createBindGroup({
             label: 'planar-water-resolve-params-bg',
@@ -1185,6 +1253,10 @@ export class PlanarWaterPass {
      * black (0,0,0,0) and depth to 1.0 so departed hulls vanish) and, when a
      * resolve target + texture bind group are supplied, encodes the water
      * resolve pass with strict role-0 emission zeroing.
+     *
+     * With the mirror feature bit clear or an empty basin the resolve shader
+     * discards every pixel, so that off state encodes and uploads nothing and
+     * leaves the mirror stale for the first frame back.
      */
     encode(encoder, {
         planarRect = [0, 0, 0, 0],
@@ -1217,6 +1289,14 @@ export class PlanarWaterPass {
         const rectH = Math.max(0, Math.min(this.height, Math.floor(planarRect[3] || 0)));
         const validRect = [Math.floor(planarRect[0] || 0), Math.floor(planarRect[1] || 0), rectW, rectH];
 
+        if (!(featureMask & 1) || !rectW || !rectH) {
+            this._mirrorStale = true;
+            this._admittedRecords = 0;
+            this._rejectedRecords = 0;
+            this._lastRect = validRect;
+            return { encoded: false, resolved: false, admitted: 0, rejected: 0, validRect };
+        }
+
         const sources = Array.isArray(records) ? records : [];
         if (typeof admittedCount === 'number' && Number.isFinite(admittedCount)) {
             this._admittedRecords = Math.max(0, Math.floor(admittedCount));
@@ -1236,29 +1316,16 @@ export class PlanarWaterPass {
         // hulls are purged cleanly. Skip uniform staging when mirror capture is
         // intentionally held on a cadence off-frame.
         if (captureMirror) {
-            writeUniforms(PLANAR_MIRROR_UNIFORM_LAYOUT, this._mirrorViews, {
+            uploadUniformBlock(this.device, this.mirrorUniformBuffer, this._mirrorUniforms, {
                 planarRect: validRect,
                 basinParams: [waterZ, PLANAR_CONTACT_BAND_PX, PLANAR_COLLAR_PX, PLANAR_MAX_SHIFT_PX],
                 depthRange: [PLANAR_DEPTH_MIN, PLANAR_DEPTH_MAX, PLANAR_DEPTH_RECIP, 0],
                 gradeGain, gradeExposure, gradePurkinje, gradeSaturation, gradeLift, gradeGamma, gradeHighlight, gradeShadow,
                 targetSize: [this.width, this.height, 1 / this.width, 1 / this.height],
             });
-            this.device.queue.writeBuffer(this.mirrorUniformBuffer, 0, this._mirrorViews.buffer);
-            const mirrorPass = encoder.beginRenderPass({
-                label: 'planar-water-mirror-capture',
-                colorAttachments: [{
-                    view: this.colorView,
-                    clearValue: PLANAR_CLEAR_COLOR,
-                    loadOp: 'clear',
-                    storeOp: 'store',
-                }],
-                depthStencilAttachment: {
-                    view: this.depthView,
-                    depthClearValue: PLANAR_CLEAR_DEPTH,
-                    depthLoadOp: 'clear',
-                    depthStoreOp: 'store',
-                },
-            });
+            this._mirrorDescriptor.colorAttachments[0].view = this.colorView;
+            this._mirrorDescriptor.depthStencilAttachment.view = this.depthView;
+            const mirrorPass = encoder.beginRenderPass(this._mirrorDescriptor);
             this._mirrorClearCount++;
             this._mirrorStale = false;
             if (rectW > 0 && rectH > 0) {
@@ -1280,7 +1347,7 @@ export class PlanarWaterPass {
         // Pass 2: Integer water resolve pass (optional when caller resolves later).
         let resolved = false;
         if (resolveTargetView && resolveTextureBindGroup) {
-            writeUniforms(PLANAR_WATER_PARAMS_LAYOUT, this._resolveViews, {
+            uploadUniformBlock(this.device, this.resolveUniformBuffer, this._resolveUniforms, {
                 cameraXy,
                 bedOrigin: bedCopy?.origin || [0, 0],
                 resolution,
@@ -1297,33 +1364,34 @@ export class PlanarWaterPass {
                 coastOrigin,
                 rippleSize,
             });
-            this.device.queue.writeBuffer(this.resolveUniformBuffer, 0, this._resolveViews.buffer);
 
             const useMrt = Boolean(resolveEmissionView && this.resolvePipeline);
-            const attachments = [{
-                view: resolveTargetView,
-                loadOp: 'load',
-                storeOp: 'store',
-            }];
-            if (useMrt) {
-                attachments.push({
-                    view: resolveEmissionView,
-                    loadOp: 'load',
-                    storeOp: 'store',
-                });
-            }
-            const [x, y] = bedCopy?.origin || [0, 0];
+            const descriptor = useMrt ? this._resolveDescriptor : this._resolveColorDescriptor;
+            descriptor.colorAttachments[0].view = resolveTargetView;
+            if (useMrt) descriptor.colorAttachments[1].view = resolveEmissionView;
+            const pipeline = useMrt ? this.resolvePipeline : this.resolveColorOnlyPipeline;
+            const x = bedCopy?.origin[0] || 0;
+            const y = bedCopy?.origin[1] || 0;
             const [width, height] = bedCopy?.size || resolution;
             const strip = bedCopy?.bed.height || height;
+            const source = this._stripSource;
+            const target = this._stripTarget;
+            const size = this._stripSize;
+            if (bedCopy) {
+                source.texture = bedCopy.source;
+                source.origin[0] = x;
+                target.texture = bedCopy.bed;
+                size[0] = width;
+            }
             for (let dy = 0; dy < height; dy += strip) {
                 const rows = Math.min(strip, height - dy);
-                if (bedCopy) encoder.copyTextureToTexture({ texture: bedCopy.source, origin: [x, y + dy] },
-                    { texture: bedCopy.bed }, [width, rows]);
-                const resolvePass = encoder.beginRenderPass({
-                    label: 'planar-water-resolve',
-                    colorAttachments: attachments,
-                });
-                resolvePass.setPipeline(useMrt ? this.resolvePipeline : this.resolveColorOnlyPipeline);
+                if (bedCopy) {
+                    source.origin[1] = y + dy;
+                    size[1] = rows;
+                    encoder.copyTextureToTexture(source, target, size);
+                }
+                const resolvePass = encoder.beginRenderPass(descriptor);
+                resolvePass.setPipeline(pipeline);
                 resolvePass.setBindGroup(0, this.resolveParamsBindGroup);
                 resolvePass.setBindGroup(1, resolveTextureBindGroup);
                 if (bedCopy) resolvePass.setScissorRect(x, y + dy, width, rows);
@@ -1342,7 +1410,12 @@ export class PlanarWaterPass {
         };
     }
 
+    /** Frees every allocation; compiled pipelines stay cached with the device. */
     release() {
+        this._prepareSerial++;
+        this._mirrorUniforms.valid = false;
+        this._resolveUniforms.valid = false;
+        this._resetDescriptors();
         this.colorTexture?.destroy?.();
         this.depthTexture?.destroy?.();
         this.mirrorUniformBuffer?.destroy?.();

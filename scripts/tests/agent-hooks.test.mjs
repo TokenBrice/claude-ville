@@ -311,7 +311,8 @@ test('committed hooks send each added lifecycle kind with scoped permission noti
     const entries = hooks[kind];
     assert.ok(entries?.length, kind);
     assert.ok(entries.some(entry => entry.hooks.some(hook => (
-      hook.command === 'node scripts/agent-hooks/claude-hook.cjs ingest' && hook.timeout === 1
+      hook.command === '[ "${CLAUDEVILLE_DOGFOOD_HOOKS:-}" = "1" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true'
+      && hook.timeout === 1
     ))), kind);
   }
   assert.equal(hooks.Notification[0].matcher, 'permission_prompt');

@@ -76,7 +76,6 @@ import {
     RESOURCE_OWNERSHIP,
     registerRendererResourceEstimateProvider,
     releaseCanvasBackingStore,
-    releaseCanvasMap,
     shouldEvictAtHighWater,
     unpinnedCacheKeys,
 } from './CanvasBudget.js';
@@ -120,7 +119,7 @@ import {
 import { waitAgeTier, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { routineHash } from './CrowdRoutine.js';
 import { postcardFrame } from './Postcard.js';
-import { AgentMotionController, GROUND_SIT_SEAT_DY, DISTRESS_ERRORED, IDLE_FRAME_TICK_MS, RUN_STRIP_GROUP } from './AgentMotionController.js';
+import { AgentMotionController, GROUND_SIT_SEAT_DY, DISTRESS_ERRORED, IDLE_FRAME_TICK_MS, RUN_STRIP_GROUP, clearActionStripRefusal, demandActionStrip } from './AgentMotionController.js';
 
 export { QUAY_PLACES } from './AgentMotionController.js';
 export { CODEX_WEAPON_ASSETS };
@@ -134,7 +133,7 @@ function facingGeometry(sprite, direction) {
     const sheet = sprite.spriteSheet;
     let stable = cache.get(direction);
     if (!stable || stable.sheet !== sheet || stable.version !== version || stable.generation !== generation) {
-        stable = { sheet, version, generation, width: null, anchor: null };
+        stable = { sheet, version, generation, width: null };
         cache.set(direction, stable);
     }
     return stable;
@@ -179,6 +178,8 @@ const CLAUDE_HALO_MATERIAL = materialClassId('glass-rune');
 // sized to a median 1:1 body (~56 px tall, ~34 px wide).
 const DEFAULT_BODY_BOX = Object.freeze({ left: -17, right: 17, top: -58, bottom: 3 });
 const HIT_PAD = 3;
+// Only a resident body without a layer profile samples a strip's own companions.
+const STRIP_WITH_COMPANIONS = Object.freeze({ companions: true });
 // S12 — the model signature clasp is a detail mark (z >= 3 or selected).
 const SIGNATURE_MIN_ZOOM = 3;
 // Impostor token (plan 2.1/2.7 retune): a whole-pixel provider diamond sized
@@ -397,8 +398,8 @@ export function providerRegaliaHeadOffsetX(spriteId, poseGroup = null, direction
     return Math.round(Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92 ? (delta * cellSize) / 92 : delta);
 }
 
-// V7 — per-direction foot anchors share the bounds cache under these keys.
-const FOOT_ANCHOR_KEYS = Object.freeze(DIRECTIONS.map((_, direction) => `anchor:${direction}`));
+// V7 — the foot anchor of a body whose sheet is not ready yet.
+const FALLBACK_FOOT_ANCHOR = Object.freeze({ cx2: DEFAULT_CELL - 1, maxY: DEFAULT_CELL - 18 });
 // The Tavern patron's tankard at rest: its near edge `x` texels out from the
 // body's centre on the facing side, its foot `y` texels above the seat line.
 const TANKARD_HOLD = Object.freeze({ x: 3, y: 9 });
@@ -468,6 +469,27 @@ function sheetContentMetadata(contentKey) {
         SHEET_CONTENT_METADATA.delete(SHEET_CONTENT_METADATA.keys().next().value);
     }
     return metadata;
+}
+
+// V7 — foot anchors: one row of eight facings per sheet content (the sprite
+// id with its head and source generation), shared by every body that wears it.
+// A sprite keeps its row while its sheet stands, so a frame reads one slot.
+const FOOT_ANCHORS = new Map();
+
+function footAnchorRow(sprite) {
+    const sheet = sprite.spriteSheet;
+    const version = sprite.assets?.assetVersion;
+    const generation = sprite.spriteCanvas.__cvSourceGeneration;
+    const held = sprite._footAnchors;
+    if (held && held.sheet === sheet && held.version === version && held.generation === generation) return held.row;
+    const contentKey = sprite._sheetContentKey();
+    let row = FOOT_ANCHORS.get(contentKey);
+    if (row) FOOT_ANCHORS.delete(contentKey);
+    else row = new Array(DIRECTIONS.length).fill(null);
+    FOOT_ANCHORS.set(contentKey, row);
+    while (FOOT_ANCHORS.size > sheetMetadataEntryLimit()) FOOT_ANCHORS.delete(FOOT_ANCHORS.keys().next().value);
+    sprite._footAnchors = { sheet, version, generation, row };
+    return row;
 }
 
 function sheetCanvasMetadata(source) {
@@ -728,7 +750,6 @@ const PROCESSED_SPRITE_CACHE_PIXEL_LIMIT = 12_500_000;
 let processedSpriteCachePixels = 0;
 const SHARED_DERIVED_HIGH_WATER_ESTIMATE_BYTES = 192 * 1024 * 1024;
 const ACTIVE_PROFILE_REFS = new Map();
-const PRIVATE_DERIVED_CACHE_ESTIMATES = new Map();
 const GPU_AGENT_CHANNEL_ATLAS_RECORDS = new Map();
 // B.2 — V9 packed geometry (flag 32): one canvas per authored material +
 // occluder sidecar pair, R material id (255 = none), G height, B strength
@@ -880,6 +901,107 @@ function canvasEstimateBytes(canvas) {
     return Math.max(0, Number(canvas?.width) || 0) * Math.max(0, Number(canvas?.height) || 0) * 4;
 }
 
+// VQ-9 / EF-6 — the frost tint and snow course cells of every body, in one
+// LRU: rate-limited crowds of one model share their cells instead of keeping a
+// private set each. The entry cap also bounds the empty snow courses, which
+// carry no pixels.
+const WEATHER_CELL_CACHE_BYTES = 16 * 1024 * 1024;
+const WEATHER_CELL_CACHE_MAX = 2048;
+const WEATHER_CELLS = new Map(); // key -> { canvas (null: no level top), epoch }
+let weatherCellBytes = 0;
+let weatherCellEpoch = 0; // counts insertions
+let retiredWeatherCells = [];
+
+function zeroRetiredWeatherCells() {
+    const retired = retiredWeatherCells;
+    retiredWeatherCells = [];
+    for (const canvas of retired) releaseCanvasBackingStore(canvas);
+}
+
+// A record laid out earlier this frame may still sample an evicted cell, and
+// a frame records, uploads and submits in one task: zero it in the next.
+function evictWeatherCell(key) {
+    const { canvas } = WEATHER_CELLS.get(key);
+    WEATHER_CELLS.delete(key);
+    if (!canvas) return;
+    weatherCellBytes -= canvasEstimateBytes(canvas);
+    if (!retiredWeatherCells.length) setTimeout(zeroRetiredWeatherCells, 0);
+    retiredWeatherCells.push(canvas);
+}
+
+// Undefined on a miss. Recency only decides an eviction, so a hit moves to the
+// back once per insertion: a warm crowd reorders nothing.
+function touchWeatherCell(key) {
+    const entry = WEATHER_CELLS.get(key);
+    if (!entry) return undefined;
+    if (entry.epoch !== weatherCellEpoch) {
+        entry.epoch = weatherCellEpoch;
+        WEATHER_CELLS.delete(key);
+        WEATHER_CELLS.set(key, entry);
+    }
+    return entry.canvas;
+}
+
+function cacheWeatherCell(key, canvas) {
+    const bytes = canvasEstimateBytes(canvas);
+    while (WEATHER_CELLS.size && (weatherCellBytes + bytes > WEATHER_CELL_CACHE_BYTES
+        || WEATHER_CELLS.size >= WEATHER_CELL_CACHE_MAX)) evictWeatherCell(WEATHER_CELLS.keys().next().value);
+    WEATHER_CELLS.set(key, { canvas, epoch: ++weatherCellEpoch });
+    weatherCellBytes += bytes;
+    return canvas;
+}
+
+// The key names every pixel input. Frost is a flat silhouette, so palette
+// variants share it; the snow course picks its shades from the painted colours,
+// and a gear cut-out belongs to one whole profile. A held pose compares scalars
+// and builds no string.
+function weatherCellKey(sprite, kind, cell, source, gear) {
+    const sheet = source?.__cvDressedKey || sourceGeneration(source || sprite.spriteCanvas);
+    const profile = sprite._layerProfile || null;
+    const memos = sprite._weatherCellKeys || (sprite._weatherCellKeys = {});
+    const memo = memos[kind] || (memos[kind] = {});
+    if (memo.key && memo.sheet === sheet && memo.profile === profile && memo.profileKey === sprite._spriteProfileKey
+        && memo.gear === Boolean(gear) && memo.sx === cell.sx && memo.sy === cell.sy
+        && memo.sw === cell.sw && memo.sh === cell.sh) return memo.key;
+    const scope = gear ? `${sprite._spriteProfileKey}:gear`
+        : profile ? `${profile.identity?.modelClass || ''}${kind === 'snow' ? `:${profile.palette?.key || ''}` : ''}` : '';
+    memo.sheet = sheet;
+    memo.profile = profile;
+    memo.profileKey = sprite._spriteProfileKey;
+    memo.gear = Boolean(gear);
+    memo.sx = cell.sx;
+    memo.sy = cell.sy;
+    memo.sw = cell.sw;
+    memo.sh = cell.sh;
+    memo.key = `${kind}:${scope}|${sheet}:${cell.sx},${cell.sy},${cell.sw},${cell.sh}`;
+    return memo.key;
+}
+
+// The per-body record id of one mark, built once per agent.
+function markRecordId(sprite, slot, prefix, suffix = '') {
+    const agentId = sprite.agent?.id;
+    let ids = sprite._markRecordIds;
+    if (!ids || ids.agentId !== agentId) ids = sprite._markRecordIds = { agentId };
+    return ids[slot] || (ids[slot] = `${prefix}${agentId}${suffix}`);
+}
+
+// The fields a stamp decides. Stamps are immutable, so a record that still
+// shows the same one keeps them.
+function stampRecord(record, stamp, prefix, key) {
+    if (record.source === stamp) return;
+    record.textureKey = prefix + key;
+    record.source = stamp;
+    record.sourceWidth = stamp.width;
+    record.sourceHeight = stamp.height;
+    record.sw = record.width = stamp.width;
+    record.sh = record.height = stamp.height;
+}
+
+// Most slots hold one record or none; only a real pair takes an array.
+function layerPair(first, second) {
+    return first && second ? [first, second] : (first || second);
+}
+
 function entryProfileKey(entry) {
     return entry?.profileKey || entry?.__cvProfileKey || '';
 }
@@ -969,8 +1091,7 @@ export class AgentSprite {
         // Canvas implementations do not expose allocation sizes. All byte
         // values below estimate RGBA backing from dimensions; cache entries
         // are counted once here regardless of how many sprites reference them.
-        const privateDerivedEstimateBytes = [...PRIVATE_DERIVED_CACHE_ESTIMATES.values()]
-            .reduce((sum, bytes) => sum + bytes, 0);
+        const privateDerivedEstimateBytes = weatherCellBytes;
         const activeSpriteCount = [...ACTIVE_PROFILE_REFS.values()]
             .reduce((sum, refs) => sum + refs.owners.size, 0);
         let gpuAgentChannelCellSize = 1;
@@ -1038,6 +1159,8 @@ export class AgentSprite {
             processedSpriteEstimateBytes,
             compositorEstimateBytes,
             privateDerivedEstimateBytes,
+            weatherCells: WEATHER_CELLS.size,
+            weatherCellByteLimit: WEATHER_CELL_CACHE_BYTES,
             xraySilhouettes: XRAY_SILHOUETTES.size,
             xrayMasked: XRAY_MASKED.size,
             xrayEstimateBytes,
@@ -1147,6 +1270,8 @@ export class AgentSprite {
     static releaseSharedCaches() {
         // X-ray bitmaps are only borrowed synchronously during a draw.
         for (const key of XRAY_SILHOUETTES.keys()) evictXray(XRAY_SILHOUETTES, key);
+        // Every body asks for its weather cell again on each draw.
+        for (const key of WEATHER_CELLS.keys()) evictWeatherCell(key);
         releaseCanvasBackingStore(AgentSprite._xrayMaskScratch);
         AgentSprite._xrayMaskScratch = AgentSprite._xrayMaskContext = null;
         releaseCanvasBackingStore(AgentSprite._budgetImpostorMaskCanvas);
@@ -1160,6 +1285,7 @@ export class AgentSprite {
         PACKED_GEOMETRY_CACHE.clear();
         TOOL_CLASSIFICATION_CACHE.clear();
         SHEET_CONTENT_METADATA.clear();
+        FOOT_ANCHORS.clear();
         AgentSprite.clearOverlayStampCache();
         clearAgentSignatureCache();
         clearEventShapeCache();
@@ -1462,7 +1588,6 @@ export class AgentSprite {
         // particles and the resident overlay's label clearance.
         this._bodyBox = null;
         this._groundMarks = null;
-        this._frozenTintCellCache = new Map();
         this._cellBoundsCache = new Map();
         // Accessory hysteresis state (D2). `undefined` means no accessory has
         // been committed yet, so the first one applies immediately.
@@ -1481,9 +1606,12 @@ export class AgentSprite {
 
     releaseRenderResources() {
         // Sprite sheets are shared with the compositor and Dashboard avatars, so
-        // drop our references without zeroing their backing stores. Cell effects
-        // are private to this AgentSprite and can be released immediately.
-        releaseCanvasMap(this._frozenTintCellCache);
+        // drop our references without zeroing their backing stores. The frost
+        // and snow cells belong to one shared LRU, which owns their release.
+        this._dropFrostRefs();
+        this._dropSnowRefs();
+        this._weatherCellKeys = null;
+        this._footAnchors = null;
         releaseXraySilhouetteCache(this._xraySilhouetteCache);
         this._cellBoundsCache.clear();
         this.spriteCanvas = null;
@@ -1516,7 +1644,6 @@ export class AgentSprite {
         this._bubbleLayoutCacheKey = '';
         this._bubbleLayoutCache = null;
         this._releaseProfileOwnership();
-        PRIVATE_DERIVED_CACHE_ESTIMATES.delete(this._resourceOwnerKey);
         GPU_AGENT_CHANNEL_ATLAS_RECORDS.delete(this._resourceOwnerKey);
     }
 
@@ -1553,6 +1680,9 @@ export class AgentSprite {
         for (const id of assetIds) {
             if (id) refs.assetIds.add(id);
         }
+        if ((this.selected && !owner?.selected) || (primary && !owner?.primary)) {
+            for (const id of refs.assetIds) clearActionStripRefusal(refs.assets, id);
+        }
         refs.assets?.retainProfileAssets?.(profileKey, [...refs.assetIds], {
             selected: refs.selectedOwners.size > 0,
             primary: refs.primaryOwners.size > 0,
@@ -1581,15 +1711,24 @@ export class AgentSprite {
         this._ownedProfileKey = '';
     }
 
+    // A profile commit (AgentDrawPhases) retires the cells this body borrowed.
     _updatePrivateDerivedEstimate() {
-        let pixels = 0;
-        if (this._frozenTintCellCache) {
-            for (const canvas of this._frozenTintCellCache.values()) {
-                pixels += (canvas?.width || 0) * (canvas?.height || 0);
-            }
-        }
-        if (pixels > 0) PRIVATE_DERIVED_CACHE_ESTIMATES.set(this._resourceOwnerKey, pixels * 4);
-        else PRIVATE_DERIVED_CACHE_ESTIMATES.delete(this._resourceOwnerKey);
+        this._dropFrostRefs();
+        this._dropSnowRefs();
+    }
+
+    // Leaving the rate limit or the lying snow ends this body's hold on the
+    // shared cell and on the dressed cell it was cut from.
+    _dropFrostRefs() {
+        this._frostTint = null;
+        this._frostGpuRecord = null;
+        if (this._frostTintState) this._frostTintState.source = null;
+    }
+
+    _dropSnowRefs() {
+        this._snowCap = null;
+        this._snowGpuRecord = null;
+        if (this._snowCapState) this._snowCapState.source = null;
     }
 
     _routeToChatPartner() {
@@ -2701,14 +2840,8 @@ export class AgentSprite {
         if (!mark || !this._gpuFrameRecord) return null;
         const stamp = mark.stamp;
         const record = this._tankardGpuRecord || (this._tankardGpuRecord = { sx: 0, sy: 0, alpha: 1, elevation: 0.36, occluder: 0, emissive: 0 });
-        record.id = `agent:${this.agent?.id}:tavern-tankard`;
-        record.stableKey = record.id;
-        record.textureKey = `agent-ground:${stamp.__cvGroundKey}`;
-        record.source = stamp;
-        record.sourceWidth = stamp.width;
-        record.sourceHeight = stamp.height;
-        record.sw = record.width = stamp.width;
-        record.sh = record.height = stamp.height;
+        record.id = record.stableKey = markRecordId(this, 'tankard', 'agent:', ':tavern-tankard');
+        stampRecord(record, stamp, 'agent-ground:', stamp.__cvGroundKey);
         record.x = mark.x;
         record.y = mark.y;
         return record;
@@ -2726,14 +2859,8 @@ export class AgentSprite {
         const record = records[part] || (records[part] = {
             sx: 0, sy: 0, alpha: 1, elevation: 0.34, occluder: 0.2, emissive: 0, ownerSlot: 0, material: SEAT_STONE_MATERIAL,
         });
-        record.id = `agent:${this.agent?.id}:seat-stone:${part}`;
-        record.stableKey = record.id;
-        record.textureKey = `agent-ground:${stamp.canvas.__cvGroundKey}`;
-        record.source = stamp.canvas;
-        record.sourceWidth = stamp.canvas.width;
-        record.sourceHeight = stamp.canvas.height;
-        record.sw = record.width = stamp.canvas.width;
-        record.sh = record.height = stamp.canvas.height;
+        record.id = record.stableKey = markRecordId(this, part === 'back' ? 'stoneBack' : 'stoneFront', 'agent:', part === 'back' ? ':seat-stone:back' : ':seat-stone:front');
+        stampRecord(record, stamp.canvas, 'agent-ground:', stamp.canvas.__cvGroundKey);
         record.x = this._placeX + stamp.x;
         record.y = this._placeY + stamp.y;
         return record;
@@ -2786,18 +2913,13 @@ export class AgentSprite {
             sx: 0, sy: 0, alpha: 1, elevation: 0.3, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
             material: LANTERN_MATERIAL, materialSource: null, occluderSource: null, sourceKind: 'individual',
         });
-        record.id = `carried-lantern:${this.agent?.id}`;
-        record.stableKey = record.id;
-        record.textureKey = stamp.__cvGroundKey;
-        record.sidecarKey = `${record.textureKey}:channels`;
+        record.id = record.stableKey = markRecordId(this, 'lantern', 'carried-lantern:');
+        if (record.source !== stamp) {
+            stampRecord(record, stamp, '', stamp.__cvGroundKey);
+            record.sidecarKey = `${record.textureKey}:channels`;
+            record.textureRevision = record.sidecarRevision = record.textureKey;
+        }
         record.emissiveSource = stamp.__cvEmissive || null;
-        record.textureRevision = record.textureKey;
-        record.sidecarRevision = record.textureKey;
-        record.source = stamp;
-        record.sourceWidth = stamp.width;
-        record.sourceHeight = stamp.height;
-        record.sw = record.width = stamp.width;
-        record.sh = record.height = stamp.height;
         record.x = mark.x;
         record.y = mark.y;
         return record;
@@ -2846,18 +2968,13 @@ export class AgentSprite {
             sx: 0, sy: 0, elevation: 0.56, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
             material: NEON_PRISM_MATERIAL, materialSource: null, occluderSource: null, sourceKind: 'individual',
         });
-        record.id = `${NEON_PRISM_ID_PREFIX}${this.agent?.id}`;
-        record.stableKey = record.id;
-        record.textureKey = stamp.__cvPrismKey;
-        record.sidecarKey = `${stamp.__cvPrismKey}:channels`;
+        record.id = record.stableKey = markRecordId(this, 'prism', NEON_PRISM_ID_PREFIX);
+        if (record.source !== stamp) {
+            stampRecord(record, stamp, '', stamp.__cvPrismKey);
+            record.sidecarKey = `${record.textureKey}:channels`;
+            record.textureRevision = record.sidecarRevision = record.textureKey;
+        }
         record.emissiveSource = stamp.__cvEmissive || null;
-        record.textureRevision = record.textureKey;
-        record.sidecarRevision = record.textureKey;
-        record.source = stamp;
-        record.sourceWidth = stamp.width;
-        record.sourceHeight = stamp.height;
-        record.sw = record.width = stamp.width;
-        record.sh = record.height = stamp.height;
         record.x = mark.x;
         record.y = mark.y;
         record.alpha = body.alpha;
@@ -2938,7 +3055,7 @@ export class AgentSprite {
             sx: 0, sy: 0, elevation: 0.5, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
             writesDepth: false, materialSource: null, occluderSource: null, sourceKind: 'individual',
         });
-        record.id = `${PROVIDER_REGALIA_ID_PREFIX}${this.agent?.id}`;
+        record.id = markRecordId(this, 'regalia', PROVIDER_REGALIA_ID_PREFIX);
         record.stableKey = record.id;
         record.material = materialClassId(mark.materialName || 'glass-rune');
         record.textureKey = mark.key;
@@ -3004,18 +3121,13 @@ export class AgentSprite {
             writesDepth: false, material: CLAUDE_HALO_MATERIAL, materialSource: null, occluderSource: null,
             sourceKind: 'individual',
         });
-        record.id = `${CLAUDE_HALO_ID_PREFIX}${this.agent?.id}`;
-        record.stableKey = record.id;
-        record.textureKey = stamp.__cvHaloKey;
-        record.sidecarKey = `${stamp.__cvHaloKey}:channels`;
+        record.id = record.stableKey = markRecordId(this, 'halo', CLAUDE_HALO_ID_PREFIX);
+        if (record.source !== stamp) {
+            stampRecord(record, stamp, '', stamp.__cvHaloKey);
+            record.sidecarKey = `${record.textureKey}:channels`;
+            record.textureRevision = record.sidecarRevision = record.textureKey;
+        }
         record.emissiveSource = stamp.__cvEmissive || null;
-        record.textureRevision = record.textureKey;
-        record.sidecarRevision = record.textureKey;
-        record.source = stamp;
-        record.sourceWidth = stamp.width;
-        record.sourceHeight = stamp.height;
-        record.sw = record.width = stamp.width;
-        record.sh = record.height = stamp.height;
         record.x = mark.x;
         record.y = mark.y;
         record.alpha = body.alpha;
@@ -3076,7 +3188,7 @@ export class AgentSprite {
     }
 
     _artifactRecord() {
-        return this._markStampRecord(this._artifactMark, 'artifact', `carried-artifact:${this.agent?.id}`);
+        return this._markStampRecord(this._artifactMark, 'artifact', markRecordId(this, 'artifact', 'carried-artifact:'));
     }
 
     // Spec 04 §3.5 — the workflow ribbon: a child of a parent's workflow run
@@ -3109,7 +3221,7 @@ export class AgentSprite {
     }
 
     _ribbonRecord() {
-        return this._markStampRecord(this._ribbonMark, 'ribbon', `workflow-ribbon:${this.agent?.id}`);
+        return this._markStampRecord(this._ribbonMark, 'ribbon', markRecordId(this, 'ribbon', 'workflow-ribbon:'));
     }
 
     // Spec 04 §2.2 / §2.4 — this lead's Report Cairn (`_cairnSpec`, the
@@ -3158,7 +3270,7 @@ export class AgentSprite {
     }
 
     _cairnRecord() {
-        return this._markStampRecord(this._cairnMark, 'cairn', `report-cairn:${this.agent?.id}`);
+        return this._markStampRecord(this._cairnMark, 'cairn', markRecordId(this, 'cairn', 'report-cairn:'));
     }
 
     // One small prop stamp riding this body's depth slot as its own record
@@ -3293,14 +3405,8 @@ export class AgentSprite {
         const stamp = mark.stamp;
         // SD-2 — a wait's own mark: the sun's shade never dims it (`shadeExempt`).
         const record = this._candleRecord || (this._candleRecord = { sx: 0, sy: 0, alpha: 1, elevation: 0.3, occluder: 0, shadeExempt: true });
-        record.id = `agent:${this.agent?.id}:queue-candle`;
-        record.stableKey = record.id;
-        record.textureKey = `agent-ground:${stamp.__cvGroundKey}`;
-        record.source = stamp;
-        record.sourceWidth = stamp.width;
-        record.sourceHeight = stamp.height;
-        record.sw = record.width = stamp.width;
-        record.sh = record.height = stamp.height;
+        record.id = record.stableKey = markRecordId(this, 'candle', 'agent:', ':queue-candle');
+        stampRecord(record, stamp, 'agent-ground:', stamp.__cvGroundKey);
         record.x = mark.x;
         record.y = mark.y;
         // The flame and cream cap read by night; wax and dish are lit like
@@ -3476,30 +3582,29 @@ export class AgentSprite {
         if (!body) return records;
         const layer = this._layerFrame;
         const geometry = body.frameGeometry;
-        const weapon = equipmentRecordBuilder.call(this, body, layer, geometry);
+        const weapon = layer && !layer.sheathed && geometry
+            ? equipmentRecordBuilder.call(this, body, layer, geometry) : null;
         const stones = this._seatStoneStamps();
-        const backWeapon = weapon('back');
-        const backHalo = this._claudeHaloRecord() || this._providerRegaliaRecord();
-        const hat = layer?.hat && layerRecord(body, layer.hat, 'head', geometry);
-        const prism = this._neonPrismRecord();
-        const frontWeapon = weapon('front');
+        const weaponBack = layerPair(weapon && weapon('back'), this._claudeHaloRecord() || this._providerRegaliaRecord());
+        const hat = layerPair(layer?.hat && layerRecord(body, layer.hat, 'head', geometry), this._neonPrismRecord());
+        const frontWeapon = weapon && weapon('front');
         const guild = geometry?.guild;
         const ritualFx = !geometry?.lod ? this._ritualDownbeatRecord(body) : null;
         if (ritualFx) this._ritualDownbeatGpuOwned = true;
-        let front = frontWeapon && ritualFx ? [frontWeapon, ritualFx] : (frontWeapon || ritualFx);
+        let weaponFront = null;
         if (guild) {
-            const bench = this._markStampRecord(guild.bench, 'bench', `guild-bench:${this.agent.id}`);
-            const tool = this._markStampRecord(guild.toolMark, 'tool', `guild-tool:${this.agent.id}`);
+            const bench = this._markStampRecord(guild.bench, 'bench', markRecordId(this, 'bench', 'guild-bench:'));
+            const tool = this._markStampRecord(guild.toolMark, 'tool', markRecordId(this, 'tool', 'guild-tool:'));
             bench.alpha = body.alpha ?? 1;
             if (tool) tool.alpha = bench.alpha;
-            front = [frontWeapon, bench, tool, ritualFx];
-        }
-        return agentLayerRecords({ body,
+            weaponFront = [frontWeapon, bench, tool, ritualFx];
+        } else weaponFront = layerPair(frontWeapon, ritualFx);
+        // A literal, not a pooled object: it never escapes agentLayerRecords, so
+        // V8 drops it with that loop's iterators (about 2.5 KB a call otherwise).
+        return agentLayerRecords({
+            body, weaponBack, hat, weaponFront,
             seatBack: stones && this._seatStoneRecord(stones.back, 'back'),
-            weaponBack: backWeapon && backHalo ? [backWeapon, backHalo] : (backWeapon || backHalo),
             frost: this._frostTintRecord(), snow: this._snowCapRecord(),
-            hat: hat && prism ? [hat, prism] : (hat || prism),
-            weaponFront: front,
             artifact: this._artifactRecord(), ribbon: this._ribbonRecord(),
             seatFront: stones?.front && this._seatStoneRecord(stones.front, 'front'),
             candle: this._queueCandleRecord(), tankard: this._tankardRecord(), lantern: this._lanternRecord(),
@@ -3595,20 +3700,18 @@ export class AgentSprite {
     _frostTintRecord() {
         const tint = this._frostTint;
         const body = this._gpuFrameRecord;
-        if (!tint || !body || this.agent?.status !== AgentStatus.RATE_LIMITED) return null;
+        if (this.agent?.status !== AgentStatus.RATE_LIMITED) {
+            if (tint || this._frostGpuRecord) this._dropFrostRefs();
+            return null;
+        }
+        if (!tint || !body) return null;
         const canvas = this._getFrozenTintCell(tint.cell, tint.source, body.bakedGear ? tint : null);
         if (!canvas) return null;
         const record = this._frostGpuRecord || (this._frostGpuRecord = {
             sx: 0, sy: 0, elevation: 0.52, occluder: 0, emissive: 0, urgentPose: true, shadeExempt: true,
         });
-        record.id = `agent:${this.agent?.id}:frost-tint`;
-        record.stableKey = record.id;
-        record.textureKey = `agent-frost:${canvas.__cvFrostKey}`;
-        record.source = canvas;
-        record.sourceWidth = canvas.width;
-        record.sourceHeight = canvas.height;
-        record.sw = record.width = canvas.width;
-        record.sh = record.height = canvas.height;
+        record.id = record.stableKey = markRecordId(this, 'frost', 'agent:', ':frost-tint');
+        stampRecord(record, canvas, 'agent-frost:', canvas.__cvFrostKey);
         record.x = tint.dx;
         record.y = tint.dy;
         record.alpha = FROZEN_TINT_ALPHA * body.alpha;
@@ -3733,8 +3836,8 @@ export class AgentSprite {
     _getFrozenTintCell(cell, source = null, gear = null) {
         const sheet = source || this.spriteCanvas;
         if (!sheet) return null;
-        const key = `${source?.__cvDressedKey || sourceGeneration(source)}:${cell.sx},${cell.sy},${cell.sw},${cell.sh}${gear ? ':gear' : ''}`;
-        const cached = this._frozenTintCellCache.get(key);
+        const key = weatherCellKey(this, 'frost', cell, source, gear);
+        const cached = touchWeatherCell(key);
         if (cached) return cached;
 
         const canvas = document.createElement('canvas');
@@ -3750,11 +3853,9 @@ export class AgentSprite {
             tintCtx.globalCompositeOperation = 'destination-out';
             this._drawCodexEquipment(tintCtx, gear.identity, { ...gear.frameGeometry, dx: 0, dy: 0 }, 'front');
         }
-        // The resident record's texture key: the profile and the cell.
-        canvas.__cvFrostKey = `${this._spriteProfileKey}|${key}`;
-        this._frozenTintCellCache.set(key, canvas);
-        this._updatePrivateDerivedEstimate();
-        return canvas;
+        // The resident record's texture key: one texture per shared cell.
+        canvas.__cvFrostKey = key;
+        return cacheWeatherCell(key, canvas);
     }
 
     _trackStillness() {
@@ -3778,15 +3879,15 @@ export class AgentSprite {
 
     // EF-6 — one body cell's snow course (Compositor.snowCapTexels) as a
     // stamp cropped to its texels, `__cvSnowX/Y` its offset in the cell; null
-    // when the cell has no level top. Cached with the frost tint cells, so a
-    // sheet change or a release drops both. `gear` (a resident body whose
+    // when the cell has no level top. Cached with the frost tint cells in the
+    // shared weather LRU. `gear` (a resident body whose
     // sampled sheet bakes its front gear in) clears that gear's texels, as the
     // Canvas draws the gear over the snow.
     _snowCapCell(cell, source = null, gear = null) {
         const sheet = source || this.spriteCanvas;
         if (!sheet) return null;
-        const key = `snow:${source?.__cvDressedKey || sourceGeneration(source)}:${cell.sx},${cell.sy},${cell.sw},${cell.sh}${gear ? ':gear' : ''}`;
-        const cached = this._frozenTintCellCache.get(key);
+        const key = weatherCellKey(this, 'snow', cell, source, gear);
+        const cached = touchWeatherCell(key);
         if (cached !== undefined) return cached;
         const scratch = document.createElement('canvas');
         scratch.width = cell.sw;
@@ -3795,6 +3896,7 @@ export class AgentSprite {
         scratchCtx.imageSmoothingEnabled = false;
         scratchCtx.drawImage(sheet, cell.sx, cell.sy, cell.sw, cell.sh, 0, 0, cell.sw, cell.sh);
         const texels = snowCapTexels(scratchCtx.getImageData(0, 0, cell.sw, cell.sh).data, cell.sw, cell.sh);
+        releaseCanvasBackingStore(scratch);
         let stamp = null;
         if (texels.length) {
             let minX = cell.sw;
@@ -3821,11 +3923,9 @@ export class AgentSprite {
             }
             stamp.__cvSnowX = minX;
             stamp.__cvSnowY = minY;
-            stamp.__cvSnowKey = `${this._spriteProfileKey}|${key}`;
+            stamp.__cvSnowKey = key;
         }
-        this._frozenTintCellCache.set(key, stamp);
-        this._updatePrivateDerivedEstimate();
-        return stamp;
+        return cacheWeatherCell(key, stamp);
     }
 
     // EF-6 — the snow course on the resident path: one record over the body
@@ -3834,20 +3934,18 @@ export class AgentSprite {
     _snowCapRecord() {
         const snow = this._snowCap;
         const body = this._gpuFrameRecord;
-        if (!snow || !body || snow.frame !== body) return null;
+        if (!snow) {
+            if (this._snowGpuRecord) this._dropSnowRefs();
+            return null;
+        }
+        if (!body || snow.frame !== body) return null;
         const stamp = this._snowCapCell(snow.cell, snow.source, body.bakedGear ? snow : null);
         if (!stamp) return null;
         const record = this._snowGpuRecord || (this._snowGpuRecord = {
             sx: 0, sy: 0, elevation: 0.52, occluder: 0, emissive: 0, material: SNOW_CAP_MATERIAL,
         });
-        record.id = `agent:${this.agent?.id}:snow-cap`;
-        record.stableKey = record.id;
-        record.textureKey = `agent-snow:${stamp.__cvSnowKey}`;
-        record.source = stamp;
-        record.sourceWidth = stamp.width;
-        record.sourceHeight = stamp.height;
-        record.sw = record.width = stamp.width;
-        record.sh = record.height = stamp.height;
+        record.id = record.stableKey = markRecordId(this, 'snow', 'agent:', ':snow-cap');
+        stampRecord(record, stamp, 'agent-snow:', stamp.__cvSnowKey);
         record.x = snow.dx + stamp.__cvSnowX;
         record.y = snow.dy + stamp.__cvSnowY;
         record.alpha = body.alpha;
@@ -3933,28 +4031,19 @@ export class AgentSprite {
     // cell of the facing is placed by it, so the body shows the sway the
     // artist drew and no more. Shared only by the immutable source generation.
     _stableFootAnchor(direction) {
-        if (!validSpriteSource(this.spriteCanvas) || !this.spriteSheet) {
-            return { cx2: DEFAULT_CELL - 1, maxY: DEFAULT_CELL - 18 };
+        if (!validSpriteSource(this.spriteCanvas) || !this.spriteSheet) return FALLBACK_FOOT_ANCHOR;
+        const row = footAnchorRow(this);
+        if (row[direction]) return row[direction];
+        const sheet = this.spriteSheet;
+        const idle = this._getCellContentBounds(sheet.cell('idle', direction, 0));
+        let maxY = idle.maxY;
+        for (let frame = 0; frame < WALK_FRAMES; frame++) {
+            maxY = Math.max(maxY, this._getCellContentBounds(sheet.cell('walk', direction, frame)).maxY);
         }
-        const stable = facingGeometry(this, direction);
-        if (stable.anchor) return stable.anchor;
-        const anchorKey = FOOT_ANCHOR_KEYS[direction] ?? `anchor:${direction}`;
-        const contentKey = this._sheetContentKey();
-        const key = this._layerProfile ? contentKey + anchorKey : anchorKey;
-        const anchor = sheetMetadataEntry(this.spriteCanvas, contentKey, key, () => {
-            const sheet = this.spriteSheet;
-            const idle = this._getCellContentBounds(sheet.cell('idle', direction, 0));
-            let maxY = idle.maxY;
-            for (let frame = 0; frame < WALK_FRAMES; frame++) {
-                maxY = Math.max(maxY, this._getCellContentBounds(sheet.cell('walk', direction, frame)).maxY);
-            }
-            for (let frame = 1; frame < IDLE_FRAMES; frame++) {
-                maxY = Math.max(maxY, this._getCellContentBounds(sheet.cell('idle', direction, frame)).maxY);
-            }
-            return { cx2: idle.minX + idle.maxX, maxY };
-        });
-        stable.anchor = anchor;
-        return anchor;
+        for (let frame = 1; frame < IDLE_FRAMES; frame++) {
+            maxY = Math.max(maxY, this._getCellContentBounds(sheet.cell('idle', direction, frame)).maxY);
+        }
+        return row[direction] = { cx2: idle.minX + idle.maxX, maxY };
     }
 
     _statusVisual() {
@@ -4158,7 +4247,8 @@ export class AgentSprite {
         if (departedTableau(this) || this.animState !== 'idle') return null;
         let group = this.chatting ? 'talk' : this.actionStripGroup();
         if (!group) return null;
-        const strip = this.assets?.getActionStrip?.(spriteId, { companions: this.gpuWorldEnabled && !this._layerProfile });
+        const strip = demandActionStrip(this.assets, spriteId,
+            this.gpuWorldEnabled && !this._layerProfile ? STRIP_WITH_COMPANIONS : undefined);
         if (!strip?.image || !strip.meta) return null;
         const now = Date.now();
         // A Tavern patron whose strip authors the drink drinks instead of

@@ -70,12 +70,14 @@ const ORCHESTRATOR_WORKER_RE = /flash-worker/;
 const HEAD_LINES = 32;
 const TAIL_LINES = 2000;
 const DETAIL_TAIL_LINES = 4000;
+// gitShellParser.extractToolOutput consumes at most this many characters.
+const GIT_OUTPUT_CHARS = 64 * 1024;
 // Read per transcript and scan when summing usage, so a huge cold file is
 // caught up over several scans instead of blocking one.
 const USAGE_SCAN_BYTES = 8 * 1024 * 1024;
 const HISTORY_TAIL_LINES = 1500;
 const MAX_BRAIN_CONVERSATIONS = 2048;
-const PARSED_CACHE_MAX = 256;
+const PARSED_CACHE_MAX = 1024;
 const REPO_ROOT_CACHE_MAX = 512;
 const ANNOTATION_MAX_BYTES = 4 * 1024;
 // Backstop for a background task whose end notice never arrived (a resumed
@@ -451,6 +453,61 @@ function addUsageLine(usage, line) {
   }
 }
 
+function commandHasNoOutput(content) {
+  return !content
+    .replace(/^Created At:.*\r?\n?/gm, '')
+    .replace(/^Completed At:.*\r?\n?/gm, '')
+    .replace(/^Command exited with code \d+\.?\s*\r?\n?/gm, '')
+    .replace(/^Command output:\s*\r?\n?/gm, '')
+    .replace(/^No output from the command\.?\s*$/gim, '')
+    .trim();
+}
+
+function swarmResult(content) {
+  return {
+    childId: content.match(/"conversation_id"\s*:\s*"([0-9a-f-]{36})"/i)?.[1]?.toLowerCase(),
+    memberName: content.match(/"name"\s*:\s*"([^"\\]{1,80})"/)?.[1],
+    killed: /"status"\s*:\s*"killed"/.test(content),
+  };
+}
+
+// The shared JSONL tail retains projected records across appends. A GENERIC
+// result can be megabytes long and its matching call may be in another window.
+// Extract evidence from the entire result before bounding the Git parser input.
+function projectTranscriptStep(step) {
+  if (!step || typeof step !== 'object') return null;
+  const { step_index, created_at, type, status, content } = step;
+  const record = { type };
+  if (step_index !== undefined) record.step_index = step_index;
+  if (created_at !== undefined) record.created_at = created_at;
+  if (status !== undefined) record.status = status;
+  if (type === 'PLANNER_RESPONSE') {
+    if (typeof step.model === 'string') record.model = step.model;
+    if (typeof step.thinking === 'string') record.thinking = step.thinking;
+    if (typeof content === 'string') record.content = content;
+    if (Array.isArray(step.tool_calls)) {
+      record.tool_calls = step.tool_calls.map(call => call && { name: call.name, args: call.args });
+    }
+  } else if (type === 'GENERIC' && typeof content === 'string' && content.length > GIT_OUTPUT_CHARS) {
+    // Detach slices and regex captures so they cannot pin the original string.
+    return structuredClone({
+      ...record,
+      content: status === 'DONE' || status === 'ERROR' ? content.slice(0, GIT_OUTPUT_CHARS) : '',
+      _result: {
+        taskId: status === 'RUNNING' ? content.match(BACKGROUND_TASK_START_RE)?.[1] : null,
+        uuids: [...new Set(content.match(UUID_RE) || [])],
+        swarm: swarmResult(content),
+        exit: content.match(/Command exited with code (\d+)/)?.[1],
+        noOutput: commandHasNoOutput(content),
+      },
+    });
+  } else if (type === 'GENERIC' || type === 'SYSTEM_MESSAGE' || type === 'USER_INPUT' || type === 'ERROR_MESSAGE') {
+    if (typeof content === 'string') record.content = content;
+    if (type === 'ERROR_MESSAGE') record.error = step.error;
+  }
+  return record;
+}
+
 function reduceAntigravityTranscript(steps, {
   convId,
   fallbackProject = null,
@@ -701,7 +758,9 @@ function reduceAntigravityTranscript(steps, {
     }
 
     if (step.type === 'GENERIC') {
-      const taskId = step.status === 'RUNNING' ? String(step.content || '').match(BACKGROUND_TASK_START_RE)?.[1] : null;
+      const result = step._result;
+      const taskId = result ? result.taskId
+        : step.status === 'RUNNING' ? String(step.content || '').match(BACKGROUND_TASK_START_RE)?.[1] : null;
       if (taskId) openTasks.set(taskId, stepTs || latestActivity);
       // Only a completed step or a handoff to a named background task
       // releases the foreground call. Progress records can repeat.
@@ -710,7 +769,7 @@ function reduceAntigravityTranscript(steps, {
       const content = typeof step.content === 'string' ? step.content : '';
 
       if (call.name === 'invoke_subagent') {
-        const uuids = content.match(UUID_RE) || [];
+        const uuids = result?.uuids || content.match(UUID_RE) || [];
         const childId = uuids.find(id => id.toLowerCase() !== String(convId).toLowerCase());
         if (childId) {
           childLinks.push({
@@ -724,7 +783,7 @@ function reduceAntigravityTranscript(steps, {
           });
         }
       } else if (call.name === 'run_workflow') {
-        const uuids = [...new Set((content.match(UUID_RE) || []).map(id => id.toLowerCase()))]
+        const uuids = [...new Set((result?.uuids || content.match(UUID_RE) || []).map(id => id.toLowerCase()))]
           .filter(id => id !== String(convId).toLowerCase());
         const wfName = typeof call.args?.Description === 'string' && call.args.Description.trim()
           ? call.args.Description.trim().slice(0, 80)
@@ -740,8 +799,8 @@ function reduceAntigravityTranscript(steps, {
       } else if (call.name === 'swarm' && call.args?.action === 'add') {
         // `{"status":"added","name":"neon-gpu-core",...,"conversation_id":"<uuid>"}`:
         // the worker's name is the alias `post_message` @mentions address.
-        const childId = content.match(/"conversation_id"\s*:\s*"([0-9a-f-]{36})"/i)?.[1]?.toLowerCase();
-        const memberName = content.match(/"name"\s*:\s*"([^"\\]{1,80})"/)?.[1]
+        const { childId, memberName: alias } = result?.swarm || swarmResult(content);
+        const memberName = alias
           || (typeof call.args?.name === 'string' ? call.args.name.trim().slice(0, 80) : null);
         if (childId && childId !== String(convId).toLowerCase()) {
           childLinks.push({
@@ -752,28 +811,24 @@ function reduceAntigravityTranscript(steps, {
             agentName: memberName || null,
           });
         }
-      } else if (call.name === 'swarm' && call.args?.action === 'kill' && /"status"\s*:\s*"killed"/.test(content)) {
-        const memberName = content.match(/"name"\s*:\s*"([^"\\]{1,80})"/)?.[1] || call.args?.name;
-        const link = childLinks.findLast(item => item.subagentKind === 'swarm' && item.agentName === memberName);
-        if (link) link.killed = true;
+      } else if (call.name === 'swarm' && call.args?.action === 'kill') {
+        const swarm = result?.swarm || swarmResult(content);
+        if (swarm.killed) {
+          const memberName = swarm.memberName || call.args?.name;
+          const link = childLinks.findLast(item => item.subagentKind === 'swarm' && item.agentName === memberName);
+          if (link) link.killed = true;
+        }
       } else if (call.name === 'swarm_wait') {
         parked = true;
       }
 
       if (step.status === 'DONE' || step.status === 'ERROR') {
-        const exitMatch = content.match(/Command exited with code (\d+)/);
-        const exitCode = exitMatch ? Number(exitMatch[1]) : (step.status === 'ERROR' ? 1 : null);
-        const exitCodeSource = exitMatch ? 'exit' : (step.status === 'ERROR' ? 'flag' : null);
+        const exit = result ? result.exit : content.match(/Command exited with code (\d+)/)?.[1];
+        const exitCode = exit ? Number(exit) : (step.status === 'ERROR' ? 1 : null);
+        const exitCodeSource = exit ? 'exit' : (step.status === 'ERROR' ? 'flag' : null);
         const ok = exitCode !== null ? exitCode === 0 : step.status !== 'ERROR';
         const completedAt = stepTs || call.ts || latestActivity;
         if (exitCode !== null && completedAt) {
-          const strippedOutput = content
-            .replace(/^Created At:.*\r?\n?/gm, '')
-            .replace(/^Completed At:.*\r?\n?/gm, '')
-            .replace(/^Command exited with code \d+\.?\s*\r?\n?/gm, '')
-            .replace(/^Command output:\s*\r?\n?/gm, '')
-            .replace(/^No output from the command\.?\s*$/gim, '')
-            .trim();
           lastResults.push({
             id: toolResultId({
               provider: 'antigravity',
@@ -796,7 +851,7 @@ function reduceAntigravityTranscript(steps, {
                 command: call.args?.CommandLine || null,
               })
               : null,
-            noOutput: call.name === 'run_command' ? strippedOutput.length === 0 : null,
+            noOutput: call.name === 'run_command' ? result?.noOutput ?? commandHasNoOutput(content) : null,
           });
         }
 
@@ -1376,7 +1431,7 @@ class AntigravityAdapter {
     return null;
   }
 
-  _readConversation(convId, transcriptPath, meta, { detail = false, stat = null } = {}) {
+  _readConversation(convId, transcriptPath, meta, { detail = false, stat = null, deferTrim = false } = {}) {
     try {
       stat ||= fs.statSync(transcriptPath);
     } catch (error) {
@@ -1402,6 +1457,10 @@ class AntigravityAdapter {
     const cached = this._parsedCache.get(cacheKey);
     if (cached && cached.sig === sig) {
       this._perf.cacheHits += 1;
+      if (detail) {
+        this._parsedCache.delete(cacheKey);
+        this._parsedCache.set(cacheKey, cached);
+      }
       return cached.reduced;
     }
     this._perf.cacheMisses += 1;
@@ -1417,6 +1476,8 @@ class AntigravityAdapter {
       count: detail ? DETAIL_TAIL_LINES : TAIL_LINES,
       source: 'antigravity',
       withByteOffsets: true,
+      project: projectTranscriptStep,
+      projectionKey: 'antigravity-steps-v1',
     });
     const { usage, complete } = readTranscriptUsage(this._usageTotals, transcriptPath, stat, emptyUsage, addUsageLine, MAX_BRAIN_CONVERSATIONS);
     if (sessionFileReadFailed(transcriptPath)) return null;
@@ -1435,8 +1496,11 @@ class AntigravityAdapter {
       usage,
     });
 
-    trimCache(this._parsedCache, PARSED_CACHE_MAX);
-    if (complete) this._parsedCache.set(cacheKey, { sig, reduced });
+    if (complete) {
+      this._parsedCache.delete(cacheKey);
+      this._parsedCache.set(cacheKey, { sig, reduced });
+      if (!deferTrim) trimCache(this._parsedCache, PARSED_CACHE_MAX);
+    }
     return reduced;
   }
 
@@ -1556,7 +1620,7 @@ class AntigravityAdapter {
         metaModifiedMs: convMeta?.metaModifiedMs || 0,
         defaultModel: surfaceMeta.defaultModel,
         defaultEffort: surfaceMeta.defaultEffort,
-      }, { stat: candidate.stat });
+      }, { stat: candidate.stat, deferTrim: true });
       if (reduced && reduced.session.lastActivity > 0) {
         const prev = reducedByConvId.get(lowerId);
         if (!prev || reduced.session.lastActivity >= prev.session.lastActivity) {
@@ -1703,6 +1767,20 @@ class AntigravityAdapter {
         if (reducedByConvId.has(cur)) activeIds.add(cur);
         cur = lineageByChild.get(cur)?.parentConvId || null;
       }
+    }
+
+    // An early miss must not evict a later hit in this same pass. Once we know
+    // which conversations are active, keep their summaries ahead of cold history
+    // and detail entries. Candidates were visited newest first.
+    if (this._parsedCache.size >= PARSED_CACHE_MAX) {
+      for (const id of [...activeIds].reverse()) {
+        const key = `${transcriptByConvId.get(id)}::summary`;
+        const entry = this._parsedCache.get(key);
+        if (!entry) continue;
+        this._parsedCache.delete(key);
+        this._parsedCache.set(key, entry);
+      }
+      trimCache(this._parsedCache, PARSED_CACHE_MAX);
     }
 
     const activeChildrenByParent = new Map();

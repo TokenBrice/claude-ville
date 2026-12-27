@@ -9,6 +9,7 @@ import {
     POSE_CLEARANCE_PX, POSE_OCCLUSION_COST, poseOverlapCost, REST_SEAT_BUILDING_TYPE, standsOnFixture,
 } from './VisitTileAllocator.js';
 import {
+    DENSE_CROWD_AGENTS,
     ORCA_AGENT_RADIUS,
     ORCA_BRIDGE_PASS_RADIUS,
     ORCA_SWING_RADIUS,
@@ -24,6 +25,36 @@ import {
 import { supportHeight } from './SurfaceProjection.js';
 import { tileToWorld, worldToTile, worldTileX, worldTileY } from './Projection.js';
 import { summarizeCrowdClusterEntries } from './CrowdClusters.js';
+
+// A roster Map that tracks structural mutations (set/delete/clear) in O(1)
+// with zero read/iteration overhead so spatial gate bins invalidate even on
+// same-size replacements between crowd steps.
+class TrackedRosterMap extends Map {
+    constructor(entries) {
+        super(entries);
+        this.revision = 0;
+    }
+
+    set(key, value) {
+        this.revision++;
+        return super.set(key, value);
+    }
+
+    delete(key) {
+        const deleted = super.delete(key);
+        if (deleted) this.revision++;
+        return deleted;
+    }
+
+    clear() {
+        if (this.size > 0) this.revision++;
+        return super.clear();
+    }
+}
+
+export function createTrackedRosterMap(entries) {
+    return new TrackedRosterMap(entries);
+}
 
 // A held step was already animated by AgentMotionController this frame.
 function undoHeldStride(sprite) {
@@ -82,6 +113,88 @@ function fanOverlapCost(a, b, surfaces) {
     return poseOverlapCost(dx, dy);
 }
 
+// Standing bodies and claimed stops of one `_fanArrivals` pass, in columns as
+// wide as the pose clearance: any body that can cost a place lies in the
+// place's own column or a neighbouring one. Each body's support height is read
+// once, and the columns keep no sprite after `clear`.
+const FAN_COLUMNS = Math.ceil(MAP_SIZE * TILE_WIDTH / POSE_CLEARANCE_PX) + 2;
+const fanColumn = x => Math.max(0, Math.min(FAN_COLUMNS - 1,
+    Math.floor((Number.isFinite(x) ? x : 0) / POSE_CLEARANCE_PX) + (FAN_COLUMNS >> 1)));
+const fanSupport = (body, surfaces) => (surfaces
+    ? supportHeight(worldTileX(body.x, body.y), worldTileY(body.x, body.y), surfaces, body.surfaceId) ?? 0
+    : 0);
+
+class FanColumns {
+    heads = new Int32Array(FAN_COLUMNS).fill(-1);
+    next = new Int32Array(64);
+    x = new Float64Array(64);
+    y = new Float64Array(64);
+    support = new Float64Array(64);
+    bodies = [];
+    count = 0;
+
+    clear() {
+        this.heads.fill(-1);
+        this.bodies.length = 0;
+        this.count = 0;
+        return this;
+    }
+
+    add(body, surfaces) {
+        const i = this.count++;
+        if (i === this.next.length) {
+            for (const key of ['next', 'x', 'y', 'support']) {
+                const grown = new this[key].constructor(i * 2);
+                grown.set(this[key]);
+                this[key] = grown;
+            }
+        }
+        const column = fanColumn(body.x);
+        this.x[i] = body.x;
+        this.y[i] = body.y;
+        this.support[i] = fanSupport(body, surfaces);
+        this.bodies[i] = body;
+        this.next[i] = this.heads[column];
+        this.heads[column] = i;
+    }
+
+    // The first body added that a stop would land inside, else null.
+    bodyAt(x, y, self) {
+        let first = this.count;
+        const last = Math.min(FAN_COLUMNS - 1, fanColumn(x) + 1);
+        for (let column = Math.max(0, fanColumn(x) - 1); column <= last; column++) {
+            for (let i = this.heads[column]; i >= 0; i = this.next[i]) {
+                if (i < first && this.bodies[i] !== self
+                    && Math.abs(this.x[i] - x) < PERFORMING_FAN.overlapXPx
+                    && Math.abs(this.y[i] - y) < PERFORMING_FAN.overlapYPx) first = i;
+            }
+        }
+        return first < this.count ? this.bodies[first] : null;
+    }
+
+    // The worst pose cost a body puts on a place, plus the body box when
+    // `boxes`. Stops counting once the cost reaches `limit`.
+    costAt(place, self, surfaces, limit, boxes = false) {
+        const { x, y } = place;
+        const height = fanSupport(place, surfaces);
+        let cost = 0;
+        const last = Math.min(FAN_COLUMNS - 1, fanColumn(x) + 1);
+        for (let column = Math.max(0, fanColumn(x) - 1); column <= last; column++) {
+            for (let i = this.heads[column]; i >= 0; i = this.next[i]) {
+                const dx = x - this.x[i];
+                if (Math.abs(dx) >= POSE_CLEARANCE_PX || this.bodies[i] === self) continue;
+                const dy = y - this.y[i];
+                if (boxes && Math.abs(dx) < PERFORMING_FAN.overlapXPx && Math.abs(dy) < PERFORMING_FAN.overlapYPx) {
+                    cost = Math.max(cost, Math.hypot(dx, dy) < PERFORMING_FAN.stackPx ? Infinity : 1000);
+                }
+                cost = Math.max(cost, poseOverlapCost(dx, dy - height + this.support[i]));
+                if (cost >= limit) return cost;
+            }
+        }
+        return cost;
+    }
+}
+
 // 7.4 — sessions that arrive together enter the village gate in two
 // parallel files: each waits hidden until a lane's entry point has no body
 // within GATE_ENTRY_GAP_PX, so a restart that lands dozens of sessions in one
@@ -113,7 +226,33 @@ const PORTAL_ENTRY_LANES = Object.freeze([
 const CROWD_CLUSTER_TILE_SIZE = 4;
 const CROWD_CLUSTER_TOP_LIMIT = 12;
 
-// Broad phase for the stride and bridge probes only. The ORCA solver
+// 30 Hz solve floor for a busy village: from DENSE_CROWD_AGENTS bodies on, a
+// walker with no body close by integrates its last solved velocity for one
+// frame between solves, and still takes every stride, blocker and walkability
+// check on that frame. Two walkers close about 2 scaled px in a held frame, so
+// 16 px of clearance keeps them well apart until the next solve. A frame longer
+// than 17 ms always solves everyone.
+const SOLVE_HOLD_MAX_FRAME_MS = 17;
+const SOLVE_HOLD_CLEAR_SQ = 16 * 16;
+
+// The gatehouse mouth that holds the doors open, in tiles.
+const GATE_DOOR_ZONE = Object.freeze({ minX: 17, maxX: 21, minY: 38, maxY: 39.5 });
+const GATE_DOOR_BOX = Object.freeze({
+    x0: (GATE_DOOR_ZONE.minX - GATE_DOOR_ZONE.maxY) * TILE_WIDTH / 2,
+    x1: (GATE_DOOR_ZONE.maxX - GATE_DOOR_ZONE.minY) * TILE_WIDTH / 2,
+    y0: (GATE_DOOR_ZONE.minX + GATE_DOOR_ZONE.minY) * TILE_HEIGHT / 2,
+    y1: (GATE_DOOR_ZONE.maxX + GATE_DOOR_ZONE.maxY) * TILE_HEIGHT / 2,
+});
+
+function inGateDoorZone(x, y) {
+    if (!(y >= GATE_DOOR_BOX.y0 && y <= GATE_DOOR_BOX.y1)) return false;
+    const tileX = worldTileX(x, y);
+    const tileY = worldTileY(x, y);
+    return tileX >= GATE_DOOR_ZONE.minX && tileX <= GATE_DOOR_ZONE.maxX
+        && tileY >= GATE_DOOR_ZONE.minY && tileY <= GATE_DOOR_ZONE.maxY;
+}
+
+// Broad phase for the stride, bridge and gate-door probes only. The ORCA solver
 // builds its own context and solves the whole frame before integrating.
 const BIN_PX = 40;
 const BIN_COLUMNS = Math.ceil(MAP_SIZE * TILE_WIDTH / BIN_PX) + 2;
@@ -577,6 +716,54 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
     }
     pools.frameWalkClamps++;
     return null;
+}
+
+// Marks the walkers that integrate last frame's solve this frame. Half of
+// them hold on each frame, so the solves stay evenly spread. Anyone the
+// operator follows, and anyone near a body, a bridge, a yield, a corner or
+// their stop, solves every frame.
+function holdClearSolves(pools, activeCount, dtMs) {
+    if (activeCount < DENSE_CROWD_AGENTS || dtMs > SOLVE_HOLD_MAX_FRAME_MS) return 0;
+    const frame = pools.stats.frames;
+    let held = 0;
+    for (let i = 0; i < activeCount; i++) {
+        const desc = pools.agents[i];
+        const sprite = desc.sprite;
+        const solve = sprite._orcaSolve;
+        desc.holdVelocity = false;
+        if (desc.planted || !solve || ((frame + solve.phase) & 1) !== 0) continue;
+        if (solve.frame !== frame - 1 || !(solve.nearestSq >= SOLVE_HOLD_CLEAR_SQ)) continue;
+        if (sprite.selected || sprite.hovered || sprite.chatPartner || desc.bridgeSpanId || desc.wasYielding) continue;
+        if (solve.targetX !== sprite.targetX || solve.targetY !== sprite.targetY) continue;
+        if (Math.hypot(desc.targetX - desc.x, desc.targetY - desc.y) <= LANE_STEERING.arrivalDistancePx) continue;
+        desc.holdVelocity = true;
+        desc.heldVx = solve.vx;
+        desc.heldVy = solve.vy;
+        held++;
+    }
+    return held;
+}
+
+// The descriptors outlive the step (the gate doors read their positions),
+// so each lands on its body's final foot and lets the sprite go: a
+// departed villager must not stay reachable from the pools.
+function releaseOrcaSprites(pools, activeCount, agentSprites) {
+    let roster = 0;
+    for (let i = 0; i < activeCount; i++) {
+        const desc = pools.agents[i];
+        const sprite = desc.sprite;
+        if (agentSprites?.get(sprite.agent?.id) === sprite) roster++;
+        desc.x = sprite.x;
+        desc.y = sprite.y;
+        desc.sprite = null;
+    }
+    const rosterRev = typeof agentSprites?.revision === 'number' ? agentSprites.revision : -1;
+    pools.binnedRoster = pools.bins && rosterRev >= 0 && roster === agentSprites?.size ? roster : -1;
+    pools.binnedRosterRevision = pools.binnedRoster >= 0 ? rosterRev : -1;
+    pools.binnedRosterMap = pools.binnedRoster >= 0 ? agentSprites : null;
+    pools.seenSet.clear();
+    pools.scratchBlocker.other = null;
+    if (pools.bins) pools.bins.previous = null;
 }
 
 export const crowdStepper = {
@@ -1100,17 +1287,26 @@ export const crowdStepper = {
     // spawns. This mirrors the no-walk policy: if the agent doesn't visibly
     // walk in, the doors don't visibly open.
     _hasAgentNearGate() {
-        const minTileX = 17;
-        const maxTileX = 21;
-        const minTileY = 38;
-        const maxTileY = 39.5;
-        for (const sprite of this.agentSprites.values()) {
-            if (!sprite) continue;
-            const tile = worldToTile(sprite.x, sprite.y);
-            if (tile.tileX >= minTileX && tile.tileX <= maxTileX
-                && tile.tileY >= minTileY && tile.tileY <= maxTileY) {
-                return true;
+        // The last crowd step's bins answer while they cover the whole roster;
+        // a small, empty or just-changed one is walked instead.
+        const pools = this._orcaPools;
+        const bins = pools?.bins;
+        if (
+            bins
+            && pools.binnedRoster >= 0
+            && pools.binnedRosterMap === this.agentSprites
+            && pools.binnedRoster === this.agentSprites.size
+            && pools.binnedRosterRevision === this.agentSprites.revision
+        ) {
+            const count = bins.query(GATE_DOOR_BOX.x0, GATE_DOOR_BOX.y0, BIN_PX, GATE_DOOR_BOX.x1, GATE_DOOR_BOX.y1);
+            for (let k = 0; k < count; k++) {
+                const desc = pools.agents[bins.hits[k]];
+                if (desc && inGateDoorZone(desc.x, desc.y)) return true;
             }
+            return false;
+        }
+        for (const sprite of this.agentSprites.values()) {
+            if (sprite && inGateDoorZone(sprite.x, sprite.y)) return true;
         }
         return false;
     },
@@ -1679,6 +1875,11 @@ export const crowdStepper = {
             seenSet: new Set(),
             strideBins: new StrideBins(),
             bins: null,
+            // Roster size/revision the bins cover whole, or -1 when they skip a body.
+            binnedRoster: -1,
+            binnedRosterRevision: -1,
+            binnedRosterMap: null,
+            nextPhase: 0,
             scratchSteer: { x: 0, y: 0 },
             scratchBlocker: { other: null, distSq: Infinity, sameDirection: false },
             scratchOutVel: new Float64Array(2),
@@ -1700,6 +1901,7 @@ export const crowdStepper = {
                 waypointAdvances: 0,
                 swingArcs: 0,
                 poolCapacity: 0,
+                heldSolves: 0,
                 tau: ORCA_TAU,
                 tauObst: ORCA_TAU_OBST,
                 yScale: ORCA_Y_SCALE,
@@ -1759,6 +1961,10 @@ export const crowdStepper = {
                 wasYielding: false,
                 yieldHold: false,
                 yieldKind: false,
+                holdVelocity: null,
+                heldVx: 0,
+                heldVy: 0,
+                nearestSq: Infinity,
                 supportH: 0,
                 bridgeSpanId: null,
                 bridgeMode: null,
@@ -1985,6 +2191,7 @@ export const crowdStepper = {
         desc.wasYielding = false;
         desc.yieldHold = false;
         desc.yieldKind = false;
+        desc.holdVelocity = null;
         // Clear pooled bridge fields so compatibility callers (e.g.
         // `_steerAroundStanding`) never inherit stale bridge metadata.
         desc.bridgeSpanId = null;
@@ -2125,6 +2332,7 @@ export const crowdStepper = {
         }
         const bins = pools.bins = activeCount >= 16 ? pools.strideBins : null;
         bins?.build(agents);
+        pools.binnedRoster = -1;
         if (bridgeTraffic) {
             // Smooth same-lane headway speed-matching on bridges: match the
             // nearest forward same-lane leader's gait rung before hard-yielding.
@@ -2200,8 +2408,10 @@ export const crowdStepper = {
         let lines = 0;
         let adjustments = 0;
         let waypointAdvances = 0;
+        let held = 0;
 
         if (movingCount > 0) {
+            held = holdClearSolves(pools, activeCount, dtMs);
             pools.stepOptions.dt = dtSec;
             lines = stepCrowdOrca(agents, dtSec, obstacles, pools.stepOptions);
             bins?.advance(null);
@@ -2233,6 +2443,17 @@ export const crowdStepper = {
                     if (Number.isFinite(sprite.vx)) sprite.vx = 0;
                     if (Number.isFinite(sprite.vy)) sprite.vy = 0;
                     continue;
+                }
+                if (desc.holdVelocity === false) {
+                    const solve = sprite._orcaSolve ||= {
+                        phase: (pools.nextPhase ^= 1), frame: 0, vx: 0, vy: 0, nearestSq: 0, targetX: NaN, targetY: NaN,
+                    };
+                    solve.frame = pools.stats.frames;
+                    solve.vx = desc.heldVx;
+                    solve.vy = desc.heldVy;
+                    solve.nearestSq = desc.nearestSq;
+                    solve.targetX = sprite.targetX;
+                    solve.targetY = sprite.targetY;
                 }
 
                 let finalX;
@@ -2336,6 +2557,7 @@ export const crowdStepper = {
         stats.waypointAdvances += waypointAdvances;
         stats.swingArcs = swingArcCount;
         stats.poolCapacity = pools.pool.length;
+        stats.heldSolves = held;
 
         metrics.orcaFrames = (metrics.orcaFrames || 0) + 1;
         metrics.orcaLines = (metrics.orcaLines || 0) + lines;
@@ -2350,6 +2572,7 @@ export const crowdStepper = {
         if (movingSprites?.length) {
             this._fanArrivals(movingSprites);
         }
+        releaseOrcaSprites(pools, activeCount, this.agentSprites);
         return lines;
     },
 
@@ -2374,6 +2597,7 @@ export const crowdStepper = {
                 waypointAdvances: 0,
                 swingArcs: 0,
                 poolCapacity: 0,
+                heldSolves: 0,
                 tau: ORCA_TAU,
                 tauObst: ORCA_TAU_OBST,
                 yScale: ORCA_Y_SCALE,
@@ -2393,6 +2617,8 @@ export const crowdStepper = {
         const pools = this._ensureOrcaPools();
         const neighbors = pools.compatNeighbors;
         neighbors.length = 0;
+        // This borrows the step's descriptors, so its bins no longer match.
+        pools.binnedRoster = -1;
         let poolIdx = 0;
         const dtSec = 1 / 60;
         for (const sprite of this.agentSprites.values()) {
@@ -2509,6 +2735,8 @@ export const crowdStepper = {
             }
             steered++;
         }
+        for (let i = 0; i <= poolIdx; i++) if (pools.pool[i]) pools.pool[i].sprite = null;
+        neighbors.length = 0;
         return steered;
     },
 
@@ -2541,22 +2769,20 @@ export const crowdStepper = {
     // Rank both rings once at arrival. A clear hand or face beats a shorter
     // sidestep. Keep the physical box test separate from visual spacing so
     // narrow yards still have a fallback and ORCA's walking radius is unchanged.
+    // `taken` is this pass's FanColumns, or any iterable of bodies.
     _freeFanPlace(sprite, anchor, startIndex, taken, hashKey) {
+        const surfaces = this.surfaceRegistry;
+        let columns = taken;
+        if (!(taken instanceof FanColumns)) {
+            columns = new FanColumns();
+            for (const body of taken) columns.add(body, surfaces);
+        }
         const from = sprite.waypoints?.at(-2) || sprite;
         let best = null, bestCost = Infinity;
         for (let scale = 1; scale <= 2; scale++) {
             for (let index = startIndex; index <= FAN_RING_PLACES.length; index++) {
                 const place = this._fanRingPlace(anchor, index, hashKey, scale);
-                let cost = 0;
-                for (const other of taken) {
-                    if (other === sprite) continue;
-                    const dx = other.x - place.x, dy = other.y - place.y;
-                    if (Math.abs(dx) < PERFORMING_FAN.overlapXPx && Math.abs(dy) < PERFORMING_FAN.overlapYPx) {
-                        cost = Math.hypot(dx, dy) < PERFORMING_FAN.stackPx ? Infinity : 1000;
-                    }
-                    cost = Math.max(cost, fanOverlapCost(place, other, this.surfaceRegistry));
-                    if (cost >= bestCost) break;
-                }
+                const cost = columns.costAt(place, sprite, surfaces, bestCost, true);
                 if (cost >= bestCost || !this._isSpriteStandable(sprite, place.x, place.y)) continue;
                 if (scale > 1 && !this._isSpritePositionWalkable(sprite, (anchor.x + place.x) / 2, (anchor.y + place.y) / 2)) continue;
                 if (sprite._isScreenSegmentWalkable?.(from.x, from.y, place.x, place.y) === false) continue;
@@ -2575,15 +2801,11 @@ export const crowdStepper = {
     // onto a body.
     _fanArrivals(movingSprites) {
         if (this.motionScale <= 0) return;
-        const standing = this._fanStanding ||= [];
-        standing.length = 0;
-        for (const sprite of this.agentSprites.values()) {
-            if (sprite && this._isPlanted(sprite) && !sprite.isArrivalPending?.() && !sprite._archiveAnim) standing.push(sprite);
-        }
+        const surfaces = this.surfaceRegistry;
         const arrivals = this._fanArrivalOrder ||= [];
         arrivals.length = 0;
-        const landing = this._fanLanding ||= [];
-        landing.length = 0;
+        const claimed = this._fanClaimed ||= [];
+        claimed.length = 0;
         const stopScratch = this._fanStopScratch ||= { x: 0, y: 0, reach: 0 };
         for (const sprite of movingSprites) {
             if (this._isGateChannelTransit(sprite)) continue;
@@ -2592,7 +2814,7 @@ export const crowdStepper = {
             if (sprite._fanTarget) {
                 const end = sprite.waypoints?.at(-1);
                 if (sprite._fanTarget.x === (end?.x ?? sprite.targetX) && sprite._fanTarget.y === (end?.y ?? sprite.targetY)) {
-                    landing.push(sprite._fanTarget);
+                    claimed.push(sprite._fanTarget);
                     continue;
                 }
             }
@@ -2600,41 +2822,44 @@ export const crowdStepper = {
             if (!(stop.reach <= PERFORMING_FAN.approachPx)) continue;
             // A seat (7.1) or petitioner place (7.2) is an exact point: never re-aimed.
             if (FAN_EXEMPT_ROLES.has(sprite.visitRole)) {
-                landing.push({ x: stop.x, y: stop.y });
+                claimed.push({ x: stop.x, y: stop.y });
                 continue;
             }
             sprite._fanReach = stop.reach;
             arrivals.push(sprite);
         }
-        if (!arrivals.length) return;
+        if (!arrivals.length) {
+            claimed.length = 0;
+            return;
+        }
+        // Standing bodies first, then the stops claimed ahead of each arrival.
+        const taken = (this._fanTaken ||= new FanColumns()).clear();
+        for (const sprite of this.agentSprites.values()) {
+            if (sprite && this._isPlanted(sprite) && !sprite.isArrivalPending?.() && !sprite._archiveAnim) taken.add(sprite, surfaces);
+        }
+        for (const stop of claimed) taken.add(stop, surfaces);
+        claimed.length = 0;
         // The nearer stop lands first and keeps its place.
         arrivals.sort((a, b) => a._fanReach - b._fanReach || this._spriteStableId(a).localeCompare(this._spriteStableId(b)));
         for (const sprite of arrivals) {
             const stop = this._fanStopOf(sprite, stopScratch);
-            const building = sprite._lastBuildingType;
             if (!(stop.reach > PERFORMING_FAN.minApproachPx)) {
-                landing.push({ x: stop.x, y: stop.y, building });
+                taken.add({ x: stop.x, y: stop.y }, surfaces);
                 continue;
             }
-            const atStop = other => other !== sprite
-                && Math.abs(other.x - stop.x) < PERFORMING_FAN.overlapXPx
-                && Math.abs(other.y - stop.y) < PERFORMING_FAN.overlapYPx;
-            const stacked = standing.find(atStop) || landing.find(atStop);
-            const overlaps = other => other !== sprite && fanOverlapCost(stop, other, this.surfaceRegistry) >= POSE_OCCLUSION_COST;
+            const stacked = taken.bodyAt(stop.x, stop.y, sprite);
             const canStay = !stacked && this._isSpriteStandable(sprite, stop.x, stop.y);
             // A stop on a fixture or failing continuous clearance fans onto a clear neighbour.
-            if (canStay && !standing.some(overlaps) && !landing.some(overlaps)) {
-                landing.push({ x: stop.x, y: stop.y, building });
+            if (canStay && taken.costAt(stop, sprite, surfaces, POSE_OCCLUSION_COST) < POSE_OCCLUSION_COST) {
+                taken.add({ x: stop.x, y: stop.y }, surfaces);
                 continue;
             }
             // A screen-column conflict may be a whole tile away. Fan from
             // the actual stop in that case, never across the intervening tile.
             const anchor = stacked ? this._fanAnchorOf(stacked) : { x: stop.x, y: stop.y };
-            const taken = [...standing, ...landing];
-            const place = this._freeFanPlace(sprite, anchor, 1, taken, `${building}|${anchor.x | 0},${anchor.y | 0}`);
-            if (!place || (canStay
-                && taken.some(other => other !== sprite && fanOverlapCost(place, other, this.surfaceRegistry) >= POSE_OCCLUSION_COST))) {
-                landing.push({ x: stop.x, y: stop.y, building });
+            const place = this._freeFanPlace(sprite, anchor, 1, taken, `${sprite._lastBuildingType}|${anchor.x | 0},${anchor.y | 0}`);
+            if (!place || (canStay && taken.costAt(place, sprite, surfaces, POSE_OCCLUSION_COST) >= POSE_OCCLUSION_COST)) {
+                taken.add({ x: stop.x, y: stop.y }, surfaces);
                 continue;
             }
             const last = sprite.waypoints?.length ? sprite.waypoints.length - 1 : -1;
@@ -2645,9 +2870,11 @@ export const crowdStepper = {
             }
             sprite._fanTarget = place;
             sprite._fanAnchor = { x: anchor.x, y: anchor.y };
-            landing.push({ x: place.x, y: place.y, building });
+            taken.add({ x: place.x, y: place.y }, surfaces);
             this._localAvoidanceMetrics.fannedArrivals = (this._localAvoidanceMetrics.fannedArrivals || 0) + 1;
         }
+        arrivals.length = 0;
+        taken.clear();
     },
 
     // Where a walker will stop (its route's last point) and how far it still
