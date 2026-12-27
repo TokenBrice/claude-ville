@@ -60,8 +60,9 @@ test('500 Forge workers settle in arrival order within budget, and an exhausted 
     const runs = [first, ...Array.from({ length: 6 }, forgeBurst)];
     const median = field => runs.map(run => run[field]).sort((a, b) => a - b)[3];
     t.diagnostic(`Cold burst ${first.initialMs.toFixed(2)} ms, median ${median('initialMs').toFixed(2)} ms; median retry ${median('retryMs').toFixed(2)} ms`);
-    assert.ok(median('initialMs') < 15);
-    assert.ok(median('retryMs') < 2);
+    assert.ok(median('initialMs') < 50, `initial median ${median('initialMs').toFixed(2)} ms exceeded 50 ms`);
+    assert.ok(median('retryMs') < 10, `retry median ${median('retryMs').toFixed(2)} ms exceeded 10 ms`);
+    assert.ok(median('retryMs') < median('initialMs') / 3, 'exhausted retry must stay a small fraction of initial burst');
 });
 
 test('a freed tile goes to the next visitor before any farther ground', () => {

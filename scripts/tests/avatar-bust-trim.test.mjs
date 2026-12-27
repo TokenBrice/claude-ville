@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import portrait from '../../claudeville/services/portraitRenderer.js';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import yaml from 'js-yaml';
 import { PNG } from 'pngjs';
@@ -9,6 +9,9 @@ import { paletteIdentity } from '../../claudeville/src/presentation/character-mo
 import { Compositor } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { AvatarCanvas, resolveBustFaceWindow } from '../../claudeville/src/presentation/shared/AvatarCanvas.js';
 import { agentTrimAccent } from '../../claudeville/src/presentation/shared/TeamColor.js';
+
+const require = createRequire(import.meta.url);
+const portrait = require('../../claudeville/services/portraitRenderer.js');
 
 const sprites = new URL('../../claudeville/assets/sprites/', import.meta.url);
 const manifest = yaml.load(fs.readFileSync(new URL('manifest.yaml', sprites), 'utf8'));

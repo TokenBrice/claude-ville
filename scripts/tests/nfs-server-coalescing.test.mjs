@@ -219,9 +219,9 @@ test('urgent overlay transitions flush at once inside an ordinary coalescing win
   assert.equal(state.broadcasts.length, 3, 'the superseded timer does not fire again');
 });
 
-test('the ordinary window is 250 ms, and 750 ms for a large roster', t => {
+test('the ordinary window is 250 ms, and 750 ms for a large roster', async t => {
   for (const [count, expected] of [[149, 250], [150, 750]]) {
-    t.test(`${count} sessions`, tt => {
+    await t.test(`${count} sessions`, tt => {
       const { state, tick, overlay, latency } = watchFixture(tt, roster(count));
       assert.equal(latency(), 0);
       assert.equal(latency(), expected);

@@ -1440,7 +1440,7 @@ function createWatchManager({
       const key = watchKey(wp);
       const stat = watchProbeStat(wp);
       if (activeProbeDescriptors.has(key)) watchProbeSignatures.set(key, watchProbeSignature(stat));
-      if (stat && stat.mtimeMs >= startedAt) {
+      if (stat && Math.round(stat.mtimeMs) >= startedAt) {
         markWatchDescriptorDirty(wp, 'initial-scan-write');
         debouncedBroadcast();
       }

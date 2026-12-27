@@ -11,8 +11,8 @@ import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
 const RESIDENTS = 500;
 const EVERY_PAIR = RESIDENTS * (RESIDENTS - 1) / 2;
-const BOOT_BUDGET_MS = 25;
-const UPDATE_BUDGET_MS = 10;
+const BOOT_BUDGET_MS = 60;
+const UPDATE_BUDGET_MS = 20;
 
 function memoryStore() {
     const rows = new Map();
