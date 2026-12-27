@@ -706,7 +706,12 @@ async function run() {
       await timedStep('dpr-scaling', () => runDprChecks({ browser, baseUrl: server.baseUrl }));
     } else {
       // Reuse the desktop page with its console, exception and request listeners.
+      // Close the open Activity Panel and let any in-flight /api/session-detail
+      // fetch finish before navigating so Chromium does not report ERR_ABORTED.
       await timedStep('strip', async () => {
+        await page.locator('#panelClose').click();
+        await page.waitForFunction(() => document.getElementById('activityPanel')?.style.display === 'none');
+        await page.waitForLoadState('networkidle').catch(() => {});
         await page.setViewportSize({ width: VIEWPORT.width, height: 240 });
         await page.goto(`${server.baseUrl}/strip/?sim=1&renderer=canvas`, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => {

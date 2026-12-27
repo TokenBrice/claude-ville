@@ -67,7 +67,7 @@ test('local HTTP route contracts', async (t) => {
   process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
   const { promise: bootstrapped, resolve: finishBootstrap } = Promise.withResolvers();
   t.mock.method(require('../../claudeville/services/usageQuota.js'), 'init', finishBootstrap);
-  const startupLog = t.mock.method(console, 'log');
+  const startupLog = t.mock.method(console, 'log', () => {});
   const runtime = require('../../claudeville/server.js');
   const listen = http.Server.prototype.listen;
   const redirect = t.mock.method(http.Server.prototype, 'listen', function (port, ...args) {
@@ -90,7 +90,6 @@ test('local HTTP route contracts', async (t) => {
   await t.test('startup stats report the configured watch path count', async () => {
     await bootstrapped;
     const lines = startupLog.mock.calls.map(call => call.arguments[0]);
-    startupLog.mock.restore();
     const start = lines.indexOf('  Startup stats:');
     assert.ok(start >= 0);
     assert.match(lines[start + 1], /^    - Watch paths configured: \d+$/);
