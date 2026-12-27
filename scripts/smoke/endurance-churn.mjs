@@ -24,7 +24,11 @@
 //
 // Usage:
 //   node scripts/smoke/endurance-churn.mjs [--minutes=8] [--round-seconds=20]
-//       [--seed=7] [--url=http://…] [--out=<dir>] [--headed] [--help]
+//       [--seed=7] [--agents=10] [--models=<n>] [--url=http://…] [--out=<dir>]
+//       [--headed] [--help]
+// --agents scales the live target, its steady band and the arrivals and
+// departures per round together, so warm-up takes as many rounds at any size.
+// --models deals agents over the first n character bodies, each kept for life.
 //
 // Promoted from the 2026-11-05 technical review's endurance prototype
 // (07-endurance/soak.mjs): same census, deterministic RNG, and assertions.
@@ -38,11 +42,14 @@ import { fileURLToPath } from 'node:url';
 import { makeTempDir } from '../tests/support/tmp.mjs';
 import { launchChromium, gpuLaunchArgs } from './support/chromium.mjs';
 import { startIsolatedServer } from './support/isolated-server.mjs';
+import { agentIdForBody, characterBodies } from '../../claudeville/src/presentation/character-mode/__simfixture__/WorldScenarios.js';
 
 const USAGE = `usage: node scripts/smoke/endurance-churn.mjs [options]
   --minutes=<n>        churn duration in minutes (default 8)
   --round-seconds=<n>  seconds per churn round (default 20)
   --seed=<n>           deterministic RNG seed (default 7)
+  --agents=<n>         target live agents, 10-600 (default 10)
+  --models=<n>         distinct character bodies, 1-${characterBodies().length} (default: the 3 stock models)
   --url=<url>          ClaudeVille URL (default: an isolated server from this checkout)
   --out=<dir>          report directory (default: output/endurance-churn/<stamp>/)
   --headed             show the browser
@@ -50,10 +57,10 @@ const USAGE = `usage: node scripts/smoke/endurance-churn.mjs [options]
 `;
 
 function parseArgs(argv) {
-    const options = { minutes: 8, roundSeconds: 20, seed: 7, url: null, out: null, headed: false };
+    const options = { minutes: 8, roundSeconds: 20, seed: 7, agents: 10, models: null, url: null, out: null, headed: false };
     for (const arg of argv) {
         if (arg === '--help' || arg === '-h') { process.stdout.write(USAGE); process.exit(0); }
-        const match = arg.match(/^--(minutes|round-seconds|seed|url|out)=(.*)$/);
+        const match = arg.match(/^--(minutes|round-seconds|seed|agents|models|url|out)=(.*)$/);
         if (match) {
             const value = match[2];
             if (match[1] === 'minutes' || match[1] === 'round-seconds' || match[1] === 'seed') {
@@ -62,6 +69,11 @@ function parseArgs(argv) {
                 if (match[1] === 'minutes') options.minutes = parsed;
                 if (match[1] === 'round-seconds') options.roundSeconds = parsed;
                 if (match[1] === 'seed') options.seed = parsed;
+            } else if (match[1] === 'agents' || match[1] === 'models') {
+                const [min, max] = match[1] === 'agents' ? [10, 600] : [1, characterBodies().length];
+                const parsed = Number(value);
+                assert.ok(Number.isInteger(parsed) && parsed >= min && parsed <= max, `${arg} must be an integer from ${min} to ${max}`);
+                options[match[1]] = parsed;
             } else if (match[1] === 'url') options.url = value;
             else options.out = value;
             continue;
@@ -236,9 +248,9 @@ const mb = kb => kb / 1024;
 const MODELS = [['claude', 'claude-opus-4-8'], ['claude', 'claude-sonnet-4-6'], ['codex', 'gpt-6.1-sol']];
 const TOOLS = ['Read', 'Edit', 'Bash', 'Grep', 'Write', 'Agent', 'exec_command', 'apply_patch'];
 const STATUSES = ['active', 'active', 'active', 'idle', 'completed', 'waiting'];
-function makeSession(template, id, nowMs, index, parent = null) {
+function makeSession(template, id, nowMs, index, parent = null, body = null) {
     const session = structuredClone(template);
-    const [provider, model] = MODELS[index % MODELS.length];
+    const [provider, model] = body ? [body.provider, body.model] : MODELS[index % MODELS.length];
     const project = `/home/en/p${String(index % 48).padStart(2, '0')}/repo`;
     const serial = index + 1;
     Object.assign(session, {
@@ -251,6 +263,7 @@ function makeSession(template, id, nowMs, index, parent = null) {
         agentId: parent ? `sub-${serial}` : null,
         resident: false, sessionEndedAt: null, turnStartedAt: nowMs - 5000,
     });
+    if (body) session.reasoningEffort = body.effort;
     if (session.tokenUsage && typeof session.tokenUsage === 'object') {
         for (const key of Object.keys(session.tokenUsage)) {
             if (typeof session.tokenUsage[key] === 'number') session.tokenUsage[key] = 1000 + serial * 37;
@@ -419,14 +432,17 @@ export async function runEnduranceChurn(argv = process.argv.slice(2), {
             .map(([label, pick, allowance]) => ({ label, pick, allowance }));
         // Warm-up: a flat-slope check is only meaningful at steady state — the
         // review's 2-minute run went 1 → 9 agents and read the ramp-up as leaks.
-        // Arrivals pause at the target band (10 live) so departures keep the
+        // Arrivals pause at the target band (--agents live) so departures keep the
         // village churning around it, and the slope window and RSS floor open
-        // only after the band holds (≥ 8 live agents) for a round AND the
+        // only after the band holds (≥ 80 % of it) for a round AND the
         // cache-like counters have been flat within their allowances for two
         // consecutive rounds: steady state means the counters have plateaued,
         // not just the agent band.
-        const targetLive = 10;
-        const steadyBand = 8;
+        const targetLive = options.agents;
+        const steadyBand = Math.floor(targetLive * 0.8);
+        const churnScale = Math.floor(targetLive / 10);
+        const bodies = options.models ? characterBodies().slice(0, options.models) : null;
+        const bodyById = new Map();
         const plateauRoundsNeeded = 2;
         const cacheWaitCap = 10; // extra rounds past the band to reach the plateau
         let bandRounds = 0;
@@ -452,23 +468,27 @@ export async function runEnduranceChurn(argv = process.argv.slice(2), {
             const now = nowMs();
             const arrivals = liveIds.length >= targetLive
                 ? 0
-                : Math.min(targetLive - liveIds.length, 1 + Math.floor(random() * 3));
+                : Math.min(targetLive - liveIds.length, (1 + Math.floor(random() * 3)) * churnScale);
             const batch = [];
             for (let i = 0; i < arrivals; i++) {
                 const isSub = liveIds.length > 2 && random() < 0.33;
                 const parent = isSub ? liveIds[Math.floor(random() * liveIds.length)].id : null;
-                const id = `en-${nextId++}`;
+                const number = nextId++;
+                const body = bodies?.[(number - 1) % bodies.length] ?? null;
+                const id = body ? agentIdForBody(`en-${number}`, body) : `en-${number}`;
+                bodyById.set(id, body);
                 seen.add(id);
-                const session = makeSession(template, id, now, serial++, parent);
+                const session = makeSession(template, id, now, serial++, parent, body);
                 roster.set(id, session);
                 batch.push(session);
                 liveIds.push({ id, born: now });
                 churn.arrived++;
             }
             if (random() < 0.6) {
-                const n = Math.min(liveIds.length - 4, 1 + Math.floor(random() * 2));
+                const n = Math.min(liveIds.length - 4 * churnScale, (1 + Math.floor(random() * 2)) * churnScale);
                 for (const gone of liveIds.splice(0, Math.max(0, n))) {
-                    const session = makeSession(template, gone.id, now, serial++);
+                    const session = makeSession(template, gone.id, now, serial++, null, bodyById.get(gone.id));
+                    bodyById.delete(gone.id);
                     session.status = 'ended';
                     session.sessionEndedAt = now - 2000;
                     roster.delete(gone.id);
@@ -477,7 +497,7 @@ export async function runEnduranceChurn(argv = process.argv.slice(2), {
                 }
             }
             for (const live of liveIds) {
-                if (random() < 0.5) roster.set(live.id, makeSession(template, live.id, now, serial++));
+                if (random() < 0.5) roster.set(live.id, makeSession(template, live.id, now, serial++, null, bodyById.get(live.id)));
             }
             batch.push(...liveIds.map(live => roster.get(live.id)));
             await page.evaluate(
@@ -579,6 +599,7 @@ export async function runEnduranceChurn(argv = process.argv.slice(2), {
         writeReport(outDir, {
             startedAt: new Date(startedAt).toISOString(),
             minutes: options.minutes, roundSeconds: options.roundSeconds, seed: options.seed,
+            agents: options.agents, models: options.models,
             url: baseUrl, churn, rssFloorKb, rssMaxKb, slopes, samples,
         });
         log(`endurance churn passed: ${churn.rounds} rounds (band at ${churn.bandAtRound}, cache plateau at ${churn.steadyAtRound} after ${churn.cacheWaitRounds} wait rounds), `

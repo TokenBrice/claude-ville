@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
-import { launchChromium } from './support/chromium.mjs';
+import { gpuLaunchArgs, launchChromium } from './support/chromium.mjs';
 import { resolveServer } from './support/world-bench.mjs';
 
 const DEFAULT_URL = process.env.CLAUDEVILLE_URL || null;
@@ -60,6 +60,11 @@ Options:
   --url=<url>       ClaudeVille URL (default: an isolated server from this checkout)
   --count=<number>  Mode switches to run (default: ${DEFAULT_SWITCH_COUNT})
   --timeout=<ms>    Browser operation timeout (default: ${DEFAULT_TIMEOUT_MS})
+  --loss-reason=<unknown|destroyed>
+                    First run a WebGPU device-loss probe (needs a hardware
+                    adapter): 'unknown' resolves device.lost as a transient
+                    loss and expects a rebuilt WebGPU world; 'destroyed' calls
+                    device.destroy() and expects the WebGL2 world (default: no probe)
   --headed          Show the Chromium window
   --help            Print this help
 
@@ -72,6 +77,7 @@ function parseArgs(argv) {
     url: DEFAULT_URL,
     count: DEFAULT_SWITCH_COUNT,
     timeoutMs: DEFAULT_TIMEOUT_MS,
+    lossReason: null,
     headed: false,
   };
   for (let index = 0; index < argv.length; index++) {
@@ -85,7 +91,7 @@ function parseArgs(argv) {
       continue;
     }
     const [flag, inlineValue] = arg.split('=', 2);
-    if (!['--url', '--count', '--timeout'].includes(flag)) {
+    if (!['--url', '--count', '--timeout', '--loss-reason'].includes(flag)) {
       throw new Error(`Unknown argument: ${arg}`);
     }
     const value = inlineValue ?? argv[++index];
@@ -93,6 +99,10 @@ function parseArgs(argv) {
     if (flag === '--url') options.url = value;
     if (flag === '--count') options.count = Number(value);
     if (flag === '--timeout') options.timeoutMs = Number(value);
+    if (flag === '--loss-reason') options.lossReason = value;
+  }
+  if (options.lossReason !== null && !['unknown', 'destroyed'].includes(options.lossReason)) {
+    throw new Error(`--loss-reason must be unknown or destroyed, received ${options.lossReason}`);
   }
   if (!Number.isInteger(options.count) || options.count < 1) {
     throw new Error(`--count must be a positive integer, received ${options.count}`);
@@ -1503,6 +1513,86 @@ async function runBootFailureProbe(page) {
   }, OWNER_KEYS);
 }
 
+// Before app scripts: every device's `lost` also settles from
+// `__cvLoseDevice(device, info)`, the only way to reach the renderer's
+// 'unknown' path, since a page can cause no loss but `destroy()`.
+function installDeviceLossSeam() {
+  const native = window.GPUDevice && Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'lost');
+  if (!native) return;
+  const seams = new WeakMap();
+  const seamFor = (device) => {
+    if (!seams.has(device)) {
+      let lose;
+      const simulated = new Promise(resolve => { lose = resolve; });
+      seams.set(device, { lose, lost: Promise.race([native.get.call(device), simulated]) });
+    }
+    return seams.get(device);
+  };
+  Object.defineProperty(GPUDevice.prototype, 'lost', { ...native, get() { return seamFor(this).lost; } });
+  window.__cvLoseDevice = (device, info) => seamFor(device).lose(info);
+}
+
+async function runDeviceLossProbe(url, { lossReason, timeoutMs, headed }) {
+  const browser = await launchChromium({ headless: !headed, args: gpuLaunchArgs() });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
+    page.setDefaultTimeout(timeoutMs);
+    const errors = [];
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('pageerror', error => errors.push(error.stack || error.message));
+    await page.addInitScript(installDeviceLossSeam);
+    await page.goto(`${url}/?sim=1&scenario=dense-24-agents&renderer=webgpu`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForFunction(() => ['ready', 'failed'].includes(window.__claudeVilleApp?._bootState));
+    const start = await page.evaluate(() => {
+      const { renderer } = window.__claudeVilleApp;
+      return { mode: renderer?.worldRendererMode ?? null, reason: renderer?.worldBackendReason ?? null, active: renderer?.gpuWorld?.isActive?.() === true };
+    });
+    assert.deepEqual([start.mode, start.active], ['webgpu', true], `the device-loss probe needs an active WebGPU world: ${JSON.stringify(start)}`);
+    await page.waitForFunction(() => window.__claudeVilleApp.renderer.presentGeneration > 0);
+
+    await page.evaluate((reason) => {
+      const { renderer } = window.__claudeVilleApp;
+      const world = renderer.gpuWorld;
+      const device = world.device;
+      window.__cvLoss = { world, device, at: performance.now(), generation: null };
+      if (reason === 'destroyed') device.destroy();
+      else window.__cvLoseDevice(device, { reason: 'unknown', message: 'simulated transient loss' });
+    }, lossReason);
+    const lost = await (await page.waitForFunction(() => {
+      const { world, device } = window.__cvLoss;
+      if (!world.deviceLost) return false;
+      // A lost device is dead; the simulated one must not outlive its loss.
+      device.destroy();
+      const { reason, message } = world.deviceLost;
+      return { reason, message };
+    })).jsonValue();
+
+    const recovered = await (await page.waitForFunction((reason) => {
+      const loss = window.__cvLoss;
+      const { renderer } = window.__claudeVilleApp;
+      const rebuilt = reason === 'unknown'
+        ? loss.world.isActive() && loss.world.device !== loss.device
+        : renderer.worldRendererMode === 'webgl' && renderer.gpuWorld?.isActive?.() === true;
+      if (!rebuilt) return false;
+      // Several paints on the recovered world, not one frame already in flight.
+      loss.generation ??= renderer.presentGeneration;
+      if (renderer.presentGeneration < loss.generation + 5) return false;
+      return {
+        mode: renderer.worldRendererMode,
+        sameWorld: renderer.gpuWorld === loss.world,
+        deviceRebuilds: loss.world.deviceRebuilds,
+        failure: loss.world.failure?.stage ?? null,
+        agents: renderer.agentSprites.size,
+        recoveredMs: Math.round(performance.now() - loss.at),
+      };
+    }, lossReason)).jsonValue();
+    assert.deepEqual(errors, [], `device loss logged errors:\n${errors.join('\n')}`);
+    return { lost, recovered };
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const browserErrors = [];
@@ -1519,6 +1609,18 @@ async function main() {
   });
 
   try {
+    let deviceLossProbe = null;
+    if (options.lossReason) {
+      deviceLossProbe = await runDeviceLossProbe(baseUrl, options);
+      const { recoveredMs, ...recovered } = deviceLossProbe.recovered;
+      assert.equal(deviceLossProbe.lost.reason, options.lossReason);
+      if (options.lossReason === 'unknown') assert.equal(deviceLossProbe.lost.message, 'simulated transient loss');
+      assert.deepEqual(recovered, options.lossReason === 'unknown'
+        ? { mode: 'webgpu', sameWorld: true, deviceRebuilds: 1, failure: null, agents: 24 }
+        : { mode: 'webgl', sameWorld: false, deviceRebuilds: 0, failure: 'device', agents: 24 },
+      `the World did not recover from a '${options.lossReason}' device loss (${recoveredMs} ms)`);
+    }
+
     // Alone in the browser: see runArmedChipProbe.
     const { startMs: armedStartMs, ...armedChipProbe } = await runArmedChipProbe(browser, baseUrl, options.timeoutMs);
     assert.deepEqual(armedChipProbe, {
@@ -1868,6 +1970,7 @@ async function main() {
       destroyDuringBoot: { state: destroyDuringBoot.state, ownersCleared: destroyDuringBoot.ownersCleared },
       bootFailure: { state: bootFailure.state, ownersCleared: bootFailure.ownersCleared },
       watcherProbe,
+      ...(deviceLossProbe ? { deviceLossProbe } : {}),
     }, null, 2));
   } finally {
     await browser.close();

@@ -1,4 +1,6 @@
+import { MODEL_REGISTRY } from '../../../config/models.generated.js';
 import { AgentStatus } from '../../../domain/value-objects/AgentStatus.js';
+import { getModelVisualIdentity } from '../../shared/ModelVisualIdentity.js';
 
 const DEFAULT_WORLD_SCENARIO_ID = 'mixed-tools';
 const SCENARIO_TIME_BASE = Date.UTC(2026, 4, 18, 12, 0, 0);
@@ -536,6 +538,156 @@ const PERF_1_AGENTS_SCENARIO = buildPerformanceScenario(1);
 const PERF_10_AGENTS_SCENARIO = buildPerformanceScenario(10);
 const PERF_25_AGENTS_SCENARIO = buildPerformanceScenario(25);
 const PERF_50_AGENTS_SCENARIO = buildPerformanceScenario(50);
+
+// Overload harness (N up to 600). Everything below is built on request, so a
+// boot on any other scenario never pays for it.
+const PERF_MAX_AGENTS = 600;
+const BODY_PROBE_EFFORTS = [null, 'high', 'xhigh'];
+const BODY_PROBE_IDS = 64;
+let characterBodyCatalog = null;
+
+/**
+ * One `{ spriteId, provider, model, effort }` per character body the model
+ * registry can put in the World, in registry order (newest model first). The
+ * bodies are read from the production identity resolver, so a new model or
+ * body variant joins without an edit here.
+ */
+export function characterBodies() {
+    if (characterBodyCatalog) return characterBodyCatalog;
+    const bodies = new Map();
+    const probedBases = new Set();
+    for (const row of MODEL_REGISTRY) {
+        // Rows that share a base body also share its variants.
+        if (probedBases.has(row.spriteId)) continue;
+        probedBases.add(row.spriteId);
+        for (const effort of BODY_PROBE_EFFORTS) {
+            for (let probe = 0; probe < BODY_PROBE_IDS; probe++) {
+                const { spriteId } = getModelVisualIdentity(row.sample, effort, row.provider, `body-probe-${probe}`);
+                if (!bodies.has(spriteId)) {
+                    bodies.set(spriteId, Object.freeze({ spriteId, provider: row.provider, model: row.sample, effort }));
+                }
+            }
+        }
+    }
+    characterBodyCatalog = Object.freeze([...bodies.values()]);
+    return characterBodyCatalog;
+}
+
+/** `baseId` with the first suffix whose hash gives the agent exactly `body`. */
+export function agentIdForBody(baseId, body) {
+    for (let salt = 0; salt < 256; salt++) {
+        const id = `${baseId}-b${salt}`;
+        if (getModelVisualIdentity(body.model, body.effort, body.provider, id).spriteId === body.spriteId) return id;
+    }
+    throw new Error(`no agent id resolves to ${body.spriteId} for ${body.model}`);
+}
+
+// The steady perf swarm with its bodies dealt round-robin over the catalog.
+function buildAllModelsPerformanceScenario(count) {
+    const base = buildPerformanceScenario(count);
+    const bodies = characterBodies();
+    return {
+        ...base,
+        id: `perf-${count}-agents-46models`,
+        label: `Performance ${count} agents, all models`,
+        description: `${count} deterministic active agent${count === 1 ? '' : 's'} dealt over every character body, for sheet, LOD and palette cache pressure.`,
+        agents: base.agents.map((agent, index) => {
+            const body = bodies[index % bodies.length];
+            const id = agentIdForBody(`perf-all-${String(index + 1).padStart(3, '0')}`, body);
+            return { ...agent, id, agentId: id, provider: body.provider, model: body.model, effort: body.effort };
+        }),
+        metadata: {
+            ...base.metadata,
+            qaTags: [...base.metadata.qaTags, 'all-models'],
+            expectedBodyCount: Math.min(count, bodies.length),
+        },
+    };
+}
+
+// OverlaySlotPlanner's body gates: compact at 80 agents, minimal at 96. Arrivals
+// start late enough for a benchmark to boot, compile and warm up at 76 first.
+const CROWD_CROSSING = Object.freeze({
+    startCount: 76, peakCount: 124, threshold: 96, arrivalsStartMs: 30_000, arrivalEveryMs: 250,
+});
+
+function buildCrowdCrossingScenario() {
+    const { startCount, peakCount, threshold, arrivalsStartMs, arrivalEveryMs } = CROWD_CROSSING;
+    const { agents } = buildAllModelsPerformanceScenario(peakCount);
+    return {
+        id: 'perf-crowd-crossing',
+        label: 'Performance crowd crossing',
+        description: `${startCount} active agents grow to ${peakCount}, crossing the ${threshold}-agent crowd LOD gate once with every body present.`,
+        timeBase: SCENARIO_TIME_BASE,
+        agents: agents.slice(0, startCount),
+        timeline: agents.slice(startCount).map((agent, index) => ({
+            ts: arrivalsStartMs + index * arrivalEveryMs,
+            event: 'agent:add',
+            agentId: agent.id,
+            agent,
+        })),
+        metadata: {
+            qaTags: ['performance', 'active-agents', 'all-models', 'crowd-lod'],
+            expectedAgentCount: startCount,
+            expectedWorkingCount: startCount,
+            crowdCrossing: {
+                startCount, peakCount, threshold,
+                crossAtMs: arrivalsStartMs + (threshold - startCount - 1) * arrivalEveryMs,
+            },
+            camera: { centerTile: { tileX: 20, tileY: 24 }, zoom: 1.72 },
+        },
+    };
+}
+
+// A repeating deal: W waiting on the user (6), E errored (5), L rate limited (5),
+// A still active (4).
+const OUTAGE_DEAL = 'WELAWELWAELWALEWAELW';
+const OUTAGE_WAIT_REASONS = ['approval', 'question', 'plan_review'];
+
+function buildOutageStormScenario(count) {
+    let waits = 0;
+    const agents = buildPerformanceScenario(count).agents.map((agent, index) => {
+        const slot = OUTAGE_DEAL[index % OUTAGE_DEAL.length];
+        if (slot === 'A') return agent;
+        const stalled = { ...agent, currentTool: null, currentToolInput: null };
+        if (slot === 'E') return { ...stalled, status: AgentStatus.ERRORED, lastMessage: 'API error 529: overloaded' };
+        if (slot === 'L') return { ...stalled, status: AgentStatus.RATE_LIMITED, lastMessage: 'Rate limit window active' };
+        const waitReason = OUTAGE_WAIT_REASONS[waits++ % OUTAGE_WAIT_REASONS.length];
+        return {
+            ...stalled,
+            status: AgentStatus.WAITING_ON_USER,
+            waitReason,
+            ...(waitReason === 'approval' ? { pendingTool: 'Bash', promptDetail: 'Allow `npm test`?' } : {}),
+            awaitingSince: SCENARIO_TIME_BASE - (1 + index % 45) * 60_000,
+        };
+    });
+    const total = status => agents.filter(agent => agent.status === status).length;
+    return {
+        id: `perf-${count}-outage-storm`,
+        label: `Performance ${count} outage storm`,
+        description: `A provider outage across ${count} agents: errors, rate limits and open questions press on attention plates and lights at once.`,
+        timeBase: SCENARIO_TIME_BASE,
+        agents,
+        timeline: [],
+        metadata: {
+            qaTags: ['performance', 'attention', 'errored', 'rate-limited', 'waiting-on-user'],
+            expectedAgentCount: count,
+            expectedWorkingCount: total(AgentStatus.WORKING),
+            expectedWaitingOnUserCount: total(AgentStatus.WAITING_ON_USER),
+            expectedErroredCount: total(AgentStatus.ERRORED),
+            expectedRateLimitedCount: total(AgentStatus.RATE_LIMITED),
+            camera: { centerTile: { tileX: 20, tileY: 24 }, zoom: 1.72 },
+        },
+    };
+}
+
+const OVERLOAD_SCENARIO_BUILDERS = new Map([
+    ['perf-300-agents', () => buildPerformanceScenario(300)],
+    ['perf-500-agents', () => buildPerformanceScenario(500)],
+    ['perf-300-agents-46models', () => buildAllModelsPerformanceScenario(300)],
+    ['perf-500-agents-46models', () => buildAllModelsPerformanceScenario(500)],
+    ['perf-crowd-crossing', buildCrowdCrossingScenario],
+    ['perf-300-outage-storm', () => buildOutageStormScenario(300)],
+]);
 
 const PARENT_SUBAGENTS_SCENARIO = {
     id: 'parent-subagents',
@@ -2036,18 +2188,21 @@ const WORLD_SCENARIOS = [
 const WORLD_SCENARIO_BY_ID = new Map(WORLD_SCENARIOS.map((scenario) => [scenario.id, scenario]));
 
 export function getWorldScenario(id = DEFAULT_WORLD_SCENARIO_ID) {
-    const performanceMatch = /^perf-(\d+)-agents$/.exec(String(id));
+    const performanceMatch = /^perf-(\d+)-agents(-46models)?$/.exec(String(id));
     if (performanceMatch) {
         const count = Number(performanceMatch[1]);
-        if (Number.isInteger(count) && count >= 1 && count <= 200) {
-            return buildPerformanceScenario(count);
+        if (Number.isInteger(count) && count >= 1 && count <= PERF_MAX_AGENTS) {
+            return performanceMatch[2] ? buildAllModelsPerformanceScenario(count) : buildPerformanceScenario(count);
         }
     }
+    const overload = OVERLOAD_SCENARIO_BUILDERS.get(id);
+    if (overload) return overload();
     return WORLD_SCENARIO_BY_ID.get(id) || WORLD_SCENARIO_BY_ID.get(DEFAULT_WORLD_SCENARIO_ID);
 }
 
 export function listWorldScenarios() {
-    return WORLD_SCENARIOS.map((scenario) => ({
+    const overload = [...OVERLOAD_SCENARIO_BUILDERS.values()].map(build => build());
+    return [...WORLD_SCENARIOS, ...overload].map((scenario) => ({
         id: scenario.id,
         label: scenario.label,
         description: scenario.description,

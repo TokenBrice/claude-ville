@@ -40,6 +40,7 @@ import {
   summarizeIntervals,
   verifyEffectiveBackend,
 } from './support/incident-gate.mjs';
+import { getWorldScenario } from '../../claudeville/src/presentation/character-mode/__simfixture__/WorldScenarios.js';
 
 const DEFAULT_URL = process.env.CLAUDEVILLE_URL || '';
 const DEFAULT_COUNTS = [1, 10, 24, 50, 100];
@@ -90,7 +91,9 @@ const LADDER_ONLY_FLAGS = new Set([
   '--baseline-seconds', '--load-seconds', '--recover-seconds', '--away-seconds', '--returns', '--candidate-passes',
   '--reduced-motion', '--postfx', '--frontier', '--disable-gpu', '--sidebar', '--camera-mode', '--tile',
 ]);
-const LIVE_PARITY_FLAGS = new Set(['--viewport', '--dpr', '--zoom', '--frontier', '--sidebar', '--camera-mode', '--tile']);
+const LIVE_PARITY_FLAGS = new Set(['--scenario', '--viewport', '--dpr', '--zoom', '--frontier', '--sidebar', '--camera-mode', '--tile']);
+const LIVE_ONLY_FLAGS = new Set(['--agents', '--models', '--cpu-throttle']);
+const LIVE_MAX_AGENTS = 600;
 const INCIDENT_ONLY_FLAGS = new Set([
   '--incident-cases', '--pacing', '--settle-seconds', '--attribution', '--baseline', '--gate',
 ]);
@@ -160,6 +163,17 @@ Live parity options (--mode=live-parity):
   --duration=<seconds>        Alias for --duration-seconds (default: 8)
   --warmup=<seconds>          Alias for --warmup-seconds (default: 4)
   --repetitions=<n>           Default 1
+  --agents=<list>             Overload swarm of 1-600 working agents
+                              (perf-<n>-agents) in place of --counts
+  --models=<default|all>      all deals the swarm over every character body
+                              (perf-<n>-agents-46models; default: default)
+  --scenario=<ids>            Named swarm in place of --counts, such as
+                              perf-crowd-crossing or perf-300-outage-storm.
+                              Steady swarms of 200 or fewer use --agents
+  --cpu-throttle=<rate>       CDP CPU slowdown for the settle and the timed
+                              window, e.g. 4 (default: 1, off)
+  longestFrameMs and p99FrameMs are rAF intervals; maxMs and p95Ms are the
+  gaps between successful paints.
 
 Matrix options:
   --counts=<list>             Comma-separated agent counts from 1 to 200
@@ -218,6 +232,40 @@ function parseList(value) {
   return String(value || '').split(',').map(item => item.trim()).filter(Boolean);
 }
 
+// Live parity measures the clustered w2-live swarms unless --agents, --models
+// or --scenario names an overload swarm. Sets `scenarios` and their `counts`.
+function resolveLiveSwarm(options) {
+  const seen = options.seenFlags;
+  if (['--counts', '--agents', '--scenario'].filter(flag => seen.has(flag)).length > 1) {
+    throw new Error('--counts, --agents and --scenario are alternatives; pass one');
+  }
+  if (!['default', 'all'].includes(options.models)) throw new Error('models must be default or all');
+  if (!Number.isFinite(options.cpuThrottle) || options.cpuThrottle < 1) {
+    throw new Error('cpu-throttle must be 1 or more');
+  }
+  if (seen.has('--scenario')) {
+    if (seen.has('--models')) throw new Error('--models applies to --agents or --counts, not --scenario');
+    options.counts = options.scenarios.map((id) => {
+      const steady = /^perf-(\d+)-agents$/.exec(id);
+      if (steady && Number(steady[1]) <= 200) throw new Error(`use --agents=${steady[1]} for ${id}`);
+      // An unknown id falls back to the default scenario in the page.
+      const scenario = getWorldScenario(id);
+      if (scenario.id !== id) throw new Error(`unknown scenario: ${id}`);
+      return scenario.agents.length;
+    });
+    return;
+  }
+  if (options.agents) {
+    if (!options.agents.length || options.agents.some(count => !Number.isInteger(count) || count < 1 || count > LIVE_MAX_AGENTS)) {
+      throw new Error(`agents must be a non-empty list of integers from 1 to ${LIVE_MAX_AGENTS}`);
+    }
+    options.counts = options.agents;
+  }
+  const suffix = options.models === 'all' ? '-46models' : '';
+  options.scenarios = options.counts.map(count =>
+    options.agents || suffix ? `perf-${count}-agents${suffix}` : `w2-live-${count}-agents`);
+}
+
 export function parseArgs(argv) {
   const options = {
     mode: 'matrix',
@@ -260,6 +308,9 @@ export function parseArgs(argv) {
     attribution: false,
     baseline: null,
     gate: 'auto',
+    agents: null,
+    models: 'default',
+    cpuThrottle: 1,
     seenFlags: new Set(),
   };
   const seen = options.seenFlags;
@@ -277,6 +328,7 @@ export function parseArgs(argv) {
     ...MATRIX_ONLY_FLAGS,
     ...LADDER_ONLY_FLAGS,
     ...INCIDENT_ONLY_FLAGS,
+    ...LIVE_ONLY_FLAGS,
   ]);
   for (const flag of BOOLEAN_FLAGS) allowedValueFlags.delete(flag);
 
@@ -354,6 +406,9 @@ export function parseArgs(argv) {
     if (flag === '--settle-seconds') options.settleSeconds = Number(value);
     if (flag === '--baseline') options.baseline = value;
     if (flag === '--gate') options.gate = value;
+    if (flag === '--agents') options.agents = parseList(value).map(Number);
+    if (flag === '--models') options.models = value;
+    if (flag === '--cpu-throttle') options.cpuThrottle = Number(value);
   }
 
   if (!MODES.includes(options.mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);
@@ -363,7 +418,7 @@ export function parseArgs(argv) {
     if (options.counts.some(count => ![50, 100, 150].includes(count))) {
       throw new Error('live-parity counts must be a subset of 50,100,150');
     }
-    options.scenarios = options.counts.map(count => `w2-live-${count}-agents`);
+    resolveLiveSwarm(options);
     options.conditions = [{ hour: 49 / 60, weather: 'clear' }];
     options.renderer ??= 'webgpu';
     if (options.renderer !== 'webgpu') throw new Error('live-parity requires WebGPU');
@@ -403,6 +458,9 @@ export function parseArgs(argv) {
     if (options.mode !== 'incident' && INCIDENT_ONLY_FLAGS.has(flag)) {
       throw new Error(`${flag} applies to --mode=incident only`);
     }
+    if (options.mode !== 'live-parity' && LIVE_ONLY_FLAGS.has(flag)) {
+      throw new Error(`${flag} applies to --mode=live-parity only`);
+    }
   }
   const defaults = MODE_DEFAULTS[options.mode];
   options.durationSeconds ??= defaults.durationSeconds;
@@ -419,8 +477,9 @@ export function parseArgs(argv) {
   if (!Number.isInteger(options.repetitions) || options.repetitions <= 0) {
     throw new Error('repetitions must be a positive integer');
   }
-  if (!options.counts.length || options.counts.some(count => !Number.isInteger(count) || count < 1 || count > 200)) {
-    throw new Error('counts must be a non-empty list of integers from 1 to 200');
+  const maxCount = options.mode === 'live-parity' ? LIVE_MAX_AGENTS : 200;
+  if (!options.counts.length || options.counts.some(count => !Number.isInteger(count) || count < 1 || count > maxCount)) {
+    throw new Error(`counts must be a non-empty list of integers from 1 to ${maxCount}`);
   }
   if (!options.weather.length || options.weather.some(name => !WEATHER_PROFILES[name])) {
     throw new Error(`weather must be a non-empty subset of ${Object.keys(WEATHER_PROFILES).join(',')}`);
@@ -864,6 +923,7 @@ function* ladderCases(options) {
             cameraMode: options.cameraMode,
             tile: options.tile,
             reducedMotion: options.reducedMotion,
+            ...(options.cpuThrottle > 1 ? { cpuThrottle: options.cpuThrottle } : {}),
           };
         }
       }
@@ -883,6 +943,7 @@ function caseFields(spec) {
     ...(spec.postfx && spec.postfx !== 'default' ? { postfx: spec.postfx } : {}),
     ...(spec.frontier && spec.frontier !== 'default' ? { frontier: spec.frontier } : {}),
     ...(spec.disableGpu ? { disableGpu: true } : {}),
+    ...(spec.cpuThrottle ? { cpuThrottle: spec.cpuThrottle } : {}),
   };
 }
 
@@ -945,6 +1006,14 @@ async function openPosedWorld(browser, baseUrl, spec, warmupSeconds, { requireGp
     autoCamera: spec.cameraMode === 'auto',
   });
   try {
+    if (spec.liveCount && getWorldScenario(spec.scenario).metadata.crowdCrossing) {
+      // Boot, compile and settle time varies by host: hold the arrivals until
+      // runLiveParity is ready to time them.
+      await opened.page.evaluate(() => {
+        const sim = window.__claudeVilleApp.agentSimulator;
+        for (const handle of sim._timers.splice(0)) clearTimeout(handle);
+      });
+    }
     await sleep(4500);
     if (spec.liveCount) {
       // Sim sessions normally queue at the village gate, ignoring their
@@ -976,11 +1045,19 @@ async function openPosedWorld(browser, baseUrl, spec, warmupSeconds, { requireGp
       autoCamera: spec.cameraMode === 'auto',
     });
     if (requireGpu && !pose.gpuWorldActive) throw new Error(`resident GPU world inactive for ${spec.scenario} ${spec.viewport}`);
+    let terrainSettled = null;
     if (spec.liveCount) {
-      await opened.page.waitForFunction(() => {
+      const overload = !spec.scenario.startsWith('w2-live-');
+      terrainSettled = await opened.page.waitForFunction(() => {
         const r = window.__claudeVilleApp.renderer;
         return (r.terrainCacheKey || r._terrainResident?.key) && !r._terrainRestage && r.presentGeneration > 0;
-      }, null, { timeout: 60_000 });
+      }, null, { timeout: 60_000 }).then(() => true, (error) => {
+        // The restage takes one idle slice a frame, so a collapsed frame rate
+        // starves it. An overload swarm is there to measure that: time it
+        // and fail `terrainSettled` instead of losing the numbers.
+        if (!overload || error.name !== 'TimeoutError') throw error;
+        return false;
+      });
     }
     await waitForWorldWarmup(opened.page, {
       warmupSeconds,
@@ -999,7 +1076,7 @@ async function openPosedWorld(browser, baseUrl, spec, warmupSeconds, { requireGp
       await addLiveProfile(opened.page, afterWarmup);
       settledPose.cameraMode = afterWarmup.camera.mode;
     }
-    return { ...opened, pose: settledPose, afterWarmup };
+    return { ...opened, pose: settledPose, afterWarmup, terrainSettled };
   } catch (error) {
     await opened.context.close();
     throw error;
@@ -1642,8 +1719,33 @@ async function addLiveProfile(page, snapshot) {
 const LIVE_METRICS = [
   'paintedFps', 'rafFps', 'meanMs', 'p50Ms', 'p95Ms', 'maxMs', 'frameBudgetHitShare60Hz',
   'gpuMs', 'gpuMsP25', 'evictions', 'albedoPageRepacks', 'uploadBytes', 'groupsBound',
-  'totalGpuBytes', 'gpuMemoryBudgetBytes',
+  'totalGpuBytes', 'gpuMemoryBudgetBytes', 'longestFrameMs', 'p99FrameMs',
+  'heapUsedMB', 'heapGrowthMB', 'bodies', 'paletteRows', 'paletteRowWrites',
+  'layerCacheBytes', 'cachedTextures', 'cachedTextureBytes',
 ];
+
+// Heap, cache and body-LOD state beside the timed window, never inside it.
+async function readCrowdState(page, cdp) {
+  const { usedSize } = await cdp.send('Runtime.getHeapUsage');
+  const state = await page.evaluate(async () => {
+    const { agentPaletteLut, layerCacheStats } = await import('/src/presentation/character-mode/AgentLayerRecords.js');
+    const { getModelVisualIdentity } = await import('/src/presentation/shared/ModelVisualIdentity.js');
+    const { renderer, world } = window.__claudeVilleApp;
+    const gpu = renderer.gpuWorld?.getDiagnostics?.();
+    return {
+      // On a derived object, so the annotation hysteresis it updates is not the page's.
+      bodyRenderMode: renderer._agentRenderMode.call(Object.create(renderer)).body,
+      bodies: new Set([...world.agents.values()].map(agent =>
+        getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id).spriteId)).size,
+      paletteRows: agentPaletteLut.rows.size,
+      paletteRevision: agentPaletteLut.revision,
+      layerCacheBytes: layerCacheStats().layerCacheBytes,
+      cachedTextures: gpu?.cachedTextures ?? null,
+      cachedTextureBytes: gpu?.cachedTextureBytes ?? null,
+    };
+  });
+  return { heapUsedMB: usedSize / 1048576, ...state };
+}
 
 export async function measureLiveParityWindow(page, durationMs) {
   // Read each cumulative counter on the same two rAF boundaries. A skipped
@@ -1652,6 +1754,7 @@ export async function measureLiveParityWindow(page, durationMs) {
     const renderer = window.__claudeVilleApp.renderer;
     const gpu = renderer.gpuWorld;
     const gaps = [];
+    const frames = [];
     let ticks = 0;
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     const start = await frame();
@@ -1660,9 +1763,12 @@ export async function measureLiveParityWindow(page, durationMs) {
     let generation = initial;
     let lastPaint = null;
     let now;
+    let previous = start;
     do {
       now = await frame();
       ticks++;
+      frames.push(now - previous);
+      previous = now;
       if (renderer.presentGeneration !== generation) {
         if (lastPaint !== null) gaps.push(now - lastPaint);
         generation = renderer.presentGeneration;
@@ -1672,7 +1778,7 @@ export async function measureLiveParityWindow(page, durationMs) {
     if (renderer.gpuWorld !== gpu || !gpu.isActive()) throw new Error('GPU backend changed during live-parity run');
     const end = gpu.getDiagnostics();
     return {
-      seconds: (now - start) / 1000, ticks, paints: generation - initial, gaps,
+      seconds: (now - start) / 1000, ticks, paints: generation - initial, gaps, frames,
       gpu: {
         gpuMs: end.gpuMs ?? null,
         gpuMsP25: end.gpuMsP25 ?? null,
@@ -1689,10 +1795,11 @@ export async function measureLiveParityWindow(page, durationMs) {
   }, durationMs);
   const { seconds, paints, ticks, gaps } = measured;
   const { meanMs, p50Ms, p95Ms, maxMs } = summarizeIntervals(gaps);
+  const { p99Ms: p99FrameMs, maxMs: longestFrameMs } = summarizeIntervals(measured.frames);
   return {
     seconds: roundTo(seconds), paints, ticks,
     paintedFps: roundTo(paints / seconds), rafFps: roundTo(ticks / seconds),
-    meanMs, p50Ms, p95Ms, maxMs,
+    meanMs, p50Ms, p95Ms, maxMs, longestFrameMs, p99FrameMs,
     // rAF timestamps are quantized to tenths of a millisecond.
     frameBudgetHitShare60Hz: gaps.length ? roundTo(gaps.filter(ms => ms <= 16.7001).length / gaps.length, 4) : null,
     ...measured.gpu,
@@ -1700,25 +1807,71 @@ export async function measureLiveParityWindow(page, durationMs) {
 }
 
 async function runLiveParity(browser, baseUrl, options, spec, repetition) {
-  const { context, page, errors, pose, afterWarmup } = await openPosedWorld(browser, baseUrl, spec, options.warmupSeconds);
+  let { context, page, errors, pose, afterWarmup, terrainSettled } = await openPosedWorld(browser, baseUrl, spec, options.warmupSeconds);
   try {
-    const metrics = await measureLiveParityWindow(page, options.durationSeconds * 1000);
+    const clustered = spec.scenario.startsWith('w2-live-');
+    const scenarioMeta = getWorldScenario(spec.scenario).metadata || {};
+    const crossing = scenarioMeta.crowdCrossing;
+    const durationMs = options.durationSeconds * 1000;
+    const cdp = await context.newCDPSession(page);
+    if (spec.cpuThrottle) {
+      // Boot and shader compilation run at full speed; the quality ladder then
+      // gets the warmup again to settle at the throttled rate.
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: spec.cpuThrottle });
+      await sleep(options.warmupSeconds * 1000);
+      afterWarmup = await readWorldStateSnapshot(page);
+      await addLiveProfile(page, afterWarmup);
+    }
+    // Capture pre-crossing state BEFORE releasing arrivals so both N=80
+    // (full -> compact 46-model LOD bake) and N=96 occur inside the timed window.
+    const before = await readCrowdState(page, cdp);
+    const populationBefore = crossing ? await page.evaluate(() => window.__claudeVilleApp.world.agents.size) : null;
+    if (crossing) {
+      const firstMs = await page.evaluate(() => {
+        const sim = window.__claudeVilleApp.agentSimulator;
+        const first = sim._timeline[0].ts;
+        for (const step of sim._timeline) sim._timers.push(setTimeout(() => sim._applyStep(step), step.ts - first + 250));
+        return first;
+      });
+      const spanMs = crossing.crossAtMs - firstMs + 250;
+      // Only sleep ahead if the crossing would otherwise occur after the window ends.
+      if (spanMs > durationMs * 0.85) {
+        await sleep(Math.max(0, spanMs - durationMs / 2));
+      }
+    }
+    const metrics = await measureLiveParityWindow(page, durationMs);
+    if (spec.cpuThrottle) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    const { paletteRevision, heapUsedMB, ...crowd } = await readCrowdState(page, cdp);
     const atEnd = await readWorldStateSnapshot(page);
     await addLiveProfile(page, atEnd);
     const snapshots = [afterWarmup, atEnd];
+    const enteredCrowdLod = crowd.bodyRenderMode != null && crowd.bodyRenderMode !== 'full';
+    const startedFull = before.bodyRenderMode == null || before.bodyRenderMode === 'full';
     return {
       type: 'run', mode: options.mode, ...caseFields(spec), count: spec.liveCount, repetition,
       pose, afterWarmup, atEnd, ...metrics,
+      heapUsedMB: roundTo(heapUsedMB, 1), heapGrowthMB: roundTo(heapUsedMB - before.heapUsedMB, 1),
+      ...crowd, bodyRenderModeBefore: before.bodyRenderMode,
+      paletteRowWrites: paletteRevision - before.paletteRevision,
       acceptance: {
         painting: metrics.meanMs !== null,
         webgpu: snapshots.every(s => s.backend === 'webgpu' && s.gpuWorldActive),
         frontier: snapshots.every(s => spec.frontier === 'on'
           ? s.frontier.enabled && s.frontier.featureMask > 0 && s.frontier.allReady
           : spec.frontier !== 'off' || !s.frontier.enabled),
-        swarm: snapshots.every(s => s.agents.total === spec.liveCount && s.agents.working === spec.liveCount),
-        // Permit local avoidance and short walks around the 70% target.
-        clustered: Math.abs(afterWarmup.agents.clustered / spec.liveCount - 0.7) <= 0.1,
-        activity: snapshots.every(s => s.agents.plans === 3 && s.agents.gitEvents > 0),
+        ...(clustered ? {
+          swarm: snapshots.every(s => s.agents.total === spec.liveCount && s.agents.working === spec.liveCount),
+          // Permit local avoidance and short walks around the 70% target.
+          clustered: Math.abs(afterWarmup.agents.clustered / spec.liveCount - 0.7) <= 0.1,
+          activity: snapshots.every(s => s.agents.plans === 3 && s.agents.gitEvents > 0),
+        } : crossing ? {
+          // Both the N=80 full->compact LOD bake and the N=96 gate must fall inside the timed window.
+          crossed: populationBefore < 80 && startedFull && atEnd.agents.total >= crossing.threshold && enteredCrowdLod,
+        } : {
+          swarm: snapshots.every(s => s.agents.total === spec.liveCount
+            && (scenarioMeta.expectedWaitingOnUserCount == null || s.agents.waitingOnUser == null || s.agents.waitingOnUser === scenarioMeta.expectedWaitingOnUserCount)),
+        }),
+        ...(clustered ? {} : { terrainSettled }),
         camera: snapshots.every(s => s.camera.mode === spec.cameraMode),
         atmosphere: snapshots.every(s => s.atmosphere.clockLabel === '00:49' && s.atmosphere.weather === 'clear'),
         sidebar: spec.sidebar === 'default' || pose.sidebarCollapsed === (spec.sidebar === 'collapsed'),
@@ -1742,9 +1895,12 @@ function summarizeLadderRuns(mode, runs) {
     const base = { ...caseFields(matches[0]), repetitions: matches.length };
     const passes = matches.every(run => !run.acceptance || Object.values(run.acceptance).every(Boolean));
     if (mode === 'live-parity') {
+      const finiteLongest = matches.map(run => run.longestFrameMs).filter(Number.isFinite);
       return {
         ...base, count: matches[0].count, ok: passes,
         ...Object.fromEntries(LIVE_METRICS.map(key => [key, medianOf(matches.map(run => run[key]))])),
+        longestFrameMs: finiteLongest.length ? Math.max(...finiteLongest) : null,
+        bodyRenderModes: [...new Set(matches.flatMap(run => [run.bodyRenderModeBefore, run.bodyRenderMode]))],
       };
     }
     if (mode === 'soak') {
@@ -1877,6 +2033,8 @@ async function runLadderMode(options) {
         headed: options.headed,
         scenarios: options.scenarios,
         ...(options.mode === 'live-parity' ? { counts: options.counts } : {}),
+        ...(options.models !== 'default' ? { models: options.models } : {}),
+        ...(options.cpuThrottle > 1 ? { cpuThrottle: options.cpuThrottle } : {}),
         viewports: options.viewports.map(viewport => `${viewport.width}x${viewport.height}`),
         dpr: options.dpr,
         zooms: options.zooms,
