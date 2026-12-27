@@ -57,6 +57,7 @@ const SQUAD_NOTCH_DROP = 8;
 const SQUAD_TETHER_ALPHA = 0.88;
 const NEAR_PAIR_TILES = 1.25;
 const SQUAD_FOOTPRINT = { rx: 12, ry: 5 };
+const MAX_SQUAD_CORDS = 80;
 const _squadShapes = new Map();
 
 function squadHash(text) {
@@ -116,42 +117,103 @@ export function resolveSquads(parentToChildren, agentSprites, { registry = _squa
     return squads;
 }
 
+// The camera transform includes the backing-store scale. Leave unknown or
+// rotated contexts uncropped. Allow for snapping and the lower keyline.
+function tetherView(ctx) {
+    const t = ctx.getTransform?.();
+    if (!t || t.b || t.c || !(t.a > 0 && t.d > 0) || !ctx.canvas?.width || !ctx.canvas.height) return null;
+    const { e = 0, f = 0 } = t;
+    return {
+        left: -e / t.a - 2, right: (ctx.canvas.width - e) / t.a + 2,
+        top: -f / t.d - 2, bottom: (ctx.canvas.height - f) / t.d + 2,
+    };
+}
+
+function crossesView(a, b, view) {
+    if (!view) return true;
+    if (Math.max(a.x, b.x) < view.left || Math.min(a.x, b.x) > view.right
+        || Math.max(a.y, b.y) < view.top || Math.min(a.y, b.y) > view.bottom) return false;
+    // The segment's normal is the remaining separating axis. Keep crossings
+    // even if neither endpoint is on screen.
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    return Math.abs(dx * (view.top + view.bottom - 2 * a.y) - dy * (view.left + view.right - 2 * a.x))
+        <= Math.abs(dx) * (view.bottom - view.top) + Math.abs(dy) * (view.right - view.left);
+}
+
+// Every snapped ellipse covers eleven rows, each at most 25 texels wide.
+// OR each span into at most two 32-bit cells. Overlapping feet cost no
+// extra lookups, even if the entire squad gathers on one tile.
+const FOOT_SPANS = Array.from({ length: 2 * SQUAD_FOOTPRINT.ry + 1 }, (_, row) => {
+    const dy = (row - SQUAD_FOOTPRINT.ry) / SQUAD_FOOTPRINT.ry;
+    return Math.floor(SQUAD_FOOTPRINT.rx * Math.sqrt(1 - dy * dy));
+});
+
+function footprintGrid(feet) {
+    let left = Infinity;
+    let top = Infinity;
+    for (const foot of feet) {
+        left = Math.min(left, foot.x - SQUAD_FOOTPRINT.rx);
+        top = Math.min(top, foot.y - SQUAD_FOOTPRINT.ry);
+    }
+    // Sparse rows relative to the squad's bounds work at negative world x too.
+    const rows = [];
+    for (const foot of feet) {
+        const x = foot.x - left;
+        const y = foot.y - top - SQUAD_FOOTPRINT.ry;
+        for (let i = 0; i < FOOT_SPANS.length; i++) {
+            const row = rows[y + i] ??= [];
+            const lo = x - FOOT_SPANS[i];
+            const hi = x + FOOT_SPANS[i];
+            const from = -1 << (lo & 31);
+            const to = -1 >>> (31 - (hi & 31));
+            if ((lo >> 5) === (hi >> 5)) {
+                row[lo >> 5] |= from & to;
+            } else {
+                row[lo >> 5] |= from;
+                row[hi >> 5] |= to;
+            }
+        }
+    }
+    return { rows, left, top };
+}
+
+function insideFootprint(x, y, grid) {
+    const column = x - grid.left;
+    return grid.rows[y - grid.top]?.[column >> 5] & (1 << (column & 31));
+}
+
 // A straight ground-plane run walked one texel at a time with a fixed on/off
 // pattern: the squad's tether shape. Static (no march), whole texels only.
 // Texels inside any `clear` footprint stay dark but still advance the
 // pattern, so the cord reads as passing under the body's feet. Two passes —
 // the keyline texel under every lit texel first, then the lit texels — so no
 // keyline lands on a lit texel whichever way the run walks.
-function patternLine(ctx, x0, y0, x1, y1, pattern, color, keyline, clear) {
-    for (let pass = 0; pass < 2; pass++) {
-        const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
-        let lastX = NaN;
-        let lastY = NaN;
-        let index = 0;
-        ctx.fillStyle = pass === 0 ? keyline : color;
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const px = snap(x0 + (x1 - x0) * t);
-            const py = snap(y0 + (y1 - y0) * t);
-            if (px === lastX && py === lastY) continue;
-            lastX = px;
-            lastY = py;
-            const on = pattern[index % pattern.length];
-            index += 1;
-            if (!on || insideFootprint(px, py, clear)) continue;
-            if (pass === 0 && insideFootprint(px, py + 1, clear)) continue;
-            ctx.fillRect(px, py + (pass === 0 ? 1 : 0), 1, 1);
-        }
+function patternLine(ctx, start, end, pattern, color, keyline, clear, view, lit) {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy)));
+    let lastX = NaN;
+    let lastY = NaN;
+    let index = 0;
+    let count = 0;
+    ctx.fillStyle = keyline;
+    for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const px = Math.round(start.x + dx * t);
+        const py = Math.round(start.y + dy * t);
+        if (px === lastX && py === lastY) continue;
+        lastX = px;
+        lastY = py;
+        if (!pattern[index++ % pattern.length]) continue;
+        if (view && (px < view.left || px > view.right || py < view.top || py > view.bottom)) continue;
+        if (insideFootprint(px, py, clear)) continue;
+        if (!insideFootprint(px, py + 1, clear)) ctx.fillRect(px, py + 1, 1, 1);
+        lit[count++] = px;
+        lit[count++] = py;
     }
-}
-
-function insideFootprint(px, py, feet) {
-    for (const foot of feet) {
-        const dx = (px - foot.x) / SQUAD_FOOTPRINT.rx;
-        const dy = (py - foot.y) / SQUAD_FOOTPRINT.ry;
-        if (dx * dx + dy * dy <= 1) return true;
-    }
-    return false;
+    ctx.fillStyle = color;
+    for (let i = 0; i < count; i += 2) ctx.fillRect(lit[i], lit[i + 1], 1, 1);
 }
 
 function squadFoot(sprite) {
@@ -221,7 +283,9 @@ export function squadCordChildIds(leader, childIds, agentSprites) {
     const far = [];
     for (const id of childIds || []) {
         const child = agentSprites?.get?.(id);
-        if (child && tileGap(leader, child) >= NEAR_PAIR_TILES) far.push({ id, child, gap: tileGap(leader, child) });
+        if (!child) continue;
+        const gap = tileGap(leader, child);
+        if (gap >= NEAR_PAIR_TILES) far.push({ id, child, gap });
     }
     const ids = childIds?.length ?? childIds?.size ?? 0;
     if (ids <= SQUAD_ALL_CORDS_MAX || leader?.selected || leader?.hovered) return new Set(far.map(entry => entry.id));
@@ -232,6 +296,34 @@ export function squadCordChildIds(leader, childIds, agentSprites) {
         if (!best || entry.gap < best.gap || (entry.gap === best.gap && entry.id < best.id)) nearestByCluster.set(key, entry);
     }
     return new Set([...nearestByCluster.values()].map(entry => entry.id));
+}
+
+function cordPriority(child) {
+    if (child.selected || child.hovered) return 3;
+    const status = child.agent?.status;
+    if (status === AgentStatus.WAITING_ON_USER || status === AgentStatus.ERRORED || status === AgentStatus.RATE_LIMITED) return 2;
+    return status === AgentStatus.WORKING ? 1 : 0;
+}
+
+// Keep important cords first. One long background cord per angular sector
+// describes the remaining fan without repeatedly painting the same path.
+function limitCords(start, cords) {
+    if (cords.length <= MAX_SQUAD_CORDS) return cords;
+    const important = [];
+    const sectors = new Map();
+    for (const cord of cords) {
+        if (cord.priority) {
+            important.push(cord);
+            continue;
+        }
+        const dx = cord.x - start.x;
+        const dy = cord.y - start.y;
+        const sector = Math.floor((Math.atan2(dy, dx) + Math.PI) * MAX_SQUAD_CORDS / (2 * Math.PI)) % MAX_SQUAD_CORDS;
+        cord.distance = dx * dx + dy * dy;
+        if (!sectors.has(sector) || sectors.get(sector).distance < cord.distance) sectors.set(sector, cord);
+    }
+    important.sort((a, b) => b.priority - a.priority);
+    return important.concat([...sectors.values()]).slice(0, MAX_SQUAD_CORDS);
 }
 
 function squadAccent(parent) {
@@ -613,6 +705,7 @@ export function drawFamilyTethers(ctx, {
     const phase = motionScale === 0 ? 0 : Math.floor(now / 160);
     const governor = getActiveMarkGovernor();
 
+    const view = tetherView(ctx);
     const advisorChildIds = new Set((snapshot.advisorPairs || []).map(pair => pair.advisorId));
     // W7.4 — squads (a live parent with >= 2 live children) draw their own
     // static tethers in the squad's shape and the leader's repo accent, plus
@@ -631,15 +724,11 @@ export function drawFamilyTethers(ctx, {
             ? gradeColor(squadAccent(parent), grade)
             : gradeColor(parent._providerTrimColor?.() || parent.providerTrimColor || '#8b8b9e', grade);
         const keyline = squad ? gradeColor('#1c130d', grade) : null;
-        // Every member's footprint: a squad cord breaks under each of them.
-        const feet = squad
-            ? [parent, ...squad.childIds.map(id => agentSprites.get(id))].filter(Boolean).map(squadFoot)
-            : null;
         // FK-3 — a squad is one mark: admitted once at the leader's feet, so
         // the region counter limits squads, never one squad's own cords.
-        const corded = squad ? squadCordChildIds(parent, squad.childIds, agentSprites) : null;
+        const origin = squad && squadFoot(parent);
         let squadGate = squad && governor && !promoted
-            ? governor.admit(MarkTier.SECONDARY, squadFoot(parent).x, squadFoot(parent).y)
+            ? governor.admit(MarkTier.SECONDARY, origin.x, origin.y)
             : { draw: true, alpha: 1 };
         // The selected or hovered leader's squad always draws, at the
         // secondary cap, however full its region already is.
@@ -648,25 +737,50 @@ export function drawFamilyTethers(ctx, {
             if (!squadGate.draw || squadGate.alpha < cap) squadGate = { draw: true, alpha: cap };
         }
 
+        if (squad) {
+            if (!squadGate.draw) continue;
+            const corded = promoted ? null : squadCordChildIds(parent, squad.childIds, agentSprites);
+            const cords = [];
+            const feet = [origin];
+            for (const id of squad.childIds) {
+                const child = agentSprites.get(id);
+                const end = squadFoot(child);
+                feet.push(end);
+                if (advisorChildIds.has(id) || !crossesView(origin, end, view)) continue;
+                end.priority = cordPriority(child);
+                if (corded && !corded.has(id)) {
+                    // A nearer cluster mate must not hide an urgent or selected
+                    // child in a large squad. Keep the usual near-pair rule.
+                    if (squad.childIds.length <= MAX_SQUAD_CORDS || end.priority < 2) continue;
+                    if (tileGap(parent, child) < NEAR_PAIR_TILES) continue;
+                }
+                cords.push(end);
+            }
+            if (!cords.length) continue;
+
+            // Even uncorded members and advisors break a cord underfoot.
+            const clear = footprintGrid(feet);
+            ctx.save();
+            ctx.globalAlpha = focused ? 1 : steppedAlpha(SQUAD_TETHER_ALPHA * Math.min(1.2, boost) * squadGate.alpha);
+            const lit = [];
+            for (const end of limitCords(origin, cords)) {
+                patternLine(ctx, origin, end, SQUAD_TETHER_PATTERNS[squad.shape], trim, keyline, clear, view, lit);
+            }
+            ctx.restore();
+            continue;
+        }
+
         for (const childId of childIds) {
             // Advisor pairs get their own explicit tether pass below.
             if (advisorChildIds.has(childId)) continue;
             const child = agentSprites.get(childId);
             if (!child || child.isArrivalPending?.()) continue;
 
-            if (squad) {
-                if (!squadGate.draw || (!promoted && !corded.has(childId))) continue;
-                const start = squadFoot(parent);
-                const end = squadFoot(child);
-                ctx.save();
-                ctx.globalAlpha = focused ? 1 : steppedAlpha(SQUAD_TETHER_ALPHA * Math.min(1.2, boost) * squadGate.alpha);
-                patternLine(ctx, start.x, start.y, end.x, end.y, SQUAD_TETHER_PATTERNS[squad.shape], trim, keyline, feet);
-                ctx.restore();
-                continue;
-            }
-
             const start = { x: parent.x, y: parent.y - 6 };
             const end = { x: child.x, y: child.y - 6 };
+            // The quadratic control point can lift the arc by up to 28 texels.
+            if (view && (Math.max(start.x, end.x) < view.left || Math.min(start.x, end.x) > view.right
+                || Math.max(start.y, end.y) < view.top || Math.min(start.y, end.y) - 28 > view.bottom)) continue;
             const dx = end.x - start.x;
             const dy = end.y - start.y;
             const dist = Math.hypot(dx, dy);

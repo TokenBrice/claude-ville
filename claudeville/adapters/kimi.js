@@ -77,6 +77,9 @@ const KIMI_CODE_INDEX_FALLBACK_MAX_MS = Math.max(
   Number(process.env.CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_MS || 20) || 20,
 );
 const DISCOVERY_CACHE_MS = 5000;
+// A wire may need several polls to finish its bounded usage scan. Keep its
+// append cursor across passes, including while the fold is still incomplete.
+const USAGE_CURSOR_LIMIT = 2_048;
 const KIMI_TOOL_INPUT_FIELDS = Object.freeze([
   'command',
   'file_path',
@@ -126,6 +129,7 @@ const _perf = {
   codeIndexFallbackMatches: 0,
   codeIndexFallbackBudgetStops: 0,
   codeIndexOversizedLines: 0,
+  usageScanBytes: 0,
   parsedActiveAgentWires: 0,
   skippedInactiveAgentWires: 0,
 };
@@ -218,7 +222,7 @@ function wireGitEvents(filePath, fold, project) {
     _wireFolds.set(filePath, {
       ...summary, project, events, frozen: events.map(event => [event.id, frozenGitEventFields(event.id)]),
     });
-    trimCache(_wireFolds, 256);
+    trimCache(_wireFolds, USAGE_CURSOR_LIMIT);
   }
   return events.slice();
 }
@@ -815,6 +819,21 @@ function getRecentMessages(filePath, maxItems = 5) {
 }
 
 const usageTotals = new Map();
+const pendingUsage = new Map();
+let usagePass = 0;
+
+// Above capacity, recycle a finished or inactive cursor first. Evicting
+// partial scans in discovery order can restart every wire at byte zero.
+function reserveUsageCursor(file) {
+  if (usageTotals.has(file) || usageTotals.size < USAGE_CURSOR_LIMIT) return true;
+  for (const path of usageTotals.keys()) {
+    if (pendingUsage.get(path) >= usagePass - 1) continue;
+    pendingUsage.delete(path);
+    usageTotals.delete(path);
+    return true;
+  }
+  return false;
+}
 
 function addWireUsage(total, line) {
   if (!line.includes('StatusUpdate')) return;
@@ -848,8 +867,12 @@ function addCodeUsage(total, line) {
 }
 
 function wireUsage(file, code, stat = fs.statSync(file), contextWindowMax = 0) {
-  const { usage, complete } = readTranscriptUsage(usageTotals, file, stat, emptyKimiCodeUsage,
-    code ? addCodeUsage : addWireUsage, 256);
+  const { usage, complete, bytesRead } = reserveUsageCursor(file)
+    ? readTranscriptUsage(usageTotals, file, stat, emptyKimiCodeUsage, code ? addCodeUsage : addWireUsage, USAGE_CURSOR_LIMIT)
+    : { usage: null, complete: false, bytesRead: 0 };
+  if (complete) pendingUsage.delete(file);
+  else if (usageTotals.has(file)) pendingUsage.set(file, usagePass);
+  _perf.usageScanBytes += bytesRead;
   const total = usage || emptyKimiCodeUsage();
   return {
     complete,
@@ -1745,6 +1768,7 @@ class KimiAdapter {
   }
 
   getActiveSessions(activeThresholdMs) {
+    usagePass++;
     const now = Date.now();
     const sessions = [];
 
@@ -1936,6 +1960,7 @@ class KimiAdapter {
   getPerfStats() {
     return {
       ..._perf,
+      usageCursors: usageTotals.size,
       codeIndexEntries: _codeIndexCache.value?.size || 0,
       codeIndexMaxLines: KIMI_CODE_INDEX_MAX_LINES,
       codeIndexFallbackOffset: _codeIndexCache.fallbackOffset,

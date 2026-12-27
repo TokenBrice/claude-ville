@@ -4454,54 +4454,66 @@ function wateryPixel(r, g, b) {
     return b >= r + 6 && g >= r;
 }
 
-/**
- * Canvas and hybrid PostFx: draw a recoloured copy of the baked water over
- * the terrain: the night/storm mood, the resident water cast and sun band
- * (`waterSurfaceRgb`), then V6's water saturation cap moved in front of the
- * grade that runs over the finished frame (CanvasGrade
- * `canvasWaterPreimage`). The 3.7 mirror texels (warm timber, roofs) take the
- * mood uncapped, as the resident pass does. Built lazily from the terrain
- * cache and rebuilt when the mood or band bucket changes, or the grade key
- * does (at most once per OCEAN_REBAKE_MIN_MS, like the outer ocean). The
- * water's motion, path and sheen follow (CanvasWaterState).
- */
-export function drawCanvasWaterMood(ctx, renderer, atmosphere) {
-    drawCanvasMoodLayer(ctx, renderer, atmosphere);
+// The renderer draws the mood and the water state back to back. Split a
+// seven-millisecond frame allowance between them. Small standalone surfaces
+// still finish in one draw unless a budget was explicitly supplied.
+export function canvasWaterBakeBudget(options, texels) {
+    if (options?.sync || options?.golden) return Infinity;
+    const budget = typeof options === 'number' ? options : options?.budgetMs;
+    if (typeof budget === 'number' && budget >= 0) return budget;
+    return texels <= 32768 ? Infinity : COAST_SLICE_MS;
 }
 
-function drawCanvasMoodLayer(ctx, renderer, atmosphere) {
-    const mood = waterMoodFor(atmosphere);
-    const sunBand = waterSunBandFor(atmosphere);
-    const grade = atmosphere?.lightGrade || null;
-    const postFx = renderer?.postFx?.isActive?.() === true;
-    const gradeKey = CanvasGrade.canvasGradeKey(grade, { postFx });
-    const coast = renderer._coastBake?.coast;
-    const cache = renderer.terrainCache;
+// Advance at least one band even on a zero budget. A reduced-motion frame
+// can go idle as soon as it returns, so invalidate after it records its
+// clean state. All actual work stays on the renderer's normal draw path.
+export function stepCanvasWaterBake(renderer, job, budget) {
+    const started = performance.now();
+    let step;
+    do {
+        step = job.work.next();
+    } while (!step.done && (budget === Infinity || performance.now() - started < budget));
+    job.elapsed += performance.now() - started;
+    if (!step.done && renderer.motionScale <= 0 && renderer._invalidateIdleFrame) {
+        queueMicrotask(() => {
+            if (!renderer._disposed) renderer._invalidateIdleFrame();
+        });
+    }
+    return step;
+}
+
+function moodMask(size) {
+    return {
+        pixels: new Int32Array(size),
+        colours: new Int32Array(size),
+        mirrorStops: new Int8Array(size),
+        orders: new Uint8Array(size),
+        mirrorSea: new Uint8Array(size),
+        courses: new Uint8Array(size),
+    };
+}
+
+// Classify once per terrain, independent of lighting. Compact each strip
+// before keeping it so empty land doesn't reserve six full-map arrays.
+function* buildMoodMask(layer, renderer) {
+    const { coast, w, h, stripRows } = layer;
     const bounds = renderer.terrainCacheBounds;
-    if (!coast || !cache || !bounds) return;
-    let layer = renderer._coastMoodLayer;
-    if (!layer || layer.cacheKey !== renderer.terrainCacheKey) {
-        const sx = coast.x - bounds.x;
-        const sy = coast.y - bounds.y;
-        const w = coast.cols * 2;
-        const h = coast.rows * 2;
-        const source = cache.getContext('2d').getImageData(sx, sy, w, h);
-        const src = source.data;
-        const pixels = [];
-        const colours = [];
-        // 3.7 — each mirror texel's water stop (-1: none, or a cell a dock
-        // covers) and Bayer order, for the storm fade.
-        const mirrorStops = [];
-        const orders = [];
-        const mirrorSea = [];
-        // W2 OA-W4 — each sea water texel's Fresnel course (SEA_FRESNEL_NEAR:
-        // none, today's water).
-        const courses = [];
-        const coastField = renderer._coastBake?.waterFields?.coastField || null;
-        // Mirror texels carry MIRROR_UNCAPPED: moody, never capped.
-        const reflect = coast.reflect || null;
-        const groundField = renderer.groundField || null;
-        for (let r = 0; r < coast.rows; r++) {
+    const sx = coast.x - bounds.x;
+    const sy = coast.y - bounds.y;
+    const ctx = renderer.terrainCache.getContext('2d');
+    const coastField = renderer._coastBake.waterFields?.coastField;
+    const reflect = coast.reflect;
+    const groundField = renderer.groundField;
+    const scratch = moodMask(w * stripRows);
+    const names = Object.keys(scratch);
+    const bands = [];
+    let size = 0;
+    for (let y = 0; y < h; y += stripRows) {
+        const end = Math.min(h, y + stripRows);
+        const src = ctx.getImageData(sx, sy + y, w, end - y).data;
+        let count = 0;
+        for (let r = y / 2; r < end / 2; r++) {
+            if (r !== y / 2) yield;
             for (let c = 0; c < coast.cols; c++) {
                 const cell = r * coast.cols + c;
                 // A handover cell the open sea claims can still paint some of
@@ -4517,7 +4529,7 @@ function drawCanvasMoodLayer(ctx, renderer, atmosphere) {
                 for (let oy = 0; oy < 2; oy++) {
                     for (let ox = 0; ox < 2; ox++) {
                         const at = (r * 2 + oy) * w + c * 2 + ox;
-                        const p = at * 4;
+                        const p = (at - y * w) * 4;
                         // Transparent gaps in offshore mirrors belong to the
                         // open sea. Applying a mood here would stamp black.
                         if (src[p + 3] === 0) continue;
@@ -4531,37 +4543,195 @@ function drawCanvasMoodLayer(ctx, renderer, atmosphere) {
                                 || (coast.outer?.[cell] && src[p] > src[p + 2] + 30
                                     && (0.2126 * src[p] + 0.7152 * src[p + 1] + 0.0722 * src[p + 2]) > 115));
                         if (!watery && !mirror && !isSand) continue;
-                        pixels.push(p);
+                        scratch.pixels[count] = at * 4;
                         const flag = isSand ? SAND_UNCAPPED : isFoam ? FOAM_MARK : (watery ? 0 : MIRROR_UNCAPPED);
-                        colours.push(colour | flag);
+                        scratch.colours[count] = colour | flag;
                         const base = stormable ? (coast.mirrorBase?.[at] || 0) : 0;
-                        mirrorStops.push(base - 1);
-                        orders.push(Math.round(bayer(coast.x + c * 2 + ox, coast.y + r * 2 + oy) * 16));
-                        mirrorSea.push(isSeaShelf ? 1 : 0);
-                        courses.push(seaCell && watery && !isFoam
-                            ? seaFresnelCourseAt(coast.x + c * 2 + ox, coast.y + r * 2 + oy) : SEA_FRESNEL_NEAR);
+                        scratch.mirrorStops[count] = base - 1;
+                        scratch.orders[count] = Math.round(bayer(coast.x + c * 2 + ox, coast.y + r * 2 + oy) * 16);
+                        scratch.mirrorSea[count] = isSeaShelf ? 1 : 0;
+                        scratch.courses[count] = seaCell && watery && !isFoam
+                            ? seaFresnelCourseAt(coast.x + c * 2 + ox, coast.y + r * 2 + oy) : SEA_FRESNEL_NEAR;
+                        count++;
                     }
                 }
             }
         }
+        if (count) {
+            const band = {};
+            for (const name of names) band[name] = scratch[name].slice(0, count);
+            bands.push(band);
+            size += count;
+        }
+        yield;
+    }
+    const mask = moodMask(size);
+    let offset = 0;
+    for (const band of bands) {
+        for (const name of names) mask[name].set(band[name], offset);
+        offset += band.pixels.length;
+        yield;
+    }
+    Object.assign(layer, mask);
+    layer.source = null;
+}
+
+// Keep the last two complete moods until one backing store is needed again.
+// Switching straight back to the last lighting needs no upload at all.
+function publishMood(layer, frame) {
+    const { canvas, ctx, moodKey, gradeKey, identity } = layer;
+    layer.back = canvas ? { canvas, ctx, moodKey, gradeKey, identity } : null;
+    Object.assign(layer, frame);
+    layer.bakedAt = performance.now();
+}
+
+// Recolour and upload one strip at a time into a private backing store.
+// Pixels are cell-major within each pair of rows, so every even strip
+// boundary is also a boundary in the sparse mask.
+function* paintMood(layer, target) {
+    const { mood, sunBand, grade, postFx, drop, seaLift, fresnel } = target;
+    const memo = new Map();
+    let changed = false;
+    // A texel the rain gives back to the water shows its stop; a surviving
+    // mirror texel on sunlit open water lifts proportionally with seaLift
+    // (matching GLSL/WGSL liftMirrorColour).
+    const colourAt = (k) => {
+        const mStop = layer.mirrorStops[k];
+        if (mStop >= 0) {
+            if (drop > 0 && layer.orders[k] < drop * 16) return STOP_INTS[mStop];
+            if (seaLift > 0 && mStop >= 2) {
+                const at = layer.pixels[k] >> 2;
+                const wx = layer.x + (at % layer.w);
+                const wy = layer.y + Math.floor(at / layer.w);
+                const order = layer.orders[k] / 16;
+                const isOpen = mStop >= openSeaStopAt(openSeaDepthAt(wx, wy), order);
+                const effLift = isOpen ? seaLift : (layer.mirrorSea[k] && seaLift > 1 ? seaLift - 1 : 0);
+                if (effLift > 0) {
+                    const liftSteps = Math.floor(effLift + order);
+                    const lifted = Math.max(mStop - liftSteps, Math.min(mStop, SEA_SUN_LIFT_FLOOR));
+                    if (lifted < mStop) {
+                        const scale = STOP_LUMA[lifted] / Math.max(13, STOP_LUMA[mStop]);
+                        const raw = layer.colours[k];
+                        const r = Math.min(255, Math.round(((raw >> 16) & 255) * scale));
+                        const g = Math.min(255, Math.round(((raw >> 8) & 255) * scale));
+                        const b = Math.min(255, Math.round((raw & 255) * scale));
+                        return (raw & MIRROR_UNCAPPED) | (r << 16) | (g << 8) | b;
+                    }
+                }
+            }
+        }
+        return layer.colours[k];
+    };
+    const fScale = foamNightScale(mood);
+    const sScale = 1 + (DRY_SAND_NIGHT_SCALE - 1) * (mood?.night || 0);
+    const preimage = (rgb, course) => CanvasGrade.canvasWaterPreimage(rgb, grade, { postFx, sky: mood, course });
+    // A texel's memo key: its colour (with the flag bits), plus its
+    // Fresnel course above them while the courses are on.
+    const keyAt = fresnel
+        ? (k) => {
+            const course = layer.courses[k];
+            return colourAt(k) + (course < SEA_FRESNEL_NEAR ? (course + 1) * FRESNEL_KEY_UNIT : 0);
+        }
+        : colourAt;
+    const { w, h, stripRows } = layer;
+    if (!layer.back) {
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
+        layer.back = { canvas, ctx: canvas.getContext('2d') };
+    }
+    const frame = layer.back;
+    frame.moodKey = ''; // A partially overwritten buffer cannot be reused as a hit.
+    let k = 0;
+    for (let y = 0; y < h; y += stripRows) {
+        const start = y * w * 4;
+        const rows = Math.min(stripRows, h - y);
+        const image = layer.image?.height === rows ? layer.image : new ImageData(w, rows);
+        if (rows === stripRows) layer.image = image;
+        const data = image.data;
+        data.fill(0);
+        for (; k < layer.pixels.length && layer.pixels[k] < start + data.length; k++) {
+            if ((k & 4095) === 0) yield;
+            const key = keyAt(k);
+            let out = memo.get(key);
+            if (out === undefined) {
+                const colour = key % FRESNEL_KEY_UNIT;
+                const rawRgb = [((colour >> 16) & 255) / 255, ((colour >> 8) & 255) / 255, (colour & 255) / 255];
+                let rgb;
+                if (colour & SAND_UNCAPPED) {
+                    rgb = rawRgb.map(v => v * sScale);
+                } else {
+                    const baseRgb = (colour & FOAM_MARK) ? rawRgb.map(v => v * fScale) : rawRgb;
+                    rgb = waterSurfaceRgb(baseRgb, mood, sunBand);
+                    const course = Math.floor(key / FRESNEL_KEY_UNIT) - 1;
+                    if (!(colour & MIRROR_UNCAPPED)) rgb = preimage(rgb, course >= 0 ? course : SEA_FRESNEL_NEAR);
+                }
+                out = (Math.round(rgb[0] * 255) << 16) | (Math.round(rgb[1] * 255) << 8) | Math.round(rgb[2] * 255);
+                memo.set(key, out);
+            }
+            if (out !== (layer.colours[k] & 0xffffff) || key % FRESNEL_KEY_UNIT !== layer.colours[k]) changed = true;
+            const p = layer.pixels[k] - start;
+            data[p] = out >> 16;
+            data[p + 1] = (out >> 8) & 255;
+            data[p + 2] = out & 255;
+            data[p + 3] = 255;
+        }
+        frame.ctx.putImageData(image, 0, y);
+        if (y + rows < h) yield;
+    }
+    frame.identity = !changed;
+    frame.moodKey = target.moodKey;
+    frame.gradeKey = target.gradeKey;
+    publishMood(layer, frame);
+}
+
+function* bakeMood(layer, renderer) {
+    if (!layer.pixels) yield* buildMoodMask(layer, renderer);
+    // Sample the latest request after classification. Finish one coherent
+    // palette even if the live clock changes again during the upload.
+    layer.painting = layer.target;
+    yield* paintMood(layer, layer.painting);
+    layer.painting = null;
+}
+
+/**
+ * Canvas and hybrid PostFx: draw a recoloured copy of the baked water over
+ * the terrain: the night/storm mood, the resident water cast and sun band
+ * (`waterSurfaceRgb`), then V6's water saturation cap moved in front of the
+ * grade that runs over the finished frame (CanvasGrade
+ * `canvasWaterPreimage`). The 3.7 mirror texels (warm timber, roofs) take the
+ * mood uncapped, as the resident pass does. Built lazily from the terrain
+ * cache and rebuilt when the mood or band bucket changes, or the grade key
+ * does (at most once per OCEAN_REBAKE_MIN_MS, like the outer ocean). The
+ * water's motion, path and sheen follow (CanvasWaterState). A numeric
+ * budget or { budgetMs } overrides the default. Infinity, { sync: true }
+ * and { golden: true } complete the requested mood before returning.
+ */
+export function drawCanvasWaterMood(ctx, renderer, atmosphere, options) {
+    drawCanvasMoodLayer(ctx, renderer, atmosphere, options);
+}
+
+function drawCanvasMoodLayer(ctx, renderer, atmosphere, options) {
+    const mood = waterMoodFor(atmosphere);
+    const sunBand = waterSunBandFor(atmosphere);
+    const grade = atmosphere?.lightGrade || null;
+    const postFx = renderer?.postFx?.isActive?.() === true;
+    const gradeKey = CanvasGrade.canvasGradeKey(grade, { postFx });
+    const coast = renderer._coastBake?.coast;
+    const cache = renderer.terrainCache;
+    const bounds = renderer.terrainCacheBounds;
+    if (!coast || !cache || !bounds) return;
+    let layer = renderer._coastMoodLayer;
+    const revision = renderer._coastBake.waterFields?.revision;
+    if (!layer || layer.cacheKey !== renderer.terrainCacheKey || layer.coast !== coast
+        || layer.revision !== revision || (layer.source && layer.source !== cache)) {
+        const w = coast.cols * 2;
+        const h = coast.rows * 2;
         layer = renderer._coastMoodLayer = {
-            cacheKey: renderer.terrainCacheKey,
-            canvas,
-            ctx: canvas.getContext('2d'),
-            pixels: Int32Array.from(pixels),
-            colours: Int32Array.from(colours),
-            mirrorStops: Int8Array.from(mirrorStops),
-            orders: Uint8Array.from(orders),
-            mirrorSea: Uint8Array.from(mirrorSea),
-            courses: Uint8Array.from(courses),
-            moodKey: '',
-            x: coast.x,
-            y: coast.y,
-            w,
-            h,
+            cacheKey: renderer.terrainCacheKey, coast, revision, source: cache,
+            x: coast.x, y: coast.y, w, h,
+            stripRows: Math.min(h, Math.max(1, Math.floor(16384 / w)) * 2),
+            moodKey: '', elapsed: 0,
         };
     }
     const drop = mirrorStormDrop(atmosphere?.weather, atmosphere);
@@ -4571,88 +4741,29 @@ function drawCanvasMoodLayer(ctx, renderer, atmosphere) {
     const moodKey = `${waterMoodKey(mood)}:${sunBand}:${drop}:${seaLift}:${fresnel}`;
     const now = performance.now();
     const due = layer.moodKey !== moodKey || !(now - layer.bakedAt < OCEAN_REBAKE_MIN_MS);
-    if (due && (layer.moodKey !== moodKey || layer.gradeKey !== gradeKey)) {
-        const memo = new Map();
-        let changed = false;
-        // A texel the rain gives back to the water shows its stop; a surviving
-        // mirror texel on sunlit open water lifts proportionally with seaLift
-        // (matching GLSL/WGSL liftMirrorColour).
-        const colourAt = (k) => {
-            const mStop = layer.mirrorStops[k];
-            if (mStop >= 0) {
-                if (drop > 0 && layer.orders[k] < drop * 16) return STOP_INTS[mStop];
-                if (seaLift > 0 && mStop >= 2) {
-                    const at = layer.pixels[k] >> 2;
-                    const wx = layer.x + (at % layer.w);
-                    const wy = layer.y + Math.floor(at / layer.w);
-                    const order = layer.orders[k] / 16;
-                    const isOpen = mStop >= openSeaStopAt(openSeaDepthAt(wx, wy), order);
-                    const effLift = isOpen ? seaLift : (layer.mirrorSea[k] && seaLift > 1 ? seaLift - 1 : 0);
-                    if (effLift > 0) {
-                        const liftSteps = Math.floor(effLift + order);
-                        const lifted = Math.max(mStop - liftSteps, Math.min(mStop, SEA_SUN_LIFT_FLOOR));
-                        if (lifted < mStop) {
-                            const scale = STOP_LUMA[lifted] / Math.max(13, STOP_LUMA[mStop]);
-                            const raw = layer.colours[k];
-                            const r = Math.min(255, Math.round(((raw >> 16) & 255) * scale));
-                            const g = Math.min(255, Math.round(((raw >> 8) & 255) * scale));
-                            const b = Math.min(255, Math.round((raw & 255) * scale));
-                            return (raw & MIRROR_UNCAPPED) | (r << 16) | (g << 8) | b;
-                        }
-                    }
-                }
+    const budget = canvasWaterBakeBudget(options, layer.w * layer.h);
+    const changed = layer.moodKey !== moodKey || layer.gradeKey !== gradeKey;
+    if (!changed) {
+        layer.work = layer.painting = null;
+    } else if (layer.work || due || (options && budget === Infinity)) {
+        if (layer.back?.moodKey === moodKey && layer.back.gradeKey === gradeKey) {
+            publishMood(layer, layer.back);
+        } else {
+            layer.target = { mood, sunBand, grade, postFx, drop, seaLift, fresnel, moodKey, gradeKey };
+            // Supersede an old weather bucket without discarding the mask.
+            // Grade-only drift keeps the existing ocean rebake cadence.
+            if (layer.painting && (layer.painting.moodKey !== moodKey
+                || (budget === Infinity && layer.painting.gradeKey !== gradeKey))) {
+                layer.work = null;
             }
-            return layer.colours[k];
-        };
-        const fScale = foamNightScale(mood);
-        const sScale = 1 + (DRY_SAND_NIGHT_SCALE - 1) * (mood?.night || 0);
-        const preimage = (rgb, course) => CanvasGrade.canvasWaterPreimage(rgb, grade, { postFx, sky: mood, course });
-        // A texel's memo key: its colour (with the flag bits), plus its
-        // Fresnel course above them while the courses are on.
-        const keyAt = fresnel
-            ? (k) => {
-                const course = layer.courses[k];
-                return colourAt(k) + (course < SEA_FRESNEL_NEAR ? (course + 1) * FRESNEL_KEY_UNIT : 0);
+            if (!layer.work) {
+                layer.elapsed = 0;
+                layer.work = bakeMood(layer, renderer);
             }
-            : colourAt;
-        for (let k = 0; k < layer.colours.length; k++) {
-            const key = keyAt(k);
-            const colour = key % FRESNEL_KEY_UNIT;
-            if (colour !== layer.colours[k]) changed = true;
-            if (memo.has(key)) continue;
-            const rawRgb = [((colour >> 16) & 255) / 255, ((colour >> 8) & 255) / 255, (colour & 255) / 255];
-            let rgb;
-            if (colour & SAND_UNCAPPED) {
-                rgb = rawRgb.map(v => v * sScale);
-            } else {
-                const baseRgb = (colour & FOAM_MARK) ? rawRgb.map(v => v * fScale) : rawRgb;
-                rgb = waterSurfaceRgb(baseRgb, mood, sunBand);
-                const course = Math.floor(key / FRESNEL_KEY_UNIT) - 1;
-                if (!(colour & MIRROR_UNCAPPED)) rgb = preimage(rgb, course >= 0 ? course : SEA_FRESNEL_NEAR);
-            }
-            const out = (Math.round(rgb[0] * 255) << 16) | (Math.round(rgb[1] * 255) << 8) | Math.round(rgb[2] * 255);
-            memo.set(key, out);
-            if (out !== (colour & 0xffffff)) changed = true;
+            if (stepCanvasWaterBake(renderer, layer, budget).done) layer.work = null;
         }
-        layer.identity = !changed;
-        if (changed) {
-            const image = new ImageData(layer.w, layer.h);
-            const data = image.data;
-            for (let k = 0; k < layer.pixels.length; k++) {
-                const out = memo.get(keyAt(k));
-                const p = layer.pixels[k];
-                data[p] = out >> 16;
-                data[p + 1] = (out >> 8) & 255;
-                data[p + 2] = out & 255;
-                data[p + 3] = 255;
-            }
-            layer.ctx.putImageData(image, 0, 0);
-        }
-        layer.moodKey = moodKey;
-        layer.gradeKey = gradeKey;
-        layer.bakedAt = now;
     }
-    if (!layer.identity) ctx.drawImage(layer.canvas, layer.x, layer.y);
+    if (layer.canvas && !layer.identity) ctx.drawImage(layer.canvas, layer.x, layer.y);
 }
 
 // ---------------------------------------------------------------------------
@@ -5281,6 +5392,14 @@ export function drawOuterOcean(ctx, renderer, atmosphere, { gpuGraded = false } 
 }
 
 export function releaseOuterOcean(renderer) {
+    // A paused mask read holds the old terrain. Drop both sides of the
+    // upload even when this camera never needed the outer-ocean strip.
+    const layer = renderer._coastMoodLayer;
+    if (layer) {
+        releaseCanvasBackingStore(layer.canvas);
+        releaseCanvasBackingStore(layer.back?.canvas);
+        renderer._coastMoodLayer = null;
+    }
     const state = renderer._outerOcean;
     if (!state) return;
     releaseCanvasBackingStore(state.strip);

@@ -99,7 +99,7 @@ import { baseWindX } from './Wind.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { liquidPrecipitation, PRECIPITATING, snowBucketOf } from './GroundState.js';
-import { SHADE_CELL_H, SHADE_CELL_W, SHADE_SURFACE, buildShadeField, createShadeViewBuild, shadeFieldRect, shadeSurfaceAt } from './ShadeField.js';
+import { SHADE_CELL_H, SHADE_CELL_W, SHADE_SURFACE, createShadeFieldBuild, createShadeViewBuild, shadeFieldRect, shadeSurfaceAt } from './ShadeField.js';
 
 const ROOF_WET_QUANTA = 4;
 const ROOF_DRIP_FRAMES = 12;
@@ -108,6 +108,15 @@ const ROOF_DRIP_STEP_MS = 90;
 const WET_FLOOR = 0.02;
 const ROOF_SIDECAR_RETRY_MS = 250;
 const ROOF_SIDECAR_RETRY_MAX_MS = 4000;
+const ROOF_SLICE_MS = 4;
+
+// Props, offline sprite tools and pure callers need an immediate answer.
+// The renderer advances these same generators over multiple frames.
+function finish(steps) {
+    let result;
+    do result = steps.next(); while (!result.done);
+    return result.value;
+}
 
 const hexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const SNOW = ART_RAMPS.snow.map(hexRgb);
@@ -262,42 +271,56 @@ function isMetalShade(data, i) {
 // or null.
 const SPIRE_RIDGE_SHARE = 1 / 3;
 const SPIRE_THIN = 2;
-function metalSpire(cls, width) {
+const NEIGHBOURS = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+function* metalSpire(roof, trimmed, width) {
+    const cls = new Uint8Array(roof.length);
+    for (let p = 0; p < cls.length; p++) {
+        if ((p & 1023) === 0) yield;
+        cls[p] = roof[p] || trimmed[p];
+    }
     const n = cls.length;
     const spire = new Uint8Array(n);
     const seen = new Uint8Array(n);
     const piece = [];
+    let visits = 0;
     let any = false;
     for (let start = 0; start < n; start++) {
+        if ((start & 1023) === 0) yield;
         if (!cls[start] || seen[start]) continue;
         piece.length = 0;
         piece.push(start);
         seen[start] = 1;
         for (let k = 0; k < piece.length; k++) {
+            if ((++visits & 255) === 0) yield;
             const p = piece[k];
             const x = p % width;
-            for (const [q, inside] of [[p - 1, x > 0], [p + 1, x + 1 < width], [p - width, p >= width], [p + width, p + width < n]]) {
-                if (inside && cls[q] && !seen[q]) {
+            for (const [dx, dy] of NEIGHBOURS) {
+                const q = p + dx + dy * width;
+                if (x + dx >= 0 && x + dx < width && cls[q] && !seen[q]) {
                     seen[q] = 1;
                     piece.push(q);
                 }
             }
         }
         const rows = new Map();
-        for (const p of piece) {
+        for (let k = 0; k < piece.length; k++) {
+            if ((++visits & 255) === 0) yield;
+            const p = piece[k];
             const y = Math.floor(p / width);
             rows.set(y, (rows.get(y) || 0) + 1);
         }
         const widest = Math.max(...rows.values());
         let ridge = Infinity;
         for (const [y, count] of rows) if (count >= widest * SPIRE_RIDGE_SHARE && y < ridge) ridge = y;
-        for (const p of piece) {
+        for (let k = 0; k < piece.length; k++) {
+            if ((++visits & 255) === 0) yield;
+            const p = piece[k];
             const x = p % width;
             const y = (p - x) / width;
             let left = x;
-            while (left > 0 && cls[p - (x - left) - 1]) left--;
+            while (left > 0 && x - left < SPIRE_THIN && cls[p - (x - left) - 1]) left--;
             let right = x;
-            while (right + 1 < width && cls[p + (right - x) + 1]) right++;
+            while (right + 1 < width && right - left < SPIRE_THIN && cls[p + (right - x) + 1]) right++;
             if (y < ridge || right - left + 1 <= SPIRE_THIN) {
                 spire[p] = 1;
                 any = true;
@@ -317,6 +340,37 @@ function hash2(x, y) {
     return (h ^ (h >>> 16)) >>> 0;
 }
 
+// Select the same order statistic as a full numeric sort. Partition large
+// inputs in small batches, dropping the entire equal band on a flat pitch.
+function* percentile(values, count, fraction) {
+    const target = Math.floor(count * fraction);
+    let start = 0;
+    let end = count;
+    while (end - start > 4096) {
+        const pivot = values[(start + end) >>> 1];
+        let lower = start;
+        let upper = end;
+        let i = start;
+        while (i < upper) {
+            if (((upper - i) & 1023) === 0) yield;
+            const v = values[i];
+            if (v < pivot) {
+                values[i++] = values[lower];
+                values[lower++] = v;
+            } else if (v > pivot) {
+                values[i] = values[--upper];
+                values[upper] = v;
+            } else i++;
+        }
+        if (target < lower) end = lower;
+        else if (target >= upper) start = upper;
+        else return pivot;
+    }
+    yield;
+    values.subarray(start, end).sort();
+    return values[target];
+}
+
 /**
  * Pure (Node-safe): the roof weather map of one sprite from its RGBA byte
  * arrays (all `width × height`). `occluder` carries the 2.3 surface code;
@@ -326,7 +380,13 @@ function hash2(x, y) {
  * colour rule, and no silhouette caps unless `caps`. Returns null when
  * nothing can take weather.
  */
-export function roofWeatherMap({ width, height, albedo, type = null, occluder = null, region = null, sheet = false, material = null, emissive = null, caps = occluder != null }) {
+export function roofWeatherMap(options) {
+    return finish(classifyRoof(options));
+}
+
+// Checkpoints inside flood fills matter as much as scan lines: the whole
+// facade below a roof can be one connected component.
+function* classifyRoof({ width, height, albedo, type = null, occluder = null, region = null, sheet = false, material = null, emissive = null, caps = occluder != null }) {
     if (!albedo || !(width > 0) || !(height > 0)) return null;
     const n = width * height;
     const cls = new Uint8Array(n);
@@ -343,10 +403,11 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
     const opaque = (x, y) => x >= 0 && y >= 0 && x < width && y < height && albedo[(y * width + x) * 4 + 3] >= 128;
     const blocked = (p) => (emissive && emissive[p * 4 + 3] > 25)
         || (material && material[p * 4 + 3] > 0 && NO_SNOW_MATERIALS.has(material[p * 4]));
-    let lums = [];
+    let visits = 0;
     let metal = 0;
     let roofs = 0;
     for (let p = 0; p < n; p++) {
+        if ((p & 1023) === 0) yield;
         const i = p * 4;
         if (albedo[i + 3] < 128 || blocked(p)) continue;
         let roof;
@@ -383,18 +444,21 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
         const seen = new Uint8Array(n);
         const knot = [];
         for (let start = 0; start < n; start++) {
+            if ((start & 1023) === 0) yield;
             if (cls[start] || trimmed[start] || seen[start] || albedo[start * 4 + 3] < 128) continue;
             knot.length = 0;
             knot.push(start);
             seen[start] = 1;
             let inside = true;
             for (let k = 0; k < knot.length; k++) {
+                if ((++visits & 255) === 0) yield;
                 const p = knot[k];
                 const x = p % width;
                 const y = (p - x) / width;
                 if (blocked(p)) inside = false;
-                for (const [q, qx, qy] of [[p - 1, x - 1, y], [p + 1, x + 1, y], [p - width, x, y - 1], [p + width, x, y + 1]]) {
-                    if (!opaque(qx, qy) || trimmed[q]) {
+                for (const [dx, dy] of NEIGHBOURS) {
+                    const q = p + dx + dy * width;
+                    if (!opaque(x + dx, y + dy) || trimmed[q]) {
                         inside = false;
                     } else if (!cls[q] && !seen[q]) {
                         seen[q] = 1;
@@ -416,6 +480,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
     const metalTrim = metal > 0 && metal < 0.3 * roofs;
     const metalRoof = metal > 0 && !metalTrim;
     for (let p = 0; p < n; p++) {
+        if ((p & 1023) === 0) yield;
         if (!cls[p]) continue;
         if (metalTrim && isMetalColour(albedo, p * 4)) {
             cls[p] = NONE;
@@ -425,29 +490,33 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
     // A metal roof's finial is no roof: its spire (the rows above the cap's
     // ridge) and any thin vertical run, trim included, stay bare and
     // uncapped, and the cap's columns start under them.
-    const spire = metalRoof ? metalSpire(cls.map((c, p) => (c || trimmed[p] ? 1 : 0)), width) : null;
+    const lums = new Float64Array(roofs);
+    let lumCount = 0;
+    const spire = metalRoof ? yield* metalSpire(cls, trimmed, width) : null;
     for (let p = 0; p < n; p++) {
+        if ((p & 1023) === 0) yield;
         if (spire?.[p]) {
             cls[p] = NONE;
             trimmed[p] = 0;
         } else if (cls[p]) {
-            lums.push(lumAt(albedo, p * 4));
+            lums[lumCount++] = lumAt(albedo, p * 4);
         }
     }
     const lum = new Float32Array(n);
-    if (lums.length) {
-        lums.sort((a, b) => a - b);
-        const lo = lums[Math.floor(lums.length * 0.03)];
-        const hi = lums[Math.min(lums.length - 1, Math.floor(lums.length * 0.97))];
+    if (lumCount) {
+        const lo = yield* percentile(lums, lumCount, 0.03);
+        const hi = yield* percentile(lums, lumCount, 0.97);
         const span = Math.max(1, hi - lo);
         // A sheet is one smooth lit plane: one luminance, so no joints or
         // courses inside it.
         for (let p = 0; p < n; p++) {
+            if ((p & 1023) === 0) yield;
             if (cls[p]) lum[p] = sheet ? 255 : lumAt(albedo, p * 4);
         }
         // Darker than a roof neighbour on both sides by a joint step.
         const darker = (p, a, b) => cls[a] && cls[b] && lum[p] < lum[a] - JOINT_STEP && lum[p] < lum[b] - JOINT_STEP;
         for (let p = 0; p < n; p++) {
+            if ((p & 1023) === 0) yield;
             if (!cls[p]) continue;
             const x = p % width;
             const y = (p - x) / width;
@@ -466,13 +535,13 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
                 || (x > 0 && x + 1 < width && darker(p, p - 1, p + 1))) cls[p] = JOINT;
         }
     }
-    lums = null;
     // Each texel's pitch light: the mean slate rank in its window (a
     // summed-area table of slate rank and count).
     const sw = width + 1;
     const sumRank = new Float64Array(sw * (height + 1));
     const sumCount = new Uint32Array(sw * (height + 1));
     for (let y = 0; y < height; y++) {
+        if ((y & 3) === 0) yield;
         let rowRank = 0;
         let rowCount = 0;
         for (let x = 0; x < width; x++) {
@@ -502,6 +571,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
     // A joint line at most JOINT_REACH texels thick between slates.
     const across = (x, y, dx, dy) => slateAt(x, y, -dx, -dy) + slateAt(x, y, dx, dy) - 1 <= JOINT_REACH;
     for (let y = 0; y < height; y++) {
+        if ((y & 3) === 0) yield;
         for (let x = 0; x < width; x++) {
             const p = y * width + x;
             if (!cls[p]) continue;
@@ -534,6 +604,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
     const knot = [];
     const inKnot = new Uint8Array(n);
     for (let start = 0; start < n; start++) {
+        if ((start & 1023) === 0) yield;
         if (cls[start] !== JOINT || thin[start] || seen[start]) continue;
         knot.length = 0;
         knot.push(start);
@@ -543,14 +614,16 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
         let off = 0;
         let sides = 0;
         for (let k = 0; k < knot.length; k++) {
+            if ((++visits & 255) === 0) yield;
             const p = knot[k];
             const x = p % width;
             const y = (p - x) / width;
-            for (const [q, inside, qx, qy] of [[p - 1, x > 0, x - 1, y], [p + 1, x + 1 < width, x + 1, y], [p - width, p >= width, x, y - 1], [p + width, p + width < n, x, y + 1]]) {
-                if (!inside || cls[q] === NONE) {
+            for (const [dx, dy] of NEIGHBOURS) {
+                const q = p + dx + dy * width;
+                if (x + dx < 0 || x + dx >= width || q < 0 || q >= n || cls[q] === NONE) {
                     held = false;
                     sides++;
-                    if (!opaque(qx, qy)) sky++;
+                    if (!opaque(x + dx, y + dy)) sky++;
                     else if (!speck[q]) off++;
                 } else if (cls[q] === JOINT && !thin[q] && !seen[q]) {
                     seen[q] = 1;
@@ -562,8 +635,13 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
         }
         let line = occluder != null && sky === 0 && off <= LINE_OFF_ROOF * sides;
         if (line) {
-            for (const p of knot) inKnot[p] = 1;
-            for (const p of knot) {
+            for (let k = 0; k < knot.length; k++) {
+                if ((++visits & 255) === 0) yield;
+                inKnot[knot[k]] = 1;
+            }
+            for (let k = 0; k < knot.length; k++) {
+                if ((++visits & 255) === 0) yield;
+                const p = knot[k];
                 const x = p % width;
                 if (x < 1 || x + 1 >= width || p < width || p + width >= n) continue;
                 let core = true;
@@ -573,15 +651,22 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
                     break;
                 }
             }
-            for (const p of knot) inKnot[p] = 0;
         }
-        if ((held && knot.length <= JOINT_KNOT) || line) for (const p of knot) thin[p] = 1;
+        const bury = (held && knot.length <= JOINT_KNOT) || line;
+        for (let k = 0; k < knot.length; k++) {
+            if ((++visits & 255) === 0) yield;
+            inKnot[knot[k]] = 0;
+            if (bury) thin[knot[k]] = 1;
+        }
     }
     // The roof's lit pitch: the 90th percentile of the slate's pitch light.
-    const lights = [];
-    for (let p = 0; p < n; p++) if (cls[p] === SLATE) lights.push(plane[p]);
-    lights.sort((a, b) => a - b);
-    const planeTop = lights.length ? lights[Math.floor(lights.length * 0.9)] : 1;
+    const lights = new Float32Array(lumCount);
+    let lightCount = 0;
+    for (let p = 0; p < n; p++) {
+        if ((p & 1023) === 0) yield;
+        if (cls[p] === SLATE) lights[lightCount++] = plane[p];
+    }
+    const planeTop = lightCount ? yield* percentile(lights, lightCount, 0.9) : 1;
     // A slate texel lit clearly brighter than the one above starts a course
     // (a slate): its upper edge faces the sky.
     const stepUp = (p) => cls[p - width] !== SLATE || lum[p] - lum[p - width] > JOINT_STEP;
@@ -604,6 +689,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
     const fromTop = new Int16Array(n);
     const inPitch = (q) => cls[q] !== NONE || trimmed[q] === 1;
     for (let x = 0; x < width; x++) {
+        if ((x & 3) === 0) yield;
         for (let y = 0; y < height; y++) {
             const p = y * width + x;
             if (columns && inPitch(p)) row[p] = y > 0 && inPitch(p - width) ? row[p - width] + 1 : 0;
@@ -626,6 +712,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
         x === 0 || y === 0 || x + 1 >= width || y + 1 >= height
         || cls[q - 1] === NONE || cls[q + 1] === NONE || cls[q - width] === NONE || cls[q + width] === NONE));
     for (let y = 0; y < height; y++) {
+        if ((y & 3) === 0) yield;
         for (let x = 0; x < width; x++) {
             const p = y * width + x;
             if (cls[p] === NONE) continue;
@@ -643,6 +730,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
         const top = new Uint8Array(n);
         const capOk = (p) => albedo[p * 4 + 3] >= 128 && !blocked(p) && !trimmed[p] && !spire?.[p] && !isVividColour(albedo, p * 4);
         for (let y = 0; y < height; y++) {
+            if ((y & 3) === 0) yield;
             for (let x = 0; x < width; x++) {
                 const p = y * width + x;
                 if (albedo[p * 4 + 3] >= 128 && !opaque(x, y - 1)) top[p] = 1;
@@ -657,6 +745,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
             return 3;
         };
         for (let y = 0; y < height; y++) {
+            if ((y & 3) === 0) yield;
             for (let x = 0; x < width; x++) {
                 const p = y * width + x;
                 if (!top[p]) continue;
@@ -683,6 +772,7 @@ export function roofWeatherMap({ width, height, albedo, type = null, occluder = 
     // clerestory above the lower gallery. Only the lowest sheds free drops.
     const lips = [];
     for (let x = 0; x < width; x++) {
+        if ((x & 3) === 0) yield;
         let lowest = true;
         for (let y = height - 1; y >= 0; y--) {
             const p = y * width + x;
@@ -868,6 +958,10 @@ export function roofGlintSide(atmosphere, snowBucket = 0) {
  * landmark's halves), the side of its most sunward texel.
  */
 export function roofGlintRun(map, side, lit = null, litKey = '') {
+    return finish(glintSteps(map, side, lit, litKey));
+}
+
+function* glintSteps(map, side, lit, litKey) {
     if (!map || !side) return [];
     map.glintRuns ||= new Map();
     const cacheKey = `${side}|${litKey}`;
@@ -879,7 +973,7 @@ export function roofGlintRun(map, side, lit = null, litKey = '') {
     if (!map.pitch) {
         const off = (x, y) => x < 0 || y < 0 || x >= width || y >= height
             || (cls[y * width + x] === NONE && !trimmed[y * width + x])
-            || (cls[y * width + x] === JOINT && [[-1, 0], [1, 0], [0, -1], [0, 1]].some(([dx, dy]) => {
+            || (cls[y * width + x] === JOINT && NEIGHBOURS.some(([dx, dy]) => {
                 const nx = x + dx;
                 const ny = y + dy;
                 return nx < 0 || ny < 0 || nx >= width || ny >= height || cls[ny * width + nx] === NONE;
@@ -890,6 +984,7 @@ export function roofGlintRun(map, side, lit = null, litKey = '') {
         let seed = -1;
         let best = -Infinity;
         for (let y = map.top; y < map.top + map.h; y++) {
+            if ((y & 3) === 0) yield;
             for (let x = map.left; x < map.left + map.w; x++) {
                 const p = y * width + x;
                 if (!eligible(p) || !((sx && off(x + sx, y)) || (sy && off(x, y + sy)))) continue;
@@ -960,7 +1055,11 @@ const SUN_SHADED = new Set([
  * false where the plane under that texel is turned from the sun or another
  * mass casts on it.
  */
-export function roofSunVerdict(map, { ox, oy, sweep, facets }) {
+export function roofSunVerdict(map, shade) {
+    return finish(sunSteps(map, shade));
+}
+
+function* sunSteps(map, { ox, oy, sweep, facets }) {
     const grid = shadeFieldRect();
     const x0 = ox + map.left;
     const y0 = oy + map.top;
@@ -970,8 +1069,11 @@ export function roofSunVerdict(map, { ox, oy, sweep, facets }) {
     const rows = Math.ceil((y0 + map.h - originY) / SHADE_CELL_H) + 1;
     const rect = { originX, originY, cellW: SHADE_CELL_W, cellH: SHADE_CELL_H, cols, rows };
     const view = createShadeViewBuild({ rect, facets });
-    while (!view.step(Infinity));
-    const field = buildShadeField({ rect, sweep, facets, texels: new Uint8Array(cols * rows * 4), view: view.view });
+    while (!view.step(1)) yield;
+    yield;
+    const build = createShadeFieldBuild({ rect, sweep, facets, texels: new Uint8Array(cols * rows * 4), view: view.view });
+    while (!build.step(1)) yield;
+    const field = build.field;
     return (x, y) => !SUN_SHADED.has(shadeSurfaceAt(field, ox + x + 0.5, oy + y + 0.5));
 }
 
@@ -1116,7 +1218,9 @@ export function paintRoofWeather(map, albedo, out, { bucket = 0, wetQ = 0, glint
         out[o + 2] = c[2];
         out[o + 3] = 255;
     };
-    for (let y = map.top; y < map.top + map.h; y++) {
+    // A dry glint only needs the short run below, never a full roof scan.
+    const rows = depth || wet ? map.h : 0;
+    for (let y = map.top; y < map.top + rows; y++) {
         for (let x = map.left; x < map.left + map.w; x++) {
             const p = y * width + x;
             const c = cls[p];
@@ -1320,6 +1424,49 @@ function readPixels(image, w, h) {
     }
 }
 
+// Keep readbacks out of the sidecar promise burst too. Only the finished
+// map (including its channel crops) is visible to patch and drip callers.
+function* mapSteps(type, entry, width, height, albedo, occluder, materialImage, emissiveImage) {
+    const pixels = readPixels(albedo, width, height);
+    yield;
+    const surface = readPixels(occluder, width, height);
+    yield;
+    const material = readPixels(materialImage, width, height);
+    yield;
+    const emissive = readPixels(emissiveImage, width, height);
+    yield;
+    const map = yield* classifyRoof({ type, width, height, albedo: pixels, occluder: surface, material, emissive });
+    if (map) {
+        map.albedo = pixels;
+        // A split landmark's horizon: the glint run keeps to one half.
+        map.horizonY = entry?.splitForOcclusion && Number.isFinite(Number(entry.horizonY)) ? Number(entry.horizonY) : null;
+        const crop = (image, area = map) => {
+            if (!image) return null;
+            const canvas = canvasOf(area.w, area.h);
+            canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, area.left, area.top, area.w, area.h, 0, 0, area.w, area.h);
+            return canvas;
+        };
+        yield;
+        map.channels = { material: crop(materialImage), occluder: crop(occluder) };
+        // W2.4 — the winter patch's crops: the roof and the eave
+        // rows its icicles hang in (the wall's own material and
+        // surface code under them, so every backend shades them as
+        // the texels they cover); null when it has none.
+        yield;
+        map.iceChannels = map.icicles?.length
+            ? { material: crop(materialImage, map.iceBox), occluder: crop(occluder, map.iceBox) }
+            : null;
+    }
+    return map;
+}
+
+function* verdictSteps(map, shade, side, key) {
+    const lit = yield* sunSteps(map, shade);
+    // Populate the run cache here so the first lit frame only blits the box.
+    yield* glintSteps(map, side, lit, key);
+    return lit;
+}
+
 // The (dx, dy, w, h) crop of a roof map's channel canvases (material,
 // occluder), for a glint-only patch.
 function cropChannels(channels, dx, dy, w, h) {
@@ -1366,6 +1513,45 @@ export class RoofWeather {
         this._patches = new Map();
         this._drips = new Map();
         this._verdicts = new Map();
+        this._jobs = [];
+        this._frame = null;
+    }
+
+    // One budget for the whole renderer, even when all sidecars resolve
+    // together. Finish a roof before starting the next to bound scratch
+    // storage and let the first completed roofs appear immediately.
+    _enqueue(steps, current, publish, failed) {
+        if (typeof requestAnimationFrame !== 'function') {
+            // Node canvas fixtures have no frame loop.
+            publish(finish(steps));
+            return;
+        }
+        this._jobs.push({ steps, current, publish, failed });
+        if (this._frame === null) this._frame = requestAnimationFrame(() => this._advance());
+    }
+
+    _advance() {
+        const deadline = performance.now() + ROOF_SLICE_MS;
+        while (this._jobs.length && performance.now() < deadline) {
+            const job = this._jobs[0];
+            if (!job.current()) {
+                this._jobs.shift();
+                continue;
+            }
+            try {
+                const result = job.steps.next();
+                if (!result.done) continue;
+                job.publish(result.value);
+            } catch (error) {
+                job.failed(error);
+            }
+            this._jobs.shift();
+        }
+        this._frame = this._jobs.length ? requestAnimationFrame(() => this._advance()) : null;
+    }
+
+    get hasPendingWork() {
+        return this._jobs.length > 0;
     }
 
     get key() {
@@ -1388,7 +1574,9 @@ export class RoofWeather {
         this.bucket = snowBucketOf(ground?.snowCover);
         this.windSide = this.bucket && atmosphere?.weather ? Math.sign(baseWindX(atmosphere.weather)) : 0;
         this.wetQ = roofWetQuantum(Math.max(wetness, this.bucket ? Number(ground?.thaw) || 0 : 0));
-        this.glint = roofGlintSide(atmosphere, this.bucket);
+        const glint = roofGlintSide(atmosphere, this.bucket);
+        if (glint !== this.glint) this._verdicts.clear();
+        this.glint = glint;
         this.raining = raining && motionScale > 0;
         this.icicles = this.bucket >= ICICLE_BUCKET && !raining;
         // A lying snow that thaws (wet with no rain) drips from the eaves.
@@ -1433,6 +1621,12 @@ export class RoofWeather {
                 delay: Math.min(delay * 2, ROOF_SIDECAR_RETRY_MAX_MS),
             });
         };
+        const current = () => {
+            if (this._maps.get(type) !== pending) return false;
+            if (this.assets === assets && (assets.assetVersion || '') === version) return true;
+            this._maps.delete(type);
+            return false;
+        };
         const companion = async (channel) => {
             if (entry[`${channel}Sidecar`] !== true) return null;
             return assets.getCompanion?.(id, channel) || loadImage(sidecarUrl(albedo, channel));
@@ -1442,11 +1636,7 @@ export class RoofWeather {
             companion('material'),
             companion('emissive'),
         ]).then(([occluderImage, materialImage, emissiveImage]) => {
-            if (this._maps.get(type) !== pending) return;
-            if (this.assets !== assets || (assets.assetVersion || '') !== version) {
-                this._maps.delete(type);
-                return;
-            }
+            if (!current()) return;
             if (!occluderImage || (entry.materialSidecar === true && !materialImage) || (entry.emissiveSidecar === true && !emissiveImage)) {
                 return retry();
             }
@@ -1458,36 +1648,8 @@ export class RoofWeather {
                 this._maps.set(type, null);
                 return;
             }
-            const pixels = readPixels(albedo, width, height);
-            const map = roofWeatherMap({
-                type,
-                width,
-                height,
-                albedo: pixels,
-                occluder: readPixels(occluder, width, height),
-                material: sized(materialImage) ? readPixels(materialImage, width, height) : null,
-                emissive: sized(emissiveImage) ? readPixels(emissiveImage, width, height) : null,
-            });
-            if (map) {
-                map.albedo = pixels;
-                // A split landmark's horizon: the glint run keeps to one half.
-                map.horizonY = entry?.splitForOcclusion && Number.isFinite(Number(entry.horizonY)) ? Number(entry.horizonY) : null;
-                const crop = (image, area = map) => {
-                    if (!sized(image)) return null;
-                    const canvas = canvasOf(area.w, area.h);
-                    canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, area.left, area.top, area.w, area.h, 0, 0, area.w, area.h);
-                    return canvas;
-                };
-                map.channels = { material: crop(materialImage), occluder: crop(occluder) };
-                // W2.4 — the winter patch's crops: the roof and the eave
-                // rows its icicles hang in (the wall's own material and
-                // surface code under them, so every backend shades them as
-                // the texels they cover); null when it has none.
-                map.iceChannels = map.icicles?.length
-                    ? { material: crop(materialImage, map.iceBox), occluder: crop(occluder, map.iceBox) }
-                    : null;
-            }
-            this._maps.set(type, map);
+            const steps = mapSteps(type, entry, width, height, albedo, occluder, sized(materialImage), sized(emissiveImage));
+            this._enqueue(steps, current, map => this._maps.set(type, map), retry);
         }).catch(retry);
         return null;
     }
@@ -1513,23 +1675,35 @@ export class RoofWeather {
                 if (this.glassGate(type, k) >= 0.35) warmRooms |= 1 << k;
             }
         }
-        const key = `${this.key}|${litKey}|${warmRooms}`;
-        let entry = this._patches.get(type);
-        if (entry?.key === key) return entry.empty ? null : entry;
+        let glint = this.glint;
         let lit = null;
         if (litKey) {
             let verdict = this._verdicts.get(type);
-            if (verdict?.key !== litKey) {
-                verdict = { key: litKey, lit: roofSunVerdict(map, shade) };
+            if (verdict?.key !== litKey || verdict.side !== glint) {
+                const previousLit = verdict && verdict.side === glint ? (verdict.lit || verdict.previousLit || null) : null;
+                verdict = { key: litKey, side: glint, lit: null, previousLit };
                 this._verdicts.set(type, verdict);
+                this._enqueue(verdictSteps(map, shade, glint, litKey),
+                    () => this._verdicts.get(type) === verdict,
+                    ready => { verdict.lit = ready; verdict.previousLit = null; },
+                    () => this._verdicts.delete(type));
             }
-            lit = verdict.lit;
+            lit = verdict.lit || verdict.previousLit || null;
+            // Never light an unverified pitch. Keep the previous verified verdict
+            // (or wet course) visible until this sweep is ready.
+            if (!lit) {
+                if (!this.wetQ) return null;
+                glint = '';
+            }
         }
+        const key = `${this.key}|${litKey && !this._verdicts.get(type)?.lit ? 'pending' : litKey}|${warmRooms}`;
+        let entry = this._patches.get(type);
+        if (entry?.key === key) return entry.empty ? null : entry;
         // EN-6: a dry, snowless roof patches only the glint run's box (at
         // most ROOF_GLINT_BOX), with its own channel crops; weather keeps the
         // whole roof box.
         const glintOnly = !this.bucket && !this.wetQ;
-        const box = glintOnly ? roofGlintBox(map, roofGlintRun(map, this.glint, lit, litKey)) : null;
+        const box = glintOnly ? roofGlintBox(map, roofGlintRun(map, glint, lit, litKey)) : null;
         if (glintOnly && !box) {
             if (entry) {
                 entry.key = key;
@@ -1557,7 +1731,7 @@ export class RoofWeather {
         const ctx = entry.canvas.getContext('2d', { willReadFrequently: true });
         const image = ctx.createImageData(area.w, area.h);
         let written = paintRoofWeather(map, map.albedo, image.data, {
-            bucket: this.bucket, wetQ: this.wetQ, glint: this.glint, lit, litKey, box: box || area, lightning: this.sheen,
+            bucket: this.bucket, wetQ: this.wetQ, glint, lit, litKey, box: box || area, lightning: this.sheen,
             windSide: this.windSide, warmRooms,
         });
         if (ice) written += paintRoofIcicles(map, image.data, { bucket: this.bucket, wetQ: this.wetQ, warmRooms, box: area });
@@ -1619,6 +1793,9 @@ export class RoofWeather {
     }
 
     release() {
+        if (this._frame !== null) globalThis.cancelAnimationFrame?.(this._frame);
+        this._frame = null;
+        this._jobs.length = 0;
         for (const entry of this._patches.values()) releaseCanvasBackingStore(entry.canvas);
         for (const entry of this._drips.values()) releaseCanvasBackingStore(entry.canvas);
         this._patches.clear();

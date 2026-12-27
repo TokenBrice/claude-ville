@@ -269,6 +269,7 @@ export class VisitIntentManager {
         this._gitReplayByAgent = null;
         this._gitReplaySourceSnapshot = [];
         this._gitReplayCache = new Map();
+        this._gitSources = new WeakMap();
         this._gitReplayStats = { hits: 0, misses: 0, normalized: 0, rawDuplicates: 0 };
         this._subscribeEventBus();
     }
@@ -418,6 +419,7 @@ export class VisitIntentManager {
         this._gitReplayByAgent = null;
         this._gitReplaySourceSnapshot = [];
         this._gitReplayCache.clear();
+        this._gitSources = new WeakMap();
         for (const unsubscribe of this._eventUnsubscribers.splice(0)) {
             unsubscribe?.();
         }
@@ -663,44 +665,23 @@ export class VisitIntentManager {
         }
         this._gitReplayStats.misses++;
 
-        const rawCandidates = new Map();
-        for (const agent of agents) {
-            if (!agent?.id) continue;
-            const source = agent.gitEvents;
-            if (!Array.isArray(source)) continue;
-            const start = Math.max(0, source.length - MAX_SEEN_GIT_EVENTS);
-            source.slice(start).forEach((event, offset) => {
-                // A git event moves only the session that made it. Git
-                // enrichment hands every session in a repository the
-                // repository's scanned commits and ref transitions
-                // (`git-repo-*`) and other sessions' pushes; a carrier
-                // that is not the event's own session is no evidence.
-                const owner = event?.sessionId || event?.session_id || null;
-                if (owner && owner !== agent.id) return;
-                const index = start + offset;
-                const key = this._rawGitReplayKey(event, agent, index);
-                if (rawCandidates.has(key)) {
-                    this._gitReplayStats.rawDuplicates++;
-                    return;
-                }
-                rawCandidates.set(key, { event, agent, index });
-            });
-        }
-
+        const seenRawKeys = new Set();
         const candidatesByKey = new Map();
-        for (const { event, agent, index } of rawCandidates.values()) {
-            const normalized = normalizeGitEvent(event, agent, index, {
-                fallbackTimestamp: parseEventTime(agent.lastSessionActivity, now),
-                maxLabelChars: 18,
-                ellipsis: '...',
-            });
-            // A rewritten notice is the server's bookkeeping, not an agent's act.
-            if (!normalized || normalized.type === 'rewritten') continue;
-            this._gitReplayStats.normalized++;
-            const sourceKey = `${normalized.sessionId}:${normalized.id}`;
-            const previous = candidatesByKey.get(sourceKey);
-            if (!previous || normalized.timestamp >= previous.normalized.timestamp) {
-                candidatesByKey.set(sourceKey, { agentId: agent.id, normalized, sourceKey });
+        for (const agent of agents) {
+            if (!agent?.id || !Array.isArray(agent.gitEvents)) continue;
+            for (const { rawKey, normalized } of this._normalizedGitEvents(agent, now)) {
+                if (seenRawKeys.has(rawKey)) {
+                    this._gitReplayStats.rawDuplicates++;
+                    continue;
+                }
+                seenRawKeys.add(rawKey);
+                // A rewritten notice is the server's bookkeeping, not an agent's act.
+                if (!normalized || normalized.type === 'rewritten') continue;
+                const sourceKey = `${normalized.sessionId}:${normalized.id}`;
+                const previous = candidatesByKey.get(sourceKey);
+                if (!previous || normalized.timestamp >= previous.normalized.timestamp) {
+                    candidatesByKey.set(sourceKey, { agentId: agent.id, normalized, sourceKey });
+                }
             }
         }
 
@@ -716,6 +697,57 @@ export class VisitIntentManager {
         this._gitReplaySourceSnapshot = sourceSnapshot;
         this._gitReplayCache = byAgent;
         return byAgent;
+    }
+
+    // One pass per event list, however many sessions carry it: which events
+    // belong to which session. The list is replaced or extended on a change,
+    // so its identity, length and last event vouch for the rest.
+    _gitSource(events) {
+        const last = events.at(-1) || null;
+        const lastStatus = last?.status ?? last?.success ?? last?.exitCode ?? null;
+        let source = this._gitSources.get(events);
+        if (source && source.length === events.length && source.last === last && source.lastStatus === lastStatus) return source;
+        source = { length: events.length, last, lastStatus, owned: new Map(), unowned: [], normalized: new WeakMap() };
+        for (let index = Math.max(0, events.length - MAX_SEEN_GIT_EVENTS); index < events.length; index++) {
+            const owner = events[index]?.sessionId || events[index]?.session_id || null;
+            if (!owner) source.unowned.push(index);
+            else if (source.owned.has(owner)) source.owned.get(owner).push(index);
+            else source.owned.set(owner, [index]);
+        }
+        this._gitSources.set(events, source);
+        return source;
+    }
+
+    // A git event moves only the session that made it. Git enrichment hands
+    // every session in a repository the repository's scanned commits and ref
+    // transitions (`git-repo-*`) and other sessions' pushes; a carrier that is
+    // not the event's own session is no evidence.
+    _normalizedGitEvents(agent, now) {
+        const events = agent.gitEvents;
+        const source = this._gitSource(events);
+        const owned = source.owned.get(agent.id) || [];
+        if (!owned.length && !source.unowned.length) return owned;
+        const fallbackTimestamp = parseEventTime(agent.lastSessionActivity, now);
+        // Every session field normalizeGitEvent copies or falls back to.
+        const identity = [
+            agent.id, agent.agentId, agent.sessionId, agent.projectPath, agent.project, agent.teamName, agent.repoRoot,
+            agent.worktree, agent.provider, agent.agentName || agent.name, agent.status, agent.model,
+        ];
+        const kept = source.normalized.get(agent);
+        if (kept && (!kept.usesFallback || kept.fallbackTimestamp === fallbackTimestamp)
+            && kept.identity.every((value, index) => value === identity[index])) return kept.entries;
+        const indexes = source.unowned.length ? [...owned, ...source.unowned].sort((a, b) => a - b) : owned;
+        let usesFallback = false;
+        const entries = indexes.map(index => {
+            const normalized = normalizeGitEvent(events[index], agent, index, {
+                fallbackTimestamp, maxLabelChars: 18, ellipsis: '...',
+            });
+            if (normalized && normalized.type !== 'rewritten') this._gitReplayStats.normalized++;
+            if (normalized?.timestamp === fallbackTimestamp) usesFallback = true;
+            return { rawKey: this._rawGitReplayKey(events[index], agent, index), normalized };
+        });
+        source.normalized.set(agent, { identity, fallbackTimestamp, usesFallback, entries });
+        return entries;
     }
 
     _sameGitReplaySources(next) {

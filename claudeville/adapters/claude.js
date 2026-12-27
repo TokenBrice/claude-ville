@@ -60,8 +60,15 @@ const SEND_MESSAGE_RECIPIENT_FIELDS = Object.freeze([
 const TRANSCRIPT_AGGREGATE_CACHE_MAX = 512;
 const TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES = Math.max(
   64 * 1024,
-  Number(process.env.CLAUDEVILLE_CLAUDE_TRANSCRIPT_CACHE_MAX_BYTES || 32 * 1024 * 1024) || 32 * 1024 * 1024
+  Number(process.env.CLAUDEVILLE_CLAUDE_TRANSCRIPT_CACHE_MAX_BYTES || 128 * 1024 * 1024) || 128 * 1024 * 1024
 );
+// Evicting a transcript the active list pass reads only makes the next pass
+// scan it again, so that working set may overrun both limits by this factor.
+const TRANSCRIPT_AGGREGATE_OVERRUN_FACTOR = 2;
+const TRANSCRIPT_AGGREGATE_HARD_MAX = TRANSCRIPT_AGGREGATE_CACHE_MAX * TRANSCRIPT_AGGREGATE_OVERRUN_FACTOR;
+const TRANSCRIPT_AGGREGATE_HARD_MAX_BYTES = TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES * TRANSCRIPT_AGGREGATE_OVERRUN_FACTOR;
+// A long scan batch reports progress at most this often.
+const TRANSCRIPT_NOTIFY_INTERVAL_MS = 500;
 const TRANSCRIPT_SCAN_CHUNK_BYTES = 64 * 1024;
 const TRANSCRIPT_GUARD_BYTES = 256;
 const TRANSCRIPT_MAX_LINE_BYTES = 4 * 1024 * 1024;
@@ -291,10 +298,15 @@ const _sessionProjectionStats = {
 };
 const _transcriptAggregateCache = new Map();
 let _transcriptAggregateCacheBytes = 0;
+// Paths the running list pass has read, and those the last complete one read.
+let _activePassPaths = null;
+let _retainedPassPaths = new Set();
 const _transcriptScanQueue = [];
 const _activeTranscriptStreams = new Map();
 let _activeTranscriptScans = 0;
 let _dataReadyCallback = null;
+let _pendingDataReady = null;
+let _dataReadyTimer = null;
 let _transcriptScanEpoch = 0;
 let _adapterShutdown = false;
 const _transcriptAggregateStats = {
@@ -317,6 +329,9 @@ const _transcriptAggregateStats = {
   cacheByteEvictions: 0,
   cacheEntryEvictions: 0,
   cacheRejectedEntries: 0,
+  peakOverrunBytes: 0,
+  dataReadyNotifications: 0,
+  dataReadyCoalesced: 0,
   queueRejections: 0,
   cancelledQueuedScans: 0,
   cancelledActiveScans: 0,
@@ -1741,6 +1756,14 @@ function appendTranscriptGuard(aggregate, chunk) {
 }
 
 function addTranscriptEntry(aggregate, entry) {
+  if (aggregate.usageOnly) {
+    // A helper's price needs its usage and the model to price it at; the
+    // narration, tool and presentation folds would be thrown away.
+    const msg = isClaudeConversationRecord(entry) ? entry.message : null;
+    addModelHistory(aggregate.projection, entry, msg);
+    foldTranscriptUsage(aggregate, entry, msg);
+    return;
+  }
   if (aggregate.headLines <= 200 && aggregate.headBytes <= MAX_HEAD_BYTES) {
     foldFirstPrompt(aggregate.list, entry);
   }
@@ -1751,8 +1774,12 @@ function addTranscriptEntry(aggregate, entry) {
   aggregate.background = foldBackgroundWork(aggregate.background || [], entry, aggregate.pendingStops);
   if (entry.type === 'call-started') foldStartedCall(aggregate.activity, entry);
   if (!msg) return;
+  foldTranscriptUsage(aggregate, entry, msg);
+  foldAgentLaunches(aggregate, msg);
+}
 
-  if (msg.usage && !entry.isVirtual && !isClaudeModelStub(msg.model || entry.model)) {
+function foldTranscriptUsage(aggregate, entry, msg) {
+  if (msg?.usage && !entry.isVirtual && !isClaudeModelStub(msg.model || entry.model)) {
     const usage = msg.usage;
     const input = readUsageField(usage, ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens']);
     const output = readUsageField(usage, ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens']);
@@ -1822,7 +1849,9 @@ function addTranscriptEntry(aggregate, entry) {
     aggregate.usage.input = aggregate.usage.totalInput;
     aggregate.usage.output = aggregate.usage.totalOutput;
   }
+}
 
+function foldAgentLaunches(aggregate, msg) {
   if (msg.role !== 'assistant' || !Array.isArray(msg.content)) return;
   for (const block of msg.content) {
     if (block?.type !== 'tool_use' || block.name !== 'Agent' || !block.input) continue;
@@ -1994,6 +2023,57 @@ function clearTranscriptAggregateCache() {
   }
   _transcriptAggregateCache.clear();
   _transcriptAggregateCacheBytes = 0;
+  _retainedPassPaths = new Set();
+  _hardRejectedTargets.clear();
+}
+
+const _hardRejectedTargets = new Map();
+const HARD_REJECTED_TARGETS_MAX = 512;
+
+function rememberHardRejectedTarget(filePath, target) {
+  if (!filePath || !target) return;
+  _hardRejectedTargets.delete(filePath);
+  _hardRejectedTargets.set(filePath, target);
+  if (_hardRejectedTargets.size > HARD_REJECTED_TARGETS_MAX) {
+    _hardRejectedTargets.delete(_hardRejectedTargets.keys().next().value);
+  }
+}
+
+// Until a pass completes, the previous one still names transcripts this one
+// has yet to reach: they are the oldest entries, and first in line otherwise.
+function inActivePass(filePath) {
+  return Boolean(_activePassPaths?.has(filePath)) || _retainedPassPaths.has(filePath);
+}
+
+function finishActivePass(paths) {
+  _retainedPassPaths = paths;
+  trimTranscriptAggregates();
+}
+
+// Least recently used first, sparing pending scans, the active working set and
+// the record being touched. Past the hard limit the touched record itself goes:
+// dropping the oldest instead would rescan the whole set on every pass.
+function trimTranscriptAggregates(touchedPath = null) {
+  const overHard = () => _transcriptAggregateCache.size > TRANSCRIPT_AGGREGATE_HARD_MAX
+    || _transcriptAggregateCacheBytes > TRANSCRIPT_AGGREGATE_HARD_MAX_BYTES;
+  if (_transcriptAggregateCache.size > TRANSCRIPT_AGGREGATE_CACHE_MAX
+    || _transcriptAggregateCacheBytes > TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES) {
+    for (const [filePath, record] of _transcriptAggregateCache) {
+      const overBytes = _transcriptAggregateCacheBytes > TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES;
+      if (!overBytes && _transcriptAggregateCache.size <= TRANSCRIPT_AGGREGATE_CACHE_MAX) break;
+      if (record.pendingTarget || filePath === touchedPath || inActivePass(filePath)) continue;
+      deleteTranscriptRecord(filePath, { evicted: true, reason: overBytes ? 'bytes' : 'entries' });
+    }
+    const touched = _transcriptAggregateCache.get(touchedPath);
+    if (touched && !touched.pendingTarget && overHard()) {
+      deleteTranscriptRecord(touchedPath, {
+        evicted: true, reason: _transcriptAggregateCacheBytes > TRANSCRIPT_AGGREGATE_HARD_MAX_BYTES ? 'bytes' : 'entries',
+      });
+    }
+    _transcriptAggregateStats.peakOverrunBytes = Math.max(_transcriptAggregateStats.peakOverrunBytes,
+      _transcriptAggregateCacheBytes - TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES);
+  }
+  return !overHard();
 }
 
 // glm.js: a transcript read whose pre/post validation failed must leave
@@ -2003,6 +2083,7 @@ function clearTranscriptAggregateCache() {
 // cannot publish (settle() also discards a scan whose target changed).
 function invalidateTranscriptPath(filePath) {
   if (!filePath) return;
+  _hardRejectedTargets.delete(filePath);
   const record = _transcriptAggregateCache.get(filePath);
   if (record) {
     record.generation = (record.generation || 0) + 1;
@@ -2033,28 +2114,10 @@ function touchTranscriptRecord(filePath, record) {
   }
   _transcriptAggregateCache.set(filePath, record);
   _transcriptAggregateCacheBytes += record.estimatedBytes;
-  while (
-    _transcriptAggregateCache.size > TRANSCRIPT_AGGREGATE_CACHE_MAX
-    || _transcriptAggregateCacheBytes > TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES
-  ) {
-    const reason = _transcriptAggregateCacheBytes > TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES
-      ? 'bytes'
-      : 'entries';
-    let victim = null;
-    for (const entry of _transcriptAggregateCache.entries()) {
-      if (!entry[1].pendingTarget) {
-        victim = entry;
-        break;
-      }
-    }
-    if (!victim) break;
-    deleteTranscriptRecord(victim[0], { evicted: true, reason });
-  }
+  const withinLimits = trimTranscriptAggregates(filePath);
   const retained = _transcriptAggregateCache.get(filePath) === record;
   if (!retained) _transcriptAggregateStats.cacheRejectedEntries++;
-  return retained
-    && _transcriptAggregateCache.size <= TRANSCRIPT_AGGREGATE_CACHE_MAX
-    && _transcriptAggregateCacheBytes <= TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES;
+  return retained && withinLimits;
 }
 
 function transcriptWindowMatches(filePath, endOffset, window) {
@@ -2097,6 +2160,7 @@ function finishTranscriptAggregate(aggregate, target) {
     if (trailing[trailing.length - 1] === 13) trailing = trailing.subarray(0, trailing.length - 1);
     try {
       const provisional = {
+        usageOnly: aggregate.usageOnly,
         list: cloneTranscriptList(aggregate.list),
         headLines: aggregate.headLines + 1,
         headBytes: aggregate.headBytes + trailing.length,
@@ -2147,14 +2211,37 @@ function scanTranscriptRangeSync(filePath, target, mode, baseAggregate, start) {
   }
 }
 
+// Every notification makes the server collect all sessions again, so scans
+// that settle together share one: sent when the batch drains, or after
+// TRANSCRIPT_NOTIFY_INTERVAL_MS while it is still running.
 function notifyTranscriptDataReady(filePath, reason) {
   if (_adapterShutdown || typeof _dataReadyCallback !== 'function') return;
+  if (_pendingDataReady) _transcriptAggregateStats.dataReadyCoalesced++;
+  _pendingDataReady = { filePath, reason };
+  if (!_dataReadyTimer) {
+    _dataReadyTimer = setTimeout(flushTranscriptDataReady, TRANSCRIPT_NOTIFY_INTERVAL_MS);
+    _dataReadyTimer.unref?.();
+  }
+  if (!_activeTranscriptScans && !_transcriptScanQueue.length) flushTranscriptDataReady();
+}
+
+function cancelTranscriptDataReady() {
+  clearTimeout(_dataReadyTimer);
+  _dataReadyTimer = null;
+  _pendingDataReady = null;
+}
+
+function flushTranscriptDataReady() {
+  const ready = _pendingDataReady;
+  cancelTranscriptDataReady();
+  if (!ready || _adapterShutdown || typeof _dataReadyCallback !== 'function') return;
+  _transcriptAggregateStats.dataReadyNotifications++;
   try {
     _dataReadyCallback({
       provider: 'claude',
-      path: filePath,
+      path: ready.filePath,
       kind: 'transcript',
-      reason,
+      reason: ready.reason,
     });
   } catch {
     // Completion notification must not fail the scan worker.
@@ -2242,9 +2329,16 @@ function runNextTranscriptScan() {
             _transcriptAggregateStats.staleAsyncScans++;
           }
         }
-        touchTranscriptRecord(task.filePath, currentRecord);
+        const retained = touchTranscriptRecord(task.filePath, currentRecord);
+        if (!retained && !err) {
+          rememberHardRejectedTarget(task.filePath, task.target);
+        }
+        if (retained || err) {
+          notifyTranscriptDataReady(task.filePath, err ? 'transcript-scan-error' : 'transcript-scan-complete');
+        }
+      } else {
+        notifyTranscriptDataReady(task.filePath, err ? 'transcript-scan-error' : 'transcript-scan-complete');
       }
-      notifyTranscriptDataReady(task.filePath, err ? 'transcript-scan-error' : 'transcript-scan-complete');
       setImmediate(runNextTranscriptScan);
     };
 
@@ -2315,6 +2409,8 @@ function runNextTranscriptScan() {
     stream.once('error', settle);
     stream.once('end', () => { ended = true; finish(); });
   }
+  // Superseded tasks leave the queue without settling.
+  if (_pendingDataReady && !_activeTranscriptScans) flushTranscriptDataReady();
 }
 
 function scheduleTranscriptScan(filePath, record, target, mode, baseAggregate, start) {
@@ -2322,6 +2418,11 @@ function scheduleTranscriptScan(filePath, record, target, mode, baseAggregate, s
     _transcriptAggregateStats.queueRejections++;
     return false;
   }
+  const rejected = _hardRejectedTargets.get(filePath);
+  if (rejected && sameTranscriptTarget(rejected, target)) {
+    return false;
+  }
+  _hardRejectedTargets.delete(filePath);
   record.generation = (record.generation || 0) + 1;
   record.pendingTarget = target;
   if (!touchTranscriptRecord(filePath, record)) {
@@ -2352,6 +2453,7 @@ function scheduleTranscriptScan(filePath, record, target, mode, baseAggregate, s
 function getTranscriptAggregate(filePath) {
   if (!filePath || _adapterShutdown) return null;
   if (_scan?.aggregates.has(filePath)) return _scan.aggregates.get(filePath);
+  _activePassPaths?.add(filePath);
   const aggregate = readTranscriptAggregate(filePath);
   _scan?.aggregates.set(filePath, aggregate);
   return aggregate;
@@ -2432,6 +2534,7 @@ function shutdownClaudeAdapter() {
   _adapterShutdown = true;
   _transcriptScanEpoch++;
   _dataReadyCallback = null;
+  cancelTranscriptDataReady();
 
   _transcriptAggregateStats.cancelledQueuedScans += _transcriptScanQueue.length;
   _transcriptAggregateStats.cancelledActiveScans += _activeTranscriptStreams.size;
@@ -3425,6 +3528,33 @@ function mayHaveGitEvent(command) {
   return possible(command) || (/["'\\]/.test(command) && possible(command.replace(/["'\\]/g, '')));
 }
 
+// Output lines the git parser (lib/gitShellParser.js) reads as evidence:
+// commit and push result lines, their failures, bare or logged shas, forge
+// URLs, merge confirmations and check failures. Deliberately a superset.
+const GIT_EVIDENCE_LINE = /^[\s+*=!-]*(?:\[|[0-9a-f]{4,40}\.\.)|^[ +*=!-]\t|^\s*!|^To \S|^(?:error|fatal|hint|remote):|nothing to commit|no changes added to commit|nothing added to commit|up-to-date|updates were rejected|^branch '.*' set up|permission denied|could not read from remote repository|authentication failed|^\s*(?:commit )?[0-9a-f]{7,40}(?:\s|$)|pull request|(?:^|\s)fail(?:\s|$)|[1-9]\d* failing|https?:\/\/(?:www\.)?github\.com\//i;
+// The parser quotes at most the last 2,048 characters of an output.
+const GIT_OUTPUT_TAIL_CHARS = 2048;
+
+function compactGitOutput(output) {
+  if (output.length <= GIT_OUTPUT_TAIL_CHARS * 2) return output;
+  // The parser reads a JSON document's strings, not its lines.
+  if (/^\s*[[{"]/.test(output)) {
+    try { JSON.parse(output); return output; } catch { /* plain text */ }
+  }
+  const tailStart = output.lastIndexOf('\n', output.length - GIT_OUTPUT_TAIL_CHARS) + 1;
+  if (!tailStart) return output;
+  const lines = output.slice(0, tailStart - 1).split('\n');
+  const first = lines.findIndex(line => line.trim());
+  const kept = lines.filter((line, index) => index === first || GIT_EVIDENCE_LINE.test(line));
+  kept.push(output.slice(tailStart));
+  // The round trip copies the text: a lone slice would retain all of `output`.
+  return JSON.parse(JSON.stringify(kept.join('\n')));
+}
+
+function compactGitCompletion(completion) {
+  return completion && { ...completion, output: compactGitOutput(completion.output) };
+}
+
 function foldTranscriptList(list, raw) {
   const line = ++list.line;
   const cutoff = line - GIT_EVENT_SCAN_LINES;
@@ -3504,7 +3634,8 @@ function foldTranscriptList(list, raw) {
         const use = list.uses.get(id);
         if (use) use.git = true;
         list.gitCalls.push({
-          line, id, input, completion: list.early.get(id)?.completion,
+          // The parser reads only the command of a tool input.
+          line, id, input: { command }, completion: compactGitCompletion(list.early.get(id)?.completion),
           ts: timestamp || entry.created_at || 0,
           sourceId: id || entry.uuid || entry.id || `${entry._sourceHash || stableHash(JSON.stringify(entry))}:${index}`,
           cwd: entry.cwd, branchHint: entry.gitBranch,
@@ -3527,7 +3658,7 @@ function foldTranscriptList(list, raw) {
       if (use) foldToolResult(list, use, result);
       if (msg.role !== 'user') continue;
       const index = use && !use.git ? -1 : list.gitCalls.findLastIndex(call => call.id === id);
-      if (index >= 0) list.gitCalls[index] = { ...list.gitCalls[index], completion };
+      if (index >= 0) list.gitCalls[index] = { ...list.gitCalls[index], completion: compactGitCompletion(completion) };
       else if (!use) {
         list.early.delete(id);
         list.early.set(id, result);
@@ -4273,10 +4404,14 @@ class ClaudeAdapter {
     if (_adapterShutdown) return [];
     const previous = _scan;
     _scan = createListScan();
+    _activePassPaths = new Set();
     try {
-      return this._scanSessions(activeThresholdMs);
+      const sessions = this._scanSessions(activeThresholdMs);
+      finishActivePass(_activePassPaths);
+      return sessions;
     } finally {
       _scan = previous;
+      _activePassPaths = null;
     }
   }
 
@@ -4845,6 +4980,7 @@ class ClaudeAdapter {
   }
 
   setDataReadyCallback(callback) {
+    cancelTranscriptDataReady();
     _dataReadyCallback = !_adapterShutdown && typeof callback === 'function' ? callback : null;
   }
 
@@ -4943,6 +5079,10 @@ class ClaudeAdapter {
         estimatedBytes: _transcriptAggregateCacheBytes,
         entryLimit: TRANSCRIPT_AGGREGATE_CACHE_MAX,
         byteLimit: TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES,
+        hardEntryLimit: TRANSCRIPT_AGGREGATE_HARD_MAX,
+        hardByteLimit: TRANSCRIPT_AGGREGATE_HARD_MAX_BYTES,
+        activePassEntries: _retainedPassPaths.size,
+        overrunBytes: Math.max(0, _transcriptAggregateCacheBytes - TRANSCRIPT_AGGREGATE_CACHE_MAX_BYTES),
         evictions: _transcriptAggregateStats.cacheEvictions,
         workingEstimatedBytes,
         totalEstimatedBytes: _transcriptAggregateCacheBytes + workingEstimatedBytes,

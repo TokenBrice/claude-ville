@@ -71,6 +71,7 @@ import {
     HARBOR_GROUND_PX_PER_TILE,
     HARBOR_LAGOON_CHANNEL_BUOY_TILE,
     QUAY_GROUPS,
+    MAX_HARBOR_SHIP_PACK_SIZE,
     buildDockLayoutFresh,
     buildDockSquadLayout,
     clamp,
@@ -1164,11 +1165,13 @@ export function harborShipClass(ship = {}) {
         };
     }
     if (tier.stack) {
+        // A branch convoy may stand for more ships than the largest stack.
+        const count = Math.round(Number(ship.visualPackSize) || 0);
         return {
             ...variant,
             packSize: tier.packSize,
             trim: 0,
-            badge: `${tier.packSize}x`,
+            badge: `${count > MAX_HARBOR_SHIP_PACK_SIZE ? count : tier.packSize}x`,
         };
     }
     const trim = stableHash(`${ship.project || ''}:${ship.branch || ''}:${ship.id || ''}:harbor-ship-trim`) % 4;
@@ -3168,6 +3171,7 @@ export class HarborTraffic {
                 payload.repoTotalDockCount = meta.repoTotalDockCount;
                 payload.repoDockVisibleCount = pack.visibleCount || meta.repoDockVisibleCount;
                 payload.squadKey = meta.squadKey;
+                payload.branchConvoy = meta.branchConvoy || 0;
                 payload.squadIndex = meta.squadIndex;
                 payload.squadCount = meta.squadCount;
                 payload.squadShipIndex = Number.isFinite(Number(pack.visualIndex))
@@ -3193,7 +3197,8 @@ export class HarborTraffic {
                     : null;
                 payload.untetheredFlag = meta.squadShipIndex === 0
                     && untetheredProjects.has(String(payload.project || 'unknown'));
-                payload.pennonKind = branchPennonKind(payload.branch, payload.worktree);
+                // A branch convoy flies no single branch's pennon.
+                payload.pennonKind = payload.branchConvoy ? 'feature' : branchPennonKind(payload.branch, payload.worktree);
                 payload.laneLead = meta.squadShipIndex === 0 && !payload.prShip && !payload.isInbound;
                 payload.repoFleetLead = false;
                 if (payload.laneLead) {
@@ -3211,7 +3216,8 @@ export class HarborTraffic {
         const monograms = assignMonograms([...monogramRepos.values()]);
         this._repoLaneCount.clear();
         for (const entry of packed) {
-            if (entry.drawable.payload.laneLead) this._repoLaneCount.set(entry.crateKey, (this._repoLaneCount.get(entry.crateKey) || 0) + 1);
+            const { laneLead, branchConvoy } = entry.drawable.payload;
+            if (laneLead) this._repoLaneCount.set(entry.crateKey, (this._repoLaneCount.get(entry.crateKey) || 0) + (branchConvoy || 1));
         }
         for (const [key, { payload }] of fleetLeads) payload.repoLaneCount = this._repoLaneCount.get(key) || 1;
         this._fleetLeadByRepo.clear();
@@ -3481,6 +3487,7 @@ export class HarborTraffic {
         const repo = `${repoDisplayName(ship.project)}${branch ? ` · ${branch}` : ''}`;
         if (ship.prShip) return `${repo} - ${pullRequestShipLabel(ship)}`;
         const visualPackSize = Number(ship.visualPackSize);
+        if (ship.branchConvoy) return `${repoDisplayName(ship.project)} - ${ship.branchConvoy} branches with one pending commit each`;
         if (Number.isFinite(visualPackSize) && visualPackSize > 1) {
             const start = Number.isFinite(Number(ship.visualPackStartIndex))
                 ? Number(ship.visualPackStartIndex) + 1
@@ -3501,6 +3508,9 @@ export class HarborTraffic {
     // voyage) and the checks a `pr-cutter` card shows (its own, else the
     // repo's orphan jetty result for that PR; see getChecksVersion).
     fleetCardModel(query = {}, { agentName = () => '', now = Date.now() } = {}) {
+        // A branch convoy is the repo's hull, not its lead's lane: its card
+        // lists every lane.
+        if (query?.shipId && this._dockLayout?.byShipId?.get(query.shipId)?.branchConvoy) query = { ...query, branch: null };
         return buildFleetCardModel({
             ships: this.state.ships.values(),
             pushEvents: [...this.state.pushEvents.values()],
@@ -3559,7 +3569,13 @@ export class HarborTraffic {
         for (const entry of this._packedDockedEntries) {
             const payload = entry.drawable?.payload;
             if (!payload || payload.project !== project) continue;
-            if (branch != null && normalizeRepoBranch(payload.branch) !== branch) continue;
+            if (branch != null && normalizeRepoBranch(payload.branch) !== branch) {
+                // A lane folded into the repo's branch convoy anchors there.
+                if (payload.branchConvoy && this._packMembers(payload).some(ship => normalizeRepoBranch(ship.branch) === branch)) {
+                    fallback ||= { x: payload.x, y: payload.y };
+                }
+                continue;
+            }
             if (payload.repoFleetLead || (branch != null && payload.laneLead)) return { x: payload.x, y: payload.y };
             fallback ||= { x: payload.x, y: payload.y };
         }
@@ -7578,7 +7594,9 @@ export class HarborTraffic {
         }
         if (zoom < 2) return null;
         if (docked && ship.laneLead) {
-            const branch = ship.branch ? middleTruncate(ship.branch, 16) : 'detached';
+            const branch = ship.branchConvoy
+                ? `${ship.branchConvoy} branches`
+                : ship.branch ? middleTruncate(ship.branch, 16) : 'detached';
             const text = ship.repoFleetLead ? `${middleTruncate(repoDisplayName(ship.project), 14)} · ${branch}` : branch;
             return { lead: true, text, count: Math.max(1, Number(ship.repoDockCount) || 1), failed };
         }
@@ -7811,7 +7829,7 @@ export class HarborTraffic {
             const members = this._packMembers(ship);
             const newest = members.reduce((best, item) => ((item.eventTime || 0) > (best?.eventTime || 0) ? item : best), null) || ship;
             const subject = cachedCleanCommitSubject(newest.label || '');
-            return `${Math.round(packSize)} commits${subject ? ` · newest: ${subject}` : ''}`;
+            return `${Math.round(packSize)} ${ship.branchConvoy ? 'branches' : 'commits'}${subject ? ` · newest: ${subject}` : ''}`;
         }
         const subject = cachedCleanCommitSubject(ship.label || '');
         const sha = commitIdFragment(ship.sha || '');
@@ -7819,8 +7837,13 @@ export class HarborTraffic {
     }
 
     // The docked ships one titan pack stands for: its lane's ships in dock
-    // order, from the pack's start index to its end index.
+    // order, from the pack's start index to its end index; for a branch
+    // convoy, the ship of every branch folded into it.
     _packMembers(ship = {}) {
+        if (ship.branchConvoy) {
+            const byShipId = this._dockLayout?.byShipId;
+            return [...this.state.ships.values()].filter(other => other.project === ship.project && byShipId?.get(other.id)?.visualLeadId === ship.id);
+        }
         const lane = [];
         for (const other of this.state.ships.values()) {
             if (other.status !== 'docked' || other.project !== ship.project) continue;

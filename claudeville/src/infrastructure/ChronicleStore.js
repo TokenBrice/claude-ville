@@ -14,6 +14,10 @@ const FOUNDING_META_KEY = 'founding';
 const EVENT_RETENTION_DAYS = 14;
 const EVENT_RETENTION_MAX_ROWS = 20_000;
 const BIOGRAPHY_RETENTION_MAX_ROWS = 5_000;
+// Rows one prune transaction may delete before it lets other writers in.
+const PRUNE_CHUNK_KEYS = 500;
+// How long ChronicleLog and SpendLedger may gather changes for one write.
+const WRITE_BATCH_MS = 1500;
 const DURABLE_BIOGRAPHY_KEY_RE = /^(named|project):[a-z0-9-]+:.+$/;
 
 export function isDurableBiographyKey(identityKey) {
@@ -160,7 +164,60 @@ function indexOrStore(store, index) {
     return index && store.indexNames.contains(index) ? store.index(index) : store;
 }
 
-const PRUNE_STORES = ['manifests', 'monuments', 'trailSamples', 'affinities', 'biographies', 'events', 'meta'];
+// Deletes the first `limit` rows of `range` in index order. The keys arrive in
+// one request, where a cursor costs a round trip and a cloned value per row.
+// IDBIndex has no delete(), so each row goes by its primary key.
+function deleteOldest(store, index, range, limit, onDone) {
+    const source = indexOrStore(store, index);
+    if (typeof source.getAllKeys !== 'function') {
+        deleteByCursor(source, range, { limit }, onDone);
+        return;
+    }
+    const request = source.getAllKeys(range, limit);
+    request.onsuccess = () => {
+        for (const key of request.result) store.delete(key);
+        onDone(request.result.length);
+    };
+}
+
+// Calls `trim` with how many rows are over `maxRows`, at most one chunk.
+function overflowOf(store, maxRows, onDone, trim) {
+    const request = store.count();
+    request.onsuccess = () => {
+        const overflow = Math.min(PRUNE_CHUNK_KEYS, request.result - maxRows);
+        if (overflow > 0) trim(overflow);
+        else onDone(0);
+    };
+}
+
+// Evicts ephemeral anonymous:* rows first, then the least recently seen.
+function deleteOldestBiographies(store, count, onDone) {
+    const isAnonymous = key => String(key || '').startsWith('anonymous:');
+    const source = indexOrStore(store, 'lastSeenAt');
+    if (typeof source.getAllKeys !== 'function') {
+        deleteByCursor(source, null, {
+            shouldDelete: record => isAnonymous(record?.identityKey),
+            limit: count,
+        }, anonymous => deleteByCursor(source, null, { limit: count - anonymous }, rest => onDone(anonymous + rest)));
+        return;
+    }
+    const request = source.getAllKeys();
+    request.onsuccess = () => {
+        const keys = request.result;
+        const evicted = [...keys.filter(isAnonymous), ...keys.filter(key => !isAnonymous(key))].slice(0, count);
+        for (const key of evicted) store.delete(key);
+        onDone(evicted.length);
+    };
+}
+
+// Enrich a recorded commit in place without resurrecting a cleared row.
+function enrichCommit(events, id, { gitRepo, sha, gitToolKey }) {
+    const row = events.get(id);
+    row.onsuccess = () => {
+        if (row.result?.kind !== 'commit') return;
+        events.put({ ...row.result, gitRepo, sha, gitToolKey });
+    };
+}
 
 function nowMs() {
     return Date.now();
@@ -268,6 +325,7 @@ export class ChronicleStore {
         this.storageNamespace = dbName === DB_NAME ? '' : `:${dbName}`;
         this.captureLeaseKey = LEASE_KEY + this.storageNamespace;
         this.eventRetentionDays = EVENT_RETENTION_DAYS;
+        this.writeBatchMs = WRITE_BATCH_MS;
         this.openTimeoutMs = Number.isFinite(Number(openTimeoutMs))
             ? Math.max(1, Number(openTimeoutMs))
             : CHRONICLE_OPEN_TIMEOUT_MS;
@@ -457,17 +515,30 @@ export class ChronicleStore {
         return record;
     }
 
-    // Enrich a recorded commit in place without resurrecting a cleared row.
-    async updateCommitIdentity(id, { gitRepo, sha, gitToolKey }) {
+    async updateCommitIdentity(id, identity) {
         await this.open();
         const tx = this.db.transaction('events', 'readwrite');
         const done = txDone(tx);
-        const events = tx.objectStore('events');
-        const row = events.get(id);
-        row.onsuccess = () => {
-            if (row.result?.kind !== 'commit') return;
-            events.put({ ...row.result, gitRepo, sha, gitToolKey });
-        };
+        enrichCommit(tx.objectStore('events'), id, identity);
+        await done;
+    }
+
+    /** New events and `[id, identity]` commit enrichments, in one transaction. */
+    async writeEvents(records = [], identities = []) {
+        if (!records.length && !identities.length) return;
+        await this.open();
+        const tx = this.db.transaction('events', 'readwrite');
+        const done = txDone(tx);
+        try {
+            const events = tx.objectStore('events');
+            for (const record of records) events.put(record);
+            for (const [id, identity] of identities) enrichCommit(events, id, identity);
+        } catch (error) {
+            // As in bulkPut: a synchronous error must not commit half a batch.
+            try { tx.abort(); } catch { /* transaction may already be aborted */ }
+            await done.catch(() => {});
+            throw error;
+        }
         await done;
     }
 
@@ -563,97 +634,57 @@ export class ChronicleStore {
         return accumulator;
     }
 
+    // Runs `step` in one readwrite transaction per chunk on a single store, until
+    // a chunk comes back short. Other writers get their turn between chunks.
+    async _pruneStore(name, step) {
+        let total = 0;
+        for (;;) {
+            await this.open();
+            const tx = this.db.transaction(name, 'readwrite');
+            const done = txDone(tx);
+            let deleted = 0;
+            step(tx.objectStore(name), count => { deleted = count; });
+            await done;
+            total += deleted;
+            if (deleted < PRUNE_CHUNK_KEYS) return total;
+        }
+    }
+
     async prune(now = nowMs()) {
         const manifestCutoff = now - RETENTION_MS.manifests;
         const pinnedCutoff = now - RETENTION_MS.pinnedManifest;
-        const deleted = { manifests: 0, monuments: 0, trailSamples: 0, affinities: 0, biographies: 0, events: 0 };
-        await this.open();
-        // One readwrite transaction keeps the prune atomic and makes any later
-        // transaction on these stores wait for all of it, instead of slipping
-        // in between a chain of per-store transactions (and their in-flight
-        // request listeners) that runs for up to a second on a busy page.
-        const tx = this.db.transaction(PRUNE_STORES, 'readwrite');
-        const done = txDone(tx);
-        deleteByCursor(tx.objectStore('manifests'), null, {
-            shouldDelete: record => Number(record.ts || 0) < (record.pinned ? pinnedCutoff : manifestCutoff),
-        }, count => { deleted.manifests = count; });
-        deleteByCursor(
-            indexOrStore(tx.objectStore('monuments'), 'plantedAt'),
-            this._range(null, now - RETENTION_MS.monuments),
-            {},
-            count => { deleted.monuments = count; },
-        );
-        deleteByCursor(
-            indexOrStore(tx.objectStore('trailSamples'), 'ts'),
-            // Retold needs all of yesterday, including across a DST change.
-            this._range(null, eventRetentionCutoff(now, 2) - 1),
-            {},
-            count => { deleted.trailSamples = count; },
-        );
-        deleteByCursor(
-            indexOrStore(tx.objectStore('affinities'), 'lastInteractionAt'),
-            this._range(null, now - RETENTION_MS.affinities),
-            {},
-            count => { deleted.affinities = count; },
-        );
+        const expire = (name, index, upper) => this._pruneStore(name, (store, onDone) => {
+            deleteOldest(store, index, this._range(null, upper), PRUNE_CHUNK_KEYS, onDone);
+        });
+        // Stores are pruned one after another, never under a shared lock: one
+        // transaction over all of them held up every write for its whole run.
+        // Each step finishes on its own, so an interrupted prune is resumed by
+        // the next one.
+        const manifests = await this._pruneStore('manifests', (store, onDone) => {
+            deleteByCursor(store, null, {
+                shouldDelete: record => Number(record.ts || 0) < (record.pinned ? pinnedCutoff : manifestCutoff),
+                limit: PRUNE_CHUNK_KEYS,
+            }, onDone);
+        });
+        const monuments = await expire('monuments', 'plantedAt', now - RETENTION_MS.monuments);
+        // Retold needs all of yesterday, including across a DST change.
+        const trailSamples = await expire('trailSamples', 'ts', eventRetentionCutoff(now, 2) - 1);
+        const affinities = await expire('affinities', 'lastInteractionAt', now - RETENTION_MS.affinities);
         // EN-2 — biographies prune by their lastSeenAt index, so the book of
         // lives stays bounded over years of one-off identities.
-        const biographies = tx.objectStore('biographies');
-        deleteByCursor(
-            indexOrStore(biographies, 'lastSeenAt'),
-            this._range(null, now - RETENTION_MS.biographies),
-            {},
-            (expired) => {
-                deleted.biographies = expired;
-                const countRequest = biographies.count();
-                countRequest.onsuccess = () => {
-                    const overflow = Math.max(0, countRequest.result - BIOGRAPHY_RETENTION_MAX_ROWS);
-                    if (overflow <= 0) return;
-                    // Evict ephemeral anonymous:* rows first (oldest lastSeenAt),
-                    // then oldest remaining rows if still over the hard ceiling.
-                    deleteByCursor(
-                        indexOrStore(biographies, 'lastSeenAt'),
-                        null,
-                        {
-                            shouldDelete: record => String(record?.identityKey || '').startsWith('anonymous:'),
-                            limit: overflow,
-                        },
-                        (anonymousOverflow) => {
-                            deleted.biographies += anonymousOverflow;
-                            const remaining = overflow - anonymousOverflow;
-                            if (remaining <= 0) return;
-                            deleteByCursor(
-                                indexOrStore(biographies, 'lastSeenAt'),
-                                null,
-                                { limit: remaining },
-                                (durableOverflow) => { deleted.biographies += durableOverflow; },
-                            );
-                        },
-                    );
-                };
-            },
-        );
+        let biographies = await expire('biographies', 'lastSeenAt', now - RETENTION_MS.biographies);
+        biographies += await this._pruneStore('biographies', (store, onDone) => {
+            overflowOf(store, BIOGRAPHY_RETENTION_MAX_ROWS, onDone, count => deleteOldestBiographies(store, count, onDone));
+        });
         // Keep complete local calendar days rather than a rolling duration:
         // yesterday should not disappear part-way through the afternoon. The
         // hard row ceiling then trims the oldest survivors.
-        const events = tx.objectStore('events');
-        deleteByCursor(
-            indexOrStore(events, 'ts'),
-            this._range(null, eventRetentionCutoff(now, this.eventRetentionDays) - 1),
-            {},
-            (expired) => {
-                deleted.events = expired;
-                const countRequest = events.count();
-                countRequest.onsuccess = () => {
-                    deleteByCursor(indexOrStore(events, 'ts'), null, {
-                        limit: Math.max(0, countRequest.result - EVENT_RETENTION_MAX_ROWS),
-                    }, (overflow) => { deleted.events += overflow; });
-                };
-            },
-        );
-        tx.objectStore('meta').put({ key: 'lastPruneAt', value: now });
-        await done;
-        return deleted;
+        let events = await expire('events', 'ts', eventRetentionCutoff(now, this.eventRetentionDays) - 1);
+        events += await this._pruneStore('events', (store, onDone) => {
+            overflowOf(store, EVENT_RETENTION_MAX_ROWS, onDone, count => deleteOldest(store, 'ts', null, count, onDone));
+        });
+        await this.put('meta', { key: 'lastPruneAt', value: now });
+        return { manifests, monuments, trailSamples, affinities, biographies, events };
     }
 
     async getMeta(key, fallback = null) {
@@ -1269,4 +1300,6 @@ export {
     EVENT_RETENTION_DAYS,
     EVENT_RETENTION_MAX_ROWS,
     BIOGRAPHY_RETENTION_MAX_ROWS,
+    LIFETIME_COMMIT_ID_LIMIT,
+    PRUNE_CHUNK_KEYS,
 };

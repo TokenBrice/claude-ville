@@ -33,6 +33,8 @@ import { MoodService } from '../application/MoodService.js';
 import { RelationshipAffinityService } from '../application/RelationshipAffinityService.js';
 
 import { TopBar, villageDoorHref } from './shared/TopBar.js';
+import { ObservedCallTapeStore, ProjectHoursLedger } from './dashboard-mode/ObservedCallTape.js';
+import { EVENTS } from '../domain/events/eventNames.js';
 import { Sidebar } from './shared/Sidebar.js';
 import { Toast } from './shared/Toast.js';
 import { Modal } from './shared/Modal.js';
@@ -330,6 +332,9 @@ export class App {
         this.modal = null;
         this.renderer = null;
         this.dashboardRenderer = null;
+        this._dashboardTapes = null;
+        this._dashboardHours = null;
+        this._dashboardObserverUnsubs = [];
         this.activityPanel = null;
         this.assets = null;
         this.chronicleStore = null;
@@ -377,6 +382,7 @@ export class App {
         this._onFirstRunHintDismiss = null;
         this._bootPromise = null;
         this._bootController = null;
+        this._providerController = null;
         this._destroyPromise = null;
         this._cleanupPromise = null;
         this._bootState = 'idle';
@@ -402,6 +408,7 @@ export class App {
         this._firstRunHintRevealed = false;
         this._rendererModulePromise = null;
         this._yamlParserPromise = null;
+        this._dashboardModulePromise = null;
         this._dashboardLoadPromise = null;
         this._activityPanelLoadPromise = null;
         this._chroniclePanelLoadPromise = null;
@@ -498,11 +505,13 @@ export class App {
             rendererModulePromise
                 .then(module => module.IsometricRenderer?.prewarmBackend?.(window.location.search))
                 .catch(() => {});
-            // Dashboard is fetched concurrently with the renderer module rather
-            // than lazily on click: a mode switch must paint immediately, and a
-            // click can land the instant boot reports ready. Concurrent here, so
-            // it costs no serial round trip; it is joined before ready below.
-            const dashboardReadyPromise = this._loadDashboard();
+            // Start lightweight O(1) tape/hours observation at boot so transient
+            // calls, waits and tab-open markers are never lost before first
+            // Dashboard entry, while keeping Dashboard DOM deferred.
+            this._startDashboardObservers();
+            // Warm the first switch without constructing a hidden Dashboard
+            // or making World wait for its stylesheet. A click can retry.
+            void this._preloadDashboard().catch(() => {});
             const renderParams = new URLSearchParams(location.search);
             const materialWorldRequested = renderParams.get('renderer') !== 'canvas'
                 && renderParams.get('postfx') !== '0';
@@ -587,12 +596,6 @@ export class App {
             this._applyI18n();
             this._renderVillageSurfaces();
 
-            if (this._destroyed) return null;
-            // Join the concurrent Dashboard fetch before reporting ready, so a
-            // mode switch immediately after boot renders on the next frame
-            // instead of waiting on a network round trip. A failure here is not
-            // fatal to World mode; the click path retries.
-            await dashboardReadyPromise.catch(() => {});
             if (this._destroyed) return null;
             this._bootState = 'ready';
             console.log('[App] ClaudeVille boot complete!');
@@ -771,8 +774,8 @@ export class App {
 
     _dispatchVillage(action, { render = true, coalesce = false } = {}) {
         this.villageState = reduceVillageState(this.villageState || initialVillageState(), action);
-        if (action.type === 'snapshot' && this._providerRefreshPending && !this.villageState.scanning) {
-            void this._refreshProviderHealth(this._bootController?.signal);
+        if (action.type === 'snapshot' && this._pendingProviderRefresh && !this.villageState.scanning) {
+            this._pendingProviderRefresh();
         }
         if (render) {
             eventBus.emit('village:state', this.villageState);
@@ -892,26 +895,35 @@ export class App {
             return result;
         }
 
-        this._providerRefreshPending = false;
-        const providersPromise = this._readProviders({ signal });
+        this._pendingProviderRefresh = null;
+        // A retry can overtake a slow provider response from the previous sync.
+        this._providerController?.abort();
+        this._providerController = new AbortController();
+        const providerSignal = signal
+            ? AbortSignal.any([signal, this._providerController.signal])
+            : this._providerController.signal;
+        const providersPromise = this._readProviders({ signal: providerSignal });
         const sessionsResult = await this._readInitialSnapshot({ signal });
         onSnapshot?.(sessionsResult);
-        const providersResult = await providersPromise;
         if (this._destroyed || signal?.aborted) {
             return { source: 'aborted', snapshotKnown: false };
         }
-        // /api/providers can beat the first scan. Refresh once after it settles,
-        // including when the initial snapshot itself was still scanning.
-        if (sessionsResult?.ok && this.villageState.providers.some(p => p.health === ProviderHealth.UNAVAILABLE && !p.lastSuccessAt)) {
-            this._providerRefreshPending = true;
-            if (!this.villageState.scanning) void this._refreshProviderHealth(signal);
-        }
-        if (providersResult?.failed && sessionsResult?.ok) {
-            this._dispatchVillage({
-                type: 'source-failed',
-                code: providersResult.code || 'providers-failed',
-            });
-        }
+        // Provider health refines the village state independently of World mount.
+        void providersPromise.then(result => {
+            if (this._destroyed || providerSignal.aborted || !sessionsResult?.ok) return;
+            // A snapshot clears an earlier provider failure. Restore it if needed.
+            if (result.failed && !this.villageState.sourceFailed) {
+                this._dispatchVillage({ type: 'source-failed', code: result.code || 'providers-failed' });
+            }
+            // /api/providers can beat the first scan. Refresh once it settles.
+            if (this.villageState.providers.some(p => p.health === ProviderHealth.UNAVAILABLE && !p.lastSuccessAt)) {
+                this._pendingProviderRefresh = () => {
+                    this._pendingProviderRefresh = null;
+                    void this._readProviders({ signal: providerSignal, refresh: true });
+                };
+                if (!this.villageState.scanning) this._pendingProviderRefresh();
+            }
+        });
         return {
             source: sessionsResult?.source || 'rest',
             snapshotKnown: sessionsResult?.ok === true,
@@ -977,11 +989,6 @@ export class App {
             }), INITIAL_WEBSOCKET_TIMEOUT_MS);
             wsClient.connect();
         });
-    }
-
-    _refreshProviderHealth(signal) {
-        this._providerRefreshPending = false;
-        return this._readProviders({ signal, refresh: true });
     }
 
     async _readProviders({ signal = null, refresh = false } = {}) {
@@ -1835,6 +1842,10 @@ export class App {
 
     _bindDeferredDashboard() {
         if (this._onDashboardIntent) return;
+        // Programmatic mode switches do not go through the button.
+        this._eventUnsubscribers.push(eventBus.on('mode:changed', mode => {
+            if (mode === 'dashboard' && !this.dashboardRenderer) void this._loadDashboard();
+        }));
         const button = document.getElementById('btnModeDashboard');
         if (!button) return;
         this._onDashboardIntent = (event) => {
@@ -2307,6 +2318,69 @@ export class App {
         }
     }
 
+    _startDashboardObservers() {
+        if (this._dashboardTapes || this._destroyed) return;
+        const tapes = new ObservedCallTapeStore();
+        const hours = new ProjectHoursLedger();
+        this._dashboardTapes = tapes;
+        this._dashboardHours = hours;
+        const projectKeyFor = (agent) => {
+            const leadId = agent?.parentSessionId || agent?.parentAgentId || null;
+            const lead = leadId ? this.world?.agents?.get?.(leadId) : null;
+            return lead?.projectPath || agent?.projectPath || 'unknown';
+        };
+        for (const agent of this.world?.agents?.values?.() || []) {
+            tapes.observe(agent);
+            hours.observeAgent(projectKeyFor(agent), agent);
+        }
+        const onAgent = (agent) => {
+            if (!agent) return;
+            tapes.observe(agent);
+            hours.observeAgent(projectKeyFor(agent), agent);
+        };
+        const onRemoved = (agent) => {
+            if (!agent?.id) return;
+            tapes.forget(agent.id);
+            hours.forget(agent.id);
+        };
+        const onOutcome = (outcome) => {
+            if (!outcome || (outcome.kind !== 'commit' && outcome.kind !== 'push')) return;
+            const agent = outcome.agentId ? this.world?.agents?.get?.(outcome.agentId) : null;
+            const project = agent && (!outcome.project || outcome.project === agent.projectPath)
+                ? projectKeyFor(agent) : outcome.project;
+            if (!project) return;
+            hours.recordOutcome(
+                project,
+                outcome.kind,
+                Number(outcome.at || outcome.ts) || Date.now(),
+                outcome.id || outcome.eventId || null,
+                outcome.agentId,
+            );
+        };
+        this._dashboardObserverUnsubs = [
+            eventBus.on(EVENTS.AGENT_ADDED, onAgent),
+            eventBus.on(EVENTS.AGENT_UPDATED, onAgent),
+            eventBus.on(EVENTS.AGENT_REMOVED, onRemoved),
+            eventBus.on(EVENTS.OUTCOME_VERIFIED, onOutcome),
+        ];
+    }
+
+    _stopDashboardObservers() {
+        for (const off of this._dashboardObserverUnsubs) off?.();
+        this._dashboardObserverUnsubs = [];
+    }
+
+    _preloadDashboard() {
+        this._dashboardModulePromise ??= Promise.all([
+            this._ensureStylesheet('dashboard'),
+            import('./dashboard-mode/DashboardRenderer.js'),
+        ]).then(([, module]) => module).catch(error => {
+            this._dashboardModulePromise = null;
+            throw error;
+        });
+        return this._dashboardModulePromise;
+    }
+
     async _loadDashboard() {
         if (this.dashboardRenderer) return true;
         if (this._dashboardLoadPromise) return this._dashboardLoadPromise;
@@ -2318,10 +2392,7 @@ export class App {
         let candidate = null;
         try {
             if (this._destroyed) return;
-            const [, module] = await Promise.all([
-                this._ensureStylesheet('dashboard'),
-                import('./dashboard-mode/DashboardRenderer.js'),
-            ]);
+            const module = await this._preloadDashboard();
             if (this._destroyed) return;
             if (module.DashboardRenderer) {
                 const locate = agent => {
@@ -2336,12 +2407,22 @@ export class App {
                         if (!this._destroyed && renderer?._worldModeActive) renderer.frameWorldAgent(agent.id);
                     });
                 };
+                this._stopDashboardObservers();
                 candidate = new module.DashboardRenderer(this.world, {
                     toast: this.toast,
                     initialUsage: this.latestUsage,
+                    tapes: this._dashboardTapes,
+                    hours: this._dashboardHours,
                     onLocateInWorld: locate,
                     onFocusExternal: (agent) => this._focusExternalAgent(agent),
                 });
+                this._dashboardTapes = null;
+                this._dashboardHours = null;
+                // Seed state published before the first visit without replaying
+                // selection or Harbor events to the rest of the application.
+                if (this._selectedAgentId) candidate.selection._setSelectedId(this._selectedAgentId);
+                if (this.sidebar?.harborRepos) candidate._onHarborUpdated(this.sidebar.harborRepos);
+                if (this.modeManager?.getCurrentMode?.() === 'dashboard') candidate._onModeChanged('dashboard');
                 this._eventUnsubscribers.push(eventBus.on(module.DASHBOARD_LOCATE_IN_WORLD_EVENT,
                     ({ agentId }) => locate(this.world.agents.get(agentId))));
                 if (this._destroyed) {
@@ -2713,7 +2794,7 @@ export class App {
                 this.renderer?.pauseForVisibility?.();
                 return;
             }
-            resize({ force: true });
+            resize({ force: false });
             const worldVisible = this.modeManager?.getCurrentMode?.() !== 'dashboard';
             this.renderer?.resumeFromVisibility?.({ active: worldVisible });
         };
@@ -2787,6 +2868,7 @@ export class App {
         const dispose = (...callbacks) => new DisposerRegistry('App').add(...callbacks).dispose();
         dispose(
             () => this._bootController?.abort(),
+            () => this._providerController?.abort(),
             () => {
                 if (typeof window?.clearInterval === 'function') window.clearInterval(this._chroniclePruneInterval);
             },
@@ -2894,6 +2976,7 @@ export class App {
             () => this.spendLedger?.stop?.(),
         );
         dispose(
+            () => this._stopDashboardObservers(),
             () => this.activityPanel?.destroy?.(),
             () => this.dashboardRenderer?.destroy?.(),
             () => this.chroniclePanel?.destroy?.(),
@@ -2976,6 +3059,9 @@ export class App {
 
         this.renderer = null;
         this.dashboardRenderer = null;
+        this._dashboardTapes = null;
+        this._dashboardHours = null;
+        this._dashboardObserverUnsubs = [];
         this.activityPanel = null;
         this.assets = null;
         this.sessionWatcher = null;
@@ -3011,7 +3097,10 @@ export class App {
         this._cameraSetHelper = null;
         this._resizeWorldCanvas = null;
         this._bootController = null;
+        this._providerController = null;
+        this._pendingProviderRefresh = null;
         this._rendererModulePromise = null;
+        this._dashboardModulePromise = null;
         this._dashboardLoadPromise = null;
         this._activityPanelLoadPromise = null;
         this._chroniclePanelLoadPromise = null;
@@ -3032,9 +3121,16 @@ export class App {
     }
 }
 
-// Boot
-window.addEventListener('load', () => {
+function bootVillage() {
     const app = new App();
     window.__claudeVilleApp = app;
     app.boot();
-});
+}
+
+// Module scripts normally run after parsing. Only an early import needs to
+// wait for the DOM, never for unrelated images and other window load events.
+if (globalThis.document?.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootVillage, { once: true });
+} else if (globalThis.document?.readyState) {
+    bootVillage();
+}

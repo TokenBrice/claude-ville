@@ -835,7 +835,7 @@ export const terrainSceneBuild = {
     // context or an evicted texture re-bakes the canvas synchronously (the
     // coast passes dominate; ~285 ms was measured on a loaded host), so the
     // canvas stays while a WebGPU switch is pending (`releaseTerrainCanvas`).
-    _getTerrainCache({ allowResident = false, prepareCold = false } = {}) {
+    _getTerrainCache({ allowResident = false, prepareCold = false, held = false, idleAssist = true } = {}) {
         const bounds = this._terrainCacheBounds();
         const meta = this._getTerrainCacheMeta(bounds);
         if (!meta.singleSurfaceWithinBudget) {
@@ -901,15 +901,17 @@ export const terrainSceneBuild = {
                 this._cancelTerrainRestage();
                 throw job.preparationError;
             }
-            const presented = this._worldFramePresented;
+            // A held frame (`_stepHeldTerrainBake`) owes the task nothing else:
+            // the short budget alone bounds it, not the band count.
+            const presented = held || this._worldFramePresented;
             const deadline = performance.now() + (presented ? COLD_SLICE_MS : COLD_SLICE_FIRST_FRAME_MS);
-            for (let band = 0; !presented || band < COLD_SLICE_BANDS; band++) {
+            for (let band = 0; held || !presented || band < COLD_SLICE_BANDS; band++) {
                 job.freshSlice = false;
                 this._stepTerrainRestage(job);
                 if (this._terrainRestage !== job || this._disposed || job.freshSlice || performance.now() >= deadline) break;
             }
-            if (this._terrainRestage === job) prepareBetweenFrames(this, job);
-            return this.terrainCache ? { canvas: this.terrainCache, bounds } : null;
+            if (idleAssist && this._terrainRestage === job) prepareBetweenFrames(this, job);
+            return this.terrainCache && this.terrainCacheKey === key ? { canvas: this.terrainCache, bounds } : null;
         }
         // Capture and recovery callers need a complete canvas before returning.
         this._discardTerrainArtifactRead();
@@ -933,6 +935,33 @@ export const terrainSceneBuild = {
         this.terrainCacheBaseKey = this._terrainBakeKey(bounds, dpr, season, false);
         this._landTerrainBake(cacheCtx, canvas, bounds, dpr, season);
         return { canvas, bounds };
+    },
+
+    // One short slice (COLD_SLICE_MS plus at most one band) of the terrain a
+    // held frame's next GPU world will upload. `substrateRevision`: the
+    // substrate that world reads when it is not the current world's (WebGL2
+    // taking over from WebGPU), so the swap frame finds its own key instead of
+    // baking the whole surface again in one task. `progressed` is false while
+    // the wanted key keeps changing and restarts the bake.
+    _stepHeldTerrainBake({ substrateRevision = null } = {}) {
+        const job = this._terrainRestage;
+        if (job && !job.cold) {
+            // This caller steps the restage now; its own idle chain ends.
+            clearTimeout(job.settleTimer);
+            job.cold = true;
+        }
+        const override = substrateRevision !== null && this.substrateRevision === undefined;
+        if (override) this.substrateRevision = substrateRevision;
+        try {
+            // An idle slice would run without the override and drop the job.
+            const cached = this._getTerrainCache({ prepareCold: true, held: true, idleAssist: !override });
+            // A surface over the budget is never cached: nothing to wait for.
+            const ready = Boolean(cached)
+                || (!this._terrainRestage && !this._getTerrainCacheMeta().singleSurfaceWithinBudget);
+            return { ready, progressed: ready || (job ? this._terrainRestage === job : Boolean(this._terrainRestage)) };
+        } finally {
+            if (override) delete this.substrateRevision;
+        }
     },
 
     _landTerrainBake(cacheCtx, canvas, bounds, dpr, season) {
@@ -970,6 +999,12 @@ export const terrainSceneBuild = {
             if (this.terrainCacheBaseKey !== this._terrainBakeKey(bounds, dpr, season, false)) {
                 job.settleTimer = setTimeout(schedule, TERRAIN_SETTLE_MS);
             } else schedule();
+        } else if (this._terrainRestage.cold) {
+            // A held-frame cold bake was handed back to normal presentation:
+            // re-arm its idle chain so it finishes instead of stalling.
+            const job = this._terrainRestage;
+            job.cold = false;
+            whenIdle(() => this._stepTerrainRestage(job));
         }
         return presented;
     },
@@ -1235,13 +1270,16 @@ export const terrainSceneBuild = {
     },
 
     _terrainArtifactReadAllowsBake(allowWait) {
-        if (this._disposed || !globalThis.indexedDB || !globalThis.crypto?.subtle || !terrainArtifactInputsSettled(this)) return true;
-        if (this._terrainArtifactNeedsRead) this._prepareTerrainArtifactRead();
+        if (this._disposed || !globalThis.indexedDB || !globalThis.crypto?.subtle) return true;
         const bounds = this._terrainCacheBounds();
         if (!this._getTerrainCacheMeta(bounds).singleSurfaceWithinBudget) return true;
         const season = this._currentSeasonToken();
         const bakeKey = this._terrainBakeKey(bounds, 1, season);
+        // The terrain on hand answers almost every frame: test it before the
+        // walk over every manifest entry.
         if ((this.terrainCache && this.terrainCacheKey === bakeKey) || this._terrainResident?.key === bakeKey) return true;
+        if (!terrainArtifactInputsSettled(this)) return true;
+        if (this._terrainArtifactNeedsRead) this._prepareTerrainArtifactRead();
         const key = this._persistedTerrainKey(bounds, 1, season);
         const candidate = this._terrainArtifactPrefetch;
         // A known empty/mismatching early lookup never postpones a frame.

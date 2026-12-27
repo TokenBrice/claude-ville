@@ -8,7 +8,7 @@ import { MAP_SIZE } from '../../config/constants.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { DISTRICT_PROPS, OFFSHORE_SCENERY, QUOTA_TERRACE_CENTER, WATCHTOWER_BEACON_BUOY_TILES, WORLD_TREE } from '../../config/scenery.js';
 import { projectNameFromPath } from '../shared/GitEventIdentity.js';
-import { tileToWorld, worldToTile } from './Projection.js';
+import { TILE_HALF_HEIGHT, TILE_HALF_WIDTH, tileToWorld, tileWorldX, tileWorldY, worldToTile } from './Projection.js';
 
 // Hull tiers as layout data. Each tier's footprint (in wake-scale units)
 // fixes its formation spacing and collision radius, so re-authoring hull
@@ -739,42 +739,78 @@ function hullsKeepRoom(a, b) {
     return !boxesOverlap(boxA, boxB);
 }
 
-function dockRoomFree(entry, x, y, placed) {
-    const probe = { ...entry, x, y };
-    for (const other of placed) {
-        if (!hullsKeepRoom(probe, other)) return false;
+// The berths already placed, bucketed by world position, so a candidate is
+// tested against its neighbours only (never the whole harbor).
+const BERTH_BUCKET_PX = 96;
+const berthBucket = value => Math.floor(value / BERTH_BUCKET_PX);
+class BerthIndex {
+    constructor(berths = []) {
+        this.berths = [];
+        this.buckets = new Map();
+        this.maxRadius = 0;
+        this.maxHalf = 0;
+        this.maxBody = 0;
+        this.probe = { x: 0, y: 0, hullHalfPx: 0, hullBodyPx: 0, collisionRadius: 0, inboundMooring: false };
+        for (const berth of berths) this.add(berth);
     }
-    return true;
-}
 
-// A ring search round `center` (out to DOCK_PLACE_REACH): the first point
-// that keeps the hull's clearance, its body off the piers and its berth room
-// from every hull placed, else the roomiest clear point seen.
-function ringPlace(entry, center, clearance, placed, field) {
-    let fallback = null;
-    let fallbackRoom = -Infinity;
-    for (let ring = 0; ring * DOCK_PLACE_STEP <= DOCK_PLACE_REACH; ring++) {
-        const radius = ring * DOCK_PLACE_STEP;
-        const count = ring === 0 ? 1 : Math.ceil(Math.PI * 2 * radius / DOCK_PLACE_STEP);
-        // Each ring starts on the formation's own row line (stable).
-        for (let i = 0; i < count; i++) {
-            const angle = (i / count) * Math.PI * 2;
-            const tile = { tileX: center.tileX + Math.cos(angle) * radius, tileY: center.tileY + Math.sin(angle) * radius };
-            if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
-            const world = toWorld(tile.tileX, tile.tileY);
-            if (!hullClearsPiers(world, entry)) continue;
-            if (dockRoomFree(entry, world.x, world.y, placed)) return { chosen: tile, fallback };
-            // The roomiest clear point seen, should every ring be full.
-            let room = Infinity;
-            for (const other of placed) room = Math.min(room, Math.hypot(world.x - other.x, (world.y - other.y) / DOCK_ROOM_FORE_AFT));
-            if (room > fallbackRoom) {
-                fallback = tile;
-                fallbackRoom = room;
+    add(berth) {
+        this.berths.push(berth);
+        // The defaults hullsKeepRoom and hullScreenBox read.
+        this.maxRadius = Math.max(this.maxRadius, berth.collisionRadius || 42);
+        this.maxHalf = Math.max(this.maxHalf, Number(berth.hullHalfPx) || 12);
+        this.maxBody = Math.max(this.maxBody, Number(berth.hullBodyPx) || 14);
+        const key = `${berthBucket(berth.x)},${berthBucket(berth.y)}`;
+        const bucket = this.buckets.get(key);
+        if (bucket) bucket.push(berth);
+        else this.buckets.set(key, [berth]);
+    }
+
+    // Whether `entry` moored at world (x, y) keeps its berth room from every
+    // berth placed. The window covers the furthest two hulls can conflict:
+    // their room ellipse, or their padded bodies.
+    roomFree(entry, x, y) {
+        const probe = this.probe;
+        probe.x = x;
+        probe.y = y;
+        probe.hullHalfPx = entry.hullHalfPx;
+        probe.hullBodyPx = entry.hullBodyPx;
+        probe.collisionRadius = entry.collisionRadius;
+        probe.inboundMooring = entry.inboundMooring;
+        const radius = Math.max(entry.collisionRadius || 42, this.maxRadius);
+        const reachX = Math.max(radius, (Number(entry.hullHalfPx) || 12) + this.maxHalf + 2 * HARBOR_MOORING_PAD_PX.x);
+        const reachY = Math.max(radius * DOCK_ROOM_FORE_AFT, Math.max(Number(entry.hullBodyPx) || 14, this.maxBody) + 1 + 2 * HARBOR_MOORING_PAD_PX.y);
+        const x1 = berthBucket(x + reachX);
+        const y1 = berthBucket(y + reachY);
+        for (let by = berthBucket(y - reachY); by <= y1; by++) {
+            for (let bx = berthBucket(x - reachX); bx <= x1; bx++) {
+                const bucket = this.buckets.get(`${bx},${by}`);
+                if (!bucket) continue;
+                for (const other of bucket) if (!hullsKeepRoom(probe, other)) return false;
             }
         }
+        return true;
     }
-    return { chosen: null, fallback };
 }
+
+// The points of a ring search round (0, 0), nearest ring first, as flat
+// (dx, dy) pairs. Each ring starts on the formation's own row line (stable).
+function ringOffsets(radii, step) {
+    const out = [];
+    for (const radius of radii) {
+        const count = radius === 0 ? 1 : Math.ceil(Math.PI * 2 * radius / step);
+        for (let i = 0; i < count; i++) {
+            const angle = (i / count) * Math.PI * 2;
+            out.push(Math.cos(angle) * radius, Math.sin(angle) * radius);
+        }
+    }
+    return Float64Array.from(out);
+}
+const NEAR_RING_OFFSETS = (() => {
+    const radii = [];
+    for (let ring = 0; ring * DOCK_PLACE_STEP <= DOCK_PLACE_REACH; ring++) radii.push(ring * DOCK_PLACE_STEP);
+    return ringOffsets(radii, DOCK_PLACE_STEP);
+})();
 
 // Phase 3 fix (Astra #7) — past the ring's reach (DOCK_PLACE_REACH) a
 // saturated anchorage keeps searching outward over open water, ring by
@@ -784,21 +820,60 @@ function ringPlace(entry, center, clearance, placed, field) {
 // (harborMooringConnects): two visible hull bodies never share a pixel.
 const DOCK_PLACE_MAX_REACH = 18;
 const DOCK_PLACE_FAR_STEP = 0.4;
-function farRingPlace(entry, center, clearance, placed, field) {
-    for (let radius = DOCK_PLACE_REACH + DOCK_PLACE_FAR_STEP; radius <= DOCK_PLACE_MAX_REACH + 1e-9; radius += DOCK_PLACE_FAR_STEP) {
-        const count = Math.ceil(Math.PI * 2 * radius / DOCK_PLACE_FAR_STEP);
-        for (let i = 0; i < count; i++) {
-            const angle = (i / count) * Math.PI * 2;
-            const tile = { tileX: center.tileX + Math.cos(angle) * radius, tileY: center.tileY + Math.sin(angle) * radius };
+const FAR_RING_OFFSETS = (() => {
+    const radii = [];
+    for (let radius = DOCK_PLACE_REACH + DOCK_PLACE_FAR_STEP; radius <= DOCK_PLACE_MAX_REACH + 1e-9; radius += DOCK_PLACE_FAR_STEP) radii.push(radius);
+    return ringOffsets(radii, DOCK_PLACE_FAR_STEP);
+})();
+
+// A ring search round `center`: the near rings (out to DOCK_PLACE_REACH),
+// then the far ones: the first point that keeps the hull's clearance, its
+// body off the piers and its berth room from every hull placed; null when
+// every ring is full. Berths are only ever added while a layout is placed,
+// so a point refused to one hull stays refused to the next of its size round
+// the same centre: `cursors` resumes each such search where the last ended,
+// and a crowded overflow anchorage is swept once, not once per hull.
+function ringPlace(entry, center, clearance, placed, field, cursors) {
+    const key = `${center.tileX},${center.tileY}|${clearance}|${entry.hullHalfPx}|${entry.hullBodyPx}|${entry.collisionRadius}`;
+    let cursor = cursors.get(key);
+    if (!cursor) cursors.set(key, cursor = { near: 0, far: 0 });
+    const search = (offsets, rings) => {
+        for (let k = cursor[rings]; k < offsets.length; k += 2) {
+            cursor[rings] = k;
+            const tile = { tileX: center.tileX + offsets[k], tileY: center.tileY + offsets[k + 1] };
             if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
             const world = toWorld(tile.tileX, tile.tileY);
             if (!hullClearsPiers(world, entry)) continue;
-            if (!dockRoomFree(entry, world.x, world.y, placed)) continue;
-            if (!harborMooringConnects(tile, Math.min(clearance, HARBOR_MOORING_CLEARANCE))) continue;
+            if (!placed.roomFree(entry, world.x, world.y)) continue;
+            if (rings === 'far' && !harborMooringConnects(tile, Math.min(clearance, HARBOR_MOORING_CLEARANCE))) continue;
             return tile;
         }
+        cursor[rings] = offsets.length;
+        return null;
+    };
+    return search(NEAR_RING_OFFSETS, 'near') || search(FAR_RING_OFFSETS, 'far');
+}
+
+// The roomiest clear point of the near rings, for a hull every ring refused.
+function roomiestRingPoint(entry, center, clearance, placed, field) {
+    let roomiest = null;
+    let roomiestRoom = -Infinity;
+    for (let k = 0; k < NEAR_RING_OFFSETS.length; k += 2) {
+        const tile = { tileX: center.tileX + NEAR_RING_OFFSETS[k], tileY: center.tileY + NEAR_RING_OFFSETS[k + 1] };
+        if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
+        const world = toWorld(tile.tileX, tile.tileY);
+        if (!hullClearsPiers(world, entry)) continue;
+        let room = Infinity;
+        for (const other of placed.berths) {
+            room = Math.min(room, Math.hypot(world.x - other.x, (world.y - other.y) / DOCK_ROOM_FORE_AFT));
+            if (room <= roomiestRoom) break;
+        }
+        if (room > roomiestRoom) {
+            roomiest = tile;
+            roomiestRoom = room;
+        }
     }
-    return null;
+    return roomiest;
 }
 
 // The held inbound cutter moorings (a fetch or an open PR sailing to or
@@ -839,68 +914,120 @@ function pierLinePlace(entry, from, clearance, placed, field) {
         if (field.clearance(tile.tileX, tile.tileY) < clearance) continue;
         const world = toWorld(tile.tileX, tile.tileY);
         if (!hullClearsPiers(world, entry)) continue;
-        if (dockRoomFree(entry, world.x, world.y, placed)) return tile;
+        if (placed.roomFree(entry, world.x, world.y)) return tile;
     }
+}
+
+// The berths of the last few placements. A placement is a pure function of
+// the water mask, the held moorings and each hull's intended slot and size,
+// in order; that whole input is the key, so a cloned state, a rescan or a
+// maintenance pass that moves no hull reuses every berth, and no edit to a
+// state can ever read a stale one. Hulls place in order, so a new fleet that
+// starts like a cached one keeps the berths they share and places the rest.
+const PLACEMENT_CACHE_LIMIT = 16;
+const _placements = [];
+let _berthSearches = 0;
+
+// How many hulls have searched for a berth (cached berths never do).
+export function harborBerthSearchCount() {
+    return _berthSearches;
+}
+
+function placementKey(entry) {
+    const along = entry.placeAlong;
+    const start = entry.placeLineStart;
+    return [
+        entry.id, entry.x, entry.y, Number(entry.clearance) || harborHullClearance(entry), entry.collisionRadius, entry.hullHalfPx, entry.hullBodyPx,
+        along ? `${along.tileX},${along.tileY},${entry.berthOutside ? 1 : 0},${entry.anchorageName}` : '',
+        along && start ? `${start.tileX},${start.tileY}` : '',
+    ].join('|');
+}
+
+function applyBerth(entry, berth) {
+    entry.x = berth.x;
+    entry.y = berth.y;
+    entry.tileX = berth.tileX;
+    entry.tileY = berth.tileY;
+    if (!berth.overflow) return;
+    entry.pierOverflow = true;
+    entry.pierAnchorageName = entry.anchorageName;
+    entry.anchorageName = berth.overflow;
+    entry.moorHeading = '';
 }
 
 export function relaxDockShipLayout(entries = [], obstacles = []) {
     if (!Array.isArray(entries) || !entries.length) return;
     const field = harborWaterField();
     // Phase 3 fix (Astra #6) — held inbound cutter moorings stand first.
-    const placed = Array.isArray(obstacles) ? obstacles.filter(Boolean) : [];
-    for (const entry of entries) {
-        const clearance = Number(entry.clearance) || harborHullClearance(entry);
-        const intended = toTile(entry.x, entry.y);
-        let chosen = null;
-        let fallback = null;
-        if (entry.placeAlong) {
-            // Phase 3.2 — a pier fleet berths on its channel line only, out
-            // to the cap past the pier heads: first from its own formation
-            // tile, then any gap from the line's inner end; past that it
-            // moors in its pier's designated overflow water.
-            chosen = pierLinePlace(entry, intended, clearance, placed, field);
-            if (!chosen && entry.placeLineStart) chosen = pierLinePlace(entry, entry.placeLineStart, clearance, placed, field);
-            if (!chosen) {
-                const water = pierOverflowWaterFor(entry.anchorageName);
-                const ring = ringPlace(entry, water, clearance, placed, field);
-                chosen = ring.chosen || farRingPlace(entry, water, clearance, placed, field);
-                fallback = ring.fallback || field.nearestClear(water, clearance);
-                entry.pierOverflow = true;
-                entry.pierAnchorageName = entry.anchorageName;
-                entry.anchorageName = water.name;
-                entry.moorHeading = '';
-            }
-        } else {
-            const ring = ringPlace(entry, intended, clearance, placed, field);
-            chosen = ring.chosen || farRingPlace(entry, intended, clearance, placed, field);
-            fallback = ring.fallback;
+    const held = Array.isArray(obstacles) ? obstacles.filter(Boolean) : [];
+    const context = `${field.version}|${held.map(berth => [berth.x, berth.y, berth.hullHalfPx, berth.hullBodyPx, berth.collisionRadius, berth.inboundMooring ? 1 : 0].join(',')).sort().join(';')}`;
+    const keys = entries.map(placementKey);
+    let cached = null;
+    let shared = 0;
+    for (const placement of _placements) {
+        if (placement.context !== context) continue;
+        let k = 0;
+        while (k < keys.length && placement.keys[k] === keys[k]) k++;
+        if (k > shared) {
+            cached = placement;
+            shared = k;
         }
-        const tile = chosen || fallback || field.nearestClear(intended, clearance);
-        const world = toWorld(tile.tileX, tile.tileY);
-        entry.x = world.x;
-        entry.y = world.y;
-        entry.tileX = tile.tileX;
-        entry.tileY = tile.tileY;
-        placed.push(entry);
     }
+    const berths = cached ? cached.berths.slice(0, shared) : [];
+    for (let i = 0; i < shared; i++) applyBerth(entries[i], berths[i]);
+    if (shared < entries.length) {
+        const placed = new BerthIndex(held);
+        for (let i = 0; i < shared; i++) placed.add(entries[i]);
+        const cursors = new Map();
+        for (let i = shared; i < entries.length; i++) {
+            const berth = findBerth(entries[i], placed, field, cursors);
+            berths.push(berth);
+            applyBerth(entries[i], berth);
+            placed.add(entries[i]);
+        }
+    }
+    // Newest first; a placement is dropped once a longer one covers it.
+    const covered = Boolean(cached) && (shared === cached.keys.length || shared === keys.length);
+    if (covered) _placements.splice(_placements.indexOf(cached), 1);
+    _placements.unshift(covered && shared === keys.length ? cached : { context, keys, berths });
+    if (_placements.length > PLACEMENT_CACHE_LIMIT) _placements.length = PLACEMENT_CACHE_LIMIT;
 }
 
-// S-M1 — a dock layout is a pure function of one state: cached per state
-// object (each reduce returns a new one), so every consumer of a state reads
-// one layout, two harbors never share one, and a layout never holds ship
-// objects from an older state. A reducer that is still mutating its state
-// builds with buildDockLayoutFresh instead.
-const _layoutByState = new WeakMap();
-
-export function buildDockSquadLayout(state) {
-    if (!state || typeof state !== 'object') return buildDockLayoutFresh(state);
-    let cached = _layoutByState.get(state);
-    // A new water mask re-lays every fleet.
-    if (!cached || cached.version !== _waterFieldVersion) {
-        cached = { version: _waterFieldVersion, layout: buildDockLayoutFresh(state) };
-        _layoutByState.set(state, cached);
+function findBerth(entry, placed, field, cursors) {
+    _berthSearches++;
+    const clearance = Number(entry.clearance) || harborHullClearance(entry);
+    const intended = toTile(entry.x, entry.y);
+    let tile = null;
+    let overflow = '';
+    if (entry.placeAlong) {
+        // Phase 3.2 — a pier fleet berths on its channel line only, out
+        // to the cap past the pier heads: first from its own formation
+        // tile, then any gap from the line's inner end; past that it
+        // moors in its pier's designated overflow water.
+        tile = pierLinePlace(entry, intended, clearance, placed, field);
+        if (!tile && entry.placeLineStart) tile = pierLinePlace(entry, entry.placeLineStart, clearance, placed, field);
+        if (!tile) {
+            const water = pierOverflowWaterFor(entry.anchorageName);
+            overflow = water.name;
+            tile = ringPlace(entry, water, clearance, placed, field, cursors)
+                || roomiestRingPoint(entry, water, clearance, placed, field)
+                || field.nearestClear(water, clearance);
+        }
+    } else {
+        tile = ringPlace(entry, intended, clearance, placed, field, cursors)
+            || roomiestRingPoint(entry, intended, clearance, placed, field)
+            || field.nearestClear(intended, clearance);
     }
-    return cached.layout;
+    const world = toWorld(tile.tileX, tile.tileY);
+    return { x: world.x, y: world.y, tileX: tile.tileX, tileY: tile.tileY, overflow };
+}
+
+// S-M1 — a dock layout is a pure function of one state. It is assembled for
+// each caller, so two harbors never share one and a layout never holds ship
+// objects from an older state; the costly part, finding berths, is cached by
+// the fleet's structure (relaxDockShipLayout).
+export function buildDockSquadLayout(state) {
+    return buildDockLayoutFresh(state);
 }
 
 // Titan packing. `ships` is one repo/branch fleet in dock order. Fleets under
@@ -971,6 +1098,62 @@ export const HARBOR_HULL_BUDGET_HIGH = 36;
 export const HARBOR_HULL_BUDGET_LOW = 28;
 const PACK_THRESHOLD_STEPS = Object.freeze([HARBOR_TITAN_MIN_COMMITS, 3, 2]);
 
+// Branch convoys. A repo with hundreds of one-commit branches would fly one
+// hull each; past HARBOR_HULL_BUDGET_HIGH hulls its newest one-commit branches
+// share one convoy hull whose badge carries the exact count, so the repo shows
+// exactly that many. Oldest branches keep their own hulls: a new branch joins
+// the convoy's tail and moves nobody. Failed, rejected, cancelled, untethered,
+// detached and inbound hulls never fold.
+function isFoldableSingleton(ships) {
+    return ships.length === 1 && !ships[0].isInbound && dockedPackGroup(ships[0]) === 'regular';
+}
+
+// How many of a repo's `singles` fold when it would show `hulls` hulls.
+function convoyFoldCount(hulls, singles) {
+    if (hulls <= HARBOR_HULL_BUDGET_HIGH || singles < 2) return 0;
+    return Math.min(singles, hulls - HARBOR_HULL_BUDGET_HIGH + 1);
+}
+
+function convoyHullCount({ hulls, singles }) {
+    return hulls - Math.max(0, convoyFoldCount(hulls, singles) - 1);
+}
+
+// `fleets`: { group, packs } per repo/branch, in squad order. The convoy takes
+// the place of its oldest branch.
+function foldBranchConvoys(fleets) {
+    const repos = new Map();
+    for (const fleet of fleets) {
+        const project = String(fleet.group.project || 'unknown');
+        const repo = repos.get(project) || { hulls: 0, singles: [] };
+        repo.hulls += fleet.packs.length;
+        if (isFoldableSingleton(fleet.group.ships)) repo.singles.push(fleet);
+        repos.set(project, repo);
+    }
+    const convoyOf = new Map();
+    for (const [project, { hulls, singles }] of repos) {
+        const count = convoyFoldCount(hulls, singles.length);
+        if (!count) continue;
+        const folded = [...singles].sort((a, b) => compareDockedShips(a.group.ships[0], b.group.ships[0])).slice(-count);
+        const ships = folded.map(fleet => fleet.group.ships[0]);
+        const convoy = {
+            group: {
+                ...folded[0].group,
+                key: `${project}\x1f\x00convoy`,
+                branch: '',
+                worktree: null,
+                ships,
+                count,
+                latestEventTime: Math.max(...ships.map(ship => ship.eventTime || 0)),
+                branchConvoy: count,
+            },
+            packs: [{ ships, lead: ships[0], size: count, startIndex: 0, endIndex: count - 1 }],
+        };
+        for (const fleet of folded) convoyOf.set(fleet, fleet === folded[0] ? convoy : null);
+    }
+    if (!convoyOf.size) return fleets;
+    return fleets.map(fleet => (convoyOf.has(fleet) ? convoyOf.get(fleet) : fleet)).filter(Boolean);
+}
+
 function dockGroupsForBudget(state) {
     const groups = new Map();
     for (const ship of state?.ships?.values?.() || []) {
@@ -983,6 +1166,7 @@ function dockGroupsForBudget(state) {
     return [...groups.entries()].map(([key, ships]) => ({
         key,
         ships,
+        project: String(ships[0].project || 'unknown'),
         regular: ships.filter(ship => BUDGETED_PACK_GROUPS.has(dockedPackGroup(ship))).length,
     }));
 }
@@ -996,7 +1180,25 @@ export function planPackThresholds(state, previous = null) {
     }
     const hullsOf = (group, threshold) => planDockedVisualPacks(group.ships, threshold).length;
     const counts = new Map(groups.map(group => [group.key, hullsOf(group, thresholds.get(group.key))]));
-    let total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+    // Each repo's hulls as they show, its branch convoy folded.
+    const repos = new Map();
+    for (const group of groups) {
+        const repo = repos.get(group.project) || { hulls: 0, singles: 0 };
+        repo.hulls += counts.get(group.key);
+        if (isFoldableSingleton(group.ships)) repo.singles += 1;
+        repos.set(group.project, repo);
+    }
+    let total = [...repos.values()].reduce((sum, repo) => sum + convoyHullCount(repo), 0);
+    // What showing `group` as `next` hulls would do to the total.
+    const totalChange = (group, next) => {
+        const repo = repos.get(group.project);
+        return convoyHullCount({ ...repo, hulls: repo.hulls + next - counts.get(group.key) }) - convoyHullCount(repo);
+    };
+    const setCount = (group, next) => {
+        total += totalChange(group, next);
+        repos.get(group.project).hulls += next - counts.get(group.key);
+        counts.set(group.key, next);
+    };
     const bySize = [...groups].sort((a, b) => (b.regular - a.regular) || a.key.localeCompare(b.key));
     if (total > HARBOR_HULL_BUDGET_HIGH) {
         for (const step of PACK_THRESHOLD_STEPS.slice(1)) {
@@ -1004,8 +1206,10 @@ export function planPackThresholds(state, previous = null) {
                 if (total <= HARBOR_HULL_BUDGET_HIGH) break;
                 if (thresholds.get(group.key) <= step || group.regular < step) continue;
                 const next = hullsOf(group, step);
-                total += next - counts.get(group.key);
-                counts.set(group.key, next);
+                // Packing a fleet whose repo's convoy would only unfold into
+                // the room it frees helps nothing.
+                if (totalChange(group, next) >= 0) continue;
+                setCount(group, next);
                 thresholds.set(group.key, step);
             }
         }
@@ -1015,9 +1219,8 @@ export function planPackThresholds(state, previous = null) {
             while (threshold < HARBOR_TITAN_MIN_COMMITS) {
                 const up = PACK_THRESHOLD_STEPS[PACK_THRESHOLD_STEPS.indexOf(threshold) - 1];
                 const next = hullsOf(group, up);
-                if (total + next - counts.get(group.key) > HARBOR_HULL_BUDGET_LOW) break;
-                total += next - counts.get(group.key);
-                counts.set(group.key, next);
+                if (total + totalChange(group, next) > HARBOR_HULL_BUDGET_LOW) break;
+                setCount(group, next);
                 threshold = up;
             }
             thresholds.set(group.key, threshold);
@@ -1115,8 +1318,11 @@ export function buildDockLayoutFresh(state) {
             ...extra,
         };
     };
-    repoGroups.forEach((group, repoGroupIndex) => {
-        const packs = planDockedVisualPacks(group.ships, state?.packThresholds?.get?.(group.key) ?? HARBOR_TITAN_MIN_COMMITS);
+    const fleetsInOrder = foldBranchConvoys(repoGroups.map(group => ({
+        group,
+        packs: planDockedVisualPacks(group.ships, state?.packThresholds?.get?.(group.key) ?? HARBOR_TITAN_MIN_COMMITS),
+    })));
+    fleetsInOrder.forEach(({ group, packs }, repoGroupIndex) => {
         if (!packs.length) return;
         const slot = repoAnchorageSlot(state, group.project);
         if (slot != null) {
@@ -1268,6 +1474,9 @@ export function buildDockLayoutFresh(state) {
                 hullHalfPx: harborHullHalfWidthPx(layoutShip),
                 hullBodyPx: harborHullBodyPx(layoutShip),
                 squadKey: squad.key,
+                // How many one-commit branches this hull stands for (0: its
+                // own branch only).
+                branchConvoy: squad.branchConvoy || 0,
                 worktree: squad.worktree || '',
                 waitingZone,
                 anchorageName: anchor.name,
@@ -1535,6 +1744,8 @@ export function setHarborWaterMask(waterTiles = null, bridgeTiles = null) {
     _waterField = null;
     _waterFieldVersion++;
     _pathCache.clear();
+    _mooringConnectCache.clear();
+    _placements.length = 0;
     return true;
 }
 
@@ -1557,69 +1768,115 @@ function ovalClearanceTiles(oval, tileX, tileY) {
     return (r - 1) * rim;
 }
 
-// Ground distance (tiles) from a tile to the nearest of a sprite's
-// world-space rects (0 inside one). A world offset (dx, dy) spans
+// Ground distance (tiles) from a world point to one of a sprite's world-space
+// rects (0 inside it). A world offset (dx, dy) spans
 // hypot(dx, 2·dy) / HARBOR_GROUND_PX_PER_TILE ground tiles.
-function spriteClearanceTiles(rects, tileX, tileY) {
-    if (!rects?.length) return Infinity;
-    const world = tileToWorld(tileX, tileY);
-    let best = Infinity;
-    for (const rect of rects) {
-        const dx = Math.max(rect.x0 - world.x, 0, world.x - rect.x1);
-        const dy = Math.max(rect.y0 - world.y, 0, world.y - rect.y1);
-        const d = Math.hypot(dx, 2 * dy) / HARBOR_GROUND_PX_PER_TILE;
-        if (d < best) best = d;
+function spriteRectClearanceTiles(rect, x, y) {
+    const dx = Math.max(rect.x0 - x, 0, x - rect.x1);
+    const dy = Math.max(rect.y0 - y, 0, y - rect.y1);
+    return Math.hypot(dx, 2 * dy) / HARBOR_GROUND_PX_PER_TILE;
+}
+
+function tileRectClearance(rect, tileX, tileY) {
+    const dx = Math.max(rect.x0 - tileX, 0, tileX - rect.x1);
+    const dy = Math.max(rect.y0 - tileY, 0, tileY - rect.y1);
+    return Math.hypot(dx, dy);
+}
+
+function buoyClearance(buoy, tileX, tileY) {
+    return Math.hypot(tileX - buoy.tileX, tileY - buoy.tileY) - buoy.radius;
+}
+
+// Every obstacle the water field reads as land besides the mask's own tiles:
+// the pier decks, the offshore scenery (its foot and its drawn texels), the
+// buoys, the world ash's islet and the Runic Tide-Terrace.
+const FIELD_RECTS = [...HARBOR_PIER_DECKS, ...HARBOR_OFFSHORE_OBSTACLES.filter(obstacle => obstacle.shape !== 'oval')];
+const FIELD_OVALS = [...HARBOR_OFFSHORE_OBSTACLES.filter(obstacle => obstacle.shape === 'oval'), WORLD_TREE.islet, RUNIC_TIDE_TERRACE_OVAL];
+const FIELD_SPRITE_RECTS = [...HARBOR_OFFSHORE_OBSTACLES.flatMap(obstacle => obstacle.spriteRects || []), ...RUNIC_TIDE_TERRACE_SPRITE_RECTS];
+
+// The water-clearance table. A cell (one tile) lists the only obstacles that
+// can be nearest to a point inside it, so a clearance query measures those few
+// (most of the sea has none) and still answers exactly. Every distance but an
+// oval's changes by at most the distance moved, so from the cell's centre none
+// is off by more than its half diagonal. One table per field, so per water
+// mask; each cell is worked out on its first query.
+const CLEARANCE_CELL_REACH = Math.SQRT1_2 + 1e-6;
+const CLEARANCE_TABLE_MIN = -32;
+const CLEARANCE_TABLE_SIZE = 128;
+const OPEN_CELL = Object.freeze({ solid: false, open: true });
+const SOLID_CELL = Object.freeze({ solid: true, open: false });
+
+function buildClearanceCell(isLand, fx, fy) {
+    if (isLand(fx, fy)) return SOLID_CELL;
+    const reach = HARBOR_WATER_REACH;
+    const cx = fx + 0.5;
+    const cy = fy + 0.5;
+    const wx = tileWorldX(cx, cy);
+    const wy = tileWorldY(cx, cy);
+    const near = [];
+    // No point of the cell is further than this from its nearest obstacle.
+    let furthest = reach;
+    const consider = (kind, item, distance) => {
+        if (distance - CLEARANCE_CELL_REACH >= reach) return;
+        furthest = Math.min(furthest, distance + CLEARANCE_CELL_REACH);
+        near.push({ kind, item, nearest: distance - CLEARANCE_CELL_REACH });
+    };
+    for (let iy = fy - reach; iy <= fy + reach; iy++) {
+        for (let ix = fx - reach; ix <= fx + reach; ix++) {
+            if (!isLand(ix, iy)) continue;
+            const tile = { ix, iy };
+            consider('land', tile, landTileClearance(tile, cx, cy));
+        }
     }
-    return best;
+    for (const rect of FIELD_RECTS) consider('rects', rect, tileRectClearance(rect, cx, cy));
+    for (const rect of FIELD_SPRITE_RECTS) consider('sprites', rect, spriteRectClearanceTiles(rect, wx, wy));
+    for (const buoy of HARBOR_BUOY_OBSTACLES) consider('buoys', buoy, buoyClearance(buoy, cx, cy));
+    const cell = { solid: false, open: false, land: [], rects: [], sprites: [], buoys: [], ovals: [] };
+    for (const { kind, item, nearest } of near) if (nearest <= furthest) cell[kind].push(item);
+    for (const oval of FIELD_OVALS) {
+        // The least normalized radius in the cell, times the least rim.
+        const r = Math.hypot((wx - oval.centerX) / oval.radiusX, (wy - oval.centerY) / oval.radiusY)
+            - Math.max(TILE_HALF_WIDTH / oval.radiusX, TILE_HALF_HEIGHT / oval.radiusY);
+        const rim = Math.min(oval.radiusX, 2 * oval.radiusY) / HARBOR_GROUND_PX_PER_TILE;
+        if ((r - 1) * rim <= furthest + 1e-6) cell.ovals.push(oval);
+    }
+    return near.length || cell.ovals.length ? cell : OPEN_CELL;
+}
+
+function landTileClearance(tile, tileX, tileY) {
+    const dx = Math.max(tile.ix - tileX, 0, tileX - tile.ix - 1);
+    const dy = Math.max(tile.iy - tileY, 0, tileY - tile.iy - 1);
+    return Math.hypot(dx, dy);
 }
 
 function buildHarborWaterField(land) {
     const reach = HARBOR_WATER_REACH;
     const isLand = (ix, iy) => ix >= 0 && iy >= 0 && ix < MAP_SIZE && iy < MAP_SIZE && land[iy * MAP_SIZE + ix] === 1;
-    // Ground distance (tiles) outside the world ash's islet oval and the
-    // Runic Tide-Terrace's, measured along each oval's radius.
-    const isletClearance = (tileX, tileY) => Math.min(
-        ovalClearanceTiles(WORLD_TREE.islet, tileX, tileY),
-        ovalClearanceTiles(RUNIC_TIDE_TERRACE_OVAL, tileX, tileY),
-        spriteClearanceTiles(RUNIC_TIDE_TERRACE_SPRITE_RECTS, tileX, tileY),
-    );
+    const cells = new Array(CLEARANCE_TABLE_SIZE * CLEARANCE_TABLE_SIZE);
+    const cellAt = (fx, fy) => {
+        const col = fx - CLEARANCE_TABLE_MIN;
+        const row = fy - CLEARANCE_TABLE_MIN;
+        if (!(col >= 0 && row >= 0 && col < CLEARANCE_TABLE_SIZE && row < CLEARANCE_TABLE_SIZE)) return buildClearanceCell(isLand, fx, fy);
+        return (cells[row * CLEARANCE_TABLE_SIZE + col] ||= buildClearanceCell(isLand, fx, fy));
+    };
     // Ground tiles from (tileX, tileY) to the nearest land, capped at `reach`
     // (0 on land).
     const clearance = (tileX, tileY) => {
+        if (Number.isNaN(tileX + tileY)) return NaN;
+        const cell = cellAt(Math.floor(tileX), Math.floor(tileY));
+        if (cell.open) return reach;
+        if (cell.solid) return 0;
         let best = reach;
-        const fx = Math.floor(tileX);
-        const fy = Math.floor(tileY);
-        for (let iy = fy - reach; iy <= fy + reach; iy++) {
-            for (let ix = fx - reach; ix <= fx + reach; ix++) {
-                if (!isLand(ix, iy)) continue;
-                const dx = Math.max(ix - tileX, 0, tileX - ix - 1);
-                const dy = Math.max(iy - tileY, 0, tileY - iy - 1);
-                const d = Math.hypot(dx, dy);
-                if (d < best) best = d;
-            }
+        for (const tile of cell.land) best = Math.min(best, landTileClearance(tile, tileX, tileY));
+        for (const rect of cell.rects) best = Math.min(best, tileRectClearance(rect, tileX, tileY));
+        for (const buoy of cell.buoys) best = Math.min(best, buoyClearance(buoy, tileX, tileY));
+        for (const oval of cell.ovals) best = Math.min(best, ovalClearanceTiles(oval, tileX, tileY));
+        if (cell.sprites.length) {
+            const x = tileWorldX(tileX, tileY);
+            const y = tileWorldY(tileX, tileY);
+            for (const rect of cell.sprites) best = Math.min(best, spriteRectClearanceTiles(rect, x, y));
         }
-        for (const deck of HARBOR_PIER_DECKS) {
-            const dx = Math.max(deck.x0 - tileX, 0, tileX - deck.x1);
-            const dy = Math.max(deck.y0 - tileY, 0, tileY - deck.y1);
-            const d = Math.hypot(dx, dy);
-            if (d < best) best = d;
-        }
-        for (const obstacle of HARBOR_OFFSHORE_OBSTACLES) {
-            const d = obstacle.shape === 'oval'
-                ? ovalClearanceTiles(obstacle, tileX, tileY)
-                : Math.hypot(
-                    Math.max(obstacle.x0 - tileX, 0, tileX - obstacle.x1),
-                    Math.max(obstacle.y0 - tileY, 0, tileY - obstacle.y1),
-                );
-            if (d < best) best = d;
-            const sprite = spriteClearanceTiles(obstacle.spriteRects, tileX, tileY);
-            if (sprite < best) best = sprite;
-        }
-        for (const buoy of HARBOR_BUOY_OBSTACLES) {
-            const d = Math.hypot(tileX - buoy.tileX, tileY - buoy.tileY) - buoy.radius;
-            if (d < best) best = d;
-        }
-        return Math.max(0, Math.min(best, isletClearance(tileX, tileY)));
+        return Math.max(0, best);
     };
     const field = {
         version: _waterFieldVersion,
@@ -2149,6 +2406,8 @@ export function composeWaterPath(fromTile, toTile) {
 // overflow roadstead berth is only handed out when this holds. Cached per
 // field version.
 const _mooringConnectCache = new Map();
+// A saturated harbor's far rings ask about more moorings than there are paths.
+const MOORING_CONNECT_CACHE_LIMIT = 4096;
 const MOORING_ROUTE_MIN_CLEARANCE = 0.25;
 export function harborMooringConnects(tile, clearance = HARBOR_MOORING_CLEARANCE) {
     const tileX = Number(tile?.tileX);
@@ -2182,7 +2441,7 @@ export function harborMooringConnects(tile, clearance = HARBOR_MOORING_CLEARANCE
         }
     }
     _mooringConnectCache.set(key, ok);
-    while (_mooringConnectCache.size > PATH_CACHE_LIMIT) _mooringConnectCache.delete(_mooringConnectCache.keys().next().value);
+    while (_mooringConnectCache.size > MOORING_CONNECT_CACHE_LIMIT) _mooringConnectCache.delete(_mooringConnectCache.keys().next().value);
     return ok;
 }
 
@@ -2526,20 +2785,35 @@ function prismPolygon(rect, lift, drop = 0) {
     return [...lower.slice(0, -1), ...upper.slice(0, -1)];
 }
 
-// Separating-axis test: an axis-aligned box against a convex polygon.
-function boxHitsPolygon(box, poly) {
-    const boxPoints = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]];
-    const axes = [[1, 0], [0, 1]];
-    for (let i = 0; i < poly.length; i++) {
-        const a = poly[i];
+// Separating-axis test: an axis-aligned box against a convex polygon. The
+// polygon's extent along each axis is worked out once (`polygonAxes`), the
+// screen axes first: they part almost every hull from almost every pier.
+const _polygonAxes = new WeakMap();
+function polygonAxes(poly) {
+    let axes = _polygonAxes.get(poly);
+    if (axes) return axes;
+    axes = [[1, 0], [0, 1], ...poly.map((a, i) => {
         const b = poly[(i + 1) % poly.length];
-        axes.push([b[1] - a[1], a[0] - b[0]]);
-    }
-    for (const [ax, ay] of axes) {
-        let pMin = Infinity; let pMax = -Infinity; let bMin = Infinity; let bMax = -Infinity;
-        for (const [x, y] of poly) { const d = x * ax + y * ay; pMin = Math.min(pMin, d); pMax = Math.max(pMax, d); }
-        for (const [x, y] of boxPoints) { const d = x * ax + y * ay; bMin = Math.min(bMin, d); bMax = Math.max(bMax, d); }
-        if (pMax <= bMin || bMax <= pMin) return false;
+        return [b[1] - a[1], a[0] - b[0]];
+    })].map(([ax, ay]) => {
+        let min = Infinity;
+        let max = -Infinity;
+        for (const [x, y] of poly) {
+            const d = x * ax + y * ay;
+            min = Math.min(min, d);
+            max = Math.max(max, d);
+        }
+        return { ax, ay, min, max };
+    });
+    _polygonAxes.set(poly, axes);
+    return axes;
+}
+
+function boxHitsPolygon(box, poly) {
+    for (const { ax, ay, min, max } of polygonAxes(poly)) {
+        const boxMin = (ax >= 0 ? box.x0 : box.x1) * ax + (ay >= 0 ? box.y0 : box.y1) * ay;
+        const boxMax = (ax >= 0 ? box.x1 : box.x0) * ax + (ay >= 0 ? box.y1 : box.y0) * ay;
+        if (max <= boxMin || boxMax <= min) return false;
     }
     return true;
 }

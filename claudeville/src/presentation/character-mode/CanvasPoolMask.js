@@ -245,7 +245,8 @@ function landmarkMaskFor(assets, id) {
 }
 
 const EMPTY_DIRTY_RECTS = Object.freeze([]);
-const DIRTY_MERGE_PAD = 4;
+const DIRTY_TILE = 32;
+let dirtyTiles = new Uint32Array(0);
 const BACKUP_QUANT = 64;
 const BACKUP_MIN_SHRINK_PIXELS = 256 * 256;
 
@@ -289,6 +290,7 @@ export function releasePoolReceiverMask(renderer) {
     for (const canvas of [maskCanvas, backupCanvas]) releaseCanvasBackingStore(canvas);
     for (const { mask } of landmarkMasks.values()) releaseLandmarkMask(mask);
     landmarkMasks.clear();
+    dirtyTiles = new Uint32Array(0);
     maskCanvas = backupCanvas = null;
     staticDocument = null;
     maskCtx = backupCtx = null;
@@ -512,6 +514,7 @@ function collectVisibleBodies(renderer) {
         if (!body.image || !inRect(body.x, body.y, body.w, body.h)) continue;
         const image = body.image;
         out.push({
+            sprite,
             image,
             imgW: image.naturalWidth || image.width || 0,
             imgH: image.naturalHeight || image.height || 0,
@@ -559,75 +562,82 @@ function bodyToLocalRect(body, x0, y0, maskW, maskH) {
     return { x0: rx0, y0: ry0, x1: rx1, y1: ry1 };
 }
 
-function coalesceRects(raw) {
-    if (!raw.length) return [];
-    const list = raw.slice();
-    let merged = true;
-    while (merged && list.length > 1) {
-        merged = false;
-        for (let i = 0; i < list.length; i++) {
-            const a = list[i];
-            for (let j = i + 1; j < list.length; j++) {
-                const b = list[j];
-                if (a.x0 <= b.x1 + DIRTY_MERGE_PAD && a.x1 + DIRTY_MERGE_PAD >= b.x0
-                    && a.y0 <= b.y1 + DIRTY_MERGE_PAD && a.y1 + DIRTY_MERGE_PAD >= b.y0) {
-                    a.x0 = Math.min(a.x0, b.x0);
-                    a.y0 = Math.min(a.y0, b.y0);
-                    a.x1 = Math.max(a.x1, b.x1);
-                    a.y1 = Math.max(a.y1, b.y1);
-                    list.splice(j, 1);
-                    merged = true;
-                    break;
-                }
-            }
-            if (merged) break;
-        }
-    }
-    return list.map(r => ({ x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 }));
-}
-
+// Each bounded body cell touches only a few tiles. Mark once per footprint,
+// then sweep the grid once, joining equal runs on consecutive rows. These
+// rectangles control uploads only. Backup slots keep their exact pixel bounds.
 function dirtyRectsForBodyChange(prev, next, x0, y0, maskW, maskH) {
-    const raw = [];
-    const add = (body) => {
-        const local = bodyToLocalRect(body, x0, y0, maskW, maskH);
-        if (local) raw.push(local);
-    };
-    const nextMatched = new Uint8Array(next.length);
-    const matchedNextIndex = new Int32Array(prev.length).fill(-1);
-    for (let i = 0; i < prev.length; i++) {
-        let found = -1;
-        for (let j = 0; j < next.length; j++) {
-            if (!nextMatched[j] && sameBody(prev[i], next[j])) {
-                found = j;
-                break;
+    const cols = Math.ceil(maskW / DIRTY_TILE);
+    const rows = Math.ceil(maskH / DIRTY_TILE);
+    const words = Math.ceil(cols * rows / 32);
+    if (dirtyTiles.length < words) dirtyTiles = new Uint32Array(words);
+    else dirtyTiles.fill(0, 0, words);
+    const mark = (body) => {
+        const r = bodyToLocalRect(body, x0, y0, maskW, maskH);
+        if (!r) return;
+        const left = Math.floor(r.x0 / DIRTY_TILE);
+        const right = Math.ceil(r.x1 / DIRTY_TILE);
+        const bottom = Math.ceil(r.y1 / DIRTY_TILE);
+        for (let row = Math.floor(r.y0 / DIRTY_TILE); row < bottom; row++) {
+            for (let bit = row * cols + left; bit < row * cols + right; bit++) {
+                dirtyTiles[bit >>> 5] |= 1 << (bit & 31);
             }
         }
-        if (found >= 0) {
-            nextMatched[found] = 1;
-            matchedNextIndex[i] = found;
-        } else {
-            add(prev[i]);
-        }
-    }
-    for (let j = 0; j < next.length; j++) {
-        if (!nextMatched[j]) add(next[j]);
-    }
-    // Order change between matched bodies: if matched indices are not strictly
-    // increasing, any body whose relative order flipped must be repainted too.
+    };
+
+    // Match by sprite so moving a crowd does not require an all-pairs search.
+    // Mark both ends of order inversions with prefix maxima and suffix minima.
+    const bySprite = new Map();
+    for (let i = 0; i < next.length; i++) bySprite.set(next[i].sprite, i);
+    const matched = new Int32Array(prev.length).fill(-1);
+    const used = new Uint8Array(next.length);
     let maxNext = -1;
     for (let i = 0; i < prev.length; i++) {
-        const idx = matchedNextIndex[i];
-        if (idx < 0) continue;
-        if (idx < maxNext) {
-            add(prev[i]);
-            for (let k = 0; k < i; k++) {
-                if (matchedNextIndex[k] > idx) add(prev[k]);
+        const j = bySprite.get(prev[i].sprite);
+        if (j === undefined || used[j] || !sameBody(prev[i], next[j])) {
+            mark(prev[i]);
+            continue;
+        }
+        used[j] = 1;
+        matched[i] = j;
+        if (j < maxNext) mark(prev[i]);
+        else maxNext = j;
+    }
+    let minNext = next.length;
+    for (let i = prev.length - 1; i >= 0; i--) {
+        const j = matched[i];
+        if (j < 0) continue;
+        if (j > minNext) mark(prev[i]);
+        else minNext = j;
+    }
+    for (let j = 0; j < next.length; j++) {
+        if (!used[j]) mark(next[j]);
+    }
+
+    const out = [];
+    const runs = new Array(cols);
+    for (let row = 0; row < rows; row++) {
+        const y = row * DIRTY_TILE;
+        const h = Math.min(DIRTY_TILE, maskH - y);
+        let start = -1;
+        for (let col = 0; col <= cols; col++) {
+            const bit = row * cols + col;
+            if (col < cols && (dirtyTiles[bit >>> 5] & (1 << (bit & 31)))) {
+                if (start < 0) start = col;
+            } else if (start >= 0) {
+                const x = start * DIRTY_TILE;
+                const w = Math.min(maskW, col * DIRTY_TILE) - x;
+                const above = runs[start];
+                if (above && above.y + above.h === y && above.w === w) {
+                    above.h += h;
+                } else {
+                    runs[start] = { x, y, w, h };
+                    out.push(runs[start]);
+                }
+                start = -1;
             }
-        } else {
-            maxNext = idx;
         }
     }
-    return coalesceRects(raw);
+    return out;
 }
 
 function unionDirtyRects(rects) {

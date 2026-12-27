@@ -1,5 +1,6 @@
 import { trailSampleId } from '../../infrastructure/ChronicleStore.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
+import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
 import { tileToWorld, worldToTile } from './Projection.js';
@@ -8,7 +9,15 @@ import { groundOptionsFor, groundStateAt, liquidPrecipitation, snowBucketOf } fr
 import { dottedCurve } from './EffectStamps.js';
 
 const CAPTURE_INTERVAL_MS = 1000;
-const FLUSH_INTERVAL_MS = 30000;
+// The live route is sampled every second in memory. The stored one feeds the
+// 5-minute replay grain and a coarse route after a reload, so one row per agent
+// per interval is enough.
+const PERSIST_INTERVAL_MS = 30000;
+const CROWD_PERSIST_INTERVAL_MS = 60000;
+const CROWD_AGENTS = 100;
+// In a crowd, errored and rate-limited routes share this many overlays. An
+// agent waiting on the operator always keeps its own.
+const MAX_CROWD_ACTION_OVERLAYS = 24;
 const REPAINT_INTERVAL_MS = 2000;
 const PRUNE_INTERVAL_MS = 60000;
 const RETAIN_MS = 60 * 60 * 1000;
@@ -35,6 +44,10 @@ const PHASE_COLORS = {
     dusk: '255, 164, 96',
     night: '112, 174, 255',
 };
+
+export function trailPersistIntervalMs(agentCount) {
+    return agentCount >= CROWD_AGENTS ? CROWD_PERSIST_INTERVAL_MS : PERSIST_INTERVAL_MS;
+}
 
 function pageIsVisible() {
     return typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -185,6 +198,7 @@ export class TrailRenderer {
         this.surfaceWetness = 0;
         this.samplesByAgent = new Map();
         this.pending = [];
+        this._stored = new WeakSet(); // samples with a queued or written row
         this.cache = null;
         this.cacheKey = '';
         this.cacheBounds = null;
@@ -257,6 +271,7 @@ export class TrailRenderer {
             if (this._disposed || this._paused || generation !== this._lifecycleGeneration) return;
             let hydrated = 0;
             for (const record of Array.isArray(records) ? records.slice().reverse() : []) {
+                this._stored.add(record);
                 if (this._addSample(record, false)) hydrated++;
             }
             this._stats.hydratedSamples += hydrated;
@@ -286,15 +301,18 @@ export class TrailRenderer {
 
         this._updateFootprintWeather(atmosphere, now, visible && this.lease);
         if (visible && this.lease && now - this.lastCaptureAt >= CAPTURE_INTERVAL_MS) {
-            this._capturePositions(agents, now, atmosphere);
+            this._capturePositions(agents, now, atmosphere, false);
         }
-        if (visible && this.lease && now - this.lastFlushAt >= FLUSH_INTERVAL_MS) {
+        const agentCount = agents?.size ?? agents?.length ?? 0;
+        if (visible && this.lease && now - this.lastFlushAt >= trailPersistIntervalMs(agentCount)) {
+            this._queueLatestSamples();
             await this.flush(now);
             if (this._disposed || this._paused || generation !== this._lifecycleGeneration) return;
         }
         this._pruneMemory(now);
     }
 
+    /** Take one sample per agent now and store every one of them. */
     capture(agents, now = Date.now(), atmosphere = null) {
         if (this._disposed || this._paused) return;
         this._updateFootprintWeather(atmosphere, now, true);
@@ -329,7 +347,7 @@ export class TrailRenderer {
         return Math.min(1, this.surfaceWetness / 0.35);
     }
 
-    _capturePositions(agents, now, atmosphere) {
+    _capturePositions(agents, now, atmosphere, persist = true) {
         this.lastCaptureAt = now;
         const list = agents?.values ? agents.values() : (agents || []);
         for (const agent of list) {
@@ -358,7 +376,9 @@ export class TrailRenderer {
                     else if (surface === 'sand' && this.surfaceWetness >= 0.35) sample.footprint = 'sand';
                 }
             }
-            if (this._addSample(sample, true)) this._stats.capturedSamples++;
+            if (!this._addSample(sample, true)) continue;
+            this._stats.capturedSamples++;
+            if (persist && this.store) this._queueSample(this.samplesByAgent.get(String(agent.id)).at(-1));
         }
         this._enforceGlobalCap();
     }
@@ -426,8 +446,8 @@ export class TrailRenderer {
         this._disposed = true;
         this._paused = true;
         this._lifecycleGeneration++;
-        this._disposePromise = this.drain();
         this.releaseLease();
+        this._disposePromise = this.drain();
         for (const off of this._unsubscribers) off?.();
         this._unsubscribers = [];
         this.releaseCache();
@@ -452,6 +472,8 @@ export class TrailRenderer {
     }
 
     releaseLease() {
+        // The writer leaves with each agent's last known place queued.
+        if (this.lease) this._queueLatestSamples();
         this.lease?.release?.();
         this.lease = null;
     }
@@ -506,7 +528,7 @@ export class TrailRenderer {
         };
     }
 
-    _addSample(sample, pending) {
+    _addSample(sample, live) {
         const agentId = String(sample?.agentId || '');
         const ts = Number(sample?.ts);
         const tileX = Number(sample?.tileX);
@@ -537,7 +559,7 @@ export class TrailRenderer {
         }
         if (['snow', 'sand', 'wet-shore'].includes(normalized.footprint)) {
             this.footprints.push(normalized);
-            if (this.footprints.length > MAX_FOOTPRINTS) this._eraseFootprint(this.footprints.shift(), pending);
+            if (this.footprints.length > MAX_FOOTPRINTS) this._eraseFootprint(this.footprints.shift(), live);
         }
         list.push(normalized);
         this._totalSamples++;
@@ -549,7 +571,6 @@ export class TrailRenderer {
             list = compacted;
         }
         this.samplesByAgent.set(agentId, list);
-        if (pending && this.store) this._queueSample(normalized);
         this._stats.highWaterSamples = Math.max(this._stats.highWaterSamples, this._totalSamples);
         this._needsRepaint = true;
         return true;
@@ -558,11 +579,21 @@ export class TrailRenderer {
     _eraseFootprint(sample, persist) {
         // Overwrite just the impression in the same trail row. Later snow or
         // rain must not bring it back when another tab restores the hour.
+        // A print that never got a row has nothing to erase.
         delete sample.footprint;
-        if (persist && this.store) this._queueSample(sample);
+        if (persist && this.store && this._stored.has(sample)) this._queueSample(sample);
+    }
+
+    _queueLatestSamples() {
+        if (!this.store) return;
+        for (const samples of this.samplesByAgent.values()) {
+            const latest = samples.at(-1);
+            if (latest && !this._stored.has(latest)) this._queueSample(latest);
+        }
     }
 
     _queueSample(sample) {
+        this._stored.add(sample);
         this.pending.push(sample);
         if (this.pending.length > MAX_PENDING_SAMPLES) {
             const excess = this.pending.length - MAX_PENDING_SAMPLES;
@@ -595,10 +626,13 @@ export class TrailRenderer {
             }
             ctx.globalAlpha = alpha;
         }
+        let actionOverlaysLeft = (this.world?.agents?.size || 0) >= CROWD_AGENTS ? MAX_CROWD_ACTION_OVERLAYS : Infinity;
         for (const [agentId, samples] of this.samplesByAgent) {
             if (samples.length < 2) continue;
             const importance = this._trailImportance(agentId);
             if (importance === 'ambient') continue;
+            if (importance === 'action-needed' && this._agentStatus(agentId) !== AgentStatus.WAITING_ON_USER
+                && --actionOverlaysLeft < 0) continue;
             const limit = importance === 'selected'
                 ? MAX_SELECTED_RENDER_SAMPLES
                 : MAX_ACTION_RENDER_SAMPLES;
@@ -614,8 +648,11 @@ export class TrailRenderer {
 
     _trailImportance(agentId) {
         if (agentId === this.selectedAgentId) return 'selected';
-        const status = String(this.world?.agents?.get?.(agentId)?.status || '').toLowerCase();
-        return isAttentionStatus(status) ? 'action-needed' : 'ambient';
+        return isAttentionStatus(this._agentStatus(agentId)) ? 'action-needed' : 'ambient';
+    }
+
+    _agentStatus(agentId) {
+        return String(this.world?.agents?.get?.(agentId)?.status || '').toLowerCase();
     }
 
     _worldTrailPoints(samples) {

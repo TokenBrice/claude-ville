@@ -86,10 +86,13 @@ export function bakeWeaponFrame(source, { angle = 0, scale = 1, flipX = false } 
     const offsetY = Math.floor(Math.min(...corners.map(c => c[1]))) - 1;
     const width = Math.max(1, Math.ceil(Math.max(...corners.map(c => c[0]))) + 1 - offsetX);
     const height = Math.max(1, Math.ceil(Math.max(...corners.map(c => c[1]))) + 1 - offsetY);
+    const point = [0, 0];
     const inverse = (ox, oy) => {
         const wx = (ox + offsetX) * (flipX ? -1 : 1) / scale;
         const wy = (oy + offsetY) / scale;
-        return [cos * wx + sin * wy + source.originX, -sin * wx + cos * wy + source.originY];
+        point[0] = cos * wx + sin * wy + source.originX;
+        point[1] = -sin * wx + cos * wy + source.originY;
+        return point;
     };
     const pixels = resampleCleanEdge(source, width, height, inverse);
     const canvas = document.createElement('canvas');

@@ -818,6 +818,7 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
  */
 function getSessionDetailByProvider(provider, sessionId, project, { force = false } = {}) {
   const now = Date.now();
+  if (force) resetT3ColdBusyBackoff();
   provider = normalizeProviderId(provider);
   const pushDetail = getHobotnicaDetail(provider, sessionId, project);
   if (pushDetail) {

@@ -28,7 +28,8 @@
  * only, local, and it must beat both checks of that one bracket).
  */
 const fs = require('fs');
-const { stateDbWatchPaths } = require('./lib/t3StateDb');
+const { cachedStateQuery, resolveSourceDbPaths, stateDbWatchPaths } = require('./lib/t3StateDb');
+const { normalizedIdsKey } = require('./lib/t3Lineage');
 const { createClaudeMcpRecordApplier, createMcpJournal, groupStartedJobs } = require('./lib/mcpJournal');
 const path = require('path');
 const os = require('os');
@@ -693,6 +694,81 @@ function readStandaloneAcpGlmDetail(nativeId, project = null) {
   };
 }
 
+// A bulk thread metadata refresh can make every finished job look recent.
+// Scope the shared projection reader's dirty thread set before it ranks
+// turn items. Schemas without run clocks use the reader's own
+// thread/provider cutoff. Both paths leave detail queries unrestricted.
+function scopeGlmDiscovery(dbPath, cutoffMs, key, children) {
+  return cachedStateQuery(dbPath, `glmDiscoveryScope:${key}`, (db, schema) => {
+    const discovery = db.glmDiscovery;
+    const runs = schema.columns.get('orchestration_v2_projection_runs');
+    const threads = schema.columns.get('orchestration_v2_projection_threads');
+    const provider = ['default_provider', 'provider_instance_id'].find(name => threads?.has(name));
+    if (!provider || !runs?.has('completed_at') || !runs.has('status')) return discovery;
+    const cached = discovery.get(key);
+    const reuse = cached && (cached.cutoffMs === null || cutoffMs >= cached.cutoffMs);
+    const dirty = reuse ? cached.dirty : null;
+    if (dirty && !dirty.size) return discovery;
+    if (dirty) {
+      // Refresh child links even when the parent itself just expired.
+      for (const record of cached.records) if (dirty.has(record.parentThreadId)) dirty.add(record.threadId);
+    }
+
+    // Exclude a thread only if every run is terminal and expired. A quiet
+    // live run or a missing completion stamp must still reach discovery.
+    // A delegate can also hold a finished parent open.
+    const params = dirty ? [JSON.stringify([...dirty])] : [];
+    params.push(cutoffMs - 1);
+    if (children.length) params.push(JSON.stringify(children));
+    const candidates = db.prepare(`
+      WITH candidates AS (
+        SELECT thread_id FROM orchestration_v2_projection_threads
+        WHERE ${dirty ? 'thread_id IN (SELECT value FROM json_each(?)) AND' : ''}
+          (${provider} LIKE '%glm%' OR json_extract(payload_json, '$.modelSelection.model') LIKE '%glm%')
+      )
+      SELECT thread_id FROM candidates
+      EXCEPT
+      SELECT thread_id FROM orchestration_v2_projection_runs
+      WHERE thread_id IN (SELECT thread_id FROM candidates)
+      GROUP BY thread_id
+      HAVING MIN(CASE WHEN status IN ('completed','failed','cancelled','interrupted','rolled_back')
+        AND (CASE WHEN typeof(completed_at) IN ('integer','real')
+          THEN CASE WHEN completed_at > 1e12 THEN completed_at ELSE completed_at * 1000 END
+          ELSE (julianday(completed_at) - 2440587.5) * 86400000 END) < ?
+        THEN 1 ELSE 0 END) = 1
+      ${children.length ? `UNION
+        SELECT json_extract(payload_json, '$.lineage.parentThreadId') FROM orchestration_v2_projection_threads
+        WHERE thread_id IN (SELECT value FROM json_each(?))
+          AND json_extract(payload_json, '$.lineage.parentThreadId') IN (SELECT thread_id FROM candidates)` : ''}
+    `).all(...params);
+    const records = dirty ? cached.records.filter(record => !dirty.has(record.threadId)) : [];
+    discovery.set(key, { cutoffMs, records, dirty: new Set(candidates.map(row => row.thread_id)) });
+    return discovery;
+  }, null);
+}
+
+function activeGlmProjections(threshold, now, delegates) {
+  const keepSessionIds = new Set([...delegates.keys()].filter(id => id.startsWith('zai-')));
+  const key = JSON.stringify(normalizedIdsKey([...keepSessionIds].map(id => stripSessionIdPrefix(id, 'zai'))));
+  const children = [...keepSessionIds].flatMap(id => delegates.get(id).children.map(child => child.childThreadId));
+  const cutoffMs = now - threshold;
+  const caches = resolveSourceDbPaths().map(file => scopeGlmDiscovery(file, cutoffMs, key, children));
+  const sessions = readT3AcpGlmSessions(threshold, { now, keepSessionIds });
+  if (!sessions.length) {
+    // Release only GLM records. Keep the empty watermark so an idle poll
+    // doesn't restart discovery or reset another provider's SQLite reader.
+    for (const cache of caches) {
+      if (!cache) continue;
+      for (const other of cache.keys()) if (other !== key) cache.delete(other);
+      const entry = cache.get(key);
+      if (entry?.records.length && !entry.dirty.size && entry.records.every(record => !record.isLive && record.lastActivity < cutoffMs)) {
+        cache.set(key, { cutoffMs, records: [], dirty: new Set() });
+      }
+    }
+  }
+  return sessions;
+}
+
 // ─── Adapter class ──────────────────────────────────────
 
 class GlmAdapter {
@@ -720,8 +796,7 @@ class GlmAdapter {
     }
 
     const t3ActiveDelegates = readT3ActiveDelegates();
-    const keepSessionIds = new Set(t3ActiveDelegates.keys());
-    const t3Sessions = readT3AcpGlmSessions(activeThresholdMs, { now, keepSessionIds });
+    const t3Sessions = activeGlmProjections(activeThresholdMs ?? 120_000, now, t3ActiveDelegates);
     const seenNativeIds = new Set(t3Sessions.map(s => String(s.agentId || '').toLowerCase()).filter(Boolean));
 
     // Backfill todos from standalone ACP JSON if T3 turn_items lacked them.
@@ -757,6 +832,10 @@ class GlmAdapter {
       sessions.push(session);
     }
 
+    if (!t3Sessions.length && !standaloneSessions.length) {
+      // Keep negative entries so idle capability probes are not parsed again.
+      for (const [file, cached] of _acpJsonCache) if (cached.parsed) _acpJsonCache.delete(file);
+    }
     return sessions.sort((a, b) => b.lastActivity - a.lastActivity);
   }
 

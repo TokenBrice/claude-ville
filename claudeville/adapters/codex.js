@@ -20,7 +20,7 @@ const {
   fileSignature,
   statCacheKey,
   sessionFileReadFailed,
-  trimCache,
+  registerTailProjection,
   normalizeCacheTokens,
   readLinuxProcess,
   readStateWindow,
@@ -104,8 +104,8 @@ const HEAD_GUARD_BYTES = 256;
 const HEAD_GUARD_CHARS = 48;
 const METADATA_BACKSCAN_CHUNK_BYTES = 64 * 1024;
 const MAX_METADATA_BACKSCAN_BYTES = 32 * 1024 * 1024;
-const MAX_EARLY_METADATA_CACHE_ENTRIES = 256;
-const MAX_TURN_METADATA_CACHE_ENTRIES = 256;
+const ROLLOUT_CACHE_MAX = 1_024;
+const UNRESOLVED_GIT_RETRY_MS = 30_000;
 const TAIL_CHUNK_BYTES = 64 * 1024;
 const MAX_TAIL_BYTES = 8 * 1024 * 1024;
 const SUMMARY_SCAN_LINES = 50;
@@ -142,6 +142,34 @@ let _sessionNamesCache = null;
 const _rolloutFolds = new Map();
 const _earlyMetadataCache = new Map();
 const _turnMetadataCache = new Map();
+let _activeRolloutPaths = new Set();
+
+function cachedRollout(cache, filePath) {
+  const value = cache.get(filePath);
+  if (value) {
+    cache.delete(filePath);
+    cache.set(filePath, value);
+  }
+  return value;
+}
+
+// Discovery returns newest first. Reserve space for this pass before any
+// misses can displace hits later in the pass. When the whole budget is in
+// use, older rollouts and detail requests can still read without admission.
+function cacheRollout(cache, filePath, value) {
+  cache.delete(filePath);
+  if (_activeRolloutPaths.size === ROLLOUT_CACHE_MAX && !_activeRolloutPaths.has(filePath)) return;
+  if (cache.size >= ROLLOUT_CACHE_MAX) {
+    for (const oldest of cache.keys()) {
+      if (!_activeRolloutPaths.has(oldest)) {
+        cache.delete(oldest);
+        break;
+      }
+    }
+  }
+  cache.set(filePath, value);
+}
+
 // The bounded historical index is revisited during reconciliation. Ordinary
 // polling stats only warm files plus a small newest-day discovery frontier.
 const _rolloutDiscoveryCache = {
@@ -167,6 +195,8 @@ let _rolloutDiscoveryStats = {
 function readHeadText(filePath, maxBytes = MAX_METADATA_BYTES) {
   return readSharedHeadText(filePath, maxBytes);
 }
+
+registerTailProjection('codex', projectCodexTailEntry);
 
 const readJsonLines = createJsonlReader({
   count: 50,
@@ -206,10 +236,21 @@ function readCodexSessionNames(rollouts) {
     wanted.add(threadId);
     wanted.add(sessionId);
   }
-  if (!wanted.size) return new Map();
+  if (!wanted.size) {
+    _sessionNamesCache = null;
+    return new Map();
+  }
   const signature = fileSignature(SESSION_INDEX_FILE);
   const previous = _sessionNamesCache && [...wanted].every(id => _sessionNamesCache.covered.has(id))
     ? _sessionNamesCache : null;
+  if (previous && previous.covered.size > wanted.size) {
+    for (const id of previous.names.keys()) {
+      if (wanted.has(id)) continue;
+      previous.names.delete(id);
+      previous.seenAt.delete(id);
+    }
+    previous.covered = wanted;
+  }
   if (previous?.signature === signature) return previous.names;
   _sessionNamesCache = null;
   if (signature === 'missing') return new Map();
@@ -235,7 +276,7 @@ function readCodexSessionNames(rollouts) {
       names.set(id, name);
       seenAt.set(id, updatedAt || Date.now());
     }
-    if (covered.size <= 512 && signature === fileSignature(SESSION_INDEX_FILE)) {
+    if (signature === fileSignature(SESSION_INDEX_FILE)) {
       _sessionNamesCache = {
         signature, names, seenAt, covered, dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs,
         guard: guardAt(fd, stat.size), complete: bytes.at(-1) === 10,
@@ -338,11 +379,7 @@ function parseTurnMetadataLine(line) {
 }
 
 function cacheTurnMetadata(filePath, metadata, identity) {
-  _turnMetadataCache.delete(filePath);
-  _turnMetadataCache.set(filePath, { ...identity, metadata });
-  while (_turnMetadataCache.size > MAX_TURN_METADATA_CACHE_ENTRIES) {
-    _turnMetadataCache.delete(_turnMetadataCache.keys().next().value);
-  }
+  cacheRollout(_turnMetadataCache, filePath, { ...identity, metadata });
   return metadata;
 }
 
@@ -352,7 +389,7 @@ function cacheTurnMetadata(filePath, metadata, identity) {
  * cache by file identity and scan only appended bytes on subsequent polls.
  */
 function readLatestTurnMetadata(filePath) {
-  const cached = _turnMetadataCache.get(filePath);
+  const cached = cachedRollout(_turnMetadataCache, filePath);
   const identity = earlyMetadataIdentity(filePath);
   if (!identity) return null;
   if (sameEarlyMetadataIdentity(cached, identity)) return cached.metadata;
@@ -504,11 +541,7 @@ function cacheEarlyMetadata(filePath, identity, metadata, boundary = undefined, 
   const previous = _earlyMetadataCache.get(filePath);
   const retainedBoundary = boundary === undefined ? previous?.boundary || null : boundary;
   const retainedHead = head === undefined ? previous?.head || null : head;
-  _earlyMetadataCache.delete(filePath);
-  _earlyMetadataCache.set(filePath, { ...identity, metadata, boundary: retainedBoundary, head: retainedHead });
-  while (_earlyMetadataCache.size > MAX_EARLY_METADATA_CACHE_ENTRIES) {
-    _earlyMetadataCache.delete(_earlyMetadataCache.keys().next().value);
-  }
+  cacheRollout(_earlyMetadataCache, filePath, { ...identity, metadata, boundary: retainedBoundary, head: retainedHead });
   return metadata;
 }
 
@@ -583,11 +616,11 @@ function foldRolloutBoundary(entries, initial = null) {
 }
 
 function cachedRolloutBoundary(filePath) {
-  return _earlyMetadataCache.get(filePath)?.boundary || null;
+  return cachedRollout(_earlyMetadataCache, filePath)?.boundary || null;
 }
 
 function rememberRolloutBoundary(filePath, entries) {
-  const cached = _earlyMetadataCache.get(filePath);
+  const cached = cachedRollout(_earlyMetadataCache, filePath);
   if (!cached) return foldRolloutBoundary(entries);
   const boundary = foldRolloutBoundary(entries, cached.boundary || null);
   cacheEarlyMetadata(filePath, cached, cached.metadata, boundary);
@@ -602,7 +635,6 @@ function rememberRolloutBoundary(filePath, entries) {
 // `{accepted}` at once and the model keeps working): open until a user
 // message (a `<send_user_message_question_reply` or any other) or the
 // turn's end, however far behind the tail window the call is.
-const TURN_TRACKER_CACHE_MAX = 256;
 const ASYNC_QUESTION_TOOLS = new Set(['request_user_input_async', 'functions.request_user_input_async']);
 const _turnTrackerCache = new Map();
 const BUF_TASK_STARTED = Buffer.from('"task_started"');
@@ -696,7 +728,7 @@ function readTurnTracker(filePath) {
     _turnTrackerCache.delete(filePath);
     return null;
   }
-  const cached = _turnTrackerCache.get(filePath);
+  const cached = cachedRollout(_turnTrackerCache, filePath);
   if (sameEarlyMetadataIdentity(cached, initialIdentity)) return cached.state;
 
   let fd = null;
@@ -807,11 +839,7 @@ function readTurnTracker(filePath) {
       try { fs.closeSync(fd); } catch { /* ignore */ }
     }
   }
-  _turnTrackerCache.delete(filePath);
-  _turnTrackerCache.set(filePath, { ...identity, scannedTo, state });
-  while (_turnTrackerCache.size > TURN_TRACKER_CACHE_MAX) {
-    _turnTrackerCache.delete(_turnTrackerCache.keys().next().value);
-  }
+  cacheRollout(_turnTrackerCache, filePath, { ...identity, scannedTo, state });
   return state;
 }
 
@@ -822,10 +850,8 @@ function readEarlyMetadata(filePath) {
     return null;
   }
 
-  const cached = _earlyMetadataCache.get(filePath);
-  if (sameEarlyMetadataIdentity(cached, identity)) {
-    return cacheEarlyMetadata(filePath, identity, cached.metadata, cached.boundary || null);
-  }
+  const cached = cachedRollout(_earlyMetadataCache, filePath);
+  if (sameEarlyMetadataIdentity(cached, identity)) return cached.metadata;
   // PV-8 — a rollout's head never changes once written: `session_meta` and
   // the opening turn context sit in its first lines. A complete head (all
   // MAX_METADATA_LINES lines, or the whole 512 KB window) is reused for the
@@ -867,7 +893,7 @@ function readEarlyMetadata(filePath) {
   // Complete once every metadata line has its newline, or once the window
   // is full: appends can no longer change what the head says.
   const completeHead = headLines.length > MAX_METADATA_LINES || identity.size >= MAX_METADATA_BYTES
-    ? { dev: identity.dev, ino: identity.ino, size: identity.size, guard: headText.slice(0, HEAD_GUARD_CHARS) }
+    ? { dev: identity.dev, ino: identity.ino, size: identity.size, guard: detachedText(headText.slice(0, HEAD_GUARD_CHARS)) }
     : null;
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -972,14 +998,24 @@ function createActiveRolloutScanContext(filePath) {
   };
 }
 
+// A newly initialized checkout can resolve an event before its next retry.
+// Probe once per directory per pass, without walking refs or rereading logs.
+function gitMarker(dir, markers) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return null;
+  if (!markers.has(dir)) markers.set(dir, fileSignature(path.join(dir, '.git')));
+  return markers.get(dir);
+}
+
 // Keep only the reduced values, never another copy of the 5,000-line
 // window. Dialogue expires with time and a git scan can resolve a pending
 // repository or freeze new fields without changing the rollout.
-function activeRolloutFold(filePath, fullSessionId) {
+function activeRolloutFold(filePath, fullSessionId, gitMarkers) {
   const key = fileSignature(filePath);
-  const cached = _rolloutFolds.get(filePath);
-  if (cached?.key === key && cached.frozen.every(([id, ref]) => frozenGitEventFields(id) === ref)) {
-    const usage = _usageCache.get(filePath);
+  const cached = cachedRollout(_rolloutFolds, filePath);
+  const retryGit = cached?.retryAt && (Date.now() >= cached.retryAt
+    || cached.markers.some(([dir, marker]) => gitMarker(dir, gitMarkers) !== marker));
+  if (cached?.key === key && !retryGit && cached.frozen.every(([id, ref]) => frozenGitEventFields(id) === ref)) {
+    const usage = cachedRollout(_usageCache, filePath);
     if (usage && (usage.pending || usage.value !== cached.tokenUsage)) {
       cached.tokenUsage = getTokenUsage(filePath);
       cached.estimatedCost = modelCost(cached.tokenUsage, inferCodexModel(cached.detail));
@@ -1000,10 +1036,15 @@ function activeRolloutFold(filePath, fullSessionId) {
       .map(entry => ({ timestamp: entry.timestamp, payload: { type: 'token_count', rate_limits: entry.payload.rate_limits } })),
   };
   _rolloutFolds.delete(filePath);
-  if (key !== 'missing' && !sessionFileReadFailed(filePath) && !gitEvents.some(event => event.unresolved)
-    && key === fileSignature(filePath)) {
-    _rolloutFolds.set(filePath, fold);
-    trimCache(_rolloutFolds, 256);
+  if (key !== 'missing' && !sessionFileReadFailed(filePath) && key === fileSignature(filePath)) {
+    const unresolved = gitEvents.filter(event => event.unresolved);
+    if (unresolved.length) {
+      const dirs = new Set(unresolved.map(event => event.cwd || detail.project).filter(Boolean));
+      if (detail.project) dirs.add(detail.project);
+      fold.retryAt = Date.now() + UNRESOLVED_GIT_RETRY_MS;
+      fold.markers = Array.from(dirs, dir => [dir, gitMarker(dir, gitMarkers)]);
+    }
+    cacheRollout(_rolloutFolds, filePath, fold);
   }
   return fold;
 }
@@ -1591,7 +1632,7 @@ function scanUsage(fd, start, size, state, skipping) {
 }
 
 function getTokenUsage(filePath, entries = null, tailKey = null) {
-  const cached = _usageCache.get(filePath);
+  const cached = cachedRollout(_usageCache, filePath);
   const identity = earlyMetadataIdentity(filePath);
   if (identity && sameEarlyMetadataIdentity(cached, identity)) return cached.value;
   let fd;
@@ -1623,9 +1664,7 @@ function getTokenUsage(filePath, entries = null, tailKey = null) {
       value.provisional = true;
       value.availability = 'unavailable';
     }
-    _usageCache.delete(filePath);
-    _usageCache.set(filePath, { ...identity, state, value });
-    trimCache(_usageCache, 256);
+    cacheRollout(_usageCache, filePath, { ...identity, state, value });
     return value;
   } catch (error) {
     noteReadFailure(error, filePath);
@@ -1929,7 +1968,8 @@ function completionFromItemCompleted(entry) {
     // Where it ran (the item's cwd plus any `cd` hop the summary drops) and
     // whether it printed anything; unknown when the item carries no output.
     location: toolResultLocation({ cwd: codexFileUriPath(item.cwd), command: commandFromExecPayload(item) }),
-    noOutput: outputs.length ? outputs.every(value => !value.trim()) : null,
+    noOutput: Object.hasOwn(item, '_noOutput') ? item._noOutput
+      : outputs.length ? outputs.every(value => !value.trim()) : null,
   };
 }
 
@@ -1990,6 +2030,70 @@ function codexFileUriPath(value) {
   }
 }
 
+// A slice can retain the entire output string in V8. Copy just the preview
+// or Git evidence that outlives this parse, including any lone surrogates.
+function detachedText(text) {
+  return Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
+function mayHaveGitOutput(command) {
+  // Legacy completions can carry only a call id. The command is on another row.
+  return !command || /git|gh/.test(command.replace(/["'\\]/g, ''));
+}
+
+function projectCodexTailEntry(entry) {
+  const payload = entry?.payload;
+  if (!payload || typeof payload !== 'object') return entry;
+  const toolOutput = entry.type === 'response_item'
+    && (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output');
+  if (toolOutput || entry.type === 'session_meta' || entry.type === 'turn_context') {
+    // The head owns lineage. A tool response only closes its pending call.
+    // Usage and branch hints can occur on any row.
+    const row = toolOutput ? { type: payload.type, call_id: payload.call_id } : {};
+    if (payload.usage) row.usage = payload.usage;
+    if (payload.gitBranch != null) row.gitBranch = payload.gitBranch;
+    if (payload.git_branch != null) row.git_branch = payload.git_branch;
+    if (entry.type === 'turn_context') {
+      const meta = extractTurnMetadataFromPayload(payload);
+      row.model = meta.model;
+      row.effort = meta.reasoningEffort;
+      row.cwd = meta.project;
+      row.approval_policy = payload.approval_policy;
+    }
+    return { ...entry, payload: row };
+  }
+  const { output, aggregated_output, stdout, stderr, result, encrypted_content, ...row } = payload;
+  if (entry.type === 'response_item' && (row.type === 'function_call' || row.type === 'command_execution')
+    && !row.call_id && !row.id && !entry.id) {
+    row._sourceHash = stableHash(JSON.stringify(entry));
+  }
+  if (entry.type === 'event_msg' && row.type === 'exec_command_end') {
+    const completion = completionFromExecEvent(entry);
+    row.stderr = detachedText(completion.stderr.trim().slice(0, 200));
+    if (mayHaveGitOutput(completion.command)) row._gitOutput = detachedText(completion.stderr.slice(0, 64 * 1024));
+  }
+  if (entry.type === 'event_msg' && row.type === 'item_completed') {
+    const item = payload.item;
+    if (item?.type === 'FileChange') {
+      row.item = { type: item.type, cwd: item.cwd, changes: fileChangePaths(item.changes) };
+    } else if (item?.type === 'CommandExecution') {
+      const { output, aggregated_output, stdout, stderr, ...command } = item;
+      const outputs = [aggregated_output, stdout, stderr].filter(value => typeof value === 'string');
+      command._noOutput = outputs.length ? outputs.every(value => !value.trim()) : null;
+      if (typeof stderr === 'string') command.stderr = detachedText(stderr.trim().slice(0, 200));
+      if (mayHaveGitOutput(commandFromExecPayload(item))) {
+        command._gitOutput = detachedText(boundedOutput(outputs));
+        if (!item.call_id && !item.id) row._sourceHash = stableHash(JSON.stringify(payload));
+      }
+      row.item = command;
+    } else {
+      // Other completed items can contain entire MCP results or screenshots.
+      delete row.item;
+    }
+  }
+  return { ...entry, payload: row };
+}
+
 function boundedOutput(parts) {
   const output = parts.filter((part) => typeof part === 'string' && part).join('\n');
   return output.length > 64 * 1024 ? output.slice(-64 * 1024) : output;
@@ -2020,7 +2124,7 @@ function commandExecutionItem(entry) {
     completedAt: toEpochMs(payload.completed_at_ms ?? item.completed_at_ms ?? entry.timestamp),
     exitCode,
     success,
-    output: boundedOutput([item.aggregated_output, item.stdout, item.stderr]),
+    output: item._gitOutput ?? boundedOutput([item.aggregated_output, item.stdout, item.stderr]),
   };
 }
 
@@ -2049,7 +2153,11 @@ function getGitEvents(filePath, context, entries = null) {
     for (const entry of entries) {
       const legacy = completionFromExecEvent(entry);
       if (legacy) {
-        const completion = { ...legacy, output: legacy.stderr, cwd: codexFileUriPath(entry.payload?.cwd) };
+        const completion = {
+          ...legacy,
+          output: entry.payload._gitOutput ?? legacy.stderr,
+          cwd: codexFileUriPath(entry.payload.cwd),
+        };
         if (legacy.callId) completionsByCallId.set(legacy.callId, completion);
         else if (legacy.command) {
           const key = stableHash(normalizeCommand(legacy.command));
@@ -2073,7 +2181,7 @@ function getGitEvents(filePath, context, entries = null) {
         events.push(...extractGitEventsFromCommandSource(item.command, {
           ...context,
           ts: item.startedAt || item.completedAt || 0,
-          sourceId: item.callId || item.id || `${stableHash(JSON.stringify(entry.payload))}:item`,
+          sourceId: item.callId || item.id || `${entry.payload._sourceHash || stableHash(JSON.stringify(entry.payload))}:item`,
           cwd: item.cwd || undefined,
           ...completionContext(item),
         }));
@@ -2097,7 +2205,7 @@ function getGitEvents(filePath, context, entries = null) {
         events.push(...extractGitEventsFromCommandSource(source, {
           ...context,
           ts: entry.timestamp || payload.timestamp || 0,
-          sourceId: payload.call_id || payload.id || entry.id || `${stableHash(JSON.stringify(entry))}:${sourceIndex}`,
+          sourceId: payload.call_id || payload.id || entry.id || `${payload._sourceHash || stableHash(JSON.stringify(entry))}:${sourceIndex}`,
           ...completionContext(completion),
         }));
       });
@@ -2524,13 +2632,15 @@ class CodexAdapter {
       }
     }
     const rollouts = scanRecentRollouts(activeThresholdMs, { force, activeThreads });
+    _activeRolloutPaths = new Set(rollouts.slice(0, ROLLOUT_CACHE_MAX).map(row => row.filePath));
+    const gitMarkers = new Map();
     const sessions = [];
     const parsedRollouts = [];
     const sessionIdByThreadId = new Map();
 
     for (const { filePath, mtime, fileName } of rollouts) {
       const fullSessionId = rolloutSessionId(fileName);
-      const fold = activeRolloutFold(filePath, fullSessionId);
+      const fold = activeRolloutFold(filePath, fullSessionId, gitMarkers);
       const { detail } = fold;
       if (mtime < cutoff && !activeThreads.has(detail.agentId)) continue;
       noteCodexRateLimits(detail.accountId, fold.limits);
@@ -2712,6 +2822,7 @@ class CodexAdapter {
     clearTailCache('codex');
     _rolloutFileBySessionId.clear();
     _sessionNamesCache = null;
+    _activeRolloutPaths.clear();
     _rolloutFolds.clear();
     _usageCache.clear();
     _turnMetadataCache.clear();
@@ -2723,6 +2834,12 @@ class CodexAdapter {
   }
 
   invalidateCachesForDirty(dirty = {}) {
+    if (dirty.kind === 'git') {
+      for (const [filePath, fold] of _rolloutFolds) {
+        if (fold.retryAt && (!dirty.project || fold.detail.project === dirty.project
+          || fold.markers.some(([dir]) => dir === dirty.project))) _rolloutFolds.delete(filePath);
+      }
+    }
     if (dirty.path) {
       const cached = _earlyMetadataCache.get(dirty.path);
       if (cached) {

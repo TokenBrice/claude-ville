@@ -14,10 +14,20 @@ const FLUSH_DEBOUNCE_MS = 3000;
 const WRITE_LEASE_KEY = 'claudeville.affinity.writeLease';
 const WRITE_LEASE_TTL_MS = 15000;
 const AFFINITY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+/** Pair cache bound for an ordinary village; a swarm raises it once. */
 export const AFFINITY_CACHE_LIMIT = 1024;
+const AFFINITY_SWARM_CACHE_LIMIT = 4096;
+const SWARM_ROSTER_SIZE = 100;
 const PENDING_INTERACTIONS_PER_PAIR = 192;
-const MET_SESSION_PAIR_LIMIT = AFFINITY_CACHE_LIMIT;
-const ROSTER_LIMIT = AFFINITY_CACHE_LIMIT;
+const ROSTER_LIMIT = 1024;
+const EVICTION_BATCH = 256;
+// A context bucket (project, team, family) links every member to every other
+// up to the mesh size. Past it, a resident links to its nearest neighbours in
+// arrival order on each side, so pairs grow with N * reach, not N squared.
+const MESH_MEMBERS = 50;
+const NEIGHBOUR_REACH = 4;
+const SWARM_MESH_MEMBERS = NEIGHBOUR_REACH * 2 + 1;
 const WARMTH_KINDLED_MS = AFFINITY_HALF_LIFE_MS / 4;
 
 /**
@@ -95,8 +105,15 @@ function chatEventKey(agent, message, index) {
     ].join(':'));
 }
 
-function sessionPairKey(aId, bId) {
-    return [aId, bId].sort().join('|');
+// Same result as sorting and joining, without the array: `<` and the default
+// sort both compare UTF-16 code units.
+function joinPair(a, b) {
+    return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+/** `affinityPairKey` for identity keys that are already normalized. */
+function identityPairKey(a, b) {
+    return a && b && a !== b ? joinPair(a, b) : null;
 }
 
 function meetingContextSignature(entry) {
@@ -127,12 +144,68 @@ function recipientAliases(agent) {
     return [agent?.name, agent?.agentName, agent?.agentId, agentPathAlias(agent)].map(normalizeAlias);
 }
 
-function addressesAliases(agent, aliases) {
-    if ((agent.sendMessages || []).some(message => aliases.has(normalizeAlias(message?.recipient)))) {
-        return true;
+/** Every normalized alias this agent's retained messaging telemetry names. */
+function addressedAliases(agent) {
+    const aliases = new Set();
+    for (const message of agent.sendMessages || []) aliases.add(normalizeAlias(message?.recipient));
+    if (isAgentMessageTool(agent.currentTool, agent.currentToolInput)) {
+        aliases.add(normalizeAlias(extractRecipientName(agent.currentToolInput || '')));
     }
-    return isAgentMessageTool(agent.currentTool, agent.currentToolInput)
-        && aliases.has(normalizeAlias(extractRecipientName(agent.currentToolInput || '')));
+    aliases.delete('');
+    return aliases;
+}
+
+function addToBucket(index, key, entry) {
+    const bucket = index.get(key);
+    if (bucket) bucket.add(entry);
+    else index.set(key, new Set([entry]));
+}
+
+function removeFromBucket(index, key, entry) {
+    const bucket = index.get(key);
+    if (bucket?.delete(entry) && !bucket.size) index.delete(key);
+}
+
+const byArrival = (a, b) => a.seq - b.seq;
+
+/**
+ * pairKey -> PairAffinity in least-recently-used order, plus the pair keys of
+ * each identity, so one villager's bonds never need a scan of every pair.
+ */
+class AffinityCache extends Map {
+    byIdentity = new Map();
+
+    set(pairKey, affinity) {
+        const previous = this.get(pairKey);
+        if (previous !== affinity) {
+            if (previous) this._unlink(pairKey, previous);
+            addToBucket(this.byIdentity, affinity.identityA, pairKey);
+            addToBucket(this.byIdentity, affinity.identityB, pairKey);
+        }
+        return super.set(pairKey, affinity);
+    }
+
+    delete(pairKey) {
+        const affinity = this.get(pairKey);
+        if (affinity) this._unlink(pairKey, affinity);
+        return super.delete(pairKey);
+    }
+
+    clear() {
+        this.byIdentity.clear();
+        super.clear();
+    }
+
+    /** Move a pair to the most-recently-used end. */
+    touch(pairKey, affinity) {
+        super.delete(pairKey);
+        super.set(pairKey, affinity);
+    }
+
+    _unlink(pairKey, affinity) {
+        removeFromBucket(this.byIdentity, affinity.identityA, pairKey);
+        removeFromBucket(this.byIdentity, affinity.identityB, pairKey);
+    }
 }
 
 // Fixed-size revisions, independent of the retained provider history length.
@@ -156,7 +229,10 @@ function revisionWriter() {
     };
 }
 
-function telemetryRevisions(agent) {
+// Also returns the parsed countable commits, so arrivals and retries can credit
+// this resident's history without hashing every command again.
+function readTelemetry(agent) {
+    const commits = [];
     const chat = revisionWriter();
     const git = revisionWriter();
     (agent.sendMessages || []).forEach((message, index) => {
@@ -169,20 +245,13 @@ function telemetryRevisions(agent) {
     }
     for (const event of agent.gitEvents || []) {
         if (!isCountableGitEvent(event)) continue;
-        git.add(gitEventKey(event));
-        git.add(eventTimestamp(event));
+        const key = gitEventKey(event);
+        const at = eventTimestamp(event);
+        git.add(key);
+        git.add(at);
+        commits.push({ id: `git:${key}`, at });
     }
-    return { chat: chat.value(), git: git.value() };
-}
-
-/** Two live agents share context when they could plausibly "meet". */
-function sharesContext(a, b) {
-    if (a.parentSessionId && a.parentSessionId === b.id) return true;
-    if (b.parentSessionId && b.parentSessionId === a.id) return true;
-    if (a.parentSessionId && a.parentSessionId === b.parentSessionId) return true;
-    if (a.teamName && a.teamName === b.teamName) return true;
-    if (a.projectPath && a.projectPath === b.projectPath) return true;
-    return false;
+    return { chat: chat.value(), git: git.value(), commits };
 }
 
 /**
@@ -197,8 +266,13 @@ function sharesContext(a, b) {
  *   parent/child link), counted once per session pair.
  * - chat: a `SendMessage` tool call whose recipient alias resolves to
  *   another live agent.
- * - sharedCommit: a countable commit/push git event, credited to every
- *   other live agent in the same project.
+ * - sharedCommit: a countable commit/push git event, credited to the
+ *   other live agents in the same project.
+ *
+ * Residents are indexed by context (project, team, family), by alias and by
+ * the aliases they address, so an observation only visits residents it can
+ * affect. Small contexts pair everyone; crowded ones pair each resident with
+ * its nearest neighbours in arrival order. Direct parent/child links always pair.
  *
  * Fixed-size per-resident telemetry revisions skip unrelated updates.
  * Membership/alias changes revisit affected senders so late recipients and
@@ -223,9 +297,18 @@ export class RelationshipAffinityService {
             getStorage: () => globalThis.localStorage,
             failOpen: true,
         });
-        this._affinities = new Map(); // pairKey -> PairAffinity
+        this._affinities = new AffinityCache(); // pairKey -> PairAffinity
+        this._cacheLimit = AFFINITY_CACHE_LIMIT;
+        this._evictable = new Set(); // clean pair keys queued for eviction, oldest first
+        this._nextRetentionSweepAt = 0;
         this._roster = new Map(); // agent.id -> resident telemetry + observation baseline
+        this._nextSeq = 0;
+        this._contexts = new Map(); // context key -> Set of live roster entries
+        this._aliases = new Map(); // alias -> Set of live roster entries
+        this._addressers = new Map(); // alias -> Set of roster entries messaging it
         this._metSessionPairs = new Set();
+        this._departedSessions = new Set(); // agent ids whose met pairs await one sweep
+        this._refusedMeetings = new Set(); // entries whose meetings met a full cache
         this._pendingGit = new Set(); // roster IDs whose pair admission must retry
         this._dirty = new Set();
         this._partialCache = Boolean(store);
@@ -312,8 +395,14 @@ export class RelationshipAffinityService {
             } finally {
                 this._releaseWriteLease();
                 this._affinities.clear();
+                this._evictable.clear();
                 this._roster.clear();
+                this._contexts.clear();
+                this._aliases.clear();
+                this._addressers.clear();
                 this._metSessionPairs.clear();
+                this._departedSessions.clear();
+                this._refusedMeetings.clear();
                 this._pendingGit.clear();
                 this._dirty.clear();
                 this._pendingInteractions.clear();
@@ -350,8 +439,9 @@ export class RelationshipAffinityService {
         if (!key) return [];
         const tierRank = { allies: 0, acquaintances: 1, strangers: 2 };
         const collaborators = [];
-        for (const affinity of this._affinities.values()) {
-            if (!affinity?.involves?.(key) || interactionTotal(affinity) <= 0) continue;
+        for (const pairKey of this._affinities.byIdentity.get(key) || []) {
+            const affinity = this._affinities.get(pairKey);
+            if (!affinity || interactionTotal(affinity) <= 0) continue;
             const otherIdentity = affinity.otherIdentity(key);
             if (!otherIdentity) continue;
             collaborators.push({
@@ -375,13 +465,33 @@ export class RelationshipAffinityService {
         ));
     }
 
-    /** Decayed warmth between two live agents; 0 for strangers/unknown. */
+    /**
+     * Decayed warmth between two villagers; 0 for strangers/unknown. Each side
+     * is an agent, a live agent id or a biography identity key.
+     */
     affinityBetween(agentA, agentB, now = Date.now()) {
-        const affinity = this.getAffinity(
-            AgentBiography.identityKeyFor(agentA),
-            AgentBiography.identityKeyFor(agentB),
-        );
-        return affinity ? affinity.decayedScore(now) : 0;
+        return this._peekPair(agentA, agentB)?.decayedScore(now) || 0;
+    }
+
+    /**
+     * Whether two villagers are allies: the same answer as looking for an
+     * 'allies' row in `collaboratorsFor`, from one keyed lookup. Accepts the
+     * same arguments as `affinityBetween`.
+     */
+    isAllies(agentA, agentB, now = Date.now()) {
+        const affinity = this._peekPair(agentA, agentB);
+        return Boolean(affinity) && interactionTotal(affinity) > 0 && affinity.tier(now) === 'allies';
+    }
+
+    // Per-frame reads: no LRU touch, so callers may be iterating getSnapshot().
+    _peekPair(a, b) {
+        const pairKey = identityPairKey(this._identityOf(a), this._identityOf(b));
+        return pairKey ? this._affinities.get(pairKey) || null : null;
+    }
+
+    _identityOf(villager) {
+        if (typeof villager !== 'string') return AgentBiography.identityKeyFor(villager);
+        return this._roster.get(villager)?.identityKey || villager;
     }
 
     flush() {
@@ -445,16 +555,22 @@ export class RelationshipAffinityService {
         if (!this._accepting || !agent?.id) return null;
         let entry = this._roster.get(agent.id);
         if (!entry) {
+            if (this._departedSessions.has(agent.id)) this._forgetDepartedMeetings();
             if (this._roster.size >= ROSTER_LIMIT) {
                 const departedId = [...this._roster.values()]
                     .find(candidate => isDepartedAgent(candidate.agent))?.agent?.id;
                 if (!departedId) return null;
-                this._roster.delete(departedId);
-                this._pendingGit.delete(departedId);
+                this._forgetResident(departedId);
             }
             entry = {
                 agent,
+                seq: this._nextSeq++, // roster order
                 identityKey: null,
+                contextKeys: [],
+                aliasKeys: [],
+                addressed: new Set(),
+                addressedRevision: null,
+                commits: [],
                 meetingContextSignature: null,
                 observedAt: Date.now(),
                 countedChatKeys: new Set(),
@@ -465,10 +581,101 @@ export class RelationshipAffinityService {
                 gitRevision: null,
             };
             this._roster.set(agent.id, entry);
+            if (this._roster.size > SWARM_ROSTER_SIZE) this._admitSwarm();
         }
         entry.agent = agent;
         entry.identityKey = AgentBiography.identityKeyFor(agent);
+        this._indexResident(entry);
         return { entry, firstObservation: !entry.observed };
+    }
+
+    // The larger bound is kept for the session, so a roster hovering around
+    // the threshold cannot evict and re-read the same pairs in a loop.
+    _admitSwarm() {
+        if (this._cacheLimit >= AFFINITY_SWARM_CACHE_LIMIT) return;
+        this._cacheLimit = AFFINITY_SWARM_CACHE_LIMIT;
+        this._saturated = false;
+        if (!this._refusedMeetings.size || !this._holdsWriteLease()) return;
+        const refused = [...this._refusedMeetings];
+        this._refusedMeetings.clear();
+        for (const entry of refused) this._recordMeetings(entry);
+    }
+
+    _forgetResident(agentId) {
+        const entry = this._roster.get(agentId);
+        if (!entry) return;
+        this._roster.delete(agentId);
+        this._pendingGit.delete(agentId);
+        this._refusedMeetings.delete(entry);
+        this._reindex(entry, 'contextKeys', this._contexts, []);
+        this._reindex(entry, 'aliasKeys', this._aliases, []);
+        for (const alias of entry.addressed) removeFromBucket(this._addressers, alias, entry);
+    }
+
+    _indexResident(entry) {
+        const { agent } = entry;
+        const indexed = Boolean(entry.identityKey) && isLiveAgent(agent);
+        // Tightest context first: a family outranks a team, a team a project.
+        const contextKeys = indexed ? [
+            agent.parentSessionId && `family:${agent.parentSessionId}`,
+            agent.teamName && `team:${agent.teamName}`,
+            agent.projectPath && `project:${agent.projectPath}`,
+        ].filter(Boolean) : [];
+        this._reindex(entry, 'contextKeys', this._contexts, contextKeys);
+        this._reindex(entry, 'aliasKeys', this._aliases, indexed
+            ? [...new Set(recipientAliases(agent))].filter(Boolean) : []);
+    }
+
+    _reindex(entry, field, index, keys) {
+        const previous = entry[field];
+        if (previous.length === keys.length && previous.every((key, at) => key === keys[at])) return;
+        for (const key of previous) if (!keys.includes(key)) removeFromBucket(index, key, entry);
+        for (const key of keys) if (!previous.includes(key)) addToBucket(index, key, entry);
+        entry[field] = keys;
+    }
+
+    _indexAddressed(entry, chatRevision) {
+        if (entry.addressedRevision === chatRevision) return;
+        entry.addressedRevision = chatRevision;
+        const next = addressedAliases(entry.agent);
+        for (const alias of entry.addressed) if (!next.has(alias)) removeFromBucket(this._addressers, alias, entry);
+        for (const alias of next) if (!entry.addressed.has(alias)) addToBucket(this._addressers, alias, entry);
+        entry.addressed = next;
+    }
+
+    /** The residents one context pairs `entry` with; bounded in a crowd. */
+    _contextPeers(entry, contextKey) {
+        const bucket = this._contexts.get(contextKey);
+        if (!bucket) return [];
+        const eligible = other => other !== entry
+            && other.identityKey !== entry.identityKey && isLiveAgent(other.agent);
+        const mesh = this._roster.size > SWARM_ROSTER_SIZE ? SWARM_MESH_MEMBERS : MESH_MEMBERS;
+        if (bucket.size <= mesh) return [...bucket].filter(eligible);
+        const members = [...bucket];
+        const at = members.indexOf(entry);
+        const peers = [];
+        for (const step of [-1, 1]) {
+            let found = 0;
+            for (let index = at + step; found < NEIGHBOUR_REACH && members[index]; index += step) {
+                if (!eligible(members[index])) continue;
+                peers.push(members[index]);
+                found++;
+            }
+        }
+        return peers;
+    }
+
+    /** Everyone `entry` meets: its contexts plus its own parent and children. */
+    _meetingPeers(entry) {
+        const { id, parentSessionId } = entry.agent;
+        const peers = new Set(this._contexts.get(`family:${id}`));
+        const parent = parentSessionId && this._roster.get(parentSessionId);
+        if (parent) peers.add(parent);
+        for (const contextKey of entry.contextKeys) {
+            for (const peer of this._contextPeers(entry, contextKey)) peers.add(peer);
+        }
+        peers.delete(entry);
+        return peers;
     }
 
     _processAgentSeen(entry, firstObservation = false, primeRoster = false) {
@@ -494,9 +701,15 @@ export class RelationshipAffinityService {
         const projectChanged = !previous
             || previous.identityKey !== entry.identityKey
             || previous.project !== entry.agent.projectPath;
-        const revisions = telemetryRevisions(entry.agent);
+        const revisions = readTelemetry(entry.agent);
+        entry.commits = revisions.commits;
+        this._indexAddressed(entry, revisions.chat);
         const chatChanged = firstObservation || revisions.chat !== entry.chatRevision;
-        const gitChanged = firstObservation || projectChanged || revisions.git !== entry.gitRevision;
+        // A refused resident keeps a null git revision; asking again before a
+        // flush frees capacity would only be refused again.
+        const gitRefused = this._saturated && this._pendingGit.has(entry.agent.id);
+        const gitChanged = !gitRefused
+            && (firstObservation || projectChanged || revisions.git !== entry.gitRevision);
         // Pending git admissions retry only once capacity may have been freed.
         const retryGit = this._pendingGit.size > 0 && !this._saturated;
         if (!contextChanged && !recipientChanged && !chatChanged && !gitChanged && !retryGit && !primeRoster) return;
@@ -507,14 +720,16 @@ export class RelationshipAffinityService {
         }
         entry.recipientContext = { identityKey: entry.identityKey, aliases, project: entry.agent.projectPath };
         entry.chatRevision = revisions.chat;
-        entry.gitRevision = revisions.git;
+        entry.gitRevision = gitRefused ? null : revisions.git;
         if (primeRoster) {
             // Preload retains the whole roster before observing its first
             // resident. Prime it once in the original roster order: other
             // senders are not first-observation baselines in this pass.
             for (const sender of this._roster.values()) {
                 if (!isLiveAgent(sender.agent)) continue;
-                const revision = sender === entry ? revisions : telemetryRevisions(sender.agent);
+                const revision = sender === entry ? revisions : readTelemetry(sender.agent);
+                sender.commits = revision.commits;
+                this._indexAddressed(sender, revision.chat);
                 this._recordChats(sender, sender === entry && firstObservation);
                 const admitted = this._recordSharedCommits(sender, sender === entry && firstObservation);
                 sender.chatRevision = revision.chat;
@@ -532,23 +747,43 @@ export class RelationshipAffinityService {
         // aliases and commits in the affected project, against the arriving peer.
         // Roster order and chat-before-git preserve admission and baseline order.
         const affectedAliases = new Set([...aliases, ...(previous?.aliases || [])].filter(Boolean));
-        let retried = false;
-        for (const sender of this._roster.values()) {
+        const affected = new Set([entry]);
+        const addressers = new Set();
+        if (recipientChanged) {
+            for (const alias of affectedAliases) {
+                for (const sender of this._addressers.get(alias) || []) {
+                    addressers.add(sender);
+                    affected.add(sender);
+                }
+            }
+        }
+        const projectPeers = new Set(projectChanged && entry.agent.projectPath
+            ? this._contextPeers(entry, `project:${entry.agent.projectPath}`) : []);
+        for (const sender of projectPeers) affected.add(sender);
+        // One pending resident retries per observation, whoever it is.
+        let retry = null;
+        if (retryGit) {
+            for (const id of this._pendingGit) {
+                if (id === entry.agent.id) continue;
+                retry = this._roster.get(id);
+                affected.add(retry);
+                break;
+            }
+        }
+        for (const sender of [...affected].sort(byArrival)) {
             if (!isLiveAgent(sender.agent)) continue;
             if (sender === entry) {
                 if (chatChanged) this._recordChats(entry, firstObservation);
                 if (gitChanged && !this._recordSharedCommits(entry, firstObservation)) entry.gitRevision = null;
                 continue;
             }
-            if (recipientChanged && addressesAliases(sender.agent, affectedAliases)) {
-                this._recordChats(sender, false, affectedAliases);
-            }
+            if (addressers.has(sender)) this._recordChats(sender, false, affectedAliases);
             if (this._pendingGit.has(sender.agent.id)) {
-                if (retried || this._saturated) continue;
-                retried = true;
-                if (!this._recordSharedCommits(sender)) sender.gitRevision = null;
-            } else if (projectChanged && entry.agent.projectPath
-                && sender.agent.projectPath === entry.agent.projectPath) {
+                if (sender !== retry || this._saturated) continue;
+                const telemetry = readTelemetry(sender.agent);
+                sender.commits = telemetry.commits;
+                sender.gitRevision = this._recordSharedCommits(sender) ? telemetry.git : null;
+            } else if (projectPeers.has(sender)) {
                 if (!this._recordSharedCommits(sender, false, entry)) sender.gitRevision = null;
             }
         }
@@ -560,35 +795,59 @@ export class RelationshipAffinityService {
             let primed = false;
             for (const entry of this._roster.values()) {
                 if (!this._accepting || entry.observed) continue;
-                const prime = !primed && entry.identityKey && isLiveAgent(entry.agent) && this._holdsWriteLease();
+                if (primed) {
+                    this._settlePrimed(entry);
+                    continue;
+                }
+                const prime = entry.identityKey && isLiveAgent(entry.agent) && this._holdsWriteLease();
                 this._processAgentSeen(entry, true, prime);
                 if (prime) primed = true;
             }
         });
     }
 
+    // The prime already consumed everyone's telemetry against the whole
+    // roster, so the rest of the replay owes each resident only its meetings.
+    _settlePrimed(entry) {
+        entry.observed = true;
+        if (!entry.identityKey || !isLiveAgent(entry.agent)) return;
+        entry.meetingContextSignature = meetingContextSignature(entry);
+        entry.recipientContext = {
+            identityKey: entry.identityKey,
+            aliases: recipientAliases(entry.agent),
+            project: entry.agent.projectPath,
+        };
+        this._recordMeetings(entry);
+    }
+
     _handleAgentRemoved(agent) {
         if (!this._accepting || !agent?.id) return;
-        this._roster.delete(agent.id);
-        this._pendingGit.delete(agent.id);
-        // Forget session-pair meeting memory so a future re-arrival counts
-        // as a new meeting.
+        this._forgetResident(agent.id);
+        // Session-pair meeting memory is dropped before the id can meet again,
+        // so a re-arrival counts as a new meeting. One sweep covers a mass exit.
+        this._departedSessions.add(agent.id);
+        if (this._departedSessions.size >= ROSTER_LIMIT) this._forgetDepartedMeetings();
+    }
+
+    _forgetDepartedMeetings() {
         for (const key of this._metSessionPairs) {
-            const [a, b] = key.split('|');
-            if (a === agent.id || b === agent.id) this._metSessionPairs.delete(key);
+            if (key.split('|').some(id => this._departedSessions.has(id))) this._metSessionPairs.delete(key);
         }
-        this._pruneAffinityCache();
+        this._departedSessions.clear();
     }
 
     _recordMeetings(entry) {
         if (!isLiveAgent(entry?.agent)) return;
-        for (const other of this._roster.values()) {
-            if (other === entry || !other.identityKey || !isLiveAgent(other.agent)) continue;
-            if (!sharesContext(entry.agent, other.agent)) continue;
-            const key = sessionPairKey(entry.agent.id, other.agent.id);
+        for (const other of this._meetingPeers(entry)) {
+            if (!other.identityKey || !isLiveAgent(other.agent)) continue;
+            const key = joinPair(entry.agent.id, other.agent.id);
             if (this._metSessionPairs.has(key)) continue;
             const admitted = this._mutatePair(entry, other, 'meeting', `meeting:${key}`);
             if (admitted !== null) this._rememberMetSessionPair(key);
+            else if (this._saturated) {
+                this._refusedMeetings.add(entry);
+                break;
+            }
         }
     }
 
@@ -631,14 +890,12 @@ export class RelationshipAffinityService {
     }
 
     _findRecipient(entry, alias) {
-        for (const other of this._roster.values()) {
-            if (other === entry || !other.identityKey || !isLiveAgent(other.agent)) continue;
-            const candidates = [other.agent.name, other.agent.agentName, other.agent.agentId, agentPathAlias(other.agent)];
-            if (candidates.some(value => normalizeAlias(value) === alias)) {
-                return other;
-            }
+        let recipient = null;
+        for (const other of this._aliases.get(alias) || []) {
+            if (other === entry || !isLiveAgent(other.agent)) continue;
+            if (!recipient || other.seq < recipient.seq) recipient = other;
         }
-        return null;
+        return recipient;
     }
 
     _recordSharedCommits(entry, firstObservation = false, peer = null) {
@@ -647,43 +904,36 @@ export class RelationshipAffinityService {
             if (!peer) this._pendingGit.delete(entry.agent.id);
             return true;
         }
+        const { commits, observedAt } = entry;
+        const peers = !commits.length ? [] : peer ? [peer] : this._contextPeers(entry, `project:${project}`);
         let admitted = true;
-        // Build the peer subset once, not once per retained commit.
-        const peers = peer ? [peer] : [...this._roster.values()].filter(other => (
-            other !== entry && other.identityKey && isLiveAgent(other.agent)
-            && other.agent.projectPath === project
-        ));
-        if (!peers.length) {
-            if (!peer) this._pendingGit.delete(entry.agent.id);
-            return true;
-        }
-        // One pair key per peer, not one per (commit, peer).
-        const pairKeys = peers.map(other => affinityPairKey(entry.identityKey, other.identityKey));
-        for (const event of entry.agent.gitEvents || []) {
-            if (!isCountableGitEvent(event)) continue;
-            const key = `git:${gitEventKey(event)}`;
-            const at = eventTimestamp(event);
-            const baseline = firstObservation || (at > 0 && at <= entry.observedAt);
-            for (let index = 0; index < peers.length; index++) {
-                const pairKey = pairKeys[index];
-                if (!pairKey) continue;
-                if (this._mutatePair(entry, peers[index], 'sharedCommit', key, { baseline, pairKey }) === null) {
-                    // Refused admission: the resident stays pending and its whole
-                    // history replays later, so the rest of this pass is wasted.
-                    admitted = false;
-                    break;
-                }
+        for (const other of peers) {
+            const pairKey = identityPairKey(entry.identityKey, other.identityKey);
+            if (!pairKey) continue;
+            if (this._mutatePair(entry, other, 'sharedCommit', commits, {
+                baseline: firstObservation, observedAt, pairKey,
+            }) === null) {
+                // Refused admission: the resident stays pending and its whole
+                // history replays later, so the rest of this pass is wasted.
+                admitted = false;
+                break;
             }
-            if (!admitted) break;
         }
         if (!admitted) this._pendingGit.add(entry.agent.id);
         else if (!peer) this._pendingGit.delete(entry.agent.id);
         return admitted;
     }
 
-    _mutatePair(entryA, entryB, kind, interactionKey, {
+    /**
+     * Apply one interaction key, or a list of `{ id, at }` interactions, to a
+     * pair. Those timestamped up to `observedAt` are baselines, as is
+     * everything when `baseline` is set. Returns null when refused, false when
+     * nothing was new.
+     */
+    _mutatePair(entryA, entryB, kind, interactions, {
         baseline = false,
-        pairKey = affinityPairKey(entryA?.identityKey, entryB?.identityKey),
+        observedAt = 0,
+        pairKey = identityPairKey(entryA?.identityKey, entryB?.identityKey),
     } = {}) {
         if (!this._accepting || isDepartedAgent(entryA?.agent) || isDepartedAgent(entryB?.agent)) return null;
         if (!pairKey) return null;
@@ -696,21 +946,35 @@ export class RelationshipAffinityService {
             this._affinities.set(pairKey, affinity);
             if (this._partialCache) this._pendingInteractions.set(pairKey, []);
         } else {
-            this._touchAffinity(pairKey);
+            this._touchAffinity(pairKey, affinity);
         }
+        if (!Array.isArray(interactions)) {
+            return this._applyInteraction(pairKey, affinity, kind, interactions, baseline, now);
+        }
+        let changed = false;
+        for (const { id, at } of interactions) {
+            const known = baseline || (at > 0 && at <= observedAt);
+            const applied = this._applyInteraction(pairKey, affinity, kind, id, known, now);
+            if (applied === null) return null;
+            changed ||= applied;
+        }
+        return changed;
+    }
+
+    _applyInteraction(pairKey, affinity, kind, id, baseline, now) {
         const pending = this._pendingInteractions.get(pairKey);
         if (pending?.length >= PENDING_INTERACTIONS_PER_PAIR) return null;
         // Legacy records had counters but no identities. Baseline their first
         // observed event rather than incrementing once during migration.
         const legacy = affinity.schemaVersion < 2;
         if (baseline || legacy) {
-            const remembered = affinity.rememberInteraction(interactionKey);
+            const remembered = affinity.rememberInteraction(id);
             affinity.schemaVersion = 2;
             if (!remembered && !legacy) return false;
-        } else if (!affinity.recordInteraction(kind, now, interactionKey)) {
+        } else if (!affinity.recordInteraction(kind, now, id)) {
             return false;
         }
-        pending?.push({ kind, at: now, id: interactionKey, baseline });
+        pending?.push({ kind, at: now, id, baseline });
         this._dirty.add(pairKey);
         this._scheduleFlush();
         if (!baseline && !legacy) eventBus.emit(EVENTS.AFFINITY_CHANGED, { pairKey, affinity, kind });
@@ -720,9 +984,10 @@ export class RelationshipAffinityService {
     async _preload() {
         if (!this.store) return;
         try {
+            const limit = this._cacheLimit;
             const records = await this.store.getAllAffinities({
                 since: Date.now() - AFFINITY_RETENTION_MS,
-                limit: AFFINITY_CACHE_LIMIT,
+                limit,
             });
             // Store queries newest-first; insert oldest-first so Map order is
             // a useful LRU baseline.
@@ -730,7 +995,7 @@ export class RelationshipAffinityService {
                 const affinity = PairAffinity.fromRecord(record);
                 if (affinity) this._affinities.set(affinity.pairKey, affinity);
             }
-            this._partialCache = !Array.isArray(records) || records.length >= AFFINITY_CACHE_LIMIT;
+            this._partialCache = !Array.isArray(records) || records.length >= limit;
             this._pruneAffinityCache();
         } catch (err) {
             console.warn('[RelationshipAffinityService] preload failed:', err?.message || err);
@@ -760,22 +1025,16 @@ export class RelationshipAffinityService {
         }, FLUSH_DEBOUNCE_MS);
     }
 
-    _touchAffinity(pairKey) {
-        const affinity = this._affinities.get(pairKey);
+    _touchAffinity(pairKey, affinity = this._affinities.get(pairKey)) {
         if (!affinity) return;
-        this._affinities.delete(pairKey);
-        this._affinities.set(pairKey, affinity);
+        this._affinities.touch(pairKey, affinity);
+        this._evictable.delete(pairKey);
     }
 
     _reserveAffinitySlot() {
-        if (this._affinities.size < AFFINITY_CACHE_LIMIT) return true;
+        if (this._affinities.size < this._cacheLimit) return true;
         if (!this._saturated) {
-            for (const pairKey of this._affinities.keys()) {
-                if (this._dirty.has(pairKey) || this._flushing.has(pairKey)) continue;
-                this._affinities.delete(pairKey);
-                this._partialCache = Boolean(this.store);
-                return true;
-            }
+            if (this._evictOldestClean()) return true;
             this._saturated = true;
         }
         // Affinity is ambient telemetry. When every retained pair is awaiting
@@ -784,29 +1043,48 @@ export class RelationshipAffinityService {
         return false;
     }
 
+    // One scan queues a batch of victims, so a run of admissions does not walk
+    // the same dirty pairs again for each one.
+    _evictOldestClean() {
+        for (let scanned = false; ; scanned = true) {
+            for (const pairKey of this._evictable) {
+                this._evictable.delete(pairKey);
+                if (!this._isClean(pairKey) || !this._affinities.delete(pairKey)) continue;
+                this._partialCache = Boolean(this.store);
+                return true;
+            }
+            if (scanned) return false;
+            for (const pairKey of this._affinities.keys()) {
+                if (!this._isClean(pairKey)) continue;
+                this._evictable.add(pairKey);
+                if (this._evictable.size >= EVICTION_BATCH) break;
+            }
+        }
+    }
+
+    _isClean(pairKey) {
+        return !this._dirty.has(pairKey) && !this._flushing.has(pairKey);
+    }
+
     _rememberMetSessionPair(pairKey) {
-        this._metSessionPairs.delete(pairKey);
         this._metSessionPairs.add(pairKey);
-        while (this._metSessionPairs.size > MET_SESSION_PAIR_LIMIT) {
+        while (this._metSessionPairs.size > this._cacheLimit) {
             this._metSessionPairs.delete(this._metSessionPairs.values().next().value);
         }
     }
 
     _pruneAffinityCache(now = Date.now()) {
-        // Every caller runs after pairs were persisted, evicted or replaced.
+        // Every caller runs after pairs were persisted or replaced.
         this._saturated = false;
+        while (this._affinities.size > this._cacheLimit && this._evictOldestClean());
+        // Retention is 30 days, so expiry can wait for an hourly sweep.
+        if (now < this._nextRetentionSweepAt) return;
+        this._nextRetentionSweepAt = now + RETENTION_SWEEP_INTERVAL_MS;
         const cutoff = now - AFFINITY_RETENTION_MS;
         for (const [pairKey, affinity] of this._affinities) {
-            if (this._dirty.has(pairKey) || this._flushing.has(pairKey)) continue;
-            if (Number(affinity.lastInteractionAt || 0) < cutoff) {
+            if (Number(affinity.lastInteractionAt || 0) < cutoff && this._isClean(pairKey)) {
                 this._affinities.delete(pairKey);
             }
-        }
-        for (const pairKey of this._affinities.keys()) {
-            if (this._affinities.size <= AFFINITY_CACHE_LIMIT) break;
-            if (this._dirty.has(pairKey) || this._flushing.has(pairKey)) continue;
-            this._affinities.delete(pairKey);
-            this._partialCache = Boolean(this.store);
         }
     }
 

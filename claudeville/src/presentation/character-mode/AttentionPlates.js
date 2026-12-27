@@ -65,8 +65,10 @@
 // counts only, no names, no text from the agents. T1 plates take their slots
 // first; a tab slides along its edge to a clear slot, or is not drawn.
 //
-// Cost: layout is O(n²) over on-screen action-needed and your-move agents
-// only (usually 0–10); drawing is ≤ 8 fills + 2 fillText per plate and one cached stamp
+// Cost: layout runs over action-needed and your-move agents only (usually
+// 0–10) and stays bounded in an outage storm: knots come from a screen grid
+// that remembers one link per joined pair of knots, never every pair, and
+// slots are tested against a rect index; drawing is ≤ 8 fills + 2 fillText per plate and one cached stamp
 // blit per beacon. Static: no motion, so reduced motion is identical.
 //
 // Resident WebGL2 path (Wave 10 S5, contract §7.4): the mark's graphical
@@ -154,6 +156,18 @@ const EDGE_MERGE_PAD = 32;
 // jitter on a stationary camera never flickers plates or merges/splits pairs.
 const HYSTERESIS_PX = 14;
 const DWELL_MS = 500;
+// Knot grid: two beacons in one cell are always within GROUP_RADIUS
+// (63 px per axis, 90 px across), so a cell links as one unit.
+const KNOT_CELL = 64;
+const KNOT_CELL_COLS = 4096;
+// Placement passes that settle one long leader each, as a calm scene needs.
+// Later passes settle every remaining one together, and the last leaves any
+// still-long leader drawn, so a storm never restarts once per agent.
+const SETTLE_SINGLE_PASSES = 4;
+const SETTLE_MAX_PASSES = 12;
+// From this many action-needed agents in view, waits on the operator take
+// their slots before the larger outage groups.
+const STORM_MIN = 48;
 const JUMP_COMMIT_PX = 64;
 const STATE_PRUNE_MS = 5000;
 // W5.6 off-frame tally tab: a walnut board as tall as a plate holding a 7×7
@@ -282,6 +296,7 @@ function ensureState(state) {
     if (!state.sides) state.sides = new Map();
     if (!state.tallySides) state.tallySides = new Map();
     if (!state.pairNear) state.pairNear = new Map();
+    if (!state.knotOf) state.knotOf = new Map();
     if (!state.componentGrouped) state.componentGrouped = new Map();
     if (!state.edgePair) state.edgePair = new Map();
     if (!state.plateSlots) state.plateSlots = new Map();
@@ -295,7 +310,7 @@ function pruneState(state, clock) {
     if (clock - (state._lastPrune || 0) < STATE_PRUNE_MS) return;
     state._lastPrune = clock;
     const cutoff = clock - STATE_PRUNE_MS;
-    for (const map of [state.sides, state.tallySides, state.pairNear, state.componentGrouped, state.edgePair, state.plateSlots, state.hoverHold, state.plateForms]) {
+    for (const map of [state.sides, state.tallySides, state.pairNear, state.knotOf, state.componentGrouped, state.edgePair, state.plateSlots, state.hoverHold, state.plateForms]) {
         for (const [key, entry] of map) {
             if ((entry.seenAt ?? -Infinity) < cutoff) map.delete(key);
         }
@@ -563,6 +578,242 @@ export function layoutAttentionPlates(ctx, {
     return layout;
 }
 
+// Rects bucketed on a coarse screen grid, so a slot test reads its neighbours
+// and not every plate and beacon in the storm.
+const INDEX_CELL = 128;
+class RectIndex {
+    constructor() {
+        this.buckets = new Map();
+        this.query = 0;
+    }
+
+    add(rect, weight, pad) {
+        const entry = { rect, weight, pad, seen: 0 };
+        const x1 = Math.floor((rect.right + pad) / INDEX_CELL);
+        const y1 = Math.floor((rect.bottom + pad) / INDEX_CELL);
+        for (let x = Math.floor((rect.left - pad) / INDEX_CELL); x <= x1; x++) {
+            for (let y = Math.floor((rect.top - pad) / INDEX_CELL); y <= y1; y++) {
+                const key = x * KNOT_CELL_COLS + y;
+                const bucket = this.buckets.get(key);
+                if (bucket) bucket.push(entry);
+                else this.buckets.set(key, [entry]);
+            }
+        }
+    }
+
+    // The summed weight of the rects `rect` touches; stops counting once it
+    // reaches `limit`.
+    hits(rect, limit = Infinity) {
+        const query = ++this.query;
+        const x1 = Math.floor(rect.right / INDEX_CELL);
+        const y1 = Math.floor(rect.bottom / INDEX_CELL);
+        let sum = 0;
+        for (let x = Math.floor(rect.left / INDEX_CELL); x <= x1; x++) {
+            for (let y = Math.floor(rect.top / INDEX_CELL); y <= y1; y++) {
+                const bucket = this.buckets.get(x * KNOT_CELL_COLS + y);
+                if (!bucket) continue;
+                for (const entry of bucket) {
+                    if (entry.seen === query) continue;
+                    entry.seen = query;
+                    if (!rectsOverlap(rect, entry.rect, entry.pad)) continue;
+                    sum += entry.weight;
+                    if (sum >= limit) return sum;
+                }
+            }
+        }
+        return sum;
+    }
+}
+
+function findRoot(parent, index) {
+    while (parent[index] !== index) index = parent[index] = parent[parent[index]];
+    return index;
+}
+
+// The knots of `items` under hysteresis and dwell, as cluster ids in item
+// order. `mem.pairNear` keeps only the links that hold knots together (at most
+// one per item) or are waiting out their dwell. `mem.knotOf` keeps each
+// agent's last knot, which stands in for every pair not stored:
+//   - an agent not seen before links to its neighbours at once;
+//   - two agents of one knot stay linked within the wider hysteresis reach, so
+//     losing one link hands over to the next with no dwell;
+//   - two agents of different knots were apart, so nearness must last DWELL_MS.
+function clusterStatefulKnots(items, mem, clock, clusterIds) {
+    const n = items.length;
+    const links = mem.pairNear;
+    const parent = new Int32Array(n);   // knots as drawn this frame
+    const soft = new Int32Array(n);     // the same, plus links still in dwell
+    const known = new Int32Array(n);    // last knot, -1 when first seen
+    const indexOf = new Map();
+    const firstQueued = new Map();
+    let reach = 0;
+    for (let i = 0; i < n; i++) {
+        const item = items[i];
+        parent[i] = soft[i] = i;
+        const last = mem.knotOf.get(item.id);
+        known[i] = last && last.kind === item.kind ? last.knot : -1;
+        indexOf.set(item.id, i);
+        reach = Math.max(reach, item.natural.right - item.natural.left);
+    }
+    const join = (a, b) => {
+        parent[findRoot(parent, b)] = findRoot(parent, a);
+        soft[findRoot(soft, b)] = findRoot(soft, a);
+    };
+    const near = (a, b, held) => beaconsNear(a, b, held ? GROUP_RADIUS + HYSTERESIS_PX : GROUP_RADIUS)
+        || rectsOverlap(a.natural, b.natural, held ? 2 + HYSTERESIS_PX : 2);
+
+    for (let i = 0; i < n; i++) {
+        if (!items[i].queued) continue;
+        const first = firstQueued.get(items[i].kind);
+        if (first === undefined) firstQueued.set(items[i].kind, i);
+        else join(first, i);
+    }
+
+    // Stored links: the ones still near, then the ones waiting to join. A link
+    // inside an existing knot is redundant and is dropped.
+    const lost = [];
+    const waiting = [];
+    for (const [key, link] of links) {
+        const i = indexOf.get(link.a);
+        const j = indexOf.get(link.b);
+        if (i === undefined || j === undefined || items[i].kind !== items[j].kind) continue;
+        link.seenAt = clock;
+        const isNear = near(items[i], items[j], link.value);
+        if (!link.value) {
+            if (isNear) waiting.push(key, link, i, j);
+            else links.delete(key);
+        } else if (!isNear) {
+            lost.push(key, link, i, j);
+        } else if (findRoot(parent, i) === findRoot(parent, j)) {
+            links.delete(key);
+        } else {
+            link.pending = null;
+            join(i, j);
+        }
+    }
+    for (let w = 0; w < waiting.length; w += 4) {
+        const link = waiting[w + 1];
+        const i = waiting[w + 2];
+        const j = waiting[w + 3];
+        if (findRoot(soft, i) === findRoot(soft, j)) links.delete(waiting[w]);
+        else if (clock - link.pendingSince >= DWELL_MS) {
+            link.value = true;
+            link.pending = null;
+            join(i, j);
+        } else soft[findRoot(soft, j)] = findRoot(soft, i);
+    }
+
+    const link = (i, j) => {
+        if (i === j || findRoot(parent, i) === findRoot(parent, j)) return;
+        const held = known[i] >= 0 && known[i] === known[j];
+        const commit = held || known[i] < 0 || known[j] < 0;
+        if (!commit && findRoot(soft, i) === findRoot(soft, j)) return;
+        if (!near(items[i], items[j], held)) return;
+        const a = items[i].id;
+        const b = items[j].id;
+        links.set(pairKeyFor(a, b), { a, b, value: commit, pending: commit ? null : true, pendingSince: clock, seenAt: clock });
+        if (commit) join(i, j);
+        else soft[findRoot(soft, j)] = findRoot(soft, i);
+    };
+
+    // Discovery, one kind at a time: link inside each cell, then between the
+    // cells a radius or a pair of wide plates can span.
+    const cellsByKind = new Map();
+    for (let i = 0; i < n; i++) {
+        const item = items[i];
+        let cells = cellsByKind.get(item.kind);
+        if (!cells) cellsByKind.set(item.kind, cells = new Map());
+        const col = Math.floor(item.x / KNOT_CELL);
+        const row = Math.floor(item.y / KNOT_CELL);
+        const key = row * KNOT_CELL_COLS + col;
+        const cell = cells.get(key);
+        if (cell) cell.members.push(i);
+        else cells.set(key, { col, row, members: [i] });
+    }
+    // `item.y` and the plate row differ by the beacon's size step (2 px), so a
+    // plate overlap never reaches past the next row; the radius spans two.
+    const radiusSpan = Math.ceil((GROUP_RADIUS + HYSTERESIS_PX) / KNOT_CELL);
+    const plateSpan = Math.max(radiusSpan, Math.ceil((reach + 2 + HYSTERESIS_PX) / KNOT_CELL));
+    const oneKnot = (cell) => {
+        const root = findRoot(parent, cell.members[0]);
+        for (const i of cell.members) if (findRoot(parent, i) !== root) return -1;
+        return root;
+    };
+    for (const cells of cellsByKind.values()) {
+        for (const { members } of cells.values()) {
+            if (members.length < 2) continue;
+            // Every pair here is near. One representative per last knot, plus
+            // a first-seen agent when there is one, reaches them all.
+            const firstNew = members.find(i => known[i] < 0) ?? members[0];
+            const byKnot = new Map();
+            for (const i of members) {
+                link(firstNew, i);
+                link(members[0], i);
+                if (known[i] < 0) continue;
+                if (byKnot.has(known[i])) link(byKnot.get(known[i]), i);
+                else byKnot.set(known[i], i);
+            }
+        }
+        for (const cell of cells.values()) {
+            for (let dr = 0; dr <= radiusSpan; dr++) {
+                const span = dr <= 1 ? plateSpan : radiusSpan;
+                for (let dc = dr ? -span : 1; dc <= span; dc++) {
+                    const other = cells.get((cell.row + dr) * KNOT_CELL_COLS + cell.col + dc);
+                    if (!other) continue;
+                    const root = oneKnot(cell);
+                    const otherRoot = oneKnot(other);
+                    if (root >= 0 && root === otherRoot) continue;
+                    const whole = root >= 0 && otherRoot >= 0;
+                    search:
+                    for (const i of cell.members) {
+                        for (const j of other.members) {
+                            link(i, j);
+                            if (whole && findRoot(parent, i) === findRoot(parent, j)) break search;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Links out of reach that nothing replaced hold for their dwell.
+    for (let l = 0; l < lost.length; l += 4) {
+        const held = lost[l + 1];
+        const i = lost[l + 2];
+        const j = lost[l + 3];
+        if (findRoot(parent, i) === findRoot(parent, j)) {
+            links.delete(lost[l]);
+            continue;
+        }
+        if (held.pending !== false) {
+            held.pending = false;
+            held.pendingSince = clock;
+        } else if (clock - held.pendingSince >= DWELL_MS) {
+            links.delete(lost[l]);
+            continue;
+        }
+        join(i, j);
+    }
+
+    const idOfRoot = new Int32Array(n).fill(-1);
+    const base = mem.knotSeq || 0;
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+        const root = findRoot(parent, i);
+        if (idOfRoot[root] < 0) idOfRoot[root] = count++;
+        clusterIds[i] = idOfRoot[root];
+        const last = mem.knotOf.get(items[i].id);
+        if (last) {
+            last.kind = items[i].kind;
+            last.knot = base + clusterIds[i];
+            last.seenAt = clock;
+        } else mem.knotOf.set(items[i].id, { kind: items[i].kind, knot: base + clusterIds[i], seenAt: clock });
+    }
+    // Ids never repeat, so agents last seen in different frames never match.
+    mem.knotSeq = base + count;
+    return count;
+}
+
 // The plates of one urgency class, grouped into knots and placed clear of
 // `placed`.
 function placeKnots(ctx, items, placed, beacons, viewport, byAge, mem, clock, occupancyGrid) {
@@ -573,112 +824,93 @@ function placeKnots(ctx, items, placed, beacons, viewport, byAge, mem, clock, oc
     // is one knot however far the plaza overflow stands from the line (7.2),
     // so the group carries the exact total. Kinds never mix, so a group word
     // is always true of every member it counts.
-    let components;
-    if (!mem) {
-        // W5-C — stateless fast path: allocation-free X sweep-line union-find
-        // via SlotAuction.clusterAttentionBeacons (GROUP_RADIUS = 96 px).
-        const clusterIds = ensureClusterIdScratch(items.length);
-        const clusterCount = clusterAttentionBeacons(items, items.length, clusterIds, GROUP_RADIUS);
-        components = new Array(clusterCount);
-        for (let cid = 0; cid < clusterCount; cid++) components[cid] = { members: [], grouped: false, key: '' };
-        for (let i = 0; i < items.length; i++) {
-            components[clusterIds[i]].members.push(items[i]);
-        }
-    } else {
-        const parent = items.map((_, index) => index);
-        const find = (index) => {
-            while (parent[index] !== index) index = parent[index] = parent[parent[index]];
-            return index;
-        };
-        for (let i = 0; i < items.length; i++) {
-            for (let j = i + 1; j < items.length; j++) {
-                if (items[i].kind !== items[j].kind) continue;
-                if (items[i].queued && items[j].queued) {
-                    parent[find(j)] = find(i);
-                    continue;
-                }
-                const pKey = pairKeyFor(items[i].id, items[j].id);
-                const wasNear = Boolean(mem.pairNear.get(pKey)?.value);
-                const pad = wasNear ? 2 + HYSTERESIS_PX : 2;
-                const radius = wasNear ? GROUP_RADIUS + HYSTERESIS_PX : GROUP_RADIUS;
-                const rawNear = rectsOverlap(items[i].natural, items[j].natural, pad)
-                    || beaconsNear(items[i], items[j], radius);
-                if (stabilizeBool(mem.pairNear, pKey, rawNear, clock)) {
-                    parent[find(j)] = find(i);
-                }
-            }
-        }
-        const byRoot = new Map();
-        items.forEach((item, index) => {
-            const root = find(index);
-            if (!byRoot.has(root)) byRoot.set(root, { members: [], grouped: false });
-            byRoot.get(root).members.push(item);
-        });
-        components = [...byRoot.values()];
-    }
-    for (const component of components) {
-        component.grouped = component.members.length >= GROUP_MIN;
-        component.key = componentKeyFor(component.members);
-    }
+    const clusterIds = ensureClusterIdScratch(items.length);
+    const clusterCount = mem
+        ? clusterStatefulKnots(items, mem, clock, clusterIds)
+        // W5-C — stateless path: allocation-free X sweep-line union-find.
+        : clusterAttentionBeacons(items, items.length, clusterIds, GROUP_RADIUS);
+    let components = Array.from({ length: clusterCount }, () => ({ members: [], grouped: false, requests: null }));
+    const componentOf = new Map();
+    items.forEach((item, i) => {
+        const component = components[clusterIds[i]];
+        component.members.push(item);
+        componentOf.set(item.id, component);
+    });
+    for (const component of components) component.grouped = component.members.length >= GROUP_MIN;
+
+    // Everything that stands still while these plates settle.
+    const field = { fixed: new RectIndex(), viewport, occupancyGrid, storm: items.length >= STORM_MIN };
+    for (const plate of placed) field.fixed.add(plate.rect, 2, 2);
+    for (const beacon of beacons) field.fixed.add(beacon, 1, 1);
 
     // Place, then group any plate whose leader would run longer than
     // LEADER_MAX: a pair becomes an exact group of two; a lone plate or a
-    // group joins its nearest same-kind neighbour. Each pass removes a
-    // component or flips one to grouped, so this ends in ≤ 2n passes.
-    // With hysteresis/dwell state, a pair that previously collapsed via
-    // LEADER_MAX holds grouped until ungrouped placement stays well inside
-    // LEADER_MAX - HYSTERESIS_PX for DWELL_MS, and an ungrouped pair resists
-    // brief 1-frame LEADER_MAX crossings for DWELL_MS.
+    // group joins its nearest same-kind neighbour. With hysteresis/dwell
+    // state, a pair that previously collapsed via LEADER_MAX holds grouped
+    // until ungrouped placement stays well inside LEADER_MAX - HYSTERESIS_PX
+    // for DWELL_MS, and an ungrouped pair resists brief 1-frame LEADER_MAX
+    // crossings for DWELL_MS.
+    const heldApart = new Set();
     if (mem) {
-        const probeComponents = components.map(entry => ({
-            members: [...entry.members],
-            grouped: entry.grouped,
-            key: entry.key,
-        }));
-        const probePlates = placeComponents(ctx, probeComponents, placed, beacons, viewport, null, clock, occupancyGrid);
-        for (const component of components) {
-            if (component.members.length <= 1 || component.grouped) continue;
-            const prev = mem.componentGrouped.get(component.key);
-            const limit = prev?.value ? Math.max(0, LEADER_MAX - HYSTERESIS_PX) : LEADER_MAX;
-            const wantsGroup = probePlates.some(plate =>
-                component.members.some(item => item.id === plate.ids[0]) && leaderLength(plate) > limit);
-            component.grouped = stabilizeBool(mem.componentGrouped, component.key, wantsGroup, clock);
+        const pairs = components.filter(component => component.members.length > 1 && !component.grouped);
+        if (pairs.length) {
+            const longest = new Map();
+            for (const plate of placeComponents(ctx, components, field, null, clock)) {
+                const component = componentOf.get(plate.ids[0]);
+                longest.set(component, Math.max(longest.get(component) ?? 0, leaderLength(plate)));
+            }
+            for (const component of pairs) {
+                const key = componentKeyFor(component.members);
+                const limit = mem.componentGrouped.get(key)?.value ? Math.max(0, LEADER_MAX - HYSTERESIS_PX) : LEADER_MAX;
+                component.grouped = stabilizeBool(mem.componentGrouped, key, longest.get(component) > limit, clock);
+                component.requests = null;
+                if (!component.grouped) heldApart.add(component);
+            }
         }
     }
     let placedPlates = [];
-    for (let pass = 0; pass <= items.length * 2; pass++) {
-        placedPlates = placeComponents(ctx, components, placed, beacons, viewport, mem, clock, occupancyGrid);
-        let changed = false;
+    for (let pass = 0; ; pass++) {
+        placedPlates = placeComponents(ctx, components, field, mem, clock);
+        if (pass >= SETTLE_MAX_PASSES) break;
+        const touched = new Set();
         for (const plate of placedPlates) {
             if (leaderLength(plate) <= LEADER_MAX) continue;
-            const component = components.find(entry => entry.members.some(item => item.id === plate.ids[0]));
-            if (!component) continue;
+            const component = componentOf.get(plate.ids[0]);
+            if (touched.has(component)) continue;
             if (!component.grouped && component.members.length > 1) {
-                if (mem && mem.componentGrouped.get(component.key)?.value === false) continue;
+                if (heldApart.has(component)) continue;
                 component.grouped = true;
-                changed = true;
-                break;
+                component.requests = null;
+                touched.add(component);
+            } else {
+                const nearest = nearestComponent(component, items, componentOf);
+                if (!nearest) continue;
+                const { a, b } = nearest;
+                const neighbour = componentOf.get(b.id);
+                if (mem) mem.pairNear.set(pairKeyFor(a.id, b.id), { a: a.id, b: b.id, value: true, pending: null, pendingSince: 0, seenAt: clock });
+                for (const item of component.members) componentOf.set(item.id, neighbour);
+                neighbour.members = mergeSorted(neighbour.members, component.members, byAge);
+                neighbour.grouped = true;
+                neighbour.requests = null;
+                component.members = [];
+                touched.add(component).add(neighbour);
             }
-            const neighbour = nearestComponent(component, components);
-            if (!neighbour) continue;
-            if (mem) {
-                for (const a of component.members) {
-                    for (const b of neighbour.members) {
-                        mem.pairNear.set(pairKeyFor(a.id, b.id), { value: true, pending: null, pendingSince: 0, seenAt: clock });
-                    }
-                }
-            }
-            neighbour.members.push(...component.members);
-            neighbour.members.sort(byAge);
-            neighbour.grouped = true;
-            neighbour.key = componentKeyFor(neighbour.members);
-            components.splice(components.indexOf(component), 1);
-            changed = true;
-            break;
+            if (pass < SETTLE_SINGLE_PASSES) break;
         }
-        if (!changed) break;
+        if (!touched.size) break;
+        components = components.filter(component => component.members.length);
     }
     return placedPlates;
+}
+
+function mergeSorted(a, b, compare) {
+    const out = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) out.push(compare(a[i], b[j]) <= 0 ? a[i++] : b[j++]);
+    while (i < a.length) out.push(a[i++]);
+    while (j < b.length) out.push(b[j++]);
+    return out;
 }
 
 // §4.7 — a plate whose anchor The Glass covers carries `glass`: its full
@@ -844,43 +1076,47 @@ function beaconsNear(a, b, radius = GROUP_RADIUS) {
     return dx * dx + dy * dy <= radius * radius;
 }
 
-function nearestComponent(component, components) {
+// The closest pair between `component` and any other knot of its kind.
+function nearestComponent(component, items, componentOf) {
+    const { kind } = component.members[0];
     let best = null;
     let bestDistance = Infinity;
-    for (const other of components) {
-        if (other === component || other.members[0].kind !== component.members[0].kind) continue;
+    for (const b of items) {
+        if (b.kind !== kind || componentOf.get(b.id) === component) continue;
         for (const a of component.members) {
-            for (const b of other.members) {
-                const distance = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    best = other;
-                }
+            const distance = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = { a, b };
             }
         }
     }
     return best;
 }
 
-function placeComponents(ctx, components, edgePlates, beacons, viewport, mem = null, clock = 0, occupancyGrid = null) {
+function placeComponents(ctx, components, field, mem = null, clock = 0) {
     const requests = [];
-    for (const { members, grouped } of components) {
-        if (grouped) requests.push(groupPlate(ctx, members));
-        else for (const item of members) requests.push(singlePlate(item));
+    for (const component of components) {
+        component.requests ||= component.grouped
+            ? [groupPlate(ctx, component.members)]
+            : component.members.map(singlePlate);
+        requests.push(...component.requests);
     }
     // Groups first (they speak for the most agents), then oldest singles,
-    // with stable id tie-breaking so order cannot swap frame to frame.
-    requests.sort((a, b) => (b.members - a.members)
+    // with stable id tie-breaking so order cannot swap frame to frame. In a
+    // storm the waits on the operator go before every outage group.
+    const operator = KIND[AgentStatus.WAITING_ON_USER].word;
+    requests.sort((a, b) => (field.storm ? Number(b.word === operator) - Number(a.word === operator) : 0)
+        || (b.members - a.members)
         || ((a.since ?? Infinity) - (b.since ?? Infinity))
         || String(a.ids[0] || '').localeCompare(String(b.ids[0] || '')));
-    const placed = [...edgePlates];
     const out = [];
+    const taken = new RectIndex();
     let quietFull = 0;
     for (const request of requests) {
-        const plate = placeWidestForm(request, request.quiet && quietFull >= QUIET_FULL_MAX,
-            placed, beacons, viewport, mem, clock, occupancyGrid);
+        const plate = placeWidestForm(request, request.quiet && quietFull >= QUIET_FULL_MAX, field, taken, mem, clock);
         if (plate.quiet && !plate.compact) quietFull++;
-        placed.push(plate);
+        taken.add(plate.rect, 2, 2);
         out.push(plate);
     }
     return out;
@@ -889,15 +1125,15 @@ function placeComponents(ctx, components, edgePlates, beacons, viewport, mem = n
 // The first form (widest first) with a clear slot within LEADER_MAX, else the
 // first with any clear slot, else the last. A plate shrinks at once and widens only after DWELL_MS, so a passing
 // body never makes it flicker.
-function placeWidestForm(request, chipOnly, placed, beacons, viewport, mem, clock, occupancyGrid) {
+function placeWidestForm(request, chipOnly, field, taken, mem, clock) {
     const { forms } = request;
     const last = forms.length - 1;
     let index = last;
     if (!chipOnly) {
         let clear = -1;
         const near = forms.findIndex((form, i) => {
-            const plate = placePlate({ ...request, ...form }, placed, beacons, viewport, null, clock, occupancyGrid);
-            if (plate.hits || drawnWidth(plate) > viewport.width - EDGE_MARGIN * 2) return false;
+            const plate = placePlate({ ...request, ...form }, field, taken);
+            if (plate.hits || drawnWidth(plate) > field.viewport.width - EDGE_MARGIN * 2) return false;
             if (clear < 0) clear = i;
             return leaderLength(plate) <= LEADER_MAX;
         });
@@ -911,7 +1147,7 @@ function placeWidestForm(request, chipOnly, placed, beacons, viewport, mem, cloc
         held.index = index;
         held.seenAt = clock;
     } else mem?.plateForms.set(request.key, { index, widerSince: null, seenAt: clock });
-    return placePlate({ ...request, ...forms[index] }, placed, beacons, viewport, mem?.plateSlots, clock, occupancyGrid);
+    return placePlate({ ...request, ...forms[index] }, field, taken, mem?.plateSlots, clock);
 }
 
 // Pixel length of the elbow drawLeader would draw for an in-view plate.
@@ -999,9 +1235,33 @@ function edgePlate(ctx, members, side, viewport, byAge) {
     let sumY = 0;
     for (const item of ordered) sumY += item.y;
     const anchorY = Math.round(sumY / ordered.length);
+    return dockEdge({ ...base, side, anchorY, wordOffset: EDGE_ARROW_CELL }, edgeForm(base.forms, viewport), viewport);
+}
+
+function edgeForm(forms, viewport) {
     const room = viewport.width - EDGE_MARGIN * 2 - EDGE_ARROW_CELL;
-    const form = base.forms.find(entry => entry.widths.width <= room) || base.forms.at(-1);
-    return dockEdge({ ...base, side, anchorY, wordOffset: EDGE_ARROW_CELL }, form, viewport);
+    return forms.find(entry => entry.widths.width <= room) || forms.at(-1);
+}
+
+// The rect `edgePlate` would dock for a growing cluster, from its running
+// totals: a storm beyond one edge never re-sorts its members per agent.
+function edgeClusterRect(ctx, cluster, side, viewport) {
+    if (cluster.rect) return cluster.rect;
+    const { oldest, members } = cluster;
+    const size = members.length;
+    const forms = size === 1 ? oldest.forms : groupForms(ctx, oldest, size, cluster.compact);
+    const anchor = { side, anchorX: Math.round(cluster.sumX / size), anchorY: Math.round(cluster.sumY / size) };
+    cluster.rect = dockEdge(anchor, edgeForm(forms, viewport), viewport).rect;
+    return cluster.rect;
+}
+
+function growEdgeCluster(cluster, { members, oldest, sumX, sumY, compact }, byAge) {
+    cluster.members.push(...members);
+    if (byAge(oldest, cluster.oldest) < 0) cluster.oldest = oldest;
+    cluster.sumX += sumX;
+    cluster.sumY += sumY;
+    cluster.compact &&= compact;
+    cluster.rect = null;
 }
 
 function dockEdge(plate, form, viewport) {
@@ -1079,26 +1339,26 @@ function layoutEdgePlates(ctx, edgeItems, viewport, byAge, edgePairState = null,
                     const rawJoin = along(item) - last.start <= effReach;
                     joinLast = stabilizeBool(edgePairState, pKey, rawJoin, clock);
                 }
-                if (last && joinLast) {
-                    last.members.push(item);
-                    last.plate = edgePlate(ctx, last.members, side, viewport, byAge);
-                } else {
-                    clusters.push({ start: along(item), members: [item], plate: edgePlate(ctx, [item], side, viewport, byAge) });
-                }
+                const single = {
+                    start: along(item), members: [item], oldest: item,
+                    sumX: item.x, sumY: item.y, compact: item.full === false, rect: null,
+                };
+                if (last && joinLast) growEdgeCluster(last, single, byAge);
+                else clusters.push(single);
                 while (clusters.length > 1) {
                     const prev = clusters[clusters.length - 2];
                     const tail = clusters[clusters.length - 1];
                     const pKey = edgePairState ? `${side}:pad:${pairKeyFor(prev.members[0].id, tail.members[0].id)}` : null;
                     const wasMerged = Boolean(pKey && edgePairState.get(pKey)?.value);
                     const effPad = wasMerged ? EDGE_MERGE_PAD + HYSTERESIS_PX : EDGE_MERGE_PAD;
-                    const rawOverlap = rectsOverlap(prev.plate.rect, tail.plate.rect, effPad);
+                    const rawOverlap = rectsOverlap(
+                        edgeClusterRect(ctx, prev, side, viewport), edgeClusterRect(ctx, tail, side, viewport), effPad);
                     if (!stabilizeBool(edgePairState, pKey, rawOverlap, clock)) break;
                     clusters.pop();
-                    prev.members.push(...tail.members);
-                    prev.plate = edgePlate(ctx, prev.members, side, viewport, byAge);
+                    growEdgeCluster(prev, tail, byAge);
                 }
             }
-            for (const cluster of clusters) sidePlates.push(cluster.plate);
+            for (const cluster of clusters) sidePlates.push(edgePlate(ctx, cluster.members, side, viewport, byAge));
         }
         stepApart(sidePlates, horizontal, viewport);
         // One edge too short for the full plates: chips, still exact.
@@ -1153,15 +1413,20 @@ function singlePlate(item) {
     };
 }
 
+function groupForms(ctx, oldest, size, compact) {
+    const count = String(size);
+    const forms = [fullForm(ctx, oldest.kind.word, `${count} · oldest ${fitName(ctx, oldest.name)}`, oldest.age, oldest.tier)];
+    // §4.3 — a group chip shows the exact count; any member that calls for
+    // the full plate (hovered, selected, ...) keeps the group's.
+    if (compact) forms.push(chipForm(forms[0], count, count.length));
+    return forms;
+}
+
 function groupPlate(ctx, members) {
     // Groups are single-kind (layout never unions across kinds).
     const kind = members[0].kind;
     const oldest = members[0];
-    const count = String(members.length);
-    const forms = [fullForm(ctx, kind.word, `${count} · oldest ${fitName(ctx, oldest.name)}`, oldest.age, oldest.tier)];
-    // §4.3 — a group chip shows the exact count; any member that calls for
-    // the full plate (hovered, selected, ...) keeps the group's.
-    if (members.every(item => item.full === false)) forms.push(chipForm(forms[0], count, count.length));
+    const forms = groupForms(ctx, oldest, members.length, members.every(item => item.full === false));
     let sumX = 0;
     let tip = Infinity;
     for (const item of members) {
@@ -1186,7 +1451,8 @@ function groupPlate(ctx, members) {
     };
 }
 
-function placePlate(request, placed, beacons, viewport, slotState = null, clock = 0, occupancyGrid = null) {
+function placePlate(request, field, taken, slotState = null, clock = 0) {
+    const { fixed, viewport, occupancyGrid } = field;
     const width = drawnWidth(request);
     const half = Math.round(width / 2) + 4;
     const candidates = [
@@ -1195,25 +1461,25 @@ function placePlate(request, placed, beacons, viewport, slotState = null, clock 
         [0, -STACK_STEP * 3], [-half * 2, 0], [half * 2, 0],
         [-half, -STACK_STEP * 2], [half, -STACK_STEP * 2], [0, -STACK_STEP * 4],
     ];
-    const score = (idx) => {
+    // Exact below `limit`; at or above it the slot has already lost.
+    const score = (idx, limit = Infinity) => {
         const [dx, dy] = candidates[idx];
         const rect = clampRect(naturalRect(request.anchorX + dx, request.tip + dy, width), viewport);
-        let hits = 0;
-        for (const other of placed) if (rectsOverlap(rect, other.rect, 2)) hits += 2;
-        for (const beacon of beacons) if (rectsOverlap(rect, beacon, 1)) hits += 1;
-        if (occupancyGrid && occupancyGrid.overlaps(rect.left, rect.top, rect.right, rect.bottom, 2)) hits += 2;
+        let hits = fixed.hits(rect, limit);
+        if (hits < limit) hits += taken.hits(rect, limit - hits);
+        if (hits < limit && occupancyGrid && occupancyGrid.overlaps(rect.left, rect.top, rect.right, rect.bottom, 2)) hits += 2;
         return { idx, rect, hits };
     };
     let best = null;
     for (let idx = 0; idx < candidates.length; idx++) {
-        const evaluated = score(idx);
+        const evaluated = score(idx, best?.hits);
         if (!best || evaluated.hits < best.hits) {
             best = evaluated;
             if (evaluated.hits === 0) break;
         }
     }
     if (slotState && request.ids?.length) {
-        const key = [...request.ids].sort().join('\0');
+        const { key } = request;
         const entry = slotState.get(key);
         if (!entry) {
             slotState.set(key, { idx: best.idx, pendingIdx: -1, pendingSince: 0, seenAt: clock });

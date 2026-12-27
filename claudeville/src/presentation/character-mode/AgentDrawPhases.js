@@ -171,8 +171,13 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     }
     if (currentStatus === AgentStatus.WAITING_ON_USER) this._lastWaitReason = observedRequest(this);
 
+    // An action-needed body stays 1:1 in a crowd. Only the Canvas fallback
+    // caps how many do (`_urgentBodyFolded`, OverlaySlotPlanner): in a mass
+    // outage the rest keep the impostor, whose status cell and T1 beacon
+    // still carry the state.
+    const urgent = [AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
     const budgetMode = renderMode !== 'full' && !this.selected && !this.hovered
-        && ![AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
+        && (!urgent || (!this.gpuWorldEnabled && this._urgentBodyFolded === true));
     this._lowZoomImpostor = false;
     this._snowCap = null;
     this._neonPrismMark = null;

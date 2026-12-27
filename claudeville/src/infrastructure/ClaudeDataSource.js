@@ -96,13 +96,16 @@ export class ClaudeDataSource {
 
     async _getJson(path, fallback, label, select, { signal, rejectOnError = false } = {}) {
         try {
-            const res = await fetch(`${BASE_URL}${path}`, { signal });
+            const deadline = AbortSignal.timeout(8000);
+            const res = await fetch(`${BASE_URL}${path}`, {
+                signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+            });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             return typeof select === 'function' ? select(data) : data;
         } catch (err) {
             if (rejectOnError) throw err;
-            if (err?.name === 'AbortError' || signal?.aborted) return fallback;
+            if (err?.name === 'AbortError' || err?.name === 'TimeoutError' || signal?.aborted) return fallback;
             console.error(`[DataSource] Failed to fetch ${label}:`, err.message);
             return fallback;
         }

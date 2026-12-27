@@ -23,6 +23,12 @@ const ALPHA_THRESHOLD = 16;
 const OPTIONAL_SIDECAR_HIGH_WATER_ESTIMATE_BYTES = 192 * 1024 * 1024;
 const STRIP_ALBEDO_BUDGET = 160 * 1024 * 1024;
 const STRIP_GROUP_BUDGET = 128 * 1024 * 1024;
+const STRIP_REFUSAL_COOLDOWN_MS = 1500;
+const MAX_CONCURRENT_DECODES = 4;
+// Lower runs first. Selected and urgent models move up one class.
+const DECODE_PRIORITY = Object.freeze({ BASE: 1, SIDECAR: 2, STRIP: 3 });
+const SIDECAR_SWEEP_MS = 30_000;
+const SIDECAR_PRESSURE_SWEEP_MS = 5000;
 const DERIVED_ART_SLICE_MS = 2;
 const AGENT_CELL_DIRECTIONS = Object.freeze(['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw']);
 const WALK_ROWS = 6;
@@ -299,6 +305,45 @@ export function createDerivedArtQueue({
     };
 }
 
+// Bounds concurrent pixel decodes. Fetches stay parallel: they hold compressed
+// bytes only, and queueing them slows a cold boot. A priority may be a function,
+// read when a slot opens, so a model selected while it waits still moves ahead.
+function createDecodeGate(limit = MAX_CONCURRENT_DECODES) {
+    const queue = new Set();
+    let active = 0;
+
+    function pump() {
+        while (active < limit && queue.size) {
+            let next = null;
+            let best = Infinity;
+            for (const job of queue) {
+                const priority = typeof job.priority === 'function' ? job.priority() : job.priority;
+                if (next && priority >= best) continue;
+                next = job;
+                best = priority;
+            }
+            queue.delete(next);
+            active++;
+            next.start();
+        }
+    }
+
+    return {
+        enter(priority) {
+            return new Promise(resolve => {
+                queue.add({ priority, start: resolve });
+                pump();
+            });
+        },
+        leave() {
+            active--;
+            pump();
+        },
+        get active() { return active; },
+        get queued() { return queue.size; },
+    };
+}
+
 export class AssetManager {
     constructor(manifestPath = 'assets/sprites/manifest.yaml', options = {}) {
         if (manifestPath && typeof manifestPath === 'object') {
@@ -324,7 +369,12 @@ export class AssetManager {
         this._actionStripLoads = new Map();
         this._stripFailures = new Map();
         this._stripAlbedoBytes = 0;
+        // Strips between admission and commit: id → { id, bytes, controller }.
+        this._stripReservations = new Map();
+        this._stripReservedBytes = 0;
+        this._stripRefusals = new Map(); // agent id → { until, rank }
         this._stripSizes = new Map();
+        this._decodeGate = createDecodeGate();
         this._warmStrip = null;
         this._useStripGroups = options.useStripGroups === true;
         this._stripGroups = new Map();
@@ -367,6 +417,11 @@ export class AssetManager {
         this._disposed = false;
         this._optionalLoadMisses = [];
         this._activeProfilePins = new Map();
+        this._pinRevision = 0;
+        this._pinRankCache = { revision: 0, ranks: new Map() };
+        // False until a World draws its villagers: nobody has claimed art yet.
+        this._pinsReady = false;
+        this._sidecarSweep = null;
         this._evictedOptionalEntries = new Map();
         this._optionalReloads = new Map();
         this._optionalReloadController = null;
@@ -377,6 +432,7 @@ export class AssetManager {
         this._materialChannelCache = new Map();
         this._derivedArtQueue = createDerivedArtQueue();
         this._materialChannelRevision = 0;
+        this._characterChannelRevisions = new Map();
     }
 
     load({ signal = null, characterIds = null, materialAssets = false } = {}) {
@@ -397,6 +453,7 @@ export class AssetManager {
         if (signal?.aborted) return Promise.resolve(false);
         this._rememberCharacterIds(characterIds);
         this._suspended = false;
+        if (this._materialDecodedLoaded) this._scheduleSidecarSweep();
         if (this._decodedLoaded) {
             const ready = Promise.resolve(true);
             ready.then(() => {
@@ -429,7 +486,7 @@ export class AssetManager {
         this._abortDemandLoads();
         // Rendering pins are rebuilt by the resumed World. The exact source
         // set remains owned here until disposal, independently of those pins.
-        this._activeProfilePins.clear();
+        this._clearProfilePins();
         this._invalidateDerivedArt();
         this._releaseInteractionArt();
     }
@@ -704,7 +761,9 @@ export class AssetManager {
         let ok;
         let reason;
         try {
-            ({ img, ok, reason } = await this._loadOptionalImage(path, { signal }));
+            ({ img, ok, reason } = await this._loadOptionalImage(path, {
+                signal, priority: this._decodePriority(DECODE_PRIORITY.BASE, entry.id),
+            }));
         } catch (error) {
             this._discardActionStripPromise(stripPromise);
             throw error;
@@ -756,7 +815,7 @@ export class AssetManager {
     // unhandled rejection, while awaiting the returned promise directly on a
     // successful base path still retains errors.
     _launchOptionalStrip(entry, { signal, generation }) {
-        if (!entry?.actionStrip || this.actionStrips.has(entry.id) || this._stripCooling(entry.id)) return null;
+        if (!entry?.actionStrip || !this._canFetchStrip(entry.id)) return null;
         const promise = this._fetchActionStrip(entry, { signal, generation });
         promise.catch(() => {});
         return promise;
@@ -773,12 +832,36 @@ export class AssetManager {
     // Fetch and validate one optional action strip without mutating resident
     // state so callers can overlap it with the base sheet and discard cleanly
     // if the base sheet fails or the generation is superseded.
+    //
+    // The decoded bytes are reserved before the fetch and stay
+    // reserved until the strip is committed or discarded.
     async _fetchActionStrip(entry, { signal, generation }) {
-        const meta = entry?.actionStrip;
-        const path = actionStripPathFor(meta);
-        if (!path || this.actionStrips.has(entry.id) || this._stripCooling(entry.id)) return null;
-        if (!this._stripVictims(entry.id, this._stripSize(entry))) return null;
-        const { img, ok, reason } = await this._loadOptionalImage(path, { signal });
+        const path = actionStripPathFor(entry?.actionStrip);
+        if (!path) return null;
+        // Admission may release canvases that the current draw already queued.
+        await null;
+        if (!this._canCommitLoad(signal, generation) || !this._canFetchStrip(entry.id)) return null;
+        const reservation = this._reserveStrip(entry.id, this._stripSize(entry));
+        if (!reservation) return null;
+        const { controller } = reservation;
+        const forwardAbort = () => controller.abort(signal?.reason);
+        signal?.addEventListener?.('abort', forwardAbort, { once: true });
+        let fetched = null;
+        try {
+            fetched = await this._decodeActionStrip(entry, path, reservation, generation);
+            return fetched;
+        } finally {
+            signal?.removeEventListener?.('abort', forwardAbort);
+            if (!fetched?.strip) this._releaseStripReservation(reservation);
+        }
+    }
+
+    async _decodeActionStrip(entry, path, reservation, generation) {
+        const meta = entry.actionStrip;
+        const { signal } = reservation.controller;
+        const { img, ok, reason } = await this._loadOptionalImage(path, {
+            signal, priority: this._decodePriority(DECODE_PRIORITY.STRIP, entry.id),
+        });
         if (!this._canCommitLoad(signal, generation)) {
             if (img) this._releaseImage(img);
             return null;
@@ -792,7 +875,10 @@ export class AssetManager {
                 misses: [{ id: entry.id, channel: 'actionStrip', path, reason: invalid }],
             };
         }
-        this._stripSizes.set(entry.id, img.width * img.height * 4);
+        const bytes = img.width * img.height * 4;
+        this._stripSizes.set(entry.id, bytes);
+        this._stripReservedBytes += bytes - reservation.bytes;
+        reservation.bytes = bytes;
         const strip = {
             image: img, meta, path,
             channels: { albedo: img, material: null, emissive: null, occluder: null },
@@ -811,7 +897,7 @@ export class AssetManager {
             this._discardFetchedActionStrip({ strip });
             return null;
         }
-        return { id: entry.id, strip, misses };
+        return { id: entry.id, strip, misses, reservation };
     }
 
     _recordOptionalMiss(miss, misses = this._optionalLoadMisses) {
@@ -824,6 +910,7 @@ export class AssetManager {
         signal, generation, misses = this._optionalLoadMisses, tolerateErrors = false,
     }) {
         const { image, path, channels } = strip;
+        const priority = this._decodePriority(DECODE_PRIORITY.STRIP, entry.id);
         let retryAt = 0;
         const companions = await Promise.allSettled(MATERIAL_CHANNELS.map(async channel => {
             if (channel === 'albedo' || channels[channel]) return;
@@ -836,12 +923,12 @@ export class AssetManager {
             let result;
             if (tolerateErrors) {
                 try {
-                    result = await this._loadOptionalImage(companionPath, { signal });
+                    result = await this._loadOptionalImage(companionPath, { signal, priority });
                 } catch (error) {
                     result = { ok: false, reason: String(error) };
                 }
             } else {
-                result = await this._loadOptionalImage(companionPath, { signal });
+                result = await this._loadOptionalImage(companionPath, { signal, priority });
             }
             const { img, ok, reason } = result;
             if (!this._canCommitLoad(signal, generation)) {
@@ -877,11 +964,13 @@ export class AssetManager {
         for (const image of Object.values(fetched.strip.channels || {})) {
             if (image) this._releaseImage(image);
         }
+        this._releaseStripReservation(fetched.reservation);
     }
 
     _commitActionStrip(fetched, { signal, generation }) {
         if (!fetched) return;
-        if (!this._canCommitLoad(signal, generation)) {
+        const { reservation } = fetched;
+        if (!this._canCommitLoad(signal, generation) || reservation?.controller.signal.aborted) {
             this._discardFetchedActionStrip(fetched);
             return;
         }
@@ -895,15 +984,14 @@ export class AssetManager {
             this._discardFetchedActionStrip(fetched);
             return;
         }
-        // The working set or pins may have changed while decoding.
+        // The reservation already made room, unless the PNG outgrew it.
         const { width, height } = fetched.strip.image;
         const bytes = width * height * 4;
-        const victims = this._stripVictims(fetched.id, bytes);
-        if (!victims) {
+        this._releaseStripReservation(reservation, { committed: true });
+        if (!this._admitStrip(fetched.id, bytes)) {
             this._discardFetchedActionStrip(fetched);
             return;
         }
-        for (const id of victims) this._releaseActionStrip(id);
         this.actionStrips.set(fetched.id, fetched.strip);
         this._stripAlbedoBytes += bytes;
     }
@@ -931,23 +1019,106 @@ export class AssetManager {
         return this._stripSizes.get(id);
     }
 
-    // Use the same admission decision before decode and at commit. Within a
-    // priority class prefer the least recently drawn strip, but keep a hot
-    // working set stable. A promotion always wins over a lower-ranked strip.
-    _stripVictims(incoming, bytes) {
-        let excess = this._stripAlbedoBytes + bytes - STRIP_ALBEDO_BUDGET;
-        if (excess <= 0) return [];
-        const priority = new Map();
-        for (const pin of this._activeProfilePins.values()) {
-            const rank = pin.selected ? 3 : pin.primary ? 2 : 1;
-            for (const id of pin.assetIds) priority.set(id, Math.max(priority.get(id) || 0, rank));
+    _canFetchStrip(id) {
+        return !this.actionStrips.has(id) && !this._stripReservations.has(id)
+            && !this._stripCooling(id) && !this._stripRefused(id);
+    }
+
+    // A refusal stands until it expires, the model gains priority, or strip
+    // bytes are freed (which clears every refusal).
+    _stripRefused(id) {
+        const refusal = this._stripRefusals.get(id);
+        if (!refusal) return false;
+        if (performance.now() < refusal.until && this._pinRank(id) <= refusal.rank) return true;
+        this._stripRefusals.delete(id);
+        return false;
+    }
+
+    // Highest claim per asset: 3 selected, 2 waiting or errored, 1 drawn.
+    _pinRanks() {
+        const cache = this._pinRankCache;
+        if (cache.revision !== this._pinRevision) {
+            cache.revision = this._pinRevision;
+            cache.ranks.clear();
+            for (const pin of this._activeProfilePins.values()) {
+                const rank = pin.selected ? 3 : pin.primary ? 2 : 1;
+                for (const assetId of pin.assetIds) {
+                    if (rank > (cache.ranks.get(assetId) || 0)) cache.ranks.set(assetId, rank);
+                }
+            }
         }
-        const rank = priority.get(incoming) || 0;
+        return cache.ranks;
+    }
+
+    _pinRank(id) {
+        return this._pinRanks().get(id) || 0;
+    }
+
+    _decodePriority(priority, id) {
+        return () => (this._pinRank(id) >= 2 ? priority - 1 : priority);
+    }
+
+    _reserveStrip(id, bytes) {
+        if (!this._admitStrip(id, bytes)) return null;
+        const reservation = { id, bytes, controller: new AbortController() };
+        this._stripReservations.set(id, reservation);
+        this._stripReservedBytes += bytes;
+        return reservation;
+    }
+
+    _releaseStripReservation(reservation, { committed = false } = {}) {
+        if (!reservation || this._stripReservations.get(reservation.id) !== reservation) return;
+        this._stripReservations.delete(reservation.id);
+        this._stripReservedBytes -= reservation.bytes;
+        if (!committed) this._stripRefusals.clear();
+    }
+
+    _cancelStripReservation(reservation) {
+        this._releaseStripReservation(reservation);
+        reservation.controller.abort();
+    }
+
+    // Make room for a strip, or refuse it for a while.
+    _admitStrip(id, bytes) {
+        const victims = this._stripVictims(id, bytes);
+        if (!victims) {
+            this._stripRefusals.set(id, {
+                until: performance.now() + STRIP_REFUSAL_COOLDOWN_MS, rank: this._pinRank(id),
+            });
+            this._scheduleSidecarSweep(SIDECAR_PRESSURE_SWEEP_MS);
+            return false;
+        }
+        this._stripRefusals.delete(id);
+        for (const victim of victims) {
+            const reservation = this._stripReservations.get(victim);
+            if (reservation) this._cancelStripReservation(reservation);
+            else this._releaseActionStrip(victim);
+        }
+        if (victims.length) this._scheduleSidecarSweep(SIDECAR_PRESSURE_SWEEP_MS);
+        return true;
+    }
+
+    // Within a priority class prefer the least recently drawn strip, but keep a
+    // hot working set stable. A promotion always wins over a lower-ranked
+    // strip. One still loading, the last to queue first, is cancelled before a
+    // resident one is lost.
+    _stripVictims(incoming, bytes) {
+        let excess = this._stripAlbedoBytes + this._stripReservedBytes + bytes - STRIP_ALBEDO_BUDGET;
+        if (excess <= 0) return [];
+        const rank = this._pinRank(incoming);
         const victims = [];
         const now = performance.now();
         for (let level = 0; level <= rank; level++) {
+            if (level < rank) {
+                for (const reservation of [...this._stripReservations.values()].reverse()) {
+                    if (this._pinRank(reservation.id) !== level) continue;
+                    victims.push(reservation.id);
+                    excess -= reservation.bytes;
+                    if (excess <= 0) return victims;
+                }
+            }
             for (const [id, strip] of this.actionStrips) {
-                if ((priority.get(id) || 0) !== level) continue;
+                if (this._pinRank(id) !== level) continue;
                 if (level === rank && now - strip.lastUse < 1000) return null;
                 victims.push(id);
                 excess -= strip.image.width * strip.image.height * 4;
@@ -985,6 +1156,7 @@ export class AssetManager {
         }
         for (const image of Object.values(strip.channels)) if (image) this._releaseImage(image);
         this.actionStrips.delete(id);
+        this._stripRefusals.clear();
     }
 
     async _loadCharacterCompanions(entry, { signal, generation, dimensions }) {
@@ -1023,6 +1195,9 @@ export class AssetManager {
         for (const controller of this._actionStripLoadControllers.values()) controller.abort();
         this._actionStripLoadControllers.clear();
         this._actionStripLoads.clear();
+        for (const reservation of this._stripReservations.values()) this._cancelStripReservation(reservation);
+        this._stripRefusals.clear();
+        this._cancelSidecarSweep();
         this._seasonalLoads?.clear();
     }
 
@@ -1149,7 +1324,9 @@ export class AssetManager {
         try {
             ({ img: loadedImg, ok } = resident && !this.missing.has(entry.id)
                 ? { img: resident, ok: true }
-                : await this._loadImage(path, { signal }));
+                : await this._loadImage(path, {
+                    signal, priority: this._decodePriority(DECODE_PRIORITY.BASE, entry.id),
+                }));
         } catch (error) {
             this._discardActionStripPromise(stripPromise);
             throw error;
@@ -1299,6 +1476,7 @@ export class AssetManager {
         }
         this._invalidateDerivedArt();
         this._materialDecodedLoaded = true;
+        this._scheduleSidecarSweep();
         if (this._optionalLoadMisses.length > 0) {
             console.warn(
                 `[AssetManager] skipped ${this._optionalLoadMisses.length} optional material assets:`,
@@ -1310,7 +1488,9 @@ export class AssetManager {
 
     async _loadCompanion(entry, channel, path, { signal, generation, dimensions } = {}) {
         if (this.companions.get(channel)?.has(entry.id)) return;
-        const { img, ok, reason } = await this._loadOptionalImage(path, { signal });
+        const { img, ok, reason } = await this._loadOptionalImage(path, {
+            signal, priority: this._decodePriority(DECODE_PRIORITY.SIDECAR, entry.id),
+        });
         if (!this._canCommitLoad(signal, generation)) {
             this._releaseImage(img);
             return;
@@ -1381,7 +1561,7 @@ export class AssetManager {
         return PLACEHOLDER_PATH;
     }
 
-    _loadOptionalImage(path, { signal = null } = {}) {
+    _loadOptionalImage(path, { signal = null, priority = DECODE_PRIORITY.SIDECAR } = {}) {
         return new Promise((resolve) => {
             const img = new Image();
             let settled = false;
@@ -1408,7 +1588,7 @@ export class AssetManager {
             }
             signal?.addEventListener?.('abort', abort, { once: true });
             img.onload = async () => {
-                await this._decodeImage(img);
+                await this._decodeImage(img, { signal, priority });
                 if (!signal?.aborted) finish({ img, ok: true, reason: null });
             };
             img.onerror = () => finish({ img: null, ok: false, reason: 'load failed' });
@@ -1418,7 +1598,7 @@ export class AssetManager {
 
     // Resolves with { img, ok } where ok=false means the real PNG failed and
     // img is the placeholder checker instead.
-    _loadImage(path, { signal = null } = {}) {
+    _loadImage(path, { signal = null, priority = DECODE_PRIORITY.BASE } = {}) {
         return new Promise((resolve, reject) => {
             const img = new Image();
             let placeholder = null;
@@ -1458,7 +1638,7 @@ export class AssetManager {
             }
             signal?.addEventListener?.('abort', abort, { once: true });
             img.onload = async () => {
-                await this._decodeImage(img);
+                await this._decodeImage(img, { signal, priority });
                 if (!signal?.aborted) finish({ img, ok: true });
             };
             img.onerror = () => {
@@ -1472,13 +1652,18 @@ export class AssetManager {
         });
     }
 
-    async _decodeImage(img) {
+    async _decodeImage(img, { signal = null, priority = DECODE_PRIORITY.BASE } = {}) {
         if (typeof img?.decode !== 'function') return;
+        const generation = this._loadGeneration;
+        await this._decodeGate.enter(priority);
         try {
-            await img.decode();
+            // Work queued before an abort or suspension is never committed.
+            if (!signal?.aborted && generation === this._loadGeneration) await img.decode();
         } catch {
             // onload already established a drawable image. Some browsers
             // reject decode() for otherwise usable images, so keep that path.
+        } finally {
+            this._decodeGate.leave();
         }
     }
 
@@ -1871,7 +2056,8 @@ export class AssetManager {
         if (inFlight) return inFlight;
         const entry = this.getEntry(id);
         const strip = this.actionStrips.get(id);
-        if (!entry?.actionStrip || this._disposed || this._suspended || this._stripCooling(id)
+        if (!entry?.actionStrip || this._disposed || this._suspended
+            || (strip ? this._stripCooling(id) : !this._canFetchStrip(id))
             || this._stripGroupLoads.has(id) || Date.now() < strip?.retryAt) return Promise.resolve();
         if (strip && this._warmStrip?.id === id) {
             // A full-channel consumer can take ownership of the grouped
@@ -2002,7 +2188,7 @@ export class AssetManager {
             occluder: page ? picked.occluder : sidecar.occluder,
             frame,
             atlas: atlasId,
-            revision: `${cacheKey}::${this._materialChannelRevision}`,
+            revision: `${cacheKey}::${this._materialChannelRevision}::${this._characterChannelRevisions.get(id) || 0}`,
             ready: !crop,
             generation: this._loadGeneration,
             pixels: picked.pixels,
@@ -2100,7 +2286,15 @@ export class AssetManager {
             if (entry.crops) this._releaseCroppedChannels(entry.crops);
             this._materialChannelCache.delete(key);
         }
-        this._materialChannelRevision++;
+        // The shared revision rebuilds every World prop descriptor. A character
+        // sidecar coming or going only concerns that character.
+        let worldChanged = atlases.size > 0;
+        for (const id of ids) {
+            if (id.startsWith('agent.')) {
+                this._characterChannelRevisions.set(id, (this._characterChannelRevisions.get(id) || 0) + 1);
+            } else worldChanged = true;
+        }
+        if (worldChanged) this._materialChannelRevision++;
     }
 
     _invalidateDerivedArt() {
@@ -2249,7 +2443,10 @@ export class AssetManager {
             actionStripAlbedoEstimateBytes: { value: actionStripPixels * 4 },
             actionStripCompanionEstimateBytes: { value: actionStripCompanionPixels * 4 },
             actionStripEstimateBytes: { value: (actionStripPixels + actionStripCompanionPixels) * 4 },
+            actionStripReservedBytes: { value: this._stripReservedBytes },
             actionStripGroupBytes: { value: this._stripGroupBytes },
+            decodesInFlight: { value: this._decodeGate.active },
+            decodesQueued: { value: this._decodeGate.queued },
             pending: { value: this._stripGroupQueue.size + this._actionStripLoads.size },
             actionStrips: { value: this.actionStrips.size },
             actionStripPixels: { value: actionStripPixels + actionStripCompanionPixels },
@@ -2283,20 +2480,67 @@ export class AssetManager {
 
     retainProfileAssets(profileKey, assetIds = [], { selected = false, primary = false } = {}) {
         if (!profileKey) return;
-        this._activeProfilePins.set(profileKey, {
+        const pin = {
             assetIds: new Set(assetIds.filter(Boolean)),
             selected: Boolean(selected),
             primary: Boolean(primary),
-        });
+        };
+        this._pinsReady = true;
+        const previous = this._activeProfilePins.get(profileKey);
+        if (previous && previous.selected === pin.selected && previous.primary === pin.primary
+            && previous.assetIds.size === pin.assetIds.size
+            && [...pin.assetIds].every(id => previous.assetIds.has(id))) return;
+        this._activeProfilePins.set(profileKey, pin);
+        this._pinRevision++;
     }
 
     releaseProfileAssets(profileKey) {
-        if (profileKey) this._activeProfilePins.delete(profileKey);
+        if (!profileKey || !this._activeProfilePins.delete(profileKey)) return;
+        this._pinRevision++;
+        this._scheduleSidecarSweep(SIDECAR_PRESSURE_SWEEP_MS);
+    }
+
+    _clearProfilePins() {
+        this._activeProfilePins.clear();
+        this._pinRevision++;
+        this._pinsReady = false;
+    }
+
+    // One timer serves the periodic sweep and pressure. Pressure only brings
+    // the next sweep forward, so a burst of departures costs one pass.
+    _scheduleSidecarSweep(delay = SIDECAR_SWEEP_MS) {
+        if (this._disposed || this._suspended || !this._materialDecodedLoaded) return;
+        const due = performance.now() + delay;
+        if (this._sidecarSweep && this._sidecarSweep.due <= due) return;
+        this._cancelSidecarSweep();
+        const sweep = { due, timer: null, idle: null };
+        const run = () => {
+            if (this._sidecarSweep !== sweep) return;
+            this._sidecarSweep = null;
+            if (this._pinsReady) this.evictUnpinnedOptionalSidecars();
+            this._scheduleSidecarSweep();
+        };
+        sweep.timer = setTimeout(() => {
+            if (typeof requestIdleCallback === 'function') {
+                sweep.idle = requestIdleCallback(run, { timeout: 1000 });
+            } else run();
+        }, delay);
+        sweep.timer?.unref?.();
+        this._sidecarSweep = sweep;
+    }
+
+    _cancelSidecarSweep() {
+        const sweep = this._sidecarSweep;
+        if (!sweep) return;
+        this._sidecarSweep = null;
+        clearTimeout(sweep.timer);
+        if (sweep.idle !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(sweep.idle);
     }
 
     /**
-     * Explicit pressure operation for optional decoded sidecars only. It never
-     * changes a quality setting and is not called by the diagnostic budget.
+     * Release optional decoded sidecars no drawn villager or World art holds,
+     * down to the high-water estimate. Runs on the sidecar sweep and never
+     * changes a quality setting.
      */
     evictUnpinnedOptionalSidecars({
         highWaterEstimateBytes = OPTIONAL_SIDECAR_HIGH_WATER_ESTIMATE_BYTES,
@@ -2404,20 +2648,18 @@ export class AssetManager {
             const atlas = normalizeAtlasFrame(this.getEntry(id)?.atlasFrame)?.atlas;
             if (atlas) atlases.add(atlas);
         }
-        for (const pin of this._activeProfilePins.values()) {
-            for (const id of pin.assetIds) {
-                pins.add(`strip-decode:${id}`);
-                for (const channel of MATERIAL_CHANNELS) {
-                    if (channel === 'albedo') continue;
-                    pins.add(`companion:${channel}:${id}`);
-                    pins.add(`strip:${channel}:${id}`);
-                }
-                for (const channel of AUXILIARY_SIDECAR_CHANNELS) {
-                    pins.add(`companion:${channel}:${id}`);
-                }
-                const atlasId = normalizeAtlasFrame(this.getEntry(id)?.atlasFrame)?.atlas;
-                if (atlasId) atlases.add(atlasId);
+        for (const id of this._pinRanks().keys()) {
+            pins.add(`strip-decode:${id}`);
+            for (const channel of MATERIAL_CHANNELS) {
+                if (channel === 'albedo') continue;
+                pins.add(`companion:${channel}:${id}`);
+                pins.add(`strip:${channel}:${id}`);
             }
+            for (const channel of AUXILIARY_SIDECAR_CHANNELS) {
+                pins.add(`companion:${channel}:${id}`);
+            }
+            const atlasId = normalizeAtlasFrame(this.getEntry(id)?.atlasFrame)?.atlas;
+            if (atlasId) atlases.add(atlasId);
         }
         for (const atlasId of atlases) {
             for (const channel of MATERIAL_CHANNELS) pins.add(`atlas:${atlasId}:${channel}`);
@@ -2585,7 +2827,7 @@ export class AssetManager {
         this.assetVersion = null;
         this._materialAssetsEnabled = false;
         this._requestedCharacterIds.clear();
-        this._activeProfilePins.clear();
+        this._clearProfilePins();
         this._unregisterResourceEstimates?.();
         this._unregisterResourceEstimates = null;
     }

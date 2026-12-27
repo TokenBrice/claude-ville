@@ -67,6 +67,9 @@ const STATUS_EVENTS = {
     [AgentStatus.RATE_LIMITED]: ChronicleEventKind.RATE_LIMITED,
     [AgentStatus.COMPLETED]: ChronicleEventKind.COMPLETED,
 };
+// Rows about an agent that needs the operator reach the disk at once and take
+// whatever is buffered with them.
+const URGENT_EVENTS = new Set([ChronicleEventKind.WAITING, ChronicleEventKind.ERRORED, ChronicleEventKind.RATE_LIMITED]);
 const PRESENCE_EVENTS = new Set([ChronicleEventKind.ARRIVED, ChronicleEventKind.RESOLVED, ...Object.values(STATUS_EVENTS)]);
 
 const DIGEST_DETAIL_LIMIT = 8;
@@ -195,6 +198,11 @@ export class ChronicleLog {
         this._seenReleases = new Map();
         this._presentIds = new Set();   // arrived without a subsequent departure
         this._writeTail = Promise.resolve();
+        this._pendingRecords = new Map();    // row id → event not yet stored
+        this._pendingIdentities = new Map(); // stored row id → commit identity
+        this._writeTimer = null;
+        this._drainQueued = false;
+        this._onPageExit = () => { void this._drainWrites(); };
         this._seq = 0;
         this._replayed = false;
         this._replayPromise = null;
@@ -292,6 +300,8 @@ export class ChronicleLog {
         this._writeLease.acquire();
         this._leaseTimer = setInterval(() => this._writeLease.acquire(), WRITE_LEASE_RENEW_MS);
         this._leaseTimer.unref?.();
+        globalThis.addEventListener?.('pagehide', this._onPageExit);
+        globalThis.addEventListener?.('beforeunload', this._onPageExit);
         return this;
     }
 
@@ -308,6 +318,8 @@ export class ChronicleLog {
             eventBus.off(VERIFIED_OUTCOME_EVENT, this._onVerifiedOutcome);
             // At once, not after the flush: a closing page may never get that far.
             clearInterval(this._leaseTimer);
+            globalThis.removeEventListener?.('pagehide', this._onPageExit);
+            globalThis.removeEventListener?.('beforeunload', this._onPageExit);
             this._liveAgents.clear();
             this._writeLease.release();
             if (activeChronicleLog === this) {
@@ -573,9 +585,59 @@ export class ChronicleLog {
         // Keep a claimed scan paired on reload even when the next poll contains
         // only one side of the pair. Enrichment never emits another commit.
         if (!id || !this.store?.updateCommitIdentity || !this._writeLease.acquire().acquired) return;
-        this._writeTail = this._writeTail
-            .then(() => this.store.updateCommitIdentity(id, { gitRepo: repo, sha, gitToolKey: toolKey }))
-            .catch(() => { /* keep the original entry on a failed enrichment */ });
+        const identity = { gitRepo: repo, sha, gitToolKey: toolKey };
+        const buffered = this._pendingRecords.get(id);
+        if (buffered) this._pendingRecords.set(id, { ...buffered, ...identity });
+        else this._pendingIdentities.set(id, identity);
+        this._scheduleWrite();
+    }
+
+    // Everything recorded within the store's batch window shares one
+    // transaction. A store without a window is written after the current
+    // synchronous burst.
+    _scheduleWrite(urgent = false) {
+        const delay = urgent ? 0 : Number(this.store.writeBatchMs) || 0;
+        if (!delay) {
+            void this._drainWrites();
+        } else if (this._writeTimer === null) {
+            this._writeTimer = setTimeout(() => this._drainWrites(), delay);
+            this._writeTimer.unref?.();
+        }
+    }
+
+    // The buffer is taken when the previous write ends, so whatever arrives
+    // during a slow write joins the next batch instead of queueing its own.
+    _drainWrites() {
+        clearTimeout(this._writeTimer);
+        this._writeTimer = null;
+        if (this._drainQueued || !(this._pendingRecords.size || this._pendingIdentities.size)) return this._writeTail;
+        this._drainQueued = true;
+        this._writeTail = this._writeTail.then(() => {
+            this._drainQueued = false;
+            const records = [...this._pendingRecords.values()];
+            const identities = [...this._pendingIdentities];
+            this._pendingRecords.clear();
+            this._pendingIdentities.clear();
+            return this._writeEvents(records, identities);
+        }).catch(() => { /* the day book is best effort; never break the app */ });
+        return this._writeTail;
+    }
+
+    async _writeEvents(records, identities) {
+        if (typeof this.store.writeEvents === 'function') {
+            try {
+                await this.store.writeEvents(records, identities);
+                return;
+            } catch {
+                // Retry row-by-row so one bad record never drops the rest of the batch.
+            }
+        }
+        for (const record of records) {
+            try { await this.store.put('events', record); } catch { /* keep the other rows */ }
+        }
+        for (const [id, identity] of identities) {
+            try { await this.store.updateCommitIdentity(id, identity); } catch { /* keep the original entry */ }
+        }
     }
 
     // D2 — `outcome:mended` (World mode's event stream): `label` is the
@@ -805,9 +867,8 @@ export class ChronicleLog {
         eventBus.emit(EVENTS.CHRONICLE_RECORDED, record);
         // Every tab sees the same event; only the one holding the lease stores it.
         if (!sharedId && !this._writeLease.acquire().acquired) return;
-        this._writeTail = this._writeTail
-            .then(() => this.store.put('events', record))
-            .catch(() => { /* the day book is best effort; never break the app */ });
+        this._pendingRecords.set(record.id, record);
+        this._scheduleWrite(URGENT_EVENTS.has(kind));
         return record.id;
     }
 
@@ -875,6 +936,7 @@ export class ChronicleLog {
         if (!this.store) return [];
         const { lower, upper } = dayBounds(date);
         try {
+            await this._drainWrites();
             return await this.store.queryRange('events', {
                 index: 'ts',
                 lower,
@@ -901,6 +963,7 @@ export class ChronicleLog {
         };
         try {
             if (typeof this.store.reduceRange === 'function') {
+                await this._drainWrites();
                 const folded = await this._foldDay(state, (result, event) => {
                     accumulateDaySummary(result.summary, event);
                     if (result.events.length < pageLimit) result.events.push(event);
@@ -989,10 +1052,10 @@ export class ChronicleLog {
         }, reducer, initialValue);
     }
 
-    /** Wait for the replay and any queued writes. */
+    /** Wait for the replay, then store whatever is buffered. */
     async flush() {
         await this._replayPromise;
-        return this._writeTail;
+        return this._drainWrites();
     }
 }
 

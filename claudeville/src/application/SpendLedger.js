@@ -257,6 +257,8 @@ export class SpendLedger {
         this._cohortGeneration = 0;
         this._loaded = false;
         this._writeTail = Promise.resolve();
+        this._persistTimer = null;
+        this._onPageExit = () => { void this.flush(); };
         this._stopPromise = null;
     }
 
@@ -286,6 +288,8 @@ export class SpendLedger {
             this._updateActive(agent.id, null);
         };
         eventBus.on(EVENTS.AGENT_REMOVED, this._onRemoved);
+        globalThis.addEventListener?.('pagehide', this._onPageExit);
+        globalThis.addEventListener?.('beforeunload', this._onPageExit);
         this.sample();
         if (this._readServerDay) {
             this._serverTimer = setInterval(() => void this._adoptServerDay(), SERVER_READ_INTERVAL_MS);
@@ -303,6 +307,8 @@ export class SpendLedger {
             eventBus.off(EVENTS.AGENT_UPDATED, this._onChange);
             eventBus.off(EVENTS.AGENT_REMOVED, this._onRemoved);
             this._offBatchEnd?.();
+            globalThis.removeEventListener?.('pagehide', this._onPageExit);
+            globalThis.removeEventListener?.('beforeunload', this._onPageExit);
         }
         this._stopPromise = this.flush();
         return this._stopPromise;
@@ -656,6 +662,22 @@ export class SpendLedger {
         this._cohortScheduled = false;
         this._cohortSamples.clear();
         if (!this._persistPending) return;
+        // The record holds the whole day, so on a store that asks for batching
+        // every cohort in its window shares one rewrite. The server's in-memory
+        // store has no window: its totals must stay level with its baselines.
+        const delay = Number(this.store?.writeBatchMs) || 0;
+        if (!delay) {
+            this._persistNow();
+        } else if (this._persistTimer === null) {
+            this._persistTimer = setTimeout(() => this._persistNow(), delay);
+            this._persistTimer.unref?.();
+        }
+    }
+
+    _persistNow() {
+        clearTimeout(this._persistTimer);
+        this._persistTimer = null;
+        if (!this._persistPending) return;
         this._persistPending = false;
         this._persist();
     }
@@ -779,6 +801,7 @@ export class SpendLedger {
             && (this._loaded || this._lastSeen.size || this.coverageSince !== null)) return;
         // Snapshot the old day before clearing it, even within one cohort.
         this._finishCohort();
+        this._persistNow();
         this.date = date;
         this.coverageSince = new Date(year, month - 1, day).getTime();
         this.today = todayTotal();
@@ -924,6 +947,7 @@ export class SpendLedger {
 
     flush() {
         this._finishCohort();
+        this._persistNow();
         return this._writeTail;
     }
 }

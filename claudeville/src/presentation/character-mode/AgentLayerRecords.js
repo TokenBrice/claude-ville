@@ -78,6 +78,7 @@ export const agentPaletteLut = new AgentPaletteLutTable();
 
 // A record can still sample an evicted canvas until this frame is submitted.
 let frameEpoch = 0;
+let lastLodBakeEpoch = -1;
 const activeCellModels = new Map();
 // Retain cell preference across brief pauses, pose-group switches, and pan
 // away/back so a demoted model does not immediately re-upload a multi-MiB full
@@ -135,14 +136,14 @@ export function finishAgentLayerFrame() {
 }
 
 class RasterCache {
-    constructor(limit, pixels) {
+    constructor(limit, pixels, onInsert = null) {
         this.limit = limit;
         this.maxPixels = pixels;
+        this.onInsert = onInsert;
         this.entries = new Map();
         this.pixels = 0;
     }
-    canAdmitSheet(key, pixels) {
-        if (this.entries.has(key)) return true;
+    canAdmitSheet(pixels) {
         let total = this.pixels + pixels;
         let count = this.entries.size + 1;
         for (const entry of this.entries.values()) {
@@ -154,43 +155,58 @@ class RasterCache {
         return total <= this.maxPixels && count <= this.limit;
     }
 
+    trim(maxPixels) {
+        while (this.entries.size && (this.entries.size > this.limit || this.pixels > maxPixels)) {
+            const first = this.entries.keys().next().value;
+            this.pixels -= this.entries.get(first).pixels;
+            this.entries.delete(first);
+        }
+    }
+
     get(key, pixels, build) {
-        let entry = this.entries.get(key);
+        const entry = this.entries.get(key);
         if (entry) {
             this.entries.delete(key);
-        } else {
-            const value = build();
-            if (typeof pixels === 'function') pixels = pixels(value);
-            entry = { pixels, value };
-            if (pixels > this.maxPixels) return entry.value;
-            while (this.entries.size >= this.limit || this.pixels + pixels > this.maxPixels) {
-                const first = this.entries.keys().next().value;
-                this.pixels -= this.entries.get(first).pixels;
-                this.entries.delete(first);
-            }
-            this.pixels += pixels;
+            entry.epoch = frameEpoch;
+            this.entries.set(key, entry);
+            return entry.value;
         }
-        entry.epoch = frameEpoch;
-        this.entries.set(key, entry);
-        return entry.value;
+        const value = build();
+        if (typeof pixels === 'function') pixels = pixels(value);
+        if (pixels > this.maxPixels) return value;
+        this.pixels += pixels;
+        this.entries.set(key, { pixels, value, epoch: frameEpoch });
+        this.trim(this.maxPixels);
+        this.onInsert?.();
+        return value;
     }
 }
-const MODEL_BASE_CACHE = new RasterCache(24, 16_000_000);
-const MODEL_TILE_CACHE = new RasterCache(256, 6_000_000);
-const MODEL_GROUP_STRIP_CACHE = new RasterCache(48, 12_000_000);
-const MODEL_LOD_CACHE = new RasterCache(40, 7_000_000);
+const MODEL_BASE_CACHE = new RasterCache(56, 36_000_000, trimModelTiles);
+const MODEL_TILE_CACHE = new RasterCache(1024, 18_000_000, trimModelTiles);
+const MODEL_GROUP_STRIP_CACHE = new RasterCache(48, 12_000_000, trimModelTiles);
+const MODEL_LOD_CACHE = new RasterCache(64, 18_000_000, trimModelTiles);
 export const CANVAS_CELL_CACHE = new RasterCache(512, 16.5 * 1024 * 1024 / 4);
 const HAT_CACHE = new RasterCache(192, 524_288);
-const GEAR_CACHE = new RasterCache(320, 2_000_000);
+const GEAR_CACHE = new RasterCache(640, 4_000_000);
 
-// Reserve the bounded pose tiles inside the same 80 MiB model budget.
+// Leave 14 MiB inside the base + tile cap for six poses of 35 tiled models.
+// The 46 half-size sheets alone need ~59.4 MiB, but their tiles are smaller.
+// They can use up to 72 MiB of the overall 80 MiB budget.
 const MODEL_SHEET_CACHES = [MODEL_GROUP_STRIP_CACHE, MODEL_LOD_CACHE, MODEL_BASE_CACHE];
-const MODEL_SHEET_PIXELS = 80 * 1024 * 1024 / 4 - MODEL_TILE_CACHE.maxPixels;
+const MODEL_BASE_TILE_PIXELS = 72 * 1024 * 1024 / 4;
+const FULL_SHEET_PIXELS = MODEL_BASE_TILE_PIXELS - 14 * 1024 * 1024 / 4;
+const MODEL_TOTAL_PIXELS = 80 * 1024 * 1024 / 4;
+const LOD_SHEET_PIXELS = MODEL_TOTAL_PIXELS - 8 * 1024 * 1024 / 4;
 
-function admitModelSheet(cache, key, pixels, activeCell) {
-    if (cache.entries.has(key)) return true;
-    if (activeCell && !cache.canAdmitSheet(key, pixels)) return false;
-    let excess = MODEL_SHEET_CACHES.reduce((sum, store) => sum + store.pixels, pixels) - MODEL_SHEET_PIXELS;
+function trimModelTiles() {
+    const sheets = MODEL_SHEET_CACHES.reduce((sum, store) => sum + store.pixels, 0);
+    MODEL_TILE_CACHE.trim(Math.min(MODEL_TOTAL_PIXELS - sheets, MODEL_BASE_TILE_PIXELS - MODEL_BASE_CACHE.pixels));
+}
+
+function admitModelSheet(cache, pixels, activeCell) {
+    if (activeCell && !cache.canAdmitSheet(pixels)) return false;
+    const limit = cache === MODEL_LOD_CACHE ? LOD_SHEET_PIXELS : FULL_SHEET_PIXELS;
+    let excess = MODEL_SHEET_CACHES.reduce((sum, store) => sum + store.pixels, pixels) - limit;
     for (const store of MODEL_SHEET_CACHES) {
         if (excess <= 0) break;
         for (const [oldest, entry] of store.entries) {
@@ -251,17 +267,22 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
     let cache = lod ? MODEL_LOD_CACHE : strip ? MODEL_GROUP_STRIP_CACHE : MODEL_BASE_CACHE;
     let key = [model, group, !!scrub, ...[image, material, occluder, emission].map(sourceGeneration), lod].join('|');
     const planes = lod ? 0.5 : (emission && strip ? 3 : 2);
-    // A crowded frame cannot keep 40 full pairs inside the byte cap. Keep
-    // active cold cells shared by model and pose instead of evicting live sheets.
-    const gpuCell = activeCell && (activeCellModels.has(key) || frameEpoch <= sheetPressureUntil);
-    if (gpuCell || !admitModelSheet(cache, key, width * height * planes, activeCell)) {
-        if (gpuCell && activeCellModels.has(key)) activeCellModels.get(key).seen = frameEpoch;
+    // Only a trim of this specific texture can demote a resident sheet.
+    // Until a cold LOD sheet gets its turn, vote just the visible pose at
+    // the same half scale. Standalone requests without a pose stay synchronous.
+    const preference = activeCell && activeCellModels.get(key);
+    const cold = !cache.entries.has(key);
+    const defer = activeCell && (frameEpoch <= sheetPressureUntil || (lod && lastLodBakeEpoch === frameEpoch));
+    if (preference || (cold && (defer || !admitModelSheet(cache, width * height * planes, activeCell)))) {
+        if (preference) preference.seen = frameEpoch;
         if (!activeCell) return null;
         x = activeCell.sx;
         y = activeCell.sy;
         width = height = cell;
         key += '|cell:' + x + ',' + y;
         cache = MODEL_TILE_CACHE;
+    } else if (activeCell && lod && cold) {
+        lastLodBakeEpoch = frameEpoch;
     }
     const cropped = width !== image.width || height !== image.height;
     const pixels = width * height * (lod ? 0.5 : cropped && emission ? 3 : 2);
@@ -580,6 +601,7 @@ export function layerCacheStats() {
 export function clearLayerCaches() {
     activeCellModels.clear();
     sheetPressureUntil = -1;
+    lastLodBakeEpoch = -1;
     for (const store of [MODEL_BASE_CACHE, MODEL_TILE_CACHE, MODEL_GROUP_STRIP_CACHE, MODEL_LOD_CACHE, CANVAS_CELL_CACHE, HAT_CACHE, GEAR_CACHE]) {
         store.entries.clear();
         store.pixels = 0;

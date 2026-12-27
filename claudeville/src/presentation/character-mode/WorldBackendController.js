@@ -20,11 +20,26 @@ import {
 import { releasePoolReceiverMask } from './CanvasPoolMask.js';
 import { releaseEmitterCutsBacking } from './EmitterCuts.js';
 import { canvasDpr, releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
+import { terrainSceneBuild } from './TerrainSceneBuild.js';
 
 // Keep the field through a quick return so midday shade is already in the first frame.
 const SHADE_SUSPEND_GRACE_MS = 2000;
 
-const WORLD_FALLBACK_PREP_TIMEOUT_MS = 5000;
+// A tab switch keeps the World's caches (the terrain above all: a re-bake can
+// take seconds); only a tab hidden this long gives them back.
+const HIDDEN_RELEASE_GRACE_MS = 5 * 60 * 1000;
+
+// The longest a fallback may go without progress. Progress restarts it, so a
+// slow host never loses a WebGL2 world to the wall clock.
+const WORLD_FALLBACK_STALL_MS = 5000;
+
+// A device the browser lost (reason 'unknown') is rebuilt after these waits,
+// one per loss within the window; the next loss takes WebGL2. A rebuild that
+// fails, or never settles, takes it at once.
+const DEVICE_REBUILD_BACKOFF_MS = Object.freeze([1000, 4000, 12000]);
+const DEVICE_LOSS_WINDOW_MS = 2 * 60 * 1000;
+// Only for a rebuild that hangs: a starved host took about 19 s to compile.
+const DEVICE_REBUILD_TIMEOUT_MS = 45000;
 
 // Stage B (webgpu contract §8.1) — the default WebGPU world (module, hardware
 // adapter, device, every pipeline) resolves as soon as App loads the renderer
@@ -84,14 +99,69 @@ function releaseWebGpuWorld(entry) {
     entry?.promise.then(value => value?.device?.destroy?.());
 }
 
-function createPreparedWebGpuWorld(prepared, canvas) {
+function createPreparedWebGpuWorld(renderer, prepared, canvas) {
     let world;
     try {
         world = prepared.create({ canvas, enabled: true, device: prepared.device, adapter: prepared.adapter, pipelines: prepared.pipelines });
+        boundDeviceRebuilds(renderer, world);
         return world;
     } finally {
         if (!world) prepared.device?.destroy?.();
     }
+}
+
+// The WebGPU world rebuilds a browser-lost device by calling its own
+// `_rebuildDevice()` 250 ms after the loss, however often that happens. Pace
+// and bound those calls here; `false` makes the world fail (`_fail`), so the
+// loop takes WebGL2. Any other rebuild (healthy or already failed) is explicit
+// and passes straight through.
+function boundDeviceRebuilds(renderer, world) {
+    if (typeof world?._rebuildDevice !== 'function') return;
+    const rebuild = world._rebuildDevice.bind(world);
+    let pending = null;
+    world._rebuildDevice = () => {
+        if (!isDeviceLost(world)) return rebuild();
+        pending ||= rebuildLostDevice(renderer, world, rebuild).finally(() => { pending = null; });
+        return pending;
+    };
+}
+
+function isDeviceLost(world) {
+    return Boolean(world?.deviceLost && !world.contextHealthy && !world.failure && !world.disposed);
+}
+
+async function rebuildLostDevice(renderer, world, rebuild) {
+    const lostAt = world.deviceLost.atMs;
+    const losses = (renderer._deviceLosses || []).filter(at => lostAt - at < DEVICE_LOSS_WINDOW_MS);
+    renderer._deviceLosses = losses;
+    const attempts = DEVICE_REBUILD_BACKOFF_MS.length;
+    if (losses.length >= attempts) {
+        world.deviceRebuildError = `${attempts} tries in 2 min`;
+        return false;
+    }
+    const delay = DEVICE_REBUILD_BACKOFF_MS[losses.length];
+    losses.push(lostAt);
+    const attempt = `${losses.length}/${attempts}`;
+    const current = () => renderer.gpuWorld === world && !renderer._disposed;
+    if (current()) renderer._noteWorldBackend(`device lost; rebuild ${attempt} in ${delay / 1000} s`);
+    await new Promise((resolve) => { setTimeout(resolve, Math.max(0, lostAt + delay - performance.now())); });
+    if (!isDeviceLost(world)) return Boolean(world.contextHealthy && !world.disposed);
+    let timer = null;
+    const rebuilt = await Promise.race([
+        rebuild(),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), DEVICE_REBUILD_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (rebuilt === null) world.deviceRebuildError = 'timed out';
+    if (rebuilt && current()) {
+        renderer._noteWorldBackend(`ready (device rebuilt, ${attempt})`);
+        renderer._lastFrameTime = null;
+        renderer._invalidateIdleFrame();
+        // The reconfigured canvas is blank: draw before the page presents it.
+        // Without its terrain the loop bakes that in slices instead.
+        if (renderer.terrainCache) renderer.renderNow();
+    }
+    return Boolean(rebuilt);
 }
 
 // Staged WebGPU fallback recovery runs outside the hot rAF frame so the last
@@ -149,7 +219,7 @@ export const worldBackendController = {
         this.gpuWorld = null;
         let webgpuStartFailed = false;
         if (postFxEnabled && requestedMode === 'webgpu' && this.fxCanvas) {
-            const world = createPreparedWebGpuWorld(webgpu, this.fxCanvas);
+            const world = createPreparedWebGpuWorld(this, webgpu, this.fxCanvas);
             if (this._disposed) {
                 world?.dispose?.();
                 releaseWebGpuWorld(pendingWebGpu);
@@ -188,7 +258,9 @@ export const worldBackendController = {
         this._noteWorldBackend(webgpuNote);
         if (switchLater) this._queueWebGpuSwitch(pendingWebGpu);
         this._applyDisplayColor();
-        this.postFx = (!this.gpuWorld && postFxEnabled && this.fxCanvas)
+        // A software rasterizer would run every full-screen pass on the CPU:
+        // the plain Canvas world draws its own grade instead.
+        this.postFx = (!this.gpuWorld && postFxEnabled && !raster.softwareRaster && this.fxCanvas)
             ? createPostFx({ canvas: this.fxCanvas, enabled: true })
             : null;
         this.postFxFeed = createPostFxFeed();
@@ -204,6 +276,7 @@ export const worldBackendController = {
     },
 
     disposeWorldBackend() {
+        worldBackendController._cancelHiddenRelease.call(this);
         this.postFx?.dispose?.();
         this.postFx = null;
         this.gpuWorld?.dispose?.();
@@ -222,12 +295,22 @@ export const worldBackendController = {
 
     shouldHoldFallbackFrame(now) {
         this._fallBackFromWebGpu();
-        if (this._fallbackPrep) {
-            const prep = this._fallbackPrep;
-            if (now - prep.startedAt < WORLD_FALLBACK_PREP_TIMEOUT_MS) return true;
-            this._failFallbackPrep(prep, new Error('World fallback preparation exceeded its 5 s frame hold'));
+        const prep = this._fallbackPrep;
+        if (prep) {
+            // Frames still run but the step's own task has not: a busy host
+            // starved it, so this frame takes the step.
+            if (now - prep.progressAt >= WORLD_FALLBACK_STALL_MS) this._stepFallbackPrep({ prep });
+            return true;
         }
-        return false;
+        // A lost device waiting for its rebuild: the last good frame stays on
+        // screen, and the terrain the new device must upload bakes meanwhile.
+        // Surfaces cleared since that frame hold nothing; those draw on Canvas.
+        if (this.worldRendererMode !== 'webgpu' || !this._surfacesPainted || !isDeviceLost(this.gpuWorld)) return false;
+        if (!this.terrainCache) {
+            if (this._terrainResident) this.dropTerrainResident();
+            terrainSceneBuild._stepHeldTerrainBake.call(this);
+        }
+        return true;
     },
 
     prewarmBackend(search = globalThis.location?.search || '') {
@@ -299,7 +382,7 @@ export const worldBackendController = {
                 return;
             }
             const canvas = this.fxCanvas.cloneNode(false);
-            const next = createPreparedWebGpuWorld(prepared, canvas);
+            const next = createPreparedWebGpuWorld(this, prepared, canvas);
             if (this._disposed || !next?.isActive?.()) {
                 next?.dispose?.();
                 if (!this._disposed) this._noteWorldBackend('failed to start');
@@ -401,7 +484,7 @@ export const worldBackendController = {
             note: `failed in frame: ${failure.summary}`,
             failed: this.gpuWorld,
             stage: 'build',
-            startedAt: performance.now(),
+            progressAt: performance.now(),
             canvas: null,
             next: null,
             timerId: null,
@@ -418,8 +501,11 @@ export const worldBackendController = {
         }
     },
 
-    // One staged task of the pending fallback: build the WebGL2 world; re-bake
-    // the terrain canvas it uploads; arm the swap and draw it (`renderNow`).
+    // One staged task of the pending fallback: build the WebGL2 world; bake
+    // the terrain canvas it uploads, one short slice per task; arm the swap and
+    // draw it (`renderNow`). A late task still does its work: only a bake that
+    // keeps restarting for WORLD_FALLBACK_STALL_MS stops, and the finished
+    // WebGL2 world then swaps in and bakes in its own frame.
     // `now` (a frame exception, or `renderNow` drawing during the hold) builds
     // and arms in this task and leaves the bake to the frame about to draw.
     // A World that stopped, left for Dashboard or changed world meanwhile
@@ -443,27 +529,29 @@ export const worldBackendController = {
                 this._cancelFallbackPrep();
                 return;
             }
-            if (performance.now() - prep.startedAt >= WORLD_FALLBACK_PREP_TIMEOUT_MS) {
-                throw new Error('World fallback preparation exceeded its 5 s frame hold');
-            }
-            if (prep.stage === 'build') {
-                prep.canvas = this.fxCanvas.cloneNode(false);
-                prep.next = createGpuWorldRenderer({ canvas: prep.canvas, enabled: true });
-                prep.stage = 'bake';
-                if (!now) {
-                    prep.timerId = scheduleFallbackStep(() => {
-                        prep.timerId = null;
-                        this._stepFallbackPrep({ prep });
-                    });
-                    return;
-                }
-            } else if (prep.stage === 'bake' && !now) {
-                this._getTerrainCache();
-                prep.stage = 'swap';
+            const scheduleNext = () => {
                 prep.timerId = scheduleFallbackStep(() => {
                     prep.timerId = null;
                     this._stepFallbackPrep({ prep });
                 });
+            };
+            if (prep.stage === 'build') {
+                prep.canvas = this.fxCanvas.cloneNode(false);
+                prep.next = createGpuWorldRenderer({ canvas: prep.canvas, enabled: true });
+                prep.stage = 'bake';
+                prep.progressAt = performance.now();
+                if (!now) {
+                    scheduleNext();
+                    return;
+                }
+            } else if (prep.stage === 'bake' && !now) {
+                const { ready, progressed } = terrainSceneBuild._stepHeldTerrainBake.call(this, {
+                    substrateRevision: prep.next?.substrateRevision ?? 0,
+                });
+                const at = performance.now();
+                if (progressed) prep.progressAt = at;
+                if (ready || at - prep.progressAt >= WORLD_FALLBACK_STALL_MS) prep.stage = 'swap';
+                scheduleNext();
                 return;
             }
             if (prep.next?.isActive?.()) {
@@ -572,10 +660,25 @@ export const worldBackendController = {
         this._worldResourceGeneration++;
         this._stopLoop();
         if (this._worldResourcesSuspended) this.assets?.suspend?.();
-        this.releaseVolatileCaches({ deferShade: true });
+        this.trailRenderer?.pause?.();
+        // Nothing costly on hand (Dashboard, or no terrain yet): no grace.
+        if (!this.terrainCache && !this._terrainResident && !this._terrainRestage && !this._shadeFieldState) {
+            this.releaseVolatileCaches();
+            return;
+        }
+        this._hiddenReleaseTimer ??= setTimeout(() => {
+            this._hiddenReleaseTimer = null;
+            if (this._visibilityPaused && !this._disposed) this.releaseVolatileCaches();
+        }, HIDDEN_RELEASE_GRACE_MS);
+    },
+
+    _cancelHiddenRelease() {
+        clearTimeout(this._hiddenReleaseTimer);
+        this._hiddenReleaseTimer = null;
     },
 
     resumeFromVisibility({ active = true } = {}) {
+        worldBackendController._cancelHiddenRelease.call(this);
         this._visibilityPaused = false;
         this._worldModeActive = Boolean(active);
         this._lastFrameTime = performance.now();
@@ -598,6 +701,7 @@ export const worldBackendController = {
     // World resource, rebuild them all.
     handleContextLost() {
         this._contextLost = true;
+        this._surfacesPainted = false;
         this._worldResourceGeneration++;
         this._stopLoop();
         this.releaseVolatileCaches();
@@ -627,6 +731,7 @@ export const worldBackendController = {
     },
 
     releaseVolatileCaches({ deferShade = false } = {}) {
+        worldBackendController._cancelHiddenRelease.call(this);
         if (deferShade && this._shadeFieldState?.ready) {
             this._shadeReleaseTimer ??= setTimeout(() => this._releaseWorldShade(), SHADE_SUSPEND_GRACE_MS);
         } else {
@@ -724,6 +829,7 @@ export const worldBackendController = {
         this.postFxFeed?.dispose?.();
         this.postFx?.suspend?.();
         this.gpuWorld?.suspend?.();
+        this._surfacesPainted = false;
         if (!keepSurfaces) {
             releaseCanvasBackingStore(this.fxCanvas);
             releaseCanvasBackingStore(this.canvas);
@@ -898,6 +1004,8 @@ export const worldBackendController = {
     // A failed WebGPU world's pending fallback resolves here and the frame
     // draws on it, never on the failed world's Canvas stand-in.
     renderNow() {
+        // The caller may have cleared the canvases; only a new frame counts.
+        this._surfacesPainted = false;
         if (
             !this.running
             || this._disposed
@@ -960,6 +1068,7 @@ export const worldBackendController = {
             || assets?._materialLoadPromise
             || assets?._characterLoads?.size
             || assets?._derivedArtQueue?.size
+            || this.buildingRenderer?.roofWeather?.hasPendingWork
             || this.gpuWorld?.hasPendingGpuQueries?.()
             || this._firstFrameReason
             || this._revealSnapshotPending
@@ -1023,6 +1132,7 @@ export const worldBackendController = {
                 painted = this._render(0, false, { forceCanvas: true });
             }
         }
+        if (painted !== false) this._surfacesPainted = true;
         return painted;
     },
 };

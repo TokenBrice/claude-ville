@@ -725,33 +725,13 @@ function drawPartCuts(ctx, renderer, emitter, core, scale, topLeft, bottomRight,
         const h = bottom - top;
         const sx = left - cut.x;
         const sy = top - cut.y;
-        const occluders = occludersFor(renderer, emitter.sortY, emitter.sortY, x, y, w, h, null, frameOccluders);
+        const occluders = occludersFor(frameOccluders, emitter.sortY, emitter.sortY, x, y, w, h);
         ctx.globalAlpha = alpha;
         drawCarvedSubRect(ctx, cut.canvas, sx, sy, w, h, x, y, occluders, scale, viewBounds);
         if (bloomOps) {
             pushBloomOp(bloomOps, cut.bloom, cut._revision || 0, sx, sy, w, h, x, y, alpha, occluders);
         }
     }
-}
-
-function buildingColumnSortY(drawables, building, worldX, fallbackSortY) {
-    let best = null;
-    let nearestDist = Infinity;
-    for (const d of drawables || []) {
-        if (d.building !== building) continue;
-        if (d.kind === 'building-column' && d.column) {
-            if (worldX >= d.column.worldLeft && worldX <= d.column.worldRight) return d.sortY;
-            const center = (d.column.worldLeft + d.column.worldRight) / 2;
-            const dist = Math.abs(worldX - center);
-            if (dist < nearestDist) {
-                nearestDist = dist;
-                best = d.sortY;
-            }
-        } else if (d.kind !== 'building-back') {
-            best = d.sortY;
-        }
-    }
-    return best ?? fallbackSortY;
 }
 
 function buildingEntriesColumnSortY(entries, worldX, fallbackSortY) {
@@ -785,10 +765,8 @@ function* emitterPlacements(renderer, buildingCache = null) {
         if (!building || seen.has(building) || !hasEmissiveSidecar(assets, drawable.entry?.id)) continue;
         seen.add(building);
         const group = cache.byBuilding.get(building);
-        const sortYAtX = group
-            ? (worldX) => buildingEntriesColumnSortY(group.entries, worldX, drawable.sortY)
-            : (worldX) => buildingColumnSortY(buildingDrawables, building, worldX, drawable.sortY);
-        const frontSortY = group ? group.frontSortY : drawable.sortY;
+        const sortYAtX = (worldX) => buildingEntriesColumnSortY(group.entries, worldX, drawable.sortY);
+        const frontSortY = group.frontSortY;
         const workTier = buildings._workTierFor?.(building);
         const active = buildings.partGates?.isOpen?.(`work.${building.type}`) ?? (Boolean(workTier) && workTier !== 'dormant');
         const gate = buildings._emissiveGateFor?.(building) ?? 1;
@@ -871,6 +849,7 @@ export function villagerOccluder(sprite) {
 // revisions while moving villagers and hulls are read live in painter order.
 const staticPropCacheMap = new WeakMap();
 const buildingCacheMap = new WeakMap();
+const frameCacheMap = new WeakMap();
 const emitterPerfStats = {
     staticPropSyncs: 0,
     staticPropRebuilds: 0,
@@ -917,6 +896,7 @@ function staticPropOccludersFor(renderer) {
             const cached = sprite._cacheCanvas;
             const cachedCanvas = cached?.canvas || null;
             const gpuRev = sprite._gpuCacheRevision || 0;
+            e.id = sprite.id || null;
             if (e.sortY !== sprite.sortY) {
                 e.sortY = sprite.sortY;
                 sortChanged = true;
@@ -924,12 +904,11 @@ function staticPropOccludersFor(renderer) {
             if (e.cached !== cached || e.gpuRev !== gpuRev || e.bounds !== bounds || e.image !== cachedCanvas
                 || (cachedCanvas
                     ? (e.x !== cached.x || e.y !== cached.y || e.w !== cachedCanvas.width || e.h !== cachedCanvas.height)
-                    : (e.spriteX !== sprite.x || e.spriteY !== sprite.y))) {
+                    : (e.x !== sprite.x + bounds.left || e.y !== sprite.y + bounds.top
+                        || e.w !== bounds.right - bounds.left || e.h !== bounds.bottom - bounds.top))) {
                 e.cached = cached;
                 e.gpuRev = gpuRev;
                 e.bounds = bounds;
-                e.spriteX = sprite.x;
-                e.spriteY = sprite.y;
                 if (cachedCanvas) {
                     e.x = cached.x;
                     e.y = cached.y;
@@ -974,8 +953,6 @@ function staticPropOccludersFor(renderer) {
                 cached,
                 gpuRev,
                 bounds,
-                spriteX: sprite.x,
-                spriteY: sprite.y,
                 x: cached.x,
                 y: cached.y,
                 w: cachedCanvas.width,
@@ -991,8 +968,6 @@ function staticPropOccludersFor(renderer) {
                 cached: null,
                 gpuRev,
                 bounds,
-                spriteX: sprite.x,
-                spriteY: sprite.y,
                 x: sprite.x + bounds.left,
                 y: sprite.y + bounds.top,
                 w: bounds.right - bounds.left,
@@ -1022,7 +997,7 @@ function buildingDrawablesCacheFor(renderer) {
         if (!d?.building) continue;
         let group = byBuilding.get(d.building);
         if (!group) {
-            group = { entries: [], frontSortY: d.sortY };
+            group = { entries: [], frontSortY: d.sortY, base: null };
             byBuilding.set(d.building, group);
         }
         group.entries.push(d);
@@ -1033,13 +1008,85 @@ function buildingDrawablesCacheFor(renderer) {
         length: drawables.length,
         assetVersion,
         byBuilding,
-        landmarks: null,
-        landmarkPendingIds: null,
-        landmarkImages: null,
-        resolvedDrawables: new Map(),
+        ready: false,
+        landmarks: new OccluderGrid(),
+        columns: new OccluderGrid(),
     };
     buildingCacheMap.set(renderer, cache);
     return cache;
+}
+
+// Buckets store painter-order indices, never images. An animation, a depth
+// change or motion within the same cells can replace the live rectangles
+// without rebuilding the grid. Queries return scratch valid until the next
+// query on this grid. The bloom pass retains its own list of exact hits.
+const OCCLUDER_CELL = 128;
+class OccluderGrid {
+    rows = new Map();
+    spans = new Int32Array(0);
+    entries = EMPTY_ARRAY;
+    hits = [];
+
+    sync(entries) {
+        let changed = this.entries.length !== entries.length;
+        this.entries = entries;
+        if (this.spans.length < entries.length * 4) this.spans = new Int32Array(entries.length * 4);
+        const spans = this.spans;
+        for (let i = 0; i < entries.length; i++) {
+            const r = entries[i];
+            const left = Math.floor(r.x / OCCLUDER_CELL);
+            const top = Math.floor(r.y / OCCLUDER_CELL);
+            const right = Math.floor((r.x + r.w) / OCCLUDER_CELL);
+            const bottom = Math.floor((r.y + r.h) / OCCLUDER_CELL);
+            const k = i * 4;
+            if (spans[k] === left && spans[k + 1] === top && spans[k + 2] === right && spans[k + 3] === bottom) continue;
+            changed = true;
+            spans[k] = left;
+            spans[k + 1] = top;
+            spans[k + 2] = right;
+            spans[k + 3] = bottom;
+        }
+        if (!changed) return;
+        this.rows.clear();
+        for (let i = 0; i < entries.length; i++) {
+            const k = i * 4;
+            for (let row = spans[k + 1]; row <= spans[k + 3]; row++) {
+                let cells = this.rows.get(row);
+                if (!cells) this.rows.set(row, cells = new Map());
+                for (let col = spans[k]; col <= spans[k + 2]; col++) {
+                    let bucket = cells.get(col);
+                    if (!bucket) cells.set(col, bucket = []);
+                    bucket.push(i);
+                }
+            }
+        }
+    }
+
+    query(x, y, w, h) {
+        const hits = this.hits;
+        hits.length = 0;
+        if (!this.entries.length) return hits;
+        const left = Math.floor(x / OCCLUDER_CELL);
+        const top = Math.floor(y / OCCLUDER_CELL);
+        const right = Math.ceil((x + w) / OCCLUDER_CELL);
+        const bottom = Math.ceil((y + h) / OCCLUDER_CELL);
+        for (let row = top; row < bottom; row++) {
+            const cells = this.rows.get(row);
+            if (!cells) continue;
+            for (let col = left; col < right; col++) {
+                const bucket = cells.get(col);
+                if (!bucket) continue;
+                for (let j = 0; j < bucket.length; j++) {
+                    const i = bucket[j];
+                    // Visit a multi-cell rectangle only in its first shared cell.
+                    if (col !== Math.max(left, this.spans[i * 4]) || row !== Math.max(top, this.spans[i * 4 + 1])) continue;
+                    if (overlaps(this.entries[i], x, y, w, h)) hits.push(i);
+                }
+            }
+        }
+        if (hits.length > 1 && (right - left > 1 || bottom - top > 1)) hits.sort((a, b) => a - b);
+        return hits;
+    }
 }
 
 function collectVillagerOccluders(renderer) {
@@ -1049,50 +1096,51 @@ function collectVillagerOccluders(renderer) {
         const depth = Number.isFinite(sprite?._depthSortY) ? sprite._depthSortY : sprite?.y;
         if (!sprite?._bodyBox || !Number.isFinite(sprite.x) || !Number.isFinite(depth)) continue;
         const rect = villagerOccluder(sprite);
-        out.push({ x: sprite.x, depth, rect });
+        // The owner's depth column is sampled at the body anchor.
+        rect.anchorX = sprite.x;
+        rect.depth = depth;
+        out.push(rect);
     }
     return out;
 }
 
 function buildFrameOccluders(renderer) {
-    return {
-        villagers: collectVillagerOccluders(renderer),
-        staticProps: staticPropOccludersFor(renderer),
-        buildings: buildingDrawablesCacheFor(renderer),
-    };
+    // DrawablePass advances this token for every depth assembly. Standalone
+    // draws without an assembly must resample mutable sprites on each call.
+    const token = renderer._drawableAssembly?.occlusion?.token;
+    let frame = frameCacheMap.get(renderer);
+    if (frame && token != null && frame.token === token) return frame;
+    if (!frame) {
+        frame = { villagers: new OccluderGrid(), staticProps: new OccluderGrid(), hulls: new OccluderGrid() };
+        frameCacheMap.set(renderer, frame);
+    }
+    frame.villagers.sync(collectVillagerOccluders(renderer));
+    frame.staticProps.sync(staticPropOccludersFor(renderer));
+    frame.buildings = buildingDrawablesCacheFor(renderer);
+    frame.buildingsReady = false;
+    frame.hullsReady = false;
+    frame.token = token;
+    return frame;
 }
 
-function occludersFor(renderer, sortY, staticSortY, x, y, w, h, skipPropId = null, frameOccluders = null) {
+function occludersFor(frame, sortY, staticSortY, x, y, w, h, skipPropId = null) {
     const out = [];
     const resolveDepth = typeof sortY === 'function' ? sortY : null;
-    if (frameOccluders) {
-        const villagers = frameOccluders.villagers;
-        for (let i = 0; i < villagers.length; i++) {
-            const v = villagers[i];
-            const threshold = resolveDepth ? resolveDepth(v.x) : sortY;
-            if (v.depth <= threshold) continue;
-            if (overlaps(v.rect, x, y, w, h)) out.push(v.rect);
-        }
-    } else {
-        const agents = renderer.agentSprites instanceof Map ? renderer.agentSprites.values() : renderer.agentSprites || [];
-        for (const sprite of agents) {
-            // The painter key the depth pass sorted the body at this frame
-            // (DrawablePass `agentSortY`: a body tucked behind a split building
-            // sorts before its back half).
-            const depth = Number.isFinite(sprite?._depthSortY) ? sprite._depthSortY : sprite?.y;
-            const threshold = resolveDepth ? resolveDepth(sprite.x) : sortY;
-            if (!sprite?._bodyBox || !Number.isFinite(sprite.x) || !Number.isFinite(depth) || depth <= threshold) continue;
-            const rect = villagerOccluder(sprite);
-            if (overlaps(rect, x, y, w, h)) out.push(rect);
-        }
+    const { villagers, staticProps } = frame;
+    const bodies = villagers.query(x, y, w, h);
+    for (let i = 0; i < bodies.length; i++) {
+        const v = villagers.entries[bodies[i]];
+        const threshold = resolveDepth ? resolveDepth(v.anchorX) : sortY;
+        if (v.depth <= threshold) continue;
+        out.push(v);
     }
     const staticThreshold = typeof staticSortY === 'function' ? staticSortY(x + w / 2) : staticSortY;
-    const staticProps = frameOccluders ? frameOccluders.staticProps : staticPropOccludersFor(renderer);
-    for (let i = 0; i < staticProps.length; i++) {
-        const entry = staticProps[i];
+    const props = staticProps.query(x, y, w, h);
+    for (let i = 0; i < props.length; i++) {
+        const entry = staticProps.entries[props[i]];
         if (!(entry.sortY > staticThreshold)) break;
         if (skipPropId && (entry.id === skipPropId || entry.id?.startsWith?.(skipPropId + '.'))) continue;
-        if (overlaps(entry, x, y, w, h)) out.push(entry);
+        out.push(entry);
     }
     return out;
 }
@@ -1672,7 +1720,8 @@ export function drawCanvasGradeOverlays(ctx, renderer, atmosphere) {
     const transform = ctx.getTransform();
     const scale = Math.max(1, Math.hypot(transform.a, transform.b));
     const buildings = renderer.buildingRenderer;
-    const buildingDrawables = buildings?.enumerateDrawables?.() || [];
+    const frameOccluders = buildFrameOccluders(renderer);
+    const buildingDrawables = frameOccluders.buildings.drawables;
     const seen = new Set();
     for (const drawable of buildingDrawables) {
         const building = drawable.building;
@@ -1692,12 +1741,12 @@ export function drawCanvasGradeOverlays(ctx, renderer, atmosphere) {
         const x = Math.round(drawable.wx - ax);
         const y = Math.round(drawable.wy - ay);
         if (topLeft && (x > bottomRight.x || y > bottomRight.y || x + stamp.width < topLeft.x || y + stamp.height < topLeft.y)) continue;
-        const sortYAtX = (worldX) => buildingColumnSortY(buildingDrawables, building, worldX, drawable.sortY);
-        drawCarvedBuildingLayer(ctx, renderer, { canvas: stamp, x, y }, building, sortYAtX);
+        const group = frameOccluders.buildings.byBuilding.get(building);
+        const sortYAtX = (worldX) => buildingEntriesColumnSortY(group.entries, worldX, drawable.sortY);
+        drawCarvedBuildingLayer(ctx, renderer, { canvas: stamp, x, y }, building, sortYAtX, frameOccluders);
     }
     if (grade.afterglow > 0) {
         const viewBounds = visibleWorldBoundsFor(ctx, 1);
-        const frameOccluders = buildFrameOccluders(renderer);
         for (const sprite of renderer.districtPropSprites || []) {
             const id = sprite?.id;
             const entry = id ? assets.getEntry?.(id) : null;
@@ -1710,7 +1759,7 @@ export function drawCanvasGradeOverlays(ctx, renderer, atmosphere) {
             const x = Math.round(sprite.x - ax);
             const y = Math.round(sprite.y - ay);
             if (topLeft && (x > bottomRight.x || y > bottomRight.y || x + stamp.width < topLeft.x || y + stamp.height < topLeft.y)) continue;
-            const occluders = occludersFor(renderer, sprite.sortY, sprite.sortY, x, y, stamp.width, stamp.height, id, frameOccluders);
+            const occluders = occludersFor(frameOccluders, sprite.sortY, sprite.sortY, x, y, stamp.width, stamp.height, id);
             drawCarvedSubRect(ctx, stamp, 0, 0, stamp.width, stamp.height, x, y, occluders, scale, viewBounds, true);
         }
     }
@@ -1739,14 +1788,16 @@ function drawMirrorAccentCuts(ctx, renderer, atmosphere, core, topLeft, bottomRi
 // Every harbour hull the Canvas depth pass drew this frame, as its drawn
 // frame (HarborHulls `drawHullFallback`): hulls float on the water, so each
 // covers whatever lies on the water under it.
-function hullOccluders(renderer, x, y, w, h, out) {
+function hullOccluders(renderer) {
+    const out = [];
     for (const drawable of renderer._drawables || []) {
         const pose = drawable?.payload?.pose;
         if (!pose?.strip?.image) continue;
         const g = hullGeometry(pose);
         const rect = { x: g.x, y: g.y, w: g.width, h: g.height, image: pose.strip.image, sx: g.sx, sy: 0 };
-        if (overlaps(rect, x, y, w, h)) out.push(rect);
+        out.push(rect);
     }
+    return out;
 }
 
 function alphaBoundsFromRgba(data, width, height) {
@@ -1837,13 +1888,17 @@ export function drawCarvedTerrainLayer(ctx, renderer, layer, frameOccluders = nu
     const bounds = viewBounds ?? visibleWorldBoundsFor(ctx, 1);
     const sub = layerSubRect(layer, bounds);
     if (!sub) return;
-    const occluders = occludersFor(renderer, -Infinity, -Infinity, sub.x, sub.y, sub.sw, sub.sh, null, frameOccluders);
-    const landmarks = landmarkOccluders(renderer, frameOccluders?.buildings || null);
-    for (let i = 0; i < landmarks.length; i++) {
-        const rect = landmarks[i];
-        if (overlaps(rect, sub.x, sub.y, sub.sw, sub.sh)) occluders.push(rect);
+    const frame = frameOccluders || buildFrameOccluders(renderer);
+    const occluders = occludersFor(frame, -Infinity, -Infinity, sub.x, sub.y, sub.sw, sub.sh);
+    syncBuildingOccluders(renderer, frame);
+    if (!frame.hullsReady) {
+        frame.hulls.sync(hullOccluders(renderer));
+        frame.hullsReady = true;
     }
-    hullOccluders(renderer, sub.x, sub.y, sub.sw, sub.sh, occluders);
+    for (const grid of [frame.buildings.landmarks, frame.hulls]) {
+        const hits = grid.query(sub.x, sub.y, sub.sw, sub.sh);
+        for (let i = 0; i < hits.length; i++) occluders.push(grid.entries[hits[i]]);
+    }
     if (!occluders.length) {
         emitterPerfStats.uncarvedDraws++;
         if (sub.fullSource) ctx.drawImage(layer.canvas, sub.x, sub.y);
@@ -1942,9 +1997,8 @@ export function drawMineCrystalGlow(ctx, renderer) {
     }
     const [ax, ay] = assets.getAnchor(id);
     const group = cache.byBuilding.get(drawable.building);
-    const mineDepth = group
-        ? (worldX) => buildingEntriesColumnSortY(group.entries, worldX, drawable.sortY)
-        : (worldX) => buildingColumnSortY(buildingDrawables, drawable.building, worldX, drawable.sortY);
+    const mineDepth = (worldX) => buildingEntriesColumnSortY(group.entries, worldX, drawable.sortY);
+    const frame = buildFrameOccluders(renderer);
     const baseX = Math.round(drawable.wx - ax);
     const baseY = Math.round(drawable.wy - ay);
     ctx.save();
@@ -1952,12 +2006,12 @@ export function drawMineCrystalGlow(ctx, renderer) {
     if (cut.haloBounds) {
         drawCarvedBuildingLayer(ctx, renderer, {
             canvas: cut.halo, x: baseX, y: baseY, contentBounds: cut.haloBounds,
-        }, drawable.building, mineDepth);
+        }, drawable.building, mineDepth, frame);
     }
     if (cut.canvasBounds) {
         drawCarvedBuildingLayer(ctx, renderer, {
             canvas: cut.canvas, x: baseX, y: baseY, contentBounds: cut.canvasBounds,
-        }, drawable.building, mineDepth);
+        }, drawable.building, mineDepth, frame);
     }
     ctx.restore();
 }
@@ -1967,7 +2021,7 @@ export function drawMineCrystalGlow(ctx, renderer) {
  * every backend. Unlike terrain light, the owner's own rock must not erase
  * the cut; later landmarks, props and body silhouettes still cover it.
  */
-export function drawCarvedBuildingLayer(ctx, renderer, layer, owner, sortY) {
+export function drawCarvedBuildingLayer(ctx, renderer, layer, owner, sortY, frameOccluders = null) {
     if (renderer) backingOwner = renderer;
     const transform = ctx.getTransform();
     const scale = Math.max(1, Math.hypot(transform.a, transform.b));
@@ -1979,47 +2033,19 @@ export function drawCarvedBuildingLayer(ctx, renderer, layer, owner, sortY) {
     const staticSortY = typeof sortY === 'function'
         ? sortY(layer.x + layer.canvas.width / 2)
         : sortY;
-    const occluders = occludersFor(renderer, sortY, staticSortY, sub.x, sub.y, sub.sw, sub.sh);
-    const assets = renderer.assets;
-    const cache = buildingDrawablesCacheFor(renderer);
-    const drawables = cache.drawables;
-    const resolvedMap = cache.resolvedDrawables;
-    for (let i = 0; i < drawables.length; i++) {
-        const drawable = drawables[i];
-        if (!drawable.building || drawable.building === owner) continue;
+    const frame = frameOccluders || buildFrameOccluders(renderer);
+    const occluders = occludersFor(frame, sortY, staticSortY, sub.x, sub.y, sub.sw, sub.sh);
+    syncBuildingOccluders(renderer, frame);
+    const grid = frame.buildings.columns;
+    const hits = grid.query(sub.x, sub.y, sub.sw, sub.sh);
+    for (let i = 0; i < hits.length; i++) {
+        const rect = grid.entries[hits[i]];
+        const drawable = rect.drawable;
+        if (drawable.building === owner) continue;
         const threshold = typeof sortY === 'function'
             ? sortY(drawable.column ? (drawable.column.worldLeft + drawable.column.worldRight) / 2 : drawable.wx)
             : sortY;
-        if (!(drawable.sortY > threshold)) continue;
-        const id = drawable.entry?.id;
-        const image = assets.get?.(id);
-        const anchor = assets.getAnchor?.(id);
-        if (!image || !anchor) continue;
-        let rect = resolvedMap.get(drawable);
-        const imgW = image.naturalWidth || image.width;
-        const imgH = image.naturalHeight || image.height;
-        const originX = Math.round(drawable.wx - anchor[0]);
-        const originY = Math.round(drawable.wy - anchor[1]);
-        if (!rect || rect.image !== image || rect.originX !== originX || rect.originY !== originY
-            || rect.imgW !== imgW || rect.imgH !== imgH) {
-            rect = drawable.kind === 'building-column' && drawable.column
-                ? {
-                    originX,
-                    originY,
-                    imgW,
-                    imgH,
-                    x: originX + drawable.column.sx,
-                    y: originY,
-                    w: drawable.column.sw,
-                    h: imgH,
-                    image,
-                    sx: drawable.column.sx,
-                    sy: 0,
-                }
-                : { originX, originY, imgW, imgH, x: originX, y: originY, w: imgW, h: imgH, image };
-            resolvedMap.set(drawable, rect);
-        }
-        if (overlaps(rect, sub.x, sub.y, sub.sw, sub.sh)) occluders.push(rect);
+        if (drawable.sortY > threshold) occluders.push(rect);
     }
     if (!occluders.length) {
         emitterPerfStats.uncarvedDraws++;
@@ -2045,59 +2071,54 @@ export function drawCarvedBuildingLayer(ctx, renderer, layer, owner, sortY) {
     ctx.drawImage(carved.canvas, 0, 0, carved.w, carved.h, sub.x - carved.ox / carveScale, sub.y - carved.oy / carveScale, carved.w / carveScale, carved.h / carveScale);
 }
 
-// Each landmark's drawn base image at its placement, cached per drawable revision.
-function landmarkOccluders(renderer, buildingCache = null) {
+// Terrain sees a whole landmark once. A building-local cut sees individual
+// columns in drawable order. Both indices follow the drawable cache and must
+// also notice late image loads or replacements at the same asset version.
+function syncBuildingOccluders(renderer, frame) {
+    if (frame.buildingsReady) return;
+    const cache = frame.buildings;
     const assets = renderer.assets;
-    const cache = buildingCache || buildingDrawablesCacheFor(renderer);
-    if (cache.landmarks) {
-        let valid = true;
-        if (cache.landmarkPendingIds?.length) {
-            for (let i = 0; i < cache.landmarkPendingIds.length; i++) {
-                if (assets.get?.(cache.landmarkPendingIds[i])) {
-                    valid = false;
-                    break;
-                }
-            }
-        }
-        if (valid && cache.landmarkImages) {
-            for (let i = 0; i < cache.landmarkImages.length; i++) {
-                const item = cache.landmarkImages[i];
-                if (assets.get?.(item.id) !== item.image) {
-                    valid = false;
-                    break;
-                }
-            }
-        }
-        if (valid) {
-            emitterPerfStats.landmarkCacheHits++;
-            return cache.landmarks;
-        }
-    }
-    emitterPerfStats.landmarkCacheRebuilds++;
-    const out = [];
-    const pendingIds = [];
-    const images = [];
-    const seen = new Set();
-    for (let i = 0; i < cache.drawables.length; i++) {
-        const drawable = cache.drawables[i];
-        if (!drawable.building || seen.has(drawable.building)) continue;
-        seen.add(drawable.building);
-        const id = drawable.entry?.id;
-        const image = id ? assets.get?.(id) : null;
-        const anchor = id ? assets.getAnchor?.(id) : null;
-        if (!image || !anchor) {
-            if (id && !image) pendingIds.push(id);
+    let changed = !cache.ready;
+    for (const group of cache.byBuilding.values()) {
+        const d = group.entries[0];
+        const id = d.entry?.id;
+        const image = id && assets.get?.(id);
+        const anchor = image && assets.getAnchor?.(id);
+        if (!anchor) {
+            if (group.base) changed = true;
+            group.base = null;
             continue;
         }
+        const x = Math.round(d.wx - anchor[0]);
+        const y = Math.round(d.wy - anchor[1]);
         const w = image.naturalWidth || image.width;
         const h = image.naturalHeight || image.height;
-        images.push({ id, image });
-        out.push({ x: Math.round(drawable.wx - anchor[0]), y: Math.round(drawable.wy - anchor[1]), w, h, image });
+        const prev = group.base;
+        if (prev && prev.image === image && prev.x === x && prev.y === y && prev.w === w && prev.h === h) continue;
+        group.base = { x, y, w, h, image };
+        changed = true;
     }
-    cache.landmarks = out;
-    cache.landmarkPendingIds = pendingIds;
-    cache.landmarkImages = images;
-    return out;
+    if (changed) {
+        const landmarks = [];
+        const columns = [];
+        for (const d of cache.drawables) {
+            const group = cache.byBuilding.get(d.building);
+            const base = group?.base;
+            if (!base) continue;
+            if (group.entries[0] === d) landmarks.push(base);
+            const column = d.kind === 'building-column' && d.column;
+            columns.push(column
+                ? { drawable: d, x: base.x + column.sx, y: base.y, w: column.sw, h: base.h, image: base.image, sx: column.sx, sy: 0 }
+                : { drawable: d, ...base });
+        }
+        cache.landmarks.sync(landmarks);
+        cache.columns.sync(columns);
+        cache.ready = true;
+        emitterPerfStats.landmarkCacheRebuilds++;
+    } else {
+        emitterPerfStats.landmarkCacheHits++;
+    }
+    frame.buildingsReady = true;
 }
 
 function drawSpriteCut(ctx, renderer, emitter, core, scale, topLeft, bottomRight, bloomOpsList, grade = null, frameOccluders = null, viewBounds = null) {
@@ -2111,7 +2132,7 @@ function drawSpriteCut(ctx, renderer, emitter, core, scale, topLeft, bottomRight
     const y = Math.round(emitter.y - ay) + cut.y;
     const { width, height } = cut.canvas;
     if (topLeft && (x > bottomRight.x || y > bottomRight.y || x + width < topLeft.x || y + height < topLeft.y)) return;
-    const occluders = occludersFor(renderer, emitter.sortY, emitter.staticSortY ?? emitter.sortY, x, y, width, height, emitter.skipPropPrefix || null, frameOccluders);
+    const occluders = occludersFor(frameOccluders, emitter.sortY, emitter.staticSortY ?? emitter.sortY, x, y, width, height, emitter.skipPropPrefix || null);
     if (emitter.glass) {
         const glass = emitter.glass;
         const gw = glass.w ?? glass.canvas?.width ?? 0;
@@ -2154,6 +2175,7 @@ export function releaseEmitterCutsBacking(renderer = null) {
     if (renderer) {
         staticPropCacheMap.delete(renderer);
         buildingCacheMap.delete(renderer);
+        frameCacheMap.delete(renderer);
         if (backingOwner && backingOwner !== renderer) return;
     }
     releaseScratchPool();

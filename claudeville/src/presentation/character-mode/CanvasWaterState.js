@@ -59,6 +59,8 @@ import {
     canvasGlint,
     canvasSeaKey,
     canvasSeaMarkRgb,
+    canvasWaterBakeBudget,
+    stepCanvasWaterBake,
     COAST_FIELD_FLAGS,
     RIVER_THREAD_AXES,
     seaBandBend,
@@ -914,15 +916,22 @@ function canalStroke(x, y, s, lane, row, tick, rain) {
     return at < span - 5 ? 2 : 0;
 }
 
-function buildBase(renderer) {
+function* buildBase(renderer) {
     const cache = renderer.terrainCache;
     const bounds = renderer.terrainCacheBounds;
     const fields = renderer._coastBake?.waterFields;
     if (!cache || !bounds || !fields?.cols) return null;
-    const started = performance.now();
     const tw = cache.width;
     const th = cache.height;
-    const src = cache.getContext('2d').getImageData(0, 0, tw, th).data;
+    const ctx = cache.getContext('2d');
+    // Later passes sample arbitrary neighbours. Keep the source only for this
+    // build and read it in strips so the transfer itself fits in a slice.
+    const src = new Uint8ClampedArray(tw * th * 4);
+    const stripRows = Math.max(1, Math.floor(65536 / tw));
+    for (let y = 0; y < th; y += stripRows) {
+        src.set(ctx.getImageData(0, y, tw, Math.min(stripRows, th - y)).data, y * tw * 4);
+        yield;
+    }
     const bx = Math.round(bounds.x);
     const by = Math.round(bounds.y);
     const n = tw * th;
@@ -934,6 +943,7 @@ function buildBase(renderer) {
     keys.set(rgbKey(COAST_PALETTE.wetSandDark), CLS_WET_DARK);
     GRASS_GUST_STOPS.forEach((pair, k) => keys.set(rgbKey(pair[0]), CLS_GRASS + k));
     for (let i = 0, p = 0; i < n; i++, p += 4) {
+        if ((i & 16383) === 0) yield;
         if (src[p + 3] === 0) { cls[i] = CLS_EMPTY; continue; }
         const r = src[p];
         const g = src[p + 1];
@@ -957,7 +967,10 @@ function buildBase(renderer) {
     // shoreward band), whose density the knot wind sets.
     // Iterating `oy` outside `c` builds `threads`, `collars` and `eddies` in
     // strictly ascending texel index (`i = ty * tw + tx`) order for row slicing.
-    const nearCells = [];
+    // Row-major traversal already sorts each bucket by (y, x). Keep the
+    // buckets separate to avoid one uninterruptible full-field sort.
+    const nearCells = Array.from({ length: 16 }, () => []);
+    let nearCount = 0;
     const threads = [], collars = [[], [], []], eddies = [[], []];
     const nearBounds = createBounds();
     const threadsBounds = createBounds();
@@ -977,6 +990,7 @@ function buildBase(renderer) {
         }
     }
     for (let r = 0; r < rows; r++) {
+        yield;
         for (let oy = 0; oy < 2; oy++) {
             const y = fy + 2 * r + oy;
             for (let c = 0; c < cols; c++) {
@@ -1026,30 +1040,35 @@ function buildBase(renderer) {
                     const cx = x / 3;
                     const h = hash12(cx, y);
                     if (h >= STORM_DASH_DENSITY) continue;
-                    nearCells.push([offset & 15, x, y, Math.floor(h * 256), hash12(cx + 17, y + 31) < 0.25 ? 1 : 0, still]);
+                    nearCells[offset & 15].push(x, y, Math.floor(h * 256), hash12(cx + 17, y + 31) < 0.25 ? 1 : 0, still);
+                    nearCount++;
                     expandBounds(nearBounds, x, y, 3, 1);
                 }
             }
         }
     }
-    nearCells.sort((a, b) => (a[0] - b[0]) || (a[2] - b[2]) || (a[1] - b[1]));
     const near = {
         start: new Int32Array(17),
-        x: new Int16Array(nearCells.length),
-        y: new Int16Array(nearCells.length),
-        h: new Uint8Array(nearCells.length),
-        cap: new Uint8Array(nearCells.length),
-        still: new Uint8Array(nearCells.length),
+        x: new Int16Array(nearCount),
+        y: new Int16Array(nearCount),
+        h: new Uint8Array(nearCount),
+        cap: new Uint8Array(nearCount),
+        still: new Uint8Array(nearCount),
     };
-    nearCells.forEach(([bucket, x, y, h, cap, still], i) => {
-        near.start[bucket + 1] = i + 1;
-        near.x[i] = x;
-        near.y[i] = y;
-        near.h[i] = h;
-        near.cap[i] = cap;
-        near.still[i] = still;
-    });
-    for (let b = 1; b <= 16; b++) near.start[b] = Math.max(near.start[b], near.start[b - 1]);
+    let at = 0;
+    for (let b = 0; b < nearCells.length; b++) {
+        const bucket = nearCells[b];
+        for (let j = 0; j < bucket.length; j += 5, at++) {
+            if ((at & 8191) === 0) yield;
+            near.x[at] = bucket[j];
+            near.y[at] = bucket[j + 1];
+            near.h[at] = bucket[j + 2];
+            near.cap[at] = bucket[j + 3];
+            near.still[at] = bucket[j + 4];
+        }
+        near.start[b + 1] = at;
+        nearCells[b] = null;
+    }
     base.near = near;
     base.threads = Int32Array.from(threads);
     base.collars = collars.map(list => Uint32Array.from(list));
@@ -1073,6 +1092,7 @@ function buildBase(renderer) {
     const wGx0 = waterGrid.gx0;
     const wGy0 = waterGrid.gy0;
     for (let ty = 0; ty < th; ty++) {
+        if ((ty & 1) === 0) yield;
         const y = by + ty;
         const wRowBit = ((y - wGy0) >> 3) * wCols;
         const tRow = ty * tw;
@@ -1137,6 +1157,7 @@ function buildBase(renderer) {
     };
     const colourAt = (i) => (src[i * 4] << 16) | (src[i * 4 + 1] << 8) | src[i * 4 + 2];
     for (let r = 0; r < rows; r++) {
+        yield;
         for (let oy = 0; oy < 2; oy++) {
             const y = fy + r * 2 + oy;
             for (let c = 0; c < cols; c++) {
@@ -1177,12 +1198,16 @@ function buildBase(renderer) {
             }
         }
     }
-    base.swash = swash.map(list => Uint32Array.from(list));
+    for (let step = 0; step < swash.length; step++) {
+        yield;
+        swash[step] = Uint32Array.from(swash[step]);
+    }
+    base.swash = swash;
     base.swashBig = swashBig.map(list => Uint32Array.from(list));
     base.ripple = Uint32Array.from(ripple);
     base.swashBounds = swashBounds;
     base.rippleBounds = rippleBounds;
-    base.still = buildStillPaws(base, fields.mirrorStops);
+    base.still = yield* buildStillPaws(base, fields.mirrorStops);
 
     // 2.9 — the colour of every column-receiving texel (coast flag `water`,
     // not `covered`) that is no water class (a baked mirror, a dither
@@ -1198,6 +1223,7 @@ function buildBase(renderer) {
     let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity;
     let sx0 = Infinity, sy0 = Infinity, sx1 = -Infinity, sy1 = -Infinity;
     for (let ty = 0; ty < th; ty++) {
+        if ((ty & 1) === 0) yield;
         const y = by + ty;
         const r = Math.floor((y - fy) / 2);
         if (r < 0 || r >= rows) continue;
@@ -1235,7 +1261,6 @@ function buildBase(renderer) {
     base.recvGrid = recvGrid;
     base.recvBounds = { x0: rx0, y0: ry0, x1: rx1, y1: ry1 };
     base.stillWaterBounds = { x0: sx0, y0: sy0, x1: sx1, y1: sy1 };
-    base.buildMs = performance.now() - started;
     return base;
 }
 
@@ -1285,7 +1310,7 @@ function swashCode(k, sd, cyc, x, y, cliff = false, lagoon = false, big = false)
 // the gust passes both). Grouped by STILL_BLOCK_W x STILL_BLOCK_H world block
 // with the block's lowest need, so a rebuild skips a block the gust field
 // cannot reach.
-function buildStillPaws(base, mirrorStops) {
+function* buildStillPaws(base, mirrorStops) {
     const { bx, by, cls, fx, fy, cols, rows, cycleOffset, coastField, texelAt } = base;
     const stillAt = (x, y) => {
         const c = Math.floor((Math.floor(x / 3) * 3 - fx) / 2);
@@ -1295,8 +1320,18 @@ function buildStillPaws(base, mirrorStops) {
         return (offset < 16 || offset > 31) && (coastField[(r * cols + c) * 2 + 1] & STILL_FLAGS) === STILL_FLAGS;
     };
     const { base: deepBase, gain: deepGain, cap: deepCap } = STILL_PAW_ORDER;
-    const list = [];
+    // Bucket on insertion, preserving mirror-before-paw order within a
+    // block. Only occupied block IDs need sorting, never the texels.
+    const blocks = new Map();
+    let n = 0;
+    function add(block, x, y, need, colour) {
+        let list = blocks.get(block);
+        if (!list) blocks.set(block, list = []);
+        list.push(x, y, need, colour);
+        n++;
+    }
     for (let r = 0; r < rows; r++) {
+        yield;
         for (let c = 0; c < cols; c++) {
             const cell = r * cols + c;
             const flags = coastField[cell * 2 + 1];
@@ -1321,22 +1356,21 @@ function buildStillPaws(base, mirrorStops) {
                         if (bayer >= STILL_MIRROR_BREAK.cap) continue;
                         need = Math.max(pawNeed, (bayer - STILL_MIRROR_BREAK.base) / STILL_MIRROR_BREAK.gain);
                         shown = stop;
-                        if (need < 1) list.push([block, i, x, y, need, stop]);
+                        if (need < 1) add(block, x, y, need, stop);
                     }
                     if (!stillAt(x, y)) continue;
                     const order = 0.55 * cloudTileSample(fract((x + 211) / 144) * 256, fract((y + 91) / 48) * 256) + 0.45 * bayer;
                     if (hash12(x + 131, y + 57) < STILL_PAW_RIPPLE && order > 0.5) {
-                        if (need < 1) list.push([block, i, x, y, need, shown === 0 ? STILL_CREST : shown - 1]);
+                        if (need < 1) add(block, x, y, need, shown === 0 ? STILL_CREST : shown - 1);
                     } else if (order < deepCap) {
                         const deep = Math.max(need, (order - deepBase) / deepGain);
-                        if (deep < 1) list.push([block, i, x, y, deep, Math.min(shown + 1, 4)]);
+                        if (deep < 1) add(block, x, y, deep, Math.min(shown + 1, 4));
                     }
                 }
             }
         }
     }
-    list.sort((a, b) => a[0] - b[0]);
-    const n = list.length;
+    yield;
     const out = {
         x: new Int16Array(n),
         y: new Int16Array(n),
@@ -1347,22 +1381,23 @@ function buildStillPaws(base, mirrorStops) {
         blockY: [],
         blockNeed: [],
     };
-    let last = null;
-    list.forEach(([block, , x, y, need, colour], at) => {
-        if (block !== last) {
-            last = block;
-            out.start.push(at);
-            out.blockX.push(bx + (block % 65536) * STILL_BLOCK_W);
-            out.blockY.push(by + Math.floor(block / 65536) * STILL_BLOCK_H);
-            out.blockNeed.push(need);
+    let at = 0;
+    for (const block of Uint32Array.from(blocks.keys()).sort()) {
+        const list = blocks.get(block);
+        out.start.push(at);
+        out.blockX.push(bx + (block % 65536) * STILL_BLOCK_W);
+        out.blockY.push(by + Math.floor(block / 65536) * STILL_BLOCK_H);
+        let minimum = Infinity;
+        for (let j = 0; j < list.length; j += 4, at++) {
+            if ((at & 8191) === 0) yield;
+            out.x[at] = list[j];
+            out.y[at] = list[j + 1];
+            out.need[at] = list[j + 2];
+            out.colour[at] = list[j + 3];
+            minimum = Math.min(minimum, list[j + 2]);
         }
-        const b = out.blockNeed.length - 1;
-        if (need < out.blockNeed[b]) out.blockNeed[b] = need;
-        out.x[at] = x;
-        out.y[at] = y;
-        out.need[at] = need;
-        out.colour[at] = colour;
-    });
+        out.blockNeed.push(minimum);
+    }
     out.start.push(n);
     out.blocks = out.blockNeed.length;
     return out;
@@ -3670,6 +3705,7 @@ export function canvasWaterBudget(state) {
 
 export function releaseCanvasWaterLayers(state) {
     if (!state) return;
+    state.baseWork = null;
     visitWaterCanvases(state, releaseCanvasBackingStore);
     for (const name of WATER_LAYERS) state[name] = {};
     for (const chunk of waterChunks(state)) {
@@ -4952,13 +4988,15 @@ function planOverlayDirty(state, base, fx, rect, view, glint, sun, gust, tokens,
 /**
  * Draw the frame's water state over the terrain cache (after the mood copy),
  * in world space under the camera transform. Returns nothing; diagnostics
- * land on `renderer._canvasWater.stats`.
+ * land on `renderer._canvasWater.stats`. Pass Infinity or { sync: true }
+ * to finish the terrain base immediately (chunk budgets are independent).
  */
-export function drawCanvasWaterState(ctx, renderer, atmosphere) {
+export function drawCanvasWaterState(ctx, renderer, atmosphere, options) {
     const view = visibleWorldRect(ctx);
     if (!view) return;
     const state = renderer._canvasWater ||= {
         base: null,
+        baseWork: null,
         chunks: new Map(),
         caps: new Map(),
         capWork: null,
@@ -5053,8 +5091,29 @@ export function drawCanvasWaterState(ctx, renderer, atmosphere) {
     };
     const fields = renderer._coastBake?.waterFields;
     const baseKey = `${renderer.terrainCacheKey}|${fields?.revision}`;
-    if (!state.base || state.base.key !== baseKey) {
-        state.base = buildBase(renderer);
+    if (state.base?.key === baseKey) {
+        state.baseWork = null;
+    } else {
+        const cache = renderer.terrainCache;
+        // A replacement surface can have the same key after recovery. Never
+        // resume a readback against the previous (possibly released) canvas.
+        if (state.baseWork?.key !== baseKey || state.baseWork.cache !== cache || state.baseWork.fields !== fields) {
+            state.baseWork = { key: baseKey, cache, fields, work: buildBase(renderer), elapsed: 0 };
+            state.glowDraw = state.pathPostGrade = state.columnsLive = false;
+        }
+        const job = state.baseWork;
+        const budget = canvasWaterBakeBudget(options, cache?.width * cache?.height);
+        const result = stepCanvasWaterBake(renderer, job, budget);
+        if (!result.done) {
+            // Frozen captures wait for these counts before sampling. No cap
+            // can be published until the new terrain base is complete.
+            state.stats.capsPending = 1;
+            return;
+        }
+        state.baseWork = null;
+        state.base = result.value;
+        if (state.base) state.base.buildMs = job.elapsed;
+        state.stats.capsPending = 0;
         state.caps.clear();
         state.capWork = null;
         state.nextCaps = null;
@@ -5261,7 +5320,7 @@ export function drawCanvasWaterState(ctx, renderer, atmosphere) {
             state.caps.delete(id);
         }
         state.stats.caps = state.caps.size;
-        state.stats.capsPending = capsPending;
+        state.stats.capsPending = capsPending || (renderer._coastMoodLayer?.work ? 1 : 0);
         state.stats.nextCapsPending = nextPending;
         state.stats.capMs = performance.now() - started;
     }

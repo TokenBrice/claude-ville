@@ -835,7 +835,8 @@ function assertHullsApart(metas, label) {
 
 test('Astra #7: a 72-branch pier saturation never stacks two hull bodies', () => {
     const branches = Array.from({ length: 72 }, (_, b) => `sat/${b}`);
-    const { layout } = pierLayout(branches, branches.map(() => 1), '/w/pier-saturation');
+    // Two commits per branch keeps all 72 distinct hulls (1-commit singletons fold above 36/repo).
+    const { layout } = pierLayout(branches, branches.map(() => 2), '/w/pier-saturation');
     const leads = [...layout.byShipId.values()].filter(meta => meta.visualLeadId === meta.id);
     assert.equal(leads.length, 72);
     assert.ok(leads.filter(meta => meta.pierOverflow).length > 40, 'most of the fleet moors in overflow water');

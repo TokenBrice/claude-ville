@@ -80,6 +80,15 @@ const TAIL_GUARD_BYTES = 256;
 // Tail-offset cache: one window per path. Smaller line views can reuse it
 // without shrinking the retained history. A tighter byte budget still wins.
 const _tailStateCache = new Map();
+const _tailUsageBySource = new Map();
+const _tailProjections = new Map();
+
+// A source can opt all its tail windows into the same projection, including
+// smaller reads through readJsonLines. An explicit project (or null) overrides it.
+function registerTailProjection(source, project) {
+  _tailProjections.set(source, project);
+}
+
 let _tailStateCacheBytes = 0;
 const _parsedTailStats = {
   hits: 0,
@@ -195,7 +204,12 @@ function readByteRangeText(filePath, start, length) {
   try {
     const buffer = Buffer.allocUnsafe(length);
     const bytesRead = Math.max(0, readSyncNonblocking(fd, buffer, 0, length, start));
-    return { text: buffer.toString('utf-8', 0, bytesRead), bytesRead, buffer: buffer.subarray(0, bytesRead) };
+    let text;
+    return {
+      get text() { return text ??= buffer.toString('utf-8', 0, bytesRead); },
+      bytesRead,
+      buffer: buffer.subarray(0, bytesRead),
+    };
   } finally {
     fs.closeSync(fd);
   }
@@ -269,20 +283,25 @@ function tailStateBytes(entry) {
 
 function deleteTailState(filePath) {
   const previous = _tailStateCache.get(filePath);
-  if (previous) _tailStateCacheBytes -= previous.estimatedBytes || tailStateBytes(previous);
+  if (!previous) return;
   _tailStateCache.delete(filePath);
-  _tailStateCacheBytes = Math.max(0, _tailStateCacheBytes);
+  _tailStateCacheBytes -= previous.estimatedBytes;
+  const { source, estimatedBytes } = previous.jsonView;
+  const usage = _tailUsageBySource.get(source);
+  usage.files.delete(filePath);
+  usage.bytes -= previous.estimatedBytes;
+  usage.projectionBytes -= estimatedBytes;
+  if (!usage.files.size) _tailUsageBySource.delete(source);
 }
 
 function clearTailCache(source = null) {
   if (!source) {
     _tailStateCache.clear();
+    _tailUsageBySource.clear();
     _tailStateCacheBytes = 0;
     return;
   }
-  for (const [filePath, entry] of _tailStateCache) {
-    if (entry.jsonView?.source === source) deleteTailState(filePath);
-  }
+  for (const filePath of _tailUsageBySource.get(source)?.files || []) deleteTailState(filePath);
 }
 
 // SV-2 — ended sessions must not hold their tail windows until the LRU cap
@@ -313,25 +332,31 @@ function pruneTailStates(maxAgeMs) {
 // constrained resource. A lone provider can borrow the entire budget.
 function tailEvictionCandidate() {
   const byBytes = _tailStateCacheBytes > TAIL_STATE_CACHE_MAX_BYTES;
-  const sources = new Map();
   let largest;
-  for (const [file, state] of _tailStateCache) {
-    const source = state.jsonView.source;
-    let usage = sources.get(source);
-    if (!usage) {
-      usage = { oldest: file, total: 0 };
-      sources.set(source, usage);
+  let maximum = -1;
+  for (const usage of _tailUsageBySource.values()) {
+    const total = byBytes ? usage.bytes : usage.files.size;
+    if (total > maximum) {
+      largest = usage;
+      maximum = total;
     }
-    usage.total += byBytes ? state.estimatedBytes : 1;
-    if (!largest || usage.total > largest.total) largest = usage;
   }
-  return largest.oldest;
+  return largest.files.values().next().value;
 }
 
 function cacheTailState(filePath, entry) {
   deleteTailState(filePath);
   entry.estimatedBytes = tailStateBytes(entry);
   if (entry.estimatedBytes > TAIL_STATE_CACHE_MAX_BYTES) return;
+  const { source, estimatedBytes } = entry.jsonView;
+  let usage = _tailUsageBySource.get(source);
+  if (!usage) {
+    usage = { files: new Set(), bytes: 0, projectionBytes: 0 };
+    _tailUsageBySource.set(source, usage);
+  }
+  usage.files.add(filePath);
+  usage.bytes += entry.estimatedBytes;
+  usage.projectionBytes += estimatedBytes;
   _tailStateCache.set(filePath, entry);
   _tailStateCacheBytes += entry.estimatedBytes;
   while (_tailStateCache.size > TAIL_STATE_CACHE_MAX || _tailStateCacheBytes > TAIL_STATE_CACHE_MAX_BYTES) {
@@ -341,9 +366,7 @@ function cacheTailState(filePath, entry) {
 
 function getTailCacheDiagnostics() {
   let projectionBytes = 0;
-  for (const state of _tailStateCache.values()) {
-    projectionBytes += state.jsonView?.estimatedBytes || 0;
-  }
+  for (const usage of _tailUsageBySource.values()) projectionBytes += usage.projectionBytes;
   return {
     entries: _tailStateCache.size,
     estimatedBytes: _tailStateCacheBytes,
@@ -615,9 +638,8 @@ function readJsonTailState(filePath, options) {
   const chunkBytes = options.tailChunkBytes ?? DEFAULT_TAIL_CHUNK_BYTES;
   const maxBytes = options.tailMaxBytes ?? DEFAULT_TAIL_BYTES;
   const source = options.source || 'unknown';
-  const projectionKey = typeof options.project === 'function'
-    ? String(options.projectionKey || 'projected')
-    : 'full';
+  const { project = _tailProjections.get(source) } = options;
+  const projectionKey = typeof project === 'function' ? options.projectionKey || project : 'full';
   try {
     let stat;
     try {
@@ -631,7 +653,7 @@ function readJsonTailState(filePath, options) {
       deleteTailState(filePath);
       return null;
     }
-    const ctx = { source, file: filePath, project: options.project, projectionKey, capacity: count, maxBytes };
+    const ctx = { source, file: filePath, project, projectionKey, capacity: count, maxBytes };
     const found = _tailStateCache.get(filePath);
     const cached = found?.jsonView.source === source
       && found.jsonView.projectionKey === projectionKey
@@ -654,7 +676,9 @@ function readJsonTailState(filePath, options) {
           const narrowed = buildJsonTailState(cached, split, cached, ctx);
           return retainJsonTailState(filePath, narrowed);
         }
-        cacheTailState(filePath, cached);
+        const files = _tailUsageBySource.get(source).files;
+        files.delete(filePath);
+        files.add(filePath);
         return cached;
       }
       const appendedBytes = stat.size - cached.size;
@@ -678,7 +702,7 @@ function readJsonTailState(filePath, options) {
             ctimeMs: stat.ctimeMs,
             dev: stat.dev,
             ino: cached.ino,
-            guard: tailGuard(Buffer.concat([guard, appended])),
+            guard: tailGuard(window.buffer),
           }, ctx);
           _parsedTailStats.misses += 1;
           _parsedTailStats.parsePasses += 1;
@@ -1351,6 +1375,7 @@ module.exports = {
   pruneTailStates,
   readHeadText,
   readJsonLineWindows,
+  registerTailProjection,
   readJsonLines,
   shellLocationOf,
   statCacheKey,

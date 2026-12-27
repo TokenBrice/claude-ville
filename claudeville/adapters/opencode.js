@@ -18,6 +18,7 @@ const {
   summarizeToolInput: summarizeSharedToolInput,
   noteReadFailure,
   sessionFromFiles,
+  statCacheKey,
 } = require('./shared');
 const { createSqliteReader } = require('./lib/t3StateDb');
 const { makeDialogue, pickDialogue } = require('./dialogue');
@@ -32,7 +33,9 @@ const OPENCODE_STATE_DIR = process.env.CLAUDEVILLE_OPENCODE_STATE_DIR
 const OPENCODE_DB = process.env.CLAUDEVILLE_OPENCODE_DB
   || path.join(OPENCODE_STATE_DIR, 'opencode.db');
 
-const ACTIVE_SESSION_LIMIT = 256;
+const ACTIVE_SESSION_LIMIT = 1_024;
+const WAL_REQUERY_MS = 2_000;
+const PART_SESSION_BATCH = 16;
 const RECENT_PART_LIMIT = 100;
 const DETAIL_PART_LIMIT = 300;
 const DETAIL_TOOL_LIMIT = 15;
@@ -58,30 +61,27 @@ const SESSION_FIELDS = `s.id, s.parent_id, s.directory, s.title, s.version, s.ag
          s.tokens_input, s.tokens_output, s.tokens_reasoning, s.tokens_cache_read,
          s.tokens_cache_write, s.time_created, s.time_updated, p.worktree`;
 
-function candidateQuery(changedOnly = false) {
-  return `
+// Rank on clocks alone. A streaming part can promote a session from outside
+// the visible set even when its parent session has not been touched.
+const ACTIVE_SESSION_CANDIDATE_SQL = `
   SELECT ${SESSION_FIELDS},
-         MAX(s.time_updated, COALESCE((
-           SELECT MAX(recent_part.time_updated)
-           FROM part recent_part
-           WHERE recent_part.session_id = s.id
-             AND recent_part.time_updated >= :cutoff
-         ), 0)) AS latestActivity
+         COUNT(candidate_part.rowid) AS partCount, MAX(candidate_part.rowid) AS lastPart,
+         MAX(candidate_part.time_updated) AS partUpdated,
+         MAX(s.time_updated, COALESCE(MAX(candidate_part.time_updated), 0)) AS latestActivity
   FROM session s
   LEFT JOIN project p ON p.id = s.project_id
-  WHERE s.time_archived IS NULL
-    AND s.time_updated >= :cutoff
-    ${changedOnly ? 'AND s.id IN (SELECT value FROM json_each(:ids))' : ''}
-  ORDER BY latestActivity DESC
+  LEFT JOIN part candidate_part ON candidate_part.session_id = s.id
+  WHERE s.time_archived IS NULL AND s.time_updated >= :cutoff
+  GROUP BY s.id
+  ORDER BY latestActivity DESC, s.id
   LIMIT :limit
 `;
-}
-const ACTIVE_SESSION_CANDIDATE_SQL = candidateQuery();
 
 const reader = createSqliteReader(OPENCODE_DB);
 let hits = 0;
 let misses = 0;
 let activeCount = 0;
+let walNotified = false;
 
 function readDatabase(read, fallback) {
   try {
@@ -751,115 +751,126 @@ function buildOpenCodeSession(row, parts, now = Date.now()) {
   };
 }
 
-// OpenCode has no change journal. Track rowid for insertions (including
-// backdated ones), and validate the count independently to catch deletes
-// hidden by a simultaneous append. COUNT(*) and MAX(rowid) use separate
-// SQLite fast paths. A rewrite without a usable clock needs a cold read.
-function changedSessions(db, previous) {
-  const dirty = new Set();
-  const marks = {};
-  let rebuild = !previous;
-  for (const table of ['part', 'message']) {
-    const mark = db.prepare(`SELECT (SELECT count(*) FROM ${table}) AS n,
-      COALESCE(MAX(rowid), 0) AS rid FROM ${table}`).get();
-    marks[table] = mark;
-    const old = previous?.marks[table];
-    if (!old || rebuild) continue;
-    if (mark.rid < old.rid || mark.n < old.n || mark.n - old.n > 512) {
-      rebuild = true;
-      continue;
-    }
-    const added = db.prepare(`SELECT session_id FROM ${table} WHERE rowid > ? LIMIT 513`).all(old.rid);
-    if (added.length !== mark.n - old.n) rebuild = true;
-    for (const row of added) dirty.add(row.session_id);
+// Counts and rowids catch deletes and backdated inserts independently of
+// the streaming clock. Older schemas have no message update clock; summing
+// payload length catches in-place error/status writes on clockless rows too.
+function messageMarks(db, ids) {
+  const marks = new Map();
+  if (!ids.length) return marks;
+  const updated = messageColumns(db).has('time_updated') ? 'MAX(time_updated)' : 'NULL';
+  for (const row of db.prepare(`
+    SELECT session_id, COUNT(*) AS n, MAX(rowid) AS rid, ${updated} AS updated,
+      COALESCE(SUM(LENGTH(data)), 0) AS bytes
+    FROM message WHERE session_id IN (SELECT value FROM json_each(?))
+    GROUP BY session_id
+  `).all(JSON.stringify(ids))) {
+    marks.set(row.session_id, `${row.n}:${row.rid}:${row.updated}:${row.bytes}`);
   }
-  return { marks, dirty, rebuild };
+  return marks;
 }
 
-function sessionClockMap(db, table, ids) {
-  if (!ids.length) return new Map();
-  const rows = db.prepare(`SELECT session_id, MAX(time_updated) AS t FROM ${table}
-    WHERE session_id IN (SELECT value FROM json_each(:ids)) GROUP BY session_id`)
-    .all({ ids: JSON.stringify(ids) });
-  return new Map(rows.map(row => [row.session_id, row.t ?? null]));
+function hasUrgentWalChange(db, cutoff, sinceAt) {
+  try {
+    const hasMsgUpdated = messageColumns(db).has('time_updated');
+    const msgCheck = hasMsgUpdated
+      ? db.prepare(`
+          SELECT 1 FROM message
+          WHERE time_updated >= ? AND (data LIKE '%"error"%' OR data LIKE '%"question"%' OR data LIKE '%"permission"%')
+          LIMIT 1
+        `).get(sinceAt)
+      : db.prepare(`
+          SELECT 1 FROM message m
+          JOIN session s ON s.id = m.session_id
+          WHERE s.time_updated >= ? AND (m.data LIKE '%"error"%' OR m.data LIKE '%"question"%' OR m.data LIKE '%"permission"%')
+          LIMIT 1
+        `).get(Math.max(cutoff, sinceAt));
+    if (msgCheck) return true;
+    const partCheck = db.prepare(`
+      SELECT 1 FROM part
+      WHERE time_updated >= ? AND (data LIKE '%"error"%' OR data LIKE '%"question"%' OR data LIKE '%"permission"%' OR data LIKE '%"pending"%')
+      LIMIT 1
+    `).get(sinceAt);
+    return Boolean(partCheck);
+  } catch {
+    return true;
+  }
+}
+
+let _walDataReadyCallback = null;
+let _walTrailingTimer = null;
+
+function cancelWalTrailingRefresh() {
+  if (_walTrailingTimer) {
+    clearTimeout(_walTrailingTimer);
+    _walTrailingTimer = null;
+  }
+}
+
+function scheduleWalTrailingRefresh(delayMs) {
+  if (_walTrailingTimer || typeof _walDataReadyCallback !== 'function') return;
+  _walTrailingTimer = setTimeout(() => {
+    _walTrailingTimer = null;
+    walNotified = true;
+    try {
+      _walDataReadyCallback({ provider: 'opencode', path: `${OPENCODE_DB}-wal`, kind: 'transcript', reason: 'opencode-wal-trailing' });
+    } catch { /* ignore */ }
+  }, Math.max(25, Math.min(WAL_REQUERY_MS, delayMs)));
+  _walTrailingTimer.unref?.();
 }
 
 function activeSessions(db, threshold) {
   const now = Date.now();
   const cutoff = now - threshold;
   const prior = db.active;
-  if (prior && prior.threshold === threshold && prior.revision === db.revision
+  const main = statCacheKey(OPENCODE_DB, db.main);
+  // Coalesce watcher bursts and large WAL-backed lists. Small direct reads
+  // without a watcher still see commits immediately. Urgent errors/waits and
+  // changes to the main database never wait for a WAL timer.
+  const walWindowRemaining = prior ? WAL_REQUERY_MS - (now - prior.at) : 0;
+  let deferWal = Boolean(db.wal && prior?.main === main && (walNotified || prior.sessions.length > 256)
+    && now >= prior.at && walWindowRemaining > 0);
+  if (deferWal && prior.revision !== db.revision && hasUrgentWalChange(db, cutoff, prior.at)) {
+    deferWal = false;
+  }
+  if (prior && prior.threshold === threshold && (prior.revision === db.revision || deferWal)
     && cutoff >= prior.cutoff && cutoff <= prior.expires) {
+    if (deferWal && prior.revision !== db.revision) {
+      scheduleWalTrailingRefresh(walWindowRemaining);
+    }
     hits++;
     return prior.sessions;
   }
+  cancelWalTrailingRefresh();
   misses++;
-  const previous = prior && prior.threshold === threshold && prior.cutoff <= cutoff ? prior : null;
-  const { marks, dirty, rebuild } = changedSessions(db, previous);
-  const trackMsgClock = messageColumns(db).has('time_updated');
-  // Session metadata is authoritative for eligibility, including archive and
-  // project changes. On a delta, skip the correlated history probe for all
-  // unchanged candidates and retain the previous top-N ordering.
-  let rows;
-  let partClocks = null;
-  let msgClocks = null;
-  if (!rebuild && !previous.capped) {
-    const metadata = db.prepare(`
-      SELECT ${SESSION_FIELDS}
-      FROM session s LEFT JOIN project p ON p.id = s.project_id
-      WHERE s.time_archived IS NULL AND s.time_updated >= :cutoff
-      LIMIT :limit
-    `).all({ cutoff, limit: ACTIVE_SESSION_LIMIT + 1 });
-    for (const row of metadata) {
-      const old = previous.byId.get(row.id);
-      if (!old || Object.keys(row).some(field => row[field] !== old.row[field])) dirty.add(row.id);
-    }
-    // A part or message can stream/update in place without advancing its parent
-    // session, even while another session writes concurrently. Compare per-session
-    // clocks across all active candidates whenever the DB revision moved.
-    if (previous.revision !== db.revision && metadata.length && metadata.length <= ACTIVE_SESSION_LIMIT) {
-      const candidateIds = metadata.map(row => row.id);
-      partClocks = sessionClockMap(db, 'part', candidateIds);
-      if (trackMsgClock) msgClocks = sessionClockMap(db, 'message', candidateIds);
-      for (const id of candidateIds) {
-        const old = previous.byId.get(id);
-        if (!old) continue;
-        if ((partClocks.get(id) ?? null) !== old.partUpdated) dirty.add(id);
-        if (trackMsgClock && (msgClocks.get(id) ?? null) !== old.msgUpdated) dirty.add(id);
-      }
-    }
-    if (metadata.length <= ACTIVE_SESSION_LIMIT && (dirty.size || previous.revision === db.revision)) {
-      const changed = dirty.size ? db.prepare(candidateQuery(true)).all({ ids: JSON.stringify([...dirty]), cutoff, limit: ACTIVE_SESSION_LIMIT }) : [];
-      const updated = new Map(changed.map(row => [row.id, row]));
-      rows = metadata.map(({ id }) => updated.get(id) || previous.byId.get(id).row)
-        .sort((a, b) => b.latestActivity - a.latestActivity);
+  walNotified = false;
+  const rows = db.prepare(ACTIVE_SESSION_CANDIDATE_SQL).all({ cutoff, limit: ACTIVE_SESSION_LIMIT });
+  const messages = messageMarks(db, rows.map(row => row.id));
+  const byId = new Map();
+  const dirty = [];
+  let expires = Infinity;
+  for (const row of rows) {
+    expires = Math.min(expires, row.time_updated);
+    const old = prior?.byId.get(row.id);
+    const message = messages.get(row.id);
+    if (old && old.message === message && Object.keys(row).every(field => row[field] === old.row[field])) {
+      byId.set(row.id, old);
+    } else {
+      dirty.push(row);
     }
   }
-  const cold = !rows;
-  if (cold) rows = db.prepare(ACTIVE_SESSION_CANDIDATE_SQL).all({ cutoff, limit: ACTIVE_SESSION_LIMIT });
-  const rowIds = rows.map(row => row.id);
-  if (!partClocks) partClocks = sessionClockMap(db, 'part', rowIds);
-  if (trackMsgClock && !msgClocks) msgClocks = sessionClockMap(db, 'message', rowIds);
-  const ids = rows.filter(row => cold || dirty.has(row.id)).map(row => row.id);
-  const refreshed = getRecentPartsForSessions(db, ids);
-  const byId = new Map();
-  let expires = Infinity;
-  const sessions = rows.map(row => {
-    const old = previous?.byId.get(row.id);
-    const parts = refreshed.get(row.id) || old.parts;
-    expires = Math.min(expires, row.time_updated);
-    const session = old && old.row === row && old.parts.length === parts.length && !dirty.has(row.id)
-      ? old.session : sessionFromFiles(buildOpenCodeSession(row, parts, now), OPENCODE_DB);
-    byId.set(row.id, {
-      row,
-      parts,
-      session,
-      partUpdated: partClocks.get(row.id) ?? null,
-      msgUpdated: trackMsgClock ? (msgClocks.get(row.id) ?? null) : null,
-    });
-    return session;
-  });
-  db.active = { byId, marks, sessions, threshold, cutoff, expires, revision: db.revision, capped: rows.length === ACTIVE_SESSION_LIMIT };
+
+  // Output tails can be 64 KiB each. Fold one batch at a time and retain
+  // only the finished sessions, including their extracted git evidence.
+  for (let i = 0; i < dirty.length; i += PART_SESSION_BATCH) {
+    const batch = dirty.slice(i, i + PART_SESSION_BATCH);
+    const parts = getRecentPartsForSessions(db, batch.map(row => row.id));
+    for (const row of batch) {
+      const session = sessionFromFiles(buildOpenCodeSession(row, parts.get(row.id), now), OPENCODE_DB);
+      byId.set(row.id, { row, message: messages.get(row.id), session });
+    }
+  }
+  const sessions = rows.map(row => byId.get(row.id).session);
+  db.active = { byId, sessions, threshold, cutoff, expires, revision: db.revision, main, at: now };
   activeCount = sessions.length;
   return sessions;
 }
@@ -938,10 +949,18 @@ class OpenCodeAdapter {
     // Preserve the connection across ordinary WAL notifications. An unlink
     // can arrive before the next provider poll.
     if (!fs.existsSync(OPENCODE_DB)) this.invalidateCaches();
+    else walNotified = true;
+  }
+
+  setDataReadyCallback(callback) {
+    cancelWalTrailingRefresh();
+    _walDataReadyCallback = typeof callback === 'function' ? callback : null;
   }
 
   invalidateCaches() {
+    cancelWalTrailingRefresh();
     reader.close();
+    walNotified = false;
     activeCount = 0;
   }
 

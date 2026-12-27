@@ -320,7 +320,18 @@ function rotateIndexes(indexes, offset) {
     return [...list.slice(start), ...list.slice(0, start)];
 }
 
-export function cloneState(previous = {}) {
+// A docked commit hull a pass with no events never touches (no lifecycle
+// clock runs on it), already in the form a clone gives it.
+function dockedHullStands(ship) {
+    return ship.status === 'docked' && !ship.isInbound
+        && Array.isArray(ship.eventIds) && ship.eventIds.length <= MAX_HARBOR_EVENT_IDS_PER_SHIP
+        && Array.isArray(ship.branches) && Array.isArray(ship.shas)
+        && ship.convoy !== undefined && !ship.route?.waypoints;
+}
+
+// `shareDocked`: the caller only runs clocks, so docked commit hulls carry
+// over as they are instead of being copied.
+export function cloneState(previous = {}, { shareDocked = false } = {}) {
     previous = previous || {};
     const seenEventIds = previous.seenEventIds instanceof Set
         ? new Set(previous.seenEventIds)
@@ -330,6 +341,10 @@ export function cloneState(previous = {}) {
         : Object.entries(previous.ships || {});
     const ships = new Map();
     for (const [id, ship] of sourceShips) {
+        if (shareDocked && dockedHullStands(ship)) {
+            ships.set(id, ship);
+            continue;
+        }
         ships.set(id, {
             ...ship,
             eventIds: Array.isArray(ship.eventIds) ? [...ship.eventIds] : [ship.id].filter(Boolean),
@@ -402,8 +417,9 @@ export function cloneState(previous = {}) {
     const eventTombstones = new Map();
     for (const [id, tombstone] of sourceEventTombstones) {
         if (!id) continue;
+        // Tombstones and floors are replaced, never edited: shared.
         eventTombstones.set(id, typeof tombstone === 'object' && tombstone
-            ? { ...tombstone }
+            ? tombstone
             : { removedAt: Number(tombstone) || 0 });
     }
     const sourceCommitReplayFloors = previous.commitReplayFloors instanceof Map
@@ -414,7 +430,7 @@ export function cloneState(previous = {}) {
         const eventTime = Number(typeof floor === 'object' ? floor?.eventTime : floor);
         if (!identity || !Number.isFinite(eventTime) || eventTime <= 0) continue;
         commitReplayFloors.set(identity, typeof floor === 'object' && floor
-            ? { ...floor, eventTime }
+            ? (floor.eventTime === eventTime ? floor : { ...floor, eventTime })
             : { eventTime, recordedAt: 0 });
     }
     const sourceOverflowDockCounts = previous.overflowDockCounts instanceof Map
@@ -434,7 +450,7 @@ export function cloneState(previous = {}) {
         const eventTime = Number(typeof floor === 'object' ? floor?.eventTime : floor);
         if (!identity || !Number.isFinite(eventTime) || eventTime <= 0) continue;
         commitPushFloors.set(identity, typeof floor === 'object' && floor
-            ? { ...floor, eventTime }
+            ? (floor.eventTime === eventTime ? floor : { ...floor, eventTime })
             : { eventTime, recordedAt: 0 });
     }
     const publishedCommitShas = clonePublishedHistory(previous.publishedCommitShas, normalizeSha);
@@ -493,8 +509,30 @@ function publishedEntries(container) {
     return [];
 }
 
+// Copy-on-write: a history this module built shares its per-repo maps (and
+// their records, which are never edited) with its clones, and whichever state
+// first writes to a repo copies that repo's map alone. Each history's entry
+// here is the set of repos whose map it alone holds.
+const _ownedPublishedRepos = new WeakMap();
+
+function ownPublishedRepo(history, repo) {
+    const keys = history.get(repo);
+    const owned = _ownedPublishedRepos.get(history);
+    if (!keys || !owned || owned.has(repo)) return keys;
+    const copy = new Map(keys);
+    history.set(repo, copy);
+    owned.add(repo);
+    return copy;
+}
+
 function clonePublishedHistory(source, normalizeKey) {
-    const out = new Map();
+    const out = new Map(_ownedPublishedRepos.has(source) ? source : null);
+    _ownedPublishedRepos.set(out, new Set());
+    if (_ownedPublishedRepos.has(source)) {
+        _ownedPublishedRepos.set(source, new Set());
+        return out;
+    }
+    // A foreign (serialized or legacy) history: normalized entry by entry.
     for (const [rawRepo, value] of publishedEntries(source)) {
         if (isPublishedRecord(value)) {
             // A legacy flat entry: its record names its repo.
@@ -524,9 +562,12 @@ function publishedHistorySize(history) {
 // oldest repo's oldest key first).
 function rememberPublished(history, repo, key, record, refresh = false) {
     if (!repo || !key) return;
-    let keys = history.get(repo);
-    if (keys?.has(key) && !refresh) return;
-    if (!keys) keys = new Map();
+    if (history.get(repo)?.has(key) && !refresh) return;
+    let keys = ownPublishedRepo(history, repo);
+    if (!keys) {
+        keys = new Map();
+        _ownedPublishedRepos.get(history)?.add(repo);
+    }
     history.delete(repo);
     history.set(repo, keys);
     keys.delete(key);
@@ -534,7 +575,8 @@ function rememberPublished(history, repo, key, record, refresh = false) {
     while (keys.size > MAX_HARBOR_PUBLISHED_COMMITS_PER_REPO) keys.delete(keys.keys().next().value);
     let total = publishedHistorySize(history);
     while (total > MAX_HARBOR_PUBLISHED_COMMITS) {
-        const [oldestRepo, oldestKeys] = history.entries().next().value;
+        const oldestRepo = history.keys().next().value;
+        const oldestKeys = ownPublishedRepo(history, oldestRepo);
         if (oldestKeys.size) oldestKeys.delete(oldestKeys.keys().next().value);
         if (!oldestKeys.size) history.delete(oldestRepo);
         total -= 1;
@@ -2415,8 +2457,7 @@ export function inboundArrivalRouteTiles(ship, dockTile) {
 // to its resolved mooring, `arrivedAt`, and whether it rises out of open sea
 // (`seaEntry`: a pull, a fetch, a PR create or an unmatched merge) or
 // crosses the harbor from its roadstead (a moored PR's merge).
-function planInboundArrival(state, ship, startedAt) {
-    const dock = inboundMooringTile(state, ship);
+function planInboundArrival(state, ship, startedAt, dock = inboundMooringTile(state, ship)) {
     const route = inboundArrivalRouteTiles(ship, dock);
     ship.arrivingDuration = inboundArrivalDurationMs(routeLengthTiles(route));
     ship.arrivingStartedAt = startedAt;
@@ -2606,7 +2647,7 @@ function inboundExitHoldsBerth(ship = {}, now = Date.now()) {
     return !at || Math.hypot(at.tileX - from.tileX, at.tileY - from.tileY) < INBOUND_EXIT_BERTH_CLEAR_TILES;
 }
 
-function firstFreeRoadsteadTile(state, now = Date.now()) {
+function firstFreeRoadsteadTile(state, now = Date.now(), layout = buildDockLayoutFresh(state)) {
     const occupied = [];
     for (const ship of state.ships.values()) {
         // Phase 1.6 — a cutter that has weighed anchor (`exiting`) frees its
@@ -2622,21 +2663,20 @@ function firstFreeRoadsteadTile(state, now = Date.now()) {
     // cutter frame of every mooring held (HarborLayout.roadsteadMooringTile).
     // Phase 3 fix (Astra #6) — and clear of every visible docked hull (a
     // pier overflow fleet included), the test the dock layout applies back.
-    const layout = buildDockLayoutFresh(state);
     const hulls = [...layout.byShipId.values()].filter(meta => meta.visualLeadId === meta.id);
     return roadsteadMooringTile(occupied, hulls);
 }
 
-export function pullRequestRoadsteadTile(state, now = Date.now()) {
-    return firstFreeRoadsteadTile(state, now);
+export function pullRequestRoadsteadTile(state, now = Date.now(), layout = undefined) {
+    return firstFreeRoadsteadTile(state, now, layout);
 }
 
 // HN-1 — inbound fetch hulls take the first free mooring on the same
 // outer-roadstead lattice, counting the tiles of fetches still sailing in or
 // at anchor — and of moored PR cutters, the lattice the two kinds share — so
 // concurrent fetches never stack on one buoy.
-function fetchRoadsteadTile(state, now = Date.now()) {
-    return firstFreeRoadsteadTile(state, now);
+function fetchRoadsteadTile(state, now = Date.now(), layout = undefined) {
+    return firstFreeRoadsteadTile(state, now, layout);
 }
 
 export function pullRequestShipLabel(event = {}) {
@@ -2721,13 +2761,13 @@ function reconcileUnpushedScans(state, events) {
     };
     for (const [repo, records] of state.publishedCommitShas) {
         for (const [sha, record] of records) {
-            if (superseded(repo, sha, record.publishedAt)) records.delete(sha);
+            if (superseded(repo, sha, record.publishedAt)) ownPublishedRepo(state.publishedCommitShas, repo).delete(sha);
         }
     }
     for (const [repo, records] of state.publishedCommitIds) {
         for (const [id, record] of records) {
             if (!superseded(repo, record.sha, record.publishedAt)) continue;
-            records.delete(id);
+            ownPublishedRepo(state.publishedCommitIds, repo).delete(id);
             state.eventTombstones.delete(id);
             state.seenEventIds.delete(id);
             const ship = state.ships.get(id);
@@ -2769,7 +2809,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             lifecycleOnly: true,
         });
     }
-    const state = cloneState(previous);
+    const state = cloneState(previous, { shareDocked: !events?.length && options.complete !== true });
     const displayName = typeof options.repoDisplayName === 'function' ? options.repoDisplayName : defaultRepoDisplayName;
 
     // 2.1 — the harbor keys every repo fact on `repoRoot || project`: a linked
@@ -2799,7 +2839,8 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
     if (relevantProjects.size <= MAX_HARBOR_REPO_QUAYS) {
         for (const project of relevantProjects) assignedQuayIndex(state, project);
     }
-    const commitIdentityIndex = buildCommitIdentityIndex(state);
+    // Only events read it: a clock pass skips the work.
+    const commitIdentityIndex = sorted.length ? buildCommitIdentityIndex(state) : null;
     let shipsByEventId = null;
     const shipForEventId = (id) => {
         if (!shipsByEventId) {
@@ -2809,6 +2850,17 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             }
         }
         return shipsByEventId.get(id) || null;
+    };
+    // The harbor as it stands: one dock layout for a whole run of pushes,
+    // fetches and pull requests. Every hull such a run sails leaves the berth
+    // it lay at when the run began, never one it would only have drifted to
+    // between two pushes of the same batch. Only a change to what is docked
+    // (a commit, a rewrite, a hull staying behind a failed push) lays the
+    // harbor out again, on the next event that asks.
+    let standing = null;
+    const standingLayout = () => (standing ||= buildDockLayoutFresh(state));
+    const berthsChanged = () => {
+        standing = null;
     };
     let scuttleLayout = null;
     // Pulls and fetches set sailing on this pass: each arriving pull's
@@ -2823,11 +2875,12 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             return;
         }
         if (ship.status !== 'docked') return;
-        scuttleLayout ||= buildDockLayoutFresh(state);
+        scuttleLayout ||= standingLayout();
         const meta = scuttleLayout.byShipId.get(ship.id);
         if (meta) ship.departFromTile = { tileX: meta.tileX, tileY: meta.tileY };
         ship.status = 'scuttling';
         ship.scuttleStartedAt = now;
+        berthsChanged();
     };
     // A rewrite or a vanish held while the hull sailed home applies at its berth.
     const scuttleHeld = (ship) => {
@@ -2884,6 +2937,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                         continue;
                     }
                     mergeCommitIntoShip(ship, event);
+                    berthsChanged();
                     indexCommitShip(commitIdentityIndex, ship);
                     continue;
                 }
@@ -2911,6 +2965,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             const existingShip = findIndexedCommitShip(commitIdentityIndex, event);
             if (existingShip) {
                 mergeCommitIntoShip(existingShip, event);
+                berthsChanged();
                 indexCommitShip(commitIdentityIndex, existingShip);
                 shipsByEventId?.set(event.id, existingShip);
                 continue;
@@ -2951,6 +3006,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             applyBranchEvidence(ship, event);
             state.ships.set(event.id, ship);
             ensureRepoAnchorage(state, event.project);
+            berthsChanged();
             occupiedBerths.add(berthIndex);
             indexCommitShip(commitIdentityIndex, ship);
             shipsByEventId?.set(event.id, ship);
@@ -2962,6 +3018,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         // ship as its one amend; a commit with no replacement is scuttled
         // quietly, never sailed.
         if (event.type === 'rewritten') {
+            berthsChanged();
             const branch = eventBranch(event);
             const replacements = new Map();
             for (const entry of Array.isArray(event.replacements) ? event.replacements : []) {
@@ -3065,7 +3122,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 arrivingKind: isFetch ? 'fetch' : 'pull',
                 route: routeGraphMetadata(isFetch ? 'inbound.fetch-roadstead' : 'inbound.pull'),
                 inboundCargoCount: cargoCount,
-                inboundRoadsteadTile: isFetch ? fetchRoadsteadTile(state, now) : null,
+                inboundRoadsteadTile: isFetch ? fetchRoadsteadTile(state, now, standingLayout()) : null,
                 berthIndex: berthIndex >= 0 ? berthIndex : (state.nextSequence % BERTHS.length),
                 laneIndex,
                 eventTime: event.timestamp || now,
@@ -3076,8 +3133,11 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 amendCount: 0,
             };
             // Phase 1.6 — the arrival lasts its route to the mooring it will
-            // take; it rises out of open sea.
-            planInboundArrival(state, ship, now);
+            // take; it rises out of open sea. A sailing pull is planned to
+            // its berth here and to its resolved mooring once, at the end of
+            // the pass (freshPulls).
+            if (isFetch || motionScale === 0) planInboundArrival(state, ship, now);
+            else planInboundArrival(state, ship, now, harborWaterField().nearestClear(BERTHS[ship.berthIndex % BERTHS.length], harborHullClearance(ship)));
             if (motionScale === 0) {
                 // Phase 1 fix — under reduced motion the cutter lies at its
                 // mooring at once (no sail in), its dwell running from now;
@@ -3089,6 +3149,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 freshPulls.push(ship);
             }
             state.ships.set(inboundId, ship);
+            if (ship.status === 'docked') berthsChanged();
             occupiedBerths.add(ship.berthIndex);
             indexCommitShip(commitIdentityIndex, ship);
             continue;
@@ -3138,7 +3199,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                     status: sail ? 'arriving' : 'anchored',
                     arrivingKind: 'pr',
                     route: routeGraphMetadata('inbound.fetch-roadstead'),
-                    inboundRoadsteadTile: pullRequestRoadsteadTile(state, now),
+                    inboundRoadsteadTile: pullRequestRoadsteadTile(state, now, standingLayout()),
                     prMooredAt: sail ? 0 : (event.timestamp || now),
                 });
                 // Phase 1.6 — an explicit arrival from open sea; one already
@@ -3357,7 +3418,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             const newShipCount = selectedShips.filter(ship => !existingShipIds.has(ship.id)).length;
             if (previousPush && !statusChanged && existingBatch && newShipCount === 0) continue;
 
-            const dockLayout = buildDockLayoutFresh(state);
+            const dockLayout = standingLayout();
             const shipIds = selectedShips.map(ship => ship.id);
             const acceptedShipIds = [...new Set([...(existingBatch?.acceptedShipIds || existingBatch?.shipIds || []), ...shipIds])]
                 .slice(-MAX_HARBOR_SHIPS);
@@ -3483,7 +3544,9 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 // art, speed and clearance; its badge carries the exact
                 // departing count. Only members leaving from behind a lead
                 // that stays moored sail as the tier of their own count.
-                const representativeLeaves = pack.memberIds.has(pack.key);
+                // A branch convoy is no fleet: a branch pushed out of it, its
+                // lead's included, sails as its own commit's hull.
+                const representativeLeaves = pack.memberIds.has(pack.key) && !dockMeta?.branchConvoy;
                 if (!dockMeta || !representative) {
                     pack.tierKey = lead?.departTierKey || harborShipTier(lead || {}).key;
                 } else if (pack.size === dockPackSize || representativeLeaves) {
@@ -3672,6 +3735,8 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
                 }
                 departing.push({ ship, departPack });
             });
+            // A hull still docked now carries this push's outcome.
+            if (selectedShips.some(ship => ship.status === 'docked')) berthsChanged();
             // P-D6/P-D7 — the convoy sails at its slowest hull's cruise speed,
             // each departure lasting its own route's length, and casts off in
             // line astern: the hull nearest open water first, then each next

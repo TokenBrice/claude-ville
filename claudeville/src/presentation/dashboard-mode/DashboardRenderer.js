@@ -309,6 +309,9 @@ const GAUGE_SEGMENTS = 12;
 // scaled, so text and portraits stay pixel-true at both ends.
 const FLIP_MS = 240;
 const FLIP_TRANSITION = `transform ${FLIP_MS}ms cubic-bezier(0.2, 0, 0, 1)`;
+const MAX_FLIP_CARDS = 40;
+const LARGE_ROSTER = 100;
+const ROSTER_REFRESH_MS = 200;
 // 9.10 — bell-lane age tiers on the clock's plate.
 const AGE_RIM_MS = 60_000;
 const AGE_FILL_MS = 5 * 60_000;
@@ -735,7 +738,7 @@ function hasOpenSurface(documentRef = globalThis.document) {
 }
 
 export class DashboardRenderer {
-    constructor(world, { toast = null, onLocateInWorld = null, onFocusExternal = null, frameAttention = null, initialUsage = null } = {}) {
+    constructor(world, { toast = null, onLocateInWorld = null, onFocusExternal = null, frameAttention = null, initialUsage = null, tapes = null, hours = null } = {}) {
         this.world = world;
         this.toast = toast;
         this._onLocateInWorld = typeof onLocateInWorld === 'function' ? onLocateInWorld : null;
@@ -785,8 +788,8 @@ export class DashboardRenderer {
         // 7.12 + W4.4 — observation starts when the Dashboard module loads;
         // every earlier bucket stays blank (or shows cached ghost ticks) left
         // of the 1 px brass openedAt rule. Fed in every mode, O(1) per update.
-        this._tapes = new ObservedCallTapeStore();
-        this._hours = new ProjectHoursLedger();
+        this._tapes = tapes || new ObservedCallTapeStore();
+        this._hours = hours || new ProjectHoursLedger();
         for (const agent of world?.agents?.values?.() || []) {
             this._tapes.observe(agent);
             this._hours.observeAgent(this._projectKeyFor(agent), agent);
@@ -798,6 +801,12 @@ export class DashboardRenderer {
         this._parentKeys = new Map();
         this._foldedBuckets = new Map();
         this._dirtyAgentIds = new Set();
+        this._actionableIds = new Set();
+        this._flushFrame = null;
+        this._flushQueued = false;
+        this._flushRender = false;
+        this._flushUrgent = false;
+        this._lastFlush = -Infinity;
         this._motionQuery = typeof window !== 'undefined'
             ? window.matchMedia?.('(prefers-reduced-motion: reduce)')
             : null;
@@ -809,6 +818,7 @@ export class DashboardRenderer {
         this.selection = new AgentSelectionMirror({
             notifyOnRepeat: true,
             onChange: (nextId, previousId) => {
+                if (nextId !== previousId) this._pendingFocusTarget = null;
                 this._selectedAgentId = nextId;
                 this._detailFetchGeneration++;
                 this.detailUsage.clear();
@@ -822,6 +832,7 @@ export class DashboardRenderer {
                 }
                 // UI-16 — selecting a folded subagent unfolds its row.
                 if ([nextId, previousId].some(id => leadIdFor(this.world.agents.get(id)))) this._queueFlush({ render: true });
+                else if (this._flushQueued) this._flushUrgent = true;
                 this._syncSelectionControls(nextId, previousId);
                 void this._fetchAllDetails();
             },
@@ -830,7 +841,7 @@ export class DashboardRenderer {
         this._onAgentAdded = (agent) => {
             this._tapes?.observe(agent);
             this._hours?.observeAgent(this._projectKeyFor(agent), agent);
-            if (this.active) this._queueFlush({ render: true });
+            if (this.active) this._queueFlush({ render: true, urgent: isActionableStatus(agent.status) });
         };
         this._onAgentUpdated = (agent) => {
             this._tapes?.observe(agent);
@@ -844,13 +855,14 @@ export class DashboardRenderer {
                 const leadId = String(leadIdFor(agent) || '');
                 const nextParentKey = `${parentId}|${leadId}`;
                 const prevParentKey = selfId ? this._parentKeys.get(selfId) : undefined;
+                const urgent = isActionableStatus(agent.status) || this._actionableIds.has(agent.id);
                 if (selfId) this._parentKeys.set(selfId, nextParentKey);
                 if (prevParentKey !== undefined && prevParentKey !== nextParentKey) {
-                    this._queueFlush({ render: true });
+                    this._queueFlush({ render: true, urgent });
                     return;
                 }
                 this._dirtyAgentIds.add(selfId);
-                this._queueFlush();
+                this._queueFlush({ urgent });
             }
         };
         this._onMoodChanged = ({ agent } = {}) => {
@@ -864,7 +876,7 @@ export class DashboardRenderer {
             this._tapes?.forget(agent.id);
             this._hours?.forget(agent.id);
             sessionDetailsService.deleteForAgent(agent);
-            if (this.active) this._queueFlush({ render: true });
+            if (this.active) this._queueFlush({ render: true, urgent: this._actionableIds.has(agent.id) || isActionableStatus(agent.status) });
         };
         this._onOutcomeVerified = (outcome) => {
             if (!outcome || (outcome.kind !== 'commit' && outcome.kind !== 'push')) return;
@@ -885,6 +897,7 @@ export class DashboardRenderer {
             }
         };
         this._onModeChanged = (mode) => {
+            this._cancelFlush();
             this.active = mode === 'dashboard';
             if (this.active) {
                 if (this._quotaRailPaused) {
@@ -923,8 +936,7 @@ export class DashboardRenderer {
             const select = event.target?.closest?.('.dash-card__select');
             const card = select?.closest?.('.dash-card');
             if (!card?.dataset?.agentId) return;
-            this._focusedAgentId = card.dataset.agentId;
-            this._syncCardTabStops();
+            if (this._focusedAgentId !== card.dataset.agentId) this._syncCardTabStops(card.dataset.agentId);
         };
         this._onSharedFilterChanged = (payload = {}) => {
             const query = String(payload.query || '').trim().toLowerCase();
@@ -936,10 +948,11 @@ export class DashboardRenderer {
                 .map(match => [String(match.agentId), String(match.context)]));
             if (ids && query === this._searchQuery && ids.size === this._searchMatches?.size
                 && [...ids].every(id => this._searchMatches.has(id) && contexts.get(id) === this._searchContexts.get(id))) return;
+            const queryChanged = query !== this._searchQuery;
             this._searchQuery = query;
             this._searchMatches = ids;
             this._searchContexts = contexts;
-            if (this.active) this._queueFlush({ render: true });
+            if (this.active) this._queueFlush({ render: true, urgent: queryChanged });
         };
         eventBus.on(EVENTS.AGENT_ADDED, this._onAgentAdded);
         eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
@@ -980,12 +993,20 @@ export class DashboardRenderer {
             })
             : null;
         this._viewObserver?.observe(this.gridEl.parentElement);
+        // Use the settled border box, including mobile rows that wrap more
+        // than once. Reading height immediately after wrapping forces layout.
+        this._attentionObserver = typeof ResizeObserver === 'function' && this.attentionEl
+            ? new ResizeObserver(([entry]) => {
+                if (this.active) this._publishAttentionHeight(entry.borderBoxSize?.[0]?.blockSize);
+            })
+            : null;
+        this._attentionObserver?.observe(this.attentionEl, { box: 'border-box' });
         window.addEventListener('keydown', this._onDashboardKeyDown);
         this.gridEl?.addEventListener('focusin', this._onDashboardFocusIn);
         eventBus.emit(EVENTS.DASHBOARD_FILTER_REQUESTED);
     }
 
-    render(agents = Array.from(this.world.agents.values()), index = indexCrew(this.world.agents, agents)) {
+    render(agents = Array.from(this.world.agents.values()), index = indexCrew(this.world.agents, agents), changed = null) {
         this._crewIndex = index;
         this._foldedBuckets.clear();
         this._parentKeys.clear();
@@ -1043,7 +1064,8 @@ export class DashboardRenderer {
             .filter(([, groupAgents]) => groupAgents.some(agent => this._showsFullRow(agent)));
         this._sortProjectGroups(groups);
         // 9.7a — measured before any card or section moves.
-        const flip = this._beginLaneFlip(laneIds);
+        const animate = this.cards.size <= MAX_FLIP_CARDS && visibleAgents.length - this._foldedBuckets.size <= MAX_FLIP_CARDS;
+        const flip = animate ? this._beginLaneFlip(laneIds) : null;
         // Moving a card or its entire section with appendChild drops native
         // focus, even when the very same button survives the move.
         const focused = this.gridEl.contains(document.activeElement) ? document.activeElement : null;
@@ -1056,11 +1078,15 @@ export class DashboardRenderer {
         for (const agent of laneAgents) {
             existingIds.add(agent.id);
             const cardEl = this._cardFor(agent);
-            if (cardEl.parentElement !== bellEl) bellEl.appendChild(cardEl);
+            const moved = cardEl.parentElement !== bellEl;
+            if (moved) bellEl.appendChild(cardEl);
             laneCards.push(cardEl);
-            this._updateCard(cardEl, agent);
+            if (!changed || moved || changed.has(agent.id)) this._updateCard(cardEl, agent);
+            else if (changed.has(agent.parentSessionId || leadIdFor(agent))) {
+                this._updateCallCrossRefs(cardEl, agent, null, { parentOnly: true });
+            }
         }
-        this._placeCardsInOrder(bellEl, laneCards, { animate: !flip });
+        this._placeCardsInOrder(bellEl, laneCards, { animate: animate && !flip });
         bellEl.hidden = laneCards.length === 0;
 
         // Sections move only when their order changed: re-appending a node
@@ -1079,11 +1105,17 @@ export class DashboardRenderer {
         }
 
         const allRowAgents = [];
+        const dirty = agent => changed.has(agent.id);
         for (const [index, [projectPath, groupAgents]] of groups.entries()) {
             existingSections.add(projectPath);
             this._sortRows(groupAgents);
             const sectionEl = orderedSections[index];
-            this._updateSectionHeader(sectionEl, projectPath, groupAgents, laneByProject.get(projectPath) || []);
+            const lifted = laneByProject.get(projectPath) || [];
+            // A move invalidates both the old and new project's totals.
+            if (!changed || !sectionEl._harborAgents || sectionEl._harborAgents.some(dirty)
+                || groupAgents.some(dirty) || lifted.some(dirty)) {
+                this._updateSectionHeader(sectionEl, projectPath, groupAgents, lifted);
+            }
 
             const gridInner = sectionEl._sectionRefs?.grid || sectionEl.querySelector('.dashboard__section-grid');
 
@@ -1095,23 +1127,28 @@ export class DashboardRenderer {
                 const cardEl = this._cardFor(agent);
 
                 // Move the card if it is not in this section
-                if (cardEl.parentElement !== gridInner) {
-                    gridInner.appendChild(cardEl);
-                }
+                const moved = cardEl.parentElement !== gridInner;
+                if (moved) gridInner.appendChild(cardEl);
                 orderedCards.push(cardEl);
 
-                this._updateCard(cardEl, agent);
+                if (!changed || moved || changed.has(agent.id)) this._updateCard(cardEl, agent);
             }
 
             // 4.3 — keep DOM order in sync with the status sort, FLIP-animated.
-            this._placeCardsInOrder(gridInner, orderedCards, { animate: !flip });
+            this._placeCardsInOrder(gridInner, orderedCards, { animate: animate && !flip });
         }
 
-        // Remove missing agent cards
-        for (const [id, cardEl] of this.cards) {
-            if (!existingIds.has(id)) {
-                this._removeCard(id, { removeEmptySection: false });
-            }
+        // Recover once against survivors, skipping any neighbours removed
+        // in the same batch. Repeated recovery can walk the entire roster.
+        const focusedId = focused?.closest?.('.dash-card')?.dataset.agentId;
+        const target = focusedId || this._focusedAgentId;
+        const recover = target && !existingIds.has(target);
+        if (recover) {
+            const ids = this._cardIdsInVisualOrder().filter(id => id === target || existingIds.has(id));
+            this._focusedAgentId = recoveryCardId(ids, target);
+        }
+        for (const id of this.cards.keys()) {
+            if (!existingIds.has(id)) this._removeCard(id, { removeEmptySection: false });
         }
 
         // Remove missing sections
@@ -1128,8 +1165,9 @@ export class DashboardRenderer {
         this._finishLaneFlip(flip);
         sessionDetailsService.sweep(agents);
         this._syncCardTabStops();
-        if (!this._applyPendingFocus({ inRender: true })
-            && focused && focused !== document.activeElement && this.gridEl.contains(focused)) {
+        if (this._applyPendingFocus()) return;
+        if (recover && focusedId) this._focusCard(this._focusedAgentId);
+        else if (focused && focused !== document.activeElement && this.gridEl.contains(focused)) {
             focused.focus({ preventScroll: true });
             focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         }
@@ -1164,22 +1202,26 @@ export class DashboardRenderer {
         const kidRows = list.filter(agent => this._hasChildProgress(agent)).length;
         const hasWork = shouldAllocateOptionalColumn(workRows, list.length);
         this._kidsColumnEligible = shouldAllocateOptionalColumn(kidRows, list.length);
+        const workChanged = this._gridHasWork !== hasWork;
         this._gridHasWork = hasWork;
         this.gridEl.classList.toggle('dashboard__grid--has-work', hasWork);
-        this._syncTapeColumns(Boolean(this._tapes?.hasObservedActivity(list.map(agent => agent.id), now)), now);
+        this._syncTapeColumns(Boolean(this._tapes?.hasObservedActivity(list.map(agent => agent.id), now)), now, workChanged);
     }
 
-    _syncTapeColumns(hasTape, now) {
+    _syncTapeColumns(hasTape, now, workChanged = false) {
         const span = this._tapes ? this._tapes.span(now) : tapeSpanForAge(0);
         // At 1280 with the sidebar, two optional tracks fit. Keep the
         // numeric tracks fixed and use the inline child count for the third.
         const hasKids = this._kidsColumnEligible && !(this._gridHasWork && hasTape);
+        const kidsChanged = this._gridHasKids !== hasKids;
         this._gridHasKids = hasKids;
         this.gridEl.classList.toggle('dashboard__grid--has-kids', hasKids);
         this.gridEl.classList.toggle('dashboard__grid--has-tape', hasTape);
         this.gridEl.classList.toggle('dashboard__grid--tape-5m', span.tier === '5m');
         this._syncTapeHeaders(span, now);
-        for (const card of this.cards.values()) this._syncRowInlineChips(card);
+        if (workChanged || kidsChanged) {
+            for (const card of this.cards.values()) this._syncRowInlineChips(card);
+        }
     }
 
     _syncTapeHeaders(span, now = Date.now()) {
@@ -1189,7 +1231,7 @@ export class DashboardRenderer {
             const col = sectionEl._sectionRefs?.tapeCol;
             if (col) {
                 this._setText(col, header);
-                if (title) col.title = title;
+                if (title && title !== col.title) col.title = title;
             }
         }
     }
@@ -1449,13 +1491,14 @@ export class DashboardRenderer {
         const firstId = first?.id ?? null;
         for (const card of cards) {
             const caption = card._elements?.call?.first;
-            if (caption) caption.hidden = firstId === null || String(card.dataset.agentId) !== String(firstId);
+            const hidden = firstId === null || String(card.dataset.agentId) !== String(firstId);
+            if (caption && caption.hidden !== hidden) caption.hidden = hidden;
         }
         const compact = cards.length >= COMPACT_LANE_CARDS;
         this._bellEl?.classList.toggle('dashboard__bell--compact', compact);
         const featured = compact ? cards[0] : null;
         if (this._featuredCardEl && this._featuredCardEl !== featured) delete this._featuredCardEl.dataset.featured;
-        if (featured) featured.dataset.featured = 'true';
+        if (featured && featured !== this._featuredCardEl) featured.dataset.featured = 'true';
         this._featuredCardEl = featured;
     }
 
@@ -1580,7 +1623,7 @@ export class DashboardRenderer {
             // Blocked storage: the order still holds until the page reloads.
         }
         for (const sectionEl of this._sectionEls.values()) this._syncColumnSort(sectionEl);
-        this.render();
+        this._queueFlush({ render: true });
     }
 
     _syncColumnSort(sectionEl) {
@@ -1648,53 +1691,77 @@ export class DashboardRenderer {
             || Boolean(this._columnSort && cardEl._sortValue !== this._columnSortValue(agent));
     }
 
-    // UI-3 — one render per message. A WebSocket message upserts every
-    // changed agent synchronously, so the work queued here runs once, after
-    // the last of them: a full render when a card must move, else only the
-    // changed cards, dirty hours strips, and fleet-wide controls.
-    _queueFlush({ render = false } = {}) {
-        if (render) {
-            this._flushRender = true;
-            this._dirtyHoursProjects.clear();
-        }
+    // Keep one pending frame across messages. Routine large-roster work
+    // can wait, but a click or an alarm promotes the same pending batch.
+    _queueFlush({ render = false, urgent = render } = {}) {
+        this._flushRender ||= render;
+        this._flushUrgent ||= urgent;
         if (this._flushQueued) return;
         this._flushQueued = true;
-        queueMicrotask(() => {
-            const full = this._flushRender;
-            const dirtyHours = full ? null : [...this._dirtyHoursProjects];
+        const flush = now => {
+            this._flushFrame = null;
+            if (!this._flushQueued || !this.active || this._destroyed) return;
+            if (now !== undefined && !this._flushUrgent && this.world.agents.size >= LARGE_ROSTER
+                && now - this._lastFlush < ROSTER_REFRESH_MS) {
+                this._flushFrame = requestAnimationFrame(flush);
+                return;
+            }
+            this._lastFlush = now ?? -Infinity;
             this._flushQueued = false;
-            this._flushRender = false;
-            this._dirtyHoursProjects.clear();
-            const dirty = this._dirtyAgentIds;
-            this._dirtyAgentIds = new Set();
-            if (!this.active || this._destroyed) return;
-            const agents = Array.from(this.world.agents.values());
-            if (full) return this.render(agents);
+            this._flushUrgent = false;
+            this._flushChanges();
+        };
+        if (typeof requestAnimationFrame === 'function') this._flushFrame = requestAnimationFrame(flush);
+        else queueMicrotask(flush);
+    }
 
-            // A burst of sibling updates refreshes each lead only once.
-            const changed = new Set(dirty);
-            this._crewIndex = indexCrew(this.world.agents, agents, changed);
-            const updates = [...changed].map(id => this.world.agents.get(id)).filter(Boolean);
-            if (updates.some(agent => this._needsFullRenderForAgent(agent))) return this.render(agents, this._crewIndex);
-            for (const agent of updates) {
-                const card = this.cards.get(agent.id);
-                if (card) this._updateCard(card, agent);
+    _cancelFlush() {
+        if (this._flushFrame !== null) cancelAnimationFrame(this._flushFrame);
+        this._flushFrame = null;
+        this._flushQueued = false;
+        this._flushRender = false;
+        this._flushUrgent = false;
+        this._lastFlush = -Infinity;
+        this._dirtyHoursProjects.clear();
+        this._dirtyAgentIds.clear();
+        this._pendingFocusTarget = null;
+    }
+
+    _flushChanges() {
+        const full = this._flushRender;
+        this._flushRender = false;
+        const dirtyHours = this._dirtyHoursProjects;
+        this._dirtyHoursProjects = new Set();
+        const dirty = this._dirtyAgentIds;
+        this._dirtyAgentIds = new Set();
+        const agents = Array.from(this.world.agents.values());
+        if (full) return this.render(agents);
+
+        // A burst of sibling updates refreshes each lead only once. A
+        // status reorder still needs only those rows and project headers.
+        const changed = new Set(dirty);
+        this._crewIndex = indexCrew(this.world.agents, agents, changed);
+        const updates = [...changed].map(id => this.world.agents.get(id)).filter(Boolean);
+        if (updates.some(agent => this._needsFullRenderForAgent(agent))) {
+            return this.render(agents, this._crewIndex, changed);
+        }
+        for (const agent of updates) {
+            const card = this.cards.get(agent.id);
+            if (card) this._updateCard(card, agent);
+        }
+        for (const card of this._bellEl?.children || []) {
+            const child = this.world.agents.get(card.dataset.agentId);
+            if (child && !changed.has(child.id) && dirty.has(String(child.parentSessionId || leadIdFor(child)))) {
+                this._updateCallCrossRefs(card, child, null, { parentOnly: true });
             }
-            for (const card of this._bellEl?.children || []) {
-                const child = this.world.agents.get(card.dataset.agentId);
-                if (child && !changed.has(child.id) && dirty.has(String(child.parentSessionId || leadIdFor(child)))) {
-                    this._updateCallCrossRefs(card, child, null, { parentOnly: true });
-                }
-            }
-            if (dirtyHours?.length) {
-                for (const project of dirtyHours) {
-                    const sectionEl = this._sectionEls.get(project);
-                    if (sectionEl) this._paintSectionHours(sectionEl, project);
-                }
-            }
-            this._renderAttentionQueue(agents);
-            this._syncAnswerFirst(agents);
-        });
+        }
+        for (const project of dirtyHours) {
+            const sectionEl = this._sectionEls.get(project);
+            if (sectionEl) this._paintSectionHours(sectionEl, project);
+        }
+        this._renderAttentionQueue(agents);
+        this._syncAnswerFirst(agents);
+        this._applyPendingFocus();
     }
 
     // 4.3 — FLIP: keep each section's cards in status-sort order. When the
@@ -1970,8 +2037,10 @@ export class DashboardRenderer {
     }
 
     _flashSectionErrored(sectionEl) {
-        sectionEl.classList.remove('dashboard__section--errored-flash');
-        void sectionEl.offsetWidth;
+        if (sectionEl._erroredFlashTimer && this.cards.size <= MAX_FLIP_CARDS) {
+            sectionEl.classList.remove('dashboard__section--errored-flash');
+            void sectionEl.offsetWidth;
+        }
         sectionEl.classList.add('dashboard__section--errored-flash');
         clearTimeout(sectionEl._erroredFlashTimer);
         sectionEl._erroredFlashTimer = setTimeout(() => {
@@ -2482,7 +2551,9 @@ export class DashboardRenderer {
         if (!this.attentionEl) return;
         const counts = bucketCounts(agents);
         const providerCounts = Object.create(null);
+        this._actionableIds.clear();
         for (const agent of agents) {
+            if (isActionableStatus(agent.status)) this._actionableIds.add(agent.id);
             const key = String(agent.provider || 'claude').toLowerCase();
             providerCounts[key] = (providerCounts[key] || 0) + 1;
         }
@@ -2521,7 +2592,7 @@ export class DashboardRenderer {
                     if (this._statusFilters.has(key)) this._statusFilters.delete(key);
                     else this._statusFilters.add(key);
                     this._controlsSignature = '';
-                    this.render();
+                    this._queueFlush({ render: true });
                 },
             });
             button.classList.add(`dashboard-attention__item--${shape}`);
@@ -2560,7 +2631,7 @@ export class DashboardRenderer {
                         if (this._providerFilters.has(provider)) this._providerFilters.delete(provider);
                         else this._providerFilters.add(provider);
                         this._controlsSignature = '';
-                        this.render();
+                        this._queueFlush({ render: true });
                     },
                 });
                 button.classList.add('dashboard-attention__item--provider');
@@ -2583,7 +2654,7 @@ export class DashboardRenderer {
                         this._statusFilters.clear();
                         this._providerFilters.clear();
                         this._controlsSignature = '';
-                        this.render();
+                        this._queueFlush({ render: true });
                     },
                 }));
             }
@@ -2631,7 +2702,8 @@ export class DashboardRenderer {
         const refs = this._attentionRefs;
         if (!bar || bar.hidden || !refs) return;
         const barWidth = Number(bar.clientWidth) || 0;
-        if (barWidth <= 0) return;
+        if (barWidth <= 0 || refs.layoutWidth === barWidth) return;
+        refs.layoutWidth = barWidth;
 
         const { heading, list, statusGroup, providerLabel, providerGroup, legend, quotaCards = [] } = refs;
         const childWidth = (el) => {
@@ -2650,10 +2722,7 @@ export class DashboardRenderer {
             return total + Math.max(0, items.length - 1) * 2;
         };
 
-        if (legend._naturalWidth == null) {
-            legend.hidden = false;
-            legend._naturalWidth = childWidth(legend);
-        }
+        legend._naturalWidth ??= Math.max(childWidth(legend), legend.scrollWidth || 0);
         const barInner = barWidth - 32; // 16px horizontal padding each side
         const fixedItems = [heading, ...quotaCards];
         const fixedWidth = fixedItems.reduce((sum, el) => sum + childWidth(el), 0);
@@ -2664,15 +2733,20 @@ export class DashboardRenderer {
 
         const gapsWithLegend = (fixedItems.length + 1) * 16;
         const fitsWithLegend = (fixedWidth + listSingleRow + legend._naturalWidth + gapsWithLegend) <= barInner;
-        legend.hidden = !fitsWithLegend;
 
         const gapsNow = (fixedItems.length + (fitsWithLegend ? 1 : 0)) * 16;
         const listAvailable = barInner - fixedWidth - (fitsWithLegend ? legend._naturalWidth : 0) - gapsNow;
         const wrapped = Boolean(providerGroup) && listSingleRow > listAvailable;
+        legend.hidden = !fitsWithLegend;
         if (providerLabel) providerLabel.hidden = wrapped;
         list.classList.toggle('dashboard-attention__list--wrapped', wrapped);
 
-        const barHeight = Math.round(bar.getBoundingClientRect?.().height || bar.offsetHeight || 40);
+        if (!this._attentionObserver) this._publishAttentionHeight();
+    }
+
+    _publishAttentionHeight(height) {
+        const bar = this.attentionEl;
+        const barHeight = Math.round(height || bar.getBoundingClientRect?.().height || bar.offsetHeight || 40);
         this._setCustomProperty(this.gridEl?.parentElement, '--dash-attention-height', `${barHeight}px`);
     }
 
@@ -3563,15 +3637,15 @@ export class DashboardRenderer {
     }
 
     _syncCardTabStops(preferredId = null) {
-        const ids = this._cardIdsInVisualOrder();
         let targetId = preferredId || this._focusedAgentId;
-        if (!ids.includes(targetId)) {
-            targetId = ids.includes(this._selectedAgentId) ? this._selectedAgentId : (ids[0] || null);
+        if (!this.cards.has(targetId)) {
+            targetId = this.cards.has(this._selectedAgentId) ? this._selectedAgentId : (this._cardIdsInVisualOrder()[0] || null);
         }
         this._focusedAgentId = targetId;
         for (const [id, card] of this.cards) {
             const select = card._elements?.select;
-            if (select) select.tabIndex = id === targetId ? 0 : -1;
+            const tabIndex = id === targetId ? 0 : -1;
+            if (select && select.tabIndex !== tabIndex) select.tabIndex = tabIndex;
         }
         return targetId;
     }
@@ -3580,7 +3654,7 @@ export class DashboardRenderer {
         const card = this.cards.get(agentId);
         const control = card?._elements?.select;
         if (!card || !control) return false;
-        this._syncCardTabStops(agentId);
+        if (this._focusedAgentId !== agentId) this._syncCardTabStops(agentId);
         control.focus({ preventScroll: true });
         control.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         return true;
@@ -3589,49 +3663,43 @@ export class DashboardRenderer {
     _focusAttentionCard(id) {
         if (!this.cards.has(id)) {
             this._attentionRevealId = id;
+            if (typeof requestAnimationFrame === 'function') {
+                this._pendingFocusTarget = { agentId: id };
+                this._queueFlush({ render: true });
+                return true;
+            }
             this.render();
         }
         return this._focusCard(id);
     }
 
     _focusAgentAfterFlush(agentId, { preferKid = false, revealActionable = false, fallbackAgentId = null } = {}) {
-        if (!agentId) return;
+        if (!agentId || !this.active || this._destroyed) return;
+        // Resolve a filtered-out parent before the pending frame, so focus
+        // never needs a second render after the row order settles.
+        if (revealActionable && !this.cards.has(agentId) && isActionableStatus(this.world.agents.get(agentId)?.status)) {
+            this._focusAttentionCard(agentId);
+            return;
+        }
         this._pendingFocusTarget = {
             agentId: String(agentId),
             preferKid,
-            revealActionable,
             fallbackAgentId: fallbackAgentId ? String(fallbackAgentId) : null,
         };
-        if (!this._flushQueued && this.active && !this._destroyed) {
-            this._applyPendingFocus();
-            return;
-        }
-        queueMicrotask(() => {
-            if (!this.active || this._destroyed) return;
-            this._applyPendingFocus();
-        });
+        if (this._flushQueued) this._flushUrgent = true;
+        else this._applyPendingFocus();
     }
 
-    _applyPendingFocus({ inRender = false } = {}) {
+    _applyPendingFocus() {
         const pending = this._pendingFocusTarget;
         if (!pending) return false;
-        const { agentId, preferKid, revealActionable, fallbackAgentId } = pending;
+        this._pendingFocusTarget = null;
+        const { agentId, preferKid, fallbackAgentId } = pending;
         const card = this.cards.get(agentId);
         if (!card) {
-            if (revealActionable) {
-                const agent = this.world?.agents?.get?.(agentId);
-                if (isActionableStatus(agent?.status)) {
-                    // Defer re-entrant render to the queued microtask.
-                    if (inRender) return false;
-                    this._pendingFocusTarget = null;
-                    return this._focusAttentionCard(agentId);
-                }
-            }
-            this._pendingFocusTarget = null;
             if (fallbackAgentId && this.cards.has(fallbackAgentId)) return this._focusCard(fallbackAgentId);
             return false;
         }
-        this._pendingFocusTarget = null;
         if (preferKid && card._elements?.kids && !card._elements.kids.hidden) {
             const control = card._elements.kids.querySelector?.('button');
             if (control && !control.hidden) {
@@ -3936,7 +4004,8 @@ export class DashboardRenderer {
     }
 
     _clearAllCardsAndSections() {
-        for (const id of [...this.cards.keys()]) this._removeCard(id, { removeEmptySection: false });
+        for (const id of this.cards.keys()) this._removeCard(id, { removeEmptySection: false });
+        this._focusedAgentId = null;
         this.toolHistories.clear();
         this.detailUsage.clear();
         this.toolHistoryRenderSignatures.clear();
@@ -3962,8 +4031,8 @@ export class DashboardRenderer {
     _removeCard(agentId, { removeEmptySection = true } = {}) {
         const cardEl = this.cards.get(agentId);
         const projectPath = cardEl?._projectPath;
-        const focusWasInCard = Boolean(cardEl?.contains?.(document.activeElement));
-        const idsBeforeRemoval = (focusWasInCard || this._focusedAgentId === agentId)
+        const focusWasInCard = removeEmptySection && cardEl?.contains?.(document.activeElement);
+        const idsBeforeRemoval = removeEmptySection && (focusWasInCard || this._focusedAgentId === agentId)
             ? this._cardIdsInVisualOrder()
             : null;
         if (cardEl) {
@@ -4076,6 +4145,7 @@ export class DashboardRenderer {
         if (this._destroyed) return;
         this._destroyed = true;
         this.active = false;
+        this._cancelFlush();
         this._stopDetailFetching();
         this._stopTapeClock();
         this._clearQuotaRailSubscriptions();
@@ -4090,6 +4160,7 @@ export class DashboardRenderer {
         this.selection?.destroy?.();
         window.removeEventListener('keydown', this._onDashboardKeyDown);
         this._viewObserver?.disconnect();
+        this._attentionObserver?.disconnect();
         this.gridEl?.removeEventListener('focusin', this._onDashboardFocusIn);
         document.removeEventListener('visibilitychange', this._onVisibilityChange);
         eventBus.off(EVENTS.AGENT_ADDED, this._onAgentAdded);

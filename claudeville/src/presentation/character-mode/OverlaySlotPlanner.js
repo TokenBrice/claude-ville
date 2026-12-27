@@ -1,5 +1,6 @@
 import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
+import { waitAnchor } from '../../domain/services/SignalLedger.js';
 import { getReservedRects } from '../shared/ReservedRects.js';
 import { SIGNAGE_DISTRICT_ZOOM as ROUTINE_NAME_MIN_ZOOM } from '../shared/DisplaySettings.js';
 import {
@@ -54,9 +55,24 @@ const AGENT_RENDER_MINIMAL_COUNT = 96;
 
 const AGENT_RENDER_MINIMAL_CSS_PIXELS = 1_700_000;
 
+// The Canvas fallback draws at most this many action-needed villagers as full
+// bodies in a compacted crowd; the rest keep their impostor and T1 beacon. The
+// recoloured cell cache holds 511 cells, and one body cycles through about a
+// dozen (idle frames, night and weather copies), so 32 bodies fit without
+// evicting each other.
+const CANVAS_URGENT_BODY_CAP = 32;
+
+const URGENT_BODY_RANK = Object.freeze({
+    [AgentStatus.WAITING_ON_USER]: 0,
+    [AgentStatus.ERRORED]: 1,
+    [AgentStatus.RATE_LIMITED]: 2,
+});
+
 // Body LOD for villager sprites (AgentSprite's 28px compact silhouette). Gated
-// on population and CSS viewport only; never on frame-to-frame scene pressure.
-function agentBodyRenderMode(count, viewport, zoom) {
+// on population, CSS viewport and backend only; never on frame-to-frame scene
+// pressure. On the Canvas fallback a crowd stays compact at every zoom: each
+// 1:1 body there costs its own recoloured cells.
+function agentBodyRenderMode(count, viewport, zoom, canvasBodies) {
     if (count < 50) return 'full';
     const cssPixels = Math.max(0, (viewport?.width || 0) * (viewport?.height || 0));
     if (count >= AGENT_RENDER_MINIMAL_COUNT && cssPixels >= AGENT_RENDER_MINIMAL_CSS_PIXELS) {
@@ -64,7 +80,7 @@ function agentBodyRenderMode(count, viewport, zoom) {
     }
     if (
         count >= AGENT_RENDER_COMPACT_COUNT &&
-        (zoom <= AGENT_RENDER_COMPACT_ZOOM || cssPixels >= AGENT_RENDER_COMPACT_CSS_PIXELS)
+        (canvasBodies || zoom <= AGENT_RENDER_COMPACT_ZOOM || cssPixels >= AGENT_RENDER_COMPACT_CSS_PIXELS)
     ) {
         return 'compact';
     }
@@ -141,6 +157,10 @@ function rectIntersectionArea(a, b) {
     return w > 0 && h > 0 ? w * h : 0;
 }
 
+// How far a plate may step from its feet. Past this it no longer reads as the
+// agent's own, and a storm would send the search across the whole viewport.
+const IDENTITY_PLATE_MAX_RINGS = 8;
+
 // Start under the feet. A clamped plate near a frame edge may have to sit
 // beside the body. Keep the nearest clear alternative if only a previous
 // frame's plaque is in its way. The plaque pass can move that board.
@@ -170,11 +190,13 @@ function placeIdentityPlate(sprite, rect, zoom, camera, viewport, hitsPrimary, h
     };
     // A very short name can be narrower than its owner. Search at least
     // one row height per lateral step and expand past the nearest body
-    // only when the viewport edge or dock has blocked the local slots.
+    // only when the viewport edge or dock has blocked the local slots. With
+    // no clear slot inside the ring limit the plate stays under the feet.
     const stride = Math.max(step, Math.ceil(w / 4));
     const maxRows = Math.floor(viewport.height / step);
     const maxSides = Math.floor(viewport.width / stride);
-    for (let radius = 0; radius <= maxRows + maxSides && radius * step < bestCost; radius++) {
+    const maxRadius = Math.min(maxRows + maxSides, IDENTITY_PLATE_MAX_RINGS);
+    for (let radius = 0; radius <= maxRadius && radius * step < bestCost; radius++) {
         for (let side = Math.max(0, radius - maxRows); side <= Math.min(radius, maxSides); side++) {
             const dx = side * stride;
             const dy = (radius - side) * step;
@@ -227,6 +249,31 @@ function importantBody(sprite, focusId) {
     };
 }
 
+function urgentBodyOrder(a, b) {
+    return URGENT_BODY_RANK[a.agent.status] - URGENT_BODY_RANK[b.agent.status]
+        || a._urgentSince - b._urgentSince
+        || (String(a.agent.id) < String(b.agent.id) ? -1 : 1);
+}
+
+// Marks the action-needed villagers past CANVAS_URGENT_BODY_CAP, so a mass
+// error or rate-limit storm keeps its impostors: waits on the operator hold
+// the full bodies first, then errors, then limits, longest first. Selected,
+// hovered and camera-focused villagers are always full and take no place.
+function foldUrgentBodies(sprites, focusId, urgent) {
+    urgent.length = 0;
+    for (const sprite of sprites) {
+        sprite._urgentBodyFolded = false;
+        const agent = sprite.agent;
+        if (!agent || sprite.selected || sprite.hovered || agent.id === focusId || !isAttentionStatus(agent.status)) continue;
+        const since = agent.status === AgentStatus.WAITING_ON_USER && waitAnchor(agent) || Number(agent.statusSince);
+        sprite._urgentSince = since > 0 ? since : Number.MAX_SAFE_INTEGER;
+        urgent.push(sprite);
+    }
+    if (urgent.length <= CANVAS_URGENT_BODY_CAP) return;
+    urgent.sort(urgentBodyOrder);
+    for (let i = CANVAS_URGENT_BODY_CAP; i < urgent.length; i++) urgent[i]._urgentBodyFolded = true;
+}
+
 export const overlaySlotPlanner = {
     // Returns `{ body, annotation }`. Annotation LOD (labels, bubbles, name
     // tags) follows scene pressure as a whole-village policy so viewport
@@ -256,7 +303,16 @@ export const overlaySlotPlanner = {
         );
         const pressureMode = annotationModeForPressure(pressure, this._annotationMode || 'full');
         this._annotationMode = pressureMode;
-        const body = agentBodyRenderMode(count, viewport, zoom);
+        // The frame has already handed every visible sprite its backend.
+        const canvasBodies = _visibleSprites[0]?.gpuWorldEnabled === false;
+        const body = agentBodyRenderMode(count, viewport, zoom, canvasBodies);
+        if (canvasBodies && body !== 'full') {
+            foldUrgentBodies(
+                _visibleSprites,
+                this.selectedAgent?.id ?? this.cameraDirector?.attentionFrame?.focusedAgentId,
+                this._urgentBodySprites ||= [],
+            );
+        }
         const annotation = body === 'minimal' || pressureMode === 'minimal'
             ? 'minimal'
             : body === 'compact' || pressureMode === 'compact'
