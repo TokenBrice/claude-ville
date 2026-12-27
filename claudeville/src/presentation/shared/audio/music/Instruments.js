@@ -722,6 +722,7 @@ class Instrument {
         this.rng = typeof rng === 'function' ? rng : rngStream(`music.instrument.${name}`);
         this._voices = new Set();
         this._lane = null;
+        this._laneSpec = null;
         const bank = engine?.bank;
         this.ready = this.row.baked ? bakeInstrument(bank, name) : Promise.resolve(true);
     }
@@ -764,6 +765,7 @@ class Instrument {
     // A vacated seat can let its pitched tails ring out normally. Only
     // the looping noise source needs an explicit stop at the boundary.
     closeLane(t) {
+        this._laneSpec = null;
         if (!this._lane) return;
         this._releaseLane(t);
         for (const src of this._lane.sources) {
@@ -1088,8 +1090,22 @@ class Instrument {
         return { sources: [src], env, bp };
     }
 
+    // Open a deferred continuous noise lane before the Transport schedules
+    // the next window so no later note absorbs the lane's setup nodes.
+    prepareLane(ctx, at) {
+        if (this._lane || !this._laneSpec || !ctx) return;
+        const lane = this._openLane(ctx, at, this._laneSpec);
+        if (lane) {
+            this._lane = lane;
+            this._laneSpec = null;
+        }
+    }
+
     _laneNote(ctx, t, hz, end, level, L) {
-        if (!this._lane) this._lane = this._openLane(ctx, t, L);
+        if (!this._lane && !this._laneSpec) {
+            this._lane = this._openLane(ctx, t, L);
+            if (!this._lane) this._laneSpec = L;
+        }
         const lane = this._lane;
         if (!lane) return;
         const g = level * LANE_NOISE_MATCH;

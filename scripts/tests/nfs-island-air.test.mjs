@@ -5,6 +5,7 @@ import { AmbientAudioController } from '../../claudeville/src/presentation/share
 import { AudioEngine } from '../../claudeville/src/presentation/shared/audio/AudioEngine.js';
 import { IslandAir, airCrossfadeGains } from '../../claudeville/src/presentation/shared/audio/IslandAir.js';
 import { NoisePool, SampleBank } from '../../claudeville/src/presentation/shared/audio/SampleBank.js';
+import { createInstrument } from '../../claudeville/src/presentation/shared/audio/music/Instruments.js';
 import { TopBar } from '../../claudeville/src/presentation/shared/TopBar.js';
 
 function setGlobal(t, name, value) {
@@ -455,4 +456,58 @@ test('the spend sections walk the roster once', () => {
     assert.equal(walks, 1);
     assert.deepEqual([...keys.projects], ['/r']);
     assert.deepEqual([...keys.providers], ['claude']);
+});
+
+test('fiddle defers opening its noise lane to prepareLane() when the pool is still building', () => {
+    let created = 0;
+    let noiseReady = false;
+    const makeAudioNode = () => {
+        created++;
+        return {
+            ...node(),
+            detune: param(),
+            type: 'bandpass',
+            start() {},
+            stop() {},
+            onended: null,
+        };
+    };
+    const ctx = {
+        currentTime: 0,
+        createOscillator: makeAudioNode,
+        createGain: makeAudioNode,
+        createBiquadFilter: makeAudioNode,
+        createBufferSource: makeAudioNode,
+    };
+    const engine = {
+        context: ctx,
+        noiseSource() { return noiseReady ? ctx.createBufferSource() : null; },
+    };
+    const dest = node();
+    const fiddle = createInstrument(engine, 'fiddle', { dest, rng: () => 0.5 });
+
+    // Note 1 while noise pool is still building: deferred instead of throwing.
+    created = 0;
+    fiddle.note(0.6, 440, 1.0, 0.8);
+    assert.equal(created, 4);
+    assert.equal(fiddle._lane, null);
+
+    // Note 2 after pool finishes MUST NOT open the 3 lane nodes inside note().
+    noiseReady = true;
+    created = 0;
+    fiddle.note(1.6, 440, 1.0, 0.8);
+    assert.equal(created, 4, 'deferred lane never spikes a later note past 4 nodes');
+    assert.equal(fiddle._lane, null);
+
+    // Transport prepareWindow -> prepareLane opens the 3 lane nodes before schedule().
+    created = 0;
+    fiddle.prepareLane(ctx, 2.0);
+    assert.equal(created, 3);
+    assert.ok(fiddle._lane);
+
+    // Subsequent notes reuse the prepared lane and stay at <= 4 nodes.
+    created = 0;
+    fiddle.note(2.6, 440, 1.0, 0.8);
+    assert.equal(created, 4);
+    fiddle.dispose(3.0);
 });

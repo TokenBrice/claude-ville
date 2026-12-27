@@ -8,10 +8,11 @@
 // count. Pause stops the waking; resume re-arms every process from the
 // current audio time with no catch-up.
 //
-// A process is `{ name, schedule(from, to), horizon?, rearm?(now) }`:
+// A process is `{ name, schedule(from, to), horizon?, rearm?(now), prepareWindow?(from) }`:
 // `schedule` places every event in [from, to) and may return how many events
 // it dropped as late; `rearm(now)` moves an internal cursor that fell behind
-// `now` (called on register and on resume).
+// `now` (called on register and on resume); `prepareWindow(from)` runs just
+// before `schedule` to open any deferred persistent player lanes.
 
 const TRANSPORT_INTERVAL_MS = 250;
 export const TRANSPORT_HORIZON_SEC = 1.5;
@@ -198,6 +199,7 @@ export class Transport {
         if (to <= from) return;
         let dropped = 0;
         try {
+            entry.proc.prepareWindow?.(from);
             dropped = Number(entry.proc.schedule(from, to)) || 0;
         } catch (error) {
             console.error(`[audio] transport process ${entry.name} failed`, error);

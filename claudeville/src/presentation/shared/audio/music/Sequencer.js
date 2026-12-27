@@ -598,6 +598,12 @@ export class Sequencer extends BaseLayer {
         if (this._nextAt !== null && this._nextAt < now) this._nextAt = now;
     }
 
+    prepareWindow(from) {
+        const ctx = this.engine.context;
+        if (!this.running || !ctx) return;
+        for (const player of this._players.values()) player.prepareLane?.(ctx, from);
+    }
+
     schedule(from, to) {
         if (!this.running || !this.engine.context || !this._seats) return 0;
         this.syncSeatPans(this._seats);

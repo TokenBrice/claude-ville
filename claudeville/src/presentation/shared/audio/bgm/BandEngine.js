@@ -314,6 +314,12 @@ export class BandEngine extends BaseLayer {
 
     rearm() {}
 
+    prepareWindow(from) {
+        const ctx = this.engine.context;
+        if (!this.running || !ctx) return;
+        for (const player of this._players.values()) player.prepareLane?.(ctx, from);
+    }
+
     schedule(from, to) {
         const song = this._song;
         if (!this.running || !song || !this._seats) return 0;
