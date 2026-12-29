@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
-import os from 'node:os';
+import { rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -10,6 +9,8 @@ import { makeTempDir } from './support/tmp.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const hookPath = path.join(repoRoot, 'scripts/agent-hooks/claude-hook.cjs');
+const { hooks } = JSON.parse(readFileSync(path.join(repoRoot, '.claude/settings.json'), 'utf8'));
+const SPAWN_TIMEOUT_MS = 5000;
 const require = createRequire(import.meta.url);
 const { mapClaudeHookEvent, runIngest } = require(hookPath);
 const { mapAntigravityHookEvent } = require('../agent-hooks/antigravity-hook.cjs');
@@ -25,7 +26,7 @@ function run(mode, input, options = {}) {
     cwd: repoRoot,
     input: typeof input === 'string' ? input : JSON.stringify(input),
     encoding: 'utf8',
-    timeout: 1000,
+    timeout: SPAWN_TIMEOUT_MS,
     ...options
   });
   return { ...result, elapsed: performance.now() - started };
@@ -305,18 +306,52 @@ test('ingest maps Claude lifecycle fixtures to allowlisted normalized payloads',
   }
 });
 
-test('committed hooks send each added lifecycle kind with scoped permission notifications', () => {
-  const { hooks } = JSON.parse(readFileSync(path.join(repoRoot, '.claude/settings.json'), 'utf8'));
-  for (const kind of addedHookKinds) {
-    const entries = hooks[kind];
-    assert.ok(entries?.length, kind);
-    assert.ok(entries.some(entry => entry.hooks.some(hook => (
-      hook.command === '[ "${CLAUDEVILLE_DOGFOOD_HOOKS:-}" = "1" ] && node scripts/agent-hooks/claude-hook.cjs ingest || true'
-      && hook.timeout === 1
-    ))), kind);
+test('committed hooks pass the project path as one argument and only ingest asynchronously on opt-in', () => {
+  const projectDir = '/project with spaces';
+  const modes = { SessionStart: 'session', PreToolUse: 'guard', PostToolUse: 'check-js' };
+  for (const kind of [...addedHookKinds, 'PreToolUse', 'PostToolUse', 'Stop']) {
+    const commands = hooks[kind].flatMap(entry => entry.hooks);
+    const expectedModes = new Set(modes[kind] ? [modes[kind], 'ingest'] : ['ingest']);
+    assert.equal(commands.length, expectedModes.size, kind);
+    for (const hook of commands) {
+      // Capture the shell's actual argv without sending any events to the local server.
+      const argv = (enabled) => {
+        const result = spawnSync('sh', ['-c', `node() { printf '%s\\n' "$@"; }\n${hook.command}`], {
+          encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS,
+          env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir, CLAUDEVILLE_DOGFOOD_HOOKS: enabled }
+        });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout;
+      };
+      const enabledArgs = argv('1');
+      const [, mode] = enabledArgs.split('\n');
+      assert.ok(expectedModes.delete(mode), kind);
+      assert.equal(enabledArgs, `${projectDir}/scripts/agent-hooks/claude-hook.cjs\n${mode}\n`, kind);
+      assert.equal(hook.type, 'command');
+      assert.equal(hook.timeout, 10);
+      assert.equal(hook.async, mode === 'ingest' ? true : undefined);
+      assert.equal(hook.onFailure, mode === 'guard' ? 'block' : undefined);
+      assert.equal(argv(''), mode === 'ingest' ? '' : enabledArgs, kind);
+    }
   }
   assert.equal(hooks.Notification[0].matcher, 'permission_prompt');
-  assert.ok(hooks.SessionStart[0].hooks.some(hook => hook.command.endsWith('claude-hook.cjs session')));
+});
+
+test('committed Bash guard blocks from a subdirectory with a spaced project path and defaults to the root cwd', (t) => {
+  const dir = makeTempDir('claudeville-hook-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, 'project with spaces');
+  symlinkSync(repoRoot, project, 'dir');
+  const guard = hooks.PreToolUse.find(entry => entry.matcher === 'Bash').hooks[0];
+  for (const [cwd, projectDir] of [[path.join(repoRoot, 'claudeville'), project], [repoRoot, undefined]]) {
+    const result = spawnSync('sh', ['-c', guard.command], {
+      cwd, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS,
+      input: JSON.stringify(bash('git reset --hard')),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir }
+    });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /^claudeville-hook: blocked git reset/);
+  }
 });
 
 test('both hook clients redact credentials before posting', () => {
@@ -385,25 +420,9 @@ test('ingest flag unset exits zero without reading input or opening a request', 
   assert.equal(result.stderr, '');
 });
 
-// .claude/settings.json gives every hook `timeout: 1` (one second). That is the
-// observable contract: a hook that exceeds it is killed and the tool call stalls.
-// Two assertions guard it:
-//   * per run, an absolute 500 ms ceiling — half the timeout — so a regression
-//     surfaces well before hooks start being killed, whatever the machine does;
-//   * a median over ten runs, checked against a same-run baseline of bare
-//     `node -e ''` spawns instead of a fixed wall-clock figure. Almost all of a
-//     hook's latency is Node process startup, which machine load inflates for
-//     the hook and for an empty node equally: three lanes measured hook medians
-//     of 206–257 ms at load averages of 11–28 from startup alone (the same runs
-//     pass standalone), while a local probe under similar load put a bare spawn
-//     at a 73 ms median. Baseline and hook spawns are interleaved so both sample
-//     the same load, and the fixed budget — what the hook may add on top of an
-//     empty node — covers only work the hook owns: the session hook's git child
-//     is killed at 150 ms and check-js's `node --check` child costs one startup,
-//     so both fit with headroom while a hook-owned regression (say, a 300 ms
-//     synchronous step) blows the budget on any machine.
-const HOOK_TIMEOUT_MS = 1000;
-const HOOK_RUN_BUDGET_MS = 500; // half the configured timeout: early warning with headroom for CI jitter
+// Keep normal-case latency budgets independent of the CLI and test timeouts.
+// Interleave bare Node startups to account for machine load in the median.
+const HOOK_RUN_BUDGET_MS = 500;
 const HOOK_MEDIAN_OVER_BASELINE_MS = 250;
 
 function medianMs(values) {
@@ -414,16 +433,14 @@ function medianMs(values) {
 // One bare `node -e ''` spawn: the load-dependent floor under every timing.
 function bareNodeMs() {
   const started = performance.now();
-  spawnSync(process.execPath, ['-e', ''], { cwd: repoRoot, encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+  spawnSync(process.execPath, ['-e', ''], { cwd: repoRoot, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS });
   return performance.now() - started;
 }
 
 test('each hook mode stays under 500 ms per run and within a fixed budget over bare node startup', () => {
   // A fresh checkout (CI) can leave the index's stat data stale, so `git status`
-  // must re-read tracked content (~100 MB of sprites) before it can answer. The
-  // session hook kills git at 150 ms, so that refresh is never written back and
-  // every timed run pays the whole git timeout (CI runs clustered at Node startup
-  // + 150 ms, right on the median budget). Refresh once so the runs time the hook.
+  // must re-read tracked content (~100 MB of sprites) before it can answer.
+  // Refresh once so the runs time the hook.
   spawnSync('git', ['update-index', '-q', '--refresh'], { cwd: repoRoot, stdio: 'ignore' });
   const fixtures = {
     session: { cwd: repoRoot, hook_event_name: 'SessionStart', tool_input: {} },
@@ -478,7 +495,7 @@ test('added hook mappings and enabled sender fit the latency budget over bare no
     baseline.push(bareNodeMs());
     const started = performance.now();
     const result = spawnSync(process.execPath, ['-e', runner], {
-      cwd: repoRoot, input: JSON.stringify(addedHookKinds), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS
+      cwd: repoRoot, input: JSON.stringify(addedHookKinds), encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS
     });
     const duration = performance.now() - started;
     assert.equal(result.status, 0, result.stderr);
