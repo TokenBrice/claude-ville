@@ -368,9 +368,11 @@ test('crewProgress counts a run from its journal', () => {
     const seen = fs.statSync(journal).size - 20;
     fs.appendFileSync(journal, `${row.slice(20)}\n`);
     assert.equal(progress().done, 2);
-    assert.deepEqual(reads, [[row.length + 1, seen]]);
+    assert.deepEqual(reads, [
+      [256, seen - 256], [row.length + 1, seen], [256, seen + row.length + 1 - 256],
+    ], 'only the append and its two bounded guards are read');
     progress();
-    assert.equal(reads.length, 1);
+    assert.equal(reads.length, 3);
   } finally {
     fs.readSync = readSync;
   }
@@ -857,4 +859,107 @@ test('space-less Claude narration keeps a bounded excerpt without splitting a su
   const prose = '今日は'.repeat(66) + '🚀' + '继续检查'.repeat(800);
   write(file, [said(1000, 'end_turn', [text(prose)])]);
   assert.equal(claudeTranscript.summary(file).dialogue.full, '今日は'.repeat(66) + '…');
+});
+
+test('Claude folds corrected contributions into their current model and tracks missing counters', () => {
+  const { claudeTranscript } = require('../../claudeville/adapters/claude');
+  const file = leadFile('fold');
+  const usage = (id, model, values) => ({
+    type: 'assistant', message: { id, role: 'assistant', model, usage: values, content: [] },
+  });
+  const read = () => claudeTranscript.tokenUsage(file);
+  write(file, [usage('a', 'glm-5.4', {})]);
+  assert.equal(read().availability, 'unavailable');
+  append(file, [usage('a', 'glm-5.4', { input_tokens: 0 })]);
+  assert.equal(read().availability, 'partial');
+  append(file, [usage('a', 'glm-5.4', { output_tokens: 0 })]);
+  assert.equal(read().availability, 'observed');
+  append(file, [
+    usage('b', 'glm-5.4', { input_tokens: 40, output_tokens: 5 }),
+    usage('c', 'glm-5.1', { input_tokens: 10, output_tokens: 3 }),
+  ]);
+  const correction = JSON.stringify(usage('b', 'glm-5.1', { output_tokens: 7 }));
+  fs.appendFileSync(file, correction);
+  const view = read();
+  assert.deepEqual([view.turnCount, view.byModel['glm-5.4'].input, view.byModel['glm-5.1'].input,
+    view.byModel['glm-5.1'].output], [3, 0, 50, 10]);
+  fs.appendFileSync(file, '\n');
+  assert.deepEqual(read(), view);
+});
+
+test('a failed crew read leaves unrelated crews visible and cyclic links cannot escape the lead', t => {
+  for (const id of ['bad', 'good']) waitingLead(id, []);
+  for (const [id, parentAgentId] of [['a', 'b'], ['b', 'a'], ['self', 'self']]) {
+    const file = path.join(crewDir('good'), 'agent-' + id + '.jsonl');
+    write(file, side(midCall(500)));
+    write(file.replace('.jsonl', '.meta.json'), [{ parentAgentId }]);
+  }
+  write(path.join(crewDir('bad'), 'agent-broken.jsonl'), side(midCall(500)));
+  const adapter = adapterFor();
+  const note = adapter.noteCrew.bind(adapter);
+  t.mock.method(adapter, 'noteCrew', (id, file) => {
+    if (id === 'bad') throw Object.assign(new Error('crew unavailable'), { code: 'EIO' });
+    note(id, file);
+  });
+  const { observeReads } = require('../../claudeville/adapters/shared');
+  const result = observeReads(() => scan(adapter));
+  assert.ok([...result.failedPaths.values()].includes('EIO'));
+  assert.equal(find(result.value, 'subagent-self').parentSessionId, 'good');
+  assert.ok(['a', 'b'].some(id => find(result.value, 'subagent-' + id).parentSessionId === 'good'));
+});
+
+test('same-size workflow and quiet helper replacements discard old progress and spend', async () => {
+  waitingLead('replaced', ['run']);
+  const journal = journalFile('replaced', 'run');
+  write(journal, [started('a', 'First')]);
+  const spent = count => ({
+    type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5-6', usage: { input_tokens: 0, output_tokens: count } },
+  });
+  const file = helper('replaced', 'run', 'a', [spent(1000)], { ago: 10 * MIN });
+  const adapter = adapterFor();
+  const lead = () => find(scan(adapter), 'replaced');
+  const settle = async () => {
+    for (let i = 0; adapter.readingHelpers && i < 500; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(adapter.readingHelpers, false);
+    return lead();
+  };
+  assert.equal(lead().crewProgress.phase, 'First');
+  const first = await settle();
+  assert.ok(first.crewCost.usd > 0);
+  write(journal + '.new', [started('a', 'Other')]);
+  fs.renameSync(journal + '.new', journal);
+  write(file + '.new', side([spent(2000)]), 10 * MIN);
+  fs.renameSync(file + '.new', file);
+  assert.equal(lead().crewProgress.phase, 'Other');
+  assert.equal((await settle()).crewCost.usd, first.crewCost.usd * 2);
+});
+
+test('symlinked Claude roots support registry reads, per-file links stay excluded, and adapters restart', t => {
+  const root = path.join(home, '.claude');
+  const real = path.join(home, 'real-config');
+  fs.renameSync(root, real);
+  fs.symlinkSync(real, root, 'dir');
+  const modulePath = require.resolve('../../claudeville/adapters/claude');
+  const previous = require.cache[modulePath];
+  delete require.cache[modulePath];
+  t.after(() => { require.cache[modulePath] = previous; });
+  const { ClaudeAdapter: Fresh } = require(modulePath);
+  const adapter = new Fresh({ readProcess: pid => ({ start: String(pid) }) });
+  register(101, 'valid');
+  register(102, 'linked');
+  const file = path.join(root, 'sessions', '102.json');
+  fs.renameSync(file, file + '.other');
+  fs.symlinkSync(file + '.other', file);
+  scan(adapter);
+  assert.equal(adapter.homeDir, fs.realpathSync(real));
+  assert.ok(adapter.registry.has('valid'));
+  assert.equal(adapter.registry.has('linked'), false);
+  adapter.crews.set('crew', {});
+  adapter.helperSpend.set('helper', {});
+  adapter.crewCosts.set('cost', {});
+  adapter.shutdown();
+  assert.equal(adapter.crews.size + adapter.helperSpend.size + adapter.crewCosts.size, 0);
+  const fresh = new Fresh();
+  assert.equal(fresh.isAvailable(), true);
+  fresh.shutdown();
 });

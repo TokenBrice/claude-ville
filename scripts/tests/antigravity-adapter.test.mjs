@@ -1042,3 +1042,71 @@ test('Antigravity keeps foreground progress pending and reuses the shared tail o
   assert.ok(getTailCacheDiagnostics().parsed.reusedLines > reused);
   assert.equal(spy.mock.calls.filter(c => c.arguments[0] === path.dirname(file)).length, 0);
 });
+
+test('a running planner retry clears a prior error and duration, respecting current user settings', () => {
+  const step = (type, n, fields) => ({ type, created_at: Date.now() - 10000 + n * 1000, ...fields });
+  const { session, turnDescriptor } = reduceAntigravityTranscript([
+    step('USER_INPUT', 1), step('PLANNER_RESPONSE', 2, { status: 'DONE' }),
+    step('USER_INPUT', 3, { content: '<USER_SETTINGS_CHANGE>OK `Model Selection` from X to Gemini 4 Carbon (High).</USER_SETTINGS_CHANGE>' }),
+    step('ERROR_MESSAGE', 4, { content: 'HTTP 429' }), step('PLANNER_RESPONSE', 5, { status: 'RUNNING' }),
+  ], { convId: PARENT_ID, fallbackModel: 'gemini-helium' });
+  assert.equal(session.apiError, null);
+  assert.equal(session.lastTurnDurationMs, null);
+  assert.equal(session.model, 'gemini-4-carbon');
+  assert.equal(turnDescriptor.turnEnded, false);
+});
+
+test('Antigravity prefers questions in either order and explicit child conversation IDs', () => {
+  for (const names of [['run_command', 'ask_question'], ['ask_question', 'run_command']]) {
+    const { turnDescriptor } = reduceAntigravityTranscript([
+      { type: 'PLANNER_RESPONSE', tool_calls: names.map(name => ({ name, args: {} })) },
+    ], { convId: PARENT_ID });
+    assert.equal(turnDescriptor.pendingTool, 'ask_question');
+  }
+  for (const key of ['conversation_id', 'conversationId']) {
+    const { childLinks } = reduceAntigravityTranscript([
+      { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent' }] },
+      { type: 'GENERIC', content: JSON.stringify({ job: '00000000-0000-4000-8000-000000000000', [key]: CHILD_ID }) },
+    ], { convId: PARENT_ID });
+    assert.equal(childLinks[0].childConvId, CHILD_ID);
+  }
+});
+
+test('planner corrections replace usage by step and reconciliation preserves warm summaries', () => {
+  const rootDir = path.join(home, 'corrections');
+  const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
+  const file = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript.jsonl');
+  const row = fields => JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 7, status: 'DONE', ...fields });
+  const usage = () => adapter.getActiveSessions(60_000)[0].tokenUsage;
+  writeFile(file, row({}) + '\n');
+  assert.equal(usage(), null);
+  fs.appendFileSync(file, row({ input_tokens: 30 }) + '\n');
+  assert.equal(usage().availability, 'partial');
+  fs.appendFileSync(file, row({ input_tokens: 0, output_tokens: 0 }));
+  const corrected = usage();
+  assert.deepEqual([corrected.availability, corrected.turnCount, corrected.input], ['observed', 1, 0]);
+  const misses = adapter.getPerfStats().cacheMisses;
+  adapter.invalidateCachesForDirty({ kind: 'reconcile' });
+  assert.equal(usage().turnCount, 1);
+  assert.equal(adapter.getPerfStats().cacheMisses, misses);
+  fs.appendFileSync(file, '\n');
+  assert.equal(usage().turnCount, 1);
+});
+
+test('Antigravity avoids warm stats for cold conversations and reuses lock inode listings', t => {
+  const rootDir = path.join(home, 'frontier');
+  const presence = path.join(rootDir, 'presence', PARENT_ID + '.lock');
+  writeFile(presence, '');
+  const cold = path.join(rootDir, 'brain', CHILD_ID);
+  const transcript = id => path.join(rootDir, 'brain', id, '.system_generated/logs/transcript.jsonl');
+  for (const id of [PARENT_ID, CHILD_ID]) writeFile(transcript(id), '{"type":"USER_INPUT"}\n', Date.now() - 7200000);
+  const ino = fs.statSync(presence).ino;
+  const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '1: FLOCK ADVISORY WRITE 123 00:00:' + ino + ' 0 EOF\n' });
+  assert.equal(adapter.getActiveSessions(60000).length, 1);
+  const stats = t.mock.method(fs, 'statSync');
+  assert.equal(adapter.getActiveSessions(60000).length, 1);
+  assert.ok(!stats.mock.calls.some(call => String(call.arguments[0]).startsWith(cold) || call.arguments[0] === presence));
+  fs.appendFileSync(transcript(CHILD_ID), '{"type":"USER_INPUT"}\n');
+  adapter.invalidateCachesForDirty({ kind: 'reconcile' });
+  assert.equal(adapter.getActiveSessions(60000).length, 2);
+});

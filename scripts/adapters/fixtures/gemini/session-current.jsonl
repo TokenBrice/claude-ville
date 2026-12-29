@@ -1,0 +1,7 @@
+{"sessionId":"current","projectHash":"sample-project"}
+{"id":"u","type":"user","content":[{"text":"Review the plan"}]}
+{"id":"gone","type":"gemini","model":"gemini-2.5-flash","tokens":{"input":999,"output":7}}
+{"$rewindTo":"gone"}
+{"id":"a","type":"gemini","model":"gemini-2.5-flash","toolCalls":[{"id":"q","name":"ask_user","args":{"question":"Proceed?"}}],"tokens":{"input":20,"output":5}}
+{"$patch":{"id":"a","content":"Confirmed","toolCalls":[{"id":"q","result":"yes"}]}}
+{"id":"b","type":"gemini","model":"gemini-2.5-pro","toolCalls":[{"id":"p","name":"exit_plan_mode"},{"id":"r","name":"read_file"}],"tokens":{"input":30,"output":6}}

@@ -1,0 +1,8 @@
+{
+  "sessionId": "legacy",
+  "messages": [
+    {"type":"user","content":"Inspect the README"},
+    {"type":"gemini","model":"gemini-2.5-flash","toolCalls":[{"name":"read_file","args":{"file_path":"README.md"},"status":"success"}],"tokens":{"input":10,"output":1}},
+    {"type":"gemini","model":"gemini-2.5-pro","content":"Reviewed","finishReason":"STOP","tokens":{"input":20,"output":3}}
+  ]
+}

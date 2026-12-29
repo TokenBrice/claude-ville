@@ -16,11 +16,12 @@
  *     ]
  *   }
  *
- * Restore project paths: projectHash is the SHA-256 hash of cwd
- * Hash known project paths to map them
+ * Resolve current project slugs from the CLI's marker and registry.
+ * Legacy directories use the SHA-256 hash of cwd.
  */
 const fs = require('fs');
-const { deriveTurnState } = require('./turnState');
+const { guardMatches, readGuardAt, readVerifiedFile, O_RDONLY_NONBLOCK_NOFOLLOW } = require('./lib/fileCursor');
+const { deriveTurnState, selectPendingTool } = require('./turnState');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
@@ -30,6 +31,8 @@ const { contextWindowForModel } = require('../src/config/models.generated.js');
 const {
   createDetailResponse,
   statCacheKey,
+  fileSignature,
+  safeJsonParse,
   summarizeToolInput: summarizeSharedToolInput,
   trimCache,
   noteReadFailure,
@@ -76,9 +79,9 @@ function trimParsedSessionCache() {
  */
 const _hashToPathCache = new Map();
 
-function cacheResolvedProjectPath(projectHash, projectPath) {
+function cacheResolvedProjectPath(projectHash, projectPath, directories = null) {
   _hashToPathCache.delete(projectHash);
-  _hashToPathCache.set(projectHash, projectPath);
+  _hashToPathCache.set(projectHash, { projectPath, checkedAt: Date.now(), directories });
   trimCache(_hashToPathCache, HASH_TO_PATH_CACHE_MAX);
   return projectPath;
 }
@@ -87,14 +90,33 @@ function sha256(str) {
   return crypto.createHash('sha256').update(str).digest('hex');
 }
 
+let projectRegistry = null;
+
+function readProjectText(file, maxBytes) {
+  const read = readVerifiedFile(file, { rootDir: GEMINI_DIR, maxBytes });
+  return read?.complete ? read.buffer.toString('utf8').trim() : null;
+}
+
 function resolveProjectPath(projectHash) {
-  // Check cache
-  if (_hashToPathCache.has(projectHash)) {
-    const cached = _hashToPathCache.get(projectHash);
-    _hashToPathCache.delete(projectHash);
-    _hashToPathCache.set(projectHash, cached);
-    return cached;
+  const marker = readProjectText(path.join(TMP_DIR, projectHash, '.project_root'), 16 * 1024);
+  if (marker && path.isAbsolute(marker) && !marker.includes('\0')) return marker;
+
+  const registry = path.join(GEMINI_DIR, 'projects.json');
+  const key = fileSignature(registry);
+  if (key !== projectRegistry?.key) {
+    const data = key === 'missing' ? null : safeJsonParse(readProjectText(registry, 1024 * 1024));
+    const paths = new Map();
+    for (const [root, slug] of Object.entries(data?.projects || data || {})) {
+      if (path.isAbsolute(root) && typeof slug === 'string') paths.set(slug, root);
+      else if (typeof slug === 'string' && path.isAbsolute(slug)) paths.set(root, slug);
+    }
+    projectRegistry = { key, paths };
   }
+  if (projectRegistry.paths.has(projectHash)) return projectRegistry.paths.get(projectHash);
+  if (!/^[a-f0-9]{64}$/i.test(projectHash)) return null;
+  projectHash = projectHash.toLowerCase();
+  const cached = _hashToPathCache.get(projectHash);
+  if (cached && (cached.projectPath || Date.now() - cached.checkedAt < 5 * 60_000)) return cached.projectPath;
 
   const homeDir = os.homedir();
 
@@ -105,11 +127,13 @@ function resolveProjectPath(projectHash) {
 
   // Candidate 2: first-level children under the home directory (Desktop, Documents, Projects etc.)
   const commonDirs = ['Desktop', 'Documents', 'Projects', 'Developer', 'dev', 'src', 'code', 'repos', 'workspace', 'work'];
+  const directories = new Map();
   for (const dir of commonDirs) {
     const fullPath = path.join(homeDir, dir);
     if (sha256(fullPath) === projectHash) {
       return cacheResolvedProjectPath(projectHash, fullPath);
     }
+    directories.set(fullPath, fileSignature(fullPath));
     // Search up to two levels deep
     try {
       if (fs.existsSync(fullPath)) {
@@ -126,27 +150,12 @@ function resolveProjectPath(projectHash) {
     } catch { /* ignore */ }
   }
 
-  // Candidate 3: check hashes from Claude Code project paths
-  const claudeProjectsDir = path.join(homeDir, '.claude', 'projects');
-  try {
-    if (fs.existsSync(claudeProjectsDir)) {
-      const projDirs = fs.readdirSync(claudeProjectsDir);
-      for (const dir of projDirs) {
-        // Claude projects directory name: -Users-name-path format
-        const projPath = '/' + dir.replace(/-/g, '/').replace(/^\//, '');
-        if (sha256(projPath) === projectHash) {
-          return cacheResolvedProjectPath(projectHash, projPath);
-        }
-      }
-    }
-  } catch { /* ignore */ }
-
   // Mapping failed; return null (do not show the hash directory name)
-  return cacheResolvedProjectPath(projectHash, null);
+  return cacheResolvedProjectPath(projectHash, null, directories);
 }
 
 function readSessionJson(filePath, size) {
-  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+  const fd = fs.openSync(filePath, O_RDONLY_NONBLOCK_NOFOLLOW);
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size !== size) return null;
@@ -167,11 +176,20 @@ function readSessionJson(filePath, size) {
 
 // Folds a .jsonl record log into the legacy object shape, the way the CLI's own
 // loader does. A line still being written is skipped.
-function foldSessionRecords(content) {
-  let metadata = {};
-  const messages = new Map();
+function foldSessionRecords(state, content) {
+  const { messages } = state;
   const add = list => {
-    for (const msg of list) if (typeof msg?.id === 'string') messages.set(msg.id, msg);
+    for (const msg of list) {
+      if (typeof msg?.id !== 'string') continue;
+      // Tool output is only evidence that a call closed. Avoid holding
+      // entire files and command results in the incremental message map.
+      const { id, type, timestamp, model, tokens, finishReason, name, toolName, input } = msg;
+      const content = messageText(msg.content);
+      const toolCalls = Array.isArray(msg.toolCalls) ? msg.toolCalls.filter(Boolean).map(call => ({
+        id: call.id, name: call.name, args: call.args, status: call.status, result: call.result != null ? true : null,
+      })) : null;
+      messages.set(id, { id, type, timestamp, model, tokens, finishReason, name, toolName, input, content, toolCalls });
+    }
   };
   for (const line of content.split('\n')) {
     let record;
@@ -186,11 +204,13 @@ function foldSessionRecords(content) {
       for (const update of [patch, ...(Array.isArray(patch.updates) ? patch.updates : [])]) {
         const msg = messages.get(update?.id);
         if (!msg) continue;
-        if (update.content !== undefined) msg.content = update.content;
+        const next = { ...msg };
+        if (update.content !== undefined) next.content = messageText(update.content);
         for (const call of Array.isArray(update.toolCalls) ? update.toolCalls : []) {
-          const target = msg.toolCalls?.find(tc => tc.id === call.id);
-          if (target && 'result' in call) target.result = call.result;
+          if (!call || !('result' in call) || !Array.isArray(next.toolCalls)) continue;
+          next.toolCalls = next.toolCalls.map(tc => tc?.id === call.id ? { ...tc, result: call.result != null ? true : null } : tc);
         }
+        messages.set(msg.id, next);
       }
       for (const id of Array.isArray(patch.removeIds) ? patch.removeIds : []) messages.delete(id);
     } else if (typeof record.id === 'string') {
@@ -201,10 +221,52 @@ function foldSessionRecords(content) {
         if (record.$set) messages.clear();
         add(update.messages);
       }
-      metadata = { ...metadata, ...update };
+      if (update.sessionId !== undefined) state.sessionId = update.sessionId;
     }
   }
-  return { ...metadata, messages: [...messages.values()] };
+}
+
+// Keep only complete records in the cursor. Buffer fragments until the next
+// newline so both UTF-8 and large rows spanning read windows survive intact.
+function readSessionLog(filePath, stat, previous) {
+  const fd = fs.openSync(filePath, O_RDONLY_NONBLOCK_NOFOLLOW);
+  try {
+    const key = statCacheKey(filePath, stat);
+    if (statCacheKey(filePath, fs.fstatSync(fd)) !== key) return null;
+    const append = previous?.dev === stat.dev && previous.ino === stat.ino
+      && stat.size > previous.size && guardMatches(fd, previous.offset, previous.guard);
+    const state = append ? { ...previous, messages: new Map(previous.messages) }
+      : { dev: stat.dev, ino: stat.ino, offset: 0, messages: new Map() };
+    let position = state.offset;
+    const fragments = [];
+    while (position < stat.size) {
+      const bytes = Buffer.allocUnsafe(Math.min(stat.size - position, 512 * 1024));
+      const n = fs.readSync(fd, bytes, 0, bytes.length, position);
+      if (!n) throw new Error('Short Gemini transcript read');
+      position += n;
+      const chunk = bytes.subarray(0, n);
+      const end = chunk.lastIndexOf(10) + 1;
+      if (end) {
+        fragments.push(chunk.subarray(0, end));
+        foldSessionRecords(state, Buffer.concat(fragments).toString('utf8'));
+        fragments.length = 0;
+        state.offset = position - (n - end);
+      }
+      if (end < n) fragments.push(chunk.subarray(end));
+    }
+    state.size = stat.size;
+    state.guard = readGuardAt(fd, state.offset);
+    if (!state.guard || statCacheKey(filePath, fs.fstatSync(fd)) !== key) return null;
+    const view = fragments.length ? { ...state, messages: new Map(state.messages) } : state;
+    if (fragments.length) foldSessionRecords(view, Buffer.concat(fragments).toString('utf8'));
+    const session = { sessionId: view.sessionId, messages: [...view.messages.values()] };
+    // Rewrites, rewinds and patches can make retained data far smaller than the log.
+    const estimatedBytes = stat.size <= MAX_GEMINI_JSON_BYTES ? stat.size * 2
+      : session.messages.reduce((sum, msg) => sum + 128 + JSON.stringify(msg).length * 2, 0);
+    return { cursor: state, session, estimatedBytes };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function messageText(content) {
@@ -227,16 +289,21 @@ function getParsedSession(filePath) {
 
     let session = null;
     let estimatedBytes = 0;
-    if (stat.size > MAX_GEMINI_JSON_BYTES) {
+    let cursor = null;
+    if (filePath.endsWith('.jsonl')) {
+      const log = readSessionLog(filePath, stat, cached?.cursor);
+      if (!log) return null;
+      ({ session, cursor, estimatedBytes } = log);
+    } else if (stat.size > MAX_GEMINI_JSON_BYTES) {
       _parsedSessionCacheRejected++;
     } else {
       const content = readSessionJson(filePath, stat.size);
       if (content === null) return null;
-      session = filePath.endsWith('.jsonl') ? foldSessionRecords(content) : JSON.parse(content);
+      session = JSON.parse(content);
       estimatedBytes = stat.size * 2;
     }
     deleteParsedSessionCache(filePath);
-    _parsedSessionCache.set(filePath, { key, session, estimatedBytes });
+    _parsedSessionCache.set(filePath, { key, session, cursor, estimatedBytes });
     _parsedSessionCacheBytes += estimatedBytes;
     trimParsedSessionCache();
     return session;
@@ -365,7 +432,7 @@ function getTokenUsage(filePath, parsedSession) {
     let incomplete = false;
     for (const msg of messages) {
       if (msg?.type !== 'gemini') continue;
-      if (!model && msg.model) model = msg.model;
+      if (msg.model) model = msg.model;
 
       const tokens = msg.tokens;
       const prompt = readTokenNumber(tokens, GEMINI_TOKEN_ALIASES.prompt);
@@ -405,7 +472,7 @@ function geminiTurnState(session) {
   const calls = Array.isArray(last.toolCalls) ? last.toolCalls.filter(Boolean) : [];
   const open = calls.filter(tool => tool.result == null && !['success', 'error', 'cancelled'].includes(tool.status));
   // A question blocks the whole batch, so it names the wait over its siblings.
-  const pending = open.find(tool => tool.name === 'ask_user') || open.at(-1);
+  const pending = selectPendingTool(open, 'gemini', { fallback: 'last' });
   if (pending) return deriveTurnState({ provider: 'gemini', pendingTool: pending.name, pendingSince: parseGeminiTimestamp(last.timestamp) });
   // When every call is cancelled the CLI hands the turn back without asking the
   // model again. Text alone is not a recorded end-of-turn marker.
@@ -518,7 +585,7 @@ function parseSession(filePath, parsedSession, project = null) {
         }
       }
 
-      if (detail.lastMessage && detail.model) break;
+      if (detail.lastMessage && detail.model && detail.lastTool && !collectDialogue) break;
     }
   } catch { /* ignore */ }
 
@@ -802,16 +869,24 @@ class GeminiAdapter {
     _parsedSessionCache.clear();
     _parsedSessionCacheBytes = 0;
     _sessionFileById.clear();
+    _hashToPathCache.clear();
+    projectRegistry = null;
   }
 
   invalidateCachesForDirty(dirty = {}) {
     if (dirty.kind === 'transcript' && dirty.path) {
-      deleteParsedSessionCache(dirty.path);
+      const cached = _parsedSessionCache.get(dirty.path);
+      if (cached) cached.key = null;
       return;
     }
     if (dirty.kind === 'discovery' || dirty.kind === 'reconcile') {
-      for (const [projectHash, projectPath] of _hashToPathCache) {
+      const signatures = new Map();
+      for (const [projectHash, { projectPath, directories }] of _hashToPathCache) {
         if (projectPath && fs.existsSync(projectPath)) continue;
+        if (!projectPath && [...directories].every(([dir, key]) => {
+          if (!signatures.has(dir)) signatures.set(dir, fileSignature(dir));
+          return signatures.get(dir) === key;
+        })) continue;
         _hashToPathCache.delete(projectHash);
       }
       for (const [sessionId, filePath] of _sessionFileById) {

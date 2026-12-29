@@ -19,7 +19,6 @@ const activeThresholdMs = 10 * 60 * 1000;
 
 process.env.HOME = tmpHome;
 process.env.CLAUDEVILLE_TRANSCRIPT_ASYNC_THRESHOLD_BYTES = String(64 * 1024);
-process.env.CLAUDEVILLE_CLAUDE_PARSED_TAIL_CACHE_MAX_BYTES = String(384 * 1024);
 process.env.CLAUDEVILLE_CLAUDE_TRANSCRIPT_CACHE_MAX_BYTES = String(1024 * 1024);
 
 function jsonLine(value) {
@@ -279,7 +278,6 @@ try {
     projectedTailLines.join(''),
   );
   assert.ok(fs.statSync(projectedTailPath).size > 32 * 1024 * 1024);
-  const projectionRejectsBefore = adapter.getPerfStats().parsedTailCache.rejectedEntries;
   adapter.getSessionDetail(projectedTailId, project);
   const projectedAfterFirst = getTailCacheDiagnostics().parsed.parsedLines;
   adapter.getSessionDetail(projectedTailId, project);
@@ -289,32 +287,10 @@ try {
     projectedAfterFirst,
     'an unchanged oversized raw tail must reuse Claude\'s compact projection',
   );
-  const projectionDiagnostics = adapter.getPerfStats().parsedTailCache;
-  assert.equal(
-    projectionDiagnostics.rejectedEntries,
-    projectionRejectsBefore,
-    'oversized scalar and non-array content must project within Claude\'s parsed-tail byte budget',
-  );
-  assert.ok(projectionDiagnostics.projection.bytesDropped > 0);
+  assert.ok(adapter.getPerfStats().tailProjection.bytesDropped > 0);
+  const shared = getTailCacheDiagnostics();
+  assert.ok(shared.estimatedBytes <= shared.byteLimit);
   await waitFor(() => adapter.getPerfStats().transcriptAggregate.pending === 0);
-
-  const parsedEvictionsBefore = adapter.getPerfStats().parsedTailCache.evictions;
-  for (let index = 0; index < 6; index++) {
-    const id = `parsed-tail-pressure-${index}`;
-    writeFile(path.join(projectDir, `${id}.jsonl`), jsonLine(usageEntry(1, 1, {
-      content: [{
-        type: 'tool_use',
-        id: `tool-${index}`,
-        name: 'Bash',
-        input: { command: `printf %s ${'p'.repeat(48 * 1024)}` },
-      }],
-    })));
-    usageFor(adapter, id);
-  }
-  const parsedTailDiagnostics = adapter.getPerfStats().parsedTailCache;
-  assert.ok(parsedTailDiagnostics.estimatedBytes <= parsedTailDiagnostics.byteLimit);
-  assert.ok(parsedTailDiagnostics.evictions > parsedEvictionsBefore);
-  assert.ok(parsedTailDiagnostics.byteEvictions > 0);
 
   const aggregateEvictionsBefore = adapter.getPerfStats().transcriptAggregate.evictions;
   for (let index = 0; index < 24; index++) {
@@ -380,7 +356,7 @@ try {
     assert.equal(shutdownDiagnostics.active, 0);
     assert.equal(shutdownDiagnostics.queued, 0);
     assert.equal(shutdownDiagnostics.cacheEntries, 0);
-    assert.equal(adapter.getPerfStats().parsedTailCache.entries, 0);
+    assert.equal(getTailCacheDiagnostics().entries, 0);
     assert.ok(shutdownDiagnostics.cancelledActiveScans >= 1);
     assert.ok(shutdownDiagnostics.cancelledQueuedScans >= 1);
     assert.ok(destroyedPaths.has(cancellationPaths[0]));

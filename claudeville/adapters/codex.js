@@ -10,6 +10,7 @@
  */
 const fs = require('fs');
 const { createMcpJournal } = require('./lib/mcpJournal');
+const { O_RDONLY_NONBLOCK_NOFOLLOW, guardMatches, readGuardAt: guardAt, scanReverseLines } = require('./lib/fileCursor');
 const path = require('path');
 const os = require('os');
 const { fileURLToPath } = require('url');
@@ -22,7 +23,8 @@ const {
   sessionFileReadFailed,
   registerTailProjection,
   normalizeCacheTokens,
-  readLinuxProcess,
+  mcpJobOwnerAlive,
+  trimCache,
   readStateWindow,
   stateFileStat,
   parseJsonLines,
@@ -38,7 +40,7 @@ const {
   safeJsonParse,
   buildWorkingSet,
 } = require('./shared');
-const { WaitReason, classifyPendingTool, deriveTurnState, toEpochMs } = require('./turnState');
+const { WaitReason, selectPendingTool, deriveTurnState, toEpochMs } = require('./turnState');
 const { estimateCost } = require('./sessionPresentation');
 const { finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
@@ -219,15 +221,10 @@ function parseTimestampMs(value) {
   return Number.isFinite(ts) ? ts : 0;
 }
 
-function guardAt(fd, size) {
-  const guard = Buffer.allocUnsafe(Math.min(256, size));
-  return fs.readSync(fd, guard, 0, guard.length, size - guard.length) === guard.length ? guard : null;
-}
-
 function guardedGrowth(fd, cached, stat) {
   return cached?.guard && cached.dev === stat.dev && cached.ino === stat.ino
     && stat.size > cached.size && stat.mtimeMs >= cached.mtimeMs
-    && guardAt(fd, cached.size)?.equals(cached.guard);
+    && guardMatches(fd, cached.size, cached.guard);
 }
 
 function readCodexSessionNames(rollouts) {
@@ -256,16 +253,18 @@ function readCodexSessionNames(rollouts) {
   if (signature === 'missing') return new Map();
   let fd;
   try {
-    fd = fs.openSync(SESSION_INDEX_FILE, 'r');
+    fd = fs.openSync(SESSION_INDEX_FILE, O_RDONLY_NONBLOCK_NOFOLLOW);
     const stat = fs.fstatSync(fd);
     const append = previous?.complete && guardedGrowth(fd, previous, stat);
-    const start = append ? previous.size : 0;
+    if (!stat.isFile()) return new Map();
+    const start = Math.max(append ? previous.size : 0, stat.size - MAX_TAIL_BYTES);
     const bytes = Buffer.allocUnsafe(stat.size - start);
     if (fs.readSync(fd, bytes, 0, bytes.length, start) !== bytes.length) return new Map();
     const covered = append ? previous.covered : wanted;
     const names = append ? previous.names : new Map();
     const seenAt = append ? previous.seenAt : new Map();
     const lines = bytes.toString('utf8').split('\n');
+    if (start > (append ? previous.size : 0)) lines.shift();
     for (const entry of parseJsonLines(lines, { source: 'codex', file: SESSION_INDEX_FILE })) {
       const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
       const name = typeof entry?.thread_name === 'string' ? entry.thread_name.trim() : '';
@@ -388,7 +387,7 @@ function cacheTurnMetadata(filePath, metadata, identity) {
  * large forked-parent transcript. The latest turn owns model and effort;
  * cache by file identity and scan only appended bytes on subsequent polls.
  */
-function readLatestTurnMetadata(filePath) {
+function readLatestTurnMetadata(filePath, context) {
   const cached = cachedRollout(_turnMetadataCache, filePath);
   const identity = earlyMetadataIdentity(filePath);
   if (!identity) return null;
@@ -397,47 +396,36 @@ function readLatestTurnMetadata(filePath) {
 
   let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = fs.openSync(filePath, O_RDONLY_NONBLOCK_NOFOLLOW);
     const stat = fs.fstatSync(fd);
     if (!sameEarlyMetadataIdentity(identity, stat)) return null;
     appended = guardedGrowth(fd, cached, stat);
     identity.guard = guardAt(fd, stat.size);
-    let position = stat.size;
-    // Include the old final chunk so a formerly partial JSONL record can finish.
-    const scanStart = appended ? Math.max(0, cached.size - METADATA_BACKSCAN_CHUNK_BYTES) : 0;
-    let bytesScanned = 0;
-    const carry = [];
-    while (position > scanStart && bytesScanned < MAX_METADATA_BACKSCAN_BYTES) {
-      const length = Math.min(METADATA_BACKSCAN_CHUNK_BYTES, position - scanStart, MAX_METADATA_BACKSCAN_BYTES - bytesScanned);
-      position -= length;
-      const buffer = Buffer.allocUnsafe(length);
-      if (fs.readSync(fd, buffer, 0, length, position) !== length) return cached?.metadata ?? null;
-      bytesScanned += length;
-
-      // Decode each row once, only after joining its raw UTF-8 fragments.
-      let end = length;
-      while (end > 0) {
-        const nl = buffer.lastIndexOf(10, end - 1);
-        if (nl < 0 && position > 0) {
-          carry.push(buffer.subarray(0, end));
-          break;
-        }
-        const line = joinReversedCarryLine(buffer.subarray(nl + 1, end), carry);
-        carry.length = 0;
-        const metadata = parseTurnMetadataLine(line.toString('utf8'));
-        if (metadata) return cacheTurnMetadata(filePath, metadata, identity);
-        end = nl;
-      }
-    }
-  } catch { // Retry unreadable or concurrently rotated rollouts on the next poll.
-    return null;
+    const start = appended ? cached.scannedTo : 0;
+    let latest = null;
+    // Include the delimiter before the first appended record. An unfinished
+    // turn_context may span many chunks and must be reconsidered in full.
+    identity.scannedTo = start;
+    const scan = scanReverseLines(fd, {
+      maxBytes: Math.min(MAX_METADATA_BACKSCAN_BYTES, stat.size - start + 1),
+      chunkBytes: METADATA_BACKSCAN_CHUNK_BYTES,
+      skipTrailingPartial: false,
+    }, (line, { byteStart, byteEnd }) => {
+      if (byteEnd === stat.size) identity.scannedTo = byteStart;
+      latest = parseTurnMetadataLine(line.toString('utf8'));
+      return !!latest;
+    });
+    if (!scan.complete && !scan.truncated) throw new Error('Short rollout metadata read');
+    return cacheTurnMetadata(filePath, latest || (appended ? cached.metadata : null), identity);
+  } catch (error) {
+    noteReadFailure(error, filePath);
+    if (context) context.incomplete = true;
+    return cached?.metadata ?? null;
   } finally {
     if (fd !== null) {
       try { fs.closeSync(fd); } catch { /* ignore */ }
     }
   }
-
-  return cacheTurnMetadata(filePath, appended ? cached.metadata : null, identity);
 }
 
 function applySessionMetadata(detail, metadata) {
@@ -459,7 +447,7 @@ function applyTurnMetadata(detail, metadata, overwrite = false) {
   if ((overwrite || !detail.model) && metadata.model) detail.model = metadata.model;
   if ((overwrite || !detail.reasoningEffort) && metadata.reasoningEffort) detail.reasoningEffort = metadata.reasoningEffort;
   if (!detail.project && metadata.project) detail.project = metadata.project;
-  if (!detail.permissionMode && metadata.permissionMode) detail.permissionMode = metadata.permissionMode;
+  if (overwrite || !detail.permissionMode) detail.permissionMode = metadata.permissionMode ?? null;
 }
 
 // Orchestration tools (spawn_agent/send_message) carry the routed prompt as a
@@ -573,6 +561,11 @@ function boundaryFromEntry(entry, previous = null) {
   return previous;
 }
 
+const QUOTA_ERRORS = new Set([
+  'usage_limit_exceeded', 'usage_limit_reached', 'rate_limit', 'rate_limited', 'rate_limit_exceeded',
+  'quota', 'quota_exceeded', 'quota_exhausted', 'insufficient_quota', 'credits_exhausted', 'too_many_requests',
+]);
+
 // A turn that died on a provider error also ends in `task_complete`, with
 // `error: { message, codex_error_info }`. The info is a name, or an object
 // keyed by that name for errors that carry an HTTP status.
@@ -581,8 +574,10 @@ function codexTurnError(payload, at) {
   const info = payload.error.codex_error_info;
   const kind = info && typeof info === 'object' ? Object.keys(info)[0] : info;
   const status = info?.[kind]?.http_status_code;
+  const key = typeof kind === 'string' ? kind.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase() : '';
+  const quota = QUOTA_ERRORS.has(key);
   return {
-    kind: typeof kind === 'string' && kind ? kind.slice(0, 64) : 'api_error',
+    kind: quota ? 'rate_limit' : typeof kind === 'string' && kind ? kind.slice(0, 64) : 'api_error',
     status: Number.isFinite(status) ? status : null,
     at,
   };
@@ -693,16 +688,6 @@ function lineCouldAffectTurnTracker(buf) {
     || buf.includes(BUF_UNICODE_ESCAPE);
 }
 
-function joinReversedCarryLine(prefix, carryParts) {
-  if (carryParts.length === 0) return prefix;
-  const parts = new Array(carryParts.length + 1);
-  parts[0] = prefix;
-  for (let i = 0; i < carryParts.length; i++) {
-    parts[i + 1] = carryParts[carryParts.length - 1 - i];
-  }
-  return Buffer.concat(parts);
-}
-
 function parseTurnTrackerEntry(buf) {
   if (!lineCouldAffectTurnTracker(buf)) return null;
   const text = buf.toString('utf-8');
@@ -722,7 +707,7 @@ function clearTurnTrackerCache() {
   _turnTrackerCache.clear();
 }
 
-function readTurnTracker(filePath) {
+function readTurnTracker(filePath, context = null) {
   const initialIdentity = earlyMetadataIdentity(filePath);
   if (!initialIdentity) {
     _turnTrackerCache.delete(filePath);
@@ -736,7 +721,7 @@ function readTurnTracker(filePath) {
   let state = { boundary: null, question: null };
   let scannedTo = 0;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = fs.openSync(filePath, O_RDONLY_NONBLOCK_NOFOLLOW);
     const fstat = fs.fstatSync(fd);
     identity = {
       size: fstat.size,
@@ -754,7 +739,7 @@ function readTurnTracker(filePath) {
       const length = identity.size - cached.scannedTo;
       const buffer = Buffer.allocUnsafe(length);
       const bytesRead = fs.readSync(fd, buffer, 0, length, cached.scannedTo);
-      if (bytesRead !== length) return cached.state;
+      if (bytesRead !== length) throw new Error('Short rollout append read');
       const lastNewline = buffer.lastIndexOf(10);
       state = cached.state;
       scannedTo = cached.scannedTo;
@@ -763,76 +748,25 @@ function readTurnTracker(filePath) {
         scannedTo += lastNewline + 1;
       }
     } else {
-      // Single-pass backward scan on raw bytes: 0x0A never appears inside a
-      // multi-byte UTF-8 sequence, so carrying raw slices preserves split
-      // UTF-8 characters across 64 KiB boundaries without O(N^2) re-decoding.
-      let position = identity.size;
-      let bytesScanned = 0;
-      let seenNewline = false;
-      let foundTaskStarted = false;
-      const carryParts = [];
       const relevantEntries = [];
-
-      const consumeCompleteLine = (lineBuf) => {
-        const entry = parseTurnTrackerEntry(lineBuf);
+      const scan = scanReverseLines(fd, {
+        maxBytes: MAX_METADATA_BACKSCAN_BYTES,
+        chunkBytes: METADATA_BACKSCAN_CHUNK_BYTES,
+      }, line => {
+        const entry = parseTurnTrackerEntry(line);
         if (!entry) return false;
         relevantEntries.push(entry);
         return isTaskStartedEntry(entry);
-      };
-
-      while (position > 0 && bytesScanned < MAX_METADATA_BACKSCAN_BYTES && !foundTaskStarted) {
-        const bytesToRead = Math.min(METADATA_BACKSCAN_CHUNK_BYTES, position, MAX_METADATA_BACKSCAN_BYTES - bytesScanned);
-        position -= bytesToRead;
-        const buffer = Buffer.allocUnsafe(bytesToRead);
-        const bytesRead = fs.readSync(fd, buffer, 0, bytesToRead, position);
-        if (bytesRead !== bytesToRead) {
-          // Concurrent truncate/rotation shrank the file mid-scan; retry cleanly next poll.
-          return cached?.state ?? null;
-        }
-        bytesScanned += bytesRead;
-        const chunk = buffer.subarray(0, bytesRead);
-        let end = bytesRead;
-
-        if (!seenNewline) {
-          const lastNl = chunk.lastIndexOf(10, end - 1);
-          if (lastNl < 0) continue;
-          seenNewline = true;
-          scannedTo = position + lastNl + 1;
-          end = lastNl;
-        }
-
-        while (end > 0) {
-          const nl = chunk.lastIndexOf(10, end - 1);
-          if (nl >= 0) {
-            const lineBuf = joinReversedCarryLine(chunk.subarray(nl + 1, end), carryParts);
-            carryParts.length = 0;
-            if (consumeCompleteLine(lineBuf)) {
-              foundTaskStarted = true;
-              break;
-            }
-            end = nl;
-          } else {
-            if (position === 0) {
-              const lineBuf = joinReversedCarryLine(chunk.subarray(0, end), carryParts);
-              carryParts.length = 0;
-              if (consumeCompleteLine(lineBuf)) {
-                foundTaskStarted = true;
-              }
-            } else {
-              carryParts.push(chunk.subarray(0, end));
-            }
-            break;
-          }
-        }
-      }
-
-      if (seenNewline) {
-        for (let i = relevantEntries.length - 1; i >= 0; i--) {
-          state = foldTurnTracker(state, relevantEntries[i]);
-        }
+      });
+      if (!scan.complete && !scan.truncated) throw new Error('Short rollout tracker read');
+      scannedTo = scan.scannedTo;
+      for (let i = relevantEntries.length - 1; i >= 0; i--) {
+        state = foldTurnTracker(state, relevantEntries[i]);
       }
     }
-  } catch {
+  } catch (error) {
+    noteReadFailure(error, filePath);
+    if (context) context.incomplete = true;
     return cached?.state ?? null;
   } finally {
     if (fd !== null) {
@@ -1036,7 +970,7 @@ function activeRolloutFold(filePath, fullSessionId, gitMarkers) {
       .map(entry => ({ timestamp: entry.timestamp, payload: { type: 'token_count', rate_limits: entry.payload.rate_limits } })),
   };
   _rolloutFolds.delete(filePath);
-  if (key !== 'missing' && !sessionFileReadFailed(filePath) && key === fileSignature(filePath)) {
+  if (!context.incomplete && key !== 'missing' && !sessionFileReadFailed(filePath) && key === fileSignature(filePath)) {
     const unresolved = gitEvents.filter(event => event.unresolved);
     if (unresolved.length) {
       const dirs = new Set(unresolved.map(event => event.cwd || detail.project).filter(Boolean));
@@ -1145,7 +1079,7 @@ function parseRollout(filePath, scanContext = null) {
 
   parseEarlyMetadata(filePath, detail);
 
-  applyTurnMetadata(detail, readLatestTurnMetadata(filePath), true);
+  applyTurnMetadata(detail, readLatestTurnMetadata(filePath, scanContext), true);
 
   // Read recent tools/messages from the end of the file
   const entries = scanContext?.summaryEntries
@@ -1154,7 +1088,7 @@ function parseRollout(filePath, scanContext = null) {
   const candidateCounts = { plan: 0, thinking: 0, assistant: 0 };
   const lastResults = [];
   const sessionId = rolloutSessionId(path.basename(filePath));
-  let tailPermissionMode = null;
+  let tailPermissionMode;
   let collectDialogue = true;
   let foundPlan = false;
 
@@ -1303,7 +1237,7 @@ function parseRollout(filePath, scanContext = null) {
     if (entry.type === 'turn_context') {
       const metadata = extractTurnMetadataFromPayload(payload);
       applyTurnMetadata(detail, metadata);
-      if (!tailPermissionMode && metadata.permissionMode) tailPermissionMode = metadata.permissionMode;
+      if (tailPermissionMode === undefined) tailPermissionMode = metadata.permissionMode;
     }
     if (!detail.model && entry.type === 'event_msg' && payload.model) {
       detail.model = payload.model;
@@ -1321,13 +1255,13 @@ function parseRollout(filePath, scanContext = null) {
   }
 
   backfillPromptAndPlan(filePath, detail, entries.length, foundPlan, scanContext?.promptEntries);
-  if (tailPermissionMode) detail.permissionMode = tailPermissionMode;
+  if (tailPermissionMode !== undefined) detail.permissionMode = tailPermissionMode;
   // The file's own newest boundary seeds the window (PV-10); the window's
   // records re-apply on top of it unchanged.
-  const tracker = readTurnTracker(filePath);
+  const tracker = readTurnTracker(filePath, scanContext);
   const priorBoundary = tracker ? tracker.boundary : cachedRolloutBoundary(filePath);
   const calls = scanContext?.gitEntries || readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
-  Object.assign(detail, deriveCodexTurnState(calls, Date.now(), priorBoundary, detail.permissionMode));
+  Object.assign(detail, deriveCodexTurnState(calls, priorBoundary));
   rememberRolloutBoundary(filePath, entries);
   // PV-6 — an open question keeps the agent working, and waiting on you.
   detail.openQuestion = null;
@@ -1353,12 +1287,7 @@ function parseRollout(filePath, scanContext = null) {
 // Codex states its turn boundaries outright: `task_started` opens a turn and
 // `task_complete` closes it, while tool calls pair by `call_id`. The summary
 // tail is folded over the cached last boundary, so it costs no extra read.
-function deriveCodexTurnState(
-  entries,
-  now = Date.now(),
-  priorBoundary = null,
-  permissionMode = null,
-) {
+function deriveCodexTurnState(entries, priorBoundary = null) {
   const pendingCalls = new Map();
   let turnEnded = priorBoundary?.type === 'task_complete'
     || priorBoundary?.type === 'turn_complete'
@@ -1414,12 +1343,11 @@ function deriveCodexTurnState(
     }
   }
 
-  const pending = [...pendingCalls.values()].find(call => classifyPendingTool(call).blocked)
-    || pendingCalls.values().next().value;
+  const pending = selectPendingTool(pendingCalls.values(), 'codex');
   const pendingTool = pending?.tool || null;
   const pendingSince = pending?.since || null;
   if (!sawTurnBoundary && !pendingTool) {
-    return { ...deriveTurnState({ known: false }, now), turnStartedAt: null, lastTurnDurationMs: null, apiError: null };
+    return { ...deriveTurnState({ known: false }), turnStartedAt: null, lastTurnDurationMs: null, apiError: null };
   }
 
   return {
@@ -1428,8 +1356,8 @@ function deriveCodexTurnState(
       turnEndedAt,
       pendingTool,
       pendingSince,
-      permissionMode,
-    }, now),
+      provider: 'codex',
+    }),
     turnStartedAt,
     lastTurnDurationMs,
     apiError: pendingTool ? null : apiError,
@@ -1530,12 +1458,13 @@ function getRecentMessages(filePath, maxItems = 5) {
   return messages.slice(-maxItems);
 }
 
-function readUsageNumber(usage, keys) {
+function readUsageNumber(usage, keys, fallback = 0) {
   for (const key of keys) {
     const value = usage?.[key];
-    if (Number.isFinite(Number(value))) return Number(value);
+    if ((typeof value === 'number' || (typeof value === 'string' && value.trim()))
+      && Number.isFinite(Number(value)) && Number(value) >= 0) return Number(value);
   }
-  return 0;
+  return fallback;
 }
 
 // Thread totals include compaction requests omitted from token_count. The
@@ -1545,16 +1474,24 @@ const USAGE_FIELDS = ['totalInput', 'totalOutput', 'cacheRead', 'cacheCreate', '
 
 function usageTotals(usage, fields = CODEX_TURN_CACHE_FIELD_MAP) {
   const { cacheRead, cacheCreate } = normalizeCacheTokens(usage, fields);
-  const input = readUsageNumber(usage, ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens', 'total_input_tokens']);
+  const input = readUsageNumber(usage, ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens', 'total_input_tokens'], null);
+  const output = readUsageNumber(usage, ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens', 'total_output_tokens'], null);
+  const reasoning = readUsageNumber(usage, ['reasoning_output_tokens', 'reasoningOutputTokens', 'reasoning_tokens'], null);
+  const any = input !== null || output !== null || reasoning !== null
+    || readUsageNumber(usage, fields.cacheRead, null) !== null || readUsageNumber(usage, fields.cacheCreate, null) !== null;
   return {
     totalInput: Math.max(0, input - cacheRead),
-    totalOutput: readUsageNumber(usage, ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens', 'total_output_tokens']),
+    totalOutput: output ?? 0,
+    availability: input !== null && output !== null ? 'observed'
+      : any ? 'partial' : 'unavailable',
     cacheRead, cacheCreate,
-    reasoningTokens: readUsageNumber(usage, ['reasoning_output_tokens', 'reasoningOutputTokens', 'reasoning_tokens']),
+    reasoningTokens: reasoning ?? 0,
   };
 }
 
 function addUsage(total, usage) {
+  if (total.availability === 'unavailable') total.availability = usage.availability;
+  else if (usage.availability !== 'observed') total.availability = 'partial';
   for (const field of USAGE_FIELDS) total[field] += usage[field];
 }
 
@@ -1587,7 +1524,9 @@ function foldUsage(state, entry) {
   const raw = payload?.usage || entry?.usage;
   if (!raw) return;
   const usage = usageTotals(raw);
+  const missed = state.fallbackCount > 0 && state.fallback.availability === 'unavailable';
   addUsage(state.fallback, usage);
+  if (missed && usage.availability !== 'unavailable') state.fallback.availability = 'partial';
   state.fallbackCount++;
   state.lastInput = usage.totalInput + usage.cacheRead + usage.cacheCreate;
 }
@@ -1598,12 +1537,13 @@ function emptyUsageState() {
 
 function usageView(state, pending = false) {
   const observed = state.requests || state.count || state.fallbackCount;
+  const totals = state.thread || state.total || state.fallback;
   return {
-    availability: observed ? (pending ? 'partial' : 'observed') : 'unavailable',
-    ...(state.thread || state.total || state.fallback),
+    ...totals,
+    availability: pending && totals.availability === 'observed' ? 'partial' : totals.availability,
     contextWindow: state.context ?? state.lastInput ?? 0,
     contextWindowMax: state.max || 0,
-    turnCount: observed,
+    turnCount: totals.availability === 'unavailable' ? 0 : observed,
     reasoningInOutput: true,
     ...(state.models.size ? { byModel: Object.fromEntries(state.models) } : {}),
   };
@@ -1616,7 +1556,7 @@ function scanUsage(fd, start, size, state, skipping) {
   const bytes = Buffer.allocUnsafe(Math.min(MAX_TAIL_BYTES, size - start));
   if (fs.readSync(fd, bytes, 0, bytes.length, start) !== bytes.length) throw new Error('Short rollout read');
   const pending = start + bytes.length < size;
-  const end = pending ? bytes.lastIndexOf(10) + 1 : bytes.length;
+  const end = bytes.lastIndexOf(10) + 1;
   let offset = skipping ? bytes.indexOf(10) + 1 : 0;
   if (skipping && !offset) offset = end;
   while (offset < end) {
@@ -1628,7 +1568,11 @@ function scanUsage(fd, start, size, state, skipping) {
     if (nl < 0) break;
     offset = nl + 1;
   }
-  return { size: start + (end || bytes.length), skipping: pending && !end, pending };
+  // Never commit a torn row. Include a valid unterminated final record
+  // only in this view, so its newline cannot double the next poll's sum.
+  const trailing = !pending && end < bytes.length && (!skipping || end)
+    ? safeJsonParse(bytes.toString('utf8', end)) : null;
+  return { size: start + (end || (pending ? bytes.length : 0)), skipping: !end && (pending || skipping), pending, trailing };
 }
 
 function getTokenUsage(filePath, entries = null, tailKey = null) {
@@ -1637,20 +1581,26 @@ function getTokenUsage(filePath, entries = null, tailKey = null) {
   if (identity && sameEarlyMetadataIdentity(cached, identity)) return cached.value;
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = fs.openSync(filePath, O_RDONLY_NONBLOCK_NOFOLLOW);
     const stat = fs.fstatSync(fd);
     if (!identity || !sameEarlyMetadataIdentity(identity, stat) || !stat.isFile()) throw new Error('Rollout changed');
     // Never checkpoint newer EOF against rows from an older tail snapshot.
     if (entries && tailKey !== statCacheKey(filePath, stat)) entries = null;
-    const append = (cached?.pending || cached?.guard?.at(-1) === 10) && guardedGrowth(fd, cached, stat);
+    const append = guardedGrowth(fd, cached, stat);
     const state = append ? structuredClone(cached.state) : emptyUsageState();
-    if (!append && entries?.[0]?.type === 'session_meta' && entries.length < GIT_EVENT_SCAN_LINES && stat.size <= MAX_TAIL_BYTES) {
+    let view = state;
+    if (!append && entries?.[0]?.type === 'session_meta' && entries.length < GIT_EVENT_SCAN_LINES
+      && stat.size <= MAX_TAIL_BYTES && guardAt(fd, stat.size)?.at(-1) === 10) {
       for (const entry of entries) foldUsage(state, entry);
     } else {
-      Object.assign(identity, scanUsage(fd, append ? cached.size : 0, stat.size, state, append && cached.skipping));
+      const { trailing, ...cursor } = scanUsage(fd, append ? cached.size : 0, stat.size, state, append && cached.skipping);
+      Object.assign(identity, cursor);
+      if (trailing) {
+        view = structuredClone(state);
+        foldUsage(view, trailing);
+      }
     }
     identity.guard = guardAt(fd, identity.size);
-    let view = state;
     if (identity.pending) {
       view = emptyUsageState();
       const tail = entries || readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
@@ -1701,6 +1651,7 @@ function withObservedContextWindow(tokenUsage, model) {
   if (!tokenUsage || !model) return tokenUsage;
   if (tokenUsage.contextWindowMax > 0) {
     _observedContextWindows.set(model, tokenUsage.contextWindowMax);
+    trimCache(_observedContextWindows, 256);
     return tokenUsage;
   }
   const observed = _observedContextWindows.get(model);
@@ -1760,7 +1711,7 @@ function creditBalanceDecimal(raw, balance) {
   if (balance === 0) return { units: 0n, exponent: 0 };
   const decimal = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i;
   const [, sign, whole, fraction = '', exponent = '0'] = decimal.exec(String(raw).trim()) || decimal.exec(String(balance));
-  return { units: BigInt(`${sign}${whole}${fraction}`), exponent: Number(exponent) - fraction.length };
+  return { units: BigInt(`${sign === '-' ? '-' : ''}${whole}${fraction}`), exponent: Number(exponent) - fraction.length };
 }
 
 function creditBalanceDifference(current, previous) {
@@ -2564,13 +2515,17 @@ function rolloutDetail(filePath, sessionId) {
 
 // ─── Adapter class ────────────────────────────────────
 
-class CodexAdapter {
-  mcpJournal = createMcpJournal(MCP_JOURNAL, {
+function createCodexJournal() {
+  return createMcpJournal(MCP_JOURNAL, {
     applyRecord: applyMcpRecord,
     readTail: readMcpTail,
     project: jobs => [...jobs.values()].sort((a, b) =>
       Number(a.endedAt != null) - Number(b.endedAt != null) || b.updatedAt - a.updatedAt),
   });
+}
+
+class CodexAdapter {
+  mcpJournal = createCodexJournal();
 
   readMcpThreads() {
     const threads = new Map();
@@ -2620,9 +2575,8 @@ class CodexAdapter {
       const job = jobs.at(-1);
       if (job.endedAt) {
         if (job.endedAt >= cutoff) activeThreads.add(threadId);
-      } else if (job.ownerStart) {
-        const proc = readLinuxProcess(job.ownerPid);
-        if (!proc?.dead && proc?.start === job.ownerStart) activeThreads.add(threadId);
+      } else if (job.ownerStart && mcpJobOwnerAlive(job)) {
+        activeThreads.add(threadId);
       }
     }
     const t3ActiveDelegates = readT3ActiveDelegates();
@@ -2825,6 +2779,12 @@ class CodexAdapter {
     _activeRolloutPaths.clear();
     _rolloutFolds.clear();
     _usageCache.clear();
+    _observedContextWindows.clear();
+    _rateLimitsByAccount.clear();
+    _rateLimitSeeded = false;
+    this.mcpJournal = createCodexJournal();
+    this.mcpEventThreads = new Map();
+    this.pendingMcpDirs = [];
     _turnMetadataCache.clear();
     _earlyMetadataCache.clear();
     _turnTrackerCache.clear();
@@ -2886,7 +2846,7 @@ module.exports = {
   CodexAdapter,
   _test: {
     getGitEvents,
-    deriveCodexTurnState,
+    deriveCodexTurnState: (entries, _now, boundary) => deriveCodexTurnState(entries, boundary),
     readTurnTracker,
     clearTurnTrackerCache,
     foldTurnTracker,

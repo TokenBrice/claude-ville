@@ -266,7 +266,8 @@ test('a cold swarm beyond 128 remains visible and settles without tail reads or 
   });
   const scan = () => adapter.getActiveSessions(600000).filter(s => s.sessionId.startsWith('swarm-'));
   const before = stats();
-  const detailReads = adapter.getPerfStats().parsedTailCache.misses;
+  const { getTailCacheDiagnostics } = require('../../claudeville/adapters/shared.js');
+  const detailReads = getTailCacheDiagnostics().parsed.bytesRead;
   assert.equal(scan().length, count);
   assert.ok(stats().pending >= count);
   assert.equal(stats().queueRejections, before.queueRejections);
@@ -281,5 +282,5 @@ test('a cold swarm beyond 128 remains visible and settles without tail reads or 
   assert.equal(calls.size, count);
   assert.ok([...calls.values()].every(value => value === 1));
   assert.equal(stats().bytesRead, after.bytesRead);
-  assert.equal(adapter.getPerfStats().parsedTailCache.misses, detailReads);
+  assert.equal(getTailCacheDiagnostics().parsed.bytesRead, detailReads);
 });

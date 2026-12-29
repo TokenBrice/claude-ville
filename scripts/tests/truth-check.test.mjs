@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { compareSession, priceOf, readLocalUsage, createCodexFold, createDrift } from '../adapters/truth-check.mjs';
+import { compareSession, priceOf, readLocalUsage, createClaudeFold, createCodexFold, createDrift } from '../adapters/truth-check.mjs';
 
 const { makeTempDir } = createRequire(import.meta.url)('./support/tmp.cjs');
 const SCRIPT = fileURLToPath(new URL('../adapters/truth-check.mjs', import.meta.url));
@@ -96,7 +96,7 @@ test('adapters that agree with the logs pass, and nothing private is printed', (
   const { status, output } = run(home);
   assert.equal(status, 0, output);
   assert.match(output, /T3 Code: no database, nothing to compare/);
-  assert.match(output, /Claude: 2 sessions compared.*\n {2}agree {4}session 2\/2 {2}tokens 2\/2 {2}cost 2\/2 {2}turn 2\/2 {2}parent 1\/1/);
+  assert.match(output, /Claude: 2 sessions compared.*\n {2}agree {4}session 2\/2 {2}tokens 2\/2 {2}cost 2\/2 {2}turn 2\/2 {2}project 2\/2 {2}parent 1\/1/);
   assert.match(output, /Codex: 1 sessions compared.*\n {2}agree {4}session 1\/1 {2}tokens 1\/1 {2}cost 1\/1 {2}turn 1\/1/);
   assert.match(output, /Hobotnica \(GLM\): 1 sessions compared.*\n {2}agree {4}session 1\/1 {2}tokens 1\/1 {2}cost 1\/1 {2}turn 1\/1/);
   assert.match(output, /No disagreement/);
@@ -253,4 +253,39 @@ test('Oh My Pi settles multi-window usage and counts quiet sessions with no coun
   const { status, output } = run(home);
   assert.equal(status, 0, output);
   assert.match(output, /Oh My Pi: 1 sessions compared.*\n.*tokens 1\/1.*\n  missing counters: 1/);
+});
+
+test('truth prices each Haiku request at its context tier and compares projects privately', () => {
+  const usage = { input: 100000, output: 10, cacheCreate: 1, cacheCreate1h: 1 };
+  assert.equal(priceOf('claude', 'claude-haiku-5-5', usage), 5 * (10000 + 5 + 0.2) / 1e6);
+  for (const stop_reason of ['refusal', 'stop_sequence']) {
+    const fold = createClaudeFold(createDrift('claude'));
+    fold.add({ type: 'assistant', message: { model: 'claude-haiku-5-5', stop_reason } });
+    assert.equal(fold.result().ended, true);
+  }
+  const diff = compareSession({ project: '/private/a', ended: null }, { project: '/private/b' });
+  assert.equal(diff[0].field, 'project');
+  assert.doesNotMatch(JSON.stringify(diff), /private/);
+});
+
+test('truth independently finds Google logs and reports new types and renamed counters', t => {
+  const home = makeHome(t);
+  const ag = path.join(home, '.gemini/antigravity-cli/brain', LEAD, '.system_generated/logs/transcript.jsonl');
+  writeLog(ag, [
+    { type: 'PLANNER_RESPONSE', step_index: 1, input_tokens: 12, status: 'RUNNING' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, input_tokens: 0, output_tokens: 0, status: 'DONE', model: 'gemini-4-carbon' },
+    { type: 'NEW_EVENT' },
+  ]);
+  const first = run(home);
+  assert.equal(first.status, 0, first.output);
+  assert.match(first.output, /Antigravity: 1 sessions compared.*\n.*tokens 1\/1/);
+  assert.match(first.output, /NEW_EVENT/);
+  writeLog(ag, [{ type: 'PLANNER_RESPONSE', step_index: 1, input_tokens: 0, written: 10, status: 'DONE' }]);
+  writeLog(path.join(home, '.gemini/tmp/project/chats/session-drift.jsonl'), [
+    { id: '1', type: 'gemini', model: 'gemini-2.5-pro', tokens: { input: 10, written: 2 } },
+  ]);
+  const drift = run(home);
+  assert.equal(drift.status, 1);
+  assert.match(drift.output, /field step\.output_tokens/);
+  assert.match(drift.output, /field tokens\.output/);
 });

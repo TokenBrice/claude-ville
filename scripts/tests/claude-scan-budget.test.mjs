@@ -99,7 +99,7 @@ test('an unchanged rescan of twenty 1 MB tails reads nothing and stays under 100
   assert.equal(stats.transcriptAggregate.pending, 0);
   assert.equal(stats.transcriptAggregate.bytesRead, Array.from({ length: SESSIONS }, (_, i) =>
     fs.statSync(transcript(i)).size).reduce((a, b) => a + b));
-  assert.equal(stats.parsedTailCache.entries, 0);
+  assert.equal(getTailCacheDiagnostics().parsed.projectedLines, SESSIONS, 'only history rows are projected');
   const cold = scan();
   assert.equal(cold.tailBytes, 0);
   assert.ok(cold.sessions.every(session => session.tokenUsage.totalInput === PAIRS * 10));

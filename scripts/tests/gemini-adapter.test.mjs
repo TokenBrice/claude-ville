@@ -130,3 +130,58 @@ test('Gemini ignores unknown rewind targets and prices cached prompt input only 
   assert.equal(tokenUsage.contextWindow, 55);
   assert.equal(tokenUsage.turnCount, 1);
 });
+
+test('Gemini slug markers override the project registry and both log formats retain earlier tools', t => {
+  const { adapter, filePath } = geminiFixture(t);
+  const dir = path.dirname(filePath);
+  const fixture = path.resolve(import.meta.dirname, '../adapters/fixtures/gemini');
+  for (const name of ['session-current.jsonl', 'session-legacy.json']) {
+    fs.copyFileSync(path.join(fixture, name), path.join(dir, name));
+  }
+  const marker = path.join(dir, '..', '.project_root');
+  fs.writeFileSync(path.join(dir, '../../../projects.json'), JSON.stringify({ projects: { '/code/hyphen-name': 'project-hash' } }));
+  const scan = () => adapter.getActiveSessions(60000);
+  const legacy = scan().find(s => s.sourceSessionId === 'legacy');
+  assert.deepEqual([legacy.project, legacy.lastTool, legacy.lastMessage], ['/code/hyphen-name', 'read_file', 'Reviewed']);
+  fs.writeFileSync(marker, '/other/repo-name\n');
+  const current = scan().find(s => s.sourceSessionId === 'current');
+  assert.deepEqual([current.project, current.pendingTool, current.waitReason], ['/other/repo-name', 'exit_plan_mode', 'plan_review']);
+  assert.deepEqual([current.model, current.tokenUsage.totalInput, current.lastMessage], ['gemini-2.5-pro', 50, 'Confirmed']);
+  assert.equal(adapter.getPerfStats().hashToPathEntries, 0);
+  for (const names of [['ask_user', 'read_file'], ['read_file', 'ask_user']]) {
+    fs.appendFileSync(path.join(dir, 'session-current.jsonl'), JSON.stringify({
+      type: 'gemini', id: 'b', toolCalls: names.map(name => ({ name })),
+    }) + '\n');
+    assert.equal(scan().find(s => s.sourceSessionId === 'current').pendingTool, 'ask_user');
+  }
+});
+
+test('Gemini folds past the legacy byte cap and resumes at a torn patch', t => {
+  const { adapter, filePath } = geminiFixture(t);
+  const log = filePath + 'l';
+  fs.writeFileSync(log, '{"sessionId":"large"}\n{"id":"a","type":"gemini","content":"First"}\n');
+  const row = JSON.stringify({ id: 'info', type: 'info', data: 'x'.repeat(65536) }) + '\n';
+  fs.appendFileSync(log, row.repeat(257) + '{"$patch":{"id":"a","content":"Last');
+  assert.equal(adapter.getActiveSessions(60000)[0].lastMessage, 'First');
+  fs.appendFileSync(log, '"}}\n');
+  adapter.invalidateCachesForDirty({ kind: 'transcript', path: log });
+  const spy = t.mock.method(fs, 'readSync');
+  assert.equal(adapter.getActiveSessions(60000)[0].lastMessage, 'Last');
+  assert.ok(spy.mock.calls.reduce((sum, call) => sum + call.result, 0) < 1024);
+});
+
+test('legacy Gemini hash misses survive reconciliation until a candidate directory changes', async t => {
+  const { createHash } = await import('node:crypto');
+  const { adapter, filePath } = geminiFixture(t);
+  const candidate = path.join(process.env.HOME, 'Projects', 'new-repo');
+  const hash = createHash('sha256').update(candidate).digest('hex');
+  const file = path.join(process.env.HOME, '.gemini', 'tmp', hash, 'chats', path.basename(filePath));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{"messages":[]}');
+  assert.equal(adapter.getActiveSessions(60000)[0].project, null);
+  adapter.invalidateCachesForDirty({ kind: 'reconcile' });
+  assert.equal(adapter.getPerfStats().hashToPathEntries, 1);
+  fs.mkdirSync(candidate, { recursive: true });
+  adapter.invalidateCachesForDirty({ kind: 'reconcile' });
+  assert.equal(adapter.getActiveSessions(60000)[0].project, candidate);
+});

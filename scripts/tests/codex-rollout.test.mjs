@@ -200,3 +200,88 @@ test('settling a mixed-model Codex rollout does not book lifetime re-pricing as 
   assert.equal(ledger.today.tokens, 1_000_000);
   assert.equal(ledger.today.cost, 8);
 });
+
+test('a short tracker append cannot cache the old question under the new rollout signature', t => {
+  const { file, session } = rollout('short-read', [
+    event('task_started'), item('function_call', { name: 'request_user_input_async' }),
+    event('progress', { padding: 'x'.repeat(512) }),
+  ]);
+  assert.equal(session(true).waitReason, 'question');
+  const start = fs.statSync(file).size;
+  const reply = jsonl([item('message', { role: 'user', content: 'Proceed' })]);
+  fs.appendFileSync(file, reply);
+  const read = fs.readSync;
+  let interrupted = false;
+  const mock = t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+    if (!interrupted && position === start && length === reply.length) {
+      interrupted = true;
+      return 0;
+    }
+    return read(fd, buffer, offset, length, position);
+  });
+  assert.equal(session().waitReason, 'question');
+  mock.mock.restore();
+  assert.ok(interrupted);
+  assert.equal(session().waitReason, null);
+});
+
+test('a torn final usage record on a settled large rollout never restarts billing', () => {
+  const record = input_tokens => ({
+    type: 'token_usage_record', payload: { model: 'gpt-5.4', thread_token_usage: { input_tokens, output_tokens: 0 } },
+  });
+  const { file, session } = rollout('torn', [record(10), event('progress', { padding: 'x'.repeat(8 * 1024 * 1024) }), record(20)]);
+  session(true);
+  session();
+  assert.equal(session().tokenUsage.turnCount, 2);
+  const row = JSON.stringify(record(30));
+  fs.appendFileSync(file, row.slice(0, -2));
+  assert.equal(session().tokenUsage.totalInput, 20);
+  fs.appendFileSync(file, row.slice(-2));
+  const current = session();
+  assert.equal(current.tokenUsage.availability, 'observed');
+  assert.equal(current.tokenUsage.turnCount, 3);
+  assert.equal(current.tokenUsage.totalInput, 30);
+  assert.ok(current.estimatedCost > 0);
+  fs.appendFileSync(file, '\n');
+  assert.equal(session().tokenUsage.turnCount, 3);
+});
+
+test('a completed long turn_context clears the old bypass mode and updates the model', () => {
+  const { file, session } = rollout('policy', [
+    { type: 'turn_context', payload: { model: 'gpt-5.4', approval_policy: 'never' } },
+  ]);
+  assert.equal(session(true).permissionMode, 'bypassPermissions');
+  fs.appendFileSync(file, '{"type":"turn_context","payload":{"padding":"' + 'x'.repeat(96000));
+  session();
+  fs.appendFileSync(file, '","model":"gpt-6.2-sol","approval_policy":"on-request"}}\n' + jsonl(Array(80).fill(event('progress'))));
+  const next = session();
+  assert.equal(next.model, 'gpt-6.2-sol');
+  assert.equal(next.permissionMode, null);
+});
+
+test('Codex distinguishes empty, partial and zero usage and normalizes quota keys', () => {
+  for (const [expected, usage] of [
+    ['unavailable', {}], ['partial', { input_tokens: 0 }], ['observed', { input_tokens: 0, output_tokens: 0 }],
+  ]) {
+    const { session } = rollout('coverage-' + expected, [event('token_count', { info: { total_token_usage: usage } })]);
+    assert.equal(session(true).tokenUsage.availability, expected);
+  }
+  const { deriveCodexTurnState } = require('../../claudeville/adapters/codex')._test;
+  for (const info of ['usage_limit_exceeded', 'rateLimitExceeded', 'quota_exceeded', { rate_limited: { http_status_code: 429 } }]) {
+    const state = deriveCodexTurnState([event('task_complete', { error: { codex_error_info: info } })]);
+    assert.equal(state.apiError.kind, 'rate_limit');
+  }
+});
+
+test('credit changes accept a signed decimal and full invalidation forgets the account', () => {
+  const { adapter, file, session } = rollout('credits', []);
+  const readings = ['+5', '+4.25'].map((balance, index) => ({
+    timestamp: new Date(Date.now() + index * 1000).toISOString(),
+    ...event('token_count', { rate_limits: { limit_id: 'codex', credits: { balance } } }),
+  }));
+  fs.writeFileSync(file, jsonl([{ type: 'session_meta', payload: { id: 'credits', creator_account_id: 'sample' } }, ...readings]));
+  session(true);
+  assert.equal(adapter.getRateLimitObservation().creditChange.delta, -0.75);
+  adapter.invalidateCaches();
+  assert.equal(adapter.getRateLimitObservation(), null);
+});

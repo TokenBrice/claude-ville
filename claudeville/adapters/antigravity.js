@@ -26,13 +26,12 @@ const {
   noteReadFailure,
   sessionFileReadFailed,
   sessionFromFiles,
-  readByteRangeText,
+  clearTailCache,
   readHeadText,
   readJsonLines,
   safeJsonParse,
   stripShellLocationPrefix,
   summarizeToolInput,
-  tailGuard,
   trimCache,
   hobotnicaHomeDir,
   parseEpochMsScalingSeconds,
@@ -42,7 +41,8 @@ const {
 } = require('./shared');
 const { boundFinalText, finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
-const { deriveTurnState } = require('./turnState');
+const { readTranscriptUsage } = require('./lib/fileCursor');
+const { deriveTurnState, selectPendingTool } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const {
   readT3ActiveDelegates,
@@ -72,9 +72,6 @@ const TAIL_LINES = 2000;
 const DETAIL_TAIL_LINES = 4000;
 // gitShellParser.extractToolOutput consumes at most this many characters.
 const GIT_OUTPUT_CHARS = 64 * 1024;
-// Read per transcript and scan when summing usage, so a huge cold file is
-// caught up over several scans instead of blocking one.
-const USAGE_SCAN_BYTES = 8 * 1024 * 1024;
 const HISTORY_TAIL_LINES = 1500;
 const MAX_BRAIN_CONVERSATIONS = 2048;
 const PARSED_CACHE_MAX = 1024;
@@ -382,75 +379,45 @@ function readAnnotationTitle(rootDir, convId) {
   return unescaped || null;
 }
 
-// The transcript only grows, so its usage is summed once per appended byte
-// and survives cache invalidation. A replaced or shortened file starts over.
-// While the sum is behind the file it answers with the last complete one
-// (null at first): a growing partial total would read as new spend.
-function readTranscriptUsage(cache, transcriptPath, stat, initial, addLine, limit) {
-  const fresh = () => ({ dev: stat.dev, ino: stat.ino, offset: 0, guard: Buffer.alloc(0), sum: initial(), usage: null });
-  let bytesRead = 0;
-  const read = ({ offset, guard }) => {
-    const { buffer } = readByteRangeText(transcriptPath, offset - guard.length,
-      Math.min(stat.size - offset, USAGE_SCAN_BYTES) + guard.length);
-    bytesRead += buffer.length;
-    return buffer;
+function emptyUsage() {
+  return {
+    input: 0, output: 0, cacheRead: 0, cacheCreate: 0,
+    turnCount: 0, incomplete: 0, latestContextTokens: 0, steps: new Map(),
   };
-  let state = cache.get(transcriptPath);
-  const key = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
-  if (state?.key === key) return { usage: state.usage, complete: true, bytesRead };
-  if (state?.dev !== stat.dev || state.ino !== stat.ino || stat.size < state.offset
-    || (state.key && stat.size <= state.size)) state = fresh();
-  let complete = false;
-  try {
-    let bytes = read(state);
-    if (!bytes.subarray(0, state.guard.length).equals(state.guard)) {
-      state = fresh();
-      bytes = read(state);
-    }
-    const from = state.guard.length;
-    complete = state.offset + bytes.length - from >= stat.size;
-    // Without a newline in the whole window, skip it: no step is that long.
-    const newline = bytes.lastIndexOf(10) + 1;
-    const end = newline > from ? newline : complete ? from : bytes.length;
-    for (const line of bytes.toString('utf8', from, end).split('\n')) addLine(state.sum, line);
-    state.offset += end - from;
-    state.guard = tailGuard(bytes.subarray(0, end));
-    if (complete) {
-      state.key = key;
-      state.size = stat.size;
-      state.usage = { ...state.sum };
-      // A last step still without its newline counts, but is read again.
-      addLine(state.usage, bytes.toString('utf8', end));
-    }
-  } catch (error) {
-    noteReadFailure(error, transcriptPath);
-  }
-  cache.delete(transcriptPath);
-  cache.set(transcriptPath, state);
-  trimCache(cache, limit);
-  return { usage: state.usage, complete, bytesRead };
 }
 
-function emptyUsage() {
-  return { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, turnCount: 0, latestContextTokens: 0 };
+function tokenNumber(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+  return Number.isFinite(+value) && +value >= 0 ? +value : null;
 }
 
 function addUsageLine(usage, line) {
   if (!line.includes('PLANNER_RESPONSE')) return;
   const step = safeJsonParse(line);
   if (step?.type !== 'PLANNER_RESPONSE') return;
-  const inTok = Math.max(0, Number(step.input_tokens) || 0);
-  const cacheTok = Math.max(0, Number(step.cache_read_tokens) || 0);
-  const cacheCreateTok = Math.max(0, Number(step.cache_creation_tokens || step.cache_write_tokens) || 0);
-  const outTok = Math.max(0, Number(step.output_tokens) || 0);
-  if (inTok > 0 || cacheTok > 0 || cacheCreateTok > 0 || outTok > 0) {
-    usage.input += inTok;
-    usage.cacheRead += cacheTok;
-    usage.cacheCreate += cacheCreateTok;
-    usage.output += outTok;
-    usage.turnCount += 1;
-    usage.latestContextTokens = inTok + cacheTok + cacheCreateTok;
+  const input = tokenNumber(step.input_tokens);
+  const output = tokenNumber(step.output_tokens);
+  const cacheRead = tokenNumber(step.cache_read_tokens);
+  const cacheCreate = tokenNumber(step.cache_creation_tokens) ?? tokenNumber(step.cache_write_tokens);
+  const observed = [input, output, cacheRead, cacheCreate].some(value => value !== null);
+  const part = {
+    input: input ?? 0, output: output ?? 0, cacheRead: cacheRead ?? 0, cacheCreate: cacheCreate ?? 0,
+    turnCount: Number(observed), incomplete: Number(input === null || output === null),
+  };
+  // RUNNING and DONE can describe the same step. Apply just the correction.
+  const indexed = Number.isInteger(step.step_index);
+  const prior = indexed && usage.steps.get(step.step_index);
+  for (const field of Object.keys(part)) usage[field] += part[field] - (prior?.[field] ?? 0);
+  if (indexed && !usage.view) usage.steps.set(step.step_index, part);
+  if (observed && (!indexed || step.step_index >= (usage.latestIndex ?? -1))) {
+    usage.latestContextTokens = part.input + part.cacheRead + part.cacheCreate;
+    usage.latestIndex = step.step_index;
   }
+}
+
+function explicitConversationId(content) {
+  const match = content.match(/\bconversation_?id["']?\s*[:=]\s*["']?([a-f0-9-]+)/i);
+  return match?.[1].match(UUID_RE)?.[0] || null;
 }
 
 function commandHasNoOutput(content) {
@@ -495,6 +462,7 @@ function projectTranscriptStep(step) {
       content: status === 'DONE' || status === 'ERROR' ? content.slice(0, GIT_OUTPUT_CHARS) : '',
       _result: {
         taskId: status === 'RUNNING' ? content.match(BACKGROUND_TASK_START_RE)?.[1] : null,
+        childId: explicitConversationId(content),
         uuids: [...new Set(content.match(UUID_RE) || [])],
         swarm: swarmResult(content),
         exit: content.match(/Command exited with code (\d+)/)?.[1],
@@ -570,8 +538,10 @@ function reduceAntigravityTranscript(steps, {
 
     if (step.type === 'USER_INPUT') {
       const settingsModel = extractUserSettingsModel(step.content);
-      if (settingsModel?.model && !model) model = settingsModel.model;
-      if (settingsModel?.effort && !reasoningEffort) reasoningEffort = settingsModel.effort;
+      if (settingsModel?.model) {
+        model = settingsModel.model;
+        reasoningEffort = settingsModel.effort;
+      }
 
       const cleanedPrompt = cleanUserPrompt(step.content);
       if (cleanedPrompt) {
@@ -583,6 +553,7 @@ function reduceAntigravityTranscript(steps, {
         });
       }
       turnStartedAt = stepTs || turnStartedAt;
+      lastTurnDurationMs = null;
       turnEnded = false;
       turnEndedAt = null;
       turnText = null;
@@ -594,6 +565,11 @@ function reduceAntigravityTranscript(steps, {
 
     if (step.type === 'PLANNER_RESPONSE') {
       apiError = null;
+      if (step.status === 'RUNNING') {
+        turnEnded = false;
+        turnEndedAt = null;
+        lastTurnDurationMs = null;
+      }
       if (step.model) {
         const parsedModel = parseAntigravityModel(step.model);
         // An executor step keeps the Orchestrator's planner identity, so the
@@ -770,8 +746,9 @@ function reduceAntigravityTranscript(steps, {
 
       if (call.name === 'invoke_subagent') {
         const uuids = result?.uuids || content.match(UUID_RE) || [];
-        const childId = uuids.find(id => id.toLowerCase() !== String(convId).toLowerCase());
-        if (childId) {
+        const childId = result?.childId || explicitConversationId(content)
+          || uuids.find(id => id.toLowerCase() !== String(convId).toLowerCase());
+        if (childId && childId.toLowerCase() !== String(convId).toLowerCase()) {
           childLinks.push({
             childConvId: childId.toLowerCase(),
             parentConvId: String(convId).toLowerCase(),
@@ -954,7 +931,7 @@ function reduceAntigravityTranscript(steps, {
   }
 
   const tokenUsage = usage?.turnCount > 0 ? {
-    availability: 'observed',
+    availability: usage.incomplete ? 'partial' : 'observed',
     input: usage.input,
     output: usage.output,
     cacheRead: usage.cacheRead,
@@ -965,11 +942,11 @@ function reduceAntigravityTranscript(steps, {
     reasoningTokens: 0,
     reasoningInOutput: underlyingProvider === 'gemini',
     turnCount: usage.turnCount,
-    contextWindow: usage.latestContextTokens || (usage.input + usage.cacheRead + usage.cacheCreate),
+    contextWindow: usage.latestContextTokens ?? (usage.input + usage.cacheRead + usage.cacheCreate),
     contextWindowMax: contextWindowForModel(resolvedModel, 'antigravity') ?? null,
   } : null;
 
-  const pending = pendingQueue[0] || null;
+  const pending = selectPendingTool(pendingQueue, 'antigravity');
   const resolvedApiError = pending ? null : apiError;
   const turnDescriptor = {
     known: steps.length > 0,
@@ -1161,6 +1138,8 @@ class AntigravityAdapter {
     this._convFileIndex = new Map();
     this._transcriptPaths = new Map();
     this._metadataCache = new Map();
+    this._lockFiles = new Map();
+    this._coldConversations = new Map();
     this._t3Links = new Map();
     this._perf = {
       scans: 0,
@@ -1347,6 +1326,24 @@ class AntigravityAdapter {
     return data;
   }
 
+  _lockInodes(dir, suffix) {
+    const key = fileSignature(dir);
+    const cached = this._lockFiles.get(dir);
+    if (cached?.key === key) return cached.files;
+    const files = [];
+    if (key === 'missing') return files;
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith(suffix)) continue;
+        const stat = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+        if (stat) files.push([String(stat.ino), name.slice(0, -suffix.length).toLowerCase()]);
+      }
+      this._lockFiles.set(dir, { key, files });
+      trimCache(this._lockFiles, 128);
+    } catch (error) { noteReadFailure(error, dir); }
+    return files;
+  }
+
   _heldConversations() {
     // Holders only (a `->` waiter line has no pid in that column), matched by
     // inode alone: a btrfs subvolume stats to another device than /proc/locks prints.
@@ -1362,24 +1359,8 @@ class AntigravityAdapter {
     if (lockedInodes.size === 0) return { presenceHeld, dbLocked };
     for (const rootDir of this._surfaceDirs()) {
       const presenceDir = path.join(rootDir, 'presence');
-      let names;
-      try {
-        names = fs.readdirSync(presenceDir);
-      } catch (error) {
-        noteReadFailure(error, presenceDir);
-        names = null;
-      }
-      if (names) {
-        for (const name of names) {
-          if (!name.endsWith('.lock')) continue;
-          try {
-            if (lockedInodes.has(String(fs.statSync(path.join(presenceDir, name)).ino))) {
-              presenceHeld.add(name.slice(0, -'.lock'.length).toLowerCase());
-            }
-          } catch (error) {
-            noteReadFailure(error, path.join(presenceDir, name));
-          }
-        }
+      for (const [ino, id] of this._lockInodes(presenceDir, '.lock')) {
+        if (lockedInodes.has(ino)) presenceHeld.add(id);
       }
       // T3 Code and Hobotnica run `agy acp` without presence/*.lock files; open conversations
       // hold SQLite POSIX READ locks on `<rootDir>/conversations/<convId>.db`.
@@ -1387,24 +1368,8 @@ class AntigravityAdapter {
       // so callers must restrict `dbLocked` to unsettled non-archived root threads.
       if (posixLockInodes.size > 0 && (isT3AcpRoot(rootDir) || isHobotnicaAcpRoot(rootDir))) {
         const convDir = path.join(rootDir, 'conversations');
-        let dbNames;
-        try {
-          dbNames = fs.readdirSync(convDir);
-        } catch (error) {
-          noteReadFailure(error, convDir);
-          dbNames = null;
-        }
-        if (dbNames) {
-          for (const name of dbNames) {
-            if (!name.endsWith('.db')) continue;
-            try {
-              if (posixLockInodes.has(String(fs.statSync(path.join(convDir, name)).ino))) {
-                dbLocked.add(name.slice(0, -'.db'.length).toLowerCase());
-              }
-            } catch (error) {
-              noteReadFailure(error, path.join(convDir, name));
-            }
-          }
+        for (const [ino, id] of this._lockInodes(convDir, '.db')) {
+          if (posixLockInodes.has(ino)) dbLocked.add(id);
         }
       }
     }
@@ -1444,6 +1409,7 @@ class AntigravityAdapter {
       stat.ino,
       stat.size,
       stat.mtimeMs,
+      stat.ctimeMs,
       meta?.workspace || '',
       meta?.display || '',
       meta?.agentName || '',
@@ -1479,7 +1445,10 @@ class AntigravityAdapter {
       project: projectTranscriptStep,
       projectionKey: 'antigravity-steps-v1',
     });
-    const { usage, complete } = readTranscriptUsage(this._usageTotals, transcriptPath, stat, emptyUsage, addUsageLine, MAX_BRAIN_CONVERSATIONS);
+    const { usage, complete } = readTranscriptUsage(this._usageTotals, transcriptPath, stat, emptyUsage, addUsageLine, MAX_BRAIN_CONVERSATIONS, {
+      // The optional final line can adjust totals, never the committed step map.
+      clone: sum => ({ ...sum, view: true }),
+    });
     if (sessionFileReadFailed(transcriptPath)) return null;
     const steps = mergeStepWindows({ head, tail });
     const reduced = reduceAntigravityTranscript(steps, {
@@ -1561,6 +1530,15 @@ class AntigravityAdapter {
         // Subagent and swarm conversations are `is_internal` in agy's metadata
         // cache; they are real agents, so they stay visible.
         const convMeta = surfaceMeta.byConvId.get(lowerId) || null;
+        const eligibleForCold = parentGraceMs != null && !presenceHeld.has(lowerId)
+          && !dbLocked.has(lowerId) && !rootActiveRunIds?.has(lowerId) && !rootDelegateParents?.has(lowerId);
+        const dir = path.join(brainDir, convId);
+        const cold = this._coldConversations.get(dir);
+        // Sleeping histories are not watched. Periodically retry even when
+        // the provider hasn't updated metadata or acquired a lock.
+        if (eligibleForCold && cold && now >= cold.at && now - cold.at < 30_000
+          && now - Math.max(cold.mtime, convMeta?.metaModifiedMs || 0) > parentGraceMs) continue;
+        this._coldConversations.delete(dir);
 
         const transcriptPath = this._resolveTranscriptPath(brainDir, convId);
         if (!transcriptPath) continue;
@@ -1577,14 +1555,11 @@ class AntigravityAdapter {
         }
 
         const effectiveMtime = Math.max(stat.mtimeMs, convMeta?.metaModifiedMs || 0);
-        if (
-          parentGraceMs != null
-          && now - effectiveMtime > parentGraceMs
-          && !presenceHeld.has(lowerId)
-          && !dbLocked.has(lowerId)
-          && !(rootActiveRunIds && rootActiveRunIds.has(lowerId))
-          && !(rootDelegateParents && rootDelegateParents.has(lowerId))
-        ) continue;
+        if (eligibleForCold && now - effectiveMtime > parentGraceMs) {
+          this._coldConversations.set(dir, { at: now, mtime: stat.mtimeMs });
+          trimCache(this._coldConversations, MAX_BRAIN_CONVERSATIONS * 4);
+          continue;
+        }
         candidates.push({
           rootDir,
           surfaceMeta,
@@ -1678,6 +1653,23 @@ class AntigravityAdapter {
       }
     }
     trimCache(this._t3Links, 4096);
+
+    // Drop the edge that closes a cycle before deriving roots or liveness.
+    const checked = new Set();
+    for (const child of lineageByChild.keys()) {
+      const chain = new Set();
+      let id = child;
+      while (id && !checked.has(id) && lineageByChild.has(id)) {
+        chain.add(id);
+        const parent = lineageByChild.get(id).parentConvId;
+        if (chain.has(parent)) {
+          lineageByChild.delete(id);
+          break;
+        }
+        id = parent;
+      }
+      for (const seen of chain) checked.add(seen);
+    }
 
     // Compute transitive rootConvId (bounded depth) for both native children
     // and T3/Hobotnica delegates whose parent is another Antigravity conversation.
@@ -1981,17 +1973,31 @@ class AntigravityAdapter {
   }
 
   invalidateCaches() {
+    clearTailCache('antigravity');
+    _repoRootCache.clear();
+    this._lockFiles.clear();
+    this._coldConversations.clear();
     this._parsedCache.clear();
     this._metadataCache.clear();
     this._transcriptPaths.clear();
   }
 
   invalidateCachesForDirty(dirty = {}) {
-    if (!dirty || !dirty.path || dirty.kind === 'reconcile') {
+    if (dirty?.kind === 'reconcile') {
+      this._coldConversations.clear();
+      return;
+    }
+    if (!dirty?.path) {
       this.invalidateCaches();
       return;
     }
     const target = path.resolve(dirty.path);
+    if (dirty.kind === 'discovery') this._coldConversations.clear();
+    if (dirty.kind === 'transcript') {
+      const marker = path.sep + '.system_generated' + path.sep;
+      const index = target.lastIndexOf(marker);
+      if (index > 0) this._coldConversations.delete(target.slice(0, index));
+    }
     if (target.endsWith('.json') || target.endsWith('history.jsonl') || target.endsWith('.pbtxt')) {
       this._metadataCache.clear();
     }

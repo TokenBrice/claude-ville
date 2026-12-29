@@ -16,7 +16,7 @@ const HELP = `Usage: npm run truth:check -- [--hours=24]
 
 Checks recent local sessions across all installed adapters. Compares usage,
 cost and, where available, final turn state and parent links with local records.
-Lists unknown record types and missing fields or columns for Claude, Codex and GLM. Prints counts, session id prefixes and field names only.
+Lists unknown record types and missing fields or columns for Claude, Codex, Gemini, Antigravity and GLM. Prints counts, session id prefixes and field names only.
 
 Exit 0: everything compared agrees, or there was nothing to compare.
 Exit 1: a session disagrees, or a field or column the adapters need is gone.`;
@@ -42,6 +42,8 @@ const KNOWN = {
     event_msg/thread_goal_updated response_item/message response_item/agent_message response_item/reasoning
     response_item/function_call response_item/function_call_output response_item/custom_tool_call
     response_item/custom_tool_call_output response_item/additional_tools response_item/configuration_update`),
+  gemini: words('metadata $set $patch $rewindTo user gemini info tool_call tool_result error warning'),
+  antigravity: words('USER_INPUT PLANNER_RESPONSE GENERIC SYSTEM_MESSAGE ERROR_MESSAGE CHECKPOINT'),
   hobotnica: words(`run:starting run:running run:completed run:failed run:interrupted run:cancelled run:rolled_back
     item:user_message item:assistant_message item:reasoning item:command_execution item:dynamic_tool item:file_change
     item:error item:web_search item:notification item:system_notice item:run_interrupt_request item:run_interrupt_result`),
@@ -52,6 +54,8 @@ const FIELDS = {
     'usage.cache_read_input_tokens', 'usage.cache_creation_input_tokens'],
   codex: ['session_meta.id', 'turn_context.model', 'total_token_usage.input_tokens',
     'total_token_usage.cached_input_tokens', 'total_token_usage.output_tokens'],
+  gemini: ['message.model', 'tokens.input', 'tokens.output'],
+  antigravity: ['step.step_index', 'step.input_tokens', 'step.output_tokens'],
   hobotnica: ['run_attempts.nativeThreadId', 'threads.activeProviderThreadId', 'threads.lineage',
     'turnTokenUsage.inputTokens', 'turnTokenUsage.cachedInputTokens', 'turnTokenUsage.outputTokens'],
 };
@@ -92,7 +96,9 @@ export function priceOf(provider, model, tokens) {
   if (!rate || isDefault || isGuess || tokens.availability === 'unavailable') return null;
   const longWrites = provider === 'claude' ? tokens.cacheCreate1h || 0 : 0;
   const reasoning = tokens.reasoningInOutput ? 0 : tokens.reasoningTokens || 0;
-  return (tokens.input * rate.input + (tokens.output + reasoning) * rate.output + (tokens.cacheRead || 0) * rate.cacheRead
+  const multiplier = provider === 'claude' && rate.match === 'haiku-5-5'
+    && tokens.input + (tokens.cacheRead || 0) + (tokens.cacheCreate || 0) > 100_000 ? 5 : 1;
+  return multiplier * (tokens.input * rate.input + (tokens.output + reasoning) * rate.output + (tokens.cacheRead || 0) * rate.cacheRead
     + ((tokens.cacheCreate || 0) - longWrites) * rate.cacheCreate + longWrites * 2 * rate.input) / 1e6;
 }
 
@@ -124,6 +130,7 @@ export function createClaudeFold(drift, { subagent = false } = {}) {
   const totals = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
   const turn = { spoke: false, ended: false, failed: false };
   let cost = 0;
+  let project = null;
 
   const addUsage = (message) => {
     const usage = message.usage;
@@ -133,12 +140,16 @@ export function createClaudeFold(drift, { subagent = false } = {}) {
       input: usage.input_tokens ?? before.input,
       output: usage.output_tokens ?? before.output,
       cacheRead: usage.cache_read_input_tokens ?? before.cacheRead,
-      cacheCreate: usage.cache_creation_input_tokens ?? before.cacheCreate,
+      cacheCreate: usage.cache_creation_input_tokens ?? (usage.cache_creation
+        ? (usage.cache_creation.ephemeral_5m_input_tokens ?? before.cacheCreate - before.cacheCreate1h)
+          + (usage.cache_creation.ephemeral_1h_input_tokens ?? before.cacheCreate1h)
+        : before.cacheCreate),
       cacheCreate1h: usage.cache_creation?.ephemeral_1h_input_tokens ?? before.cacheCreate1h,
     };
+    now.model = message.model || before.model;
     messages.set(message.id, now);
     for (const field of TOKEN_FIELDS) totals[field] += now[field] - before[field];
-    const [spent, already] = [priceOf('claude', message.model, now), priceOf('claude', message.model, before)];
+    const [spent, already] = [priceOf('claude', now.model, now), priceOf('claude', before.model || now.model, before)];
     cost = cost === null || spent === null ? null : cost + spent - already;
   };
 
@@ -148,6 +159,7 @@ export function createClaudeFold(drift, { subagent = false } = {}) {
       // Claude Code's own total covers everything above it, except the spend of a
       // process that died before writing one: it never lowers the running figure.
       if (record.type === 'cost-state' && Number.isFinite(record.totalCostUSD)) cost = Math.max(cost ?? 0, record.totalCostUSD);
+      if (!project && typeof record.cwd === 'string' && path.isAbsolute(record.cwd)) project = record.cwd;
       const { message } = record;
       if (!message || (record.type !== 'user' && record.type !== 'assistant')) return;
       const blocks = Array.isArray(message.content) ? message.content : [];
@@ -161,7 +173,7 @@ export function createClaudeFold(drift, { subagent = false } = {}) {
       if (record.type === 'assistant') {
         if (record.isApiErrorMessage) Object.assign(turn, { ended: true, failed: true });
         else if (real) {
-          Object.assign(turn, { spoke: true, ended: message.stop_reason === 'end_turn', failed: false });
+          Object.assign(turn, { spoke: true, ended: ['end_turn', 'refusal', 'stop_sequence'].includes(message.stop_reason), failed: false });
           for (const block of blocks) if (block?.type === 'tool_use') pending.set(block.id, block.name);
         }
         if (turn.ended) pending.clear();
@@ -178,7 +190,7 @@ export function createClaudeFold(drift, { subagent = false } = {}) {
       Object.assign(turn, { ended: text.startsWith('[Request interrupted by user'), failed: false });
       pending.clear();
     },
-    result: () => ({ tokens: messages.size ? totals : null, cost: messages.size ? cost : null, ...turn }),
+    result: () => ({ project, tokens: messages.size ? totals : null, cost: messages.size ? cost : null, ...turn }),
   };
 }
 
@@ -240,10 +252,12 @@ export function createCodexFold(drift) {
       if (type === 'session_meta') {
         noteFields(drift, 'session_meta', payload);
         meta ??= payload;
+        row.project ||= meta.cwd;
         row.parent = meta.source?.subagent?.thread_spawn?.parent_thread_id || null;
       } else if (type === 'turn_context') {
         noteFields(drift, 'turn_context', payload);
         model = payload.model || model;
+        row.project ||= payload.cwd;
       } else if ((type === 'token_usage_record' || kind === 'token_usage_record') && payload.thread_token_usage) {
         const usage = payload.thread_token_usage;
         noteFields(drift, 'total_token_usage', usage);
@@ -365,7 +379,7 @@ export function readHarnessTruth(db, sinceMs, drift) {
 
 // ─── Other local stores ──────────────────────────────────
 
-// Use the adapter's discovery paths, then independently read the counters.
+// Discover Google transcripts independently of the adapters' session lists.
 // No message text, command arguments or project paths belong in the report.
 function addCounts(total, input, output, read, write, reasoning) {
   total.input += Number(input) || 0;
@@ -375,10 +389,25 @@ function addCounts(total, input, output, read, write, reasoning) {
   if (reasoning != null) total.reasoningTokens = (total.reasoningTokens || 0) + (Number(reasoning) || 0);
 }
 
-async function geminiMessages(file) {
-  if (file.endsWith('.json')) return JSON.parse(fs.readFileSync(file, 'utf8')).messages || [];
+async function geminiMessages(file, drift) {
+  function observe(msg) {
+    if (!drift || !msg) return;
+    noteType(drift, String(msg.type));
+    if (msg.type !== 'gemini') return;
+    noteFields(drift, 'message', msg);
+    if (msg.tokens || msg.finishReason === 'STOP') drift.checkFields = true;
+  }
+  if (file.endsWith('.json')) {
+    const messages = JSON.parse(fs.readFileSync(file, 'utf8')).messages || [];
+    messages.forEach(observe);
+    return messages;
+  }
   const messages = new Map();
   await eachRecord(file, record => {
+    if (drift && !record.id) {
+      const kind = Object.keys(record).find(key => key.startsWith('$')) || record.type || 'metadata';
+      noteType(drift, kind);
+    }
     if (record.$rewindTo) {
       const ids = [...messages.keys()];
       const index = ids.indexOf(record.$rewindTo);
@@ -387,24 +416,29 @@ async function geminiMessages(file) {
     for (const id of record.$patch?.removeIds || []) messages.delete(id);
     if (record.$set?.messages) messages.clear();
     for (const msg of record.$set?.messages || record.messages || [record]) {
-      if (msg.id) messages.set(msg.id, msg.type === 'gemini' ? msg.tokens : null);
+      if (!msg?.id) continue;
+      observe(msg);
+      messages.set(msg.id, msg.type === 'gemini' ? msg.tokens : null);
     }
   });
   return [...messages.values()].filter(Boolean).map(tokens => ({ type: 'gemini', tokens }));
 }
 
-export async function readLocalUsage(provider, file) {
+export async function readLocalUsage(provider, file, drift = null) {
   const totals = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
   let usageRecords = 0;
   if (provider === 'gemini') {
-    for (const { type, tokens: t } of await geminiMessages(file)) {
+    for (const { type, tokens: t } of await geminiMessages(file, drift)) {
       if (type !== 'gemini' || !t) continue;
       usageRecords++;
       const cached = t.cached ?? t.cachedContentTokenCount ?? t.cached_input_tokens ?? t.cache_read_input_tokens ?? t.cacheReadInputTokens;
       const prompt = t.promptTokenCount ?? t.input;
       const input = t.input_tokens ?? t.inputTokens ?? t.prompt_tokens ?? t.promptTokens
         ?? (prompt == null ? t.total_input_tokens : Math.max(0, prompt - (cached || 0)));
-      addCounts(totals, input, t.output ?? t.candidatesTokenCount ?? t.output_tokens ?? t.outputTokens ?? t.completion_tokens ?? t.completionTokens ?? t.total_output_tokens,
+      const output = t.output ?? t.candidatesTokenCount ?? t.output_tokens ?? t.outputTokens ?? t.completion_tokens ?? t.completionTokens ?? t.total_output_tokens;
+      if (input != null) drift?.seen.add('tokens.input');
+      if (output != null) drift?.seen.add('tokens.output');
+      addCounts(totals, input, output,
         cached, t.cache_creation_input_tokens ?? t.cacheCreationInputTokens ?? t.cache_write,
         t.thoughts ?? t.thoughtsTokenCount ?? t.reasoning_output_tokens ?? t.reasoningOutputTokens ?? t.reasoning_tokens);
     }
@@ -412,6 +446,7 @@ export async function readLocalUsage(provider, file) {
   }
   let line = 0;
   let contextLine = 0;
+  const steps = new Map();
   await eachRecord(file, row => {
     line++;
     if (provider === 'omp' && row.type === 'message' && row.message?.usage) {
@@ -419,9 +454,15 @@ export async function readLocalUsage(provider, file) {
       const t = row.message.usage;
       addCounts(totals, t.input ?? t.totalInput ?? t.input_tokens, t.output ?? t.totalOutput ?? t.output_tokens,
         t.cacheRead ?? t.cache_read, t.cacheWrite ?? t.cacheCreate ?? t.cache_create, t.reasoningTokens ?? t.reasoning_tokens);
-    } else if (provider === 'antigravity' && row.type === 'PLANNER_RESPONSE') {
-      if (row.input_tokens || row.output_tokens || row.cache_read_tokens || row.cache_creation_tokens || row.cache_write_tokens) usageRecords++;
-      addCounts(totals, row.input_tokens, row.output_tokens, row.cache_read_tokens, row.cache_creation_tokens || row.cache_write_tokens);
+    } else if (provider === 'antigravity') {
+      if (drift) noteType(drift, String(row.type));
+      if (row.type !== 'PLANNER_RESPONSE') return;
+      if (drift) {
+        noteFields(drift, 'step', row);
+        if (row.status === 'DONE' || row.input_tokens != null || row.output_tokens != null) drift.checkFields = true;
+      }
+      const key = Number.isInteger(row.step_index) ? row.step_index : 'line-' + line;
+      steps.set(key, [row.input_tokens, row.output_tokens, row.cache_read_tokens, row.cache_creation_tokens ?? row.cache_write_tokens]);
     } else if (provider === 'kimi') {
       const t = row.type === 'usage.record' ? row.usage
         : row.message?.type === 'StatusUpdate' ? row.message.payload?.token_usage : null;
@@ -437,6 +478,11 @@ export async function readLocalUsage(provider, file) {
       }
     }
   });
+  for (const counts of steps.values()) {
+    if (!counts.some(n => n != null && Number.isFinite(Number(n)))) continue;
+    usageRecords++;
+    addCounts(totals, ...counts);
+  }
   // Grok exposes only context occupancy in its 400-record update tail.
   if (provider === 'grok') return contextLine && line - contextLine < 400 ? { contextWindow: totals.contextWindow } : null;
   return usageRecords ? totals : null;
@@ -474,9 +520,64 @@ async function deepSeekBills(file) {
   return bills;
 }
 
+function directories(root) {
+  try {
+    return fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => path.join(root, d.name));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function discoverGoogleLogs(provider, since) {
+  const home = os.homedir();
+  const google = path.join(home, '.gemini');
+  const logs = new Map();
+  const add = (id, file, project) => {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.mtimeMs < since || logs.get(id)?.mtimeMs >= stat.mtimeMs) return;
+    logs.set(id, { id, file, project, mtimeMs: stat.mtimeMs });
+  };
+  if (provider === 'gemini') {
+    for (const dir of directories(path.join(google, 'tmp'))) {
+      const chats = path.join(dir, 'chats');
+      if (!fs.statSync(chats, { throwIfNoEntry: false })?.isDirectory()) continue;
+      const marker = path.join(dir, '.project_root');
+      const stat = fs.lstatSync(marker, { throwIfNoEntry: false });
+      const root = stat?.isFile() && stat.size <= 16384 ? fs.readFileSync(marker, 'utf8').trim() : '';
+      for (const name of fs.readdirSync(chats)) {
+        const id = /^session-(.+)\.jsonl?$/.exec(name)?.[1];
+        if (id) add('gemini-' + id, path.join(chats, name), path.isAbsolute(root) ? root : null);
+      }
+    }
+  } else {
+    const { hobotnicaHomeDir } = createRequire(import.meta.url)('../../claudeville/adapters/shared.js');
+    const fleet = hobotnicaHomeDir();
+    const roots = ['antigravity-cli', 'antigravity', 'antigravity-ide'].map(dir => path.join(google, dir));
+    for (const base of [path.join(home, '.t3', 'userdata'), path.join(fleet, 'userdata'), fleet]) {
+      for (const instance of directories(path.join(base, 'providers', 'antigravity'))) {
+        roots.push(path.join(instance, 'antigravity-acp'));
+      }
+    }
+    const override = process.env.CLAUDEVILLE_ANTIGRAVITY_DIR;
+    for (const root of override ? [override] : roots) {
+      for (const dir of directories(path.join(root, 'brain'))) {
+        const logsDir = path.join(dir, '.system_generated', 'logs');
+        const file = path.join(logsDir, 'transcript.jsonl');
+        add('antigravity-' + path.basename(dir).toLowerCase(),
+          fs.existsSync(file) ? file : path.join(logsDir, 'transcript_full.jsonl'));
+      }
+    }
+  }
+  return [...logs.values()].sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
 async function checkLocalAdapter(registry, adapter, since, startedAt) {
   const { provider, name } = adapter;
   const { sessionReadPaths, observeReads } = createRequire(import.meta.url)('../../claudeville/adapters/shared.js');
+  const google = ['gemini', 'antigravity'].includes(provider);
+  const logs = google ? discoverGoogleLogs(provider, since) : [];
+  const drift = createDrift(provider);
   const windowMs = Date.now() - since;
   const poll = () => {
     const scan = observeReads(() => adapter.isAvailable() ? adapter.getActiveSessions(windowMs) : []);
@@ -497,13 +598,25 @@ async function checkLocalAdapter(registry, adapter, since, startedAt) {
     while (passes-- > 0 && sessions.some(waiting)) sessions = poll();
   }
   const rows = [];
-  const village = new Map();
+  const village = new Map(sessions.map(raw => [raw.sessionId, registry.normalizeSession(raw, { provider })]));
+  const candidates = google ? logs : sessions;
   let skipped = 0;
   let unverified = 0;
   let missingCounters = 0;
   let bills, db;
   try {
-    for (const raw of sessions.slice(0, MAX_FILES)) {
+    for (const raw of candidates.slice(0, MAX_FILES)) {
+      if (google) {
+        const { file, id, project, mtimeMs } = raw;
+        if (mtimeMs >= startedAt - MINUTE) { skipped++; continue; }
+        const tokens = await readLocalUsage(provider, file, drift);
+        if (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs !== mtimeMs) { skipped++; continue; }
+        const session = village.get(id);
+        if (!tokens) missingCounters++;
+        const cost = tokens && session ? priceOf(provider, session.model, tokens) : null;
+        rows.push({ id, project, tokens, cost, ended: null });
+        continue;
+      }
       const files = sessionReadPaths.get(raw) || [];
       const file = provider === 'grok' ? files.find(f => f.endsWith('updates.jsonl'))
         : provider === 'deepseek' ? files.find(f => path.basename(f) === 'journal.jsonl') : files[0];
@@ -514,7 +627,7 @@ async function checkLocalAdapter(registry, adapter, since, startedAt) {
       const before = stamp();
       const sharedStore = provider === 'opencode' || provider === 'deepseek';
       if (raw.lastActivity >= startedAt - MINUTE || (!sharedStore && before >= startedAt - MINUTE)) { skipped++; continue; }
-      const session = registry.normalizeSession(raw, { provider });
+      const session = village.get(raw.sessionId);
       let facts;
       if (provider === 'opencode' && before != null) {
         const { DatabaseSync } = await import('node:sqlite');
@@ -524,7 +637,7 @@ async function checkLocalAdapter(registry, adapter, since, startedAt) {
         bills ??= await deepSeekBills(file);
         const bill = bills.get(raw.agentId);
         if (bill && !bill.incomplete) facts = bill;
-      } else if (before != null && ['gemini', 'grok', 'kimi', 'omp', 'antigravity'].includes(provider)) {
+      } else if (before != null && ['grok', 'kimi', 'omp'].includes(provider)) {
         const tokens = await readLocalUsage(provider, file);
         facts = { tokens, cost: !tokens || provider === 'grok' || session.tokenUsage?.availability === 'unavailable'
           ? null : priceOf(provider, session.model, tokens) };
@@ -533,17 +646,16 @@ async function checkLocalAdapter(registry, adapter, since, startedAt) {
       // A second projection from the same adapter is not independent evidence.
       if (!facts) { unverified++; continue; }
       if (!facts.tokens) { missingCounters++; continue; }
-      village.set(raw.sessionId, session);
       rows.push({ id: raw.sessionId, ended: null, ...facts });
     }
   } finally {
     db?.close();
   }
-  if (!sessions.length) {
+  if (!candidates.length) {
     console.log(`\n${name}: no recent local counters, nothing to compare`);
     return 0;
   }
-  return report({ name, rows, skipped, unverified, missingCounters, capped: Math.max(0, sessions.length - MAX_FILES), drift: createDrift(provider), village });
+  return report({ name, rows, skipped, unverified, missingCounters, capped: Math.max(0, candidates.length - MAX_FILES), drift, village });
 }
 
 // ─── Comparison ───────────────────────────────────────────
@@ -589,6 +701,11 @@ export function compareSession(truth, session) {
     const village = session.parentSessionId?.toLowerCase() || '';
     check('parent', shortId(truth.parent), village ? shortId(village) : null, village.endsWith(truth.parent.toLowerCase()));
   }
+  if (truth.project) {
+    checked.push('project');
+    check('project', 'present', session.project ? 'different' : 'absent',
+      Boolean(session.project) && path.normalize(truth.project) === path.normalize(session.project));
+  }
   return Object.assign(differences, { checked });
 }
 
@@ -609,7 +726,7 @@ function report({ name, rows, skipped, unverified = 0, missingCounters = 0, capp
   }
   const missing = [
     ...drift.missingColumns.map(column => `column ${column}`),
-    ...(rows.some(row => row.ended && !row.failed) ? FIELDS[drift.provider].filter(field => !drift.seen.has(field)).map(field => `field ${field}`) : []),
+    ...(drift.checkFields || rows.some(row => row.ended && !row.failed) ? FIELDS[drift.provider].filter(field => !drift.seen.has(field)).map(field => `field ${field}`) : []),
   ];
   console.log(`\n${name}: ${rows.length} sessions compared, ${skipped} still being written${capped ? `, ${capped} older ones left out` : ''}`);
   if (agreed.size) console.log(`  agree    ${[...agreed].map(([field, { ok, of }]) => `${field} ${ok}/${of}`).join('  ')}`);
@@ -637,7 +754,8 @@ async function settledSessions(registry, provider, windowMs) {
   }
   // Codex consumes long rollouts one bounded window per poll. Wait for the
   // per-model prices before comparing, but never spin indefinitely on a writer.
-  for (let pass = 0; pass < 32 && sessions.some(s => s.tokenUsage?.provisional); pass++) {
+  for (let pass = 0; pass < 32 && sessions.some(s =>
+    s.tokenUsage?.provisional || (provider === 'codex' && s.tokenUsage?.availability === 'partial')); pass++) {
     sessions = adapter.getActiveSessions(windowMs);
   }
   return new Map(sessions.map(session => [session.sessionId, registry.normalizeSession(session, { provider })]));
