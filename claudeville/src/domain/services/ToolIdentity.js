@@ -782,16 +782,36 @@ export function placedBuildingForTool(toolName, input, session) {
     return placedBuilding(classifyTool(toolName, input, session));
 }
 
-// Category aliases for tool names outside TOOL_METADATA (or without an
-// explicit TOOL_METADATA category): Codex, Gemini CLI, Kimi and other
-// providers name the same actions differently. Keys are lower-case with any
-// `functions.` namespace stripped. Only the category (glyph, call-tape class)
-// is aliased; building classification is unchanged.
+// Category aliases for tool names outside TOOL_METADATA: Codex, Gemini CLI,
+// Kimi and other providers name the same actions differently. Keys are
+// lower-case with any `functions.` namespace stripped. Only the category
+// (glyph, call-tape class) is aliased; building classification is unchanged.
 const TOOL_CATEGORY_ALIASES = Object.freeze({
+    read: 'read',
+    grep: 'search',
+    glob: 'search',
+    find: 'search',
+    search: 'search',
+    lsp: 'read',
+    ast_grep: 'search',
+    edit: 'write',
+    write: 'write',
+    ast_edit: 'write',
+    bash: 'exec',
+    eval: 'exec',
+    browser: 'exec',
+    debug: 'exec',
+    github: 'exec',
+    task: 'task',
+    todo: 'task',
+    ask: 'task',
     wait: 'task',
+    yield: 'task',
 
     apply_patch: 'write',
+    write_file: 'write',
     writefile: 'write',
+    edit_file: 'write',
     replace: 'write',
     strreplacefile: 'write',
     str_replace: 'write',
@@ -801,6 +821,7 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     delete_file: 'write',
 
     exec_command: 'exec',
+    run_command: 'exec',
     write_stdin: 'exec',
     shell: 'exec',
     local_shell: 'exec',
@@ -809,12 +830,14 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     command_execution: 'exec',
 
     readfile: 'read',
+    read_file: 'read',
     read_many_files: 'read',
     readmediafile: 'read',
     view_image: 'read',
     list_directory: 'read',
     ls: 'read',
 
+    web_search: 'search',
     google_web_search: 'search',
     searchweb: 'search',
     web_fetch: 'search',
@@ -822,6 +845,9 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     'web.run': 'search',
     search_file_content: 'search',
 
+    update_plan: 'task',
+    update_steps: 'task',
+    todowrite: 'task',
     settodolist: 'task',
     enterplanmode: 'task',
     exitplanmode: 'task',
@@ -830,6 +856,7 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     wait_agent: 'task',
     close_agent: 'task',
     resume_agent: 'task',
+    list_agents: 'task',
 });
 
 export function toolCategory(tool) {
@@ -838,8 +865,7 @@ export function toolCategory(tool) {
     if (name.startsWith('mcp__')) return 'exec';
     const category = toolMetadata(name)?.category;
     if (category) return category;
-    const key = normalizeToolKey(name);
-    return TOOL_CATEGORY_ALIASES[key] || toolMetadata(key)?.category || 'other';
+    return TOOL_CATEGORY_ALIASES[normalizeToolKey(name)] || 'other';
 }
 
 // Poses distinguish planning and messaging from the coarser call-tape and glyph categories.

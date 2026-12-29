@@ -250,6 +250,19 @@ test('FK-9: searchTools has a read pose without changing its shared category', (
     assert.equal(toolCategory('searchTools'), 'other');
 });
 
+test('toolCategory keeps exact category parity for namespaced vs bare tools', () => {
+    assert.equal(toolCategory('read_board'), 'read');
+    assert.equal(toolCategory('functions.read_board'), 'other');
+    assert.equal(toolCategory('send_message'), 'task');
+    assert.equal(toolCategory('functions.send_message'), 'other');
+    assert.equal(toolCategory('sleep'), 'task');
+    assert.equal(toolCategory('functions.sleep'), 'other');
+    // Explicitly aliased namespaced tools keep their mapped categories.
+    assert.equal(toolCategory('functions.list_agents'), 'task');
+    assert.equal(toolCategory('functions.update_plan'), 'task');
+    assert.equal(toolCategory('functions.read_file'), 'read');
+});
+
 test('watch-only batches have finite confidence and Command tools follow metadata', () => {
     const watch = classifyTool('multi_tool_use', { tool_uses: [{ tool: 'Monitor', input: {} }] });
     assert.equal(watch.building, 'watchtower');
