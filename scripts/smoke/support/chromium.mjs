@@ -69,23 +69,39 @@ let bundledMissingFallback = null;
 
 /** `chromium.launch(options)` with the executable resolution above. */
 export async function launchChromium(options = {}) {
-  const override = process.env[CHROME_ENV];
-  if (override) {
-    if (!fs.existsSync(override)) throw new Error(`${CHROME_ENV}=${override} does not exist`);
-    return chromium.launch({ ...options, executablePath: override });
-  }
-  if (options.executablePath) return chromium.launch(options);
-  if (bundledMissingFallback) return chromium.launch({ ...options, executablePath: bundledMissingFallback });
-  try {
-    return await chromium.launch(options);
-  } catch (error) {
-    if (!isMissingExecutable(error)) throw error;
-    const fallback = systemChromePath();
-    if (!fallback) {
-      throw new Error(`Playwright's bundled Chromium is not installed and no system Chrome was found. Run \`npx playwright install chromium\` or set ${CHROME_ENV}=/path/to/chrome.\n${error.message}`);
+  const { settleGpu: shouldSettle, ...launchOptions } = options;
+  const launch = async () => {
+    const override = process.env[CHROME_ENV];
+    if (override) {
+      if (!fs.existsSync(override)) throw new Error(`${CHROME_ENV}=${override} does not exist`);
+      return chromium.launch({ ...launchOptions, executablePath: override });
     }
-    console.warn(`[chromium] Playwright's bundled Chromium is not installed; using ${fallback} (set ${CHROME_ENV} to choose).`);
-    bundledMissingFallback = fallback;
-    return chromium.launch({ ...options, executablePath: fallback });
+    if (launchOptions.executablePath) return chromium.launch(launchOptions);
+    if (bundledMissingFallback) return chromium.launch({ ...launchOptions, executablePath: bundledMissingFallback });
+    try {
+      return await chromium.launch(launchOptions);
+    } catch (error) {
+      if (!isMissingExecutable(error)) throw error;
+      const fallback = systemChromePath();
+      if (!fallback) {
+        throw new Error(`Playwright's bundled Chromium is not installed and no system Chrome was found. Run \`npx playwright install chromium\` or set ${CHROME_ENV}=/path/to/chrome.\n${error.message}`);
+      }
+      console.warn(`[chromium] Playwright's bundled Chromium is not installed; using ${fallback} (set ${CHROME_ENV} to choose).`);
+      bundledMissingFallback = fallback;
+      return chromium.launch({ ...launchOptions, executablePath: fallback });
+    }
+  };
+  const browser = await launch();
+  const isLinuxVulkan = process.platform === 'linux'
+    && Array.isArray(launchOptions.args)
+    && launchOptions.args.includes('--use-angle=vulkan');
+  if (shouldSettle ?? isLinuxVulkan) {
+    try {
+      await settleGpu(browser);
+    } catch (error) {
+      await browser.close().catch(() => {});
+      throw error;
+    }
   }
+  return browser;
 }

@@ -79,7 +79,7 @@ async function timedStep(name, operation) {
 // 16 px the 44 px group adds over the old 28 px note. Then the keyboard
 // walk (7.6): 14 Tabs from `#topbarChronicle` visit ≥ 5 top-bar controls
 // without changing the selected agent, the presets are a radiogroup
-// "Listen to" of 3 radios, the volume carries `aria-valuetext`, and `M`
+// "Listen to" of 4 radios, the volume carries `aria-valuetext`, and `M`
 // toggles sound in World and Dashboard.
 const SOUND_VIEWPORTS = [1280, 1440];
 const SOUND_GESTURE_ARGS = ['--autoplay-policy=user-gesture-required'];
@@ -550,6 +550,15 @@ async function run() {
         error: request.failure()?.errorText || 'unknown request failure',
       });
     });
+    page.on('response', (response) => {
+      if (response.status() >= 400) {
+        diagnostics.failedRequests.push({
+          method: response.request().method(),
+          url: response.url(),
+          error: `HTTP ${response.status()}`,
+        });
+      }
+    });
 
     async function assertFpsCounter(idle = false) {
       await page.locator('#statFps').waitFor({ state: 'visible' });
@@ -705,25 +714,28 @@ async function run() {
       await timedStep('mobile-touch', () => mobileTouch(browser, server.baseUrl));
       await timedStep('dpr-scaling', () => runDprChecks({ browser, baseUrl: server.baseUrl }));
     } else {
-      // Reuse the desktop page with its console, exception and request listeners.
-      // Close the open Activity Panel and let any in-flight /api/session-detail
-      // fetch finish before navigating so Chromium does not report ERR_ABORTED.
-      await timedStep('strip', async () => {
+      await timedStep('mobile-touch', () => mobileTouch(browser, server.baseUrl));
+    }
+
+    // Boot and pixel-guard Village Strip in both --boot and full runs.
+    await timedStep('strip', async () => {
+      const panelVisible = await page.locator('#activityPanel').isVisible().catch(() => false);
+      if (panelVisible) {
         await page.locator('#panelClose').click();
         await page.waitForFunction(() => document.getElementById('activityPanel')?.style.display === 'none');
-        await page.waitForLoadState('networkidle').catch(() => {});
-        await page.setViewportSize({ width: VIEWPORT.width, height: 240 });
-        await page.goto(`${server.baseUrl}/strip/?sim=1&renderer=canvas`, { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => {
-          const app = window.__claudeVilleApp;
-          return app?._bootState === 'ready' && app.renderer?.stripProfile && app.world?.agents?.size > 0;
-        });
-        await page.locator('#worldCanvas').waitFor({ state: 'visible' });
-        diagnostics.backends.strip = await page.evaluate(() => window.__claudeVilleApp.renderer.worldRendererMode);
-        assert.equal(diagnostics.backends.strip, 'canvas');
-        await page.screenshot({ path: path.join(artifactDir, 'strip.png') });
+      }
+      await page.setViewportSize({ width: VIEWPORT.width, height: 240 });
+      await page.goto(`${server.baseUrl}/strip/?sim=1&renderer=canvas`, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => {
+        const app = window.__claudeVilleApp;
+        return app?._bootState === 'ready' && app.renderer?.stripProfile && app.world?.agents?.size > 0;
       });
-    }
+      await page.locator('#worldCanvas').waitFor({ state: 'visible' });
+      diagnostics.backends.strip = await page.evaluate(() => window.__claudeVilleApp.renderer.worldRendererMode);
+      assert.equal(diagnostics.backends.strip, 'canvas');
+      await recordCaptureState('strip', page);
+      await worldShot(page, 'strip.png');
+    });
     if (!BOOT_ONLY || REQUIRE_WEBGPU) await timedStep('webgpu-world', () => webgpuWorld(server.baseUrl));
     if (REQUIRE_WEBGPU) assert.equal(diagnostics.backends.webgpu, 'webgpu', 'Hardware WebGPU required');
 

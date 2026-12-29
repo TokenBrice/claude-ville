@@ -2,7 +2,6 @@
 
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
@@ -11,12 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { stableSessionObservation } from '../tests/support/session-contract.mjs';
 import { makeTempDir } from '../tests/support/tmp.mjs';
 import { WsTestClient } from './support/ws-test-client.mjs';
-import { waitForExit } from './support/isolated-server.mjs';
-
-const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(SCRIPT_DIR, '../..');
-const SERVER_MODULE = path.join(REPO_ROOT, 'claudeville', 'server.js');
-const SERVER_BOOTSTRAP = path.join(SCRIPT_DIR, 'r1-18.server-bootstrap.cjs');
+import { startIsolatedServer } from './support/isolated-server.mjs';
 
 // These values mirror the production scheduler, except the snapshot floor:
 // production waits 2 min, and the isolated server here is pinned to 20 s
@@ -347,122 +341,6 @@ function requestJson(port, requestPath, headers = {}) {
   });
 }
 
-function startIsolatedServer(fixtures) {
-  return new Promise((resolve, reject) => {
-    const childEnv = {
-      ...process.env,
-      HOME: fixtures.home,
-      USERPROFILE: fixtures.home,
-      // Isolate XDG and provider state directories from the host so the replay
-      // server cannot read real user credentials (e.g. glm-acp-agent) or state.
-      XDG_CONFIG_HOME: path.join(fixtures.home, '.config'),
-      XDG_DATA_HOME: path.join(fixtures.home, '.local', 'share'),
-      XDG_STATE_HOME: path.join(fixtures.home, '.local', 'state'),
-      XDG_CACHE_HOME: path.join(fixtures.home, '.cache'),
-      CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1',
-      CLAUDEVILLE_REPOSITORY_SCAN_ROOT: path.join(fixtures.home, 'repositories'),
-      CLAUDEVILLE_DELTA_SNAPSHOT_INTERVAL_MS: String(DELTA_SNAPSHOT_INTERVAL_MS),
-      CLAUDEVILLE_OPENCODE_CONFIG_DIR: path.join(fixtures.home, '.config', 'opencode'),
-      CLAUDEVILLE_OPENCODE_STATE_DIR: path.join(fixtures.home, '.local', 'share', 'opencode'),
-      CLAUDEVILLE_OPENCODE_DB: path.join(fixtures.home, '.local', 'share', 'opencode', 'opencode.db'),
-      CLAUDEVILLE_CODEX_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'codex-cc-mcp'),
-      CLAUDEVILLE_DEEPSEEK_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'deepseek-cc-mcp'),
-      CLAUDEVILLE_GLM_STATE_DIR: path.join(fixtures.home, '.local', 'state', 'glm-cc-mcp'),
-      CLAUDEVILLE_GLM_ACP_SESSION_DIR: path.join(fixtures.home, '.local', 'state', 'glm-acp-agent', 'sessions'),
-      CLAUDEVILLE_ANTIGRAVITY_DIR: path.join(fixtures.home, '.gemini', 'antigravity-cli'),
-      CLAUDEVILLE_T3_DIR: path.join(fixtures.home, '.t3'),
-    };
-    // Strip host GLM/z.AI and provider credential overrides so live network
-    // quota fetches cannot inject external `/usage/glm` deltas mid-replay.
-    for (const key of [
-      'ZAI_API_KEY',
-      'GLM_MCP_API_KEY',
-      'Z_AI_API_KEY',
-      'GLM_QUOTA_URL',
-      'ACP_GLM_BASE_URL',
-      'CODEX_CC_STATE_DIR',
-      'GEMINI_HOME',
-      'HOBOTNICA_HOME',
-      'CLAUDEVILLE_HOBOTNICA_TOKEN_FILE',
-      'CLAUDEVILLE_SPEND_DIR',
-    ]) {
-      delete childEnv[key];
-    }
-
-    const child = spawn(process.execPath, [SERVER_BOOTSTRAP, SERVER_MODULE], {
-      cwd: REPO_ROOT,
-      env: childEnv,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    child.stdin.on('error', () => {});
-
-    let stdout = '';
-    let stderr = '';
-    let stdoutRemainder = '';
-    let settled = false;
-    let startupTimer = null;
-
-    const failStartup = error => {
-      if (settled) return;
-      settled = true;
-      if (startupTimer) clearTimeout(startupTimer);
-      try {
-        child.stdin.write('shutdown\n');
-        child.stdin.end();
-      } catch {
-        // The child may already have exited after reporting its startup error.
-      }
-      reject(error);
-    };
-
-    const onLine = line => {
-      if (line.startsWith('R1_18_SERVER_ERROR ')) {
-        failStartup(new Error(`Isolated server could not listen: ${line.slice('R1_18_SERVER_ERROR '.length)}`));
-        return;
-      }
-      const match = line.match(/^R1_18_READY (\d+)$/);
-      if (!match || settled) return;
-      settled = true;
-      if (startupTimer) clearTimeout(startupTimer);
-      resolve({ child, port: Number(match[1]), stdout, stderr });
-    };
-
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', chunk => {
-      stdout += chunk;
-      const lines = `${stdoutRemainder}${chunk}`.split('\n');
-      stdoutRemainder = lines.pop() || '';
-      for (const line of lines) onLine(line.replace(/\r$/, ''));
-    });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('error', error => {
-      failStartup(error);
-    });
-    child.on('exit', (code, signal) => {
-      if (settled) return;
-      failStartup(new Error(
-        `Isolated server exited before listening (code=${code}, signal=${signal})\nstdout:\n${stdout}\nstderr:\n${stderr}`,
-      ));
-    });
-    startupTimer = setTimeout(() => {
-      failStartup(new Error(
-        `Timed out waiting for isolated server readiness\nstdout:\n${stdout}\nstderr:\n${stderr}`,
-      ));
-    }, FRAME_TIMEOUT_MS);
-  });
-}
-
-async function stopIsolatedServer(processHandle) {
-  const child = processHandle?.child;
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  child.stdin.write('shutdown\n');
-  child.stdin.end();
-  if (!(await waitForExit(child, 8_000))) {
-    throw new Error('Isolated server did not complete its graceful shutdown');
-  }
-}
-
 function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -587,7 +465,10 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
 
   try {
     fixtures = createFixtures(root);
-    serverProcess = await startIsolatedServer(fixtures);
+    serverProcess = await startIsolatedServer({
+      home: fixtures.home,
+      env: { CLAUDEVILLE_DELTA_SNAPSHOT_INTERVAL_MS: String(DELTA_SNAPSHOT_INTERVAL_MS) },
+    });
 
     const providerPayload = await requestJson(serverProcess.port, '/api/providers');
     const providerIds = new Set(providerPayload.providers.map(provider => provider.provider));
@@ -692,7 +573,7 @@ export async function runReplay({ assertPeriodicSnapshot = true } = {}) {
     legacyWebsocket?.close();
     let shutdownError = null;
     try {
-      if (serverProcess) await stopIsolatedServer(serverProcess);
+      if (serverProcess) await serverProcess.stop();
     } catch (error) {
       shutdownError = error;
     } finally {

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gpuLaunchArgs, launchChromium } from './chromium.mjs';
+import { gpuLaunchArgs, launchChromium, settleGpu } from './chromium.mjs';
 import { startIsolatedServer } from './isolated-server.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -62,7 +62,7 @@ export function benchLaunchArgs({
   ];
 }
 
-export function launchBenchBrowser({
+export async function launchBenchBrowser({
   headed = false,
   unlocked = false,
   disableGpu = false,
@@ -70,10 +70,22 @@ export function launchBenchBrowser({
   postfx = 'default',
   tag = null,
 } = {}) {
-  return launchChromium({
+  const args = benchLaunchArgs({ headed, unlocked, disableGpu, renderer, postfx, tag });
+  const isLinuxGpu = process.platform === 'linux' && !disableGpu && args.includes('--use-angle=vulkan');
+  const browser = await launchChromium({
     headless: !headed,
-    args: benchLaunchArgs({ headed, unlocked, disableGpu, renderer, postfx, tag }),
+    args,
+    settleGpu: false,
   });
+  if (isLinuxGpu) {
+    try {
+      await settleGpu(browser);
+    } catch (error) {
+      await browser.close().catch(() => {});
+      throw error;
+    }
+  }
+  return browser;
 }
 
 /** Build URL query params for World backend, PostFx and Frontier controls. */

@@ -170,33 +170,74 @@ async function installListenerAudit(page) {
     };
 
     EventTarget.prototype.addEventListener = function addEventListener(type, listener, options) {
-      originalAdd.call(this, type, listener, options);
-      if (!listener || (typeof listener !== 'function' && typeof listener !== 'object')) return;
-      active.set(keyFor(this, type, listener, options), {
-        target: this,
+      if (!listener || (typeof listener !== 'function' && typeof listener !== 'object')) {
+        return originalAdd.call(this, type, listener, options);
+      }
+      const optsObj = typeof options === 'object' && options !== null ? options : null;
+      const signal = optsObj?.signal;
+      if (signal?.aborted) {
+        return originalAdd.call(this, type, listener, options);
+      }
+      const key = keyFor(this, type, listener, options);
+      const isOnce = Boolean(optsObj?.once);
+      let wrapped = listener;
+      if (isOnce && !active.has(key)) {
+        if (typeof listener === 'function') {
+          wrapped = function onceWrapper(...args) {
+            active.delete(key);
+            return listener.apply(this, args);
+          };
+        } else {
+          wrapped = {
+            handleEvent(event) {
+              active.delete(key);
+              return listener.handleEvent(event);
+            },
+          };
+        }
+      }
+      originalAdd.call(this, type, wrapped, options);
+      const entry = {
+        targetRef: new WeakRef(this),
         type: String(type),
         capture: captureFor(options),
-      });
+        wrapped,
+      };
+      active.set(key, entry);
+      if (signal && typeof signal.addEventListener === 'function') {
+        originalAdd.call(signal, 'abort', () => { active.delete(key); }, { once: true });
+      }
     };
     EventTarget.prototype.removeEventListener = function removeEventListener(type, listener, options) {
-      originalRemove.call(this, type, listener, options);
-      if (!listener || (typeof listener !== 'function' && typeof listener !== 'object')) return;
-      active.delete(keyFor(this, type, listener, options));
+      if (!listener || (typeof listener !== 'function' && typeof listener !== 'object')) {
+        return originalRemove.call(this, type, listener, options);
+      }
+      const key = keyFor(this, type, listener, options);
+      const existing = active.get(key);
+      originalRemove.call(this, type, existing?.wrapped || listener, options);
+      active.delete(key);
     };
 
     window.__cvLifecycleListenerAudit = {
       snapshot() {
-        return [...active.values()]
-          .map((entry) => ({
-            target: labelFor(entry.target),
+        const out = [];
+        for (const [key, entry] of active.entries()) {
+          const target = entry.targetRef.deref();
+          if (!target) {
+            active.delete(key);
+            continue;
+          }
+          out.push({
+            target: labelFor(target),
             type: entry.type,
             capture: entry.capture,
-          }))
-          .sort((a, b) => (
-            a.target.localeCompare(b.target)
-            || a.type.localeCompare(b.type)
-            || Number(a.capture) - Number(b.capture)
-          ));
+          });
+        }
+        return out.sort((a, b) => (
+          a.target.localeCompare(b.target)
+          || a.type.localeCompare(b.type)
+          || Number(a.capture) - Number(b.capture)
+        ));
       },
     };
   });
@@ -1006,6 +1047,8 @@ async function switchModes(page, count) {
       character: document.getElementById('btnModeCharacter'),
       dashboard: document.getElementById('btnModeDashboard'),
     };
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const settleEvery = Math.min(10, Math.max(2, Math.floor(switchCount / 2)));
     let expected = app.modeManager.getCurrentMode();
     for (let index = 0; index < switchCount; index++) {
       expected = expected === 'character' ? 'dashboard' : 'character';
@@ -1013,9 +1056,21 @@ async function switchModes(page, count) {
       if (app.modeManager.getCurrentMode() !== expected) {
         throw new Error(`mode switch ${index + 1} did not enter ${expected}`);
       }
-      if ((index + 1) % 25 === 0) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+      if ((index + 1) % settleEvery === 0) {
+        await nextFrame();
       }
+    }
+    // Always run a settled round-trip across two animation frames so both
+    // rapid bursts and full render-settled transitions are exercised even for
+    // short runs (`--count=20`).
+    for (let round = 0; round < 2; round++) {
+      expected = expected === 'character' ? 'dashboard' : 'character';
+      buttons[expected].click();
+      if (app.modeManager.getCurrentMode() !== expected) {
+        throw new Error(`settled mode switch ${round + 1} did not enter ${expected}`);
+      }
+      await nextFrame();
+      await nextFrame();
     }
     return app.modeManager.getCurrentMode();
   }, count);
@@ -1754,7 +1809,38 @@ async function main() {
     assert.equal(contextProbe.restored.framePending, true);
     assert.ok(contextProbe.restored.volatilePixels > 0, 'context restore did not rebuild volatile buffers');
 
+    const cdp = await context.newCDPSession(page);
+    const nativeJsEventListeners = async () => {
+      let floor = Infinity;
+      for (let sample = 0; sample < 3; sample++) {
+        await page.evaluate(async () => {
+          const dbs = new Set([
+            window.__claudeVilleApp?.chronicleStore?.db,
+            window.__chronicle?.db,
+          ].filter(Boolean));
+          await Promise.all([...dbs].map((db) => new Promise((resolve) => {
+            const names = [...db.objectStoreNames];
+            if (!names.length) { resolve(); return; }
+            const tx = db.transaction(names, 'readonly');
+            const done = () => {
+              clearTimeout(timer);
+              tx.oncomplete = tx.onabort = tx.onerror = null;
+              resolve();
+            };
+            const timer = setTimeout(() => { try { tx.abort(); } catch {} done(); }, 3000);
+            tx.oncomplete = tx.onabort = tx.onerror = done;
+            for (const name of names) tx.objectStore(name).count();
+          })));
+        });
+        await cdp.send('HeapProfiler.collectGarbage');
+        const { jsEventListeners } = await cdp.send('Memory.getDOMCounters');
+        floor = Math.min(floor, jsEventListeners);
+      }
+      return floor;
+    };
+
     const before = await runtimeSnapshot(page);
+    const nativeListenersBeforeSwitches = await nativeJsEventListeners();
     assert.equal(before.perf.hasCanvasBudget, true, '__claudeVillePerf.canvasBudget must be installed');
     assert.ok(before.perf.canvasBudget, 'canvas budget diagnostics must be available');
     assert.ok(before.perf.canvasBudget.visibleCanvasPixels > 0, 'world canvas must have a backing store');
@@ -1767,6 +1853,11 @@ async function main() {
 
     const finalMode = await switchModes(page, options.count);
     const afterSwitches = await runtimeSnapshot(page);
+    const nativeListenersAfterSwitches = await nativeJsEventListeners();
+    assert.ok(
+      nativeListenersAfterSwitches <= nativeListenersBeforeSwitches + Math.max(12, Math.floor(options.count / 2)),
+      `native jsEventListeners grew across ${options.count} mode switches: ${nativeListenersBeforeSwitches} -> ${nativeListenersAfterSwitches}`,
+    );
     assert.deepEqual(afterSwitches.eventBus, before.eventBus, 'mode switches changed event-bus listener counts');
     assert.deepEqual(
       listenerCounts(ownerDomListeners(afterSwitches.domListeners)),

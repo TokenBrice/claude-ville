@@ -4,33 +4,18 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { makeTempDir } from '../tests/support/tmp.mjs';
+import { startIsolatedServer } from './support/isolated-server.mjs';
 
-const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const tmpHome = makeTempDir('claudeville-server-security-');
-// SV-10 — a CLI-free PATH, as `support/isolated-server.mjs` uses: a real
-// `claude` (or `git`) found under the temp HOME writes state there and can
-// outlive cleanup.
-const binDir = path.join(tmpHome, 'bin');
-fs.mkdirSync(binDir, { recursive: true });
-let child = null;
-let childOutput = '';
-let weatherAttempts = 0;
-
-function reserveEphemeralPort() {
-  return new Promise((resolve, reject) => {
-    const reservation = net.createServer();
-    reservation.once('error', reject);
-    reservation.listen(0, '127.0.0.1', () => {
-      const address = reservation.address();
-      reservation.close((err) => {
-        if (err) reject(err);
-        else resolve(address.port);
-      });
-    });
-  });
-}
+let server = null;
+const weatherAttemptLog = path.join(tmpHome, 'weather-attempts.log');
+const boundAddressFile = path.join(tmpHome, 'bound-address.txt');
+const readWeatherAttempts = () => (
+  fs.existsSync(weatherAttemptLog)
+    ? fs.readFileSync(weatherAttemptLog, 'utf8').trim().split('\n').filter(Boolean).length
+    : 0
+);
 
 function request(port, {
   method = 'GET',
@@ -264,24 +249,39 @@ function createMaskedClientFrame(text) {
   return Buffer.concat([header, mask, masked]);
 }
 
-function waitForExit(processHandle, timeoutMs = 5000) {
-  if (processHandle.exitCode !== null) return Promise.resolve(processHandle.exitCode);
-  return Promise.race([
-    new Promise(resolve => processHandle.once('exit', resolve)),
-    new Promise((_, reject) => setTimeout(
-      () => reject(new Error('server did not exit after SIGTERM')),
-      timeoutMs,
-    )),
-  ]);
-}
-
-const port = await reserveEphemeralPort();
 const bridgeToken = 'hobotnica-bridge-secret-token-0123456789';
 const bridgeSecretsDir = path.join(tmpHome, '.local', 'share', 'hobotnica', 'userdata', 'secrets');
 const bridgeTokenFile = path.join(bridgeSecretsDir, 'claudeville-bridge-token');
 fs.mkdirSync(bridgeSecretsDir, { recursive: true, mode: 0o700 });
 fs.writeFileSync(bridgeTokenFile, `${bridgeToken}\n`, { mode: 0o600 });
 fs.chmodSync(bridgeTokenFile, 0o600);
+
+const preloadPath = path.join(tmpHome, 'security-preload.cjs');
+fs.writeFileSync(preloadPath, `'use strict';
+const fs = require('node:fs');
+const http = require('node:http');
+const attemptLog = ${JSON.stringify(weatherAttemptLog)};
+const addrFile = ${JSON.stringify(boundAddressFile)};
+const originalFetch = globalThis.fetch;
+globalThis.fetch = (url, options) => {
+  const parsed = url instanceof URL ? url : new URL(String(url));
+  if (parsed.hostname !== 'api.open-meteo.com') return originalFetch(url, options);
+  fs.appendFileSync(attemptLog, '1\\n');
+  throw new Error('Network unavailable');
+};
+const originalListen = http.Server.prototype.listen;
+let recorded = false;
+http.Server.prototype.listen = function (...args) {
+  if (!recorded) {
+    recorded = true;
+    this.once('listening', () => {
+      const addr = this.address();
+      if (addr && typeof addr === 'object') fs.writeFileSync(addrFile, String(addr.address || ''));
+    });
+  }
+  return originalListen.apply(this, args);
+};
+`);
 
 let mockHobotnicaServer = null;
 let mockHobotnicaPort = 0;
@@ -316,60 +316,19 @@ try {
     });
   });
 
-  const bootstrap = `
-    const http = require('http');
-    const originalListen = http.Server.prototype.listen;
-    http.Server.prototype.listen = function (...args) {
-      if (args[0] === 4000) args[0] = Number(process.env.CLAUDEVILLE_SMOKE_PORT);
-      return originalListen.apply(this, args);
-    };
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (url, options) => {
-      if (url.hostname !== 'api.open-meteo.com') return originalFetch(url, options);
-      process.send?.('offline-weather-attempt');
-      throw new Error('Network unavailable');
-    };
-    const runtime = require(${JSON.stringify(path.join(repoRoot, 'claudeville', 'server.js'))});
-    process.once('SIGTERM', () => runtime.shutdownRuntime({ reason: 'SIGTERM' }));
-    const instance = runtime.startServer();
-    instance.once('listening', () => process.send?.(instance.address()));
-  `;
-  const childEnv = {
-    ...process.env,
-    HOME: tmpHome,
-    PATH: binDir,
-    CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1',
-    CLAUDEVILLE_INGEST_TOKEN: 'security-smoke-token',
-    CLAUDEVILLE_HOBOTNICA_PORT: String(mockHobotnicaPort),
-    CLAUDEVILLE_SMOKE_PORT: String(port),
-    TZ: 'Europe/London',
-  };
-  delete childEnv.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
-  delete childEnv.HOBOTNICA_HOME;
-  delete childEnv.CLAUDEVILLE_SPEND_DIR;
-  child = spawn(process.execPath, ['-e', bootstrap], {
-    cwd: tmpHome,
-    env: childEnv,
-    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  server = await startIsolatedServer({
+    home: tmpHome,
+    nodeArgs: ['-r', preloadPath],
+    env: {
+      CLAUDEVILLE_INGEST_TOKEN: 'security-smoke-token',
+      CLAUDEVILLE_HOBOTNICA_PORT: String(mockHobotnicaPort),
+      TZ: 'Europe/London',
+    },
   });
-  child.on('message', message => {
-    if (message === 'offline-weather-attempt') weatherAttempts++;
-  });
-  const listeningAddress = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('server address was not reported')), 2000);
-    child.once('message', address => {
-      clearTimeout(timer);
-      resolve(address);
-    });
-  });
-  const collectOutput = chunk => {
-    childOutput = `${childOutput}${chunk.toString()}`.slice(-12_000);
-  };
-  child.stdout.on('data', collectOutput);
-  child.stderr.on('data', collectOutput);
+  const port = server.port;
 
   await waitForServer(port);
-  assert.equal((await listeningAddress).address, '127.0.0.1');
+  assert.equal(fs.readFileSync(boundAddressFile, 'utf8'), '127.0.0.1');
 
   const accepted = await request(port, { origin: `http://localhost:${port}` });
   assert.equal(accepted.statusCode, 200);
@@ -384,7 +343,7 @@ try {
   assert.equal(optedOut.statusCode, 200);
   assert.equal(optedOut.headers['cache-control'], 'no-store');
   assert.deepEqual(JSON.parse(optedOut.body), { fetchedAt: null, hourly: null, refreshAt: null });
-  assert.equal(weatherAttempts, 0, 'weather requires explicit opt-in');
+  assert.equal(readWeatherAttempts(), 0, 'weather requires explicit opt-in');
 
   for (const pathname of [
     '/api/providers',
@@ -403,13 +362,13 @@ try {
     assert.doesNotMatch(hostileOrigin.body, /providers|sessions|homeDir|subscription|quota/);
     assert.equal(hostileOrigin.headers['access-control-allow-origin'], undefined);
   }
-  assert.equal(weatherAttempts, 0, 'a hostile origin cannot opt in');
+  assert.equal(readWeatherAttempts(), 0, 'a hostile origin cannot opt in');
   const offline = await request(port, { pathname: weatherPath, headers: weatherHeaders });
   assert.equal(offline.statusCode, 200);
   assert.equal(JSON.parse(offline.body).hourly, null, 'weather is optional offline');
-  assert.equal(weatherAttempts, 1, 'opted-in weather tries the provider');
+  assert.equal(readWeatherAttempts(), 1, 'opted-in weather tries the provider');
   await request(port, { pathname: weatherPath, headers: weatherHeaders });
-  assert.equal(weatherAttempts, 1, 'a failed forecast is throttled');
+  assert.equal(readWeatherAttempts(), 1, 'a failed forecast is throttled');
 
   const hostileHost = await request(port, { host: 'attacker.example' });
   assert.equal(hostileHost.statusCode, 421);
@@ -896,16 +855,12 @@ try {
   validSocket.socket.destroy();
 
   console.log('server security smoke passed');
-} catch (error) {
-  if (childOutput) process.stderr.write(`${childOutput}\n`);
-  throw error;
 } finally {
   if (mockHobotnicaServer) {
     await new Promise(resolve => mockHobotnicaServer.close(resolve)).catch(() => {});
   }
-  if (child && child.exitCode === null) {
-    child.kill('SIGTERM');
-    await waitForExit(child).catch(() => {});
+  if (server) {
+    await server.stop().catch(() => {});
   }
   fs.rmSync(tmpHome, { recursive: true, force: true });
 }

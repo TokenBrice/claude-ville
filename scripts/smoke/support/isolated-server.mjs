@@ -64,7 +64,7 @@ async function stopChildTree(child) {
   }
 }
 
-export async function startIsolatedServer({ home, env } = {}) {
+export async function startIsolatedServer({ home, env, nodeArgs = [] } = {}) {
   const ownsHome = !home;
   const isolatedHome = home || makeTempDir('claudeville-server-');
   const binDir = path.join(isolatedHome, 'bin');
@@ -78,6 +78,7 @@ export async function startIsolatedServer({ home, env } = {}) {
     XDG_CONFIG_HOME: path.join(isolatedHome, '.config'),
     XDG_DATA_HOME: path.join(isolatedHome, '.local', 'share'),
     XDG_STATE_HOME: path.join(isolatedHome, '.local', 'state'),
+    XDG_CACHE_HOME: path.join(isolatedHome, '.cache'),
     CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1',
     CLAUDEVILLE_REPOSITORY_SCAN_ROOT: repositoryRoot,
     CLAUDEVILLE_OPENCODE_CONFIG_DIR: path.join(isolatedHome, '.config', 'opencode'),
@@ -96,6 +97,8 @@ export async function startIsolatedServer({ home, env } = {}) {
     'Z_AI_API_KEY',
     'GLM_QUOTA_URL',
     'ACP_GLM_BASE_URL',
+    'CODEX_CC_STATE_DIR',
+    'GEMINI_HOME',
     'HOBOTNICA_HOME',
     'CLAUDEVILLE_HOBOTNICA_TOKEN_FILE',
     'CLAUDEVILLE_HOBOTNICA_PORT',
@@ -133,7 +136,7 @@ export async function startIsolatedServer({ home, env } = {}) {
   try {
     fs.mkdirSync(binDir, { recursive: true });
     fs.mkdirSync(repositoryRoot, { recursive: true });
-    child = spawn(process.execPath, [SERVER_BOOTSTRAP, SERVER_MODULE], {
+    child = spawn(process.execPath, [...nodeArgs, SERVER_BOOTSTRAP, SERVER_MODULE], {
       cwd: REPO_ROOT,
       detached: process.platform !== 'win32',
       env: childEnv,
@@ -194,6 +197,7 @@ export async function startIsolatedServer({ home, env } = {}) {
     return {
       baseUrl: `http://127.0.0.1:${port}`,
       port,
+      home: isolatedHome,
       stop,
     };
   } catch (error) {
