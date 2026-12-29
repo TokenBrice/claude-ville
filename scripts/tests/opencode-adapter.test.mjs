@@ -98,6 +98,16 @@ test('OpenCode prefers compacted session title over CLI profile agent and falls 
   assert.equal(fallback.agentName, 'build');
   assert.equal(fallback.name, 'build');
 
+  for (const title of ['New session', 'New session - 2026-12-29T10:00:00.000Z']) {
+    const placeholder = buildOpenCodeSession({ ...baseRow, title }, [], now);
+    assert.equal(placeholder.agentName, 'build');
+    assert.equal(placeholder.name, 'build');
+  }
+  const realTitle = 'New session persistence bug';
+  const real = buildOpenCodeSession({ ...baseRow, title: realTitle }, [], now);
+  assert.equal(real.agentName, realTitle);
+  assert.equal(real.name, realTitle);
+
   const empty = buildOpenCodeSession({ ...baseRow, id: 'ses_empty', title: '', agent: '' }, [], now);
   assert.equal(empty.agentName, null);
   assert.equal(empty.name, null);

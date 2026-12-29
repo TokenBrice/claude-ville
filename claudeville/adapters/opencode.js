@@ -740,7 +740,9 @@ function rawSessionId(sessionId) {
 }
 
 function resolveOpenCodeAgentName(row) {
-  return compactText(row?.title, 80) || compactText(row?.agent, 80) || null;
+  const title = compactText(row?.title, 80);
+  if (title && !/^New session(?:\s*-\s*\d{4}-\d{2}-\d{2}T[\d:.+-]+Z?)?$/i.test(title)) return title;
+  return compactText(row?.agent, 80) || null;
 }
 
 function buildOpenCodeSessionRecord(row, parts) {

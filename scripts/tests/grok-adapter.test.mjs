@@ -207,3 +207,18 @@ test('Grok prefers task titles over generic CLI profile agent_name and falls bac
   assert.equal(unnamed.row().agentName, null);
   assert.equal(unnamed.detail().agentName, null);
 });
+
+for (const field of ['generated_title', 'session_summary']) {
+  test(`Grok compacts multiline ${field} in discovery and detail`, () => {
+    const grok = session(`multiline-${field}`, { [field]: '  Review\n\n  cache\t invalidation  ' });
+    assert.equal(grok.row().agentName, 'Review cache invalidation');
+    assert.equal(grok.detail().agentName, 'Review cache invalidation');
+  });
+
+  test(`Grok limits oversized ${field} to 80 characters in discovery and detail`, () => {
+    const grok = session(`oversized-${field}`, { [field]: 'A'.repeat(120 * 1024) });
+    const expected = `${'A'.repeat(77)}...`;
+    assert.equal(grok.row().agentName, expected);
+    assert.equal(grok.detail().agentName, expected);
+  });
+}

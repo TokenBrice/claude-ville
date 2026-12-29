@@ -55,6 +55,22 @@ test('legacy Kimi storage does not enable discovery, detail or watches', t => {
   assert.ok(paths.every(row => !row.path.split(path.sep).includes('.kimi')));
 });
 
+test('Kimi uses the newest appended index row for discovery and detail', t => {
+  const { adapter } = isolatedAdapter(t);
+  const sessionDir = path.join(adapter.homeDir, 'sessions', 'workspace', 'current');
+  const main = path.join(sessionDir, 'agents', 'main');
+  fs.mkdirSync(main, { recursive: true });
+  fs.writeFileSync(path.join(main, 'wire.jsonl'), '{}\n');
+  const index = path.join(adapter.homeDir, 'session_index.jsonl');
+  const append = workDir => fs.appendFileSync(index, JSON.stringify({ sessionId: 'current', sessionDir, workDir }) + '\n');
+
+  append('/old');
+  assert.equal(adapter.getActiveSessions(60_000)[0].project, '/old');
+  append('/new');
+  assert.equal(adapter.getActiveSessions(60_000)[0].project, '/new');
+  assert.equal(adapter.getSessionDetail('kimi-current').project, '/new');
+});
+
 test('Kimi counts all usage and bounds prototype-safe model buckets including a provisional row', t => {
   const { root, adapter } = isolatedAdapter(t);
   const session = path.join(root, '.kimi-code', 'sessions', 'workspace', 'models');

@@ -237,7 +237,9 @@ function readKimiCodeIndex() {
       from: 'end',
       count: KIMI_CODE_INDEX_MAX_LINES,
     });
-    for (const entry of entries) {
+    // Each key keeps its first match, so read appended corrections first.
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
       if (!entry?.sessionId) continue;
       const sessionDir = typeof entry.sessionDir === 'string'
         ? safeExistingDirectory(entry.sessionDir, KIMI_CODE_SESSIONS_DIR)
