@@ -27,6 +27,7 @@
 //   - Strict role 0 receiver guard: emission RGB = 0, role alpha = 0, no bloom,
 //     linear luminance <= 0.70, encoded Rec.709 Y <= 0.74, HSV S <= maxSat
 //     (and S <= 0.65 at V >= 0.50).
+import { compileWgslModule, gpuTextureUsage, gpuBufferUsage, gpuShaderStage } from './GpuWgpuUtils.js';
 import { TIME_GRADE_WGSL } from '../wgsl/grade.js';
 import { GPU_RECORD_FLAGS } from '../GpuWorldPolicy.js';
 import {
@@ -906,45 +907,6 @@ struct WaterResolveTargets {
 
 // ------------------------------------------------------------ WebGPU Pass class
 
-function gpuTextureUsage() {
-    return globalThis.GPUTextureUsage || {
-        COPY_SRC: 0x01,
-        COPY_DST: 0x02,
-        TEXTURE_BINDING: 0x04,
-        STORAGE_BINDING: 0x08,
-        RENDER_ATTACHMENT: 0x10,
-    };
-}
-
-function gpuBufferUsage() {
-    return globalThis.GPUBufferUsage || {
-        VERTEX: 0x20,
-        UNIFORM: 0x40,
-        COPY_DST: 0x08,
-    };
-}
-
-function gpuShaderStage() {
-    return globalThis.GPUShaderStage || {
-        VERTEX: 0x1,
-        FRAGMENT: 0x2,
-    };
-}
-
-async function compileShaderModule(device, code, label) {
-    const module = device.createShaderModule({ label, code });
-    const info = await module.getCompilationInfo?.();
-    const errors = (info?.messages || []).filter(msg => msg.type === 'error');
-    if (errors.length) {
-        const lines = code.split('\n');
-        const detail = errors.slice(0, 8).map(msg => (
-            `${label}:${msg.lineNum}:${msg.linePos} ${msg.message}\n    ${lines[msg.lineNum - 1]?.trim() ?? ''}`
-        )).join('\n');
-        throw new Error(`WGSL compilation failed (${errors.length} errors)\n${detail}`);
-    }
-    return module;
-}
-
 // Compiled state per device. World suspend/resume and Frontier toggles release the
 // pass and construct another on the same device, so shader modules, layouts and
 // pipelines (no attachment memory) outlive the instance. A replaced device misses.
@@ -1000,7 +962,7 @@ function createProgram(device) {
         bindGroupLayouts: [resolveParamsLayout, resolveTexturesLayout],
     });
 
-    const mirrorPipeline = compileShaderModule(device, PLANAR_MIRROR_CAPTURE_WGSL, 'planar-mirror.wgsl')
+    const mirrorPipeline = compileWgslModule(device, PLANAR_MIRROR_CAPTURE_WGSL, 'planar-mirror.wgsl')
         .then(module => device.createRenderPipelineAsync({
             label: 'planar-water-mirror-pipeline',
             layout: mirrorPipelineLayout,
@@ -1033,7 +995,7 @@ function createProgram(device) {
     return {
         sampler, mirrorBindGroupLayout, resolveParamsLayout, resolveTexturesLayout, resolvePipelineLayout,
         mirrorPipeline,
-        resolveModule: compileShaderModule(device, PLANAR_WATER_RESOLVE_WGSL, 'planar-water-resolve.wgsl'),
+        resolveModule: compileWgslModule(device, PLANAR_WATER_RESOLVE_WGSL, 'planar-water-resolve.wgsl'),
         resolvePipelines: new Map(),
     };
 }

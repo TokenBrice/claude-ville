@@ -57,7 +57,7 @@ test('mixed coast blocks retain the land class for each exposed wet-sand quadran
 
 test('both scene shaders resolve wet sand after swash at rest and on each covered flight tap', () => {
     for (const [file, crossBlockRead] of [
-        ['gpu/GpuWorldRenderer.js', 'texelFetch(u_materialMap, texel / 4, 0)'],
+        ['gpu/glsl/scene.js', 'texelFetch(u_materialMap, texel / 4, 0)'],
         ['gpu/wgsl/scene.js', 'textureLoad(materialMap, texel / 4, 0)'],
     ]) {
         const shader = read(file);
@@ -84,7 +84,7 @@ test('the GLSL and WGSL twins carry the same functions and the same numbers', ()
 });
 
 test('both scene shaders wire the field the same way', () => {
-    const glsl = read('gpu/GpuWorldRenderer.js');
+    const glsl = read('gpu/glsl/scene.js');
     const wgsl = read('gpu/wgsl/scene.js');
     for (const [source, uniform] of [[glsl, 'u_groundWeather'], [wgsl, 'frame.groundWeather']]) {
         assert.ok(source.includes('applyGroundWet(color, px)'), 'the wet step inside applyMaterialWeather');

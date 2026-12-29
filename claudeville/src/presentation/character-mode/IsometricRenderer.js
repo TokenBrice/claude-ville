@@ -66,7 +66,10 @@ import { openGroundTiles } from './AmbientGround.js';
 import { GROUND_CLASS, installGroundBake } from './GroundBake.js';
 import { drawSunLift } from './RakingLight.js';
 import { shadeFieldBufferBytes } from './ShadeField.js';
-import { OCEAN_HORIZON_WORLD_Y, coastDistanceProbe, drawCanvasWaterMood, drawOuterOcean, registerCoastBake, riverCurrentAt } from './CoastBake.js';
+import { OCEAN_HORIZON_WORLD_Y } from './SeaContract.js';
+import { coastDistanceProbe, registerCoastBake, riverCurrentAt } from './CoastBake.js';
+import { drawCanvasWaterMood } from './CoastMood.js';
+import { drawOuterOcean } from './OuterOcean.js';
 import { canvasWaterBudget, drawCanvasWaterState } from './CanvasWaterState.js';
 import { REVEAL_SAMPLE_H, REVEAL_SAMPLE_W, sampleRevealBands, sampleRevealBandsAsync } from './RevealBands.js';
 import { Compositor } from './Compositor.js';
@@ -105,7 +108,7 @@ import { StaticPropSprite } from './StaticPropDrawables.js';
 import { setRestSeatVisualBeat } from './RestSeats.js';
 import { worldEffectLevel } from './postfx/PostFxLadder.js';
 import { renderWorldFrame } from './WorldFrameRenderer.js';
-import { snapshotWebglFence } from './gpu/GpuWorldRenderer.js';
+import { snapshotWebglFence } from './gpu/WebglProbe.js';
 import { worldBackendController } from './WorldBackendController.js';
 import {
     ARTIFACT_MIN_ZOOM,

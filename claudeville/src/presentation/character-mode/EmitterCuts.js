@@ -31,7 +31,7 @@ import { atlasSourceRect } from './AssetManager.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
 import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
 import { buildEmitterCut, CanvasOverlayStampCache, emitterNightCarry } from './CanvasGrade.js';
-import { mirrorAccentGate, mirrorAccentLayers, mirrorAccentRainCut, mirrorStormDrop } from './CoastBake.js';
+import { mirrorAccentGate, mirrorAccentLayers, mirrorAccentRainCut, mirrorStormDrop } from './CoastMood.js';
 import {
     DAYTIME_WORK_BLOOM_CORE,
     isDaytimeHighEnergyBuilding,

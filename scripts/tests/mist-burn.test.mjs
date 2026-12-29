@@ -79,7 +79,7 @@ test('MS-2: fog weather keeps its density and the water, holding fogLandKeep and
 });
 
 test('MS-2: the mist top\'s burn shares are twins and the CPU top follows them', () => {
-    const glsl = read('gpu/GpuWorldRenderer.js');
+    const glsl = read('gpu/glsl/atmosphere.js');
     const wgsl = read('gpu/wgsl/atmosphere.js');
     assert.ok(glsl.includes('mix(${mistNumber(MIST.inland)} * u_mistBurn.x, u_mistBurn.y, near)'));
     assert.ok(wgsl.includes('mix(${mistNumber(MIST.inland)} * frame.mistBurn.x, frame.mistBurn.y, near)'));

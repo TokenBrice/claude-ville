@@ -463,7 +463,7 @@ test('no getImageData call remains reachable from a GPU draw path', () => {
         'agent draw records must consume only ready channel artifacts',
     );
 
-    const shader = sourceFile('gpu/GpuWorldRenderer.js');
+    const shader = sourceFile('gpu/glsl/scene.js');
     assert.match(shader, /materialWetness/);
     assert.match(shader, /glslMaterialWeatherFunctions/);
     assert.match(shader, /u_hasEmissiveMap/);

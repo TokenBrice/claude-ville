@@ -26,6 +26,9 @@ import {
     cloudCoveredShare,
     createLightBinScratch,
     effectBudgetMode,
+    hasActiveBloomEmitters,
+    DAYTIME_WORK_BLOOM_CORE,
+    DAYTIME_WORK_BLOOM_STRENGTH,
     gpuLightColorForShader,
     isAttentionLight,
     LIGHT_BREATH_SCALE,
@@ -115,6 +118,38 @@ export function resolveFrontierFrame(featureMask = 0, { planarRect, waterH = 0, 
     };
 }
 
+const EMPTY_WEATHER = Object.freeze({});
+
+export function createWorldFrame() {
+    return { sun: [0, 0, 0, 0], weather: [0, 0, 0, 0] };
+}
+
+// All vectors belong to the renderer. The caller applies the light-count
+// gate after admission, when the frame's actual light count is known.
+export function resolveWorldFrame(feed, level, out, batches = null, hdr = false) {
+    const grade = out.grade = resolveFrameGrade(feed);
+    const lighting = feed.lighting;
+    const sun = lighting?.sunDirIso;
+    out.sun[0] = finite(sun?.x, -0.7071);
+    out.sun[1] = finite(sun?.y, -0.7071);
+    out.sun[2] = clamp(finite(lighting?.sunWarmth), 0, 1);
+    out.sun[3] = clamp(finite(grade.sunBand, 1), 0, 1);
+    out.moonFill = clamp(finite(lighting?.moonFill, 0), 0, 1);
+    out.wetness = clamp(finite(feed.wetness, 0), 0, 1);
+    const cover = clamp(finite(feed.atmosphere?.weather?.cloudCover, 0), 0, 1);
+    out.overcast = clamp((cover - 0.7) / 0.2, 0, 1);
+    resolveWeatherUniform(feed, level, out.weather);
+
+    const energy = out.energy = sourceEnergyFor(lighting);
+    const work = out.daytimeWorkBloom = energy.bucket === 'daylight' && hasActiveBloomEmitters(batches);
+    out.coreEnergy = work ? DAYTIME_WORK_BLOOM_CORE : clamp(finite(energy.core, 1), 0, 2);
+    const bloom = work ? DAYTIME_WORK_BLOOM_STRENGTH : clamp(finite(energy.bloom, 1), 0, 2);
+    const mode = effectBudgetMode('bloom', level);
+    const strength = mode === 'off' ? 0 : mode === 'reduced' ? 0.42 : 0.72;
+    out.bloomStrength = strength * bloom * (hdr ? 0.5 : 1);
+    return out;
+}
+
 /** The frame's light grade (C2), or the neutral grade. */
 export function resolveFrameGrade(feed = {}) {
     return feed.atmosphere?.lightGrade || feed.lightGrade || NEUTRAL_GRADE;
@@ -144,18 +179,16 @@ export function resolveDiurnalFrame(feed, grade = resolveFrameGrade(feed)) {
  * `u_weather`: (rain, fog, storm, intensity), rain the liquid share (EN-4:
  * winter precipitation falls as snow, so 0), sheared by the ladder's
  * `weather-amplitude` (REDUCED x0.72 rain and intensity, MINIMAL no rain,
- * storm or intensity). A fresh array per call.
+ * storm or intensity). Supply a vector to reuse it across frames.
  */
-export function resolveWeatherUniform(feed = {}, level = POST_FX_LEVELS.FULL) {
-    const weather = feed.weather || feed.atmosphere?.weather || {};
+export function resolveWeatherUniform(feed = {}, level = POST_FX_LEVELS.FULL, uniform = [0, 0, 0, 0]) {
+    const weather = feed.weather || feed.atmosphere?.weather || EMPTY_WEATHER;
     const type = String(weather.type || 'clear');
     const rainy = type === 'rain' || type === 'storm' || type === 'overcast';
-    const uniform = [
-        rainy ? liquidPrecipitation(feed.atmosphere, weather) : 0,
-        clamp(finite(weather.fog, type === 'storm' ? 0.35 : 0), 0, 1),
-        type === 'storm' ? 1 : 0,
-        clamp(finite(weather.intensity), 0, 1),
-    ];
+    uniform[0] = rainy ? liquidPrecipitation(feed.atmosphere, weather) : 0;
+    uniform[1] = clamp(finite(weather.fog, type === 'storm' ? 0.35 : 0), 0, 1);
+    uniform[2] = type === 'storm' ? 1 : 0;
+    uniform[3] = clamp(finite(weather.intensity), 0, 1);
     const mode = effectBudgetMode('weather-amplitude', level);
     if (mode === 'reduced') {
         uniform[0] *= 0.72;

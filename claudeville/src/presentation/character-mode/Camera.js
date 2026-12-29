@@ -16,7 +16,7 @@ import {
     planGlide,
     sampleGlide,
 } from './CameraCurves.js';
-import { OCEAN_HORIZON_WORLD_Y } from './CoastBake.js';
+import { OCEAN_HORIZON_WORLD_Y } from './SeaContract.js';
 import { buildingCenterToWorld, mapWorldCorners, tileToWorld, worldToTile } from './Projection.js';
 import { getReservedRects } from '../shared/ReservedRects.js';
 

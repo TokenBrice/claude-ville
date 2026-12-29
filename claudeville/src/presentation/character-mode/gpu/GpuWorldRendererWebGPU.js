@@ -4,18 +4,12 @@ import {
     surfaceReliefStrengthFor,
 } from '../../shared/DisplaySettings.js';
 import {
-    accountSourceTextures, BLOOM_SCALE, captureRecordWords, ema, GPU_PASS_NAMES, GPU_TIMER_DENSE_MISS_SHARE,
-    GPU_TIMER_EVERY, GPU_TIMER_RING, initializeWorldRenderer, notePresentInterval, RAIN_LAYER_TABLE,
-    recordFrameTimerSample, recordPass, resizeWorldBacking,
+    accountSourceTextures, BLOOM_SCALE, captureRecordWords, GPU_PASS_NAMES, GPU_TIMER_RING, GpuWorldRendererShared,
+    initializeWorldRenderer, RAIN_LAYER_TABLE, recordFrameTimerSample, recordPass, resizeWorldBacking,
     TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics, worldMemoryBudgets,
 } from './GpuWorldRendererShared.js';
 import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
-import {
-    GpuTextureCacheState,
-    immutableSourceSignature,
-    isImageSourceUnloaded,
-    isImmutableTextureSource,
-} from './GpuTextureCache.js';
+import { immutableSourceSignature } from './GpuTextureCache.js';
 // Wave 10 (10.1 Stage A) — the resident world on WebGPU, behind WebGL2 and
 // opt-in (`?renderer=webgpu`). The same interface as GpuWorldRenderer (contract
 // §4.4) over the same inputs: GpuSceneBuilder's record stream batched by
@@ -26,50 +20,20 @@ import {
 // gpu/wgsl/ (index.js). Uploads land the bytes WebGL2 uploads (wgpu/
 // GpuWgpuTextures.js).
 import {
-    buildStableGpuBatches,
-    CLOUD_TILE_SIZE,
-    DAYTIME_WORK_BLOOM_CORE,
-    DAYTIME_WORK_BLOOM_STRENGTH,
-    effectBudgetMode,
-    EFFECT_BUDGET,
-    GPU_PARTICLE_INSTANCE_BYTES,
-    GPU_RECORD_FLAGS,
-    hasActiveBloomEmitters,
-    LIGHT_TILE_STRIDE,
-    selectGpuTimingMetrics,
-    defaultFrontier,
-    resolveFrontierPolicy,
+    buildStableGpuBatches, CLOUD_TILE_SIZE, effectBudgetMode, EFFECT_BUDGET, GPU_PARTICLE_INSTANCE_BYTES,
+    GPU_RECORD_FLAGS, LIGHT_TILE_STRIDE, defaultFrontier, resolveFrontierPolicy,
 } from './GpuWorldPolicy.js';
 import {
-    cloudTile,
-    createAtmosphereCourses,
-    createPuddleUniforms,
-    createSeaWeather,
-    createWaterFx,
-    resolveAtmosphereCourses,
-    resolveCamera,
-    resolveFatPixels,
-    resolveFrameGrade,
-    resolveFrontierFrame,
-    resolveDiurnalFrame,
-    resolveLights,
-    resolveMist,
-    resolveMistBurn,
-    resolveSeaState,
-    createSeaState,
-    resolveOccluderChannel,
-    resolvePaletteLut,
-    agentPaletteLut,
-    resolvePuddles,
-    resolveSeaWeather,
-    resolveWaterFx,
-    resolveWeatherUniform,
+    cloudTile, createAtmosphereCourses, createPuddleUniforms, createSeaWeather, createWaterFx, resolveCamera,
+    resolveFatPixels, resolveFrontierFrame, resolveDiurnalFrame, resolveLights, createSeaState,
+    resolveOccluderChannel, resolvePaletteLut, agentPaletteLut, resolvePuddles, resolveSeaWeather, resolveWaterFx,
 } from './GpuFrameState.js';
 import { createRecordStaging, RECORD_INSTANCE_BYTES, stageGpuRecords } from './GpuRecordLayout.js';
-import { ALBEDO_PAGE_SIZE, validTexturePatch } from './GpuAlbedoPage.js';
-import { coastFieldTexels, mirrorStormDrop, openSeaHazeRows, openSeaSky, openSeaSquall, waterMoodFor } from '../CoastBake.js';
+import { ALBEDO_PAGE_SIZE } from './GpuAlbedoPage.js';
+import { coastFieldTexels } from '../CoastBake.js';
+import { mirrorStormDrop, waterMoodFor } from '../CoastMood.js';
+import { openSeaHazeRows, openSeaSky, openSeaSquall } from '../OuterOcean.js';
 import { POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
-import { sourceEnergyFor } from '../AtmosphereState.js';
 import { particleMotifMask } from '../ParticleSystem.js';
 import { CUE_RUN_VERTICES, GROUND_CUE_TEXTURE_KEY } from '../GroundCueRecords.js';
 import {
@@ -126,7 +90,7 @@ import {
 import { WindFieldCompute, normalizeEmitters, WIND_WORLD_BOUNDS } from './wgpu/WindFieldCompute.js';
 import { baseWindX } from '../Wind.js';
 import { VolumetricShaftsPass } from './wgpu/VolumetricShaftsPass.js';
-import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../../config/constants.js';
+import { harborBasin } from '../HarborPlanarMask.js';
 import { GpuWgpuTimer } from './wgpu/GpuWgpuTimestamps.js';
 import { waterMaxSaturation } from '../GradeEvaluator.js';
 import { resolveFirelight } from './Firelight.js';
@@ -264,90 +228,8 @@ export function planarMirrorFoot(record, waterZ) {
 
 export function waterInputs(terrain) {
     const { coast, contacts } = terrain.frontierCoast;
-    const basinSeed = new Uint8Array(coast.cols * coast.rows);
-    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
-    for (let ty = 0; ty < MAP_SIZE; ty++) for (let tx = 0; tx < MAP_SIZE; tx++) {
-        const key = tx + ',' + ty;
-        const meta = terrain.waterMeta?.get(key);
-        const harbor = terrain.harborTiles?.has(key) || meta?.region === 'harbor';
-        if (!harbor) continue;
-        const cx = (tx - ty) * TILE_WIDTH / 2, cy = (tx + ty) * TILE_HEIGHT / 2;
-        for (let y = cy - TILE_HEIGHT / 2; y < cy + TILE_HEIGHT / 2; y += 2) {
-            for (let x = cx - TILE_WIDTH / 2; x < cx + TILE_WIDTH / 2; x += 2) {
-                if (Math.abs((x + 1 - cx) / (TILE_WIDTH / 2)) + Math.abs((y + 1 - cy) / (TILE_HEIGHT / 2)) > 1) continue;
-                const col = (x - coast.x) >> 1, row = (y - coast.y) >> 1;
-                if (col < 0 || col >= coast.cols || row < 0 || row >= coast.rows) continue;
-                basinSeed[row * coast.cols + col] = 1;
-            }
-        }
-        left = Math.min(left, cx - TILE_WIDTH / 2); right = Math.max(right, cx + TILE_WIDTH / 2);
-        top = Math.min(top, cy - TILE_HEIGHT / 2); bottom = Math.max(bottom, cy + TILE_HEIGHT / 2);
-    }
-    // Smooth the coarse iso-tile harbor footprint into a rounded organic basin
-    // envelope (two separable box blurs on the 2 px coast grid, thresholded so
-    // convex corners round cleanly past the Harbor spire reflection and east
-    // map edge without jagged tile stair-steps, staying inside the 1024x512 cap).
-    const basin = new Uint16Array(coast.cols * coast.rows);
-    if (right >= left) {
-        const blurR = 14;
-        const padCells = blurR * 2 + 4;
-        const c0 = Math.max(0, ((left - coast.x) >> 1) - padCells);
-        const c1 = Math.min(coast.cols - 1, ((right - coast.x) >> 1) + padCells);
-        const r0 = Math.max(0, ((top - coast.y) >> 1) - padCells);
-        const r1 = Math.min(coast.rows - 1, ((bottom - coast.y) >> 1) + padCells);
-        const bw = c1 - c0 + 1, bh = r1 - r0 + 1;
-        const bufA = new Float32Array(bw * bh);
-        const bufB = new Float32Array(bw * bh);
-        for (let r = 0; r < bh; r++) {
-            const srcRow = (r0 + r) * coast.cols + c0;
-            const dstRow = r * bw;
-            for (let c = 0; c < bw; c++) bufA[dstRow + c] = basinSeed[srcRow + c];
-        }
-        const span = blurR * 2 + 1;
-        for (let pass = 0; pass < 2; pass++) {
-            for (let r = 0; r < bh; r++) {
-                const row = r * bw;
-                let sum = 0;
-                for (let k = -blurR; k <= blurR; k++) sum += bufA[row + Math.min(bw - 1, Math.max(0, k))];
-                for (let c = 0; c < bw; c++) {
-                    bufB[row + c] = sum / span;
-                    sum += bufA[row + Math.min(bw - 1, c + blurR + 1)] - bufA[row + Math.max(0, c - blurR)];
-                }
-            }
-            for (let c = 0; c < bw; c++) {
-                let sum = 0;
-                for (let k = -blurR; k <= blurR; k++) sum += bufB[Math.min(bh - 1, Math.max(0, k)) * bw + c];
-                for (let r = 0; r < bh; r++) {
-                    bufA[r * bw + c] = sum / span;
-                    sum += bufB[Math.min(bh - 1, r + blurR + 1) * bw + c] - bufB[Math.max(0, r - blurR) * bw + c];
-                }
-            }
-        }
-        let sLeft = left, sRight = right, sTop = top, sBottom = bottom;
-        for (let r = 0; r < bh; r++) {
-            const row = r0 + r;
-            const wy = coast.y + row * 2;
-            for (let c = 0; c < bw; c++) {
-                const col = c0 + c;
-                const cell = row * coast.cols + col;
-                if (!basinSeed[cell] && bufA[r * bw + c] < 0.24) continue;
-                basin[cell] = 1;
-                const wx = coast.x + col * 2;
-                if (wx < sLeft) sLeft = wx;
-                if (wx + 2 > sRight) sRight = wx + 2;
-                if (wy < sTop) sTop = wy;
-                if (wy + 2 > sBottom) sBottom = wy + 2;
-            }
-        }
-        left = sLeft; right = sRight; top = sTop; bottom = sBottom;
-    }
-    const coastMaxX = coast.x + coast.cols * 2;
-    const coastMaxY = coast.y + coast.rows * 2;
-    const rectX = right < left ? 0 : Math.max(coast.x, Math.floor((left - 10) / 2) * 2);
-    const rectY = right < left ? 0 : Math.max(coast.y, Math.floor((top - 10) / 2) * 2);
-    const rectW = right < left ? 0 : Math.min(1024, Math.min(coastMaxX - rectX, Math.ceil((right + 10 - rectX) / 2) * 2));
-    const rectH = right < left ? 0 : Math.min(512, Math.min(coastMaxY - rectY, Math.ceil((bottom + 10 - rectY) / 2) * 2));
-    const rect = right < left ? [0, 0, 0, 0] : [rectX, rectY, rectW, rectH];
+    const { rect, edge, basin } = harborBasin(terrain, coast);
+    const [rectX, rectY, rectW, rectH] = rect;
     // Only the planar resolve samples the solver. Keep its isotropic
     // grid on the Harbor, independent of distant rivers and spillways.
     const rippleScale = Math.min(RIPPLE_GRID_WIDTH / Math.max(1, rectW), RIPPLE_GRID_HEIGHT / Math.max(1, rectH));
@@ -366,7 +248,6 @@ export function waterInputs(terrain) {
     const contact = new Uint8Array(w * h * 4);
     const localBasin = new Uint16Array(w * h / 4);
     const exposure = new Uint8Array(w * h / 4);
-    const edge = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         const px = x + ox - coast.x, py = y + oy - coast.y;
         const cell = (py >> 1) * coast.cols + (px >> 1);
@@ -375,7 +256,6 @@ export function waterInputs(terrain) {
         localBasin[local] = 1;
         exposure[local] = terrain.frontierCoast.exposure[cell] || 0;
         const i = y * w + x;
-        edge[i] = Math.min(9, 1 + (x > 0 ? edge[i - 1] : 0), 1 + (y > 0 ? edge[i - w] : 0));
         if (exposure[local] & (1 << ((px & 1) + 2 * (py & 1)))) mask[i] = 4;
     }
     const samples = new DataView(contacts.buffer, contacts.byteOffset, contacts.byteLength);
@@ -389,7 +269,6 @@ export function waterInputs(terrain) {
     }
     for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
         const i = y * w + x;
-        if (edge[i]) edge[i] = Math.min(edge[i], 1 + (x + 1 < w ? edge[i + 1] : 0), 1 + (y + 1 < h ? edge[i + w] : 0));
         if (!mask[i]) continue;
         const cell = ((y + oy - coast.y) >> 1) * coast.cols + ((x + ox - coast.x) >> 1);
         // On the 8 px dithered collar, CoastBake partitions each 2x2 cell per pixel
@@ -470,8 +349,9 @@ const MAX_SURFACE_GROUPS = 2 * (MAX_SURFACE_PAGES + 2);
 const MAX_BATCH_BIND_GROUPS = 512;
 const MAX_BATCH_VARIANTS = 8;
 
-export class GpuWorldRendererWebGPU {
+export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
     constructor(canvas, { enabled = true, device = null, adapter = null, pipelines = null, frontierEnabled } = {}) {
+        super();
         this.backend = 'webgpu';
         this._frontierAllowed = defaultFrontier(canvas, true);
         this.frontierConfig = { enabled: defaultFrontier(canvas, frontierEnabled), mirror: true, ripples: true, surfaceDepth: true, wind: true, shafts: true, gi: false };
@@ -539,7 +419,6 @@ export class GpuWorldRendererWebGPU {
         this._frameViews = createUniformViews(FRAME_UNIFORM_LAYOUT.size);
         this._frameState = {};
         this._batchViews = createUniformViews(BATCH_UNIFORM_STRIDE * 64);
-        this._batchState = {};
         this._bloomParams = createUniformViews(512);
         this._frameBindGroup = null;
         this._attributionPipelines = null;
@@ -933,7 +812,6 @@ export class GpuWorldRendererWebGPU {
         };
         this._frameBuffer = device.createBuffer({ size: FRAME_UNIFORM_LAYOUT.size, usage: u.UNIFORM | u.COPY_DST, label: 'world-frame' });
         this._batchBuffer = null;
-        this._batchBufferSlots = 0;
         this._recordBuffer = null;
         this._recordBufferBytes = 0;
         this._markRecordBuffer = null;
@@ -1023,7 +901,6 @@ export class GpuWorldRendererWebGPU {
         this.cloudTileView = null;
         this._frameBuffer = null;
         this._batchBuffer = null;
-        this._batchBufferSlots = 0;
         this._recordBuffer = null;
         this._recordBufferBytes = 0;
         this._markRecordBuffer = null;
@@ -1204,17 +1081,6 @@ export class GpuWorldRendererWebGPU {
 
     isActive() {
         return Boolean(this.enabled && this.supported && this.contextHealthy && !this.failure && !this.disposed && !this.suspended);
-    }
-
-    supportsSceneCommands(request) {
-        const commands = request?.commands;
-        if (!commands?.length) return false;
-        for (let index = 0; index < commands.length; index++) {
-            const command = commands[index];
-            if (!command?.source || !Number.isFinite(command.x) || !Number.isFinite(command.y)
-                || !(command.width > 0) || !(command.height > 0)) return false;
-        }
-        return true;
     }
 
     setEnabled(enabled) {
@@ -1412,11 +1278,6 @@ export class GpuWorldRendererWebGPU {
             gpuMsP95: this.gpuMsP95, policy: this._frontierPolicy };
     }
 
-    setLightClusterOverride(value = null) {
-        this.lightClusterOverride = value == null ? null : Boolean(value);
-        return this.lightClusterOverride;
-    }
-
     suspend() {
         if (this.disposed || this.suspended) return;
         this.suspended = true;
@@ -1445,15 +1306,6 @@ export class GpuWorldRendererWebGPU {
         }
     }
 
-    hasResidentTexture(key, revision) {
-        const entry = this._textureEntries.get(key);
-        return Boolean(this.contextHealthy && entry?.texture && entry.source && entry.revision === revision);
-    }
-
-    _textureCache() {
-        return this._textureCacheState || (this._textureCacheState = new GpuTextureCacheState());
-    }
-
     _flushDeferredTextureDestroys() {
         const list = this._deferredDestroyTextures;
         if (!list?.length) return;
@@ -1461,243 +1313,64 @@ export class GpuWorldRendererWebGPU {
         list.length = 0;
     }
 
-    _entryFor(key, format) {
-        let entry = this._textureEntries.get(key);
-        if (!entry) {
-            entry = { texture: null, view: null, source: null, src: '', revision: null, width: 0, height: 0, bytes: 0, format, backing: null, lastUsedFrame: -1 };
-            this._textureEntries.set(key, entry);
-            this._textureCacheNeedsTrim = true;
-        }
-        return entry;
-    }
-
     // Canvas/image sources, cached by key: a whole upload on a new source,
     // size or non-continuous revision, sub-rect patches otherwise (the WebGL2
     // `_textureFor` rules, patch validity included).
-    _textureFor(key, source, revision = null, updates = null) {
-        if (!source || source.width === 0 || source.height === 0 || isImageSourceUnloaded(source)) return null;
-        const width = Math.max(1, Math.floor(source.width || source.videoWidth || 1));
-        const height = Math.max(1, Math.floor(source.height || source.videoHeight || 1));
-        let entry = this._textureEntries.get(key);
-        if (source.gpuResident === true) {
-            if (!entry || entry.revision !== revision || entry.width !== width || entry.height !== height) return null;
-            this._textureCache().markUsed(entry, this.frames + 1);
-            return entry.view;
-        }
-        const cache = this._textureCache();
-        const currentFrame = this.frames + 1;
-        const prevCachedBytes = this._cachedTextureBytes || 0;
-        const immutable = isImmutableTextureSource(source);
-        const src = immutableSourceSignature(source);
-        const srcChanged = (entry?.src || '') !== src;
-        const storageChanged = !entry || !entry.texture || entry.source !== source || srcChanged || entry.width !== width || entry.height !== height;
-        const revisionChanged = !entry || (!immutable && entry.revision !== revision);
-        if (storageChanged || revisionChanged) {
-            const hasUpdates = Array.isArray(updates) && updates.length > 0;
-            const reusable = !hasUpdates && (!entry?._sourceInvalidated || immutable)
-                ? cache.findReusableBacking(source, { width, height, format: 'rgba8', revision, src })
-                : null;
-            if (reusable) {
-                entry = this._entryFor(key, 'rgba8');
-                const alreadyAttached = entry.backing === reusable;
-                const backingUsedThisFrame = cache.isBackingUsedInFrame(entry, currentFrame);
-                if (entry.backing && !alreadyAttached) {
-                    const { freedBytes, destroyedTexture } = cache.detachEntry(key, entry, { removeEntry: false });
-                    if (destroyedTexture) {
-                        if (backingUsedThisFrame) (this._deferredDestroyTextures ||= []).push(destroyedTexture);
-                        else destroyedTexture.destroy?.();
-                    }
-                    this._cachedTextureBytes = (this._cachedTextureBytes || 0) - freedBytes;
-                } else if (!entry.backing && entry.texture && entry.texture !== reusable.texture) {
-                    if (backingUsedThisFrame) (this._deferredDestroyTextures ||= []).push(entry.texture);
-                    else entry.texture.destroy?.();
-                    this._cachedTextureBytes = (this._cachedTextureBytes || 0) - (entry.bytes || 0);
-                }
-                cache.attachEntry(key, entry, reusable, { reused: !alreadyAttached });
-                entry.source = source;
-                entry.src = src;
-                entry.revision = revision;
-                entry._sourceInvalidated = false;
-                if (storageChanged || (this._cachedTextureBytes || 0) !== prevCachedBytes) {
-                    this._textureCacheNeedsTrim = true;
-                    this._updateTextureBytes();
-                }
-                cache.markUsed(entry, currentFrame);
-                return entry.view;
-            }
-            entry = this._entryFor(key, 'rgba8');
-            const sharedBacking = Boolean(entry.backing && entry.backing.refCount > 1);
-            const backingUsedThisFrame = cache.isBackingUsedInFrame(entry, currentFrame);
-            const started = performance.now();
-            const canPatch = !storageChanged && hasUpdates
-                && updates.every(update => validTexturePatch(update, width, height, entry.revision));
-            let uploadedBytes = 0;
-            let targetTexture = entry.texture;
-            let targetView = entry.view;
-            let allocatedFresh = false;
-            // Never overwrite or destroy a backing already sampled by any key
-            // in this same unsubmitted frame: allocate a fresh texture and
-            // defer destroying the replaced backing until post-submit.
-            const needFreshTexture = (
-                sharedBacking
-                || !entry.texture
-                || entry.width !== width
-                || entry.height !== height
-                || entry.format !== 'rgba8'
-                || backingUsedThisFrame
-            );
-            try {
-                if (needFreshTexture) {
-                    targetTexture = createWgpuTexture(this.device, width, height, 'rgba8', { external: true, label: key });
-                    allocatedFresh = true;
-                    targetView = targetTexture.createView();
-                    if (canPatch) {
-                        const encoder = this.device.createCommandEncoder();
-                        encoder.copyTextureToTexture({ texture: entry.texture }, { texture: targetTexture }, [width, height, 1]);
-                        this.device.queue.submit([encoder.finish()]);
-                    }
-                }
-                if (canPatch) {
-                    for (const update of updates) {
-                        if (!update?.source) continue;
-                        const updateWidth = Math.floor(update.width || update.source.width);
-                        const updateHeight = Math.floor(update.height || update.source.height);
-                        copySourceToTexture(this.device, targetTexture, update.source, {
-                            sx: Math.floor(update.sx || 0),
-                            sy: Math.floor(update.sy || 0),
-                            width: updateWidth,
-                            height: updateHeight,
-                            x: Math.max(0, Math.floor(update.x || 0)),
-                            y: Math.max(0, Math.floor(update.y || 0)),
-                        });
-                        uploadedBytes += Math.max(0, updateWidth) * Math.max(0, updateHeight) * 4;
-                    }
-                } else {
-                    copySourceToTexture(this.device, targetTexture, source, { width, height });
-                    uploadedBytes = width * height * 4;
-                }
-            } catch (error) {
-                if (allocatedFresh) targetTexture?.destroy?.();
-                // An undecodable source (an image still loading) draws nothing
-                // this frame and retries on the next.
-                cache.invalidateEntrySource(entry);
-                entry.revision = null;
-                return null;
-            }
-            const bytes = width * height * 4;
-            if (sharedBacking) {
-                cache.detachEntry(key, entry, { removeEntry: false });
-            } else if (allocatedFresh && entry.backing) {
-                const { freedBytes, destroyedTexture } = cache.detachEntry(key, entry, { removeEntry: false, invalidateBacking: true });
-                if (destroyedTexture) {
-                    if (backingUsedThisFrame) (this._deferredDestroyTextures ||= []).push(destroyedTexture);
-                    else destroyedTexture.destroy?.();
-                }
-                this._cachedTextureBytes = (this._cachedTextureBytes || 0) - freedBytes;
-            } else if (allocatedFresh && entry.texture && entry.texture !== targetTexture) {
-                if (backingUsedThisFrame) (this._deferredDestroyTextures ||= []).push(entry.texture);
-                else entry.texture.destroy?.();
-                this._cachedTextureBytes = (this._cachedTextureBytes || 0) - (entry.bytes || 0);
-            }
-            if (entry.backing) {
-                const delta = cache.updateExclusiveBacking(entry.backing, {
-                    texture: targetTexture, view: targetView, width, height, format: 'rgba8', bytes, source, src, revision,
-                });
-                this._cachedTextureBytes = (this._cachedTextureBytes || 0) + delta;
-            } else {
-                const backing = cache.createBacking({
-                    key, texture: targetTexture, view: targetView, width, height, format: 'rgba8', bytes, source, src, revision,
-                });
-                cache.attachEntry(key, entry, backing);
-                this._cachedTextureBytes = (this._cachedTextureBytes || 0) + bytes;
-            }
-            entry.texture = targetTexture;
-            entry.view = targetView;
-            entry.format = 'rgba8';
-            entry.source = source;
-            entry.src = src;
-            entry.revision = revision;
-            entry.width = width;
-            entry.height = height;
-            entry.bytes = bytes;
-            entry._sourceInvalidated = false;
-            const elapsed = performance.now() - started;
-            this.uploads++;
-            this.uploadBytes += uploadedBytes;
-            this._uploadByteKinds[canPatch ? 'imagePatches' : 'wholeImages'] += uploadedBytes;
-            this._frameUploadMs += elapsed;
-            cache.recordUpload(key, uploadedBytes, elapsed, currentFrame);
-            if (storageChanged || (this._cachedTextureBytes || 0) !== prevCachedBytes) {
-                this._textureCacheNeedsTrim = true;
-                this._updateTextureBytes();
-            }
-        } else if (entry.revision !== revision) {
-            entry.revision = revision;
-        }
-        cache.markUsed(entry, currentFrame);
-        return entry.view;
+    _textureHandle(entry) { return entry.view; }
+
+    _typedFormat(format) { return this.device && this.contextHealthy && WGPU_TEXTURE_FORMATS[format]; }
+
+    _needsNewStorage(entry, width, height) {
+        return entry.width !== width || entry.height !== height || entry.format !== 'rgba8';
     }
 
-    /** V9 typed-field upload (r8, rg8, r16ui, rgba32f, rgba8), cached by key and revision. */
-    uploadTypedTexture(key, { width, height, format, data, revision = null } = {}) {
-        const spec = WGPU_TEXTURE_FORMATS[format];
-        const w = Math.floor(finite(width));
-        const h = Math.floor(finite(height));
-        const channels = spec ? spec.bytesPerTexel / spec.array.BYTES_PER_ELEMENT : 0;
-        if (!this.device || !this.contextHealthy || !spec || w <= 0 || h <= 0
-            || !(data instanceof spec.array) || data.length < w * h * channels) {
-            return null;
+    _discardTexture(texture, inFrame) {
+        if (inFrame) (this._deferredDestroyTextures ||= []).push(texture);
+        else texture.destroy?.();
+    }
+
+    _uploadField(target, spec) {
+        const { key, width, height, format, source, bytes } = target;
+        if (!target.texture) {
+            target.texture = createWgpuTexture(this.device, width, height, format, { label: key });
+            target.view = target.texture.createView();
         }
-        const bytes = w * h * spec.bytesPerTexel;
-        const cache = this._textureCache();
-        const prevCachedBytes = this._cachedTextureBytes || 0;
-        let entry = this._textureEntries.get(key);
-        const storageChanged = !entry || !entry.texture || entry.format !== format || entry.width !== w || entry.height !== h;
-        const backingUsedThisFrame = cache.isBackingUsedInFrame(entry, this.frames + 1);
-        entry = entry || this._entryFor(key, format);
-        if (storageChanged || entry.revision !== revision || entry.source !== data) {
-            const started = performance.now();
-            if (storageChanged || backingUsedThisFrame || entry.backing?.refCount > 1) {
-                const { freedBytes, destroyedTexture } = entry.backing
-                    ? cache.detachEntry(key, entry, { invalidateBacking: true })
-                    : { freedBytes: entry.bytes || 0, destroyedTexture: entry.texture };
-                if (destroyedTexture) {
-                    if (backingUsedThisFrame) (this._deferredDestroyTextures ||= []).push(destroyedTexture);
-                    else destroyedTexture.destroy?.();
-                }
-                this._cachedTextureBytes = (this._cachedTextureBytes || 0) - freedBytes;
-                const texture = createWgpuTexture(this.device, w, h, format, { label: key });
-                const view = texture.createView();
-                const backing = cache.createBacking({ key, texture, view, width: w, height: h, format, bytes, source: data, revision });
-                cache.attachEntry(key, entry, backing);
-                this._cachedTextureBytes = (this._cachedTextureBytes || 0) + bytes;
-            } else if (entry.backing) {
-                cache.updateExclusiveBacking(entry.backing, { source: data, revision });
-            } else {
-                const backing = cache.createBacking({ key, texture: entry.texture, view: entry.view, width: w, height: h, format, bytes, source: data, revision });
-                cache.attachEntry(key, entry, backing);
-            }
-            const view = data.length === w * h * channels ? data : data.subarray(0, w * h * channels);
-            writeTextureRows(this.device, entry.texture, view, w, h, spec.bytesPerTexel);
-            entry.source = data;
-            entry.src = '';
-            entry.revision = revision;
-            entry.width = w;
-            entry.height = h;
-            entry.bytes = bytes;
-            const elapsed = performance.now() - started;
-            this.uploads++;
-            this.uploadBytes += bytes;
-            this._uploadByteKinds.typedFields += bytes;
-            this._frameUploadMs += elapsed;
-            cache.recordUpload(key, bytes, elapsed, this.frames + 1);
-            if (storageChanged || this._cachedTextureBytes !== prevCachedBytes) {
-                this._textureCacheNeedsTrim = true;
-                this._updateTextureBytes();
+        const data = source.byteLength === bytes ? source : source.subarray(0, bytes / source.BYTES_PER_ELEMENT);
+        writeTextureRows(this.device, target.texture, data, width, height, spec.bytesPerTexel);
+    }
+
+    _uploadImage(target, updates, previousTexture) {
+        const { key, width, height, source } = target;
+        let uploadedBytes = 0;
+        if (!target.texture) {
+            target.texture = createWgpuTexture(this.device, width, height, 'rgba8', { external: true, label: key });
+            target.view = target.texture.createView();
+            if (updates) {
+                const encoder = this.device.createCommandEncoder();
+                encoder.copyTextureToTexture({ texture: previousTexture }, { texture: target.texture }, [width, height, 1]);
+                this.device.queue.submit([encoder.finish()]);
             }
         }
-        cache.markUsed(entry, this.frames + 1);
-        return entry.view;
+        if (updates) {
+            for (const update of updates) {
+                if (!update?.source) continue;
+                const updateWidth = Math.floor(update.width || update.source.width);
+                const updateHeight = Math.floor(update.height || update.source.height);
+                copySourceToTexture(this.device, target.texture, update.source, {
+                    sx: Math.floor(update.sx || 0),
+                    sy: Math.floor(update.sy || 0),
+                    width: updateWidth,
+                    height: updateHeight,
+                    x: Math.max(0, Math.floor(update.x || 0)),
+                    y: Math.max(0, Math.floor(update.y || 0)),
+                });
+                uploadedBytes += Math.max(0, updateWidth) * Math.max(0, updateHeight) * 4;
+            }
+        } else {
+            copySourceToTexture(this.device, target.texture, source, { width, height });
+            uploadedBytes = width * height * 4;
+        }
+        return uploadedBytes;
     }
 
     _nonTextureBytes() {
@@ -1716,10 +1389,6 @@ export class GpuWorldRendererWebGPU {
         }
         this._flushDeferredTextureDestroys();
         trimTextureCache(this, protectedFrame, destroySourceTexture, isFrontierTexture);
-    }
-
-    setPassSamplingEnabled(enabled) {
-        this.passSamplingEnabled = Boolean(enabled);
     }
 
     _recordFrameTimerSample(gpuMs, arm = undefined) {
@@ -1741,49 +1410,6 @@ export class GpuWorldRendererWebGPU {
         }
     }
 
-    // B.1b + V9 sidecars, as `GpuWorldRenderer._uploadBatchTextures`.
-    _uploadBatchTextures(batches, occluderChannelEnabled = true) {
-        const page = this._albedoPage;
-        if (page) {
-            const started = performance.now();
-            const uploads = page.uploads;
-            const bytes = page.flushUploads();
-            if (bytes) {
-                const elapsed = performance.now() - started;
-                const count = page.uploads - uploads;
-                this.uploads += count;
-                this.uploadBytes += bytes;
-                this._uploadByteKinds.albedoPage += bytes;
-                this._frameUploadMs += elapsed;
-                this._textureCache().recordPageFlush(count, bytes, elapsed, page._frameSameFrameReuploads || 0);
-            }
-        }
-        for (let index = 0; index < batches.length; index++) {
-            const batch = batches[index];
-            if (batch.page) {
-                batch.albedoTexture = batch.page.view;
-                batch.materialTexture = null;
-                batch.emissiveTexture = null;
-                batch.occluderTexture = null;
-                continue;
-            }
-            const first = batch.records[0];
-            const sidecar = batch.sidecarKey || batch.textureKey;
-            batch.albedoTexture = this._textureFor(batch.textureKey, batch.source, first?.textureRevision, first?.textureUpdates);
-            batch.materialTexture = batch.materialSource
-                ? this._textureFor(`material:${sidecar}`, batch.materialSource, first?.materialRevision ?? first?.sidecarRevision, first?.materialTextureUpdates)
-                : null;
-            batch.emissiveTexture = batch.emissiveSource
-                ? this._textureFor(`emissive:${sidecar}`, batch.emissiveSource, first?.emissiveRevision ?? first?.sidecarRevision, first?.emissiveTextureUpdates)
-                : null;
-            if (!occluderChannelEnabled && batch.occluderSource) this.skippedOccluderUploads++;
-            batch.occluderTexture = first?.terrainPlanes ? this.uploadTypedTexture('terrain:planes', first.terrainPlanes)
-                : (occluderChannelEnabled || (this._frontierMask & 4 && first?.flags & GPU_RECORD_FLAGS.surfaceCode)) && batch.occluderSource
-                ? this._textureFor(`occluder:${sidecar}`, batch.occluderSource, first?.sidecarRevision, first?.occluderTextureUpdates)
-                : null;
-        }
-    }
-
     // The frame's uniforms and group-0 textures: `_setSceneUniforms`,
     // `_uploadOpenSeaUniforms` and `_present` of the WebGL2 world, one block.
     // Fields WebGL2 leaves stale when a feature is off (beam shape, puddle
@@ -1792,8 +1418,8 @@ export class GpuWorldRendererWebGPU {
         const s = this._frameState;
         // All fields except the two optional puddle rows are overwritten below.
         // Keep the same shape when switching weather or quality levels.
-        const grade = resolveFrameGrade(feed);
-        const weather = resolveWeatherUniform(feed, qualityLevel);
+        const frame = this._resolveWorldFrame(feed, camera, qualityLevel, batches, this._display?.hdr);
+        const { grade, weather, sun, moonFill, courses } = frame;
         const view = resolveCamera(camera, 1, this._camera);
         this._camera = view;
         s.cameraXy = view.xy;
@@ -1816,21 +1442,11 @@ export class GpuWorldRendererWebGPU {
         s.edgeAlpha = grade.vignetteAlpha;
         s.poolGain = grade.poolGain ?? 1;
         s.fogColor = grade.fogColor;
-        const cloudCover = clamp(finite(feed.atmosphere?.weather?.cloudCover, 0), 0, 1);
-        s.overcast = clamp((cloudCover - 0.7) / 0.2, 0, 1);
+        s.overcast = frame.overcast;
         s.weather = weather;
-        this._frameWeather = weather;
-        // MS-1 — the low mist (prepareFrame's resolveMist; zero = today's veil).
         s.mist = this.mist;
-        // MS-2 — the burn-off shares of the mist's top.
         s.mistBurn = this.mistBurn;
-        const sun = feed.lighting?.sunDirIso || {};
-        s.sun = [finite(sun.x, -0.7071), finite(sun.y, -0.7071), clamp(finite(feed.lighting?.sunWarmth), 0, 1), clamp(finite(grade.sunBand, 1), 0, 1)];
-        this._frameGradeForComposite = grade;
-        this._compositeQualityLevel = qualityLevel;
-        const courses = resolveAtmosphereCourses(qualityLevel, camera, feed, grade, this._atmosphereCourses);
-        this.cloudCourses = courses.courses;
-        this.aerialHaze = courses.aerialHaze;
+        s.sun = sun;
         s.cloud = courses.cloud;
         s.cloudThresholds = courses.thresholds;
         s.cloudLone = courses.lone;
@@ -1865,14 +1481,7 @@ export class GpuWorldRendererWebGPU {
         still[1] = finite(sea.stillShare, 1);
         s.stillWater = still;
         s.seaGustRect = windField ? [WIND_WORLD_BOUNDS.originX, WIND_WORLD_BOUNDS.originY, WIND_WORLD_BOUNDS.width / 128, WIND_WORLD_BOUNDS.height / 128] : gust ? this._seaWeather.gustState.rect : ZERO4;
-        const energy = sourceEnergyFor(feed.lighting);
-        this.sourceEnergy = energy;
-        const daytimeWorkBloom = energy.bucket === 'daylight' && hasActiveBloomEmitters(batches);
-        this._daytimeWorkBloom = daytimeWorkBloom;
-        s.coreEnergy = daytimeWorkBloom
-            ? DAYTIME_WORK_BLOOM_CORE
-            : clamp(finite(energy.core, 1), 0, 2);
-        const moonFill = clamp(finite(feed.lighting?.moonFill, 0), 0, 1);
+        s.coreEnergy = frame.coreEnergy;
         const water = resolveWaterFx(feed, camera, qualityLevel, grade, moonFill, this.width, this._waterFx);
         s.waterFx = water.fx;
         s.starlight = water.starlight;
@@ -1911,7 +1520,7 @@ export class GpuWorldRendererWebGPU {
         const lightFrame = resolveLights(feed, camera, qualityLevel, {
             width: this.width, height: this.height, view: this._camera, clusterOverride: this.lightClusterOverride, state: this._lightFrame,
         });
-        s.wetness = clamp(finite(feed.wetness, 0), 0, 1);
+        s.wetness = frame.wetness;
         this.wetReflectionCount = lightFrame.wetReflectionCount;
         s.wetReflectionCount = this.wetReflectionCount;
         // 5.2 — puddles.
@@ -1976,13 +1585,7 @@ export class GpuWorldRendererWebGPU {
         s.squall = [squall?.x ?? 0, squall?.y ?? 0, squall?.halfWidth ?? 1, squall?.strength ?? 0];
         s.squallFall = squall?.fall ?? 0;
         this.openSeaDiagnostics = { squall: Boolean(squall), paws: Boolean(gust), sunlit: finite(sea.sunlit, 0) > 0 };
-        const bloomMode = effectBudgetMode('bloom', qualityLevel);
-        const bloomStrength = bloomMode === 'off' ? 0 : bloomMode === 'reduced' ? 0.42 : 0.72;
-        const bloomEnergy = daytimeWorkBloom
-            ? DAYTIME_WORK_BLOOM_STRENGTH
-            : clamp(finite(energy.bloom, 1), 0, 2);
-        const bloomSources = this.lightCount > 0 || daytimeWorkBloom;
-        s.bloomStrength = bloomSources ? bloomStrength * bloomEnergy : 0;
+        s.bloomStrength = this.lightCount > 0 || frame.daytimeWorkBloom ? frame.bloomStrength : 0;
         // 10.2 / 10.3 — the display path's uniforms (read only by the roles
         // composite and mark fragment). Under HDR the emitter courses gain
         // only while the lamps are lit (the `settling` lamp course), up to the
@@ -1997,7 +1600,6 @@ export class GpuWorldRendererWebGPU {
         s.hdrEmitterGain = display?.hdr && hdrLampsLit(atmosphere) ? gains.emitter : [1, 1, 1];
         s.hdrEmitterCap = gains.emitterCap;
         s.surfaceReliefStrength = this.surfaceReliefStrength;
-        if (display?.hdr) s.bloomStrength *= 0.5;
         this._frameBloomStrength = s.bloomStrength;
         const flash = feed.flash;
         s.flash = [finite(flash?.[0], 0), finite(flash?.[1], 0), finite(flash?.[2], 0)];
@@ -2334,24 +1936,6 @@ export class GpuWorldRendererWebGPU {
             batch.page = null;
         }
         return batches;
-    }
-
-    notePresentInterval(intervalMs) {
-        notePresentInterval(this, intervalMs);
-    }
-
-    prepareFrame(feed = {}) {
-        const qualityLevel = Math.min(this.qualityLadder.getLevel(), POST_FX_LEVELS.MINIMAL);
-        this._preparedQualityLevel = qualityLevel;
-        this._preparedFeed = feed;
-        // MS-1 — the low mist; WorldFrameRenderer reads it to drop the fog-bank records.
-        this.mist = resolveMist(feed, qualityLevel, this.mist);
-        // MS-2 — the burn-off shares (land, sea) of the mist's top.
-        this.mistBurn = resolveMistBurn(feed, this.mist, this.mistBurn);
-        // SEA-2 / SEA-3 — the sky on lit water and the sea state, once a frame.
-        const seaNight = waterMoodFor({ lightGrade: resolveFrameGrade(feed), weather: feed.weather || feed.atmosphere?.weather }).night;
-        this._seaState = resolveSeaState(feed, qualityLevel, seaNight, this._seaState);
-        return resolveOccluderChannel(feed);
     }
 
     hasPendingGpuQueries() {
@@ -2707,18 +2291,7 @@ export class GpuWorldRendererWebGPU {
         const occluderChannelEnabled = this._preparedFeed === feed ? resolveOccluderChannel(feed) : this.prepareFrame(feed);
         const qualityLevel = this._preparedQualityLevel;
         this._preparedFeed = null;
-        if (occluderChannelEnabled && this._occluderChannelSkipped) {
-            const cache = this._textureCache();
-            for (const [key, entry] of this._textureEntries) {
-                // A versioned sidecar stays resident. _textureFor compares its source,
-                // dimensions and revision, and falls back to a full copy after missed patches.
-                if (entry.revision == null && key.startsWith('occluder:')) {
-                    cache.invalidateEntrySource(entry);
-                    entry._sourceInvalidated = true;
-                }
-            }
-        }
-        this._occluderChannelSkipped = !occluderChannelEnabled;
+        this._setOccluderChannel(occluderChannelEnabled);
         this.fatPixelsFrame = resolveFatPixels(camera, this.fatPixelsOverride);
         const scoped = this._scopeFramesRemaining > 0 || this.passSamplingEnabled || this._debugLoad
             || this._readbackPending || (marks?.length && !this._markRecordBuffer);
@@ -3072,23 +2645,7 @@ export class GpuWorldRendererWebGPU {
             this.batches = batches.length;
             this.frames++;
             if (repeatOutput) return true;
-            const totalMs = performance.now() - started;
-            const shaderCpuMs = Math.max(0, totalMs - this._frameUploadMs);
-            this.uploadMs = ema(this.uploadMs, this._frameUploadMs);
-            this.shaderCpuMs = ema(this.shaderCpuMs, shaderCpuMs);
-            this.cpuMs = ema(this.cpuMs, totalMs);
-            this.frameGapMs = ema(this.frameGapMs, frameGapMs);
-            const timingInput = this._qualityTimingInput;
-            timingInput.uploadMs = this._frameUploadMs;
-            timingInput.shaderCpuMs = shaderCpuMs;
-            timingInput.gpuMs = this.gpuMsP25;
-            timingInput.gpuTimerSupported = this.timerSupported;
-            timingInput.frameGapMs = frameGapMs;
-            const timing = selectGpuTimingMetrics(timingInput, this._qualityTimingScratch);
-            timing.metrics.intervalMs = presentIntervalMs;
-            this.qualityTimingSource = timing.source;
-            const quality = this.qualityLadder.update(timing.metrics, started);
-            this._gpuTimerEvery = quality.missShare >= GPU_TIMER_DENSE_MISS_SHARE ? 1 : GPU_TIMER_EVERY;
+            this._recordFrameTiming(started, frameGapMs, presentIntervalMs, this.timerSupported);
             return true;
         } catch (error) {
             this._fail('frame', error);
@@ -3437,17 +2994,6 @@ export class GpuWorldRendererWebGPU {
             samples: schedule ? Object.fromEntries(schedule.map(arm => [arm.id, []])) : null,
         };
         return { passes, levels: this._debugLoad.levels, schedule };
-    }
-
-    takeDebugLoadSamples() {
-        const samples = this._debugLoad?.samples;
-        if (!samples) return null;
-        const taken = {};
-        for (const [id, values] of Object.entries(samples)) {
-            taken[id] = values.slice();
-            values.length = 0;
-        }
-        return taken;
     }
 
     frameHealth() {

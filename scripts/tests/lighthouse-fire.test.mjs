@@ -93,6 +93,8 @@ test('obsolete beam pipeline and shaders are removed across all three backends',
     assert.doesNotMatch(building, /_fillBeaconShaft|_fillPixelWedge|_fillLanternFan|lighthouseBeam|searchlightAngleAt|BEAM_NEAR_HALF_WIDTH|WATCHTOWER_SEARCHLIGHT/);
     for (const rel of [
         'claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js',
+        ...['scene', 'water', 'openSea', 'composite', 'atmosphere', 'rain', 'particle', 'bloom'].map(
+            name => `claudeville/src/presentation/character-mode/gpu/glsl/${name}.js`),
         'claudeville/src/presentation/character-mode/gpu/wgsl/index.js',
         'claudeville/src/presentation/character-mode/gpu/wgsl/common.js',
         'claudeville/src/presentation/character-mode/gpu/wgsl/water.js',

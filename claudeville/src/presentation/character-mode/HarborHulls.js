@@ -25,15 +25,7 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { ALPHA_QUANTA, WAKE_TAPER_FULL, wakeTaperParams, wakeV } from './EffectStamps.js';
-// CoastBake imports EmitterCuts, which imports this module: every CoastBake
-// binding below is read at call time only, never while the module evaluates.
-import {
-    COAST_FIELD_FLAGS,
-    OCEAN_HORIZON_WORLD_Y,
-    OPEN_SEA_STOPS,
-    openSeaDepthAt,
-    openSeaStopAt,
-} from './CoastBake.js';
+import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y, OPEN_SEA_STOPS, openSeaDepthAt, openSeaStopAt } from './SeaContract.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 
 export const HULL_ROLL_FRAMES = 5;

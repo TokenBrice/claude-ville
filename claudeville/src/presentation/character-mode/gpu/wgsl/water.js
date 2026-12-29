@@ -10,20 +10,12 @@
 // (wgsl/common.js). Needs WGSL_COMMON (glslMod), SEAM_WGSL, and ATMOSPHERE_WGSL
 // (cloudNoiseAt, cloudSeamField).
 import {
-    COAST_FIELD_FLAGS,
-    RIVER_THREAD_AXES,
-    COAST_PALETTE,
-    DEPTH_BOUNDS,
-    OPEN_SEA_DEEPEST,
-    OPEN_SEA_LIGHT_REACH,
+    COAST_FIELD_FLAGS, RIVER_THREAD_AXES, COAST_PALETTE, DEPTH_BOUNDS, OPEN_SEA_DEEPEST, OPEN_SEA_LIGHT_REACH,
     OPEN_SEA_STOP_SEAM,
-    SEA_FRESNEL_LIFT,
-    SEA_FRESNEL_REACH,
-    SEA_FRESNEL_SEAM,
-    WATER_CAST,
-    WATER_FOAM_NIGHT_DIM,
-    WATER_SKY_LIFT,
-} from '../../CoastBake.js';
+} from '../../SeaContract.js';
+import {
+    SEA_FRESNEL_LIFT, SEA_FRESNEL_REACH, SEA_FRESNEL_SEAM, WATER_CAST, WATER_FOAM_NIGHT_DIM, WATER_SKY_LIFT,
+} from '../../CoastMood.js';
 import {
     CANAL_ROW_SHADER,
     QUAY_STONE,
@@ -97,7 +89,7 @@ import {
     SWELL_WARP_CELL,
     SWELL_WARP_FINE_CELL,
     SWELL_WARP_MID_CELL,
-} from '../GpuWorldRenderer.js';
+} from '../WorldLookConstants.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../../../config/constants.js';
 import { DEEP_DASH_DENSITY } from '../GpuFrameState.js';
 import { SEA_STATE, SEA_SUN_LIFT_FLOOR } from '../GpuWorldPolicy.js';

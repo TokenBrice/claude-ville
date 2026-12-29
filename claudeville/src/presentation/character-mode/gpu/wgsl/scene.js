@@ -60,10 +60,11 @@ import {
     GRASS_GUST_ORDER_BASE,
     GRASS_GUST_ORDER_CAP,
     GRASS_GUST_ORDER_GAIN,
-} from '../GpuWorldRenderer.js';
+} from '../WorldLookConstants.js';
 import { GRASS_GUST_STOPS } from '../../GroundBake.js';
 import { GROUND_WET_WGSL } from '../GroundWetShader.js';
-import { COAST_FIELD_FLAGS, DRY_SAND_NIGHT_SCALE } from '../../CoastBake.js';
+import { COAST_FIELD_FLAGS } from '../../SeaContract.js';
+import { DRY_SAND_NIGHT_SCALE } from '../../CoastMood.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../../../config/constants.js';
 import { GROUND_CAST_WATER_SHARE } from '../../RakingLight.js';
 import { APERTURE_SPILL } from '../../LightSourceRegistry.js';

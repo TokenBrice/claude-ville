@@ -8,8 +8,8 @@
 // world row. Literal-only subexpressions carry an `f` suffix so WGSL folds
 // them in f32 as ANGLE does (an abstract-float fold could land one ulp away).
 // Shared by the scene and composite modules; no bindings.
-import { OCEAN_HORIZON_WORLD_Y, SEA_SEAM_BAND, SEA_SEAM_OCTAVES, SEA_SEAM_PERIOD, SEA_SEAM_ROWS } from '../../CoastBake.js';
-import { SEA_CONTOUR_CELL, SEA_CONTOUR_ROWS } from '../GpuWorldRenderer.js';
+import { OCEAN_HORIZON_WORLD_Y, SEA_SEAM_BAND, SEA_SEAM_OCTAVES, SEA_SEAM_PERIOD, SEA_SEAM_ROWS } from '../../SeaContract.js';
+import { SEA_CONTOUR_CELL, SEA_CONTOUR_ROWS } from '../WorldLookConstants.js';
 
 export const SEAM_WGSL = /* wgsl */ `
 fn waterHash12(p: vec2f) -> f32 {

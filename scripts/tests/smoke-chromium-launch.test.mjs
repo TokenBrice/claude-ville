@@ -29,7 +29,7 @@ test('system Chrome fallback takes the first existing candidate for the platform
     assert.equal(systemChromePath({ platform: 'plan9', exists: () => true }), null);
 });
 
-const GLSL_SOURCE = fs.readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js', import.meta.url), 'utf8');
+const GLSL_SOURCE = fs.readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/glsl/scene.js', import.meta.url), 'utf8');
 
 function fnBody(source, header, next) {
     const start = source.indexOf(header);

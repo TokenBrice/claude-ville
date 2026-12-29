@@ -13,7 +13,7 @@ import {
     SMOKE_PUFF_LIT_GAIN,
     SMOKE_PUFF_SHADE_GAIN,
 } from '../GpuWorldPolicy.js';
-import { PARTICLE_EMISSION } from '../GpuWorldRenderer.js';
+import { PARTICLE_EMISSION } from '../WorldLookConstants.js';
 export const PARTICLE_VERTEX_LAYOUT = Object.freeze({
     arrayStride: GPU_PARTICLE_INSTANCE_BYTES,
     stepMode: 'instance',
@@ -27,7 +27,11 @@ export const PARTICLE_VERTEX_LAYOUT = Object.freeze({
 
 const gains = list => list.map(gain => gain.toFixed(5)).join(', ');
 
-export const PARTICLE_WGSL = /* wgsl */ `
+export function particleWgsl(surfaceDepth) {
+    const depth = surfaceDepth
+        ? 'clamp((6144.0 - (2.0 * world.y + 2.5 * max(0.0, (f32(depth.x) / 8.0 - 2048.0) - world.y))) / 8192.0, 0.000001, 0.999999)'
+        : '1.0 - f32(depth.x) / 65535.0';
+    return /* wgsl */ `
 struct ParticleOut {
   @builtin(position) position: vec4f,
   @location(0) local: vec2f,
@@ -54,7 +58,7 @@ struct ParticleOut {
   // The scene target holds GL's rows (scene.js): draw mirrored (clip y
   // negated) like sceneVs. WebGPU clip depth is [0, 1]: GL's
   // (1 - key / 65535) * 2 - 1 lands here.
-  out.position = vec4f(clip.x, -clip.y, 1.0 - f32(depth.x) / 65535.0, 1.0);
+  out.position = vec4f(clip.x, -clip.y, ${depth}, 1.0);
   out.local = corner * rect.zw;
   out.world = world;
   out.color = color;
@@ -109,3 +113,4 @@ struct ParticleTargets {
   return out;
 }
 `;
+}

@@ -31,7 +31,7 @@
 
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
-import { OCEAN_HORIZON_WORLD_Y } from './CoastBake.js';
+import { OCEAN_HORIZON_WORLD_Y } from './SeaContract.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { tileToWorld } from './Projection.js';
 

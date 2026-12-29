@@ -25,6 +25,7 @@
 //   - Catch-up strictly capped at 2 steps per frame.
 //   - Visibility return resets the step accumulator to 0.
 //   - `reducedMotion` freezes displacement (0 compute steps dispatched).
+import { compileWgslModule, gpuTextureUsage, gpuBufferUsage, gpuShaderStage } from './GpuWgpuUtils.js';
 import { createUniformViews, uniformLayout, writeUniforms } from '../wgsl/common.js';
 
 export const RIPPLE_GRID_WIDTH = 256;
@@ -339,16 +340,6 @@ export function setBoundaryWallCpu(field, x, y, solid = true) {
     }
 }
 
-function setBoundaryFlowCpu(field, x, y, flowX = 0, flowY = 0, dampingWeight = 1) {
-    const ix = Math.floor(x);
-    const iy = Math.floor(y);
-    if (ix < 0 || iy < 0 || ix >= field.width || iy >= field.height) return;
-    const o = (iy * field.width + ix) * 4;
-    field.boundary[o + 1] = Math.max(0, Math.min(255, Math.round((Math.max(-1, Math.min(1, flowX)) * 0.5 + 0.5) * 255)));
-    field.boundary[o + 2] = Math.max(0, Math.min(255, Math.round((Math.max(-1, Math.min(1, flowY)) * 0.5 + 0.5) * 255)));
-    field.boundary[o + 3] = Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(1, dampingWeight)) * 255)));
-}
-
 export function normalizeImpulse(impulse = {}) {
     const x = Number(impulse.x);
     const y = Number(impulse.y);
@@ -365,43 +356,6 @@ export function normalizeImpulse(impulse = {}) {
 }
 
 // ------------------------------------------------------------ WebGPU Pass class
-
-function gpuTextureUsage() {
-    return globalThis.GPUTextureUsage || {
-        COPY_SRC: 0x01,
-        COPY_DST: 0x02,
-        TEXTURE_BINDING: 0x04,
-        STORAGE_BINDING: 0x08,
-    };
-}
-
-function gpuBufferUsage() {
-    return globalThis.GPUBufferUsage || {
-        STORAGE: 0x80,
-        UNIFORM: 0x40,
-        COPY_DST: 0x08,
-    };
-}
-
-function gpuShaderStage() {
-    return globalThis.GPUShaderStage || {
-        COMPUTE: 0x4,
-    };
-}
-
-async function compileComputeModule(device, code, label) {
-    const module = device.createShaderModule({ label, code });
-    const info = await module.getCompilationInfo?.();
-    const errors = (info?.messages || []).filter(msg => msg.type === 'error');
-    if (errors.length) {
-        const lines = code.split('\n');
-        const detail = errors.slice(0, 8).map(msg => (
-            `${label}:${msg.lineNum}:${msg.linePos} ${msg.message}\n    ${lines[msg.lineNum - 1]?.trim() ?? ''}`
-        )).join('\n');
-        throw new Error(`WGSL compute compilation failed (${errors.length} errors)\n${detail}`);
-    }
-    return module;
-}
 
 export class WaterRippleCompute {
     constructor({
@@ -533,7 +487,7 @@ export class WaterRippleCompute {
             bindGroupLayouts: [this.bindGroupLayout],
         });
 
-        const module = await compileComputeModule(device, WATER_RIPPLE_COMPUTE_WGSL, 'water-ripple.wgsl');
+        const module = await compileWgslModule(device, WATER_RIPPLE_COMPUTE_WGSL, 'water-ripple.wgsl', ' compute');
         if (serial !== this._prepareSerial) return this;
         const pipeline = await device.createComputePipelineAsync({
             label: 'water-ripple-compute-pipeline',

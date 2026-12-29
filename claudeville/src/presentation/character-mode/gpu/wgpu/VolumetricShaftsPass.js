@@ -25,6 +25,7 @@
 //       HSV S <= 0.65 whenever V >= 0.50.
 // - Frontier feature mask bit 4 (1 << 4 = 16).
 
+import { compileWgslModule, gpuUsage, texUsage } from './GpuWgpuUtils.js';
 import { finite } from '../../../../domain/utils/ColorMath.js';
 import { BUILDING_DEFS } from '../../../../config/buildings.js';
 import { RECEIVER_LUMA_CEILING } from '../../../../config/artPalette.js';
@@ -640,25 +641,6 @@ export function buildShaftInstances(sceneState = {}) {
     return instances.slice(0, SHAFT_MAX_INSTANCES);
 }
 
-async function compileRenderModule(device, code, label) {
-    const module = device.createShaderModule({ label, code });
-    const info = await module.getCompilationInfo?.();
-    const errors = (info?.messages || []).filter(msg => msg.type === 'error');
-    if (errors.length) {
-        const detail = errors.slice(0, 6).map(m => `${label}:${m.lineNum}:${m.linePos} ${m.message}`).join('\n');
-        throw new Error(`WGSL shaft compilation failed (${errors.length} errors)\n${detail}`);
-    }
-    return module;
-}
-
-function gpuUsage(name, fallback) {
-    return globalThis.GPUBufferUsage?.[name] ?? fallback;
-}
-
-function texUsage(name, fallback) {
-    return globalThis.GPUTextureUsage?.[name] ?? fallback;
-}
-
 function stageVertexFragment() {
     const s = globalThis.GPUShaderStage;
     return (s?.VERTEX ?? 1) | (s?.FRAGMENT ?? 2);
@@ -770,7 +752,7 @@ export class VolumetricShaftsPass {
             bindGroupLayouts: [layout],
         });
 
-        const module = await compileRenderModule(device, VOLUMETRIC_SHAFTS_WGSL, 'w5d-volumetric-shafts.wgsl');
+        const module = await compileWgslModule(device, VOLUMETRIC_SHAFTS_WGSL, 'w5d-volumetric-shafts.wgsl', ' shaft', true);
         const depthStencil = {
             format: this.depthFormat,
             depthWriteEnabled: false,

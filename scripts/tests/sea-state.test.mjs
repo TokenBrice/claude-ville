@@ -15,7 +15,7 @@ const read = path => readFileSync(new URL(`../../claudeville/src/presentation/ch
 const strip = text => text.replace(/\s+/g, ' ');
 
 test('SEA-2 / SEA-3: the GLSL and WGSL twins take the sky and set the sea state alike', () => {
-    const glsl = strip(read('gpu/GpuWorldRenderer.js'));
+    const glsl = strip(['gpu/glsl/water.js', 'gpu/glsl/scene.js', 'gpu/glsl/openSea.js'].map(read).join('\n'));
     const water = strip(read('gpu/wgsl/water.js'));
     const openSea = strip(read('gpu/wgsl/openSea.js'));
     const scene = strip(read('gpu/wgsl/scene.js'));

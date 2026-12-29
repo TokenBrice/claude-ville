@@ -122,7 +122,7 @@ try {
   // Compile the previous one-fetch expression as an independent resting-frame reference.
   const referencePage = await browser.newPage();
   for (const [file, call, nearest] of [
-    ['GpuWorldRenderer.js', 'sampleEmission(uv, albedo.a)', 'textureLod(u_emissiveMap, uv, 0.0)'],
+    ['glsl/scene.js', 'sampleEmission(uv, albedo.a)', 'textureLod(u_emissiveMap, uv, 0.0)'],
     ['wgsl/scene.js', 'sampleEmission(uv, albedoRgba.a)', 'textureSampleLevel(emissiveMap, albedoSampler, uv, 0.0)'],
   ]) {
     await referencePage.route('**/gpu/' + file, async route => {

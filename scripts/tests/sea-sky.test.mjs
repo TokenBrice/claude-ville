@@ -184,7 +184,7 @@ test('the sky term reads the atmosphere only, and buckets for the Canvas rebakes
 
 test('GLSL, WGSL and Canvas share the one sky-on-sea rule', () => {
     const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
-    const glsl = read('gpu/GpuWorldRenderer.js');
+    const glsl = ['gpu/glsl/water.js', 'gpu/glsl/scene.js', 'gpu/glsl/openSea.js'].map(read).join('\n');
     const wgsl = read('gpu/wgsl/water.js');
     assert.match(glsl, /uniform vec4 u_waterSky;/);
     assert.match(glsl, /u_waterSky\.rgb \* \(min\(max\(ls, l\), l \* \$\{WATER_SKY_LIFT\.toFixed\(2\)\}\) \/ ls\), u_waterSky\.w\)/);
@@ -201,12 +201,12 @@ test('GLSL, WGSL and Canvas share the one sky-on-sea rule', () => {
     assert.equal((glsl.match(postSkyCap) || []).length, 2);
     assert.equal((read('gpu/wgsl/scene.js').match(postSkyCap) || []).length, 1);
     assert.equal((read('gpu/wgsl/openSea.js').match(postSkyCap) || []).length, 1);
-    for (const path of ['CoastBake.js', 'CanvasWaterState.js']) {
+    for (const path of ['CoastMood.js', 'OuterOcean.js', 'CanvasWaterState.js']) {
         const source = read(path);
         const calls = source.match(/canvasWaterPreimage\([^\n]*/g) || [];
-        assert.ok(calls.length >= 2 && calls.every(call => call.includes('sky: mood')), `${path}: ${calls.join(' / ')}`);
+        assert.ok(calls.length >= (path === 'CanvasWaterState.js' ? 2 : 1) && calls.every(call => call.includes('sky: mood')), `${path}: ${calls.join(' / ')}`);
     }
-    assert.equal((glsl.match(/gl\.uniform4f\(uniforms\.u_waterSky, mood\.sky\[0\], mood\.sky\[1\], mood\.sky\[2\], mood\.skyWeight\)/g) || []).length, 2);
+    assert.equal((read('gpu/GpuWorldRenderer.js').match(/gl\.uniform4f\(uniforms\.u_waterSky, mood\.sky\[0\], mood\.sky\[1\], mood\.sky\[2\], mood\.skyWeight\)/g) || []).length, 2);
     assert.match(read('gpu/GpuWorldRendererWebGPU.js'), /s\.waterSky = \[mood\.sky\[0\], mood\.sky\[1\], mood\.sky\[2\], mood\.skyWeight\]/);
     assert.match(read('CanvasWaterState.js'), /waterMoodKey\(mood\)/);
 });

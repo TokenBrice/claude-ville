@@ -55,37 +55,16 @@ import { cloudPlane, cloudSunlitTile, cloudTileSample } from './CloudShadowCours
 import { drawCarvedTerrainLayer } from './EmitterCuts.js';
 import { footprintFieldFor } from './FootprintField.js';
 import { waterMaxSaturation } from './GradeEvaluator.js';
+import { canvasGlint, canvasSeaKey, canvasSeaMarkRgb, openSeaHazeRows } from './OuterOcean.js';
 import {
-    canvasGlint,
-    canvasSeaKey,
-    canvasSeaMarkRgb,
-    canvasWaterBakeBudget,
-    stepCanvasWaterBake,
-    COAST_FIELD_FLAGS,
-    RIVER_THREAD_AXES,
-    seaBandBend,
-    COAST_PALETTE,
-    DEPTH_BOUNDS,
-    foamNightScale,
-    mirrorStormDrop,
-    OCEAN_HORIZON_WORLD_Y,
-    OPEN_SEA_BAND_DEPTH,
-    OPEN_SEA_DEEPEST,
-    OPEN_SEA_LIGHT_REACH,
-    openSeaDepthAt,
-    openSeaHazeRows,
-    openSeaStopAt,
-    SEA_FRESNEL_BANDS,
-    SEA_FRESNEL_REACH,
-    SEA_FRESNEL_SEAM,
-    SEA_FRESNEL_Y,
-    SEA_SEAM_ROWS,
-    WATER_SUN_BAND,
-    waterMoodFor,
-    waterMoodKey,
-    waterSunBandFor,
+    canvasWaterBakeBudget, stepCanvasWaterBake, foamNightScale, mirrorStormDrop, SEA_FRESNEL_BANDS,
+    SEA_FRESNEL_REACH, SEA_FRESNEL_SEAM, SEA_FRESNEL_Y, WATER_SUN_BAND, waterMoodFor, waterMoodKey, waterSunBandFor,
     waterSurfaceRgb,
-} from './CoastBake.js';
+} from './CoastMood.js';
+import {
+    COAST_FIELD_FLAGS, RIVER_THREAD_AXES, seaBandBend, COAST_PALETTE, DEPTH_BOUNDS, OCEAN_HORIZON_WORLD_Y,
+    OPEN_SEA_BAND_DEPTH, OPEN_SEA_DEEPEST, OPEN_SEA_LIGHT_REACH, openSeaDepthAt, openSeaStopAt, SEA_SEAM_ROWS,
+} from './SeaContract.js';
 import { DEEP_DASH_DENSITY, FOOTPRINT_MARCH_STEPS, NOON_GLINT_GROW_GAIN, resolveStarlight, resolveSurfGlow, seaSunLift, stillWaterWindShare, swellDriftRows } from './gpu/GpuFrameState.js';
 import {
     CANAL_BENDS,
@@ -168,7 +147,7 @@ import {
     WATER_COLUMN_ROW_FAR,
     WATER_COLUMN_ROW_HOLD,
     WATER_COLUMN_ROW_NEAR,
-} from './gpu/GpuWorldRenderer.js';
+} from './gpu/WorldLookConstants.js';
 import { GPU_LANDMARK_IDS } from './gpu/GpuSceneBuilder.js';
 import {
     cloudCoveredShare,

@@ -255,7 +255,7 @@ test('attention loses nothing in shade: an action-needed body and a candle are n
 
 test('both scene shaders wire the step the same way: after the sun band, before the grade, never on an additive batch', () => {
     const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
-    const glsl = read('gpu/GpuWorldRenderer.js');
+    const glsl = read('gpu/glsl/scene.js');
     const wgsl = read('gpu/wgsl/scene.js');
     assert.ok(glsl.includes('${SUN_SHADE_GLSL}\nvec3 applyAuthoredSunBand('));
     assert.ok(wgsl.includes('${SUN_SHADE_WGSL}\nfn applyAuthoredSunBand('));
@@ -278,7 +278,7 @@ test('both scene shaders wire the step the same way: after the sun band, before 
     assert.ok(FRAME_BINDINGS_WGSL.includes('@group(0) @binding(17) var shadeField: texture_2d<f32>;'));
     const fields = FRAME_UNIFORM_LAYOUT.fields.map(field => field.name);
     assert.deepEqual(fields.slice(fields.indexOf('mistBurn') + 1, fields.indexOf('mistBurn') + 4), ['snowLit', 'shadeRect', 'shade']);
-    assert.ok(glsl.includes("'u_shadeField', 'u_shadeRect', 'u_shade',"));
+    assert.ok(read('gpu/GpuWorldRenderer.js').includes("'u_shadeField', 'u_shadeRect', 'u_shade',"));
 });
 
 test('resolveSunShade binds nothing until the frame hands it a built field', () => {
@@ -433,7 +433,7 @@ test('sd3 at 0 lifts nothing; above 0 the lift follows the sun\'s height and the
 test('both scene shaders lift after the step and before the grade, off at 0, never water', () => {
     const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
     for (const [source, step, call, grade] of [
-        [read('gpu/GpuWorldRenderer.js'), 'shadeStep = sunShadeStep(geometry',
+        [read('gpu/glsl/scene.js'), 'shadeStep = sunShadeStep(geometry',
             'if (u_shade.y > 0.0 && !waterMaterial) color = sunLift(color, u_terrainBatch && v_receiver.x < -0.5, u_shade.y,', 'color = applyTimeGradeFaced('],
         [read('gpu/wgsl/scene.js'), 'shadeStep = sunShadeStep(geometry',
             'if (frame.shade.y > 0.0 && !waterMaterial) { color = sunLift(color, batch.terrainBatch != 0u && v_receiver.x < -0.5, frame.shade.y,', 'color = applyTimeGradeFaced('],
@@ -581,7 +581,7 @@ test('the lit mask is the sea fret\'s land: an unclassified cell off the map gri
 test('both scene shaders hold a lifted texel after the grade, and a bright one keeps its unlifted value', () => {
     const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
     for (const [source, grade, hold] of [
-        [read('gpu/GpuWorldRenderer.js'), 'color = applyTimeGradeFaced(color, !u_additive, k, snow, refN);', 'color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, baseRef));'],
+        [read('gpu/glsl/scene.js'), 'color = applyTimeGradeFaced(color, !u_additive, k, snow, refN);', 'color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, baseRef));'],
         [read('gpu/wgsl/scene.js'), 'color = applyTimeGradeFaced(color, batch.additive == 0u, k, snow, &refN);', 'color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, &baseRef));'],
     ]) {
         assert.match(source, /(?:faceExtra\.x.*sunVerdict == 2\.0|sunVerdict == 2\.0.*faceExtra\.x)/);

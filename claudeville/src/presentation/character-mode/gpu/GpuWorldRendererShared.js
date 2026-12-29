@@ -1,13 +1,23 @@
+import { waterMoodFor } from '../CoastMood.js';
 import { finite } from '../../../domain/utils/ColorMath.js';
 import { isMobileProfile } from '../../shared/ProfileMode.js';
 import { preferAgentModelCells, releaseAgentSheetPressure } from '../AgentLayerRecords.js';
 import { NEUTRAL_SOURCE_ENERGY } from '../AtmosphereState.js';
 import { createPostFxLadder, POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
 import { createGpuRainField, RAIN_DIM, RAIN_LAYERS, RAIN_LIGHT, SPLASH_FRAMES } from '../WeatherRenderer.js';
-import { ALBEDO_PAGE_GUTTER, ALBEDO_PAGE_SIZE } from './GpuAlbedoPage.js';
-import { createLightFrameState, PALETTE_LUT_WIDTH, PALETTE_LUT_HEIGHT } from './GpuFrameState.js';
-import { GpuTextureCacheState, isEvictableAgentTexture, selectEvictionCandidates } from './GpuTextureCache.js';
-import { createGpuTimingMetricsScratch, GPU_PARTICLE_INSTANCE_BYTES, GPU_RECORD_FLAGS, gpuRecordPageable, shedEffectsForLevel } from './GpuWorldPolicy.js';
+import { validTexturePatch, ALBEDO_PAGE_GUTTER, ALBEDO_PAGE_SIZE } from './GpuAlbedoPage.js';
+import {
+    createWorldFrame, resolveWorldFrame, resolveAtmosphereCourses, resolveMist, resolveMistBurn, resolveFrameGrade,
+    resolveSeaState, resolveOccluderChannel, createLightFrameState, PALETTE_LUT_WIDTH, PALETTE_LUT_HEIGHT,
+} from './GpuFrameState.js';
+import {
+    immutableSourceSignature, isImageSourceUnloaded, isImmutableTextureSource, GpuTextureCacheState,
+    isEvictableAgentTexture, selectEvictionCandidates,
+} from './GpuTextureCache.js';
+import {
+    selectGpuTimingMetrics, createGpuTimingMetricsScratch, GPU_PARTICLE_INSTANCE_BYTES, GPU_RECORD_FLAGS, gpuRecordPageable,
+    shedEffectsForLevel,
+} from './GpuWorldPolicy.js';
 
 export const BLOOM_SCALE = 0.375;
 export const TARGET_RETENTION_MS = 5000;
@@ -22,13 +32,14 @@ const MAX_PARTICLE_INSTANCES = 240;
 const PASS_RING_CAPACITY = 32;
 const EMA_ALPHA = 0.1;
 // Latch a GPU veto from the rolling p25. Sample every frame while pacing misses build.
-export const GPU_TIMER_EVERY = 4;
-export const GPU_TIMER_DENSE_MISS_SHARE = 0.1;
+const GPU_TIMER_EVERY = 4;
+const GPU_TIMER_DENSE_MISS_SHARE = 0.1;
 export const GPU_TIMER_RING = 30;
 
 export function initializeWorldRenderer(renderer, canvas) {
     renderer.width = Math.max(1, Math.floor(canvas?.width || 1));
     renderer.height = Math.max(1, Math.floor(canvas?.height || 1));
+    renderer._worldFrame = createWorldFrame();
     renderer.frames = 0;
     renderer.records = 0;
     renderer.batches = 0;
@@ -163,7 +174,7 @@ export function recordPass(renderer, sample) {
     ring.latest = sample;
 }
 
-export function notePresentInterval(renderer, intervalMs) {
+function notePresentInterval(renderer, intervalMs) {
     if (!renderer._presentIntervalsNoted) {
         renderer._presentIntervalsNoted = true;
         globalThis.document?.addEventListener?.('visibilitychange', renderer._onVisibilityChange);
@@ -477,7 +488,326 @@ export const RAIN_LAYER_TABLE = Object.freeze({
     dim: rainRgb(RAIN_DIM).map(rainF).join(', '),
 });
 
-export function ema(previous, sample) {
+function ema(previous, sample) {
     const value = Math.max(0, finite(sample));
     return previous == null ? value : previous + (value - previous) * EMA_ALPHA;
+}
+
+// Both backends own the same resident entries. Their hooks only deal with
+// native texture handles, binding state, and issuing uploads or destruction.
+export class GpuWorldRendererShared {
+    supportsSceneCommands(request) {
+        const commands = request?.commands;
+        if (!commands?.length) return false;
+        for (let index = 0; index < commands.length; index++) {
+            const command = commands[index];
+            if (!command?.source || !Number.isFinite(command.x) || !Number.isFinite(command.y)
+                || !(command.width > 0) || !(command.height > 0)) return false;
+        }
+        return true;
+    }
+
+    setLightClusterOverride(value = null) {
+        this.lightClusterOverride = value == null ? null : Boolean(value);
+        return this.lightClusterOverride;
+    }
+
+    notePresentInterval(intervalMs) {
+        notePresentInterval(this, intervalMs);
+    }
+
+    prepareFrame(feed = {}) {
+        // Pacing never demotes past MINIMAL here; a QA override may still ask
+        // for DISABLED (minimal-resident), which renders MINIMAL's composition
+        // rather than swapping composition paths mid-scene (Canvas-only fauna
+        // and water details sit beneath this surface and would blink).
+        const qualityLevel = Math.min(this.qualityLadder.getLevel(), POST_FX_LEVELS.MINIMAL);
+        this._preparedQualityLevel = qualityLevel;
+        this._preparedFeed = feed;
+        // MS-1 — the low mist; WorldFrameRenderer reads it to drop the fog-bank records.
+        this.mist = resolveMist(feed, qualityLevel, this.mist);
+        // MS-2 — the burn-off shares (land, sea) of the mist's top.
+        this.mistBurn = resolveMistBurn(feed, this.mist, this.mistBurn);
+        // SEA-2 / SEA-3 — the sky on lit water and the sea state, once a frame.
+        const seaNight = waterMoodFor({ lightGrade: resolveFrameGrade(feed), weather: feed.weather || feed.atmosphere?.weather }).night;
+        this._seaState = resolveSeaState(feed, qualityLevel, seaNight, this._seaState);
+        return resolveOccluderChannel(feed);
+    }
+
+    setPassSamplingEnabled(enabled) {
+        this.passSamplingEnabled = Boolean(enabled);
+    }
+
+    takeDebugLoadSamples() {
+        const samples = this._debugLoad?.samples;
+        if (!samples) return null;
+        const taken = {};
+        for (const [id, values] of Object.entries(samples)) {
+            taken[id] = values.slice();
+            values.length = 0;
+        }
+        return taken;
+    }
+
+    hasResidentTexture(key, revision) {
+        const entry = this._textureEntries.get(key);
+        return Boolean(this.contextHealthy && entry?.texture && entry.source && entry.revision === revision);
+    }
+
+    _textureCache() {
+        return this._textureCacheState || (this._textureCacheState = new GpuTextureCacheState());
+    }
+
+    _entryFor(key, format) {
+        let entry = this._textureEntries.get(key);
+        if (!entry) {
+            entry = { texture: null, view: null, source: null, src: '', revision: null, width: 0, height: 0, bytes: 0, format, backing: null, lastUsedFrame: -1 };
+            this._textureEntries.set(key, entry);
+            this._textureCacheNeedsTrim = true;
+        }
+        return entry;
+    }
+
+    _resolveWorldFrame(feed, camera, level, batches, hdr = false) {
+        const frame = resolveWorldFrame(feed, level, this._worldFrame ||= createWorldFrame(), batches, hdr);
+        this._frameGradeForComposite = frame.grade;
+        this._frameWeather = frame.weather;
+        this._compositeQualityLevel = level;
+        this.sourceEnergy = frame.energy;
+        this._daytimeWorkBloom = frame.daytimeWorkBloom;
+        this._frameCoreEnergy = frame.coreEnergy;
+        frame.courses = resolveAtmosphereCourses(level, camera, feed, frame.grade, this._atmosphereCourses);
+        this.cloudCourses = frame.courses.courses;
+        this.aerialHaze = frame.courses.aerialHaze;
+        return frame;
+    }
+
+    _recordFrameTiming(started, frameGapMs, presentIntervalMs, timerSupported) {
+        const totalMs = performance.now() - started;
+        const shaderCpuMs = Math.max(0, totalMs - this._frameUploadMs);
+        this.uploadMs = ema(this.uploadMs, this._frameUploadMs);
+        this.shaderCpuMs = ema(this.shaderCpuMs, shaderCpuMs);
+        this.cpuMs = ema(this.cpuMs, totalMs);
+        this.frameGapMs = ema(this.frameGapMs, frameGapMs);
+        const timingInput = this._qualityTimingInput;
+        timingInput.uploadMs = this._frameUploadMs;
+        timingInput.shaderCpuMs = shaderCpuMs;
+        timingInput.gpuMs = this.gpuMsP25;
+        timingInput.gpuTimerSupported = timerSupported;
+        timingInput.frameGapMs = frameGapMs;
+        const timing = selectGpuTimingMetrics(timingInput, this._qualityTimingScratch);
+        timing.metrics.intervalMs = presentIntervalMs;
+        this.qualityTimingSource = timing.source;
+        const quality = this.qualityLadder.update(timing.metrics, started);
+        this._gpuTimerEvery = quality.missShare >= GPU_TIMER_DENSE_MISS_SHARE ? 1 : GPU_TIMER_EVERY;
+    }
+
+    _setOccluderChannel(occluderChannelEnabled) {
+        if (occluderChannelEnabled && this._occluderChannelSkipped) {
+            const cache = this._textureCache();
+            for (const [key, entry] of this._textureEntries) {
+                // A versioned sidecar stays resident. _textureFor compares its source,
+                // dimensions and revision, and falls back to a full copy after missed patches.
+                if (entry.revision == null && key.startsWith('occluder:')) {
+                    cache.invalidateEntrySource(entry);
+                    entry._sourceInvalidated = true;
+                }
+            }
+        }
+        this._occluderChannelSkipped = !occluderChannelEnabled;
+    }
+
+    _uploadBatchTextures(batches, occluderChannelEnabled = true) {
+        // B.1b — the page's queued slot uploads first; a paged batch binds
+        // the page and has no sidecars.
+        const page = this._albedoPage;
+        if (page) {
+            const started = performance.now();
+            const uploads = page.uploads;
+            const bytes = page.flushUploads();
+            if (bytes) {
+                const elapsed = performance.now() - started;
+                const count = page.uploads - uploads;
+                this.uploads += count;
+                this.uploadBytes += bytes;
+                if (this._uploadByteKinds) this._uploadByteKinds.albedoPage += bytes;
+                this._frameUploadMs += elapsed;
+                this._textureCache().recordPageFlush(count, bytes, elapsed, page._frameSameFrameReuploads || 0);
+            }
+        }
+        for (let index = 0; index < batches.length; index++) {
+            const batch = batches[index];
+            if (batch.page) {
+                batch.albedoTexture = this._textureHandle(batch.page);
+                batch.materialTexture = null;
+                batch.emissiveTexture = null;
+                batch.occluderTexture = null;
+                continue;
+            }
+            const first = batch.records[0];
+            const sidecar = batch.sidecarKey || batch.textureKey;
+            batch.albedoTexture = this._textureFor(
+                batch.textureKey,
+                batch.source,
+                first?.textureRevision,
+                first?.textureUpdates,
+            );
+            batch.materialTexture = batch.materialSource
+                ? this._textureFor(`material:${sidecar}`, batch.materialSource,
+                    first?.materialRevision ?? first?.sidecarRevision, first?.materialTextureUpdates)
+                : null;
+            batch.emissiveTexture = batch.emissiveSource
+                ? this._textureFor(`emissive:${sidecar}`, batch.emissiveSource,
+                    first?.emissiveRevision ?? first?.sidecarRevision, first?.emissiveTextureUpdates)
+                : null;
+            if (!occluderChannelEnabled && batch.occluderSource) this.skippedOccluderUploads++;
+            batch.occluderTexture = first?.terrainPlanes ? this.uploadTypedTexture('terrain:planes', first.terrainPlanes)
+                : (occluderChannelEnabled || (this._frontierMask & 4 && first?.flags & GPU_RECORD_FLAGS.surfaceCode)) && batch.occluderSource
+                ? this._textureFor(`occluder:${sidecar}`, batch.occluderSource,
+                    first?.sidecarRevision, first?.occluderTextureUpdates)
+                : null;
+        }
+    }
+
+    // A texture sampled by a preceding batch must survive submission. Shared
+    // owners keep their backing, even when one key moves to another revision.
+    _detachTexture(key, entry, inFrame, invalidateBacking) {
+        const { freedBytes, destroyedTexture } = entry.backing
+            ? this._textureCache().detachEntry(key, entry, { invalidateBacking })
+            : { freedBytes: entry.bytes || 0, destroyedTexture: entry.texture };
+        if (destroyedTexture) this._discardTexture(destroyedTexture, inFrame);
+        this._cachedTextureBytes = (this._cachedTextureBytes || 0) - freedBytes;
+    }
+
+    _recordUpload(key, bytes, started, kind) {
+        const elapsed = performance.now() - started;
+        this.uploads++;
+        this.uploadBytes += bytes;
+        if (this._uploadByteKinds) this._uploadByteKinds[kind] += bytes;
+        this._frameUploadMs += elapsed;
+        this._textureCache().recordUpload(key, bytes, elapsed, this.frames + 1);
+    }
+
+    _textureFor(key, source, revision = null, updates = null) {
+        if (!source || source.width === 0 || source.height === 0 || isImageSourceUnloaded(source)) return null;
+        const width = Math.max(1, Math.floor(source.width || source.videoWidth || 1));
+        const height = Math.max(1, Math.floor(source.height || source.videoHeight || 1));
+        let entry = this._textureEntries.get(key);
+        const frame = this.frames + 1;
+        // A released terrain canvas can only stand in for its exact live revision.
+        if (source.gpuResident === true) {
+            if (!entry || entry.revision !== revision || entry.width !== width || entry.height !== height) return null;
+            this._textureCache().markUsed(entry, frame);
+            return this._textureHandle(entry);
+        }
+        const cache = this._textureCache();
+        const immutable = isImmutableTextureSource(source);
+        const src = immutableSourceSignature(source);
+        const storageChanged = !entry?.texture || entry.source !== source || (entry.src || '') !== src
+            || entry.width !== width || entry.height !== height;
+        if (!storageChanged && (immutable || entry.revision === revision)) {
+            entry.revision = revision;
+            cache.markUsed(entry, frame);
+            return this._textureHandle(entry);
+        }
+
+        const prevBytes = this._cachedTextureBytes || 0;
+        const hasUpdates = Array.isArray(updates) && updates.length > 0;
+        const reusable = !hasUpdates && (!entry?._sourceInvalidated || immutable)
+            ? cache.findReusableBacking(source, { width, height, format: 'rgba8', revision, src })
+            : null;
+        entry ||= this._entryFor(key, 'rgba8');
+        const inFrame = cache.isBackingUsedInFrame(entry, frame);
+        if (reusable) {
+            const attached = entry.backing === reusable;
+            if (!attached && (entry.backing || (entry.texture && entry.texture !== reusable.texture))) {
+                this._detachTexture(key, entry, inFrame, false);
+            }
+            cache.attachEntry(key, entry, reusable, { reused: !attached });
+        } else {
+            const started = performance.now();
+            // A patch must name the revision still resident after any held frames.
+            const patch = !storageChanged && hasUpdates
+                && updates.every(update => validTexturePatch(update, width, height, entry.revision));
+            const shared = entry.backing?.refCount > 1;
+            const fresh = shared || !entry.texture || inFrame || this._needsNewStorage(entry, width, height);
+            const target = { key, texture: fresh ? null : entry.texture, view: fresh ? null : entry.view,
+                width, height, format: 'rgba8', bytes: width * height * 4, source, src, revision };
+            let uploaded;
+            try {
+                uploaded = this._uploadImage(target, patch ? updates : null, fresh ? entry.texture : null);
+            } catch {
+                if (fresh && target.texture) this._discardTexture(target.texture, false);
+                // A partial patch cannot serve as the base on retry.
+                cache.invalidateEntrySource(entry);
+                entry.revision = null;
+                return null;
+            }
+            if (fresh) this._detachTexture(key, entry, inFrame, !shared);
+            if (entry.backing) {
+                this._cachedTextureBytes += cache.updateExclusiveBacking(entry.backing, target);
+            } else {
+                cache.attachEntry(key, entry, cache.createBacking(target));
+                this._cachedTextureBytes += target.bytes;
+            }
+            entry.width = width;
+            entry.height = height;
+            entry.bytes = target.bytes;
+            entry.format = 'rgba8';
+            this._recordUpload(key, uploaded, started, patch ? 'imagePatches' : 'wholeImages');
+        }
+        entry.source = source;
+        entry.src = src;
+        entry.revision = revision;
+        entry._sourceInvalidated = false;
+        if (storageChanged || this._cachedTextureBytes !== prevBytes) {
+            this._textureCacheNeedsTrim = true;
+            this._updateTextureBytes();
+        }
+        cache.markUsed(entry, frame);
+        return this._textureHandle(entry);
+    }
+
+    uploadTypedTexture(key, { width, height, format, data, revision = null } = {}) {
+        const spec = this._typedFormat(format);
+        const w = Math.floor(finite(width));
+        const h = Math.floor(finite(height));
+        if (!spec || w <= 0 || h <= 0 || !(data instanceof spec.array)) return null;
+        const bytes = w * h * spec.bytesPerTexel;
+        if (data.byteLength < bytes) return null;
+        const cache = this._textureCache();
+        const prevBytes = this._cachedTextureBytes || 0;
+        const entry = this._entryFor(key, format);
+        const storageChanged = !entry.texture || entry.format !== format || entry.width !== w || entry.height !== h;
+        if (storageChanged || entry.revision !== revision || entry.source !== data) {
+            const started = performance.now();
+            const inFrame = cache.isBackingUsedInFrame(entry, this.frames + 1);
+            const fresh = storageChanged || inFrame || entry.backing?.refCount > 1;
+            const target = { key, width: w, height: h, texture: fresh ? null : entry.texture,
+                view: fresh ? null : entry.view, format, bytes, source: data, revision };
+            // Publish a replacement only after the device accepted its data.
+            try {
+                this._uploadField(target, spec, storageChanged);
+            } catch (error) {
+                if (fresh && target.texture) this._discardTexture(target.texture, false);
+                throw error;
+            }
+            if (fresh) this._detachTexture(key, entry, inFrame, true);
+            if (entry.backing) cache.updateExclusiveBacking(entry.backing, { source: data, revision });
+            else {
+                cache.attachEntry(key, entry, cache.createBacking(target));
+                if (fresh) this._cachedTextureBytes += bytes;
+            }
+            entry.source = data;
+            entry.src = '';
+            entry.revision = revision;
+            this._recordUpload(key, bytes, started, 'typedFields');
+            if (storageChanged || this._cachedTextureBytes !== prevBytes) {
+                this._textureCacheNeedsTrim = true;
+                this._updateTextureBytes();
+            }
+        }
+        cache.markUsed(entry, this.frames + 1);
+        return this._textureHandle(entry);
+    }
 }

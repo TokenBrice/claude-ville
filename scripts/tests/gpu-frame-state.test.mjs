@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 
 import {
     createLightFrameState,
+    createWorldFrame,
+    resolveWorldFrame,
     createSeaWeather,
     resolveAtmosphereCourses,
     resolveCamera,
@@ -389,4 +391,28 @@ test('resolvePuddles, resolvePaletteLut and resolveWeatherUniform keep their gat
         assert.equal(lut, GOLDEN.lut[key] ? feed.paletteLut : null, key);
         assert.deepEqual(resolveWeatherUniform(feed, level), GOLDEN.weather[key], key);
     });
+});
+
+test('world frame overwrites its vectors and applies the HDR bloom gain only when requested', () => {
+    const frame = createWorldFrame();
+    const { sun, weather } = frame;
+    const feed = {
+        lightGrade: { sunBand: 0.25 },
+        lighting: { sunDirIso: { x: -0.2, y: 0.8 }, sunWarmth: 0.75, sourceEnergy: { core: 0.8, bloom: 0.5 } },
+        atmosphere: { weather: { type: 'storm', cloudCover: 0.95, intensity: 0.6 } },
+    };
+    assert.equal(resolveWorldFrame(feed, 0, frame), frame);
+    assert.deepEqual(sun, [-0.2, 0.8, 0.75, 0.25]);
+    assert.deepEqual(weather, resolveWeatherUniform(feed, 0));
+    assert.equal(frame.overcast, 1);
+    assert.equal(frame.coreEnergy, 0.8);
+    assert.equal(frame.bloomStrength, 0.36);
+    resolveWorldFrame(feed, 0, frame, null, true);
+    assert.equal(frame.bloomStrength, 0.18);
+    resolveWorldFrame({}, 2, frame);
+    assert.equal(frame.weather, weather);
+    assert.equal(frame.sun, sun);
+    assert.deepEqual(weather, [0, 0, 0, 0]);
+    assert.equal(frame.overcast, 0);
+    assert.equal(frame.bloomStrength, 0);
 });

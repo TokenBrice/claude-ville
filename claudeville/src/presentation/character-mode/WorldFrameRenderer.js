@@ -40,7 +40,8 @@ import { drawFlashExposure, mistBurnFor, stormStrikeAt, weatherPressureLevel } f
 import { insertMistHaloRecords, mistHaloRecords } from './MistHalos.js';
 import { seaSunLift, slewSeaLift } from './gpu/GpuFrameState.js';
 import { lookStrength } from './LookStrengths.js';
-import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y, waterMoodFor } from './CoastBake.js';
+import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y } from './SeaContract.js';
+import { waterMoodFor } from './CoastMood.js';
 import { drawOffshoreScenery, isOffshoreRecordId } from './OffshoreScenery.js';
 import { poolMaskRect, poolReceiverMask } from './CanvasPoolMask.js';
 import { drawCanvasWaterColumns } from './CanvasWaterState.js';

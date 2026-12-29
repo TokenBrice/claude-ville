@@ -932,7 +932,7 @@ test('EN-7: a fading room thins the accents the rain left and goes dark only at 
 test('EN-7: both GPU shaders break the mirrors on one unscaled value, with the mirror stops bound at every level', async () => {
     const { FRAME_UNIFORM_LAYOUT } = await import('../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js');
     const fs = await import('node:fs');
-    const glsl = fs.readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js', import.meta.url), 'utf8');
+    const glsl = fs.readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/glsl/scene.js', import.meta.url), 'utf8');
     const wgsl = fs.readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/wgsl/water.js', import.meta.url), 'utf8');
     const webgpu = fs.readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js', import.meta.url), 'utf8');
     assert.ok(FRAME_UNIFORM_LAYOUT.fields.some(field => field.name === 'mirrorBreak'));

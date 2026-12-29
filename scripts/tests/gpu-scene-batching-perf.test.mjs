@@ -154,7 +154,7 @@ test('batch groups separate view and buffer identities, prune old variants and i
 });
 
 test('both shaders cache raw neighbour alpha and leave the straight-behind level test unclamped', () => {
-    for (const file of ['wgsl/scene.js', 'GpuWorldRenderer.js']) {
+    for (const file of ['wgsl/scene.js', 'glsl/scene.js']) {
         const shader = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/' + file, import.meta.url), 'utf8')
             .replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ').replaceAll('&have', 'have')
             .replace(/&(left|right|top)Alpha/g, '$1Alpha').replaceAll('vec2f(', 'vec2(');

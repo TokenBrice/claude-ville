@@ -6,11 +6,11 @@ import { AgentSprite } from './AgentSprite.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { releaseFrameShade } from './RakingLight.js';
 import { releaseShadeField } from './ShadeField.js';
-import { releaseOuterOcean } from './CoastBake.js';
+import { releaseOuterOcean } from './OuterOcean.js';
 import { releaseCanvasWaterLayers } from './CanvasWaterState.js';
 import { createPostFx } from './postfx/PostFx.js';
 import { createPostFxFeed } from './postfx/PostFxFeed.js';
-import { createGpuWorldRenderer, probeWebgl2Raster } from './gpu/GpuWorldRenderer.js';
+import { probeWebgl2Raster } from './gpu/WebglProbe.js';
 import {
     defaultFrontier,
     forcedGpuWorldRendererMode,
@@ -52,6 +52,33 @@ const DEVICE_REBUILD_TIMEOUT_MS = 45000;
 // to WebGPU once it is ready and the reveal is done (`_queueWebGpuSwitch`).
 // `?renderer=webgpu` waits for it instead.
 let earlyWebGpu = null;
+
+// Keep GLSL off the ready WebGPU path. The ordinary WebGL mount still
+// constructs synchronously after resolveBackend has loaded its factory.
+let createGpuWorldRenderer = null;
+async function loadWebglRenderer() {
+    const module = await import('./gpu/GpuWorldRenderer.js');
+    createGpuWorldRenderer = module.createGpuWorldRenderer;
+    return createGpuWorldRenderer;
+}
+
+// Only a WebGPU startup failure (or a direct show without resolveBackend)
+// can reach the synchronous mount before the fallback factory is loaded.
+function queueWebglMount(renderer, note) {
+    const current = renderer.fxCanvas;
+    loadWebglRenderer().then(create => {
+        if (renderer._disposed || renderer.fxCanvas !== current || renderer.gpuWorld
+            || renderer._worldSwap || renderer._backendSessionNote) return;
+        const canvas = current.cloneNode(false);
+        const next = create({ canvas, enabled: true });
+        if (!next?.isActive?.()) {
+            next?.dispose?.();
+            return;
+        }
+        renderer._worldSwap = { gpuWorld: next, canvas, previous: null, note };
+        renderer._invalidateIdleFrame();
+    }).catch(error => console.warn('[IsometricRenderer] WebGL2 mount failed:', error));
+}
 
 // FP-9 — the last WebGPU resolution's outcome on this browser build
 // (`webGpuOutcomeSkipsProbe`): a found adapter clears it.
@@ -251,7 +278,8 @@ export const worldBackendController = {
             webgpu?.device?.destroy?.();
         }
         if (!this.gpuWorld && postFxEnabled && (requestedMode === 'webgl' || requestedMode === 'webgpu') && this.fxCanvas) {
-            this.gpuWorld = createGpuWorldRenderer({ canvas: this.fxCanvas, enabled: true });
+            if (createGpuWorldRenderer) this.gpuWorld = createGpuWorldRenderer({ canvas: this.fxCanvas, enabled: true });
+            else queueWebglMount(this, webgpuStartFailed ? 'failed to start' : 'not requested');
         }
         this.worldRendererMode = this.gpuWorld?.isActive?.() ? (this.gpuWorld.backend || 'webgl') : 'canvas';
         const switchLater = Boolean(pendingWebGpu && postFxEnabled && this.fxCanvas && !forced && !raster.softwareRaster);
@@ -346,9 +374,18 @@ export const worldBackendController = {
         Renderer.prewarmBackend(key);
         const entry = earlyWebGpu?.search === key ? earlyWebGpu.entry : null;
         earlyWebGpu = null;
-        if (!entry) return null;
+        const params = new URLSearchParams(key);
+        const forced = forcedGpuWorldRendererMode(params);
         this._pendingWebGpu = entry;
-        if (forcedGpuWorldRendererMode(new URLSearchParams(key)) === 'webgpu') await entry.promise;
+        if (entry && forced === 'webgpu') await entry.promise;
+        if (this._pendingWebGpu !== entry) return null;
+        if (!createGpuWorldRenderer && params.get('postfx') !== '0' && !entry?.value?.available) {
+            const raster = forced ? { webgl2: true } : probeWebgl2Raster();
+            if (resolveGpuWorldRendererMode(params, { ...raster, webgpuSoftware: entry?.value?.isFallbackAdapter }) === 'webgl') {
+                await loadWebglRenderer();
+            }
+        }
+        if (!entry) return null;
         if (this._pendingWebGpu !== entry) return null;
         if (entry.settled) {
             this._pendingWebGpu = null;
@@ -476,7 +513,7 @@ export const worldBackendController = {
                 this.postFx?.dispose?.();
                 this.postFx = null;
             }
-            this._noteWorldBackend(swap.fallback || 'ready (switched after compiling)');
+            this._noteWorldBackend(swap.fallback || swap.note || 'ready (switched after compiling)');
             return;
         }
         // Not drawn (a Canvas-required frame, or a failure): this frame's
@@ -492,7 +529,7 @@ export const worldBackendController = {
             this._applyDisplayColor();
         }
         if (next.isActive?.() && this.running && this.gpuWorld === swap.previous) {
-            this._worldSwap = { gpuWorld: next, canvas: swap.canvas, previous: null, fallback: swap.fallback };
+            this._worldSwap = { gpuWorld: next, canvas: swap.canvas, previous: null, fallback: swap.fallback, note: swap.note };
             return;
         }
         next.dispose?.();
@@ -570,8 +607,28 @@ export const worldBackendController = {
                     this._stepFallbackPrep({ prep });
                 });
             };
+            if (prep.stage === 'load') {
+                if (performance.now() - prep.progressAt >= WORLD_FALLBACK_STALL_MS) {
+                    throw new Error('WebGL2 module load timed out');
+                }
+                return;
+            }
             if (prep.stage === 'build') {
-                prep.canvas = this.fxCanvas.cloneNode(false);
+                prep.canvas ||= this.fxCanvas.cloneNode(false);
+                if (!createGpuWorldRenderer) {
+                    // Start the fetch in the scheduled build task. A cancelled
+                    // hold must never publish a late module or resume the loop.
+                    prep.stage = 'load';
+                    prep.progressAt = performance.now();
+                    loadWebglRenderer().then(() => {
+                        if (this._fallbackPrep !== prep) return;
+                        prep.stage = 'build';
+                        this._stepFallbackPrep({ prep });
+                    }).catch(error => {
+                        if (this._fallbackPrep === prep) this._failFallbackPrep(prep, error);
+                    });
+                    return;
+                }
                 prep.next = createGpuWorldRenderer({ canvas: prep.canvas, enabled: true });
                 prep.stage = 'bake';
                 prep.progressAt = performance.now();

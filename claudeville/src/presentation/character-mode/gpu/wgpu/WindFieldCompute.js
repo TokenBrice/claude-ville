@@ -22,6 +22,7 @@
 //   leeward building shelter damping (never a global instant blink).
 // - Frontier feature mask bit 3 (1 << 3 = 8).
 
+import { compileWgslModule, gpuUsage, texUsage } from './GpuWgpuUtils.js';
 import { finite } from '../../../../domain/utils/ColorMath.js';
 import { BUILDING_DEFS } from '../../../../config/buildings.js';
 import { tileToWorld } from '../../Projection.js';
@@ -490,25 +491,6 @@ export function normalizeEmitters(emitters = [], bounds = WIND_WORLD_BOUNDS, siz
     return list;
 }
 
-async function compileComputeModule(device, code, label) {
-    const module = device.createShaderModule({ label, code });
-    const info = await module.getCompilationInfo?.();
-    const errors = (info?.messages || []).filter(msg => msg.type === 'error');
-    if (errors.length) {
-        const detail = errors.slice(0, 6).map(m => `${label}:${m.lineNum}:${m.linePos} ${m.message}`).join('\n');
-        throw new Error(`WGSL compute compilation failed (${errors.length} errors)\n${detail}`);
-    }
-    return module;
-}
-
-function gpuUsage(name, fallback) {
-    return globalThis.GPUBufferUsage?.[name] ?? fallback;
-}
-
-function texUsage(name, fallback) {
-    return globalThis.GPUTextureUsage?.[name] ?? fallback;
-}
-
 function stageCompute() {
     return globalThis.GPUShaderStage?.COMPUTE ?? 4;
 }
@@ -756,8 +738,8 @@ export class WindFieldCompute {
         });
 
         const [windModule, emberModule] = await Promise.all([
-            compileComputeModule(device, WIND_FIELD_COMPUTE_WGSL, 'w5d-wind-field.wgsl'),
-            compileComputeModule(device, WIND_EMBER_COMPUTE_WGSL, 'w5d-wind-embers.wgsl'),
+            compileWgslModule(device, WIND_FIELD_COMPUTE_WGSL, 'w5d-wind-field.wgsl', ' compute', true),
+            compileWgslModule(device, WIND_EMBER_COMPUTE_WGSL, 'w5d-wind-embers.wgsl', ' compute', true),
         ]);
         const [windPipeline, emberPipeline] = await Promise.all([
             device.createComputePipelineAsync({

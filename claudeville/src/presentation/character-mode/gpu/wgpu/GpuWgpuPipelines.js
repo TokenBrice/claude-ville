@@ -5,6 +5,7 @@
 // before a canvas context is taken (the caller then keeps WebGL2). Every
 // reachable scene and particle variant, with or without an emission attachment,
 // is prewarmed asynchronously before its display path can render.
+import { compileWgslModule } from './GpuWgpuUtils.js';
 import { LIGHT_RECORD_ROWS, MAX_LIGHT_RECORDS } from '../GpuWorldPolicy.js';
 import { assertRecordStride, RECORD_INSTANCE_BYTES, RECORD_OFFSETS } from '../GpuRecordLayout.js';
 import {
@@ -27,7 +28,7 @@ import {
     assembleScene,
 } from '../wgsl/index.js';
 import { COMPOSITE_ROLES_BINDING, HDR_READOUT_WGSL } from '../wgsl/composite.js';
-import { SCENE_WGSL, sceneWgsl, SURFACE_DEPTH_WGSL } from '../wgsl/scene.js';
+import { SURFACE_DEPTH_WGSL } from '../wgsl/scene.js';
 import { assembleRain, RAIN_BINDING, RAIN_UNIFORM_BYTES } from '../wgsl/rain.js';
 
 export const SCENE_COLOR_FORMAT = 'rgba8unorm';
@@ -159,20 +160,6 @@ function createWorldLayouts(device) {
     };
 }
 
-async function compileModule(device, code, label) {
-    const module = device.createShaderModule({ label, code });
-    const info = await module.getCompilationInfo?.();
-    const errors = (info?.messages || []).filter(message => message.type === 'error');
-    if (errors.length) {
-        const lines = code.split('\n');
-        const detail = errors.slice(0, 8).map(message => (
-            `${label}:${message.lineNum}:${message.linePos} ${message.message}\n    ${lines[message.lineNum - 1]?.trim() ?? ''}`
-        )).join('\n');
-        throw new Error(`WGSL compilation failed (${errors.length} errors)\n${detail}`);
-    }
-    return module;
-}
-
 const writeAll = () => globalThis.GPUColorWrite.ALL;
 
 // `roles` (10.2/10.3): the emission target's format while roles are staged
@@ -243,7 +230,7 @@ function rainDescriptor(layouts, module, { roles = null, attachment = true } = {
 
 // The clean bed draws terrain into the scene before the planar resolve samples it.
 export async function prepareWorldWaterBed(device, pass, layouts, roles) {
-    const bed = await compileModule(device, assembleScene().replace(SCENE_WGSL, () => sceneWgsl(false, true)), 'clean-bed.wgsl');
+    const bed = await compileWgslModule(device, assembleScene({ cleanBed: true }), 'clean-bed.wgsl');
     [pass.bedColorPipeline, pass.bedPipeline] = await Promise.all([
         device.createRenderPipelineAsync(sceneDescriptor(layouts, bed, { attachment: false })),
         device.createRenderPipelineAsync(sceneDescriptor(layouts, bed, { roles })),
@@ -253,7 +240,7 @@ export async function prepareWorldWaterBed(device, pass, layouts, roles) {
 // The compute output is also the instance stream. Decorative sparks keep the
 // emission attachment intact and test their emitter's foot against the scene.
 export async function prepareEmberPipelines(device, layouts, roles) {
-    const module = await compileModule(device, FRAME_UNIFORM_LAYOUT.wgsl + `
+    const module = await compileWgslModule(device, FRAME_UNIFORM_LAYOUT.wgsl + `
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @vertex fn emberVs(@builtin(vertex_index) vi: u32,
     @location(0) posVel: vec4f, @location(1) lifeHeat: vec4f) -> @builtin(position) vec4f {
@@ -284,28 +271,11 @@ export async function prepareEmberPipelines(device, layouts, roles) {
 
 // All consumers of the geometric attachment use the same art-space projection.
 export async function prepareSurfacePipelines(device, layouts, roles = null) {
-    const shader = assembleScene().replace(SCENE_WGSL, () => sceneWgsl(false, true));
-    const depthFor = (sy, foot) => `clamp((6144.0 - (2.0 * ${sy} + 2.5 * max(0.0, ${foot} - ${sy}))) / 8192.0, 0.000001, 0.999999)`;
-    // Keep the flat rain field and reconstruct each exposed terrace landing.
-    const terraceRain = assembleRain()
-        .replace('let ground =', 'let plan =')
-        .replace('  let phase =', `
-  let isoPlan = vec2f(plan.y * 2.0 + plan.x, plan.y * 2.0 - plan.x) / 64.0;
-  let planTile = vec2i(floor(isoPlan + 0.5));
-  var supportH = 0.0;
-  if (all(planTile >= vec2i(0)) && all(planTile < vec2i(textureDimensions(rainMask)))) {
-    let receiver = round(textureLoad(rainMask, planTile, 0).r * 255.0);
-    if (receiver > 127.0) { supportH = 255.0 - receiver; }
-  }
-  let ground = plan - vec2f(0.0, supportH);
-  let phase =`)
-        .replace('let tile = vec2i(floor(iso + 0.5));', 'let tile = planTile;')
-        .replace('1.0 - key / 65535.0', 'clamp((6144.0 - (2.0 * world.y + 2.5 * (supportH + max(0.0, ground.y - world.y)))) / 8192.0, 0.000001, 0.999999)');
+    const shader = assembleScene({ cleanBed: true });
     const [scene, particle, rain] = await Promise.all([
-        compileModule(device, shader + SURFACE_DEPTH_WGSL, 'surface-v1.wgsl'),
-        compileModule(device, assembleParticle().replace('1.0 - f32(depth.x) / 65535.0',
-            depthFor('world.y', '(f32(depth.x) / 8.0 - 2048.0)')), 'surface-particles.wgsl'),
-        compileModule(device, terraceRain, 'terrace-rain'),
+        compileWgslModule(device, shader + SURFACE_DEPTH_WGSL, 'surface-v1.wgsl'),
+        compileWgslModule(device, assembleParticle({ surfaceDepth: true }), 'surface-particles.wgsl'),
+        compileWgslModule(device, assembleRain({ terrace: true }), 'terrace-rain'),
     ]);
     const variants = new Map();
     const tasks = [];
@@ -347,11 +317,11 @@ export async function prepareWorldPipelines(device, canvasFormat) {
     try {
         const layouts = createWorldLayouts(device);
         const [scene, particle, composite, bloom, debugLoad] = await Promise.all([
-            compileModule(device, assembleScene(), 'scene.wgsl'),
-            compileModule(device, assembleParticle(), 'particle.wgsl'),
-            compileModule(device, assembleComposite(), 'composite.wgsl'),
-            compileModule(device, BLOOM_WGSL, 'bloom.wgsl'),
-            compileModule(device, DEBUG_LOAD_WGSL, 'debug-load.wgsl'),
+            compileWgslModule(device, assembleScene(), 'scene.wgsl'),
+            compileWgslModule(device, assembleParticle(), 'particle.wgsl'),
+            compileWgslModule(device, assembleComposite(), 'composite.wgsl'),
+            compileWgslModule(device, BLOOM_WGSL, 'bloom.wgsl'),
+            compileWgslModule(device, DEBUG_LOAD_WGSL, 'debug-load.wgsl'),
         ]);
         const modules = { scene, particle, composite, bloom, debugLoad };
         const [sceneBase, particleBase, compositePipeline, bloomPipeline, debugLoadPipeline, markPipeline] = await Promise.all([
@@ -391,7 +361,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
         const sceneVariants = new Map([['0000', sceneBase]]);
         const particleVariants = new Map([['1', particleBase]]);
         // RN-1 — the world rain module and its variants (keyed as particles).
-        const rainModule = await compileModule(device, assembleRain(), 'rain.wgsl');
+        const rainModule = await compileWgslModule(device, assembleRain(), 'rain.wgsl');
         modules.rain = rainModule;
         const rainVariants = new Map();
         // Stage B — every reachable non-role scene and particle variant:
@@ -427,8 +397,8 @@ export async function prepareWorldPipelines(device, canvasFormat) {
         let rolesModules = null;
         const buildDisplayVariant = async ({ hdr, p3 }) => {
             rolesModules ||= Promise.all([
-                compileModule(device, assembleComposite({ roles: true }), 'composite-roles.wgsl'),
-                compileModule(device, assembleMarkRoles(), 'scene-mark-roles.wgsl'),
+                compileWgslModule(device, assembleComposite({ roles: true }), 'composite-roles.wgsl'),
+                compileWgslModule(device, assembleMarkRoles(), 'scene-mark-roles.wgsl'),
             ]);
             const [compositeRoles, markRoles] = await rolesModules;
             const format = hdr ? HDR_CANVAS_FORMAT : canvasFormat;
@@ -455,7 +425,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
                     fragment: { module: debugLoad, entryPoint: 'debugLoadFs', targets: [{ format, blend: BLEND_ADD }] },
                 }),
                 // 0.3 — the HDR canvas's SDR readout (`readoutSurface`).
-                hdr ? compileModule(device, HDR_READOUT_WGSL, 'hdr-readout.wgsl').then(module => device.createRenderPipelineAsync({
+                hdr ? compileWgslModule(device, HDR_READOUT_WGSL, 'hdr-readout.wgsl').then(module => device.createRenderPipelineAsync({
                     label: 'world-hdr-readout',
                     layout: 'auto',
                     vertex: { module, entryPoint: 'fullscreenVs' },
@@ -550,7 +520,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
 // array stride is exactly RECORD_INSTANCE_BYTES.
 async function probeRecordStride(device) {
     const u = globalThis.GPUBufferUsage;
-    const module = await compileModule(device, `
+    const module = await compileWgslModule(device, `
 ${RECORD_STRUCT_WGSL}
 @group(0) @binding(0) var<storage, read> recs: array<RecordInstance>;
 @group(0) @binding(1) var<storage, read_write> probe: array<u32, 4>;

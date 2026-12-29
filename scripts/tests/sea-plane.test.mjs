@@ -33,7 +33,7 @@ test('SEA-1: the plane keeps whole 2-px Canvas texels and the field period', () 
 });
 
 test('SEA-1: the GLSL and WGSL twins read the field on the plane and lift the same way', () => {
-    const glsl = read('gpu/GpuWorldRenderer.js');
+    const glsl = ['gpu/glsl/water.js', 'gpu/glsl/scene.js', 'gpu/glsl/openSea.js', 'gpu/glsl/atmosphere.js'].map(read).join('\n');
     const atmosphere = read('gpu/wgsl/atmosphere.js');
     const water = read('gpu/wgsl/water.js');
     const openSea = read('gpu/wgsl/openSea.js');

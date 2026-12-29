@@ -448,7 +448,7 @@ test('NE v0.67.1 C: clear nights shed overcast haze (0.06 strength, 0.35 start, 
   assert.equal(dayClear.aerialHaze, 0.06);
   assert.equal(dayClear.hazeStart, 0.30);
   // WGSL/GLSL twin parity: clearAir at hazeStart 0.35 caps desaturation at haze * 4.0.
-  const glsl = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js', import.meta.url), 'utf8');
+  const glsl = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/glsl/atmosphere.js', import.meta.url), 'utf8');
   const wgsl = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/wgsl/atmosphere.js', import.meta.url), 'utf8');
   assert.ok(glsl.includes('float clearAir = clamp((0.55 - hazeStart) / 0.25, 0.0, 1.0);'));
   assert.ok(wgsl.includes('let clearAir = clamp((0.55 - hazeStart) / 0.25, 0.0, 1.0);'));

@@ -171,6 +171,19 @@ function makeWebGpuStub() {
     return { renderer, device, created, destroyed, copies, writes, cleanup };
 }
 
+test('a failed typed replacement releases only the unpublished texture', t => {
+    const { renderer, device, created, destroyed, cleanup } = makeWebGpuStub();
+    t.after(cleanup);
+    const data = new Uint8Array(4);
+    const field = { width: 1, height: 1, data, format: 'rgba8', revision: 1 };
+    const previous = renderer.uploadTypedTexture('field:test', field);
+    device.queue.writeTexture = () => { throw new Error('upload failed'); };
+    assert.throws(() => renderer.uploadTypedTexture('field:test', { ...field, revision: 2 }), /upload failed/);
+    assert.deepEqual(destroyed, [created[1]]);
+    assert.equal(renderer.uploadTypedTexture('field:test', field), previous);
+    assert.equal(renderer._cachedTextureBytes, 4);
+});
+
 test('desktop WebGPU reserves sources under Frontier pressure while constrained profiles keep 160 MiB', t => {
     const MiB = 1024 * 1024;
     const { renderer, cleanup } = makeWebGpuStub();

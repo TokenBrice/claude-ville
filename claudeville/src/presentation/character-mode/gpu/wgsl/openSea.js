@@ -8,14 +8,11 @@
 // Composite module only (wgsl/composite.js owns main and the fat-seam loop).
 // Needs GRADE_WGSL, ATMOSPHERE_WGSL, SEAM_WGSL, WATER_WGSL.
 import {
-    OPEN_SEA_BAND_DEPTH,
-    OPEN_SEA_BAND_MARK_LIFT,
-    OPEN_SEA_BAND_TAIL,
-    OPEN_SEA_BAND_WEIGHTS,
-} from '../../CoastBake.js';
+    OPEN_SEA_BAND_DEPTH, OPEN_SEA_BAND_MARK_LIFT, OPEN_SEA_BAND_TAIL, OPEN_SEA_BAND_WEIGHTS,
+} from '../../SeaContract.js';
 import { DEEP_DASH_DENSITY, MIST } from '../GpuFrameState.js';
 import { SEA_STATE } from '../GpuWorldPolicy.js';
-import { MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX } from '../GpuWorldRenderer.js';
+import { MOON_PATH_SILVER_TINT, MOON_PATH_UNGRADE_MIX } from '../WorldLookConstants.js';
 
 export const OPEN_SEA_WGSL = /* wgsl */ `
 const OPEN_SEA_BAND: f32 = ${OPEN_SEA_BAND_DEPTH.toFixed(1)};

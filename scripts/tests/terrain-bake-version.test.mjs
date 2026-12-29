@@ -11,11 +11,11 @@ import { tokenizeJavaScript } from '../smoke/support/js-tokens.mjs';
 // Saved terrain is keyed on config, assets and TERRAIN_BAKE_ALGORITHM_VERSION,
 // never on the bake's own code. This is the code the recorded version stands
 // for: the failure message below prints the line to put here.
-const RECORDED = { version: 'visual-terrain-v3.8', digest: '77d27c455658d148' };
+const RECORDED = { version: 'visual-terrain-v3.8', digest: 'a16449eb3d1fdd5f' };
 
 // Config modules are left out: their values are already in the key.
 const BAKE_MODULES = [
-    'GroundBake', 'CoastBake', 'TerrainTileset', 'TerraceWallPattern', 'SurfaceProjection', 'GroundWeatherField', 'FrostMelt',
+    'GroundBake', 'CoastBake', 'SeaContract', 'HarborPlanarMask', 'TerrainTileset', 'TerraceWallPattern', 'SurfaceProjection', 'GroundWeatherField', 'FrostMelt',
     'LimestoneShore', 'WorldPixelStamp', 'HighlandMasonry', 'CivicMasonry', 'TidalQuarter', 'QuarryCoast', 'CoastalGardens',
     'PropWinter', 'OffshoreScenery', 'VillageWall', 'HarborLayout', 'FoliageRenderer',
     'Projection', 'FoundationMaterials', 'RoofSnowBake',
@@ -28,9 +28,8 @@ const NON_BAKE_IMPORTS = new Set([
     // Runtime-only helpers (budgets, grading, live wind/state, drawables, lamps).
     'BuildingVisualRegistry',
     'CanvasBudget',
-    'CanvasGrade',
+    'CoastMood', 'CoastTide', 'OuterOcean',
     'EmitterCuts',
-    'GradeEvaluator',
     'GroundState',
     'LamplighterRound',
     'LightSourceRegistry',
@@ -40,8 +39,6 @@ const NON_BAKE_IMPORTS = new Set([
     'SpriteRenderer',
     'StaticPropDrawables',
     'Wind',
-    'gpu/GpuFrameState',
-    'gpu/GpuWorldPolicy',
     // Large runtime modules: only their bake-time functions are hashed below.
     'RakingLight',
     'RoofWeather',

@@ -21,7 +21,23 @@ export const RAIN_UNIFORM_BYTES = 64;
 const f5 = value => value.toFixed(5);
 const choice = values => rainLayerChoice(values, true);
 
-export const RAIN_WGSL = /* wgsl */ `
+// Keep the flat rain field and reconstruct each exposed terrace landing.
+const TERRACE_LANDING = `
+  let isoPlan = vec2f(plan.y * 2.0 + plan.x, plan.y * 2.0 - plan.x) / 64.0;
+  let planTile = vec2i(floor(isoPlan + 0.5));
+  var supportH = 0.0;
+  if (all(planTile >= vec2i(0)) && all(planTile < vec2i(textureDimensions(rainMask)))) {
+    let receiver = round(textureLoad(rainMask, planTile, 0).r * 255.0);
+    if (receiver > 127.0) { supportH = 255.0 - receiver; }
+  }
+  let ground = plan - vec2f(0.0, supportH);
+`;
+
+function rainWgsl(terrace) {
+    const depth = terrace
+        ? 'clamp((6144.0 - (2.0 * world.y + 2.5 * (supportH + max(0.0, ground.y - world.y)))) / 8192.0, 0.000001, 0.999999)'
+        : `1.0 - key / ${GPU_DEPTH_KEY_MAX}.0`;
+    return /* wgsl */ `
 struct RainUniforms {
   view: vec4f,
   fall: vec4f,
@@ -77,9 +93,9 @@ fn rainU01(h: u32) -> f32 {
   }
   let pick = rainU01(rainHash(h ^ 0x68e31da4u));
   let layer = select(select(select(2, 1, pick < ${f5(RT.cut1)}), 0, pick < ${f5(RT.cut0)}), 1, still);
-  let ground = vec2f(f32(cx), f32(cy)) * ${RAIN_GROUND_CELL}.0
+  let ${terrace ? 'plan' : 'ground'} = vec2f(f32(cx), f32(cy)) * ${RAIN_GROUND_CELL}.0
     + floor(vec2f(rainU01(rainHash(h + 1u)), rainU01(rainHash(h + 2u))) * ${RAIN_GROUND_CELL}.0);
-  let phase = select(select(rain.phase.z, rain.phase.y, layer == 1), rain.phase.x, layer == 0);
+${terrace ? TERRACE_LANDING : ''}  let phase = select(select(rain.phase.z, rain.phase.y, layer == 1), rain.phase.x, layer == 0);
   let fall = fract(phase + rainU01(rainHash(h + 3u)));
   var origin = vec2f(0.0);
   var size = vec2f(0.0);
@@ -106,7 +122,7 @@ fn rainU01(h: u32) -> f32 {
     let speedMul = ${choice(RT.speedMul)};
     let frame = select(i32(floor(fall / max(rain.splash.y * speedMul, 0.000001))), 2, still);
     let iso = vec2f(ground.x / ${TILE_WIDTH / 2}.0 + ground.y / ${TILE_HEIGHT / 2}.0, ground.y / ${TILE_HEIGHT / 2}.0 - ground.x / ${TILE_WIDTH / 2}.0) * 0.5;
-    let tile = vec2i(floor(iso + 0.5));
+    let tile = ${terrace ? 'planTile' : 'vec2i(floor(iso + 0.5))'};
     if (frame < 3 && tile.x >= 0 && tile.y >= 0 && tile.x < ${MAP_SIZE} && tile.y < ${MAP_SIZE}) {
       if (textureLoad(rainMask, tile, 0).r > 0.5) {
         origin = ground - vec2f(3.0, 3.0);
@@ -133,7 +149,7 @@ fn rainU01(h: u32) -> f32 {
   let key = clamp(floor((ground.y - (${GPU_DEPTH_SORT_Y_MIN}.0)) * ${GPU_DEPTH_KEY_STEPS_PER_PX}.0 + 0.5), 0.0, ${GPU_DEPTH_KEY_MAX}.0);
   // The scene target holds GL's rows (scene.js): drawn mirrored (clip y
   // negated); WebGPU clip depth is [0, 1].
-  out.position = vec4f(clip.x, -clip.y, 1.0 - key / ${GPU_DEPTH_KEY_MAX}.0, 1.0);
+  out.position = vec4f(clip.x, -clip.y, ${depth}, 1.0);
   return out;
 }
 struct RainTargets {
@@ -163,8 +179,11 @@ struct RainTargets {
   return out;
 }
 `;
+}
+
+export const RAIN_WGSL = rainWgsl(false);
 
 /** The rain module: `rainVs` + `rainFs` over group 0 (frame) and group 1 (rain). */
-export function assembleRain() {
-    return [WGSL_COMMON, FRAME_BINDINGS_WGSL, RAIN_WGSL].join('\n');
+export function assembleRain({ terrace = false } = {}) {
+    return [WGSL_COMMON, FRAME_BINDINGS_WGSL, terrace ? rainWgsl(true) : RAIN_WGSL].join('\n');
 }

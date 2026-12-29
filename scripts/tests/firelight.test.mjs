@@ -22,7 +22,7 @@ import { createPostFxFeed } from '../../claudeville/src/presentation/character-m
 
 const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
 const squash = text => text.replace(/\s+/g, ' ');
-const GLSL = squash(read('gpu/GpuWorldRenderer.js'));
+const GLSL = squash(read('gpu/glsl/scene.js'));
 const WGSL = squash(read('gpu/wgsl/scene.js'));
 
 test('NL-2 / NL-1: the firelight uniform is nl2 and a 0/1 switch for nl1, zero with both looks at 0', () => {
@@ -130,7 +130,7 @@ test('NL-2 / NL-1: every GLSL change has its WGSL twin', () => {
     assert.ok(GLSL.includes('uniform vec2 u_firelight;'));
     // Summing several lights' ramp shares striped the Archive; it stays out.
     assert.ok(!GLSL.includes('rampSum') && !WGSL.includes('rampSum'));
-    assert.ok(GLSL.includes("'u_firelight'"));
+    assert.ok(read('gpu/GpuWorldRenderer.js').includes("'u_firelight'"));
 });
 
 const CLEAR = { type: 'clear', intensity: 0.18, cloudCover: 0.08 };
