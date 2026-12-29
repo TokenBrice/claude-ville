@@ -123,8 +123,21 @@ async function runUnit() {
       if (dryRun) console.log(`Would run: ${[command, ...args].join(' ')}`);
       else execFileSync(command, args, { cwd: root, stdio: 'inherit' });
     };
+    const runNpm = (npmArgs) => {
+      if (dryRun) {
+        console.log(`Would run: npm ${npmArgs.join(' ')}`);
+      } else if (process.env.npm_execpath) {
+        execFileSync(process.execPath, [process.env.npm_execpath, ...npmArgs], { cwd: root, stdio: 'inherit' });
+      } else {
+        execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', npmArgs, {
+          cwd: root,
+          stdio: 'inherit',
+          shell: process.platform === 'win32',
+        });
+      }
+    };
     if (plan.syntax.length) run(process.execPath, ['scripts/check-syntax.cjs', ...plan.syntax]);
-    for (const script of plan.guards) run('npm', ['run', script]);
+    for (const script of plan.guards) runNpm(['run', script]);
     if (dryRun) return;
   }
   const lanes = { parallel: [], serial: [] };

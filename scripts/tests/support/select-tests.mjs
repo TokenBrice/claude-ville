@@ -9,7 +9,7 @@ const contracts = ['architecture-guardrails.test.mjs', 'catalog-check.test.mjs']
 const mappings = [
   [/(?:^|\/)manifest\.yaml$|^scripts\/sprites\//, 'manifest-validator', 'material-contract'],
   [/\/models(?:\.generated\.js|\.json)$|^scripts\/models\//, 'model-registry'],
-  [/^scripts\/agent-hooks\//, 'agent-hooks'],
+  [/^scripts\/agent-hooks\/|^\.claude\/settings\.json$/, 'agent-hooks'],
   [/^scripts\/release\/|^CHANGELOG\.md$/, 'release-changelog'],
   [/^scripts\/smoke\/(?:check-exports|support\/(?:dep-graph|js-tokens))\.mjs$/, 'check-exports', 'focused-runner'],
   [/^scripts\/tests\/(?:run-unit|support\/select-tests)\.mjs$/, 'focused-runner', 'script-helpers'],
@@ -39,7 +39,14 @@ function routes(changes) {
   for (const file of changes) {
     if (/\/models(?:\.generated\.js|\.json)$|^scripts\/models\//.test(file)) guards.add('models:check');
     if (/\.css$|\/theme\.js$|\/theme-tokens\.mjs$/.test(file)) guards.add('check:theme-tokens');
-    if (/\.md$|^package(?:-lock)?\.json$|^claudeville\/|\/architecture(?:-baseline)?\./.test(file)) guards.add('verify:architecture');
+    if (/\.md$|^package(?:-lock)?\.json$|^\.(?:gitignore|ignore)$|^claudeville\/|\/architecture(?:-baseline)?\./.test(file)) {
+      guards.add('verify:architecture');
+    }
+    if (/^(?:claudeville\/|scripts\/(?:smoke|tests)\/support\/).*\.[cm]?js$|^scripts\/smoke\/check-exports\.mjs$|^package(?:-lock)?\.json$/.test(file)) {
+      guards.add('check:exports');
+    }
+    if (/^\.(?:gitignore|ignore)$|^package(?:-lock)?\.json$/.test(file)) guards.add('check:artifacts');
+    if (!file.includes('/') && !/\.md$/i.test(file)) advice.add('npm run validate:full');
     if (/^claudeville\/(?:server(?:\.js|\/)|adapters\/|services\/)/.test(file)) {
       advice.add('npm run verify:server');
       advice.add('npm run test:integration');
@@ -90,12 +97,22 @@ export function selectTests(root, changes, { deep = false, hubCap = 100 } = {}) 
       if (reexport) edge(barrels, target, file);
     },
   });
+  const { guards: initialGuards, advice: initialAdvice } = routes(changes);
+  const guards = new Set(initialGuards);
+  const advice = new Set(initialAdvice);
   for (const name of contracts) reasons.set(name, new Set(['repository contract']));
   if (!changes.length) warnings.push('No changed files. Running repository contracts only.');
   for (const file of changes) {
     const exists = existsSync(path.join(root, file)) && statSync(path.join(root, file)).isFile();
-    if (!exists) warnings.push(`${file}: deleted or unknown file. Review coverage with npm run test:unit.`);
-    else if (/\.[cm]?js$/.test(file)) syntax.push(file);
+    if (!exists) {
+      warnings.push(`${file}: deleted or unknown file. Review coverage with npm run test:unit.`);
+      advice.add('npm run test:unit');
+      guards.add('verify:architecture');
+      if (/\.[cm]?js$/.test(file)) guards.add('check:exports');
+    } else if (/\.[cm]?js$/.test(file)) {
+      syntax.push(file);
+    }
+    const isRootConfig = !file.includes('/') && !/\.md$/i.test(file);
     if (!file.includes('/')) warnings.push(`${file}: repository-wide change. Consider npm run validate:full.`);
 
     // Set iteration visits new additions once, including in cyclic import graphs.
@@ -128,7 +145,35 @@ export function selectTests(root, changes, { deep = false, hubCap = 100 } = {}) 
     for (const [pattern, ...names] of mappings) {
       if (pattern.test(file)) for (const name of names) include(`scripts/tests/${name}.test.mjs`, 'mapped to');
     }
-    if (!matched) warnings.push(`${file}: no matching unit suite. Check the suggested smokes or run npm run test:unit.`);
+    if (!matched && file.includes('/')) {
+      const dir = path.posix.dirname(file);
+      const prefix = `${dir}/`;
+      const siblingSeeds = [...reverse.keys()].filter(target => target.startsWith(prefix));
+      const siblingVisited = new Set(siblingSeeds);
+      for (const target of siblingVisited) {
+        for (const importer of reverse.get(target) ?? []) siblingVisited.add(importer);
+      }
+      const siblingReachable = [...siblingVisited].filter(target => sources.has(target));
+      const siblingClamp = !deep && siblingReachable.length > hubCap;
+      for (const target of siblingReachable) {
+        const direct = siblingSeeds.some(seed => reverse.get(seed)?.has(target));
+        if (direct || !siblingClamp) include(target, `directory fallback (${prefix}) for`);
+      }
+      for (const [target, source] of sources) {
+        if (source.includes(prefix)) include(target, `directory mention (${prefix}) for`);
+      }
+    }
+    if (!matched) {
+      warnings.push(`${file}: no matching unit suite. Check the suggested smokes or run npm run test:unit.`);
+      if (!exists || isRootConfig) {
+        for (const target of sources.keys()) include(target, 'broad fallback for');
+        advice.add('npm run test:unit');
+        if (isRootConfig) {
+          advice.add('npm run validate:full');
+          guards.add('verify:architecture');
+        }
+      }
+    }
   }
-  return { reasons, syntax, warnings, ...routes(changes) };
+  return { reasons, syntax, warnings, guards: [...guards], advice: [...advice] };
 }

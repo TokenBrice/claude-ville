@@ -106,11 +106,23 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22.13.0'
+      - name: Verify tagged commit passed main CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          if [ "${count:-0}" -lt 1 ]; then
+            echo "::error::Tagged commit $GITHUB_SHA has no successful ci.yml push run on main (found: ${count:-0}). Wait for green main CI before tagging." >&2
+            exit 1
+          fi
       - name: Match tag to package version
         run: node -e "require('node:assert/strict').equal(process.env.GITHUB_REF_NAME, 'v' + require('./package.json').version)"
       - run: npm run release:verify

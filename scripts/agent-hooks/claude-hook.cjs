@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 const { readInput, pickIngestInput, postIngestEvent, redactToolName } = require('./ingest-client.cjs');
 
 const MODES = new Set(['session', 'guard', 'check-js', 'ingest']);
+const SHELL_EXECUTABLES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ssh']);
 
 function parseArgs(argv = process.argv.slice(2)) {
   const mode = argv[0] || '';
@@ -37,12 +38,21 @@ function shellParts(command) {
     tokens = [];
   }
 
+  function heredocRunsInShell(partIndex) {
+    for (let i = partIndex; i < parts.length; i += 1) {
+      if (parts[i].tokens.some((tok) => SHELL_EXECUTABLES.has(executableName(tok)))) return true;
+      if (parts[i].operator !== '|' && parts[i].operator !== '|&') break;
+    }
+    return false;
+  }
+
   function skipHeredocs(afterNewlineIndex) {
     let cursor = afterNewlineIndex;
     while (pendingHeredocs.length > 0 && cursor < command.length) {
-      const { delimiter, stripTabs, delimQuoted } = pendingHeredocs.shift();
+      const { delimiter, stripTabs, delimQuoted, partIndex } = pendingHeredocs.shift();
       const bodyStart = cursor;
       let bodyEnd = command.length;
+      let found = false;
       while (cursor < command.length) {
         const nextNl = command.indexOf('\n', cursor);
         const lineEnd = nextNl === -1 ? command.length : nextNl;
@@ -53,19 +63,28 @@ function shellParts(command) {
         cursor = lineEnd + 1;
         if (candidate === delimiter) {
           bodyEnd = lineStart;
+          found = true;
           break;
         }
+      }
+      if (!found) {
+        pendingHeredocs.length = 0;
+        return bodyStart - 1;
+      }
+      const body = command.slice(bodyStart, bodyEnd);
+      if (heredocRunsInShell(partIndex)) {
+        for (const part of shellParts(body)) parts.push(part);
       }
       // An unquoted delimiter permits expansion. Inspect simple command
       // substitutions without treating the surrounding document as Bash.
       if (!delimQuoted) {
-        const body = command.slice(bodyStart, bodyEnd);
         const substitutions = /(?<!\\)(?:\$\(([^()]*)\)|`([^`]*)`)/g;
         for (const match of body.matchAll(substitutions)) {
           for (const part of shellParts(match[1] ?? match[2])) parts.push(part);
         }
       }
     }
+    pendingHeredocs.length = 0;
     return cursor - 1;
   }
 
@@ -137,7 +156,7 @@ function shellParts(command) {
         delimiter += ch;
         cursor += 1;
       }
-      if (delimiter || delimQuoted) pendingHeredocs.push({ delimiter, stripTabs, delimQuoted });
+      if (delimiter || delimQuoted) pendingHeredocs.push({ delimiter, stripTabs, delimQuoted, partIndex: parts.length });
       index = cursor - 1;
       continue;
     }
@@ -359,6 +378,44 @@ function runsForcedRemoval(tokens) {
   return recursive && (args.includes('--force') || hasShortOption(args, 'f'));
 }
 
+function gitCleanDestructive(args) {
+  let dryRun = false;
+  let destructive = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') break;
+    if (arg === '--exclude') {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--exclude=')) continue;
+    if (arg === '--dry-run') {
+      dryRun = true;
+      continue;
+    }
+    if (arg === '--no-dry-run') {
+      dryRun = false;
+      continue;
+    }
+    if (['--force', '--directory', '--ignored', '--ignored-only'].includes(arg)) {
+      destructive = true;
+      continue;
+    }
+    if (/^-[^-]/.test(arg)) {
+      for (let i = 1; i < arg.length; i += 1) {
+        const flag = arg[i];
+        if (flag === 'e') {
+          if (i === arg.length - 1) index += 1;
+          break;
+        }
+        if (flag === 'n') dryRun = true;
+        else if ('fdxX'.includes(flag)) destructive = true;
+      }
+    }
+  }
+  return destructive && !dryRun;
+}
+
 function denyReason(command) {
   const parts = shellParts(command);
   const normalized = parts.map((part) => ({ ...part, command: commandTokens(part.tokens) }));
@@ -376,12 +433,8 @@ function denyReason(command) {
     if (git?.name === 'restore' && gitRestoresWorktree(git.args)) {
       return 'git restore can discard work';
     }
-    if (git?.name === 'clean') {
-      const dryRun = git.args.includes('--dry-run') || hasShortOption(git.args, 'n');
-      const destructive = git.args.includes('--force') || git.args.includes('--directory') ||
-        git.args.includes('--ignored') || git.args.includes('--ignored-only') ||
-        ['f', 'd', 'x', 'X'].some((letter) => hasShortOption(git.args, letter));
-      if (destructive && !dryRun) return 'git clean can delete untracked files';
+    if (git?.name === 'clean' && gitCleanDestructive(git.args)) {
+      return 'git clean can delete untracked files';
     }
     if (git?.name === 'stash' && ['drop', 'clear'].includes(git.args[0])) {
       return 'git stash deletion is destructive';

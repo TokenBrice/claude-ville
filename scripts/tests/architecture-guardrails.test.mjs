@@ -332,8 +332,19 @@ test('Rule 1 catches indirect primitive references and escaped member names', t 
     ['const f = ctx.arc;', 'arc'],
     ['const { arc } = ctx; arc();', 'arc'],
     ['const { other, ellipse: draw } = canvas; draw();', 'ellipse'],
+    ['const { arc, a: { b } } = ctx; arc();', 'arc'],
+    ['const { a: { arc } } = ctx; arc();', 'arc'],
+    ['function f({ arc }) { return arc; }', 'arc'],
+    ['const f = (x, { ellipse: draw }) => draw();', 'ellipse'],
+    ['const { ["arc"]: draw } = ctx; draw();', 'arc'],
   ];
-  module(world + 'Literals', 'const labels = ["arc"];');
+  module(world + 'Literals', [
+    'const labels = ["arc"];',
+    'const obj = { arc: 1, ellipse: 2 };',
+    'const fn = (x = { arc: 1 }) => x;',
+    'const { x = { arc: 1 } } = obj;',
+    'if (fn({ arc: 1 })) { fn(); }',
+  ].join('\n'));
   check(...cases.map(([source, method], i) => {
     // Separate modules keep the escaped spelling isolated from literal matches.
     module(world + 'Indirect' + i, source);
@@ -353,6 +364,8 @@ test('runtime dependencies and bare imports fail across the client and server', 
   write('package.json', JSON.stringify({ optionalDependencies: { optional: '*' }, peerDependencies: { peer: '*' } }));
   module('domain/current', "import 'client-lib'; import('lazy-lib'); import 'node:path';");
   write('claudeville/services/helper.cjs', "require('fs'); require /* comment */ ('server-lib');");
+  write('claudeville/services/cjs-note.js', "// import something\nconst msg = 'export value';\nrequire('cjs-bare-lib');");
+  write('claudeville/services/cjs-clean.js', "// import something\nconst msg = 'export value';\nmodule.exports = require('node:fs');");
   write('claudeville/extra.mjs', "export * from '@scope/more';");
   check(
     'package.json has runtime optionalDependencies: optional',
@@ -360,6 +373,7 @@ test('runtime dependencies and bare imports fail across the client and server', 
     'bare runtime import: claudeville/src/domain/current.js -> client-lib',
     'bare runtime import: claudeville/src/domain/current.js -> lazy-lib',
     'bare runtime import: claudeville/services/helper.cjs -> server-lib',
+    'bare runtime import: claudeville/services/cjs-note.js -> cjs-bare-lib',
     'bare runtime import: claudeville/extra.mjs -> @scope/more',
   );
 });

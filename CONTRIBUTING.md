@@ -45,13 +45,14 @@ Browser checks such as `verify:browser` and `audio:probe` also need Playwright's
 npx playwright install chromium
 ```
 
-The [CI matrix](.github/workflows/ci.yml) tests the exact minimum Node version (`22.13.0`) alongside `22.x`, `24.x` and `26.x`. Each job runs `npm ci --ignore-scripts`, `npm run validate:full`, `npm run sprites:check-bakers`, `npm run art:gate` and `npm run visual:gate` in order. The visual gate checks the integrity of the tracked golden images without a browser. A separate `browser-boot` job runs `npm run verify:render -- --boot` on Node 22: World, Dashboard and panel on Canvas, failing on console errors.
+The [CI workflow](.github/workflows/ci.yml) splits checks across four jobs: `static-and-assets` runs once on the minimum supported Node (`22.13.0`) for models, P3 variants, architecture, theme tokens, exports, artifacts, vendored YAML, sprite validators/bakers, `art:gate`, browser-free `visual:gate` (golden integrity), world validators, and `release:verify`; `runtime` runs across Node `22.13.0`, `22.x`, `24.x`, and `26.x` for syntax, git-event and adapter fixtures, unit and integration tests, `verify:server`, and runtime smokes; `browser-boot` runs `npm run verify:render -- --boot` on Node `22.x` (`ubuntu-24.04`) to boot World, Dashboard, panel, and Village Strip on Canvas; and `tag-parity` runs on `v*` tags to verify green `main` CI on the tagged commit, tag/version parity, and `release:verify`.
 
 ## Validation
 
 Match validation to what changed. Common checks:
 
 ```bash
+npm run test:focused
 npm run validate:quick
 npm run validate:full
 npm run verify:architecture
@@ -93,11 +94,11 @@ npm run truth:check
 npm run smoke:cold-load
 ```
 
-`gate:release` runs `release:verify` and `validate:full`; also run `npm run sprites:check-bakers`, `npm run art:gate`, and `npm run visual:gate` alongside it (every browser-free CI gate; unified into `gate:release`). The last three commands are local checks on the release machine; an exit 2 from `smoke:cold-load` means no GPU, so nothing was measured.
+`gate:release` runs every browser-free CI gate in order (`release:verify`, `validate:full`, `sprites:check-bakers`, `art:gate`, and `visual:gate`). The last three commands are local checks on the release machine; an exit 2 from `smoke:cold-load` means no GPU, so nothing was measured.
 
 When publication is explicitly requested:
 
-1. Commit the release files, push `main`, and wait for `main` CI to turn green before creating or pushing the tag.
+1. Commit the release files, push `main`, and wait for `main` CI to turn green before creating or pushing the tag (enforced by CI's `tag-parity` job).
 2. From the clean tree at the green release commit, create the annotated tag with `npm run release:prepare -- <version> --tag`. Push `v<version>` to `origin` first so the GitHub release uses that exact tag.
 3. Run the exact `gh release create` command printed by the helper, adding `-R TokenBrice/claude-ville` if `gh` resolves a different default repository. Its notes file contains the top `CHANGELOG.md` section verbatim.
 4. When backfilling an older version, add `--latest=false` so the newest release remains marked Latest.

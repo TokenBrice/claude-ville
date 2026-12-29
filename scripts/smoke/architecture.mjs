@@ -238,18 +238,76 @@ const exceptions = {
 function mediumViolations(source, file, tokens) {
   const violations = [];
   const allowed = new Set(exceptions[file]);
+  const mate = [];
+  const parent = [];
+  const stack = [];
+  const closes = { ')': '(', ']': '[', '}': '{' };
+  for (let i = 0; i < tokens.length; i++) {
+    parent[i] = stack.at(-1);
+    const { type, value } = tokens[i];
+    if (type === 'punct' && (value === '{' || value === '[' || value === '(')) {
+      stack.push(i);
+    } else if (type === 'punct' && closes[value] === tokens[stack.at(-1)]?.value && stack.length) {
+      mate[i] = stack.at(-1);
+      mate[stack.pop()] = i;
+    }
+  }
+  const isAssignEq = index => tokens[index]?.type === 'punct' && tokens[index].value === '=' && tokens[index + 1]?.value !== '=';
+  function isDestructuringBrace(brace) {
+    let cur = brace;
+    while (cur !== undefined && tokens[cur]?.type === 'punct' && (tokens[cur].value === '{' || tokens[cur].value === '[')) {
+      const close = mate[cur];
+      if (close === undefined) return false;
+      const after = tokens[close + 1];
+      if (isAssignEq(close + 1)) return true;
+      if (after?.type === 'ident' && (after.value === 'of' || after.value === 'in')) return true;
+      const enc = parent[cur];
+      if (enc === undefined) return false;
+      const encVal = tokens[enc].value;
+      const prev = tokens[cur - 1];
+      if (encVal === '{') {
+        if (prev?.value !== ':') return false;
+        cur = enc;
+        continue;
+      }
+      if (encVal === '[') {
+        if (!['[', ',', '...'].includes(prev?.value)) return false;
+        cur = enc;
+        continue;
+      }
+      if (encVal === '(') {
+        const parenClose = mate[enc];
+        if (parenClose === undefined || !['(', ',', '...'].includes(prev?.value)) return false;
+        const afterParen = tokens[parenClose + 1];
+        if (afterParen?.value === '=>') return true;
+        if (afterParen?.value === '{') {
+          const before = tokens[enc - 1];
+          if (before?.type === 'ident' && ['if', 'while', 'for', 'with', 'switch'].includes(before.value)) return false;
+          return true;
+        }
+        return false;
+      }
+      return false;
+    }
+    return false;
+  }
+
   for (const [i, token] of tokens.entries()) {
     if (!forbiddenPrimitives.has(token.value)) continue;
     // Check the member reference itself, even when it is saved or invoked indirectly.
     const receiver = tokens[i - 2];
     const computed = token.type === 'string' && tokens[i - 1]?.value === '[' && tokens[i + 1]?.value === ']'
       && (['ident', 'prop'].includes(receiver?.type) || [')', ']', '?.'].includes(receiver?.value));
-    let destructured = false;
-    if (['{', ','].includes(tokens[i - 1]?.value)) {
-      let end = i + 1;
-      while (end < tokens.length && !['{', '}', ';'].includes(tokens[end].value)) end++;
-      destructured = tokens[end]?.value === '}' && tokens[end + 1]?.value === '=';
-    }
+    const computedDestructured = token.type === 'string' && tokens[i - 1]?.value === '[' && tokens[i + 1]?.value === ']'
+      && ['{', ','].includes(tokens[i - 2]?.value) && tokens[i + 2]?.value === ':'
+      && tokens[parent[i - 1]]?.value === '{' && isDestructuringBrace(parent[i - 1]);
+    const destructured = computedDestructured || (
+      (token.type === 'ident' || token.type === 'string')
+      && ['{', ','].includes(tokens[i - 1]?.value)
+      && ([':', ',', '}'].includes(tokens[i + 1]?.value) || isAssignEq(i + 1))
+      && tokens[parent[i]]?.value === '{'
+      && isDestructuringBrace(parent[i])
+    );
     if (!computed && !destructured && token.type !== 'prop') continue;
     const start = receiver?.start ?? token.start;
     const exception = [...allowed].find(call => source.startsWith(call, start));
@@ -286,7 +344,7 @@ function checkLayerImports(baseline, fail) {
     const sourcePath = file.split(path.sep).join('/');
     const baseUrl = new URL(pathToFileURL(path.join(SRC_DIR, file)).href.slice(srcDirectoryUrl.href.length), SOURCE_ROOT);
     const source = fs.readFileSync(path.join(runtime, entry), 'utf8');
-    const module = inSrc || /\b(?:import|export)\b/.test(source)
+    const module = inSrc || entry.endsWith('.mjs')
       ? new vm.SourceTextModule(source, { identifier: sourcePath }) : null;
     const [layer] = sourcePath.split('/');
     const specifiers = new Set(module?.dependencySpecifiers);

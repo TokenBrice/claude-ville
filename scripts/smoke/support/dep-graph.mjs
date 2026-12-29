@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tokenizeJavaScript } from './js-tokens.mjs';
 
 const JS = /\.[cm]?js$/;
+const toPosix = filePath => filePath.replaceAll('\\', '/');
 export const ALL_NAMED = Symbol('all named exports');
 
 function sourceScripts(file, source) {
@@ -118,7 +119,7 @@ function inspect(source, file, root, addExport, addUse) {
     const absoluteFile = path.resolve(root, file);
     const code = tokens.slice(start, end).map(token => token.value).join('');
     if (code === 'import.meta.url') return pathToFileURL(absoluteFile).href;
-    if (code === 'import.meta.dirname' || code === '__dirname') return path.dirname(absoluteFile);
+    if (code === 'import.meta.dirname' || code === '__dirname') return toPosix(path.dirname(absoluteFile));
     if (isName(start) && start + 1 === end) {
       const candidates = declarations.get(val(start)) || [];
       for (const declaration of candidates.toReversed()) {
@@ -148,11 +149,13 @@ function inspect(source, file, root, addExport, addUse) {
     const method = tokens.slice(call, open).map(token => token.value).join('');
     const args = commaItems(open + 1, close).map(([a, b]) => constant(a, b, depth + 1));
     if (!args.length || args.includes(undefined)) return;
-    if (method === 'path.join') return path.join(...args);
-    if (method === 'path.resolve') return path.resolve(root, ...args);
-    if (method === 'path.dirname') return path.dirname(args[0]);
-    if (method === 'require.resolve') return path.resolve(path.dirname(absoluteFile), args[0]);
-    if (method === 'fileURLToPath' && args[0].startsWith('file:')) return fileURLToPath(args[0]);
+    if (method === 'path.join') return toPosix(path.join(...args));
+    if (method === 'path.resolve') return toPosix(path.resolve(root, ...args));
+    if (method === 'path.dirname') return toPosix(path.dirname(args[0]));
+    if (method === 'require.resolve') return toPosix(path.resolve(path.dirname(absoluteFile), args[0]));
+    if (method === 'fileURLToPath' && args[0].startsWith('file:')) {
+      try { return toPosix(fileURLToPath(args[0])); } catch { return; }
+    }
     if (method === 'pathToFileURL') return pathToFileURL(path.resolve(root, args[0])).href;
     if (method === 'URL' && is(start, 'new') && args[1]) {
       if (!URL.canParse(args[0], args[1])) return;
@@ -428,12 +431,26 @@ function inspect(source, file, root, addExport, addUse) {
 }
 
 function targetPath(root, importer, specifier) {
-  if (specifier.startsWith('file:')) return path.relative(root, fileURLToPath(specifier));
-  const clean = decodeURIComponent(specifier.split(/[?#]/, 1)[0]);
-  if (clean.startsWith('/src/')) return path.posix.join('claudeville', clean);
-  if (clean.startsWith('/')) return path.relative(root, clean);
-  if (clean.startsWith('./') || clean.startsWith('../') || importer.endsWith('.html')) {
-    return path.posix.join(path.posix.dirname(importer), clean);
+  if (specifier.startsWith('file:')) {
+    try {
+      return toPosix(path.relative(root, fileURLToPath(specifier)));
+    } catch {
+      return;
+    }
+  }
+  let clean;
+  try {
+    clean = decodeURIComponent(specifier.split(/[?#]/, 1)[0]);
+  } catch {
+    return;
+  }
+  const posixClean = toPosix(clean);
+  if (posixClean.startsWith('/src/')) return path.posix.join('claudeville', posixClean);
+  if (path.isAbsolute(clean) || path.win32.isAbsolute(clean)) {
+    return toPosix(path.relative(root, clean));
+  }
+  if (posixClean.startsWith('./') || posixClean.startsWith('../') || importer.endsWith('.html')) {
+    return path.posix.join(path.posix.dirname(toPosix(importer)), posixClean);
   }
 }
 

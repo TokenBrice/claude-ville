@@ -82,6 +82,15 @@ const deniedCommands = [
   ['git clean -d', 'git clean'],
   ['git clean -x', 'git clean'],
   ['git clean -X', 'git clean'],
+  ['git clean -fd -- -n', 'git clean'],
+  ['git clean -fd -- --dry-run', 'git clean'],
+  ['git clean -f -e -n', 'git clean'],
+  ['git clean -f -efoo_n', 'git clean'],
+  ['git clean -fen', 'git clean'],
+  ['git clean -fe -n', 'git clean'],
+  ['git clean -f --exclude -n', 'git clean'],
+  ['git clean -f --exclude=-n', 'git clean'],
+  ['git clean --dry-run --no-dry-run -f', 'git clean'],
   ['git stash drop', 'git stash'],
   ['git stash clear', 'git stash'],
   ['rm -rf node_modules/.cache', 'recursive forced removal'],
@@ -146,7 +155,20 @@ const deniedCommands = [
   ["cat <<EOF\ndon't\nEOF\ngit reset --hard", 'git reset'],
   ['cat <<EOF\nvalue: $(git reset --hard)\nEOF', 'git reset'],
   ['cat <<EOF\nvalue: `rm -rf build`\nEOF', 'recursive forced removal'],
-  ['cat <<< "text"\ngit reset --hard', 'git reset']
+  ['cat <<< "text"\ngit reset --hard', 'git reset'],
+  ['echo $((x << 2))\nrm -rf y', 'recursive forced removal'],
+  ['echo $((x << 2)) $((y << 3))\ngit reset --hard', 'git reset'],
+  ['cat <<EOF\nrm -rf y', 'recursive forced removal'],
+  ['bash <<EOF\nrm -rf x\nEOF', 'recursive forced removal'],
+  ["bash <<'EOF'\nrm -rf x\nEOF", 'recursive forced removal'],
+  ['sh <<EOF\ngit reset --hard\nEOF', 'git reset'],
+  ['zsh <<EOF\nrm -rf x\nEOF', 'recursive forced removal'],
+  ['dash <<EOF\nrm -rf x\nEOF', 'recursive forced removal'],
+  ['ksh <<EOF\nrm -rf x\nEOF', 'recursive forced removal'],
+  ['ssh host <<EOF\nrm -rf x\nEOF', 'recursive forced removal'],
+  ['sudo /bin/bash -s <<EOF\nrm -rf x\nEOF', 'recursive forced removal'],
+  ['<<EOF bash\nrm -rf x\nEOF', 'recursive forced removal'],
+  ['cat <<EOF | bash\nrm -rf x\nEOF', 'recursive forced removal']
 ];
 
 test('guard identifies each destructive command class', () => {
@@ -170,6 +192,11 @@ test('guard allows documented safe cases', () => {
     'git restore -SW --no-worktree file.js',
     'git clean -nfd',
     'git clean --dry-run -fdx',
+    'git clean -n -e foo -f',
+    'git clean -ne foo -f',
+    'git clean -n -efoo -f',
+    'git clean -- -f',
+    'git clean -efn',
     'git checkout -b feat origin/main',
     'git checkout -B feat origin/main',
     'git checkout -bfeat origin/main',
@@ -227,7 +254,11 @@ test('guard allows documented safe cases', () => {
     'cat <<EOF\ngit reset --hard\nEOF',
     'cat <<-END\n\trm -rf build\n\tEND',
     "cat <<'END' <<EOF\n$(git reset --hard)\nEND\nrm -rf build\nEOF",
-    'cat <<EOF\ngit reset --hard\n$(echo ok)\nEOF'
+    'cat <<EOF\ngit reset --hard\n$(echo ok)\nEOF',
+    'cat > f <<EOF\nrm -rf x\nEOF',
+    'sh -c true; cat > f <<EOF\nrm -rf x\nEOF',
+    'echo $((x << 2))\necho ok',
+    'bash <<EOF\necho ok\nEOF'
   ]) {
     assert.equal(denyReason(command), null, command);
   }

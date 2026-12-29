@@ -6,7 +6,7 @@ Deterministic Node checks and Playwright browser smokes complementing `node:test
 
 ## Tiered smoke catalog (`scripts/smoke/*.mjs`)
 
-Tiers: **`CI`** (runs in GitHub Actions `validate:full`, `test:unit`, or `browser-boot`), **`verify:server`** (isolated server/watcher/security gate), **`verify:browser`** (local Playwright render, lifecycle, emission, and UI gate), **`manual/hardware`** (opt-in local/GPU/benchmark runs).
+Tiers: **`CI`** (split across GitHub Actions `static-and-assets` on Node `22.13.0`, 4-Node `runtime` matrix, `browser-boot`, and `tag-parity` enforcing green `main` CI), **`verify:server`** (isolated server/watcher/security gate), **`verify:browser`** (local Playwright render, lifecycle, emission, and UI gate), **`manual/hardware`** (opt-in local/GPU/benchmark runs).
 
 | Script | Tier | What it proves | Requirements | Runtime | npm wrapper |
 | --- | --- | --- | --- | --- | --- |
@@ -46,7 +46,7 @@ Tiers: **`CI`** (runs in GitHub Actions `validate:full`, `test:unit`, or `browse
 | `v3-environment-truth.mjs` | `manual/hardware` | V3 & reduced-motion truth (`truth`, `static`, `motion` across WebGPU/WebGL2/Canvas; exit 2 if backend absent) | Playwright; real GPU | ~25 min all backends | `smoke:v3-truth` |
 | `watcher-footprint.mjs` | `manual/hardware` | Direct/API watcher and FD budgets against running server (port 4000 default) | Linux `/proc`; server | Seconds | Direct Node |
 | `webgpu-parity.mjs` | `manual/hardware` | 10.1 WebGL2 vs WebGPU frozen-frame parity (54 cases, composite share(`d ≤ 1`) ≥ 99.9 %, device/context loss, `--burst`) | Playwright; real GPU | ~14 min (~15 s/case) | `smoke:webgpu-parity` |
-| `world-fps-benchmark.mjs` | `manual/hardware` | FPS & ladder benchmark (`matrix`, `soak`, `inject`, `dashboard`, `kslope`, `unlocked`, `idle`, `live-parity`, `incident`) | Playwright; GPU (`--disable-gpu` opt) | Minutes | `world:benchmark-fps` (`--profile`, matrix-only) |
+| `world-fps-benchmark.mjs` | `manual/hardware` | FPS & ladder benchmark (`matrix`, `soak`, `inject`, `dashboard`, `kslope`, `unlocked`, `idle`, `live-parity`, `incident`) | Playwright; GPU (`--disable-gpu` opt) | Minutes | `world:benchmark-fps` |
 | `world-visit-paths.mjs` | `manual/hardware` | Live renderer visit-slot uniqueness and gate reachability (Node twin: `visit-reachability.test.mjs`) | Playwright; isolated | Seconds | Direct Node |
 
 ### Support modules & sibling verifiers
@@ -66,20 +66,23 @@ Tiers: **`CI`** (runs in GitHub Actions `validate:full`, `test:unit`, or `browse
 | --- | --- | --- |
 | `models:check`, `models:generate` | `CI` / author | Verify or regenerate `claudeville/src/config/models.generated.js` from `models.json` |
 | `check:server`, `check:adapters`, `check:services`, `check:frontend-syntax`, `check:scripts`, `check:git-events`, `check:adapter-fixtures`, `check:artifacts` | `CI` (`validate:quick`) | Syntax checks, git-event parser verification, redacted adapter fixtures, and `/agents/` ignore guard |
-| `release:check`, `release:prepare`, `release:verify`, `gate:release` | `CI` / release | Validate/sync `CHANGELOG.md` and versions; `gate:release` runs `release:verify` + `validate:full` (pair with `sprites:check-bakers`, `art:gate`, `visual:gate`) |
+| `release:check`, `release:prepare`, `release:verify`, `gate:release` | `CI` / release | Validate/sync `CHANGELOG.md` and versions; `gate:release` runs `release:verify`, `validate:full`, `sprites:check-bakers`, `art:gate`, and `visual:gate` |
 | `art:analyze`, `art:gate` | `manual/hardware` / `CI` | Inspect sprite art metrics (`art:analyze`) or ratchet `scripts/sprites/art-budget.json` (`art:gate`, CI) |
 | `visual:capture`, `visual:gate`, `visual:board` | `manual/hardware` / `CI` | Capture hardware WebGPU candidate frames, verify golden integrity / OKLab ΔE+SSIM (`visual:gate`, CI), or build visual comparison contact board (`visual:board`) |
-| `sprites:check-bakers`, `sprites:validate`, `sprites:audit-ids`, `sprites:audit-refresh`, `sprites:harmonize-roofs` | `CI` / author | Verify all deterministic sprite bakers, manifest/sidecars, ID audit, and roof palette harmonization (`sprites:harmonize-roofs --check` runs in `world:validate-buildings`) |
+| `sprites:check-bakers`, `sprites:validate`, `sprites:audit-ids`, `sprites:audit-refresh`, `sprites:harmonize-roofs` | `CI` / author | Verify all deterministic sprite bakers, manifest/sidecars, ID audit, and roof palette harmonization (`harmonize-roofs.mjs` check runs in `sprites:check-bakers`, not `world:validate-buildings`) |
 | `world:validate-buildings`, `world:validate-terrain`, `world:validate-ambient`, `world:capture-render-baselines` | `CI` / `manual/hardware` | Validate building/roof/landmark/terrain/ambient contracts (`validate:full`); `world:capture-render-baselines` captures local render baselines on a GPU host |
 | `vendor:refresh-js-yaml` | `manual/hardware` | Re-vendor `claudeville/vendor/js-yaml` from the installed dev dependency |
 
 ## Paired incident & live-swarm benchmarks
 
 - **Paired incident (`--mode=incident`):** Compares overview vs close poses on one pinned page (`--incident-cases=4,17`, `--renderer=canvas --postfx=off --headed` or `--renderer=webgpu --frontier=on`). Record a baseline with `--gate=none --out=incident-baseline.json`, then gate candidate runs with `--baseline=incident-baseline.json` (active overview ≥ 50 paints/s, p95 ≤ 33.5 ms; close ≥ 95 % of baseline; ambient cadence ≥ 80 % share, 25–31 paints/s, p95 ≤ 45 ms). Use `--disable-gpu` for software Canvas pairs, or `--attribution` for pass timings.
-- **Live-swarm parity (`--mode=live-parity`):** WebGPU-only (`--renderer=webgpu`, Frontier on) clustered workloads `w2-live-{50,100,150}-agents` at 00:49 clear, `2560x1440` DPR 1, zoom 2, collapsed sidebar (`--camera-mode=auto|fixed`, `--agents=<N>` up to 600). Run directly — `npm run world:benchmark-fps` injects `--profile`, which is matrix-only:
-  ```sh
-  node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity --counts=50,100,150
-  ```
+
+### Live-swarm parity benchmark
+
+WebGPU-only (`--renderer=webgpu`, Frontier on) clustered workloads `w2-live-{50,100,150}-agents` at 00:49 clear, `2560x1440` DPR 1, zoom 2, collapsed sidebar (`--camera-mode=auto|fixed`, `--agents=<N>` up to 600):
+```sh
+npm run world:benchmark-fps -- --mode=live-parity --counts=50,100,150
+```
 - **Caveat:** Headless Chromium uses software compositing (`SoftwareRenderer`) and 60 Hz rAF pacing; only compare arms run in the same window mode on the same host.
 
 ## Change-to-check matrix
@@ -93,4 +96,4 @@ Tiers: **`CI`** (runs in GitHub Actions `validate:full`, `test:unit`, or `browse
 | Sound / audio | `npm run test:unit`; `npm run verify:render -- --sound`; `npm run audio:probe` (local) |
 | Docs / catalogs | `npm run verify:architecture`; `node --test scripts/tests/catalog-check.test.mjs` |
 
-Use `npm run validate:quick` for the fast deterministic loop and `npm run validate:full` (adds `test:integration`, fast smokes, `verify:server`, world validators, and `sprites:validate`) before pushing. `npm run gate:release` runs `release:verify` + `validate:full`; run `sprites:check-bakers`, `art:gate`, and `visual:gate` alongside it to match every browser-free CI check.
+Use `npm run test:focused` (`-- --list`/`-- --route`) for changed-file routing, `npm run validate:quick` for the fast deterministic loop, and `npm run validate:full` (adds `test:integration`, fast smokes, `verify:server`, world validators, `sprites:validate`, and vendored YAML check) before pushing. `npm run gate:release` runs every browser-free CI gate (`release:verify`, `validate:full`, `sprites:check-bakers`, `art:gate`, and `visual:gate`).

@@ -27,7 +27,7 @@ The operator starts and maintains the local server with `npm run dev` at `http:/
 | Codex config | `.codex/config.toml` | Project-scoped PixelLab MCP |
 | Model registry | `claudeville/src/config/models.json` (+ generated `.js`) | [`.claude/skills/add-model/SKILL.md`](.claude/skills/add-model/SKILL.md) |
 | Tests / smoke | `scripts/tests/`, `scripts/smoke/` | [test README](scripts/tests/README.md), [smoke README](scripts/smoke/README.md) |
-| CI | `.github/workflows/ci.yml` | `npm ci --ignore-scripts`, `validate:full`, `sprites:check-bakers`, `art:gate` and browser-free `visual:gate` (golden integrity) on Node 22.13.0, 22, 24 and 26; a separate `browser-boot` job (Node 22) boots World, Dashboard and panel on Canvas and fails on console errors |
+| CI | `.github/workflows/ci.yml` | Split jobs: `static-and-assets` on Node `22.13.0` (models, P3, architecture, tokens, exports, artifacts, vendor YAML, sprites/bakers, `art:gate`, browser-free `visual:gate`, world validators, `release:verify`), 4-Node `runtime` matrix (`22.13.0`, `22.x`, `24.x`, `26.x`: syntax, git events, fixtures, unit, integration, `verify:server`, runtime smokes), `browser-boot` (Node `22.x`: Canvas boot), and `tag-parity` (enforcing green `main` CI, tag/version match, and `release:verify`) |
 | Documentation | `docs/` | [`docs/README.md`](docs/README.md) |
 
 `/agents/` is gitignored local scratch for agent plans, research, and handovers: never commit it, and never link to it from tracked files.
@@ -38,6 +38,7 @@ Match the command to the change:
 
 | Change | Command |
 | --- | --- |
+| Focused WIP loop | `npm run test:focused` (runs unit tests, syntax checks, and guards for changed files; preview with `-- --list` or `-- --route`, scope with `-- --for <paths...>` or `-- --since=<ref>`) |
 | Models | `npm run models:resolve -- <provider> <model>`; `npm run models:check`; `node --test scripts/tests/model-registry.test.mjs` |
 | Anything under `src/` | `npm run verify:render` for screenshot and console evidence (World on WebGPU where there is a GPU, plus a Canvas pass; add `-- --sound` for top-bar or audio changes), then judgment on the maintained server |
 | App lifecycle / teardown, GPU emission | `npm run verify:browser` (`verify:render`, a short `browser-lifecycle`, `emission-flight`; local, not in CI) |
@@ -49,11 +50,11 @@ Match the command to the change:
 | Integration replay | `npm run test:integration` |
 | Sprite assets / `manifest.yaml` | `npm run sprites:audit-refresh`; art budget: `npm run art:gate` (ratchets `scripts/sprites/art-budget.json`; CI); visuals: `npm run verify:render` and, on a hardware WebGPU host, `visual:capture` + `visual:gate` |
 | World visuals (frozen frames) | `npm run visual:gate` checks tracked golden integrity in CI. On a real WebGPU host, run `npm run visual:capture -- --out=<dir>` then `npm run visual:gate -- --candidate-dir <dir>` for OKLab ΔE and SSIM against `claudeville/visual/golden/`. |
-| Swarm (optional, hardware WebGPU) | Run `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity` directly. `npm run world:benchmark-fps` adds the matrix-only `--profile` flag. Capture the optional pose with `npm run visual:capture -- --out=<dir> --scenarios=dense-100-night-frontier`. |
+| Swarm (optional, hardware WebGPU) | `npm run world:benchmark-fps -- --mode=live-parity` (or `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity`). Capture the optional pose with `npm run visual:capture -- --out=<dir> --scenarios=dense-100-night-frontier`. |
 | World buildings / terrain config | `npm run world:validate-buildings`; `npm run world:validate-terrain` |
 | Sound / audio | `npm run audio:probe` (local gate; not in CI) |
 | Broad regression | `npm run validate:quick` (fast); `npm run validate:full` (CI) |
-| Release gate | `npm run gate:release` runs `release:verify` and `validate:full`; run `npm run sprites:check-bakers`, `npm run art:gate` and `npm run visual:gate` alongside it (every browser-free CI gate; unified into `gate:release`), then `npm run verify:browser`, `npm run truth:check` and `npm run smoke:cold-load` on the release machine. Wait for green `main` CI before tagging. |
+| Release gate | `npm run gate:release` runs every browser-free CI gate (`release:verify`, `validate:full`, `sprites:check-bakers`, `art:gate`, and `visual:gate`); then run `npm run verify:browser`, `npm run truth:check` and `npm run smoke:cold-load` on the release machine. Wait for green `main` CI before tagging (`tag-parity` enforces it). |
 
 Set `CLAUDEVILLE_TEST_TMPDIR` to a writable directory when a sandbox cannot write to its default temp directory. Browser judgment remains manual; `verify:render` automates evidence capture.
 

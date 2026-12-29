@@ -67,6 +67,7 @@ const adapters = [
 - `getActiveProviders()` feeds `/api/providers`.
 - `normalizeSession(session)` and `normalizeDetail(detail, context)` are the final API-shape gate supplying safe defaults for nullable fields.
 
+<a id="jsonl-parse-diagnostics"></a>
 ### JSONL parse diagnostics and warm-read caches
 
 `shared.js` (`parseJsonLines` / `readJsonLines`) tracks `parsedLines`, `skippedLines` (malformed mid-window lines), and `trailingPartials` (benign partial last line), exposed at `/api/perf` under `jsonlDiagnostics` (`CLAUDEVILLE_DEBUG_JSONL=1` logs every skip). Parsed tails share byte-bounded state (SV-1: records only, running byte estimates; `tailCache.parsed` on `/api/perf`):

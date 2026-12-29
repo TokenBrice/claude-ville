@@ -38,7 +38,7 @@ Use the wheel or `+`/`-` to change camera zoom. For the canonical DPR zoom ladde
 | --- | --- |
 | Hobotnica bridge | [Telemetry, authentication and focus](local-api.md#hobotnica-bridge) |
 | Illuminated Chronicle | [Opt-in Gemini key, scene details and local plates](local-api.md#chronicle-illuminator-opt-in-local-byok) |
-| Swarm benchmark | Run `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity` on hardware WebGPU. The npm wrapper `npm run world:benchmark-fps` adds `--profile` for matrix mode. |
+| Swarm benchmark | Run `npm run world:benchmark-fps -- --mode=live-parity` (or `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity`) on hardware WebGPU. |
 | Optional swarm capture | Run `npm run visual:capture -- --out=<dir> --scenarios=dense-100-night-frontier` for the 00:49 pose outside the default references. |
 | Hook ingestion | [Permission prompts are inferred or arrive late](troubleshooting.md#permission-prompts-are-inferred-or-arrive-late) documents the payload schema and opt-in Claude Code dogfood setup. |
 | Sound | [Sound does not come back](troubleshooting.md#sound-does-not-come-back) diagnoses the sound control; audio changes are gated locally by `npm run audio:probe` ([`scripts/audio/README.md`](../scripts/audio/README.md)), with decisions in [`design-decisions.md`](design-decisions.md). |

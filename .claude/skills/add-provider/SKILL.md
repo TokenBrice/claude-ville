@@ -23,13 +23,14 @@ Use for a new CLI/session source. The authoritative procedure is [Track A in the
 3. Registry `defaults` in `claudeville/src/config/models.json` are keyed by model family (`claude`, `codex`, `gemini`, `grok`, `kimi`, `deepseek`, `zai`), not by CLI. A CLI that only hosts existing families (Antigravity, OpenCode, OMP) reuses those `defaults` and needs no new entry; add a `defaults` entry (fallback pricing, context window, mood, visual identity) only when the provider brings a new family, and teach the family keyword to `pricingProvider` in `scripts/models/resolver.template.js` and `inferredRegistryProvider`/`providerPaletteKey` in `claudeville/src/presentation/shared/ModelVisualIdentity.js`. Add explicit model rows only for known models.
 4. Run `npm run models:generate` and resolve representative model strings with `node scripts/models/resolve.mjs <provider> <model>`.
 5. Run `node --check claudeville/adapters/<provider>.js`, `node --check claudeville/adapters/index.js`, `node scripts/smoke/adapters.mjs`, and `npm run check:adapter-fixtures`.
-6. Run the remaining validation required by the provider runbook and update its documentation surfaces.
+6. Run `npm run test:focused` (preview routing with `npm run test:focused -- --list` or `--route`), then run the remaining validation required by the provider runbook and update its documentation surfaces.
 
 ## Verification
 
 - `npm run models:check`
 - `node scripts/smoke/adapters.mjs`
 - `npm run check:adapter-fixtures`
+- `npm run test:focused` (`-- --list` or `-- --route` to preview selected suites and guards)
 - `npm run validate:quick`
 
 ## Never

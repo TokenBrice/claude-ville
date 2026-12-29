@@ -33,6 +33,7 @@ test('selection follows import cycles, literal paths, CommonJS, URL and config l
   suite('literal', "readFileSync('dir/skin.css');");
   suite('unrelated');
   write('dir/skin.css', '');
+  write('malformed.js', "import('./%E0%A4%A.js');");
   const plan = selectTests(root, ['lib.js', 'dir/skin.css']);
   assert.deepEqual([...plan.reasons.keys()].sort(), [
     'architecture-guardrails', 'catalog-check', 'cjs', 'config', 'cycle', 'lazy', 'literal', 'url',
@@ -68,10 +69,13 @@ test('hub clamp applies per input, including one barrel and mentions, with a dee
 });
 
 test('changed and since include staged, unstaged, deleted and untracked inputs', t => {
-  const { root, write, git } = fixture(t);
+  const { root, write, git, suite } = fixture(t);
   const commit = () => git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'fixture');
   write('file.js', 'one');
   write('deleted.js', '');
+  write('claudeville/server/kept.js', 'export const ok = 1;');
+  suite('server-sibling', "import '../../claudeville/server/kept.js';");
+  suite('other-area', '');
   git('add', '.');
   commit();
   const base = git('rev-parse', 'HEAD');
@@ -87,10 +91,35 @@ test('changed and since include staged, unstaged, deleted and untracked inputs',
   assert.deepEqual(changedPaths(root, {}).sort(), expected);
   assert.deepEqual(changedPaths(root, { since: base }).sort(), ['committed.js', ...expected]);
   assert.deepEqual(changedPaths(root, { paths: ['./file.js', 'file.js'] }), ['file.js']);
-  const plan = selectTests(root, ['deleted.js']);
-  assert.match(plan.warnings.join(' '), /deleted or unknown.*no matching/);
-  assert.deepEqual(plan.syntax, []);
-  assert.equal(plan.reasons.size, 2);
+
+  // Unmatched deletion in a subdirectory falls back to sibling-directory suites + guardrails.
+  const nestedDeletion = selectTests(root, ['claudeville/server/removed.js']);
+  assert.ok(nestedDeletion.reasons.has('server-sibling.test.mjs'));
+  assert.equal(nestedDeletion.reasons.has('other-area.test.mjs'), false);
+  assert.ok(nestedDeletion.guards.includes('verify:architecture'));
+  assert.ok(nestedDeletion.guards.includes('check:exports'));
+  assert.ok(nestedDeletion.advice.includes('npm run test:unit'));
+
+  // Unmatched root deletion falls back broadly rather than running only 2 contract tests.
+  const rootDeletion = selectTests(root, ['deleted.js']);
+  assert.match(rootDeletion.warnings.join(' '), /deleted or unknown.*no matching/);
+  assert.deepEqual(rootDeletion.syntax, []);
+  assert.ok(rootDeletion.reasons.has('server-sibling.test.mjs'));
+  assert.ok(rootDeletion.reasons.has('other-area.test.mjs'));
+  assert.ok(rootDeletion.guards.includes('verify:architecture'));
+  assert.ok(rootDeletion.guards.includes('check:exports'));
+  assert.ok(rootDeletion.advice.includes('npm run test:unit'));
+  assert.ok(rootDeletion.advice.includes('npm run validate:full'));
+
+  // Unmatched root config file falls back broadly with full-suite advisory and guardrails.
+  write('.ignore', 'vendor/\n');
+  const rootConfig = selectTests(root, ['.ignore']);
+  assert.ok(rootConfig.reasons.has('server-sibling.test.mjs'));
+  assert.ok(rootConfig.reasons.has('other-area.test.mjs'));
+  assert.ok(rootConfig.guards.includes('verify:architecture'));
+  assert.ok(rootConfig.guards.includes('check:artifacts'));
+  assert.ok(rootConfig.advice.includes('npm run validate:full'));
+
   assert.throws(() => changedPaths(root, { paths: ['../outside.js'] }), /repository path/);
 });
 
@@ -102,6 +131,7 @@ test('subprocess mappings and hardware recommendations cover non-imported inputs
     'claudeville/assets/sprites/manifest.yaml', 'scripts/release/prepare.mjs', 'claudeville/server/watchManager.js']);
   for (const name of names) assert.ok(plan.reasons.has(name + '.test.mjs'));
   assert.ok(plan.guards.includes('models:check'));
+  assert.ok(plan.guards.includes('check:exports'));
   for (const command of ['verify:render', 'verify:server', 'hardware WebGPU', 'art:gate']) {
     assert.ok(plan.advice.some(line => line.includes(command)));
   }
@@ -117,7 +147,12 @@ test('dry runs explain checks, execution runs syntax and guards, and failures re
     write('scripts/tests/' + name, '');
   }
   write('scripts/check-syntax.cjs', "console.log('SYNTAX', process.argv[2]);");
-  write('package.json', JSON.stringify({ scripts: { 'verify:architecture': 'echo GUARD' } }));
+  write('package.json', JSON.stringify({
+    scripts: {
+      'verify:architecture': 'echo GUARD',
+      'check:exports': 'echo EXPORTS',
+    },
+  }));
   write('claudeville/server/check.js', '');
   suite('match', "import '../../claudeville/server/check.js'; import test from 'node:test'; import assert from 'node:assert/strict'; test('shows difference', () => assert.equal('left', 'right'));");
   const env = { ...process.env };
@@ -129,13 +164,24 @@ test('dry runs explain checks, execution runs syntax and guards, and failures re
     assert.equal(dry.status, 0, dry.stderr);
     assert.match(dry.stdout, /match.test.mjs.*imports/);
     assert.match(dry.stdout, /verify:server/);
-    assert.doesNotMatch(dry.stdout, /SYNTAX|GUARD|Unit tests/);
+    assert.match(dry.stdout, /Would run: npm run check:exports/);
+    assert.doesNotMatch(dry.stdout, /SYNTAX|GUARD|EXPORTS|Unit tests/);
   }
   const result = run();
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /SYNTAX claudeville\/server\/check.js/);
   assert.match(result.stdout, /GUARD/);
+  assert.match(result.stdout, /EXPORTS/);
   assert.match(result.stdout, /match.test.mjs.*shows difference/);
   assert.match(result.stdout, /left[\s\S]*right/);
   assert.match(result.stdout, /1 failed/);
+
+  // Guard invocations honor npm_execpath directly via node for cross-platform safety.
+  const fakeNpm = path.join(root, 'fake-npm.cjs');
+  write('fake-npm.cjs', "console.log('NPM_EXECPATH', process.argv.slice(2).join(' '));");
+  const viaExecPath = spawnSync(process.execPath, ['scripts/tests/run-unit.mjs', '--changed', '--for', 'claudeville/server/check.js'],
+    { cwd: root, env: { ...env, npm_execpath: fakeNpm }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(viaExecPath.status, 1, viaExecPath.stderr);
+  assert.match(viaExecPath.stdout, /NPM_EXECPATH run verify:architecture/);
+  assert.match(viaExecPath.stdout, /NPM_EXECPATH run check:exports/);
 });
