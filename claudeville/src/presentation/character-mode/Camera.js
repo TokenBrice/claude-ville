@@ -444,10 +444,6 @@ export class Camera {
         this._mousePress = null;
         // Set by a mouse drag's release so the click it produces does nothing.
         this._dragClick = false;
-        this.dragStartX = 0;
-        this.dragStartY = 0;
-        this.camStartX = 0;
-        this.camStartY = 0;
 
         // Non-mouse gestures never borrow the mouse drag state: a pending tap
         // must leave follow/Auto ownership alone until it becomes a gesture.
@@ -1849,10 +1845,6 @@ export class Camera {
             this._panKeys.clear();
             this._beginManualPan();
             this._endIdleDrift();
-            this.dragStartX = e.clientX;
-            this.dragStartY = e.clientY;
-            this.camStartX = this.x;
-            this.camStartY = this.y;
             this._dragVelX = 0;
             this._dragVelY = 0;
             this._lastDragX = e.clientX;
@@ -2036,17 +2028,6 @@ export class Camera {
             endY: Math.min(MAP_SIZE - 1, Math.max(...ys) + margin),
             corners,
         };
-    }
-
-    centerOnTile(tileX, tileY) {
-        const screen = tileToWorld(tileX, tileY);
-        this._idleDrift = null;
-        this._endVillageTour({ restore: false });
-        this._cameraOwner = 'system';
-        this._userAdjusted = false;
-        this.x = -screen.x + this._viewportWidth() / (2 * this.zoom);
-        this.y = -screen.y + this._viewportHeight() / (2 * this.zoom);
-        this._clampToBounds();
     }
 
     currentCenterWorld() {

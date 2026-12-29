@@ -124,7 +124,6 @@ const BEACON_BIG_STEP = 3;
 // The status cell's age notches: one 3×2 row per rung above the first,
 // stacked up from the word's baseline, 3 px clear of the word.
 const AGE_NOTCH_W = 3;
-const AGE_NOTCH_GAP = 3;
 const BEACON_GAP = 2;          // head (or chevron) top → beacon bottom
 const PLATE_H = 17;
 const NOTCH_ROWS = 3;

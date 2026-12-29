@@ -1,669 +1,84 @@
-import { canvasDpr } from './CanvasBudget.js';
-import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
-import { COMMAND_QUEUE } from '../../config/townPlan.js';
-import { TILE_HALF_WIDTH, buildingCenterToWorld, tileToWorld } from './Projection.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
-import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { isMobileProfile } from '../shared/ProfileMode.js';
 import { attentionCandidateBounds, compareWaitAge, fitAttentionFrame } from './AttentionFraming.js';
+import {
+    ATTENTION_HOLD_PADDING_PX,
+    FOCUS_NEIGHBOR_RADIUS,
+    SPARSE_AGENT_LIMIT,
+    USER_IDLE_MS,
+    ambientGlideOptions,
+    ambientSubjectBox,
+    arrivalDestination,
+    attentionHoldBox,
+    attentionRouteFit,
+    boxCenter,
+    cohortSubject,
+    collectLiveAgents,
+    createAmbientState,
+    finiteNumber,
+    frameShowsVillage,
+    nowMs,
+    scoreAgentCandidates,
+    selectFocus,
+    spriteInAttentionTransit,
+    updateAmbientTour,
+    validBox,
+    valuesOfAgentSprites,
+    villageFocus,
+} from './CameraTourPlanner.js';
+import { PromenadeRail } from './PromenadeRail.js';
+
+export {
+    PROMENADE_PLAZA_REST,
+    PROMENADE_STATIONS,
+    promenadeTargetPose,
+    stripZoomForDpr,
+} from './PromenadeRail.js';
+export {
+    frameShowsVillage,
+    scoreAgentCandidates,
+    shareInInnerFrame,
+} from './CameraTourPlanner.js';
 
 const SCORE_INTERVAL_MS = 3000;
 const ORDINARY_IDLE_MS = 30000;
-const USER_IDLE_MS = 45000;
 const SELECTED_AGENT_GRACE_MS = 45000;
 const MANUAL_EVENT_GRACE_MS = 30000;
-const FOCUS_DWELL_MS = 40000;
 // W5.2 (PI-P6) — calm Auto: an ordinary move waits 45 s after the last move
 // (cue or ordinary). Cues keep their own cooldowns below.
 const ORDINARY_MOVE_COOLDOWN_MS = 45000;
 const GLOBAL_EVENT_COOLDOWN_MS = 15000;
 
-const CENTRAL_RADIUS = 260;
-const CENTRAL_FALLOFF_RADIUS = 360;
-const FOCUS_NEIGHBOR_RADIUS = 320;
 const ORDINARY_MAX_DISTANCE = 720;
-const SPARSE_AGENT_LIMIT = 3;
 // W5.2 — the comfort dead zone: the share of the frame a subject's centre may
 // stray from the anchor before a move is worth it. Ordinary Auto widens to
 // 0.26; the Ambient schedule keeps 0.18 and cues 0.22.
 const ORDINARY_DEADZONE_SHARE = 0.26;
 const AMBIENT_DEADZONE_SHARE = 0.18;
 const EVENT_DEADZONE_SHARE = 0.22;
-// W5.2 — Auto leaves a frame alone that already shows the village: when at
-// least 80 % of the live bodies stand inside its inner 80 % (a 10 % inset on
-// every side), no ordinary move runs.
-const VILLAGE_SHOWN_SHARE = 0.8;
-const VILLAGE_SHOWN_INSET = 0.1;
-
-const GROUP_BOX_PAD = 135;
-const SPARSE_BOX_PAD = 170;
-const LONE_AGENT_BOX_PAD = 160;
-
-// 5.1 — Ambient broadcast pacing. Holds are measured from the moment a shot
-// SETTLES, so the real gap between two moves is a hold plus the glide that
-// follows it; AMBIENT_MOVE_GAP_MS is the hard floor no chapter may undercut.
-const AMBIENT_HOLD_MIN_MS = 20000;
-const AMBIENT_HOLD_MAX_MS = 30000;
-const AMBIENT_MOVE_GAP_MS = 18000;
-const AMBIENT_CHAPTERS_PER_WIDE = 2;
-const AMBIENT_WIDE_PADDING_PX = 200;
-// 4.1/4.2 — a cohort or chapter shot frames its subject, not the Director's
-// padded district box (which stays the comfort test): each member's body
-// (the tallest stands 76 texels over its feet, plus its contact shadow) and
-// the district's building, with a little air, so the medium scale can hold it.
-const AMBIENT_SUBJECT_BODY = Object.freeze({ side: 20, up: 76, down: 6 });
-const AMBIENT_SUBJECT_PADDING_PX = 32;
-// 4.2 — a cohort shot frames the bodies actually at its building: folded on
-// its footprint or visit tiles (`_foldBuildingType`), or standing or arriving
-// on its apron, within the footprint's long side plus three tiles of its
-// centre. A member chatting or walking at another building is not in the shot.
-const AMBIENT_COHORT_APRON_TILES = 3;
-const BUILDING_SPAN_TILES = new Map(BUILDING_DEFS.map(def => [def.type, Math.max(def.width || 1, def.height || 1)]));
-const BUILDING_CENTER_BY_TYPE = new Map(BUILDING_DEFS.map(def => [def.type, buildingCenterToWorld(def)]));
-const COMMAND_QUEUE_HEAD = COMMAND_QUEUE?.slots?.[0]
-    ? tileToWorld(COMMAND_QUEUE.slots[0].tileX, COMMAND_QUEUE.slots[0].tileY)
-    : (BUILDING_CENTER_BY_TYPE.get('command') || null);
-// Long lateral moves in the ambient motion family (8.1: easeInOutSine, the
-// distance-scaled duration ×2.2). 4.1/M8 — shots are sized by visible world
-// area: the wide rests at `scales.wide` (z2 at 5120 × 1440 DPR 1) and
-// cohorts and chapters at `scales.medium` at most (z3 there); ordinary Auto
-// rests up to the Auto rest, `Camera.autoRestTier()` (relaxed 2026-11-23,
-// operator decision).
-// 5.2 — the chapter's bars stay up this long after the move settles.
-const AMBIENT_CHAPTER_LETTERBOX_MS = 3000;
 
 // 4.3 — `A` holds the attention set after its glide lands: a soft follow of
 // the included bodies (and where the moving ones are headed) for up to 12 s,
 // ending once every one of them has stood still for 1.5 s.
 const ATTENTION_HOLD_MAX_MS = 12000;
 const ATTENTION_HOLD_SETTLE_MS = 1500;
-const ATTENTION_HOLD_PADDING_PX = 32;
 // Fast enough to keep ahead of a working walk at z3 (≈ 270 screen px/s).
 const ATTENTION_HOLD_MAX_SPEED_PX_PER_MS = 0.6;
 const ATTENTION_HOLD_STIFFNESS_MS = 600;
 
 const ORDINARY_PADDING_PX = 80;
 const EVENT_PADDING_PX = Object.freeze({
-    incident: 140,
     release: 140,
     arrival: 120,
-    push: 140,
     default: 140,
 });
 
 const EVENT_KIND_COOLDOWN_MS = Object.freeze({
-    incident: 30000,
     release: 45000,
     arrival: 60000,
-    push: 60000,
     default: 45000,
 });
-
-const ACTION_WEIGHT = Object.freeze({
-    [AgentStatus.ERRORED]: 18,
-    [AgentStatus.RATE_LIMITED]: 17,
-    [AgentStatus.WAITING_ON_USER]: 15,
-    [AgentStatus.WAITING]: 11,
-    [AgentStatus.WORKING]: 8,
-    [AgentStatus.COMPLETED]: 1,
-    [AgentStatus.IDLE]: 0,
-});
-
-function nowMs() {
-    if (typeof performance !== 'undefined' && performance.now) return performance.now();
-    return Date.now();
-}
-
-function finiteNumber(value) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : null;
-}
-
-function validBox(box) {
-    return box
-        && Number.isFinite(box.minX)
-        && Number.isFinite(box.minY)
-        && Number.isFinite(box.maxX)
-        && Number.isFinite(box.maxY)
-        && box.maxX >= box.minX
-        && box.maxY >= box.minY;
-}
-
-function boxCenter(box) {
-    return {
-        x: (box.minX + box.maxX) / 2,
-        y: (box.minY + box.maxY) / 2,
-    };
-}
-
-function boxForPoints(points, pad = GROUP_BOX_PAD) {
-    const finite = (points || []).filter(point => (
-        Number.isFinite(point?.x) && Number.isFinite(point?.y)
-    ));
-    if (!finite.length) return null;
-    const xs = finite.map(point => point.x);
-    const ys = finite.map(point => point.y);
-    return {
-        minX: Math.min(...xs) - pad,
-        minY: Math.min(...ys) - pad,
-        maxX: Math.max(...xs) + pad,
-        maxY: Math.max(...ys) + pad,
-    };
-}
-
-function agentActionWeight(agent) {
-    const statusWeight = ACTION_WEIGHT[agent?.status] ?? 0;
-    return statusWeight
-        + (agent?.currentTool ? 5 : 0)
-        + (agent?.moving ? 3 : 0);
-}
-
-// A crowd of spectators must not outvote a single real decision. With no
-// decision, find the busiest group at work, or a resting group on a quiet day.
-function villageFocus(agents, previous, now) {
-    let oldest = null;
-    for (const agent of agents) {
-        if (isAttentionStatus(agent.status) && (!oldest || compareWaitAge(agent, oldest) < 0)) oldest = agent;
-    }
-    if (oldest) return focusFromCandidate({ agentId: oldest.id, score: 0, nearbyCount: 0 }, now);
-    const active = agents.filter(agent => agentActionWeight(agent) > ACTION_WEIGHT[AgentStatus.COMPLETED]);
-    return selectFocus(previous, scoreAgentCandidates(active.length ? active : agents), now);
-}
-
-function valuesOfAgentSprites(agentSprites) {
-    if (!agentSprites) return [];
-    if (typeof agentSprites.values === 'function') return [...agentSprites.values()];
-    if (Array.isArray(agentSprites)) return agentSprites;
-    return [];
-}
-
-// The world box of an Ambient subject's bodies standing at `points`.
-function ambientSubjectBox(points) {
-    const finite = (points || []).filter(point => finiteNumber(point?.x) != null && finiteNumber(point?.y) != null);
-    if (!finite.length) return null;
-    const xs = finite.map(point => Number(point.x));
-    const ys = finite.map(point => Number(point.y));
-    return {
-        minX: Math.min(...xs) - AMBIENT_SUBJECT_BODY.side,
-        maxX: Math.max(...xs) + AMBIENT_SUBJECT_BODY.side,
-        minY: Math.min(...ys) - AMBIENT_SUBJECT_BODY.up,
-        maxY: Math.max(...ys) + AMBIENT_SUBJECT_BODY.down,
-    };
-}
-
-function arrivalDestination(agent) {
-    if (agent?.status === AgentStatus.WAITING_ON_USER && COMMAND_QUEUE_HEAD) return COMMAND_QUEUE_HEAD;
-    const type = agent?.targetBuildingType || agent?.lastKnownBuildingType || 'command';
-    return BUILDING_CENTER_BY_TYPE.get(type) || COMMAND_QUEUE_HEAD;
-}
-
-// 4.3 — destination points for a walking, pending, or gate-entering attention
-// sprite so `A` frames where the agent is headed on the initial glide and never
-// recoils once the walk begins.
-function attentionSpriteDestinations(sprite) {
-    if (!sprite) return [];
-    const points = [];
-    const path = Array.isArray(sprite.waypoints) ? sprite.waypoints : [];
-    const end = path.length ? path[path.length - 1] : { x: sprite.targetX, y: sprite.targetY };
-    const endX = finiteNumber(end?.x);
-    const endY = finiteNumber(end?.y);
-    if (endX != null && endY != null) {
-        const distinctTarget = finiteNumber(sprite.x) != null && finiteNumber(sprite.y) != null
-            ? Math.hypot(endX - sprite.x, endY - sprite.y) > 2
-            : false;
-        if (sprite.moving || distinctTarget) points.push({ x: endX, y: endY });
-    }
-    if (sprite.isArrivalPending?.() || sprite._straightWalk) {
-        const destination = arrivalDestination(sprite.agent);
-        if (destination) points.push(destination);
-    }
-    return points;
-}
-
-function spriteInAttentionTransit(sprite) {
-    if (!sprite) return false;
-    if (sprite.moving || sprite.isArrivalPending?.() || sprite._straightWalk) return true;
-    const tx = finiteNumber(sprite.targetX);
-    const ty = finiteNumber(sprite.targetY);
-    if (tx != null && ty != null && finiteNumber(sprite.x) != null && finiteNumber(sprite.y) != null) {
-        if (Math.hypot(tx - sprite.x, ty - sprite.y) > 2) return true;
-    }
-    return Array.isArray(sprite.waypoints) && sprite.waypoints.length > 0;
-}
-
-// 4.3 — the world box the `A` hold keeps in view: every held body with its
-// plate, and for a walking or pending body the same footprint at its destination.
-function attentionHoldBox(sprites, fitsRoute = null) {
-    const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-    const extend = (point) => {
-        const bounds = attentionCandidateBounds(point);
-        box.minX = Math.min(box.minX, bounds.minX);
-        box.minY = Math.min(box.minY, bounds.minY);
-        box.maxX = Math.max(box.maxX, bounds.maxX);
-        box.maxY = Math.max(box.maxY, bounds.maxY);
-    };
-    for (const sprite of sprites) {
-        const body = { x: sprite.x, y: sprite.y };
-        extend(body);
-        for (const dest of attentionSpriteDestinations(sprite)) {
-            // A path longer than the widest frame can never fit. Keep the
-            // actual person in view instead of following an empty midpoint.
-            if (fitsRoute && !fitsRoute(body, dest)) continue;
-            extend(dest);
-        }
-    }
-    return box;
-}
-
-function attentionRouteFit(camera, tier) {
-    const zoom = camera.tierZoom?.(tier) || 1;
-    const bounds = attentionCandidateBounds({ x: 0, y: 0 });
-    const dx = (camera._viewportWidth() - 2 * ATTENTION_HOLD_PADDING_PX) / zoom - (bounds.maxX - bounds.minX);
-    const dy = (camera._viewportHeight() - 2 * ATTENTION_HOLD_PADDING_PX) / zoom - (bounds.maxY - bounds.minY);
-    return (body, dest) => Math.abs(dest.x - body.x) <= dx && Math.abs(dest.y - body.y) <= dy;
-}
-
-function collectLiveAgents(agentSprites, { includePending = false, attentionOnly = false } = {}) {
-    const agents = [];
-    for (const sprite of agentSprites?.values?.() ?? []) {
-        if (attentionOnly && !isAttentionStatus(sprite?.agent?.status)) continue;
-        if (!sprite || sprite._archiveAnim || sprite.agent?.isDeparted || (!includePending && sprite.isArrivalPending?.())) continue;
-        const source = sprite.agent;
-        const id = String(source?.id || '');
-        const x = finiteNumber(sprite.x);
-        const y = finiteNumber(sprite.y);
-        if (!id || x == null || y == null) continue;
-        agents.push({
-            id,
-            x,
-            y,
-            name: source?.name || '',
-            status: source?.status || '',
-            awaitingSince: source?.awaitingSince || source?.lastSessionActivity || null,
-            currentTool: source?.currentTool || null,
-            moving: Boolean(sprite.moving),
-        });
-    }
-    return agents;
-}
-
-// A cell spans the full falloff radius. Insert each candidate after scoring
-// it against earlier occupants of the surrounding nine cells, once per pair.
-export function scoreAgentCandidates(agents) {
-    const candidates = [];
-    const columns = new Map();
-    for (const agent of agents || []) {
-        const candidate = {
-            agentId: agent.id,
-            x: agent.x,
-            y: agent.y,
-            score: 0,
-            nearbyCount: 0,
-            centrality: 0,
-            action: agentActionWeight(agent),
-        };
-        const cx = Math.floor(agent.x / CENTRAL_FALLOFF_RADIUS);
-        const cy = Math.floor(agent.y / CENTRAL_FALLOFF_RADIUS);
-        for (let i = -1; i <= 1; i++) {
-            const column = columns.get(cx + i);
-            if (!column) continue;
-            for (let j = -1; j <= 1; j++) {
-                const cell = column.get(cy + j);
-                if (!cell) continue;
-                for (const other of cell) {
-                    const dx = other.x - agent.x;
-                    const dy = other.y - agent.y;
-                    const squared = dx * dx + dy * dy;
-                    if (squared > CENTRAL_FALLOFF_RADIUS ** 2 || other.agentId === agent.id) continue;
-                    const distance = Math.sqrt(squared);
-                    let weight;
-                    if (distance <= CENTRAL_RADIUS) {
-                        candidate.nearbyCount++;
-                        other.nearbyCount++;
-                        weight = 1 + (CENTRAL_RADIUS - distance) / CENTRAL_RADIUS * 0.6;
-                    } else {
-                        weight = (CENTRAL_FALLOFF_RADIUS - distance) / (CENTRAL_FALLOFF_RADIUS - CENTRAL_RADIUS) * 0.5;
-                    }
-                    candidate.centrality += weight;
-                    other.centrality += weight;
-                }
-            }
-        }
-        if (!columns.has(cx)) columns.set(cx, new Map());
-        const column = columns.get(cx);
-        if (!column.has(cy)) column.set(cy, []);
-        column.get(cy).push(candidate);
-        candidates.push(candidate);
-    }
-    for (const candidate of candidates) {
-        candidate.score = candidate.centrality * 10 + candidate.nearbyCount * 4 + candidate.action + 1;
-    }
-    return candidates;
-}
-
-function compareCandidates(a, b) {
-    // Cell traversal can add equal sets of weights in different orders.
-    const delta = b.score - a.score;
-    if (Math.abs(delta) > 1e-9) return delta;
-    return b.nearbyCount - a.nearbyCount || a.agentId.localeCompare(b.agentId);
-}
-
-function selectFocus(previousFocus, candidates, now = nowMs()) {
-    // Only the winner and the incumbent enter the dwell decision.
-    let top = null;
-    let current = null;
-    for (const candidate of candidates) {
-        if (!top || compareCandidates(candidate, top) < 0) top = candidate;
-        if (candidate.agentId === previousFocus?.agentId) current = candidate;
-    }
-    if (!top) return null;
-
-    if (!previousFocus || !current) {
-        return focusFromCandidate(top, now);
-    }
-
-    if (top.agentId === current.agentId) {
-        return {
-            ...previousFocus,
-            score: current.score,
-            nearbyCount: current.nearbyCount,
-        };
-    }
-
-    const dwellElapsed = now - (previousFocus.selectedAt ?? -Infinity);
-    const hasContextGain = top.nearbyCount >= current.nearbyCount + 2;
-    const hasScoreGain = top.score >= Math.max(current.score + 8, current.score * 1.3);
-    if (dwellElapsed >= FOCUS_DWELL_MS || hasContextGain || hasScoreGain) {
-        return focusFromCandidate(top, now);
-    }
-
-    return {
-        ...previousFocus,
-        score: current.score,
-        nearbyCount: current.nearbyCount,
-    };
-}
-
-function focusFromCandidate(candidate, now) {
-    return {
-        agentId: candidate.agentId,
-        selectedAt: now,
-        score: candidate.score,
-        nearbyCount: candidate.nearbyCount,
-    };
-}
-
-function buildFocusBox(focusAgentId, agents, { includeAll = false } = {}) {
-    const focus = (agents || []).find(agent => agent.id === focusAgentId) || null;
-    if (!focus && !includeAll) return null;
-
-    const points = includeAll
-        ? [...(agents || [])]
-        : [focus, ...(agents || []).filter(agent => (
-            agent.id !== focus.id
-            && Math.hypot(agent.x - focus.x, agent.y - focus.y) <= FOCUS_NEIGHBOR_RADIUS
-        ))];
-
-    if (!points.length) return null;
-    const pad = includeAll
-        ? SPARSE_BOX_PAD
-        : points.length > 1
-            ? GROUP_BOX_PAD
-            : LONE_AGENT_BOX_PAD;
-    return boxForPoints(points, pad);
-}
-
-// W5.2 — the share of `points` (feet, world px) standing inside the frame's
-// inner region (`inset` of the width and height trimmed from every side);
-// `toScreen(x, y)` maps a world point to canvas CSS px.
-export function shareInInnerFrame(points, toScreen, width, height, inset = VILLAGE_SHOWN_INSET) {
-    if (!points?.length || typeof toScreen !== 'function' || !(width > 0) || !(height > 0)) return 0;
-    const minX = width * inset;
-    const maxX = width * (1 - inset);
-    const minY = height * inset;
-    const maxY = height * (1 - inset);
-    let inside = 0;
-    for (const point of points) {
-        const screen = toScreen(point.x, point.y);
-        if (screen && screen.x >= minX && screen.x <= maxX && screen.y >= minY && screen.y <= maxY) inside += 1;
-    }
-    return inside / points.length;
-}
-
-// W5.2 — true when the frame already shows the village: ≥ 80 % of the live
-// bodies' feet stand in its inner 80 %. Ordinary Auto then has nothing to add.
-export function frameShowsVillage(points, toScreen, width, height) {
-    return shareInInnerFrame(points, toScreen, width, height) >= VILLAGE_SHOWN_SHARE;
-}
-
-// 5.1 — the wide composition: every active district in one frame. Districts
-// come from the Director's work cohorts, so a district with nobody working is
-// never part of the shot.
-function ambientWideBox(cohorts, pad = AMBIENT_WIDE_PADDING_PX) {
-    const points = [];
-    for (const cohort of cohorts || []) {
-        if (!validBox(cohort?.box)) continue;
-        points.push(
-            { x: cohort.box.minX, y: cohort.box.minY },
-            { x: cohort.box.maxX, y: cohort.box.maxY },
-        );
-    }
-    return points.length ? boxForPoints(points, pad) : null;
-}
-
-// Which districts the wide shot promises. Returning "to the same wide" means
-// returning to the saved pose while this key is unchanged.
-function ambientWideKey(cohorts) {
-    return (cohorts || []).map(cohort => cohort.type).sort().join(',');
-}
-
-// Counts, never percentages, and never a fact the snapshot did not carry.
-function ambientWideCaption(cohorts) {
-    let working = 0;
-    let waiting = 0;
-    for (const cohort of cohorts || []) {
-        working += Number(cohort?.working) || 0;
-        waiting += Number(cohort?.waiting) || 0;
-    }
-    const parts = [`Village · ${working} working`];
-    if (waiting > 0) parts.push(`${waiting} waiting`);
-    return parts.join(' · ');
-}
-
-function ambientCohortCaption(cohort) {
-    if (!cohort) return null;
-    const parts = [`${cohort.label} · ${Number(cohort.working) || 0} working`];
-    if ((Number(cohort.waiting) || 0) > 0) parts.push(`${cohort.waiting} waiting`);
-    return parts.join(' · ');
-}
-
-// W4.2 (§4.6) — Village Strip (/strip/) framing and Promenade Rail schedule.
-const STRIP_RAIL_HEIGHT_PX = 18;
-const PROMENADE_GROUND_LIFT_SHARE = 0.12;
-const PROMENADE_DRIFT_AMPLITUDE_TEXELS = 48;
-const PROMENADE_DRIFT_SPEED_TEXELS_PER_SEC = 4;
-const PROMENADE_ATTENTION_CYCLE_MS = 20000;
-
-export const PROMENADE_STATIONS = Object.freeze(
-    BUILDING_DEFS
-        .filter((def) => def?.entrance && Number.isFinite(def.entrance.tileX) && Number.isFinite(def.entrance.tileY))
-        .map((def) => {
-            const world = tileToWorld(def.entrance.tileX, def.entrance.tileY);
-            return Object.freeze({
-                type: def.type,
-                label: def.shortLabel || def.label || def.type,
-                x: world.x,
-                y: world.y,
-            });
-        })
-        .sort((a, b) => a.x - b.x || a.y - b.y || a.type.localeCompare(b.type)),
-);
-
-const PROMENADE_STATION_BY_TYPE = new Map(PROMENADE_STATIONS.map((station) => [station.type, station]));
-
-export const PROMENADE_PLAZA_REST = Object.freeze({
-    type: 'plaza',
-    label: 'PLAZA',
-    x: 16,
-    y: 600,
-});
-
-export function stripZoomForDpr(dpr) {
-    const value = Number(dpr);
-    return Number.isFinite(value) && value >= 2 ? 0.5 : 1;
-}
-
-function triangleWave(
-    elapsedMs,
-    amplitude = PROMENADE_DRIFT_AMPLITUDE_TEXELS,
-    speedPerSec = PROMENADE_DRIFT_SPEED_TEXELS_PER_SEC,
-) {
-    const amp = Math.max(0, Number(amplitude) || 0);
-    const speed = Math.max(0, Number(speedPerSec) || 0);
-    if (amp === 0 || speed === 0) return 0;
-    const periodSec = (4 * amp) / speed;
-    const rawSec = Math.max(0, Number(elapsedMs) || 0) / 1000;
-    const phase = ((rawSec % periodSec) + periodSec) % periodSec;
-    const quarter = periodSec / 4;
-    let value;
-    if (phase < quarter) {
-        value = phase * speed;
-    } else if (phase < 3 * quarter) {
-        value = 2 * amp - phase * speed;
-    } else {
-        value = phase * speed - 4 * amp;
-    }
-    const rounded = Math.round(value);
-    if (rounded === 0) return 0;
-    return Math.max(-amp, Math.min(amp, rounded));
-}
-
-export function promenadeTargetPose({
-    station,
-    stripHeight = 240,
-    zoom = 1,
-    elapsedMs = 0,
-    reducedMotion = false,
-} = {}) {
-    const safeZoom = Number.isFinite(Number(zoom)) && Number(zoom) > 0 ? Number(zoom) : 1;
-    const safeHeight = Number.isFinite(Number(stripHeight)) ? Number(stripHeight) : 240;
-    const rows = Math.max(1, (safeHeight - STRIP_RAIL_HEIGHT_PX) / safeZoom);
-    const drift = reducedMotion
-        ? 0
-        : triangleWave(elapsedMs, PROMENADE_DRIFT_AMPLITUDE_TEXELS, PROMENADE_DRIFT_SPEED_TEXELS_PER_SEC);
-    const baseX = Number.isFinite(Number(station?.x)) ? Number(station.x) : PROMENADE_PLAZA_REST.x;
-    const baseY = Number.isFinite(Number(station?.y)) ? Number(station.y) : PROMENADE_PLAZA_REST.y;
-    const x = baseX + drift;
-    const y = Math.round(baseY - PROMENADE_GROUND_LIFT_SHARE * rows);
-    return {
-        x,
-        y,
-        cx: x,
-        cy: y,
-        zoom: safeZoom,
-        rows,
-        drift,
-    };
-}
-
-function occupiedPromenadeTypes({ agentSprites, snapshot, plaqueCounts, plaquePatrons }) {
-    const occupied = new Set();
-    const mark = (rawType) => {
-        const type = normalizeBuildingType(rawType);
-        if (type && PROMENADE_STATION_BY_TYPE.has(type)) occupied.add(type);
-    };
-    const addCountEntries = (counts) => {
-        if (!counts) return;
-        const entries = typeof counts.entries === 'function' ? counts.entries() : Object.entries(counts);
-        for (const [type, raw] of entries) {
-            const count = typeof raw === 'object' && raw !== null
-                ? Number(raw.count ?? raw.occupied ?? 0)
-                : Number(raw || 0);
-            if (count > 0) mark(type);
-        }
-    };
-    addCountEntries(plaqueCounts ?? snapshot?.plaqueCounts);
-    addCountEntries(plaquePatrons ?? snapshot?.plaquePatrons);
-
-    for (const cohort of snapshot?.workCohorts || []) {
-        const count = Number(cohort?.total ?? cohort?.working ?? 0);
-        if (count > 0 || (cohort?.agentIds?.length || 0) > 0) mark(cohort?.type);
-    }
-    for (const signal of snapshot?.buildingSignals || []) {
-        const c = signal?.counts;
-        if (!c) continue;
-        const count = Number(c.occupied ?? 0)
-            || (Number(c.working || 0) + Number(c.waiting || 0) + Number(c.errored || 0));
-        if (count > 0) mark(signal?.type);
-    }
-    for (const sprite of agentSprites?.values?.() ?? []) {
-        const agent = sprite?.agent;
-        if (!agent || agent.isDeparted || sprite._archiveAnim || sprite.isArrivalPending?.()) continue;
-        if (sprite.visitRole === 'rest') {
-            const restType = sprite._seatedSeat?.()?.building
-                || sprite._restBuilding
-                || sprite._foldBuildingType
-                || sprite._lastBuildingType
-                || agent.targetBuildingType
-                || 'tavern';
-            mark(restType);
-            continue;
-        }
-        if (sprite.visitRole === 'queue') {
-            const own = String(agent.targetBuildingType || agent.lastKnownBuildingType || '').trim();
-            if (own && own !== 'command') mark(own);
-            else mark('command');
-            continue;
-        }
-        const fold = sprite._foldBuildingType || null;
-        const route = sprite._lastBuildingType || null;
-        const passing = Boolean(sprite.moving && fold && route && route !== fold);
-        const type = (passing ? route : fold)
-            || route
-            || agent.targetBuildingType
-            || agent.lastKnownBuildingType
-            || agent.buildingType
-            || agent.building
-            || null;
-        if (type) mark(type);
-    }
-    return occupied;
-}
-
-function nextOccupiedStationIndex(currentIndex, occupiedTypes) {
-    if (!occupiedTypes || occupiedTypes.size === 0 || !PROMENADE_STATIONS.length) return -1;
-    const count = PROMENADE_STATIONS.length;
-    const start = currentIndex >= 0 ? (currentIndex + 1) % count : 0;
-    for (let step = 0; step < count; step++) {
-        const index = (start + step) % count;
-        if (occupiedTypes.has(PROMENADE_STATIONS[index].type)) return index;
-    }
-    return -1;
-}
-
-function collectPromenadeAttentionAgents(agentSprites, snapshot) {
-    let agents = collectLiveAgents(agentSprites, { includePending: true, attentionOnly: true });
-    if (!agents.length && Array.isArray(snapshot?.attentionAgents) && snapshot.attentionAgents.length) {
-        agents = snapshot.attentionAgents
-            .filter((agent) => (
-                agent
-                && agent.id
-                && isAttentionStatus(agent.status)
-                && finiteNumber(agent.x) != null
-                && finiteNumber(agent.y) != null
-            ))
-            .map((agent) => ({
-                id: String(agent.id),
-                x: Number(agent.x),
-                y: Number(agent.y),
-                name: agent.name || '',
-                status: agent.status,
-                awaitingSince: agent.awaitingSince || agent.lastSessionActivity || null,
-            }));
-    }
-    return agents.length > 1 ? agents.sort(compareWaitAge) : agents;
-}
 
 export class CameraDirector {
     constructor(camera, { motionScale = 1, stripProfile = false } = {}) {
@@ -681,18 +96,14 @@ export class CameraDirector {
         // 5.1 — Ambient scheduler state. Non-null only while the explicit
         // control holds the frame; a revoked claim clears it and nothing
         // re-arms it on a timer (except the /strip/ Promenade Rail's 45 s
-        // user-idle pause, tracked in `_promenadePaused`).
+        // user-idle pause, owned by `_promenadeRail`).
         this._ambient = null;
-        this._promenadePaused = null;
+        this._promenadeRail = new PromenadeRail();
 
         this._onCue = (cue) => this._handleCue(cue);
         this._unsubscribers = [
             eventBus.on('village:camera-cue', this._onCue),
         ];
-    }
-
-    setCamera(camera) {
-        this.camera = camera;
     }
 
     setMotionScale(scale) {
@@ -704,53 +115,17 @@ export class CameraDirector {
         if (!this.autoMode) this._focus = null;
     }
 
-    setStripProfile(enabled) {
-        const next = Boolean(enabled);
-        if (this.stripProfile === next) return;
-        this.stripProfile = next;
-        this._promenadePaused = null;
-        if (this._ambient) {
-            this._ambient.promenade = next ? this._createPromenadeState() : null;
-        }
-    }
-
     isStripProfile() {
         return this.stripProfile;
     }
 
-    _stripZoom() {
-        const zoom = stripZoomForDpr(this.camera?._dpr?.() || canvasDpr(this.camera?.canvas));
-        return this.camera?.resolveRestingZoom?.(zoom) ?? zoom;
-    }
-
     getPromenadeState() {
         if (!this.stripProfile) return null;
-        const prom = this._ambient?.promenade || null;
-        return {
+        return this._promenadeRail.getState({
             active: this.isAmbient(),
-            paused: Boolean(this._promenadePaused),
-            mode: prom?.mode || 'none',
-            station: prom?.station || null,
-            stationIndex: prom?.stationIndex ?? this._promenadePaused?.stationIndex ?? -1,
-            attentionAgentId: prom?.attentionAgentId || null,
-            zoom: prom?.zoom ?? this._stripZoom(),
-        };
-    }
-
-    _createPromenadeState() {
-        return {
-            mode: 'none',
-            stationIndex: -1,
-            stationKey: '',
-            station: null,
-            anchor: null,
-            settledAt: -Infinity,
-            lastDrift: 0,
-            attentionAgentId: null,
-            attentionStartedAt: -Infinity,
-            attentionSettledAt: -Infinity,
-            zoom: this._stripZoom(),
-        };
+            ambientState: this._ambient,
+            camera: this.camera,
+        });
     }
 
     // C6 — enter/leave Ambient. Entry is only ever an explicit operator act:
@@ -760,7 +135,7 @@ export class CameraDirector {
         if (!camera?.claimOwner) return false;
         if (!on) {
             this._ambient = null;
-            this._promenadePaused = null;
+            this._promenadeRail.clearPause();
             camera.releaseOwner('ambient');
             return false;
         }
@@ -769,25 +144,11 @@ export class CameraDirector {
         camera.stopFollow();
         this._focus = null;
         this.attentionFrame = null;
-        this._promenadePaused = null;
-        this._ambient = {
-            epoch: claim.epoch,
-            phase: 'none',
-            chapters: 0,
-            subjectType: null,
-            subjectIds: null,
-            shotKey: '',
-            caption: null,
-            wide: null,
-            wideKey: '',
-            holdUntil: 0,
-            holdExtended: false,
-            lastMoveAt: -Infinity,
-            settled: true,
-            staticFrame: false,
-            seenChapters: new Set(),
-            promenade: this.stripProfile ? this._createPromenadeState() : null,
-        };
+        this._promenadeRail.clearPause();
+        this._ambient = createAmbientState(
+            claim.epoch,
+            this.stripProfile ? this._promenadeRail.createState(camera) : null,
+        );
         return true;
     }
 
@@ -1009,7 +370,7 @@ export class CameraDirector {
             this.camera?.releaseOwner?.('ambient');
             this._ambient = null;
         }
-        this._promenadePaused = null;
+        this._promenadeRail.clearPause();
         this._focus = null;
         this.attentionFrame = null;
         this._latestSnapshot = null;
@@ -1035,18 +396,27 @@ export class CameraDirector {
             if (this.stripProfile) {
                 const prevProm = this._ambient.promenade || null;
                 this._ambient = null;
-                this._pausePromenade(now, prevProm?.stationIndex ?? -1);
+                this._promenadeRail.pause(now, this.camera, prevProm?.stationIndex ?? -1);
                 return;
             }
             this._ambient = null;
         }
         if (this.stripProfile) {
-            if (this._ambient) this._updatePromenade(now, frame);
-            else if (this._promenadePaused) this._updatePromenadePause(now, frame);
+            if (this._ambient) {
+                this._promenadeRail.update(now, frame, this._ambient, {
+                    camera: this.camera,
+                    motionScale: this.motionScale,
+                });
+            } else if (this._promenadeRail.paused) {
+                this._promenadeRail.updatePause(now, { ...frame, motionScale: this.motionScale }, {
+                    camera: this.camera,
+                    resumeAmbient: () => (this.setAmbient(true) ? this._ambient : null),
+                });
+            }
             return;
         }
         if (this._ambient) {
-            this._updateAmbient(now, agentSprites, snapshot);
+            updateAmbientTour(this, this._ambient, now, agentSprites, snapshot);
             return;
         }
         if (!this.autoMode || this.motionScale <= 0 || !this.camera) return;
@@ -1086,562 +456,12 @@ export class CameraDirector {
         }
     }
 
-    // 5.1 — the broadcast: a wide shot of the active districts, a patient
-    // lateral move to the busiest real work cohort, an earned chapter, then a
-    // return to the same wide. Nothing here rotates on a clock for its own
-    // sake: every replacement shot has to be a different real subject, and a
-    // subject that is already comfortably framed is left alone.
-    _updateAmbient(now, agentSprites, snapshot) {
-        const camera = this.camera;
-        const state = this._ambient;
-        const cohorts = (snapshot?.workCohorts || []).filter(cohort => validBox(cohort?.box));
-
-        // Reduced motion: one static overview with the same counts, no moves.
-        if (this.motionScale <= 0 || camera._reducedMotion) {
-            this._ambientStaticOverview(state, cohorts, agentSprites);
-            return;
-        }
-
-        if (camera.isDirectorGliding()) {
-            state.settled = false;
-            return;
-        }
-        if (!state.settled) {
-            state.settled = true;
-            state.holdUntil = now + AMBIENT_HOLD_MIN_MS;
-            state.holdExtended = false;
-            // The wide is the return address; only a wide shot may set it.
-            if (state.phase === 'wide') {
-                state.wide = camera.capturePose();
-                state.wideEpoch = camera.inputEpoch;
-            }
-            return;
-        }
-
-        this._refreshAmbientCaption(state, cohorts);
-        if (now - state.lastMoveAt < AMBIENT_MOVE_GAP_MS) return;
-
-        const chapter = this._earnedAmbientChapter(snapshot, state);
-        if (chapter && state.phase !== 'chapter' && state.chapters < AMBIENT_CHAPTERS_PER_WIDE) {
-            if (this._startAmbientChapter(state, chapter, now)) return;
-        }
-        if (now < state.holdUntil) return;
-
-        if (state.phase === 'none'
-            || state.phase === 'chapter'
-            || state.chapters >= AMBIENT_CHAPTERS_PER_WIDE
-            || !cohorts.length) {
-            this._startAmbientWide(state, cohorts, agentSprites, now);
-            return;
-        }
-        this._startAmbientCohort(state, cohorts, now, agentSprites);
+    _ambientGlideOptions(owner, options) {
+        return ambientGlideOptions(this.camera, owner, options);
     }
 
-    // Reduced motion holds exactly one composition: the overview, cut to once,
-    // with live counts in the caption and no camera move ever after.
-    _ambientStaticOverview(state, cohorts, agentSprites) {
-        state.caption = { text: ambientWideCaption(cohorts), kind: 'wide' };
-        if (state.staticFrame) return;
-        const box = this._ambientWideBoxOrAgents(cohorts, agentSprites);
-        if (!validBox(box)) return;
-        // Under reduced motion glideToWorld cuts directly — this is the cut,
-        // at the wide shot scale like the moving broadcast's wide.
-        const started = this.camera.glideToWorld(box, this._ambientGlideOptions('ambient:wide', {
-            paddingPx: AMBIENT_WIDE_PADDING_PX,
-            composition: { x: 0.5, y: 0.55 },
-            wide: true,
-            bodies: collectLiveAgents(agentSprites),
-        }));
-        if (!started) return;
-        state.staticFrame = true;
-        state.phase = 'wide';
-        state.chapters = 0;
-        state.shotKey = `wide:${ambientWideKey(cohorts)}`;
-    }
-
-    _ambientWideBoxOrAgents(cohorts, agentSprites) {
-        const box = ambientWideBox(cohorts);
-        if (validBox(box)) return box;
-        // No cohort is working: the honest wide is still the live village, and
-        // an empty village yields no box at all, so nothing moves.
-        const agents = collectLiveAgents(agentSprites);
-        return agents.length ? buildFocusBox(null, agents, { includeAll: true }) : null;
-    }
-
-    // Live counts on the shot already on screen. Text only — a caption never
-    // becomes a reason to move the camera.
-    _refreshAmbientCaption(state, cohorts) {
-        if (state.phase === 'wide') {
-            state.caption = { text: ambientWideCaption(cohorts), kind: 'wide' };
-            return;
-        }
-        if (state.phase !== 'cohort') return;
-        const cohort = cohorts.find(entry => entry.type === state.subjectType);
-        if (cohort) state.caption = { text: ambientCohortCaption(cohort), kind: 'cohort' };
-    }
-
-    _extendAmbientHold(state, now) {
-        if (!state.holdExtended) {
-            state.holdExtended = true;
-            state.holdUntil = now + (AMBIENT_HOLD_MAX_MS - AMBIENT_HOLD_MIN_MS);
-            return;
-        }
-        state.holdUntil = now + AMBIENT_HOLD_MIN_MS;
-    }
-
-    _ambientGlideOptions(owner, { paddingPx, composition, letterboxHoldMs = 0, wide = false, bodies = null }) {
-        const camera = this.camera;
-        // MB-1 — where the wide and medium shot scales coincide (both z2 on
-        // the 2268 × 1350 world of a 2508 × 1398 window) the broadcast had no
-        // establishing shot and never zoomed: its wide steps out to the
-        // survey (z1 there, the opening's scale), so the tour opens on the
-        // whole island and dollies in to its cohorts. Elsewhere it is today's.
-        const mediumTier = camera?.shotTier?.('medium') ?? 2;
-        const surveyTier = camera?.shotTier?.('survey');
-        const plainWide = camera?.shotTier?.('wide') ?? 1;
-        const wideTier = plainWide === mediumTier && Number.isFinite(surveyTier) && surveyTier < plainWide
-            ? surveyTier
-            : plainWide;
-        const base = {
-            motion: 'ambient',
-            paddingPx,
-            owner,
-            composition,
-            letterboxHoldMs,
-            letterbox: letterboxHoldMs > 0,
-            // Ambient's composition survives a relayout instead of being
-            // re-framed to content behind the broadcast's back.
-            userAdjustedOnComplete: true,
-        };
-        // 4.1 — the wide is a fixed shot scale: the active village at
-        // `scales.wide` (or the survey, above) from wherever the camera
-        // stands. 4.2 — as the
-        // establishing shot it keeps landmark crowns and plates whole, never
-        // at the expense of a villager (`bodies`) it already shows whole.
-        if (wide) return { ...base, maxZoom: wideTier, minZoom: wideTier, keepLandmarks: true, bodies };
-        // Leaving the wide for a cohort or chapter is the one ambient zoom: a
-        // single step in to `scales.medium` at the end of the pan (8.1).
-        // Between cohorts Ambient pans; it does not drum the zoom.
-        const tier = camera?.currentZoomTier?.();
-        const fromWide = !Number.isFinite(tier) || tier <= wideTier;
-        return {
-            ...base,
-            maxZoom: camera?.shotTier?.('medium') ?? 2,
-            minZoom: Math.min(1, camera?.shotTier?.('wide') ?? 1),
-            preferPan: true,
-            allowZoomIn: fromWide,
-            zoomHysteresis: fromWide ? 0 : 1.35,
-        };
-    }
-
-    _startAmbientWide(state, cohorts, agentSprites, now) {
-        const camera = this.camera;
-        const key = ambientWideKey(cohorts);
-        const options = this._ambientGlideOptions('ambient:wide', {
-            paddingPx: AMBIENT_WIDE_PADDING_PX,
-            composition: { x: 0.5, y: 0.55 },
-            wide: true,
-            bodies: collectLiveAgents(agentSprites),
-        });
-
-        // The same wide, exactly: the saved pose, while the districts and the
-        // input epoch it was composed for still stand.
-        const canReturn = state.wide
-            && state.wideKey === key
-            && state.wideEpoch === camera.inputEpoch;
-        let started = canReturn && camera.glideToPose(state.wide, {
-            owner: 'ambient:wide',
-            motion: 'ambient',
-        });
-
-        if (!started) {
-            const box = this._ambientWideBoxOrAgents(cohorts, agentSprites);
-            if (!validBox(box)) {
-                this._extendAmbientHold(state, now);
-                return false;
-            }
-            if (state.phase === 'wide' && this._isFrameComfortable(box)) {
-                this._extendAmbientHold(state, now);
-                return false;
-            }
-            const pose = this._wouldMoveEnough(box, options);
-            if (!pose) {
-                state.phase = 'wide';
-                state.chapters = 0;
-                state.wideKey = key;
-                state.wide = camera.capturePose();
-                state.wideEpoch = camera.inputEpoch;
-                state.caption = { text: ambientWideCaption(cohorts), kind: 'wide' };
-                this._extendAmbientHold(state, now);
-                return false;
-            }
-            started = camera.glideToWorld(box, options, pose);
-            if (started) {
-                state.wide = null;
-                state.wideKey = key;
-            }
-        }
-        if (!started) {
-            this._extendAmbientHold(state, now);
-            return false;
-        }
-        state.phase = 'wide';
-        state.chapters = 0;
-        state.subjectType = null;
-        state.subjectIds = null;
-        state.shotKey = `wide:${key}`;
-        state.caption = { text: ambientWideCaption(cohorts), kind: 'wide' };
-        state.lastMoveAt = now;
-        state.settled = false;
-        return true;
-    }
-
-    _startAmbientCohort(state, cohorts, now, agentSprites = null) {
-        // Cohorts arrive busiest-first and every one of them has live work, so
-        // the broadcast never travels to an empty building to fill time.
-        const candidate = cohorts.find(cohort => cohort.type !== state.subjectType) || null;
-        if (!candidate) {
-            this._extendAmbientHold(state, now);
-            return false;
-        }
-        const shotKey = `cohort:${candidate.contextKey}`;
-        const options = this._ambientGlideOptions('ambient:cohort', {
-            paddingPx: AMBIENT_SUBJECT_PADDING_PX,
-            composition: { x: 0.5, y: 0.5 },
-        });
-        // A comfortable frame, or the same real context as the shot already on
-        // screen, is not worth a move.
-        if (state.shotKey === shotKey || this._isFrameComfortable(candidate.box)) {
-            this._extendAmbientHold(state, now);
-            return false;
-        }
-        const cohortSubject = this._cohortSubject(candidate, agentSprites);
-        const subject = cohortSubject?.box || candidate.box;
-        const pose = this._wouldMoveEnough(subject, options);
-        if (!pose || !this.camera.glideToWorld(subject, options, pose)) {
-            this._extendAmbientHold(state, now);
-            return false;
-        }
-        state.phase = 'cohort';
-        state.chapters += 1;
-        state.subjectType = candidate.type;
-        state.subjectIds = cohortSubject?.ids || [];
-        state.shotKey = shotKey;
-        state.caption = { text: ambientCohortCaption(candidate), kind: 'cohort' };
-        state.lastMoveAt = now;
-        state.settled = false;
-        return true;
-    }
-
-    // 4.1/4.2 — the bodies of the members standing at the district's building
-    // (see AMBIENT_COHORT_APRON_TILES), with the building; the building alone
-    // when none of them is there yet. `ids` are the shot's cohort, published on
-    // the Ambient state as `subjectIds` once the move starts.
     _cohortSubject(cohort, agentSprites) {
-        const ids = new Set(cohort.agentIds || []);
-        const center = cohort.center;
-        const span = BUILDING_SPAN_TILES.get(cohort.type) ?? 1;
-        const radius = (span + AMBIENT_COHORT_APRON_TILES) * TILE_HALF_WIDTH;
-        const present = valuesOfAgentSprites(agentSprites).filter((sprite) => {
-            if (!ids.has(String(sprite?.agent?.id || ''))) return false;
-            if (!Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) return false;
-            const fold = sprite._foldBuildingType || null;
-            if (fold) return fold === cohort.type;
-            return Boolean(center) && Math.hypot(sprite.x - center.x, sprite.y - center.y) <= radius;
-        });
-        const box = ambientSubjectBox([...present.map(sprite => ({ x: sprite.x, y: sprite.y })), center]);
-        return box ? { box, ids: present.map(sprite => String(sprite.agent.id)).sort() } : null;
-    }
-
-    // 5.2 — one chapter per real incident identity. Concurrent incidents reach
-    // this as a single chapter carrying an exact count, so a storm cannot queue
-    // a parade of shots.
-    _earnedAmbientChapter(snapshot, state) {
-        const chapter = snapshot?.incidentChapter;
-        if (!chapter?.id || !validBox(chapter.box)) return null;
-        if (state.seenChapters.has(chapter.id)) return null;
-        return chapter;
-    }
-
-    _startAmbientChapter(state, chapter, now) {
-        const camera = this.camera;
-        state.seenChapters.add(chapter.id);
-        const caption = { text: chapter.caption, kind: 'chapter', chapterId: chapter.id };
-
-        // Save the return address before leaving it: pose plus input epoch.
-        if (!state.wide || state.wideEpoch !== camera.inputEpoch) {
-            state.wide = camera.capturePose();
-            state.wideEpoch = camera.inputEpoch;
-        }
-
-        const options = this._ambientGlideOptions('ambient:chapter', {
-            paddingPx: AMBIENT_SUBJECT_PADDING_PX,
-            composition: { x: 0.5, y: 0.5 },
-            letterboxHoldMs: AMBIENT_CHAPTER_LETTERBOX_MS,
-        });
-        const subject = ambientSubjectBox([chapter.center]) || chapter.box;
-        // Already in frame: the chapter is its caption, not a pointless move.
-        const pose = this._isFrameComfortable(chapter.box, { event: true }) ? null : this._wouldMoveEnough(subject, options);
-        if (!pose || !camera.glideToWorld(subject, options, pose)) {
-            state.caption = caption;
-            this._extendAmbientHold(state, now);
-            return false;
-        }
-        state.phase = 'chapter';
-        state.chapters += 1;
-        state.subjectType = null;
-        state.subjectIds = null;
-        state.shotKey = `chapter:${chapter.id}`;
-        state.caption = caption;
-        state.lastMoveAt = now;
-        state.settled = false;
-        return true;
-    }
-
-    // W4.2 (§4.6) — Promenade Rail pause/resume on operator pan or zoom (45 s).
-    _pausePromenade(now, stationIndex = -1) {
-        const camera = this.camera;
-        this._promenadePaused = {
-            pausedAtNow: now,
-            inputEpoch: camera?.inputEpoch ?? 0,
-            lastUserInputAt: camera?._lastUserInputAt ?? null,
-            stationIndex,
-        };
-    }
-
-    _updatePromenadePause(now, frame) {
-        const camera = this.camera;
-        const pause = this._promenadePaused;
-        if (!camera || !pause) return;
-
-        // Refresh the 45 s timer on each selection, pan or zoom while paused.
-        const currentEpoch = camera.inputEpoch ?? 0;
-        const currentInputAt = camera._lastUserInputAt ?? null;
-        if (currentEpoch !== pause.inputEpoch || currentInputAt !== pause.lastUserInputAt) {
-            this._pausePromenade(now, pause.stationIndex);
-            return;
-        }
-
-        if (camera.dragging || camera._momentum || camera._zoomAnimation || camera._snapZoom) return;
-
-        // A selection can leave Auto's idle clock untouched. Time the rail
-        // independently from the frame that observed the latest input.
-        if (now - pause.pausedAtNow < USER_IDLE_MS) return;
-
-        if (camera.followTarget) camera.stopFollow();
-        const resumeIndex = pause.stationIndex;
-        this._promenadePaused = null;
-        if (!this.setAmbient(true)) return;
-        if (this._ambient?.promenade) {
-            this._ambient.promenade.stationIndex = resumeIndex;
-        }
-        this._updatePromenade(now, frame);
-    }
-
-    // W4.2 (§4.6) — Promenade Rail schedule inside Ambient mode for /strip/.
-    // Owner stays `'ambient'`, motion stays `'ambient'` (shipped `glideToPose`).
-    _updatePromenade(now, frame) {
-        const camera = this.camera;
-        const state = this._ambient;
-        if (!camera || !state) return;
-
-        const prom = state.promenade || (state.promenade = this._createPromenadeState());
-        const reducedMotion = this.motionScale <= 0 || Boolean(camera._reducedMotion);
-        const zoom = this._stripZoom();
-        const viewportH = camera._viewportHeight?.() || camera.canvas?.clientHeight || 0;
-        const stripHeight = viewportH > 0 ? viewportH + STRIP_RAIL_HEIGHT_PX : 240;
-        prom.zoom = zoom;
-
-        if (camera.dragging || camera._momentum || camera._zoomAnimation || camera._snapZoom || camera.followTarget) {
-            return;
-        }
-
-        // Attention override: glide to oldest action-needed agent with the same
-        // 0.12 * rows ground-line framing; cycle every 20 s when several exist.
-        const attention = collectPromenadeAttentionAgents(frame.agentSprites, frame.snapshot);
-        if (attention.length > 0) {
-            this._updatePromenadeAttention(state, prom, attention, { now, stripHeight, zoom, reducedMotion });
-            return;
-        }
-
-        if (prom.mode === 'attention') {
-            prom.mode = 'station';
-            prom.attentionAgentId = null;
-            prom.attentionStartedAt = -Infinity;
-            prom.attentionSettledAt = -Infinity;
-            prom.anchor = null;
-            state.caption = null;
-            state.subjectIds = null;
-            state.shotKey = null;
-            state.phase = 'promenade';
-            this._startPromenadeStation(state, prom, occupiedPromenadeTypes(frame), { now, stripHeight, zoom, reducedMotion });
-            return;
-        }
-
-        if (camera.isDirectorGliding?.()) {
-            state.settled = false;
-            return;
-        }
-
-        const occupied = occupiedPromenadeTypes(frame);
-
-        if (prom.mode === 'none') {
-            this._startPromenadeStation(state, prom, occupied, { now, stripHeight, zoom, reducedMotion });
-            return;
-        }
-
-        if (!state.settled) {
-            state.settled = true;
-            state.holdUntil = now + AMBIENT_HOLD_MIN_MS;
-            state.holdExtended = false;
-            prom.settledAt = now;
-            prom.lastDrift = 0;
-            return;
-        }
-
-        // Reduced motion keeps the initial static frame with zero drift.
-        if (reducedMotion) return;
-
-        this._applyPromenadeDrift(prom, { now, stripHeight, zoom });
-
-        if (now - state.lastMoveAt < AMBIENT_MOVE_GAP_MS) return;
-        if (now < state.holdUntil) return;
-
-        this._startPromenadeStation(state, prom, occupied, { now, stripHeight, zoom, reducedMotion });
-    }
-
-    _updatePromenadeAttention(state, prom, attention, { now, stripHeight, zoom, reducedMotion }) {
-        const camera = this.camera;
-        const currentIndex = prom.mode === 'attention'
-            ? attention.findIndex((agent) => agent.id === prom.attentionAgentId)
-            : -1;
-
-        if (prom.mode !== 'attention' || currentIndex === -1) {
-            this._glidePromenadeAttention(state, prom, attention[0], { now, stripHeight, zoom, reducedMotion });
-            return;
-        }
-
-        if (camera.isDirectorGliding?.()) {
-            state.settled = false;
-            return;
-        }
-
-        if (!state.settled) {
-            state.settled = true;
-            prom.settledAt = now;
-            prom.attentionSettledAt = now;
-            prom.lastDrift = 0;
-        }
-
-        const cycleAnchor = Number.isFinite(prom.attentionSettledAt)
-            ? prom.attentionSettledAt
-            : prom.attentionStartedAt;
-        if (attention.length > 1 && now - cycleAnchor >= PROMENADE_ATTENTION_CYCLE_MS) {
-            const next = attention[(currentIndex + 1) % attention.length];
-            this._glidePromenadeAttention(state, prom, next, { now, stripHeight, zoom, reducedMotion });
-            return;
-        }
-
-        const current = attention[currentIndex];
-        const moved = prom.anchor.x !== current.x || prom.anchor.y !== current.y;
-        prom.anchor.x = current.x;
-        prom.anchor.y = current.y;
-        this._applyPromenadeDrift(prom, { now, stripHeight, zoom, reducedMotion, moved });
-    }
-
-    _glidePromenadeAttention(state, prom, target, { now, stripHeight, zoom, reducedMotion }) {
-        const pose = promenadeTargetPose({
-            station: { x: target.x, y: target.y },
-            stripHeight,
-            zoom,
-            elapsedMs: 0,
-            reducedMotion,
-        });
-        const started = this.camera.glideToPose(pose, {
-            owner: 'ambient',
-            motion: 'ambient',
-        });
-        if (!started) return false;
-        const gliding = Boolean(this.camera.isDirectorGliding?.());
-        prom.mode = 'attention';
-        prom.attentionAgentId = target.id;
-        prom.attentionStartedAt = now;
-        prom.attentionSettledAt = gliding ? -Infinity : now;
-        prom.anchor = { x: target.x, y: target.y };
-        prom.settledAt = now;
-        prom.lastDrift = 0;
-        state.phase = 'promenade-attention';
-        state.subjectType = null;
-        state.subjectIds = [target.id];
-        state.shotKey = `promenade:attention:${target.id}`;
-        state.caption = { text: `Attention · ${target.name || 'Agent'}`, kind: 'attention', agentId: target.id };
-        state.lastMoveAt = now;
-        state.settled = !gliding;
-        state.holdUntil = now + PROMENADE_ATTENTION_CYCLE_MS;
-        state.holdExtended = false;
-        return true;
-    }
-
-    _startPromenadeStation(state, prom, occupied, { now, stripHeight, zoom, reducedMotion }) {
-        const nextIndex = nextOccupiedStationIndex(prom.stationIndex, occupied);
-        const isPlaza = nextIndex < 0;
-        const station = isPlaza ? PROMENADE_PLAZA_REST : PROMENADE_STATIONS[nextIndex];
-        const nextKey = isPlaza ? 'plaza' : station.type;
-
-        if (prom.mode === 'station' && prom.stationKey === nextKey && prom.anchor) {
-            this._extendAmbientHold(state, now);
-            return false;
-        }
-
-        const pose = promenadeTargetPose({
-            station,
-            stripHeight,
-            zoom,
-            elapsedMs: 0,
-            reducedMotion,
-        });
-        const started = this.camera.glideToPose(pose, {
-            owner: 'ambient',
-            motion: 'ambient',
-        });
-        if (!started) {
-            this._extendAmbientHold(state, now);
-            return false;
-        }
-        const gliding = Boolean(this.camera.isDirectorGliding?.());
-        prom.mode = 'station';
-        prom.stationIndex = nextIndex;
-        prom.stationKey = nextKey;
-        prom.station = station;
-        prom.anchor = { x: station.x, y: station.y };
-        prom.settledAt = now;
-        prom.lastDrift = 0;
-        state.phase = 'promenade';
-        state.subjectType = isPlaza ? null : station.type;
-        state.subjectIds = null;
-        state.shotKey = `promenade:${nextKey}`;
-        state.caption = { text: station.label, kind: 'promenade', station: nextKey };
-        state.lastMoveAt = now;
-        state.settled = !gliding;
-        state.holdUntil = now + AMBIENT_HOLD_MIN_MS;
-        state.holdExtended = false;
-        return true;
-    }
-
-    _applyPromenadeDrift(prom, { now, stripHeight, zoom, reducedMotion = false, moved = false }) {
-        const camera = this.camera;
-        if (!prom.anchor || typeof camera?._setCenter !== 'function') return;
-        const elapsedMs = Math.max(0, now - prom.settledAt);
-        const target = promenadeTargetPose({
-            station: prom.anchor,
-            stripHeight,
-            zoom,
-            elapsedMs,
-            reducedMotion,
-        });
-        if (!moved && target.drift === prom.lastDrift && camera.zoom === zoom) return;
-        camera._setCenter(target.cx, target.cy, zoom);
-        prom.lastDrift = target.drift;
+        return cohortSubject(cohort, agentSprites);
     }
 
     _handleCue(cue) {

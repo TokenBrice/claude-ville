@@ -22,10 +22,10 @@
 // 30 fps is the floor: nothing here paces slower, and window focus is never
 // an input.
 
-export const FRAME_PACING_FPS = 60;
+const FRAME_PACING_FPS = 60;
 export const FRAME_PACING_INTERVAL_MS = 1000 / FRAME_PACING_FPS;
 // Opposite ends of ±1.5 ms timestamp jitter can be 3 ms apart.
-export const FRAME_PACING_TOLERANCE_MS = 3.1;
+const FRAME_PACING_TOLERANCE_MS = 3.1;
 const CLOCK_DRIFT_MS = 0.02; // A nominal 60 Hz panel can report 60.05 Hz.
 export const AMBIENT_FRAME_PACING = true;
 export const AMBIENT_FRAME_PACING_FPS = 30;
@@ -41,10 +41,10 @@ export const FAST_VESSEL_PX_PER_FRAME = 0.5625;
 // FP-1c — the crowd overrun latches while at least CROWD_PACING_AGENTS bodies
 // are in view and the rolling frame work is over CROWD_OVERRUN_ENTER_MS, and
 // clears at either exit bound. The gaps keep the cadence from flapping.
-export const CROWD_PACING_AGENTS = 24;
+const CROWD_PACING_AGENTS = 24;
 const CROWD_PACING_EXIT_AGENTS = 18;
-export const CROWD_OVERRUN_ENTER_MS = 14;
-export const CROWD_OVERRUN_EXIT_MS = 11;
+const CROWD_OVERRUN_ENTER_MS = 14;
+const CROWD_OVERRUN_EXIT_MS = 11;
 const WORK_EMA_ALPHA = 0.05; // About the last 20 frames.
 // One long task (a terrain bake, a GC pause) must not latch by itself.
 const WORK_SAMPLE_CAP_MS = 50;

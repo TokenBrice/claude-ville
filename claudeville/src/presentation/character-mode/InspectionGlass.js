@@ -422,10 +422,6 @@ export class InspectionGlass {
         return consumedDrag;
     }
 
-    onPointerCancel(pointerId = 0, { pointerType = 'touch' } = {}) {
-        return this.onPointerUp(0, 0, { pointerType, pointerId });
-    }
-
     /**
      * Draw the 228x228 brass bezel stamp (or the procedural 1 px fallback)
      * centred at `(Math.round(cx - 114), Math.round(cy - 114))`, 1:1. The

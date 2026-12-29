@@ -3,7 +3,6 @@
 
 import {
     materialClassId,
-    materialDebugDescriptor,
     normalizeMaterialMetadata,
 } from './MaterialRegistry.js';
 
@@ -205,14 +204,6 @@ export class SpriteRenderer {
             });
         }
         return null;
-    }
-
-    materialDebugRecord(id) {
-        const entry = this.assets.getEntry?.(id) || { id };
-        return materialDebugDescriptor(
-            entry,
-            this.assets.getMaterialChannels?.(id) || {},
-        );
     }
 
 }
