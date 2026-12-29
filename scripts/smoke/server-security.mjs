@@ -337,6 +337,15 @@ try {
   const noOrigin = await request(port);
   assert.equal(noOrigin.statusCode, 200, 'origin-less CLI requests must remain supported');
 
+  for (const pathname of ['/src/presentation/character-mode/README.md', '/src/presentation/shared/README.md']) {
+    for (const method of ['GET', 'HEAD']) {
+      assert.equal((await request(port, { method, pathname })).statusCode, 404, `${method} ${pathname}`);
+    }
+  }
+  for (const pathname of ['/CHANGELOG.md', '/src/presentation/App.js']) {
+    assert.equal((await request(port, { pathname })).statusCode, 200, pathname);
+  }
+
   const weatherPath = '/api/weather?latitude=1&longitude=2&mode=real-sky';
   const weatherHeaders = { 'X-ClaudeVille-Weather': 'real-sky' };
   const optedOut = await request(port, { pathname: weatherPath });

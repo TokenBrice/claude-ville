@@ -122,6 +122,20 @@ test('local HTTP route contracts', async (t) => {
     }
   });
 
+  await t.test('static routes hide source Markdown and serve client assets', async () => {
+    const { isClientStaticPath } = require('../../claudeville/server/httpStatic.js');
+    assert.equal(isClientStaticPath('src/notes.Md'), false);
+    for (const pathname of [
+      '/src/presentation/character-mode/README.md',
+      '/src/presentation/shared/README%2Emd?v=1',
+    ]) {
+      assert.equal((await get(port, pathname)).status, 404, pathname);
+    }
+    for (const pathname of ['/src/presentation/App.js', '/src/config/models.json', '/css/reset.css', '/icon-192.png']) {
+      assert.equal((await get(port, pathname)).status, 200, pathname);
+    }
+  });
+
   await t.test('changelog negotiates gzip and caches the source by mtime and size', async (tt) => {
     const read = fs.readFileSync;
     const stat = fs.statSync;
@@ -142,6 +156,9 @@ test('local HTTP route contracts', async (t) => {
     assert.equal(identity.headers['content-type'], 'text/plain; charset=utf-8');
     assert.equal(identity.headers.vary, 'Accept-Encoding');
     assert.equal(identity.body.toString(), content);
+    const alias = await get(port, '/CHANGELOG.md');
+    assert.equal(alias.status, 200);
+    assert.deepEqual(alias.body, identity.body);
     const gzip = await get(port, '/api/changelog', { 'Accept-Encoding': 'br, gzip ;q=0.8' });
     assert.equal(gzip.status, 200);
     assert.equal(gzip.headers.vary, 'Accept-Encoding');

@@ -195,6 +195,7 @@ const CLIENT_STATIC_FILES = new Set([
 function isClientStaticPath(relativePath) {
   const parts = String(relativePath || '').split(/[\\/]+/).filter(Boolean);
   if (parts.length === 0 || parts[0] === '..' || parts.some(part => part.toLowerCase() === 'package.json')) return false;
+  if (parts[0] === 'src' && parts.at(-1).toLowerCase().endsWith('.md')) return false;
   return parts.length === 1
     ? CLIENT_STATIC_FILES.has(parts[0])
     : CLIENT_STATIC_DIRECTORIES.has(parts[0]);
@@ -258,7 +259,7 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
   let changelogCache = null;
 
   /**
-   * GET /api/changelog
+   * GET /api/changelog and /CHANGELOG.md
    * Returns CHANGELOG.md as plain text for the in-app changelog viewer.
    */
   function handleGetChangelog(req, res) {
@@ -285,7 +286,7 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
     }
     headers['Content-Length'] = body.length;
     res.writeHead(200, headers);
-    res.end(body);
+    res.end(req.method === 'HEAD' ? undefined : body);
   }
 
   function staticFileStat(filePath) {
@@ -421,6 +422,9 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
   }
 
   function handleStaticFile(req, res, parsedUrl) {
+    if (parsedUrl.pathname === '/CHANGELOG.md' && (req.method === 'GET' || req.method === 'HEAD')) {
+      return handleGetChangelog(req, res);
+    }
     return serveContainedFile(req, res, parsedUrl, {
       root: STATIC_ROOT,
       realRoot: STATIC_REAL_ROOT,
