@@ -2,8 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+    BUILDING_ACTIVE_EMITTERS,
+    BUILDING_EMITTER_FALLBACKS,
     getBuildingRoomProfile,
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
+import {
+    buildingReactionLightPoints,
+} from '../../claudeville/src/presentation/character-mode/BuildingLightSources.js';
+import { loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 import {
     APERTURE_RADIUS_CAP,
     apertureIntensity,
@@ -219,4 +225,93 @@ test('NE v0.67.1 P12: aperture radius (35 + 2.4 sqrt A) and intensity floor (0.6
 
     // Day (noon): room aperture gate is zero even if roomLit is set -> day unchanged.
     assert.deepEqual(makeRenderer(12 * 60, 1).getLightSources(), []);
+});
+
+test('OD-13: buildingReactionLightPoints does not inject offset fallback Mine light when manifest lights exist', () => {
+    const manifest = loadSpriteManifest();
+    const mineEntry = manifest.buildings.find((entry) => entry.id === 'building.mine');
+    const dims = { w: mineEntry.width, h: mineEntry.height };
+    const points = buildingReactionLightPoints({ type: 'mine' }, mineEntry, dims);
+    // Manifest declares lightSource [76, 178] plus 3 emitters; fallback [76, 186] must not be appended.
+    assert.deepEqual(points[0], { x: 76, y: 178, r: 20 });
+    assert.equal(points.some((point) => point.x === 76 && point.y === 186), false, 'no offset fallback mine light');
+    assert.equal(points.length, 4);
+
+    // Without manifest light/emitter entries, the fallback still supplies the manifest-aligned point.
+    const fallbackPoints = buildingReactionLightPoints({ type: 'mine' }, {}, dims);
+    assert.deepEqual(fallbackPoints, [{ x: 76, y: 178, r: 20 }]);
+
+    // Manifest Forge lightOverlay drives fire: true without consulting fallbacks.
+    const forgeEntry = manifest.buildings.find((entry) => entry.id === 'building.forge');
+    const sprite = Object.assign(Object.create(BuildingSprite.prototype), {
+        buildings: [{ type: 'forge', position: { tileX: 26, tileY: 26 }, width: 4, height: 3 }],
+        assets: { getEntry: () => forgeEntry, getAnchor: () => forgeEntry.anchor },
+        _buildingScreenCenter: () => ({ x: 100, y: 100 }),
+        _surfaceCodeAt: () => null,
+    });
+    const forgeLights = sprite._staticLightSources();
+    const forgePrimary = forgeLights.find((light) => light.id === 'building.forge.point.73.190');
+    assert.ok(forgePrimary, 'forge manifest lightSource emitted');
+    assert.equal(forgePrimary.fire, true, 'forge lightOverlay fire-glow enables fire beat');
+});
+
+test('OD-13: resting Mine quiets mining emitter while banked Forge keeps gentle forgeEmber active', () => {
+    const manifest = loadSpriteManifest();
+    const byId = new Map(manifest.buildings.map((entry) => [entry.id, entry]));
+
+    // Active extra emitters separate Mine dust from the missing-manifest mining fallback.
+    assert.equal(BUILDING_ACTIVE_EMITTERS.mine.some((e) => e.type === 'mining'), false);
+    assert.equal(BUILDING_EMITTER_FALLBACKS.mine.some((e) => e.type === 'mining'), true);
+
+    const makeSpawner = ({ atRest = false, bankedForge = false, strikeContact = false, useManifest = true } = {}) => {
+        const spawned = [];
+        const sprite = Object.assign(Object.create(BuildingSprite.prototype), {
+            motionScale: 1,
+            _forgeStrikeContact: strikeContact,
+            assets: {
+                getEntry: (id) => (useManifest ? byId.get(id) : null),
+                getAnchor: (id) => byId.get(id)?.anchor || [0, 0],
+            },
+            _buildingScreenCenter: () => ({ x: 0, y: 0 }),
+            _workTierFor: () => (atRest || bankedForge ? 'dormant' : 'occupied'),
+            _beaconScaleFor: () => 0.5,
+            _forgeGlowIntensity: () => (bankedForge ? 0.07 : 0.62),
+            _villageAtRest: () => atRest,
+            _restMaskShowing: (b) => b.type === 'forge' && bankedForge,
+            _workingVisitorCountFor: () => (atRest || bankedForge ? 0 : 1),
+            _spawnBuildingParticle: (b, type, _c, _a, at, chance, count) => {
+                spawned.push({ building: b.type, type, at, chance, count });
+            },
+        });
+        return { sprite, spawned };
+    };
+
+    // Resting Mine: manifest `mining` obeys restQuiet and active `mineDust` stops.
+    const restMine = makeSpawner({ atRest: true });
+    restMine.sprite._spawnEmittersFor({ type: 'mine' }, 16);
+    assert.equal(restMine.spawned.some((e) => e.type === 'mining'), false, 'resting Mine emits no mining particles');
+    assert.equal(restMine.spawned.some((e) => e.type === 'mineDust'), false, 'resting Mine emits no mineDust');
+
+    // Active Mine: manifest `mining` emits once (no duplicate from active emitters) alongside `mineDust`.
+    const activeMine = makeSpawner({ atRest: false });
+    activeMine.sprite._spawnEmittersFor({ type: 'mine' }, 16);
+    assert.equal(activeMine.spawned.filter((e) => e.type === 'mining').length, 1, 'active Mine emits manifest mining once');
+    assert.equal(activeMine.spawned.filter((e) => e.type === 'mineDust').length, 1, 'active Mine emits mineDust');
+
+    // Banked Forge (whether village at rest or forge banked alone): gentle banked forgeEmber stays active,
+    // while active boosted forgeEmber and forgeSpark stay quiet.
+    for (const opts of [{ atRest: true, bankedForge: true }, { atRest: false, bankedForge: true }]) {
+        const banked = makeSpawner(opts);
+        banked.sprite._spawnEmittersFor({ type: 'forge' }, 16);
+        const embers = banked.spawned.filter((e) => e.type === 'forgeEmber');
+        assert.equal(embers.length, 1, 'banked Forge keeps exactly the gentle manifest forgeEmber');
+        assert.equal(embers[0].chance, 0.035, 'banked Forge ember uses gentle baseline chance');
+        assert.equal(banked.spawned.some((e) => e.type === 'forgeSpark'), false, 'banked Forge emits no forgeSpark');
+    }
+
+    // Active Forge with strike contact emits both manifest and active workshop emitters.
+    const activeForge = makeSpawner({ atRest: false, bankedForge: false, strikeContact: true });
+    activeForge.sprite._spawnEmittersFor({ type: 'forge' }, 16);
+    assert.equal(activeForge.spawned.filter((e) => e.type === 'forgeEmber').length, 2);
+    assert.equal(activeForge.spawned.filter((e) => e.type === 'forgeSpark').length, 2);
 });

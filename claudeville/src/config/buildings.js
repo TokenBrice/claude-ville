@@ -441,3 +441,10 @@ export const BUILDING_DEFS = [
         },
     },
 ];
+
+const BUILDING_DEF_BY_TYPE = new Map(BUILDING_DEFS.map((def) => [def.type, def]));
+
+export function getBuildingLabelPriority(type, fallback = 'normal') {
+    const normalized = normalizeBuildingType(type);
+    return (normalized && BUILDING_DEF_BY_TYPE.get(normalized)?.labelPriority) || fallback;
+}

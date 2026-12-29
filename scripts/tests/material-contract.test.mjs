@@ -16,9 +16,16 @@ import {
     createDepthDrawable,
 } from '../../claudeville/src/presentation/character-mode/DrawablePass.js';
 import {
+    BUILDING_DEFS,
+    getBuildingLabelPriority as getConfigBuildingLabelPriority,
+} from '../../claudeville/src/config/buildings.js';
+import {
     BUILDING_MATERIAL_REGISTRY,
+    BUILDING_VISUAL_REGISTRY,
+    getBuildingLabelPriority,
     getBuildingMaterial,
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
+import { gpuMaterialNameForBuilding } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
 import { SpriteRenderer } from '../../claudeville/src/presentation/character-mode/SpriteRenderer.js';
 import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
 import {
@@ -194,6 +201,27 @@ test('all nine building pilots expose named emissive material sources', () => {
         sourceIds.push(...material.emissive.sources.map((source) => source.id));
     }
     assert.equal(new Set(sourceIds).size, sourceIds.length);
+});
+
+test('OD-13: manifest.yaml is sole building material authority and buildings.js is sole labelPriority authority', () => {
+    const manifest = loadSpriteManifest();
+    const byId = new Map(manifest.buildings.map((entry) => [entry.id, entry]));
+    for (const def of BUILDING_DEFS) {
+        const entry = byId.get(`building.${def.type}`);
+        assert.ok(entry, `manifest entry exists for building.${def.type}`);
+        const material = getBuildingMaterial(def.type);
+        assert.equal(material.materialClass, entry.materialClass, `${def.type} materialClass matches manifest.yaml`);
+        assert.equal(gpuMaterialNameForBuilding(def.type), entry.materialClass, `${def.type} GPU material matches manifest.yaml`);
+        assert.equal(gpuMaterialNameForBuilding(def.type, entry), entry.materialClass, `${def.type} GPU material reads manifest entry`);
+        assert.equal(material.elevation.top, entry.elevation?.top, `${def.type} elevation.top matches manifest.yaml`);
+        assert.equal(material.occluder.horizonY ?? null, entry.occluder?.horizonY ?? null, `${def.type} occluder.horizonY matches manifest.yaml`);
+        // BuildingVisualRegistry holds sprite-local geometry only (no duplicate labelPriority).
+        assert.equal(Object.hasOwn(BUILDING_VISUAL_REGISTRY[def.type], 'labelPriority'), false, `${def.type} omits duplicate labelPriority in visual registry`);
+        assert.equal(getBuildingLabelPriority(def.type), def.labelPriority, `${def.type} labelPriority resolves from buildings.js`);
+        assert.equal(getConfigBuildingLabelPriority(def.type), def.labelPriority);
+    }
+    assert.equal(getBuildingLabelPriority('lighthouse'), 'landmark');
+    assert.equal(getBuildingLabelPriority('unknown', 'custom'), 'custom');
 });
 
 test('drawable Canvas fallback is preserved while GPU records are additive', () => {

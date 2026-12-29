@@ -1,6 +1,8 @@
 import { BUILDING_GROUNDING_PROFILES } from '../../config/buildingGrounding.js';
+import { getBuildingLabelPriority } from '../../config/buildings.js';
 import { normalizeMaterialMetadata } from './MaterialRegistry.js';
 
+export { getBuildingLabelPriority };
 
 const DEFAULT_BUILDING_OCCUPANCY_THRESHOLDS = Object.freeze({
     idleMax: 0,
@@ -8,9 +10,9 @@ const DEFAULT_BUILDING_OCCUPANCY_THRESHOLDS = Object.freeze({
     busyMax: 0.84,
 });
 
-// Pilot material profiles seed the authored semantic contract from existing
-// window/light/effect anchors. Geometry stays in this registry; light records
-// stay authoritative in LightSourceRegistry/BuildingSprite.
+// Runtime material metadata lives in manifest.yaml (sole authority). These
+// frozen records mirror manifest.yaml for unloaded/offline fallback and for
+// RoomGlass.windowEmissiveKind; light records live in BuildingLightSources.js.
 export const BUILDING_MATERIAL_REGISTRY = Object.freeze({
     command: landmarkMaterial('command', 'stone', 240, 112, [
         emissiveSource('emissive.command.windows', 'windows', 'windowRects', 0.72),
@@ -54,7 +56,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         grounding: BUILDING_GROUNDING_PROFILES.command,
         labelAccent: '#f6c85f',
         occupancyThresholds: { occupiedMax: 0.45, busyMax: 0.8 },
-        labelPriority: 'landmark',
         // W5-B (Spec 01 §1, D6) — base.surface.png: the WebGPU `surface-v1`
         // height + oct64 normal page (bake-depth-channels.mjs); the Command
         // dome is one of the per-pixel depth pilots. `surfaceAoPairs`: an
@@ -136,7 +137,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             { open: [109, 46], crevice: [127, 70] },
             { open: [151, 127], crevice: [172, 208] },
         ],
-        labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the right post under its pennant, clear of the east lantern and the code-drawn slate. The
         // compact chit column and the Carved Motif bracket hang here;
         // `signBoxFor` is the 12 × 14 box world:validate-buildings checks.
@@ -169,7 +169,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
         grounding: BUILDING_GROUNDING_PROFILES.forge,
         labelAccent: '#f08a4b',
         occupancyThresholds: { occupiedMax: 0.5, busyMax: 0.84 },
-        labelPriority: 'landmark',
         // W5-B (Spec 01 §1, D6) — base.surface.png, the Forge's per-pixel
         // depth pilot (bake-depth-channels.mjs over the arcade's authored
         // occluder): the centre pier's face and the S corner's wall stay more
@@ -248,7 +247,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             { open: [115, 136], crevice: [150, 178] },
         ],
         occupancyThresholds: { occupiedMax: 0.55, busyMax: 0.9 },
-        labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the timber lintel over the tunnel mouth, above the lantern-lit opening. The
         // compact chit column and the Carved Motif bracket hang here;
         // `signBoxFor` is the 12 × 14 box world:validate-buildings checks.
@@ -310,7 +308,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             { open: [103, 73], crevice: [121, 88] },
             { open: [73, 142], crevice: [157, 139] },
         ],
-        labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the SE gable stone over the lancet portal's arch. The
         // compact chit column and the Carved Motif bracket hang here;
         // `signBoxFor` is the 12 × 14 box world:validate-buildings checks.
@@ -370,7 +367,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             { open: [262, 109], crevice: [154, 136] },
             { open: [91, 181], crevice: [85, 190] },
         ],
-        labelPriority: 'landmark',
         // W5-B (D6) — the Tavern is already open: `OpenFront.js`'s `tavern`
         // profile, whose arch split drawables OpenFront builds.
         openFront: Object.freeze({ profile: 'tavern', drawables: 'OpenFront' }),
@@ -412,7 +408,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             { open: [187, 76], crevice: [97, 178] },
             { open: [217, 136], crevice: [178, 241] },
         ],
-        labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the gilt keystone over the vortex arch, above the rune voussoirs. The
         // compact chit column and the Carved Motif bracket hang here;
         // `signBoxFor` is the 12 × 14 box world:validate-buildings checks.
@@ -460,7 +455,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             { open: [139, 109], crevice: [148, 139] },
             { open: [120, 271], crevice: [178, 286] },
         ],
-        labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the keeper's cottage gable over its door (the tower's own entrance tile lies outside the sprite). The
         // compact chit column and the Carved Motif bracket hang here;
         // `signBoxFor` is the 12 × 14 box world:validate-buildings checks.
@@ -500,7 +494,6 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
             { open: [82, 40], crevice: [133, 97] },
             { open: [160, 88], crevice: [91, 154] },
         ],
-        labelPriority: 'landmark',
         // Spec 04 §2.3 — the sign anchor (sprite-local): the timber wall over the counting-house door, left of the lit bay. The
         // compact chit column and the Carved Motif bracket hang here;
         // `signBoxFor` is the 12 × 14 box world:validate-buildings checks.
@@ -536,70 +529,47 @@ export const BUILDING_VISUAL_REGISTRY = Object.freeze({
 
 const WATCHTOWER_LANTERN_FIRE = BUILDING_VISUAL_REGISTRY.watchtower.effectAnchors.lanternFire;
 
-export const BUILDING_EMITTER_FALLBACKS = {
-    forge: [
-        { type: 'forgeEmber', at: [73, 152], chance: 0.16, count: 1 },
-        { type: 'forgeSpark', at: [104, 196], chance: 0.22, count: 2 },
-    ],
-    mine: [
-        { type: 'mineDust', at: [76, 186], chance: 0.045, count: 1 },
-        { type: 'mining', at: [70, 194], chance: 0.032, count: 1 },
-    ],
-    portal: [
-        { type: 'portalRune', at: [156, 128], chance: 0.12, count: 1 },
-        { type: 'sparkle', at: [92, 158], chance: 0.06, count: 1 },
-    ],
-    watchtower: [
-        { type: 'forgeEmber', at: WATCHTOWER_LANTERN_FIRE.particle, stepMs: 1120, count: 1 },
-    ],
-    harbor: [
-        { type: 'sparkle', at: [192, 45], chance: 0.014, count: 1 },
-    ],
-    taskboard: [
-        { type: 'questPing', at: [124, 100], chance: 0.024, count: 1 },
-    ],
-    archive: [
-        { type: 'archiveMote', at: [241, 118], chance: 0.034, count: 1 },
-        { type: 'archiveMote', at: [245, 170], chance: 0.018, count: 1 },
-        { type: 'archiveMote', at: [170, 130], chance: 0.018, count: 1 },
-    ],
-};
+// Active sprite-local workshop/ambient emitters layered onto a building while
+// it is not at rest (`!restQuiet`, except the clock-only watchtower ember).
+// Base emitters (`torch`, `signal`, `sparkle`, `mining`, banked `forgeEmber`)
+// remain authoritative in manifest.yaml.
+export const BUILDING_ACTIVE_EMITTERS = Object.freeze({
+    forge: Object.freeze([
+        Object.freeze({ type: 'forgeEmber', at: [73, 152], chance: 0.16, count: 1 }),
+        Object.freeze({ type: 'forgeSpark', at: [104, 196], chance: 0.22, count: 2 }),
+    ]),
+    mine: Object.freeze([
+        Object.freeze({ type: 'mineDust', at: [76, 186], chance: 0.045, count: 1 }),
+    ]),
+    portal: Object.freeze([
+        Object.freeze({ type: 'portalRune', at: [156, 128], chance: 0.12, count: 1 }),
+        Object.freeze({ type: 'sparkle', at: [92, 158], chance: 0.06, count: 1 }),
+    ]),
+    watchtower: Object.freeze([
+        Object.freeze({ type: 'forgeEmber', at: WATCHTOWER_LANTERN_FIRE.particle, stepMs: 1120, count: 1 }),
+    ]),
+    harbor: Object.freeze([
+        Object.freeze({ type: 'sparkle', at: [192, 45], chance: 0.014, count: 1 }),
+    ]),
+    taskboard: Object.freeze([
+        Object.freeze({ type: 'questPing', at: [124, 100], chance: 0.024, count: 1 }),
+    ]),
+    archive: Object.freeze([
+        Object.freeze({ type: 'archiveMote', at: [241, 118], chance: 0.034, count: 1 }),
+        Object.freeze({ type: 'archiveMote', at: [245, 170], chance: 0.018, count: 1 }),
+        Object.freeze({ type: 'archiveMote', at: [170, 130], chance: 0.018, count: 1 }),
+    ]),
+});
 
-export const BUILDING_LIGHT_FALLBACKS = {
-    forge: { at: [73, 190], color: '#ff8a33', radius: 80, overlay: 'atmosphere.light.fire-glow', fire: true },
-    mine: { at: [76, 186], color: '#ffb84d', radius: 80, overlay: 'atmosphere.light.lantern-glow' },
-    taskboard: { at: [124, 108], color: '#8bd7ff', radius: 42, overlay: 'atmosphere.light.lantern-glow' },
-    archive: { at: [245, 178], color: '#ffcf7a', radius: 96, overlay: 'atmosphere.light.lantern-glow' },
-    harbor: { at: [18, 150], color: '#ffd37a', radius: 58, overlay: 'atmosphere.light.lantern-glow' },
-};
-
-export const LIGHT_SOURCE_REGISTRY = {
-    watchtower: [
-        {
-            kind: 'point',
-            role: 'fixture',
-            at: WATCHTOWER_LANTERN_FIRE.light,
-            foot: WATCHTOWER_LANTERN_FIRE.foot,
-            color: '#f0a850',
-            fire: true,
-            // 2.7 — a 2.5D ground radius from the tower base: the gallery
-            // masonry near the lantern is lit and the base takes one course.
-            radius: 200,
-            overlay: 'atmosphere.light.fire-glow',
-        },
-    ],
-};
-
-// 2.6 — `fire: true` marks flame sources that breathe in stepped quanta. A
-// `torch` emitter is fire only where its building's manifest declares an
-// emissive `kind: fire` source on that emitter geometry (the Command gate
-// braziers); glazed flameless lanterns stay steady.
-export const EMITTER_LIGHTS = {
-    torch: { color: '#ffbc62', radius: 42, overlay: 'atmosphere.light.fire-glow' },
-    signal: { color: '#ffd37a', radius: 48, overlay: 'atmosphere.light.lantern-glow' },
-    forgeEmber: { color: '#ff8a33', radius: 42, overlay: 'atmosphere.light.fire-glow', fire: true },
-    forgeSpark: { color: '#ff9f3f', radius: 34, overlay: 'atmosphere.light.fire-glow', fire: true },
-};
+// Fallback emitters used only when manifest.yaml provides no `emitters` entry
+// for a building (e.g. minimal unit-test fixtures).
+export const BUILDING_EMITTER_FALLBACKS = Object.freeze({
+    ...BUILDING_ACTIVE_EMITTERS,
+    mine: Object.freeze([
+        ...BUILDING_ACTIVE_EMITTERS.mine,
+        Object.freeze({ type: 'mining', at: [70, 194], chance: 0.032, count: 1 }),
+    ]),
+});
 
 export function getBuildingVisual(type) {
     return BUILDING_VISUAL_REGISTRY[type] || null;
@@ -611,10 +581,6 @@ export function getBuildingMaterial(type) {
 
 export function getBuildingLabelAccent(type, fallback = '#d6a951') {
     return getBuildingVisual(type)?.labelAccent || fallback;
-}
-
-export function getBuildingLabelPriority(type, fallback = 'normal') {
-    return getBuildingVisual(type)?.labelPriority || fallback;
 }
 
 export function getBuildingEffectAnchor(type, key, fallback = null) {

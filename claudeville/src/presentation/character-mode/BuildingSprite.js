@@ -46,6 +46,7 @@ import {
 import { ROOM_APERTURE_GATE_MIN } from './NightOccupancyGate.js';
 import { buildingFootprintCorners, drawGroundFoundations as paintGroundFoundations, traceFootprint } from './FoundationMaterials.js';
 import {
+    BUILDING_ACTIVE_EMITTERS,
     BUILDING_EMITTER_FALLBACKS,
     getBuildingEffectAnchor,
     getBuildingLabelAccent,
@@ -160,6 +161,10 @@ export const DAYTIME_ROOM_GLASS_SHARE = 0.75;
 const WORKER_EMITTER_CHANCE = Object.freeze([1, 1.2, 1.9, 2.8]);
 const WORKER_EMITTER_EXTRA_COUNT = Object.freeze([0, 0, 1, 2]);
 const WORKER_SCALED_EMITTERS = new Set(['forgeSpark', 'forgeEmber', 'archiveMote', 'mineDust', 'portalRune']);
+// OD-13 / W2A-09-12 — manifest.yaml work emitters that must go quiet under
+// `restQuiet` (resting Mine). Architectural fires and the gentle banked Forge
+// ember (`forgeEmber`) stay active at rest.
+const REST_QUIET_MANIFEST_EMITTERS = new Set(['mining']);
 // 4.4 — the result shelf. Only records that say how a call *ended* land here
 // (`tool:result`, from the adapters' bounded last-result summary); invocation
 // puts nothing on the shelf and a tool disappearing removes nothing from it.
@@ -2738,7 +2743,7 @@ export class BuildingSprite {
         // ornament admission, pressure shedding and the shared hard cap.
         if (b.type === 'watchtower') {
             if (lampCourseFor(this.atmosphereState) >= LAMP_COURSE_LAMPLIGHT) {
-                const emitter = BUILDING_EMITTER_FALLBACKS.watchtower[0];
+                const emitter = BUILDING_ACTIVE_EMITTERS.watchtower[0];
                 const tick = Math.floor(this._partClockMs() / emitter.stepMs);
                 if (tick === this._watchtowerEmberTick) return;
                 this._watchtowerEmberTick = tick;
@@ -2752,9 +2757,15 @@ export class BuildingSprite {
             }
             return;
         }
+        // 4.6 / OD-13 — at rest (empty village, banked Forge, slumbering
+        // Portal) work emitters stop (including manifest `mining`), while
+        // architectural fires, the Pharos beacon, and the gentle banked Forge
+        // ember (`forgeEmber`) stay active.
+        const restQuiet = (this._villageAtRest() && b.type !== 'watchtower') || this._restMaskShowing(b);
         for (const [particleType, [lx, ly]] of Object.entries(entry?.emitters || {})) {
             const normalizedType = PARTICLE_ALIASES[particleType] || particleType;
-            if (normalizedType === 'forgeSpark' && !this._forgeStrikeContact) continue;
+            if (normalizedType === 'forgeSpark' && (restQuiet || !this._forgeStrikeContact)) continue;
+            if (restQuiet && REST_QUIET_MANIFEST_EMITTERS.has(normalizedType)) continue;
             const at = [lx, ly];
             this._spawnBuildingParticle(b, normalizedType, center, baseAnchor, at, 0.035, 1, dt);
         }
@@ -2770,13 +2781,12 @@ export class BuildingSprite {
         // forge chimney column, mine dust, and harbor steam all lean downwind
         // by the same amount.
         const windDrift = smokeWindDrift(this.atmosphereState);
-        // 4.6 — at rest (empty village, banked Forge, slumbering Portal) the
-        // work emitters stop; architectural fires in `entry.emitters` above and
-        // the Pharos beacon keep burning.
-        const restQuiet = (this._villageAtRest() && b.type !== 'watchtower') || this._restMaskShowing(b);
         const workers = this.partGates?.workingCount?.(b.type) ?? this._workingVisitorCountFor(b);
         const wTier = workerTier(workers);
-        for (const emitter of restQuiet ? [] : BUILDING_EMITTER_FALLBACKS[b.type] || []) {
+        const extraEmitters = restQuiet
+            ? []
+            : (entry?.emitters ? BUILDING_ACTIVE_EMITTERS[b.type] : BUILDING_EMITTER_FALLBACKS[b.type]) || [];
+        for (const emitter of extraEmitters) {
             if (emitter.type === 'forgeSpark' && !this._forgeStrikeContact) continue;
             let chanceBoost = b.type === 'forge'
                 ? 0.7 + this._forgeGlowIntensity() * 1.1

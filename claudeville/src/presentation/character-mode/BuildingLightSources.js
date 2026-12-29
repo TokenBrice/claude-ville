@@ -19,14 +19,11 @@ import {
     nightWindowGate,
 } from './NightOccupancyGate.js';
 import {
-    BUILDING_LIGHT_FALLBACKS,
-    EMITTER_LIGHTS,
     getBuildingBeaconBase,
     getBuildingDoorSpillDescriptor,
     getBuildingEffectAnchor,
     getBuildingWindowColor,
     getBuildingWindowRects,
-    LIGHT_SOURCE_REGISTRY,
     windowRectBounds,
 } from './BuildingVisualRegistry.js';
 import { readPixels } from './RoomGlass.js';
@@ -53,6 +50,45 @@ export const WATCHTOWER_LANTERN_FIRE = Object.freeze(getBuildingEffectAnchor('wa
     light: [200, 66],
     particle: [200, 66],
 }));
+
+// Missing-manifest light fallbacks aligned with manifest.yaml. Consulted ONLY
+// when an asset entry omits manifest light definitions (never layered over
+// manifest lights).
+const BUILDING_LIGHT_FALLBACKS = Object.freeze({
+    forge: Object.freeze({ at: [73, 190], color: '#ff8a33', radius: 80, overlay: 'atmosphere.light.fire-glow', fire: true }),
+    mine: Object.freeze({ at: [76, 178], color: '#ffb84d', radius: 80, overlay: 'atmosphere.light.lantern-glow' }),
+    taskboard: Object.freeze({ at: [124, 108], color: '#ffb347', radius: 80, overlay: 'atmosphere.light.fire-glow' }),
+    archive: Object.freeze({ at: [245, 178], color: '#ffcf7a', radius: 108, overlay: 'atmosphere.light.lantern-glow' }),
+    harbor: Object.freeze({ at: [18, 150], color: '#ffd37a', radius: 96, overlay: 'atmosphere.light.lantern-glow' }),
+});
+
+const LIGHT_SOURCE_REGISTRY = Object.freeze({
+    watchtower: Object.freeze([
+        Object.freeze({
+            kind: 'point',
+            role: 'fixture',
+            at: WATCHTOWER_LANTERN_FIRE.light,
+            foot: WATCHTOWER_LANTERN_FIRE.foot,
+            color: '#f0a850',
+            fire: true,
+            // 2.7 — a 2.5D ground radius from the tower base: the gallery
+            // masonry near the lantern is lit and the base takes one course.
+            radius: 200,
+            overlay: 'atmosphere.light.fire-glow',
+        }),
+    ]),
+});
+
+// 2.6 — `fire: true` marks flame sources that breathe in stepped quanta. A
+// `torch` emitter is fire only where its building's manifest declares an
+// emissive `kind: fire` source on that emitter geometry (the Command gate
+// braziers); glazed flameless lanterns stay steady.
+const EMITTER_LIGHTS = Object.freeze({
+    torch: Object.freeze({ color: '#ffbc62', radius: 42, overlay: 'atmosphere.light.fire-glow' }),
+    signal: Object.freeze({ color: '#ffd37a', radius: 48, overlay: 'atmosphere.light.lantern-glow' }),
+    forgeEmber: Object.freeze({ color: '#ff8a33', radius: 42, overlay: 'atmosphere.light.fire-glow', fire: true }),
+    forgeSpark: Object.freeze({ color: '#ff9f3f', radius: 34, overlay: 'atmosphere.light.fire-glow', fire: true }),
+});
 
 // Water reflection shares the lantern's warm fire ramp (`beaconFire[4]`) and
 // flashes in step with the lantern across WebGPU, WebGL2, and Canvas.
@@ -738,8 +774,7 @@ export function staticLightSources() {
                 ...DOORS[b.type],
                 radius: Math.min(entry.lightRadius || 64, FRONTAGE_RADIUS[b.type] ?? Infinity),
                 overlay: entry.lightOverlay || 'atmosphere.light.lantern-glow',
-                // The Forge hearth and its fallback share one fire beat.
-                fire: BUILDING_LIGHT_FALLBACKS[b.type]?.fire === true,
+                fire: entry.lightOverlay === 'atmosphere.light.fire-glow',
             });
         }
         for (const source of LIGHT_SOURCE_REGISTRY[b.type] || []) {
@@ -774,8 +809,9 @@ export function staticLightSources() {
                 }
             }
         }
+        const hasManifestLight = Boolean(entry?.lightSource || entry?.lightSources?.length || eaves);
         const fallback = BUILDING_LIGHT_FALLBACKS[b.type];
-        if (fallback && !entry?.lightSource && !eaves) pushSource({ ...fallback, ...DOORS[b.type] });
+        if (fallback && !hasManifestLight) pushSource({ ...fallback, ...DOORS[b.type] });
     }
     // A landmark whose surface code has not loaded yet keeps its analytic
     // foot for this frame only.
@@ -966,7 +1002,7 @@ export function drawAtmosphereBuildingReactions(sprite, ctx, building, entry, wx
     ctx.restore();
 }
 
-function buildingReactionLightPoints(building, entry, dims) {
+export function buildingReactionLightPoints(building, entry, dims) {
     const points = [];
     const push = (at, radius = 18) => {
         if (!Array.isArray(at) || !Number.isFinite(Number(at[0])) || !Number.isFinite(Number(at[1]))) return;
@@ -983,8 +1019,10 @@ function buildingReactionLightPoints(building, entry, dims) {
     if (entry?.emitters) {
         for (const at of Object.values(entry.emitters).slice(0, 3)) push(at, 16);
     }
-    const fallback = BUILDING_LIGHT_FALLBACKS[building.type];
-    if (fallback) push(fallback.at, 20);
+    if (!points.length) {
+        const fallback = BUILDING_LIGHT_FALLBACKS[building.type];
+        if (fallback) push(fallback.at, 20);
+    }
     if (!points.length) {
         points.push({ x: dims.w * 0.48, y: dims.h * 0.58, r: 18 });
     }

@@ -2,7 +2,7 @@ import { MAP_SIZE } from '../../../config/constants.js';
 import { finite } from '../../../domain/utils/ColorMath.js';
 import { atlasSourceRect, shouldUseAtlasForCategory } from '../AssetManager.js';
 import { sourceEnergyFor } from '../AtmosphereState.js';
-import { getBuildingVisual } from '../BuildingVisualRegistry.js';
+import { getBuildingMaterial, getBuildingVisual } from '../BuildingVisualRegistry.js';
 import { paintCoastWaterMaterial } from '../CoastMood.js';
 import { BAKED_REDRAW_SUPPORT_H, cacheEmitterRecords } from '../EmitterCuts.js';
 import { TREE_SPRITES, treeSpriteKey } from '../FoliageRenderer.js';
@@ -38,18 +38,6 @@ const TERRAIN_TILE_SOURCES = Object.freeze([
     Object.freeze({ tiles: 'dirtPathTiles', id: 'terrain.grass-dirt' }),
     Object.freeze({ tiles: 'bridgeTiles', id: null, materialClass: 'timber' }),
 ]);
-
-const MATERIAL_BY_BUILDING = Object.freeze({
-    command: 'stone',
-    taskboard: 'timber',
-    archive: 'stone',
-    mine: 'stone',
-    forge: 'stone',
-    harbor: 'timber',
-    watchtower: 'stone',
-    tavern: 'stone',
-    portal: 'stone',
-});
 
 // V9 `landmarkId` (instance loc5.y, uint16): 0 = not a landmark. A stable id
 // per landmark type, never reordered; 2.2's RG8 footprint field writes the
@@ -787,7 +775,7 @@ function buildingFrameContext(renderer, drawable, frameCtx) {
     const useAtlas = Boolean(!(frontier && id === 'building.harbor') && !surfaceDepth && renderer._gpuAtlasDecision?.building && atlasAlbedo && atlasFrame?.rect);
     const buildingType = drawable.building?.type || id.replace(/^building\./, '');
     const materialMeta = drawable.entry?.material || drawable.entry?.gpuMaterial || {};
-    const materialName = materialMeta.class || drawable.entry?.materialClass || MATERIAL_BY_BUILDING[buildingType] || 'stone';
+    const materialName = gpuMaterialNameForBuilding(buildingType, drawable.entry);
     const footprint = drawable.building ? landmarkFootprint(drawable.building) : null;
     const defaultSupportH = drawable.building && renderer.surfaceRegistry
         ? buildingCenterToWorld(drawable.building, null).y - buildingCenterToWorld(drawable.building, renderer.surfaceRegistry).y
@@ -2394,8 +2382,12 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     return ordered;
 }
 
-export function gpuMaterialNameForBuilding(type) {
-    return MATERIAL_BY_BUILDING[type] || 'stone';
+export function gpuMaterialNameForBuilding(type, entry = null) {
+    const materialMeta = entry?.material || entry?.gpuMaterial || null;
+    return materialMeta?.class
+        || entry?.materialClass
+        || getBuildingMaterial(type)?.materialClass
+        || 'stone';
 }
 
 export function gpuMaterialNameForProp(sprite) {
