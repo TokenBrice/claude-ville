@@ -256,6 +256,11 @@ test('the two static worktable sizes keep readable folio, ink and wax in palette
         const ctx = ink();
         drawWorktable(ctx, { x: 0.4, y: -0.3, wide });
         assert.ok(ctx.pixels.every(([x, y, w, , color]) => colors.has(color) && x >= -30 && x + w <= 31 && y >= -40 && y < 20));
+        const pixel = (x, y) => ctx.pixels.find(([left, top, w, h]) =>
+            y === top && h === 1 && left <= x && x < left + w)?.[4];
+        assert.equal(pixel(11, -25), ART_RAMPS.slate[0], 'quill stem in the inkwell');
+        assert.deepEqual([14, 15, 16].map(x => pixel(x, -32)),
+            [ART_RAMPS.slate[0], ART_RAMPS.blossomIvory[3], ART_RAMPS.slate[0]], 'outlined quill tip');
         assert.ok(ctx.pixels.some(p => p[4] === ART_RAMPS.surfGlow[0]));
         assert.ok(ctx.pixels.some(p => p[4] === ART_RAMPS.clothCrimson[1]));
     }

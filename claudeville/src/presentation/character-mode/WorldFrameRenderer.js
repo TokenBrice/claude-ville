@@ -10,7 +10,7 @@ import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { attentionMarkRecords, drawAttentionPlates, inkMarkRecords } from './AttentionPlates.js';
 import { fitLabelText, measureLabelText } from './WorldLabelKit.js';
-import { drawCouncilRings, drawFamilyTethers, drawAdvisorTethers, drawAllyTethers, drawTalkArcs, admitTalkArcMarks } from './CouncilRing.js';
+import { drawCouncilRings, drawFamilyTethers, drawAdvisorTethers, drawAllyTethers, drawTalkArcs, admitTalkArcMarks, markTint } from './CouncilRing.js';
 import { drawCrowdClusterAuras, drawCrowdClusterBadges } from './CrowdClusterOverlay.js';
 import { drawSharedFileKnot, drawSharedFileOverlapLabel } from './SharedFileKnot.js';
 import {
@@ -734,8 +734,7 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
         // publish a frame record again. The sprite keeps its pooled storage.
         if (sprite._gpuFrameRecord) sprite._gpuFrameRecord = null;
     }
-    // #3 — grade authority: harbor anchorage glows lerp toward the time-of-day tint.
-    renderer.harborTraffic?.setGradeState?.(atmosphere?.grade);
+    renderer.harborTraffic?.setGradeState?.(markTint(overlayLightGrade));
     // 5.3 — ship lamps burn on the village lamp clock.
     renderer.harborTraffic?.setLampsLit?.(renderer.villageLampsLit?.() === true);
     // Phase 2 — this frame's hull occlusion, resolved against this frame's
@@ -1276,7 +1275,7 @@ function renderOverlayPass(renderer, {
         now: perfNow,
         motionScale: renderer.motionScale,
         lighting: atmosphere?.lighting,
-        grade: atmosphere?.grade,
+        lightGrade: atmosphere?.lightGrade,
     });
     if (!theatreMode) {
         if (!postcard) drawCrowdClusterBadges(overlayCtx, {
@@ -1295,7 +1294,7 @@ function renderOverlayPass(renderer, {
     });
     renderer.chronicleMonuments?.drawMoments?.(overlayCtx, zoom, renderNow);
     renderer.harborTraffic?.drawMoments?.(overlayCtx, zoom, renderNow);
-    drawVillageDirectorOverlays(overlayCtx, villageSnapshot, perfNow, atmosphere?.grade);
+    drawVillageDirectorOverlays(overlayCtx, villageSnapshot, perfNow, markTint(atmosphere?.lightGrade));
 
     if (gpuWorldRendered) {
         const sceneOverlayContext = renderer._sceneOverlayContext || (renderer._sceneOverlayContext = {});
@@ -1543,7 +1542,7 @@ function drawGroundSemantics(renderer, groundCtx, { villageSnapshot, renderNow, 
     const directorSnapshot = layer === GROUND_CUES_ALL
         ? villageSnapshot
         : live ? liveDirectorSnapshot(renderer, villageSnapshot) : retainedDirectorSnapshot(renderer, villageSnapshot);
-    drawVillageDirectorGround(groundCtx, directorSnapshot, renderNow, atmosphere?.grade);
+    drawVillageDirectorGround(groundCtx, directorSnapshot, renderNow, markTint(atmosphere?.lightGrade));
     if (!live) {
         drawCrowdClusterAuras(groundCtx, {
             crowdStats: renderer._crowdStats,
@@ -1560,7 +1559,7 @@ function drawGroundSemantics(renderer, groundCtx, { villageSnapshot, renderNow, 
         now: perfNow,
         motionScale: renderer.motionScale,
         lighting: atmosphere?.lighting,
-        grade: atmosphere?.grade,
+        lightGrade: atmosphere?.lightGrade,
     });
     drawFamilyTethers(groundCtx, {
         focusedSquadIds: !postcardFrame() && renderer.focusedSquadIds || null,
@@ -1571,7 +1570,7 @@ function drawGroundSemantics(renderer, groundCtx, { villageSnapshot, renderNow, 
         now: perfNow,
         motionScale: renderer.motionScale,
         lighting: atmosphere?.lighting,
-        grade: atmosphere?.grade,
+        lightGrade: atmosphere?.lightGrade,
     });
     drawAdvisorTethers(groundCtx, {
         relationship: renderer.relationshipState,
@@ -1580,7 +1579,7 @@ function drawGroundSemantics(renderer, groundCtx, { villageSnapshot, renderNow, 
         now: perfNow,
         motionScale: renderer.motionScale,
         lighting: atmosphere?.lighting,
-        grade: atmosphere?.grade,
+        lightGrade: atmosphere?.lightGrade,
     });
     drawAllyTethers(groundCtx, {
         pairs: renderer._allyTetherPairs,
@@ -1588,7 +1587,7 @@ function drawGroundSemantics(renderer, groundCtx, { villageSnapshot, renderNow, 
         now: perfNow,
         motionScale: renderer.motionScale,
         lighting: atmosphere?.lighting,
-        grade: atmosphere?.grade,
+        lightGrade: atmosphere?.lightGrade,
     });
     if (retained) {
         drawCrowdClusterAuras(groundCtx, {
@@ -1605,7 +1604,7 @@ function drawGroundSemantics(renderer, groundCtx, { villageSnapshot, renderNow, 
         agentSprites: renderer.agentSprites,
         zoom: renderer.camera.zoom,
         lighting: atmosphere?.lighting,
-        grade: atmosphere?.grade,
+        lightGrade: atmosphere?.lightGrade,
         allowThread: (renderer._annotationMode || 'full') === 'full',
     });
 }
@@ -1698,7 +1697,8 @@ export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) 
         postcardFrame(),
         // Light boost changes continuously through the day. Sub-byte alpha
         // drift must not turn a static cue texture into a per-frame upload.
-        Math.round((atmosphere?.lighting?.lightBoost ?? 1) * 64), atmosphere?.grade?.worldTint,
+        Math.round((atmosphere?.lighting?.lightBoost ?? 1) * 64),
+        markTint(atmosphere?.lightGrade)?.worldTint ?? atmosphere?.grade?.worldTint,
     ].join(';');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const sameSize = existing && canvas.width === width && canvas.height === height;
@@ -2617,6 +2617,7 @@ function drawGlassPass(ctx, renderer, sprites, labelOptions) {
             relationship: renderer.relationshipState, agentSprites: renderer.agentSprites,
             zoom: labelOptions.zoom, motionScale: renderer.motionScale, readMode: true,
             focusedSquadIds: renderer.focusedSquadIds,
+            lightGrade: renderer._lastAtmosphere?.lightGrade,
         });
         const buildings = renderer.buildingRenderer;
         if (buildings) {

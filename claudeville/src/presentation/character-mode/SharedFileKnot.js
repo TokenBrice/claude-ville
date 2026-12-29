@@ -1,6 +1,6 @@
 import { TILE_HALF_WIDTH, TILE_HALF_HEIGHT } from './Projection.js';
 import { pixelLine, dottedCurve } from './EffectStamps.js';
-import { gradeColor } from './AtmosphereState.js';
+import { markColor } from './CouncilRing.js';
 import { drawEventShape } from '../shared/EventShapes.js';
 import { WORLD_BODY_FONT_11 } from '../../config/theme.js';
 import { measureLabelText, snapScreenOrigin } from './WorldLabelKit.js';
@@ -107,12 +107,12 @@ function knotSprites(knot, agentSprites) {
     return { from, to };
 }
 
-function drawThreadAndKnot(ctx, pair, write, { zoom, lighting, grade }) {
+function drawThreadAndKnot(ctx, pair, write, { zoom, lighting, lightGrade }) {
     const geometry = threadGeometry(pair.from, pair.to);
     if (!geometry) return false;
     const boost = lightBoost(lighting);
-    const thread = gradeColor(write ? THREAD_WRITE : THREAD_READ, grade);
-    const knot = gradeColor(write ? KNOT_WRITE : KNOT_READ, grade);
+    const thread = markColor(write ? THREAD_WRITE : THREAD_READ, lightGrade);
+    const knot = markColor(write ? KNOT_WRITE : KNOT_READ, lightGrade);
     const alpha = Math.min(0.7, (write ? 0.52 : 0.34) * boost);
     const color = rgba(thread, alpha);
     ctx.save();
@@ -148,11 +148,11 @@ export function drawSharedFileKnot(ctx, {
     agentSprites = null,
     zoom = 1,
     lighting = null,
-    grade = null,
+    lightGrade = null,
     allowThread = true,
 } = {}) {
     if (!ctx || !allowThread || !overlap) return false;
-    const options = { zoom, lighting, grade };
+    const options = { zoom, lighting, lightGrade };
     let drawn = false;
     for (const knot of overlap.knots || []) {
         const pair = knotSprites(knot, agentSprites);

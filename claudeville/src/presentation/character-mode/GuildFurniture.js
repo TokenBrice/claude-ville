@@ -1,7 +1,6 @@
 // Integer art pixels shared by the Canvas depth pass and resident overlay.
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { gradeTone } from './EffectStamps.js';
-import { gradeColor } from './AtmosphereState.js';
 
 const { timber: oak, slate, trimGold: brass, clothCrimson: wax, sand, blossomIvory: ivory } = ART_RAMPS;
 const ink = ART_RAMPS.ashlar[1];
@@ -21,13 +20,16 @@ const LETTER = [
 ];
 const LETTER_INKS = { '#': ink, I: ivory[3], S: oak[3], P: sand[3], r: wax[0], w: wax[1], G: brass[2] };
 
-export function drawSealedLetter(ctx, x, y, grade, alpha) {
+export function drawSealedLetter(ctx, x, y, tint, alpha) {
+    // The director forwards its mark tint. The vellum and wax are physical
+    // colours on the ungraded overlay, like the worktable's folio below.
+    const lightGrade = tint?.worldTint ? tint.lightGrade : tint;
     const left = Math.round(x) - 6, top = Math.round(y) - 5;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha *= alpha;
     for (const [key, color] of Object.entries(LETTER_INKS)) {
-        ctx.fillStyle = gradeColor(color, grade);
+        ctx.fillStyle = gradeTone(color, lightGrade);
         for (let row = 0; row < LETTER.length; row++) {
             const line = LETTER[row];
             for (let i = line.indexOf(key); i !== -1; i = line.indexOf(key, i)) {
@@ -97,7 +99,7 @@ function makeBoard(wide) {
     block(10, -25, 3, 1, brass[1]);
     for (let i = 0; i < 8; i++) {
         const x = 11 + (i >> 1);
-        block(x, -25 - i, i > 2 ? 3 : 1, slate[0]);
+        block(x, -25 - i, i > 2 ? 3 : 1, 1, slate[0]);
         if (i > 2) dot(x + 1, -25 - i, ivory[3]);
     }
     // Paint and grade by colour, folding adjacent texels into short runs.

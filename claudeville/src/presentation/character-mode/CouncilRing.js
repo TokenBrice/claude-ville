@@ -1,3 +1,4 @@
+import { hexToRgbTuple } from '../../domain/utils/ColorMath.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { THEME, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { measureLabelText, snapScreenOrigin } from './WorldLabelKit.js';
@@ -12,6 +13,28 @@ import { dottedCurve, snap } from './EffectStamps.js';
 import { drawSquadPennon, SQUAD_DEVICES } from './PixelPennant.js';
 import { cueNoteDue } from '../shared/audio/CueScore.js';
 import { postcardFrame } from './Postcard.js';
+
+// Ground marks are graded with the island. Give them and the related
+// overlay cues a light cast from the same weather-adjusted horizon, keeping
+// the 5% day and 22% night strengths without applying the full grade twice.
+// The director consumes worldTint and forwards the grade to the sealed letter.
+const markTints = new WeakMap();
+
+export function markTint(lightGrade) {
+    if (!lightGrade?.skyHorizon) return null;
+    let tint = markTints.get(lightGrade);
+    if (!tint) {
+        const rgb = hexToRgbTuple(lightGrade.skyHorizon);
+        const alpha = 0.05 + 0.17 * lightGrade.night;
+        tint = { worldTint: `rgba(${rgb.join(', ')}, ${alpha.toFixed(3)})`, lightGrade };
+        markTints.set(lightGrade, tint);
+    }
+    return tint;
+}
+
+export function markColor(hex, lightGrade) {
+    return gradeColor(hex, markTint(lightGrade));
+}
 
 const MAX_TALK_ARCS = 8;
 // #27 — slow band: one full mote traversal per ~1.8s travelling along the arc.
@@ -548,7 +571,7 @@ function drawGatherRollCall(ctx, {
     zoom = 1,
     now = performance.now(),
     motionScale = 1,
-    grade = null,
+    lightGrade = null,
 }) {
     const ceremony = _councilCeremony;
     if (!ceremony) return;
@@ -570,7 +593,7 @@ function drawGatherRollCall(ctx, {
 
     const total = ceremony.members.length;
     const immediate = motionScale === 0;
-    const color = gradeColor(getTeamColor(teamName).accent, grade);
+    const color = markColor(getTeamColor(teamName).accent, lightGrade);
     ctx.save();
     const notchFill = rgba(color, Math.min(1, gate.alpha));
     const notchSeat = `rgba(20, 14, 10, ${Math.min(0.85, 0.8 * gate.alpha).toFixed(2)})`;
@@ -628,7 +651,7 @@ export function drawCouncilRings(ctx, {
     now = performance.now(),
     motionScale = 1,
     lighting = null,
-    grade = null,
+    lightGrade = null,
 } = {}) {
     const snapshot = relationshipSnapshot(relationship);
     if (!ctx || !snapshot?.teamToMembers || !agentSprites) return;
@@ -650,7 +673,7 @@ export function drawCouncilRings(ctx, {
             ? governor.admit(MarkTier.SECONDARY, sprites[0].x, sprites[0].y)
             : { draw: true, alpha: 1 };
         if (!gate.draw) continue;
-        const outline = gradeColor(color.accent, grade);
+        const outline = markColor(color.accent, lightGrade);
         ctx.save();
         ctx.globalAlpha = steppedAlpha(Math.min(0.42, 0.26 * boost) * gate.alpha);
 
@@ -688,7 +711,7 @@ export function drawFamilyTethers(ctx, {
     now = performance.now(),
     motionScale = 1,
     lighting = null,
-    grade = null,
+    lightGrade = null,
     focusedSquadIds = null, readMode = false,
     projectIsoToScreen = null, // reserved; world transform already applied by caller
 } = {}) {
@@ -721,9 +744,9 @@ export function drawFamilyTethers(ctx, {
         const focused = focusedSquadIds?.has(parentId);
         const promoted = focused || readMode;
         const trim = focused ? '#e0b66b' : squad
-            ? gradeColor(squadAccent(parent), grade)
-            : gradeColor(parent._providerTrimColor?.() || parent.providerTrimColor || '#8b8b9e', grade);
-        const keyline = squad ? gradeColor('#1c130d', grade) : null;
+            ? markColor(squadAccent(parent), lightGrade)
+            : markColor(parent._providerTrimColor?.() || parent.providerTrimColor || '#8b8b9e', lightGrade);
+        const keyline = squad ? markColor('#1c130d', lightGrade) : null;
         // FK-3 — a squad is one mark: admitted once at the leader's feet, so
         // the region counter limits squads, never one squad's own cords.
         const origin = squad && squadFoot(parent);
@@ -804,9 +827,9 @@ export function drawFamilyTethers(ctx, {
     // The standards: drawn after the tethers so no cord crosses a pennon.
     for (const squad of squads) {
         const leader = agentSprites.get(squad.parentId);
-        const accent = gradeColor(squadAccent(leader), grade);
-        const keyline = gradeColor('#1c130d', grade);
-        const outline = gradeColor(scaleHex(squadAccent(leader), NOTCH_OUTLINE_STEP), grade);
+        const accent = markColor(squadAccent(leader), lightGrade);
+        const keyline = markColor('#1c130d', lightGrade);
+        const outline = markColor(scaleHex(squadAccent(leader), NOTCH_OUTLINE_STEP), lightGrade);
         ctx.save();
         ctx.globalAlpha = 1;
         // FK-3 — membership reads on every body at any squad size: the same
@@ -821,10 +844,10 @@ export function drawFamilyTethers(ctx, {
         drawSquadPennon(ctx, poleX, snap(leader.y) + 1, {
             facing: side,
             accent,
-            shade: gradeColor(scaleHex(squadAccent(leader), 0.62), grade),
-            device: gradeColor('#efe6cf', grade),
+            shade: markColor(scaleHex(squadAccent(leader), 0.62), lightGrade),
+            device: markColor('#efe6cf', lightGrade),
             rim: keyline,
-            pole: gradeColor('#5a3d26', grade),
+            pole: markColor('#5a3d26', lightGrade),
             deviceIndex: squad.shape % SQUAD_DEVICES.length,
         });
         ctx.restore();
@@ -844,7 +867,7 @@ export function drawAdvisorTethers(ctx, {
     now = performance.now(),
     motionScale = 1,
     lighting = null,
-    grade = null,
+    lightGrade = null,
 } = {}) {
     const snapshot = relationshipSnapshot(relationship);
     const pairs = snapshot?.advisorPairs;
@@ -870,7 +893,7 @@ export function drawAdvisorTethers(ctx, {
             : { draw: true, alpha: 1 };
         if (!gate.draw) continue;
 
-        const trim = gradeColor(advisor._providerTrimColor?.() || advisor.providerTrimColor || '#ffd76a', grade);
+        const trim = markColor(advisor._providerTrimColor?.() || advisor.providerTrimColor || '#ffd76a', lightGrade);
         const control = {
             x: (start.x + end.x) / 2,
             y: (start.y + end.y) / 2 - Math.min(34, dist * 0.22),
@@ -906,7 +929,7 @@ export function drawAllyTethers(ctx, {
     now = performance.now(),
     motionScale = 1,
     lighting = null,
-    grade = null,
+    lightGrade = null,
 } = {}) {
     if (!ctx || !Array.isArray(pairs) || !pairs.length) return;
 
@@ -933,7 +956,7 @@ export function drawAllyTethers(ctx, {
             ? governor.admit(MarkTier.SECONDARY, start.x, start.y)
             : { draw: true, alpha: 1 };
         if (!gate.draw) continue;
-        const color = gradeColor(THEME.ally || '#f0b27a', grade);
+        const color = markColor(THEME.ally || '#f0b27a', lightGrade);
         const control = {
             x: (start.x + end.x) / 2,
             y: (start.y + end.y) / 2 - Math.min(22, dist * 0.16),
@@ -1007,12 +1030,12 @@ export function drawTalkArcs(ctx, {
     now = performance.now(),
     motionScale = 1,
     lighting = null,
-    grade = null,
+    lightGrade = null,
 } = {}) {
     if (!ctx || !agentSprites) return;
     // 5.3 — the gather roll call shares this above-the-bodies pass; it is not a
     // chat arc and must draw even when nobody is talking.
-    drawGatherRollCall(ctx, { agentSprites, zoom, now, motionScale, grade });
+    drawGatherRollCall(ctx, { agentSprites, zoom, now, motionScale, lightGrade });
 
     const snapshot = relationshipSnapshot(relationship);
     if (!snapshot?.chatPairs) return;
@@ -1047,7 +1070,7 @@ export function drawTalkArcs(ctx, {
             y: (start.y + end.y) / 2 - Math.min(60, dist * 0.35),
         };
 
-        const arcColor = gradeColor(THEME.chatting || '#f2d36b', grade);
+        const arcColor = markColor(THEME.chatting || '#f2d36b', lightGrade);
 
         // W-F14 — snapped art-pixel dots along the arc (EffectStamps), not an
         // AA stroke; the travelling mote is a 2×2 texel that steps along it.
