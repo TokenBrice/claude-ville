@@ -1,4 +1,5 @@
-const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';
+export const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+const MONTH = `(?:${MONTHS.join('|')})`;
 const DATE = `${MONTH} \\d{1,2}(?:–\\d{1,2})?, \\d{4}`;
 const VERSION = '0\\.\\d+\\.\\d+(?:\\.\\d+)?';
 
@@ -35,15 +36,33 @@ export function parseReleaseHeader(line) {
     return null;
 }
 
-export function extractReleaseSection(text, version) {
-    const headings = [...text.matchAll(/^## v[^\r\n]*$/gm)];
-    const index = headings.findIndex((match) => {
-        const parsed = parseReleaseHeader(match[0]);
-        return parsed?.version === version;
-    });
-    if (index === -1) return null;
+export function* changelogHeadings(text) {
+    let fence = null;
+    for (const match of text.matchAll(/^(?:## | {0,3}(`{3,}|~{3,}))([^\r\n]*)/gm)) {
+        const [line, marker, rest] = match;
+        if (!marker) {
+            if (!fence) yield { line, index: match.index };
+            continue;
+        }
+        if (fence) {
+            if (marker.startsWith(fence) && !rest.trim()) fence = null;
+        } else if (marker[0] !== '`' || !rest.includes('`')) {
+            fence = marker;
+        }
+    }
+}
 
-    const start = headings[index].index;
-    const end = headings[index + 1]?.index ?? text.length;
+export function extractReleaseSection(text, version) {
+    let start;
+    let end = text.length;
+    for (const { line, index } of changelogHeadings(text)) {
+        if (!line.startsWith('## v')) continue;
+        if (start !== undefined) {
+            end = index;
+            break;
+        }
+        if (parseReleaseHeader(line)?.version === version) start = index;
+    }
+    if (start === undefined) return null;
     return text.slice(start, end).replace(/\r?\n\r?\n---\r?\n\s*$/, '\n');
 }

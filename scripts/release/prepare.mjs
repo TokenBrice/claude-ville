@@ -5,10 +5,10 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractReleaseSection, parseReleaseHeader } from './changelog.mjs';
+import { MONTHS, changelogHeadings, extractReleaseSection, parseReleaseHeader } from './changelog.mjs';
 
 const HELP = `Usage:
-  node scripts/release/prepare.mjs <version> [--write] [--tag]
+  node scripts/release/prepare.mjs <version> [--check | --write | --tag]
   node scripts/release/prepare.mjs --verify
 
 The top CHANGELOG entry must use exactly one of:
@@ -18,8 +18,10 @@ The top CHANGELOG entry must use exactly one of:
 Dry-run is the default. It validates the top entry, previews the version edits,
 prints the release notes and exact gh command, and changes no files.
 
+  --check   Run the read-only preview. Cannot be combined with --write or --tag.
   --write   Write package.json, package-lock.json, claudeville/index.html, and the notes temp file.
-  --tag     With a clean worktree, create an annotated local tag at HEAD.
+  --tag     Verify versions, refresh the notes, and create an annotated local tag at HEAD
+            with a clean worktree.
             It never pushes and never invokes gh. Cannot be combined with --write.
   --verify  With no version argument, verify the package, lockfile, and UI versions
             against the top CHANGELOG entry. Suitable for a no-argument release gate.
@@ -40,16 +42,35 @@ function parseVersion(version) {
     };
 }
 
+function isNewerVersion(current, previous) {
+    const a = current.split('.').map(BigInt);
+    const b = previous.split('.').map(BigInt);
+    for (let i = 0; i < 4; i++) {
+        const left = a[i] ?? 0n;
+        const right = b[i] ?? 0n;
+        if (left !== right) return left > right;
+    }
+    return false;
+}
+
 function topRelease(changelog) {
-    const header = changelog.match(/^## [^\r\n]*$/m);
+    const headings = changelogHeadings(changelog);
+    const header = headings.next().value?.line;
     if (!header) fail('CHANGELOG.md has no release header.');
-    const parsed = parseReleaseHeader(header[0]);
-    if (!parsed) fail(`Malformed top CHANGELOG header: ${header[0]}`);
+    const parsed = parseReleaseHeader(header);
+    if (!parsed) fail(`Malformed top CHANGELOG header: ${header}`);
     if (parsed.hasDateRange) {
         fail('The top CHANGELOG header must use a single date, not a date range.');
     }
-    if (!/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0[1-9]|[12]\d|3[01]), \d{4}$/.test(parsed.date)) {
+    const [month, day, year] = parsed.date.split(/,? /);
+    if (day.length !== 2) {
         fail('The top CHANGELOG header date must use Mon DD, YYYY.');
+    }
+    const monthIndex = MONTHS.indexOf(month);
+    const date = new Date(0);
+    date.setUTCFullYear(Number(year), monthIndex, Number(day));
+    if (Number(year) === 0 || date.getUTCMonth() !== monthIndex) {
+        fail(`Invalid calendar date in top CHANGELOG header: ${parsed.date}.`);
     }
     const componentCount = parsed.version.split('.').length;
     if (parsed.type === 'named' && componentCount !== 3) {
@@ -58,17 +79,27 @@ function topRelease(changelog) {
     if (parsed.type === 'hotfix' && componentCount !== 4) {
         fail('A hotfix version must have the form 0.X.Y.Z.');
     }
+    for (const { line } of headings) {
+        if (!line.startsWith('## v')) continue;
+        const previous = parseReleaseHeader(line);
+        if (!previous) fail(`Malformed previous CHANGELOG header: ${line}`);
+        if (!isNewerVersion(parsed.version, previous.version)) {
+            fail(`Top CHANGELOG version ${parsed.version} must be greater than ${previous.version}.`);
+        }
+        break;
+    }
     return parsed;
 }
 
 function replacePackageVersion(text, version) {
-    const pattern = /^([ \t]*"version"[ \t]*:[ \t]*")([^"]+)(",?[ \t]*)$/m;
-    const matches = text.match(pattern);
-    if (!matches) fail('Could not find the package.json version field.');
+    const pkg = JSON.parse(text);
+    const current = pkg?.version;
+    if (typeof current !== 'string' || !current) fail('Could not find the package.json version field.');
     return {
-        before: matches[0],
-        after: `${matches[1]}${version}${matches[3]}`,
-        text: text.replace(pattern, `${matches[1]}${version}${matches[3]}`),
+        current,
+        before: `  "version": ${JSON.stringify(current)}`,
+        after: `  "version": "${version}"`,
+        text: current === version ? text : `${JSON.stringify({ ...pkg, version }, null, 2)}\n`,
     };
 }
 
@@ -135,7 +166,7 @@ export function verifyRelease(root) {
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
     const release = topRelease(changelog);
     const inspected = inspectRelease(root, release.version);
-    if (inspected.packageChange.before !== inspected.packageChange.after) {
+    if (inspected.packageChange.current !== release.version) {
         fail(`package.json does not match top CHANGELOG version ${release.version}.`);
     }
     for (const [field, value] of Object.entries(inspected.lockVersions)) {
@@ -164,16 +195,18 @@ export function prepareRelease(root, requestedVersion, {
 }
 
 function parseArgs(args) {
+    const check = args.includes('--check');
+    const write = args.includes('--write');
+    const tag = args.includes('--tag');
+    if (check && (write || tag)) fail('--check cannot be combined with --write or --tag.');
     if (args.includes('--help') || args.includes('-h')) return { help: true };
-    const known = new Set(['--write', '--tag', '--verify']);
+    const known = new Set(['--check', '--write', '--tag', '--verify']);
     const unknown = args.filter((arg) => arg.startsWith('-') && !known.has(arg));
     if (unknown.length) fail(`Unknown option: ${unknown[0]}`);
     const positional = args.filter((arg) => !arg.startsWith('-'));
     const verify = args.includes('--verify');
-    const write = args.includes('--write');
-    const tag = args.includes('--tag');
-    if (verify && (positional.length || write || tag)) {
-        fail('--verify takes no version and cannot be combined with --write or --tag.');
+    if (verify && (positional.length || check || write || tag)) {
+        fail('--verify takes no version and cannot be combined with --check, --write or --tag.');
     }
     if (!verify && positional.length !== 1) fail('Provide exactly one release version.');
     if (write && tag) fail('--write and --tag must be separate steps.');
@@ -186,10 +219,9 @@ function createTag(root, inspected) {
         encoding: 'utf8',
     });
     if (status !== '') fail('Cannot tag: git status --porcelain is not empty.');
+    writeFileSync(inspected.notesPath, inspected.notes);
     const tag = `v${inspected.version.value}`;
-    const title = inspected.release.type === 'hotfix'
-        ? `${tag} - Hotfix`
-        : `${tag} - ${inspected.release.name}`;
+    const title = `${tag} - ${inspected.release.name}`;
     execFileSync('git', ['tag', '-a', tag, '-m', title, 'HEAD'], {
         cwd: root,
         stdio: 'inherit',
@@ -197,12 +229,14 @@ function createTag(root, inspected) {
     return tag;
 }
 
+function shellQuote(value) {
+    return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 function releaseCommand(inspected) {
     const tag = `v${inspected.version.value}`;
-    const title = inspected.release.type === 'hotfix'
-        ? `${tag} - Hotfix`
-        : `${tag} - ${inspected.release.name}`;
-    return `gh release create ${tag} --title "${title}" --notes-file ${inspected.notesPath}`;
+    const title = `${tag} - ${inspected.release.name}`;
+    return `gh release create ${tag} --title ${shellQuote(title)} --notes-file ${shellQuote(inspected.notesPath)}`;
 }
 
 export function main(args = process.argv.slice(2), root = process.cwd(), output = console.log) {
@@ -217,7 +251,13 @@ export function main(args = process.argv.slice(2), root = process.cwd(), output 
         return;
     }
 
-    const inspected = prepareRelease(root, options.version, { write: options.write });
+    const inspected = options.tag
+        ? verifyRelease(root)
+        : prepareRelease(root, options.version, { write: options.write });
+    if (inspected.version.value !== options.version) {
+        fail(`Top CHANGELOG version is ${inspected.version.value}, not ${options.version}.`);
+    }
+    const tag = options.tag ? createTag(root, inspected) : null;
     output(`Validation passed: top CHANGELOG entry is v${inspected.version.value} (${inspected.release.type}).`);
     printDiff('package.json', inspected.packageChange, output);
     for (const [field, value] of Object.entries(inspected.lockVersions)) {
@@ -230,7 +270,7 @@ export function main(args = process.argv.slice(2), root = process.cwd(), output 
     output('');
     output(releaseCommand(inspected));
     if (options.write) output(`Wrote version files and ${inspected.notesPath}.`);
-    if (options.tag) output(`Created annotated local tag ${createTag(root, inspected)} at HEAD.`);
+    if (tag) output(`Created annotated local tag ${tag} at HEAD.`);
 }
 
 const isMain = process.argv[1]

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
     extractReleaseSection,
     parseReleaseHeader,
@@ -159,4 +161,175 @@ test('release verification rejects either stale lockfile version independently',
     lock.packages[''].version = '0.39.0';
     writeFileSync(lockPath, JSON.stringify(lock));
     assert.throws(() => verifyRelease(root), /package-lock\.json packages\[""\]\.version does not match/);
+});
+
+test('top release requires a real calendar date including leap-year rules', () => {
+    const dated = (date) => fixture(`## v0.40.0 — *River Roads* · ${date}\n`);
+    for (const date of ['Feb 31, 2026', 'Apr 31, 2026', 'Feb 29, 2025', 'Feb 29, 1900', 'Jan 00, 2026', 'Jan 01, 0000']) {
+        assert.throws(() => inspectRelease(dated(date), '0.40.0'), /Invalid calendar date/, date);
+    }
+    for (const date of ['Feb 29, 2000', 'Feb 29, 2024', 'Apr 30, 2026', 'Dec 31, 2026']) {
+        assert.equal(inspectRelease(dated(date), '0.40.0').release.date, date);
+    }
+    assert.throws(() => inspectRelease(dated('Jan 1, 2026'), '0.40.0'), /Mon DD, YYYY/);
+});
+
+test('top version must strictly increase across named and hotfix releases in numeric order', () => {
+    const header = (version) => version.split('.').length === 4
+        ? `## v${version} · Sep 02, 2026 — Hotfix`
+        : `## v${version} — *River Roads* · Sep 02, 2026`;
+    const inspect = (top, previous) => inspectRelease(fixture(`${header(top)}\n\n${header(previous)}\n`), top);
+    for (const [top, previous] of [
+        ['0.40.0', '0.40.0'], ['0.9.0', '0.10.0'], ['0.40.0', '0.40.0.1'],
+        ['0.40.0.2', '0.40.0.10'], ['0.40.0.1', '0.40.0.1'],
+    ]) {
+        assert.throws(() => inspect(top, previous), /must be greater than/, `${top} after ${previous}`);
+    }
+    for (const [top, previous] of [
+        ['0.10.0', '0.9.0'], ['0.40.0.1', '0.40.0'], ['0.40.0.10', '0.40.0.9'], ['0.40.1', '0.40.0.9'],
+    ]) {
+        assert.equal(inspect(top, previous).version.value, top);
+    }
+});
+
+test('fenced headings neither select the top release nor interrupt its verbatim notes', () => {
+    const example = '## v0.99.0 — *Example* · Sep 03, 2026';
+    const notes = [
+        '## v0.40.0 — *River Roads* · Sep 03, 2026',
+        '   ~~~markdown', example, '   ~~~~',
+        '````', '```', '~~~', example, '````',
+        'Notes continue here.', '',
+    ].join('\r\n');
+    const changelog = ['```md', example, '```', notes, '---', '', '## v0.39.0 — *Old Road* · Sep 02, 2026'].join('\r\n');
+    assert.equal(extractReleaseSection(changelog, '0.99.0'), null);
+    assert.equal(inspectRelease(fixture(changelog), '0.40.0').notes, notes.replace(/\r\n$/, '\n'));
+    assert.equal(extractReleaseSection(`~~~\n${example}\n`, '0.99.0'), null);
+});
+
+const releaseHeader = '## v0.40.0 — *River Roads* · Sep 03, 2026\n';
+
+test('verification and writes use only the root package version', () => {
+    const root = fixture(releaseHeader, '0.40.0', 'v0.40');
+    const path = join(root, 'package.json');
+    const pkg = { nested: { version: '0.40.0' }, version: '0.39.0' };
+    writeFileSync(path, JSON.stringify(pkg, null, 2));
+    assert.throws(() => verifyRelease(root), /package\.json does not match/);
+
+    pkg.nested.version = '1.2.3';
+    writeFileSync(path, JSON.stringify(pkg, null, 2));
+    prepareRelease(root, '0.40.0', { write: true, notesDirectory: root });
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...pkg, version: '0.40.0' });
+    assert.equal(verifyRelease(root).version.value, '0.40.0');
+
+    writeFileSync(path, JSON.stringify({ nested: { version: '0.40.0' } }, null, 2));
+    assert.throws(() => verifyRelease(root), /Could not find the package\.json version field/);
+});
+
+function runCli(root, args, temp = root) {
+    const script = fileURLToPath(new URL('../release/prepare.mjs', import.meta.url));
+    return spawnSync(process.execPath, [script, ...args], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: root, TMPDIR: temp, TEMP: temp, TMP: temp },
+    });
+}
+
+function stubGit(root) {
+    writeFileSync(join(root, 'git'), `#!/bin/sh
+printf '%s\\n' "$*" >> git.log
+if [ "$1" = status ] && [ -f dirty ]; then
+    echo ' M CHANGELOG.md'
+fi
+if [ "$1" = tag ]; then
+    read -r header < "$TMPDIR/claudeville-release-$3.md" || exit 1
+    printf '%s\\n' "$header" >> git.log
+fi
+`, { mode: 0o755 });
+}
+
+test('--tag rejects stale root metadata and mismatched requests before Git or notes writes', () => {
+    const root = fixture(releaseHeader, '0.40.0', 'v0.40');
+    stubGit(root);
+    const notes = join(root, 'claudeville-release-v0.40.0.md');
+    writeFileSync(notes, 'stale');
+    const mismatch = runCli(root, ['0.39.0', '--tag']);
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stderr, /not 0\.39\.0/);
+
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '0.39.0' }, null, 2));
+    const stale = runCli(root, ['0.40.0', '--tag']);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /package\.json does not match/);
+    assert.equal(existsSync(join(root, 'git.log')), false);
+    assert.equal(readFileSync(notes, 'utf8'), 'stale');
+});
+
+test('--tag stops before tagging or printing a publish command on dirty status or a notes error', () => {
+    for (const dirty of [true, false]) {
+        const root = fixture(releaseHeader, '0.40.0', 'v0.40');
+        stubGit(root);
+        const notes = join(root, 'claudeville-release-v0.40.0.md');
+        if (dirty) writeFileSync(join(root, 'dirty'), '');
+        else mkdirSync(notes);
+        const result = runCli(root, ['0.40.0', '--tag']);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, dirty ? /git status --porcelain is not empty/ : /EISDIR/);
+        assert.doesNotMatch(result.stdout, /gh release create/);
+        assert.equal(readFileSync(join(root, 'git.log'), 'utf8'), 'status --porcelain\n');
+        if (dirty) assert.equal(existsSync(notes), false);
+    }
+});
+
+test('--tag refreshes stale notes before requesting an annotated local tag', () => {
+    const body = `${releaseHeader}\nCurrent release notes.\n`;
+    const root = fixture(body, '0.40.0', 'v0.40');
+    stubGit(root);
+    const notes = join(root, 'claudeville-release-v0.40.0.md');
+    writeFileSync(notes, 'obsolete notes\n');
+    const result = runCli(root, ['0.40.0', '--tag']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(notes, 'utf8'), body);
+    assert.equal(readFileSync(join(root, 'git.log'), 'utf8'),
+        `status --porcelain\ntag -a v0.40.0 -m v0.40.0 - River Roads HEAD\n${releaseHeader}`);
+});
+
+test('--check matches the default preview and blocks --write and --tag in either order', () => {
+    const root = fixture(releaseHeader);
+    stubGit(root);
+    const paths = ['package.json', 'package-lock.json', 'claudeville/index.html'];
+    const versions = () => paths.map((path) => readFileSync(join(root, path), 'utf8'));
+    const before = versions();
+    const preview = runCli(root, ['0.40.0']);
+    const check = runCli(root, ['--check', '0.40.0']);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.equal(check.status, 0, check.stderr);
+    assert.equal(check.stdout, preview.stdout);
+    for (const flag of ['--write', '--tag']) {
+        for (const args of [['--check', '0.40.0', flag], [flag, '0.40.0', '--check']]) {
+            const blocked = runCli(root, args);
+            assert.equal(blocked.status, 1);
+            assert.match(blocked.stderr, /--check cannot be combined with --write or --tag/);
+        }
+    }
+    assert.deepEqual(versions(), before);
+    assert.equal(existsSync(join(root, 'claudeville-release-v0.40.0.md')), false);
+    assert.equal(existsSync(join(root, 'git.log')), false);
+});
+
+test('printed gh command preserves the literal title and notes path in a POSIX shell', () => {
+    const name = 'The "King\'s" $HOME `printf example` $(printf sample)';
+    const root = fixture(releaseHeader.replace('River Roads', name));
+    const temp = join(root, "King's notes $HOME");
+    mkdirSync(temp);
+    const preview = runCli(root, ['0.40.0'], temp);
+    assert.equal(preview.status, 0, preview.stderr);
+    const command = preview.stdout.trimEnd().split('\n').at(-1);
+    const shell = spawnSync('/bin/sh', ['-c', `gh() { printf '%s\\n' "$@"; }\n${command}`], {
+        cwd: root, encoding: 'utf8', env: { PATH: root, HOME: root },
+    });
+    assert.equal(shell.status, 0, shell.stderr);
+    assert.deepEqual(shell.stdout.trimEnd().split('\n'), [
+        'release', 'create', 'v0.40.0', '--title', `v0.40.0 - ${name}`,
+        '--notes-file', join(temp, 'claudeville-release-v0.40.0.md'),
+    ]);
 });
