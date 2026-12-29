@@ -219,6 +219,7 @@ export class AmbientAudioController {
         // Set while sound is paused in place: `{ at, family }`.
         this._paused = null;
         this._hiddenSummonsPending = new Set();
+        this._pendingWakes = new Map();
         // Hidden-tab wakes: the newest token owns the release, which holds
         // until the latest scheduled urgent note has rung out.
         this._wakeToken = 0;
@@ -355,10 +356,7 @@ export class AmbientAudioController {
         // The wait opens here; its entry call may be placed by a director
         // subscribed after this one, so the capture runs again once the
         // event has reached every subscriber.
-        this._onAttentionRaised = () => {
-            this._openLadderWait();
-            queueMicrotask(() => this._captureEntryTrim());
-        };
+        this._onAttentionRaised = (payload) => this._handleAttentionRaised(payload);
         eventBus.on(EVENTS.ATTENTION_RAISED, this._onAttentionRaised);
         // The popover's line follows a piece change at once (7.3).
         this._onNowPlaying = () => this._publishView();
@@ -1174,10 +1172,11 @@ export class AmbientAudioController {
         this._hiddenSummonsPending.add(pendingKey);
 
         const generation = this._visibilityGeneration;
-        const finish = () => this._hiddenSummonsPending.delete(pendingKey);
+        const pendingWakes = this._pendingWakes ??= new Map();
+        const finishNoWake = () => this._hiddenSummonsPending.delete(pendingKey);
         if (!this._signalsAudible() || !this.available || !this.mayStart || this._speaker?.owns() === false) {
             this._playHiddenUrgent({ ...payload, announceOnly: true });
-            finish();
+            finishNoWake();
             return;
         }
 
@@ -1187,6 +1186,16 @@ export class AmbientAudioController {
             this._suspendTimer = null;
         }
 
+        let resolveWake;
+        const promise = new Promise((resolve) => { resolveWake = resolve; });
+        const wakeEntry = { promise, resolve: resolveWake };
+        pendingWakes.set(pendingKey, wakeEntry);
+        const finish = (rang = false) => {
+            this._hiddenSummonsPending.delete(pendingKey);
+            if (pendingWakes.get(pendingKey) === wakeEntry) pendingWakes.delete(pendingKey);
+            resolveWake(Boolean(rang));
+        };
+
         void (async () => {
             let woke = false;
             try {
@@ -1195,17 +1204,17 @@ export class AmbientAudioController {
                 woke = false;
             }
             if (this._destroyed) {
-                finish();
+                finish(false);
                 return;
             }
             // If the user returned while resume was in flight, the cue still
             // plays through whichever path now owns the audio, for its caption.
             const kind = this._urgentKind(payload);
             const audible = this._signalsAudible() && this._speaker?.owns() !== false;
-            finish();
             if (generation === this._visibilityGeneration && audible) this._resumeFailed = !woke;
             this._emitBellState();
             this._playHiddenUrgent(woke && audible ? payload : { ...payload, announceOnly: true });
+            finish(woke && audible);
             if (!woke || !audible || generation !== this._visibilityGeneration) {
                 // stop() can invalidate the wake while resume() is pending.
                 // Its late completion can leave a non-speaker running.
@@ -1231,6 +1240,15 @@ export class AmbientAudioController {
             this._wakeHoldUntil = 0;
             await this.engine.suspend();
         })();
+    }
+
+    _handleAttentionRaised(payload) {
+        this._openLadderWait();
+        const agentId = payload?.agentId ?? payload?.agent?.id ?? null;
+        const pendingKey = agentId ?? '__anonymous__';
+        const wake = this._pendingWakes?.get(pendingKey);
+        if (wake && payload && typeof payload === 'object') payload.audioWake = wake.promise;
+        queueMicrotask(() => this._captureEntryTrim());
     }
 
     _urgentKind(payload) {
@@ -1626,6 +1644,10 @@ export class AmbientAudioController {
             this._suspendTimer = null;
         }
         this._hiddenSummonsPending.clear();
+        if (this._pendingWakes) {
+            for (const entry of this._pendingWakes.values()) entry.resolve(false);
+            this._pendingWakes.clear();
+        }
         clearInterval(this._signalTimer);
         this._signalTimer = null;
         eventBus.off(EVENTS.ATTENTION_ACKNOWLEDGED, this._onAcknowledged);

@@ -294,3 +294,126 @@ test('toolHistorySignature and messageHistorySignature include exit metadata, lo
     assert.notEqual(messageHistorySignature([{ ...baseMsg, truncated: true }], { limit: 10 }), sigMsg);
     assert.notEqual(messageHistorySignature([{ ...baseMsg, textTruncated: true }], { limit: 10 }), sigMsg);
 });
+
+test('server-declared stale session details preserve live WS telemetry in World (ActivityPanel) and Dashboard modes', async (t) => {
+    const { ActivityPanel } = await import('../../claudeville/src/presentation/shared/ActivityPanel.js');
+    const { DashboardRenderer } = await import('../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js');
+    const { MiniElement, installFolioGlobals } = await import('./support/dashboard-folio-dom.mjs');
+
+    const service = sessionDetailsService;
+    service.clear();
+    t.after(() => service.clear());
+
+    const staleObservedAt = Date.now() - 12_000;
+    const staleDetail = {
+        toolHistory: [{ ts: staleObservedAt, tool: 'Read', detail: 'stale.js' }],
+        messages: [],
+        tokenUsage: { input: 10, output: 5, cacheRead: 0, cacheCreate: 0 },
+        lastPrompt: 'stale cached prompt',
+        todos: [{ subject: 'stale todo', status: 'pending' }],
+        freshness: { state: 'stale', observedAt: staleObservedAt, ageMs: 12_000 },
+    };
+
+    t.mock.method(globalThis, 'fetch', async (url) => {
+        if (String(url).startsWith('/api/session-details')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    details: { 'claude::/work/live::live-1': staleDetail },
+                }),
+            };
+        }
+        return { ok: true, json: async () => staleDetail };
+    });
+
+    const liveAgent = {
+        id: 'live-1',
+        name: 'Ada',
+        provider: 'claude',
+        model: 'claude-sonnet-4-6',
+        projectPath: '/work/live',
+        status: AgentStatus.WORKING,
+        lastSessionActivity: Date.now(),
+        tokens: { input: 200, output: 40, cacheRead: 0, cacheCreate: 0 },
+        lastPrompt: 'live ws prompt',
+        todos: [{ subject: 'live ws todo', status: 'in_progress' }],
+    };
+
+    // 1) SessionDetailsService propagates stale: true and never treats stale fallback as matching live snapshot.
+    const fetched = await service.fetchSessionDetail(liveAgent);
+    assert.equal(fetched.stale, true);
+    const cache = service.detailCacheState(liveAgent);
+    assert.equal(cache.isFresh, false);
+    assert.equal(cache.serverStale, true);
+    assert.equal(cache.matchesSnapshot, false);
+    assert.match(detailFreshnessLabel(liveAgent, cache), /^Cached · updated /);
+
+    // 2) World mode (ActivityPanel): preserves live 200 WS input tokens, livePrompt, and live todos.
+    service.clear();
+    const renderedUsage = [];
+    const renderedPrompts = [];
+    const freshnessEl = { textContent: '', hidden: true };
+    const panel = Object.assign(Object.create(ActivityPanel.prototype), {
+        currentAgent: liveAgent,
+        _destroyed: false,
+        _heldDepartedId: null,
+        _detailFetchSeq: 0,
+        _detailTurns: new WeakMap(),
+        _detailFreshnessEl: freshnessEl,
+        _causalWaterfallToolHistory: [],
+        _renderNarration() {},
+        _updateJourney() {},
+        _updateHarborLog() {},
+        _updateMessageEdges() {},
+        _updateCausalWaterfall() {},
+        _renderToolHistory() {},
+        _renderMessages() {},
+        _setClosedTurnDetail() {},
+        _syncTabEmptyStates() {},
+        _renderUsage(usage, opts) { renderedUsage.push({ usage, opts }); },
+        _renderTokenUsage(usage) { renderedUsage.push({ usage, opts: { fromDetail: true } }); },
+        _updatePromptPlan(agent) { renderedPrompts.push({ lastPrompt: agent.lastPrompt, todos: agent.todos }); },
+    });
+    await panel._fetchDetail();
+    assert.equal(renderedUsage.length, 1);
+    assert.equal(renderedUsage[0].opts.fromSnapshot, true);
+    assert.equal(renderedUsage[0].usage.input, 200, 'World mode must keep 200 live WS tokens, not 10 stale tokens');
+    assert.deepEqual(renderedPrompts, [{ lastPrompt: 'live ws prompt', todos: liveAgent.todos }]);
+    assert.equal(freshnessEl.hidden, false);
+    assert.match(freshnessEl.textContent, /^Cached · updated /);
+    assert.equal(panel._tokenUsageForPin(liveAgent, fetched).input, 200, 'pin strip also preserves live tokens on stale detail');
+
+    // 3) Dashboard mode (DashboardRenderer): preserves live 200 WS tokens in usage footer and shows stale badge.
+    service.clear();
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        document: { hidden: false, createElement: tag => new MiniElement(tag) },
+    });
+    const badgeEl = new MiniElement('span');
+    const renderedFooters = [];
+    const cardEl = { _elements: { staleBadge: badgeEl } };
+    const renderer = Object.assign(Object.create(DashboardRenderer.prototype), {
+        active: true,
+        _detailFetchGeneration: 1,
+        _fetchingGeneration: null,
+        world: { agents: new Map([[liveAgent.id, liveAgent]]) },
+        cards: new Map([[liveAgent.id, cardEl]]),
+        selection: { isSelected: id => id === liveAgent.id },
+        toolHistories: new Map(),
+        detailUsage: new Map(),
+        _detailObservations: new Map(),
+        _detailCandidates: agents => agents,
+        _renderUsageFooter(_card, footer) { renderedFooters.push(footer); },
+        _renderToolHistory() {},
+        _paintCardTape() {},
+        _paintStrip() {},
+        _setText(el, text) { el.textContent = text; },
+        _setStyle(el, prop, value) { el.style[prop] = value; },
+    });
+    await renderer._fetchAllDetails();
+    assert.equal(renderer.detailUsage.has(liveAgent.id), false, 'stale detail usage is not stored over live WS snapshot');
+    assert.equal(renderedFooters.length, 1);
+    assert.equal(renderedFooters[0].sortValues.tokens, 240, 'Dashboard footer keeps 240 live WS tokens (200+40), not 15 stale');
+    assert.match(badgeEl.textContent, /^Cached · updated /);
+    assert.equal(badgeEl.style.display, '');
+});

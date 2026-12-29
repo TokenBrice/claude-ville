@@ -23,7 +23,7 @@ import {
 } from './ObservedCallTape.js';
 import { i18n } from '../../config/i18n.js';
 import { isClaudeSubagent } from '../../application/SpendLedger.js';
-import { sessionDetailsService } from '../shared/SessionDetailsService.js';
+import { isDetailStale, sessionDetailsService } from '../shared/SessionDetailsService.js';
 import { SESSION_DETAIL_REFRESH_INTERVAL } from '../../config/constants.js';
 import { replaceChildren } from '../shared/DomSafe.js';
 import { normalizeCostSource, sessionCost, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
@@ -3759,9 +3759,13 @@ export class DashboardRenderer {
     }
 
     _currentUsageFooter(agent) {
-        // A live update can supersede an accepted detail between polls.
+        // A live update can supersede an accepted detail between polls, and a
+        // server-declared stale fallback must never replace live WS telemetry.
         const detail = this.selection?.isSelected(agent.id) ? this.detailUsage.get(agent.id) : null;
-        const current = detail && detail.stamp === sessionDetailsService.detailStamp(agent);
+        const current = detail
+            && !detail.stale
+            && !isDetailStale(detail.usage)
+            && detail.stamp === sessionDetailsService.detailStamp(agent);
         return this._usageFooterFor(agent, current ? detail.usage : null);
     }
 
@@ -3832,8 +3836,15 @@ export class DashboardRenderer {
         const hasDetail = this.toolHistories.has(agent.id) || this.detailUsage.has(agent.id);
         let cacheState = hasDetail ? sessionDetailsService.detailCacheState(agent) : null;
         const observed = this._detailObservations.get(agent.id);
-        if (hasDetail && observed && (!cacheState?.hasEntry || observed.failed || observed.stamp !== sessionDetailsService.detailStamp(agent))) {
-            cacheState = { hasEntry: true, isFresh: false, entry: observed, value: { freshness: observed.freshness } };
+        if (hasDetail && observed && (!cacheState?.hasEntry || observed.failed || observed.stale || observed.stamp !== sessionDetailsService.detailStamp(agent))) {
+            cacheState = {
+                hasEntry: true,
+                isFresh: false,
+                serverStale: observed.stale === true,
+                matchesSnapshot: false,
+                entry: observed,
+                value: { freshness: observed.freshness, stale: observed.stale === true },
+            };
         }
         const label = detailFreshnessLabel(agent, cacheState);
         this._setText(badge, label);
@@ -3946,14 +3957,20 @@ export class DashboardRenderer {
                     continue;
                 }
                 const cache = sessionDetailsService.detailCacheState(agent);
-                const stamp = cache?.entry?.stamp ?? stamps.get(id);
+                const staleDetail = isDetailStale(data) || cache?.serverStale === true;
+                const stamp = staleDetail ? null : (cache?.entry?.stamp ?? stamps.get(id));
                 this._detailObservations.set(id, {
                     at: cache?.entry?.at ?? Date.now(),
                     freshness: data.freshness,
+                    stale: staleDetail,
                     stamp,
                 });
                 const usage = data.tokenUsage || data.tokens || data.usage || null;
-                this.detailUsage.set(id, { stamp, usage });
+                if (staleDetail) {
+                    this.detailUsage.delete(id);
+                } else {
+                    this.detailUsage.set(id, { stamp, usage, stale: false });
+                }
                 if (cardEl) this._renderUsageFooter(cardEl, this._currentUsageFooter(agent));
                 // The strip places every fetched call; the list shows the newest.
                 const toolHistory = Array.isArray(data.toolHistory) ? data.toolHistory : [];

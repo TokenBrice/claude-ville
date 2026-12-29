@@ -1054,3 +1054,147 @@ test('an unread local ledger waits for server adoption and rechecks ownership at
     await ledger.flush();
     assert.equal(store.records.length, 1);
 });
+
+test('mixed-model growth prices each model delta at its own rate via byModel instead of repricing all tokens at the final model', () => {
+    // 100,000 GLM 5.3 Flash input tokens ($0.15/1M = $0.015) + 1,000 GLM 5.3 input tokens ($1.40/1M = $0.0014) = $0.0164.
+    // Repricing all 101,000 tokens at GLM 5.3 would wrongly charge $0.1414 (8.6x overcount).
+    const session = {
+        id: 'glm-mixed',
+        provider: 'zai',
+        model: 'glm-5-3-flash',
+        projectPath: '/work/glm',
+        tokens: {
+            input: 1_000,
+            output: 0,
+            cacheRead: 0,
+            cacheCreate: 0,
+            byModel: {
+                'glm-5-3-flash': { input: 1_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+            },
+        },
+        cost: { usd: 0.00015, source: 'estimate' },
+    };
+    const ledger = new SpendLedger(worldOf([session]));
+    ledger.sample(T);
+
+    session.model = 'glm-5-3';
+    session.tokens = {
+        input: 102_000,
+        output: 0,
+        cacheRead: 0,
+        cacheCreate: 0,
+        byModel: {
+            'glm-5-3-flash': { input: 101_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+            'glm-5-3': { input: 1_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+        },
+    };
+    session.cost = { usd: 0.01655, source: 'estimate' };
+    ledger.sample(T + 1_000);
+
+    assert.equal(ledger.today.tokens, 101_000);
+    assert.ok(Math.abs(ledger.today.cost - 0.0164) < 1e-12, `expected $0.0164, got ${ledger.today.cost}`);
+
+    // Subsequent growth after a restart keeps per-model baselines from ledger.baselines.
+    const resumed = new SpendLedger(worldOf([session]));
+    resumed.baselines = JSON.parse(JSON.stringify(ledger.baselines));
+    session.model = 'glm-5-3-flash';
+    session.tokens = {
+        input: 112_000,
+        output: 0,
+        cacheRead: 0,
+        cacheCreate: 0,
+        byModel: {
+            'glm-5-3-flash': { input: 111_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+            'glm-5-3': { input: 1_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+        },
+    };
+    session.cost = { usd: 0.01805, source: 'estimate' };
+    resumed.sample(T + 2_000);
+    assert.equal(resumed.today.tokens, 10_000);
+    assert.ok(Math.abs(resumed.today.cost - 0.0015) < 1e-12, `expected $0.0015, got ${resumed.today.cost}`);
+});
+
+for (const withUpdateMeta of [true, false]) {
+    test(`cross-tab lease acquisition merges persisted spend instead of overwriting (${withUpdateMeta ? 'updateMeta' : 'get/put'})`, async (t) => {
+        t.mock.method(Date, 'now', () => T);
+        const storageMap = new Map();
+        const storage = {
+            getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+            setItem: (key, value) => { storageMap.set(key, String(value)); },
+            removeItem: key => { storageMap.delete(key); },
+        };
+        const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
+        t.after(() => {
+            if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+            else delete globalThis.localStorage;
+        });
+
+        const meta = new Map();
+        const store = {
+            async get(_table, key) {
+                return meta.has(key) ? { key, value: structuredClone(meta.get(key)) } : null;
+            },
+            async put(_table, { key, value }) {
+                meta.set(key, structuredClone(value));
+            },
+            ...(withUpdateMeta ? {
+                async updateMeta(key, update) {
+                    const current = meta.has(key) ? structuredClone(meta.get(key)) : undefined;
+                    const next = update(current);
+                    if (next !== current) meta.set(key, structuredClone(next));
+                    return next;
+                },
+            } : {}),
+        };
+
+        const agentA = { id: 's1', projectPath: '/work/shared', provider: 'claude', tokens: { input: 10 }, cost: 0.1 };
+        const agentB = { id: 's1', projectPath: '/work/shared', provider: 'claude', tokens: { input: 10 }, cost: 0.1 };
+        const ledgerA = new SpendLedger(worldOf([agentA]), { store });
+        const ledgerB = new SpendLedger(worldOf([agentB]), { store });
+        t.after(async () => {
+            await ledgerA.stop();
+            await ledgerB.stop();
+        });
+
+        // Both tabs load the same empty day.
+        await ledgerA._load(T);
+        await ledgerB._load(T);
+        ledgerA.sample(T);
+        ledgerB.sample(T);
+
+        // Tab A saves 100 tokens and stops, releasing the write lease.
+        agentA.tokens.input += 100;
+        agentA.cost += 1.0;
+        ledgerA.sample(T + 1_000);
+        await ledgerA.stop();
+
+        const dayKey = `usageLedger:${ledgerA.date}`;
+        assert.equal(meta.get(dayKey).tokens, 100);
+        assert.equal(meta.get(dayKey).cost, 1.0);
+
+        // Tab B acquires the released lease with only 10 stale tokens and persists.
+        agentB.tokens.input += 10;
+        agentB.cost += 0.1;
+        ledgerB.sample(T + 2_000);
+        await ledgerB.flush();
+
+        assert.equal(meta.get(dayKey).tokens, 100, 'stale tab must not wipe persisted 100 tokens');
+        assert.equal(meta.get(dayKey).cost, 1.0, 'stale tab must not wipe persisted cost');
+        assert.equal(ledgerB.today.tokens, 100, 'stale tab adopts merged persisted totals');
+
+        // Distinct spend observed in Tab B after takeover merges monotonically.
+        const agentB2 = { id: 's2', projectPath: '/work/other', provider: 'codex', tokens: { input: 0 }, cost: 0 };
+        ledgerB.world.agents.set(agentB2.id, agentB2);
+        ledgerB.sample(T + 3_000);
+        agentB2.tokens.input += 25;
+        agentB2.cost += 0.25;
+        ledgerB.sample(T + 4_000);
+        await ledgerB.flush();
+
+        assert.equal(meta.get(dayKey).tokens, 125);
+        assert.equal(meta.get(dayKey).cost, 1.25);
+        assert.equal(meta.get(dayKey).providers.find(row => row.key === 'claude').tokens, 100);
+        assert.equal(meta.get(dayKey).providers.find(row => row.key === 'codex').tokens, 25);
+    });
+}

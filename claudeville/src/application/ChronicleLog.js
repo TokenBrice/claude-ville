@@ -4,6 +4,7 @@ import { fnv1aHash } from '../domain/utils/ColorMath.js';
 import { AgentBiography } from '../domain/value-objects/AgentBiography.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { VERIFIED_OUTCOME_EVENT } from '../domain/services/VerifiedOutcome.js';
+import { localDateParts, localDayKey } from '../domain/services/localDate.js';
 import {
     COVERAGE_WRITE_INTERVAL_MS,
     EMPTY_COVERAGE_MASK,
@@ -83,10 +84,7 @@ export function getActiveChronicleLog() {
 }
 
 export function chronicleDateKey(ts = Date.now()) {
-    const date = new Date(ts);
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${date.getFullYear()}-${month}-${day}`;
+    return localDayKey(ts);
 }
 
 export function chronicleDateFromKey(value) {
@@ -96,13 +94,12 @@ export function chronicleDateFromKey(value) {
 }
 
 export function chronicleDateWindow(now = Date.now(), retentionDays = 14) {
-    const maxDate = new Date(now);
-    maxDate.setHours(0, 0, 0, 0);
-    const minDate = new Date(maxDate);
-    minDate.setDate(minDate.getDate() - Math.max(0, retentionDays - 1));
+    const { year, month, day } = localDateParts(now);
+    const maxDate = new Date(year, month - 1, day);
+    const minDate = new Date(year, month - 1, day - Math.max(0, retentionDays - 1));
     return {
-        min: chronicleDateKey(minDate),
-        max: chronicleDateKey(maxDate),
+        min: localDayKey(minDate),
+        max: localDayKey(maxDate),
     };
 }
 

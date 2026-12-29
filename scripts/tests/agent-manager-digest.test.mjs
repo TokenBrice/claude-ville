@@ -249,3 +249,79 @@ test('a terminal row publishes final usage before removal and leaves no live cou
     assert.equal(removed.cost.usd, 3);
     assert.equal(removed.compactions[0].at, T);
 });
+
+test('git event enrichment changes (unresolved flip, repo identity, branch membership, attribution) propagate through digest', (t) => {
+    let now = T + 60_000;
+    t.mock.method(Date, 'now', () => now);
+    const baseEvent = {
+        ...scanned(1),
+        unresolved: true,
+        repository: 'org/repo-a',
+        branch: 'main',
+        branches: ['main'],
+        targetRef: 'main',
+        upstream: 'origin/main',
+        prNumber: 42,
+        url: 'https://github.com/org/repo-a/pull/42',
+        attribution: 'tool',
+    };
+    const baseDigest = digestAgentPayload(payload([baseEvent]));
+    for (const [label, patch] of Object.entries({
+        unresolved: { unresolved: false },
+        repoRoot: { repoRoot: '/home/dev/Documents/git/other-repo' },
+        repository: { repository: 'org/repo-b' },
+        branch: { branch: 'feat/fix-digest' },
+        branches: { branches: ['main', 'feat/fix-digest'] },
+        targetRef: { targetRef: 'feat/fix-digest' },
+        upstream: { upstream: 'origin/feat/fix-digest' },
+        prNumber: { prNumber: 43 },
+        url: { url: 'https://github.com/org/repo-a/pull/43' },
+        attribution: { attribution: 'scanned' },
+    })) {
+        assert.notEqual(
+            digestAgentPayload(payload([{ ...baseEvent, ...patch }])),
+            baseDigest,
+            `git enrichment field ${label} must change digest`,
+        );
+    }
+
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => now });
+    const updates = [];
+    const off = eventBus.on('agent:updated', agent => updates.push({
+        unresolved: agent.gitEvents[0].unresolved,
+        branch: agent.gitEvents[0].branch,
+        branches: agent.gitEvents[0].branches,
+    }));
+    t.after(() => {
+        off();
+        manager.stop();
+    });
+
+    const session = (event) => ({
+        sessionId: 'enrich-1',
+        provider: 'claude',
+        project: REPO,
+        turnState: 'working',
+        lastActivity: T + 55_000,
+        gitEvents: [event],
+    });
+    manager.handleWebSocketMessage({ sessions: [session(baseEvent)] });
+
+    // 1) Same-ID commit flips unresolved: true -> false.
+    now += 1_000;
+    const resolvedEvent = { ...baseEvent, unresolved: false };
+    manager.handleWebSocketMessage({ sessions: [session(resolvedEvent)], changes: { sessionIds: ['enrich-1'], shared: false } });
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].unresolved, false);
+    assert.equal(world.agents.get('enrich-1').gitEvents[0].unresolved, false);
+
+    // 2) Branch-only correction on the same-ID commit propagates.
+    now += 1_000;
+    const rebranchedEvent = { ...resolvedEvent, branch: 'release/v1', branches: ['main', 'release/v1'] };
+    manager.handleWebSocketMessage({ sessions: [session(rebranchedEvent)], changes: { sessionIds: ['enrich-1'], shared: false } });
+    assert.equal(updates.length, 2);
+    assert.equal(updates[1].branch, 'release/v1');
+    assert.deepEqual(updates[1].branches, ['main', 'release/v1']);
+    assert.equal(world.agents.get('enrich-1').gitEvents[0].branch, 'release/v1');
+});

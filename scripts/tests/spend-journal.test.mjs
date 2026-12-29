@@ -530,3 +530,82 @@ test('reads use the local date during startup and stop waits for the ledger', as
   assert.equal(JSON.parse(fs.readFileSync(file)).date, '2026-12-24');
   assert.equal(journal.read().day, null);
 });
+
+test('mixed-model GLM Flash + GLM Pro session prices exact $0.0164 delta through spendJournal and across restart', async t => {
+  const { decorateSessionPresentation } = require('../../claudeville/adapters/sessionPresentation.js');
+  const { localDateParts, localDayKey, startOfLocalDay } = require('../../claudeville/src/domain/services/localDate.js');
+  const { boot, observe } = await journalFixture(t);
+  assert.deepEqual(localDateParts(NOON), { year: 2026, month: 12, day: 24 });
+  assert.equal(localDayKey(NOON), '2026-12-24');
+  assert.equal(startOfLocalDay(NOON), new Date(2026, 11, 24).getTime());
+
+  const journal = await boot();
+  const baseSession = decorateSessionPresentation({
+    sessionId: 'glm-mix',
+    provider: 'zai',
+    project: '/work/glm',
+    model: 'glm-5-3-flash',
+    name: 'glm-mix',
+    tokenUsage: {
+      input: 1_000,
+      output: 0,
+      cacheRead: 0,
+      cacheCreate: 0,
+      turnCount: 10,
+      byModel: {
+        'glm-5-3-flash': { input: 1_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+      },
+    },
+  });
+  await observe(journal, [baseSession]);
+  assert.equal(journal.read().day.cost, 0);
+
+  // 100,000 GLM Flash input ($0.015) + 1,000 GLM Pro input ($0.0014) = $0.0164 (not $0.1414).
+  const switchedSession = decorateSessionPresentation({
+    sessionId: 'glm-mix',
+    provider: 'zai',
+    project: '/work/glm',
+    model: 'glm-5-3',
+    name: 'glm-mix',
+    tokenUsage: {
+      input: 102_000,
+      output: 0,
+      cacheRead: 0,
+      cacheCreate: 0,
+      turnCount: 12,
+      byModel: {
+        'glm-5-3-flash': { input: 101_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+        'glm-5-3': { input: 1_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+      },
+    },
+  });
+  await observe(journal, [switchedSession]);
+  assert.equal(journal.read().day.tokens, 101_000);
+  assert.ok(Math.abs(journal.read().day.cost - 0.0164) < 1e-12, `expected $0.0164, got ${journal.read().day.cost}`);
+
+  // Restart preserves per-model baselines so further model switches stay exact.
+  await journal.stop();
+  const restarted = await boot();
+  t.after(() => restarted.stop());
+  const nextSession = decorateSessionPresentation({
+    sessionId: 'glm-mix',
+    provider: 'zai',
+    project: '/work/glm',
+    model: 'glm-5-3-flash',
+    name: 'glm-mix',
+    tokenUsage: {
+      input: 112_000,
+      output: 0,
+      cacheRead: 0,
+      cacheCreate: 0,
+      turnCount: 13,
+      byModel: {
+        'glm-5-3-flash': { input: 111_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+        'glm-5-3': { input: 1_000, output: 0, cacheRead: 0, cacheCreate: 0 },
+      },
+    },
+  });
+  await observe(restarted, [nextSession]);
+  assert.equal(restarted.read().day.tokens, 111_000);
+  assert.ok(Math.abs(restarted.read().day.cost - 0.0179) < 1e-12, `expected $0.0179, got ${restarted.read().day.cost}`);
+});

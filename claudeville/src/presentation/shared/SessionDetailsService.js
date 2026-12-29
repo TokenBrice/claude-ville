@@ -1,3 +1,12 @@
+export function isDetailStale(detail, resp = null) {
+    if (!detail || typeof detail !== 'object') return false;
+    if (detail.stale === true) return true;
+    const state = detail.freshness?.state;
+    if (state === 'stale' || state === 'unavailable') return true;
+    const header = resp?.headers?.get?.('x-claudeville-stale') ?? resp?.headers?.get?.('x-stale');
+    return header === '1' || header === 'true';
+}
+
 class SessionDetailsService {
     constructor() {
         this._defaultProvider = 'claude';
@@ -78,17 +87,20 @@ class SessionDetailsService {
                 age: Infinity,
                 isFresh: false,
                 isStale: false,
+                serverStale: false,
                 hasEntry: false,
             };
         }
         const age = now - entry.at;
+        const serverStale = entry.stale === true || isDetailStale(entry.value);
         return {
             key,
             entry,
             value: entry.value,
             age,
-            isFresh: age <= this._cacheTtlMs,
-            isStale: age > this._cacheTtlMs && age <= this._staleTtlMs,
+            isFresh: !serverStale && age <= this._cacheTtlMs,
+            isStale: (serverStale && age <= this._staleTtlMs) || (age > this._cacheTtlMs && age <= this._staleTtlMs),
+            serverStale,
             hasEntry: true,
         };
     }
@@ -186,8 +198,23 @@ class SessionDetailsService {
         return Boolean(entry && agent && entry.stamp != null && entry.stamp !== this.detailStamp(agent));
     }
 
-    _storeDetail(key, detail, stamp = null) {
-        this._touchCacheEntry(key, { value: detail, at: Date.now(), stamp });
+    _storeDetail(key, detail, stamp = null, resp = null) {
+        const serverStale = isDetailStale(detail, resp);
+        const value = serverStale && detail && typeof detail === 'object' && detail.stale !== true
+            ? { ...detail, stale: true }
+            : detail;
+        const observedAt = Number(value?.freshness?.observedAt);
+        const now = Date.now();
+        const at = serverStale && Number.isFinite(observedAt) && observedAt > 0 && observedAt <= now
+            ? observedAt
+            : now;
+        this._touchCacheEntry(key, {
+            value,
+            at,
+            stamp: serverStale ? null : stamp,
+            stale: serverStale,
+        });
+        return value;
     }
 
     _touchCacheEntry(key, entry) {
@@ -215,7 +242,7 @@ class SessionDetailsService {
         return {
             ...state,
             stampMoved,
-            matchesSnapshot: state.hasEntry && !stampMoved,
+            matchesSnapshot: state.hasEntry && !stampMoved && !state.serverStale,
         };
     }
 
@@ -399,8 +426,8 @@ class SessionDetailsService {
                     if (!this._isKeyTokenCurrent(request.key, requestTokens.get(request.key))) continue;
                     const detail = details[request.key];
                     if (!detail) continue;
-                    this._storeDetail(request.key, detail, requestStamps.get(request.key));
-                    fetched.set(request.sessionId, detail);
+                    const stored = this._storeDetail(request.key, detail, requestStamps.get(request.key), resp);
+                    fetched.set(request.sessionId, stored);
                 }
                 this._trimCache();
                 this._counters.batchSucceeded++;
@@ -463,10 +490,10 @@ class SessionDetailsService {
 
                 const data = await resp.json();
                 if (generation !== this._generation || !this._isKeyTokenCurrent(key, token)) return null;
-                this._storeDetail(key, data, stamp);
+                const stored = this._storeDetail(key, data, stamp, resp);
                 this._trimCache();
                 this._counters.fetchSucceeded++;
-                return data;
+                return stored;
             } catch {
                 if (generation !== this._generation || !this._isKeyTokenCurrent(key, token)) return null;
                 this._recordTimedFailure(timeoutState, 'fetchTimedOut', 'fetchFailed');

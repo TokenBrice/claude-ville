@@ -1,6 +1,7 @@
 import { TabWriteLease } from './TabWriteLease.js';
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { EVENTS } from '../domain/events/eventNames.js';
+import { localDayKey, startOfLocalDay } from '../domain/services/localDate.js';
 import { normalizeCostSource, TokenUsage } from '../domain/value-objects/TokenUsage.js';
 
 // What the topbar used to show was the sum of every resident session's
@@ -32,19 +33,7 @@ const COUNTERS = ['tokens', 'cacheRead', 'cost'];
 // Usage that first appears with more turns than this is an old session whose
 // transcript was still being read, not a new session's first requests.
 const FIRST_USAGE_TURNS = 3;
-
-function startOfLocalDay(ts) {
-    const date = new Date(ts);
-    date.setHours(0, 0, 0, 0);
-    return date.getTime();
-}
-
-function localDateKey(ts = Date.now()) {
-    const date = new Date(ts);
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${date.getFullYear()}-${month}-${day}`;
-}
+const GROWTH_KEYS = Object.freeze(['input', 'output', 'cacheRead', 'cacheCreate', 'cacheCreate1h', 'reasoningTokens']);
 
 function projectKey(agent) {
     const path = String(agent?.repoRoot || agent?.projectPath || '').trim();
@@ -154,13 +143,167 @@ function addTo(map, key, { tokens = 0, cacheRead = 0, cost = 0, unpricedTokens =
     map.set(key, total);
 }
 
-// What a session's token growth since `before` costs at its own model's rates.
-function growthCost(agent, usage, before) {
-    const grown = { reasoningInOutput: usage.reasoningInOutput };
-    for (const key of ['input', 'output', 'cacheRead', 'cacheCreate', 'cacheCreate1h', 'reasoningTokens']) {
-        grown[key] = Math.max(0, usage[key] - (before?.[key] || 0));
+function normalizeByModel(rawUsage) {
+    const raw = rawUsage?.byModel;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {};
+    let count = 0;
+    for (const [name, part] of Object.entries(raw)) {
+        const model = String(name || '').trim();
+        if (!model || !part || typeof part !== 'object') continue;
+        const normalized = TokenUsage.normalize({
+            ...part,
+            reasoningInOutput: part.reasoningInOutput ?? rawUsage.reasoningInOutput,
+        });
+        out[model] = {
+            input: Math.max(0, normalized.input),
+            output: Math.max(0, normalized.output),
+            cacheRead: Math.max(0, normalized.cacheRead),
+            cacheCreate: Math.max(0, normalized.cacheCreate),
+            cacheCreate1h: Math.max(0, normalized.cacheCreate1h),
+            reasoningTokens: Math.max(0, normalized.reasoningTokens),
+            reasoningInOutput: normalized.reasoningInOutput === true,
+        };
+        count++;
     }
-    return TokenUsage.estimateCost(grown, agent.model, agent.provider).usd;
+    return count > 0 ? out : null;
+}
+
+// What a session's token growth since `before` costs. When per-model usage is
+// present, price each model's positive delta at its own registry rate and fall
+// back to the session's current model only for unattributed remainder or when
+// `byModel` attribution is absent.
+function growthCost(agent, usage, before, byModel = null, beforeByModel = null, beforeModel = null) {
+    const totalGrown = { reasoningInOutput: usage.reasoningInOutput };
+    for (const key of GROWTH_KEYS) {
+        totalGrown[key] = Math.max(0, usage[key] - (before?.[key] || 0));
+    }
+    if (!byModel) {
+        return TokenUsage.estimateCost(totalGrown, agent.model, agent.provider).usd;
+    }
+    let prevModels = beforeByModel;
+    const hadPriorTokens = Boolean(before && (TokenUsage.newTokens(before) > 0 || before.cacheRead > 0));
+    if (!prevModels && hadPriorTokens) {
+        const priorBucket = beforeModel ? byModel[beforeModel] : null;
+        if (!priorBucket || GROWTH_KEYS.some(key => priorBucket[key] < (before[key] || 0))) {
+            return TokenUsage.estimateCost(totalGrown, agent.model, agent.provider).usd;
+        }
+        prevModels = { [beforeModel]: before };
+    }
+    let usd = 0;
+    const attributed = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, cacheCreate1h: 0, reasoningTokens: 0 };
+    for (const [modelName, part] of Object.entries(byModel)) {
+        const prevPart = prevModels?.[modelName];
+        const grown = { reasoningInOutput: part.reasoningInOutput ?? usage.reasoningInOutput };
+        let any = false;
+        for (const key of GROWTH_KEYS) {
+            const delta = Math.max(0, part[key] - (prevPart?.[key] || 0));
+            grown[key] = delta;
+            attributed[key] += delta;
+            if (delta > 0) any = true;
+        }
+        if (!any) continue;
+        const estimate = TokenUsage.estimateCost(grown, modelName, agent.provider);
+        if (estimate.usd === null) return null;
+        usd += estimate.usd;
+    }
+    const remainder = { reasoningInOutput: usage.reasoningInOutput };
+    let hasRemainder = false;
+    for (const key of GROWTH_KEYS) {
+        const extra = Math.max(0, totalGrown[key] - attributed[key]);
+        remainder[key] = extra;
+        if (extra > 0) hasRemainder = true;
+    }
+    if (hasRemainder) {
+        const estimate = TokenUsage.estimateCost(remainder, agent.model, agent.provider);
+        if (estimate.usd === null) return null;
+        usd += estimate.usd;
+    }
+    return usd;
+}
+
+function mergeTotalCounters(target, source) {
+    target.tokens = Math.max(Number(target.tokens) || 0, Number(source?.tokens) || 0);
+    target.cacheRead = Math.max(Number(target.cacheRead) || 0, Number(source?.cacheRead) || 0);
+    target.cost = Math.max(Number(target.cost) || 0, Number(source?.cost) || 0);
+    const unpriced = Math.max(Number(target.unpricedTokens) || 0, Number(source?.unpricedTokens) || 0);
+    if (unpriced > 0) target.unpricedTokens = unpriced;
+    return target;
+}
+
+function mergeRowMaps(existingRows, incomingRows, { session = false, job = false, limit = Infinity } = {}) {
+    const merged = restoreTotals(existingRows, { session, job });
+    for (const [key, row] of restoreTotals(incomingRows, { session, job })) {
+        const prior = merged.get(key);
+        if (!prior) {
+            merged.set(key, row);
+            continue;
+        }
+        mergeTotalCounters(prior, row);
+        if (session) {
+            prior.name = row.name || prior.name || null;
+            if (row.project && row.project !== 'unattributed') prior.project = row.project;
+            if (row.provider && row.provider !== 'unknown') prior.provider = row.provider;
+        }
+        if (job) {
+            for (const field of JOB_FIELDS) {
+                prior[field] = Math.max(Number(prior[field]) || 0, Number(row[field]) || 0);
+            }
+            if (row.fullName) prior.fullName = row.fullName;
+        }
+    }
+    let list = [...merged].map(([key, value]) => ({ key, ...value }));
+    if (Number.isFinite(limit)) list = list.sort(bySpend).slice(0, limit);
+    return list;
+}
+
+function sumCounter(rows, field) {
+    let sum = 0;
+    for (const row of rows) sum += Number(row?.[field]) || 0;
+    return sum;
+}
+
+function mergeDayRecords(existing, incoming) {
+    if (!existing || typeof existing !== 'object') return incoming;
+    const projects = mergeRowMaps(existing.projects, incoming.projects);
+    const providers = mergeRowMaps(existing.providers, incoming.providers);
+    const sessions = mergeRowMaps(existing.sessions, incoming.sessions, { session: true, limit: SESSION_PERSIST_LIMIT });
+    const jobs = mergeRowMaps(existing.jobs, incoming.jobs, { session: true, job: true, limit: SESSION_PERSIST_LIMIT });
+    const pickTotal = (field) => {
+        const base = Math.max(Number(existing[field]) || 0, Number(incoming[field]) || 0);
+        const summed = Math.max(sumCounter(projects, field), sumCounter(providers, field));
+        return summed > base + 1e-12 ? summed : base;
+    };
+    const merged = {
+        tokens: pickTotal('tokens'),
+        cacheRead: pickTotal('cacheRead'),
+        cost: pickTotal('cost'),
+    };
+    const unpriced = pickTotal('unpricedTokens');
+    if (unpriced > 0) merged.unpricedTokens = unpriced;
+    const aSince = coverageStart(existing.coverageSince);
+    const bSince = coverageStart(incoming.coverageSince);
+    merged.coverageSince = aSince && bSince ? Math.min(aSince, bSince) : (aSince ?? bSince ?? null);
+    if (existing.fromServer === true || incoming.fromServer === true) merged.fromServer = true;
+    merged.projects = projects;
+    merged.providers = providers;
+    merged.sessions = sessions;
+    merged.jobs = jobs;
+    const balances = new Map();
+    for (const list of [existing.crewBalances, incoming.crewBalances]) {
+        if (!Array.isArray(list)) continue;
+        for (const pair of list) {
+            if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !Number.isFinite(pair[1]) || pair[1] <= 0) continue;
+            balances.set(pair[0], Math.max(balances.get(pair[0]) || 0, pair[1]));
+        }
+    }
+    if (balances.size) merged.crewBalances = [...balances];
+    const helpers = new Set([
+        ...(Array.isArray(existing.helpers) ? existing.helpers : []),
+        ...(Array.isArray(incoming.helpers) ? incoming.helpers : []),
+    ]);
+    if (helpers.size) merged.helpers = [...helpers];
+    return merged;
 }
 
 // `crew` counts the sessions that worked for the lead, `crewCost` is their part
@@ -227,7 +370,7 @@ export class SpendLedger {
         this._serverTimer = null;
         this.fromServer = false;
         this.running = false;
-        this.date = localDateKey();
+        this.date = localDayKey();
         this.today = todayTotal();
         // UI-15: when today's observation began (this profile's first look
         // today, restored across reloads). Null when a stored day predates
@@ -258,6 +401,7 @@ export class SpendLedger {
         this._cohortGeneration = 0;
         this._loaded = false;
         this._loadSucceeded = false;
+        this._knownStored = new Map();
         this._writeLease = new TabWriteLease({
             key: 'claudeville.spend.writeLease' + (store?.storageNamespace || ''),
             ttlMs: 7000,
@@ -333,7 +477,7 @@ export class SpendLedger {
      * "today" the moment the page opened.
      */
     sample(now = Date.now()) {
-        const date = localDateKey(now);
+        const date = localDayKey(now);
         if (date !== this.date) this._rollOver(date);
 
         const delta = emptyTotal();
@@ -380,7 +524,7 @@ export class SpendLedger {
     }
 
     current(now = Date.now()) {
-        const date = localDateKey(now);
+        const date = localDayKey(now);
         if (date !== this.date) this._rollOver(date);
         this._pruneSamples(now);
         return this.today;
@@ -411,6 +555,7 @@ export class SpendLedger {
     _observe(agent) {
         // Cache reads are accounted for separately from genuinely new work.
         const usage = new TokenUsage(agent.tokens);
+        const byModel = normalizeByModel(agent.tokens);
         const tokens = TokenUsage.newTokens(usage);
         const cacheRead = usage.cacheRead;
         const usd = costUsd(agent);
@@ -427,6 +572,7 @@ export class SpendLedger {
         }
         let seen = {
             tokens, cacheRead, cost, priced, project, provider, usage,
+            ...(byModel ? { byModel } : {}),
             costSource: normalizeCostSource(agent.cost?.source),
             model: agent.model || null, rateRevision: agent.cost?.rateRevision || TokenUsage.rateRevision,
         };
@@ -458,8 +604,16 @@ export class SpendLedger {
             const repriced = !firstUsage && previous.usage
                 && seen.costSource === 'estimate' && previous.costSource === 'estimate'
                 && (previous.model !== seen.model || previous.rateRevision !== seen.rateRevision);
-            if (repriced) {
-                const delta = growthCost(agent, usage, previous.usage);
+            const useByModel = Boolean(
+                seen.byModel
+                && seen.costSource === 'estimate'
+                && (!previous.costSource || previous.costSource === 'estimate')
+                && !seen.crewTotal
+                && agent.cost?.estimateSource !== 'adapter'
+                && (firstUsage || previous.byModel),
+            );
+            if (repriced || useByModel) {
+                const delta = growthCost(agent, usage, previous.usage, seen.byModel, previous.byModel, previous.model);
                 if (delta === null) observed.unpricedTokens = observed.tokens + observed.cacheRead;
                 else observed.cost = delta;
             } else {
@@ -494,7 +648,7 @@ export class SpendLedger {
         if (!seen.crewTotal || !cost) return cost;
         const key = this._jobKey(agent);
         const job = this._todayByJob.get(key);
-        const own = growthCost(agent, seen.usage, previous.usage) ?? 0;
+        const own = growthCost(agent, seen.usage, previous.usage, seen.byModel, previous.byModel, previous.model) ?? 0;
         const excess = Math.max(0, cost - own);
         // Lead-only growth is no evidence that a delayed total has arrived.
         // Even a small excess can repeat helper work, including across midnight.
@@ -810,7 +964,7 @@ export class SpendLedger {
         // A westward timezone change or clock correction must not discard a
         // day already in progress. An unsampled ledger can start at any date.
         const [year, month, day] = date.split('-').map(Number);
-        if (date < this.date && localDateKey(new Date(year, month - 1, day + 1)) === this.date
+        if (date < this.date && localDayKey(new Date(year, month - 1, day + 1)) === this.date
             && (this._loaded || this._lastSeen.size || this.coverageSince !== null)) return;
         // Snapshot the old day before clearing it, even within one cohort.
         this._finishCohort();
@@ -855,6 +1009,9 @@ export class SpendLedger {
             if (value) {
                 this._restoreDay(value);
                 since = this.coverageSince;
+                this._knownStored.set(this.date, JSON.stringify(value));
+            } else {
+                this._knownStored.set(this.date, null);
             }
             this._loadSucceeded = true;
         } catch { /* Observe in memory until a server snapshot can replace the unread day. */ }
@@ -933,9 +1090,35 @@ export class SpendLedger {
         this._onServerDay?.();
     }
 
+    _mergeInMemoryDay(day) {
+        const serialize = (totals) => [...totals].map(([key, value]) => ({ key, ...value }));
+        const current = {
+            ...this.today,
+            coverageSince: this.coverageSince,
+            ...(this.fromServer ? { fromServer: true } : {}),
+            projects: serialize(this._todayByProject),
+            providers: serialize(this._todayByProvider),
+            sessions: serialize(this._todayBySession),
+            jobs: serialize(this._todayByJob),
+            ...(this._crewCarry.size ? { crewBalances: [...this._crewCarry] } : {}),
+            ...(this._helpers.size ? { helpers: [...this._helpers] } : {}),
+        };
+        const merged = mergeDayRecords(day, current);
+        this.today = todayTotal(merged);
+        this._todayByProject = restoreTotals(merged.projects);
+        this._todayByProvider = restoreTotals(merged.providers);
+        this._todayBySession = restoreTotals(merged.sessions, { session: true });
+        this._todayByJob = restoreTotals(merged.jobs, { session: true, job: true });
+        this._crewCarry = new Map(Array.isArray(merged.crewBalances) ? merged.crewBalances : []);
+        this._helpers = new Set(Array.isArray(merged.helpers) ? merged.helpers : this._helpers);
+        this.coverageSince = coverageStart(merged.coverageSince);
+        this.fromServer = merged.fromServer === true;
+    }
+
     _persist() {
         if (!this.store || !this._loadSucceeded) return;
-        const key = `${LEDGER_KEY_PREFIX}${this.date}`;
+        const date = this.date;
+        const key = `${LEDGER_KEY_PREFIX}${date}`;
         const serialize = (totals) => [...totals].map(([key, value]) => ({ key, ...value }));
         const jobs = serialize(this._todayByJob).sort(bySpend);
         const balances = new Map(this._crewCarry);
@@ -955,9 +1138,48 @@ export class SpendLedger {
             ...(balances.size ? { crewBalances: [...balances] } : {}),
             ...(this._helpers.size ? { helpers: [...this._helpers] } : {}),
         };
+        const resolveWrite = (existing) => {
+            if (!existing || typeof existing !== 'object') {
+                return { next: value, merged: false, skip: false };
+            }
+            const known = this._knownStored.get(date);
+            const existingJson = JSON.stringify(existing);
+            if (known !== undefined && existingJson === known) {
+                return { next: value, merged: false, skip: false };
+            }
+            const merged = mergeDayRecords(existing, value);
+            return { next: merged, merged: true, skip: JSON.stringify(merged) === existingJson };
+        };
         this._writeTail = this._writeTail
-            .then(() => {
-                if (this._writeLease.acquire().acquired) return this.store.put('meta', { key, value });
+            .then(async () => {
+                const wasHolding = this._writeLease.holds();
+                if (!this._writeLease.acquire().acquired) return;
+                let outcome;
+                if (typeof this.store.updateMeta === 'function') {
+                    await this.store.updateMeta(key, (current) => {
+                        outcome = resolveWrite(current);
+                        return outcome.skip ? current : outcome.next;
+                    });
+                } else {
+                    const needsMergeCheck = !wasHolding && this._writeLease.holds();
+                    if (needsMergeCheck && typeof this.store.get === 'function') {
+                        let existing = null;
+                        try {
+                            const row = await this.store.get('meta', key);
+                            existing = row?.value ?? null;
+                        } catch {
+                            existing = null;
+                        }
+                        outcome = resolveWrite(existing);
+                        if (!outcome.skip) await this.store.put('meta', { key, value: outcome.next });
+                    } else {
+                        outcome = { next: value, merged: false, skip: false };
+                        await this.store.put('meta', { key, value });
+                    }
+                }
+                if (!outcome) return;
+                this._knownStored.set(date, JSON.stringify(outcome.next));
+                if (outcome.merged && this.date === date) this._mergeInMemoryDay(outcome.next);
             })
             .catch(() => { /* the ledger is best effort */ });
     }

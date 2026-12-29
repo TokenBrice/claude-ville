@@ -4,7 +4,7 @@ import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
 import { normalizeCostSource, sessionCost, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
-import { sessionDetailsService } from './SessionDetailsService.js';
+import { isDetailStale, sessionDetailsService } from './SessionDetailsService.js';
 import { isMobileProfile } from './ProfileMode.js';
 import { SESSION_DETAIL_PANEL_REFRESH_INTERVAL } from '../../config/constants.js';
 import { normalizeBuildingType } from '../../config/buildings.js';
@@ -1654,10 +1654,11 @@ export class ActivityPanel {
     }
 
     _tokenUsageForPin(agent, detail) {
+        const detailUsage = isDetailStale(detail)
+            ? null
+            : (detail?.tokenUsage || detail?.tokens || detail?.usage);
         return TokenUsage.normalize(
-            detail?.tokenUsage
-            || detail?.tokens
-            || detail?.usage
+            detailUsage
             || agent?.tokens
             || null
         );
@@ -2770,12 +2771,15 @@ export class ActivityPanel {
         this._updateCausalWaterfall(this.currentAgent);
         this._renderToolHistory(this._causalWaterfallToolHistory);
         this._renderMessages(data.messages || []);
-        // A failed refresh can return the previous snapshot from cache: keep
-        // cached history with the freshness badge, but preserve live snapshot
-        // usage, prompt, and plan rather than rolling them backward.
+        // A failed refresh or server-declared stale fallback can return older
+        // cached history: show it with the freshness badge, but preserve live
+        // snapshot usage, prompt, and plan rather than rolling them backward.
+        const staleDetail = isDetailStale(data);
         const stamp = cache?.entry?.stamp;
         const stampMismatch = Boolean(
-            cache?.stampMoved
+            staleDetail
+            || cache?.serverStale
+            || cache?.stampMoved
             || cache?.matchesSnapshot === false
             || (stamp != null && stamp !== snapshot),
         );

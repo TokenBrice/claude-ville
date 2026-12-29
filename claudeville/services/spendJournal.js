@@ -18,6 +18,7 @@ const path = require('path');
 
 const { readHeadText } = require('../adapters/shared');
 const { SpendLedger } = require('../src/application/SpendLedger.js');
+const { localDayKey, startOfLocalDay } = require('../src/domain/services/localDate.js');
 const { TurnState } = require('../src/domain/services/StatusResolver.js');
 const { TokenUsage } = require('../src/domain/value-objects/TokenUsage.js');
 
@@ -184,7 +185,7 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
 
   // An unseen session is new when all its usage came after the last collection.
   function expectNew(session, agent, now) {
-    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const midnight = startOfLocalDay(now);
     const since = Math.max(midnight, observedAt - NEW_SESSION_WINDOW_MS);
     const first = session.forkedFromId || session.forked_from_id ? -Infinity : firstRequestAt(transcriptOf(session));
     // Usage without a request in the file: not a format this reads.
@@ -234,9 +235,7 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
   /** One day's record, today without a date. `day` is null when none was kept. */
   function read(date = null) {
     if (!ready) {
-      const now = new Date(Date.now());
-      const today = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-      return { date: date || today, day: null, dates: [] };
+      return { date: date || localDayKey(), day: null, dates: [] };
     }
     ledger.current();
     const key = date || ledger.date;

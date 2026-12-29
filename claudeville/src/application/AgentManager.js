@@ -64,8 +64,10 @@ const SIGNATURE_COLLECTION_FIELDS = new Set(['sendMessages', 'workingSet', 'coll
 const RESULT_FIELDS = ['id', 'status', 'success', 'exitCode', 'ts', 'completedAt', 'label',
     'noOutput', 'detail', 'exitCodeSource', 'tool', 'durationMs', 'source'];
 const GIT_FIELDS = ['id', 'status', 'success', 'exitCode', 'exit_code', 'sha', 'url', 'number', 'prNumber', 'pr',
-    'title', 'type', 'ts', 'completedAt', 'sessionId', 'label', 'scanSeq', 'upToDate', 'deleted', 'dryRun', 'inferred'];
+    'title', 'type', 'ts', 'completedAt', 'sessionId', 'label', 'scanSeq', 'upToDate', 'deleted', 'dryRun', 'inferred',
+    'unresolved', 'repoRoot', 'repository', 'branch', 'targetRef', 'upstream', 'attribution'];
 const LANDED_SHA_LIMIT = 200; // adapters/lib/gitWireCodec.js GIT_LANDED_SHAS_MAX
+const GIT_BRANCH_LIMIT = 64;
 const SIGNATURE_KEYED_ROW_LIMIT = 2048;
 const SIGNATURE_KEY_PART_CHARACTERS = 160;
 // Outcomes stay live for 10 s. Remembering a key well past that means it can
@@ -263,6 +265,10 @@ function mixDigestKeyedRows(state, rows, fields) {
         }
         for (const field of fields) mixDigestKeyPart(state, row[field]);
         if (fields === GIT_FIELDS) {
+            const branches = Array.isArray(row.branches) ? row.branches : null;
+            mixDigestKeyPart(state, branches?.length);
+            const branchCount = Math.min(branches?.length || 0, GIT_BRANCH_LIMIT);
+            for (let i = 0; i < branchCount; i++) mixDigestKeyPart(state, branches[i]);
             const landed = Array.isArray(row.landedShas) ? row.landedShas : null;
             mixDigestKeyPart(state, landed?.length);
             const size = Math.min(landed?.length || 0, LANDED_SHA_LIMIT);

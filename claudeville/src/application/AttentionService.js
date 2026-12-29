@@ -245,6 +245,8 @@ export class AttentionService {
         this._known = new Set();       // agent ids currently needing a person
         this._waiting = new Map();     // agent id -> unanswered prompt identity
         this._notifications = new Map(); // agent id -> owned desktop notification
+        this._pendingNotifications = new Map(); // agent id -> in-flight wake token
+        this._pendingSummaryFlush = null; // in-flight summary wake token
         this._visited = new Set();     // ids visited in the current focusNext rotation
         this._faviconEl = null;
         this._destroyed = false;
@@ -382,7 +384,7 @@ export class AttentionService {
 
     _raise(agent, { waitingCount, oldestWaitMs } = attentionSummary([agent], nowFrom(this._clock)), { desktop = true } = {}) {
         const label = attentionLabel(agent);
-        eventBus.emit(EVENTS.ATTENTION_RAISED, {
+        const payload = {
             agentId: agent.id,
             status: agent.status,
             label,
@@ -390,9 +392,10 @@ export class AttentionService {
             reason: agent.waitReason || agent.status || null,
             waitingCount,
             oldestWaitMs,
-        });
+        };
+        eventBus.emit(EVENTS.ATTENTION_RAISED, payload);
         this.toast?.show(`${agent.name} ${label}`, 'warning');
-        if (desktop) this._notify(agent, label);
+        if (desktop) this._notify(agent, label, { audioWake: payload.audioWake });
     }
 
     _acknowledge(agentOrId) {
@@ -580,7 +583,7 @@ export class AttentionService {
         return this.desktopAlerts;
     }
 
-    _notify(agent, label) {
+    _notify(agent, label, { audioWake = null } = {}) {
         if (this._destroyed || !this.desktopAlerts || !this.desktopAlertsAvailable) return;
         if (this.NotificationClass.permission !== 'granted') return;
         // Only speak up when nobody is looking at the village.
@@ -591,12 +594,49 @@ export class AttentionService {
         const collapse = burst.collapsed
             || this._raiseBatch > 1
             || burst.ids.size + 1 > DESKTOP_BURST_MAX;
-        if (collapse) return this._foldIntoDesktopSummary(burst, agent);
+        if (collapse) return this._foldIntoDesktopSummary(burst, agent, audioWake);
+        if (audioWake && typeof audioWake.then === 'function') {
+            burst.ids.add(agent.id);
+            this._showDesktopNotificationAfterWake(agent, label, audioWake, burst);
+            return true;
+        }
         if (!this._showDesktopNotification(agent, label)) return false;
         burst.ids.add(agent.id);
         this._rememberDesktopNotification(agent);
         this._rememberAnnounced(agent);
         return true;
+    }
+
+    _showDesktopNotificationAfterWake(agent, label, audioWake, burst) {
+        const agentId = agent.id;
+        const token = {};
+        this._pendingNotifications.set(agentId, token);
+        void Promise.resolve(audioWake)
+            .catch(() => false)
+            .then((woke) => {
+                if (this._pendingNotifications.get(agentId) !== token) return;
+                this._pendingNotifications.delete(agentId);
+                if (
+                    this._destroyed
+                    || !this.desktopAlerts
+                    || !this.desktopAlertsAvailable
+                    || this.NotificationClass.permission !== 'granted'
+                    || this.doc?.visibilityState === 'visible'
+                    || this._announcedBefore(agent)
+                    || this._desktopSummary?.agentIds.has(agentId)
+                ) {
+                    burst?.ids.delete(agentId);
+                    return;
+                }
+                // Wait for the bounded hidden-tab wake before constructing the OS
+                // alert: if Web Audio failed to wake, let the OS sound ring.
+                if (!this._showDesktopNotification(agent, label, { silent: Boolean(woke) })) {
+                    burst?.ids.delete(agentId);
+                    return;
+                }
+                this._rememberDesktopNotification(agent);
+                this._rememberAnnounced(agent);
+            });
     }
 
     // The burst opens at its first alert and lasts DESKTOP_BURST_MS; once
@@ -615,16 +655,22 @@ export class AttentionService {
     // and agents of an earlier summary that still wait stay counted, so the
     // replacement (same tag, so the OS swaps it in place) never undercounts.
     // Inside a refresh pass the summary is shown once, at the pass's end.
-    _foldIntoDesktopSummary(burst, agent) {
-        const summary = this._desktopSummary || { note: null, agentIds: new Set(), pending: new Set(), dirty: false };
+    _foldIntoDesktopSummary(burst, agent, audioWake = null) {
+        const summary = this._desktopSummary || {
+            note: null, agentIds: new Set(), pending: new Set(), pendingWakes: [], dirty: false,
+        };
         if (!burst.collapsed) {
             for (const id of burst.ids) {
                 summary.agentIds.add(id);
+                this._pendingNotifications.delete(id);
             }
             burst.collapsed = true;
         }
         summary.agentIds.add(agent.id);
         summary.pending.add(agent.id);
+        if (audioWake && typeof audioWake.then === 'function') {
+            summary.pendingWakes.push(audioWake);
+        }
         summary.dirty = true;
         this._desktopSummary = summary;
         return this._raiseBatch > 1 ? true : this._flushDesktopSummary();
@@ -633,6 +679,26 @@ export class AttentionService {
     _flushDesktopSummary() {
         const summary = this._desktopSummary;
         if (!summary?.dirty) return true;
+        if (this.doc?.visibilityState === 'visible') return false;
+        if (summary.pendingWakes?.length) {
+            const wakes = summary.pendingWakes.splice(0);
+            const token = {};
+            this._pendingSummaryFlush = token;
+            void Promise.all(wakes.map(wake => Promise.resolve(wake).catch(() => false)))
+                .then((results) => {
+                    if (this._pendingSummaryFlush !== token) return;
+                    this._pendingSummaryFlush = null;
+                    if (this._destroyed || !this.desktopAlerts || !this.desktopAlertsAvailable) return;
+                    if (this.NotificationClass.permission !== 'granted') return;
+                    if (this._desktopSummary !== summary || !summary.dirty || !summary.agentIds.size) return;
+                    this._dispatchDesktopSummary(summary, { silent: results.some(Boolean) });
+                });
+            return true;
+        }
+        return this._dispatchDesktopSummary(summary, { silent: this._villageRings });
+    }
+
+    _dispatchDesktopSummary(summary, { silent = this._villageRings } = {}) {
         if (this.doc?.visibilityState === 'visible') return false;
         const members = [...summary.agentIds]
             .map(id => this.world?.agents?.get?.(id))
@@ -645,7 +711,7 @@ export class AttentionService {
                 body: minutes ? `oldest ${minutes} min` : 'ClaudeVille',
                 tag: DESKTOP_SUMMARY_TAG,
                 icon: FAVICON_ALERT,
-                silent: this._villageRings,
+                silent,
             });
             if (previous) {
                 previous.onclick = null;
@@ -684,6 +750,7 @@ export class AttentionService {
     }
 
     _closeDesktopSummary() {
+        this._pendingSummaryFlush = null;
         const summary = this._desktopSummary;
         this._desktopSummary = null;
         if (!summary?.note) return;
@@ -692,7 +759,7 @@ export class AttentionService {
         try { summary.note.close(); } catch { /* notifications are best effort */ }
     }
 
-    _showDesktopNotification(agent, label) {
+    _showDesktopNotification(agent, label, { silent = this._villageRings } = {}) {
         const agentId = agent.id;
         this._closeNotification(agentId);
         try {
@@ -701,7 +768,7 @@ export class AttentionService {
                 tag: `claudeville-${agentId}`,
                 icon: FAVICON_ALERT,
                 // The village's own bell carries the sound; the alert stays quiet.
-                silent: this._villageRings,
+                silent,
             });
             this._notifications.set(agentId, note);
             note.onclose = () => {
@@ -760,6 +827,7 @@ export class AttentionService {
     }
 
     _closeNotification(agentId) {
+        this._pendingNotifications.delete(agentId);
         const note = this._notifications.get(agentId);
         if (!note) return;
         this._notifications.delete(agentId);
@@ -769,6 +837,7 @@ export class AttentionService {
     }
 
     _closeAllNotifications() {
+        this._pendingNotifications.clear();
         for (const agentId of [...this._notifications.keys()]) {
             this._closeNotification(agentId);
         }
