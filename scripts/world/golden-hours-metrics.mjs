@@ -201,13 +201,20 @@ export function checkGoldenRun(run, curve, { scenes = GOLDEN_SCENES } = {}) {
   return failures;
 }
 
-/** A curve file from a measured run (the `--update` path), keeping prior tolerances and backends not re-measured. */
+/** A curve file from a measured run (the `--update` path), keeping prior tolerances and scenes/backends not re-measured. */
 export function buildCurve(run, previous = null, meta = {}) {
+  const backends = {};
+  for (const [backend, scenes] of Object.entries(previous?.backends || {})) {
+    backends[backend] = { ...scenes };
+  }
+  for (const [backend, scenes] of Object.entries(run || {})) {
+    backends[backend] = { ...(backends[backend] || {}), ...scenes };
+  }
   return {
     schema: 1,
     note: 'T5 golden hour-sweep curve: island metrics per backend and scene. Regenerate with `npm run world:golden-hours -- --update` after an intended lighting change; review the diff.',
     ...meta,
     tolerances: { ...DEFAULT_TOLERANCES, ...(previous?.tolerances || {}) },
-    backends: { ...(previous?.backends || {}), ...run },
+    backends,
   };
 }

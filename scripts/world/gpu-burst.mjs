@@ -193,10 +193,12 @@ async function burst(page, { levels, frames, reps, debugLoad, renderer: requeste
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const server = await resolveServer(options.url);
-  const browser = await launchBenchBrowser({ headed: options.headed });
+  let server = null;
+  let browser = null;
   const runs = [];
   try {
+    server = await resolveServer(options.url);
+    browser = await launchBenchBrowser({ headed: options.headed });
     for (const scenario of options.scenarios) {
       for (const viewport of options.viewports) {
         for (const zoom of options.zooms) {
@@ -282,8 +284,8 @@ async function main() {
     console.log(JSON.stringify(summary, null, 2));
     if (options.out) writeFileSync(options.out, JSON.stringify({ summary, runs }, null, 2));
   } finally {
-    await browser.close();
-    await server.stop();
+    await browser?.close();
+    await server?.stop();
   }
 }
 

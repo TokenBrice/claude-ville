@@ -609,9 +609,12 @@ export function openFrontReport(type, record, readPng = (name) => readSpritePng(
         const onFloor = (def.openFloor || []).some((rect) => tile.tileX >= def.x + rect.dx && tile.tileX < def.x + rect.dx + rect.width
             && tile.tileY >= def.y + rect.dy && tile.tileY < def.y + rect.dy + rect.height);
         if (!onFloor) errors.push(`bay ${bay.id} tile (${tile.tileX},${tile.tileY}) is not on the building's openFloor`);
-        const blocked = (def.walkExclusion || []).some((rect) => tile.tileX >= def.x + (rect.dx || 0) && tile.tileX < def.x + (rect.dx || 0) + rect.width
-            && tile.tileY >= def.y + (rect.dy || 0) && tile.tileY < def.y + (rect.dy || 0) + rect.height);
-        if (blocked && !onFloor) errors.push(`bay ${bay.id} tile (${tile.tileX},${tile.tileY}) is walk-excluded`);
+        const blocked = (def.walkExclusion || []).some((rect) => {
+            const box = walkExclusionRect(def, rect);
+            return tile.tileX >= box.x0 && tile.tileX <= box.x1
+                && tile.tileY >= box.y0 && tile.tileY <= box.y1;
+        });
+        if (blocked) errors.push(`bay ${bay.id} tile (${tile.tileX},${tile.tileY}) is walk-excluded`);
     }
     return { errors };
 }

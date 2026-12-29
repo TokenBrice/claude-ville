@@ -196,12 +196,11 @@ try {
             dashboard.active = true;
             const card = dashboard.cards.get(agentA.id);
             const obsoleteUsage = { input: 999, output: 0 };
-            dashboard.detailUsage.set(agentA.id, obsoleteUsage);
+            dashboard.detailUsage.set(agentA.id, { stamp: 'stale', usage: obsoleteUsage });
             dashboard._renderUsageFooter(card, dashboard._usageFooterFor(agentA, obsoleteUsage));
             sessionDetailsService.fetchSessionDetailsBatch = async candidates => (
                 new Map(candidates.map(agent => [agent.id, {}]))
             );
-            dashboard._isFetchingDetails = false;
             // The Dashboard fetches detail for the selected row only.
             dashboard._selectedAgentId = agentA.id;
             await dashboard._fetchAllDetails();
@@ -235,7 +234,7 @@ try {
                 snapshotUsage,
                 // The flat row has no footer to hide: an empty detail
                 // recomputes the usage cells, so the stale numbers must go.
-                obsoleteFooterCleared: dashboard.detailUsage.get(agentA.id) === null
+                obsoleteFooterCleared: dashboard.detailUsage.get(agentA.id)?.usage === null
                     && !card._elements.usageTokens.textContent.includes('999'),
                 teamInvalidatesAvatar: teamSignature !== baseSignature,
                 teamRemovalInvalidatesAvatar: teamRemovedSignature !== teamSignature,

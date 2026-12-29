@@ -115,15 +115,16 @@ const read = file => PNG.sync.read(readFileSync(file));
 const luma = lumaAt;
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
 
-await frames(path.join(out, 'zero'), 'sd3:0');
-await frames(path.join(out, 'one'), 'sd3:1');
-// The baseline tree serves its own pages from its own isolated server.
 let baseServer = null;
-if (args['baseline-root']) {
-  const { startIsolatedServer } = await import(pathToFileURL(path.join(path.resolve(args['baseline-root']), 'scripts/smoke/support/isolated-server.mjs')).href);
-  baseServer = await startIsolatedServer();
-  await frames(path.join(out, 'base'), null, renderers, baseServer.baseUrl);
-}
+try {
+  await frames(path.join(out, 'zero'), 'sd3:0');
+  await frames(path.join(out, 'one'), 'sd3:1');
+  // The baseline tree serves its own pages from its own isolated server.
+  if (args['baseline-root']) {
+    const { startIsolatedServer } = await import(pathToFileURL(path.join(path.resolve(args['baseline-root']), 'scripts/smoke/support/isolated-server.mjs')).href);
+    baseServer = await startIsolatedServer();
+    await frames(path.join(out, 'base'), null, renderers, baseServer.baseUrl);
+  }
 
 // A frame captured while a progressive bake (the Canvas sea) is still
 // landing can differ from the baseline: the strength-zero frame is captured
@@ -228,8 +229,10 @@ for (const renderer of renderers) {
   }
   console.log(JSON.stringify(row));
 }
-console.log(`frames: ${out}`);
-for (const failure of failures) console.log(`FAIL ${failure}`);
-if (!failures.length) console.log('PASS');
-await baseServer?.stop?.();
-process.exitCode = failures.length ? 1 : 0;
+  console.log(`frames: ${out}`);
+  for (const failure of failures) console.log(`FAIL ${failure}`);
+  if (!failures.length) console.log('PASS');
+  process.exitCode = failures.length ? 1 : 0;
+} finally {
+  await baseServer?.stop?.();
+}

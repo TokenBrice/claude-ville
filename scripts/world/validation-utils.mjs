@@ -30,7 +30,7 @@ export function createReporter(label) {
 }
 
 export function isFiniteNumber(value) {
-    return Number.isFinite(Number(value));
+    return typeof value === 'number' && Number.isFinite(value);
 }
 
 export function isPositiveNumber(value) {

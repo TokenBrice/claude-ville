@@ -235,7 +235,7 @@ async function measureScene(page, renderer, scene, framesDir, hour) {
     }
     previous = metrics;
   }
-  return { ...previous, unsettled: true, captures: MAX_CAPTURES };
+  return { ...previous, unsettled: true, captures: attempts };
 }
 
 function writeFrame(file, { data, width, height }) {
@@ -317,23 +317,23 @@ async function main() {
       pose: POSE,
       pinnedDate: new Date(PINNED_DATE_MS).toISOString(),
       timezone: TIMEZONE,
-      sceneHours,
+      sceneHours: { ...(previous?.sceneHours || {}), ...sceneHours },
       region: ISLAND_REGION,
     });
-    failures = [...unsettled, ...checkGoldenRun(run, curve, { scenes })];
-    if (!unsettled.length) {
+    const curveFailures = checkGoldenRun(curve.backends, curve);
+    failures = [...unsettled, ...curveFailures, ...pageErrors.map(e => `page error ${e}`)];
+    if (!failures.length) {
       writeFileSync(CURVE_PATH, `${JSON.stringify(curve, null, 2)}\n`);
       console.log(`\nwrote ${path.relative(process.cwd(), CURVE_PATH)}`);
     }
   } else if (Object.keys(LOOK_OVERRIDES).length > 0) {
     // Look overrides purposefully diverge from the committed default curve;
     // still enforce frame settling and zero page errors.
-    failures = [...unsettled];
+    failures = [...unsettled, ...pageErrors.map(e => `page error ${e}`)];
   } else {
     const curve = JSON.parse(readFileSync(CURVE_PATH, 'utf8'));
-    failures = [...unsettled, ...checkGoldenRun(run, curve, { scenes })];
+    failures = [...unsettled, ...checkGoldenRun(run, curve, { scenes }), ...pageErrors.map(e => `page error ${e}`)];
   }
-  if (pageErrors.length) failures.push(...pageErrors.map(e => `page error ${e}`));
 
   if (options.json) {
     mkdirSync(path.dirname(path.resolve(options.json)), { recursive: true });

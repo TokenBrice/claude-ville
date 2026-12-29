@@ -21,11 +21,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BENCH_WEATHER, launchBenchBrowser, openWorld, parseViewport, poseWorld, resolveServer } from './support/world-bench.mjs';
+import { launchBenchBrowser, openWorld, parseViewport, poseWorld, resolveServer } from './support/world-bench.mjs';
 import { prepareNightCapture } from './support/night-capture.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT = path.join(ROOT, 'output', 'council-postcards');
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+  console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 20).map(l => l.replace(/^\/\/ ?/, '')).join('\n'));
+  process.exit(0);
+}
 const args = Object.fromEntries(process.argv.slice(2).map((arg) => {
   const [key, value = 'true'] = arg.replace(/^--/, '').split('=');
   return [key, value];

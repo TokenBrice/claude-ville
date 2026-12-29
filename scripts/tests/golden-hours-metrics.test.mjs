@@ -145,12 +145,15 @@ test('cross-backend limits: WebGPU and WebGL2 agree tightly, Canvas loosely', ()
   assert.ok(failures.some(f => /storm-1915: Canvas/.test(f)), failures.join('; '));
 });
 
-test('buildCurve keeps prior tolerances and backends it did not re-measure', () => {
-  const previous = buildCurve({ canvas: clone(CURVE_SCENES) });
+test('buildCurve keeps prior tolerances, backends, and unmeasured scenes per backend', () => {
+  const previous = buildCurve({ canvas: clone(CURVE_SCENES), webgpu: clone(CURVE_SCENES) });
   previous.tolerances.mean = 2.5;
-  const next = buildCurve({ webgpu: clone(CURVE_SCENES) }, previous);
+  const next = buildCurve({ webgpu: { 'clear-1200': metrics(95, 0.08) } }, previous);
   assert.equal(next.tolerances.mean, 2.5);
   assert.deepEqual(Object.keys(next.backends).sort(), ['canvas', 'webgpu']);
+  assert.equal(next.backends.webgpu['clear-1200'].mean, 95);
+  assert.equal(next.backends.webgpu['clear-2300'].mean, CURVE_SCENES['clear-2300'].mean);
+  assert.equal(Object.keys(next.backends.webgpu).length, Object.keys(CURVE_SCENES).length);
 });
 
 test('the committed curve covers every backend and scene and passes its own checks', () => {

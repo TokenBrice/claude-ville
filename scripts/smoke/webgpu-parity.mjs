@@ -886,9 +886,10 @@ function installParityHelpers() {
       out.webgpu = { ok: false, reason: made.reason, adapter: made.adapter || null };
     }
     const b = await T.renderCapture(gl, 'webgl');
-    const stable = a.capture?.composite && b.capture?.composite
+    if (!b.ok && !out.error) out.error = 'the second WebGL2 reference render() returned false';
+    const stable = a.ok && b.ok && a.capture?.composite && b.capture?.composite
       ? a.capture.composite.every((v, i) => v === b.capture.composite[i])
-      : null;
+      : false;
     out.webglSelfStable = stable;
     // Replay fidelity: the app's own resident world on the same frozen
     // context. A fresh renderer that misses app-held state (a released
@@ -1239,7 +1240,7 @@ function targetCell(target) {
 
 export function caseVerdict(row) {
   if (row.error || row.pageErrors?.length) return 'fail';
-  if (row.webglSelfStable === false) return 'fail';
+  if (Object.hasOwn(row, 'webglSelfStable') && row.webglSelfStable !== true) return 'fail';
   const emission = row.targets?.emission?.status;
   const composite = row.targets?.composite;
   if (emission === 'fail' || composite?.status === 'fail') return 'fail';
@@ -1340,13 +1341,13 @@ async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const outDir = path.resolve(ROOT, options.out || path.join('output', 'webgpu-parity', stamp));
   mkdirSync(outDir, { recursive: true });
-  const server = await resolveServer(options.url);
-  const browser = await launchChromium({ headless: !options.headed, args: [...GPU_LAUNCH_ARGS] });
+  let server = null;
+  let browser = null;
   const report = {
     tool: 'webgpu-parity',
     contract: 'webgpu contract §5 (10.1 Stage A gate)',
     startedAt: new Date().toISOString(),
-    browserVersion: browser.version(),
+    browserVersion: null,
     host: { platform: os.platform(), arch: os.arch(), cpu: os.cpus()[0]?.model || null, loadAverageStart: os.loadavg() },
     passShare: PASS_SHARE,
     options: { ...options, scenarios: options.scenarios.map(s => s.id), sizes: options.sizes.map(s => s.label) },
@@ -1356,6 +1357,9 @@ async function main() {
     burst: null,
   };
   try {
+    server = await resolveServer(options.url);
+    browser = await launchChromium({ headless: !options.headed, args: [...GPU_LAUNCH_ARGS] });
+    report.browserVersion = browser.version();
     for (const size of options.sizes) {
       for (const item of options.scenarios) {
         const name = `${item.id}-${size.label.replace('@', 'dpr')}`;
@@ -1416,8 +1420,8 @@ async function main() {
       console.log(`[webgpu-parity] webgl context loss: ${report.webglLoss.status}${report.webglLoss.reason ? ` (${report.webglLoss.reason})` : ''}`);
     }
   } finally {
-    await browser.close();
-    await server.stop();
+    await browser?.close();
+    await server?.stop();
   }
   if (options.burst) report.burst = runBurst(outDir);
   report.host.loadAverageEnd = os.loadavg();

@@ -4,13 +4,14 @@ import os from 'node:os';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { gpuLaunchArgs, launchChromium } from '../smoke/support/chromium.mjs';
 import { prepareNightCapture } from '../smoke/support/night-capture.mjs';
+import { resolveServer } from '../smoke/support/world-bench.mjs';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const defaultManifest = join(repoRoot, 'scripts', 'world', 'render-baseline-manifest.json');
 const defaultOutput = join(repoRoot, 'output', 'render-baselines', 'current');
-const defaultUrl = process.env.CLAUDEVILLE_URL || 'http://localhost:4000';
+const defaultUrl = process.env.CLAUDEVILLE_URL || null;
 
 const WEATHER = Object.freeze({
     clear: { type: 'clear', intensity: 0, precipitation: 0, fog: 0, cloudCover: 0.08, windX: 0 },
@@ -46,7 +47,7 @@ function parseList(value) {
 
 function parseArgs(argv) {
     const options = {
-        url: defaultUrl.replace(/\/+$/, ''),
+        url: defaultUrl ? defaultUrl.replace(/\/+$/, '') : null,
         manifest: defaultManifest,
         outDir: defaultOutput,
         only: [],
@@ -410,6 +411,17 @@ async function runCapture(browser, run, options) {
         }, run.expected || {}, { timeout: 60_000 });
         await freezeFixture(page, Number(run.timelineMs) || 0);
         await configureCapture(page, run);
+        const activeBackend = await page.evaluate(() => ({
+            mode: window.__claudeVilleApp?.renderer?.worldRendererMode ?? null,
+            reason: window.__claudeVilleApp?.renderer?.worldBackendReason ?? null,
+        }));
+        const expectedBackend = run.mode === 'webgl' ? 'webgl' : 'canvas';
+        if (activeBackend.mode !== expectedBackend) {
+            throw new Error(
+                `${run.id}--${run.mode}: active worldRendererMode is "${activeBackend.mode}", expected "${expectedBackend}"`
+                + `${activeBackend.reason ? ` (${activeBackend.reason})` : ''}`,
+            );
+        }
         const environment = await collectEnvironment(page, browser, run, options);
         const measured = await profileCapture(page, options.profileMs);
         const adaptiveOverlay = await collectOverlaySignature(page);
@@ -504,11 +516,15 @@ async function main() {
         return;
     }
     mkdirSync(options.outDir, { recursive: true });
-    const browser = await chromium.launch({ headless: !options.headed });
+    let server = null;
+    let browser = null;
     const results = [];
     try {
+        server = await resolveServer(options.url);
+        const runOptions = { ...options, url: server.baseUrl };
+        browser = await launchChromium({ headless: !options.headed, args: gpuLaunchArgs() });
         for (const run of matrix) {
-            const result = await runCapture(browser, run, options);
+            const result = await runCapture(browser, run, runOptions);
             results.push(result);
             console.log(JSON.stringify({
                 captured: `${run.id}--${run.mode}`,
@@ -520,7 +536,8 @@ async function main() {
             }));
         }
     } finally {
-        await browser.close();
+        await browser?.close();
+        await server?.stop();
     }
     const runSummary = {
         schemaVersion: 1,

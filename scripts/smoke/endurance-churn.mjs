@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { makeTempDir } from '../tests/support/tmp.mjs';
 import { launchChromium, gpuLaunchArgs } from './support/chromium.mjs';
 import { startIsolatedServer } from './support/isolated-server.mjs';
+import { browserRootPid } from './support/world-bench.mjs';
 import { agentIdForBody, characterBodies } from '../../claudeville/src/presentation/character-mode/__simfixture__/WorldScenarios.js';
 
 const USAGE = `usage: node scripts/smoke/endurance-churn.mjs [options]
@@ -190,11 +191,16 @@ async function installHelpers(page) {
     });
 }
 
-function findBrowserPid() {
+function findBrowserPid(tag = null) {
+    if (tag) {
+        const pid = browserRootPid(tag);
+        if (pid) return String(pid);
+    }
     const kids = execFileSync('pgrep', ['-P', String(process.pid)]).toString().trim().split('\n').filter(Boolean);
     for (const k of kids) {
         const args = execFileSync('ps', ['-o', 'args=', '-p', k]).toString();
-        if (args.includes('chrome') && !args.includes('--type=')) return k;
+        if (tag && args.includes(`--cv-bench-tag=${tag}`) && !args.includes('--type=')) return k;
+        if (!tag && /chrome|chromium/i.test(args) && !args.includes('--type=')) return k;
     }
     throw new Error('browser pid not found');
 }
@@ -356,7 +362,8 @@ export async function runEnduranceChurn(argv = process.argv.slice(2), {
             baseUrl = server.baseUrl;
             port = server.port;
         } else {
-            port = Number(new URL(baseUrl).port);
+            const parsedUrl = new URL(baseUrl);
+            port = Number(parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80));
         }
         log(`server on ${baseUrl}`);
 
@@ -372,9 +379,10 @@ export async function runEnduranceChurn(argv = process.argv.slice(2), {
         assert.ok(template, 'the fixture session never appeared on /api/sessions; churn needs a real session shape to vary');
         log(`churn template: provider=${template.provider} status=${template.status}`);
 
+        const benchTag = `endurance-${process.pid}-${nowMs()}`;
         browser = await launch({
             headless: !options.headed,
-            args: ['--no-sandbox', '--enable-precise-memory-info', ...launchArgs()],
+            args: ['--enable-precise-memory-info', `--cv-bench-tag=${benchTag}`, ...launchArgs()],
         });
         const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
         await context.addInitScript(installCensus);
@@ -394,7 +402,7 @@ export async function runEnduranceChurn(argv = process.argv.slice(2), {
         assert.equal(boot.boot, 'ready', `the World failed to boot (${boot.backend || 'no reason recorded'})`);
         assert.equal(boot.mode, 'webgl', `the World came up as ${boot.mode || 'unknown'} (${boot.backend || 'no reason'}); this smoke needs the WebGL2 backend`);
 
-        const browserPid = browserPidForRun();
+        const browserPid = browserPidForRun(benchTag);
         const startedAt = nowMs();
         await wait(5000);
         await sample(page, cdp, browserPid, 0); // boot baseline, evidence only

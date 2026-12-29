@@ -2,7 +2,8 @@
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gpuLaunchArgs, launchChromium } from './support/chromium.mjs';
 import { resolveServer } from './support/world-bench.mjs';
 
@@ -60,7 +61,7 @@ Options:
   --rss-gate-check          Verify RSS plateau and growth controls; no server or soak
   --help                    Print this help
 
-The default run is the release-gate 10-minute World and 30-minute server soak.
+The default run is a 10-minute World and 30-minute server soak (not part of the release gate).
 A short run, e.g. --browser-seconds=40 --server-seconds=40 --interval-seconds=10
 --warmup-seconds=10, keeps the same gates with fewer checkpoints.
 Provider append/rotation behavior is covered by watcher-runtime.mjs; this script
@@ -221,10 +222,22 @@ async function checkListenerCounter() {
     });
     assert.equal(await count(), baseline, 'explicit removal must restore the baseline');
     const root = 'http://listener-probe.local';
-    for (const path of ['src/infrastructure/ChronicleStore.js', 'src/domain/events/DomainEvent.js']) {
-      const body = await readFile(new URL(`../../claudeville/${path}`, import.meta.url), 'utf8');
-      await page.route(`${root}/${path}`, route => route.fulfill({ contentType: 'text/javascript', body }));
-    }
+    const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../claudeville/src');
+    await page.route(`${root}/src/**`, async (route) => {
+      const urlPath = new URL(route.request().url()).pathname;
+      const rel = urlPath.replace(/^\/src\//, '');
+      const target = path.resolve(srcRoot, rel);
+      if (!target.startsWith(`${srcRoot}${path.sep}`)) {
+        await route.fulfill({ status: 403, contentType: 'text/plain', body: 'Forbidden' });
+        return;
+      }
+      try {
+        const body = await readFile(target, 'utf8');
+        await route.fulfill({ contentType: 'text/javascript', body });
+      } catch {
+        await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' });
+      }
+    });
     await page.route(`${root}/`, route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }));
     await page.goto(`${root}/`);
     await page.evaluate(async () => {

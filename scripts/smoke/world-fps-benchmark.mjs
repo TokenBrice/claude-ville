@@ -1822,10 +1822,9 @@ async function runLiveParity(browser, baseUrl, options, spec, repetition) {
       afterWarmup = await readWorldStateSnapshot(page);
       await addLiveProfile(page, afterWarmup);
     }
-    // Capture pre-crossing state BEFORE releasing arrivals so both N=80
-    // (full -> compact 46-model LOD bake) and N=96 occur inside the timed window.
-    const before = await readCrowdState(page, cdp);
-    const populationBefore = crossing ? await page.evaluate(() => window.__claudeVilleApp.world.agents.size) : null;
+    // Schedule crossing relative to the timed window start and capture pre-window
+    // state right before the timed measurement begins, so both N=80 (full -> compact
+    // 46-model LOD bake) and N=96 are verified strictly inside the timed window.
     if (crossing) {
       const firstMs = await page.evaluate(() => {
         const sim = window.__claudeVilleApp.agentSimulator;
@@ -1839,6 +1838,8 @@ async function runLiveParity(browser, baseUrl, options, spec, repetition) {
         await sleep(Math.max(0, spanMs - durationMs / 2));
       }
     }
+    const before = await readCrowdState(page, cdp);
+    const populationBefore = crossing ? await page.evaluate(() => window.__claudeVilleApp.world.agents.size) : null;
     const metrics = await measureLiveParityWindow(page, durationMs);
     if (spec.cpuThrottle) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     const { paletteRevision, heapUsedMB, ...crowd } = await readCrowdState(page, cdp);

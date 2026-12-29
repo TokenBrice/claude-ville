@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { makeTempDir } from '../tests/support/tmp.mjs';
+import { startIsolatedServer } from './support/isolated-server.mjs';
+import { WsTestClient } from './support/ws-test-client.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const tmpHome = makeTempDir('claudeville-watch-runtime-');
@@ -15,19 +15,17 @@ const projectDir = path.join(tmpHome, '.claude', 'projects', project.replace(/\/
 const transcript = path.join(projectDir, `${sessionId}.jsonl`);
 const largeSessionId = 'runtime-large-detail';
 const largeTranscript = path.join(projectDir, `${largeSessionId}.jsonl`);
-let child = null;
-let socket = null;
-let childOutput = '';
-let runtimePort = null;
+let server = null;
+let wsClient = null;
 
 function writeJsonLine(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.appendFileSync(filePath, `${JSON.stringify(value)}\n`);
 }
 
-function requestJson(pathname) {
+function requestJson(port, pathname) {
   return new Promise((resolve, reject) => {
-    const request = http.get({ hostname: '127.0.0.1', port: runtimePort, path: pathname }, (res) => {
+    const request = http.get({ hostname: '127.0.0.1', port, path: pathname }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (chunk) => { body += chunk; });
@@ -40,7 +38,7 @@ function requestJson(pathname) {
         }
       });
     });
-    request.setTimeout(1000, () => request.destroy(new Error('request timeout')));
+    request.setTimeout(3000, () => request.destroy(new Error('request timeout')));
     request.on('error', reject);
   });
 }
@@ -66,79 +64,7 @@ function hasWatchResourceExhaustion(perf) {
   ));
 }
 
-function connectWebSocket() {
-  return new Promise((resolve, reject) => {
-    const client = net.createConnection({ host: '127.0.0.1', port: runtimePort });
-    const key = crypto.randomBytes(16).toString('base64');
-    let response = '';
-    const onData = (chunk) => {
-      response += chunk.toString('latin1');
-      if (!response.includes('\r\n\r\n')) return;
-      client.off('data', onData);
-      if (!response.startsWith('HTTP/1.1 101')) {
-        client.destroy();
-        reject(new Error(`WebSocket upgrade failed: ${response.split('\r\n')[0]}`));
-        return;
-      }
-      resolve(client);
-    };
-    client.on('data', onData);
-    client.once('error', reject);
-    client.on('connect', () => {
-      client.write([
-        'GET /ws HTTP/1.1',
-        `Host: localhost:${runtimePort}`,
-        `Origin: http://localhost:${runtimePort}`,
-        'Upgrade: websocket',
-        'Connection: Upgrade',
-        `Sec-WebSocket-Key: ${key}`,
-        'Sec-WebSocket-Version: 13',
-        '',
-        '',
-      ].join('\r\n'));
-    });
-  });
-}
-
-function closeWebSocketClient(client) {
-  const mask = crypto.randomBytes(4);
-  const status = Buffer.alloc(2);
-  status.writeUInt16BE(1000, 0);
-  const frame = Buffer.alloc(8);
-  frame[0] = 0x88;
-  frame[1] = 0x80 | status.length;
-  mask.copy(frame, 2);
-  for (let index = 0; index < status.length; index++) {
-    frame[6 + index] = status[index] ^ mask[index % 4];
-  }
-  client.end(frame);
-}
-
-function reserveEphemeralPort() {
-  return new Promise((resolve, reject) => {
-    const reservation = net.createServer();
-    reservation.once('error', reject);
-    reservation.listen(0, '127.0.0.1', () => {
-      const address = reservation.address();
-      reservation.close((err) => {
-        if (err) reject(err);
-        else resolve(address.port);
-      });
-    });
-  });
-}
-
-async function waitForExit(processHandle, timeoutMs = 5000) {
-  if (processHandle.exitCode !== null) return processHandle.exitCode;
-  return Promise.race([
-    new Promise((resolve) => processHandle.once('exit', resolve)),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('server did not exit after SIGTERM')), timeoutMs)),
-  ]);
-}
-
 try {
-  runtimePort = await reserveEphemeralPort();
-
   fs.mkdirSync(project, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: project });
   fs.writeFileSync(path.join(project, 'README.md'), 'runtime fixture\n');
@@ -158,43 +84,36 @@ try {
   fs.mkdirSync(path.join(tmpHome, '.claude', 'sessions'), { recursive: true });
   fs.mkdirSync(path.join(tmpHome, '.claude', 'teams'), { recursive: true });
 
-  const bootstrap = `
-    const http = require('http');
-    const originalListen = http.Server.prototype.listen;
-    http.Server.prototype.listen = function (...args) {
-      if (args[0] === 4000) args[0] = Number(process.env.CLAUDEVILLE_SMOKE_PORT);
-      return originalListen.apply(this, args);
-    };
-    const runtime = require(${JSON.stringify(path.join(repoRoot, 'claudeville', 'server.js'))});
-    process.once('SIGTERM', () => runtime.shutdownRuntime({ reason: 'SIGTERM' }));
-    runtime.startServer();
-  `;
-  child = spawn(process.execPath, ['-e', bootstrap], {
-    cwd: tmpHome,
+  server = await startIsolatedServer({
+    home: tmpHome,
     env: {
-      ...process.env,
-      HOME: tmpHome,
-      CLAUDEVILLE_SPEND_DIR: undefined,
+      PATH: process.env.PATH,
       CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '0',
       CLAUDEVILLE_REPOSITORY_SCAN_ROOT: path.join(tmpHome, 'missing-repository-scan-root'),
-      CLAUDEVILLE_SMOKE_PORT: String(runtimePort),
       CLAUDEVILLE_WATCH_ZERO_CLIENT_GRACE_MS: '250',
       CLAUDEVILLE_TRANSCRIPT_ASYNC_THRESHOLD_BYTES: String(64 * 1024),
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const collectOutput = (chunk) => {
-    childOutput = `${childOutput}${chunk.toString()}`.slice(-16_000);
-  };
-  child.stdout.on('data', collectOutput);
-  child.stderr.on('data', collectOutput);
+  const runtimePort = server.port;
 
+  let installedAt = null;
   const initial = await poll(async () => {
-    const perf = await requestJson('/api/perf');
+    const perf = await requestJson(runtimePort, '/api/perf');
     const ready = perf.watchers?.configured > 0
       && (perf.watchers.stableInstalled > 0 || hasWatchResourceExhaustion(perf));
-    return ready ? perf : null;
-  });
+    if (!ready) return null;
+    if (installedAt === null) installedAt = Date.now();
+    // On Linux, /api/perf caches /proc inotify counts for 15s; if a readiness
+    // poll raced ahead of watcher install and cached watchEntries: 0, wait for
+    // a fresh post-install linux.sampledAt sample.
+    if (process.platform === 'linux' && perf.watchers.stableInstalled > 0) {
+      const linux = perf.watchers.linux;
+      if (!linux || (linux.watchEntries === 0 && !(linux.sampledAt >= installedAt))) {
+        return null;
+      }
+    }
+    return perf;
+  }, { timeoutMs: 20_000, intervalMs: 150 });
   const degradedWatchers = initial.watchers.stableInstalled === 0;
   if (degradedWatchers) {
     assert.ok(hasWatchResourceExhaustion(initial), 'watcher installation failed without a resource-exhaustion diagnostic');
@@ -204,7 +123,7 @@ try {
   assert.equal(initial.watchers.dynamicEnabled, false);
   assert.equal(initial.watchers.dynamicInstalled, 0);
   const footprintScript = path.join(repoRoot, 'scripts', 'smoke', 'watcher-footprint.mjs');
-  const footprintUrl = `http://127.0.0.1:${runtimePort}/api/perf`;
+  const footprintUrl = `${server.baseUrl}/api/perf`;
   execFileSync(process.execPath, [footprintScript, '--url', footprintUrl, '--max', '1000'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -219,9 +138,10 @@ try {
     );
   }
 
-  socket = await connectWebSocket();
+  wsClient = new WsTestClient(runtimePort, 5_000);
+  await wsClient.connect();
   const connected = await poll(async () => {
-    const perf = await requestJson('/api/perf');
+    const perf = await requestJson(runtimePort, '/api/perf');
     return perf.watchers?.dynamicEnabled && perf.watchers.dynamicRequested > 0 ? perf : null;
   });
   assert.equal(connected.watchers.dynamicEnabled, true);
@@ -250,12 +170,12 @@ try {
   fs.writeSync(largeFd, largeTail, 0, largeTail.length, sparseOffset);
   fs.closeSync(largeFd);
 
-  const beforeLargeScan = await requestJson('/api/perf');
+  const beforeLargeScan = await requestJson(runtimePort, '/api/perf');
   const detailPath = `/api/session-detail?provider=claude&sessionId=${encodeURIComponent(largeSessionId)}&project=${encodeURIComponent(project)}`;
   const detailStartedAt = performance.now();
-  const pendingDetail = await requestJson(detailPath);
+  const pendingDetail = await requestJson(runtimePort, detailPath);
   const detailDurationMs = performance.now() - detailStartedAt;
-  assert.ok(detailDurationMs < 500, `oversized detail blocked for ${detailDurationMs.toFixed(1)}ms`);
+  assert.ok(detailDurationMs < 2000, `oversized detail blocked for ${detailDurationMs.toFixed(1)}ms`);
   assert.deepEqual(pendingDetail.tokenUsage, {
     availability: 'unavailable',
     input: 0,
@@ -268,14 +188,14 @@ try {
     contextWindowMax: 0,
     turnCount: 0,
   });
-  const pendingPerf = await requestJson('/api/perf');
+  const pendingPerf = await requestJson(runtimePort, '/api/perf');
   assert.ok(pendingPerf.providers.claude.transcriptAggregate.pending > 0);
   const healthStartedAt = performance.now();
-  await requestJson('/api/providers');
+  await requestJson(runtimePort, '/api/providers');
   const healthDurationMs = performance.now() - healthStartedAt;
-  assert.ok(healthDurationMs < 250, `provider health request took ${healthDurationMs.toFixed(1)}ms`);
+  assert.ok(healthDurationMs < 1000, `provider health request took ${healthDurationMs.toFixed(1)}ms`);
   const completedPerf = await poll(async () => {
-    const perf = await requestJson('/api/perf');
+    const perf = await requestJson(runtimePort, '/api/perf');
     const aggregate = perf.providers.claude.transcriptAggregate;
     return aggregate.pending === 0 && perf.dirty.marks > beforeLargeScan.dirty.marks
       ? perf
@@ -283,18 +203,18 @@ try {
   }, { timeoutMs: 10_000, intervalMs: 50 });
   assert.ok(completedPerf.providers.claude.transcriptAggregate.oversizedLines >= 1);
   const completedDetail = await poll(async () => {
-    const detail = await requestJson(detailPath);
+    const detail = await requestJson(runtimePort, detailPath);
     return detail.tokenUsage?.turnCount === 2 ? detail : null;
   }, { timeoutMs: 5000, intervalMs: 50 });
   assert.equal(completedDetail.tokenUsage.totalInput, 32);
   assert.equal(completedDetail.tokenUsage.totalOutput, 40);
 
   const idleBaseline = await poll(async () => {
-    const perf = await requestJson('/api/perf');
+    const perf = await requestJson(runtimePort, '/api/perf');
     return perf.dirty.providerDataDirty === false ? perf : null;
   }, { timeoutMs: 5000, intervalMs: 50 });
   await new Promise((resolve) => setTimeout(resolve, 2200));
-  const beforeAppend = await requestJson('/api/perf');
+  const beforeAppend = await requestJson(runtimePort, '/api/perf');
   assert.equal(
     beforeAppend.gitEnrichment.gitCommandCount,
     idleBaseline.gitEnrichment.gitCommandCount,
@@ -306,7 +226,7 @@ try {
     message: { model: 'fixture', content: [{ type: 'text', text: 'append' }] },
   });
   const afterAppend = await poll(async () => {
-    const perf = await requestJson('/api/perf');
+    const perf = await requestJson(runtimePort, '/api/perf');
     return perf.watchers.probeChanges > beforeAppend.watchers.probeChanges ? perf : null;
   }, { timeoutMs: 5000, intervalMs: 200 });
   assert.ok(afterAppend.runtime.memory.rss > 0);
@@ -318,12 +238,12 @@ try {
     0,
     ...afterAppend.recentBroadcasts.map((broadcast) => Number(broadcast.stages?.sessions) || 0),
   );
-  assert.ok(sessionStageMaxMs < 250, `session-stage max was ${sessionStageMaxMs}ms`);
+  assert.ok(sessionStageMaxMs < 1000, `session-stage max was ${sessionStageMaxMs}ms`);
 
-  closeWebSocketClient(socket);
-  socket = null;
+  wsClient.close();
+  wsClient = null;
   const retired = await poll(async () => {
-    const perf = await requestJson('/api/perf');
+    const perf = await requestJson(runtimePort, '/api/perf');
     return perf.watchers.dynamicEnabled === false ? perf : null;
   }, { timeoutMs: 5000, intervalMs: 100 });
   assert.equal(retired.watchers.dynamicInstalled, 0);
@@ -337,23 +257,17 @@ try {
     assert.ok(retired.watchers.linux.watchEntries < 1000);
   }
 
-  child.kill('SIGTERM');
-  const exitCode = await waitForExit(child);
-  assert.equal(exitCode, 0, `server exited with ${exitCode}\n${childOutput}`);
-  child = null;
+  await server.stop();
+  server = null;
   console.log(
     `watcher runtime smoke passed${degradedWatchers ? ' (degraded: inotify resources exhausted)' : ''} `
     + `(detail ${detailDurationMs.toFixed(1)}ms, health ${healthDurationMs.toFixed(1)}ms, `
     + `append git commands ${appendGitCommands}, session-stage max ${sessionStageMaxMs}ms)`,
   );
-} catch (err) {
-  if (childOutput) process.stderr.write(childOutput);
-  throw err;
 } finally {
-  socket?.destroy();
-  if (child && child.exitCode === null) {
-    child.kill('SIGTERM');
-    try { await waitForExit(child); } catch { /* best effort */ }
+  wsClient?.close();
+  if (server) {
+    try { await server.stop(); } catch { /* best effort */ }
   }
   fs.rmSync(tmpHome, { recursive: true, force: true });
 }

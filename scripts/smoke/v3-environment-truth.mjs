@@ -351,6 +351,9 @@ async function openArm(browser, baseUrl, { renderer, reduced }) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(String(error?.message || error).slice(0, 300)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.push(String(msg.text() || '').slice(0, 300));
+  });
   const url = new URL(`${baseUrl}/`);
   url.searchParams.set('sim', '1');
   url.searchParams.set('scenario', 'no-agents');
@@ -894,18 +897,25 @@ async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const out = path.resolve(ROOT, options.out || path.join('output', 'v3-environment-truth', stamp));
   mkdirSync(out, { recursive: true });
-  const server = await resolveServer(options.url);
-  const browser = await launchChromium({ headless: !options.headed, args: [...GPU_LAUNCH_ARGS] });
-  const report = { tool: 'v3-environment-truth', startedAt: new Date().toISOString(), browserVersion: browser.version(), options, backends: {}, rows: [] };
+  let server = null;
+  let browser = null;
+  const report = { tool: 'v3-environment-truth', startedAt: new Date().toISOString(), browserVersion: null, options, backends: {}, rows: [] };
   let failed = 0;
   let unavailable = 0;
   try {
+    server = await resolveServer(options.url);
+    browser = await launchChromium({ headless: !options.headed, args: [...GPU_LAUNCH_ARGS] });
+    report.browserVersion = browser.version();
     // One fresh page per session: each truth timeline, the static arm, the
     // motion arm.
     const sessions = [
       ...(options.arms.includes('truth') ? options.timelines.map(tl => ({ arm: 'truth', tl })) : []),
       ...['static', 'motion'].filter(arm => options.arms.includes(arm)).map(arm => ({ arm })),
     ];
+    if (!sessions.length || !options.renderers.length) {
+      failed++;
+      report.rows.push({ failures: ['empty matrix: no renderers or arms selected'] });
+    }
     backends: for (const renderer of options.renderers) {
       for (const { arm, tl } of sessions) {
         const reduced = arm !== 'motion';
@@ -948,14 +958,23 @@ async function main() {
           } else if (arm === 'truth') await runTruth(page, tl, record, renderer);
           else await runScenes(page, options, record, { reduced });
         } finally {
-          if (errors.length) report.rows.push({ renderer, arm, timeline: tl, pageErrors: [...new Set(errors)].slice(0, 5) });
+          if (errors.length) {
+            const uniqueErrors = [...new Set(errors)].slice(0, 5);
+            failed++;
+            report.rows.push({ renderer, arm, timeline: tl, pageErrors: uniqueErrors, failures: uniqueErrors.map(e => `browser error: ${e}`) });
+            console.log(`[v3-truth] FAIL ${renderer} ${arm} browser errors: ${uniqueErrors.join('; ')}`);
+          }
           await context.close();
         }
       }
     }
+    if (!report.rows.length && !unavailable) {
+      failed++;
+      report.rows.push({ failures: ['no checks executed'] });
+    }
   } finally {
-    await browser.close();
-    await server.stop();
+    await browser?.close();
+    await server?.stop();
   }
   report.verdict = failed ? 'FAIL' : unavailable ? 'INCOMPLETE' : 'PASS';
   report.failures = failed;

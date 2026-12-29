@@ -6,6 +6,7 @@
 // Output: docs/assets/github/*.png with --write, else output/playwright/marketing-*.png.
 import { gpuLaunchArgs, launchChromium } from '../smoke/support/chromium.mjs';
 import { prepareNightCapture } from '../smoke/support/night-capture.mjs';
+import { resolveServer } from '../smoke/support/world-bench.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -14,11 +15,15 @@ import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    console.log('Usage: node scripts/world/capture-marketing.mjs [--write] [--url=<url>] [--help]');
+    process.exit(0);
+}
 const write = process.argv.includes('--write');
+const urlArg = process.argv.find((arg) => arg.startsWith('--url='))?.slice('--url='.length) || null;
 const outDir = write ? join(repoRoot, 'docs', 'assets', 'github') : join(repoRoot, 'output', 'playwright');
 const prefix = write ? '' : 'marketing-';
-const baseUrl = (process.env.CLAUDEVILLE_URL || 'http://localhost:4000').replace(/\/+$/, '');
-const url = `${baseUrl}/?sim=1&scenario=readme-showcase&renderer=webgpu&frontier=1`;
+let url = '';
 // Sim session ids: the scenario's `readme-` ids plus the adapter-shaped
 // thread ids (`deepseek-dsth_…`, `zai-glmth_…`, `antigravity-…`).
 const SIM_SESSION_ID_PREFIXES = ['readme-', 'deepseek-', 'zai-', 'antigravity-'];
@@ -339,14 +344,21 @@ async function withWebGpuBackdrop(page, captureFn) {
 }
 
 // Unified Chromium launcher (`CLAUDEVILLE_CHROME`, bundled Chromium, or system Chrome) with host GPU flags.
-const browser = await launchChromium({
-    headless: true,
-    args: ['--autoplay-policy=no-user-gesture-required', ...gpuLaunchArgs()],
-});
+let server = null;
+let browser = null;
+let ctx = null;
+let winterCtx = null;
+let cardCtx = null;
 try {
+    server = await resolveServer(urlArg || process.env.CLAUDEVILLE_URL || null);
+    url = `${server.baseUrl}/?sim=1&scenario=readme-showcase&renderer=webgpu&frontier=1`;
+    browser = await launchChromium({
+        headless: true,
+        args: ['--autoplay-policy=no-user-gesture-required', ...gpuLaunchArgs()],
+    });
     const requests = [];
     const errors = [];
-    const ctx = await createMarketingContext(browser, CAPTURE_EPOCH_MS, requests);
+    ctx = await createMarketingContext(browser, CAPTURE_EPOCH_MS, requests);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (message) => {
@@ -473,9 +485,10 @@ try {
     await page.evaluate(() => document.activeElement?.blur?.());
     await page.waitForTimeout(500);
     await ctx.close();
+    ctx = null;
 
     // Winter aurora night: fresh mid-winter context with snow-laden roofs & clear aurora sky.
-    const winterCtx = await createMarketingContext(browser, WINTER_EPOCH_MS, requests);
+    winterCtx = await createMarketingContext(browser, WINTER_EPOCH_MS, requests);
     const winterPage = await winterCtx.newPage();
     winterPage.on('pageerror', (e) => errors.push(e.message));
     winterPage.on('console', (message) => {
@@ -515,8 +528,10 @@ try {
     assert.ok(winterState.snowCover >= 0.5, `Expected settled winter snow cover, got ${winterState.snowCover}`);
     await shot(winterPage, 'world-winter-aurora');
     await winterCtx.close();
+    winterCtx = null;
 
-    const card = await (await browser.newContext({ viewport: { width: 1280, height: 640 }, deviceScaleFactor: 1 })).newPage();
+    cardCtx = await browser.newContext({ viewport: { width: 1280, height: 640 }, deviceScaleFactor: 1 });
+    const card = await cardCtx.newPage();
     await card.setContent(`<!doctype html><html><body style="margin:0;position:relative;width:1280px;height:640px;overflow:hidden;background:#0b0f14">
       <img src="data:image/png;base64,${cardSource}" style="position:absolute;inset:0;width:1280px;height:640px"/>
       <div style="position:absolute;inset:0;background:linear-gradient(180deg, rgba(8,6,10,0) 45%, rgba(8,6,10,0.6) 70%, rgba(8,6,10,0.92) 100%)"></div>
@@ -536,5 +551,9 @@ try {
     console.log('Synthetic API requests:', [...new Set(requests)]);
     console.log('errors: none');
 } finally {
-    await browser.close();
+    try { await cardCtx?.close(); } catch { /* best-effort cleanup */ }
+    try { await winterCtx?.close(); } catch { /* best-effort cleanup */ }
+    try { await ctx?.close(); } catch { /* best-effort cleanup */ }
+    try { await browser?.close(); } catch { /* best-effort cleanup */ }
+    try { await server?.stop(); } catch { /* best-effort cleanup */ }
 }
