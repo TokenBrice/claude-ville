@@ -104,7 +104,7 @@ Choose **Signals** for attention bells or **Town band** for continuous town musi
 | **Google Antigravity (`agy`)** | `~/.gemini/antigravity-cli/` (plus best-effort discovery of `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/`, T3 Code's `~/.t3/userdata/providers/antigravity/*/antigravity-acp/`, and Hobotnica's `$HOBOTNICA_HOME/userdata/providers/antigravity/*/antigravity-acp/`) |
 | **Google Gemini CLI** | `~/.gemini/tmp/` |
 | **xAI Grok CLI** | `~/.grok/sessions/` |
-| **Kimi / Kimi Code** | `~/.kimi/sessions/` and `~/.kimi-code/sessions/` |
+| **Kimi / Kimi Code** | `~/.kimi-code/sessions/` |
 | **OpenCode** | `~/.local/share/opencode/opencode.db` |
 | **OMP (Oh My Pi)** | `~/.omp/agent/sessions/` |
 | **DeepSeek agents (`deepseek-cc-mcp` MCP server)** | `~/.local/state/deepseek-cc-mcp/` (or `DEEPSEEK_CC_STATE_DIR`) |

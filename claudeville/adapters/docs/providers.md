@@ -141,7 +141,7 @@ Reads `brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (falling
 
 ### Kimi Code resolution, lineage, and outcomes
 
-- **Project resolution:** Matches both persisted `sessionId` and root-validated `sessionDir`/basename keys in `session_index.jsonl`, falling back to `state.json` `workDir`, then agent `homedir` (older layouts only), then `config.update.cwd`. Index fallback rescans are bounded by `CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_{BYTES,LINES,MS}` (2 MiB / 8,192 lines / 20 ms).
+- **Project resolution:** Matches both persisted `sessionId` and root-validated `sessionDir`/basename keys in `session_index.jsonl`, falling back to `state.json` `workDir`, then agent `homedir` (older layouts only), then `config.update.cwd`. Index reads are signature-cached and tail-bounded (`KIMI_CODE_INDEX_MAX_LINES = 4096` lines, 8 MiB tail cap); older sessions fall back to `state.json` and wire metadata.
 - **Subagents:** Scans every `agents/<agent>/wire.jsonl` (`main` is primary; others become `sub-agent`). Nested lineage uses `state.json` `agents.<agent>.parentAgentId` when active, else the main session. If child wires are active while `main` is stale/absent, the parent stays visible with child activity and detail lookups fall back to the newest child wire.
 - **Models & outcomes (RG-2):** `config.update.modelAlias` supplies early model/context before `usage.record`; token fields accept camelCase or snake_case. `tool.result` pairs back by `toolCallId`/`uuid`/aliases: numeric exit fields set `exitCodeSource: 'exit'`, bare `isError`/`is_error`/`error` flags set `'flag'` (no invented exit 0/1), and output-only results publish nothing.
 

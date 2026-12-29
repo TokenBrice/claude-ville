@@ -79,7 +79,7 @@ const adapters = [
 - Shared tail state: **128 MiB** (`CLAUDEVILLE_TAIL_STATE_CACHE_MAX_BYTES`); 30 s reconciliation prunes quiet ended sessions past active window + 10 min (SV-2).
 - Claude parsed-tail entries: **32 MiB** (`CLAUDEVILLE_CLAUDE_PARSED_TAIL_CACHE_MAX_BYTES`).
 - Claude transcript aggregates: **128 MiB** (`CLAUDEVILLE_CLAUDE_TRANSCRIPT_CACHE_MAX_BYTES`, 2× active-working-set overrun up to **256 MiB**).
-- Warm-read paths: Claude folds only appended bytes when `dev`/`ino` and tail guard match (memoizing per-file derived fields and per-call tool/git results, SV-2b); `lib/mcpJournal.js` keeps guarded byte-offset append cursors for DeepSeek, GLM, and Codex; `lib/t3StateDb.js` and OpenCode keep persistent read-only SQLite connections and change watermarks.
+- Warm-read paths: Claude folds only appended bytes when `dev`/`ino` and tail guard match (memoizing per-file derived fields and per-call tool/git results, SV-2b); `lib/mcpJournal.js` keeps guarded byte-offset append cursors for DeepSeek, GLM, and Codex; `lib/t3StateDb.js` and OpenCode keep persistent read-only SQLite connections and change watermarks; `kimi.js` caches a signature-keyed, tail-bounded read of `session_index.jsonl` (`KIMI_CODE_INDEX_MAX_LINES = 4096` lines, 8 MiB tail cap).
 
 ### Checking adapters against live logs
 
@@ -100,9 +100,6 @@ Diagnosis/tuning knobs only (unset behavior is the tuned default; caps clamp to 
 | `CLAUDEVILLE_GIT_WORKER_RETRY_BASE_MS` | `1000` (100–60000) | Base delay of doubling retry backoff |
 | `CLAUDEVILLE_GIT_WORKER_RETRY_MAX_MS` | `30000` (base–300000) | Retry backoff cap |
 | `CLAUDEVILLE_GLM_ACP_SESSION_DIR` | `~/.local/state/glm-acp-agent/sessions` | Standalone ACP GLM session JSON directory |
-| `CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_BYTES` | 2 MiB (≥ 64 KiB) | Byte budget of one Kimi Code index fallback rescan |
-| `CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_LINES` | `8192` | Line budget of the same rescan |
-| `CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_MS` | `20` | Time budget of the same rescan |
 | `CLAUDEVILLE_OPENCODE_CONFIG_DIR` | `~/.config/opencode` | OpenCode config directory |
 | `CLAUDEVILLE_OPENCODE_STATE_DIR` | `~/.local/share/opencode` | OpenCode state directory |
 | `CLAUDEVILLE_OPENCODE_DB` | `<state dir>/opencode.db` | OpenCode SQLite database path |
