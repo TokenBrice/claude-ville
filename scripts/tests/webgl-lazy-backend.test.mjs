@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { setImmediate as nextTask } from 'node:timers/promises';
+import { worldLifecycle } from '../../claudeville/src/presentation/character-mode/WorldLifecycle.js';
 
 // Give each controller its own module cache and control the actual dynamic
 // imports, including top-level await, without adding production test hooks.
@@ -61,6 +62,7 @@ async function fixture(t, search = '?renderer=webgl') {
         agentSprites: new Map(), _atmosphereEffectSpriteCache: new Map(), _staticPropDrawables: [],
         _resizeAuxiliaryBackingStores() {}, _applyDisplayColor() {}, _noteWorldBackend() {},
         _cancelFrameFailureRecovery() {}, releaseVolatileCaches() {},
+        _suspendWorldModeResources: worldLifecycle._suspendWorldModeResources,
         _invalidateIdleFrame: t.mock.fn(), _startLoop: t.mock.fn(), _reportFrameFailure: t.mock.fn(),
     });
     return {

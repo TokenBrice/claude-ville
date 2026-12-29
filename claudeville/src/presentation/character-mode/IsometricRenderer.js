@@ -7,8 +7,6 @@ import { AMBIENT_SCENIC_POINTS, DISTRICT_PROPS } from '../../config/scenery.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
-import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
-import { patinaFor } from '../../application/AgentBiographyService.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { Camera } from './Camera.js';
 import { createMotionClock, SPEED_RUNGS } from './MotionClock.js';
@@ -39,8 +37,7 @@ import {
 import { readDisplayMedia, setOverlayInksP3, watchDisplayMedia } from './DisplayColor.js';
 import { CameraDirector } from './CameraDirector.js';
 import { ParticleSystem } from './ParticleSystem.js';
-import { AgentSprite, MUTUAL_CHAT_MAX_MS, ONE_SIDED_CHAT_GRACE_MS } from './AgentSprite.js';
-import { WorldAgentSprite } from './WorldAgentSprite.js';
+import { AgentSprite } from './AgentSprite.js';
 import { BuildingSprite, lampsLitAt } from './BuildingSprite.js';
 import { VillageCalendar } from './VillageCalendar.js';
 import { IsleLandmarks } from './IsleLandmarks.js';
@@ -53,7 +50,7 @@ import { BridgeTrafficController } from './BridgeTrafficController.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { DIRECTIONS, dirFromVelocity } from './SpriteSheet.js';
 import { SkyRenderer } from './SkyRenderer.js';
-import { AtmosphereState, sourceEnergyFor } from './AtmosphereState.js';
+import { AtmosphereState } from './AtmosphereState.js';
 import { WeatherRenderer } from './WeatherRenderer.js';
 import { WildlifeRenderer } from './WildlifeRenderer.js';
 import { canopyPlan, FoliageRenderer, treeSpriteKey } from './FoliageRenderer.js';
@@ -77,7 +74,7 @@ import { HarborTraffic } from './HarborTraffic.js';
 import { BridgeLanterns } from './BridgeLanterns.js';
 import { LandmarkActivity } from './LandmarkActivity.js';
 import { AgentEventStream } from './AgentEventStream.js';
-import { bindSquadNotice, notifySquadWatchers } from './SquadNotice.js';
+import { bindSquadNotice } from './SquadNotice.js';
 import { VERIFIED_OUTCOME_EVENT } from '../../domain/services/VerifiedOutcome.js';
 import { RelationshipState } from './RelationshipState.js';
 import { RitualConductor } from './RitualConductor.js';
@@ -90,19 +87,15 @@ import { getActiveMarkGovernor, MarkGovernor, setActiveMarkGovernor } from './Ma
 import { CouncilRibbon } from './CouncilRibbon.js';
 import { InspectionGlass, GLASS_EVENT, readGlassSetting } from './InspectionGlass.js';
 import { postcardFrame, strikePostcard } from './Postcard.js';
-import { fireBreath, HEARTH_TONE } from './LightSourceRegistry.js';
 import { applyTeamPlazaPreferences, getCouncilRingDiagnostics } from './CouncilRing.js';
 import { ArrivalDepartureController } from './ArrivalDeparture.js';
-import { agentPathAlias, extractRecipientName } from '../../domain/services/RecipientResolver.js';
-import { isAgentMessageTool } from '../../domain/services/ToolIdentity.js';
-import { bucketForAgent, SIGNAL_BUCKETS } from '../../domain/services/SignalLedger.js';
 import { BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
 import { ChronicleMonuments } from './ChronicleMonuments.js';
 import { TrailRenderer } from './TrailRenderer.js';
 import { Chronicler } from './Chronicler.js';
 import { VillageDirector } from './VillageDirector.js';
 import { VILLAGE_SURFACES, spillContact, supportHeight } from './SurfaceProjection.js';
-import { tileToWorld, worldToTile, buildingCenterToWorld, tileToWorldElevated } from './Projection.js';
+import { tileToWorld, buildingCenterToWorld, tileToWorldElevated } from './Projection.js';
 import { createThoughtCandidatePool } from './ThoughtColumn.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { setRestSeatVisualBeat } from './RestSeats.js';
@@ -131,17 +124,14 @@ import {
     resolveCarriedArtifact,
     selectCarriedArtifacts,
 } from './CarriedArtifact.js';
-import { effectBudgetMode, localLightPhaseForLighting } from './gpu/GpuWorldPolicy.js';
-import { NEUTRAL_GRADE } from './GradeEvaluator.js';
-import { poolReceiverMask, poolReceiverMaskPixels } from './CanvasPoolMask.js';
+import { effectBudgetMode } from './gpu/GpuWorldPolicy.js';
+import { poolReceiverMaskPixels } from './CanvasPoolMask.js';
 import { emitterCutsVolatilePixels } from './EmitterCuts.js';
 import {
-    canvasGradeMultiply,
     drawCanvasGradeGain,
     drawCanvasGradeGamma,
     drawCanvasGradeLift,
     drawCanvasGradeSaturation,
-    paintVignetteCells,
 } from './CanvasGrade.js';
 import { createLoneCloudPose, drawCloudShadowCourses, loneCloudPose } from './CloudShadowCourses.js';
 import {
@@ -150,19 +140,28 @@ import {
     canvasPixelCount,
     gpuResourceAccounting,
     canvasDpr,
-    releaseCanvasBackingStore,
     unifiedRendererResourceAccounting,
 } from './CanvasBudget.js';
+import {
+    NICKNAME_CACHE_LIMIT,
+    agentRosterController,
+    initializeAgentRosterState,
+    isAgentDeparted,
+} from './AgentRosterController.js';
+import {
+    canvasGradeFor,
+    canvasPoolLights,
+    initializeCanvasPoolLights,
+} from './CanvasPoolLights.js';
+import { framingSubjects } from './FramingSubjects.js';
 import { weatherSurfaceMarks } from './WeatherSurfaceMarks.js';
 import { LIGHT_FADE_COLOR_CACHE_LIMIT, LIGHT_COLOR_RGB_CACHE_LIMIT, worldLightSources } from './WorldLightSources.js';
 import { isSelectableSprite, worldInput } from './WorldInput.js';
 import { overlaySlotPlanner } from './OverlaySlotPlanner.js';
 import { terrainSceneBuild } from './TerrainSceneBuild.js';
-import { createTrackedRosterMap, crowdStepper, PORTAL_COLD_SETTLE_LIMIT } from './CrowdStepper.js';
+import { crowdStepper, PORTAL_COLD_SETTLE_LIMIT } from './CrowdStepper.js';
 
 export { GATE_ENTRY_LANES } from './CrowdStepper.js';
-
-const NICKNAME_CACHE_LIMIT = 256;
 
 function snapshotWorldAgents(world, target) {
     target.length = 0;
@@ -197,43 +196,6 @@ function readVisitLine(reservations, buildingType, now) {
     return { waiting, inside, next, ranks: new Map(waiting.map((entry, i) => [entry, i])) };
 }
 
-function isAgentDeparted(agent) {
-    return agent?.isDeparted === true
-        || (agent?.departedAt != null && Number.isFinite(Number(agent.departedAt)));
-}
-
-// Older services expose the live pair map. Index it once per nod pass instead
-// of asking for a ranked collaborator list for each nearby villager.
-function allyLookup(affinity, now) {
-    if (typeof affinity?.isAllies === 'function') return (a, b) => affinity.isAllies(a, b, now);
-    const pairs = affinity?.getSnapshot?.();
-    const allies = new Map();
-    if (typeof pairs?.values === 'function') {
-        for (const pair of pairs.values()) {
-            if (pair?.tier?.(now) !== 'allies') continue;
-            if (pair.meetings === 0 && pair.chats === 0 && pair.sharedCommits === 0) continue;
-            const { identityA: a, identityB: b } = pair;
-            if (!allies.has(a)) allies.set(a, new Set());
-            if (!allies.has(b)) allies.set(b, new Set());
-            allies.get(a).add(b);
-            allies.get(b).add(a);
-        }
-        return (a, b) => allies.get(a)?.has(b);
-    }
-    if (typeof affinity?.collaboratorsFor !== 'function') return null;
-    return (a, b) => {
-        let set = allies.get(a);
-        if (!set) {
-            set = new Set();
-            for (const other of affinity.collaboratorsFor(a, now) || []) {
-                if (other?.tier === 'allies') set.add(other.identityKey);
-            }
-            allies.set(a, set);
-        }
-        return set.has(b);
-    };
-}
-
 function nearestBuildingDoorKey(buildings, footX, footY) {
     if (!buildings) return null;
     const list = typeof buildings.values === 'function' ? buildings.values() : buildings;
@@ -256,87 +218,16 @@ function nearestBuildingDoorKey(buildings, footX, footY) {
     return bestKey;
 }
 
-function rebuildBenchPatina(renderer) {
-    const claims = renderer._benchClaimsByIdentity ||= new Map();
-    const bySeat = renderer._benchPatinaBySeat ||= new Map();
-    const bestBySeat = new Map();
-    for (const [identityKey, bench] of claims) {
-        const seatId = bench?.seatId;
-        if (!seatId) continue;
-        const tier = bench.rune ? 2 : bench.hollow ? 1 : 0;
-        const sits = Number(bench.sits) || 0;
-        const prev = bestBySeat.get(seatId);
-        if (
-            !prev
-            || tier > prev.tier
-            || (tier === prev.tier && sits > prev.sits)
-            || (tier === prev.tier && sits === prev.sits && identityKey < prev.identityKey)
-        ) {
-            bestBySeat.set(seatId, { identityKey, bench, tier, sits });
-        }
-    }
-    const seats = new Set([
-        ...bySeat.keys(),
-        ...bestBySeat.keys(),
-    ]);
-    let anyChanged = false;
-    for (const seatId of seats) {
-        const prev = bySeat.get(seatId) || null;
-        const next = bestBySeat.get(seatId)?.bench || null;
-        if (next) bySeat.set(seatId, next);
-        else bySeat.delete(seatId);
-        const changed = Boolean(prev?.hollow) !== Boolean(next?.hollow)
-            || Boolean(prev?.rune) !== Boolean(next?.rune)
-            || ((Boolean(prev?.rune) || Boolean(next?.rune))
-                && (prev?.repoColorIndex ?? 0) !== (next?.repoColorIndex ?? 0));
-        if (changed) {
-            anyChanged = true;
-            renderer._restSeatBackProps?.get(seatId)?.invalidateCache?.();
-        }
-    }
-    if (anyChanged) renderer._invalidateIdleFrame?.();
-}
-
-// Viewport-size gates for the cheap sky/atmosphere/prop paths. CSS pixels, not
-// backing pixels: a sharper display is not a bigger scene.
-const FAST_ATMOSPHERE_CSS_PIXELS = 800_000;
 // Covers the tallest selected bubble stack plus the sprite body. Agents beyond
 // this screen-space apron cannot contribute pixels to the viewport.
 const AGENT_SCREEN_CULL_MARGIN = 420;
-// C2 — the Canvas fallback grades with the same evaluated grade as the
-// resident and hybrid paths. A multiply overlay carries the ambient (exposure
-// x gain, with the split tone folded to its mid-weight), the stepped edge and
-// the vignette; `_drawAtmosphere` adds the desaturation and lift fills.
-function canvasGradeFor(atmosphere = null) {
-    const grade = atmosphere?.lightGrade || NEUTRAL_GRADE;
-    const base = canvasGradeMultiply(grade);
-    return { grade, base };
-}
-
-// The overlay is rebuilt only when its visible colours move a 1/64 step.
-function canvasGradeOverlayKey(atmosphere = null) {
-    const { grade, base } = canvasGradeFor(atmosphere);
-    return [...base, ...grade.vignetteEdge, grade.vignetteAlpha].map(value => Math.round(value * 64)).join(',');
-}
-
-// Archive fade: keep the sprite in the draw loop for this many ms after
-// `agent:removed` so the sibling AgentSprite fade/sparkle animation can play.
-const ARCHIVE_FADE_DURATION_MS = 800;
-// VB-4 — a loop gap past this settles the world at once (_settleAfterFrameGap),
-// and a departure or a gate arrival older than this is over: no walk, no fade.
-const LONG_FRAME_GAP_MS = 10_000;
-const STALE_TRANSIT_MS = 30_000;
 const SLOW_SYSTEMS_INTERVAL_MS = 250;
-const ALLY_NOD_RADIUS = 38;
 const STATIONARY_COHORTS = 4;
 // AgentMotionController clamps frameScale to three 16 ms steps per update.
 const MAX_DWELL_STEP_MS = 3 * 16;
 const STATIONARY_OVERLAP_INTERVAL_MS = 420;
-// 2.4 — affinity proximity: how often ally pairs are re-evaluated, and how
-// many warm pairs get a shared plaza preference per pass (keeps idle
-// drift bounded in dense worlds).
+// 2.4 — affinity proximity: how often ally pairs are re-evaluated.
 const AFFINITY_PROXIMITY_INTERVAL_MS = 5000;
-const MAX_AFFINITY_PROXIMITY_PAIRS = 6;
 // Canvas counterpart to the GPU wetness shader's four-pixel ordered dither.
 // Keep the same 2x2 Bayer ordering so the two paths share the same stepped
 // visual grammar without introducing a second pattern.
@@ -444,9 +335,7 @@ export class IsometricRenderer {
         this.moodService = options.moodService || null;
         this.biographyService = options.biographyService || null;
         this.affinityService = options.affinityService || null;
-        this._nicknames = new Map(); // identityKey -> earned nickname
-        this._biographyReadGeneration = 0;
-        this._allyTetherPairs = []; // warmest idle ally pairs, drawn as tethers
+        initializeAgentRosterState(this);
 
         this._chronicleChannelListener = null;
         this.agentEventStream = null;
@@ -463,8 +352,6 @@ export class IsometricRenderer {
         // can consult it without the frame orchestrator threading it through.
         this.markGovernor = new MarkGovernor();
         setActiveMarkGovernor(this.markGovernor);
-        this.agentSprites = createTrackedRosterMap();
-        this.gateTransits = new Map();
         this.gateDoorsOpen = false;
         this._gateDoorsOpenUntilMs = 0;
         this._gateDoorStateSprites = [];
@@ -571,13 +458,6 @@ export class IsometricRenderer {
             surfaceAt: (worldX, worldY) => this._trailSurfaceAt(worldX, worldY),
         });
         this._visualBeat = null;
-        this._patinaByIdentity = new Map();
-        this._benchClaimsByIdentity = new Map();
-        this._benchPatinaBySeat = new Map();
-        this._restSeatBackProps = new Map();
-        this._seatedSeatByAgent = new Map();
-        this._allyNodCooldowns = new Map();
-        this._childTrimById = new Map();
         this._workflowRibbons = { byAgentId: new Map(), byParentId: new Map() };
         this._compactionsPrimedOnce = false;
         this.chronicler = new Chronicler({ motionScale: this.motionScale });
@@ -585,13 +465,7 @@ export class IsometricRenderer {
         this._onMotionPreferenceChange = (event) => this._setMotionScale(event.matches ? 0 : 1);
         this._motionPreferenceBound = false;
         this._bindMotionPreference();
-        this.atmosphereVignetteCache = null;
-        this.atmosphereVignetteCacheKey = '';
-        this._fastVignetteStamp = null;
-        this._fastVignetteStampKey = '';
-        this._poolLayer = null;
-        this._poolShadeLayer = null;
-        this._poolLayerRect = null;
+        initializeCanvasPoolLights(this);
         this.lightGradientCache = new Map();
         this.lightFadeColorCache = new Map();
         this.lightColorRgbCache = new Map();
@@ -599,8 +473,6 @@ export class IsometricRenderer {
         this._lightFadeColorCacheEvictions = 0;
         this._lightColorRgbCacheEvictions = 0;
         this._frameLightSources = null;
-        this.selectedAgent = null;
-        this.onAgentSelect = null;
         // Five staggered passes share a 250 ms period. Visits always go first.
         const phase = SLOW_SYSTEMS_INTERVAL_MS / 5;
         this._visitAccumulator = SLOW_SYSTEMS_INTERVAL_MS;
@@ -1288,15 +1160,6 @@ export class IsometricRenderer {
         return this.camera?._directorGlide?.toZoom ?? this.camera?.restZoomTarget ?? this.camera?.zoom;
     }
 
-    frameWorldAgent(id) {
-        const sprite = this.agentSprites.get(id);
-        if (!sprite || sprite.agent?.isDeparted) return false;
-        if (isAttentionStatus(sprite.agent?.status) && this.cameraDirector?.frameAttention([sprite])) return true;
-        this.camera.noteUserInput?.();
-        return this.camera.glideToWorld({ minX: sprite.x, maxX: sprite.x, minY: sprite.y - 60, maxY: sprite.y },
-            { owner: 'user', maxZoom: this.camera.shotTier?.('medium') || 2, userAdjustedOnComplete: true });
-    }
-
     _clearCouncilFocus() {
         this.focusedSquadIds = null;
         this.councilRibbon?.clear();
@@ -1402,68 +1265,6 @@ export class IsometricRenderer {
             motionScale: this.motionScale,
             surfaceAt: (worldX, worldY) => this._trailSurfaceAt(worldX, worldY),
         });
-    }
-
-    _reconcileSpritesWithWorld() {
-        const liveIds = new Set(this.world?.agents?.keys?.() || []);
-        for (const agentId of Array.from(this.agentSprites.keys())) {
-            if (!liveIds.has(agentId)) this._removeAgentSprite(agentId);
-        }
-        const prevDefer = this._deferPortalRelease;
-        this._deferPortalRelease = true;
-        try {
-            for (const agent of this.world?.agents?.values?.() || []) {
-                if (agent.isDeparted) {
-                    // Departed while world mode was inactive: walk out now, and
-                    // never spawn a sprite for one that already left.
-                    if (this.agentSprites.has(agent.id)) this._beginAgentDeparture(agent);
-                    continue;
-                }
-                this._addAgentSprite(agent);
-            }
-        } finally {
-            this._deferPortalRelease = prevDefer;
-        }
-        if (!this._deferPortalRelease) this._releasePortalEntries();
-        this._worldSpritesDirty = false;
-    }
-
-    // VB-4 — the first frame after a gap of over 10 s (a hidden tab, a sleeping
-    // laptop, a long Dashboard visit) settles the world at once instead of
-    // replaying it. A body whose session ended over 30 s ago leaves with no
-    // walk and no fade; a session that arrived while nothing was drawn, or
-    // one still queued at or walking in through the gate (nobody watched that
-    // walk either), stands at its destination. Departures in their first
-    // 30 s still walk out. `_loop` calls this before it stamps the frame.
-    _settleAfterFrameGap(now) {
-        const lastFrameAt = this._lastLoopFrameTime;
-        if (!Number.isFinite(lastFrameAt) || now - lastFrameAt <= LONG_FRAME_GAP_MS) return;
-        if (this._worldSpritesDirty) this._reconcileSpritesWithWorld();
-        if (this.replay?.recorded) return;
-        this.visitTileAllocator?.updateContext?.({
-            buildings: this.world?.buildings,
-            agentSprites: this.agentSprites,
-            pathfinder: this.pathfinder,
-        });
-        const wallNow = Date.now();
-        for (const [agentId, sprite] of Array.from(this.agentSprites)) {
-            const transit = this.gateTransits.get(agentId);
-            const agent = this.world?.agents?.get?.(agentId) || null;
-            if (!agent || agent.isDeparted || sprite._archiveAnim || sprite.leaving || transit?.type === 'departure') {
-                const leftAt = Number(agent?.departedAt ?? sprite.agent?.departedAt) || transit?.since || null;
-                if (!leftAt || wallNow - leftAt > STALE_TRANSIT_MS) this._removeAgentSprite(agentId, { fade: false });
-                continue;
-            }
-            if (Number(sprite.addedAt) >= lastFrameAt || sprite.isArrivalPending?.() || transit?.type === 'arrival') {
-                this.gateTransits.delete(agentId);
-                if (this._gateEntryQueue?.length) this._gateEntryQueue = this._gateEntryQueue.filter(entry => entry.sprite !== sprite);
-                if (this._portalEntryQueue?.length) this._portalEntryQueue = this._portalEntryQueue.filter(entry => entry.sprite !== sprite);
-                this.arrivalDeparture?.arrivals?.delete(agentId);
-                this.arrivalDeparture?.dispatches?.delete(agentId);
-                sprite.settleAtDestination?.();
-            }
-        }
-        this._markSpritesDirty();
     }
 
     _markSpritesDirty() {
@@ -1624,288 +1425,6 @@ export class IsometricRenderer {
         this.quotaState = quota;
         this.buildingRenderer?.setQuotaState?.(quota);
         this.villageDirector?.setQuotaState?.(quota);
-    }
-
-    setCameraPose({ x, y, camX, camY, zoom } = {}) {
-        if (!this.camera) return false;
-        // An explicit pose (scenario metadata, capture tooling) ends any glide
-        // in flight, such as the opening shot, instead of being overwritten.
-        this.camera.abortDirectorGlide?.();
-        const nextZoom = Number(zoom);
-        if (Number.isFinite(nextZoom) && nextZoom > 0) {
-            this.camera.zoom = this.camera.resolveRestingZoom?.(nextZoom)
-                ?? Math.max(this.camera.minZoom || 1, Math.min(this.camera.maxZoom || 3, nextZoom));
-            this.camera._zoomAnimation = null;
-        }
-
-        const centerX = Number.isFinite(Number(x)) ? Number(x) : Number(camX);
-        const centerY = Number.isFinite(Number(y)) ? Number(y) : Number(camY);
-        if (Number.isFinite(centerX) && Number.isFinite(centerY)) {
-            const viewportWidth = this.camera.canvas?._claudeVilleCssWidth
-                || this.camera.canvas?.clientWidth
-                || this.camera.canvas?.width
-                || 0;
-            const viewportHeight = this.camera.canvas?._claudeVilleCssHeight
-                || this.camera.canvas?.clientHeight
-                || this.camera.canvas?.height
-                || 0;
-            this.camera.stopFollow?.();
-            this.camera.x = -centerX + viewportWidth / (2 * this.camera.zoom);
-            this.camera.y = -centerY + viewportHeight / (2 * this.camera.zoom);
-        }
-
-        this.camera._clampToBounds?.();
-        if (this._worldModeActive) this._startLoop();
-        return {
-            x: this.camera.x,
-            y: this.camera.y,
-            zoom: this.camera.zoom,
-        };
-    }
-
-    _cameraAgentFrameWeight(sprite) {
-        const agent = sprite?.agent;
-        if (!agent) return 0;
-        let weight = isAttentionStatus(agent.status) ? 4 : 0;
-        if (agent.status === AgentStatus.WAITING) weight = 3;
-        if (agent.status === AgentStatus.WORKING) weight = 2;
-        if (sprite?.moving) weight += 1;
-        if (agent.currentTool) weight += 1;
-        return weight;
-    }
-
-    _agentBuildingFramePoint(agent) {
-        const type = normalizeBuildingType(
-            agent?.targetBuildingType
-            || agent?.lastKnownBuildingType
-            || agent?.buildingType
-            || agent?.building,
-        );
-        if (!type) return null;
-        const building = this.world?.buildings?.get?.(type);
-        const center = building ? buildingCenterToWorld(building) : null;
-        return Number.isFinite(center?.x) && Number.isFinite(center?.y) ? center : null;
-    }
-
-    _worldBoxForCameraPoints(points) {
-        const finite = (points || []).filter(point => Number.isFinite(point?.x) && Number.isFinite(point?.y));
-        if (!finite.length) return null;
-        const xs = finite.map(p => p.x);
-        const ys = finite.map(p => p.y);
-        return {
-            minX: Math.min(...xs),
-            maxX: Math.max(...xs),
-            minY: Math.min(...ys),
-            maxY: Math.max(...ys),
-        };
-    }
-
-    _contentFrameBox() {
-        const activePoints = [];
-        const settledAgentPoints = [];
-        const snapshot = this.villageDirector?.getSnapshot?.() || null;
-        for (const cohort of snapshot?.workCohorts || []) {
-            if (Number.isFinite(cohort?.center?.x) && Number.isFinite(cohort?.center?.y)) {
-                activePoints.push({ x: cohort.center.x, y: cohort.center.y });
-            }
-        }
-        for (const sprite of this.agentSprites.values()) {
-            if (!sprite || sprite._archiveAnim || sprite.agent?.isDeparted || this._isGateTransit(sprite, 'departure')) {
-                continue;
-            }
-            const enteringAtGate = Boolean(sprite.isArrivalPending?.() || this._isGateTransit(sprite, 'arrival'));
-            const hasPoint = Number.isFinite(sprite.x) && Number.isFinite(sprite.y);
-            if (hasPoint && !enteringAtGate) {
-                settledAgentPoints.push({ x: sprite.x, y: sprite.y });
-            }
-            if (this._cameraAgentFrameWeight(sprite) > 0) {
-                const buildingPoint = this._agentBuildingFramePoint(sprite.agent);
-                if (buildingPoint) activePoints.push(buildingPoint);
-                if (hasPoint && !enteringAtGate) activePoints.push({ x: sprite.x, y: sprite.y });
-            }
-        }
-
-        const hotBuildingPoints = [];
-        const buildingSignals = snapshot?.buildingSignals || [];
-        for (const signal of buildingSignals.slice(0, 3)) {
-            if ((Number(signal?.heat) || 0) < 0.18) continue;
-            if (Number.isFinite(signal?.center?.x) && Number.isFinite(signal?.center?.y)) {
-                hotBuildingPoints.push({ x: signal.center.x, y: signal.center.y });
-            }
-        }
-
-        if (activePoints.length) {
-            return this._worldBoxForCameraPoints([...activePoints, ...hotBuildingPoints.slice(0, 2)]);
-        }
-        if (hotBuildingPoints.length) return this._worldBoxForCameraPoints(hotBuildingPoints);
-        if (settledAgentPoints.length) return this._worldBoxForCameraPoints(settledAgentPoints);
-
-        const buildingPoints = [];
-        if (this.world?.buildings) {
-            for (const building of this.world.buildings.values()) {
-                const center = buildingCenterToWorld(building);
-                if (Number.isFinite(center?.x) && Number.isFinite(center?.y)) {
-                    buildingPoints.push(center);
-                }
-            }
-        }
-        return this._worldBoxForCameraPoints(buildingPoints);
-    }
-
-    // Densest active district cluster sized to fit the medium shot scale (z2 at
-    // 1920 × 1080 and 1440 × 900) for the opening establishing shot. Excludes
-    // walkers entering at the gate or Portal so live boots never drift SW.
-    _openingContentFrameBox() {
-        const snapshot = this.villageDirector?.getSnapshot?.() || null;
-        const clusters = new Map();
-        const addCluster = (key, center, weight, extraPoint = null) => {
-            if (!Number.isFinite(center?.x) || !Number.isFinite(center?.y)) return;
-            const entry = clusters.get(key) || { key, center: { x: center.x, y: center.y }, weight: 0, points: [] };
-            entry.weight += weight;
-            if (extraPoint && Number.isFinite(extraPoint.x) && Number.isFinite(extraPoint.y)) {
-                entry.points.push(extraPoint);
-            }
-            clusters.set(key, entry);
-        };
-
-        for (const cohort of snapshot?.workCohorts || []) {
-            if (!cohort?.type || !cohort?.center) continue;
-            const weight = (Number(cohort.working) || 0) * 3 + (Number(cohort.waiting) || 0) * 2 + (Number(cohort.total) || 0);
-            addCluster(`b:${cohort.type}`, cohort.center, Math.max(1, weight));
-        }
-        for (const sprite of this.agentSprites.values()) {
-            if (!sprite || sprite._archiveAnim || sprite.agent?.isDeparted || this._isGateTransit(sprite, 'departure')) {
-                continue;
-            }
-            const weight = this._cameraAgentFrameWeight(sprite);
-            if (!(weight > 0)) continue;
-            const enteringAtGate = Boolean(sprite.isArrivalPending?.() || this._isGateTransit(sprite, 'arrival'));
-            const point = !enteringAtGate && Number.isFinite(sprite.x) && Number.isFinite(sprite.y)
-                ? { x: sprite.x, y: sprite.y }
-                : null;
-            const bType = normalizeBuildingType(
-                sprite.agent?.targetBuildingType
-                || sprite.agent?.lastKnownBuildingType
-                || sprite.agent?.buildingType
-                || sprite.agent?.building,
-            );
-            const buildingPoint = this._agentBuildingFramePoint(sprite.agent);
-            if (bType && buildingPoint) {
-                addCluster(`b:${bType}`, buildingPoint, weight, point);
-            } else if (point) {
-                addCluster(`a:${sprite.agent?.id || clusters.size}`, point, weight, point);
-            }
-        }
-        for (const signal of (snapshot?.buildingSignals || []).slice(0, 3)) {
-            if ((Number(signal?.heat) || 0) < 0.18 || !signal?.type || !signal?.center) continue;
-            addCluster(`b:${signal.type}`, signal.center, Number(signal.heat) || 0.2);
-        }
-
-        const ranked = [...clusters.values()].sort((a, b) => b.weight - a.weight || a.key.localeCompare(b.key));
-        if (!ranked.length) return this._contentFrameBox();
-
-        const camera = this.camera;
-        const w = camera?._viewportWidth?.() || 0;
-        const h = camera?._viewportHeight?.() || 0;
-        const mediumZoom = camera?.shotZoom?.('medium') || camera?.tierZoom?.(2) || 2;
-        const padPx = 96;
-        const maxW = w > 0 ? Math.max(160, (w - padPx * 2) / mediumZoom) : Infinity;
-        const maxH = h > 0 ? Math.max(160, (h - padPx * 2) / mediumZoom) : Infinity;
-
-        const lead = ranked[0];
-        const box = {
-            minX: lead.center.x - 40,
-            maxX: lead.center.x + 40,
-            minY: lead.center.y - 60,
-            maxY: lead.center.y + 40,
-        };
-        const tryMerge = (pt, rx = 40, ryUp = 60, ryDown = 40) => {
-            const minX = Math.min(box.minX, pt.x - rx);
-            const maxX = Math.max(box.maxX, pt.x + rx);
-            const minY = Math.min(box.minY, pt.y - ryUp);
-            const maxY = Math.max(box.maxY, pt.y + ryDown);
-            if ((maxX - minX) <= maxW && (maxY - minY) <= maxH) {
-                box.minX = minX;
-                box.maxX = maxX;
-                box.minY = minY;
-                box.maxY = maxY;
-                return true;
-            }
-            return false;
-        };
-        for (const pt of lead.points) tryMerge(pt, 20, 76, 6);
-        for (const cluster of ranked.slice(1)) {
-            if (tryMerge(cluster.center)) {
-                for (const pt of cluster.points) tryMerge(pt, 20, 76, 6);
-            }
-        }
-        return box;
-    }
-
-    // Frame the camera on live work first (fallback: hot buildings, all agents,
-    // building centers, then map core) so ClaudeVille opens on the village story
-    // rather than a diluted all-sprite overview.
-    frameContent({ explicit = false } = {}) {
-        if (!this.camera) return;
-        if (!explicit && this.cameraDirector?.frameVillage?.(this.agentSprites, this.gateTransits, {
-            opening: !this._didEstablishingShot,
-            island: this._fullIslandWorldBox(),
-            pendingBox: () => this._openingContentFrameBox(),
-        })) {
-            this._didEstablishingShot = true;
-            return;
-        }
-        const targetBox = this._contentFrameBox();
-        if (!targetBox) {
-            this.camera.centerOnMap();
-            this.camera._userAdjusted = false;
-            return;
-        }
-
-        // #45/8.3 — the first World paint opens on the whole island. The flag
-        // is set only when the shot actually starts (5.7), so a failed attempt
-        // (e.g. missing viewport) retries on the next re-frame.
-        if (!this._didEstablishingShot && this.playOpeningShot({ targetBox: this._openingContentFrameBox() })) return;
-
-        // 5.7/8.1/4.1 — later re-frames (relayout, the F key) glide in the
-        // director vocabulary and settle on the default frame tier (3, or the
-        // closest rung that fits, DPR-2 half rungs included), land-weighted
-        // (4.2); a box spanning most of the island widens to the survey shot
-        // (`scales.survey`, z1 on the DPR-1 ultrawide) instead of being cropped.
-        const maxZoom = this.camera.defaultFrameTier;
-        const minZoom = this.camera.frameTierFloorForBox(targetBox);
-        if (this.camera.glideToWorld(targetBox, { owner: 'system', maxZoom, minZoom })) return;
-        this.camera.fitToWorldBox(targetBox, { maxZoom, minZoom });
-        this.camera._userAdjusted = false;
-    }
-
-    // 8.3 — the opening shot: whole island at the survey tier, hold, then one
-    // move onto the content box or an authored pose (scenario metadata). Never
-    // fights a follow that already owns the frame.
-    playOpeningShot({ targetBox = null, targetPose = null } = {}) {
-        if (this._didEstablishingShot || !this.camera || this.camera.followTarget) return false;
-        const started = this.camera.establishingShot(this._fullIslandWorldBox(), { targetBox, targetPose });
-        if (started) this._didEstablishingShot = true;
-        return started;
-    }
-
-    // #45 — the full island's axis-aligned world box, framing the whole iso
-    // diamond for the opening overview hold.
-    _fullIslandWorldBox() {
-        const corners = [
-            tileToWorld(0, 0),
-            tileToWorld(MAP_SIZE, 0),
-            tileToWorld(MAP_SIZE, MAP_SIZE),
-            tileToWorld(0, MAP_SIZE),
-        ];
-        const xs = corners.map(c => c.x);
-        const ys = corners.map(c => c.y);
-        return {
-            minX: Math.min(...xs),
-            maxX: Math.max(...xs),
-            minY: Math.min(...ys),
-            maxY: Math.max(...ys),
-        };
     }
 
     // 0.5/0.3 — one `world:first-frame` per World activation: the page opening
@@ -2550,281 +2069,6 @@ export class IsometricRenderer {
         SpriteRenderer.disableSmoothing(ctx);
     }
 
-    _addAgentSprite(agent) {
-        const existing = this.agentSprites.get(agent.id);
-        if (existing) {
-            const reviving = Boolean(existing._archiveAnim);
-            existing._archiveAnim = null;
-            if (existing.applyAgentUpdate) existing.applyAgentUpdate(agent);
-            else existing.agent = agent;
-            this._updateSummaryBucket(existing);
-            if (reviving || existing.leaving || this._isGateTransit(existing, 'departure')) {
-                this._returnFromGateDeparture(agent, existing);
-            }
-            this._markSpritesDirty();
-            return;
-        }
-        if (!this.agentSprites.has(agent.id)) {
-            const sprite = new WorldAgentSprite(agent, {
-                pathfinder: this.pathfinder,
-                bridgeTiles: this.bridgeTiles,
-                assets: this.assets,
-                compositor: this.compositor,
-                getIntentForAgent: (agentId) => this.visitIntentManager?.getIntentForAgent?.(agentId) || null,
-                getBuilding: (type) => this._getBuildingByType(type),
-                getBridgeLift: (tileX, tileY, surfaceId) => this.getBridgeLift(tileX, tileY) || supportHeight(tileX, tileY, this.surfaceRegistry, surfaceId),
-                allocateVisitTile: (request) => this._allocateVisitTile(request),
-                releaseVisitReservation: (agentId) => this.visitTileAllocator?.release?.(agentId),
-                renewVisitReservation: (agentId, reservationId) => this.visitTileAllocator?.renew?.(agentId, null, reservationId),
-                getAmbientDestination: (request) => this._getAmbientDestination(request),
-                getDayHour: () => this._dayHour(),
-                hasLiveSubagents: (agentId) => this._hasLiveSubagents(agentId),
-                getBlockedChild: (agentId) => this._blockedChildSprite(agentId),
-                getRoadTiles: () => this.pathTiles,
-                getRoutingContext: () => ({
-                    routeVersion: this._routeVersion,
-                    laneTiles: this.laneTiles,
-                    plazaTiles: this._plazaTiles,
-                    ...this.visitTileAllocator.getCongestionSnapshot(),
-                }),
-                getTileType: (tileX, tileY) => this._surfaceMaterialAt(tileX, tileY),
-                motionClock: this._motionClock,
-                getSpeakerTag: (name) => this._speakerTagFor(name),
-                getSnowBucket: () => this.propWinter?.bucket || 0,
-                onArrive: (arrived) => this._enqueueArrivalRitual(arrived),
-                onCelebrationArrived: (celebrant, _pending, until) => notifySquadWatchers(celebrant, this.agentSprites.values(), until),
-                isPointWalkable: (x, y) => this._isWorldPointWalkable(x, y),
-                chatPositionCost: (sender, target, x, y) => this._chatPositionCost(sender, target, x, y),
-                // VB-15 — _beginAgentGateArrival places it below.
-                deferInitialTarget: true,
-            });
-            sprite.setMotionScale(this.motionScale);
-            sprite.setGpuWorldEnabled?.(this.gpuWorld?.isActive?.() === true);
-            sprite.addedAt = performance.now();
-            // Registered first: the gate entry queue lets in live sprites only.
-            this.agentSprites.set(agent.id, sprite);
-            this._updateSummaryBucket(sprite);
-            this._beginAgentGateArrival(agent, sprite);
-            this._primeNickname(sprite);
-            this._markSpritesDirty();
-        }
-    }
-
-    /** 4.8 / W3-D — push cached earned nicknames and patina onto every live sprite. */
-    _applyNicknames() {
-        if (!this._nicknames) return;
-        for (const sprite of this.agentSprites.values()) {
-            const identityKey = AgentBiography.identityKeyFor(sprite.agent);
-            sprite.setNickname?.(identityKey ? this._nicknames.get(identityKey) || null : null);
-            sprite._patina = identityKey ? this._patinaByIdentity?.get(identityKey) || null : null;
-        }
-    }
-
-    _cachePatina(identityKey, biography) {
-        if (!identityKey) return;
-        this._patinaByIdentity ||= new Map();
-        this._benchClaimsByIdentity ||= new Map();
-        this._benchPatinaBySeat ||= new Map();
-        const collaborators = this.affinityService?.collaboratorsFor?.(identityKey) ?? [];
-        const patina = biography ? patinaFor(biography, collaborators) : null;
-        this._patinaByIdentity.delete(identityKey);
-        if (patina) this._patinaByIdentity.set(identityKey, patina);
-        const bench = patina?.theirBench?.seatId ? patina.theirBench : null;
-        this._benchClaimsByIdentity.delete(identityKey);
-        if (bench) this._benchClaimsByIdentity.set(identityKey, bench);
-        rebuildBenchPatina(this);
-        this._pruneNicknameCache?.();
-    }
-
-    _cacheNickname(identityKey, nickname) {
-        if (!identityKey) return;
-        this._nicknames.delete(identityKey);
-        if (nickname) this._nicknames.set(identityKey, nickname);
-        this._pruneNicknameCache();
-    }
-
-    _pruneNicknameCache() {
-        const overNicknames = (this._nicknames?.size || 0) > NICKNAME_CACHE_LIMIT;
-        const overPatina = (this._patinaByIdentity?.size || 0) > NICKNAME_CACHE_LIMIT;
-        const overBench = (this._benchClaimsByIdentity?.size || 0) > NICKNAME_CACHE_LIMIT;
-        if (!overNicknames && !overPatina && !overBench) return;
-        const liveIdentityKeys = new Set();
-        for (const sprite of this.agentSprites?.values?.() || []) {
-            const identityKey = AgentBiography.identityKeyFor(sprite.agent);
-            if (identityKey) liveIdentityKeys.add(identityKey);
-        }
-        if (overNicknames) {
-            for (const identityKey of this._nicknames.keys()) {
-                if (this._nicknames.size <= NICKNAME_CACHE_LIMIT) break;
-                if (!liveIdentityKeys.has(identityKey)) this._nicknames.delete(identityKey);
-            }
-        }
-        if (overPatina) {
-            for (const identityKey of this._patinaByIdentity.keys()) {
-                if (this._patinaByIdentity.size <= NICKNAME_CACHE_LIMIT) break;
-                if (!liveIdentityKeys.has(identityKey)) this._patinaByIdentity.delete(identityKey);
-            }
-        }
-        if (overBench) {
-            let benchChanged = false;
-            for (const identityKey of this._benchClaimsByIdentity.keys()) {
-                if (this._benchClaimsByIdentity.size <= NICKNAME_CACHE_LIMIT) break;
-                if (!liveIdentityKeys.has(identityKey)) {
-                    this._benchClaimsByIdentity.delete(identityKey);
-                    benchChanged = true;
-                }
-            }
-            if (benchChanged) rebuildBenchPatina(this);
-        }
-    }
-
-    /** 4.8 — seed a new sprite's nickname from its persisted biography. */
-    _primeNickname(sprite) {
-        if (!this.biographyService || !sprite?.agent) return;
-        const identityKey = AgentBiography.identityKeyFor(sprite.agent);
-        if (!identityKey) return;
-        if (this._nicknames.has(identityKey)) {
-            const nickname = this._nicknames.get(identityKey);
-            this._cacheNickname(identityKey, nickname);
-            sprite.setNickname?.(nickname);
-            if (this._patinaByIdentity?.has(identityKey)) {
-                sprite._patina = this._patinaByIdentity.get(identityKey) || null;
-            }
-            return;
-        }
-        const biographyService = this.biographyService;
-        const generation = this._biographyReadGeneration;
-        const agentId = sprite.agent.id;
-        biographyService.getBiography(identityKey).then((biography) => {
-            if (
-                this._disposed
-                || generation !== this._biographyReadGeneration
-                || this.agentSprites.get(agentId) !== sprite
-                || AgentBiography.identityKeyFor(sprite.agent) !== identityKey
-            ) return;
-            const nickname = biography?.nickname || null;
-            this._cachePatina(identityKey, biography || null);
-            sprite._patina = this._patinaByIdentity.get(identityKey) || null;
-            if (!nickname) return;
-            this._cacheNickname(identityKey, nickname);
-            sprite.setNickname?.(nickname);
-        }).catch(() => {});
-    }
-
-    /**
-     * 2.4 — affinity-driven proximity: the warmest 'allies' pairs of idle
-     * villagers share a plaza preference (same 30 s TTL mechanism as
-     * parent/child clustering), so long-standing collaborators idle together
-     * while strangers keep their default spread.
-     */
-    _applyAffinityProximity(now = Date.now()) {
-        this._allyTetherPairs = [];
-        const snapshot = this.affinityService?.getSnapshot?.();
-        if (!snapshot?.size) return;
-        const spriteByIdentity = new Map();
-        for (const sprite of this.agentSprites.values()) {
-            if (sprite.agent?.status !== AgentStatus.IDLE) continue;
-            if (sprite.isArrivalPending?.() || this._isGateTransit(sprite)) continue;
-            const identityKey = AgentBiography.identityKeyFor(sprite.agent);
-            if (identityKey && !spriteByIdentity.has(identityKey)) {
-                spriteByIdentity.set(identityKey, sprite);
-            }
-        }
-        if (spriteByIdentity.size < 2) return;
-        const pairs = [];
-        for (const affinity of snapshot.values()) {
-            if (affinity?.tier?.(now) !== 'allies') continue;
-            const a = spriteByIdentity.get(affinity.identityA);
-            const b = spriteByIdentity.get(affinity.identityB);
-            if (!a || !b || a === b) continue;
-            pairs.push({ a, b, score: affinity.decayedScore?.(now) || 0 });
-        }
-        if (!pairs.length) return;
-        pairs.sort((x, y) => y.score - x.score);
-        const top = pairs.slice(0, MAX_AFFINITY_PROXIMITY_PAIRS);
-        // Hold the warmest idle pairs so the frame renderer can draw their
-        // tethers; the sprite refs stay live, so endpoints track movement.
-        this._allyTetherPairs = top;
-        for (const { a, b } of top) {
-            const tileA = worldToTile(a.x, a.y);
-            const tileB = worldToTile(b.x, b.y);
-            const midX = (tileA.tileX + tileB.tileX) / 2;
-            const midY = (tileA.tileY + tileB.tileY) / 2;
-            a.setFamilyPlazaPreference?.(midX, midY);
-            b.setFamilyPlazaPreference?.(midX, midY);
-        }
-    }
-
-    _removeAgentSprite(agentId, { fade = true } = {}) {
-        const sprite = this.agentSprites.get(agentId);
-        if (!sprite) return;
-        for (const other of this.agentSprites.values()) {
-            if (other.chatPartner === sprite) other.endChat?.();
-        }
-        this._chatApproachClaims?.delete(sprite);
-        if (sprite.chatPartner) this._chatApproachClaims?.delete(sprite.chatPartner);
-        if (sprite.chatPartner || sprite.chatting) sprite.endChat?.();
-        if (this.selectedAgent?.id === agentId) {
-            this.selectedAgent = null;
-            this.camera?.stopFollow?.();
-        }
-        this.gateTransits.delete(agentId);
-        if (this._gateEntryQueue?.length) {
-            this._gateEntryQueue = this._gateEntryQueue.filter(entry => entry.sprite !== sprite);
-        }
-        if (this._portalEntryQueue?.length) {
-            this._portalEntryQueue = this._portalEntryQueue.filter(entry => entry.sprite !== sprite);
-        }
-        this.visitTileAllocator?.release?.(agentId);
-        // Archive fade: defer the actual sprite disposal by
-        // ARCHIVE_FADE_DURATION_MS so AgentSprite.draw() fade alpha + sparkle
-        // puff can play. The sprite stays in agentSprites and is collected by
-        // _pruneArchiveFadedSprites(). Reduced motion (motionScale === 0)
-        // short-circuits to immediate disposal — there is no fade to play —
-        // and so does a departure long over when the world is shown again
-        // (`fade: false`, VB-4).
-        const motionScale = this.motionScale ?? 1;
-        if (fade && motionScale > 0 && !sprite._archiveAnim) {
-            sprite._lastReservationId = null;
-            sprite._archiveAnim = {
-                startedAt: Date.now(),
-                total: ARCHIVE_FADE_DURATION_MS,
-                agent: sprite.agent,
-            };
-            sprite.selected = false;
-            this._markSpritesDirty();
-            return;
-        }
-        sprite.releaseRenderResources?.();
-        this.agentSprites.delete(agentId);
-        this._updateSummaryBucket(sprite, true);
-        this._markSpritesDirty();
-    }
-
-    // Sweep archive-fading sprites whose fade window has elapsed.
-    // Called once per frame from `_update`.
-    _pruneArchiveFadedSprites(nowMs = Date.now()) {
-        let removed = false;
-        for (const [agentId, sprite] of this.agentSprites) {
-            const anim = sprite._archiveAnim;
-            if (!anim) continue;
-            if (nowMs - anim.startedAt >= anim.total) {
-                this.gateTransits.delete(agentId);
-                this.visitTileAllocator?.release?.(agentId);
-                if (this.selectedAgent?.id === agentId) {
-                    this.selectedAgent = null;
-                    this._inspectionPose = null;
-                }
-                if (this.camera?.followTarget === sprite) this.camera.stopFollow();
-                sprite.releaseRenderResources?.();
-                this.agentSprites.delete(agentId);
-                this._updateSummaryBucket(sprite, true);
-                removed = true;
-            }
-        }
-        if (removed) this._markSpritesDirty();
-    }
-
     // 5.2 — steps the flora props' winter state from the season and the C-W2
     // snow bucket (called once a frame after the ground state). A step drops
     // the derived images and repaints the sorted flora props; the `cache`
@@ -3179,179 +2423,6 @@ export class IsometricRenderer {
         };
     }
 
-    _updateChatMatching() {
-        const senders = new Set();
-        const senderMsgKeys = new Map();
-        const spriteByRecipient = new Map();
-        const scopedAlias = (team, alias) => `${team || ''}\0${alias}`;
-        const recipientFor = (sender, alias) => this.agentSprites.get(alias)
-            || spriteByRecipient.get(alias)
-            || spriteByRecipient.get(scopedAlias(sender.agent.teamName, alias));
-
-        for (const sprite of this.agentSprites.values()) {
-            if (this._isGateTransit(sprite) || sprite._archiveAnim || sprite.agent?.isDeparted) continue;
-            const agent = sprite.agent;
-            if (!agent) continue;
-            // A lead can address a teamless child by id or spawn path.
-            // Only human-readable names belong to the team's namespace.
-            const keys = [
-                agent.name && scopedAlias(agent.teamName, agent.name),
-                agent.agentName && scopedAlias(agent.teamName, agent.agentName),
-                agent.agentId,
-                agent.id,
-                agentPathAlias(agent),
-            ];
-            for (const key of keys) {
-                if (!key) continue;
-                if (!spriteByRecipient.has(key)) spriteByRecipient.set(key, sprite);
-                else if (spriteByRecipient.get(key) !== sprite) spriteByRecipient.set(key, null);
-            }
-        }
-
-        // AP-2 — a recipient an approach already targets stays claimed by it
-        // until that approach ends, so a pile of senders naming the same body
-        // sends one walker, not a crowd.
-        const claims = this._chatApproachClaims ||= new Map();
-        for (const [claimed, claimant] of claims) {
-            if (claimant.chatPartner !== claimed || !this.agentSprites.has(claimant.agent?.id)) {
-                claims.delete(claimed);
-            }
-        }
-
-        for (const sprite of this.agentSprites.values()) {
-            if (this._isGateTransit(sprite) || sprite._archiveAnim || sprite.agent?.isDeparted) continue;
-            const agent = sprite.agent;
-            if (!agent) continue;
-            if (agent.status === AgentStatus.WORKING && agent.currentToolInput
-                && isAgentMessageTool(agent.currentTool, agent.currentToolInput)) {
-                const rawInput = typeof agent.currentToolInput === 'string'
-                    ? agent.currentToolInput
-                    : JSON.stringify(agent.currentToolInput);
-                const msgKey = `${agent.currentTool || ''}|${rawInput}`;
-                if (sprite._exhaustedChatMsgKey && sprite._exhaustedChatMsgKey !== msgKey) {
-                    sprite._exhaustedChatMsgKey = null;
-                }
-                if (sprite._exhaustedChatMsgKey === msgKey) continue;
-                senders.add(sprite);
-                senderMsgKeys.set(sprite, msgKey);
-
-                if (sprite.chatPartner) continue;
-
-                const recipient = extractRecipientName(rawInput);
-                if (!recipient) continue;
-                const target = recipientFor(sprite, recipient);
-                const claimant = target ? claims.get(target) : null;
-                // AP-2 — start a chat only when the target has no partner and
-                // is not chatting (nor under another sender's live approach):
-                // a busy recipient is skipped and the sender retries on a later
-                // matching pass instead of stacking on it. BR-5 — an approach
-                // starts once neither body stands on a bridge deck, landing or
-                // the gatehouse apron.
-                if (target && target !== sprite && !target.chatPartner && !target.chatting
-                    && !target._archiveAnim && !target.agent?.isDeparted && !this._isGateTransit(target)
-                    && (!claimant || claimant === sprite)
-                    && !sprite.standsOnCrossing?.() && !target.standsOnCrossing?.()
-                    && !sprite.standsOnGateApron?.() && !target.standsOnGateApron?.()) {
-                    claims.set(target, sprite);
-                    sprite._chatStartMsgKey = msgKey;
-                    target._chatStartMsgKey = senderMsgKeys.get(target) ?? null;
-                    sprite._chatApproachAt = Date.now();
-                    sprite.startChat(target);
-                }
-            } else if (sprite._exhaustedChatMsgKey) {
-                sprite._exhaustedChatMsgKey = null;
-            }
-        }
-
-        // Clear chat state for agents not using SendMessage
-        const now = Date.now();
-        for (const sprite of this.agentSprites.values()) {
-            if (this._isGateTransit(sprite)) continue;
-            if (sprite.chatPartner && !sprite.chatting) {
-                sprite._chatApproachAt ??= now;
-                if (now - sprite._chatApproachAt > MUTUAL_CHAT_MAX_MS) {
-                    sprite._exhaustedChatMsgKey = sprite._chatStartMsgKey;
-                    sprite.endChat();
-                    continue;
-                }
-            } else sprite._chatApproachAt = null;
-            // AP-2 — a chat that has been one-sided for the grace period ends:
-            // the body stops facing a partner that never answered and resumes
-            // its route.
-            if (sprite.chatting && sprite.chatPartner?.chatPartner !== sprite
-                && now - (sprite.chatSinceMs || 0) > ONE_SIDED_CHAT_GRACE_MS) {
-                sprite.endChat();
-                continue;
-            }
-            // Cap mutual chats on unchanged static messaging tool calls at
-            // MUTUAL_CHAT_MAX_MS so a static SendMessage never traps a pair.
-            // Exhaust only when a participant's tool call still matches the
-            // key recorded at chat start; a fresh message during an older chat
-            // either re-anchors the cap window (same partner) or ends the old
-            // chat without exhausting the fresh key.
-            if (sprite.chatting && sprite.chatPartner?.chatPartner === sprite
-                && sprite.chatSinceMs
-                && now - sprite.chatSinceMs > MUTUAL_CHAT_MAX_MS) {
-                const partner = sprite.chatPartner;
-                const spriteKey = senderMsgKeys.get(sprite) ?? null;
-                const partnerKey = senderMsgKeys.get(partner) ?? null;
-                const spriteMatches = Boolean(spriteKey && sprite._chatStartMsgKey === spriteKey);
-                const partnerMatches = Boolean(partnerKey && partner._chatStartMsgKey === partnerKey);
-                if (spriteMatches || partnerMatches) {
-                    if (spriteMatches) sprite._exhaustedChatMsgKey = spriteKey;
-                    if (partnerMatches) partner._exhaustedChatMsgKey = partnerKey;
-                    sprite.endChat();
-                    if (partner.chatPartner === sprite) partner.endChat();
-                    continue;
-                }
-                const spriteTarget = spriteKey ? recipientFor(sprite, extractRecipientName(sprite.agent?.currentToolInput)) : null;
-                const partnerTarget = partnerKey ? recipientFor(partner, extractRecipientName(partner.agent?.currentToolInput)) : null;
-                const freshForOther = (spriteKey && sprite._chatStartMsgKey !== spriteKey && spriteTarget && spriteTarget !== partner)
-                    || (partnerKey && partner._chatStartMsgKey !== partnerKey && partnerTarget && partnerTarget !== sprite);
-                if (freshForOther) {
-                    sprite.endChat();
-                    if (partner.chatPartner === sprite) partner.endChat();
-                    continue;
-                }
-                if (spriteKey && sprite._chatStartMsgKey !== spriteKey) {
-                    sprite._chatStartMsgKey = spriteKey;
-                    sprite.chatSinceMs = now;
-                    partner.chatSinceMs = now;
-                }
-                if (partnerKey && partner._chatStartMsgKey !== partnerKey) {
-                    partner._chatStartMsgKey = partnerKey;
-                    sprite.chatSinceMs = now;
-                    partner.chatSinceMs = now;
-                }
-            }
-            if (sprite.chatPartner && !senders.has(sprite)) {
-                // Keep it if the other side is still using SendMessage
-                if (senders.has(sprite.chatPartner)) continue;
-                const partner = sprite.chatPartner;
-                sprite.endChat();
-                if (partner.chatPartner === sprite) partner.endChat();
-            }
-        }
-    }
-
-    setPinnedAgentIds(ids) {
-        const seen = new Set();
-        this._pinnedAgentIds = Array.isArray(ids)
-            ? ids.flatMap((id) => {
-                const normalized = typeof id === 'string' ? id.trim() : '';
-                if (!normalized || seen.has(normalized)) return [];
-                seen.add(normalized);
-                return [normalized];
-            }).slice(0, 2)
-            : [];
-        this._forwardTaskboardCandidates();
-        this._invalidateIdleFrame();
-    }
-
-    getPinnedAgentIds() {
-        return [...(this._pinnedAgentIds || [])];
-    }
-
     // Building Sheet (shared/BuildingPanelModel.js) — a narrow, read-only,
     // plain-data projection for ONE building `type`, so the shared panel never
     // reaches into sprites, the allocator or RestSeats. Bounded O(agents +
@@ -3507,45 +2578,6 @@ export class IsometricRenderer {
             if (clock && typeof clock.entries === 'function') snapshot.todosUpdatedAt = new Map(clock.entries());
         }
         return snapshot;
-    }
-
-    _forwardTaskboardCandidates() {
-        this.buildingRenderer?.setTaskboardCandidates?.([
-            this.selectedAgent?.id,
-            ...(this._pinnedAgentIds || []),
-        ].filter(Boolean));
-    }
-
-    selectAgentById(agentId) {
-        if (agentId && this.selectedAgent?.id === agentId) {
-            const sprite = this.agentSprites.get(agentId);
-            if (this.camera.followTarget !== sprite && isSelectableSprite(this, sprite)) {
-                this._invalidateIdleFrame();
-                this.camera.followAgent(sprite);
-            }
-            return;
-        }
-        if (this.focusedSquadIds && !this.focusedSquadIds.has(agentId)) this._clearCouncilFocus();
-        this._invalidateIdleFrame();
-        if (agentId && !this.selectedAgent) this._inspectionPose = this.camera.capturePose?.();
-        for (const sprite of this.agentSprites.values()) {
-            sprite.selected = false;
-        }
-        if (agentId) {
-            const sprite = this.agentSprites.get(agentId);
-            if (isSelectableSprite(this, sprite)) {
-                sprite.selected = true;
-                this.selectedAgent = sprite.agent;
-                this.camera.followAgent(sprite);
-                this._forwardTaskboardCandidates();
-                return;
-            }
-        }
-        this.selectedAgent = null;
-        this._forwardTaskboardCandidates();
-        this.camera.stopFollow();
-        if (this._inspectionPose && this.camera._panZoomEpoch === this._inspectionPose.panZoomEpoch) this.camera.restorePose(this._inspectionPose);
-        this._inspectionPose = null;
     }
 
     _updateStationarySprite(sprite, particleSink, dt, stagger) {
@@ -4441,179 +3473,6 @@ export class IsometricRenderer {
         }
     }
 
-    _syncAllyNods(sprites, now, nodNow) {
-        // Only walkers probe the nine cells within reach. Store roster indices
-        // so the first sprite still owns the patina fallback, even if planted.
-        const heads = this._allyNodHeads ||= new Map();
-        const next = this._allyNodNext ||= [];
-        const keys = this._allyNodKeys ||= [];
-        heads.clear();
-        keys.length = next.length = sprites.length;
-        const radius = ALLY_NOD_RADIUS;
-        const rowStride = 65536; // Much wider than the island in 38 px cells.
-        for (let i = 0; i < sprites.length; i++) {
-            const sprite = sprites[i];
-            keys[i] = AgentBiography.identityKeyFor(sprite?.agent);
-            if (!keys[i]) continue;
-            const cell = Math.floor(sprite.y / radius) * rowStride + Math.floor(sprite.x / radius);
-            next[i] = heads.get(cell) ?? -1;
-            heads.set(cell, i);
-        }
-
-        let isAlly;
-        for (let i = 0; i < sprites.length; i++) {
-            const walker = sprites[i];
-            if (!keys[i] || !walker.moving) continue;
-            const cell = Math.floor(walker.y / radius) * rowStride + Math.floor(walker.x / radius);
-            for (let y = -1; y <= 1; y++) {
-                for (let x = -1; x <= 1; x++) {
-                    const head = heads.get(cell + y * rowStride + x) ?? -1;
-                    for (let j = head; j >= 0; j = next[j]) {
-                        const other = sprites[j];
-                        if ((j <= i && other.moving) || keys[i] === keys[j]) continue;
-                        const dx = walker.x - other.x;
-                        const dy = walker.y - other.y;
-                        if (dx * dx + dy * dy > radius * radius) continue;
-                        const a = Math.min(i, j);
-                        const b = Math.max(i, j);
-                        const keyA = keys[a];
-                        const keyB = keys[b];
-                        if (isAlly === undefined) isAlly = allyLookup(this.affinityService, now);
-                        if (!(isAlly ? isAlly(keyA, keyB) : sprites[a]._patina?.allyNodEligible?.(keyB))) continue;
-                        const pairKey = keyA < keyB ? `${keyA}|${keyB}` : `${keyB}|${keyA}`;
-                        if (now < (this._allyNodCooldowns.get(pairKey) || 0)) continue;
-                        this._allyNodCooldowns.set(pairKey, now + 30_000);
-                        sprites[a].triggerAllyNod?.(nodNow);
-                        sprites[b].triggerAllyNod?.(nodNow);
-                    }
-                }
-            }
-        }
-    }
-
-    // Keep live alerts and roster changes visible between periodic snapshots.
-    _updateSummaryBucket(sprite, removed = false) {
-        const summary = this._occupancySummary;
-        if (!summary) return;
-        const before = sprite._summaryBucket;
-        const after = removed ? null : bucketForAgent(sprite.agent);
-        if (before === after) return;
-        if (before) summary.counts[before]--;
-        if (after) summary.counts[after]++;
-        if (!before) summary.counts.total++;
-        if (!after) summary.counts.total--;
-        summary.dirty = true;
-        summary.size = this.agentSprites.size;
-        sprite._summaryBucket = after;
-    }
-
-    _refreshOccupancySummary() {
-        const returnedByParent = this.relationshipState?._returnedByParent;
-        const rollupRows = this.relationshipState?.getSquadRollups?.()
-            || this.relationshipState?.getSnapshot?.()?.squads
-            || [];
-        const childTrims = this._childTrimById ||= new Map();
-        const summary = this._occupancySummary ||= {
-            counts: {}, squadsByParent: new Map(), squads: [], children: new Map(),
-            retainedChildIds: new Set(), rollupByParent: new Map(),
-        };
-        const { counts, squadsByParent, squads, children, retainedChildIds, rollupByParent } = summary;
-        squadsByParent.clear();
-        retainedChildIds.clear();
-        rollupByParent.clear();
-        summary.dirty = true;
-        counts.total = 0;
-        for (const name of SIGNAL_BUCKETS) counts[name] = 0;
-        summary.size = this.agentSprites.size;
-
-        // World order includes children without a visible body. A fading sprite
-        // can outlive its world entry, so append those children in roster order.
-        for (const agent of this.world?.agents?.values?.() || []) {
-            if (agent?.id && agent.parentSessionId) children.set(agent.id, agent);
-        }
-        for (const sprite of this.agentSprites.values()) {
-            const agent = sprite?.agent;
-            if (!agent) continue;
-            sprite._summaryBucket = bucketForAgent(agent);
-            counts[sprite._summaryBucket]++;
-            counts.total++;
-            if (agent.id && agent.parentSessionId && !this.world?.agents?.has?.(agent.id)) {
-                children.set(agent.id, agent);
-            }
-        }
-
-        const ensureSquad = (parentId) => {
-            let entry = squadsByParent.get(parentId);
-            if (!entry) {
-                const index = squadsByParent.size;
-                entry = squads[index] ||= {
-                    outstandingIds: new Set(),
-                    completedLiveIds: new Set(),
-                    departedOrRetainedIds: new Set(),
-                    returnedOrder: [],
-                    returnedSeen: new Set(),
-                };
-                entry.outstandingIds.clear();
-                entry.completedLiveIds.clear();
-                entry.departedOrRetainedIds.clear();
-                entry.returnedOrder.length = 0;
-                entry.returnedSeen.clear();
-                squadsByParent.set(parentId, entry);
-            }
-            return entry;
-        };
-        const recordReturned = (entry, childId) => {
-            if (!entry.returnedSeen.has(childId)) {
-                entry.returnedSeen.add(childId);
-                entry.returnedOrder.push(childId);
-            }
-        };
-
-        for (const agent of children.values()) {
-            const parentId = agent.parentSessionId || null;
-            if (!parentId) continue;
-            const childSprite = this.agentSprites.get(agent.id) || null;
-            const trim = childSprite?._providerTrimColor?.() || null;
-            if (trim) childTrims.set(agent.id, trim);
-            retainedChildIds.add(agent.id);
-
-            const entry = ensureSquad(parentId);
-            if (isAgentDeparted(agent)) {
-                entry.departedOrRetainedIds.add(agent.id);
-                recordReturned(entry, agent.id);
-            } else if (agent.status === AgentStatus.COMPLETED) {
-                entry.completedLiveIds.add(agent.id);
-                recordReturned(entry, agent.id);
-            } else {
-                entry.outstandingIds.add(agent.id);
-            }
-        }
-
-        const returnedByParentMap = returnedByParent;
-        if (returnedByParentMap && typeof returnedByParentMap.entries === 'function') {
-            for (const [parentId, childIds] of returnedByParentMap.entries()) {
-                const entry = ensureSquad(parentId);
-                for (const childId of childIds || []) {
-                    retainedChildIds.add(childId);
-                    if (entry.outstandingIds.has(childId) || entry.completedLiveIds.has(childId)) continue;
-                    entry.departedOrRetainedIds.add(childId);
-                    recordReturned(entry, childId);
-                }
-            }
-        }
-
-        for (const row of rollupRows) {
-            if (row?.parentId) rollupByParent.set(row.parentId, row);
-        }
-
-        for (const childId of childTrims.keys()) {
-            if (!retainedChildIds.has(childId)) childTrims.delete(childId);
-        }
-
-        children.clear();
-        return summary;
-    }
-
     _admitFrameReportCairns(sortedSprites, zoom = this.camera?.zoom || 1) {
         // Only previously admitted leads (at most CAIRN_VIEW_CAP) can carry a
         // stale mark. Clear those even if they just left the screen apron.
@@ -4763,439 +3622,6 @@ export class IsometricRenderer {
         ctx.restore();
     }
 
-    // 1.2 — the light pools, extracted so both the full atmosphere path and
-    // the fast-atmosphere wash stamp them. Each pool is a cached `color-dodge`
-    // stamp in three dithered art-pixel courses: it multiplies the graded
-    // surface in the light's hue (texture shows through) instead of pasting a
-    // screen-blended disc. `maxCount` bounds the stamp count; the fast path
-    // pre-selects the nearest lights and passes them in. `ctx` is the pool
-    // layer from `_beginPoolLayer`.
-    _drawLightGlowStamps(ctx, canvas, atmosphere = null, ambientLightSources = null, maxCount = Infinity) {
-        if (!this.buildingRenderer) return;
-        // `localLightPhase` stays the admission gate (no lamps at noon); 3.1's
-        // exposure envelope spill share is the pool energy, as on the GPU.
-        // Action-needed lights stay outside the envelope (their own stepped,
-        // capped course), as on the GPU.
-        const localLightPhase = localLightPhaseForLighting(atmosphere?.lighting);
-        if (localLightPhase <= 0.04) return;
-        const spill = sourceEnergyFor(atmosphere?.lighting).spill;
-        let drawn = 0;
-        for (const light of ambientLightSources || this._ambientLightSources(atmosphere)) {
-            if (drawn >= maxCount) break;
-            if (light.kind && !['point', 'spark', 'orbit'].includes(light.kind)) continue;
-            // V5 — Canvas parity is the ground courses only: the stamp lands
-            // on the light's foot with the same height term and aperture lobe
-            // as the resident loop (no facing, rim or occlusion here).
-            const foot = light.ground || light;
-            const p = this.camera.worldToScreen(foot.x, foot.y);
-            if (p.x < -120 || p.y < -120 || p.x > canvas.width + 120 || p.y > canvas.height + 120) continue;
-            const radius = light.radius * this.camera.zoom;
-            const energy = (light.attention ? 1 : spill) * (light.intensity || 1);
-            const stamp = this._getLightGlowStamp(light, radius, energy, atmosphere);
-            this._stampPool(ctx, stamp, p.x, p.y);
-            drawn++;
-        }
-    }
-
-    // 1.2 — Canvas pools land like the resident sum-then-cap: every stamp's
-    // dodge block is drawn into one pool layer with `lighten` (the strongest
-    // course wins, so overlapping lamps never compound into a bleached white
-    // disc) and its multiply block, when it has one, into a white shade
-    // layer with `darken`. The shade lands with `multiply`, then the pools
-    // with `color-dodge`. Stamped integer rectangles are decomposed into
-    // pairwise-disjoint rects so clearing, masking, and landing never scan
-    // empty space inside the union bounding box or touch an unused shade layer.
-    _poolLayerCanvas(key, canvas, fill) {
-        let layer = this[key];
-        if (layer && layer.width === canvas.width && layer.height === canvas.height) return layer;
-        releaseCanvasBackingStore(layer);
-        layer = document.createElement('canvas');
-        layer.width = canvas.width;
-        layer.height = canvas.height;
-        if (fill) {
-            const layerCtx = layer.getContext('2d');
-            layerCtx.fillStyle = fill;
-            layerCtx.fillRect(0, 0, layer.width, layer.height);
-        }
-        this[key] = layer;
-        if (key === '_poolLayer') {
-            this._poolLayerRect = null;
-            this._poolDirtyDodgeRects = null;
-        } else if (key === '_poolShadeLayer') {
-            this._poolShadeRect = null;
-            this._poolDirtyShadeRects = null;
-        } else {
-            this._poolLayerRect = null;
-        }
-        return layer;
-    }
-
-    _beginPoolLayer(ctx, canvas) {
-        const prevDodgeRects = this._poolDirtyDodgeRects;
-        const prevShadeRects = this._poolDirtyShadeRects;
-        const prevDodgeBbox = this._poolLayerRect;
-        const prevShadeBbox = this._poolShadeRect;
-        const prevShadeUsed = this._poolShadeUsed;
-        const prevDodgeCanvas = this._poolLayer;
-        const dodgeCanvas = this._poolLayerCanvas('_poolLayer', canvas, null);
-        const dodge = dodgeCanvas.getContext('2d');
-        const transform = ctx.getTransform();
-
-        dodge.setTransform(1, 0, 0, 1, 0, 0);
-        dodge.globalCompositeOperation = 'source-over';
-        if (dodgeCanvas === prevDodgeCanvas) {
-            if (prevDodgeRects && prevDodgeRects.length) {
-                for (let i = 0; i < prevDodgeRects.length; i++) {
-                    const r = prevDodgeRects[i];
-                    dodge.clearRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
-                }
-            } else if (prevDodgeBbox) {
-                dodge.clearRect(
-                    prevDodgeBbox.x0,
-                    prevDodgeBbox.y0,
-                    prevDodgeBbox.x1 - prevDodgeBbox.x0,
-                    prevDodgeBbox.y1 - prevDodgeBbox.y0,
-                );
-            }
-        }
-        dodge.setTransform(transform);
-        dodge.imageSmoothingEnabled = false;
-        dodge.globalCompositeOperation = 'lighten';
-
-        let shade = null;
-        const existingShade = this._poolShadeLayer;
-        if (existingShade) {
-            if (existingShade.width !== canvas.width || existingShade.height !== canvas.height) {
-                releaseCanvasBackingStore(existingShade);
-                this._poolShadeLayer = null;
-            } else {
-                shade = existingShade.getContext('2d');
-                if (prevShadeRects && prevShadeRects.length) {
-                    shade.setTransform(1, 0, 0, 1, 0, 0);
-                    shade.globalCompositeOperation = 'source-over';
-                    shade.fillStyle = '#ffffff';
-                    for (let i = 0; i < prevShadeRects.length; i++) {
-                        const r = prevShadeRects[i];
-                        shade.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
-                    }
-                } else if (prevShadeUsed && (prevShadeBbox || prevDodgeBbox)) {
-                    const s = prevShadeBbox || prevDodgeBbox;
-                    shade.setTransform(1, 0, 0, 1, 0, 0);
-                    shade.globalCompositeOperation = 'source-over';
-                    shade.fillStyle = '#ffffff';
-                    shade.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
-                }
-            }
-        }
-
-        this._poolLayerRect = null;
-        this._poolShadeRect = null;
-        this._poolDirtyDodgeRects = null;
-        this._poolDirtyShadeRects = null;
-        this._poolShadeUsed = false;
-        this._poolShadeReady = false;
-        this._poolTransform = transform;
-        this._poolDodgeOp = 'lighten';
-        this._poolShadeOp = 'darken';
-        if (this._poolDodgeStamps) this._poolDodgeStamps.length = 0;
-        else this._poolDodgeStamps = [];
-        if (this._poolShadeStamps) this._poolShadeStamps.length = 0;
-        else this._poolShadeStamps = [];
-        this._lightStampFrame = (this._lightStampFrame || 0) + 1;
-        this._frameUncachedPoolKeys?.clear?.();
-        this._poolFrameGrade = null;
-        this._poolFrameReceiver = null;
-        const pools = this._poolLayerContexts || (this._poolLayerContexts = {});
-        pools.dodge = dodge;
-        pools.shade = shade;
-        return pools;
-    }
-
-    _stampPool(pools, stamp, x, y) {
-        const cells = stamp._poolCells || stamp.width;
-        const rows = stamp._poolRows || stamp.height;
-        const width = cells * stamp._poolCellPx;
-        const height = rows * stamp._poolCellPx;
-        const left = Math.round(x - width / 2);
-        const top = Math.round(y - height / 2);
-        const m = this._poolTransform || pools.dodge.getTransform();
-        const x0 = Math.max(0, Math.floor(left * m.a + m.e));
-        const y0 = Math.max(0, Math.floor(top * m.d + m.f));
-        const x1 = Math.min(pools.dodge.canvas.width, Math.ceil((left + width) * m.a + m.e));
-        const y1 = Math.min(pools.dodge.canvas.height, Math.ceil((top + height) * m.d + m.f));
-        if (x1 <= x0 || y1 <= y0) return;
-
-        // On transparent dodge or opaque-white shade, `source-over` is
-        // algebraically identical to `lighten`/`darken` when no earlier stamp
-        // touched the rect, avoiding blend math on isolated lamps.
-        const axisAligned = m.a > 0 && m.d > 0 && !m.b && !m.c;
-        const dodgeStamps = this._poolDodgeStamps || (this._poolDodgeStamps = []);
-        let dodgeOp = 'lighten';
-        if (axisAligned) {
-            let overlaps = false;
-            for (let i = 0; i < dodgeStamps.length; i++) {
-                const prev = dodgeStamps[i];
-                if (x0 < prev.x1 && x1 > prev.x0 && y0 < prev.y1 && y1 > prev.y0) {
-                    overlaps = true;
-                    break;
-                }
-            }
-            dodgeOp = overlaps ? 'lighten' : 'source-over';
-        }
-        if (this._poolDodgeOp !== dodgeOp) {
-            pools.dodge.globalCompositeOperation = dodgeOp;
-            this._poolDodgeOp = dodgeOp;
-        }
-        pools.dodge.drawImage(stamp, 0, 0, cells, rows, left, top, width, height);
-
-        const bounds = { x0, y0, x1, y1 };
-        dodgeStamps.push(bounds);
-        const rect = this._poolLayerRect;
-        this._poolLayerRect = rect
-            ? { x0: Math.min(rect.x0, x0), y0: Math.min(rect.y0, y0), x1: Math.max(rect.x1, x1), y1: Math.max(rect.y1, y1) }
-            : { x0, y0, x1, y1 };
-
-        if (stamp._poolShade) {
-            if (!this._poolShadeReady) {
-                const shade = pools.shade || this._poolLayerCanvas(
-                    '_poolShadeLayer',
-                    this._poolLayer || pools.dodge.canvas,
-                    '#ffffff',
-                ).getContext('2d');
-                shade.setTransform(m);
-                shade.imageSmoothingEnabled = false;
-                shade.globalCompositeOperation = 'darken';
-                this._poolShadeOp = 'darken';
-                pools.shade = shade;
-                this._poolShadeReady = true;
-            }
-            const shadeStamps = this._poolShadeStamps || (this._poolShadeStamps = []);
-            let shadeOp = 'darken';
-            if (axisAligned) {
-                let overlaps = false;
-                for (let i = 0; i < shadeStamps.length; i++) {
-                    const prev = shadeStamps[i];
-                    if (x0 < prev.x1 && x1 > prev.x0 && y0 < prev.y1 && y1 > prev.y0) {
-                        overlaps = true;
-                        break;
-                    }
-                }
-                shadeOp = overlaps ? 'darken' : 'source-over';
-            }
-            if (this._poolShadeOp !== shadeOp) {
-                pools.shade.globalCompositeOperation = shadeOp;
-                this._poolShadeOp = shadeOp;
-            }
-            pools.shade.drawImage(stamp, cells, 0, cells, rows, left, top, width, height);
-            this._poolShadeUsed = true;
-            shadeStamps.push(bounds);
-            const shadeRect = this._poolShadeRect;
-            this._poolShadeRect = shadeRect
-                ? { x0: Math.min(shadeRect.x0, x0), y0: Math.min(shadeRect.y0, y0), x1: Math.max(shadeRect.x1, x1), y1: Math.max(shadeRect.y1, y1) }
-                : { x0, y0, x1, y1 };
-        }
-    }
-
-    // Partition the stamped area so blended pixels are landed exactly once.
-    _disjointPoolRects(stamps, fallbackRect) {
-        if (!stamps || !stamps.length) return fallbackRect ? [fallbackRect] : [];
-        const n = stamps.length;
-        if (n === 1) {
-            const r = stamps[0];
-            return [{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 }];
-        }
-        let ys = this._poolSweepYs;
-        if (!ys || ys.length < n * 2) {
-            ys = new Int32Array(Math.max(64, n * 2));
-            this._poolSweepYs = ys;
-        }
-        const ySlice = ys.subarray(0, n * 2);
-        for (let i = 0; i < n; i++) {
-            ySlice[i * 2] = stamps[i].y0;
-            ySlice[i * 2 + 1] = stamps[i].y1;
-        }
-        ySlice.sort();
-        let yLen = 0;
-        for (let i = 0; i < n * 2; i++) {
-            if (i === 0 || ySlice[i] !== ySlice[i - 1]) ySlice[yLen++] = ySlice[i];
-        }
-        const sorted = stamps.slice().sort((a, b) => a.x0 - b.x0);
-        const out = [];
-        let prevBand = [];
-        for (let yi = 0; yi + 1 < yLen; yi++) {
-            const y0 = ySlice[yi];
-            const y1 = ySlice[yi + 1];
-            if (y1 <= y0) continue;
-            const curBand = [];
-            let cx0 = 0;
-            let cx1 = -1;
-            for (let i = 0; i < n; i++) {
-                const r = sorted[i];
-                if (r.y0 > y0 || r.y1 <= y0) continue;
-                if (cx1 < 0) {
-                    cx0 = r.x0;
-                    cx1 = r.x1;
-                } else if (r.x0 <= cx1) {
-                    if (r.x1 > cx1) cx1 = r.x1;
-                } else {
-                    curBand.push({ x0: cx0, y0, x1: cx1, y1 });
-                    cx0 = r.x0;
-                    cx1 = r.x1;
-                }
-            }
-            if (cx1 >= 0) curBand.push({ x0: cx0, y0, x1: cx1, y1 });
-            let pIdx = 0;
-            const nextPrev = [];
-            for (let cIdx = 0; cIdx < curBand.length; cIdx++) {
-                const cur = curBand[cIdx];
-                while (pIdx < prevBand.length && prevBand[pIdx].x0 < cur.x0) pIdx++;
-                if (
-                    pIdx < prevBand.length
-                    && prevBand[pIdx].x0 === cur.x0
-                    && prevBand[pIdx].x1 === cur.x1
-                    && prevBand[pIdx].y1 === cur.y0
-                ) {
-                    prevBand[pIdx].y1 = cur.y1;
-                    nextPrev.push(prevBand[pIdx]);
-                    pIdx++;
-                } else {
-                    out.push(cur);
-                    nextPrev.push(cur);
-                }
-            }
-            prevBand = nextPrev;
-        }
-        return out;
-    }
-
-    _landPoolLayer(ctx) {
-        const rect = this._poolLayerRect;
-        if (!rect || !this._poolLayer) return;
-
-        const dodgeRects = this._disjointPoolRects(this._poolDodgeStamps, rect);
-        const shadeRects = this._poolShadeUsed
-            ? this._disjointPoolRects(this._poolShadeStamps, this._poolShadeRect || rect)
-            : null;
-        this._poolDirtyDodgeRects = dodgeRects;
-        this._poolDirtyShadeRects = shadeRects;
-
-        this._maskPoolLayers(rect, dodgeRects, shadeRects);
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.imageSmoothingEnabled = false;
-        if (this._poolShadeUsed && this._poolShadeLayer && shadeRects && shadeRects.length) {
-            ctx.globalCompositeOperation = 'multiply';
-            for (let i = 0; i < shadeRects.length; i++) {
-                const r = shadeRects[i];
-                const rw = r.x1 - r.x0;
-                const rh = r.y1 - r.y0;
-                ctx.drawImage(this._poolShadeLayer, r.x0, r.y0, rw, rh, r.x0, r.y0, rw, rh);
-            }
-        }
-        ctx.globalCompositeOperation = 'color-dodge';
-        for (let i = 0; i < dodgeRects.length; i++) {
-            const r = dodgeRects[i];
-            const rw = r.x1 - r.x0;
-            const rh = r.y1 - r.y0;
-            ctx.drawImage(this._poolLayer, r.x0, r.y0, rw, rh, r.x0, r.y0, rw, rh);
-        }
-        ctx.restore();
-    }
-
-    // V5 — both pool layers keep only the frame's ground receivers
-    // (`poolReceiverMask`: open water, wall faces, roofs and static props
-    // drop out; villagers lay their own bodies back in), as the resident
-    // light loop's receivers do. The mask is one texel per world px — the
-    // pools' own art-pixel grid. Each disjoint stamped integer rectangle is
-    // clipped individually so `destination-in` only touches stamped pixels and
-    // never scans the full viewport or an unused shade layer.
-    _maskPoolLayers(rect, dodgeRects = null, shadeRects = null) {
-        const pools = this._poolLayerContexts;
-        if (!pools?.dodge) return;
-        const dpr = this._screenDpr?.() || 1;
-        const topLeft = this.camera.screenToWorld(rect.x0 / dpr, rect.y0 / dpr);
-        const bottomRight = this.camera.screenToWorld(rect.x1 / dpr, rect.y1 / dpr);
-        const mask = poolReceiverMask(this, {
-            x0: Math.min(topLeft.x, bottomRight.x),
-            y0: Math.min(topLeft.y, bottomRight.y),
-            x1: Math.max(topLeft.x, bottomRight.x),
-            y1: Math.max(topLeft.y, bottomRight.y),
-        });
-        if (!mask) return;
-        const maskLayer = (layerCtx, rects) => {
-            if (!layerCtx || !rects || !rects.length) return;
-            layerCtx.save();
-            layerCtx.setTransform(1, 0, 0, 1, 0, 0);
-            layerCtx.imageSmoothingEnabled = false;
-            layerCtx.globalCompositeOperation = 'destination-in';
-            for (let i = 0; i < rects.length; i++) {
-                const r = rects[i];
-                layerCtx.save();
-                layerCtx.beginPath();
-                layerCtx.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
-                layerCtx.clip();
-                this.camera.applyTransform(layerCtx);
-                layerCtx.drawImage(mask.canvas, mask.x, mask.y);
-                layerCtx.restore();
-            }
-            layerCtx.restore();
-        };
-        maskLayer(pools.dodge, dodgeRects || [rect]);
-        if (this._poolShadeUsed && pools.shade) {
-            maskLayer(pools.shade, shadeRects || [rect]);
-        }
-    }
-
-    // C3 — torchlight at the baked lantern/brazier props, as the same stepped
-    // multiplicative pools as every other emitter (1.2). Energy tracks the
-    // beacon (night) factor x the envelope spill; braziers breathe in the 2.6
-    // fire quanta (the same beat and id as their light record), lanterns hold
-    // steady, and reduced motion holds every one at 1.
-    // Only runs in the full atmosphere path (the fast path drops them by
-    // design — that's E3's territory). `ctx` is the pool layer.
-    _drawLanternGlows(ctx, canvas, atmosphere = null) {
-        if (!lampsLitAt(atmosphere || this._lastAtmosphere)) return;
-        const nightFactor = this._lanternNightFactor(atmosphere);
-        if (nightFactor <= 0.05) return;
-        const spill = sourceEnergyFor(atmosphere?.lighting).spill;
-        const sources = this._litLanternGlowSources();
-        if (!sources.length) return;
-
-        const zoom = this.camera?.zoom || 1;
-        const radius = Math.max(9, Math.round(14 * zoom));
-        const motionTimeMs = this.motionTimeMs;
-        const light = this._lanternPoolLight || (this._lanternPoolLight = {
-            id: 'prop-lantern', kind: 'point', color: '#ffd56a', radius: 14,
-        });
-
-        for (const src of sources) {
-            const p = this.camera.worldToScreen(src.x, src.y);
-            if (p.x < -radius || p.y < -radius || p.x > canvas.width + radius || p.y > canvas.height + radius) continue;
-            const breath = src.fixture === 'brazier'
-                ? fireBreath(motionTimeMs, `village.brazier.${src.tileX}.${src.tileY}`, this.motionScale)
-                : 1;
-            const stamp = this._getLightGlowStamp(light, radius, nightFactor * spill * breath, atmosphere);
-            this._stampPool(ctx, stamp, p.x, p.y);
-        }
-        // The hearths' smaller, dimmer pools (never breathing: no fire here
-        // but the bonfire, which holds its static frame).
-        const hearthRadius = Math.max(7, Math.round(10 * zoom));
-        const hearthLight = this._hearthPoolLight || (this._hearthPoolLight = {
-            id: 'prop-hearth', kind: 'point', color: HEARTH_TONE, radius: 10,
-        });
-        for (const src of this._hearthLightSources(atmosphere?.lighting)) {
-            const p = this.camera.worldToScreen(src.ground.x, src.ground.y);
-            if (p.x < -hearthRadius || p.y < -hearthRadius || p.x > canvas.width + hearthRadius || p.y > canvas.height + hearthRadius) continue;
-            const stamp = this._getLightGlowStamp(hearthLight, hearthRadius, nightFactor * spill * 0.6, atmosphere);
-            this._stampPool(ctx, stamp, p.x, p.y);
-        }
-    }
-
-    _shouldUseFastAtmosphere() {
-        const cssPixels = this._screenWidth() * this._screenHeight();
-        return cssPixels >= FAST_ATMOSPHERE_CSS_PIXELS && (this.camera?.zoom || 1) >= 1.5;
-    }
-
     _drawFastAtmosphereWash(
         ctx,
         canvas,
@@ -5230,84 +3656,6 @@ export class IsometricRenderer {
         profileMark?.('atmosphere-lights');
 
         ctx.restore();
-    }
-
-    // 5.1 — quarter-size cached multiply overlay for the fast atmosphere path.
-    // The base grade times the resident vignette's dithered courses, a texel per
-    // vignette cell; _getAtmosphereVignette is its full-size copy.
-    _getFastVignetteStamp(canvas, atmosphere = null) {
-        const width = Math.max(1, Math.round(canvas.width / 4));
-        const height = Math.max(1, Math.round(canvas.height / 4));
-        const cacheKey = `${width}x${height}|${canvasGradeOverlayKey(atmosphere)}`;
-        if (this._fastVignetteStamp && this._fastVignetteStampKey === cacheKey) {
-            return this._fastVignetteStamp;
-        }
-
-        releaseCanvasBackingStore(this._fastVignetteStamp);
-        const stamp = document.createElement('canvas');
-        stamp.width = width;
-        stamp.height = height;
-        const { grade, base } = canvasGradeFor(atmosphere);
-        paintVignetteCells(stamp.getContext('2d'), canvas.width, canvas.height, grade, base);
-
-        this._fastVignetteStamp = stamp;
-        this._fastVignetteStampKey = cacheKey;
-        return stamp;
-    }
-
-    // E3 — pick the nearest visible lights to the viewport centre (after
-    // culling) and stamp them via the shared additive helper. No new cache
-    // surfaces; reuses _getLightGlowStamp.
-    _drawFastPathLightGlows(ctx, canvas, atmosphere = null, ambientLightSources = null) {
-        if (!this.buildingRenderer) return;
-        const sources = ambientLightSources || this._ambientLightSources(atmosphere);
-        const cx = canvas.width / 2;
-        const cy = canvas.height / 2;
-        const visible = [];
-        for (const light of sources) {
-            if (light.kind && !['point', 'spark', 'orbit'].includes(light.kind)) continue;
-            const p = this.camera.worldToScreen(light.x, light.y);
-            if (p.x < -120 || p.y < -120 || p.x > canvas.width + 120 || p.y > canvas.height + 120) continue;
-            visible.push({ light, d2: (p.x - cx) ** 2 + (p.y - cy) ** 2 });
-        }
-        if (!visible.length) return;
-        visible.sort((a, b) => (
-            Number(Boolean(b.light.attention)) - Number(Boolean(a.light.attention))
-            || (Number(b.light.priority) || 0) - (Number(a.light.priority) || 0)
-            || a.d2 - b.d2
-        ));
-        let protectedCount = 0;
-        while (protectedCount < visible.length && visible[protectedCount].light.attention) protectedCount++;
-        const nearest = visible.slice(0, Math.max(12, protectedCount)).map(v => v.light);
-        const pools = this._beginPoolLayer(ctx, canvas);
-        this._drawLightGlowStamps(pools, canvas, atmosphere, nearest);
-        this._landPoolLayer(ctx);
-    }
-
-    _getAtmosphereVignette(canvas, atmosphere = null) {
-        const dpr = this._screenDpr();
-        const cacheKey = `${canvas.width}x${canvas.height}@${dpr}|${canvasGradeOverlayKey(atmosphere)}`;
-        if (this.atmosphereVignetteCache && this.atmosphereVignetteCacheKey === cacheKey) {
-            return this.atmosphereVignetteCache;
-        }
-
-        releaseCanvasBackingStore(this.atmosphereVignetteCache);
-        const overlay = document.createElement('canvas');
-        overlay.width = Math.max(1, Math.round(canvas.width * dpr));
-        overlay.height = Math.max(1, Math.round(canvas.height * dpr));
-        const overlayCtx = overlay.getContext('2d');
-        overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-        // E1 — the overlay is a brightness *multiplier*, blitted with a
-        // `multiply` composite in _drawAtmosphere. Every pixel is an opaque
-        // multiplier colour: near-white leaves the scene untouched, darker/warm
-        // values grade it, darkening toward the edges (the vignette).
-        overlayCtx.imageSmoothingEnabled = false;
-        overlayCtx.drawImage(this._getFastVignetteStamp(canvas, atmosphere), 0, 0, canvas.width, canvas.height);
-
-        this.atmosphereVignetteCache = overlay;
-        this.atmosphereVignetteCacheKey = cacheKey;
-        return overlay;
     }
 
     ambientDiagnostics() {
@@ -5515,6 +3863,9 @@ export class IsometricRenderer {
 // Keep the prewarm entry points static. The class adapts resolveBackend and
 // extends the overlay planner's thought placement and label priority.
 installDelegateMethods(IsometricRenderer.prototype, [
+    agentRosterController,
+    canvasPoolLights,
+    framingSubjects,
     terrainSceneBuild,
     crowdStepper,
     worldInput,

@@ -1,12 +1,23 @@
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { getClientPerfMetrics } from '../shared/ClientPerfMetrics.js';
+import { disposeAgentRosterState } from './AgentRosterController.js';
 import { AgentSprite } from './AgentSprite.js';
-import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
+import { canvasDpr, releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
+import { releaseCanvasPoolLights } from './CanvasPoolLights.js';
+import { releasePoolReceiverMask } from './CanvasPoolMask.js';
+import { releaseCanvasWaterLayers } from './CanvasWaterState.js';
 import { releaseCouncilRingState } from './CouncilRing.js';
+import { releaseOcclusionFrame } from './DrawablePass.js';
 import { releaseEffectStamps } from './EffectStamps.js';
+import { releaseEmitterCutsBacking } from './EmitterCuts.js';
 import { admitFrame, createFramePacing, frameSleepMs, resetFramePacing } from './FramePacing.js';
 import { getActiveMarkGovernor, setActiveMarkGovernor } from './MarkGovernor.js';
 import { advanceMotionClock, virtualFramesFor } from './MotionClock.js';
+import { releaseOuterOcean } from './OuterOcean.js';
+import { releaseFrameShade } from './RakingLight.js';
+import { releaseShadeField } from './ShadeField.js';
+import { SpriteRenderer } from './SpriteRenderer.js';
+import { releaseWorldFrameCaches } from './WorldFrameRenderer.js';
 
 // #8 — cadence of harbor reconciliation while the World loop is stopped.
 const HARBOR_SEMANTICS_IDLE_MS = 1000;
@@ -15,6 +26,11 @@ export const WORLD_FRAME_ERROR_REPORT_INTERVAL_MS = 5000;
 export const WORLD_FRAME_MAX_CONSECUTIVE_FAILURES = 3;
 const WORLD_FRAME_RETRY_INITIAL_MS = 1000;
 const WORLD_FRAME_RETRY_MAX_MS = 8000;
+// Keep the field through a quick return so midday shade is already in the first frame.
+const SHADE_SUSPEND_GRACE_MS = 2000;
+// A tab switch keeps the World's caches (the terrain above all: a re-bake can
+// take seconds); only a tab hidden this long gives them back.
+const HIDDEN_RELEASE_GRACE_MS = 5 * 60 * 1000;
 // `frameId` while the loop sleeps between frames: a frame is still pending.
 const FRAME_SLEEPING = -1;
 const DEBUG_GLOBAL_OWNERS = new WeakMap();
@@ -114,17 +130,7 @@ export function setWorldModeActive(renderer, active) {
 
 export function invalidateViewportCaches(renderer) {
     renderer._invalidateIdleFrame();
-    releaseCanvasBackingStore(renderer.atmosphereVignetteCache);
-    renderer.atmosphereVignetteCache = null;
-    renderer.atmosphereVignetteCacheKey = '';
-    releaseCanvasBackingStore(renderer._fastVignetteStamp);
-    renderer._fastVignetteStamp = null;
-    renderer._fastVignetteStampKey = '';
-    releaseCanvasBackingStore(renderer._poolLayer);
-    releaseCanvasBackingStore(renderer._poolShadeLayer);
-    renderer._poolLayer = null;
-    renderer._poolShadeLayer = null;
-    renderer._poolLayerRect = null;
+    releaseCanvasPoolLights(renderer);
     releaseCanvasMap(renderer.lightGradientCache);
     if (renderer.skyRenderer?.dispose) renderer.skyRenderer.dispose();
     else renderer.skyRenderer?.releaseCache?.();
@@ -219,22 +225,11 @@ function clearWorldSnapshots(renderer) {
 }
 
 function disposeWorldScene(renderer) {
-    renderer.agentSprites.clear();
-    renderer._nicknames.clear();
-    renderer._patinaByIdentity?.clear?.();
-    renderer._benchClaimsByIdentity?.clear?.();
-    renderer._benchPatinaBySeat?.clear?.();
-    renderer._restSeatBackProps?.clear?.();
-    renderer._seatedSeatByAgent?.clear?.();
-    renderer._allyNodCooldowns?.clear?.();
-    renderer._occupancySummary = null;
-    renderer._cairnScratch = null;
-    renderer._childTrimById?.clear?.();
+    disposeAgentRosterState(renderer);
     renderer._workflowRibbons?.byAgentId?.clear?.();
     renderer._workflowRibbons?.byParentId?.clear?.();
     AgentSprite.releaseSharedCaches?.();
     renderer.compositor?.dispose?.();
-    renderer.gateTransits.clear();
     renderer.particleSystem.clear();
     renderer.buildingRenderer?.dispose?.();
     renderer.trailRenderer?.dispose?.();
@@ -286,8 +281,8 @@ function disposeWorldScene(renderer) {
     renderer.fxCanvas = null;
 }
 
-// The backend owns visibility and context changes, surface allocation and
-// renderNow. These hooks coordinate its pauses and resumes with the frame loop.
+// Visibility, context loss, volatile-cache release, mode suspension/resume,
+// synchronous renderNow, and frame-loop coordination live here.
 export const worldLifecycle = {
     _installDebugGlobal(name, value) {
         if (typeof window === 'undefined' || !name) return;
@@ -579,4 +574,426 @@ export const worldLifecycle = {
         this._frameFailureEpisode = false;
         if (recovering) eventBus.emit('world:frame-recovered', { total: this._frameFailureStats.total });
     },
+
+    pauseForVisibility() {
+        this._visibilityPaused = true;
+        this._worldResourceGeneration++;
+        this._stopLoop();
+        if (this._worldResourcesSuspended) this.assets?.suspend?.();
+        this.trailRenderer?.pause?.();
+        // Nothing costly on hand (Dashboard, or no terrain yet): no grace.
+        if (!this.terrainCache && !this._terrainResident && !this._terrainRestage && !this._shadeFieldState) {
+            this.releaseVolatileCaches();
+            return;
+        }
+        this._hiddenReleaseTimer ??= setTimeout(() => {
+            this._hiddenReleaseTimer = null;
+            if (this._visibilityPaused && !this._disposed) this.releaseVolatileCaches();
+        }, HIDDEN_RELEASE_GRACE_MS);
+    },
+
+    resumeFromVisibility({ active = true } = {}) {
+        cancelHiddenRelease(this);
+        this._visibilityPaused = false;
+        this._worldModeActive = Boolean(active);
+        this._lastFrameTime = performance.now();
+        if (this._worldModeActive) {
+            void this._beginWorldModeResume();
+        } else {
+            this._worldResourceGeneration++;
+            this._stopLoop();
+            this._suspendWorldModeResources();
+        }
+    },
+
+    // A lost 2D World context. App reloads the page on a real GPU-process
+    // crash (it blanks every accelerated canvas, module caches included);
+    // this in-place path serves a crash App may not reload for
+    // (`canvasFallback`: a second one within its window, which also drops the
+    // GPU world for the Canvas world) and a synthetic loss. The loss only
+    // stops the loop (resizing a DOM canvas to zero here would stop the
+    // browser restoring it); the restore runs a Dashboard trip: drop every
+    // World resource, rebuild them all.
+    handleContextLost() {
+        this._contextLost = true;
+        this._surfacesPainted = false;
+        this._worldResourceGeneration++;
+        this._stopLoop();
+        this.releaseVolatileCaches();
+    },
+
+    handleContextRestored({ canvasFallback = false } = {}) {
+        this._contextLost = false;
+        this._resumeFrameFailures();
+        this._lastFrameTime = performance.now();
+        if (canvasFallback) {
+            // Canvas can still be waiting for WebGPU when WebGL2 failed to
+            // start. Cancel the compile or drop its already queued world.
+            this._backendSessionNote = 'GPU process crashed twice in 2 min: Canvas world, no reload';
+            this.releaseResolvedBackend();
+            this._dropToCanvasWorld(this.worldBackendNotes?.webgpu ?? 'not probed');
+        }
+        if (!this._worldModeActive) return Promise.resolve(false);
+        this._suspendWorldModeResources({ keepSurfaces: true });
+        return this._beginWorldModeResume();
+    },
+
+    releaseVolatileCaches({ deferShade = false } = {}) {
+        cancelHiddenRelease(this);
+        if (deferShade && this._shadeFieldState?.ready) {
+            this._shadeReleaseTimer ??= setTimeout(() => releaseWorldShade(this), SHADE_SUSPEND_GRACE_MS);
+        } else {
+            releaseWorldShade(this);
+        }
+        this._releaseTerrainArtifactWork();
+        for (const pass of this._terrainBakePasses || []) pass.release?.();
+        for (const entry of this._wallPaintCache?.values?.() || []) {
+            releaseCanvasBackingStore(entry?.albedo);
+            releaseCanvasBackingStore(entry?.surface);
+        }
+        this._wallPaintCache?.clear?.();
+        releaseCanvasBackingStore(this.terrainCache);
+        this.terrainCache = null;
+        this._terrainResident = null;
+        this.terrainCacheKey = '';
+        this._cancelTerrainRestage();
+        this.terrainCacheBounds = null;
+        this.terrainCacheMeta = null;
+        releaseCanvasPoolLights(this);
+        releasePoolReceiverMask(this);
+        releaseEmitterCutsBacking(this);
+        releaseCanvasWaterLayers(this._canvasWater);
+        releaseOuterOcean(this);
+        releaseCanvasMap(this.lightGradientCache);
+        this.lightFadeColorCache?.clear?.();
+        this.lightColorRgbCache?.clear?.();
+        releaseOcclusionFrame(this.sprites);
+        releaseWorldFrameCaches(this);
+        this._thoughtCrowns?.clear();
+        this._attentionState = this._attentionLayout = null;
+        if (this.skyRenderer?.dispose) this.skyRenderer.dispose();
+        else this.skyRenderer?.releaseCache?.();
+        this.propWinter?.release?.();
+        this.buildingRenderer?.roofWeather?.release?.();
+        (this.coastBake ?? this._coastBake)?.release?.();
+        this.wildlifeRenderer?.releaseCache?.();
+        this.trailRenderer?.pause?.();
+        this.weatherRenderer?.dispose?.();
+        // The water mask is a viewport-sized volatile surface like the rest of
+        // this list; `fillWater` rebuilds it on the next frame. Without this it
+        // survived context loss, which the lifecycle smoke reports as leaked
+        // volatile pixels.
+        this.postFxFeed?.dispose?.();
+        releaseCanvasBackingStore(this._semanticGroundCanvas);
+        this._semanticGroundCanvas = null;
+        this._semanticGroundKey = null;
+        // 0.2 — the ground-cue stamp atlas (and the pooled records that point
+        // at it) rebuilds from the first painted cue after release.
+        releaseCanvasBackingStore(this._groundCueRecorder?.atlas?.canvas);
+        this._groundCueRecorder = null;
+        this._groundCueRecords = null;
+        releaseCanvasBackingStore(this._gpuAgentFrameAtlas);
+        this._gpuAgentFrameAtlas = null;
+        releaseCanvasBackingStore(this._gpuAgentMaterialAtlas);
+        this._gpuAgentMaterialAtlas = null;
+        releaseCanvasBackingStore(this._gpuAgentEmissiveAtlas);
+        this._gpuAgentEmissiveAtlas = null;
+        this._gpuAgentMaterialAtlasState = null;
+        this._gpuAgentEmissiveAtlasState = null;
+        this._gpuAgentAlbedoTextureUpdates = [];
+        this._gpuAgentMaterialTextureUpdates = [];
+        this._gpuAgentEmissiveTextureUpdates = [];
+        this._gpuAgentFrameAtlasSignature = '';
+        this._gpuAgentFrameAtlasRevision = 0;
+        this._gpuAgentAtlasSlots?.clear?.();
+        this._gpuAgentAtlasFreeSlots = null;
+        this._gpuAgentAtlasFrameKeys?.clear?.();
+        this._gpuAgentAtlasPoses?.clear?.();
+        this._gpuAgentAtlasNextSlot = 0;
+        this._gpuAgentAtlasRosterSignature = '';
+        this._gpuAgentAtlasUpdatedAt = 0;
+        for (const entry of this._gpuPackedMaterialSidecars?.values?.() || []) {
+            releaseCanvasBackingStore(entry?.canvas);
+        }
+        this._gpuPackedMaterialSidecars?.clear?.();
+        releaseCanvasBackingStore(this._gpuTerrainMaterialSidecar?.canvas);
+        this._gpuTerrainMaterialSidecar = null;
+    },
+
+    // `keepSurfaces` (a context restore): the viewport canvases stay sized, so
+    // the page's loading bands show through the cleared surfaces while the
+    // resources rebuild, never a black 0x0 opaque canvas.
+    _suspendWorldModeResources({ keepSurfaces = false, deferShade = false } = {}) {
+        this._cancelFrameFailureRecovery();
+        this._cancelFallbackPrep();
+        this._clearWorldSwap?.();
+        // Always forward suspension so an in-flight decoded-asset reload is
+        // aborted even when the renderer already released its own surfaces.
+        this.assets?.suspend?.();
+        if (this._worldResourcesSuspended) return;
+        this.releaseVolatileCaches({ deferShade });
+        for (const sprite of this.agentSprites.values()) sprite?.releaseRenderResources?.();
+        AgentSprite.releaseSharedCaches?.();
+        this.compositor?.releaseCache?.();
+        this.foliageRenderer?.releaseCache?.();
+        this.councilRibbon?.releaseCache?.();
+        this._atmosphereEffectSpriteCache.clear();
+        const staticSprites = new Set(
+            this._staticPropDrawables.map(drawable => drawable?.payload?.sprite).filter(Boolean),
+        );
+        for (const sprite of staticSprites) sprite.releaseCache?.();
+        this.postFxFeed?.dispose?.();
+        this.postFx?.suspend?.();
+        this.gpuWorld?.suspend?.();
+        this._surfacesPainted = false;
+        if (!keepSurfaces) {
+            releaseCanvasBackingStore(this.fxCanvas);
+            releaseCanvasBackingStore(this.canvas);
+            // The UI surface is as volatile as the world backing store; keeping it
+            // alive in Dashboard mode would retain a full-screen alpha canvas.
+            releaseCanvasBackingStore(this.overlayCanvas);
+        }
+        this._worldResourcesSuspended = true;
+    },
+
+    _beginWorldModeResume() {
+        if (
+            this._disposed
+            || !this.running
+            || !this._worldModeActive
+            || this._contextLost
+            || documentHidden()
+        ) return Promise.resolve(false);
+
+        clearTimeout(this._shadeReleaseTimer);
+        this._shadeReleaseTimer = null;
+        const generation = this._worldResourceGeneration;
+        if (this._worldResumePromise && this._worldResumeGeneration === generation) {
+            return this._worldResumePromise;
+        }
+        if (this._worldResourcesSuspended) this._stopLoop();
+        const operation = Promise.resolve()
+            .then(() => this._resumeWorldModeResources(generation))
+            .then((ready) => {
+                if (
+                    !ready
+                    || this._disposed
+                    || !this.running
+                    || !this._worldModeActive
+                    || generation !== this._worldResourceGeneration
+                    || this._contextLost
+                    || documentHidden()
+                ) return false;
+                this._resumeFrameFailures();
+                if (this._worldSpritesDirty) this._reconcileSpritesWithWorld();
+                this.invalidateViewportCaches();
+                this._startLoop();
+                return this.frameId !== null;
+            })
+            .catch((err) => {
+                if (
+                    !this._disposed
+                    && this._worldModeActive
+                    && generation === this._worldResourceGeneration
+                ) {
+                    this._worldResumeFailures++;
+                    console.error('[IsometricRenderer] World asset resume failed:', err);
+                }
+                return false;
+            });
+        const wrapped = operation.finally(() => {
+            if (this._worldResumePromise === wrapped) {
+                this._worldResumePromise = null;
+                this._worldResumeGeneration = null;
+            }
+            if (generation === this._worldResourceGeneration && this.frameId === null) {
+                this._startLoop();
+            }
+        });
+        this._worldResumePromise = wrapped;
+        this._worldResumeGeneration = generation;
+        return wrapped;
+    },
+
+    async _resumeWorldModeResources(generation = this._worldResourceGeneration) {
+        if (this._disposed || !this.running || !this._worldModeActive) return false;
+        if (!this._worldResourcesSuspended) {
+            this.trailRenderer?.resume?.();
+            if (!this.terrainCache && !this._terrainResident && this._terrainArtifactNeedsRead) {
+                this._prepareTerrainArtifactRead();
+                const prep = this._terrainArtifactPreparation;
+                if (prep) {
+                    let timer = null;
+                    await Promise.race([
+                        prep.then(() => (this._terrainArtifactRead ? this._terrainArtifactReadPromise : null)),
+                        new Promise((resolve) => { timer = setTimeout(resolve, 250); }),
+                    ]);
+                    clearTimeout(timer);
+                }
+                if (
+                    this._disposed
+                    || !this.running
+                    || !this._worldModeActive
+                    || this._contextLost
+                    || generation !== this._worldResourceGeneration
+                ) return false;
+            }
+            return true;
+        }
+        if (this.assets?.resume) {
+            const assetsReadyPromise = this.assets.resume();
+            this._prepareTerrainArtifactRead();
+            const assetsReady = await assetsReadyPromise;
+            if (!assetsReady) return false;
+        }
+        if (
+            this._disposed
+            || !this.running
+            || !this._worldModeActive
+            || this._contextLost
+            || generation !== this._worldResourceGeneration
+        ) return false;
+        if (!this._worldResourcesSuspended) return true;
+        const width = Math.round(
+            (this.canvas?._claudeVilleCssWidth || this.canvas?.clientWidth || 0)
+            * (canvasDpr(this.canvas)),
+        );
+        const height = Math.round(
+            (this.canvas?._claudeVilleCssHeight || this.canvas?.clientHeight || 0)
+            * (canvasDpr(this.canvas)),
+        );
+        if (this.canvas && width > 0 && height > 0) {
+            this.canvas.width = width;
+            this.canvas.height = height;
+            this.ctx = this.canvas.getContext('2d', { alpha: false });
+            if (this.ctx) SpriteRenderer.disableSmoothing(this.ctx);
+            this._resizeAuxiliaryBackingStores(width, height);
+        }
+        this.postFx?.resume?.();
+        this.gpuWorld?.resume?.();
+        for (const sprite of this.agentSprites.values()) {
+            sprite.setGpuWorldEnabled?.(this.gpuWorld?.isActive?.() === true);
+        }
+        this.trailRenderer?.resume?.();
+        this._worldResourcesSuspended = false;
+        this.camera?.onViewportResize?.();
+        return true;
+    },
+
+    // 0.3 (b) — draw one frame synchronously, outside the loop. The resize
+    // closure calls it after reallocating the canvases (which clears them), so
+    // a cleared backing store never presents. Nothing draws before the loop's
+    // first frame (which runs the first update), nor while the World is still
+    // covered and its terrain is not on hand: no cleared canvas can show then,
+    // and drawing would finish the loop's sliced cold bake in this one task.
+    // Returns whether it drew.
+    // A failed WebGPU world's pending fallback resolves here and the frame
+    // draws on it, never on the failed world's Canvas stand-in.
+    renderNow() {
+        // The caller may have cleared the canvases; only a new frame counts.
+        this._surfacesPainted = false;
+        if (
+            !this.running
+            || this._disposed
+            || !this._worldModeActive
+            || this._worldResourcesSuspended
+            || this._visibilityPaused
+            || this._contextLost
+            || this._frameFailureStats.paused
+            || !this.camera
+            || !this._lastAtmosphere
+            || (this._firstFrameReason && !this.terrainCache && !this._terrainResident)
+        ) return false;
+        if (documentHidden()) return false;
+        const previousFreshOutput = this._forceFreshGpuOutput;
+        this._forceFreshGpuOutput = true;
+        try {
+            if (!this._fallbackPrep && !this._worldSwap && this.worldRendererMode === 'webgpu' && this.gpuWorld?.failure) {
+                this._fallBackFromWebGpu({ inFrame: true });
+            } else {
+                this._stepFallbackPrep({ now: true });
+            }
+            const swap = this._worldSwap?.fallback ? this._beginWorldSwap() : null;
+            const painted = this._renderWithFallback(0, false, swap);
+            if (painted === false || this.gpuWorld?.lastFrameHeld) {
+                this._recordFrameSuccess();
+                return false;
+            }
+            this._recordIdleRenderState();
+            this.presentGeneration += 1;
+            this._signalFirstFrame();
+            this._recordFrameSuccess();
+        } catch (error) {
+            this._reportFrameFailure(error, 'render');
+            return false;
+        } finally {
+            this._forceFreshGpuOutput = previousFreshOutput;
+        }
+        return true;
+    },
+
+    _requiresFreshGpuOutput() {
+        return Boolean(
+            this._forceFreshGpuOutput
+            || this._firstFrameReason
+            || this._revealSnapshotPending
+            || this._idleFrameDirty
+            || this._worldSwap
+            || this._contextLost
+            || this.gpuWorld?.hasPendingGpuQueries?.()
+            || this.gpuWorld?._readbackPending
+        );
+    },
+
+    _pendingIdleResourceWork() {
+        const assets = this.assets;
+        const pending = Boolean(
+            this._worldResumePromise
+            || this._chronicleUpdatePromise
+            || assets?._loadPromise
+            || assets?._materialLoadPromise
+            || assets?._characterLoads?.size
+            || assets?._derivedArtQueue?.size
+            || this.foliageRenderer?.hasPendingWork?.()
+            || this.buildingRenderer?.roofWeather?.hasPendingWork
+            || this.gpuWorld?.hasPendingGpuQueries?.()
+            || this._firstFrameReason
+            || this._revealSnapshotPending
+        );
+        if (pending) {
+            this._idleResourceWorkObserved = true;
+            return true;
+        }
+        // Resource completion can change drawable pixels without a domain
+        // event. Force exactly one post-completion frame before becoming idle.
+        if (this._idleResourceWorkObserved) {
+            this._idleResourceWorkObserved = false;
+            return true;
+        }
+        return false;
+    },
+
+    _resetContextAfterFrameFailure() {
+        // A painter can throw with saves and a clip still on either canvas.
+        for (const ctx of [this.ctx, this.overlayCtx]) {
+            if (!ctx) continue;
+            try {
+                if (typeof ctx.reset === 'function') ctx.reset();
+                else if (ctx.canvas) ctx.canvas.width = ctx.canvas.width;
+                if (ctx === this.overlayCtx) this._resetScreenTransform(ctx);
+            } catch { /* context recovery is best-effort */ }
+        }
+    },
 };
+
+function cancelHiddenRelease(renderer) {
+    clearTimeout(renderer._hiddenReleaseTimer);
+    renderer._hiddenReleaseTimer = null;
+}
+
+function releaseWorldShade(renderer) {
+    clearTimeout(renderer._shadeReleaseTimer);
+    renderer._shadeReleaseTimer = null;
+    releaseFrameShade(renderer);
+    releaseShadeField(renderer);
+}
