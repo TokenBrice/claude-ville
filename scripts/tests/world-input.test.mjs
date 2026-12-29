@@ -99,7 +99,12 @@ function clickHarness(t) {
         canvas,
         agentSprites: new Map([sprite('ada'), sprite('bo')]),
         gateTransits: new Map(),
-        camera: { capturePose() {}, followAgent() {}, stopFollow() {}, screenToWorld: (x, y) => ({ x, y }) },
+        camera: {
+            capturePose() {},
+            followAgent(sprite) { this.followTarget = sprite; },
+            stopFollow() { this.followTarget = null; },
+            screenToWorld: (x, y) => ({ x, y }),
+        },
         selectedAgent: null,
         onAgentSelect: agent => selected.push(agent?.id ?? null),
         _attentionLayout: { plates: [{ rect: { left: 0, top: 0, right: 100, bottom: 20 }, ids: ['ada'] }], beacons: [] },
@@ -116,6 +121,31 @@ function clickHarness(t) {
     };
     return { renderer, selected, click };
 }
+
+test('reselecting a villager after panning resumes follow without echoing the selection', async t => {
+    const { App } = await import('../../claudeville/src/presentation/App.js');
+    const { renderer, selected } = clickHarness(t);
+    const { camera } = cameraHarness();
+    renderer.camera = camera;
+    const sprite = renderer.agentSprites.get('ada');
+    const follow = t.mock.method(camera, 'followAgent');
+    const app = Object.assign(Object.create(App.prototype), { renderer, _eventUnsubscribers: [] });
+    app._bindAgentFollow();
+    t.after(() => app._eventUnsubscribers.forEach(off => off()));
+    const select = () => eventBus.emit('agent:selected', sprite.agent);
+    select();
+    const pose = renderer._inspectionPose;
+    select();
+    assert.equal(follow.mock.callCount(), 1, 'already following');
+    camera.setPanKey('ArrowLeft', true);
+    camera.setPanKey('ArrowLeft', false);
+    assert.equal(camera.followTarget, null);
+    select();
+    assert.equal(camera.followTarget, sprite);
+    assert.equal(follow.mock.callCount(), 2);
+    assert.equal(renderer._inspectionPose, pose);
+    assert.deepEqual(selected, []);
+});
 
 test('the second click of a double click on a plate is swallowed wherever it lands', t => {
     const { click, selected } = clickHarness(t);

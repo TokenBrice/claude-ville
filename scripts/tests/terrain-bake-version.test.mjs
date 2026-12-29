@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
-import { castLightingFor, structureCast, sundialShadeFor, treeCast } from '../../claudeville/src/presentation/character-mode/RakingLight.js';
-import { paintRoofWeather, roofWeatherMap } from '../../claudeville/src/presentation/character-mode/RoofWeather.js';
-import { SHADE_MASSING_REVISION, buildShadeFieldFor } from '../../claudeville/src/presentation/character-mode/ShadeField.js';
+import { SHADE_MASSING_REVISION } from '../../claudeville/src/presentation/character-mode/ShadeField.js';
 import { TERRAIN_BAKE_ALGORITHM_VERSION } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
 import { terrainSceneBuild } from '../../claudeville/src/presentation/character-mode/TerrainSceneBuild.js';
 import { tokenizeJavaScript } from '../smoke/support/js-tokens.mjs';
@@ -13,7 +11,7 @@ import { tokenizeJavaScript } from '../smoke/support/js-tokens.mjs';
 // Saved terrain is keyed on config, assets and TERRAIN_BAKE_ALGORITHM_VERSION,
 // never on the bake's own code. This is the code the recorded version stands
 // for: the failure message below prints the line to put here.
-const RECORDED = { version: 'visual-terrain-v3.8', digest: 'c4d014ab6e46255b' };
+const RECORDED = { version: 'visual-terrain-v3.8', digest: '77d27c455658d148' };
 
 // Config modules are left out: their values are already in the key.
 const BAKE_MODULES = [
@@ -52,16 +50,62 @@ const NON_BAKE_IMPORTS = new Set([
 
 // Specific bake-time functions/constants from large runtime modules so edits
 // to unrelated runtime code never trigger spurious terrain cache wipes.
-const BAKE_FUNCTIONS = [
-    ['RakingLight.castLightingFor', castLightingFor],
-    ['RakingLight.structureCast', structureCast],
-    ['RakingLight.sundialShadeFor', sundialShadeFor],
-    ['RakingLight.treeCast', treeCast],
-    ['RoofWeather.roofWeatherMap', roofWeatherMap],
-    ['RoofWeather.paintRoofWeather', paintRoofWeather],
-    ['ShadeField.SHADE_MASSING_REVISION', SHADE_MASSING_REVISION],
-    ['ShadeField.buildShadeFieldFor', buildShadeFieldFor],
-];
+const BAKE_FUNCTIONS = {
+    RakingLight: ['castLightingFor', 'structureCast', 'sundialShadeFor', 'treeCast'],
+    RoofWeather: ['roofWeatherMap', 'paintRoofWeather'],
+    ShadeField: ['SHADE_MASSING_REVISION', 'buildShadeFieldFor'],
+};
+
+const moduleSource = name => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${name}.js`, import.meta.url), 'utf8');
+
+// These modules use named declarations and semicolon-terminated bindings.
+// Keep whole bodies (including nested helpers), and ignore imports and
+// property accesses when following references within a module.
+function localDeclarations(tokens) {
+    const declarations = new Map();
+    let depth = 0;
+    let start = -1;
+    let binding = false;
+    let name;
+    for (let i = 0; i < tokens.length; i++) {
+        const { type, value } = tokens[i];
+        if (depth === 0 && start < 0 && type === 'ident' && /^(const|let|var|function|class)$/.test(value)) {
+            start = tokens[i - 1]?.value === 'async' ? i - 1 : i;
+            binding = value !== 'function' && value !== 'class';
+            name = tokens[i + (tokens[i + 1]?.value === '*' ? 2 : 1)];
+            assert.equal(name?.type, 'ident', 'Extend the bake guard for unnamed or destructured declarations');
+        }
+        if (type !== 'punct') continue;
+        if (['(', '[', '{'].includes(value)) depth++;
+        if ([')', ']', '}'].includes(value)) depth--;
+        if (depth || start < 0) continue;
+        if (binding && value === ',') {
+            declarations.set(name.value, tokens.slice(start, i));
+            start = i + 1;
+            name = tokens[start];
+            assert.equal(name?.type, 'ident', 'Expected a named module binding');
+        } else if (value === (binding ? ';' : '}')) {
+            declarations.set(name.value, tokens.slice(start, i + 1));
+            start = -1;
+        }
+    }
+    assert.equal(start, -1, 'Incomplete bake module declaration');
+    return declarations;
+}
+
+function bakeClosure(source, roots) {
+    const declarations = localDeclarations(tokenizeJavaScript(source));
+    const names = new Set(roots);
+    for (const name of names) {
+        const body = declarations.get(name);
+        assert.ok(body, `Missing bake declaration: ${name}`);
+        for (const token of body) {
+            if (token.type === 'ident' && declarations.has(token.value)) names.add(token.value);
+        }
+    }
+    return [...names].sort().map(name => declarations.get(name)
+        .map(token => source.slice(token.start, token.end)).join(' ')).join('\n');
+}
 
 // The code alone, so comments and layout never count as a change.
 const code = source => tokenizeJavaScript(source).map(token => source.slice(token.start, token.end)).join(' ');
@@ -91,14 +135,17 @@ function localCharacterModeImports(source) {
     return imports;
 }
 
-function bakeDigest() {
-    const hash = createHash('sha256');
-    for (const name of BAKE_MODULES) {
-        hash.update(code(readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${name}.js`, import.meta.url), 'utf8')));
-    }
-    for (const [label, fn] of BAKE_FUNCTIONS) {
-        hash.update(label);
-        hash.update(code(String(fn)));
+// Reuse the unchanged prefix across the in-memory mutation checks.
+const wholeModules = createHash('sha256');
+for (const name of BAKE_MODULES) wholeModules.update(code(moduleSource(name)));
+
+function bakeDigest(overrides = {}) {
+    const hash = wholeModules.copy();
+    // The computed stamp also covers imported massing data.
+    hash.update(SHADE_MASSING_REVISION);
+    for (const [name, roots] of Object.entries(BAKE_FUNCTIONS)) {
+        hash.update(name);
+        hash.update(bakeClosure(overrides[name] ?? moduleSource(name), roots));
     }
     hash.update(methodCode(terrainSceneBuild, '_terrainSurfaceSteps'));
     hash.update(methodCode(BuildingSprite.prototype, 'drawGroundFoundations'));
@@ -113,7 +160,7 @@ test('terrain bake code and TERRAIN_BAKE_ALGORITHM_VERSION change together', () 
         '   Without the bump, browsers keep showing the terrain they saved before the change.',
         '2. Either way, record the pair in scripts/tests/terrain-bake-version.test.mjs:',
         `   const RECORDED = { version: '${current.version}', digest: '${current.digest}' };`,
-        `Watched: ${BAKE_MODULES.join(', ')}, ${BAKE_FUNCTIONS.map(([name]) => name).join(', ')}, TerrainSceneBuild._terrainSurfaceSteps and BuildingSprite.drawGroundFoundations.`,
+        `Watched: ${BAKE_MODULES.join(', ')}, ${Object.keys(BAKE_FUNCTIONS).join(', ')}, TerrainSceneBuild._terrainSurfaceSteps and BuildingSprite.drawGroundFoundations.`,
     ].join('\n'));
 });
 
@@ -122,7 +169,7 @@ test('every local character-mode import of a bake module is either hashed or all
     const seenNonBake = new Set();
     const unguarded = [];
     for (const name of BAKE_MODULES) {
-        const source = readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${name}.js`, import.meta.url), 'utf8');
+        const source = moduleSource(name);
         for (const target of localCharacterModeImports(source)) {
             if (hashed.has(target)) continue;
             if (NON_BAKE_IMPORTS.has(target)) {
@@ -140,4 +187,38 @@ test('every local character-mode import of a bake module is either hashed or all
 test('the bake digest ignores comments and layout but not a changed number', () => {
     assert.equal(code('const deep = [1, 2]; // sea'), code('/* sea */ const deep =\n    [1, 2];'));
     assert.notEqual(code('const deep = [1, 2];'), code('const deep = [1, 3];'));
+});
+
+test('bake closure follows generators, classes and cyclic references without pulling in property names', () => {
+    const source = `
+        const unused = 42;
+        let depth = 3;
+        var step = () => depth;
+        class Layer { paint(ctx) { ctx.unused(step()); return entries(); } }
+        function* entries() { yield new Layer(); }
+        export function bake() { return entries(); }
+    `;
+    const closure = bakeClosure(source, ['bake']);
+    assert.match(closure, /let depth = 3/);
+    assert.match(closure, /class Layer/);
+    assert.doesNotMatch(closure, /const unused/);
+});
+
+test('bake digest follows local helpers and constants while excluding runtime-only edits', () => {
+    const before = bakeDigest();
+    const mutated = (name, from, to) => {
+        const source = moduleSource(name);
+        const replacement = source.replace(from, to);
+        assert.notEqual(replacement, source, `Missing mutation target in ${name}: ${from}`);
+        return bakeDigest({ [name]: replacement });
+    };
+    assert.notEqual(mutated('RoofWeather', 'COURSE_DEPTH = Object.freeze([0', 'COURSE_DEPTH = Object.freeze([1'), before);
+    assert.notEqual(mutated('RoofWeather', 'INK_VALUE = 72', 'INK_VALUE = 73'), before);
+    assert.notEqual(mutated('RakingLight', 'ROW = 2;', 'ROW = 3;'), before);
+    assert.notEqual(mutated('ShadeField', 'function gatherCasters(renderer, previous = null) {',
+        'function gatherCasters(renderer, previous = null) { return null;'), before);
+    assert.equal(mutated('RoofWeather', 'release() {', 'release() { return;'), before);
+    assert.equal(mutated('RakingLight', 'function drawSunLift(ctx) {', 'function drawSunLift(ctx) { return;'), before);
+    assert.equal(mutated('RakingLight', 'function releaseFrameShade(renderer) {', 'function releaseFrameShade(renderer) { return;'), before);
+    assert.equal(mutated('ShadeField', 'function releaseShadeField(renderer) {', 'function releaseShadeField(renderer) { return;'), before);
 });

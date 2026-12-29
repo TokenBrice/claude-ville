@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { getCoastField, registerCoastBake } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
+import { getCoastField, registerCoastBake, tideOverlayLayers } from '../../claudeville/src/presentation/character-mode/CoastBake.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { selectLanternCarriers } from '../../claudeville/src/presentation/character-mode/CarriedLantern.js';
 import { lampSilhouetteRecords, releaseLampSilhouettes } from '../../claudeville/src/presentation/character-mode/LampSilhouette.js';
@@ -141,6 +141,61 @@ test('a burst of reflection sources starts one idle bake and publishes the coast
     assert.equal(r._coastMoodLayer, null);
     assert.ok(r._coastBake.waterFields.cycleOffset.length);
     assert.equal(r.terrainCacheKey, r._terrainBakeKey(bounds, 1, 'summer'));
+});
+
+test('low-tide canvases survive every coast slice and cancellation, then retire on publish', t => {
+    const idle = [];
+    globalThis.requestIdleCallback = fn => idle.push(fn);
+    globalThis.document = { createElement: surface };
+    t.after(() => { delete globalThis.requestIdleCallback; delete globalThis.document; });
+    const r = river();
+    // Include the World Ash channel at the authored sandbar.
+    for (let x = 20; x <= 24; x++) for (let y = 7; y <= 11; y++) {
+        r.waterTiles.add(`${x},${y}`);
+        r.waterMeta.set(`${x},${y}`, { region: 'openSea' });
+    }
+    const shown = r._getTerrainCache().canvas;
+    r._worldFramePresented = true;
+    const tide = { level: -2, sandbarExposed: true };
+    const layers = tideOverlayLayers(r, tide);
+    assert.ok(layers.length > 0);
+    const canvas = () => ({ width: 12, height: 6 });
+    const mood = r._coastMoodLayer = { canvas: canvas(), back: { canvas: canvas() } };
+    const accent = { canvas: canvas(), emissive: canvas() };
+    r._mirrorAccentLayers = { variants: new Map([['day', [accent]]]) };
+    const canvases = [mood.canvas, mood.back.canvas, accent.canvas, accent.emissive, ...layers.map(l => l.canvas)];
+    const sizes = () => canvases.map(c => [c.width, c.height]);
+    const live = sizes();
+    assert.ok(live.every(([w, h]) => w > 0 && h > 0));
+    const checkLive = () => {
+        assert.equal(r._getTerrainCache().canvas, shown);
+        assert.equal(tideOverlayLayers(r, tide), layers);
+        assert.deepEqual(sizes(), live);
+    };
+    // A props-only change starts immediately. Cancel after the staged coast
+    // has dropped its borrowed references, before the finish pass publishes.
+    for (const cancel of [true, false]) {
+        r.propWinter = { key: 'late' };
+        checkLive();
+        let turns = 0;
+        while (r._terrainRestage) {
+            checkLive();
+            idle.shift()();
+            assert.ok(++turns < 1500);
+            if (cancel && r._terrainRestage?.fields._tideOverlay === null) {
+                r.propWinter = null;
+                checkLive();
+                assert.equal(r._terrainRestage, null);
+                idle.shift()();
+                checkLive();
+                break;
+            }
+        }
+        if (cancel) assert.equal(r.terrainCache, shown);
+    }
+    assert.equal(r._terrainRestages, 1);
+    assert.notEqual(r.terrainCache, shown);
+    assert.deepEqual(sizes(), canvases.map(() => [0, 0]));
 });
 
 test('an artifact arriving mid-restage supersedes the job without dropping the resident surface', t => {

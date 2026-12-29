@@ -538,7 +538,7 @@ function* planarOwnership(renderer) {
 
 function coastFieldKey(renderer) {
     return [
-        0,
+        renderer._terrainSceneryRevision || 0,
         renderer.waterTiles?.size || 0,
         renderer.harborWaterApronTiles?.size || 0,
         renderer.shoreTiles?.size || 0,
@@ -1016,35 +1016,37 @@ export function validCoastArtifact(snapshot) {
         && (water.texels === undefined || byteField(water.texels, count * 4));
 }
 
-function releaseCoastMoodLayer(layer) {
-    if (!layer) return;
-    releaseCanvasBackingStore(layer.canvas);
-    releaseCanvasBackingStore(layer.back?.canvas);
-    layer.canvas = null;
-    if (layer.back) layer.back.canvas = null;
-}
-
-function releaseMirrorAccentLayers(cached) {
-    if (!cached?.variants) return;
-    for (const layers of cached.variants.values()) {
+function* coastLayerCanvases({ _coastMoodLayer: mood, _mirrorAccentLayers: mirror, _tideOverlay: tide }) {
+    if (mood) {
+        yield mood.canvas;
+        yield mood.back?.canvas;
+    }
+    for (const layers of mirror?.variants?.values() || []) {
         for (const layer of layers || []) {
-            releaseCanvasBackingStore(layer?.canvas);
-            releaseCanvasBackingStore(layer?.emissive);
-            if (layer?.rainCuts) {
-                for (const cut of layer.rainCuts.values()) {
-                    releaseCanvasBackingStore(cut?.canvas);
-                    releaseCanvasBackingStore(cut?.emissive);
-                }
-                layer.rainCuts.clear();
+            yield layer?.canvas;
+            yield layer?.emissive;
+            for (const cut of layer?.rainCuts?.values() || []) {
+                yield cut?.canvas;
+                yield cut?.emissive;
             }
         }
     }
-    cached.variants.clear();
+    for (const layer of tide?.layers || []) yield layer?.canvas;
 }
 
-function releaseTideOverlay(overlay) {
-    if (!overlay?.layers) return;
-    for (const layer of overlay.layers) releaseCanvasBackingStore(layer?.canvas);
+export function releaseReplacedCoastLayers(renderer, next) {
+    // A replacement wrapper may still share a canvas with the live layer.
+    const retained = next && new Set(coastLayerCanvases(next));
+    for (const canvas of coastLayerCanvases(renderer)) {
+        if (canvas && !retained?.has(canvas)) releaseCanvasBackingStore(canvas);
+    }
+}
+
+function clearCoastLayers(renderer, staged = false) {
+    if (!staged) releaseReplacedCoastLayers(renderer);
+    renderer._coastMoodLayer = null;
+    renderer._mirrorAccentLayers = null;
+    renderer._tideOverlay = null;
 }
 
 export function restoreCoastArtifact(renderer, snapshot) {
@@ -1064,12 +1066,7 @@ export function restoreCoastArtifact(renderer, snapshot) {
     const field = coastFieldFrom(snapshot.field);
     renderer._coastField = renderer.coastField = field;
     renderer._coastBake = { ...snapshot.bake, coast };
-    releaseCoastMoodLayer(renderer._coastMoodLayer);
-    renderer._coastMoodLayer = null;
-    releaseMirrorAccentLayers(renderer._mirrorAccentLayers);
-    renderer._mirrorAccentLayers = null;
-    releaseTideOverlay(renderer._tideOverlay);
-    renderer._tideOverlay = null;
+    clearCoastLayers(renderer);
 }
 
 // ---------------------------------------------------------------------------
@@ -3713,7 +3710,7 @@ export function mirrorAccentLayers(renderer) {
     if (cached?.accents === accents) {
         variants = cached.variants;
     } else {
-        releaseMirrorAccentLayers(cached);
+        releaseReplacedCoastLayers({ _mirrorAccentLayers: cached });
         variants = new Map();
     }
     if (variants.has(sway)) return variants.get(sway);
@@ -3903,12 +3900,9 @@ function* bakeCoastSurface(ctx, r, staged, now = coastNow) {
         key: coastFieldKey(r),
         waterFields: null,
     };
-    releaseCoastMoodLayer(r._coastMoodLayer);
-    r._coastMoodLayer = null;
-    releaseMirrorAccentLayers(r._mirrorAccentLayers);
-    r._mirrorAccentLayers = null;
-    releaseTideOverlay(r._tideOverlay);
-    r._tideOverlay = null;
+    // The staged fields borrow the presented layers until the coast pass
+    // drops them. Only publication can retire the live backing stores.
+    clearCoastLayers(r, staged);
 }
 
 function* bakeReflectionSurface(ctx, r, staged, now = coastNow) {
@@ -3944,12 +3938,7 @@ export function registerCoastBake(renderer) {
         id: 'coast-field',
         stage: 'coast',
         release() {
-            releaseCoastMoodLayer(renderer._coastMoodLayer);
-            renderer._coastMoodLayer = null;
-            releaseMirrorAccentLayers(renderer._mirrorAccentLayers);
-            renderer._mirrorAccentLayers = null;
-            releaseTideOverlay(renderer._tideOverlay);
-            renderer._tideOverlay = null;
+            clearCoastLayers(renderer);
         },
         // The snow bucket keys the outer spits' winter sand (outerSpitSandRgb).
         revision: r => `e${SHORE_REVISION}:${coastFieldKey(r)}|s${snowBucketOf(r._groundState?.snowCover)}${terrainSubstrateRevision(r) === 1 ? "|bed1" : ""}`,
@@ -4783,7 +4772,7 @@ function drawCanvasMoodLayer(ctx, renderer, atmosphere, options) {
     const revision = renderer._coastBake.waterFields?.revision;
     if (!layer || layer.cacheKey !== renderer.terrainCacheKey || layer.coast !== coast
         || layer.revision !== revision || (layer.source && layer.source !== cache)) {
-        releaseCoastMoodLayer(layer);
+        releaseReplacedCoastLayers({ _coastMoodLayer: layer });
         const w = coast.cols * 2;
         const h = coast.rows * 2;
         layer = renderer._coastMoodLayer = {
@@ -5453,12 +5442,7 @@ export function drawOuterOcean(ctx, renderer, atmosphere, { gpuGraded = false } 
 export function releaseOuterOcean(renderer) {
     // A paused mask read holds the old terrain. Drop both sides of the
     // upload even when this camera never needed the outer-ocean strip.
-    releaseCoastMoodLayer(renderer._coastMoodLayer);
-    renderer._coastMoodLayer = null;
-    releaseMirrorAccentLayers(renderer._mirrorAccentLayers);
-    renderer._mirrorAccentLayers = null;
-    releaseTideOverlay(renderer._tideOverlay);
-    renderer._tideOverlay = null;
+    clearCoastLayers(renderer);
     const state = renderer._outerOcean;
     if (!state) return;
     releaseCanvasBackingStore(state.strip);
@@ -5869,7 +5853,7 @@ export function tideOverlayLayers(renderer, tide) {
     }
     const bar = tideLayerCanvas(texels.sandbar);
     if (bar) layers.push({ ...bar, id: 'tide-sandbar', kind: 'sandbar', material: 'earth', textureKey: `tide-sandbar:${key}` });
-    releaseTideOverlay(renderer._tideOverlay);
+    releaseReplacedCoastLayers({ _tideOverlay: renderer._tideOverlay });
     renderer._tideOverlay = { key, layers: Object.freeze(layers) };
     return renderer._tideOverlay.layers;
 }

@@ -14,7 +14,7 @@ import { SpriteRenderer } from './SpriteRenderer.js';
 import { WALL_BRAZIER, WALL_IVY_SPRITE, WALL_SPEC, WALL_STAIR, drawWallLantern, paintWallRun, wallRunLayout } from './VillageWall.js';
 import { phenologyForAtmosphere } from './SeasonalAmbience.js';
 import { TERRAIN_HAZE_COURSES, drawRaisedCoast, groundWeatherWanted } from './GroundBake.js';
-import { multiplyCoastRibbon, terrainSubstrateRevision } from './CoastBake.js';
+import { multiplyCoastRibbon, releaseReplacedCoastLayers, terrainSubstrateRevision } from './CoastBake.js';
 import { frostQuarterOf, frostRisingOf, snowBucketOf } from './GroundState.js';
 import {
     TerrainArtifactStore, terrainArtifactConfiguration, terrainArtifactInputsSettled, terrainArtifactKey, terrainContentHash, winterPreviewMatches,
@@ -992,6 +992,7 @@ export const terrainSceneBuild = {
             this._cancelTerrainRestage();
             return null;
         }
+        if (this._terrainRestageRetries?.get(key) != null) return presented;
         if (this._terrainRestage?.key !== key) {
             this._cancelTerrainRestage();
             const job = { key, bounds: { ...bounds }, dpr, season, prepare: null, steps: null, canvas: null, ctx: null, fields: {} };
@@ -1076,6 +1077,15 @@ export const terrainSceneBuild = {
             this._cancelTerrainRestage();
             this._invalidateIdleFrame?.();
             if (job.cold) throw error;
+            const retries = this._terrainRestageRetries ||= new Map();
+            if (!retries.has(job.key)) console.warn('[IsometricRenderer] terrain restage failed', job.key, error);
+            // Keep the warning suppressed until this key succeeds, and wake
+            // the frame loop even if there was no activity during backoff.
+            const key = job.key;
+            retries.set(key, setTimeout(() => {
+                retries.set(key, null);
+                if (!this._disposed) this._invalidateIdleFrame?.();
+            }, TERRAIN_BAKE_RETRY_MS));
             return;
         } finally {
             this.motionScale = previousMotionScale;
@@ -1096,6 +1106,9 @@ export const terrainSceneBuild = {
             this._invalidateIdleFrame?.();
             return;
         }
+        clearTimeout(this._terrainRestageRetries?.get(job.key));
+        this._terrainRestageRetries?.delete(job.key);
+        releaseReplacedCoastLayers(this, job.fields);
         Object.assign(this, job.fields);
         this._discardTerrainArtifactRead();
         this._discardTerrainArtifactWrite();
@@ -1175,7 +1188,7 @@ export const terrainSceneBuild = {
         const ground = this._groundState ?? groundStateForAtmosphere(atmosphere);
         return { assetVersion: this.assets?.assetVersion, bounds, dpr, season,
             elevationRevision: this.surfaceRegistry?.revision,
-            sceneryRevision: 0,
+            sceneryRevision: this._terrainSceneryRevision || 0,
             substrateRevision: terrainSubstrateRevision(this),
             snowBucket: snowBucketOf(ground?.snowCover), frost: frostQuarterOf(ground),
             frostRising: frostRisingOf(ground),
@@ -1413,9 +1426,11 @@ export const terrainSceneBuild = {
         this._terrainArtifactGeneration = (this._terrainArtifactGeneration || 0) + 1;
         clearTimeout(this._terrainBakeRetryTimer);
         this._terrainBakeRetryTimer = null;
+        for (const timer of this._terrainRestageRetries?.values() || []) clearTimeout(timer);
+        this._terrainRestageRetries?.clear();
         releaseCanvasBackingStore(this._perspectiveTile);
         this._perspectiveTile = null;
-        for (const sprite of this._staticPropSprites || []) sprite?.release?.();
+        for (const sprite of this._staticPropSprites || []) sprite?.releaseCache?.();
         this._discardTerrainArtifactRead();
         this._discardTerrainArtifactWrite();
         this._terrainArtifactPrefetch = undefined;

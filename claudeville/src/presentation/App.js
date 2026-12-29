@@ -2456,7 +2456,7 @@ export class App {
         this._agentFollowBound = true;
         // Follow the camera when an agent is selected
         this._eventUnsubscribers.push(eventBus.on('agent:selected', (agent) => {
-            if (agent && this.renderer && this.renderer.selectedAgent?.id !== agent.id) {
+            if (agent && this.renderer) {
                 this.renderer.selectAgentById(agent.id);
             }
         }));

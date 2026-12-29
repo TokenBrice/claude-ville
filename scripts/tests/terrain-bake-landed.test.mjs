@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { StaticPropSprite } from '../../claudeville/src/presentation/character-mode/StaticPropDrawables.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 
 // A pixel canvas: drawImage copies a source's opaque pixels at the current
@@ -130,6 +131,7 @@ test('EY-5: a winter stage change re-stages the terrain in idle slices, never in
     r._terrainSceneryRevision = 1;
     r._getTerrainCache();
     assert.equal(frameBakes, 2);
+    assert.equal(r._persistedTerrainInputs(r._terrainCacheBounds(), 1, 'summer').sceneryRevision, 1);
 });
 
 // A restaging renderer whose ground stage is `state.stage`: its surface
@@ -208,4 +210,60 @@ test('EY-5: a restage keeps its water fields private and publishes them with its
     assert.equal(r._coastBake.waterFields, 'water-f2r', 'published together with the canvas');
     assert.equal(texel(), 20);
     assert.match(r.terrainCacheKey, /sheetsf2r/);
+});
+
+test('a failing restage warns once, backs off for 30 seconds and can recover', t => {
+    const { r, state, tick } = stagingRenderer(t);
+    const shown = r.terrainCache;
+    let attempts = 0;
+    r._terrainBakePasses[0].prepare = () => {
+        if (++attempts <= 2) throw new Error('missing sheet');
+    };
+    state.stage = 'f2r';
+    for (let frame = 0; frame < 600; frame++) {
+        assert.equal(r._getTerrainCache().canvas, shown);
+        tick();
+        t.mock.timers.tick(16);
+    }
+    assert.equal(attempts, 1);
+    assert.equal(console.warn.mock.callCount(), 1);
+    assert.match(console.warn.mock.calls[0].arguments[1], /sheetsf2r/);
+    for (let attempt = 2; attempt <= 3; attempt++) {
+        t.mock.timers.tick(30_000);
+        r._getTerrainCache();
+        for (let i = 0; i < 12 && r._terrainRestage; i++) tick();
+        assert.equal(attempts, attempt);
+    }
+    assert.equal(console.warn.mock.callCount(), 1);
+    assert.notEqual(r.terrainCache, shown);
+});
+
+test('publishing unchanged coast layers keeps their backing stores', t => {
+    const { r, state, tick } = stagingRenderer(t);
+    const canvas = { width: 16, height: 8 };
+    r._coastMoodLayer = { canvas };
+    const retained = { width: 6, height: 3 };
+    const replaced = { ...retained };
+    r._tideOverlay = { layers: [{ canvas: retained }, { canvas: replaced }] };
+    const steps = r._terrainSurfaceSteps;
+    r._terrainSurfaceSteps = ctx => [...steps(ctx), () => { r._tideOverlay = { layers: [{ canvas: retained }] }; }];
+    state.stage = 'f2r';
+    r._getTerrainCache();
+    for (let i = 0; i < 12 && r._terrainRestage; i++) tick();
+    assert.equal(r._terrainRestages, 1);
+    assert.deepEqual(canvas, { width: 16, height: 8 });
+    assert.deepEqual(retained, { width: 6, height: 3 });
+    assert.deepEqual(replaced, { width: 0, height: 0 });
+});
+
+test('terrain teardown releases static prop caches and their channels', t => {
+    const { renderer } = bakingRenderer(t, { lands: true });
+    const sprite = new StaticPropSprite({ tileX: 1, tileY: 2, channels: { emissive() {} } });
+    const canvas = { width: 12, height: 16 };
+    const emissive = { ...canvas };
+    sprite._cacheCanvas = { canvas, emissive };
+    renderer._staticPropSprites = [sprite];
+    renderer._releaseTerrainArtifactWork();
+    assert.equal(sprite._cacheCanvas, null);
+    assert.deepEqual([canvas.width, canvas.height, emissive.width, emissive.height], [0, 0, 0, 0]);
 });

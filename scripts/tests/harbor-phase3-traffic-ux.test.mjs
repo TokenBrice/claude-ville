@@ -1047,11 +1047,17 @@ test('09-02: harbor ingest prefers settled commits, _shipPrNumber checks prNumbe
     assert.equal(packShips.length, 2);
     packShips[0].visualPackLeadId = packShips[0].id;
     packShips[0].visualPackSize = 2;
+    packShips[0].departCargoCount = 2;
     packShips[1].visualPackLeadId = packShips[0].id;
     packShips[1].visualPackSize = 1;
     packState = reduceHarborTrafficState(packState, [
         { id: 'p-retry', type: 'push', project: '/w/pack', branch: 'main', status: 'success', landedShas: ['2222bbbb'], timestamp: T + 100, completedAt: T + 100 },
     ], { now: T + 120 });
+    const survivingLead = packState.ships.get('p-c1');
+    assert.equal(survivingLead.status, 'rejecting');
+    assert.equal(survivingLead.visualPackLeadId, survivingLead.id);
+    assert.equal(survivingLead.visualPackSize, 1);
+    assert.equal(survivingLead.departCargoCount, 1);
     const splitFollower = packState.ships.get(packShips[1].id);
     assert.equal(splitFollower.status, 'departing');
     assert.equal(splitFollower.visualPackLeadId, splitFollower.id, 'split returning member becomes its own visible leader');

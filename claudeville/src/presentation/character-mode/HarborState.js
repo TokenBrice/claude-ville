@@ -798,27 +798,15 @@ function commitIsAtOrBelowReplayFloor(state, event, containment = false) {
 
 const MAX_OVERFLOW_ITEMS = 256;
 
-function syncOverflowRecordFromItems(record, now) {
-    const items = record.items || [];
-    record.count = items.length;
-    record.failedCount = items.reduce((sum, item) => sum + (item.failed ? 1 : 0), 0);
-    const times = items.map(item => Number(item.eventTime || 0)).filter(t => Number.isFinite(t) && t > 0);
-    record.earliestEventTime = times.length ? Math.min(...times) : 0;
-    record.latestEventTime = times.length ? Math.max(...times) : 0;
-    record.updatedAt = now;
-    return record;
-}
-
+// Items are a bounded sample for targeted pushes. Counts and time spans
+// cover the entire lane, even after older items have fallen out of the sample.
 function mergeHarborOverflowRecord(target, source, now) {
     if (Array.isArray(target.items) || Array.isArray(source.items)) {
         const merged = [...(target.items || []), ...(source.items || [])];
         target.items = merged.slice(-MAX_OVERFLOW_ITEMS);
-        target.count = Math.max(0, Number(target.count || 0)) + Math.max(0, Number(source.count || 0));
-        target.failedCount = Math.max(0, Number(target.failedCount || 0)) + Math.max(0, Number(source.failedCount || 0));
-    } else {
-        target.count = Math.max(0, Number(target.count || 0)) + Math.max(0, Number(source.count || 0));
-        target.failedCount = Math.max(0, Number(target.failedCount || 0)) + Math.max(0, Number(source.failedCount || 0));
     }
+    target.count = Math.max(0, Number(target.count || 0)) + Math.max(0, Number(source.count || 0));
+    target.failedCount = Math.max(0, Number(target.failedCount || 0)) + Math.max(0, Number(source.failedCount || 0));
     const earliest = [target.earliestEventTime, source.earliestEventTime]
         .map(Number)
         .filter(value => Number.isFinite(value) && value > 0);
@@ -920,18 +908,20 @@ function overflowItemMatchesPush(item, event, pushTime, target) {
 function clearHarborDockOverflowForPush(state, event, pushTime, target = pushTarget(event), now = pushTime || 0) {
     for (const [identity, record] of state.overflowDockCounts) {
         if (Array.isArray(record.items)) {
-            const before = record.items.length;
-            const kept = record.items.filter(item => !overflowItemMatchesPush(item, event, pushTime, target));
-            const removed = before - kept.length;
-            if (removed > 0) {
-                record.items = kept;
-                if (record.count <= before) {
-                    syncOverflowRecordFromItems(record, now);
-                } else {
-                    record.count = Math.max(0, record.count - removed);
-                    record.updatedAt = now;
-                }
-                if (record.count <= 0) state.overflowDockCounts.delete(identity);
+            const before = record.count;
+            record.items = record.items.filter(item => {
+                if (!overflowItemMatchesPush(item, event, pushTime, target)) return true;
+                record.count--;
+                if (item.failed) record.failedCount = Math.max(0, (record.failedCount || 0) - 1);
+                record.updatedAt = now;
+                return false;
+            });
+            if (record.count === before) continue;
+            if (record.count <= 0) state.overflowDockCounts.delete(identity);
+            else if (record.count === record.items.length) {
+                const times = record.items.map(item => item.eventTime).filter(time => time > 0);
+                record.earliestEventTime = times.length ? Math.min(...times) : 0;
+                record.latestEventTime = times.length ? Math.max(...times) : 0;
             }
             continue;
         }
@@ -945,64 +935,74 @@ function clearHarborDockOverflowForPush(state, event, pushTime, target = pushTar
     }
 }
 
-function reconcileHarborOverflowOnComplete(state, sorted, liveEventIds, pushHistory, now) {
+function reconcileHarborOverflowOnComplete(state, sorted, index, pushHistory, now) {
     if (!state.overflowDockCounts.size) return;
-    const liveShipEventIds = new Set();
+    const byLane = new Map();
+    const sampled = new Map();
+    const aggregate = state.overflowDockCounts.get(HARBOR_OVERFLOW_OTHER_KEY);
+    for (const record of state.overflowDockCounts.values()) {
+        if (!record.aggregate) byLane.set(trafficIdentity(record.project, record.branch), record);
+        for (const item of record.items || []) {
+            for (const id of item.eventIds) sampled.set(id, { record, item });
+        }
+    }
+
+    // Reconstruct evicted cargo from the complete snapshot. Reuse the
+    // reducer's identity index to exclude live hulls and fold duplicate
+    // observations (including short/full SHA pairs) just as docking does.
+    const represented = new Set();
     for (const ship of state.ships.values()) {
-        if (ship.status === 'scuttling') continue;
-        for (const id of ship.eventIds || [ship.id]) liveShipEventIds.add(id);
+        for (const id of ship.eventIds || [ship.id]) represented.add(id);
     }
-    const unrepresentedCommits = [];
+    const reports = new Map();
     for (const event of sorted) {
-        if (event.type !== 'commit' || commitEventFailed(event) || !commitEventLanded(event)) continue;
-        if (liveShipEventIds.has(event.id)) continue;
-        const sha = normalizeSha(event.sha);
-        if (sha && pushHistory?.byProject?.get(event.project)?.some(entry => entry.landed.some(landed => shasMatch(sha, landed)))) continue;
-        unrepresentedCommits.push(event);
+        if (event.type === 'commit' && !represented.has(event.id)) reports.set(event.id, event);
     }
-    for (const [identity, record] of state.overflowDockCounts) {
-        if (Array.isArray(record.items)) {
-            const kept = record.items.filter(item => {
-                const hasLive = item.eventIds?.some(id => liveEventIds.has(id) && !liveShipEventIds.has(id));
-                if (!hasLive) return false;
-                if (item.shas?.length && pushHistory?.byProject?.get(item.project)?.some(entry =>
-                    item.shas.some(sha => entry.landed.some(landed => shasMatch(sha, landed))))) return false;
-                return true;
-            });
-            record.items = kept;
-            syncOverflowRecordFromItems(record, now);
-            if (record.count <= 0) state.overflowDockCounts.delete(identity);
+    const evicted = new Map();
+    for (const event of reports.values()) {
+        if (commitEventFailed(event) || !commitEventLanded(event)) continue;
+        const lane = trafficIdentity(event.project, eventBranch(event));
+        const sample = sampled.get(event.id);
+        const record = sample?.record || byLane.get(lane) || aggregate;
+        if (!record || harborCommitPublished(state, event)) continue;
+        const containment = pushHistory.landed.has(event.project) || state.containmentRepos.has(event.project)
+            || (hasScanSeq(event) && event.scannedAt > 0);
+        if (firstPublicationForCommit(event, pushHistory, containment)) continue;
+        if (!(containment && normalizeSha(event.sha)) && event.timestamp > 0
+            && event.timestamp <= state.commitPushFloors.get(lane)?.eventTime) continue;
+        const existing = findIndexedCommitShip(index, event);
+        if (existing) {
+            if (evicted.has(existing)) {
+                mergeCommitIntoShip(existing, event);
+                indexCommitShip(index, existing);
+            }
             continue;
         }
-        const matching = record.aggregate
-            ? unrepresentedCommits.length
-            : unrepresentedCommits.filter(event => event.project === record.project
-                && (!record.branch || eventBranch(event) === record.branch)).length;
-        if (matching <= 0) {
-            state.overflowDockCounts.delete(identity);
-        } else if (record.count > matching) {
-            record.count = matching;
-            record.failedCount = Math.min(record.failedCount || 0, matching);
-            record.updatedAt = now;
-        }
+        const ship = { ...event, eventTime: event.timestamp, eventIds: [event.id],
+            shalessEvents: event.sha ? 0 : 1, pushStatus: sample?.item.failed ? 'failed' : null };
+        evicted.set(ship, record);
+        indexCommitShip(index, ship);
+    }
+    state.overflowDockCounts.clear();
+    for (const [ship, record] of evicted) {
+        ship.waitingZone = record.waitingZone;
+        ship.quayIndex = record.quayIndex;
+        recordHarborDockOverflow(state, ship, now);
     }
 }
 
 function reconcileUnderwayVisualPacks(state) {
-    const orphansByOldLead = new Map();
+    const groups = new Map();
     for (const ship of state.ships.values()) {
-        if (ship.status === 'docked') continue;
         const leadId = ship.visualPackLeadId;
-        if (!leadId || leadId === ship.id) continue;
-        const lead = state.ships.get(leadId);
-        if (lead && lead.status === ship.status) continue;
+        if (ship.status === 'docked' || !leadId) continue;
         const key = `${leadId}\x1f${ship.status}`;
-        let group = orphansByOldLead.get(key);
-        if (!group) orphansByOldLead.set(key, group = []);
+        let group = groups.get(key);
+        if (!group) groups.set(key, group = []);
         group.push(ship);
     }
-    for (const group of orphansByOldLead.values()) {
-        const leader = group[0];
+    for (const group of groups.values()) {
+        const leader = group.find(ship => ship.id === ship.visualPackLeadId) || group[0];
         const size = group.length;
         for (const member of group) {
             member.visualPackLeadId = leader.id;
@@ -4010,8 +4010,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         }
     }
 
-    reconcileUnderwayVisualPacks(state);
-
     if (liveEventIds) {
         for (const ship of state.ships.values()) {
             if (ship.vanished || ship.isInbound) continue;
@@ -4025,7 +4023,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             scuttle(ship);
             ship.vanished = true;
         }
-        reconcileHarborOverflowOnComplete(state, sorted, liveEventIds, pushHistory, now);
+        reconcileHarborOverflowOnComplete(state, sorted, commitIdentityIndex, pushHistory, now);
     }
 
     let inboundLayout = null;
@@ -4207,6 +4205,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
     }
 
     pruneHarborShips(state, now);
+    reconcileUnderwayVisualPacks(state);
     pruneHarborBatches(state);
     pruneHarborRepoQuays(state);
     syncRepoAnchorages(state, activeProjects);

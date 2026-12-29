@@ -3850,7 +3850,7 @@ export function installGroundBake(renderer) {
         return `${sheetsReady ? 'sheets' : `sheets:${loaded}${ashLoaded ? '+ash' : ''}`}|${revision}`;
     };
     // The base bake's key: what `bakeGround` reads.
-    const baseKeyOf = (withWeather) => `${getCoastField(renderer).key}|${sheetsKey()}|${renderer._terrainSeason || 'summer'}|${renderer._terrainPhenology?.ground ?? ''}|0${withWeather ? '|weather' : ''}`;
+    const baseKeyOf = (withWeather) => `${getCoastField(renderer).key}|${sheetsKey()}|${renderer._terrainSeason || 'summer'}|${renderer._terrainPhenology?.ground ?? ''}|${renderer._terrainSceneryRevision || 0}${withWeather ? '|weather' : ''}`;
     const adopt = (key, baked) => {
         const mask = {
             data: baked.puddleMask,

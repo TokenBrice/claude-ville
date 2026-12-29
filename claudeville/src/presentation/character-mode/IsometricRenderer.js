@@ -4475,7 +4475,14 @@ export class IsometricRenderer {
     }
 
     selectAgentById(agentId) {
-        if (agentId && this.selectedAgent?.id === agentId) return;
+        if (agentId && this.selectedAgent?.id === agentId) {
+            const sprite = this.agentSprites.get(agentId);
+            if (this.camera.followTarget !== sprite && isSelectableSprite(this, sprite)) {
+                this._invalidateIdleFrame();
+                this.camera.followAgent(sprite);
+            }
+            return;
+        }
         if (this.focusedSquadIds && !this.focusedSquadIds.has(agentId)) this._clearCouncilFocus();
         this._invalidateIdleFrame();
         if (agentId && !this.selectedAgent) this._inspectionPose = this.camera.capturePose?.();

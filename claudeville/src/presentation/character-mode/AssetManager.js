@@ -703,7 +703,7 @@ export class AssetManager {
         const existing = this._characterLoads.get(id);
         const demand = this._characterLoadControllers.get(id);
         if (existing && !demand.controller.signal.aborted) {
-            return this._joinCharacterLoad(existing, demand, signal);
+            return this._joinDemandLoad(existing, demand, signal);
         }
 
         const failure = this._characterFailures.get(id);
@@ -742,15 +742,15 @@ export class AssetManager {
             }
         });
         this._characterLoads.set(id, tracked);
-        return this._joinCharacterLoad(tracked, request, signal);
+        return this._joinDemandLoad(tracked, request, signal);
     }
 
-    _joinCharacterLoad(operation, request, signal) {
+    _joinDemandLoad(operation, request, signal) {
         request.callers++;
         if (!signal) return operation;
         return new Promise((resolve, reject) => {
             const cancel = () => {
-                if (--request.callers === 0) request.controller.abort(signal.reason);
+                if (request.callers > 0 && --request.callers === 0) request.controller.abort(signal.reason);
                 resolve(false);
             };
             signal.addEventListener('abort', cancel, { once: true });
@@ -1242,11 +1242,12 @@ export class AssetManager {
         if (!this._entriesCache) return Promise.resolve(false);
         this._seasonalLoads ||= new Map();
         const existing = this._seasonalLoads.get(season);
-        if (existing && !existing.controller.signal.aborted) return existing.promise;
+        if (existing && !existing.controller.signal.aborted) {
+            return existing.loaded ? existing.promise : this._joinDemandLoad(existing.promise, existing, caller);
+        }
         const controller = new AbortController();
         const { signal } = controller;
-        const abort = () => controller.abort(caller.reason);
-        caller?.addEventListener('abort', abort, { once: true });
+        const request = { controller, callers: 0, loaded: false };
         const generation = this._loadGeneration;
         const entries = this._entriesCache;
         const jobs = [];
@@ -1268,17 +1269,15 @@ export class AssetManager {
                 }
             }
         }
-        const promise = Promise.all(jobs).catch(() => {
-            controller.abort();
-            return [];
-        }).then(results => {
-            caller?.removeEventListener('abort', abort);
-            const loaded = this._canCommitLoad(signal, generation) && results.every(Boolean);
-            if (!loaded && this._seasonalLoads.get(season)?.promise === promise) this._seasonalLoads.delete(season);
-            return loaded;
+        request.promise = Promise.allSettled(jobs).then(results => {
+            request.callers = 0;
+            request.loaded = this._canCommitLoad(signal, generation)
+                && results.every(result => result.status === 'fulfilled' && result.value);
+            if (!request.loaded && this._seasonalLoads.get(season) === request) this._seasonalLoads.delete(season);
+            return request.loaded;
         });
-        this._seasonalLoads.set(season, { promise, controller });
-        return promise;
+        this._seasonalLoads.set(season, request);
+        return this._joinDemandLoad(request.promise, request, caller);
     }
 
     _indexManifestEntries(entries) {
