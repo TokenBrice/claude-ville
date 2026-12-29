@@ -361,8 +361,9 @@ test('repo CHANGELOG.md keeps v0.70.0+ and archives v0.1.0–v0.69.x in docs/cha
     const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
     const active = readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8');
     const archive = readFileSync(join(repoRoot, 'docs/changelog-archive.md'), 'utf8');
+    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
 
-    assert.equal(verifyRelease(repoRoot).release.version, '0.83.0');
+    assert.equal(verifyRelease(repoRoot).release.version, pkg.version);
     const v70 = extractReleaseSection(active, '0.70.0');
     assert.ok(v70, 'v0.70.0 stays in CHANGELOG.md');
     assert.doesNotMatch(v70, /## Archive|changelog-archive\.md/);
