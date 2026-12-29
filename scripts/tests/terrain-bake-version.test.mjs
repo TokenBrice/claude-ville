@@ -11,11 +11,12 @@ import { tokenizeJavaScript } from '../smoke/support/js-tokens.mjs';
 // Saved terrain is keyed on config, assets and TERRAIN_BAKE_ALGORITHM_VERSION,
 // never on the bake's own code. This is the code the recorded version stands
 // for: the failure message below prints the line to put here.
-const RECORDED = { version: 'visual-terrain-v3.8', digest: '2735eb342aa39e20' };
+const RECORDED = { version: 'visual-terrain-v3.8', digest: 'f35a5ea47df31991' };
 
 // Config modules are left out: their values are already in the key.
 const BAKE_MODULES = [
-    'GroundBake', 'CoastBake', 'SeaContract', 'HarborPlanarMask', 'TerrainTileset', 'TerraceWallPattern', 'SurfaceProjection', 'GroundWeatherField', 'FrostMelt',
+    'GroundBake', 'GroundInputs', 'GroundDecals', 'GroundWinter', 'CoastBake', 'CoastField', 'SeaContract', 'HarborPlanarMask',
+    'TerrainTileset', 'TerraceWallPattern', 'SurfaceProjection', 'GroundWeatherField', 'FrostMelt',
     'LimestoneShore', 'WorldPixelStamp', 'HighlandMasonry', 'CivicMasonry', 'TidalQuarter', 'QuarryCoast', 'CoastalGardens',
     'PropWinter', 'OffshoreScenery', 'VillageWall', 'HarborLayout', 'FoliageRenderer',
     'Projection', 'FoundationMaterials', 'RoofSnowBake',
