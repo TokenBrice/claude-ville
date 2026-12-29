@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { PNG } from 'pngjs';
 import { analyzeFrameReadback, captureVisualRun, parseArgs as captureArgs } from '../visual/capture.mjs';
-import { gpuLaunchArgs, launchChromium, settleGpu } from './support/chromium.mjs';
+import { gpuLaunchArgs, launchChromium } from './support/chromium.mjs';
 import { runDprChecks } from './support/dpr-checks.mjs';
 import { startIsolatedServer } from './support/isolated-server.mjs';
 import { prepareNightCapture } from './support/night-capture.mjs';
@@ -460,7 +460,6 @@ async function webgpuWorld(baseUrl) {
   const browser = await launchChromium({ headless: true, args: gpuLaunchArgs() });
   let adapter;
   try {
-    await settleGpu(browser);
     const page = await browser.newPage();
     await page.route('**/__gpu-probe', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
     await page.goto(`${baseUrl}/__gpu-probe`);
@@ -724,6 +723,7 @@ async function run() {
         await page.locator('#panelClose').click();
         await page.waitForFunction(() => document.getElementById('activityPanel')?.style.display === 'none');
       }
+      await page.waitForLoadState('networkidle').catch(() => {});
       await page.setViewportSize({ width: VIEWPORT.width, height: 240 });
       await page.goto(`${server.baseUrl}/strip/?sim=1&renderer=canvas`, { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => {

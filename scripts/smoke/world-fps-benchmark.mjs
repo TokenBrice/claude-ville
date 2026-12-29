@@ -94,6 +94,7 @@ const LADDER_ONLY_FLAGS = new Set([
 const LIVE_PARITY_FLAGS = new Set(['--scenario', '--viewport', '--dpr', '--zoom', '--frontier', '--sidebar', '--camera-mode', '--tile']);
 const LIVE_ONLY_FLAGS = new Set(['--agents', '--models', '--cpu-throttle']);
 const LIVE_MAX_AGENTS = 600;
+const CROSSING_FIRST_ARRIVAL_MS = 250;
 const INCIDENT_ONLY_FLAGS = new Set([
   '--incident-cases', '--pacing', '--settle-seconds', '--attribution', '--baseline', '--gate',
 ]);
@@ -169,6 +170,7 @@ Live parity options (--mode=live-parity):
                               (perf-<n>-agents-46models; default: default)
   --scenario=<ids>            Named swarm in place of --counts, such as
                               perf-crowd-crossing or perf-300-outage-storm.
+                              Crowd crossing requires more than 5 seconds.
                               Steady swarms of 200 or fewer use --agents
   --cpu-throttle=<rate>       CDP CPU slowdown for the settle and the timed
                               window, e.g. 4 (default: 1, off)
@@ -251,6 +253,14 @@ function resolveLiveSwarm(options) {
       // An unknown id falls back to the default scenario in the page.
       const scenario = getWorldScenario(id);
       if (scenario.id !== id) throw new Error(`unknown scenario: ${id}`);
+      const crossing = scenario.metadata?.crowdCrossing;
+      if (crossing) {
+        const duration = options.durationSeconds ?? MODE_DEFAULTS['live-parity'].durationSeconds;
+        const lastCrossingMs = CROSSING_FIRST_ARRIVAL_MS + crossing.crossAtMs - scenario.timeline[0].ts;
+        if (duration * 1000 <= lastCrossingMs) {
+          throw new Error(`${id} duration must exceed ${lastCrossingMs / 1000} seconds to observe both crossings`);
+        }
+      }
       return scenario.agents.length;
     });
     return;
@@ -994,6 +1004,8 @@ async function openPosedWorld(browser, baseUrl, spec, warmupSeconds, { requireGp
     postfx: spec.postfx,
     frontier: spec.frontier,
   });
+  // Hold arrivals through boot, shader compilation and warmup, however long they take.
+  if (spec.liveCount && getWorldScenario(spec.scenario).metadata.crowdCrossing) query.simInitial = '1';
   const opened = await openWorld(browser, {
     baseUrl,
     scenario: spec.scenario,
@@ -1006,14 +1018,6 @@ async function openPosedWorld(browser, baseUrl, spec, warmupSeconds, { requireGp
     autoCamera: spec.cameraMode === 'auto',
   });
   try {
-    if (spec.liveCount && getWorldScenario(spec.scenario).metadata.crowdCrossing) {
-      // Boot, compile and settle time varies by host: hold the arrivals until
-      // runLiveParity is ready to time them.
-      await opened.page.evaluate(() => {
-        const sim = window.__claudeVilleApp.agentSimulator;
-        for (const handle of sim._timers.splice(0)) clearTimeout(handle);
-      });
-    }
     await sleep(4500);
     if (spec.liveCount) {
       // Sim sessions normally queue at the village gate, ignoring their
@@ -1747,10 +1751,10 @@ async function readCrowdState(page, cdp) {
   return { heapUsedMB: usedSize / 1048576, ...state };
 }
 
-export async function measureLiveParityWindow(page, durationMs) {
+export async function measureLiveParityWindow(page, durationMs, arrivals = null) {
   // Read each cumulative counter on the same two rAF boundaries. A skipped
   // paint still counts toward rAF throughput and extends the next paint gap.
-  const measured = await page.evaluate(async durationMs => {
+  const measured = await page.evaluate(async ({ durationMs, arrivals, firstArrivalMs }) => {
     const renderer = window.__claudeVilleApp.renderer;
     const gpu = renderer.gpuWorld;
     const gaps = [];
@@ -1758,6 +1762,14 @@ export async function measureLiveParityWindow(page, durationMs) {
     let ticks = 0;
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     const start = await frame();
+    const populationBefore = arrivals ? window.__claudeVilleApp.world.agents.size : null;
+    if (arrivals) {
+      const sim = window.__claudeVilleApp.agentSimulator;
+      for (const step of arrivals) {
+        const delay = firstArrivalMs + step.ts - arrivals[0].ts;
+        sim._timers.push(setTimeout(() => sim._applyStep(step), delay));
+      }
+    }
     const before = gpu.getDiagnostics();
     const initial = renderer.presentGeneration;
     let generation = initial;
@@ -1778,6 +1790,8 @@ export async function measureLiveParityWindow(page, durationMs) {
     if (renderer.gpuWorld !== gpu || !gpu.isActive()) throw new Error('GPU backend changed during live-parity run');
     const end = gpu.getDiagnostics();
     return {
+      populationBefore,
+      populationAfter: arrivals ? window.__claudeVilleApp.world.agents.size : null,
       seconds: (now - start) / 1000, ticks, paints: generation - initial, gaps, frames,
       gpu: {
         gpuMs: end.gpuMs ?? null,
@@ -1792,11 +1806,12 @@ export async function measureLiveParityWindow(page, durationMs) {
         gpuMemoryBudgetSource: end.gpuMemoryBudgetBytes == null ? 'legacy-160-MiB' : 'diagnostics',
       },
     };
-  }, durationMs);
+  }, { durationMs, arrivals, firstArrivalMs: CROSSING_FIRST_ARRIVAL_MS });
   const { seconds, paints, ticks, gaps } = measured;
   const { meanMs, p50Ms, p95Ms, maxMs } = summarizeIntervals(gaps);
   const { p99Ms: p99FrameMs, maxMs: longestFrameMs } = summarizeIntervals(measured.frames);
   return {
+    ...(arrivals ? { populationBefore: measured.populationBefore, populationAfter: measured.populationAfter } : {}),
     seconds: roundTo(seconds), paints, ticks,
     paintedFps: roundTo(paints / seconds), rafFps: roundTo(ticks / seconds),
     meanMs, p50Ms, p95Ms, maxMs, longestFrameMs, p99FrameMs,
@@ -1810,7 +1825,8 @@ async function runLiveParity(browser, baseUrl, options, spec, repetition) {
   let { context, page, errors, pose, afterWarmup, terrainSettled } = await openPosedWorld(browser, baseUrl, spec, options.warmupSeconds);
   try {
     const clustered = spec.scenario.startsWith('w2-live-');
-    const scenarioMeta = getWorldScenario(spec.scenario).metadata || {};
+    const scenario = getWorldScenario(spec.scenario);
+    const scenarioMeta = scenario.metadata || {};
     const crossing = scenarioMeta.crowdCrossing;
     const durationMs = options.durationSeconds * 1000;
     const cdp = await context.newCDPSession(page);
@@ -1822,25 +1838,8 @@ async function runLiveParity(browser, baseUrl, options, spec, repetition) {
       afterWarmup = await readWorldStateSnapshot(page);
       await addLiveProfile(page, afterWarmup);
     }
-    // Schedule crossing relative to the timed window start and capture pre-window
-    // state right before the timed measurement begins, so both N=80 (full -> compact
-    // 46-model LOD bake) and N=96 are verified strictly inside the timed window.
-    if (crossing) {
-      const firstMs = await page.evaluate(() => {
-        const sim = window.__claudeVilleApp.agentSimulator;
-        const first = sim._timeline[0].ts;
-        for (const step of sim._timeline) sim._timers.push(setTimeout(() => sim._applyStep(step), step.ts - first + 250));
-        return first;
-      });
-      const spanMs = crossing.crossAtMs - firstMs + 250;
-      // Only sleep ahead if the crossing would otherwise occur after the window ends.
-      if (spanMs > durationMs * 0.85) {
-        await sleep(Math.max(0, spanMs - durationMs / 2));
-      }
-    }
     const before = await readCrowdState(page, cdp);
-    const populationBefore = crossing ? await page.evaluate(() => window.__claudeVilleApp.world.agents.size) : null;
-    const metrics = await measureLiveParityWindow(page, durationMs);
+    const metrics = await measureLiveParityWindow(page, durationMs, crossing ? scenario.timeline : null);
     if (spec.cpuThrottle) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     const { paletteRevision, heapUsedMB, ...crowd } = await readCrowdState(page, cdp);
     const atEnd = await readWorldStateSnapshot(page);
@@ -1867,7 +1866,7 @@ async function runLiveParity(browser, baseUrl, options, spec, repetition) {
           activity: snapshots.every(s => s.agents.plans === 3 && s.agents.gitEvents > 0),
         } : crossing ? {
           // Both the N=80 full->compact LOD bake and the N=96 gate must fall inside the timed window.
-          crossed: populationBefore < 80 && startedFull && atEnd.agents.total >= crossing.threshold && enteredCrowdLod,
+          crossed: metrics.populationBefore < 80 && startedFull && metrics.populationAfter >= crossing.threshold && enteredCrowdLod,
         } : {
           swarm: snapshots.every(s => s.agents.total === spec.liveCount
             && (scenarioMeta.expectedWaitingOnUserCount == null || s.agents.waitingOnUser == null || s.agents.waitingOnUser === scenarioMeta.expectedWaitingOnUserCount)),
@@ -1885,7 +1884,7 @@ async function runLiveParity(browser, baseUrl, options, spec, repetition) {
   }
 }
 
-function summarizeLadderRuns(mode, runs) {
+export function summarizeLadderRuns(mode, runs) {
   const groups = new Map();
   for (const run of runs) {
     const key = [run.scenario, run.viewport, run.dpr, run.zoom, run.hour, run.weather, run.reducedMotion].join('|');
@@ -1894,7 +1893,8 @@ function summarizeLadderRuns(mode, runs) {
   }
   return [...groups.values()].map((matches) => {
     const base = { ...caseFields(matches[0]), repetitions: matches.length };
-    const passes = matches.every(run => !run.acceptance || Object.values(run.acceptance).every(Boolean));
+    const passes = matches.every(run => run.errors.length === 0
+      && (!run.acceptance || Object.values(run.acceptance).every(Boolean)));
     if (mode === 'live-parity') {
       const finiteLongest = matches.map(run => run.longestFrameMs).filter(Number.isFinite);
       return {
@@ -1938,7 +1938,7 @@ function summarizeLadderRuns(mode, runs) {
       const median = key => roundTo(medianOf(matches.map(run => run[key])), 3);
       return {
         ...base,
-        ok: passes && matches.every(run => run.errors.length === 0),
+        ok: passes,
         effectiveBackends: [...new Set(matches.flatMap(run => [run.effectiveBackend?.afterWarmup, run.effectiveBackend?.atEnd]).filter(Boolean))],
         backendStable: matches.every(run => run.effectiveBackend?.stable !== false),
         postFxActive: matches.some(run => run.effectiveBackend?.postFxActive === true),

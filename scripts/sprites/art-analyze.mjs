@@ -23,8 +23,9 @@
 //             the source texel (displaySize / size, display* / width|height,
 //             any numeric *scale* key)
 //
-// Advisory by default (exits 0). Pass `--gate` to enforce `art-budget.json`
-// monotonically (exits 1 on any regression or over-budget new asset).
+// Findings are advisory by default. Invalid arguments and failed runs exit 1.
+// Pass `--gate` to enforce `art-budget.json` monotonically (exits 1 on any
+// regression or over-budget new asset).
 // Pass `--update-budget` to tighten `art-budget.json` monotonically (refuses to
 // loosen any cap unless `--allow-loosen` is passed).
 //
@@ -152,26 +153,24 @@ function parseArgs(argv) {
         else if (arg === '--help' || arg === '-h') opts.help = true;
         else if (arg === '--ids' || arg.startsWith('--ids=')) {
             const value = arg === '--ids' ? argv[++i] : arg.slice('--ids='.length);
-            opts.ids = String(value || '').split(',').map((s) => s.trim()).filter(Boolean);
-            if (!opts.ids.length) throw new Error('--ids requires at least one sprite id');
+            const ids = (value || '').split(',').map((s) => s.trim());
+            if (ids.some(id => !id || id.startsWith('-'))) throw new Error('--ids requires non-empty sprite ids');
+            (opts.ids ??= []).push(...ids);
         } else if (arg === '--budget' || arg.startsWith('--budget=')) {
             const value = arg === '--budget' ? argv[++i] : arg.slice('--budget='.length);
-            opts.budgetPath = resolve(process.cwd(), String(value || ''));
+            if (!value || value.startsWith('-')) throw new Error('--budget requires a path');
+            opts.budgetPath = resolve(process.cwd(), value);
         } else {
-            console.error(`[art-analyze] ignoring unknown argument: ${arg}`);
+            throw new Error(`unknown argument: ${arg}`);
         }
     }
     return opts;
 }
 
-function idMatcher(patterns) {
-    if (!patterns || patterns.length === 0) return () => true;
-    const tests = patterns.map((pattern) => {
-        if (!pattern.includes('*')) return (id) => id === pattern;
-        const re = new RegExp(`^${pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
-        return (id) => re.test(id);
-    });
-    return (id) => tests.some((test) => test(id));
+function idMatcher(pattern) {
+    if (!pattern.includes('*')) return (id) => id === pattern;
+    const re = new RegExp(`^${pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+    return (id) => re.test(id);
 }
 
 // ------------------------------------------------------------------ colour
@@ -1747,19 +1746,30 @@ function toJson(results, summary, gateResult = null) {
 }
 
 export function runArtAnalysis(opts = {}) {
-    const matches = idMatcher(opts.ids || null);
+    const filters = (opts.ids || []).map(token => ({ token, test: idMatcher(token), count: 0 }));
+    // Count every matching token, including overlapping globs and explicit portraits.
+    const select = (id) => {
+        let selected = !filters.length;
+        for (const filter of filters) {
+            if (!filter.test(id)) continue;
+            filter.count++;
+            selected = true;
+        }
+        return selected;
+    };
     const manifest = loadSpriteManifest();
     const tavernGrainDensity = computeTavernGrainBenchmark();
     const results = [];
     for (const group of ANALYZED_GROUPS) {
         for (const entry of collectSpriteEntries(manifest, [group])) {
             if (!entry?.id) continue;
-            const selected = matches(entry.id);
+            const selected = select(entry.id);
             if (selected) results.push(analyzeEntry(entry, group, tavernGrainDensity));
             // Keep the combined palette cap and also gate each expression on its own.
             if (group === 'characters') for (const field of PORTRAIT_FIELDS) {
                 const id = `${entry.id}.${field}`;
-                if (!selected && !matches(id)) continue;
+                const portraitSelected = select(id);
+                if (!selected && !portraitSelected) continue;
                 const path = portraitPathForEntry(entry, field);
                 const portrait = analyzeEntry({ id }, 'portraits', tavernGrainDensity, path ? [path] : []);
                 if (!path) portrait.missing.push(field);
@@ -1768,13 +1778,16 @@ export function runArtAnalysis(opts = {}) {
             }
         }
     }
+    const unmatched = filters.filter(filter => filter.count === 0).map(filter => filter.token);
+    if (unmatched.length) throw new Error(`no manifest ids match: ${unmatched.join(', ')}`);
     // Source sheets never change with the season. Check every seasonal bake.
-    const fullTerrain = manifest.terrain.every(entry => matches(entry.id));
+    const selectedIds = new Set(results.map(result => result.id));
+    const fullTerrain = manifest.terrain.every(entry => selectedIds.has(entry.id));
     const summary = summarize(results, { tavernGrainDensity, fullTerrain });
     if (results.some(r => r.class === 'terrain')) {
         summary.bakedGround = Object.keys(GROUND_SATURATION_BY_SEASON).map(bakedGroundMetrics);
     }
-    if (!opts.ids || Object.values(TREE_SPRITES).some((sprite) => matches(sprite.id))) {
+    if (!opts.ids || Object.values(TREE_SPRITES).some((sprite) => selectedIds.has(sprite.id))) {
         summary.seasonalRamps = seasonalRampReport();
         summary.canopyRemaps = canopyRemapReport();
     }
@@ -1791,12 +1804,6 @@ function main() {
     }
 
     const { results, summary } = runArtAnalysis(opts);
-    if (opts.ids && results.length === 0) {
-        console.error(`[art-analyze] no manifest ids match: ${opts.ids.join(', ')}`);
-        if (opts.gate || opts.updateBudget) process.exitCode = 1;
-        return;
-    }
-
     const selectedCharacterIds = opts.ids
         ? results.filter((r) => r.class === 'characters').map((r) => r.id)
         : null;
@@ -1847,6 +1854,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } catch (err) {
         const isGate = process.argv.includes('--gate') || process.argv.includes('--update-budget');
         console.error(`[art-analyze] ${isGate ? 'gate' : 'advisory'} run failed: ${err?.stack || err}`);
-        process.exitCode = isGate ? 1 : 0;
+        process.exitCode = 1;
     }
 }

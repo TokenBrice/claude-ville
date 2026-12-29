@@ -119,3 +119,48 @@ test('a skipped paint extends the paint gap while rAF and GPU counters use the w
   assert.deepEqual([result.gpuMs, result.gpuMsP25, result.groupsBound], [7, 4, 53]);
   assert.deepEqual([result.totalGpuBytes, result.gpuMemoryBudgetBytes], [4096, 8192]);
 });
+
+test('crowd crossing needs both thresholds strictly inside the measured window', async t => {
+  const flags = ['--mode=live-parity', '--scenario=perf-crowd-crossing'];
+  for (const duration of [1, 5]) {
+    assert.throws(() => parseArgs([...flags, `--duration=${duration}`]), /duration must exceed 5 seconds/);
+  }
+  const { durationSeconds } = parseArgs([...flags, '--duration=6']);
+  const { agents, timeline } = getWorldScenario('perf-crowd-crossing');
+  const world = { agents: new Set(agents.map(agent => agent.id)) };
+  const arrivals = new Map();
+  const pending = [];
+  let now = 0;
+  const renderer = {
+    presentGeneration: 0,
+    gpuWorld: {
+      isActive: () => true,
+      getDiagnostics: () => ({ textureEvictions: 0, albedoPage: { repacks: 0 }, uploadBytes: 0, resources: { totalBytes: 0 } }),
+    },
+  };
+  const agentSimulator = {
+    _timers: [],
+    _applyStep(step) {
+      world.agents.add(step.agentId);
+      arrivals.set(world.agents.size, now);
+    },
+  };
+  globalThis.window = { __claudeVilleApp: { renderer, world, agentSimulator } };
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => pending.push({ at: now + delay, callback }));
+  globalThis.requestAnimationFrame = callback => {
+    now = now ? now + 250 : 40_000;
+    while (pending[0]?.at <= now) pending.shift().callback();
+    renderer.presentGeneration++;
+    callback(now);
+  };
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.requestAnimationFrame;
+  });
+  const page = { evaluate: (fn, args) => fn(args) };
+  const result = await measureLiveParityWindow(page, durationSeconds * 1000, timeline);
+  assert.equal(result.populationBefore, 76);
+  assert.equal(result.populationAfter, 100);
+  assert.equal(arrivals.get(80), 41_000);
+  assert.equal(arrivals.get(96), 45_000);
+});

@@ -99,6 +99,11 @@ function manifestIds() {
 export function metadataFailures(meta, ids = manifestIds()) {
     const failures = [];
     if (meta?.schemaVersion === 2) {
+        // Full captures retain records. Compact goldens must preserve their manifest references.
+        if (!Array.isArray(meta.records) && (!Array.isArray(meta.spriteIds)
+            || meta.spriteIds.some(id => typeof id !== 'string' || !ids.has(id)))) {
+            failures.push('spriteIds must be an array of manifest IDs for compact schema 2 captures');
+        }
         if (!Array.isArray(meta.pageErrors)) failures.push('pageErrors must be an array');
         if (!meta.telemetry || typeof meta.telemetry !== 'object' || Array.isArray(meta.telemetry)) {
             failures.push('telemetry must be an object');
@@ -716,10 +721,9 @@ const REQUIRED_SCHEMA2_BUDGET_KEYS = Object.freeze([
 ]);
 
 function requiredBudgetKeysForMeta(meta, explicitKeys = null) {
-    if (Array.isArray(explicitKeys)) return explicitKeys;
     const keys = [...REQUIRED_SCHEMA2_BUDGET_KEYS];
     if (meta?.backend === 'webgpu' || meta?.backend === 'webgl') keys.push('gpuOwnedBytes');
-    return keys;
+    return new Set([...keys, ...(explicitKeys || [])]);
 }
 
 export function validateVisualCase(dir, {
@@ -729,7 +733,6 @@ export function validateVisualCase(dir, {
     requireGoldenBackend = false,
     requireAttribution = false,
     checkAllAttributionFiles = false,
-    requireTelemetryBudgets = false,
     requiredBudgetKeys = null,
     allowFallback = false,
     thresholds = DEFAULT_THRESHOLDS,
@@ -795,7 +798,7 @@ export function validateVisualCase(dir, {
 
     const hasAttrGz = files.includes('attribution.bin.gz');
     const hasAttrRaw = files.includes('attribution.bin');
-    const mustHaveAttribution = requireAttribution || Boolean(meta?.attributionFormat);
+    const mustHaveAttribution = meta?.schemaVersion === 2 || requireAttribution || Boolean(meta?.attributionFormat);
     if (mustHaveAttribution && !hasAttrGz && !hasAttrRaw) {
         failures.push('required attribution.bin(.gz) missing');
     }
@@ -817,9 +820,7 @@ export function validateVisualCase(dir, {
     }
 
     const telemetryBudgets = extractTelemetryBudgets(meta);
-    const shouldRequireBudgets = meta?.schemaVersion === 2
-        && (requireTelemetryBudgets || meta?.telemetryBudgets !== undefined || (Array.isArray(requiredBudgetKeys) && requiredBudgetKeys.length > 0));
-    if (shouldRequireBudgets) {
+    if (meta?.schemaVersion === 2) {
         for (const key of requiredBudgetKeysForMeta(meta, requiredBudgetKeys)) {
             const value = telemetryBudgets[key];
             if (!Number.isFinite(value) || value < 0) {
@@ -833,22 +834,10 @@ export function validateVisualCase(dir, {
     return { meta, failures, compositePng, telemetryBudgets };
 }
 
-function checkGoldenCase(goldenDir, caseId, thresholds, ids) {
-    const dir = path.join(goldenDir, caseId);
-    let rawMeta = null;
-    try {
-        rawMeta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
-    } catch { /* reported by validateVisualCase */ }
+// Apply the same integrity checks before promotion and on both golden read paths.
+export function checkGoldenCase(dir, { caseId, thresholds = DEFAULT_THRESHOLDS, ids, checkAllAttributionFiles = true } = {}) {
     const checked = validateVisualCase(dir, {
-        caseId,
-        meta: rawMeta,
-        ids,
-        requireGoldenBackend: true,
-        requireAttribution: Boolean(rawMeta?.attributionFormat),
-        checkAllAttributionFiles: true,
-        requireTelemetryBudgets: rawMeta?.schemaVersion === 2
-            && (rawMeta?.telemetryBudgets !== undefined || rawMeta?.telemetry?.canvasBudget !== undefined),
-        thresholds,
+        caseId, ids, requireGoldenBackend: true, checkAllAttributionFiles, thresholds,
     });
     const meta = checked.meta;
     const { verdict, failures } = evaluateVerdict({
@@ -865,7 +854,7 @@ function checkGoldenCase(goldenDir, caseId, thresholds, ids) {
         thresholds,
         extraFailures: checked.failures,
     });
-    return { caseId, verdict, failures: [...new Set(failures)] };
+    return { meta, compositePng: checked.compositePng, verdict, failures: [...new Set(failures)] };
 }
 
 export function runVisualGate({
@@ -883,7 +872,10 @@ export function runVisualGate({
     if (!candidateDir) {
         const failures = REQUIRED_GOLDEN_CASES.filter((id) => !directories.includes(id))
             .map((id) => `required golden case missing: ${path.join(goldenDir, id)}`);
-        const verdicts = directories.map((id) => checkGoldenCase(goldenDir, id, thresholds, ids));
+        const verdicts = directories.map((caseId) => {
+            const { verdict, failures } = checkGoldenCase(path.join(goldenDir, caseId), { caseId, thresholds, ids });
+            return { caseId, verdict, failures };
+        });
         return {
             pass: failures.length === 0 && verdicts.every((v) => v.verdict === 'pass'),
             mode: 'golden-integrity',
@@ -909,20 +901,16 @@ export function runVisualGate({
             return { caseId, verdict: 'fail', failures: missing.map((file) => `${file} missing`) };
         }
         try {
-            const refMeta = JSON.parse(readFileSync(path.join(refDir, 'meta.json'), 'utf8'));
-            const refPng = readPngFile(path.join(refDir, 'composite.png'));
+            const ref = checkGoldenCase(refDir, { caseId, thresholds, ids });
+            if (ref.failures.length) {
+                return { caseId, verdict: 'fail', failures: ref.failures.map(f => 'golden ' + f) };
+            }
+            const { meta: refMeta, compositePng: refPng } = ref;
             const refHasAttr = ['attribution.bin.gz', 'attribution.bin'].some((file) => existsSync(path.join(refDir, file)));
-            const refBudgets = extractTelemetryBudgets(refMeta);
-            const refRequiredBudgetKeys = refMeta?.schemaVersion === 2
-                ? requiredBudgetKeysForMeta(refMeta).filter((key) => Number.isFinite(refBudgets[key]))
-                : [];
-
             const candCheck = validateVisualCase(candDir, {
                 caseId,
                 ids,
                 requireAttribution: Boolean(refMeta?.attributionFormat || refHasAttr),
-                requireTelemetryBudgets: refRequiredBudgetKeys.length > 0,
-                requiredBudgetKeys: refRequiredBudgetKeys.length > 0 ? refRequiredBudgetKeys : null,
                 thresholds,
             });
             const candMeta = candCheck.meta || {};
@@ -958,8 +946,6 @@ export function runVisualGate({
                 schemaVersion: candMeta.schemaVersion ?? null,
                 structural: candMeta.structural || {},
                 extraFailures: [
-                    ...metadataFailures(refMeta, ids).map(f => 'golden ' + f),
-                    ...structuralFailures(refMeta, thresholds).map(f => 'golden ' + f),
                     ...candCheck.failures.map(f => 'candidate ' + f),
                     ...attrReadFailures,
                     ...(candMeta.caseId !== caseId || candMeta.backend !== refMeta.backend

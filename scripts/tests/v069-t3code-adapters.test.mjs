@@ -15,7 +15,6 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
 import './support/adapter-fixture-env.cjs';
-import { createFullT3Db, withTempHome } from './t3code-discovery-timing.test.mjs';
 import {
   classifyTool,
   toolActionCategory,
@@ -27,6 +26,7 @@ import { RitualConductor } from '../../claudeville/src/presentation/character-mo
 import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { AgentBiography } from '../../claudeville/src/domain/value-objects/AgentBiography.js';
+import { createFullT3Db, withTempHome } from './t3code-discovery-timing.test.mjs';
 
 const require = createRequire(import.meta.url);
 const { dedupeGitEvents } = require('../../claudeville/adapters/gitEvents.js');

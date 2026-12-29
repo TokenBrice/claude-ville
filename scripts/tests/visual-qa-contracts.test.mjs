@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
@@ -7,7 +7,9 @@ import { PNG } from 'pngjs';
 import { makeTempDir } from './support/tmp.mjs';
 import { REGION_CLASS, classifyRecordRegion } from '../visual/attribution.mjs';
 import {
+    acceptStagedCasesAtomically,
     acceptVisualCase,
+    captureVisualRun,
     captureCaseId,
     formatCaptureMetaJson,
     parseArgs as captureArgs,
@@ -193,6 +195,7 @@ test('capture.mjs strips duplicate canvasBudget subtrees and formats records 1-l
     assert.deepEqual(stripped.canvasBudget.runtime.harbor, { ships: 1 });
     assert.equal(stripped.canvasBudget.resources.ownershipLeaves.gpuOwnedBytes, 90_000_000);
 
+    full.records[0].id = "literal $& $' $` $$";
     const formatted = formatCaptureMetaJson({ ...full, telemetry: stripped });
     assert.deepEqual(JSON.parse(formatted), { ...full, telemetry: stripped });
     const recordLines = formatted.split('\n').filter((line) => line.includes('"index":'));
@@ -206,7 +209,7 @@ test('attribution.mjs classifies hyphenated -head agent records as agentAttachme
     assert.equal(classifyRecordRegion({ id: 'agent:headmaster:body', layer: 2 }).regionClass, REGION_CLASS.agentBody);
 });
 
-test('projectGoldenMeta and acceptVisualCase preserve telemetryBudgets, activeProfileKeys, and spriteIds while keeping {} intact (B07)', (t) => {
+test('projectGoldenMeta and acceptVisualCase preserve telemetryBudgets, activeProfileKeys, and spriteIds and reject empty metadata', (t) => {
     const root = makeTempDir('cv-compact-proj-');
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const png = makePng(16, 12);
@@ -238,17 +241,95 @@ test('projectGoldenMeta and acceptVisualCase preserve telemetryBudgets, activePr
         caseId,
         requireGoldenBackend: true,
         requireAttribution: true,
-        requireTelemetryBudgets: true,
     });
     assert.deepEqual(validated.failures, []);
 
-    // B07: minimal `{}` fixture stays byte-identical.
     const emptyStage = path.join(root, 'empty-stage');
     const emptyGolden = path.join(root, 'empty-golden');
     mkdirSync(emptyStage, { recursive: true });
     writeFileSync(path.join(emptyStage, 'meta.json'), '{}');
-    acceptVisualCase(emptyStage, emptyGolden);
-    assert.equal(readFileSync(path.join(emptyGolden, 'meta.json'), 'utf8'), '{}');
+    assert.throws(() => acceptVisualCase(emptyStage, emptyGolden), /Refusing --accept.*composite.png missing/);
+    assert.equal(existsSync(emptyGolden), false);
+});
+
+test('capture rejects identical, nested and symlinked output and golden roots before creating them', async t => {
+    const root = makeTempDir('cv-out-overlap-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const alias = path.join(root, 'alias');
+    const real = path.join(root, 'real');
+    mkdirSync(real);
+    symlinkSync(real, alias, 'junction');
+    const goldenDir = path.join(real, 'new', 'golden');
+    for (const out of [goldenDir, path.dirname(goldenDir), path.join(goldenDir, 'child'),
+        path.join(alias, 'new', 'golden', 'child')]) {
+        await assert.rejects(captureVisualRun({ out, goldenDir }), /--out and --golden-dir must not overlap/);
+        assert.equal(existsSync(out), false);
+    }
+});
+
+function stagePair(t) {
+    const root = makeTempDir('cv-atomic-accept-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const goldenDir = path.join(root, 'golden');
+    const png = makePng(8, 8);
+    const staged = ['first', 'second'].map(caseId => {
+        const meta = makeFullCaptureMeta(caseId, png);
+        const caseDir = writeCase(root, caseId, png, meta);
+        const target = path.join(goldenDir, caseId);
+        mkdirSync(target, { recursive: true });
+        writeFileSync(path.join(target, 'original'), caseId);
+        return { caseId, caseDir, meta };
+    });
+    return { goldenDir, staged };
+}
+
+test('accept restores both originals after the second staged directory fails to install', t => {
+    const { goldenDir, staged } = stagePair(t);
+    const restored = [];
+    const rename = (from, to) => {
+        if (path.basename(from).startsWith('.staging-') && path.basename(to) === 'second') {
+            throw new Error('second install failed');
+        }
+        if (path.basename(from).startsWith('.backup-')) restored.push(path.basename(to));
+        renameSync(from, to);
+    };
+    assert.throws(() => acceptStagedCasesAtomically(staged, goldenDir, rename), /second install failed/);
+    assert.deepEqual(restored, ['second', 'first']);
+    assert.deepEqual(readdirSync(goldenDir).sort(), ['first', 'second']);
+    for (const { caseId } of staged) {
+        assert.equal(readFileSync(path.join(goldenDir, caseId, 'original'), 'utf8'), caseId);
+    }
+});
+
+test('second rename failure removes a newly installed case without a previous golden', t => {
+    const { goldenDir, staged } = stagePair(t);
+    const fresh = path.join(goldenDir, 'new');
+    let calls = 0;
+    const rename = (from, to) => {
+        if (++calls === 2) throw new Error('second rename failed');
+        renameSync(from, to);
+    };
+    assert.throws(() => acceptStagedCasesAtomically(staged, fresh, rename), /second rename failed/);
+    assert.deepEqual(readdirSync(fresh), []);
+});
+
+test('failed restore preserves the backup, reports its path and continues rollback', t => {
+    const { goldenDir, staged } = stagePair(t);
+    const log = t.mock.method(console, 'error', () => {});
+    let backup;
+    const rename = (from, to) => {
+        if (path.basename(to) === 'second') {
+            if (path.basename(from).startsWith('.staging-')) throw new Error('second install failed');
+            backup = from;
+            throw new Error('restore failed');
+        }
+        renameSync(from, to);
+    };
+    assert.throws(() => acceptStagedCasesAtomically(staged, goldenDir, rename), /second install failed/);
+    assert.equal(readFileSync(path.join(backup, 'original'), 'utf8'), 'second');
+    assert.equal(readFileSync(path.join(goldenDir, 'first', 'original'), 'utf8'), 'first');
+    assert.ok(log.mock.calls.some(call => call.arguments.join(' ').includes(backup)));
+    assert.deepEqual(readdirSync(goldenDir).sort(), [path.basename(backup), 'first']);
 });
 
 test('compare.mjs candidate mode fails closed on backing mismatch, missing attribution, ladderLevel, incomplete fence, adapter.fallback, and missing schema-2 budgets', (t) => {
@@ -290,6 +371,13 @@ test('compare.mjs candidate mode fails closed on backing mismatch, missing attri
     mutateAndAssertFail('missing schema-2 telemetryBudgets', (m) => {
         m.telemetry = { cacheStats: { agentSprites: { activeProfileKeys: ['agent.claude.sonnet|claude|0'] } } };
     }, /telemetryBudgets\./);
+
+    // A schema 1 reference cannot relax a schema 2 candidate's own requirements.
+    const legacy = { ...goldenMeta, schemaVersion: 1, attributionFormat: null, telemetryBudgets: undefined };
+    const legacyDir = writeCase(goldenDir, caseId, png, legacy, { withAttribution: false });
+    rmSync(path.join(legacyDir, 'attribution.bin.gz'));
+    mutateAndAssertFail('unreferenced attribution', m => { delete m.attributionFormat; }, /attribution\.bin/, { withAttribution: false });
+    mutateAndAssertFail('unreferenced budgets', m => { delete m.telemetry.pathDiag; }, /telemetryBudgets\.pathLookupAvgMs/);
 
     // Restoring valid candidate passes again.
     writeCase(candidateDir, caseId, png, validCandMeta, { withAttribution: true });

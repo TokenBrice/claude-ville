@@ -30,17 +30,16 @@
 //     --headed                Show browser window
 //     --help                  Show help
 
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import {
-    metadataFailures,
+    checkGoldenCase,
     projectGoldenMeta,
     structuralFailures,
-    validateVisualCase,
 } from './compare.mjs';
 import { launchChromium } from '../smoke/support/chromium.mjs';
 import { BENCH_WEATHER, benchLaunchArgs, resolveServer } from '../smoke/support/world-bench.mjs';
@@ -1186,27 +1185,13 @@ export function formatCaptureMetaJson(meta) {
     const placeholder = { ...meta, records: sentinel };
     const compactRows = meta.records.map((entry) => `    ${JSON.stringify(entry)}`).join(',\n');
     const serialized = JSON.stringify(placeholder, null, 2);
-    return `${serialized.replace(`"records": "${sentinel}"`, `"records": [\n${compactRows}\n  ]`)}\n`;
+    return `${serialized.replace(`"records": "${sentinel}"`, () => `"records": [\n${compactRows}\n  ]`)}\n`;
 }
 
-export function acceptVisualCase(caseDir, goldenCaseDir) {
-    const metaPath = path.join(caseDir, 'meta.json');
-    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-    const isMinimalEmptyFixture = Object.keys(meta).length === 0 && !existsSync(path.join(caseDir, 'composite.png'));
-    if (isMinimalEmptyFixture) {
-        const failures = metadataFailures(meta);
-        if (failures.length) throw new Error(`Refusing --accept for ${meta.caseId}: ${failures.join('; ')}`);
-    } else {
-        const checked = validateVisualCase(caseDir, {
-            caseId: meta.caseId,
-            meta,
-            requireAttribution: Boolean(meta.attributionFormat),
-            requireTelemetryBudgets: meta.schemaVersion === 2
-                && (meta.telemetryBudgets !== undefined || meta.telemetry?.canvasBudget !== undefined),
-        });
-        if (checked.failures.length) {
-            throw new Error(`Refusing --accept for ${meta.caseId}: ${checked.failures.join('; ')}`);
-        }
+export function acceptVisualCase(caseDir, goldenCaseDir, caseId) {
+    const { meta, failures } = checkGoldenCase(caseDir, { caseId, checkAllAttributionFiles: false });
+    if (failures.length) {
+        throw new Error(`Refusing --accept for ${caseId ?? meta?.caseId ?? caseDir}: ${failures.join('; ')}`);
     }
     mkdirSync(goldenCaseDir, { recursive: true });
     cpSync(caseDir, goldenCaseDir, { recursive: true, force: true });
@@ -1215,15 +1200,13 @@ export function acceptVisualCase(caseDir, goldenCaseDir) {
     const compressed = existsSync(`${rawPath}.gz`);
     if (!compressed) rmSync(`${goldenRawPath}.gz`, { force: true });
     if (compressed || !existsSync(rawPath)) rmSync(goldenRawPath, { force: true });
-    // Compact-project tracked golden meta.json ONLY when full capture fields
-    // are present so minimal fixtures like `{}` keep byte-exact contents (B07).
     if (Array.isArray(meta.records) || meta.telemetry?.canvasBudget !== undefined) {
         const projected = projectGoldenMeta(meta);
         writeFileSync(path.join(goldenCaseDir, 'meta.json'), `${JSON.stringify(projected, null, 2)}\n`);
     }
 }
 
-function acceptStagedCasesAtomically(stagedCases, goldenDir) {
+export function acceptStagedCasesAtomically(stagedCases, goldenDir, rename = renameSync) {
     mkdirSync(goldenDir, { recursive: true });
     const stamp = `${process.pid}-${Date.now()}`;
     const staging = [];
@@ -1243,32 +1226,66 @@ function acceptStagedCasesAtomically(stagedCases, goldenDir) {
                 targetDir: path.join(goldenDir, entry.caseId),
                 backupDir: path.join(goldenDir, `.backup-${stamp}-${entry.caseId}`),
             });
-            acceptVisualCase(entry.caseDir, stageDir);
+            acceptVisualCase(entry.caseDir, stageDir, entry.caseId);
         }
         for (const item of staging) {
             if (existsSync(item.targetDir)) {
-                renameSync(item.targetDir, item.backupDir);
+                rename(item.targetDir, item.backupDir);
+                item.moved = true;
             }
-            renameSync(item.stageDir, item.targetDir);
-        }
-        for (const item of staging) {
-            rmSync(item.backupDir, { recursive: true, force: true });
+            rename(item.stageDir, item.targetDir);
+            item.installed = true;
         }
     } catch (error) {
-        for (const item of staging) {
-            if (!existsSync(item.targetDir) && existsSync(item.backupDir)) {
-                try { renameSync(item.backupDir, item.targetDir); } catch { /* best-effort rollback */ }
+        for (const item of staging.reverse()) {
+            try {
+                if (item.installed) rmSync(item.targetDir, { recursive: true, force: true });
+                if (item.moved) rename(item.backupDir, item.targetDir);
+            } catch (restoreError) {
+                console.error(`[visual:capture] ROLLBACK FAILED for ${item.targetDir}: ${restoreError.message}`
+                    + (item.moved ? `. Original preserved at ${item.backupDir}` : ''));
             }
-            rmSync(item.stageDir, { recursive: true, force: true });
-            rmSync(item.backupDir, { recursive: true, force: true });
+            try {
+                rmSync(item.stageDir, { recursive: true, force: true });
+            } catch (cleanupError) {
+                console.error(`[visual:capture] Could not clean up ${item.stageDir}: ${cleanupError.message}`);
+            }
         }
         throw error;
     }
+    // Cleanup failure after commit must never trigger a partial rollback.
+    for (const item of staging) {
+        if (item.moved) rmSync(item.backupDir, { recursive: true, force: true });
+    }
+}
+
+// Resolve symlinked ancestors even when the capture or golden root is new.
+function canonicalDirectory(dir) {
+    let parent = dir;
+    while (!existsSync(parent)) {
+        const next = path.dirname(parent);
+        if (next === parent) break;
+        parent = next;
+    }
+    return path.resolve(realpathSync(parent), path.relative(parent, dir));
+}
+
+function directoriesOverlap(a, b) {
+    const contains = (parent, child) => {
+        const relative = path.relative(parent, child);
+        return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    };
+    return contains(a, b) || contains(b, a);
 }
 
 export async function captureVisualRun(options) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const outDir = path.resolve(ROOT, options.out || path.join('output', 'visual-capture', stamp));
+    const goldenDir = path.resolve(ROOT, options.goldenDir || DEFAULT_GOLDEN_DIR);
+    if (directoriesOverlap(outDir, goldenDir)
+        || directoriesOverlap(canonicalDirectory(outDir), canonicalDirectory(goldenDir))) {
+        throw new Error(`--out and --golden-dir must not overlap: ${outDir} and ${goldenDir}`);
+    }
     mkdirSync(outDir, { recursive: true });
     let server;
     let browser;
@@ -1484,7 +1501,7 @@ export async function captureVisualRun(options) {
             }
         }
         if (options.accept) {
-            acceptStagedCasesAtomically(results, options.goldenDir);
+            acceptStagedCasesAtomically(results, goldenDir);
         }
     } finally {
         try { await browser?.close(); } catch { /* best-effort cleanup */ }
@@ -1517,7 +1534,7 @@ export async function captureVisualRun(options) {
         capturedAt: new Date().toISOString(),
         host: { platform: os.platform(), arch: os.arch(), cpu: os.cpus()[0]?.model || null },
         outDir,
-        acceptedToGolden: options.accept ? options.goldenDir : null,
+        acceptedToGolden: options.accept ? goldenDir : null,
         cases: mergeManifestCases(priorCases, nextCases),
     };
     writeFileSync(manifestPath, `${JSON.stringify(summary, null, 2)}\n`);

@@ -804,10 +804,22 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
 const NOON_GOLDEN = 'readme-noon-1920x1080-webgpu';
 const NIGHT_GOLDEN = 'readme-night-1920x1080-webgpu';
 
+function schema2Metadata(structural) {
+    return {
+        schemaVersion: 2, structural, pageErrors: [], attributionFormat: 'r32uint',
+        spriteIds: ['agent.claude.sonnet'],
+        telemetry: { cacheStats: { agentSprites: { activeProfileKeys: ['agent.claude.sonnet|claude|0'] } } },
+        telemetryBudgets: { derivedCpuBytes: 128, gpuOwnedBytes: 256, gpuEquippedMaxComposeMs: 1, pathLookupAvgMs: 0.01 },
+    };
+}
+
 function writeVisualCase(root, caseId, png, metadata = {}) {
     const dir = path.join(root, caseId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'composite.png'), PNG.sync.write(png));
+    if (metadata.schemaVersion === 2 && metadata.attributionFormat) {
+        writeCaseAttribution(dir, Buffer.alloc(png.data.length).toString('base64'));
+    }
     writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
         schemaVersion: 1,
         caseId,
@@ -834,7 +846,7 @@ test('v2 integrity and candidate gates require observations and reject schema do
     const candidateDir = path.join(root, 'candidate');
     const png = makePng(16, 12, () => [80, 120, 90]);
     const structural = observeVisualStructure(visualRenderer(), isAttentionStatus);
-    const metadata = { schemaVersion: 2, structural, telemetry: {}, pageErrors: [] };
+    const metadata = schema2Metadata(structural);
     for (const id of REQUIRED_GOLDEN_CASES) {
         writeVisualCase(goldenDir, id, png);
         writeVisualCase(candidateDir, id, png);
@@ -1000,12 +1012,12 @@ test('captures and accepted goldens discard stale attribution when the new frame
         mkdirSync(dir);
         for (const file of files) writeFileSync(path.join(dir, file), 'stale');
     }
-    writeFileSync(path.join(caseDir, 'meta.json'), '{}');
+    writeVisualCase(root, 'capture', makePng(16, 12, () => [80, 120, 90]));
     writeCaseAttribution(caseDir, null);
     for (const file of files) assert.equal(existsSync(path.join(caseDir, file)), false, file);
     acceptVisualCase(caseDir, goldenDir);
     for (const file of files) assert.equal(existsSync(path.join(goldenDir, file)), false, file);
-    assert.equal(readFileSync(path.join(goldenDir, 'meta.json'), 'utf8'), '{}');
+    assert.equal(readFileSync(path.join(goldenDir, 'meta.json'), 'utf8'), readFileSync(path.join(caseDir, 'meta.json'), 'utf8'));
 });
 
 test('candidate and explicit comparisons read gzip and raw attribution and reject corrupt gzip', (t) => {
@@ -1159,6 +1171,25 @@ test('baked terrain rejects blank paving, missing land and out-of-band seasonal 
     assert.equal(result.violations.filter(v => v.rule === 'bakedGround').length, 3);
 });
 
+test('art analysis rejects invalid flags and any unmatched sprite filter even in advisory mode', () => {
+    const analyze = (...args) => spawnSync(process.execPath, [
+        path.join(ROOT, 'scripts/sprites/art-analyze.mjs'), ...args, '--no-feet-audit',
+    ], { cwd: ROOT, encoding: 'utf8' });
+    for (const [args, expected] of [
+        [['--season=summer'], /unknown argument/],
+        [['--ids='], /--ids requires/],
+        [['--ids=does.not.exist'], /no manifest ids match: does\.not\.exist/],
+        [['--ids=agent.claude.fable,does.not.exist'], /no manifest ids match: does\.not\.exist/],
+        [['--gate', '--ids=agent.claude.fable', '--ids=missing.*'], /no manifest ids match: missing\.\*/],
+    ]) {
+        const result = analyze(...args);
+        assert.equal(result.status, 1, args.join(' '));
+        assert.match(result.stderr, expected);
+    }
+    const overlap = analyze('--ids=agent.claude.fable,agent.claude.fable.portrait*,agent.claude.fable.portraitAlert');
+    assert.equal(overlap.status, 0, overlap.stderr);
+});
+
 test('a legacy portrait cannot borrow Tier A headroom from another expression or its body sheet', () => {
     const id = 'agent.gemini.helium.portraitAlert';
     const { results, summary } = runArtAnalysis({ ids: [id] });
@@ -1181,18 +1212,25 @@ test('schema 2 scenes with bodies require telemetry and page error evidence at e
     const candidateDir = path.join(root, 'candidate');
     const png = makePng(16, 12, () => [80, 120, 90]);
     const telemetry = activeProfileKeys => ({ cacheStats: { agentSprites: { activeProfileKeys } } });
-    const metadata = {
-        schemaVersion: 2,
-        structural: { ...observeVisualStructure(visualRenderer(), isAttentionStatus), bodies: 1 },
-        telemetry: telemetry(['agent.claude.sonnet|claude|0']),
-        pageErrors: [],
-    };
+    const metadata = schema2Metadata({ ...observeVisualStructure(visualRenderer(), isAttentionStatus), bodies: 1 });
     const failures = options => runVisualGate(options).verdicts.flatMap(v => v.failures).join();
     for (const id of REQUIRED_GOLDEN_CASES) {
         for (const dir of [goldenDir, candidateDir]) writeVisualCase(dir, id, png, metadata);
     }
     assert.equal(runVisualGate({ goldenDir, candidateDir }).pass, true);
+    assert.equal(runVisualGate({ goldenDir }).pass, true);
+    for (const dir of [candidateDir, goldenDir]) {
+        const broken = writeVisualCase(dir, NOON_GOLDEN, png, { ...metadata, attributionFormat: undefined });
+        writeCaseAttribution(broken, null);
+        assert.throws(() => acceptVisualCase(broken, path.join(root, 'accepted')), /attribution\.bin/);
+        if (dir === goldenDir) assert.match(failures({ goldenDir }), /attribution\.bin/);
+        assert.match(failures({ goldenDir, candidateDir }), /attribution\.bin/);
+        writeVisualCase(dir, NOON_GOLDEN, png, metadata);
+    }
     for (const [change, expected] of [
+        [{ telemetryBudgets: undefined }, /telemetryBudgets/],
+        [{ spriteIds: undefined }, /spriteIds/],
+        [{ telemetryBudgets: { ...metadata.telemetryBudgets, derivedCpuBytes: 999_999_999 } }, /derivedCpuBytes 999999999 >/],
         [{ pageErrors: undefined }, /pageErrors/],
         [{ pageErrors: {} }, /pageErrors/],
         [{ telemetry: undefined }, /telemetry/],

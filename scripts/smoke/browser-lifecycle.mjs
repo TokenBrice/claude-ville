@@ -173,15 +173,15 @@ async function installListenerAudit(page) {
       if (!listener || (typeof listener !== 'function' && typeof listener !== 'object')) {
         return originalAdd.call(this, type, listener, options);
       }
+      const key = keyFor(this, type, listener, options);
+      if (active.has(key)) return;
       const optsObj = typeof options === 'object' && options !== null ? options : null;
       const signal = optsObj?.signal;
       if (signal?.aborted) {
         return originalAdd.call(this, type, listener, options);
       }
-      const key = keyFor(this, type, listener, options);
-      const isOnce = Boolean(optsObj?.once);
       let wrapped = listener;
-      if (isOnce && !active.has(key)) {
+      if (optsObj?.once) {
         if (typeof listener === 'function') {
           wrapped = function onceWrapper(...args) {
             active.delete(key);
@@ -205,7 +205,9 @@ async function installListenerAudit(page) {
       };
       active.set(key, entry);
       if (signal && typeof signal.addEventListener === 'function') {
-        originalAdd.call(signal, 'abort', () => { active.delete(key); }, { once: true });
+        originalAdd.call(signal, 'abort', () => {
+          if (active.get(key) === entry) active.delete(key);
+        }, { once: true });
       }
     };
     EventTarget.prototype.removeEventListener = function removeEventListener(type, listener, options) {

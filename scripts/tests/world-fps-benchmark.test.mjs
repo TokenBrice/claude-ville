@@ -29,7 +29,20 @@ import {
   buildWorldQuery,
   readWorldStateSnapshot,
 } from '../smoke/support/world-bench.mjs';
-import { measureIncidentWindow, parseArgs } from '../smoke/world-fps-benchmark.mjs';
+import { measureIncidentWindow, parseArgs, summarizeLadderRuns } from '../smoke/world-fps-benchmark.mjs';
+
+test('a single run with page errors fails soak, inject and dashboard summaries', () => {
+  const clean = {
+    acceptance: { healthy: true }, errors: [], fullShare: 1, changesPerMinute: 0,
+    raf: { p95: 16 }, returns: [{ reachedPreviousMs: 120 }],
+  };
+  for (const mode of ['soak', 'inject', 'dashboard']) {
+    const summary = run => summarizeLadderRuns(mode, [clean, run])[0];
+    assert.equal(summary(clean).ok, true, mode);
+    assert.equal(summary({ ...clean, errors: ['page error'] }).ok, false, mode);
+    assert.equal(summary({ ...clean, acceptance: { healthy: false } }).ok, false, mode);
+  }
+});
 
 test('parseArgs preserves existing matrix, soak, idle, kslope, unlocked defaults and flags', () => {
   const matrix = parseArgs(['--profile', '--counts=1,10', '--weather=clear,rain', '--max-rain-regression-pct=15']);
