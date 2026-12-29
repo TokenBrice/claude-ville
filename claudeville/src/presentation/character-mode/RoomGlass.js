@@ -51,10 +51,11 @@ export const SHADOW_INK_MAX_SHARE = 0.45;
  * Pure: the shadow class of one room. `cleanWidths` maps a width k to the
  * height of the room's tallest clean glass rectangle k texels wide (an object
  * or array indexed by k, or a function of k). `emissiveKind` is the kind of the
- * building's `windowRects` emissive source (BUILDING_MATERIAL_REGISTRY).
+ * building's `windowRects` / `registry.windowRects` emissive source
+ * (BUILDING_MATERIAL_REGISTRY).
  *   'windows' (Command, Archive, Tavern, Lighthouse, Harbor): 'S6' | 'S5' | 'S4' | null
  *   'fire' on the Forge: 'R' (rhythm pane, no ink)
- *   'fire' on the Mine (an opening, not glass), 'lantern' (a lamp, not a room): null
+ *   'lantern' (a lamp, not a room), 'fire' off-Forge, or null (Portal, Mine opening): null
  */
 export function shadowClassFor(cleanWidths, emissiveKind, buildingType) {
     if (emissiveKind === 'fire') return buildingType === 'forge' ? 'R' : null;
@@ -67,10 +68,12 @@ export function shadowClassFor(cleanWidths, emissiveKind, buildingType) {
     return null;
 }
 
-/** The kind of `type`'s `windowRects` emissive source, or null. */
+/** The kind of `type`'s `windowRects` / `registry.windowRects` emissive source, or null. */
 export function windowEmissiveKind(type) {
     const sources = getBuildingMaterial(type)?.emissive?.sources || [];
-    return sources.find((source) => source?.geometry === 'windowRects')?.kind || null;
+    return sources.find((source) => (
+        source?.geometry === 'windowRects' || source?.geometry === 'registry.windowRects'
+    ))?.kind || null;
 }
 
 // The tallest rectangle `k` texels wide of room `room` inside its bounding box

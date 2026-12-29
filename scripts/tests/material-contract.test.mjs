@@ -25,6 +25,7 @@ import {
     getBuildingLabelPriority,
     getBuildingMaterial,
 } from '../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
+import { windowEmissiveKind } from '../../claudeville/src/presentation/character-mode/RoomGlass.js';
 import { gpuMaterialNameForBuilding } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
 import { SpriteRenderer } from '../../claudeville/src/presentation/character-mode/SpriteRenderer.js';
 import { AssetManager } from '../../claudeville/src/presentation/character-mode/AssetManager.js';
@@ -215,11 +216,26 @@ test('OD-13: manifest.yaml is sole building material authority and buildings.js 
         assert.equal(gpuMaterialNameForBuilding(def.type, entry), entry.materialClass, `${def.type} GPU material reads manifest entry`);
         assert.equal(material.elevation.top, entry.elevation?.top, `${def.type} elevation.top matches manifest.yaml`);
         assert.equal(material.occluder.horizonY ?? null, entry.occluder?.horizonY ?? null, `${def.type} occluder.horizonY matches manifest.yaml`);
+        assert.equal(material.emissive.strength, entry.emissive?.strength ?? 0, `${def.type} emissive.strength matches manifest.yaml`);
+        assert.deepEqual(
+            material.emissive.sources.map(({ id, kind, geometry, strength }) => ({ id, kind, geometry, strength })),
+            (entry.emissive?.sources || []).map(({ id, kind, geometry, strength }) => ({ id, kind, geometry, strength })),
+            `${def.type} emissive.sources match manifest.yaml verbatim`,
+        );
         // BuildingVisualRegistry holds sprite-local geometry only (no duplicate labelPriority).
         assert.equal(Object.hasOwn(BUILDING_VISUAL_REGISTRY[def.type], 'labelPriority'), false, `${def.type} omits duplicate labelPriority in visual registry`);
         assert.equal(getBuildingLabelPriority(def.type), def.labelPriority, `${def.type} labelPriority resolves from buildings.js`);
         assert.equal(getConfigBuildingLabelPriority(def.type), def.labelPriority);
     }
+    assert.equal(windowEmissiveKind('command'), 'windows');
+    assert.equal(windowEmissiveKind('archive'), 'windows');
+    assert.equal(windowEmissiveKind('tavern'), 'windows');
+    assert.equal(windowEmissiveKind('watchtower'), 'windows');
+    assert.equal(windowEmissiveKind('harbor'), 'windows');
+    assert.equal(windowEmissiveKind('forge'), 'fire');
+    assert.equal(windowEmissiveKind('taskboard'), 'lantern');
+    assert.equal(windowEmissiveKind('mine'), null);
+    assert.equal(windowEmissiveKind('portal'), null);
     assert.equal(getBuildingLabelPriority('lighthouse'), 'landmark');
     assert.equal(getBuildingLabelPriority('unknown', 'custom'), 'custom');
 });

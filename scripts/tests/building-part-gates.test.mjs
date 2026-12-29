@@ -309,9 +309,30 @@ test('OD-13: resting Mine quiets mining emitter while banked Forge keeps gentle 
         assert.equal(banked.spawned.some((e) => e.type === 'forgeSpark'), false, 'banked Forge emits no forgeSpark');
     }
 
-    // Active Forge with strike contact emits both manifest and active workshop emitters.
+    // Active Forge with strike contact emits both manifest and active workshop emitters
+    // at the same manifest coordinate (no drift between [104, 196] and [104, 198]).
     const activeForge = makeSpawner({ atRest: false, bankedForge: false, strikeContact: true });
     activeForge.sprite._spawnEmittersFor({ type: 'forge' }, 16);
-    assert.equal(activeForge.spawned.filter((e) => e.type === 'forgeEmber').length, 2);
-    assert.equal(activeForge.spawned.filter((e) => e.type === 'forgeSpark').length, 2);
+    const activeEmbers = activeForge.spawned.filter((e) => e.type === 'forgeEmber');
+    const activeSparks = activeForge.spawned.filter((e) => e.type === 'forgeSpark');
+    assert.equal(activeEmbers.length, 2);
+    assert.equal(activeSparks.length, 2);
+    assert.deepEqual(activeSparks.map((e) => e.at), [[104, 198], [104, 198]]);
+    assert.deepEqual(activeEmbers.map((e) => e.at), [[73, 152], [73, 152]]);
+
+    // Active Forge derives boosted spark coordinate from manifest `forgeSpark` / `sparks`,
+    // falling back to [104, 198] when no manifest emitter is loaded.
+    const customForge = makeSpawner({ atRest: false, bankedForge: false, strikeContact: true });
+    customForge.sprite.assets.getEntry = () => ({ id: 'building.forge', emitters: { forgeSpark: [110, 202] } });
+    customForge.sprite._spawnEmittersFor({ type: 'forge' }, 16);
+    assert.deepEqual(customForge.spawned.filter((e) => e.type === 'forgeSpark').map((e) => e.at), [[110, 202], [110, 202]]);
+
+    const sparksKeyForge = makeSpawner({ atRest: false, bankedForge: false, strikeContact: true });
+    sparksKeyForge.sprite.assets.getEntry = () => ({ id: 'building.forge', emitters: { sparks: [112, 204] } });
+    sparksKeyForge.sprite._spawnEmittersFor({ type: 'forge' }, 16);
+    assert.deepEqual(sparksKeyForge.spawned.filter((e) => e.type === 'forgeSpark').map((e) => e.at), [[112, 204]]);
+
+    const fallbackForge = makeSpawner({ atRest: false, bankedForge: false, strikeContact: true, useManifest: false });
+    fallbackForge.sprite._spawnEmittersFor({ type: 'forge' }, 16);
+    assert.deepEqual(fallbackForge.spawned.filter((e) => e.type === 'forgeSpark').map((e) => e.at), [[104, 198]]);
 });

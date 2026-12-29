@@ -2786,12 +2786,23 @@ export class BuildingSprite {
         const extraEmitters = restQuiet
             ? []
             : (entry?.emitters ? BUILDING_ACTIVE_EMITTERS[b.type] : BUILDING_EMITTER_FALLBACKS[b.type]) || [];
+        const manifestForgeSpark = b.type === 'forge'
+            ? (entry?.emitters?.forgeSpark || entry?.emitters?.sparks || null)
+            : null;
+        const manifestForgeEmber = b.type === 'forge'
+            ? (entry?.emitters?.forgeEmber || null)
+            : null;
         for (const emitter of extraEmitters) {
             if (emitter.type === 'forgeSpark' && !this._forgeStrikeContact) continue;
+            const at = emitter.type === 'forgeSpark' && Array.isArray(manifestForgeSpark) && manifestForgeSpark.length >= 2
+                ? manifestForgeSpark
+                : (emitter.type === 'forgeEmber' && Array.isArray(manifestForgeEmber) && manifestForgeEmber.length >= 2
+                    ? manifestForgeEmber
+                    : emitter.at);
             let chanceBoost = b.type === 'forge'
                 ? 0.7 + this._forgeGlowIntensity() * 1.1
                 : workers > 0 ? 1.6 : 1;
-            if (archiveReadIntensity > 0.6 && Array.isArray(emitter.at) && emitter.at[1] >= 120) {
+            if (archiveReadIntensity > 0.6 && Array.isArray(at) && at[1] >= 120) {
                 chanceBoost *= 1 + (archiveReadIntensity - 0.6) * 5;
             }
             const scaled = WORKER_SCALED_EMITTERS.has(emitter.type);
@@ -2799,7 +2810,7 @@ export class BuildingSprite {
             const count = (emitter.count || 1) + (scaled ? WORKER_EMITTER_EXTRA_COUNT[wTier] : 0);
             const chance = emitter.chance * chanceBoost * presenceMult * beaconMult * tierMult;
             const options = this._smokeEmitterOptions(b, emitter.type, windDrift);
-            this._spawnBuildingParticle(b, emitter.type, center, baseAnchor, emitter.at, chance, count, dt, options);
+            this._spawnBuildingParticle(b, emitter.type, center, baseAnchor, at, chance, count, dt, options);
         }
     }
 

@@ -14,37 +14,37 @@ const DEFAULT_BUILDING_OCCUPANCY_THRESHOLDS = Object.freeze({
 // frozen records mirror manifest.yaml for unloaded/offline fallback and for
 // RoomGlass.windowEmissiveKind; light records live in BuildingLightSources.js.
 export const BUILDING_MATERIAL_REGISTRY = Object.freeze({
-    command: landmarkMaterial('command', 'stone', 240, 112, [
-        emissiveSource('emissive.command.windows', 'windows', 'windowRects', 0.72),
+    command: landmarkMaterial('command', 'stone', 240, 112, 1, [
+        emissiveSource('emissive.command.windows', 'windows', 'registry.windowRects', 0.72),
         emissiveSource('emissive.command.braziers', 'fire', 'emitters.torch', 1),
     ]),
-    taskboard: landmarkMaterial('taskboard', 'timber', 232, 162, [
-        emissiveSource('emissive.taskboard.lanterns', 'lantern', 'windowRects', 0.76),
+    taskboard: landmarkMaterial('taskboard', 'timber', 232, 162, 0.76, [
+        emissiveSource('emissive.taskboard.lanterns', 'lantern', 'registry.windowRects', 0.76),
     ]),
-    forge: landmarkMaterial('forge', 'stone', 232, null, [
-        emissiveSource('emissive.forge.furnace', 'fire', 'windowRects', 1),
+    forge: landmarkMaterial('forge', 'stone', 232, null, 1, [
+        emissiveSource('emissive.forge.furnace', 'fire', 'registry.windowRects', 1),
     ]),
-    mine: landmarkMaterial('mine', 'stone', 232, null, [
-        emissiveSource('emissive.mine.cave', 'fire', 'windowRects', 0.82),
+    mine: landmarkMaterial('mine', 'stone', 232, null, 0.82, [
+        emissiveSource('emissive.mine.cave', 'lantern', 'lightSource', 0.82),
         emissiveSource('emissive.mine.crystals', 'rune', 'emitters.sparkle', 0.62),
     ]),
-    archive: landmarkMaterial('archive', 'stone', 240, 130, [
-        emissiveSource('emissive.archive.windows', 'windows', 'windowRects', 0.68),
+    archive: landmarkMaterial('archive', 'stone', 240, 130, 0.74, [
+        emissiveSource('emissive.archive.windows', 'windows', 'registry.windowRects', 0.68),
         emissiveSource('emissive.archive.door-spill', 'lantern', 'lightSource', 0.74),
     ]),
-    tavern: landmarkMaterial('tavern', 'stone', 288, 248, [
-        emissiveSource('emissive.tavern.windows', 'windows', 'windowRects', 0.62),
+    tavern: landmarkMaterial('tavern', 'stone', 288, 248, 0.78, [
+        emissiveSource('emissive.tavern.windows', 'windows', 'registry.windowRects', 0.62),
     ]),
-    portal: landmarkMaterial('portal', 'stone', 264, 150, [
-        emissiveSource('emissive.portal.vortex', 'rune', 'layers.portalGlow', 1),
-        emissiveSource('emissive.portal.runes', 'rune', 'layers.runes', 0.8),
+    portal: landmarkMaterial('portal', 'stone', 264, 150, 1, [
+        emissiveSource('emissive.portal.vortex', 'rune', 'layer.portalGlow', 1),
+        emissiveSource('emissive.portal.runes', 'rune', 'layer.runes', 0.8),
     ]),
-    watchtower: landmarkMaterial('watchtower', 'stone', 384, 300, [
-        emissiveSource('emissive.watchtower.windows', 'windows', 'windowRects', 0.68),
-        emissiveSource('emissive.watchtower.beacon', 'fire', 'effectAnchors.lanternFire', 1),
+    watchtower: landmarkMaterial('watchtower', 'stone', 384, 300, 1, [
+        emissiveSource('emissive.watchtower.windows', 'windows', 'registry.windowRects', 0.68),
+        emissiveSource('emissive.watchtower.beacon', 'fire', 'layer.beacon', 1),
     ]),
-    harbor: landmarkMaterial('harbor', 'stone', 284, 200, [
-        emissiveSource('emissive.harbor.windows', 'windows', 'windowRects', 0.66),
+    harbor: landmarkMaterial('harbor', 'stone', 284, 200, 0.82, [
+        emissiveSource('emissive.harbor.windows', 'windows', 'registry.windowRects', 0.66),
         emissiveSource('emissive.harbor.lantern', 'lantern', 'lightSource', 0.82),
         emissiveSource('emissive.harbor.tideClock', 'lantern', 'emitters.signal', 0.72),
     ]),
@@ -536,7 +536,7 @@ const WATCHTOWER_LANTERN_FIRE = BUILDING_VISUAL_REGISTRY.watchtower.effectAnchor
 export const BUILDING_ACTIVE_EMITTERS = Object.freeze({
     forge: Object.freeze([
         Object.freeze({ type: 'forgeEmber', at: [73, 152], chance: 0.16, count: 1 }),
-        Object.freeze({ type: 'forgeSpark', at: [104, 196], chance: 0.22, count: 2 }),
+        Object.freeze({ type: 'forgeSpark', at: [104, 198], chance: 0.22, count: 2 }),
     ]),
     mine: Object.freeze([
         Object.freeze({ type: 'mineDust', at: [76, 186], chance: 0.045, count: 1 }),
@@ -765,12 +765,12 @@ export function getBuildingOccupancyState(type, { count = 0, capacity = 0, alert
     return 'full';
 }
 
-function landmarkMaterial(type, materialClass, top, horizonY, sources) {
+function landmarkMaterial(type, materialClass, top, horizonY, emissiveStrength, sources) {
     return Object.freeze(normalizeMaterialMetadata({
         materialId: `building.${type}`,
         materialClass,
         elevation: { base: 0, top, unit: 'sprite-px' },
-        emissive: { strength: sources.length ? 1 : 0, sources },
+        emissive: { strength: emissiveStrength, sources },
         occluder: {
             mode: 'alpha-silhouette',
             strength: 1,
