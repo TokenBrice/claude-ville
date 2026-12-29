@@ -66,16 +66,12 @@ export const BUILDING_HARBOR_VISIBLE_GROUPS = 6;
 export const BUILDING_HARBOR_VISIBLE_LANES = 3;
 const BUILDING_SECTION_VISIBLE_LIMIT = 4;
 const BUILDING_TAVERN_SEAT_CAPACITY = 8;
-// VillageDirector keeps a tool event in a building signal for 25 s.
-const BUILDING_DIRECTOR_TOOL_TTL_MS = 25_000;
 // A failed CI check is beacon news for an hour unless a later run passes.
 const BUILDING_FAILED_CHECKS_WINDOW_MS = 60 * 60_000;
 export const BUILDING_PANEL_TYPES = Object.freeze([
     'command', 'tavern', 'harbor', 'forge', 'taskboard', 'mine', 'portal', 'archive', 'watchtower',
 ]);
 
-const DIRECTOR_TOOL_LIMIT = 4;
-const DIRECTOR_TEXT_LIMIT = 80;
 const PHRASE_LIMIT = 48;
 const HARBOR_EVENT_LIMIT = 6;
 const TASKBOARD_SEGMENTS = 12;
@@ -438,47 +434,6 @@ function agentDetailPhrase(agent, { behavior = null, tavernEntry = null, buildin
     }
     if (status === AgentStatus.WAITING) return { text: 'waiting', category, kind: 'waiting' };
     return { text: 'working', category, kind: 'working' };
-}
-
-// ─── VillageDirector projection ─────────────────────────────────────────
-
-/**
- * Bounded direct extraction of VillageDirector's building-signal schema
- * (`_buildingSignals`): `counts.{occupied,working,waiting,errored}`,
- * `recentTools[{agentId,label,reason,ts}]`, `label`, `tier`, `updatedAt`.
- * Tool entries older than 25 s or without a timestamp expire. Unknown keys
- * never cross; labels are made safe and bounded. Null for a non-object.
- */
-export function projectBuildingDirectorSignal(raw, now = Date.now()) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const counts = {};
-    const sourceCounts = raw.counts && typeof raw.counts === 'object' ? raw.counts : {};
-    for (const key of ['occupied', 'working', 'waiting', 'errored']) {
-        counts[key] = nonNegativeCount(sourceCounts[key]);
-    }
-    const recentTools = [];
-    const tools = Array.isArray(raw.recentTools) ? raw.recentTools : [];
-    // The director keeps newest last; read the tail, bounded.
-    for (const entry of tools.slice(-DIRECTOR_TOOL_LIMIT * 4)) {
-        if (!entry || typeof entry !== 'object') continue;
-        const ts = positiveTime(entry.ts);
-        if (ts === null || now - ts > BUILDING_DIRECTOR_TOOL_TTL_MS || ts - now > BUILDING_DIRECTOR_TOOL_TTL_MS) continue;
-        recentTools.push({
-            agentId: entry.agentId === null || entry.agentId === undefined ? null : truncateText(String(entry.agentId), 128),
-            label: safePhrase(entry.label, DIRECTOR_TEXT_LIMIT),
-            reason: entry.reason ? truncateText(String(entry.reason), 40) : null,
-            ts,
-        });
-    }
-    const type = typeof raw.type === 'string' ? truncateText(raw.type.trim(), 32) : null;
-    return {
-        type,
-        label: typeof raw.label === 'string' ? safePhrase(raw.label, DIRECTOR_TEXT_LIMIT) : null,
-        tier: typeof raw.tier === 'string' ? truncateText(raw.tier.trim(), 16) : null,
-        updatedAt: positiveTime(raw.updatedAt),
-        counts,
-        recentTools: recentTools.slice(-DIRECTOR_TOOL_LIMIT),
-    };
 }
 
 // ─── roster ──────────────────────────────────────────────────────────────
@@ -1944,7 +1899,6 @@ export function buildBuildingPanelModel(input = {}) {
         assignedAgents,
         routeAgents,
         reservations: listOf(source.reservations).filter(reservation => ctx.resolve(reservation?.agentId)),
-        external: null,
     });
     const roster = buildRoster(type, source, ctx, instrument);
     const builder = BUILDERS[type];
@@ -1968,13 +1922,11 @@ export function buildBuildingPanelModel(input = {}) {
         kpiSignature: JSON.stringify([kpiColumns, built.kpis.map(entry => (entry.anchor ? { ...entry, value: undefined } : entry))]),
         capacitySummary: capacitySummary(type, roster),
         instrument: { presence: instrument.presence, signal: instrument.signal, queue: instrument.queue },
-        director: projectBuildingDirectorSignal(source.external, ctx.now),
         roster: rosterSection,
         sections,
         now: ctx.now,
     };
-    // Composed from the parts, never a re-serialization of the whole model
-    // (the director projection does not paint and is left out).
+    // Composed from the parts, never a re-serialization of the whole model.
     model.signature = [
         JSON.stringify([model.type, model.label, model.tagline, model.district, model.accent]),
         model.kpiSignature,

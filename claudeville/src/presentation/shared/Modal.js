@@ -65,7 +65,9 @@ export class Modal {
         }
     }
 
-    open(title, contentHTML, { wide = false, request = null, owner = null, onClose = null } = {}) {
+    // Node-based dialog entry point. Shared UI panels build DOM via DomSafe.el
+    // and never inject HTML strings into the modal body.
+    openContent(title, content = null, { wide = false, request = null, owner = null, onClose = null } = {}) {
         if (this._destroyed) return false;
         const requestOwner = request ?? this.beginRequest();
         if (!this.isRequestCurrent(requestOwner)) return false;
@@ -80,7 +82,13 @@ export class Modal {
         }
         this._onClose = typeof onClose === 'function' ? onClose : null;
         this.titleEl.textContent = title;
-        this.contentEl.innerHTML = contentHTML;
+        if (content === null || content === undefined || content === '') {
+            this.contentEl.replaceChildren();
+        } else if (Array.isArray(content)) {
+            this.contentEl.replaceChildren(...content.filter(item => item !== null && item !== undefined));
+        } else {
+            this.contentEl.replaceChildren(content);
+        }
         this.box.classList.toggle('modal--wide', wide);
         if (!this._isOpen) {
             this._previousFocus = document.activeElement;
@@ -98,12 +106,10 @@ export class Modal {
         return true;
     }
 
-    // Node-based companion to open(). Shared UI panels can keep their event
-    // handlers and avoid converting trusted DOM into an HTML string.
-    openContent(title, content, options = {}) {
-        if (!this.open(title, '', options)) return false;
-        this.contentEl.replaceChildren(content);
-        return true;
+    // DOM-safe compatibility alias for openContent(); strings render as plain
+    // text nodes, never parsed as HTML.
+    open(title, content = null, options = {}) {
+        return this.openContent(title, content, options);
     }
 
     isOpen(owner = null) {
@@ -154,7 +160,7 @@ export class Modal {
         const clear = () => {
             if (seq !== this._exitSeq || this._isOpen || !this.box) return;
             this.titleEl.textContent = '';
-            this.contentEl.innerHTML = '';
+            this.contentEl.replaceChildren();
             this.box.classList.remove('modal--wide');
         };
         const exit = this._destroyed ? [] : (this.overlay.getAnimations?.({ subtree: true }) || []);

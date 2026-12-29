@@ -307,10 +307,12 @@ test('the header timer starts before World mounts and honors the mounted atmosph
     const atmosphere = new AtmosphereState();
     const fields = new Map(['time', 'phase', 'override'].map(name => [`.topbar__clock-${name}`, {}]));
     fields.set('path', { setAttribute() {} });
+    let worldRailRenders = 0;
     const topBar = Object.assign(Object.create(TopBar.prototype), {
         world: { get activeTime() { return Math.floor((Date.now() - now.getTime()) / 1000); } },
-        els: { time: {}, clock: { dataset: {}, querySelector: selector => fields.get(selector) } },
+        els: { clock: { dataset: {}, querySelector: selector => fields.get(selector) } },
         _villageState: {},
+        _renderWorldRail() { worldRailRenders++; },
     });
     let mode = 'dashboard';
     let snapshots = 0;
@@ -338,15 +340,17 @@ test('the header timer starts before World mounts and honors the mounted atmosph
     t.mock.timers.tick(4_000);
     assert.equal(clock.textContent, '12:01');
     assert.equal(snapshots, 2);
-    assert.equal(topBar.els.time.textContent, '00:01:05');
 
+    const rendersBeforeHide = worldRailRenders;
     documentRef.hidden = true;
     t.mock.timers.tick(60_000);
     assert.equal(clock.textContent, '12:01');
     assert.equal(snapshots, 2);
+    assert.equal(worldRailRenders, rendersBeforeHide, '_renderWorldRail does not tick while hidden');
     documentRef.hidden = false;
     t.mock.timers.tick(1_000);
     assert.equal(clock.textContent, '12:02');
+    assert.equal(worldRailRenders, rendersBeforeHide + 1, '_renderWorldRail resumes when visible');
 
     atmosphere.setHour(14.5);
     t.mock.timers.tick(60_000);

@@ -7,7 +7,6 @@ import {
     BUILDING_ROSTER_VISIBLE_LIMIT,
     buildBuildingPanelModel,
     currentBuildingTarget,
-    projectBuildingDirectorSignal,
     safePhrase,
 } from '../../claudeville/src/presentation/shared/BuildingPanelModel.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
@@ -515,31 +514,9 @@ test('Lighthouse unions beacon and standing failed lanes, keeps — when Harbor 
     assert.equal(section(missing, 'watchtowers').available, false);
 });
 
-test('VillageDirector projection reads the real schema, bounded, with 25 s expiry', () => {
-    const raw = {
-        type: 'forge',
-        label: 'Edit https://evil.example.com/path?token=abc',
-        tier: 'busy',
-        heat: 0.9,
-        updatedAt: NOW - 100,
-        counts: { occupied: 3, working: 2, waiting: 'x', errored: -1, ghost: 9 },
-        recentTools: [
-            { agentId: 'old', label: 'Edit', reason: 'modify-files', ts: NOW - 26_000 },
-            { agentId: 'nots', label: 'Write', reason: 'modify-files' },
-            ...Array.from({ length: 6 }, (_, index) => ({ agentId: `a${index}`, label: `Edit ${index}`, reason: 'modify-files', ts: NOW - 1000 + index })),
-        ],
-        center: { x: 1, y: 2 },
-        recent: 'legacy',
-    };
-    const projected = projectBuildingDirectorSignal(raw, NOW);
-    assert.deepEqual(Object.keys(projected).sort(), ['counts', 'label', 'recentTools', 'tier', 'type', 'updatedAt']);
-    assert.deepEqual(projected.counts, { occupied: 3, working: 2, waiting: null, errored: null });
-    assert.equal(projected.recentTools.length, 4);
-    assert.deepEqual(projected.recentTools.map(entry => entry.agentId), ['a2', 'a3', 'a4', 'a5']);
-    assert.equal(projected.label, 'Edit evil.example.com');
-    assert.equal(projectBuildingDirectorSignal(null), null);
-    assert.equal(projectBuildingDirectorSignal([1, 2]), null);
-    assert.equal(model('forge', { external: raw }).director.counts.working, 2);
+test('buildBuildingPanelModel omits dead director projection and external payload', () => {
+    const built = model('forge', { external: { counts: { working: 2 } } });
+    assert.equal('director' in built, false);
 });
 
 test('signatures carry targets, accents and anchors, not just text, and ignore ticking ages', () => {

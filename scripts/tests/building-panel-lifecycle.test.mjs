@@ -616,10 +616,9 @@ test('paired building events coalesce into one frame; nothing paints while hidde
     panel._renderBuildingSignal = function counted() { paints++; return paint.call(this); };
 
     eventBus.emit('village:director', { buildingSignals: [{ type: 'forge', counts: { working: 1 } }] });
-    eventBus.emit('village:building-signal', { type: 'forge', counts: { working: 1 }, recentTools: [] });
     eventBus.emit(BUILDING_EVENTS.ACTIVE_AGENTS, { forge: {} });
     eventBus.emit('agent:updated', agents[0]);
-    assert.equal(env.frames.frames.size, 1, 'one frame for four events');
+    assert.equal(env.frames.frames.size, 1, 'one frame for three events');
     assert.equal(paints, 0, 'nothing paints synchronously');
     env.frames.flush();
     assert.equal(paints, 1);
@@ -1038,22 +1037,20 @@ test('the KPI strip is a valid <dl> and a clickable KPI names its target', (t) =
     assert.equal(panel.dom.panelAgentName.getAttribute('aria-level'), '2');
 });
 
-test('the director cache keeps four recent tools and its type; a newer snapshot beats an older overlay', (t) => {
+test('village:director accumulates narrative feed and refreshes buildings without keeping dead signal caches', (t) => {
     const env = installDom(t);
     const { panel } = makePanel(env, { agents: [agent('d1')] });
     panel.showBuilding(def('forge'));
-    const tools = Array.from({ length: 6 }, (_, index) => ({ agentId: `a${index}`, label: `tool ${index}`, ts: NOW - 1000 + index }));
-    eventBus.emit('village:building-signal', { type: 'forge', updatedAt: NOW - 10_000, counts: { working: 1 }, recentTools: tools });
-    const overlay = panel._buildingSignalByType.get('forge');
-    assert.equal(overlay.type, 'forge');
-    assert.deepEqual(overlay.recentTools.map(entry => entry.agentId), ['a2', 'a3', 'a4', 'a5'], 'the newest four');
-    eventBus.emit('village:director', { buildingSignals: [{ type: 'forge', updatedAt: NOW, counts: { working: 5 } }] });
-    assert.equal(panel._buildingSignalByType.has('forge'), false, 'the older overlay gives way');
-    assert.equal(panel._buildingExternalData('forge').counts.working, 5);
-    eventBus.emit('village:building-signal', { type: 'forge', updatedAt: NOW + 1000, counts: { working: 2 } });
-    assert.equal(panel._buildingExternalData('forge').counts.working, 2, 'a newer overlay still wins');
-    eventBus.emit('village:director', { buildingSignals: [{ type: 'forge', updatedAt: NOW + 500, counts: { working: 9 } }] });
-    assert.equal(panel._buildingExternalData('forge').counts.working, 2, 'an overlay newer than the snapshot stays');
+    assert.equal('_buildingSignalByType' in panel, false);
+    assert.equal('_villageDirectorByType' in panel, false);
+    eventBus.emit('village:director', {
+        now: NOW,
+        releaseParade: { id: 'parade-1', kind: 'parade', label: 'v0.83', startedAt: NOW },
+        buildingSignals: [{ type: 'forge', updatedAt: NOW, counts: { working: 5 } }],
+    });
+    assert.equal(env.frames.frames.size, 1, 'village:director still schedules building refresh');
+    assert.equal(panel._directorFeed.length, 1, 'village:director still accumulates director feed');
+    assert.equal(panel._buildingPanelInput(def('forge'), NOW).external, undefined);
 });
 
 test('a held pointer keeps the same target through click and applies the latest live model afterwards', async t => {

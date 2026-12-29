@@ -343,3 +343,29 @@ test('starting a search watches an already selected session for cached detail on
     for (const value of ['a', 'ad', 'ada', '']) sidebar._handleFilterInput({ target: { value } });
     assert.deepEqual(probe.mock.calls.map(call => call.arguments), [['ada']]);
 });
+
+test('Sidebar bust identity and list key repaint across reactive portrait expression changes', () => {
+    const { sidebar } = makeSidebar();
+    let draws = 0;
+    const avatar = { agent: null, draw() { draws++; } };
+    const working = { id: 'ada', name: 'Ada', provider: 'claude', model: 'claude-opus-5-5', status: 'working' };
+    const row = { _sidebarRefs: { avatar, bustKey: '', bustAgent: null } };
+
+    sidebar._syncBust(row, working);
+    assert.equal(draws, 1);
+    sidebar._syncBust(row, { ...working });
+    assert.equal(draws, 1, 'identical expression does not repaint');
+
+    const alerting = { ...working, status: 'waiting_on_user' };
+    sidebar._syncBust(row, alerting);
+    assert.equal(draws, 2, 'transition to alert expression repaints bust');
+
+    const celebrating = { ...working, mood: { type: 'proud', intensity: 1 } };
+    sidebar._syncBust(row, celebrating);
+    assert.equal(draws, 3, 'transition to celebrate expression repaints bust');
+    assert.notEqual(
+        sidebarListRowKey(working),
+        sidebarListRowKey(celebrating),
+        'mood-driven portrait expression invalidates sidebarListRowKey',
+    );
+});

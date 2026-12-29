@@ -606,12 +606,13 @@ export class PostcardStudio {
             this._setStatus('Framing Illuminated Plate PNG…');
             try {
                 const result = await this._frameSelectedPlate({ save: true });
+                if (this._destroyed) return null;
                 if (result?.ok) this._setStatus(`Saved ${result.fileName}`, 'ok');
                 else this._setStatus('Postcard unavailable · could not frame Illuminated Plate', 'warn');
                 return result;
             } finally {
                 this._busy = false;
-                this._syncControls();
+                if (!this._destroyed) this._syncControls();
             }
         }
         const renderer = this.getRenderer();
@@ -629,6 +630,7 @@ export class PostcardStudio {
                 border: this.border,
                 documentRef: this.documentRef,
             });
+            if (this._destroyed) return null;
             if (result?.ok) {
                 this._setStatus(`Saved ${result.fileName}`, 'ok');
             } else {
@@ -637,7 +639,7 @@ export class PostcardStudio {
             return result;
         } finally {
             this._busy = false;
-            this._syncControls();
+            if (!this._destroyed) this._syncControls();
         }
     }
 
@@ -649,6 +651,7 @@ export class PostcardStudio {
             this._setStatus('Framing Illuminated Plate for clipboard…');
             try {
                 const framed = await this._frameSelectedPlate({ save: false });
+                if (this._destroyed) return null;
                 if (!framed?.ok || !framed.canvas) {
                     this._setStatus('Postcard unavailable · could not load Illuminated Plate', 'warn');
                     return { ok: false, reason: framed?.reason || 'plate-load-failed' };
@@ -659,6 +662,7 @@ export class PostcardStudio {
                     fileName: framed.fileName || postcardFileName(new Date()),
                     documentRef: this.documentRef,
                 });
+                if (this._destroyed) return null;
                 if (copied.ok && copied.method === 'clipboard') {
                     this._setStatus(copied.message || 'Postcard copied to clipboard', 'ok');
                 } else if (copied.ok && copied.method === 'save-fallback') {
@@ -669,7 +673,7 @@ export class PostcardStudio {
                 return copied;
             } finally {
                 this._busy = false;
-                this._syncControls();
+                if (!this._destroyed) this._syncControls();
             }
         }
         const renderer = this.getRenderer();
@@ -687,6 +691,7 @@ export class PostcardStudio {
                 border: this.border,
                 documentRef: this.documentRef,
             });
+            if (this._destroyed) return null;
             if (!struck?.ok || !struck.canvas) {
                 this._setStatus('Postcard unavailable · the World is not drawing', 'warn');
                 return { ok: false, reason: struck?.reason || 'not-drawn' };
@@ -697,6 +702,7 @@ export class PostcardStudio {
                 fileName: struck.fileName,
                 documentRef: this.documentRef,
             });
+            if (this._destroyed) return null;
             if (copied.ok && copied.method === 'clipboard') {
                 this._setStatus(copied.message || 'Postcard copied to clipboard', 'ok');
             } else if (copied.ok && copied.method === 'save-fallback') {
@@ -707,7 +713,7 @@ export class PostcardStudio {
             return copied;
         } finally {
             this._busy = false;
-            this._syncControls();
+            if (!this._destroyed) this._syncControls();
         }
     }
 
@@ -741,6 +747,7 @@ export class PostcardStudio {
                 documentRef: this.documentRef,
                 signal: controller?.signal,
                 onStatus: (update) => {
+                    if (this._destroyed) return;
                     if (update?.message) {
                         const tone = update.state === 'done' ? 'ok'
                             : (update.state === 'aborted' || update.state === 'error') ? 'warn'
@@ -753,6 +760,7 @@ export class PostcardStudio {
                 },
                 ...extra,
             });
+            if (this._destroyed) return null;
             if (result?.ok) {
                 this._setStatus(result.message || `Saved ${result.fileName}`, 'ok');
             } else if (result?.aborted) {
@@ -765,7 +773,7 @@ export class PostcardStudio {
             this._recording = false;
             this._busy = false;
             this._recordAbort = null;
-            this._syncControls();
+            if (!this._destroyed) this._syncControls();
         }
     }
 

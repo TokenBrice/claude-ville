@@ -210,7 +210,13 @@ class SessionDetailsService {
 
     detailCacheState(agent) {
         if (!agent?.id) return null;
-        return this._cacheStateFor(this.getSessionDetailKey(agent));
+        const state = this._cacheStateFor(this.getSessionDetailKey(agent));
+        const stampMoved = this._snapshotMoved(state.entry, agent);
+        return {
+            ...state,
+            stampMoved,
+            matchesSnapshot: state.hasEntry && !stampMoved,
+        };
     }
 
     getSessionDetailKey(agent) {

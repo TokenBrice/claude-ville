@@ -306,12 +306,44 @@ export function buildingPresentation(building) {
     };
 }
 
-export function toolHistorySignature(tools, { limit, detailLength }) {
-    const limited = (tools || []).slice(-limit);
+export function agentPortraitSignature(agent, { trimAccent = '', expression = '' } = {}) {
+    return [
+        agent?.id,
+        agent?.name,
+        agent?.agentName,
+        agent?.model,
+        agent?.effort,
+        agent?.provider,
+        agent?.teamName,
+        trimAccent,
+        expression,
+    ]
+        .map(value => value ?? '')
+        .join('\u0001');
+}
+
+export function toolHistorySignature(tools, { limit, detailLength } = {}) {
+    const list = Array.isArray(tools) ? tools : [];
+    const limited = Number.isFinite(limit) && limit > 0 ? list.slice(-limit) : list;
     return `${limited.length}|${hashRows(limited, [
         row => row?.ts || 0,
         row => row?.tool || '',
         row => row?.detail || '',
+        row => (row?.toolExitCode ?? row?.exitCode ?? ''),
+        row => row?.exitCodeSource || '',
+        row => row?.location ?? '',
+        row => (row?.truncated === true || row?.detailTruncated === true ? '1' : '0'),
+    ])}`;
+}
+
+export function messageHistorySignature(messages, { limit } = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+    const limited = Number.isFinite(limit) && limit > 0 ? list.slice(-limit) : list;
+    return `${limited.length}|${hashRows(limited, [
+        row => row?.ts || 0,
+        row => row?.role || '',
+        row => row?.text || '',
+        row => (row?.truncated === true || row?.textTruncated === true ? '1' : '0'),
     ])}`;
 }
 
@@ -397,7 +429,10 @@ export function replaceDetailRows(container, nodes) {
 
 export function detailFreshnessLabel(agent, cacheState, now = Date.now()) {
     const server = cacheState?.value?.freshness || agent?.freshness;
-    const stale = server?.state === 'stale' || (cacheState?.hasEntry && !cacheState.isFresh);
+    const stale = server?.state === 'stale'
+        || Boolean(cacheState?.stampMoved)
+        || cacheState?.matchesSnapshot === false
+        || (cacheState?.hasEntry && !cacheState.isFresh);
     if (!stale) return '';
     const observedAt = Number(server?.observedAt) || Number(cacheState?.entry?.at);
     const age = observedAt ? Math.max(0, now - observedAt) : Number(server?.ageMs ?? cacheState?.age);

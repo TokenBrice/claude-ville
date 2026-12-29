@@ -62,9 +62,6 @@ import { EVENSONG_EMBLEM_PATH } from './UiAssets.js';
 const SETTINGS_MODAL_OWNER = 'topbar-settings';
 const UNKNOWN_MODEL_DATE_KEY = 'claudeville.pricing.unknownModelDate';
 
-function escapeChangelogText(text) {
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
 // The actionable buckets in display precedence (SignalLedger ACTIONABLE_BUCKETS
 // order), with the same words and motifs the World's attention plates use,
 // and the frame-kit slice (9.5) the lit slot wears when the bucket leads.
@@ -371,7 +368,6 @@ export class TopBar {
         this.els = {
             root: document.getElementById('topbar'),
             tokens: document.getElementById('statTokens'),
-            time: document.getElementById('statTime'),
             clock: document.getElementById('villageClock'),
             working: document.getElementById('badgeWorking'),
             idle: document.getElementById('badgeIdle'),
@@ -446,7 +442,7 @@ export class TopBar {
         this._hookSeenAtByProvider = new Map();
         for (const agent of world.agents.values()) this._observeHookSignal(agent);
         this._chronicleStatus = 'unknown';
-        this._changelogHtml = null;
+        this._changelogMarkdown = null;
         this._changelogController = null;
         this._destroyed = false;
         this._reactiveFrame = null;
@@ -2253,15 +2249,11 @@ export class TopBar {
     _startTimer() {
         let dashboardMinute = null;
         this.timeInterval = setInterval(() => {
+            if (document.hidden) return;
             this._renderWorldRail();
-            const seconds = this.world.activeTime;
-            const h = String(Math.floor(seconds / 3600)).padStart(2, '0');
-            const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
-            const s = String(seconds % 60).padStart(2, '0');
-            setText(this.els.time, `${h}:${m}:${s}`);
 
             const minute = Math.floor(Date.now() / 60_000);
-            if (document.hidden || minute === dashboardMinute) return;
+            if (minute === dashboardMinute) return;
             const snapshot = this.readDashboardAtmosphere?.();
             if (!snapshot) return;
             dashboardMinute = minute;
@@ -2274,80 +2266,120 @@ export class TopBar {
         this._closeAllPopovers();
         const request = this.modal.beginRequest();
         if (request === null) return;
-        if (!this._changelogHtml) {
+        let markdown = this._changelogMarkdown;
+        let loadFailed = false;
+        if (markdown === null) {
             this._changelogController?.abort?.();
             const controller = new AbortController();
             this._changelogController = controller;
             try {
                 const res = await fetch('/api/changelog', { signal: controller.signal });
                 if (!res.ok) throw new Error(res.statusText);
-                this._changelogHtml = this._changelogToHtml(await res.text());
+                markdown = await res.text();
+                this._changelogMarkdown = markdown;
             } catch (err) {
                 if (err?.name === 'AbortError') return;
-                this._changelogHtml = '<p>Failed to load changelog.</p>';
+                loadFailed = true;
             } finally {
                 if (this._changelogController === controller) this._changelogController = null;
             }
         }
         if (this._destroyed || !this.modal.isRequestCurrent(request)) return;
-        this.modal.open('Changelog', this._changelogHtml, { wide: true, request });
+        const content = loadFailed
+            ? el('p', { text: 'Failed to load changelog.' })
+            : this._buildChangelogContent(markdown);
+        this.modal.openContent('Changelog', content, { wide: true, request });
     }
 
-    _changelogToHtml(md) {
-        const lines = md.split('\n');
-        const parts = [];
-        let inList = false;
+    _buildChangelogContent(md) {
+        const lines = String(md || '').split(/\r?\n/);
+        const nodes = [];
+        const listStack = [];
 
-        const closeList = () => {
-            if (inList) { parts.push('</ul>'); inList = false; }
+        const closeAllLists = () => {
+            listStack.length = 0;
+        };
+        const closeListsAbove = (indent) => {
+            while (listStack.length > 0 && listStack.at(-1).indent > indent) {
+                listStack.pop();
+            }
         };
 
         for (const line of lines) {
-            if (line.startsWith('# ') || line === '---') {
-                closeList();
+            const trimmed = line.trim();
+            if (line.startsWith('# ') || trimmed === '---') {
+                closeAllLists();
             } else if (line.startsWith('## ')) {
-                closeList();
+                closeAllLists();
                 const text = line.slice(3).trim();
                 const hotfixM = text.match(/^(v[\d.]+)\s+·\s+(.+?)\s+—\s+Hotfix/);
-                const namedM  = text.match(/^(v[\d.]+)\s+—\s+\*(.+?)\*\s+·\s+(.+)/);
+                const namedM = text.match(/^(v[\d.]+)\s+—\s+\*(.+?)\*\s+·\s+(.+)/);
                 if (namedM) {
                     const [, ver, name, date] = namedM;
-                    parts.push(
-                        `<div class="cl-release">` +
-                        `<span class="cl-ver">${ver}</span>` +
-                        `<span class="cl-name">${escapeChangelogText(name)}</span>` +
-                        `<span class="cl-date">${escapeChangelogText(date)}</span>` +
-                        `</div>`
-                    );
+                    nodes.push(el('div', { className: 'cl-release' }, [
+                        el('span', { className: 'cl-ver', text: ver }),
+                        el('span', { className: 'cl-name', text: name }),
+                        el('span', { className: 'cl-date', text: date }),
+                    ]));
                 } else if (hotfixM) {
                     const [, ver, date] = hotfixM;
-                    parts.push(
-                        `<div class="cl-release cl-release--hotfix">` +
-                        `<span class="cl-ver">${ver}</span>` +
-                        `<span class="cl-hotfix-badge">Hotfix</span>` +
-                        `<span class="cl-date">${escapeChangelogText(date)}</span>` +
-                        `</div>`
-                    );
+                    nodes.push(el('div', { className: ['cl-release', 'cl-release--hotfix'] }, [
+                        el('span', { className: 'cl-ver', text: ver }),
+                        el('span', { className: 'cl-hotfix-badge', text: 'Hotfix' }),
+                        el('span', { className: 'cl-date', text: date }),
+                    ]));
                 }
-            } else if (line.startsWith('- ')) {
-                if (!inList) { parts.push('<ul class="cl-list">'); inList = true; }
-                parts.push(`<li>${this._inline(line.slice(2))}</li>`);
-            } else if (line.trim() === '') {
-                closeList();
             } else {
-                closeList();
-                parts.push(`<p>${this._inline(line)}</p>`);
+                const bulletM = line.match(/^([ \t]*)[-*]\s+(.+)$/);
+                if (bulletM) {
+                    const indent = bulletM[1].replace(/\t/g, '  ').length;
+                    closeListsAbove(indent);
+                    let top = listStack.at(-1);
+                    if (!top) {
+                        const ul = el('ul', { className: 'cl-list' });
+                        nodes.push(ul);
+                        top = { indent, listEl: ul, lastLi: null };
+                        listStack.push(top);
+                    } else if (indent > top.indent) {
+                        const subUl = el('ul', { className: ['cl-list', 'cl-list--nested'] });
+                        (top.lastLi || top.listEl).append(subUl);
+                        top = { indent, listEl: subUl, lastLi: null };
+                        listStack.push(top);
+                    }
+                    const li = el('li', {}, this._changelogInlineNodes(bulletM[2]));
+                    top.listEl.append(li);
+                    top.lastLi = li;
+                } else if (trimmed === '') {
+                    closeAllLists();
+                } else {
+                    closeAllLists();
+                    nodes.push(el('p', {}, this._changelogInlineNodes(line)));
+                }
             }
         }
-        closeList();
-        return parts.join('');
+        return nodes;
     }
 
-    _inline(text) {
-        return escapeChangelogText(text)
-            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-            .replace(/\*(.+?)\*/g, '<em>$1</em>')
-            .replace(/`(.+?)`/g, '<code>$1</code>');
+    _changelogInlineNodes(text) {
+        const value = String(text || '');
+        const tokenRe = /(\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|`[^`\n]+?`)/g;
+        const result = [];
+        let cursor = 0;
+        for (const match of value.matchAll(tokenRe)) {
+            const index = match.index ?? 0;
+            if (index > cursor) result.push(value.slice(cursor, index));
+            const raw = match[0];
+            if (raw.startsWith('**')) {
+                result.push(el('strong', { text: raw.slice(2, -2) }));
+            } else if (raw.startsWith('*')) {
+                result.push(el('em', { text: raw.slice(1, -1) }));
+            } else {
+                result.push(el('code', { text: raw.slice(1, -1) }));
+            }
+            cursor = index + raw.length;
+        }
+        if (cursor < value.length) result.push(value.slice(cursor));
+        return result;
     }
 
     _snapCenter() {

@@ -319,6 +319,20 @@ function mediumViolations(source, file, tokens) {
   return violations;
 }
 
+function sharedInnerHtmlViolations(source, file, tokens) {
+  const violations = [];
+  for (const [i, token] of tokens.entries()) {
+    if (token.value !== 'innerHTML') continue;
+    const receiver = tokens[i - 2];
+    const computed = token.type === 'string' && tokens[i - 1]?.value === '[' && tokens[i + 1]?.value === ']'
+      && (['ident', 'prop'].includes(receiver?.type) || [')', ']', '?.'].includes(receiver?.value));
+    if (!computed && token.type !== 'prop') continue;
+    const line = source.slice(0, token.start).split('\n').length;
+    violations.push(`${file}:${line} presentation/shared/ forbids innerHTML`);
+  }
+  return violations;
+}
+
 function collectLiteralCalls(tokens) {
   return tokens.flatMap((token, index) => {
     const open = tokens[index + 1];
@@ -349,12 +363,17 @@ function checkLayerImports(baseline, fail) {
     const [layer] = sourcePath.split('/');
     const specifiers = new Set(module?.dependencySpecifiers);
     const isWorld = inSrc && sourcePath.startsWith(world);
+    const isShared = inSrc && sourcePath.startsWith('presentation/shared/');
     const needsTokens = /\b(?:import|require)\s*(?:\(|\/)/.test(source)
-      || (isWorld && /\b(?:arc|ellipse|createRadialGradient|createLinearGradient)\b|\\[xu]/.test(source));
+      || (isWorld && /\b(?:arc|ellipse|createRadialGradient|createLinearGradient)\b|\\[xu]/.test(source))
+      || (isShared && /\binnerHTML\b|\\[xu]/.test(source));
     const tokens = needsTokens ? tokenizeJavaScript(source) : [];
     if (isWorld) {
       unusedFiles.delete(sourcePath.slice(world.length));
       for (const issue of mediumViolations(source, sourcePath.slice(world.length), tokens)) fail(world + issue);
+    }
+    if (isShared) {
+      for (const issue of sharedInnerHtmlViolations(source, sourcePath, tokens)) fail(issue);
     }
     for (const dynamicSpecifier of collectLiteralCalls(tokens)) {
       specifiers.add(dynamicSpecifier);

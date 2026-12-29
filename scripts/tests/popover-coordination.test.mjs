@@ -480,3 +480,137 @@ test('a modal disclosure is reachable as the final tab stop', t => {
     Modal.prototype._trapFocus.call({ box, _isOpen: true }, { shiftKey: true, preventDefault() {} });
     assert.equal(document.activeElement, last);
 });
+
+test('ChromeTooltip restores prior inline anchor-name and narrows its MutationObserver off doc.body', t => {
+    const { body, nodes } = installDom(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    window.CSS = { supports: () => true };
+    const tip = nodes.get('cvTip');
+    tip.popoverOpen = nodes.get('worldGrammar').popoverOpen = false;
+    tip.showPopover = () => { tip.popoverOpen = true; };
+    const observed = [];
+    const prevMO = globalThis.MutationObserver;
+    const prevCS = globalThis.getComputedStyle;
+    globalThis.MutationObserver = class {
+        observe(target, opts) { observed.push({ target, opts }); }
+        disconnect() {}
+    };
+    globalThis.getComputedStyle = () => ({ anchorName: '--existing-anchor' });
+    document.querySelector = () => null;
+    t.after(() => {
+        globalThis.MutationObserver = prevMO;
+        globalThis.getComputedStyle = prevCS;
+    });
+    const topbar = new MiniElement('header');
+    topbar.id = 'topbar';
+    const btn = new MiniElement('button');
+    btn.dataset.tip = 'Anchor test';
+    btn.style.setProperty('anchor-name', '--existing-anchor');
+    topbar.append(btn);
+    body.append(topbar);
+
+    const uninstall = installChromeTooltip(document);
+    t.after(uninstall);
+    const pointerOver = Object.defineProperty(
+        Object.assign(new Event('pointerover'), { pointerType: 'mouse' }),
+        'target',
+        { value: btn },
+    );
+    document.dispatchEvent(pointerOver);
+    t.mock.timers.tick(400);
+    assert.equal(tip.popoverOpen, true);
+    assert.equal(btn.style.getPropertyValue('anchor-name'), '--existing-anchor, --cv-tip');
+    assert.equal(
+        observed.some(entry => entry.target === body && entry.opts?.subtree === true),
+        false,
+        'MutationObserver must not observe doc.body with subtree: true',
+    );
+    assert.equal(
+        observed.some(entry => entry.target === topbar && entry.opts?.subtree === true),
+        true,
+        'MutationObserver scopes subtree watching to the chrome container',
+    );
+
+    document.dispatchEvent(new CustomEvent('cv:modal-open'));
+    assert.equal(tip.popoverOpen, false);
+    assert.equal(btn.style.getPropertyValue('anchor-name'), '--existing-anchor', 'prior inline anchor-name is restored');
+});
+
+test('Toast._syncReservedRect skips redundant re-publishes while non-empty', t => {
+    const { body, nodes } = installDom(t);
+    const toastHost = new FolioLayoutElement();
+    toastHost.id = 'toastContainer';
+    toastHost.rect = rect(900, 700, 300, 48);
+    toastHost.getClientRects = () => [toastHost.rect];
+    nodes.set('toastContainer', toastHost);
+    body.append(toastHost);
+    let observerCreations = 0;
+    const prevRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+        constructor() { observerCreations++; }
+        observe() {}
+        disconnect() {}
+    };
+    t.after(() => { globalThis.ResizeObserver = prevRO; });
+    const toast = new Toast({
+        documentRef: document,
+        eventTarget: { on() {}, off() {}, emit() {} },
+        invite: null,
+        storage: { getItem() { return null; }, setItem() {} },
+    });
+    t.after(() => toast.destroy());
+    toast.show('First notice', 'info', { dismissMs: null });
+    assert.equal(observerCreations, 1);
+    toast.show('Second notice', 'info', { dismissMs: null });
+    assert.equal(observerCreations, 1, 'second toast reuses active reserved-rect registration');
+});
+
+test('ActivityPanel Escape respects [data-popover-open="true"] including #topbarConnectionDetails', async t => {
+    const { body, nodes } = installDom(t);
+    document.createElementNS = (_ns, tag) => new MiniElement(tag);
+    const panelEl = new MiniElement('aside');
+    panelEl.id = 'activityPanel';
+    panelEl.getClientRects = () => [];
+    const header = new MiniElement('div');
+    header.className = 'activity-panel__header';
+    const closeBtn = new MiniElement('button');
+    closeBtn.id = 'panelClose';
+    header.append(closeBtn);
+    panelEl.append(header);
+    nodes.set('activityPanel', panelEl);
+    nodes.set('panelClose', closeBtn);
+    const connPanel = new MiniElement('div');
+    connPanel.id = 'topbarConnectionDetails';
+    connPanel.setAttribute('data-popover-open', 'true');
+    nodes.set('topbarConnectionDetails', connPanel);
+    body.append(panelEl, connPanel);
+    document.querySelector = selector => (
+        selector === '[data-popover-open="true"]' && connPanel.getAttribute('data-popover-open') === 'true'
+            ? connPanel
+            : null
+    );
+    document.querySelectorAll = () => [];
+
+    const { ActivityPanel } = await import('../../claudeville/src/presentation/shared/ActivityPanel.js');
+    const panel = new ActivityPanel({
+        world: () => ({ agents: new Map(), buildings: new Map() }),
+        toast: { show() {}, destroy() {} },
+    });
+    try {
+        panel._mode = 'agent';
+        panelEl.style.display = 'flex';
+        let hides = 0;
+        panel.hide = () => { hides++; };
+        panel._startPanelKeyboardHandling();
+
+        document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+        assert.equal(hides, 0, 'open connection popover blocks ActivityPanel Escape');
+
+        connPanel.removeAttribute('data-popover-open');
+        connPanel.style.display = 'none';
+        document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+        assert.equal(hides, 1, 'closing popover lets ActivityPanel Escape close the panel');
+    } finally {
+        panel.destroy();
+    }
+});

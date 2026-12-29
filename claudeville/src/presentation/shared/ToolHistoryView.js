@@ -350,8 +350,8 @@ export function buildExecutionTree(agent, agents = []) {
 }
 
 export function toolExitChip(entry, classPrefix, style) {
-    const exitCode = Number(entry?.toolExitCode);
-    if (!Number.isFinite(exitCode) || exitCode === 0) return null;
+    const exitCode = toolEntryExitCode(entry);
+    if (exitCode === null || exitCode === 0) return null;
     return el('span', {
         className: `${classPrefix}-item-exit`,
         text: `exit ${exitCode}`,

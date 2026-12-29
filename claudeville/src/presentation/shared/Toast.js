@@ -930,9 +930,18 @@ export class Toast {
         if (!this.container || !this.toasts.length) {
             this._unpublishReservedRect?.();
             this._unpublishReservedRect = null;
+            this._reservedRectContainer = null;
+            this._reservedRectFrame = null;
             return;
         }
         const frame = this.documentRef?.getElementById?.('characterMode') || null;
+        if (this._unpublishReservedRect
+            && this._reservedRectContainer === this.container
+            && this._reservedRectFrame === frame) {
+            return;
+        }
+        this._reservedRectContainer = this.container;
+        this._reservedRectFrame = frame;
         this._unpublishReservedRect = publishReservedRect('toast-container', this.container, { frame });
     }
 
@@ -1025,6 +1034,8 @@ export class Toast {
         for (const entry of [...this.toasts]) this._remove(entry);
         this._unpublishReservedRect?.();
         this._unpublishReservedRect = null;
+        this._reservedRectContainer = null;
+        this._reservedRectFrame = null;
         this.container = null;
         this.documentRef = null;
     }

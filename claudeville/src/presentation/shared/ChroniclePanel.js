@@ -11,12 +11,6 @@ import {
     diurnalBandForTimestamp,
     resolveDiurnalBands,
 } from '../../application/ChronicleScenario.js';
-import {
-    ILLUMINATOR_DETAIL_MODES,
-    ILLUMINATOR_STYLES,
-    compileChronicleStory,
-    extractSymbolicSceneFromDay,
-} from '../../application/ChronicleStoryCompiler.js';
 import { spendCostState } from '../../application/SpendLedger.js';
 import { THEME } from '../../config/theme.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
@@ -41,7 +35,7 @@ import {
 } from './ChronicleLoom.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { formatCost, formatNumber, shortProjectName } from './Formatters.js';
-import { getModelVisualIdentity } from './ModelVisualIdentity.js';
+import { ChronicleIlluminatorDrawer } from './ChronicleIlluminatorDrawer.js';
 import { createProviderCrestNode, milestoneSealPath } from './UiAssets.js';
 
 const DAY_MILESTONE_DEFS = Object.freeze([
@@ -1136,18 +1130,23 @@ export class ChroniclePanel {
         this._hallLoadingMore = false;
         this._hallFallbackRows = null;
         this._hallRenderedKeys = null;
-        this._illuminatorOpen = false;
-        this._illuminatorStyle = 'storybook';
-        this._illuminatorDetailMode = 'personalized';
-        this._illuminatorDayNote = '';
-        this._illuminatorStatus = null;
-        this._illuminatorPlates = [];
-        this._illuminatorPainting = false;
-        this._illuminatorMessage = null;
-        this._illuminatorTone = 'idle';
-        this._illuminatorController = null;
-        this._illuminatorDrawerEl = null;
         this._destroyed = false;
+        this._illuminator = new ChronicleIlluminatorDrawer({
+            fetchImpl: this.fetchImpl,
+            onOpenSettings: this.onOpenSettings,
+            onExportTapestry: this.onExportTapestry
+                ? (options) => this._exportTapestry(options)
+                : null,
+            onReportFailure: (eventName, message, details) => this._reportFailure(eventName, message, details),
+            getActiveContext: () => ({
+                destroyed: this._destroyed,
+                request: this._request,
+                dateKey: this._selectedDateKey,
+                dateReadSeq: this._dateReadSeq,
+                viewSeq: this._viewSeq,
+                isRequestCurrent: (req) => !this.modal?.isRequestCurrent || this.modal.isRequestCurrent(req),
+            }),
+        });
     }
 
     async open() {
@@ -1178,11 +1177,15 @@ export class ChroniclePanel {
             || this._request !== request
             || !this.modal.isRequestCurrent(request)
         ) return;
-        if (!this.modal.open('Village Chronicle', '', {
+        const openOptions = {
             wide: true,
             request,
             onClose: () => this._releaseView(),
-        })) return;
+        };
+        const opened = typeof this.modal.openContent === 'function'
+            ? this.modal.openContent('Village Chronicle', null, openOptions)
+            : this.modal.open('Village Chronicle', '', openOptions);
+        if (!opened) return;
         this._selectedDateKey = dateKey;
         this._selectedSpend = page.spend;
         this._renderPage(page, dateKey, request);
@@ -1337,14 +1340,22 @@ export class ChroniclePanel {
 
     async _exportTapestry(extraOptions = null) {
         if (this._destroyed || typeof this.onExportTapestry !== 'function') return null;
-        const dateKey = this._selectedDateKey || chronicleDateKey();
-        const request = this._request;
-        const readSeq = this._dateReadSeq;
+        const dateKey = extraOptions?.dateKey || this._selectedDateKey || chronicleDateKey();
+        const request = extraOptions?.request !== undefined ? extraOptions.request : this._request;
+        const readSeq = extraOptions?.readSeq !== undefined ? extraOptions.readSeq : this._dateReadSeq;
+        const viewSeq = extraOptions?.viewSeq !== undefined ? extraOptions.viewSeq : this._viewSeq;
+        const isCurrent = () => (
+            !this._destroyed
+            && request === this._request
+            && readSeq === this._dateReadSeq
+            && viewSeq === this._viewSeq
+            && !(this._selectedDateKey && dateKey !== this._selectedDateKey)
+            && !(this.modal?.isRequestCurrent && !this.modal.isRequestCurrent(request))
+        );
+        if (!isCurrent()) return null;
         try {
             const data = await this._readExportData(dateKey);
-            if (this._destroyed || request !== this._request || readSeq !== this._dateReadSeq
-                || (this._selectedDateKey && dateKey !== this._selectedDateKey)
-                || (this.modal?.isRequestCurrent && !this.modal.isRequestCurrent(request))) return null;
+            if (!isCurrent()) return null;
             return await this.onExportTapestry({
                 dateKey: data.dateKey,
                 events: data.events,
@@ -1374,6 +1385,7 @@ export class ChroniclePanel {
             if (this._destroyed || request !== this._request || readSeq !== this._dateReadSeq
                 || (this._selectedDateKey && dateKey !== this._selectedDateKey)
                 || (this.modal?.isRequestCurrent && !this.modal.isRequestCurrent(request))) return null;
+            const isToday = data.dateKey === chronicleDateKey();
             const exported = exportLoomScrollPng({
                 dateKey: data.dateKey,
                 events: data.events,
@@ -1381,6 +1393,7 @@ export class ChroniclePanel {
                 sky: data.sky,
                 layout: 'strip',
                 resolveMiniature: this.loomMiniatureResolver,
+                ...(isToday ? { weaveOptions: { endTs: Date.now() } } : {}),
             });
             if (this.onExportLoomScroll) {
                 await this.onExportLoomScroll(exported, data);
@@ -1457,10 +1470,7 @@ export class ChroniclePanel {
         } = page;
         this._selectedPage = page;
         this._selectedHour = null;
-        this._abortIlluminatorRequest();
-        this._illuminatorPlates = [];
-        this._illuminatorMessage = null;
-        this._illuminatorTone = 'idle';
+        this._illuminator?.resetForDateChange();
         const content = this.modal.contentEl;
         if (content) {
             this._cancelPendingLoomScroll();
@@ -1477,8 +1487,8 @@ export class ChroniclePanel {
                 onDateChange: nextDate => this._showDate(nextDate, request),
             })]);
             this._flushPendingLoomScroll();
-            if (this._illuminatorOpen) {
-                void this._loadIlluminatorDrawer(dateKey);
+            if (this._illuminator?.open) {
+                void this._illuminator.load(dateKey);
             }
         }
     }
@@ -1573,6 +1583,7 @@ export class ChroniclePanel {
         // The view sequence also drops a pending date render; the date read
         // sequence (which guards exports) moves only with the date.
         const viewSeq = ++this._viewSeq;
+        this._illuminator?.resetForViewChange();
         this._resetHallState();
         this._hallRenderedKeys = new Set();
         try {
@@ -1766,9 +1777,7 @@ export class ChroniclePanel {
         this._dateReadSeq++;
         this._viewSeq++;
         this._cancelPendingLoomScroll();
-        this._abortIlluminatorRequest();
-        this._illuminatorOpen = false;
-        this._illuminatorDrawerEl = null;
+        this._illuminator?.releaseView();
         this._selectedDateKey = null;
         this._selectedSpend = null;
         this._selectedPage = null;
@@ -1782,6 +1791,8 @@ export class ChroniclePanel {
         if (this._destroyed) return;
         this._destroyed = true;
         this._releaseView();
+        this._illuminator?.destroy();
+        this._illuminator = null;
         this.modal?.invalidateRequest?.(this._request);
         this._request = null;
         this.modal = null;
@@ -1795,398 +1806,6 @@ export class ChroniclePanel {
         this.loomMiniatureResolver = null;
         this.solarProvider = null;
         this.fetchImpl = null;
-    }
-
-    _abortIlluminatorRequest() {
-        this._illuminatorController?.abort?.();
-        this._illuminatorController = null;
-    }
-
-    _extractDayCast(events = []) {
-        const countsBySprite = new Map();
-        const villagerCountsBySprite = new Map();
-        for (const ev of Array.isArray(events) ? events : []) {
-            if (!ev || typeof ev !== 'object') continue;
-            if (!ev.model && !ev.provider) continue;
-            const identity = getModelVisualIdentity(ev.model || null, ev.effort || null, ev.provider || '', ev.agentId || null);
-            const spriteId = identity?.spriteId;
-            if (typeof spriteId !== 'string') continue;
-            const kind = String(ev.kind || ev.type || '').trim().toLowerCase();
-            const weight = kind === 'release' ? 6 : (kind === 'push' ? 4 : (kind === 'commit' ? 3 : 1));
-            countsBySprite.set(spriteId, (countsBySprite.get(spriteId) || 0) + weight);
-            const rawName = typeof ev.agentName === 'string' ? ev.agentName.trim() : '';
-            if (rawName) {
-                let nameMap = villagerCountsBySprite.get(spriteId);
-                if (!nameMap) {
-                    nameMap = new Map();
-                    villagerCountsBySprite.set(spriteId, nameMap);
-                }
-                nameMap.set(rawName, (nameMap.get(rawName) || 0) + weight);
-            }
-        }
-        const ranked = [...countsBySprite.entries()]
-            .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
-            .slice(0, 4);
-        const spriteIds = [];
-        const villagers = [];
-        for (const [spriteId] of ranked) {
-            spriteIds.push(spriteId);
-            const nameMap = villagerCountsBySprite.get(spriteId);
-            if (nameMap && nameMap.size > 0) {
-                const topName = [...nameMap.entries()].sort((a, b) => b[1] - a[1])[0][0];
-                villagers.push(topName);
-            } else {
-                villagers.push('');
-            }
-        }
-        return { spriteIds, villagers };
-    }
-
-    _buildIlluminatorScene({ dateKey, summary, events, sky }) {
-        const { spriteIds, villagers } = this._extractDayCast(events);
-        return extractSymbolicSceneFromDay({
-            dateKey,
-            summary,
-            events,
-            sky,
-            castSpriteIds: spriteIds,
-            castVillagers: villagers,
-            style: this._illuminatorStyle,
-            detailMode: this._illuminatorDetailMode,
-            dayNote: this._illuminatorDayNote,
-        });
-    }
-
-    async _loadIlluminatorDrawer(dateKey) {
-        if (this._destroyed || !this._illuminatorOpen || typeof this.fetchImpl !== 'function') return;
-        this._abortIlluminatorRequest();
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
-        this._illuminatorController = controller;
-        const signal = controller?.signal;
-        try {
-            const fetchFn = this.fetchImpl;
-            const [statusRes, platesRes] = await Promise.all([
-                fetchFn('/api/illuminator/status', { ...(signal ? { signal } : {}) }),
-                fetchFn(`/api/illuminator/plates?dateKey=${encodeURIComponent(dateKey)}`, { ...(signal ? { signal } : {}) }),
-            ]);
-            if (this._destroyed || !this._illuminatorOpen || (this._selectedDateKey && dateKey !== this._selectedDateKey)) return;
-            if (statusRes?.ok) {
-                this._illuminatorStatus = await statusRes.json();
-            }
-            if (platesRes?.ok) {
-                const payload = await platesRes.json();
-                this._illuminatorPlates = Array.isArray(payload)
-                    ? payload
-                    : (Array.isArray(payload?.plates) ? payload.plates : []);
-            }
-            this._refreshIlluminatorDrawer();
-        } catch (err) {
-            if (err?.name === 'AbortError' || this._destroyed) return;
-            this._illuminatorMessage = 'Illuminator service is currently unavailable.';
-            this._illuminatorTone = 'warn';
-            this._refreshIlluminatorDrawer();
-        }
-    }
-
-    async _paintIlluminatedPlate(context) {
-        if (this._destroyed || this._illuminatorPainting || typeof this.fetchImpl !== 'function') return;
-        const scene = this._buildIlluminatorScene(context);
-        this._illuminatorPainting = true;
-        this._illuminatorMessage = 'Painting bespoke plate with Nano Banana 3…';
-        this._illuminatorTone = 'idle';
-        this._refreshIlluminatorDrawer();
-        try {
-            const fetchFn = this.fetchImpl;
-            const response = await fetchFn('/api/illuminator/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(scene),
-            });
-            const payload = await response.json().catch(() => ({}));
-            if (this._destroyed) return;
-            if (!response.ok) {
-                this._illuminatorMessage = payload?.error || 'Could not paint illuminated plate.';
-                this._illuminatorTone = 'warn';
-                return;
-            }
-            this._illuminatorPlates = [
-                payload,
-                ...this._illuminatorPlates.filter(p => p.id !== payload.id),
-            ];
-            if (this._illuminatorStatus) {
-                this._illuminatorStatus = {
-                    ...this._illuminatorStatus,
-                    plateCount: (Number(this._illuminatorStatus.plateCount) || 0) + 1,
-                };
-            }
-            this._illuminatorMessage = `Painted ${payload.styleLabel || 'plate'} and cached locally.`;
-            this._illuminatorTone = 'ok';
-        } catch {
-            if (!this._destroyed) {
-                this._illuminatorMessage = 'Could not reach local illuminator endpoint.';
-                this._illuminatorTone = 'warn';
-            }
-        } finally {
-            this._illuminatorPainting = false;
-            if (!this._destroyed) this._refreshIlluminatorDrawer();
-        }
-    }
-
-    async _deleteIlluminatedPlate(plateId) {
-        if (this._destroyed || typeof this.fetchImpl !== 'function') return;
-        try {
-            const fetchFn = this.fetchImpl;
-            const response = await fetchFn('/api/illuminator/delete', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: plateId }),
-            });
-            if (!response.ok || this._destroyed) return;
-            this._illuminatorPlates = this._illuminatorPlates.filter(p => p.id !== plateId);
-            this._illuminatorMessage = 'Plate removed from local cache.';
-            this._illuminatorTone = 'idle';
-            this._refreshIlluminatorDrawer();
-        } catch {
-            if (!this._destroyed) {
-                this._illuminatorMessage = 'Could not delete plate.';
-                this._illuminatorTone = 'warn';
-                this._refreshIlluminatorDrawer();
-            }
-        }
-    }
-
-    async _exportPlateInTapestry(plate) {
-        if (this._destroyed || !plate?.url || typeof this.onExportTapestry !== 'function') return;
-        try {
-            const img = await new Promise((resolve, reject) => {
-                if (typeof globalThis.Image !== 'function') {
-                    reject(new Error('Image loader unavailable'));
-                    return;
-                }
-                const image = new globalThis.Image();
-                image.decoding = 'async';
-                image.onload = () => resolve(image);
-                image.onerror = () => reject(new Error('Could not load plate image'));
-                image.src = plate.url;
-            });
-            await this._exportTapestry({ dioramaImage: img });
-        } catch {
-            this._reportFailure(
-                EVENTS.CHRONICLE_EXPORT_FAILED,
-                'Could not export the Illuminated Plate into Tapestry PNG.',
-                { format: 'tapestry', plateId: plate.id },
-            );
-        }
-    }
-
-    _refreshIlluminatorDrawer() {
-        const host = this._illuminatorDrawerEl;
-        if (!host || this._destroyed) return;
-        const context = host._illuminatorContext;
-        if (!context) return;
-        host.hidden = !this._illuminatorOpen;
-        if (!this._illuminatorOpen) return;
-        replaceChildren(host, this._buildIlluminatorDrawerContent(context));
-    }
-
-    _buildIlluminatorDrawerContent(context) {
-        const scene = this._buildIlluminatorScene(context);
-        const compiled = compileChronicleStory(scene);
-        const status = this._illuminatorStatus;
-        const configured = Boolean(status?.configured);
-        const busy = Boolean(status?.busy) || this._illuminatorPainting;
-
-        const styleButtons = Object.entries(ILLUMINATOR_STYLES).map(([key, label]) => {
-            const active = key === this._illuminatorStyle;
-            const btn = el('button', {
-                className: [
-                    'chronicle__illuminator-pill',
-                    ...(active ? ['chronicle__illuminator-pill--active'] : []),
-                ],
-                text: label,
-                dataset: { illuminatorStyle: key },
-            });
-            btn.type = 'button';
-            btn.setAttribute('aria-pressed', String(active));
-            btn.disabled = this._illuminatorPainting;
-            btn.addEventListener('click', () => {
-                this._illuminatorStyle = key;
-                this._refreshIlluminatorDrawer();
-            });
-            return btn;
-        });
-
-        const paintButton = el('button', {
-            className: ['chronicle__export-button', 'chronicle__illuminator-paint'],
-            text: this._illuminatorPainting ? 'Painting plate…' : 'Paint Plate',
-            ariaLabel: 'Paint an Illuminated Chronicle plate for this day',
-        });
-        paintButton.type = 'button';
-        paintButton.disabled = !configured || busy;
-        paintButton.addEventListener('click', () => { void this._paintIlluminatedPlate(context); });
-
-        const actionChildren = [paintButton];
-        if (status && !configured) {
-            actionChildren.push(el('span', {
-                className: 'chronicle__illuminator-hint',
-                text: 'Configure a local Gemini API key in Settings to enable painting.',
-            }));
-            if (this.onOpenSettings) {
-                const settingsBtn = el('button', {
-                    className: 'chronicle__export-button',
-                    text: 'Open Settings',
-                });
-                settingsBtn.type = 'button';
-                settingsBtn.addEventListener('click', () => this.onOpenSettings?.());
-                actionChildren.push(settingsBtn);
-            }
-        } else if (!status) {
-            actionChildren.push(el('span', {
-                className: 'chronicle__illuminator-hint',
-                text: 'Checking local illuminator status…',
-            }));
-        }
-
-        const modeButtons = Object.entries(ILLUMINATOR_DETAIL_MODES).map(([modeKey, modeLabel]) => {
-            const active = modeKey === this._illuminatorDetailMode;
-            const btn = el('button', {
-                className: [
-                    'chronicle__illuminator-mode-pill',
-                    ...(active ? ['chronicle__illuminator-mode-pill--active'] : []),
-                ],
-                text: modeLabel,
-                dataset: { illuminatorMode: modeKey },
-            });
-            btn.type = 'button';
-            btn.setAttribute('aria-pressed', String(active));
-            btn.disabled = this._illuminatorPainting;
-            btn.addEventListener('click', () => {
-                this._illuminatorDetailMode = modeKey;
-                this._refreshIlluminatorDrawer();
-            });
-            return btn;
-        });
-
-        const fableEl = el('p', { className: 'chronicle__illuminator-fable', text: compiled.fable });
-        const promptCodeEl = el('pre', { className: 'chronicle__illuminator-prompt-code', text: compiled.prompt });
-        const promptDetails = el('details', { className: 'chronicle__illuminator-prompt-details' }, [
-            el('summary', { className: 'chronicle__illuminator-prompt-summary', text: 'Inspect full Nano Banana 3 prompt' }),
-            promptCodeEl,
-        ]);
-
-        let noteRow = null;
-        if (this._illuminatorDetailMode === 'personalized') {
-            const noteInput = el('input', {
-                className: 'chronicle__illuminator-note-input',
-                ariaLabel: 'Optional scene focus or celebration note',
-            });
-            noteInput.type = 'text';
-            noteInput.maxLength = 120;
-            noteInput.placeholder = 'Optional day focus (e.g. celebrating v0.74 launch, boss battle at the forge)…';
-            noteInput.value = this._illuminatorDayNote;
-            noteInput.disabled = this._illuminatorPainting;
-            noteInput.addEventListener('input', () => {
-                this._illuminatorDayNote = noteInput.value;
-                const updated = compileChronicleStory(this._buildIlluminatorScene(context));
-                fableEl.textContent = updated.fable;
-                promptCodeEl.textContent = updated.prompt;
-            });
-            noteRow = el('div', { className: 'chronicle__illuminator-note-row' }, [noteInput]);
-        }
-
-        const isPersonalized = this._illuminatorDetailMode === 'personalized';
-        const privacyCopy = isPersonalized
-            ? 'Personalized Day mode: sends this day\'s date, top project names, sanitized commit themes, milestones, and character portraits — never source code, file paths, or secrets.'
-            : 'Strict Zero-PII mode: sends only symbolic counts, sky, season, and character portraits (no project names, villager names, or commit themes).';
-
-        const nodes = [
-            el('div', { className: 'chronicle__illuminator-header' }, [
-                el('span', { className: 'chronicle__illuminator-title', text: 'THE ILLUMINATED CHRONICLE' }),
-                el('span', { className: 'chronicle__illuminator-mode-group', ariaLabel: 'Story detail mode' }, modeButtons),
-            ]),
-            el('div', { className: 'chronicle__illuminator-styles', ariaLabel: 'Illustration style' }, styleButtons),
-            ...(noteRow ? [noteRow] : []),
-            el('div', { className: 'chronicle__illuminator-fable-box' }, [
-                el('div', {
-                    className: 'chronicle__illuminator-fable-label',
-                    text: isPersonalized ? 'LIVE DAY STORY PREVIEW' : 'LIVE ZERO-PII FABLE PREVIEW',
-                }),
-                fableEl,
-                el('p', {
-                    className: 'chronicle__illuminator-privacy',
-                    text: privacyCopy,
-                }),
-                promptDetails,
-            ]),
-            el('div', { className: 'chronicle__illuminator-actions' }, actionChildren),
-        ];
-
-        if (this._illuminatorMessage) {
-            const msg = el('p', {
-                className: [
-                    'chronicle__illuminator-status',
-                    ...(this._illuminatorTone === 'warn' ? ['chronicle__illuminator-status--warn'] : []),
-                    ...(this._illuminatorTone === 'ok' ? ['chronicle__illuminator-status--ok'] : []),
-                ],
-                text: this._illuminatorMessage,
-            });
-            msg.setAttribute('role', 'status');
-            nodes.push(msg);
-        }
-
-        if (this._illuminatorPlates.length > 0) {
-            const cards = this._illuminatorPlates.map(plate => {
-                const thumb = el('img', { className: 'chronicle__illuminator-thumb' });
-                thumb.setAttribute('src', plate.url);
-                thumb.setAttribute('alt', plate.styleLabel || 'Illuminated Chronicle plate');
-                thumb.setAttribute('decoding', 'async');
-
-                const tapestryBtn = el('button', {
-                    className: 'chronicle__export-button',
-                    text: 'Export in Tapestry',
-                });
-                tapestryBtn.type = 'button';
-                tapestryBtn.disabled = typeof this.onExportTapestry !== 'function';
-                tapestryBtn.addEventListener('click', () => { void this._exportPlateInTapestry(plate); });
-
-                const ext = plate.ext === 'jpg' || plate.mimeType === 'image/jpeg' ? 'jpg' : 'png';
-                const downloadLink = el('a', {
-                    className: 'chronicle__export-button chronicle__illuminator-download',
-                    text: `Download ${ext.toUpperCase()}`,
-                });
-                downloadLink.href = plate.url;
-                downloadLink.download = `claudeville-plate-${plate.id}.${ext}`;
-
-                const deleteBtn = el('button', {
-                    className: ['chronicle__export-button', 'chronicle__illuminator-delete'],
-                    text: 'Delete',
-                });
-                deleteBtn.type = 'button';
-                deleteBtn.addEventListener('click', () => { void this._deleteIlluminatedPlate(plate.id); });
-
-                const metaTitle = Array.isArray(plate.projects) && plate.projects.length > 0
-                    ? `${plate.styleLabel || plate.style} · ${plate.projects.join(', ')}`
-                    : (plate.styleLabel || plate.style);
-                return el('article', { className: 'chronicle__illuminator-card', dataset: { plateId: plate.id } }, [
-                    thumb,
-                    el('div', { className: 'chronicle__illuminator-card-body' }, [
-                        el('div', { className: 'chronicle__illuminator-card-meta', text: metaTitle }),
-                        el('p', { className: 'chronicle__illuminator-card-fable', text: plate.fable || '' }),
-                        el('div', { className: 'chronicle__illuminator-card-actions' }, [
-                            tapestryBtn,
-                            downloadLink,
-                            deleteBtn,
-                        ]),
-                    ]),
-                ]);
-            });
-            nodes.push(el('div', { className: 'chronicle__illuminator-gallery' }, [
-                el('div', { className: 'chronicle__illuminator-fable-label', text: 'SAVED PLATES FOR THIS DAY' }),
-                el('div', { className: 'chronicle__illuminator-cards' }, cards),
-            ]));
-        }
-
-        return nodes;
     }
 
     _spendNodes(spend, dateKey) {
@@ -2288,18 +1907,19 @@ export class ChroniclePanel {
             tapestryButton.addEventListener('click', () => this._exportTapestry());
         }
         const illuminateLabel = hasRelease ? 'Illuminate Release' : 'Illuminate Day';
+        const illuminateOpen = Boolean(this._illuminator?.open);
         const illuminateButton = el('button', {
             className: [
                 'chronicle__export-button',
                 'chronicle__illuminate-button',
-                ...(this._illuminatorOpen ? ['chronicle__illuminate-button--active'] : []),
+                ...(illuminateOpen ? ['chronicle__illuminate-button--active'] : []),
             ],
             text: illuminateLabel,
             title: 'Paint a local zero-PII 16-bit storybook plate for this Chronicle day',
             ariaLabel: illuminateLabel,
         });
         illuminateButton.type = 'button';
-        illuminateButton.setAttribute('aria-expanded', String(this._illuminatorOpen));
+        illuminateButton.setAttribute('aria-expanded', String(illuminateOpen));
         illuminateButton.addEventListener('click', () => {
             onToggleIlluminator?.(illuminateButton);
         });
@@ -2673,28 +2293,9 @@ export class ChroniclePanel {
             events: dayEvents,
             sky,
         };
-        const illuminatorDrawer = el('section', {
-            className: ['chronicle__illuminator', 'cv-frame', 'cv-frame--walnut'],
-            ariaLabel: 'The Illuminated Chronicle studio',
-        });
-        illuminatorDrawer._illuminatorContext = illuminatorContext;
-        illuminatorDrawer.hidden = !this._illuminatorOpen;
-        this._illuminatorDrawerEl = illuminatorDrawer;
-        if (this._illuminatorOpen) {
-            replaceChildren(illuminatorDrawer, this._buildIlluminatorDrawerContent(illuminatorContext));
-        }
-
+        const illuminatorDrawer = this._illuminator.createDrawer(illuminatorContext);
         const onToggleIlluminator = (button) => {
-            this._illuminatorOpen = !this._illuminatorOpen;
-            button?.setAttribute?.('aria-expanded', String(this._illuminatorOpen));
-            button?.classList?.toggle?.('chronicle__illuminate-button--active', this._illuminatorOpen);
-            illuminatorDrawer.hidden = !this._illuminatorOpen;
-            if (this._illuminatorOpen) {
-                this._refreshIlluminatorDrawer();
-                void this._loadIlluminatorDrawer(dateKey);
-            } else {
-                this._abortIlluminatorRequest();
-            }
+            this._illuminator.toggle(button, dateKey);
         };
 
         const nodes = [

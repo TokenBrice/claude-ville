@@ -6,7 +6,7 @@ import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { sessionDetailsService } from './SessionDetailsService.js';
 import { isMobileProfile } from './ProfileMode.js';
 import { SESSION_DETAIL_PANEL_REFRESH_INTERVAL } from '../../config/constants.js';
-import { BUILDING_DEFS, normalizeBuildingType } from '../../config/buildings.js';
+import { normalizeBuildingType } from '../../config/buildings.js';
 import { dialogueShape, dialogueSourceLabel } from '../../config/dialogue.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { DisposerRegistry } from './DisposerRegistry.js';
@@ -44,6 +44,7 @@ import {
     detailFreshnessLabel,
     signalProvenance,
     mcpJobLabel,
+    messageHistorySignature,
     modelPresentation,
     statusPresentation,
     waitReasonLabel,
@@ -87,6 +88,7 @@ const DIRECTOR_FEED_LIMIT = 12;
 export const PANEL_DIRECTOR_FEED_VISIBLE = 5;
 const BUILDING_SIGNAL_REFRESH_INTERVAL = 5000;
 const AGENT_REFRESH_INTERVAL = 200;
+const PIN_COMPARE_REFRESH_INTERVAL = 200;
 const JOURNEY_BREADCRUMB_LIMIT = 5;
 const PIN_COMPARE_LIMIT = 2;
 const NARRATION_ENTRY_LIMIT = 20;
@@ -100,19 +102,8 @@ const ACTIVITY_TAB_LABELS = Object.freeze({
     work: 'WORK',
     life: 'LIFE',
 });
-const CONFIGURED_BUILDING_TYPES = new Set(BUILDING_DEFS.map(def => normalizeBuildingType(def.type)));
-const BUILDING_PAYLOAD_STRING_LIMIT = 512;
-const BUILDING_PAYLOAD_ARRAY_LIMIT = 3;
-// VillageDirector `recentTools` keeps BuildingPanelModel's DIRECTOR_TOOL_LIMIT.
-const BUILDING_PAYLOAD_TOOL_LIMIT = 4;
 // A cached `building:mine-assay` / `building:forge-workload` reading.
 const BUILDING_EVENT_READING_TTL_MS = 60_000;
-const BUILDING_PAYLOAD_DEPTH_LIMIT = 3;
-const BUILDING_PAYLOAD_NODE_LIMIT = 64;
-const BUILDING_PAYLOAD_FIELD_LIMIT = 128;
-const BUILDING_PAYLOAD_CHARACTER_LIMIT = 8192;
-const BUILDING_PAYLOAD_SCAN_LIMIT = 512;
-const BUILDING_PAYLOAD_ENTRY_LIMIT = 64;
 const PROMPT_DETAIL_MAX_LENGTH = 200;
 
 // 7.4 — header ghost buttons carry 8x8 art-pixel glyphs drawn at 2x (16px),
@@ -310,7 +301,8 @@ export function resolveClose({ origin = 'panel' } = {}) {
 }
 
 function hasOpenPopover(documentRef = globalThis.document) {
-    for (const id of ['soundPanel', 'spendBreakdownPanel']) {
+    if (documentRef?.querySelector?.('[data-popover-open="true"]')) return true;
+    for (const id of ['soundPanel', 'spendBreakdownPanel', 'topbarConnectionDetails']) {
         const panel = documentRef?.getElementById?.(id);
         if (panel && !panel.hidden && panel.style?.display !== 'none') return true;
     }
@@ -327,72 +319,6 @@ function hasOpenPopover(documentRef = globalThis.document) {
         return popover.hasAttribute?.('open') === true || popover.open === true;
     });
 }
-
-// `recentTools`, `working`, `updatedAt`, `agentId`, `reason` and `ts` are the
-// VillageDirector building-signal schema (`counts`, `recentTools[]`), read by
-// BuildingPanelModel.projectBuildingDirectorSignal.
-const BUILDING_PAYLOAD_FIELDS = new Set([
-    'active',
-    'activeAgents',
-    'activity',
-    'agentId',
-    'alert',
-    'alerts',
-    'count',
-    'counts',
-    'data',
-    'detail',
-    'error',
-    'errorCount',
-    'errored',
-    'errors',
-    'headline',
-    'inbound',
-    'incident',
-    'incidents',
-    'issue',
-    'issues',
-    'label',
-    'lastWork',
-    'line',
-    'message',
-    'name',
-    'occupied',
-    'path',
-    'payload',
-    'phase',
-    'problem',
-    'problems',
-    'queue',
-    'queueDepth',
-    'queued',
-    'queues',
-    'reason',
-    'recent',
-    'recentTools',
-    'recentWork',
-    'recency',
-    'recencyScore',
-    'route',
-    'routes',
-    'score',
-    'signal',
-    'state',
-    'status',
-    'summary',
-    'text',
-    'tier',
-    'title',
-    'ts',
-    'updatedAt',
-    'waiting',
-    'warning',
-    'warnings',
-    'work',
-    'working',
-]);
-// The director keeps its newest tool events last: keep that tail.
-const BUILDING_PAYLOAD_TAIL_FIELDS = new Set(['recentTools']);
 
 const BEHAVIOR_STATE_LABELS = Object.freeze({
     blocked: 'Blocked',
@@ -490,11 +416,12 @@ export class ActivityPanel {
         this._buildingRefreshGeneration = 0;
         this.toast = toast || new Toast();
         this._ownsToast = !toast;
-        this._buildingSignalByType = new Map();
-        this._villageDirectorByType = new Map();
         this._agentRefreshTimer = null;
         this._agentRefreshAt = -Infinity;
         this._agentInfoPending = false;
+        this._pinRefreshTimer = null;
+        this._pinRefreshAt = -Infinity;
+        this._pinRefreshFetchPending = false;
         this._executionMemberIds = new Set();
         this._waterfallChildren = [];
         this._pollTimer = null;
@@ -774,7 +701,7 @@ export class ActivityPanel {
                 }
             }
             if (agent?.id && this._pinned.has(agent.id)) {
-                this._refreshPinCompare({ fetch: true });
+                this._schedulePinCompareRefresh({ fetch: true });
             }
             if (this._mode === 'agent' && agent?.id && agent.id === this.currentAgent?.id) {
                 // Keep every dialogue entry and retire a stale answer even during a burst.
@@ -827,10 +754,6 @@ export class ActivityPanel {
             if (this._mode === 'building') this.hide();
         };
         this._onBuildingPresence = () => this._scheduleBuildingRefresh();
-        this._onBuildingSignal = (payload) => {
-            this._cacheBuildingPayload(payload, this._buildingSignalByType);
-            this._scheduleBuildingRefresh();
-        };
         // Each building reading refreshes only the building that shows it.
         // Event readings carry their arrival time: a fresh snapshot reading
         // wins, and a cached one expires after BUILDING_EVENT_READING_TTL_MS.
@@ -855,7 +778,6 @@ export class ActivityPanel {
             }
         };
         this._onVillageDirector = (payload) => {
-            this._cacheVillageDirectorPayload(payload);
             // #47 — fold the snapshot's narrative scenes into the bounded feed
             // regardless of mode, so the chronicle ribbon carries history once
             // an agent is opened.
@@ -928,7 +850,6 @@ export class ActivityPanel {
         this._listeners.add(eventBus.on(EVENTS.BUILDING_SELECTED, this._onBuildingSelected));
         this._listeners.add(eventBus.on(EVENTS.BUILDING_DESELECTED, this._onBuildingDeselected));
         this._listeners.add(eventBus.on(EVENTS.BUILDING_ACTIVE_AGENTS, this._onBuildingPresence));
-        this._listeners.add(eventBus.on(EVENTS.VILLAGE_BUILDING_SIGNAL, this._onBuildingSignal));
         this._listeners.add(eventBus.on(EVENTS.VILLAGE_DIRECTOR, this._onVillageDirector));
         this._listeners.add(eventBus.on(EVENTS.BUILDING_MINE_ASSAY, this._onMineAssay));
         this._listeners.add(eventBus.on(EVENTS.BUILDING_FORGE_WORKLOAD, this._onForgeWorkload));
@@ -1261,7 +1182,13 @@ export class ActivityPanel {
             const hasVisible = visibleSections.length > 0;
             const hasContent = visibleSections.some((section) => {
                 if (section.dataset?.section === 'cost-tokens') {
-                    return !this.dom?.panelNoUsage || this.dom.panelNoUsage.style?.display === 'none';
+                    const hasTokens = Boolean(this.dom?.panelTokenGrid && !this.dom.panelTokenGrid.hidden);
+                    const hasCost = Boolean(
+                        this.dom?.panelCostRow
+                        && !this.dom.panelCostRow.hidden
+                        && !this.dom?.panelEstCost?.classList?.contains?.('activity-panel__stat-value--empty'),
+                    );
+                    return hasTokens || hasCost;
                 }
                 if (section.dataset?.section === 'messages') {
                     return Boolean(this._hasTranscriptMessages || this._hasMessageEdges);
@@ -1583,8 +1510,42 @@ export class ActivityPanel {
         this._pinToggleBtn.setAttribute('aria-label', label);
     }
 
+    _schedulePinCompareRefresh({ fetch = false } = {}) {
+        if (this._destroyed) return;
+        if (fetch) this._pinRefreshFetchPending = true;
+        const now = Date.now();
+        const elapsed = now - this._pinRefreshAt;
+        if (elapsed >= PIN_COMPARE_REFRESH_INTERVAL && !this._pinRefreshTimer) {
+            this._pinRefreshAt = now;
+            const shouldFetch = this._pinRefreshFetchPending;
+            this._pinRefreshFetchPending = false;
+            this._refreshPinCompare({ fetch: shouldFetch });
+            return;
+        }
+        if (this._pinRefreshTimer) return;
+        const delay = Math.max(0, PIN_COMPARE_REFRESH_INTERVAL - elapsed);
+        this._pinRefreshTimer = setTimeout(() => {
+            this._pinRefreshTimer = null;
+            if (this._destroyed) return;
+            this._pinRefreshAt = Date.now();
+            const shouldFetch = this._pinRefreshFetchPending;
+            this._pinRefreshFetchPending = false;
+            this._refreshPinCompare({ fetch: shouldFetch });
+        }, delay);
+    }
+
+    _cancelPinCompareRefresh() {
+        if (this._pinRefreshTimer) {
+            clearTimeout(this._pinRefreshTimer);
+            this._pinRefreshTimer = null;
+        }
+        this._pinRefreshFetchPending = false;
+    }
+
     _refreshPinCompare({ fetch = false } = {}) {
         if (this._destroyed) return;
+        this._pinRefreshAt = Date.now();
+        if (fetch) this._cancelPinCompareRefresh();
         const world = this._getWorld();
         let identityChanged = false;
         for (const [id, key] of this._pinIdentities) {
@@ -2828,18 +2789,35 @@ export class ActivityPanel {
         this._updateCausalWaterfall(this.currentAgent);
         this._renderToolHistory(this._causalWaterfallToolHistory);
         this._renderMessages(data.messages || []);
-        // A failed refresh can return the previous snapshot from cache.
+        // A failed refresh can return the previous snapshot from cache: keep
+        // cached history with the freshness badge, but preserve live snapshot
+        // usage, prompt, and plan rather than rolling them backward.
         const stamp = cache?.entry?.stamp;
+        const stampMismatch = Boolean(
+            cache?.stampMoved
+            || cache?.matchesSnapshot === false
+            || (stamp != null && stamp !== snapshot),
+        );
         if (!this._detailTurns.has(data)) this._detailTurns.set(data, turnStamp);
-        this._setClosedTurnDetail(data, stamp != null && stamp !== snapshot ? null : this._detailTurns.get(data));
-        this._renderTokenUsage(data.tokenUsage || data.tokens || data.usage);
-        if (Object.prototype.hasOwnProperty.call(data, 'lastPrompt')
-            || Object.prototype.hasOwnProperty.call(data, 'todos')) {
-            this._updatePromptPlan({
-                ...agent,
-                lastPrompt: data.lastPrompt ?? agent.lastPrompt,
-                todos: Array.isArray(data.todos) ? data.todos : agent.todos,
-            });
+        this._setClosedTurnDetail(data, stampMismatch ? null : this._detailTurns.get(data));
+        if (stampMismatch) {
+            const snapshotUsage = this._snapshotTokenUsage();
+            if (snapshotUsage) {
+                this._renderUsage(snapshotUsage, { fromSnapshot: true });
+            } else {
+                this._renderTokenUsage(data.tokenUsage || data.tokens || data.usage);
+            }
+            this._updatePromptPlan(this.currentAgent);
+        } else {
+            this._renderTokenUsage(data.tokenUsage || data.tokens || data.usage);
+            if (Object.prototype.hasOwnProperty.call(data, 'lastPrompt')
+                || Object.prototype.hasOwnProperty.call(data, 'todos')) {
+                this._updatePromptPlan({
+                    ...agent,
+                    lastPrompt: data.lastPrompt ?? agent.lastPrompt,
+                    todos: Array.isArray(data.todos) ? data.todos : agent.todos,
+                });
+            }
         }
         this._syncTabEmptyStates();
     }
@@ -2848,16 +2826,10 @@ export class ActivityPanel {
 
     _renderToolHistory(tools) {
         const limited = (tools || []).slice(-PANEL_TOOL_LIMIT);
-        const baseSignature = toolHistorySignature(limited, {
+        const signature = toolHistorySignature(limited, {
             limit: PANEL_TOOL_LIMIT,
             detailLength: 45,
         });
-        // Exit codes can arrive after the tool row itself (Codex completion
-        // events), so fold them into the signature to force a re-render.
-        const exitSignature = limited
-            .map(row => (Number.isFinite(Number(row?.toolExitCode)) ? row.toolExitCode : ''))
-            .join(',');
-        const signature = `${baseSignature}|${exitSignature}`;
         if (signature === this._renderSignatures.toolHistory) return;
         this._renderSignatures.toolHistory = signature;
 
@@ -2935,11 +2907,7 @@ export class ActivityPanel {
 
     _renderMessages(messages) {
         const limited = (messages || []).slice(-PANEL_MESSAGE_LIMIT);
-        const signature = `${limited.length}|${hashRows(limited, [
-            row => row?.ts || 0,
-            row => row?.role || '',
-            row => row?.text || '',
-        ])}`;
+        const signature = messageHistorySignature(limited, { limit: PANEL_MESSAGE_LIMIT });
         if (signature === this._renderSignatures.messages) return;
         this._renderSignatures.messages = signature;
 
@@ -4542,7 +4510,6 @@ export class ActivityPanel {
             todosUpdatedAt: snapshot?.todosUpdatedAt || null,
             forgeWorkload: snapshot?.forgeWorkload || this._cachedBuildingReading(this._forgeWorkload, now),
             mineAssay: snapshot?.mineAssay || this._cachedBuildingReading(this._mineAssay, now),
-            external: this._buildingExternalData(type),
             harborAvailable,
             harborPendingAvailable,
             harborFailedAvailable,
@@ -4572,283 +4539,11 @@ export class ActivityPanel {
         return occupants;
     }
 
-    _buildingExternalData(type) {
-        const director = this._villageDirectorByType.get(type) || null;
-        const signal = this._buildingSignalByType.get(type) || null;
-        if (!director && !signal) return null;
-        return this._mergeBuildingPayload(director || {}, signal || {});
-    }
-
     _buildingKey(value) {
         const raw = value && typeof value === 'object'
             ? (value.type || value.buildingType || value.building || value.id || value.key)
             : value;
         return normalizeBuildingType(String(raw || '').trim().toLowerCase()) || '';
-    }
-
-    _isConfiguredBuildingKey(value) {
-        const key = this._buildingKey(value);
-        return !!key && (CONFIGURED_BUILDING_TYPES.has(key) || !!this._getBuildingByType(key));
-    }
-
-    _cacheBuildingPayload(payload, targetMap) {
-        if (!targetMap) return;
-        for (const [type, value] of this._buildingPayloadEntries(payload)) {
-            const key = this._buildingKey(type);
-            if (!this._isConfiguredBuildingKey(key) || !value || typeof value !== 'object') continue;
-            const projected = this._projectBuildingPayload(value);
-            if (Object.keys(projected).length) targetMap.set(key, projected);
-            else targetMap.delete(key);
-        }
-    }
-
-    // Each director snapshot is whole: a building it no longer names drops
-    // out instead of keeping its last reading forever.
-    // A per-building overlay older than the snapshot gives way to it (kept
-    // only when its own `updatedAt` is newer than the snapshot's).
-    _cacheVillageDirectorPayload(payload) {
-        const next = new Map();
-        this._cacheBuildingPayload(payload, next);
-        this._villageDirectorByType = next;
-        for (const [key, snapshot] of next) {
-            const overlay = this._buildingSignalByType?.get(key);
-            if (!overlay) continue;
-            const overlayAt = Number(overlay.updatedAt) || 0;
-            const snapshotAt = Number(snapshot.updatedAt) || 0;
-            if (!(overlayAt > snapshotAt)) this._buildingSignalByType.delete(key);
-        }
-    }
-
-    _buildingPayloadEntries(payload, depth = 0, budget = null) {
-        const remaining = budget || { scanned: 0, entries: 0 };
-        if (
-            !payload
-            || depth > 3
-            || remaining.scanned >= BUILDING_PAYLOAD_SCAN_LIMIT
-            || remaining.entries >= BUILDING_PAYLOAD_ENTRY_LIMIT
-        ) return [];
-        if (Array.isArray(payload)) {
-            const entries = [];
-            for (const item of payload) {
-                if (
-                    remaining.scanned >= BUILDING_PAYLOAD_SCAN_LIMIT
-                    || remaining.entries >= BUILDING_PAYLOAD_ENTRY_LIMIT
-                ) break;
-                remaining.scanned++;
-                entries.push(...this._buildingPayloadEntries(item, depth + 1, remaining));
-            }
-            return entries;
-        }
-        if (typeof payload !== 'object') return [];
-
-        const directKey = this._payloadBuildingKey(payload);
-        if (directKey) {
-            remaining.entries++;
-            return [[directKey, payload]];
-        }
-
-        const entries = [];
-        const containerKeys = [
-            'buildings',
-            'buildingSignals',
-            'building_signals',
-            'signals',
-            'selectedBuildingSignal',
-            'directives',
-            'director',
-            'payload',
-            'data',
-        ];
-        for (const containerKey of containerKeys) {
-            const container = payload[containerKey];
-            if (!container || typeof container !== 'object') continue;
-            const directContainerKey = this._payloadBuildingKey(container);
-            if (directContainerKey) {
-                entries.push([directContainerKey, container]);
-                remaining.entries++;
-                continue;
-            }
-            if (Array.isArray(container)) {
-                for (const item of container) {
-                    if (
-                        remaining.scanned >= BUILDING_PAYLOAD_SCAN_LIMIT
-                        || remaining.entries >= BUILDING_PAYLOAD_ENTRY_LIMIT
-                    ) break;
-                    remaining.scanned++;
-                    entries.push(...this._buildingPayloadEntries(item, depth + 1, remaining));
-                }
-                continue;
-            }
-            const directConfiguredKeys = new Set();
-            for (const configuredType of CONFIGURED_BUILDING_TYPES) {
-                if (
-                    remaining.entries >= BUILDING_PAYLOAD_ENTRY_LIMIT
-                    || !Object.prototype.hasOwnProperty.call(container, configuredType)
-                ) continue;
-                const configuredValue = container[configuredType];
-                if (!configuredValue || typeof configuredValue !== 'object') continue;
-                entries.push([configuredType, configuredValue]);
-                directConfiguredKeys.add(configuredType);
-                remaining.entries++;
-            }
-            for (const key in container) {
-                if (!Object.prototype.hasOwnProperty.call(container, key)) continue;
-                if (directConfiguredKeys.has(key)) continue;
-                if (
-                    remaining.scanned >= BUILDING_PAYLOAD_SCAN_LIMIT
-                    || remaining.entries >= BUILDING_PAYLOAD_ENTRY_LIMIT
-                ) break;
-                remaining.scanned++;
-                const value = container[key];
-                if (value && typeof value === 'object') {
-                    const mapKey = this._buildingKey(key);
-                    if (this._isConfiguredBuildingKey(mapKey)) {
-                        entries.push([mapKey, value]);
-                        remaining.entries++;
-                    } else {
-                        entries.push(...this._buildingPayloadEntries(value, depth + 1, remaining));
-                    }
-                }
-            }
-        }
-        if (entries.length) return entries;
-
-        for (const key in payload) {
-            if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
-            if (
-                remaining.scanned >= BUILDING_PAYLOAD_SCAN_LIMIT
-                || remaining.entries >= BUILDING_PAYLOAD_ENTRY_LIMIT
-            ) break;
-            remaining.scanned++;
-            const value = payload[key];
-            if (this._looksLikeBuildingPayloadMapEntry(key, value)) {
-                entries.push([this._buildingKey(key), value]);
-                remaining.entries++;
-            }
-        }
-        return entries;
-    }
-
-    _payloadBuildingKey(payload) {
-        for (const key of ['building', 'buildingType', 'targetBuilding', 'targetBuildingType']) {
-            const value = payload?.[key];
-            if (value) return this._buildingKey(value);
-        }
-        for (const key of ['type', 'id', 'key']) {
-            const value = payload?.[key];
-            const buildingKey = this._buildingKey(value);
-            if (buildingKey && (this._getBuildingByType(buildingKey) || this._buildingKey(this._selectedBuilding) === buildingKey)) {
-                return buildingKey;
-            }
-        }
-        return '';
-    }
-
-    _looksLikeBuildingPayloadMapEntry(key, value) {
-        const buildingKey = this._buildingKey(key);
-        if (!buildingKey || !value || typeof value !== 'object' || Array.isArray(value)) return false;
-        if (!this._isConfiguredBuildingKey(buildingKey)) return false;
-        if (this._getBuildingByType(buildingKey) || this._buildingKey(this._selectedBuilding) === buildingKey) return true;
-        return this._hasAnyKey(value, [
-            'count',
-            'tier',
-            'recencyScore',
-            'headline',
-            'summary',
-            'message',
-            'signal',
-            'queue',
-            'queued',
-            'routes',
-            'recentWork',
-            'status',
-            'state',
-        ]);
-    }
-
-    _projectBuildingPayload(value, depth = 0, budget = null) {
-        const remaining = budget || { nodes: 0, fields: 0, characters: 0 };
-        if (
-            depth > BUILDING_PAYLOAD_DEPTH_LIMIT
-            || value === null
-            || value === undefined
-            || remaining.nodes >= BUILDING_PAYLOAD_NODE_LIMIT
-        ) return {};
-        if (typeof value !== 'object' || Array.isArray(value)) return {};
-        remaining.nodes++;
-        const projected = {};
-        // The director's own building `type` rides at the top level only.
-        if (depth === 0 && typeof value.type === 'string' && value.type.trim()) {
-            projected.type = truncateText(value.type.trim(), 32);
-        }
-        for (const [key, fieldValue] of Object.entries(value)) {
-            if (!BUILDING_PAYLOAD_FIELDS.has(key)) continue;
-            if (remaining.fields >= BUILDING_PAYLOAD_FIELD_LIMIT) break;
-            remaining.fields++;
-            if (typeof fieldValue === 'string') {
-                const available = BUILDING_PAYLOAD_CHARACTER_LIMIT - remaining.characters;
-                if (available <= 0) continue;
-                projected[key] = truncateText(
-                    fieldValue.trim(),
-                    Math.min(BUILDING_PAYLOAD_STRING_LIMIT, available),
-                );
-                remaining.characters += projected[key].length;
-            } else if (typeof fieldValue === 'number') {
-                if (Number.isFinite(fieldValue)) projected[key] = fieldValue;
-            } else if (typeof fieldValue === 'boolean') {
-                projected[key] = fieldValue;
-            } else if (Array.isArray(fieldValue)) {
-                const items = (BUILDING_PAYLOAD_TAIL_FIELDS.has(key)
-                    ? fieldValue.slice(-BUILDING_PAYLOAD_TOOL_LIMIT)
-                    : fieldValue.slice(0, BUILDING_PAYLOAD_ARRAY_LIMIT))
-                    .map(item => {
-                        if (typeof item === 'string') {
-                            const available = BUILDING_PAYLOAD_CHARACTER_LIMIT - remaining.characters;
-                            if (available <= 0) return null;
-                            const projectedItem = truncateText(
-                                item.trim(),
-                                Math.min(BUILDING_PAYLOAD_STRING_LIMIT, available),
-                            );
-                            remaining.characters += projectedItem.length;
-                            return projectedItem;
-                        }
-                        if (typeof item === 'number') return Number.isFinite(item) ? item : null;
-                        if (typeof item === 'boolean') return item;
-                        if (item && typeof item === 'object') {
-                            const nested = this._projectBuildingPayload(item, depth + 1, remaining);
-                            return Object.keys(nested).length ? nested : null;
-                        }
-                        return null;
-                    })
-                    .filter(item => item !== null);
-                if (items.length) projected[key] = items;
-            } else if (fieldValue && typeof fieldValue === 'object') {
-                const nested = this._projectBuildingPayload(fieldValue, depth + 1, remaining);
-                if (Object.keys(nested).length) projected[key] = nested;
-            }
-        }
-        return projected;
-    }
-
-    _mergeBuildingPayload(base, overlay) {
-        const merged = { ...(base || {}), ...(overlay || {}) };
-        for (const key of ['signal', 'status', 'state', 'queue', 'route', 'routes', 'recent', 'recentWork', 'activity']) {
-            const left = base?.[key];
-            const right = overlay?.[key];
-            if (left && right && typeof left === 'object' && typeof right === 'object' && !Array.isArray(left) && !Array.isArray(right)) {
-                merged[key] = { ...left, ...right };
-            }
-        }
-        return merged;
-    }
-
-    _hasAnyKey(source, keys) {
-        if (!source || typeof source !== 'object') return false;
-        return keys.some(key => this._hasOwn(source, key));
-    }
-
-    _hasOwn(source, key) {
-        return Object.prototype.hasOwnProperty.call(source, key);
     }
 
     _buildingRow(label, value) {
@@ -4908,6 +4603,7 @@ export class ActivityPanel {
             () => this._unpublishReservedRect?.(),
             () => { this._focusRequestVersion++; },
             () => this._cancelAgentRefresh(),
+            () => this._cancelPinCompareRefresh(),
             () => this._stopPolling(),
             () => this._stopBuildingPolling(),
             () => this._cancelBuildingRefresh(),
@@ -4996,8 +4692,6 @@ export class ActivityPanel {
         this._pinIdentities.clear();
         eventBus.emit(EVENTS.AGENTS_PINS_CHANGED, { pinnedAgentIds: [] });
         this._pinned.clear();
-        this._buildingSignalByType.clear();
-        this._villageDirectorByType.clear();
         this._mineAssay = null;
         this._forgeWorkload = null;
         this._latestVillageState = null;
@@ -5053,16 +4747,12 @@ export class ActivityPanel {
         this._relationshipsSectionEl = null;
         this._relationshipsBodyEl = null;
         this._messageEdgesSectionEl = null;
-        this._hasTranscriptMessages = false;
-        this._hasMessageEdges = false;
         this._messageEdgesBodyEl = null;
         this._executionTreeSectionEl = null;
         this._executionTreeBodyEl = null;
         this._causalWaterfallSectionEl = null;
         this._causalWaterfallSummaryEl = null;
         this._causalWaterfallBodyEl = null;
-        this._causalWaterfallRows = [];
-        this._causalWaterfallToolHistory = [];
         this._promptPlanSectionEl = null;
         this._promptPlanTitleEl = null;
         this._tabsEl = null;

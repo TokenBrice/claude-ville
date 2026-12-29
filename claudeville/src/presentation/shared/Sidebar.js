@@ -27,6 +27,7 @@ import {
 } from './AgentSelection.js';
 import { shortToolName } from '../../domain/services/ToolIdentity.js';
 import {
+    agentPortraitSignature,
     agentStatusWord,
     attentionReason,
     bucketWord,
@@ -42,7 +43,7 @@ import {
     silentSignal,
     waitReasonLabel,
 } from './AgentPresentation.js';
-import { AvatarCanvas } from './AvatarCanvas.js';
+import { AvatarCanvas, portraitExpressionForAgent } from './AvatarCanvas.js';
 
 // EN-1: a degraded village whose link is down is the server, not a source.
 const SERVER_UNREACHABLE = 'server-unreachable';
@@ -105,6 +106,7 @@ export function sidebarListRowKey(agent, extras = {}) {
         agent.rootSessionId,
         agent.departedAt,
         agent.statusSince,
+        portraitExpressionForAgent(agent),
         extras.parentLabel,
     ].join('|');
 }
@@ -233,9 +235,10 @@ function lowerFirst(text) {
 // 9.3 — what a row's bust depends on. The avatar repaints only when this
 // changes (AvatarCanvas.draw also skips an unchanged render key).
 function bustIdentityKey(agent) {
-    return [agent?.id, agent?.name, agent?.agentName, agent?.model, agent?.effort, agent?.provider, agent?.teamName, agentTrimAccent(agent)]
-        .map(value => value ?? '')
-        .join('\u0001');
+    return agentPortraitSignature(agent, {
+        trimAccent: agentTrimAccent(agent),
+        expression: portraitExpressionForAgent(agent),
+    });
 }
 
 // Busts are created when a row comes within four rows of the list's view.

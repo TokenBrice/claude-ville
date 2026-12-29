@@ -15,6 +15,8 @@ export function installChromeTooltip(doc = document) {
     const tip = doc.getElementById('cvTip');
     if (!tip?.showPopover) return () => {};
     let anchor = null;
+    let priorInlineAnchorName = '';
+    let priorInlineAnchorPriority = '';
     let pending = null;
     let timer = 0;
     let closedAt = -Infinity;
@@ -49,8 +51,15 @@ export function installChromeTooltip(doc = document) {
         pending = null;
         if (!anchor) return;
         liveTip.disconnect();
-        if (nativeAnchor) anchor.style.removeProperty('anchor-name');
-        else {
+        if (nativeAnchor) {
+            if (priorInlineAnchorName) {
+                anchor.style.setProperty('anchor-name', priorInlineAnchorName, priorInlineAnchorPriority);
+            } else {
+                anchor.style.removeProperty('anchor-name');
+            }
+            priorInlineAnchorName = '';
+            priorInlineAnchorPriority = '';
+        } else {
             doc.removeEventListener('scroll', position, true);
             view?.removeEventListener?.('resize', position);
         }
@@ -77,8 +86,20 @@ export function installChromeTooltip(doc = document) {
         if (!target.isConnected || !target.dataset.tip || hasBlockingSurface(target)) return;
         if (anchor) hide();
         if (nativeAnchor) {
+            priorInlineAnchorName = typeof target.style.getPropertyValue === 'function'
+                ? (target.style.getPropertyValue('anchor-name') || '')
+                : '';
+            priorInlineAnchorPriority = typeof target.style.getPropertyPriority === 'function'
+                ? (target.style.getPropertyPriority('anchor-name') || '')
+                : '';
             const names = getComputedStyle(target).anchorName;
-            target.style.setProperty('anchor-name', names && names !== 'none' ? `${names}, ${ANCHOR}` : ANCHOR);
+            const nameList = names && names !== 'none'
+                ? names.split(',').map(part => part.trim()).filter(Boolean)
+                : [];
+            const nextAnchor = nameList.includes(ANCHOR)
+                ? nameList.join(', ')
+                : (nameList.length ? `${nameList.join(', ')}, ${ANCHOR}` : ANCHOR);
+            target.style.setProperty('anchor-name', nextAnchor);
         } else {
             doc.addEventListener('scroll', position, true);
             view?.addEventListener?.('resize', position);
@@ -92,7 +113,11 @@ export function installChromeTooltip(doc = document) {
         }
         anchor = target;
         liveTip.observe(target, { attributeFilter: ['data-tip'] });
-        liveTip.observe(doc.body, { childList: true, subtree: true });
+        const scopeRoot = target.closest?.(SCOPE) || target.parentNode || doc.body;
+        if (scopeRoot) liveTip.observe(scopeRoot, { childList: true, subtree: true });
+        if (scopeRoot && scopeRoot !== doc.body && scopeRoot.parentNode) {
+            liveTip.observe(scopeRoot.parentNode, { childList: true });
+        }
         tip.showPopover();
         position();
     };

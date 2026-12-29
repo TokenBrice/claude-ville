@@ -328,3 +328,98 @@ test('XP-8: opening the Hall drops a pending date render but never an export of 
     assert.deepEqual(failures, [], 'a superseded Hall read reports nothing');
 });
 
+test('ChronicleIlluminatorDrawer guards cross-day races, reports failed deletes, aborts on Hall, and restricts plate URLs', async (t) => {
+    const { ChronicleIlluminatorDrawer, safeIlluminatorPlateUrl } = await import(
+        '../../claudeville/src/presentation/shared/ChronicleIlluminatorDrawer.js'
+    );
+    const { document, Node, Image } = globalThis;
+    t.after(() => Object.assign(globalThis, { document, Node, Image }));
+    globalThis.Node = MiniElement;
+    globalThis.document = {
+        createElement: tag => new MiniElement(tag),
+        createTextNode: text => Object.assign(new MiniElement('#text'), { nodeType: 3, textContent: text }),
+    };
+
+    // URL validation accepts only same-origin /api/illuminator/ paths.
+    assert.equal(safeIlluminatorPlateUrl('/api/illuminator/plate?id=abc'), '/api/illuminator/plate?id=abc');
+    assert.equal(safeIlluminatorPlateUrl('https://evil.example/api/illuminator/plate'), null);
+    assert.equal(safeIlluminatorPlateUrl('//evil.example/api/illuminator/plate'), null);
+    assert.equal(safeIlluminatorPlateUrl('/api/illuminator/../secret'), null);
+    assert.equal(safeIlluminatorPlateUrl('javascript:alert(1)'), null);
+
+    // Paint finishing after a day switch must not contaminate the new day's gallery.
+    const dayA = '2026-11-19';
+    const dayB = '2026-11-20';
+    let active = { destroyed: false, request: 1, dateKey: dayA, dateReadSeq: 1, viewSeq: 1, isRequestCurrent: () => true };
+    let resolvePaint;
+    let aborted = false;
+    const exports = [];
+    const drawer = new ChronicleIlluminatorDrawer({
+        fetchImpl: (url, opts) => {
+            if (opts?.signal) opts.signal.addEventListener('abort', () => { aborted = true; });
+            if (url === '/api/illuminator/generate') {
+                return new Promise(resolve => { resolvePaint = resolve; });
+            }
+            if (url === '/api/illuminator/delete') {
+                return Promise.resolve({ ok: false, json: async () => ({ error: 'Delete rejected' }) });
+            }
+            return new Promise(() => {});
+        },
+        onExportTapestry: async (payload) => { exports.push(payload); },
+        getActiveContext: () => active,
+    });
+    drawer.open = true;
+    const host = drawer.createDrawer({ dateKey: dayA, summary: summarizeDay([]), events: [], sky: null });
+    assert.ok(host);
+
+    const paintPromise = drawer.paint({ dateKey: dayA, summary: summarizeDay([]), events: [], sky: null });
+    active = { ...active, dateKey: dayB, dateReadSeq: 2, viewSeq: 2 };
+    drawer.resetForDateChange();
+    resolvePaint({
+        ok: true,
+        json: async () => ({ id: 'plate-a', dateKey: dayA, style: 'storybook', url: '/api/illuminator/plate?id=plate-a' }),
+    });
+    await paintPromise;
+    assert.deepEqual(drawer.plates, [], 'stale day-A paint never enters day-B gallery');
+    assert.equal(drawer.painting, false);
+
+    // Non-OK delete reports warning status instead of failing silently.
+    drawer.plates = [{ id: 'plate-b', dateKey: dayB, url: '/api/illuminator/plate?id=plate-b' }];
+    await drawer.deletePlate('plate-b', { dateKey: dayB });
+    assert.equal(drawer.plates.length, 1);
+    assert.equal(drawer.tone, 'warn');
+    assert.equal(drawer.message, 'Delete rejected');
+
+    // Export-in-tapestry aborts if the selected day changes while the plate image loads.
+    let finishImageLoad;
+    globalThis.Image = class {
+        set src(_value) { finishImageLoad = () => this.onload?.(); }
+    };
+    const exportPromise = drawer.exportPlateInTapestry(
+        { id: 'plate-b', url: '/api/illuminator/plate?id=plate-b' },
+        { dateKey: dayB },
+    );
+    active = { ...active, dateKey: dayA, dateReadSeq: 3, viewSeq: 3 };
+    finishImageLoad();
+    await exportPromise;
+    assert.equal(exports.length, 0, 'day change during image load drops tapestry export');
+
+    // _showHall aborts any in-flight Illuminator request and clears the drawer.
+    const modal = { contentEl: new MiniElement('div'), isRequestCurrent: req => req === 1 };
+    const panel = new ChroniclePanel({
+        modal,
+        chronicleLog: { async readBiographies() { return []; } },
+        fetchImpl: (_url, opts) => new Promise(() => {
+            opts?.signal?.addEventListener('abort', () => { aborted = true; });
+        }),
+    });
+    panel._request = 1;
+    panel._selectedDateKey = dayB;
+    panel._illuminator.open = true;
+    void panel._illuminator.load(dayB);
+    await panel._showHall(1);
+    assert.equal(aborted, true, '_showHall aborts in-flight Illuminator fetches');
+    assert.equal(panel._illuminator._drawerEl, null, '_showHall clears drawer element');
+});
+
+

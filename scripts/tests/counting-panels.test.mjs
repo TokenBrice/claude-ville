@@ -8,10 +8,13 @@ import {
     DEPARTED_WORD,
     STATUS_WORDS,
     bucketWord,
+    detailFreshnessLabel,
     isAgedQuietRow,
+    messageHistorySignature,
     silentSignal,
     statusPresentation,
     statusWord,
+    toolHistorySignature,
 } from '../../claudeville/src/presentation/shared/AgentPresentation.js';
 import { formatStatusElapsed, formatTokens } from '../../claudeville/src/presentation/shared/Formatters.js';
 import { TokenUsage } from '../../claudeville/src/domain/value-objects/TokenUsage.js';
@@ -229,4 +232,65 @@ test('the tally bar repaints on a Claude-only limit change and on its removal', 
     assert.notEqual(key({ codex, quota: { highestActiveLimit: { ...limit, severity: 'warning' } } }), before, 'Claude-only update');
     assert.notEqual(key({ codex, quota: {} }), before, 'the reading expired');
     assert.equal(key({ codex, quota: { highestActiveLimit: { ...limit } } }), before);
+});
+
+test('detailCacheState reports stamp mismatch and detailFreshnessLabel marks moved snapshots stale', async (t) => {
+    const service = sessionDetailsService;
+    service.clear();
+    t.after(() => service.clear());
+
+    let failNext = false;
+    t.mock.method(globalThis, 'fetch', async () => {
+        if (failNext) return { ok: false, status: 503 };
+        return {
+            ok: true,
+            json: async () => ({
+                toolHistory: [{ ts: 100, tool: 'Bash', detail: 'npm test' }],
+                tokenUsage: { input: 10, output: 5 },
+                lastPrompt: 'old prompt',
+            }),
+        };
+    });
+
+    const agent = {
+        id: 'freshness-agent',
+        provider: 'claude',
+        projectPath: '/work/demo',
+        lastSessionActivity: 1_000,
+        status: 'working',
+        tokens: { input: 10, output: 5 },
+    };
+    await service.fetchSessionDetail(agent);
+    const aligned = service.detailCacheState(agent);
+    assert.equal(aligned.isFresh, true);
+    assert.equal(aligned.stampMoved, false);
+    assert.equal(aligned.matchesSnapshot, true);
+    assert.equal(detailFreshnessLabel(agent, aligned), '');
+
+    // Snapshot moves forward and refresh fails: fallback detail is returned,
+    // but cacheState flags stampMoved so the STALE badge appears immediately.
+    agent.lastSessionActivity = 2_000;
+    agent.tokens = { input: 200, output: 80 };
+    failNext = true;
+    const fallback = await service.fetchSessionDetail(agent);
+    assert.equal(fallback.lastPrompt, 'old prompt');
+    const mismatched = service.detailCacheState(agent);
+    assert.equal(mismatched.isFresh, true, 'still inside TTL');
+    assert.equal(mismatched.stampMoved, true);
+    assert.equal(mismatched.matchesSnapshot, false);
+    assert.match(detailFreshnessLabel(agent, mismatched), /^Cached · updated /);
+});
+
+test('toolHistorySignature and messageHistorySignature include exit metadata, location and truncation flags', () => {
+    const baseTool = { ts: 1, tool: 'Bash', detail: 'npm test', toolExitCode: 0, exitCodeSource: 'exit', location: '/a', truncated: false };
+    const sigBase = toolHistorySignature([baseTool], { limit: 10, detailLength: 45 });
+    assert.notEqual(toolHistorySignature([{ ...baseTool, toolExitCode: 1 }], { limit: 10, detailLength: 45 }), sigBase);
+    assert.notEqual(toolHistorySignature([{ ...baseTool, exitCodeSource: 'stderr' }], { limit: 10, detailLength: 45 }), sigBase);
+    assert.notEqual(toolHistorySignature([{ ...baseTool, location: '/b' }], { limit: 10, detailLength: 45 }), sigBase);
+    assert.notEqual(toolHistorySignature([{ ...baseTool, truncated: true }], { limit: 10, detailLength: 45 }), sigBase);
+
+    const baseMsg = { ts: 1, role: 'assistant', text: 'hello', truncated: false };
+    const sigMsg = messageHistorySignature([baseMsg], { limit: 10 });
+    assert.notEqual(messageHistorySignature([{ ...baseMsg, truncated: true }], { limit: 10 }), sigMsg);
+    assert.notEqual(messageHistorySignature([{ ...baseMsg, textTruncated: true }], { limit: 10 }), sigMsg);
 });

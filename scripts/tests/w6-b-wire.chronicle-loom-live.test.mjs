@@ -972,3 +972,30 @@ test('the Evensong provider awaits pending Chronicle writes before reading the d
         for (const unsubscribe of app._eventUnsubscribers) unsubscribe();
     }
 });
+
+test('today Loom Scroll export passes live endTs so unresolved waits are preserved', async () => {
+    const todayKey = chronicleDateKey();
+    const waitStart = Date.now() - 10 * 60_000;
+    const events = [
+        { ts: waitStart, kind: ChronicleEventKind.WAITING, agentId: 'a1', agentName: 'Ada', provider: 'claude', project: '/repo/demo' },
+    ];
+    let exportedResult = null;
+    const panel = new ChroniclePanel({
+        modal: { isRequestCurrent: req => req === 1 },
+        chronicleLog: {
+            async readDay() { return events; },
+            async readDayCoverage() { return null; },
+            async readDaySky() { return null; },
+        },
+        onExportLoomScroll: async (exported) => { exportedResult = exported; },
+    });
+    panel._request = 1;
+    panel._selectedDateKey = todayKey;
+    const exported = await panel._exportLoomScroll();
+    assert.ok(exported);
+    assert.equal(exported, exportedResult);
+    const unresolvedWaits = exported.dayModel.panels
+        .flatMap(p => p.cells || [])
+        .reduce((sum, cell) => sum + (cell.waitMs || 0), 0);
+    assert.ok(unresolvedWaits > 0, 'live-day Loom export includes unresolved wait time up to now');
+});

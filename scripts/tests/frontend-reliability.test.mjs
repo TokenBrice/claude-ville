@@ -278,17 +278,60 @@ test('a newer WebSocket roster supersedes both a late REST snapshot and a late R
     }
 });
 
-test('changelog release names and both date formats render as text', () => {
-    const html = TopBar.prototype._changelogToHtml([
+test('changelog builds DOM-safe nodes with nested lists and never caches fetch errors', async (t) => {
+    const { MiniElement, installFolioGlobals } = await import('./support/dashboard-folio-dom.mjs');
+    const doc = {
+        createElement: tag => new MiniElement(tag),
+        createTextNode: textContent => Object.assign(new MiniElement('#text'), { nodeType: 3, textContent }),
+    };
+    installFolioGlobals(t, { Node: MiniElement, document: doc });
+
+    const nodes = TopBar.prototype._buildChangelogContent([
         '## v0.70.1 — *<img src=x> & Forge* · <svg> & Today',
         '- **Fixed** <b> & improved',
+        '  - Nested `code *item*` detail',
         '## v0.70.1.1 · <script> & Tomorrow — Hotfix',
     ].join('\n'));
-    assert.match(html, /<span class="cl-name">&lt;img src=x&gt; &amp; Forge<\/span>/);
-    assert.match(html, /<span class="cl-date">&lt;svg&gt; &amp; Today<\/span>/);
-    assert.match(html, /<span class="cl-date">&lt;script&gt; &amp; Tomorrow<\/span>/);
-    assert.match(html, /<strong>Fixed<\/strong> &lt;b&gt; &amp; improved/);
-    assert.doesNotMatch(html, /<(?:img|svg|script|b)\b/);
+    assert.equal(nodes[0].querySelector('.cl-name').textContent, '<img src=x> & Forge');
+    assert.equal(nodes[0].querySelector('.cl-date').textContent, '<svg> & Today');
+    assert.equal(nodes[2].querySelector('.cl-date').textContent, '<script> & Tomorrow');
+    assert.equal(nodes[1].tagName, 'UL');
+    const topLi = nodes[1].children[0];
+    assert.equal(topLi.querySelector('strong').textContent, 'Fixed');
+    assert.equal(topLi.querySelector('b'), null, 'raw HTML tags stay text nodes');
+    const nestedUl = topLi.querySelector('.cl-list--nested');
+    assert.ok(nestedUl, 'indented bullets render inside a nested <ul>');
+    assert.equal(nestedUl.tagName, 'UL');
+    assert.equal(nestedUl.querySelector('code').textContent, 'code *item*');
+    assert.equal(nestedUl.querySelector('em'), null, 'inline code shields asterisks');
+
+    // Failed fetch displays error fallback without caching it, so a retry succeeds.
+    const opened = [];
+    let attempt = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        attempt++;
+        if (attempt === 1) return { ok: false, statusText: 'Service Unavailable' };
+        return { ok: true, text: async () => '## v0.83.0 — *Retry* · Dec 29, 2026\n- Works' };
+    });
+    const bar = Object.assign(Object.create(TopBar.prototype), {
+        _destroyed: false,
+        _changelogMarkdown: null,
+        _changelogController: null,
+        _closeAllPopovers() {},
+        modal: {
+            version: 0,
+            beginRequest() { return ++this.version; },
+            isRequestCurrent(req) { return req === this.version; },
+            openContent(title, content, opts) { opened.push({ title, content, opts }); return true; },
+        },
+    });
+    await bar._openChangelog();
+    assert.equal(bar._changelogMarkdown, null, 'failed changelog fetch is not cached');
+    assert.equal(opened[0].content.textContent, 'Failed to load changelog.');
+    await bar._openChangelog();
+    assert.equal(attempt, 2, 'subsequent open retries /api/changelog');
+    assert.ok(Array.isArray(opened[1].content));
+    assert.equal(opened[1].content[0].querySelector('.cl-name').textContent, 'Retry');
 });
 
 class FakeNotification {
@@ -594,7 +637,7 @@ test('ChroniclePanel ignores out-of-order and superseded reads', async () => {
         invalidateRequest(request = null) {
             if (request === null || request === this.version) this.version++;
         },
-        open(title, _html, { request } = {}) {
+        openContent(title, _content, { request } = {}) {
             if (!this.isRequestCurrent(request)) return false;
             this.title = title;
             return true;
@@ -626,7 +669,7 @@ test('ChroniclePanel ignores out-of-order and superseded reads', async () => {
 
         const chronicle = panel.open();
         const changelogRequest = modal.beginRequest();
-        modal.open('Changelog', '', { request: changelogRequest });
+        modal.openContent('Changelog', null, { request: changelogRequest });
         pending[2](page('late-chronicle'));
         await chronicle;
         assert.equal(modal.title, 'Changelog');
@@ -643,95 +686,7 @@ test('ChroniclePanel ignores out-of-order and superseded reads', async () => {
     }
 });
 
-test('ActivityPanel rejects unknown building payload keys', () => {
-    const world = {
-        buildings: new Map([['forge', { type: 'forge' }]]),
-    };
-    const panel = Object.assign(Object.create(ActivityPanel.prototype), {
-        _dependencies: { world: () => world },
-        _selectedBuilding: null,
-        _buildingSignalByType: new Map(),
-    });
-    const unknown = Object.fromEntries(
-        Array.from({ length: 2_000 }, (_, index) => [`unknown-${index}`, { count: index }]),
-    );
-    const payload = {
-        buildings: {
-            ...unknown,
-            forge: { count: 2, tier: 'occupied' },
-        },
-    };
-
-    panel._cacheBuildingPayload(payload, panel._buildingSignalByType);
-    assert.deepEqual([...panel._buildingSignalByType.keys()], ['forge']);
-
-    panel._cacheBuildingPayload({ building: 'not-configured', count: 5 }, panel._buildingSignalByType);
-    assert.equal(panel._buildingSignalByType.size, 1);
-
-    const oversizedContainer = {
-        forge: { count: 4 },
-        ...Object.fromEntries(
-            Array.from({ length: 100_000 }, (_, index) => [`unknown-${index}`, { count: index }]),
-        ),
-    };
-    assert.deepEqual(
-        panel._buildingPayloadEntries({ buildings: oversizedContainer }),
-        [['forge', oversizedContainer.forge]],
-        'building payload discovery must stop before materializing an unbounded container',
-    );
-
-    panel._cacheBuildingPayload({
-        buildings: {
-            forge: {
-                headline: 'x'.repeat(10_000),
-                arbitrary: { retained: 'no' },
-                signal: {
-                    summary: 'y'.repeat(10_000),
-                    arbitraryNested: Array.from({ length: 1_000 }, () => ({ payload: 'no' })),
-                },
-                routes: Array.from({ length: 1_000 }, (_, index) => `route-${index}`),
-            },
-        },
-    }, panel._buildingSignalByType);
-    const bounded = panel._buildingSignalByType.get('forge');
-    assert.ok(bounded.headline.length <= 512);
-    assert.ok(bounded.signal.summary.length <= 512);
-    assert.equal(bounded.routes.length, 3);
-    assert.equal('arbitrary' in bounded, false);
-    assert.equal('arbitraryNested' in bounded.signal, false);
-
-    const branchKeys = [
-        'signal',
-        'status',
-        'state',
-        'detail',
-        'queue',
-        'route',
-        'recent',
-        'work',
-        'activity',
-        'payload',
-        'data',
-    ];
-    const makeBranch = depth => depth === 0
-        ? { summary: 'z'.repeat(10_000) }
-        : Object.fromEntries(branchKeys.map(key => [key, makeBranch(depth - 1)]));
-    panel._cacheBuildingPayload({
-        buildings: { forge: makeBranch(3) },
-    }, panel._buildingSignalByType);
-    assert.ok(
-        JSON.stringify(panel._buildingSignalByType.get('forge')).length < 32_768,
-        'allowed nested branches must share one projection budget',
-    );
-
-    panel._cacheBuildingPayload({
-        buildings: { forge: { count: 3 } },
-    }, panel._buildingSignalByType);
-    assert.deepEqual(panel._buildingSignalByType.get('forge'), { count: 3 });
-
-    // The instrument model is the only consumer of a cached payload, so an
-    // unknown key must not become a count, a denominator or a queue row there
-    // either — and a payload whose collections never arrived must still model.
+test('buildBuildingInstrumentModel ignores unknown fields and missing collections', () => {
     const cached = { count: 3, load: { capacity: 9 }, occupancy: 7, queue: ['ghost'] };
     assert.deepEqual(
         buildBuildingInstrumentModel({
@@ -1706,4 +1661,161 @@ test('a Retold rewind replaces Harbor traffic when in-place reset is unavailable
     assert.equal(renderer.harborTraffic.motionScale, 0);
     assert.equal(renderer.harborTraffic.state.commitReplayFloors.size, 0);
     assert.deepEqual(updates, [[]]);
+});
+
+test('ActivityPanel LIVE empty state checks visible token/cost rows, throttles pin compare fetches, and preserves live snapshot on stale detail fallback', async (t) => {
+    const { MiniElement } = await import('./support/dashboard-folio-dom.mjs');
+    const { sessionDetailsService } = await import('../../claudeville/src/presentation/shared/SessionDetailsService.js');
+    sessionDetailsService.clear();
+    t.after(() => sessionDetailsService.clear());
+
+    // 1. LIVE tab empty state checks !panelTokenGrid.hidden || !panelCostRow.hidden (with non-empty cost).
+    const costSec = new MiniElement('section');
+    costSec.dataset.section = 'cost-tokens';
+    const livePanel = new MiniElement('div');
+    livePanel.append(costSec);
+    const liveBtn = new MiniElement('button');
+    const tokenGrid = new MiniElement('div');
+    const costRow = new MiniElement('div');
+    const estCost = new MiniElement('span');
+    const noUsage = new MiniElement('div');
+    noUsage.hidden = true;
+    const panel = Object.assign(Object.create(ActivityPanel.prototype), {
+        _tabPanels: { live: livePanel },
+        _tabButtons: { live: liveBtn },
+        _tabEmptyEls: {},
+        dom: { panelTokenGrid: tokenGrid, panelCostRow: costRow, panelEstCost: estCost, panelNoUsage: noUsage },
+    });
+    tokenGrid.hidden = false;
+    costRow.hidden = false;
+    panel._syncTabEmptyStates();
+    assert.equal(liveBtn.dataset.empty, 'false', 'visible token grid populates LIVE tab even with hidden panelNoUsage');
+
+    tokenGrid.hidden = true;
+    costRow.hidden = true;
+    panel._syncTabEmptyStates();
+    assert.equal(liveBtn.dataset.empty, 'true', 'hidden token grid and hidden cost row mark LIVE tab empty');
+
+    costRow.hidden = false;
+    estCost.classList.remove('activity-panel__stat-value--empty');
+    panel._syncTabEmptyStates();
+    assert.equal(liveBtn.dataset.empty, 'false', 'visible measured cost row populates LIVE tab');
+
+    // 2. _schedulePinCompareRefresh throttles rapid bursts to 200 ms.
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+    let refreshCalls = 0;
+    const throttled = Object.assign(Object.create(ActivityPanel.prototype), {
+        _destroyed: false,
+        _pinRefreshTimer: null,
+        _pinRefreshAt: -Infinity,
+        _pinRefreshFetchPending: false,
+        _refreshPinCompare({ fetch }) {
+            refreshCalls++;
+            this._pinRefreshAt = Date.now();
+            assert.equal(fetch, true);
+        },
+    });
+    throttled._schedulePinCompareRefresh({ fetch: true });
+    throttled._schedulePinCompareRefresh({ fetch: true });
+    throttled._schedulePinCompareRefresh({ fetch: true });
+    assert.equal(refreshCalls, 1, 'leading update refreshes immediately');
+    t.mock.timers.tick(199);
+    assert.equal(refreshCalls, 1, 'burst stays coalesced within 200 ms');
+    t.mock.timers.tick(1);
+    assert.equal(refreshCalls, 2, 'trailing update fires after 200 ms');
+    throttled._cancelPinCompareRefresh();
+
+    // 3. Failed detail refresh after snapshot move preserves live snapshot tokenUsage/lastPrompt/todos while showing STALE badge.
+    let fail = false;
+    t.mock.method(globalThis, 'fetch', async () => {
+        if (fail) return { ok: false, status: 503 };
+        return {
+            ok: true,
+            json: async () => ({
+                toolHistory: [{ ts: 1, tool: 'Bash', detail: 'npm test' }],
+                messages: [{ ts: 1, role: 'assistant', text: 'cached msg' }],
+                tokenUsage: { input: 10, output: 5 },
+                lastPrompt: 'stale prompt',
+                todos: [{ content: 'stale todo', status: 'pending' }],
+            }),
+        };
+    });
+    const agent = {
+        id: 'stale-preserve-1',
+        provider: 'claude',
+        projectPath: '/repo/demo',
+        lastSessionActivity: 1_000,
+        status: 'working',
+        tokens: { input: 10, output: 5 },
+        lastPrompt: 'stale prompt',
+        todos: [{ content: 'stale todo', status: 'pending' }],
+    };
+    await sessionDetailsService.fetchSessionDetail(agent);
+    agent.lastSessionActivity = 5_000;
+    agent.tokens = { input: 999, output: 111 };
+    agent.lastPrompt = 'live newer prompt';
+    agent.todos = [{ content: 'live todo', status: 'in_progress' }];
+    fail = true;
+
+    const renderedUsage = [];
+    const renderedPromptPlan = [];
+    const freshnessEl = new MiniElement('div');
+    const detailPanel = Object.assign(Object.create(ActivityPanel.prototype), {
+        currentAgent: agent,
+        _destroyed: false,
+        _heldDepartedId: null,
+        _detailFetchSeq: 0,
+        _detailTurns: new WeakMap(),
+        _detailFreshnessEl: freshnessEl,
+        _causalWaterfallToolHistory: [],
+        _renderNarration() {},
+        _updateJourney() {},
+        _updateHarborLog() {},
+        _updateMessageEdges() {},
+        _updateCausalWaterfall() {},
+        _renderToolHistory() {},
+        _renderMessages() {},
+        _setClosedTurnDetail() {},
+        _renderUsage(usage, opts) { renderedUsage.push({ usage, opts }); },
+        _renderTokenUsage(usage) { renderedUsage.push({ usage, opts: null }); },
+        _updatePromptPlan(target) { renderedPromptPlan.push({ lastPrompt: target.lastPrompt, todos: target.todos }); },
+        _syncTabEmptyStates() {},
+    });
+    await detailPanel._fetchDetail();
+    assert.equal(freshnessEl.hidden, false, 'STALE freshness badge is shown');
+    assert.match(freshnessEl.textContent, /^Cached · updated /);
+    assert.equal(renderedUsage.at(-1).usage.totalInput, 999, 'live snapshot tokens are preserved');
+    assert.equal(renderedUsage.at(-1).opts?.fromSnapshot, true);
+    assert.deepEqual(renderedPromptPlan.at(-1), {
+        lastPrompt: 'live newer prompt',
+        todos: [{ content: 'live todo', status: 'in_progress' }],
+    });
+});
+
+test('PostcardStudio guards status and control updates when destroyed mid-await', async () => {
+    const { PostcardStudio } = await import('../../claudeville/src/presentation/shared/PostcardStudio.js');
+    let releaseStrike;
+    let statusCalls = 0;
+    let syncCalls = 0;
+    const studio = Object.assign(Object.create(PostcardStudio.prototype), {
+        _destroyed: false,
+        _busy: false,
+        _recording: false,
+        _selectedPlate: null,
+        crop: '16:9',
+        border: 'none',
+        documentRef: null,
+        getRenderer: () => ({}),
+        _strike: () => new Promise(resolve => { releaseStrike = resolve; }),
+        _setStatus() { statusCalls++; },
+        _syncControls() { syncCalls++; },
+    });
+    const pending = studio.savePng();
+    assert.equal(statusCalls, 1);
+    assert.equal(syncCalls, 1);
+    studio._destroyed = true;
+    releaseStrike({ ok: true, fileName: 'card.png' });
+    assert.equal(await pending, null);
+    assert.equal(statusCalls, 1, 'post-destroy await does not update status');
+    assert.equal(syncCalls, 1, 'post-destroy finally does not touch controls');
 });
