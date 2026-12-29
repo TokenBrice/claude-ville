@@ -6,7 +6,7 @@ import { BATHYMETRY_FEATURES } from '../../config/scenery.js';
 import { rgbLuma } from '../../domain/utils/ColorMath.js';
 import { forEachSpringPool, civicVaultMask, hasCivicMasonry } from './CivicMasonry.js';
 import { clearCoastLayers } from './CoastMood.js';
-import { emissiveSidecarFor } from './EmitterCuts.js';
+import { emissiveSidecarFor } from './EmitterSources.js';
 import { snowBucketOf } from './GroundState.js';
 import { HARBOR_PIER_DECKS } from './HarborLayout.js';
 import { planarOwnership } from './HarborPlanarMask.js';

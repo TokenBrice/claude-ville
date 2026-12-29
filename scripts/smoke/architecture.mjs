@@ -322,6 +322,10 @@ const DELEGATE_SHIM_GUARDED_FILES = new Set([
   'presentation/character-mode/AgentSprite.js',
   'presentation/character-mode/BuildingSprite.js',
   'presentation/character-mode/HarborTraffic.js',
+  'presentation/character-mode/HarborEventIngest.js',
+  'presentation/character-mode/HarborMotion.js',
+  'presentation/character-mode/HarborMomentsAndCards.js',
+  'presentation/character-mode/HarborMarkPainters.js',
   'presentation/character-mode/WorldLifecycle.js',
 ]);
 

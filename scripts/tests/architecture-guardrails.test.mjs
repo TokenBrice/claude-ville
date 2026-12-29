@@ -500,6 +500,26 @@ test('new single-statement .call(this) delegate shims fail in guarded World mono
     '  shipShim(x) { return harbor.shipShim.call(this, x); }',
     '}',
   ].join('\n'));
+  module('presentation/character-mode/HarborEventIngest', [
+    'export class HarborEventIngest {',
+    '  ingestShim(x) { return ingest.ingestShim.call(this, x); }',
+    '}',
+  ].join('\n'));
+  module('presentation/character-mode/HarborMotion', [
+    'export class HarborMotion {',
+    '  motionShim(x) { return motion.motionShim.call(this, x); }',
+    '}',
+  ].join('\n'));
+  module('presentation/character-mode/HarborMomentsAndCards', [
+    'export class HarborMomentsAndCards {',
+    '  cardShim(x) { return cards.cardShim.call(this, x); }',
+    '}',
+  ].join('\n'));
+  module('presentation/character-mode/HarborMarkPainters', [
+    'export class HarborMarkPainters {',
+    '  markShim(x) { return marks.markShim.call(this, x); }',
+    '}',
+  ].join('\n'));
   module('presentation/character-mode/WorldLifecycle', [
     'export class WorldLifecycle {',
     '  async bootShim(...args) { await lifecycle.bootShim.apply(this, args); }',
@@ -519,6 +539,10 @@ test('new single-statement .call(this) delegate shims fail in guarded World mono
     'presentation/character-mode/IsometricRenderer.js:25 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
     'presentation/character-mode/AgentSprite.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
     'presentation/character-mode/HarborTraffic.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/HarborEventIngest.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/HarborMotion.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/HarborMomentsAndCards.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/HarborMarkPainters.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
     'presentation/character-mode/WorldLifecycle.js:2 forbids single-statement .apply(this) delegate shim (use installDelegateMethods)',
   );
 });

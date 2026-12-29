@@ -103,8 +103,15 @@ test('obsolete beam pipeline and shaders are removed across all three backends',
     ]) {
         assert.doesNotMatch(source(rel), /lighthouseSheen|LIGHTHOUSE_BEAM|u_beam|BEAM_WGSL|lighthouseDash/, rel);
     }
-    const canvas = source('claudeville/src/presentation/character-mode/CanvasWaterState.js');
-    assert.doesNotMatch(canvas, /rebuildBeam|beamBayer|beamLive/);
+    for (const rel of [
+        'claudeville/src/presentation/character-mode/CanvasWaterState.js',
+        'claudeville/src/presentation/character-mode/CanvasWaterChunks.js',
+        'claudeville/src/presentation/character-mode/CanvasWaterColumns.js',
+        'claudeville/src/presentation/character-mode/CanvasWaterGeometry.js',
+        'claudeville/src/presentation/character-mode/CanvasWaterOverlays.js',
+    ]) {
+        assert.doesNotMatch(source(rel), /rebuildBeam|beamBayer|beamLive/, rel);
+    }
 });
 
 test('watchtower crown smokes by lamps clock, not working occupancy; workshops unchanged', () => {

@@ -107,7 +107,9 @@ test('depth-sorted rocks leave the ground records and the Canvas water pass, but
         assert.equal(source.y + assets.getAnchor(source.id)[1], source.footY);
     }
     const coast = readFileSync(new URL('../../claudeville/src/presentation/character-mode/CoastBake.js', import.meta.url), 'utf8');
+    const coastField = readFileSync(new URL('../../claudeville/src/presentation/character-mode/CoastField.js', import.meta.url), 'utf8');
     assert.ok(!/offshoreSceneryRecords\(/.test(coast), 'CoastBake never reads the ground-only records');
+    assert.ok(!/offshoreSceneryRecords\(/.test(coastField), 'CoastField never reads the ground-only records');
     assert.equal((coast.match(/offshoreSceneryReflectionSources\(renderer\)/g) || []).length, 2, 'sources and bake key share one list');
 });
 

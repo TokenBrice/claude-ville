@@ -14,6 +14,9 @@ const EQUIPMENT_RENDERER = 'CodexEquipmentRenderer.js';
 const WHOLE_FILES = [
     'HarborTraffic.js',
     'HarborHulls.js',
+    'HarborMarkPainters.js',
+    'HarborMomentsAndCards.js',
+    'HarborMotion.js',
     'WeaponFrames.js',
     EQUIPMENT_RENDERER,
     'CodexWeaponPose.js',

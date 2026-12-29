@@ -11,7 +11,7 @@ import { tokenizeJavaScript } from '../smoke/support/js-tokens.mjs';
 // Saved terrain is keyed on config, assets and TERRAIN_BAKE_ALGORITHM_VERSION,
 // never on the bake's own code. This is the code the recorded version stands
 // for: the failure message below prints the line to put here.
-const RECORDED = { version: 'visual-terrain-v3.8', digest: 'f35a5ea47df31991' };
+const RECORDED = { version: 'visual-terrain-v3.8', digest: '92e8b9f89601e920' };
 
 // Config modules are left out: their values are already in the key.
 const BAKE_MODULES = [
@@ -30,7 +30,6 @@ const NON_BAKE_IMPORTS = new Set([
     'BuildingVisualRegistry',
     'CanvasBudget',
     'CoastMood', 'CoastTide', 'OuterOcean',
-    'EmitterCuts',
     'GroundState',
     'LamplighterRound',
     'LightSourceRegistry',
@@ -41,6 +40,7 @@ const NON_BAKE_IMPORTS = new Set([
     'StaticPropDrawables',
     'Wind',
     // Large runtime modules: only their bake-time functions are hashed below.
+    'EmitterSources',
     'RakingLight',
     'RoofWeather',
     'ShadeField',
@@ -49,6 +49,7 @@ const NON_BAKE_IMPORTS = new Set([
 // Specific bake-time functions/constants from large runtime modules so edits
 // to unrelated runtime code never trigger spurious terrain cache wipes.
 const BAKE_FUNCTIONS = {
+    EmitterSources: ['emissiveSidecarFor'],
     RakingLight: ['castLightingFor', 'structureCast', 'sundialShadeFor', 'treeCast'],
     RoofWeather: ['roofWeatherMap', 'paintRoofWeather'],
     ShadeField: ['SHADE_MASSING_REVISION', 'buildShadeFieldFor'],
@@ -217,11 +218,14 @@ test('bake digest follows local helpers and constants while excluding runtime-on
         assert.notEqual(replacement, source, `Missing mutation target in ${name}: ${from}`);
         return bakeDigest({ [name]: replacement });
     };
+    assert.notEqual(mutated('EmitterSources', "return sidecarFor(assets, id, 'emissive');", "return sidecarFor(assets, id, 'emissive-v2');"), before);
+    assert.notEqual(mutated('EmitterSources', 'const key = `${channel}|${id}`;', 'const key = `${channel}:${id}`;'), before);
     assert.notEqual(mutated('RoofWeather', 'COURSE_DEPTH = Object.freeze([0', 'COURSE_DEPTH = Object.freeze([1'), before);
     assert.notEqual(mutated('RoofWeather', 'INK_VALUE = 72', 'INK_VALUE = 73'), before);
     assert.notEqual(mutated('RakingLight', 'ROW = 2;', 'ROW = 3;'), before);
     assert.notEqual(mutated('ShadeField', 'function gatherCasters(renderer, previous = null) {',
         'function gatherCasters(renderer, previous = null) { return null;'), before);
+    assert.equal(mutated('EmitterSources', 'export function releaseEmitterSources() {', 'export function releaseEmitterSources() { return;'), before);
     assert.equal(mutated('RoofWeather', 'release() {', 'release() { return;'), before);
     assert.equal(mutated('RakingLight', 'function drawSunLift(ctx) {', 'function drawSunLift(ctx) { return;'), before);
     assert.equal(mutated('RakingLight', 'function releaseFrameShade(renderer) {', 'function releaseFrameShade(renderer) { return;'), before);
