@@ -182,6 +182,9 @@ export const RELEASE_CONVOY_MIN_SHIPS = 2;
 // Event kinds whose re-report under a seen id re-applies when its signature
 // (outcome, URL, scan) changes: commits (X-4) and inbound commands (VB-3).
 const SETTLING_EVENT_TYPES = new Set(['commit', 'pull', 'fetch', 'pr']);
+const PR_MERGE_FAILURE_STATUSES = new Set([
+    'failed', 'failure', 'fail', 'error', 'errored', 'rejected', 'cancelled', 'canceled', 'timed_out', 'timeout',
+]);
 
 function harborRepoEvent(event) {
     if (!event.repoRoot || event.repoRoot === event.project) return event;
@@ -912,7 +915,7 @@ function reconcileHarborOverflowOnComplete(state, sorted, index, pushHistory, no
     }
     const evicted = new Map();
     for (const event of reports.values()) {
-        if (commitEventFailed(event) || !commitEventLanded(event)) continue;
+        if (gitCommandFailed(event) || !commitEventLanded(event)) continue;
         const lane = trafficIdentity(event.project, eventBranch(event));
         const sample = sampled.get(event.id);
         const record = sample?.record || byLane.get(lane) || aggregate;
@@ -1765,9 +1768,8 @@ function mergeCommitIntoShip(ship, event) {
     }
 }
 
-// X-8 / X-4 — a commit the provider says failed (hook rejection, "nothing to
-// commit") created nothing.
-function commitEventFailed(event = {}) {
+// A negative result or non-zero exit overrides an earlier success report.
+function gitCommandFailed(event = {}) {
     if (event.success === false) return true;
     const exitCode = event.exitCode ?? event.exit_code;
     return exitCode != null && Number.isFinite(Number(exitCode)) && Number(exitCode) !== 0;
@@ -1802,7 +1804,7 @@ function harborEventSignature(event = {}) {
         event.title || '',
         event.branch || event.targetRef || '',
         event.success ?? '',
-        event.exitCode ?? '',
+        event.exitCode ?? event.exit_code ?? '',
         event.status || '',
         event.label || '',
         Array.isArray(event.branches) ? event.branches.join(',') : '',
@@ -2806,7 +2808,7 @@ function pullRequestShip(state, event, now, displayName = defaultRepoDisplayName
 function reconcileUnpushedScans(state, events) {
     const scans = new Map();
     for (const event of events) {
-        if (event.type !== 'commit' || !hasScanSeq(event) || !(event.scannedAt > 0) || !event.sha || commitEventFailed(event)) continue;
+        if (event.type !== 'commit' || !hasScanSeq(event) || !(event.scannedAt > 0) || !event.sha || gitCommandFailed(event)) continue;
         const key = commitShaIndexKey(event.project, normalizeSha(event.sha), 7);
         const entries = scans.get(key) || [];
         entries.push(event);
@@ -3030,7 +3032,7 @@ function reduceCommitEvent(phase, event, seen) {
         const ship = shipForEventId(phase, event.id);
         if (ship) {
             if (ship.status !== 'docked') return;
-            if (commitEventFailed(event)) {
+            if (gitCommandFailed(event)) {
                 if (ship.eventIds.length <= 1) scuttle(ship);
                 else ship.eventIds = ship.eventIds.filter(id => id !== event.id);
                 return;
@@ -3045,7 +3047,7 @@ function reduceCommitEvent(phase, event, seen) {
     }
 
     // VB-3 — a commit still waiting on its result has not run.
-    if (commitEventFailed(event) || !commitEventLanded(event)) return;
+    if (gitCommandFailed(event) || !commitEventLanded(event)) return;
     const containment = pushHistory.landed.has(event.project) || state.containmentRepos.has(event.project)
         || (hasScanSeq(event) && event.scannedAt > 0);
     const publication = firstPublicationForCommit(event, pushHistory, containment);
@@ -3247,11 +3249,39 @@ function reduceInboundEvent(phase, event) {
     occupiedBerths.add(ship.berthIndex);
 }
 
+// A corrected merge loses its place before this pass allocates berths.
+// Only a separately reported create can still justify an open PR cutter.
+function retractPullRequestMerge(phase, event) {
+    const { state, now } = phase;
+    const ship = shipForEventId(phase, event.id);
+    if (!ship?.prShip || !(ship.prMergeOrder || ship.arrivingKind === 'pr-merge')) return;
+    phase.newMerges.delete(ship);
+    phase.shipsByEventId = null;
+    phase.berthsChanged();
+    const mooredAt = ship.prMooredAt || ship.prCreatedAt;
+    if (ship.eventIds.length === 1 || now > mooredAt + PR_SHIP_MOOR_MS) {
+        retireHarborShip(state, ship.id, ship, now, { recordFloor: false });
+        return;
+    }
+    tombstoneHarborEvent(state, event, now);
+    ship.eventIds = ship.eventIds.filter(id => id !== event.id);
+    ship.eventTime = ship.prCreatedAt;
+    ship.prMergeOrder = null;
+    ship.prMergedAt = null;
+    ship.prMergeMetadata = null;
+    ship.prQuayedAt = null;
+    if (ship.arrivingKind === 'pr-merge') placePullRequestAtRoadstead(phase, ship, false, mooredAt);
+}
+
 // W7.9 (SW-P9) — pull requests as the PR cutter class. A failed
 // command sails nothing; a PR older than the replay window appears
 // already moored (or already at the quay) instead of re-sailing.
 function reducePullRequestEvent(phase, event) {
     const { state, now, motionScale, displayName, standingLayout } = phase;
+    if (event.action === 'merge' && (gitCommandFailed(event) || PR_MERGE_FAILURE_STATUSES.has(harborEventStatus(event)))) {
+        retractPullRequestMerge(phase, event);
+        return;
+    }
     // VB-3 — a cutter moors or sails only on the command's reported
     // success, aged from that result.
     if (!gitEventLanded(event)) return;
@@ -3344,21 +3374,33 @@ function reducePullRequestEvent(phase, event) {
 // A queued merge keeps its identity and waits on the same collision-checked
 // roadstead as an open PR. Only the quay arrival starts its ten-minute hold.
 function waitForMergeBerth(phase, ship) {
-    const { state, now, motionScale } = phase;
-    ship.berthIndex = -1;
     if (ship.arrivingKind === 'pr' && ship.status !== 'exiting') return;
-    const sail = phase.newMerges.get(ship) ?? (motionScale !== 0);
+    const sail = phase.newMerges.get(ship) ?? (phase.motionScale !== 0);
+    placePullRequestAtRoadstead(phase, ship, sail);
+}
+
+function clearInboundExit(ship) {
+    Object.assign(ship, { exitFromTile: null, exitToId: null, exitStartedAt: null, exitDuration: null, exitPlan: null });
+}
+
+function placePullRequestAtRoadstead(phase, ship, sail, mooredAt = phase.now) {
+    const { state, now } = phase;
+    clearInboundExit(ship);
     Object.assign(ship, {
+        berthIndex: -1,
         status: sail ? 'arriving' : 'anchored',
         arrivingKind: 'pr',
         route: routeGraphMetadata('inbound.fetch-roadstead'),
         inboundRoadsteadTile: pullRequestRoadsteadTile(state, now, phase.standingLayout()),
         arrivingToTile: null,
         prFromTile: null,
-        prMooredAt: sail ? 0 : now,
+        prMooredAt: sail ? 0 : mooredAt,
     });
     planInboundArrival(state, ship, now);
-    if (!sail) ship.arrivedAt = now;
+    if (!sail) {
+        ship.arrivingStartedAt = mooredAt - ship.arrivingDuration;
+        ship.arrivedAt = mooredAt;
+    }
 }
 
 // The twelve authored centers are closer together than two cutter frames.
@@ -3473,7 +3515,7 @@ function sailToMergeBerth(phase, ship, berthIndex) {
     const revealFromKeep = turnedBack ? inboundExitKeepLevel(moored, now)
         : (diverted ? inboundArrivalKeepLevel(state, moored, now) : 16);
     if (moored) {
-        Object.assign(ship, { exitFromTile: null, exitToId: null, exitStartedAt: null, exitDuration: null, exitPlan: null });
+        clearInboundExit(ship);
         if (revealFromKeep < 16) Object.assign(ship, { revealFromKeep, revealFromAt: now });
         else Object.assign(ship, { revealFromKeep: null, revealFromAt: null });
     }

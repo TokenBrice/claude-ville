@@ -8,6 +8,7 @@ import {
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import {
     PR_QUAY_HOLD_MS,
+    PR_SHIP_MOOR_MS,
     findMooredPullRequest,
     nextLifecycleTransitionAt,
     reduceHarborTrafficState,
@@ -100,4 +101,72 @@ test('18 merges alongside docked fleets retain enriched reports and refill only 
     assert.equal(checkReservations(state), 6);
     state = reduce(state, [], released + 11 + PR_QUAY_HOLD_MS);
     assert.deepEqual([...state.ships.keys()], commits.map(event => event.id));
+});
+
+test('a cancelled thirteenth merge never takes a berth, even on replay', () => {
+    const events = Array.from({ length: 13 }, (_, i) => merge(i + 1));
+    const reduce = (state, reports, now) => reduceHarborTrafficState(state, reports, { now, motionScale: 0 });
+    let state = reduce(null, events, T);
+    assert.ok(state.ships.get('pr:merge-13').prMergeOrder);
+    const cancelled = { ...events[12], success: false, status: 'cancelled', exitCode: 130 };
+    state = reduce(state, [cancelled], T + 1);
+    assert.equal(state.ships.has('pr:merge-13'), false);
+    assert.equal(checkReservations(state), 12);
+    state = reduce(state, events, T + 2);
+    state = reduce(state, [], T + PR_QUAY_HOLD_MS + 1);
+    assert.equal(state.ships.size, 0);
+});
+
+test('a failed merge releases its occupied berth to the next queued cutter immediately', () => {
+    const events = Array.from({ length: 13 }, (_, i) => merge(i + 1));
+    const state = reduceHarborTrafficState(null, events, { now: T, motionScale: 0 });
+    const first = state.ships.get('pr:merge-01');
+    assert.equal(first.status, 'anchored');
+    assert.ok(state.ships.get('pr:merge-13').prMergeOrder);
+    // A terminal result overrides a stale success flag from the earlier report.
+    for (const failure of [{ exitCode: 1 }, { exit_code: 1 }, { status: 'failed' }, { success: false }]) {
+        const next = reduceHarborTrafficState(state, [{ ...events[0], ...failure }], { now: T + 1, motionScale: 0 });
+        assert.equal(next.ships.has(first.id), false);
+        assert.equal(next.ships.get('pr:merge-13').berthIndex, first.berthIndex);
+        assert.equal(checkReservations(next), 12);
+    }
+});
+
+test('a cancelled merge leaves its separately created PR available for a later merge', () => {
+    const create = { ...merge(1), action: 'create', id: 'create-1' };
+    const report = { ...merge(1), timestamp: T + 1 };
+    let state = reduceHarborTrafficState(null, [create, report], { now: T + 1, motionScale: 0 });
+    const pending = { ...report, success: null, status: 'pending' };
+    state = reduceHarborTrafficState(state, [pending], { now: T + 2 });
+    assert.equal(state.ships.get('pr:create-1').arrivingKind, 'pr-merge');
+    state = reduceHarborTrafficState(state, [{ ...report, status: 'cancelled' }], { now: T + 3 });
+    const open = findMooredPullRequest(state, create);
+    assert.equal(open.id, 'pr:create-1');
+    assert.deepEqual(open.eventIds, [create.id]);
+    assert.equal(open.berthIndex, -1);
+    assert.ok(open.inboundRoadsteadTile);
+    state = reduceHarborTrafficState(state, [report, { ...report, id: 'retry' }], { now: T + 4 });
+    assert.deepEqual(state.ships.get(open.id).eventIds, [create.id, 'retry']);
+    assert.equal(checkReservations(state), 1);
+});
+
+test('an exiting PR queued behind twelve merges clears its exit before arriving again', () => {
+    const create = { ...merge(13), action: 'create', id: 'create-13' };
+    let state = reduceHarborTrafficState(null, [create], { now: T, motionScale: 0 });
+    const exitAt = T + PR_SHIP_MOOR_MS + 1;
+    const full = Array.from({ length: 12 }, (_, i) => ({ ...merge(i + 1), timestamp: exitAt }));
+    state = reduceHarborTrafficState(state, full, { now: exitAt });
+    const exiting = state.ships.get('pr:create-13');
+    assert.equal(exiting.status, 'exiting');
+    const now = exitAt + 1000;
+    state = reduceHarborTrafficState(state, [{ ...merge(13), timestamp: now }], { now });
+    const queued = state.ships.get(exiting.id);
+    assert.equal(queued.status, 'arriving');
+    assert.equal(queued.arrivingStartedAt, now);
+    assert.ok(queued.prMergeOrder);
+    assert.equal(checkReservations(state), 12);
+    for (const key of ['exitFromTile', 'exitToId', 'exitStartedAt', 'exitDuration', 'exitPlan']) {
+        assert.notEqual(exiting[key], null, key);
+        assert.equal(queued[key], null, key);
+    }
 });
