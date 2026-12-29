@@ -20,7 +20,8 @@ const { getJsonlDiagnostics, trimCache, mcpProcessParent, observeReads, sessionR
 const { decorateSessionPresentation } = require('./sessionPresentation');
 const { normalizeDialogue } = require('./dialogue');
 const { hookOverlay, sessionAliases, latestSessionHook, mergeOverlay, withoutLauncherWait, HOOK_MERGE_WINDOW_MS } = require('./hooks');
-const { foldHobotnicaPush, getHobotnicaDetail } = require('./hobotnicaPush');
+const { foldHobotnicaPush, getHobotnicaDetail, PUSH_STALE_TTL_MS } = require('./hobotnicaPush');
+const { T3_THREAD_PROVIDERS } = require('./lib/providerIdentity');
 const { normalizedIdsKey, parseTs, readT3RootThreadStates } = require('./lib/t3Lineage');
 const { pollStateDbChanges, resetT3ColdBusyBackoff, T3_WAL_REQUERY_MS } = require('./lib/t3StateDb');
 const { normalizeToolResults } = require('./toolResults');
@@ -610,12 +611,16 @@ function linkMcpSession(session) {
   const claude = ADAPTER_BY_PROVIDER.claude;
   const fleet = session.provider === 'zai' ? 'glm' : session.provider;
   let parent = null;
-  for (let i = jobs.length - 1; i >= 0 && !parent; i--) {
-    parent = claude.jobLeads.get(`${fleet}:${jobs[i].jobId}`);
+  if (claude?.jobLeads) {
+    for (let i = jobs.length - 1; i >= 0 && !parent; i--) {
+      parent = claude.jobLeads.get(`${fleet}:${jobs[i].jobId}`);
+    }
   }
   parent ||= cached?.parentSessionId;
-  for (let i = jobs.length - 1; i >= 0 && !parent; i--) {
-    parent = mcpProcessParent(jobs[i], claude.processLeads, claude.readProcess);
+  if (claude?.processLeads) {
+    for (let i = jobs.length - 1; i >= 0 && !parent; i--) {
+      parent = mcpProcessParent(jobs[i], claude.processLeads, claude.readProcess);
+    }
   }
   if (!parent) return session;
   const agentName = jobs.findLast(job => job.label)?.label || cached?.agentName || session.agentName;
@@ -626,7 +631,7 @@ function linkMcpSession(session) {
   return { ...session, ...link };
 }
 
-const THREAD_PROVIDERS = { claude: 'claudeAgent', codex: 'codex', antigravity: 'antigravity', grok: 'grok', zai: 'glm-acp' };
+const THREAD_PROVIDERS = T3_THREAD_PROVIDERS;
 
 // The Hobotnica or T3 Code thread that runs a session: whether it is a delegate
 // and when the operator settled, archived or deleted it. Null when neither runs
@@ -634,14 +639,14 @@ const THREAD_PROVIDERS = { claude: 'claudeAgent', codex: 'codex', antigravity: '
 // known. Pass one `batch` object, whose `sessions` lists every session to be
 // asked about, across calls: each provider is then queried once for all of them.
 function orchestratedThreadState(session, batch = { sessions: [session] }) {
-  const provider = THREAD_PROVIDERS[session?.provider];
-  if (!provider) return null;
+  const aliases = THREAD_PROVIDERS[session?.provider];
+  if (!aliases?.length) return null;
   batch.results ??= new Map();
-  let result = batch.results.get(provider);
+  let result = batch.results.get(session.provider);
   if (!result) {
     const peers = batch.sessions.filter(peer => peer?.provider === session.provider);
-    result = readT3RootThreadStates(provider, peers.flatMap(sessionAliases));
-    batch.results.set(provider, result);
+    result = readT3RootThreadStates(aliases, peers.flatMap(sessionAliases));
+    batch.results.set(session.provider, result);
   }
   const alias = normalizedIdsKey(sessionAliases(session)).find(id => result.states.has(id));
   const state = result.states.get(alias);
@@ -676,8 +681,10 @@ function foldSessionOverlays(sessions, now = Date.now(), activeThresholdMs = und
     }
     return mergeOverlay(normalized, overlay, now);
   });
-  return foldHobotnicaPush(hookFolded, now, { normalizeSession, activeThresholdMs })
-    .sort((a, b) => b.lastActivity - a.lastActivity);
+  const folded = foldHobotnicaPush(hookFolded, now, { normalizeSession, activeThresholdMs });
+  return folded === hookFolded
+    ? folded.sort((a, b) => (Number(b.lastActivity) || 0) - (Number(a.lastActivity) || 0))
+    : folded;
 }
 
 // A pending provider refresh must not hide newer hooks on a stale REST read.
@@ -848,8 +855,15 @@ function getSessionDetailByProvider(provider, sessionId, project, { force = fals
   provider = normalizeProviderId(provider);
   const pushDetail = getHobotnicaDetail(provider, sessionId, project);
   if (pushDetail) {
-    const value = normalizeDetail(pushDetail, { provider, sessionId, project });
-    value.freshness = { state: 'fresh', observedAt: now, ageMs: 0 };
+    const { observedAt: rawObservedAt, ...rest } = pushDetail;
+    const observedAt = Number.isFinite(Number(rawObservedAt)) ? Number(rawObservedAt) : now;
+    const ageMs = Math.max(0, now - observedAt);
+    const value = normalizeDetail(rest, { provider, sessionId, project });
+    value.freshness = {
+      state: ageMs >= PUSH_STALE_TTL_MS ? 'stale' : 'fresh',
+      observedAt,
+      ageMs,
+    };
     return value;
   }
   const key = `${provider}::${sessionId}::${project || ''}`;
@@ -862,7 +876,7 @@ function getSessionDetailByProvider(provider, sessionId, project, { force = fals
   }
 
   const adapter = ADAPTER_BY_PROVIDER[provider];
-  if (!adapter) {
+  if (!adapter || typeof adapter.getSessionDetail !== 'function') {
     return normalizeDetail({
       reason: SYNTHETIC_PROVIDERS.find((metadata) => metadata.provider === provider)?.detailReason || 'No adapter detail provider is registered.',
     }, { provider, sessionId, project });
@@ -878,6 +892,7 @@ function getSessionDetailByProvider(provider, sessionId, project, { force = fals
     }
     const value = normalizeDetail(detail, { provider, sessionId, project });
     value.freshness = { state: 'fresh', observedAt: now, ageMs: 0 };
+    _sessionDetailCache.delete(key);
     _sessionDetailCache.set(key, { value, at: now });
     _trimSessionDetailCache();
     return value;

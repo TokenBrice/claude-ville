@@ -2522,3 +2522,126 @@ test('competing native matches of one synthetic thread use its freshest disk ide
   assert.equal(folded.find(row => row.signalSource === 'push').sessionId, 'zai-new');
   assert.equal(store.resolveCanonicalId({ threadId: 'th-1' }), 'zai-new');
 });
+
+test('W2A-04-05: pre-sanitized admission handles null agents, admits operator pendingActions wait at cap, and rejects parent wait', () => {
+  const now = 1_760_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  // Fill all 8 instance slots with live operator waits so only another live wait can evict
+  for (let i = 0; i < 8; i++) {
+    store.ingest(makeSnapshot([makeAgent({
+      key: `k-${i}`,
+      owningThreadId: `th-${i}`,
+      provider: 'zai',
+      pendingActions: [{ kind: 'approval', audience: 'operator', summary: `Existing wait ${i}` }],
+    })], {
+      instanceId: `inst-${i}`,
+      bootId: `boot-${i}`,
+      sentAtMs: now + i,
+    }));
+  }
+  assert.equal(store.instanceCount, 8);
+
+  // Null element in agents must not crash admission check; parent-audience wait is declined at cap
+  const parentRes = store.ingest(makeSnapshot([
+    null,
+    makeAgent({
+      key: 'k-parent',
+      owningThreadId: 'th-parent',
+      provider: 'zai',
+      pendingActions: [{ kind: 'question', audience: 'parent', summary: 'Ask parent' }],
+    }),
+  ], { instanceId: 'inst-parent', bootId: 'boot-parent', sentAtMs: now + 100 }));
+  assert.equal(parentRes.committed, false);
+  assert.equal(store.instanceCount, 8);
+
+  // Operator pendingActions wait IS recognized as live wait after sanitization and admitted at cap
+  const opRes = store.ingest(makeSnapshot([
+    null,
+    makeAgent({
+      key: 'k-op',
+      owningThreadId: 'th-op',
+      provider: 'zai',
+      pendingActions: [{ kind: 'approval', audience: 'operator', summary: 'Approve push' }],
+    }),
+  ], { instanceId: 'inst-op', bootId: 'boot-op', sentAtMs: now + 200 }));
+  assert.equal(opRes.committed, true);
+  assert.equal(store.instanceCount, 8);
+  assert.ok(store.fold([], now + 200, { normalizeSession }).some(s => s.sessionId === 'zai-hbt-th-op'));
+});
+
+test('W2A-04-05: chunked snapshots require snapshotId, key reuse clears stale detail & lookup indexes, and detail freshness tracks lastSeenAt', (t) => {
+  let now = 1_760_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+
+  // Missing snapshotId with totalChunks > 1 throws INVALID_SNAPSHOT_CHUNK
+  assert.throws(
+    () => store.ingest(makeSnapshot([makeAgent()], { totalChunks: 2, chunkIndex: 0, snapshotId: '' })),
+    err => err?.code === 'INVALID_SNAPSHOT_CHUNK',
+  );
+
+  // Upsert key with detail, fold, then reuse same key for a new thread without detail
+  store.ingest(makeSnapshot([makeAgent({
+    key: 'slot-1',
+    owningThreadId: 'th-old',
+    provider: 'zai',
+    nativeSessionId: 'old-native',
+    recentMessages: [{ role: 'assistant', content: 'Old secret thread history' }],
+  })], { instanceId: 'inst-1', bootId: 'boot-1', sentAtMs: now }));
+  store.fold([], now, { normalizeSession });
+  assert.equal(store.getDetail('zai', 'zai-hbt-th-old').messages[0].content, 'Old secret thread history');
+
+  // Delta replaces key `slot-1` with new thread omitting detail
+  store.ingest({
+    protocol: 'hobotnica-telemetry.v1',
+    type: 'delta',
+    instanceId: 'inst-1',
+    bootId: 'boot-1',
+    sentAtMs: now + 100,
+    upserts: [makeAgent({
+      key: 'slot-1',
+      owningThreadId: 'th-new',
+      provider: 'zai',
+      nativeSessionId: 'new-native',
+    })],
+  });
+
+  // Old thread lookup invalidated immediately before next fold, and detail was cleared
+  assert.equal(store.resolveCanonicalEntry({ threadId: 'th-old' }), null);
+  assert.equal(store.getDetail('zai', 'zai-hbt-th-old'), null);
+  assert.deepEqual(store.getDetail('zai', 'zai-hbt-th-new').messages, []);
+
+  // resolveCanonicalEntry normalizes provider aliases
+  const byAlias = store.resolveCanonicalEntry({ nativeSessionId: 'new-native', provider: 'glm' });
+  assert.equal(byAlias?.canonicalId, 'zai-new-native');
+  assert.equal(byAlias?.entry?.owningThreadId, 'th-new');
+
+  // resolveCanonicalId preserves DeepSeek dsth_ rule
+  assert.equal(store.resolveCanonicalId({ provider: 'deepseek', nativeSessionId: 'dsth_valid_1' }), 'deepseek-dsth_valid_1');
+  assert.equal(store.resolveCanonicalId({ provider: 'deepseek', nativeSessionId: 'dsh-private-1' }), 'dsh-private-1');
+
+  // getSessionDetailByProvider computes true stale freshness past 30s from observedAt
+  hobotnicaPush.clear();
+  const prevNow = Date.now;
+  let wall = 1_760_000_000_000;
+  t.mock.method(Date, 'now', () => wall);
+  t.after(() => {
+    hobotnicaPush.clear();
+    assert.equal(typeof prevNow, 'function');
+  });
+  hobotnicaPush.ingest(makeSnapshot([makeAgent({
+    key: 'fresh-check',
+    owningThreadId: 'th-stale-detail',
+    provider: 'zai',
+    recentMessages: [{ role: 'assistant', content: 'Detail payload' }],
+  })], { instanceId: 'inst-stale', bootId: 'b1', sentAtMs: wall }));
+  hobotnicaPush.fold([], wall, { normalizeSession });
+  const fresh = getSessionDetailByProvider('zai', 'zai-hbt-th-stale-detail', '');
+  assert.equal(fresh.freshness.state, 'fresh');
+  assert.equal(fresh.freshness.ageMs, 0);
+  assert.equal(fresh.observedAt, undefined, 'internal observedAt not leaked at top level');
+
+  wall += PUSH_STALE_TTL_MS + 1000;
+  const stale = getSessionDetailByProvider('zai', 'zai-hbt-th-stale-detail', '');
+  assert.equal(stale.freshness.state, 'stale');
+  assert.equal(stale.freshness.ageMs, PUSH_STALE_TTL_MS + 1000);
+});

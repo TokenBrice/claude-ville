@@ -7,7 +7,7 @@ const {
   summarizeToolInput,
 } = require('../shared');
 const { pickDialogue } = require('../dialogue');
-const { deriveTurnState } = require('../turnState');
+const { deriveTurnState, selectPendingTool } = require('../turnState');
 const { normalizeProjectPath } = require('../gitEvents');
 const { contextWindowForModel } = require('../../src/config/models.generated.js');
 const { createGlmTranscript, projectT3Todos, summarizeGlmCommand } = require('./glmTranscript');
@@ -19,6 +19,7 @@ const {
 const {
   T3_ACTIVE_RUN_STATUSES,
   buildAttemptCte,
+  buildAttemptCteBody,
   extractThoughtLevel,
   isSubagentLineage,
   normalizedIdsKey,
@@ -165,25 +166,10 @@ function queryT3AcpGlmRecords(db, schema, {
     `);
   }
   if (hasAttempts) {
-    const attemptCols = schema.columns.get('orchestration_v2_projection_run_attempts') || new Set();
-    const hasRunId = hasRuns && attemptCols.has('run_id');
-    const hasAttemptOrdinal = attemptCols.has('attempt_ordinal');
-    const orderBy = hasRunId
-      ? `r.ordinal DESC${hasAttemptOrdinal ? ', a.attempt_ordinal DESC' : ''}, a.rowid DESC`
-      : (hasAttemptOrdinal ? 'a.attempt_ordinal DESC, a.rowid DESC' : 'a.rowid DESC');
-    const joinRuns = hasRunId
-      ? 'JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id'
-      : '';
-    cteParts.push(`
-      glm_attempt AS (
-        SELECT a.thread_id, a.provider, json_extract(a.payload_json, '$.nativeThreadId') AS native,
-          ROW_NUMBER() OVER (PARTITION BY a.thread_id ORDER BY ${orderBy}) AS rank
-        FROM orchestration_v2_projection_run_attempts a
-        ${joinRuns}
-        WHERE a.thread_id IN (SELECT threadId FROM glm_threads)
-          AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
-      )
-    `);
+    cteParts.push(buildAttemptCteBody(schema, {
+      name: 'glm_attempt',
+      threadFilter: 'a.thread_id IN (SELECT threadId FROM glm_threads)',
+    }));
   }
 
   const filterParts = [];
@@ -575,8 +561,7 @@ function queryT3AcpGlmRecords(db, schema, {
     // Turn items reduction
     const items = itemsByThread.get(row.threadId) || [];
     const transcript = createGlmTranscript({ sessionId, project, alternatePathField: 'filePath', multiEdit: true });
-    let pendingTool = null;
-    let pendingSince = null;
+    const activeTools = [];
     let errorItem = null;
     let latestItemTs = 0;
 
@@ -605,7 +590,7 @@ function queryT3AcpGlmRecords(db, schema, {
         tool = 'run_command';
         summary = command ? summarizeGlmCommand(command) : title;
         toolMetadata = {
-          ...(Number.isFinite(Number(p.exitCode)) ? { toolExitCode: Number(p.exitCode) } : {}),
+          ...(p.exitCode != null && Number.isFinite(Number(p.exitCode)) ? { toolExitCode: Number(p.exitCode) } : {}),
           ...(startedAt && completedAt && completedAt >= startedAt ? { durationMs: completedAt - startedAt } : {}),
         };
         if (itemStatus === 'completed' || itemStatus === 'failed') {
@@ -664,11 +649,14 @@ function queryT3AcpGlmRecords(db, schema, {
       if (tool) {
         transcript.addTool(tool, summary, toolTs, toolMetadata);
         if (isActiveItem) {
-          pendingTool = tool;
-          pendingSince = toolTs || null;
+          activeTools.push({ tool, since: toolTs || null });
         }
       }
     }
+
+    const selectedPending = selectPendingTool(activeTools, 'zai', { fallback: 'last' });
+    const pendingTool = selectedPending?.tool ?? null;
+    const pendingSince = selectedPending?.since ?? null;
 
     const {
       dialogueCandidates, workingSet, lastResults, gitEvents, toolHistory, todos, lastTool, lastToolInput,
@@ -679,6 +667,7 @@ function queryT3AcpGlmRecords(db, schema, {
     // Messages & lastPrompt
     const rawMessages = messagesByThread.get(row.threadId) || [];
     let lastPrompt = null;
+    let fallbackMessage = null;
     const detailMessages = detailTarget ? [] : null;
     for (const msgRow of rawMessages) {
       const mp = detailTarget ? safeJsonParse(msgRow.payloadJson) || {} : msgRow;
@@ -690,10 +679,11 @@ function queryT3AcpGlmRecords(db, schema, {
         if (cleaned) lastPrompt = cleaned;
         if (cleaned) detailMessages?.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
       } else if (role === 'assistant' && text.trim()) {
-        if (!lastMessage) lastMessage = text.trim().slice(0, 400);
+        fallbackMessage = text.trim().slice(0, 400);
         detailMessages?.push({ role: 'assistant', text: text.trim().slice(0, 1600), ts });
       }
     }
+    if (!lastMessage && fallbackMessage) lastMessage = fallbackMessage;
 
     // Run lifecycle & turn state
     const turnStartedAt = parseTs(runPayload.startedAt || latestRun?.requestedAt) || null;
@@ -715,10 +705,15 @@ function queryT3AcpGlmRecords(db, schema, {
       turn = deriveTurnState({
         pendingTool: pendingTool || lastTool || 'waiting',
         pendingSince: pendingSince || turnStartedAt || lastActivity,
+        provider: 'zai',
       });
     } else if (isLive) {
       if (pendingTool) {
-        turn = deriveTurnState({ pendingTool, pendingSince: pendingSince || turnStartedAt || lastActivity });
+        turn = deriveTurnState({
+          pendingTool,
+          pendingSince: pendingSince || turnStartedAt || lastActivity,
+          provider: 'zai',
+        });
       } else {
         turn = deriveTurnState({ turnEnded: false });
       }

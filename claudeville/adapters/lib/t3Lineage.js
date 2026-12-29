@@ -1,5 +1,6 @@
 const { T3_PARENT_PREFIXES: T3_PARENT_PREFIX } = require('../shared');
 const { toEpochMs } = require('../turnState');
+const { t3ProviderAliases } = require('./providerIdentity');
 const { cachedStateQuery, hobotnicaStateDbPath, resolveSourceDbPaths } = require('./t3StateDb');
 
 const T3_ACTIVE_RUN_STATUSES = Object.freeze([
@@ -52,7 +53,14 @@ function normalizeEffort(raw) {
   if (lower === 'extra-high' || lower === 'extra') return 'xhigh';
   if (lower === 'med') return 'medium';
   if (['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(lower)) return lower;
-  return lower;
+  return null;
+}
+
+function normalizeProviderAliases(provider) {
+  if (Array.isArray(provider)) return t3ProviderAliases(provider);
+  if (typeof provider !== 'string') return [];
+  const trimmed = provider.trim();
+  return trimmed ? [trimmed] : [];
 }
 
 function extractThoughtLevel(modelSelection) {
@@ -77,16 +85,18 @@ const T3_RENAMED_SQL = `
 SELECT DISTINCT lower(json_extract(a.payload_json, '$.nativeThreadId')) AS native, t.title AS title
 FROM orchestration_v2_projection_run_attempts a
 JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
-WHERE a.provider = ?
+WHERE a.provider IN (SELECT value FROM json_each(?))
   AND json_extract(t.payload_json, '$.titleRenamed') = 1
   AND lower(json_extract(a.payload_json, '$.nativeThreadId')) IN (SELECT value FROM json_each(?))
 `;
 
 function readT3RenamedTitles(provider, nativeIds, { source = 'all' } = {}) {
+  const providers = normalizeProviderAliases(provider);
   const uniqueIds = normalizedIdsKey(nativeIds);
-  if (!provider || uniqueIds.length === 0) return new Map();
+  if (providers.length === 0 || uniqueIds.length === 0) return new Map();
+  const providersJson = JSON.stringify(providers);
   const idsJson = JSON.stringify(uniqueIds);
-  const key = `renamed:${provider}:${idsJson}`;
+  const key = `renamed:${providers.join(',')}:${idsJson}`;
   const merged = new Map();
   for (const dbPath of resolveSourceDbPaths(source)) {
     const result = cachedStateQuery(dbPath, key, (db, schema) => {
@@ -95,7 +105,7 @@ function readT3RenamedTitles(provider, nativeIds, { source = 'all' } = {}) {
         || !schema.tables.has('orchestration_v2_projection_threads')) {
         return titles;
       }
-      for (const row of db.prepare(T3_RENAMED_SQL).all(provider, idsJson)) {
+      for (const row of db.prepare(T3_RENAMED_SQL).all(providersJson, idsJson)) {
         const title = typeof row.title === 'string' ? row.title.trim().slice(0, 128) : '';
         if (title && row.native) titles.set(row.native, title);
       }
@@ -108,10 +118,10 @@ function readT3RenamedTitles(provider, nativeIds, { source = 'all' } = {}) {
 
 // ─── 2. Lineage ───────────────────────────────────────────
 
-function buildAttemptCteBody(schema) {
-  const hasRuns = schema.tables.has('orchestration_v2_projection_runs');
+function buildAttemptCteBody(schema, { name = 'attempt', threadFilter = null } = {}) {
+  const runCols = schema.columns.get('orchestration_v2_projection_runs');
   const attemptCols = schema.columns.get('orchestration_v2_projection_run_attempts') || new Set();
-  const hasRunId = hasRuns && attemptCols.has('run_id');
+  const hasRunId = Boolean(runCols && runCols.has('ordinal') && attemptCols.has('run_id'));
   const hasAttemptOrdinal = attemptCols.has('attempt_ordinal');
   const orderBy = hasRunId
     ? `r.ordinal DESC${hasAttemptOrdinal ? ', a.attempt_ordinal DESC' : ''}, a.rowid DESC`
@@ -119,13 +129,16 @@ function buildAttemptCteBody(schema) {
   const joinRuns = hasRunId
     ? 'JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id'
     : '';
+  const whereParts = [];
+  if (threadFilter) whereParts.push(threadFilter);
+  whereParts.push("json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL");
   return `
-    attempt AS (
+    ${name} AS (
       SELECT a.thread_id, a.provider, json_extract(a.payload_json, '$.nativeThreadId') AS native,
         ROW_NUMBER() OVER (PARTITION BY a.thread_id ORDER BY ${orderBy}) AS rank
       FROM orchestration_v2_projection_run_attempts a
       ${joinRuns}
-      WHERE json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+      WHERE ${whereParts.join('\n        AND ')}
     )
   `;
 }
@@ -206,10 +219,12 @@ function buildActiveRunNativeCte(schema) {
  * Returns Map<lowerNativeId, { parentSessionId, parentProvider, parentNative, title, titleRenamed, relationshipToParent }>.
  */
 function readT3Lineage(provider, nativeIds, { source = 'all' } = {}) {
+  const providers = normalizeProviderAliases(provider);
   const uniqueIds = normalizedIdsKey(nativeIds);
-  if (!provider || uniqueIds.length === 0) return new Map();
+  if (providers.length === 0 || uniqueIds.length === 0) return new Map();
+  const providersJson = JSON.stringify(providers);
   const idsJson = JSON.stringify(uniqueIds);
-  const key = `lineage:${provider}:${idsJson}`;
+  const key = `lineage:${providers.join(',')}:${idsJson}`;
   const merged = new Map();
   for (const dbPath of resolveSourceDbPaths(source)) {
     const result = cachedStateQuery(dbPath, key, (db, schema) => {
@@ -229,10 +244,10 @@ function readT3Lineage(provider, nativeIds, { source = 'all' } = {}) {
         FROM attempt child
         JOIN orchestration_v2_projection_threads t ON t.thread_id = child.thread_id
         JOIN attempt parent ON parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId') AND parent.rank = 1
-        WHERE child.provider = ?
+        WHERE child.provider IN (SELECT value FROM json_each(?))
           AND lower(child.native) IN (SELECT value FROM json_each(?))
       `;
-      for (const row of db.prepare(sql).all(provider, idsJson)) {
+      for (const row of db.prepare(sql).all(providersJson, idsJson)) {
         const rel = typeof row.relationshipToParent === 'string' ? row.relationshipToParent.trim() : null;
         if (rel && rel.toLowerCase() !== 'subagent') continue;
         const parentSessionId = parentSessionIdFor(row.parentProvider, row.parentNative);
@@ -469,10 +484,12 @@ function readT3RootThreadState(provider, nativeIds, options) {
  * not be read, so an id missing from `states` is unknown rather than absent.
  */
 function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
+  const providers = normalizeProviderAliases(provider);
   const uniqueIds = normalizedIdsKey(nativeIds);
-  if (!provider || uniqueIds.length === 0) return { states: new Map(), unavailable: false };
+  if (providers.length === 0 || uniqueIds.length === 0) return { states: new Map(), unavailable: false };
+  const providersJson = JSON.stringify(providers);
   const idsJson = JSON.stringify(uniqueIds);
-  const key = `rootState:${provider}:${idsJson}`;
+  const key = `rootState:${providers.join(',')}:${idsJson}`;
   const merged = new Map();
   let unavailable = false;
   for (const dbPath of resolveSourceDbPaths(source)) {
@@ -493,7 +510,7 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
       const activeRunExpr = activeRunCte
         ? `EXISTS (
           SELECT 1 FROM active_run_native arn
-          WHERE arn.provider = a.provider
+          WHERE arn.provider IN (SELECT value FROM json_each(?))
             AND arn.native = lower(json_extract(a.payload_json, '$.nativeThreadId'))
         )`
         : '0';
@@ -512,12 +529,13 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
              ${activeRunExpr} AS activeRun
       FROM orchestration_v2_projection_run_attempts a
       JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
-      WHERE a.provider = ?
+      WHERE a.provider IN (SELECT value FROM json_each(?))
         AND lower(json_extract(a.payload_json, '$.nativeThreadId')) IN (SELECT value FROM json_each(?))
       ${updatedOrder}
     `;
+      const sqlParams = activeRunCte ? [providersJson, providersJson, idsJson] : [providersJson, idsJson];
 
-      for (const row of db.prepare(sql).all(provider, idsJson)) {
+      for (const row of db.prepare(sql).all(...sqlParams)) {
         if (!row.native) continue;
         let settledAt = typeof row.settledAt === 'string' && row.settledAt.trim() ? row.settledAt.trim() : null;
         const unsettledAt = typeof row.unsettledAt === 'string' && row.unsettledAt.trim() ? row.unsettledAt.trim() : null;
@@ -553,8 +571,10 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
  * running turns in candidate discovery even without `/proc/locks`.
  */
 function readT3ActiveRunNativeIds(provider, { source = 'all' } = {}) {
-  if (!provider) return new Set();
-  const key = `activeRunNatives:${provider}`;
+  const providers = normalizeProviderAliases(provider);
+  if (providers.length === 0) return new Set();
+  const providersJson = JSON.stringify(providers);
+  const key = `activeRunNatives:${providers.join(',')}`;
   const merged = new Set();
   for (const dbPath of resolveSourceDbPaths(source)) {
     const result = cachedStateQuery(dbPath, key, (db, schema) => {
@@ -565,9 +585,9 @@ function readT3ActiveRunNativeIds(provider, { source = 'all' } = {}) {
       WITH ${activeRunCte}
       SELECT DISTINCT native
       FROM active_run_native
-      WHERE provider = ?
+      WHERE provider IN (SELECT value FROM json_each(?))
     `;
-      for (const row of db.prepare(sql).all(provider)) {
+      for (const row of db.prepare(sql).all(providersJson)) {
         if (row.native) ids.add(row.native);
       }
       return ids;
@@ -580,6 +600,7 @@ function readT3ActiveRunNativeIds(provider, { source = 'all' } = {}) {
 module.exports = {
   T3_ACTIVE_RUN_STATUSES,
   buildAttemptCte,
+  buildAttemptCteBody,
   extractThoughtLevel,
   isSubagentLineage,
   normalizedIdsKey,

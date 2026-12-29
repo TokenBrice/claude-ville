@@ -119,6 +119,7 @@ function createGlmTranscript({ sessionId, project, alternatePathField, multiEdit
           identityTs,
           sourceId: callId,
           exitCode: exitCode ?? undefined,
+          exitCodeSource,
           isError: exitCode !== null && exitCode !== 0,
           output,
         },

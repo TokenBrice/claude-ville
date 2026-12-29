@@ -102,3 +102,42 @@ export function commitFile(cwd, name, message) {
 export function session(project, gitEvents = [], sessionId = `s-${path.basename(project)}`) {
   return { sessionId, provider: 'claude', project, gitEvents };
 }
+
+/**
+ * Wait until the background Git enrichment worker drains its active jobs and
+ * queue (and satisfies optional minimum refresh/failure/stale counts).
+ */
+export async function waitForGitWorker(gitEventsModule, {
+  timeoutMs = 5000,
+  pollMs = 10,
+  minRefreshes = 0,
+  minFailures = 0,
+  minStaleCompletions = 0,
+} = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const stats = gitEventsModule.getGitWorkerPerfStats();
+    const idle = stats.activeJobs === 0 && stats.queueDepth === 0 && stats.activeSubprocesses === 0;
+    const met = stats.refreshes >= minRefreshes
+      && stats.failures >= minFailures
+      && stats.staleCompletions >= minStaleCompletions;
+    if (idle && met) return stats;
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for Git worker drain: ${JSON.stringify(stats)}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+  }
+}
+
+/**
+ * Run `inferUnpushedGitEventsForSessions` against the production async worker
+ * path, wait for any queued refresh to settle, and re-read the published result.
+ */
+export async function enrichWithGitWorker(gitEventsModule, sessions, {
+  projects = [],
+  timeoutMs = 5000,
+} = {}) {
+  gitEventsModule.inferUnpushedGitEventsForSessions(sessions, { projects });
+  await waitForGitWorker(gitEventsModule, { timeoutMs });
+  return gitEventsModule.inferUnpushedGitEventsForSessions(sessions, { projects });
+}

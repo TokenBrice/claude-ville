@@ -6,6 +6,15 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { makeOwnedTempDir } from './support/tmp.mjs';
+import {
+  buildRepos,
+  commitFile,
+  enrichWithGitWorker,
+  git,
+  isolateGitConfig,
+  session,
+  waitForGitWorker,
+} from './support/harbor-ingest.mjs';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -250,4 +259,214 @@ test('large listings survive an overflowing or timed-out optional landing diff',
     assert.ok(stats.gitCommandErrors > 0);
     if (mode === 'slow') assert.ok(stats.gitCommandTimeouts > 0);
   }
+});
+
+test('async worker harness verifies signed commits with log.showSignature=true and reftable signatures', async (t) => {
+  isolateGitConfig(t);
+  const repos = buildRepos(t);
+  // Simulate user gitconfig enabling log.showSignature=true
+  fs.appendFileSync(process.env.GIT_CONFIG_GLOBAL, '\n[log]\n\tshowSignature = true\n');
+  const sha = commitFile(repos.main, 'signed-sim.txt', 'commit under showSignature');
+
+  const gitEvents = require(GIT_EVENTS_PATH);
+  gitEvents.configureGitEnrichmentWorker({ enabled: true });
+  t.after(() => gitEvents.shutdownGitEnrichmentWorker());
+
+  const [enriched] = await enrichWithGitWorker(gitEvents, [session(repos.main)], { projects: [repos.main] });
+  const found = enriched.gitEvents.find(event => event.type === 'commit' && event.sha === sha);
+  assert.ok(found, 'worker parses commit even when log.showSignature=true is configured');
+
+  // Reftable repo: ignore `.invalid` HEAD stub and reflect reftable/tables.list changes in signatures
+  const reftableDir = makeTempDir(t, 'git-reftable');
+  fs.mkdirSync(path.join(reftableDir, '.git', 'reftable'), { recursive: true });
+  fs.writeFileSync(path.join(reftableDir, '.git', 'HEAD'), 'ref: refs/heads/.invalid\n');
+  const tablesList = path.join(reftableDir, '.git', 'reftable', 'tables.list');
+  fs.writeFileSync(tablesList, '0x0001-0x0001.ref\n');
+
+  const { createGitRepoIdentity } = require('../../claudeville/adapters/lib/gitRepoIdentity.js');
+  const repoId = createGitRepoIdentity();
+  assert.equal(repoId.readHeadState(path.join(reftableDir, '.git')), null, '.invalid HEAD stub ignored');
+  const identity = repoId.resolveRepoIdentity(reftableDir);
+  assert.ok(identity);
+  const sig1 = repoId.repoStateSignature(identity);
+  const projSig1 = repoId.projectGitStateSignature(reftableDir);
+  assert.match(sig1, /reftable\/tables\.list/);
+  assert.match(projSig1, /reftable\/tables\.list/);
+
+  fs.writeFileSync(tablesList, '0x0001-0x0001.ref\n0x0002-0x0002.ref\n');
+  const future = new Date(Date.now() + 2000);
+  fs.utimesSync(tablesList, future, future);
+  const sig2 = repoId.repoStateSignature(identity);
+  const projSig2 = repoId.projectGitStateSignature(reftableDir);
+  assert.notEqual(sig2, sig1, 'repoStateSignature tracks reftable/tables.list');
+  assert.notEqual(projSig2, projSig1, 'projectGitStateSignature tracks reftable/tables.list');
+});
+
+test('worker stages mid-scan ref changes without publishing stale completions', async (t) => {
+  const dir = makeTempDir(t, 'git-worker-stale-stage');
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(path.join(repo, '.git', 'refs', 'heads'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  fs.writeFileSync(path.join(repo, '.git', 'refs', 'heads', 'main'), `${'a'.repeat(40)}\n`);
+
+  // Fake git that mutates HEAD during the first `log` call so startSignature !== endSignature
+  const fakeGit = path.join(dir, 'git');
+  const flagFile = path.join(dir, 'mutated');
+  fs.writeFileSync(fakeGit, `#!${process.execPath}
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2).join(' ');
+const nul = String.fromCharCode(0);
+const unit = String.fromCharCode(31);
+const rs = String.fromCharCode(30);
+const mutated = fs.existsSync(${JSON.stringify(flagFile)});
+if (args.includes('for-each-ref')) {
+  const now = String(Math.floor(Date.now() / 1000));
+  const sha = mutated ? 'b'.repeat(40) : 'a'.repeat(40);
+  process.stdout.write(['refs/heads/main', sha, 'origin/main', now, ''].join(nul) + '\\n'
+    + ['refs/remotes/origin/main', '0'.repeat(40), '', now, ''].join(nul) + '\\n');
+} else if (args.includes(' log ')) {
+  if (!mutated) {
+    fs.writeFileSync(${JSON.stringify(flagFile)}, '1');
+    fs.writeFileSync(${JSON.stringify(path.join(repo, '.git', 'HEAD'))}, 'ref: refs/heads/feature\\n');
+    process.stdout.write(['a'.repeat(40), '1700000000', '', 'Fixture', 'f@e.com', 'stale commit', ''].join(unit) + rs + '\\n');
+  } else {
+    process.stdout.write(['b'.repeat(40), '1700000001', '', 'Fixture', 'f@e.com', 'fresh commit', ''].join(unit) + rs + '\\n');
+  }
+} else {
+  process.exitCode = 1;
+}
+`);
+  fs.chmodSync(fakeGit, 0o755);
+
+  const childScript = `
+const git = require(${JSON.stringify(GIT_EVENTS_PATH)});
+const repo = process.argv[1];
+const publications = [];
+git.configureGitEnrichmentWorker({
+  enabled: true,
+  onDataReady: (info) => {
+    const [row] = git.inferUnpushedGitEventsForSessions([{ project: repo, gitEvents: [] }]);
+    publications.push({ reason: info.reason, labels: row.gitEvents.map(e => e.label) });
+  },
+});
+git.inferUnpushedGitEventsForSessions([{ project: repo, gitEvents: [] }]);
+const deadline = Date.now() + 5000;
+const poll = () => {
+  const stats = git.getGitWorkerPerfStats();
+  if (stats.refreshes >= 1 && stats.activeJobs === 0 && stats.queueDepth === 0) {
+    git.shutdownGitEnrichmentWorker();
+    console.log(JSON.stringify({ publications, stats }));
+    return;
+  }
+  if (Date.now() >= deadline) {
+    git.shutdownGitEnrichmentWorker();
+    process.exit(1);
+  }
+  setTimeout(poll, 10);
+};
+poll();
+`;
+  const result = spawnSync(process.execPath, ['-e', childScript, repo], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH || ''}`,
+      CLAUDEVILLE_GIT_WORKER_MIN_RESCAN_MS: '0',
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const { publications, stats } = JSON.parse(result.stdout.trim().split('\n').at(-1));
+  assert.ok(stats.staleCompletions >= 1, 'mid-scan ref change recorded as stale completion');
+  assert.equal(publications.length, 1, 'stale completion never published');
+  assert.deepEqual(publications[0].labels, ['fresh commit']);
+});
+
+test('required-step exit-128 failure triggers retry backoff, preserves snapshot.at, and stops refused-repo loops', async (t) => {
+  isolateGitConfig(t);
+  const repos = buildRepos(t);
+  const sha = commitFile(repos.main, 'before-corrupt.txt', 'before corrupt');
+
+  const childScript = `
+const fs = require('fs');
+const path = require('path');
+const git = require(${JSON.stringify(GIT_EVENTS_PATH)});
+const repo = process.argv[1];
+const observedSha = process.argv[2];
+let publishes = 0;
+git.configureGitEnrichmentWorker({
+  enabled: true,
+  onDataReady: () => { publishes++; },
+});
+const sess = {
+  project: repo,
+  gitEvents: [{ id: 'obs-1', type: 'commit', sha: 'deadbeef1234567890abcdef1234567890abcdef', repoRoot: repo, project: repo, observed: true, success: true }],
+};
+git.inferUnpushedGitEventsForSessions([sess]);
+const wait = (pred, cb) => {
+  const deadline = Date.now() + 5000;
+  const tick = () => {
+    if (pred()) return cb();
+    if (Date.now() >= deadline) { git.shutdownGitEnrichmentWorker(); process.exit(1); }
+    setTimeout(tick, 10);
+  };
+  tick();
+};
+wait(() => {
+  const s = git.getGitWorkerPerfStats();
+  return s.refreshes >= 1 && s.activeJobs === 0 && s.queueDepth === 0;
+}, () => {
+  const publishesAfterGood = publishes;
+  const ageBefore = git.getGitWorkerPerfStats().maxStaleAgeMs;
+  // Corrupt .git/config to trigger exit-128 on required for-each-ref
+  fs.writeFileSync(path.join(repo, '.git', 'config'), '[core\\n\\tbroken');
+  git.invalidateGitStatusCaches({ project: repo });
+  setTimeout(() => {
+    git.inferUnpushedGitEventsForSessions([sess]);
+    wait(() => {
+      const s = git.getGitWorkerPerfStats();
+      return s.failures >= 1 && s.activeJobs === 0 && s.queueDepth === 0;
+    }, () => {
+      // Poll again immediately with the pending SHA: must not re-broadcast or loop
+      git.inferUnpushedGitEventsForSessions([sess]);
+      const stats = git.getGitWorkerPerfStats();
+      git.shutdownGitEnrichmentWorker();
+      console.log(JSON.stringify({
+        publishesAfterGood,
+        publishesAfterFail: publishes,
+        ageBefore,
+        ageAfter: stats.maxStaleAgeMs,
+        failures: stats.failures,
+        refreshes: stats.refreshes,
+      }));
+    });
+  }, 60);
+});
+`;
+  const result = spawnSync(process.execPath, ['-e', childScript, repos.main, sha], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      CLAUDEVILLE_GIT_WORKER_MIN_RESCAN_MS: '0',
+      CLAUDEVILLE_GIT_WORKER_RETRY_BASE_MS: '5000',
+    },
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const out = JSON.parse(result.stdout.trim().split('\n').at(-1));
+  assert.ok(out.failures >= 1, 'exit-128 required step recorded as worker failure');
+  assert.equal(out.publishesAfterFail, out.publishesAfterGood, 'failed scan does not broadcast loop');
+  assert.ok(out.ageAfter >= out.ageBefore + 40, 'failed scan preserves prior snapshot.at instead of renewing freshness');
+
+  // Exercise waitForGitWorker directly in-process as well
+  const gitEvents = require(GIT_EVENTS_PATH);
+  gitEvents.configureGitEnrichmentWorker({ enabled: true });
+  t.after(() => gitEvents.shutdownGitEnrichmentWorker());
+  const idleStats = await waitForGitWorker(gitEvents);
+  assert.equal(idleStats.activeJobs, 0);
 });

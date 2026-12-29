@@ -5,23 +5,15 @@
 // session and exposes normalized turn-state fields and explicit session ends.
 
 const { hash } = require('node:crypto');
-const { PROMPT_DETAIL_MAX_LENGTH, redactSecrets, truncatePromptDetail } = require('./lib/hookRedaction');
+const { truncatePromptDetail } = require('./lib/hookRedaction');
+const { HOOK_PROVIDERS } = require('./lib/providerIdentity');
 
 const MAX_HOOK_SESSIONS = 2048;
 const HOOK_EXPIRY_MS = 30_000;
 const HOOK_MERGE_WINDOW_MS = 10_000;
 const HOOK_WAIT_RETENTION_MS = 30 * 60_000;
 
-const KNOWN_PROVIDERS = new Set([
-  'antigravity',
-  'claude',
-  'codex',
-  'gemini',
-  'grok',
-  'kimi',
-  'opencode',
-  'omp',
-]);
+const KNOWN_PROVIDERS = HOOK_PROVIDERS;
 
 const APPROVAL_KINDS = new Set([
   'permissionrequest',
@@ -43,6 +35,13 @@ const TURN_END_KINDS = new Set([
   'agentturncomplete',
   'subagentstop',
   'sessionend',
+]);
+const ALL_HOOK_KINDS = new Set([
+  ...APPROVAL_KINDS,
+  ...TOOL_START_KINDS,
+  ...TOOL_END_KINDS,
+  ...TURN_START_KINDS,
+  ...TURN_END_KINDS,
 ]);
 
 function normalizedKind(value) {
@@ -213,7 +212,7 @@ class HookOverlay {
       error.code = 'INVALID_SESSION_ID';
       throw error;
     }
-    if (![...APPROVAL_KINDS, ...TOOL_START_KINDS, ...TOOL_END_KINDS, ...TURN_START_KINDS, ...TURN_END_KINDS].includes(kind)) {
+    if (!ALL_HOOK_KINDS.has(kind)) {
       const error = new Error('unknown hook event');
       error.code = 'UNKNOWN_HOOK_EVENT';
       throw error;
@@ -301,7 +300,7 @@ class HookOverlay {
       fromSubagent,
       childRef,
       sessionEndedAt: kind === 'sessionend' ? eventAt
-        : TURN_START_KINDS.has(kind) || TOOL_START_KINDS.has(kind) ? null
+        : TURN_START_KINDS.has(kind) || TOOL_START_KINDS.has(kind) || APPROVAL_KINDS.has(kind) ? null
           : previous?.sessionEndedAt || null,
       sessionId,
       cwd: typeof event.cwd === 'string' ? event.cwd.slice(0, 4096) : '',
@@ -366,26 +365,6 @@ class HookOverlay {
     return { nextMergeAt, nextExpiryAt };
   }
 
-  nextMergeExpiryAt(now = this._now()) {
-    let next = null;
-    for (const entry of this._entries.values()) {
-      const at = entry.lastHookAt + HOOK_MERGE_WINDOW_MS;
-      if (at <= now) continue;
-      if (next === null || at < next) next = at;
-    }
-    return next;
-  }
-
-  nextExpiryAt(now = this._now()) {
-    let next = null;
-    for (const entry of this._entries.values()) {
-      const at = hookExpiresAt(entry);
-      if (at <= now) continue;
-      if (next === null || at < next) next = at;
-    }
-    return next;
-  }
-
   get size() {
     return this._entries.size;
   }
@@ -405,6 +384,5 @@ module.exports = {
   withoutLauncherWait,
   mergeOverlay,
   promptDetailFrom,
-  redactSecrets,
   truncatePromptDetail,
 };

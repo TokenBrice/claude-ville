@@ -197,3 +197,109 @@ test('a transient GLM detail read failure retains the previous detail and retrie
   mock.mock.restore();
   assert.equal(detail().freshness.state, 'fresh');
 });
+
+test('W2A-04-06: cursor-less DB preserves caches on zero-change WAL write and evicts expired non-live GLM history under live activity', t => {
+  const { db } = fixture(t);
+  db.exec(`
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE unrelated_scratch (id INTEGER);
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, requested_at INTEGER, completed_at INTEGER, updated_at INTEGER, payload_json TEXT
+    );
+  `);
+  const baseNow = 1_760_000_000_000;
+  const threshold = 60_000;
+  // Insert 1 live lead and 100 completed threads inside the initial window
+  db.prepare('DELETE FROM orchestration_v2_projection_threads').run();
+  const insThread = db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)');
+  const insRun = db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?)');
+  insThread.run('live-lead', 'Live Lead', 'glm-acp', baseNow, '{}');
+  insRun.run('run-live', 'live-lead', 'running', baseNow, null, baseNow, '{}');
+  for (let i = 0; i < 100; i++) {
+    const at = baseNow - 30_000 + i * 10;
+    insThread.run(`done-${i}`, `Done ${i}`, 'glm-acp', at, '{}');
+    insRun.run(`run-done-${i}`, `done-${i}`, 'completed', at - 1000, at, at, '{}');
+  }
+
+  let wall = baseNow;
+  t.mock.method(Date, 'now', () => wall);
+  const { all } = StatementSync.prototype;
+  let fullGlmQueries = 0;
+  t.mock.method(StatementSync.prototype, 'all', function (...args) {
+    if (this.sourceSQL.includes('SELECT gt.threadId,')) fullGlmQueries++;
+    return all.apply(this, args);
+  });
+
+  // Initial load brings in 1 live + 100 completed threads
+  const initial = t3.readT3AcpGlmSessions(threshold, { now: wall, source: 'hobotnica' });
+  assert.equal(initial.length, 101);
+  assert.equal(fullGlmQueries, 1);
+
+  // Zero-change WAL write (unrelated table) after WAL floor: must NOT wipe cache
+  db.exec('INSERT INTO unrelated_scratch VALUES (1)');
+  wall += 2500;
+  const afterNoop = t3.readT3AcpGlmSessions(threshold, { now: wall, source: 'hobotnica' });
+  assert.equal(afterNoop.length, 101);
+  assert.equal(fullGlmQueries, 1, 'cursor-less zero-change WAL write preserves db.glmDiscovery cache');
+
+  // Advance past expiry for all 100 completed threads while live lead updates incrementally
+  wall = baseNow + 90_000;
+  db.prepare('UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?').run(wall, 'live-lead');
+  const afterExpiry = t3.readT3AcpGlmSessions(threshold, { now: wall, keepSessionIds: new Set(['zai-done-0']), source: 'hobotnica' });
+  const ids = afterExpiry.map(s => s.agentId).sort();
+  assert.deepEqual(ids, ['done-0', 'live-lead'], 'expired non-live threads evicted while live lead and keepSessionIds retained');
+});
+
+test('W2A-04-10 & 05-02: T3 GLM guards null exitCode, keeps newest assistant fallback, supports reduced run schema, unknown effort, and selectPendingTool', t => {
+  const { db } = fixture(t);
+  db.exec(`
+    DELETE FROM orchestration_v2_projection_threads;
+    DELETE FROM orchestration_v2_projection_messages;
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, requested_at INTEGER, completed_at INTEGER, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, run_id TEXT, provider TEXT, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      thread_id TEXT, run_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at INTEGER, payload_json TEXT
+    );
+  `);
+  const now = 1_760_000_000_000;
+  db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)').run(
+    'glm-1', 'GLM Test', 'glm-acp', now,
+    JSON.stringify({ modelSelection: { model: 'glm-5.4', options: [{ id: 'thought_level', value: 'bogus_level' }] } }),
+  );
+  // Reduced runs table deliberately omits `ordinal`
+  db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?)').run(
+    'run-1', 'glm-1', 'running', now - 1000, null, '{}',
+  );
+  db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?)').run(
+    'glm-1', 'run-1', 'glm-acp', JSON.stringify({ nativeThreadId: 'glm-native-1' }),
+  );
+  // Active AskUserQuestion followed by active run_command -> AskUserQuestion must win via selectPendingTool
+  const insItem = db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?)');
+  insItem.run('glm-1', 'run-1', 1, 'command_execution', 'completed', now - 500, JSON.stringify({
+    input: 'echo hello', exitCode: null, startedAt: now - 800, completedAt: now - 500, output: 'hello',
+  }));
+  insItem.run('glm-1', 'run-1', 2, 'dynamic_tool', 'running', now - 300, JSON.stringify({
+    toolName: 'AskUserQuestion', input: { question: 'Proceed?' }, startedAt: now - 300,
+  }));
+  insItem.run('glm-1', 'run-1', 3, 'command_execution', 'running', now - 100, JSON.stringify({
+    input: 'npm test', exitCode: null, startedAt: now - 100,
+  }));
+  // Multiple assistant messages in chronological order -> newest wins as lastMessage fallback
+  const insMsg = db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?)');
+  insMsg.run('glm-1', 'assistant', now - 900, JSON.stringify({ text: 'First older message' }));
+  insMsg.run('glm-1', 'assistant', now - 200, JSON.stringify({ text: 'Newest assistant message' }));
+
+  const [session] = t3.readT3AcpGlmSessions(null, { source: 'hobotnica' });
+  assert.ok(session);
+  assert.equal(session.reasoningEffort, null, 'unknown effort returns null');
+  assert.equal(session.lastMessage, 'Newest assistant message', 'newest assistant message wins fallback');
+  assert.equal(session.pendingTool, 'AskUserQuestion', 'blocked AskUserQuestion wins over newer active run_command');
+  assert.equal(session.waitReason, 'question');
+
+  const detail = t3.readT3AcpGlmSessionDetail('glm-native-1', { source: 'hobotnica' });
+  assert.equal(detail.toolHistory[0].toolExitCode, undefined, 'null exitCode never coerced to 0');
+});

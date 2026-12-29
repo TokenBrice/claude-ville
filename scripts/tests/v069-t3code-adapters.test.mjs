@@ -96,6 +96,8 @@ test('t3code.js gracefully no-ops when DB is missing without poisoning readFailu
       claudeAgent: '',
       antigravity: 'antigravity-',
       codex: 'codex-',
+      grok: 'grok-',
+      'glm-acp': 'zai-',
       acpRegistry_glm_agent: 'zai-',
     });
     assert.equal(t3code.readT3Lineage('antigravity', ['abc']).size, 0);

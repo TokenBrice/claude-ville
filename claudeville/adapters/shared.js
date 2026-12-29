@@ -1,6 +1,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { SESSION_ID_PREFIXES, T3_PARENT_PREFIXES } = require('./lib/providerIdentity');
 
 // The bounded readers stat a regular file, then open it by path. A FIFO
 // swapped in between would block a plain 'r' open forever, stalling every
@@ -1015,8 +1016,13 @@ function mcpJobOwnerAlive(job) {
   if (!Number.isInteger(job.ownerPid) || job.ownerPid <= 0) return false;
   const now = Date.now();
   const cached = _mcpOwners.get(job.ownerPid);
-  if (cached && cached.start === job.ownerStart && now >= cached.at && now - cached.at < 2000) return cached.alive;
+  if (cached && cached.start === job.ownerStart && now >= cached.at && now - cached.at < 2000) {
+    _mcpOwners.delete(job.ownerPid);
+    _mcpOwners.set(job.ownerPid, cached);
+    return cached.alive;
+  }
   const alive = checkMcpOwner(job);
+  _mcpOwners.delete(job.ownerPid);
   _mcpOwners.set(job.ownerPid, { at: now, start: job.ownerStart, alive });
   trimCache(_mcpOwners, 512);
   return alive;
@@ -1029,8 +1035,10 @@ function checkMcpOwner(job) {
     // ESRCH: gone. EPERM: another user's process, so not the server.
     return false;
   }
+  const proc = readLinuxProcess(job.ownerPid);
+  if (proc?.dead) return false;
   if (!job.ownerStart) return true;
-  const start = readLinuxProcess(job.ownerPid)?.start ?? null;
+  const start = proc?.start ?? null;
   return start === null || start === job.ownerStart;
 }
 
@@ -1179,23 +1187,6 @@ function parseEpochMsRaw(value) {
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? 0 : parsed;
 }
-
-const T3_PARENT_PREFIXES = Object.freeze({
-  claudeAgent: '',
-  antigravity: 'antigravity-',
-  codex: 'codex-',
-  acpRegistry_glm_agent: 'zai-',
-});
-
-const SESSION_ID_PREFIXES = Object.freeze({
-  antigravity: T3_PARENT_PREFIXES.antigravity,
-  codex: T3_PARENT_PREFIXES.codex,
-  zai: T3_PARENT_PREFIXES.acpRegistry_glm_agent,
-  deepseek: 'deepseek-',
-  grok: 'grok-',
-  kimi: 'kimi-',
-  omp: 'omp-',
-});
 
 function stripSessionIdPrefix(sessionId, provider) {
   const value = String(sessionId || '');

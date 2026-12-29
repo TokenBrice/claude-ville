@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { isDeepStrictEqual, types } = require('util');
 const { parseEpochMsRaw } = require('../shared');
+const { scrubCredentials } = require('./hookRedaction');
 
 const MAX_UNPUSHED_COMMITS_PER_BRANCH = 120;
 const GIT_LANDED_SHAS_MAX = 200;
@@ -119,24 +120,6 @@ function createGitWireCodec() {
 
   const SECRET_ASSIGNMENT_RE = /(^|[\s?&,;])(?:--)?(?:key|token)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s;&|,]*)/gi;
   const SECRET_TOKEN_RE = /[A-Za-z0-9_-]{32,}/g;
-
-  // Credentials of any length: URL userinfo (`https://user:pass@host`,
-  // `https://token@host`), auth headers, provider token shapes, and
-  // `*TOKEN=` / `*PASSWORD=` / `*SECRET=` style assignments.
-  const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]+@/gi;
-  const AUTH_HEADER_RE = /(authorization:\s*(?:bearer|basic|token)\s+)[^\s'"]+/gi;
-  // Full-length provider token formats, standalone only: `feature/ghp_cache`
-  // is a branch name, not a token.
-  const PROVIDER_TOKEN_RE = /(?<![A-Za-z0-9_./-])(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}|glpat-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10,})(?![A-Za-z0-9_])/g;
-  const CREDENTIAL_ASSIGNMENT_RE = /\b([A-Za-z0-9_.-]*(?:token|password|passwd|secret|api[_-]?key|credential)[A-Za-z0-9_.-]*)(\s*=\s*)("[^"]*"|'[^']*'|[^\s'";&|,]+)/gi;
-
-  function scrubCredentials(value) {
-    return String(value ?? '')
-      .replace(URL_USERINFO_RE, '$1[redacted]@')
-      .replace(AUTH_HEADER_RE, '$1[redacted]')
-      .replace(PROVIDER_TOKEN_RE, '[redacted]')
-      .replace(CREDENTIAL_ASSIGNMENT_RE, '$1$2[redacted]');
-  }
 
   // Identity fields are names, never credentials: redacting them would merge
   // distinct branches, refs or paths. Free text and remotes are scrubbed.

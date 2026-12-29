@@ -173,7 +173,12 @@ function createGitRepoIdentity() {
     const head = readFileSafe(path.join(gitDir, 'HEAD')).trim();
     if (!head) return null;
     const match = /^ref:\s*refs\/heads\/(.+)$/.exec(head);
-    if (match) return { branch: match[1], detached: false };
+    if (match) {
+      // Git reftable repositories write `ref: refs/heads/.invalid` as a stub
+      // so legacy tools fail safely instead of mistaking it for a branch.
+      if (match[1] === '.invalid') return null;
+      return { branch: match[1], detached: false };
+    }
     const detached = /^[0-9a-f]{40,64}$/.test(head);
     return detached ? { branch: '', detached, sha: head } : { branch: '', detached };
   }
@@ -349,15 +354,17 @@ function createGitRepoIdentity() {
     return signaturePass;
   }
 
-  // Packed refs, branches, remote-tracking refs and their reflogs: the state
-  // every worktree of a repository shares.
+  // Packed refs, reftable table list, branches, remote-tracking refs and their
+  // reflogs: the state every worktree of a repository shares.
   function commonRefParts(pass, identity) {
     let common = pass.commonParts.get(identity.commonDir);
     if (common) return common;
     const metadata = gitMetadataSnapshot(identity.repoRoot);
     const parts = [];
-    const packed = gitStateFilePart(metadata, path.join(identity.commonDir, 'packed-refs'), 'packed-refs');
-    if (packed) parts.push(packed);
+    for (const [fileName, label] of [['packed-refs', 'packed-refs'], [path.join('reftable', 'tables.list'), 'reftable/tables.list']]) {
+      const part = gitStateFilePart(metadata, path.join(identity.commonDir, fileName), label);
+      if (part) parts.push(part);
+    }
     for (const label of REF_ROOTS) {
       appendGitRefDirParts(metadata, parts, path.join(identity.commonDir, label), label);
     }
@@ -429,8 +436,12 @@ function createGitRepoIdentity() {
     const metadata = gitMetadataSnapshot(identity.repoRoot);
     const commonDir = identity.commonDir;
     const structure = [];
-    for (const fileName of ['HEAD', 'packed-refs']) {
-      const part = gitStateFilePart(metadata, path.join(commonDir, fileName), fileName);
+    for (const [fileName, label] of [
+      ['HEAD', 'HEAD'],
+      ['packed-refs', 'packed-refs'],
+      [path.join('reftable', 'tables.list'), 'reftable/tables.list'],
+    ]) {
+      const part = gitStateFilePart(metadata, path.join(commonDir, fileName), label);
       if (part) structure.push(part);
     }
     let worktreeEntries = [];

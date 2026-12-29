@@ -81,7 +81,14 @@ function createGitShellParser(repo, wire) {
   }
 
   // A shell argv[0]: a bare name or a path ending in one (`/bin/bash`, `./sh`).
-  const SHELL_ARGV0_RE = /(?:^|\/)(?:bash|sh|zsh|dash|ksh|fish)$/;
+  const SHELL_WRAPPERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish']);
+  const SHELL_ARGV0_RE = new RegExp(`(?:^|/)(?:${[...SHELL_WRAPPERS].join('|')})$`);
+
+  function maxCommandChars(text) {
+    return typeof text === 'string' && text.includes('<<')
+      ? GIT_HEREDOC_RAW_MAX_CHARS
+      : GIT_COMMAND_MAX_CHARS;
+  }
 
   // One shell word: bare when every character is shell-safe, single-quoted
   // otherwise (an embedded quote closes, escapes itself and reopens).
@@ -102,31 +109,40 @@ function createGitShellParser(repo, wire) {
   function commandFromArgvArray(parts) {
     if (!Array.isArray(parts) || !parts.length || parts.length > GIT_COMMAND_MAX_CHARS) return null;
     let length = parts.length - 1;
+    let hasHeredoc = false;
     for (const part of parts) {
       if (typeof part !== 'string') return null;
+      if (!hasHeredoc && part.includes('<<')) hasHeredoc = true;
       length += part.length;
-      if (length > GIT_COMMAND_MAX_CHARS) return null;
+      if (length > GIT_HEREDOC_RAW_MAX_CHARS) return null;
     }
+    const cap = hasHeredoc ? GIT_HEREDOC_RAW_MAX_CHARS : GIT_COMMAND_MAX_CHARS;
+    if (length > cap) return null;
     if (SHELL_ARGV0_RE.test(parts[0])) {
       for (let i = 1; i < parts.length; i++) {
         const part = parts[i];
         if (part === '--' || !part.startsWith('-')) break;
-        if (/^-[^-]*c/.test(part)) return typeof parts[i + 1] === 'string' ? parts[i + 1] : null;
+        if (/^-[^-]*c/.test(part)) {
+          const script = parts[i + 1];
+          return typeof script === 'string' && script.length <= maxCommandChars(script) ? script : null;
+        }
       }
     }
     const command = parts.map(shellQuoteArgvWord).join(' ');
-    return command.length <= GIT_COMMAND_MAX_CHARS ? command : null;
+    return command.length <= maxCommandChars(command) ? command : null;
   }
 
   function extractCommand(value, depth = 0) {
     if (!value || depth > 4) return null;
     const parsed = tryParseJson(value);
 
-    if (typeof parsed === 'string') return parsed.length <= GIT_COMMAND_MAX_CHARS ? parsed : null;
+    if (typeof parsed === 'string') return parsed.length <= maxCommandChars(parsed) ? parsed : null;
     if (Array.isArray(parsed)) return commandFromArgvArray(parsed);
     if (parsed && typeof parsed === 'object') {
       for (const key of ['command', 'cmd']) {
-        if (typeof parsed[key] === 'string') return parsed[key].length <= GIT_COMMAND_MAX_CHARS ? parsed[key] : null;
+        if (typeof parsed[key] === 'string') {
+          return parsed[key].length <= maxCommandChars(parsed[key]) ? parsed[key] : null;
+        }
         const argv = commandFromArgvArray(parsed[key]);
         if (argv) return argv;
       }
@@ -208,7 +224,6 @@ function createGitShellParser(repo, wire) {
   // commands.
 
   const HEREDOC_PLACEHOLDER_RE = /<<__CV_HEREDOC_(\d+)__/g;
-  const SHELL_WRAPPERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 
   function stripHeredocs(command) {
     const bodies = [];
@@ -239,7 +254,9 @@ function createGitShellParser(repo, wire) {
             const end = command.indexOf('\n', cursor);
             const line = command.slice(cursor, end === -1 ? command.length : end);
             cursor = end === -1 ? command.length : end + 1;
-            if (line.trim() === heredoc.delimiter) {
+            const candidate = line.endsWith('\r') ? line.slice(0, -1) : line;
+            const normalized = heredoc.stripTabs ? candidate.replace(/^\t+/, '') : candidate;
+            if (normalized === heredoc.delimiter) {
               closed = true;
               break;
             }
@@ -270,12 +287,18 @@ function createGitShellParser(repo, wire) {
         out += ch;
         continue;
       }
-      if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
-        const match = /^<<[-~]?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z0-9_.-]+))/.exec(command.slice(i));
+      if (ch === '<' && command[i + 1] === '<') {
+        // Consume `<<<` here-strings whole so the second `<` is never misread as `<<`.
+        if (command[i + 2] === '<') {
+          out += '<<<';
+          i += 2;
+          continue;
+        }
+        const match = /^<<(-)?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z0-9_.-]+))/.exec(command.slice(i));
         if (match) {
           const index = bodies.length;
           bodies.push('');
-          pending.push({ delimiter: match[1] ?? match[2] ?? match[3], index });
+          pending.push({ delimiter: match[2] ?? match[3] ?? match[4], stripTabs: Boolean(match[1]), index });
           out += `<<__CV_HEREDOC_${index}__`;
           i += match[0].length - 1;
           continue;
@@ -450,6 +473,16 @@ function createGitShellParser(repo, wire) {
         flush();
         continue;
       }
+      // Split unquoted attached redirections (`main>push.log`, `main&>push.log`,
+      // `foo<in.txt`) before tokenization so redirections never pollute arguments.
+      if (ch === '&' && segment[i + 1] === '>' && started) {
+        flush();
+      } else if ((ch === '>' || ch === '<') && started) {
+        const continuesOp = ch === '>'
+          ? (!quoted && (/^\d+$/.test(current) || current === '&' || /^(?:\d*|&)>$/.test(current)))
+          : (!quoted && (/^\d+$/.test(current) || /^\d*<<?$/.test(current)));
+        if (!continuesOp) flush();
+      }
       current += ch;
       started = true;
     }
@@ -475,13 +508,20 @@ function createGitShellParser(repo, wire) {
   }
 
   // Index of the command word after env assignments and transparent wrappers
-  // (`env`, `time`, `timeout`, `command`, `nice`, `sudo`, `nohup`, `exec`), or
-  // -1 when there is none or the wrapper only looks the command up.
-  function commandWordIndex(tokens) {
+  // (`env`, `time`, `timeout`, `command`, `nice`, `sudo`, `nohup`, `exec`),
+  // plus leading `!` negation parity and any `env -C/--chdir` working dir.
+  function parseCommandPrefix(tokens) {
     let index = 0;
+    let negated = false;
+    const envDirs = [];
     while (index < tokens.length) {
       const token = tokens[index];
-      if (isEnvAssignment(token) || token === '{' || token === '!') {
+      if (token === '!') {
+        negated = !negated;
+        index++;
+        continue;
+      }
+      if (isEnvAssignment(token) || token === '{') {
         index++;
         continue;
       }
@@ -491,7 +531,16 @@ function createGitShellParser(repo, wire) {
           while (index < tokens.length) {
             const option = tokens[index];
             if (isEnvAssignment(option)) index++;
-            else if (['-u', '--unset', '-C', '--chdir', '-S', '--split-string'].includes(option)) index += 2;
+            else if (option === '-C' || option === '--chdir') {
+              if (tokens[index + 1] !== undefined) envDirs.push(tokens[index + 1]);
+              index += 2;
+            } else if (option.startsWith('--chdir=')) {
+              envDirs.push(option.slice('--chdir='.length));
+              index++;
+            } else if (option.startsWith('-C') && option.length > 2) {
+              envDirs.push(option.slice(2));
+              index++;
+            } else if (['-u', '--unset', '-S', '--split-string'].includes(option)) index += 2;
             else if (option.startsWith('-')) index++;
             else break;
           }
@@ -521,7 +570,7 @@ function createGitShellParser(repo, wire) {
           continue;
         case 'command':
           index++;
-          if (tokens[index] === '-v' || tokens[index] === '-V') return -1;
+          if (tokens[index] === '-v' || tokens[index] === '-V') return { start: -1, negated, envDirs };
           while (tokens[index] === '-p') index++;
           continue;
         case 'nohup':
@@ -529,10 +578,10 @@ function createGitShellParser(repo, wire) {
           index++;
           continue;
         default:
-          return index;
+          return { start: index, negated, envDirs };
       }
     }
-    return -1;
+    return { start: -1, negated, envDirs };
   }
 
   // The inline script of `bash -c '…'` / `sh -lc '…'`, or null.
@@ -655,8 +704,19 @@ function createGitShellParser(repo, wire) {
         tokens = tokens.slice(1);
         if (!tokens.length) continue;
       }
-      const start = commandWordIndex(tokens);
-      const segment = { text: item.text, next: item.next, scope, conditional: guarded, tokens, start, word: start >= 0 ? path.basename(tokens[start]) : '', groups: groups.slice() };
+      const { start, negated, envDirs } = parseCommandPrefix(tokens);
+      const segment = {
+        text: item.text,
+        next: item.next,
+        scope,
+        conditional: guarded,
+        tokens,
+        start,
+        negated,
+        envDirs,
+        word: start >= 0 ? path.basename(tokens[start]) : '',
+        groups: groups.slice(),
+      };
       if (SHELL_WRAPPERS.has(segment.word) && depth < 3) {
         const script = shellWrapperScript(tokens, start);
         if (script !== null) {
@@ -687,7 +747,11 @@ function createGitShellParser(repo, wire) {
         scope.cwd = parent.cwd;
         scope.stack = parent.stack.slice();
       }
-      segment.cwd = scope.cwd;
+      let effectiveCwd = scope.cwd;
+      for (const envDir of segment.envDirs || []) {
+        effectiveCwd = resolveShellPath(effectiveCwd, envDir) || UNKNOWN_DIR;
+      }
+      segment.cwd = effectiveCwd;
       if (segment.maybeSkipped) continue;
       if (word === 'cd' || word === 'pushd') {
         const target = tokens.slice(start + 1).find(token => !token.startsWith('-') || token === '-');
@@ -839,10 +903,11 @@ function createGitShellParser(repo, wire) {
     return String(command || '').trim().replace(/\s+/g, ' ');
   }
 
-  function findGhCommand(tokens) {
+  function findGhInvocation(tokens, commandTable) {
     let index = 0;
-    if (tokens[index] !== 'gh') return null;
+    if (path.basename(tokens[index] || '') !== 'gh') return null;
 
+    let hasHelp = false;
     index++;
     while (index < tokens.length) {
       const token = tokens[index];
@@ -856,57 +921,13 @@ function createGitShellParser(repo, wire) {
         continue;
       }
       if (token.startsWith('-')) {
+        if (HELP_FLAGS.has(token)) hasHelp = true;
         index++;
         continue;
       }
 
-      const type = String(token).toLowerCase();
-      if (!GH_EVENT_TYPES.has(type)) return null;
-      index++;
-      while (index < tokens.length) {
-        const actionToken = tokens[index];
-        if (actionToken === '--') return null;
-        if (GH_GLOBAL_FLAGS_WITH_VALUE.has(actionToken)) {
-          index += 2;
-          continue;
-        }
-        if (actionToken.startsWith('-')) {
-          index++;
-          continue;
-        }
-
-        const action = String(actionToken).toLowerCase();
-        if (!GH_EVENT_COMMANDS[type]?.has(action)) return null;
-        return { type, action, actionIndex: index };
-      }
-    }
-
-    return null;
-  }
-
-  function findGhCheckCommand(tokens) {
-    let index = 0;
-    if (tokens[index] !== 'gh') return null;
-
-    index++;
-    while (index < tokens.length) {
-      const token = tokens[index];
-      if (token === '--') return null;
-      if (GH_GLOBAL_FLAGS_WITH_VALUE.has(token)) {
-        index += 2;
-        continue;
-      }
-      if (token.startsWith('--repo=') || token.startsWith('--hostname=') || token.startsWith('--config=')) {
-        index++;
-        continue;
-      }
-      if (token.startsWith('-')) {
-        index++;
-        continue;
-      }
-
-      const source = String(token).toLowerCase();
-      if (!Object.prototype.hasOwnProperty.call(GH_CHECK_COMMANDS, source)) return null;
+      const group = String(token).toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(commandTable, group)) return null;
       index++;
       while (index < tokens.length) {
         const actionToken = tokens[index];
@@ -920,17 +941,28 @@ function createGitShellParser(repo, wire) {
           continue;
         }
         if (actionToken.startsWith('-')) {
+          if (HELP_FLAGS.has(actionToken)) hasHelp = true;
           index++;
           continue;
         }
 
         const action = String(actionToken).toLowerCase();
-        if (!GH_CHECK_COMMANDS[source]?.has(action)) return null;
-        return { source, action, actionIndex: index };
+        if (!commandTable[group]?.has(action)) return null;
+        return { group, action, actionIndex: index, hasHelp };
       }
     }
 
     return null;
+  }
+
+  function findGhCommand(tokens) {
+    const found = findGhInvocation(tokens, GH_EVENT_COMMANDS);
+    return found ? { type: found.group, action: found.action, actionIndex: found.actionIndex, hasHelp: found.hasHelp } : null;
+  }
+
+  function findGhCheckCommand(tokens) {
+    const found = findGhInvocation(tokens, GH_CHECK_COMMANDS);
+    return found ? { source: found.group, action: found.action, actionIndex: found.actionIndex, hasHelp: found.hasHelp } : null;
   }
 
   const GH_PR_CHECKS_ARG_SPEC = {
@@ -975,8 +1007,27 @@ function createGitShellParser(repo, wire) {
     shortBools: { d: '--draft' },
   };
 
+  const GH_PR_CREATE_ARG_SPEC = {
+    shortWithValue: 'tbaBHFjlmpRr',
+    longWithValue: new Set([
+      '--title', '--body', '--body-file', '--base', '--head', '--assignee', '--label',
+      '--milestone', '--project', '--reviewer', '--template', '--recover',
+      '--repo', '--hostname', '--config',
+    ]),
+  };
+  const GH_ISSUE_CREATE_ARG_SPEC = {
+    shortWithValue: 'tbaFlmpRT',
+    longWithValue: new Set([
+      '--title', '--body', '--body-file', '--assignee', '--label',
+      '--milestone', '--project', '--template', '--recover',
+      '--repo', '--hostname', '--config',
+    ]),
+  };
+
   function ghForgeArgSpec(forge) {
     if (forge.type === 'pr' && forge.action === 'merge') return GH_PR_MERGE_ARG_SPEC;
+    if (forge.type === 'pr' && forge.action === 'create') return GH_PR_CREATE_ARG_SPEC;
+    if (forge.type === 'issue' && forge.action === 'create') return GH_ISSUE_CREATE_ARG_SPEC;
     if (forge.type === 'release' && forge.action === 'create') return GH_RELEASE_CREATE_ARG_SPEC;
     if (forge.type === 'release') return GH_RELEASE_EDIT_ARG_SPEC;
     return {};
@@ -1422,14 +1473,14 @@ function createGitShellParser(repo, wire) {
       let fromExit = false;
       const piped = segment.next === '|';
       if (exit === true && index >= runStart && !piped) {
-        status = 'ok';
+        status = segment.negated ? 'failed' : 'ok';
         fromExit = true;
       } else if (exit === false && index >= runStart) {
         if (index <= lastOk) {
-          status = 'ok';
+          status = segment.negated ? 'failed' : 'ok';
           fromExit = true;
         } else if (index === failing && !piped) {
-          status = 'failed';
+          status = segment.negated ? 'ok' : 'failed';
           fromExit = true;
         } else if (index > failing) {
           status = 'notRun';
@@ -1455,11 +1506,13 @@ function createGitShellParser(repo, wire) {
   const SEGMENT_FAILED = ['failed', 'rejected', 'nothing'];
 
   function segmentStatus(segment) {
-    if (segment.evidence === 'ok' || segment.outcome === 'ok') return 'ok';
-    if (SEGMENT_FAILED.includes(segment.evidence) || SEGMENT_FAILED.includes(segment.outcome)) return 'fail';
-    if (!segment.candidate && segment.word === 'true') return 'ok';
-    if (!segment.candidate && segment.word === 'false') return 'fail';
-    return 'unknown';
+    let raw = 'unknown';
+    if (segment.evidence === 'ok' || segment.outcome === 'ok') raw = 'ok';
+    else if (SEGMENT_FAILED.includes(segment.evidence) || SEGMENT_FAILED.includes(segment.outcome)) raw = 'fail';
+    else if (!segment.candidate && segment.word === 'true') raw = 'ok';
+    else if (!segment.candidate && segment.word === 'false') raw = 'fail';
+    if (segment.negated && raw !== 'unknown') return raw === 'ok' ? 'fail' : 'ok';
+    return raw;
   }
 
   // Shell short-circuiting over `&&`/`||` lists, with groups as units: `a || b`
@@ -1770,10 +1823,10 @@ function createGitShellParser(repo, wire) {
         const ghTokens = segment.tokens.slice(segment.start);
         const forge = findGhCommand(ghTokens);
         if (forge) {
-          if (segment.tokens.some((token) => HELP_FLAGS.has(token))) return;
-          const dryRun = segment.tokens.some((token) => token === '--dry-run' || token.startsWith('--dry-run='));
-          if (dryRun && ignoreDryRun) return;
           const scan = scanSubcommandArgs(ghTokens, forge.actionIndex, ghForgeArgSpec(forge));
+          if (forge.hasHelp || isHelpFlag(scan)) return;
+          const dryRun = ghFlagEnabled(scan, '--dry-run');
+          if (dryRun && ignoreDryRun) return;
           // Only an edit whose effective `--draft` is an explicit false publishes
           // a prior draft; ordinary metadata edits and re-drafting stay out.
           if (forge.type === 'release' && forge.action === 'edit' && scan.bools.get('--draft') !== false) return;
@@ -1795,10 +1848,10 @@ function createGitShellParser(repo, wire) {
           return;
         }
         const check = findGhCheckCommand(ghTokens);
-        if (!check || segment.tokens.some((token) => HELP_FLAGS.has(token))) return;
+        if (!check) return;
         const argSpec = check.source === 'pr' ? GH_PR_CHECKS_ARG_SPEC : GH_RUN_WATCH_ARG_SPEC;
         const scan = scanSubcommandArgs(ghTokens, check.actionIndex, argSpec);
-        if (isHelpFlag(scan)) return;
+        if (check.hasHelp || isHelpFlag(scan)) return;
         segment.candidate = {
           type: 'checks',
           check,

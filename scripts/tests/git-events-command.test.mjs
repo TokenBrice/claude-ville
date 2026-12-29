@@ -214,3 +214,79 @@ test('review: one landed merge line does not land another auto-merge in the call
     assert.equal(events[0].success, true, 'the squash merge landed');
     assert.equal(events[1].success, undefined, 'the auto-merge line reports enablement, not a landing');
 });
+
+test('W2A-04-10: shell parser heredocs, here-strings, attached redirections, negation, env -C, fish, gh path & flags', () => {
+    const ok = { ...CTX, success: true, exitCode: 0 };
+
+    // Exact delimiter match for <<EOF: indented `  EOF` does NOT close the heredoc
+    const indentedFake = parseGitEventsFromCommand(
+        "cat <<EOF\n  EOF\ngit push origin main\nEOF",
+        ok,
+    );
+    assert.deepEqual(indentedFake, [], 'indented delimiter must not close <<EOF');
+
+    // <<-EOF strips leading tabs only
+    const tabbedClose = parseGitEventsFromCommand(
+        "cat <<-EOF\n\tgit commit -m fake\n\tEOF\ngit push origin main",
+        ok,
+    );
+    assert.equal(tabbedClose.length, 1);
+    assert.equal(tabbedClose[0].type, 'push');
+
+    // Here-string <<<EOF must not start a false heredoc
+    const hereStr = parseGitEventsFromCommand(
+        'cat <<<EOF\ngit push origin main',
+        ok,
+    );
+    assert.equal(hereStr.length, 1);
+    assert.equal(hereStr[0].type, 'push');
+
+    // Attached redirection `main>push.log` splits cleanly from refspec
+    const attachedRedir = parseGitEventsFromCommand('git push origin main>push.log', ok);
+    assert.equal(attachedRedir.length, 1);
+    assert.equal(attachedRedir[0].branch, 'main');
+    assert.deepEqual(attachedRedir[0].refspecs, ['main']);
+
+    // `! git push` with exit 0 means git push FAILED (not ok)
+    const negated = parseGitEventsFromCommand('! git push origin main', ok);
+    assert.equal(negated.length, 1);
+    assert.equal(negated[0].success, false);
+
+    // `env -C /other/repo git commit` resolves command cwd to `/other/repo`
+    const envChdir = parseGitEventsFromCommand('env -C /other/repo git commit -m "in other"', ok);
+    assert.equal(envChdir.length, 1);
+    assert.equal(envChdir[0].cwd, '/other/repo');
+
+    // `fish -c` is unwrapped like bash/sh
+    const fishCmd = parseGitEventsFromCommand("fish -c 'git commit -m fishmsg'", ok);
+    assert.equal(fishCmd.length, 1);
+    assert.equal(fishCmd[0].type, 'commit');
+
+    // `/usr/bin/gh` and option values containing `-h` / `--dry-run`
+    const ghAbs = parseGitEventsFromCommand(
+        '/usr/bin/gh pr create --title "Fix -h and --dry-run handling" --body "mentions --dry-run"',
+        ok,
+    );
+    assert.equal(ghAbs.length, 1);
+    assert.equal(ghAbs[0].type, 'pr');
+    assert.equal(ghAbs[0].action, 'create');
+
+    const ghCheckAbs = parseGitEventsFromCommand('/usr/bin/gh pr checks 42', {
+        ...ok,
+        output: 'build\tpass\t10s',
+    });
+    assert.equal(ghCheckAbs.length, 1);
+    assert.equal(ghCheckAbs[0].type, 'checks');
+    assert.equal(ghCheckAbs[0].pr, 42);
+
+    // Real `-h` / `--dry-run` flags still suppress emission
+    assert.deepEqual(parseGitEventsFromCommand('/usr/bin/gh pr create --help', ok), []);
+    assert.deepEqual(parseGitEventsFromCommand('/usr/bin/gh pr create --dry-run', ok), []);
+
+    // Heredoc > 64 KiB and <= 512 KiB works through extractGitEventsFromCommandSource
+    const bigBody = 'x'.repeat(80 * 1024);
+    const bigCmd = `cat <<'EOF' > /tmp/note.txt\n${bigBody}\nEOF\ngit push origin main`;
+    const bigEvents = extractGitEventsFromCommandSource({ command: bigCmd }, ok);
+    assert.equal(bigEvents.length, 1);
+    assert.equal(bigEvents[0].type, 'push');
+});

@@ -42,8 +42,6 @@ function createGitWorker(repo, parser, wire) {
   const MAX_UNPUSHED_COMMITS_PER_SCAN = 600;
   const GIT_TRACKING_TTL_MS = 6 * 60 * 60 * 1000;
   const NO_EVENTS = Object.freeze([]);
-  const GIT_REMOTE_REF_SCAN_MAX_ENTRIES = 800;
-  const GIT_REMOTE_REF_SCAN_MAX_DEPTH = 8;
   const GIT_WORKER_MAX_CONCURRENCY = boundedIntegerEnv(
     'CLAUDEVILLE_GIT_WORKER_CONCURRENCY',
     2,
@@ -96,10 +94,6 @@ function createGitWorker(repo, parser, wire) {
     gitCommandTimeouts: 0,
     cacheHits: 0,
     headInvalidations: 0,
-    remoteRefScans: 0,
-    remoteRefEntries: 0,
-    remoteRefScanHighWater: 0,
-    remoteRefScanTruncations: 0,
     lastRun: null,
     recentRuns: [],
   };
@@ -242,14 +236,8 @@ function createGitWorker(repo, parser, wire) {
         _perf.gitCommandTimeMs += Date.now() - start;
 
         if (error) {
-          const expectedRefMiss = args[0] === 'rev-parse'
-            && args.includes('--verify')
-            && args.includes('--quiet')
-            && Number.isInteger(error?.status);
-          if (!expectedRefMiss) {
-            _perf.gitCommandErrors++;
-            if (isGitWorkerTimeout(error)) _perf.gitCommandTimeouts++;
-          }
+          _perf.gitCommandErrors++;
+          if (isGitWorkerTimeout(error)) _perf.gitCommandTimeouts++;
           reject(error);
           return;
         }
@@ -372,6 +360,50 @@ function createGitWorker(repo, parser, wire) {
     return changed;
   }
 
+  function recordFailedContainment(state, shas, now = Date.now()) {
+    for (const sha of shas) {
+      if (!sha) continue;
+      state.containment.delete(sha);
+      state.containment.set(sha, { full: null, missing: false, contained: false, orphaned: false, at: now });
+    }
+    while (state.containment.size > MAX_CONTAINMENT_ENTRIES) {
+      state.containment.delete(state.containment.keys().next().value);
+    }
+  }
+
+  function cloneStagedState(state) {
+    return {
+      ...state,
+      recent: new Map(state.recent),
+      reflogSeen: new Set(state.reflogSeen),
+      containment: new Map(state.containment),
+      observedBranches: new Set(state.observedBranches),
+      lists: state.lists ? new Map(state.lists) : null,
+      lastMembership: state.lastMembership ? new Map(state.lastMembership) : undefined,
+      equivalentShas: state.equivalentShas ? new Set(state.equivalentShas) : undefined,
+      squashedBranches: state.squashedBranches ? new Set(state.squashedBranches) : undefined,
+      equivalence: state.equivalence ? new Map(state.equivalence) : undefined,
+      branchSets: state.branchSets ? new Map(state.branchSets) : null,
+      membershipOverrides: state.membershipOverrides ? new Map(state.membershipOverrides) : undefined,
+      membershipIncomplete: state.membershipIncomplete ? new Set(state.membershipIncomplete) : undefined,
+      scannedBranches: state.scannedBranches ? new Set(state.scannedBranches) : undefined,
+      headNames: state.headNames ? new Set(state.headNames) : undefined,
+      unpushedTips: state.unpushedTips ? new Set(state.unpushedTips) : undefined,
+    };
+  }
+
+  function commitStagedState(state, staged) {
+    for (const key of [
+      'tipKey', 'unpushedTips', 'truncatedBranches', 'scanSaturated', 'commits',
+      'logKey', 'landingKey', 'membershipKey', 'equivalentShas', 'squashedBranches',
+      'equivalence', 'branchSets', 'membershipOverrides', 'membershipIncomplete',
+      'recent', 'reflogSeen', 'lists', 'lastMembership', 'scanSeq', 'scannedBranches',
+      'headNames', 'scannedAt', 'hasRemotes', 'containment',
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(staged, key)) state[key] = staged[key];
+    }
+  }
+
   async function refreshGitWorkerProject(job, workerState) {
     const { project: repoRoot, generation, reason } = job;
     const startedAt = Date.now();
@@ -387,18 +419,29 @@ function createGitWorker(repo, parser, wire) {
     const previous = state.snapshot;
 
     try {
+      const staged = cloneStagedState(state);
       if (state.signature !== undefined && startSignature !== state.signature) {
-        state.containment.clear();
+        staged.containment.clear();
       }
       const cwd = scanCwd(identity);
-      const result = await runStepsAsync(cwd, scanRepositorySteps(state, {
-        observedBranches: state.observedBranches,
+      const result = await runStepsAsync(cwd, scanRepositorySteps(staged, {
+        observedBranches: staged.observedBranches,
         now: startedAt,
       }));
       if (result?.ok && pendingShas.length) {
-        await runStepsAsync(cwd, containmentSteps(state, pendingShas, Date.now()));
+        await runStepsAsync(cwd, containmentSteps(staged, pendingShas, Date.now()));
       }
       const completedAt = Date.now();
+      const endSignature = repoStateSignature(identity);
+      if (workerState.generation !== generation || startSignature !== endSignature) {
+        for (const sha of pendingShas) state.pendingShas.add(sha);
+        _gitWorker.staleCompletions++;
+        workerState.generation++;
+        workerState.rerunRequested = true;
+        return;
+      }
+
+      commitStagedState(state, staged);
       state.lastScanFailed = !result?.ok;
       let changed;
       if (result?.ok) {
@@ -408,32 +451,25 @@ function createGitWorker(repo, parser, wire) {
           force: pendingShas.length > 0,
         });
         state.signature = startSignature;
-      } else if (!previous) {
-        // Not a repository (or git refused): an empty, authoritative answer.
-        state.snapshot = { at: completedAt, generation, unpushed: NO_EVENTS };
-        state.publishedFingerprint = scanSnapshotFingerprint(state, NO_EVENTS);
-        changed = true;
       } else {
-        previous.at = completedAt;
-        previous.generation = generation;
-        const fingerprint = scanSnapshotFingerprint(state, previous.unpushed);
-        changed = pendingShas.length > 0 || fingerprint !== state.publishedFingerprint;
-        state.publishedFingerprint = fingerprint;
+        if (pendingShas.length) recordFailedContainment(state, pendingShas, completedAt);
+        if (!previous) {
+          // Not a repository (or git refused): an empty, authoritative answer.
+          state.snapshot = { at: completedAt, generation, unpushed: NO_EVENTS };
+          state.publishedFingerprint = scanSnapshotFingerprint(state, NO_EVENTS);
+          changed = true;
+        } else {
+          const fingerprint = scanSnapshotFingerprint(state, previous.unpushed);
+          changed = fingerprint !== state.publishedFingerprint;
+          state.publishedFingerprint = fingerprint;
+        }
       }
       // A poll during this refresh kept retired cargo in view; let the next
       // one apply the evidence this scan confirmed.
       changed ||= state.evidenceWithheld;
 
-      const endSignature = repoStateSignature(identity);
-      if (workerState.generation !== generation || startSignature !== endSignature) {
-        _gitWorker.staleCompletions++;
-        workerState.generation++;
-        workerState.rerunRequested = true;
-      }
-
       workerState.retryAttempt = 0;
       workerState.nextRetryAt = 0;
-      workerState.lastGoodAt = completedAt;
       workerState.lastCompletedAt = completedAt;
       workerState.lastReason = reason;
       _gitWorker.refreshes++;
@@ -465,10 +501,20 @@ function createGitWorker(repo, parser, wire) {
         workerState.rerunRequested = rerunBeforePublish;
       }
     } catch (error) {
-      for (const sha of pendingShas) state.pendingShas.add(sha);
+      const failedAt = Date.now();
+      state.lastScanFailed = true;
+      if (pendingShas.length) {
+        if (isGitWorkerTimeout(error)) {
+          for (const sha of pendingShas) state.pendingShas.add(sha);
+        } else {
+          // Non-timeout subprocess failure (e.g. exit 128 on a refused/corrupt
+          // repo): record pending SHAs as checked so polls do not re-queue them.
+          recordFailedContainment(state, pendingShas, failedAt);
+        }
+      }
       _gitWorker.failures++;
       _gitWorker.lastError = `${repoRoot}: ${gitWorkerErrorDetail(error)}`;
-      _gitWorker.lastErrorAt = Date.now();
+      _gitWorker.lastErrorAt = failedAt;
       workerState.retryAttempt++;
       scheduleGitWorkerRetry(repoRoot, workerState);
     } finally {
@@ -690,8 +736,6 @@ function createGitWorker(repo, parser, wire) {
       unpushedTransitionCacheSize: [..._repoScans.values()].reduce((total, state) => total + (state.lists?.size || 0), 0),
       trackingProjectCount: _gitTrackingLastSeen.size,
       trackingProjectLimit: GIT_TRACKING_MAX_PROJECTS,
-      remoteRefScanEntryLimit: GIT_REMOTE_REF_SCAN_MAX_ENTRIES,
-      remoteRefScanDepthLimit: GIT_REMOTE_REF_SCAN_MAX_DEPTH,
     };
   }
 
@@ -1268,14 +1312,17 @@ function createGitWorker(repo, parser, wire) {
   // those files do not hide a squash merge. Otherwise the commits whose patch
   // `base` carries. Read-only: three calls at most.
   function* branchLandingSteps(base, branch) {
-    const changed = yield ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', `${base}...${branch}`, '--'];
+    const changed = yield { args: ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', `${base}...${branch}`, '--'], optional: true };
     if (changed === null) return null;
     const target = new Map(parseRawEntries(changed).filter((entry) => entry.path).map((entry) => [entry.path, entry.blob]));
     if (target.size && target.size <= MAX_SQUASH_CHECK_PATHS) {
-      const history = yield [
-        '--literal-pathspecs', 'log', '--first-parent', '--diff-merges=first-parent', '--reverse',
-        '--raw', '-z', '--no-abbrev', '--no-renames', '--format=%x01%H', `${branch}..${base}`, '--', ...target.keys(),
-      ];
+      const history = yield {
+        args: [
+          '--literal-pathspecs', 'log', '--first-parent', '--diff-merges=first-parent', '--reverse',
+          '--raw', '-z', '--no-abbrev', '--no-renames', '--format=%x01%H', `${branch}..${base}`, '--', ...target.keys(),
+        ],
+        optional: true,
+      };
       if (history === null) return null;
       // At the merge base every changed file differs from the tip; replay
       // `base`'s changes to those files, checking each commit's state.
@@ -1290,7 +1337,7 @@ function createGitWorker(repo, parser, wire) {
         else differing.add(entry.path);
       }
     }
-    const marked = yield ['rev-list', '--cherry-mark', '--right-only', '--no-merges', `${base}...${branch}`, '--'];
+    const marked = yield { args: ['rev-list', '--cherry-mark', '--right-only', '--no-merges', `${base}...${branch}`, '--'], optional: true };
     if (marked === null) return null;
     return {
       squashed: false,
@@ -1364,8 +1411,9 @@ function createGitWorker(repo, parser, wire) {
         commits = [];
       } else {
         const output = yield [
+          '-c',
+          'log.showSignature=false',
           'log',
-          '--source',
           `--max-count=${maxCount}`,
           `--format=${UNPUSHED_LOG_FORMAT}`,
           ...candidates.map((name) => `refs/heads/${name}`),
@@ -1423,13 +1471,16 @@ function createGitWorker(repo, parser, wire) {
       if (state.scanSaturated && candidates.length > 1) {
         state.branchSets = new Map();
         for (const name of candidates) {
-          const listed = yield [
-            'rev-list',
-            `--max-count=${MAX_UNPUSHED_COMMITS_PER_SCAN}`,
-            `refs/heads/${name}`,
-            ...(hasRemotes ? ['--not', '--remotes'] : [`^refs/heads/${defaultLocal}`]),
-            '--',
-          ];
+          const listed = yield {
+            args: [
+              'rev-list',
+              `--max-count=${MAX_UNPUSHED_COMMITS_PER_SCAN}`,
+              `refs/heads/${name}`,
+              ...(hasRemotes ? ['--not', '--remotes'] : [`^refs/heads/${defaultLocal}`]),
+              '--',
+            ],
+            optional: true,
+          };
           if (listed !== null) state.branchSets.set(name, new Set(listed.split('\n').filter(Boolean)));
         }
       }
@@ -1445,7 +1496,7 @@ function createGitWorker(repo, parser, wire) {
           : candidates;
         const ambiguous = commits.filter((commit) => uncertain.some((name) => !commit.branches.includes(name)));
         for (const commit of ambiguous.slice(0, MAX_MEMBERSHIP_RESOLUTIONS)) {
-          const output = yield ['for-each-ref', `--contains=${commit.sha}`, '--format=%(refname:short)', 'refs/heads/'];
+          const output = yield { args: ['for-each-ref', `--contains=${commit.sha}`, '--format=%(refname:short)', 'refs/heads/'], optional: true };
           if (output === null) continue;
           const containing = new Set(output.split('\n').map((line) => line.trim()).filter(Boolean));
           state.membershipOverrides.set(commit.sha, candidates.filter((name) => containing.has(name)));
@@ -1511,7 +1562,7 @@ function createGitWorker(repo, parser, wire) {
         });
         if (landed.length) {
           const tip = landed[landed.length - 1];
-          const output = yield ['for-each-ref', `--contains=${tip.sha}`, '--format=%(refname)', 'refs/remotes/'];
+          const output = yield { args: ['for-each-ref', `--contains=${tip.sha}`, '--format=%(refname)', 'refs/remotes/'], optional: true };
           const refs = String(output || '')
             .split('\n')
             .map((ref) => ref.trim())
@@ -1553,9 +1604,12 @@ function createGitWorker(repo, parser, wire) {
           if (landedNow.has(entry.next) || alreadyLanded.has(entry.next)) continue;
           // A branch's first push (`000…0 → tip`) published what no other
           // remote-tracking ref already had.
-          const output = yield /^0+$/.test(entry.old)
-            ? ['rev-list', `--max-count=${GIT_LANDED_SHAS_MAX}`, entry.next, '--not', `--exclude=${remoteRef}`, '--remotes']
-            : ['rev-list', `--max-count=${GIT_LANDED_SHAS_MAX}`, `${entry.old}..${entry.next}`];
+          const output = yield {
+            args: /^0+$/.test(entry.old)
+              ? ['rev-list', `--max-count=${GIT_LANDED_SHAS_MAX}`, entry.next, '--not', `--exclude=${remoteRef}`, '--remotes']
+              : ['rev-list', `--max-count=${GIT_LANDED_SHAS_MAX}`, `${entry.old}..${entry.next}`],
+            optional: true,
+          };
           const shas = String(output || '').split('\n')
             .filter((sha) => /^[0-9a-f]{40,64}$/.test(sha) && !alreadyLanded.has(sha))
             .reverse();
@@ -1605,7 +1659,7 @@ function createGitWorker(repo, parser, wire) {
     const result = new Map();
     const pending = [...new Set(shas)].filter(Boolean);
     if (!pending.length) return result;
-    const existing = yield ['rev-list', '--ignore-missing', '--no-walk=unsorted', ...pending];
+    const existing = yield { args: ['rev-list', '--ignore-missing', '--no-walk=unsorted', ...pending], optional: true };
     if (existing === null) return null;
     const full = existing.split('\n').filter((sha) => /^[0-9a-f]{40,64}$/.test(sha));
     const listed = (output) => {
@@ -1614,12 +1668,12 @@ function createGitWorker(repo, parser, wire) {
     };
     let uncontained = null;
     if (hasRemotes && full.length) {
-      const output = yield ['rev-list', '--ignore-missing', `--max-count=${REACHABILITY_LIST_CAP}`, ...full, '--not', '--remotes'];
+      const output = yield { args: ['rev-list', '--ignore-missing', `--max-count=${REACHABILITY_LIST_CAP}`, ...full, '--not', '--remotes'], optional: true };
       if (output !== null) uncontained = listed(output);
     }
     let orphaned = null;
     if (orphans && full.length) {
-      const output = yield ['rev-list', '--ignore-missing', `--max-count=${REACHABILITY_LIST_CAP}`, ...full, '--not', '--all'];
+      const output = yield { args: ['rev-list', '--ignore-missing', `--max-count=${REACHABILITY_LIST_CAP}`, ...full, '--not', '--all'], optional: true };
       if (output !== null) orphaned = listed(output);
     }
     const byPrefix = new Map();
@@ -1664,9 +1718,10 @@ function createGitWorker(repo, parser, wire) {
   function runStepsSync(cwd, steps) {
     let step = steps.next();
     while (!step.done) {
+      const args = Array.isArray(step.value) ? step.value : step.value.args;
       let output = null;
       try {
-        output = runGit(cwd, step.value);
+        output = runGit(cwd, args);
       } catch {
         output = null;
       }
@@ -1678,16 +1733,16 @@ function createGitWorker(repo, parser, wire) {
   async function runStepsAsync(cwd, steps) {
     let step = steps.next();
     while (!step.done) {
+      const isOptional = !Array.isArray(step.value) && Boolean(step.value?.optional);
+      const args = Array.isArray(step.value) ? step.value : step.value.args;
       let output = null;
       try {
-        output = await runGitWorkerCommand(cwd, step.value);
+        output = await runGitWorkerCommand(cwd, args);
       } catch (error) {
-        // Landing checks are optional. Losing a large diff or its history
-        // leaves equivalence unknown without discarding the commit listing.
-        const optional = step.value[0] === 'diff' || step.value.includes('--raw') || step.value.includes('--cherry-mark');
-        if (error?.code === 'ENOENT' || (!optional && (
-          isGitWorkerTimeout(error) || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-        ))) throw error;
+        // Landing/membership/reachability checks are optional. Required-step
+        // failures (exit 128, timeout, maxBuffer, ENOENT) propagate as worker
+        // errors with retry backoff instead of renewing snapshot freshness.
+        if (error?.code === 'ENOENT' || !isOptional) throw error;
         output = null;
       }
       step = steps.next(output);

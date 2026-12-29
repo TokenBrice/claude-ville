@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { hobotnicaHomeDir, loadNodeSqlite, noteReadFailure, readFailures, trimCache } = require('../shared');
+const { T3_STATE_PROVIDERS } = require('./providerIdentity');
 
 const T3_QUERY_CACHE_MAX = 1_024;
 const T3_WAL_REQUERY_MS = 2_000;
@@ -10,7 +11,6 @@ const T3_WAL_REQUERY_MS = 2_000;
 const T3_BUSY_TIMEOUT_MS = 40;
 const T3_BUSY_BACKOFF_MIN_MS = 1_000;
 const T3_BUSY_BACKOFF_MAX_MS = 15_000;
-const T3_STATE_PROVIDERS = Object.freeze(['claude', 'codex', 'zai', 'antigravity', 'grok']);
 const T3_DISCOVERY_CACHE_MAX = 16;
 const T3_MIRROR_ROW_LIMIT = 50_000;
 
@@ -213,9 +213,11 @@ function loadStateDb(db) {
 /**
  * Run `fn` on the loaded database. `fallback` answers for a database that does
  * not exist, `unavailable` for one that could not be read. A lock keeps the
- * connection and its caches, and `lastGood(db)` answers from them (undefined
- * when it cannot) until the backoff allows another try. A lock that leaves
- * nothing to serve starts no backoff, so the next call tries again.
+ * connection and its caches, enters exponential busy backoff
+ * (`T3_BUSY_BACKOFF_MIN_MS`..`T3_BUSY_BACKOFF_MAX_MS`), and `lastGood(db)`
+ * answers from them (`undefined` -> `unavailable` on a cold lock) until the
+ * backoff expires or `resetT3ColdBusyBackoff()` clears a cold backoff on a
+ * forced refresh.
  */
 function withStateDb(dbPath, fn, {
   fallback, unavailable = fallback, lastGood = () => undefined, reportFailure = false, now = Date.now,
@@ -365,6 +367,7 @@ function projectionRowChanges(db, schema, journal) {
     }
     clocks.set(table, clock);
   }
+  if (clocks.size === 0) return null;
   for (const [table, clock] of clocks) {
     // Keep the fallback bounded on large exports.
     remaining -= db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
@@ -391,7 +394,7 @@ function projectionRowChanges(db, schema, journal) {
     marks.set(table, rows);
   }
   db.marks = marks;
-  return previous && !unexplainedDeletion && dirty.size && dirty.size <= 512 ? dirty : null;
+  return previous && !unexplainedDeletion && dirty.size <= 512 ? dirty : null;
 }
 
 // Sequence numbers are shared with other streams. Only the applied upper
@@ -495,14 +498,34 @@ function scopeLineage(db, schema, key) {
   };
 }
 
+function isExpiredDiscoveryRecord(record, cutoffMs, keepSet) {
+  if (record.isLive || cutoffMs === null) return false;
+  if (record.lastActivity >= cutoffMs) return false;
+  if (keepSet.size) {
+    if (record.threadId && keepSet.has(String(record.threadId).toLowerCase())) return false;
+    if (record.nativeId && keepSet.has(String(record.nativeId).toLowerCase())) return false;
+  }
+  return true;
+}
+
 function readCachedAcpGlmDiscoveryRecordsForPath(dbPath, query, { cutoffMs = null, keepNativeIds = [] } = {}) {
   const failuresBefore = readFailures.count;
+  const keepSet = new Set(keepNativeIds.map(id => String(id).toLowerCase()));
   return withStateDb(dbPath, (db, schema) => {
     if (readFailures.count !== failuresBefore) return [];
     const key = JSON.stringify(keepNativeIds);
     const cached = db.glmDiscovery.get(key);
     const reuse = cached && (cached.cutoffMs === null || (cutoffMs !== null && cutoffMs >= cached.cutoffMs));
-    if (reuse && !cached.dirty.size) return cached.records;
+    if (reuse && !cached.dirty.size) {
+      if (cutoffMs !== null && (cached.cutoffMs === null || cutoffMs > cached.cutoffMs)) {
+        const retained = cached.records.filter(record => !isExpiredDiscoveryRecord(record, cutoffMs, keepSet));
+        if (retained.length !== cached.records.length) {
+          db.glmDiscovery.set(key, { cutoffMs, records: retained, dirty: new Set() });
+          return retained;
+        }
+      }
+      return cached.records;
+    }
     const dirty = reuse ? cached.dirty : null;
     if (dirty) {
       for (const record of cached.records) {
@@ -512,7 +535,10 @@ function readCachedAcpGlmDiscoveryRecordsForPath(dbPath, query, { cutoffMs = nul
     const fresh = db.snapshot(() => query(db, schema, { cutoffMs, keepNativeIds, dirty }));
     let records = fresh;
     if (reuse) {
-      const next = new Map(cached.records.map(record => [record.threadId, record]));
+      const next = new Map();
+      for (const record of cached.records) {
+        if (!isExpiredDiscoveryRecord(record, cutoffMs, keepSet)) next.set(record.threadId, record);
+      }
       for (const record of fresh) next.set(record.threadId, record);
       const retained = new Set(fresh.map(record => record.threadId));
       for (const id of dirty) if (!retained.has(id)) next.delete(id);

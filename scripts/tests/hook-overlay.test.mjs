@@ -32,15 +32,21 @@ function fixture() {
 }
 
 test('maintenance returns both deadlines and prunes expired hooks in the same pass', () => {
-  const { overlay, advance } = fixture();
+  const { overlay, now, advance } = fixture();
+  const t0 = now();
   overlay.ingest({ provider: 'claude', sessionId: 'tool', kind: 'PreToolUse' });
   advance(1000);
+  const t1 = now();
   overlay.ingest({ provider: 'claude', sessionId: 'wait', kind: 'PermissionRequest' });
-  for (const [elapsed, size] of [[0, 2], [HOOK_MERGE_WINDOW_MS, 2], [HOOK_EXPIRY_MS, 1], [HOOK_WAIT_RETENTION_MS, 0]]) {
+  const cases = [
+    [0, 2, { nextMergeAt: t0 + HOOK_MERGE_WINDOW_MS, nextExpiryAt: t0 + HOOK_EXPIRY_MS }],
+    [HOOK_MERGE_WINDOW_MS, 2, { nextMergeAt: null, nextExpiryAt: t0 + HOOK_EXPIRY_MS }],
+    [HOOK_EXPIRY_MS, 1, { nextMergeAt: null, nextExpiryAt: t1 + HOOK_WAIT_RETENTION_MS }],
+    [HOOK_WAIT_RETENTION_MS, 0, { nextMergeAt: null, nextExpiryAt: null }],
+  ];
+  for (const [elapsed, size, expected] of cases) {
     advance(elapsed);
-    const nextMergeAt = overlay.nextMergeExpiryAt();
-    const nextExpiryAt = overlay.nextExpiryAt();
-    assert.deepEqual(overlay.maintain(), { nextMergeAt, nextExpiryAt });
+    assert.deepEqual(overlay.maintain(), expected);
     assert.equal(overlay.size, size);
   }
 });
@@ -507,4 +513,41 @@ test('the bridge forwards push alert transitions as urgent dirty marks', async (
     assert.equal(status, 200);
   }
   assert.deepEqual(marks, [false, true, false, true].map(urgent => ['overlay', urgent, false]));
+});
+
+test('W2A-04-11: unified redaction scrubs URL userinfo, short Bearer tokens, provider tokens, and CLI flags while preserving git SHAs', () => {
+  const { redactSecrets, scrubCredentials } = require('../../claudeville/adapters/lib/hookRedaction.js');
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const ghTok = `ghp_${'A'.repeat(36)}`;
+
+  // scrubCredentials (git wire path) preserves 40-char git SHAs while scrubbing credentials
+  const scrubbed = scrubCredentials(
+    `commit ${sha} https://alice:s3cr3t@git.example.com/repo.git Authorization: Bearer shortTok ${ghTok} --password mypass --token=tok123`,
+  );
+  assert.ok(scrubbed.includes(sha), 'scrubCredentials preserves 40-char git SHA');
+  assert.match(scrubbed, /https:\/\/\[redacted\]@git\.example\.com\/repo\.git/);
+  assert.match(scrubbed, /Authorization: Bearer \[redacted\]/);
+  assert.doesNotMatch(scrubbed, /s3cr3t|shortTok|mypass|tok123|ghp_/);
+
+  // redactSecrets (hooks/push path) scrubs URL userinfo, short Bearer, CLI flags, key=val, and long tokens
+  const redacted = redactSecrets(
+    `curl https://bob:pw@api.example.com -H "Authorization: Bearer tiny" --token mytok --password pw2 key=small`,
+  );
+  assert.match(redacted, /https:\/\/\[REDACTED\]@api\.example\.com/);
+  assert.match(redacted, /Authorization: Bearer \[REDACTED\]/);
+  assert.match(redacted, /--token \[REDACTED\]/);
+  assert.match(redacted, /--password \[REDACTED\]/);
+  assert.match(redacted, /key=\[REDACTED\]/);
+  assert.doesNotMatch(redacted, /bob:pw|tiny|mytok|pw2|small/);
+});
+
+test('W2A-04-11: approval hook clears prior sessionEndedAt', () => {
+  const clock = fixture();
+  clock.overlay.ingest({ provider: 'claude', sessionId: 'revived', kind: 'SessionEnd' });
+  assert.ok(clock.overlay.overlayFor('revived').sessionEndedAt);
+  clock.advance(50);
+  clock.overlay.ingest({ provider: 'claude', sessionId: 'revived', kind: 'PermissionRequest', tool: 'Bash' });
+  const after = clock.overlay.overlayFor('revived');
+  assert.equal(after.sessionEndedAt, null);
+  assert.equal(after.waitReason, 'approval');
 });

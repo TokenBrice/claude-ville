@@ -8,7 +8,14 @@
 // links, and serves bounded detail payloads for push-only sessions.
 
 const path = require('path');
-const { redactSecrets, truncatePromptDetail } = require('./hooks');
+const { redactSecrets, truncatePromptDetail } = require('./lib/hookRedaction');
+const {
+  PUSH_DISK_PROVIDERS,
+  PUSH_SUPPORTED_PROVIDERS,
+  PUSH_SYNTHETIC_DEFAULT_MODEL,
+  PUSH_SYNTHETIC_PROVIDERS,
+  prefixSessionId,
+} = require('./lib/providerIdentity');
 const { canonicalizeWorkingSetPath, createDetailResponse } = require('./shared');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
@@ -31,13 +38,10 @@ const MAX_PENDING_ACTIONS = 16;
 const MAX_RAW_REDACT_LEN = 2048;
 const MAX_FUTURE_SKEW_MS = 60_000;
 
-const SUPPORTED_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'zai', 'deepseek']);
-const DISK_BACKED_PROVIDERS = new Set(['claude', 'codex', 'antigravity']);
-const SYNTHETIC_PUSH_PROVIDERS = new Set(['zai', 'deepseek']);
-const SYNTHETIC_DEFAULT_MODEL = Object.freeze({
-  zai: 'glm-5.4',
-  deepseek: 'deepseek-flash',
-});
+const SUPPORTED_PROVIDERS = PUSH_SUPPORTED_PROVIDERS;
+const DISK_BACKED_PROVIDERS = PUSH_DISK_PROVIDERS;
+const SYNTHETIC_PUSH_PROVIDERS = PUSH_SYNTHETIC_PROVIDERS;
+const SYNTHETIC_DEFAULT_MODEL = PUSH_SYNTHETIC_DEFAULT_MODEL;
 const VALID_ENVELOPE_TYPES = new Set(['snapshot', 'delta', 'heartbeat', 'clear']);
 const ACTIVE_PHASES = new Set([
   'starting',
@@ -51,7 +55,6 @@ const ACTIVE_PHASES = new Set([
 const DELEGATE_END_PHASES = new Set(['completed', 'failed', 'interrupted']);
 const GLM_ZAI_HINT_RE = /(?:^|[^a-z0-9])(?:glm|zai)(?:$|[^a-z0-9])/i;
 const DEEPSEEK_HINT_RE = /(?:^|[^a-z0-9])deepseek(?:$|[^a-z0-9])/i;
-const DEEPSEEK_DISK_NATIVE_RE = /^(?:deepseek-)?dsth_/;
 
 function safeStr(value) {
   return typeof value === 'string' ? value : '';
@@ -883,6 +886,8 @@ class HobotnicaPushStore {
     }
     const mode = envelope.mode === 'dev' || envelope.mode === 'prod' ? envelope.mode : 'dev';
 
+    const snapshotId = boundStr(envelope.snapshotId, 128);
+
     // Validate before pruning, allocating or switching boots. Even a rejected
     // frame from a new instance must not evict a live roster.
     if (type === 'snapshot') {
@@ -896,6 +901,7 @@ class HobotnicaPushStore {
         || !Number.isInteger(chunkIndex)
         || chunkIndex < 0
         || chunkIndex >= totalChunks
+        || (totalChunks > 1 && !snapshotId)
       ) {
         throw makeValidationError('INVALID_SNAPSHOT_CHUNK', 'invalid snapshot chunk metadata');
       }
@@ -915,7 +921,6 @@ class HobotnicaPushStore {
 
     this.prune(now);
     const current = this._instances.get(instanceId);
-    const snapshotId = boundStr(envelope.snapshotId, 128);
     const sameBoot = current?.bootId === bootId;
     const isChunk = type === 'snapshot' && totalChunks > 1;
     let pending = isChunk && sameBoot ? current.pendingChunks.get(snapshotId) : null;
@@ -930,10 +935,26 @@ class HobotnicaPushStore {
       return { accepted: true, changed: false, committed: false };
     }
 
-    const incomingHasLiveWait = !current && (
-      (type === 'snapshot' && Array.isArray(envelope.agents) && envelope.agents.some(a => isLiveWait(a)))
-      || (type === 'delta' && Array.isArray(envelope.upserts) && envelope.upserts.some(a => isLiveWait(a)))
-    );
+    const sanitizeAgents = (rawList) => {
+      const sanitized = [];
+      for (const rawAgent of rawList || []) {
+        let parsed = null;
+        try {
+          parsed = sanitizeAgentEntry(rawAgent, instanceId, now);
+        } catch {
+          continue;
+        }
+        if (parsed) sanitized.push(parsed);
+      }
+      return sanitized;
+    };
+    const sanitizedAgents = type === 'snapshot'
+      ? sanitizeAgents(envelope.agents)
+      : (type === 'delta' ? sanitizeAgents(envelope.upserts) : null);
+
+    const incomingHasLiveWait = !current
+      && Array.isArray(sanitizedAgents)
+      && sanitizedAgents.some(({ entry }) => isLiveWait(entry));
     const { instance, reset, revived, declined, evictedWait } = this._getOrCreateInstance(
       instanceId, bootId, mode, now, { incomingHasLiveWait },
     );
@@ -948,6 +969,7 @@ class HobotnicaPushStore {
 
     if (type === 'clear') {
       const hadEntries = instance.entries.size > 0;
+      this._invalidateInstanceIndexes(instanceId);
       instance.entries.clear();
       instance.details.clear();
       instance.pendingChunks.clear();
@@ -957,18 +979,10 @@ class HobotnicaPushStore {
     }
 
     if (type === 'snapshot') {
-      const sanitized = [];
-      for (const rawAgent of envelope.agents) {
-        let parsed = null;
-        try {
-          parsed = sanitizeAgentEntry(rawAgent, instanceId, now);
-        } catch {
-          continue;
-        }
-        if (parsed) sanitized.push(parsed);
-      }
+      const sanitized = sanitizedAgents;
 
       if (totalChunks === 1) {
+        this._invalidateInstanceIndexes(instanceId);
         this._commitSnapshot(instance, sanitized, now);
         return { accepted: true, changed: true, committed: true };
       }
@@ -993,6 +1007,7 @@ class HobotnicaPushStore {
         const part = pending.chunks.get(idx);
         if (part) assembled.push(...part);
       }
+      this._invalidateInstanceIndexes(instanceId);
       this._commitSnapshot(instance, assembled, now);
       return { accepted: true, changed: true, committed: true };
     }
@@ -1017,6 +1032,7 @@ class HobotnicaPushStore {
       const directEntry = instance.entries.get(target);
       if (directEntry) {
         recordRemovalTombstone(target, directEntry, target);
+        this._invalidateEntryRef(instanceId, target);
         instance.entries.delete(target);
         instance.details.delete(target);
         changed = true;
@@ -1029,6 +1045,7 @@ class HobotnicaPushStore {
           || entry.agentThreadId === target;
         if (matches) {
           recordRemovalTombstone(entryKey, entry, target);
+          this._invalidateEntryRef(instanceId, entryKey);
           instance.entries.delete(entryKey);
           instance.details.delete(entryKey);
           changed = true;
@@ -1036,17 +1053,15 @@ class HobotnicaPushStore {
       }
     }
 
-    for (const rawAgent of envelope.upserts || []) {
-      let parsed = null;
-      try {
-        parsed = sanitizeAgentEntry(rawAgent, instanceId, now);
-      } catch {
-        continue;
+    for (const parsed of sanitizedAgents) {
+      if (instance.entries.has(parsed.entry.key)) {
+        this._invalidateEntryRef(instanceId, parsed.entry.key);
       }
-      if (!parsed) continue;
       instance.entries.set(parsed.entry.key, parsed.entry);
       if (parsed.detail) {
         instance.details.set(parsed.entry.key, parsed.detail);
+      } else {
+        instance.details.delete(parsed.entry.key);
       }
       changed = true;
     }
@@ -1092,13 +1107,48 @@ class HobotnicaPushStore {
     this._diskMatchedCanonicals.clear();
   }
 
+  _invalidateEntryRef(instanceId, entryKey) {
+    const staleCanonicals = new Set();
+    for (const [canonicalId, ref] of this._canonicalToEntryRef) {
+      if (ref.instanceId === instanceId && ref.entryKey === entryKey) {
+        staleCanonicals.add(canonicalId);
+        this._canonicalToEntryRef.delete(canonicalId);
+        this._diskMatchedCanonicals.delete(canonicalId);
+      }
+    }
+    if (!staleCanonicals.size) return;
+    for (const [lookupKey, canonicalId] of this._canonicalByLookup) {
+      if (staleCanonicals.has(canonicalId)) this._canonicalByLookup.delete(lookupKey);
+    }
+    for (const [nativeKey, canonicalId] of this._canonicalByNative) {
+      if (staleCanonicals.has(canonicalId)) this._canonicalByNative.delete(nativeKey);
+    }
+  }
+
+  _invalidateInstanceIndexes(instanceId) {
+    const staleCanonicals = new Set();
+    for (const [canonicalId, ref] of this._canonicalToEntryRef) {
+      if (ref.instanceId === instanceId) {
+        staleCanonicals.add(canonicalId);
+        this._canonicalToEntryRef.delete(canonicalId);
+        this._diskMatchedCanonicals.delete(canonicalId);
+      }
+    }
+    if (!staleCanonicals.size) return;
+    for (const [lookupKey, canonicalId] of this._canonicalByLookup) {
+      if (staleCanonicals.has(canonicalId)) this._canonicalByLookup.delete(lookupKey);
+    }
+    for (const [nativeKey, canonicalId] of this._canonicalByNative) {
+      if (staleCanonicals.has(canonicalId)) this._canonicalByNative.delete(nativeKey);
+    }
+  }
+
   get instanceCount() {
     return this._instances.size;
   }
 
   _buildDiskIndex(sessions) {
     const byProviderAlias = new Map();
-    const byAnyAlias = new Map();
     for (let i = 0; i < sessions.length; i++) {
       const session = sessions[i];
       if (!session?.sessionId || !session?.provider) continue;
@@ -1118,11 +1168,9 @@ class HobotnicaPushStore {
         const lower = str.toLowerCase();
         byProviderAlias.set(`${provider}::${str}`, i);
         byProviderAlias.set(`${provider}::${lower}`, i);
-        if (!byAnyAlias.has(str)) byAnyAlias.set(str, i);
-        if (!byAnyAlias.has(lower)) byAnyAlias.set(lower, i);
       }
     }
-    return { byProviderAlias, byAnyAlias };
+    return { byProviderAlias };
   }
 
   _matchDiskSessionIndex(entry, diskIndex) {
@@ -1133,15 +1181,8 @@ class HobotnicaPushStore {
     }
     if (entry.nativeSessionId) {
       candidates.push(entry.nativeSessionId);
-      if (entry.provider === 'antigravity' && !entry.nativeSessionId.startsWith('antigravity-')) {
-        candidates.push(`antigravity-${entry.nativeSessionId}`);
-      } else if (entry.provider === 'codex' && !entry.nativeSessionId.startsWith('codex-')) {
-        candidates.push(`codex-${entry.nativeSessionId}`);
-      } else if (entry.provider === 'zai' && !entry.nativeSessionId.startsWith('zai-')) {
-        candidates.push(`zai-${entry.nativeSessionId}`);
-      } else if (entry.provider === 'deepseek' && !entry.nativeSessionId.startsWith('deepseek-')) {
-        candidates.push(`deepseek-${entry.nativeSessionId}`);
-      }
+      const prefixed = prefixSessionId(entry.provider, entry.nativeSessionId);
+      if (prefixed && prefixed !== entry.nativeSessionId) candidates.push(prefixed);
     }
     for (const candidate of candidates) {
       const exact = diskIndex.byProviderAlias.get(`${entry.provider}::${candidate}`);
@@ -1157,32 +1198,7 @@ class HobotnicaPushStore {
       const rolloutId = codexRolloutCanonicalId(entry.rolloutPath);
       if (rolloutId) return rolloutId;
     }
-    if (!entry.nativeSessionId) return null;
-    if (entry.provider === 'claude') return entry.nativeSessionId;
-    if (entry.provider === 'antigravity') {
-      return entry.nativeSessionId.startsWith('antigravity-')
-        ? entry.nativeSessionId
-        : `antigravity-${entry.nativeSessionId}`;
-    }
-    if (entry.provider === 'codex') {
-      return entry.nativeSessionId.startsWith('codex-')
-        ? entry.nativeSessionId
-        : `codex-${entry.nativeSessionId}`;
-    }
-    if (entry.provider === 'zai') {
-      return entry.nativeSessionId.startsWith('zai-')
-        ? entry.nativeSessionId
-        : `zai-${entry.nativeSessionId}`;
-    }
-    if (entry.provider === 'deepseek') {
-      // Only deepseek-cc-mcp thread IDs (`dsth_*`) map to on-disk ClaudeVille sessions.
-      // Hobotnica DSH native IDs live in private provider dirs and synthesize `deepseek-hbt-*`.
-      if (!DEEPSEEK_DISK_NATIVE_RE.test(entry.nativeSessionId)) return null;
-      return entry.nativeSessionId.startsWith('deepseek-')
-        ? entry.nativeSessionId
-        : `deepseek-${entry.nativeSessionId}`;
-    }
-    return null;
+    return prefixSessionId(entry.provider, entry.nativeSessionId);
   }
 
   _buildHobotnicaMeta(entry, { pushOnly = false } = {}) {
@@ -1597,13 +1613,17 @@ class HobotnicaPushStore {
   // Portraits match direct IDs before the first fold and also use raw entry metadata.
   resolveCanonicalEntry(query = {}) {
     if (!query || typeof query !== 'object') return null;
+    const rawProvider = boundStr(query.provider, 64);
+    const provider = rawProvider
+      ? (normalizeProvider({ provider: rawProvider }) || rawProvider.toLowerCase())
+      : null;
     return this._resolveCanonicalMatch({
       sessionId: boundStr(query.sessionId),
       agentId: boundStr(query.agentId),
       nativeSessionId: boundStr(query.nativeSessionId),
       threadId: boundStr(query.threadId),
       subagentId: boundStr(query.subagentId),
-      provider: boundStr(query.provider, 64),
+      provider,
     }, true);
   }
 
@@ -1620,19 +1640,8 @@ class HobotnicaPushStore {
     if (match) return match.canonicalId;
 
     if (nativeSessionId && provider) {
-      if (provider === 'claude') return nativeSessionId;
-      if (provider === 'antigravity') {
-        return nativeSessionId.startsWith('antigravity-') ? nativeSessionId : `antigravity-${nativeSessionId}`;
-      }
-      if (provider === 'codex') {
-        return nativeSessionId.startsWith('codex-') ? nativeSessionId : `codex-${nativeSessionId}`;
-      }
-      if (provider === 'zai') {
-        return nativeSessionId.startsWith('zai-') ? nativeSessionId : `zai-${nativeSessionId}`;
-      }
-      if (provider === 'deepseek') {
-        return nativeSessionId.startsWith('deepseek-') ? nativeSessionId : `deepseek-${nativeSessionId}`;
-      }
+      const prefixed = prefixSessionId(provider, nativeSessionId);
+      if (prefixed) return prefixed;
     }
 
     return sessionId || nativeSessionId || threadId || subagentId || null;
@@ -1682,6 +1691,7 @@ class HobotnicaPushStore {
       messages: detail ? detail.messages.map(item => ({ ...item })) : [],
       tokenUsage: entry.tokenUsage ? { ...entry.tokenUsage } : null,
       agentName: entry.title || entry.role || undefined,
+      observedAt: instance.lastSeenAt,
     });
   }
 }

@@ -71,6 +71,26 @@ function classifyPendingTool({ tool = null, provider = null } = {}) {
 }
 
 /**
+ * Select the highest-priority pending tool call from an iterable of concurrent
+ * calls. Always prioritizes the first call where
+ * `classifyPendingTool({ tool, provider }).blocked === true`, falling back
+ * deterministically to the first (or `fallback: 'last'`) non-blocking call.
+ */
+function selectPendingTool(calls, provider = null, { fallback = 'first' } = {}) {
+  if (!calls) return null;
+  let first = null;
+  let last = null;
+  for (const call of calls) {
+    const tool = typeof call === 'string' ? call : (call?.tool ?? call?.name ?? null);
+    if (typeof tool !== 'string' || !tool) continue;
+    if (first === null) first = call;
+    last = call;
+    if (classifyPendingTool({ tool, provider }).blocked) return call;
+  }
+  return fallback === 'last' ? last : first;
+}
+
+/**
  * Fold a transcript descriptor into a turn state.
  *
  * @param {object} descriptor
@@ -153,5 +173,6 @@ module.exports = {
   WaitReason,
   classifyPendingTool,
   deriveTurnState,
+  selectPendingTool,
   toEpochMs,
 };
