@@ -37,18 +37,33 @@ function shellParts(command) {
     tokens = [];
   }
 
-  function skipQuotedHeredocs(afterNewlineIndex) {
+  function skipHeredocs(afterNewlineIndex) {
     let cursor = afterNewlineIndex;
     while (pendingHeredocs.length > 0 && cursor < command.length) {
-      const { delimiter, stripTabs } = pendingHeredocs.shift();
+      const { delimiter, stripTabs, delimQuoted } = pendingHeredocs.shift();
+      const bodyStart = cursor;
+      let bodyEnd = command.length;
       while (cursor < command.length) {
         const nextNl = command.indexOf('\n', cursor);
         const lineEnd = nextNl === -1 ? command.length : nextNl;
         let line = command.slice(cursor, lineEnd);
         if (line.endsWith('\r')) line = line.slice(0, -1);
         const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
-        cursor = nextNl === -1 ? command.length : nextNl + 1;
-        if (candidate === delimiter) break;
+        const lineStart = cursor;
+        cursor = lineEnd + 1;
+        if (candidate === delimiter) {
+          bodyEnd = lineStart;
+          break;
+        }
+      }
+      // An unquoted delimiter permits expansion. Inspect simple command
+      // substitutions without treating the surrounding document as Bash.
+      if (!delimQuoted) {
+        const body = command.slice(bodyStart, bodyEnd);
+        const substitutions = /(?<!\\)(?:\$\(([^()]*)\)|`([^`]*)`)/g;
+        for (const match of body.matchAll(substitutions)) {
+          for (const part of shellParts(match[1] ?? match[2])) parts.push(part);
+        }
       }
     }
     return cursor - 1;
@@ -75,7 +90,11 @@ function shellParts(command) {
       quoted = true;
       continue;
     }
-    if (character === '<' && command[index + 1] === '<' && command[index + 2] !== '<') {
+    if (character === '#' && !token && !quoted) {
+      while (index + 1 < command.length && !/[\r\n]/.test(command[index + 1])) index += 1;
+      continue;
+    }
+    if (character === '<' && command[index - 1] !== '<' && command[index + 1] === '<' && command[index + 2] !== '<') {
       finishToken();
       let cursor = index + 2;
       let stripTabs = false;
@@ -118,14 +137,14 @@ function shellParts(command) {
         delimiter += ch;
         cursor += 1;
       }
-      if (delimiter && delimQuoted) pendingHeredocs.push({ delimiter, stripTabs });
+      if (delimiter || delimQuoted) pendingHeredocs.push({ delimiter, stripTabs, delimQuoted });
       index = cursor - 1;
       continue;
     }
     if (character === '\n' || character === '\r') {
       finishPart(character);
       if (character === '\r' && command[index + 1] === '\n') index += 1;
-      if (pendingHeredocs.length > 0) index = skipQuotedHeredocs(index + 1);
+      if (pendingHeredocs.length > 0) index = skipHeredocs(index + 1);
       continue;
     }
     if (/\s/.test(character)) {
@@ -133,12 +152,13 @@ function shellParts(command) {
       continue;
     }
     const pair = command.slice(index, index + 2);
-    if (pair === '&&' || pair === '||') {
+    if (pair === '&&' || pair === '||' || pair === '|&') {
       finishPart(pair);
       index += 1;
       continue;
     }
-    if (character === ';' || character === '|') {
+    const background = character === '&' && !/[<>]/.test(command[index - 1]) && command[index + 1] !== '>';
+    if (background || character === ';' || character === '|' || character === '(' || character === ')') {
       finishPart(character);
       continue;
     }
@@ -148,45 +168,40 @@ function shellParts(command) {
   return parts;
 }
 
+const WRAPPER_OPERAND_OPTIONS = new Map([
+  ['sudo', ['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt',
+    '-C', '--chdir', '-T', '--command-timeout', '-R', '--chroot']],
+  ['env', ['-u', '--unset', '-C', '--chdir', '-a', '--argv0']],
+  ['nice', ['-n', '--adjustment']],
+  ['timeout', ['-k', '--kill-after', '-s', '--signal']],
+  ['time', ['-f', '--format', '-o', '--output']],
+  ['nohup', []],
+  ['command', []],
+  ['exec', ['-a']],
+  ['setsid', []],
+  ['stdbuf', ['-i', '--input', '-o', '--output', '-e', '--error']],
+]);
+
 function commandTokens(tokens) {
   let index = 0;
   while (index < tokens.length) {
+    if (tokens[index] === '{' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) {
+      index += 1;
+      continue;
+    }
     const executable = executableName(tokens[index]);
-    if (executable === 'sudo') {
-      index += 1;
-      while (index < tokens.length && tokens[index].startsWith('-')) {
-        const option = tokens[index];
-        index += 1;
-        if (['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt',
-          '-C', '--chdir', '-T', '--command-timeout', '-R', '--chroot'].includes(option)) {
-          index += 1;
-        }
-      }
-      continue;
+    const operandOptions = WRAPPER_OPERAND_OPTIONS.get(executable);
+    if (!operandOptions) break;
+    index += 1;
+    while (tokens[index]?.startsWith('-')) {
+      const option = tokens[index++];
+      if (option === '--') break;
+      if (executable === 'command' && /^-[pVv]*[Vv]/.test(option)) return [];
+      if (operandOptions.includes(option)) index += 1;
     }
-    if (executable === 'env') {
-      index += 1;
-      while (index < tokens.length) {
-        const value = tokens[index];
-        if (value === '--') {
-          index += 1;
-          break;
-        }
-        if (['-u', '--unset', '-C', '--chdir', '-a', '--argv0'].includes(value)) {
-          index += 2;
-          continue;
-        }
-        if (value.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) {
-          index += 1;
-          continue;
-        }
-        break;
-      }
-      continue;
-    }
-    break;
+    if (executable === 'timeout') index += 1; // Duration precedes the command.
   }
-  return tokens.slice(index);
+  return tokens.slice(index, tokens.at(-1) === '}' ? -1 : undefined);
 }
 
 function executableName(value = '') {
@@ -208,6 +223,20 @@ function gitCommand(tokens) {
 
 function hasShortOption(args, letter) {
   return args.some((argument) => /^-[^-]/.test(argument) && argument.slice(1).includes(letter));
+}
+
+function gitRestoresWorktree(args) {
+  let staged = false;
+  let worktree = false;
+  for (const arg of optionsBeforeSeparator(args)) {
+    // A source ref attached to -s can itself contain S or W.
+    const flags = /^-([^-sU]*)/.exec(arg)?.[1] || '';
+    if (arg === '--staged' || flags.includes('S')) staged = true;
+    if (arg === '--worktree' || flags.includes('W')) worktree = true;
+    if (arg === '--no-staged') staged = false;
+    if (arg === '--no-worktree') worktree = false;
+  }
+  return !staged || worktree;
 }
 
 function gitDiscardsOnCheckout({ name, args }) {
@@ -260,8 +289,7 @@ function writingFormatter(tokens, executable) {
 
   const args = tokens.slice(wrapped ? index + 1 : 1);
   if (npmExec && !separated && args.includes('--')) args.splice(args.indexOf('--'), 1);
-  const separator = args.indexOf('--');
-  const options = separator === -1 ? args : args.slice(0, separator);
+  const options = optionsBeforeSeparator(args);
   if (formatter === 'eslint' ? options.includes('--fix')
     : options.includes('--write') || (formatter === 'prettier' && options.includes('-w'))) return formatter;
   return null;
@@ -276,22 +304,26 @@ const FIND_OPERAND_PREDICATES = new Set([
   '-regextype', '-files0-from', '-D', '-f',
 ]);
 
-function findDeletes(args) {
+const REMOVAL_REASON = 'recursive forced removal is destructive';
+
+function findDeleteReason(args) {
   for (let index = 0; index < args.length; index += 1) {
     const predicate = args[index];
-    if (predicate === '-delete') return true;
+    if (predicate === '-delete') return 'find -delete can delete files';
     if (FIND_OPERAND_PREDICATES.has(predicate) || /^-newer[acmBt]{2}$/.test(predicate)) {
       index += 1;
     } else if (predicate === '-fprintf') {
       index += 2;
     } else if (['-exec', '-execdir', '-ok', '-okdir'].includes(predicate)) {
+      const start = index + 1;
       const acceptsPlus = predicate.startsWith('-exec');
       while (++index < args.length) {
         if (args[index] === ';' || (acceptsPlus && args[index] === '+' && args[index - 1] === '{}')) break;
       }
+      if (runsForcedRemoval(commandTokens(args.slice(start, index)))) return REMOVAL_REASON;
     }
   }
-  return false;
+  return null;
 }
 
 function xargsCommand(args) {
@@ -308,37 +340,23 @@ function xargsCommand(args) {
 }
 
 const KILL_COMMANDS = new Set(['kill', 'pkill', 'killall']);
-const WRAPPER_OPERAND_OPTIONS = new Map([
-  ['nice', ['-n', '--adjustment']],
-  ['timeout', ['-k', '--kill-after', '-s', '--signal']],
-  ['time', ['-f', '--format', '-o', '--output']],
-  ['nohup', []],
-  ['command', []],
-  ['exec', ['-a']],
-  ['setsid', []],
-  ['stdbuf', ['-i', '--input', '-o', '--output', '-e', '--error']],
-]);
 
-function xargsRunsKill(args) {
-  let tokens = xargsCommand(args);
-  while (tokens.length) {
-    tokens = commandTokens(tokens);
-    const executable = executableName(tokens[0]);
-    if (KILL_COMMANDS.has(executable)) return true;
-    const operandOptions = WRAPPER_OPERAND_OPTIONS.get(executable);
-    if (!operandOptions) return false;
+function runsKill(tokens) {
+  const executable = executableName(tokens[0]);
+  if (executable === 'kill' && ['-0', '-l'].includes(tokens[1])) return false;
+  return KILL_COMMANDS.has(executable);
+}
 
-    let index = 1;
-    while (tokens[index]?.startsWith('-')) {
-      const option = tokens[index++];
-      if (option === '--') break;
-      if (executable === 'command' && /^-[pVv]*[Vv]/.test(option)) return false;
-      if (operandOptions.includes(option)) index += 1;
-    }
-    if (executable === 'timeout') index += 1; // Duration precedes the command.
-    tokens = tokens.slice(index);
-  }
-  return false;
+function optionsBeforeSeparator(args) {
+  const separator = args.indexOf('--');
+  return separator === -1 ? args : args.slice(0, separator);
+}
+
+function runsForcedRemoval(tokens) {
+  if (executableName(tokens[0]) !== 'rm') return false;
+  const args = optionsBeforeSeparator(tokens.slice(1));
+  const recursive = args.includes('--recursive') || hasShortOption(args, 'r') || hasShortOption(args, 'R');
+  return recursive && (args.includes('--force') || hasShortOption(args, 'f'));
 }
 
 function denyReason(command) {
@@ -355,7 +373,7 @@ function denyReason(command) {
     if (['checkout', 'switch'].includes(git?.name) && gitDiscardsOnCheckout(git)) {
       return `git ${git.name} can discard work`;
     }
-    if (git?.name === 'restore' && (!git.args.includes('--staged') || git.args.includes('--worktree'))) {
+    if (git?.name === 'restore' && gitRestoresWorktree(git.args)) {
       return 'git restore can discard work';
     }
     if (git?.name === 'clean') {
@@ -368,19 +386,21 @@ function denyReason(command) {
     if (git?.name === 'stash' && ['drop', 'clear'].includes(git.args[0])) {
       return 'git stash deletion is destructive';
     }
-    if (executable === 'rm') {
-      const recursive = tokens.includes('--recursive') || hasShortOption(tokens.slice(1), 'r') || hasShortOption(tokens.slice(1), 'R');
-      const force = tokens.includes('--force') || hasShortOption(tokens.slice(1), 'f');
-      if (recursive && force) return 'recursive forced removal is destructive';
+    if (runsForcedRemoval(tokens)) return REMOVAL_REASON;
+    if (runsKill(tokens)) return `${executable} can terminate operator processes`;
+    if (executable === 'find') {
+      const reason = findDeleteReason(tokens.slice(1));
+      if (reason) return reason;
     }
-    if (KILL_COMMANDS.has(executable)) return `${executable} can terminate operator processes`;
-    if (executable === 'find' && findDeletes(tokens.slice(1))) return 'find -delete can delete files';
     if (executable === 'fuser' && (tokens.includes('--kill') || hasShortOption(tokens.slice(1), 'k'))) {
       return 'fuser can terminate operator processes';
     }
-    if (executable === 'xargs' && xargsRunsKill(tokens.slice(1))) {
+    if (executable === 'xargs') {
+      const target = commandTokens(xargsCommand(tokens.slice(1)));
+      if (runsForcedRemoval(target)) return REMOVAL_REASON;
+      if (!runsKill(target)) continue;
       const previous = normalized[index - 1];
-      if (previous?.operator === '|') {
+      if (previous?.operator === '|' || previous?.operator === '|&') {
         const [source, ...args] = previous.command;
         const lookup = executableName(source);
         if (lookup === 'fuser' || (lookup === 'lsof' && hasShortOption(args, 't') &&
@@ -412,7 +432,7 @@ function runCheckJs(input) {
   const result = spawnSync(process.execPath, ['--check', filePath], {
     cwd,
     encoding: 'utf8',
-    timeout: 150,
+    timeout: 2000,
     windowsHide: true
   });
   if (result.status !== 0 || result.error) {
@@ -421,23 +441,28 @@ function runCheckJs(input) {
   }
   // PostToolUse stderr reaches the agent only on exit 2. A timeout or a
   // missing file is not the edit's fault, so those stay 0.
-  return !result.error && /SyntaxError/.test(result.stderr || '') ? 2 : 0;
+  const stderr = result.stderr || '';
+  const missing = /^\s*(?:code: ['"](?:MODULE_NOT_FOUND|ENOENT)['"]|Error: ENOENT:)/m.test(stderr);
+  return !result.error && result.status !== 0 && !missing && /^\s*SyntaxError:/m.test(stderr) ? 2 : 0;
 }
 
 function runSession(input) {
   if (!input) return 0;
   const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
+  const root = path.resolve(__dirname, '../..');
   let version = 'unknown';
   try {
-    version = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')).version || version;
+    version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || version;
   } catch {}
   const status = spawnSync('git', ['status', '--short'], {
     cwd,
     encoding: 'utf8',
-    timeout: 150,
+    timeout: 1000,
     windowsHide: true
   });
-  const statusText = status.status === 0 && status.stdout.trim() ? status.stdout.trimEnd() : '(clean or unavailable)';
+  const statusText = status.status === 0 && !status.error
+    ? status.stdout.trimEnd() || '(clean)'
+    : '(git status unavailable/timed out)';
   process.stdout.write(`ClaudeVille v${version}\n${statusText}\nmaintained server: http://localhost:4000 (do not start/stop)\n`);
   return 0;
 }

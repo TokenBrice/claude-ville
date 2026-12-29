@@ -12,7 +12,7 @@ const hookPath = path.join(repoRoot, 'scripts/agent-hooks/claude-hook.cjs');
 const { hooks } = JSON.parse(readFileSync(path.join(repoRoot, '.claude/settings.json'), 'utf8'));
 const SPAWN_TIMEOUT_MS = 5000;
 const require = createRequire(import.meta.url);
-const { mapClaudeHookEvent, runIngest } = require(hookPath);
+const { denyReason, mapClaudeHookEvent, runIngest } = require(hookPath);
 const { mapAntigravityHookEvent } = require('../agent-hooks/antigravity-hook.cjs');
 const { truncatePromptDetail } = require('../../claudeville/adapters/hooks.js');
 const addedHookKinds = [
@@ -40,6 +40,19 @@ const deniedCommands = [
   ['git reset --hard HEAD~1', 'git reset'],
   ['git reset --merge ORIG_HEAD', 'git reset'],
   ['sudo env CI=1 git -C "a directory" reset --keep HEAD', 'git reset'],
+  ["# don't\ngit reset --hard", 'git reset'],
+  ["echo ok # don't\r\ngit reset --hard", 'git reset'],
+  ['echo abc#def; git reset --hard', 'git reset'],
+  ['echo "#" && git reset --hard', 'git reset'],
+  ['echo \\#; git reset --hard', 'git reset'],
+  ['git status & git reset --hard', 'git reset'],
+  ['echo ok |& git reset --hard', 'git reset'],
+  ['(git reset --hard)', 'git reset'],
+  ['{ git reset --hard; }', 'git reset'],
+  ['CI=1 NOTE="two words" git reset --hard', 'git reset'],
+  ['timeout -k 2 -s TERM 10s nice -n 5 command -p git reset --hard', 'git reset'],
+  ['exec -a test nohup setsid stdbuf -o L time -f %E git reset --hard', 'git reset'],
+  ['env -u HOME -- CI=1 sudo -u test git reset --hard', 'git reset'],
   ['git checkout -- "path with spaces.js"', 'git checkout'],
   ['git checkout main -- src/app.js', 'git checkout'],
   ['git checkout .', 'git checkout'],
@@ -60,6 +73,11 @@ const deniedCommands = [
   ['git switch --force main', 'git switch'],
   ['git restore src/app.js', 'git restore'],
   ['git restore --staged --worktree src/app.js', 'git restore'],
+  ['git restore --staged -W src/app.js', 'git restore'],
+  ['git restore -SW src/app.js', 'git restore'],
+  ['git restore -sSTABLE -- file.js', 'git restore'],
+  ['git restore -S --no-staged file.js', 'git restore'],
+  ['git restore -- -S', 'git restore'],
   ['git clean -f', 'git clean'],
   ['git clean -d', 'git clean'],
   ['git clean -x', 'git clean'],
@@ -68,6 +86,12 @@ const deniedCommands = [
   ['git stash clear', 'git stash'],
   ['rm -rf node_modules/.cache', 'recursive forced removal'],
   ['rm -R --force "directory with spaces"', 'recursive forced removal'],
+  ['rm -rf -- -f', 'recursive forced removal'],
+  ['rm -r 2>&1 -f build', 'recursive forced removal'],
+  ['xargs rm -rf', 'recursive forced removal'],
+  ['xargs -0 -n 2 -- sudo rm --recursive -f', 'recursive forced removal'],
+  ['find . -exec rm -rf {} \\;', 'recursive forced removal'],
+  ['find . -execdir env CI=1 /bin/rm -Rf {} +', 'recursive forced removal'],
   ['git status\nrm -rf build', 'recursive forced removal'],
   ['git status\rgit reset --hard', 'git reset'],
   ['git status\r\ngit reset --hard', 'git reset'],
@@ -106,6 +130,7 @@ const deniedCommands = [
   ['xargs -E "" kill', 'xargs kill'],
   ['xargs --max-args 1 -- kill', 'xargs kill'],
   ['lsof -ti :4000 | xargs kill', 'process lookup pipeline'],
+  ['lsof -ti :4000 |& xargs kill', 'process lookup pipeline'],
   ['fuser 4000/tcp | xargs -r kill', 'process lookup pipeline'],
   ['lsof -ti :4000 | xargs env kill', 'process lookup pipeline'],
   ['lsof -ti :4000 | xargs env -C /tmp kill', 'process lookup pipeline'],
@@ -117,23 +142,32 @@ const deniedCommands = [
   ['fuser 4000/tcp | xargs env kill', 'process lookup pipeline'],
   ['xargs -r nohup time command pkill', 'xargs kill'],
   ['xargs --max-args 1 -- /usr/bin/env MODE=test sudo -u root nice -n 2 timeout -s TERM 5 /bin/kill', 'xargs kill'],
-  ["cat <<'EOF'\ngit restore sample.txt\nEOF\ngit restore real.txt", 'git restore']
+  ["cat <<'EOF'\ngit restore sample.txt\nEOF\ngit restore real.txt", 'git restore'],
+  ["cat <<EOF\ndon't\nEOF\ngit reset --hard", 'git reset'],
+  ['cat <<EOF\nvalue: $(git reset --hard)\nEOF', 'git reset'],
+  ['cat <<EOF\nvalue: `rm -rf build`\nEOF', 'recursive forced removal'],
+  ['cat <<< "text"\ngit reset --hard', 'git reset']
 ];
 
-test('guard denies every destructive command class with the required message', async (t) => {
+test('guard identifies each destructive command class', () => {
   for (const [command, reason] of deniedCommands) {
-    await t.test(command, () => {
-      const result = run('guard', bash(command));
-      assert.equal(result.status, 2);
-      assert.equal(result.stdout, '');
-      assert.match(result.stderr, new RegExp(`^claudeville-hook: blocked .*${reason}.*; AGENTS\\.md Git Hygiene forbids this — ask the operator\\.\\n$`));
-    });
+    assert.match(denyReason(command), new RegExp(reason), command);
   }
 });
 
-test('guard allows documented safe cases and produces no output', () => {
+test('guard allows documented safe cases', () => {
   for (const command of [
+    '# comment; git reset --hard',
+    'git status # comment; git reset --hard',
+    'echo "# comment; git reset --hard"',
+    'command -v kill',
+    'command -V git reset --hard',
+    'NOTE="git reset --hard" git status',
     'git restore --staged "path with spaces.js"',
+    'git restore -S src/app.js',
+    'git restore -qS -- -W',
+    'git restore -S -sWIP -- file.js',
+    'git restore -SW --no-worktree file.js',
     'git clean -nfd',
     'git clean --dry-run -fdx',
     'git checkout -b feat origin/main',
@@ -146,6 +180,12 @@ test('guard allows documented safe cases and produces no output', () => {
     'git switch -cfeat origin/main',
     'git switch --detach HEAD~1',
     'rm -r build',
+    'rm -r -- -f',
+    'rm -- -rf',
+    'xargs rm -r -- -f',
+    'xargs echo rm -rf',
+    'find . -exec echo rm -rf {} +',
+    'find . -exec rm -r -- -f {} +',
     "find . -name '*.tmp' -print",
     "find . -name '-delete' -print",
     "find . -ipath '-delete' -printf '-delete'",
@@ -162,6 +202,10 @@ test('guard allows documented safe cases and produces no output', () => {
     'eslint --fix-dry-run src/',
     'prettier -- --write',
     'fuser -m 4000/tcp',
+    'kill -0 123',
+    'kill -l',
+    'xargs kill -0',
+    'sudo /bin/kill -l TERM',
     'xargs grep -n kill',
     'xargs rg kill',
     'xargs env grep -n kill',
@@ -179,12 +223,25 @@ test('guard allows documented safe cases and produces no output', () => {
     "cat <<'EOF'\ngit restore sample.txt\nEOF",
     'cat <<"EOF"\ngit reset --hard\nEOF',
     "cat <<-'EOF'\n\tgit restore sample.txt\n\tEOF",
-    'cat <<\\EOF\ngit restore sample.txt\nEOF'
+    'cat <<\\EOF\ngit restore sample.txt\nEOF',
+    'cat <<EOF\ngit reset --hard\nEOF',
+    'cat <<-END\n\trm -rf build\n\tEND',
+    "cat <<'END' <<EOF\n$(git reset --hard)\nEND\nrm -rf build\nEOF",
+    'cat <<EOF\ngit reset --hard\n$(echo ok)\nEOF'
   ]) {
+    assert.equal(denyReason(command), null, command);
+  }
+});
+
+test('guard CLI reports denials on stderr and stays silent on allowed commands', () => {
+  for (const command of ['git restore file.js', 'xargs rm -rf', 'kill 123', 'git status', 'kill -0 123']) {
     const result = run('guard', bash(command));
-    assert.equal(result.status, 0, command);
+    const reason = denyReason(command);
+    assert.equal(result.status, reason ? 2 : 0, command);
     assert.equal(result.stdout, '', command);
-    assert.equal(result.stderr, '', command);
+    assert.equal(result.stderr, reason
+      ? `claudeville-hook: blocked ${reason}; AGENTS.md Git Hygiene forbids this — ask the operator.\n`
+      : '', command);
   }
 });
 
@@ -205,19 +262,24 @@ test('check-js exits 2 on a syntax error so the agent sees it', () => {
 
   const fixtureDir = makeTempDir('claudeville-hook-');
   try {
+    for (const file_path of ['missingSyntaxError.js', 'missing\nSyntaxError: file.js']) {
+      const missing = run('check-js', { cwd: fixtureDir, tool_input: { file_path } });
+      assert.equal(missing.status, 0);
+      assert.match(missing.stderr, /MODULE_NOT_FOUND|ENOENT/);
+    }
+
     writeFileSync(path.join(fixtureDir, 'invalid.js'), 'const = broken;\n');
-    const invalid = run('check-js', {
-      cwd: fixtureDir,
-      tool_input: { file_path: 'invalid.js' }
+    const preload = path.join(fixtureDir, 'slow.cjs');
+    writeFileSync(preload, "if (process.execArgv.includes('--check')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.CHECK_DELAY));\n");
+    const delayedCheck = (ms) => run('check-js', { cwd: fixtureDir, tool_input: { file_path: 'invalid.js' } }, {
+      env: { ...process.env, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, CHECK_DELAY: String(ms) }
     });
+    const invalid = delayedCheck(250);
     assert.equal(invalid.status, 2);
-    assert.match(invalid.stderr, /SyntaxError/);
+    assert.match(invalid.stderr, /^\s*SyntaxError:/m);
 
     // A check that outlives the hook's budget never blocks the edit.
-    writeFileSync(path.join(fixtureDir, 'slow.cjs'), "if (process.execArgv.includes('--check')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);\n");
-    const slow = run('check-js', { cwd: fixtureDir, tool_input: { file_path: 'invalid.js' } }, {
-      env: { ...process.env, NODE_OPTIONS: `--require=${JSON.stringify(path.join(fixtureDir, 'slow.cjs'))}` },
-    });
+    const slow = delayedCheck(3000);
     assert.equal(slow.status, 0);
     assert.match(slow.stderr, /ETIMEDOUT/);
   } finally {
@@ -226,10 +288,36 @@ test('check-js exits 2 on a syntax error so the agent sees it', () => {
 });
 
 test('session prints repository status, package version, and maintained-server warning', () => {
-  const result = run('session', { cwd: repoRoot, hook_event_name: 'SessionStart', tool_input: {} });
+  const cwd = path.join(repoRoot, 'claudeville');
+  const result = run('session', { cwd, hook_event_name: 'SessionStart', tool_input: {} }, { cwd });
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /^ClaudeVille v\d+\.\d+\.\d+/);
+  assert.equal(result.stdout.split('\n')[0], `ClaudeVille v${require('../../package.json').version}`);
   assert.match(result.stdout, /maintained server: http:\/\/localhost:4000 \(do not start\/stop\)/);
+});
+
+test('session distinguishes a delayed clean status, dirty output, Git failure and a timeout', (t) => {
+  const cwd = makeTempDir('claudeville-hook-');
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = path.join(cwd, 'git');
+  const status = (script) => {
+    writeFileSync(git, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const result = run('session', { cwd }, {
+      env: { ...process.env, PATH: `${cwd}${path.delimiter}${process.env.PATH}` }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.split('\n')[1];
+  };
+  assert.equal(status('exec sleep 0.25'), '(clean)');
+  assert.equal(status('echo " M file.js"'), ' M file.js');
+  assert.equal(status('exit 128'), '(git status unavailable/timed out)');
+  assert.equal(status('exec sleep 3'), '(git status unavailable/timed out)');
+});
+
+test('ingest skips blank fields and retains only the first nonempty allowlisted value', () => {
+  const event = { hook_event_name: 'PreToolUse', session_id: 's' };
+  const tool_input = { command: ' \t ', file_path: '', pattern: 'match', description: 'other' };
+  assert.deepEqual(mapClaudeHookEvent({ ...event, tool_input }).input, { pattern: 'match' });
+  assert.equal(mapClaudeHookEvent({ ...event, tool_input: { command: ' ', prompt: 'private' } }).input, null);
 });
 
 test('ingest maps Claude lifecycle fixtures to allowlisted normalized payloads', () => {

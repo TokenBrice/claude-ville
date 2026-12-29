@@ -15,7 +15,7 @@ function pickIngestInput(input, fields) {
   for (const field of fields) {
     if (typeof input[field] !== 'string') continue;
     const value = truncatePromptDetail(input[field]);
-    return value ? { [field]: value } : null;
+    if (value) return { [field]: value };
   }
   return null;
 }
