@@ -238,7 +238,7 @@ export function musicUnits({ renderOnce, scene, marginBed, has, verdict, info, s
                 verdict('townband', tenMin.length > 0 && Math.max(...tenMin) <= L.townReheardMaxPct, `tonal re-heard in each of the six consecutive 10-min windows (each on its own history) ${tenMin.map(v => fmt(v, 0)).join('/')} %; want ≤ ${L.townReheardMaxPct} % in each (34.5 % in 10 min before)`);
                 info('townband', `the whole hour's history: tonal re-heard ${fmt(sm.repetition.dejaHeardPct)} % of ${sm.repetition.tonalWindows} tonal windows (${fmt(sm.repetition.tonalPct)} % of windows tonal), phrase n-grams ${fmt(sm.repetition.ngram.reheardPct)} %`);
                 const loops = loopsPerPieceHour(vis.renditions, { from });
-                verdict(headlessOnly ? 'townbandhours' : 'townband', loops.pass, `loops (identical 16-bar renditions) per piece in the hour: worst ${loops.worst.loops}${loops.worst.piece ? ` (${loops.worst.piece})` : ''} of ${vis.renditions.length} renditions; want ≤ ${L.loopsPerPieceHour}`);
+                verdict('townband', loops.pass, `loops (identical 16-bar renditions) per piece in the hour: worst ${loops.worst.loops}${loops.worst.piece ? ` (${loops.worst.piece})` : ''} of ${vis.renditions.length} renditions; want ≤ ${L.loopsPerPieceHour}`);
                 const lou = loudness(r.program.L.subarray(Math.round(from * r.sr)), r.program.R.subarray(Math.round(from * r.sr)), r.sr);
                 const t = LOUDNESS_TARGETS.townBand;
                 verdict('townband', Math.abs(lou.integrated - t.lufsI) <= t.toleranceLu, `session LUFS-I ${fmt(lou.integrated)} (${r.sr / 1000} kHz render; the 48 kHz 3-min scene is judged in \`scenes\`); want ${t.lufsI} ± ${t.toleranceLu}`);

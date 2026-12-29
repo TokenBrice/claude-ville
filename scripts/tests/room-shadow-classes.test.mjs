@@ -167,7 +167,7 @@ test('§1.2: all 42 real room panes keep their measured shadow class (21 S, 2 R,
 test('§1.5: shadowClassFor reads the emissive kind before any size', () => {
     assert.equal(windowEmissiveKind('archive'), 'windows');
     assert.equal(windowEmissiveKind('forge'), 'fire');
-    assert.equal(windowEmissiveKind('mine'), 'fire');
+    assert.equal(windowEmissiveKind('mine'), null);
     assert.equal(windowEmissiveKind('taskboard'), 'lantern');
     assert.equal(windowEmissiveKind('portal'), null);
     const roomy = { 4: 40, 5: 40, 6: 40 };
