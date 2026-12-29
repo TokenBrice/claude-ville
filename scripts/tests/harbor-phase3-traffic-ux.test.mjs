@@ -17,8 +17,8 @@ import {
     reduceHarborTrafficState,
 } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { hullGeometry } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
-import { HARBOR_OPEN_SEA_CORRIDORS, harborHullClearance, harborWaterField, toTile, toWorld } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
-import { departureTimeline, returnVoyageTile, shipReturnReachTiles } from '../../claudeville/src/presentation/character-mode/HarborState.js';
+import { HARBOR_OPEN_SEA_CORRIDORS, harborHullClearance, harborWaterField, roadsteadMooringUnoccupied, toTile, toWorld } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
+import { PR_QUAY_HOLD_MS, departureTimeline, returnVoyageTile, shipReturnReachTiles } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 import { christeningText } from '../../claudeville/src/presentation/character-mode/ChronicleMonuments.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { withPostcardFrame } from '../../claudeville/src/presentation/character-mode/Postcard.js';
@@ -479,6 +479,43 @@ test('3.3: the renderer refreshes a pinned card on checks-only changes and once 
 
 const WT = '/w/repo-wt';
 const ROOT = '/w/repo';
+
+test('18 matched merges draw distinct reserved berths and wait at their original moorings', t => {
+    const harbor = new HarborTraffic({});
+    t.after(() => harbor.dispose());
+    harbor.setMotionScale(0);
+    const reports = (action, ts) => Array.from({ length: 18 }, (_, i) => ({
+        id: `${action}-${String(i + 1).padStart(2, '0')}`, project: ROOT, type: 'pr',
+        action, number: i + 1, ts, success: true,
+    }));
+    const agent = agentAt(ROOT, reports('create', SIM_T0));
+    harbor.reconcile([agent], SIM_T0);
+    const original = harbor.state.ships;
+    const mergedAt = SIM_T0 + 100;
+    agent.gitEvents = [...agent.gitEvents, ...reports('merge', mergedAt)];
+    for (const [now, count] of [[mergedAt, 18], [mergedAt + PR_QUAY_HOLD_MS + 1, 6]]) {
+        harbor.reconcile([agent], now);
+        assert.equal(harbor.state.ships.size, count);
+        const drawn = [];
+        for (const ship of harbor.state.ships.values()) {
+            const mooring = original.get(ship.id).inboundRoadsteadTile;
+            if (ship.arrivingKind === 'pr') {
+                assert.deepEqual(ship.inboundRoadsteadTile, mooring);
+                assert.equal(harbor._ingest._isPrShipMergedOrGone(ship), true);
+            } else {
+                assert.deepEqual(ship.prFromTile, mooring);
+            }
+            const { x, y } = harbor._shipDrawable(ship, now).payload;
+            const tile = toTile(x, y);
+            const target = ship.arrivingToTile || mooring;
+            assert.ok(Math.hypot(tile.tileX - target.tileX, tile.tileY - target.tileY) < 1e-6);
+            assert.ok(roadsteadMooringUnoccupied(tile, drawn), `overlap at ${ship.id}`);
+            drawn.push(tile);
+        }
+    }
+    harbor.reconcile([agent], mergedAt + 2 * (PR_QUAY_HOLD_MS + 1));
+    assert.equal(harbor.state.ships.size, 0);
+});
 
 test('3.3: a PR opened from a linked worktree keeps its canonical repoRoot', () => {
     const agent = { projectPath: WT, repoRoot: ROOT };

@@ -64,6 +64,11 @@ import {
     composeWaterPath,
     harborCorridorFamily,
     harborHullClearance,
+    cutterFrameBox,
+    inboundMooringObstacle,
+    relaxDockShipLayout,
+    roadsteadMooringClearOfHulls,
+    roadsteadMooringUnoccupied,
     roadsteadMooringTile,
     harborReturnPlan,
     harborReturnReachTiles,
@@ -2388,7 +2393,7 @@ export function findMooredPullRequest(state, event) {
     const { repo, number } = pullRequestIdentity(event || {});
     let best = null;
     for (const ship of state.ships.values()) {
-        if (!ship.prShip || ship.arrivingKind !== 'pr' || ship.project !== event.project) continue;
+        if (!ship.prShip || ship.prMergeOrder || ship.arrivingKind !== 'pr' || ship.project !== event.project) continue;
         const shipIdentity = pullRequestIdentity(ship);
         // Phase 1 fix — two different repositories' pull URLs never match,
         // whatever their numbers (one local project may open PRs on a fork
@@ -2429,8 +2434,8 @@ export function inboundArrivalDurationMs(lengthTiles) {
 function inboundMooringTile(state, ship) {
     const field = harborWaterField();
     const clearance = harborHullClearance(ship);
-    // A pull's mooring resolved once by the reducer (buildProjectedDockTargets).
-    const resolved = ship.arrivingKind === 'pull' ? finiteTile(ship.arrivingToTile) : null;
+    // Pulls and merged PRs sail to the same resolved targets the renderer uses.
+    const resolved = finiteTile(ship.arrivingToTile);
     if (resolved) return resolved;
     if (ship.arrivingKind === 'fetch' || ship.arrivingKind === 'pr') {
         return field.nearestClear(ship.inboundRoadsteadTile || HARBOR_ROADSTEAD_FALLBACK_TILE, clearance);
@@ -2465,12 +2470,23 @@ export function harborBerthReleaseAt(ship = {}) {
 // rejected or cancelled ship already docked (with the push status it redocks
 // with), and a ship that has just cast off (`now < harborBerthReleaseAt`:
 // its own cast-off end plus HARBOR_FLEET_HOLD_MS) still holding its place. A Map of
-// ship id → { tileX, tileY, x, y }; empty when nothing is out. The reducer
-// stamps each new pull's `arrivingToTile` from it once per pass, and the
-// renderer resolves the very same targets.
+// ship id → { tileX, tileY, x, y }, including reserved PR quay targets.
 export function buildProjectedDockTargets(state, now = Date.now()) {
     const targets = new Map();
     if (!state?.ships) return targets;
+    const layout = projectedDockLayout(state, now);
+    if (layout) {
+        for (const [id, { tileX, tileY, x, y }] of layout.byShipId) targets.set(id, { tileX, tileY, x, y });
+    }
+    for (const [id, ship] of state.ships) {
+        if (ship.arrivingKind !== 'pr-merge' || !ship.arrivingToTile || ship.status === 'exiting') continue;
+        const { tileX, tileY } = ship.arrivingToTile;
+        targets.set(id, { tileX, tileY, ...toWorld(tileX, tileY) });
+    }
+    return targets;
+}
+
+function projectedDockLayout(state, now) {
     let ships = null;
     for (const [id, ship] of state.ships) {
         const pull = ship.status === 'arriving' && !['fetch', 'pr', 'pr-merge'].includes(ship.arrivingKind);
@@ -2483,10 +2499,7 @@ export function buildProjectedDockTargets(state, now = Date.now()) {
             pushStatus: ship.status === 'rejecting' ? 'rejected' : ship.status === 'cancelling' ? 'cancelled' : ship.pushStatus,
         });
     }
-    if (!ships) return targets;
-    const layout = buildDockLayoutFresh({ ...state, ships });
-    for (const [id, meta] of layout.byShipId) targets.set(id, { tileX: meta.tileX, tileY: meta.tileY, x: meta.x, y: meta.y });
-    return targets;
+    return ships ? buildDockLayoutFresh({ ...state, ships }) : null;
 }
 
 // The water route an inbound cutter sails in on: a merged PR from its
@@ -2699,6 +2712,7 @@ function firstFreeRoadsteadTile(state, now = Date.now(), layout = buildDockLayou
         // mooring once it has sailed clear of the berth (Phase 1 fix: never
         // during its weigh-anchor hold, while it still lies on the buoy).
         if (ship.status === 'exiting' && !inboundExitHoldsBerth(ship, now)) continue;
+        if (ship.arrivingKind === 'pr-merge' && ship.arrivingToTile) occupied.push(ship.arrivingToTile);
         const atRoadstead = ship.arrivingKind === 'fetch' || (ship.prShip && ship.arrivingKind === 'pr');
         const tile = atRoadstead ? finiteTile(ship.inboundRoadsteadTile) : null;
         if (tile) occupied.push(tile);
@@ -2770,7 +2784,7 @@ function pullRequestShip(state, event, now, displayName = defaultRepoDisplayName
         sha: '',
         label: pullRequestShipLabel(event),
         inboundCargoCount: 0,
-        berthIndex: state.nextSequence % BERTHS.length,
+        berthIndex: -1,
         laneIndex: stableHash(`${event.project}:${event.id}:pr`) % HARBOR_LANE_BAND_COUNT,
         eventTime: event.timestamp || now,
         createdAt: now,
@@ -2947,7 +2961,7 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
     // in wire time order so each one sees the preceding berth changes.
     const phase = {
         state, now, motionScale, options, displayName, activeProjects,
-        pushHistory, commitIdentityIndex, shipsByEventId: null,
+        pushHistory, commitIdentityIndex, shipsByEventId: null, newMerges: new Map(),
         occupiedBerths, standingLayout, berthsChanged, returningHull, scuttle, freshPulls,
     };
     for (const event of sorted) {
@@ -3237,7 +3251,7 @@ function reduceInboundEvent(phase, event) {
 // command sails nothing; a PR older than the replay window appears
 // already moored (or already at the quay) instead of re-sailing.
 function reducePullRequestEvent(phase, event) {
-    const { state, now, motionScale, displayName, occupiedBerths, standingLayout } = phase;
+    const { state, now, motionScale, displayName, standingLayout } = phase;
     // VB-3 — a cutter moors or sails only on the command's reported
     // success, aged from that result.
     if (!gitEventLanded(event)) return;
@@ -3251,7 +3265,7 @@ function reducePullRequestEvent(phase, event) {
         if (moored) {
             const createIdentity = pullRequestIdentity(event);
             const mergeIdentity = pullRequestIdentity(moored.prMergeMetadata || {});
-            const contradictsMerge = moored.arrivingKind === 'pr-merge' && (
+            const contradictsMerge = (moored.prMergeOrder || moored.arrivingKind === 'pr-merge') && (
                 (createIdentity.number !== null && mergeIdentity.number !== null
                     && createIdentity.number !== mergeIdentity.number)
                 || (createIdentity.repo && mergeIdentity.repo && createIdentity.repo !== mergeIdentity.repo)
@@ -3317,6 +3331,127 @@ function reducePullRequestEvent(phase, event) {
     if (!moored && state.ships.has(`pr:${event.id}`)) return;
     const ship = moored || pullRequestShip(state, event, now, displayName);
     if (moored && !ship.eventIds.includes(event.id)) ship.eventIds.push(event.id);
+    ship.branch = event.branch || ship.branch || '';
+    recordMergeMetadata(ship, event);
+    ship.prMergedAt = event.timestamp || now;
+    ship.eventTime = ship.prMergedAt;
+    ship.prMergeOrder = ++state.nextSequence;
+    state.ships.set(ship.id, ship);
+    phase.shipsByEventId.set(event.id, ship);
+    phase.newMerges.set(ship, sail);
+}
+
+// A queued merge keeps its identity and waits on the same collision-checked
+// roadstead as an open PR. Only the quay arrival starts its ten-minute hold.
+function waitForMergeBerth(phase, ship) {
+    const { state, now, motionScale } = phase;
+    ship.berthIndex = -1;
+    if (ship.arrivingKind === 'pr' && ship.status !== 'exiting') return;
+    const sail = phase.newMerges.get(ship) ?? (motionScale !== 0);
+    Object.assign(ship, {
+        status: sail ? 'arriving' : 'anchored',
+        arrivingKind: 'pr',
+        route: routeGraphMetadata('inbound.fetch-roadstead'),
+        inboundRoadsteadTile: pullRequestRoadsteadTile(state, now, phase.standingLayout()),
+        arrivingToTile: null,
+        prFromTile: null,
+        prMooredAt: sail ? 0 : now,
+    });
+    planInboundArrival(state, ship, now);
+    if (!sail) ship.arrivedAt = now;
+}
+
+// The twelve authored centers are closer together than two cutter frames.
+// Use the dock solver's padded envelopes, including the mast and both views.
+function mergeEnvelope(tile) {
+    const hull = inboundMooringObstacle(tile);
+    const frame = cutterFrameBox(hull);
+    hull.hullHalfPx = (frame.x1 - frame.x0) / 2;
+    hull.hullBodyPx = frame.y1 - frame.y0;
+    return hull;
+}
+
+function reserveMergeBerths(phase) {
+    const { state, now } = phase;
+    const occupied = new Set();
+    const active = [];
+    const waiting = [];
+    for (const ship of state.ships.values()) {
+        if (ship.prMergeOrder) waiting.push(ship);
+        if (ship.arrivingKind !== 'pr-merge') continue;
+        // Keep the slot through weigh-anchor and departure until retirement.
+        occupied.add(ship.berthIndex);
+        if (ship.status !== 'exiting') active.push(ship);
+    }
+    if (!active.length && !waiting.length) return;
+
+    // Commit and pull berth indexes are only hints. Their actual hulls are
+    // in the projected layout below. Only merges own numbered quay slots.
+    phase.berthsChanged();
+    waiting.sort((a, b) => a.prMergeOrder - b.prMergeOrder);
+    for (const ship of waiting) {
+        if (occupied.size >= BERTHS.length) {
+            waitForMergeBerth(phase, ship);
+            continue;
+        }
+        const { berthIndex } = chooseBerthIndex(state, ship.project, occupied);
+        occupied.add(berthIndex);
+        sailToMergeBerth(phase, ship, berthIndex);
+        active.push(ship);
+    }
+    if (!active.length) return;
+
+    const layout = projectedDockLayout(state, now) || buildDockLayoutFresh(state);
+    const held = [...layout.byShipId.values()].filter(meta => meta.visualLeadId === meta.id);
+    const cutters = [];
+    for (const ship of state.ships.values()) {
+        const tile = ship.status === 'exiting' ? ship.exitFromTile : ship.inboundRoadsteadTile;
+        if (!tile) continue;
+        held.push(mergeEnvelope(tile));
+        cutters.push(tile);
+    }
+    // Keep exact reservations across idle ticks. Only a new arrival or a
+    // fleet moving into an existing reservation requires a berth search.
+    const clear = tile => roadsteadMooringClearOfHulls(tile, held) && roadsteadMooringUnoccupied(tile, cutters);
+    const entries = [];
+    for (const ship of active) {
+        const tile = ship.arrivingToTile;
+        if (tile && clear(tile)) {
+            held.push(mergeEnvelope(tile));
+            cutters.push(tile);
+            continue;
+        }
+        entries.push({
+            id: ship.id,
+            clearance: harborHullClearance(ship),
+            ...mergeEnvelope(BERTHS[ship.berthIndex]),
+        });
+    }
+    relaxDockShipLayout(entries, held);
+    for (const entry of entries) {
+        const ship = state.ships.get(entry.id);
+        // Even a last-resort layout fallback must never double-book a hull.
+        if (!clear(entry)) {
+            ship.prMergeOrder ||= ++state.nextSequence;
+            waitForMergeBerth(phase, ship);
+            continue;
+        }
+        held.push(entry);
+        cutters.push(entry);
+        const { tileX, tileY } = entry;
+        ship.arrivingToTile = { tileX, tileY };
+        planInboundArrival(state, ship, ship.arrivingStartedAt);
+        if (ship.status === 'anchored') {
+            ship.arrivingStartedAt = ship.prQuayedAt - ship.arrivingDuration;
+            ship.arrivedAt = ship.prQuayedAt;
+        }
+    }
+}
+
+function sailToMergeBerth(phase, ship, berthIndex) {
+    const { state, now, motionScale, newMerges } = phase;
+    const sail = newMerges.get(ship) ?? (motionScale !== 0);
+    const moored = ship.arrivingKind === 'pr' ? ship : null;
     // Phase 1.6 — a cutter already sailing out turns back for its
     // merge from where it is now, its exit forgotten. Phase 1 fix —
     // one still sailing in to its roadstead turns for the quay from
@@ -3342,33 +3477,18 @@ function reducePullRequestEvent(phase, event) {
         if (revealFromKeep < 16) Object.assign(ship, { revealFromKeep, revealFromAt: now });
         else Object.assign(ship, { revealFromKeep: null, revealFromAt: null });
     }
-    ship.branch = event.branch || ship.branch || '';
-    recordMergeMetadata(ship, event);
-    const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
+    const underway = motionScale !== 0 && (sail || turnedBack || diverted);
     Object.assign(ship, {
-        status: sail || turnedBack || diverted ? 'arriving' : 'anchored',
+        status: underway ? 'arriving' : 'anchored',
         arrivingKind: 'pr-merge',
         route: routeGraphMetadata('inbound.pull'),
         prFromTile: fromTile ? { tileX: fromTile.tileX, tileY: fromTile.tileY } : null,
         inboundRoadsteadTile: null,
         berthIndex,
-        quayIndex,
-        prMergedAt: event.timestamp || now,
-        prQuayedAt: 0,
-        eventTime: event.timestamp || now,
+        arrivingStartedAt: now,
+        prMergeOrder: null,
+        prQuayedAt: underway ? 0 : (newMerges.has(ship) ? ship.prMergedAt : now),
     });
-    // Its own route: across the harbor from its mooring (a local
-    // transfer, fully visible), or in from open sea when no cutter
-    // was waiting.
-    planInboundArrival(state, ship, now);
-    if (!sail && !turnedBack && !diverted) {
-        const quayedAt = event.timestamp || now;
-        ship.arrivingStartedAt = quayedAt - ship.arrivingDuration;
-        ship.arrivedAt = quayedAt;
-        ship.prQuayedAt = quayedAt;
-    }
-    state.ships.set(ship.id, ship);
-    occupiedBerths.add(berthIndex);
 }
 
 function reducePushEvent(phase, event) {
@@ -3983,6 +4103,8 @@ function advanceHarborLifecycles(phase) {
         else retireHarborShip(state, id, ship, now, { recordFloor: false });
     };
     for (const [id, ship] of state.ships) {
+        // A merge diverts its cutter from its live position after the fleet settles.
+        if (phase.newMerges.has(ship)) continue;
         // Boomerang lifecycle: out then back, then redock with caution flag.
         if (ship.status === 'rejecting') {
             const startedAt = ship.boomerangStartedAt || now;
@@ -4065,6 +4187,7 @@ function advanceHarborLifecycles(phase) {
         // and quayed PR cutters on their own holds, each counted from the
         // moment it moored.
         if (ship.status === 'anchored') {
+            if (ship.prMergeOrder) continue;
             const mooredAt = inboundMooredAt(ship);
             const expiredAt = ship.arrivingKind === 'pr'
                 ? (ship.prMooredAt || mooredAt) + PR_SHIP_MOOR_MS
@@ -4152,6 +4275,8 @@ function advanceHarborLifecycles(phase) {
     if (options.lifecycleOnly !== true) pruneHarborReplayState(state, now);
     state.packThresholds = planPackThresholds(state, state.packThresholds);
 
+    reserveMergeBerths(phase);
+
     // Phase 1 fix — every pull set sailing on this pass sails to the one
     // mooring the renderer will draw it into: the projected dock layout with
     // every arriving pull, returning hull and clearing departure in place,
@@ -4237,6 +4362,7 @@ export function nextLifecycleTransitionAt(state, { motionScale = 1, replay = tru
             if (ship.isInbound) due(inboundMooredAt(ship) + INBOUND_MOORED_DWELL_MS + 1);
             break;
         case 'anchored': {
+            if (ship.prMergeOrder) break;
             const mooredAt = inboundMooredAt(ship);
             due((ship.arrivingKind === 'pr'
                 ? (ship.prMooredAt || mooredAt) + PR_SHIP_MOOR_MS
