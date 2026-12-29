@@ -11,14 +11,19 @@ import {
     composeWaterPath,
     composeWaterRouteTiles,
     harborBerthSearchCount,
+    harborMooringConnects,
     harborWaterField,
     hullClearsPiers,
     hullScreenBox,
     roadsteadLatticeTiles,
+    roadsteadMooringClearOfHulls,
     roadsteadMooringTile,
+    roadsteadMooringUnoccupied,
+    roadsteadMooringWaterClear,
     roadsteadOverflowTiles,
     toWorld,
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
+import { HarborMomentsAndCards } from '../../claudeville/src/presentation/character-mode/HarborMomentsAndCards.js';
 import { HarborMotion } from '../../claudeville/src/presentation/character-mode/HarborMotion.js';
 import { reduceHarborTrafficState } from '../../claudeville/src/presentation/character-mode/HarborState.js';
 
@@ -252,4 +257,199 @@ test('HarborMotion rejects disconnected routes and saturated roadstead cutters w
         arrivingDuration: 15_000,
     };
     assert.equal(motion._shipDrawable(saturatedFetch, NOW), null, 'saturated roadstead cutter must not stack on fallback slot');
+});
+
+test('launchReleaseSail returns null cleanly when its water route is disconnected', () => {
+    let invalidated = 0;
+    let routeResult = null;
+    const cards = new HarborMomentsAndCards({
+        frame: { motionScale: 1, number: 1, lampsLit: false, tideLift: 0, hullTime: NOW },
+        view: { state: { ships: new Map() }, dockLayout: null, repoDockSummaryCache: [] },
+        motion: { _shipRouteTiles: () => routeResult },
+        marks: {},
+        ingest: {},
+        invalidateFrame: () => { invalidated += 1; },
+    });
+
+    // Existing valid sail must not be evicted when a subsequent disconnected launch fails.
+    routeResult = [{ tileX: 38.6, tileY: 24.8 }, { tileX: 46.0, tileY: 24.8 }];
+    assert.ok(Number.isFinite(cards.launchReleaseSail({ key: 'v1.0.0', now: NOW })), 'connected release sail launches');
+    assert.ok(Number.isFinite(cards.launchReleaseSail({ key: 'v1.0.1', now: NOW + 10 })), 'second connected release sail launches');
+    const beforeInvalidated = invalidated;
+
+    routeResult = null;
+    assert.equal(cards.launchReleaseSail({ key: 'v1.0.2-null', now: NOW + 20 }), null, 'null route returns null without throwing');
+    routeResult = [];
+    assert.equal(cards.launchReleaseSail({ key: 'v1.0.3-empty', now: NOW + 30 }), null, 'empty route returns null without throwing');
+    assert.equal(cards._releaseSails.size, 2, 'existing sails are preserved when disconnected launch is rejected');
+    assert.equal(cards._releaseSails.has('v1.0.0'), true);
+    assert.equal(cards._releaseSails.has('v1.0.1'), true);
+    assert.equal(invalidated, beforeInvalidated, 'rejected launch does not invalidate frame');
+});
+
+test('150 distinct 1-branch repos cap-fold deterministically to <= 72 visible hulls under 50 ms', () => {
+    const states = Array.from({ length: 6 }, (_, run) => (
+        reduceHarborTrafficState(null, multiRepoEvents(`distinct-${run}`, 150, 1, 1), { now: NOW })
+    ));
+    const before = harborBerthSearchCount();
+    const layout = buildDockLayoutFresh(states[0]);
+    const searches = harborBerthSearchCount() - before;
+    const ms = bestMs(5, run => buildDockLayoutFresh(states[run + 1]));
+
+    const leads = leadsOf(layout);
+    assert.ok(leads.length <= HARBOR_VILLAGE_HULL_BUDGET, `expected <= ${HARBOR_VILLAGE_HULL_BUDGET} visible hulls, got ${leads.length}`);
+    assert.equal(leads.length, HARBOR_VILLAGE_HULL_BUDGET, 'fills up to the declared village budget');
+    assert.equal(layout.totalVisible, leads.length);
+    assert.equal(layout.totalDocked, 150);
+    assert.equal(searches, leads.length, 'one berth search per visible hull');
+    assert.ok(ms < 50, `cold 150 distinct 1-branch repos layout took ${ms.toFixed(1)} ms`);
+    assert.equal(layout.overflowRepoCount, 150 - HARBOR_VILLAGE_HULL_BUDGET);
+    assert.equal(layout.overflowShipCount, 150 - HARBOR_VILLAGE_HULL_BUDGET);
+    assert.equal(layout.byShipId.size + layout.overflowShipCount, 150, 'every docked ship is either visible or tracked in overflow');
+    assertHullsApart(leads);
+
+    // Anchored (active coast/pier) repos and newest repos stay visible; older unanchored repos fold.
+    const visibleProjects = new Set(layout.squads.map(squad => squad.project));
+    const overflowProjects = new Set(layout.overflowRepos.map(repo => repo.project));
+    assert.equal(visibleProjects.size + overflowProjects.size, 150);
+    for (const project of states[0].repoAnchorages.keys()) {
+        assert.equal(visibleProjects.has(project), true, `anchored priority repo ${project} must stay visible`);
+    }
+    const maxOverflowTime = Math.max(...layout.overflowRepos.map(repo => repo.latestEventTime));
+    const minUnanchoredVisibleTime = Math.min(
+        ...layout.squads
+            .filter(squad => !states[0].repoAnchorages.has(squad.project))
+            .map(squad => squad.latestEventTime),
+    );
+    assert.ok(minUnanchoredVisibleTime >= maxOverflowTime, 'newest unanchored repos stay visible ahead of older overflow repos');
+
+    // Deterministic regardless of ship insertion order in state.ships.
+    const reversedShips = new Map([...states[0].ships.entries()].reverse());
+    const reversedLayout = buildDockLayoutFresh({ ...states[0], ships: reversedShips });
+    assert.deepEqual(
+        reversedLayout.squads.map(squad => squad.project),
+        layout.squads.map(squad => squad.project),
+        'visible repos are deterministic regardless of Map order',
+    );
+    assert.deepEqual(
+        reversedLayout.overflowRepos.map(repo => repo.project),
+        layout.overflowRepos.map(repo => repo.project),
+        'overflow repos are deterministic regardless of Map order',
+    );
+
+    // Failed single-branch repos never fold into overflow even under 150-repo saturation.
+    const failEvents = multiRepoEvents('distinct-fail', 150, 1, 1);
+    const oldestUnanchored = failEvents[20];
+    const failNow = Math.max(NOW, failEvents[failEvents.length - 1].timestamp + 2000);
+    failEvents.push({
+        id: 'distinct-fail:push',
+        type: 'push',
+        project: oldestUnanchored.project,
+        branch: oldestUnanchored.branch,
+        targetRef: oldestUnanchored.branch,
+        timestamp: oldestUnanchored.timestamp + 500,
+        success: false,
+        status: 'failed',
+    });
+    const failState = reduceHarborTrafficState(null, failEvents, { now: failNow });
+    const failLayout = buildDockLayoutFresh(failState);
+    assert.equal(failState.ships.get(oldestUnanchored.id)?.pushStatus, 'failed', 'failed push marks target ship failed');
+    assert.ok(leadsOf(failLayout).length <= HARBOR_VILLAGE_HULL_BUDGET);
+    assert.ok(failLayout.byShipId.has(oldestUnanchored.id), 'failed repo stays visible instead of folding into overflow');
+    assert.equal(failLayout.overflowByShipId.has(oldestUnanchored.id), false);
+});
+
+test('stranded null overflow roadstead moorings recover automatically once space frees up', () => {
+    const lattice = roadsteadLatticeTiles().map(({ tileX, tileY }) => ({ tileX, tileY }));
+    const overflow = roadsteadOverflowTiles(HARBOR_ROADSTEAD_OVERFLOW_MAX_LEVEL);
+    // Keep non-overlapping moorings so each occupied ship represents a real berth
+    // (overflow grid points that collide with the lattice cannot coexist with it).
+    const occupiedMoorings = [...lattice];
+    for (const tile of overflow) {
+        if (roadsteadMooringUnoccupied(tile, lattice)) occupiedMoorings.push(tile);
+    }
+    assert.equal(roadsteadMooringTile(occupiedMoorings), null, 'fixture saturates the roadstead completely');
+    const ships = new Map();
+    occupiedMoorings.forEach((tile, index) => {
+        ships.set(`occ-${index}`, {
+            id: `occ-${index}`,
+            project: '/w/roadstead',
+            status: 'anchored',
+            isInbound: true,
+            prShip: true,
+            arrivingKind: 'pr',
+            inboundRoadsteadTile: tile,
+            eventTime: T + index,
+            createdAt: T + index,
+        });
+    });
+    const strandedA = {
+        id: 'fetch-stranded-a',
+        project: '/w/roadstead',
+        status: 'arriving',
+        isInbound: true,
+        arrivingKind: 'fetch',
+        inboundRoadsteadTile: null,
+        arrivingStartedAt: NOW - 1000,
+        arrivingDuration: 15_000,
+        eventTime: T + 10_000,
+        createdAt: T + 10_000,
+    };
+    const strandedB = {
+        id: 'pr-stranded-b',
+        project: '/w/roadstead',
+        status: 'anchored',
+        isInbound: true,
+        prShip: true,
+        arrivingKind: 'pr',
+        inboundRoadsteadTile: null,
+        arrivingStartedAt: NOW - 20_000,
+        arrivingDuration: 15_000,
+        eventTime: T + 10_001,
+        createdAt: T + 10_001,
+    };
+    ships.set(strandedA.id, strandedA);
+    ships.set(strandedB.id, strandedB);
+    const state = { ships, repoAnchorages: new Map(), repoQuays: new Map(), packThresholds: new Map() };
+
+    // While still saturated, both remain null rather than overlapping.
+    buildDockLayoutFresh(state);
+    assert.equal(strandedA.inboundRoadsteadTile, null, 'stays null while roadstead is completely saturated');
+    assert.equal(strandedB.inboundRoadsteadTile, null, 'second stranded cutter stays null while saturated');
+
+    // Free two moorings: subsequent layout pass recovers both stranded cutters cleanly.
+    ships.delete('occ-0');
+    ships.delete('occ-1');
+    const layout = buildDockLayoutFresh(state);
+    assert.ok(strandedA.inboundRoadsteadTile && Number.isFinite(strandedA.inboundRoadsteadTile.tileX), 'first stranded cutter recovers a valid mooring');
+    assert.ok(strandedB.inboundRoadsteadTile && Number.isFinite(strandedB.inboundRoadsteadTile.tileX), 'second stranded cutter recovers a valid mooring');
+    assert.notDeepEqual(strandedA.inboundRoadsteadTile, strandedB.inboundRoadsteadTile, 'recovered cutters take distinct moorings');
+
+    const otherOccupied = [...ships.values()]
+        .filter(ship => ship !== strandedA && ship !== strandedB && ship.inboundRoadsteadTile)
+        .map(ship => ship.inboundRoadsteadTile);
+    const dockedLeads = leadsOf(layout);
+    for (const recovered of [strandedA, strandedB]) {
+        const tile = recovered.inboundRoadsteadTile;
+        assert.equal(roadsteadMooringWaterClear(tile), true, `${recovered.id} mooring is water/buoy/prop clear`);
+        assert.equal(harborMooringConnects(tile), true, `${recovered.id} mooring connects to navigable lanes`);
+        assert.equal(roadsteadMooringUnoccupied(tile, otherOccupied), true, `${recovered.id} does not overlap existing cutters`);
+        assert.equal(roadsteadMooringClearOfHulls(tile, dockedLeads), true, `${recovered.id} keeps clear of docked hulls`);
+    }
+    assert.equal(
+        roadsteadMooringUnoccupied(strandedA.inboundRoadsteadTile, [strandedB.inboundRoadsteadTile]),
+        true,
+        'recovered cutters do not overlap each other',
+    );
+
+    // HarborMotion now draws the recovered cutter instead of suppressing it.
+    const motion = new HarborMotion({
+        frame: { motionScale: 1, number: 1, lampsLit: false, tideLift: 0, hullTime: NOW },
+        getState: () => state,
+        getLayout: () => layout,
+        noteFarewell: () => {},
+        storageTransfers: new Map(),
+    });
+    assert.ok(motion._shipDrawable(strandedA, NOW), 'recovered fetch cutter renders cleanly');
+    assert.ok(motion._shipDrawable(strandedB, NOW), 'recovered PR cutter renders cleanly');
 });

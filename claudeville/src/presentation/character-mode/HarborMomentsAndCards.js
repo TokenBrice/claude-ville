@@ -1405,13 +1405,16 @@ export class HarborMomentsAndCards {
     // until it has arrived (what the crown waits), or null when none launched.
     launchReleaseSail({ key, project = null, label = null, clock = null, now = Date.now() } = {}) {
         if (!key || this._releaseSails.has(key)) return null;
+        const id = `release-sail:${key}`;
+        // 0.4 — the route in ground tiles (sailPath), its world polyline
+        // for drawing. Guard disconnected routes before spreading or evicting.
+        const tail = this.motion._shipRouteTiles({ id, departFromTile: RELEASE_SAIL_OUT, laneIndex: 0 });
+        if (!tail?.length) return null;
+        const path = sailPath([RELEASE_SAIL_SLIP, ...tail]);
+        if (!path?.points?.length) return null;
         while (this._releaseSails.size >= RELEASE_SAIL_LIMIT) {
             this._releaseSails.delete(this._releaseSails.keys().next().value);
         }
-        const id = `release-sail:${key}`;
-        // 0.4 — the route in ground tiles (sailPath), its world polyline
-        // for drawing.
-        const path = sailPath([RELEASE_SAIL_SLIP, ...this.motion._shipRouteTiles({ id, departFromTile: RELEASE_SAIL_OUT, laneIndex: 0 })]);
         const route = path.points;
         const length = path.length;
         // The first leg's unit heading, for the bow while still at the slip.

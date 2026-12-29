@@ -1287,6 +1287,61 @@ function foldBranchConvoys(fleets) {
     return current;
 }
 
+// Stage 3: when distinct repositories alone still exceed
+// HARBOR_VILLAGE_HULL_BUDGET after Stage 1/2 branch folding (e.g. 150
+// distinct 1-branch repos), fold excess regular single-branch repos
+// deterministically into summary/overflow tracking so visible hulls stay
+// within budget. Non-foldable fleets (failed, rejected, cancelled, untethered,
+// detached, inbound) never fold; among foldable single-branch repos, anchored
+// (active pier/coast) repos stay visible first, then newest latestEventTime,
+// then higher commit count, then canonical project/key order.
+function foldExcessSingleBranchRepos(fleets, state) {
+    let totalHulls = fleets.reduce((sum, fleet) => sum + fleet.packs.length, 0);
+    if (totalHulls <= HARBOR_VILLAGE_HULL_BUDGET) {
+        return { visible: fleets, overflow: [] };
+    }
+    const repoFleetCounts = new Map();
+    for (const fleet of fleets) {
+        const project = String(fleet.group.project || 'unknown');
+        repoFleetCounts.set(project, (repoFleetCounts.get(project) || 0) + 1);
+    }
+    const foldable = [];
+    for (const fleet of fleets) {
+        const project = String(fleet.group.project || 'unknown');
+        if (repoFleetCounts.get(project) !== 1) continue;
+        if (!isFoldableRegularBranch(fleet)) continue;
+        foldable.push({
+            fleet,
+            project,
+            anchored: repoAnchorageSlot(state, fleet.group.project) != null ? 1 : 0,
+            latestEventTime: Number(fleet.group.latestEventTime) || 0,
+            shipCount: fleet.group.ships.length,
+        });
+    }
+    if (!foldable.length) return { visible: fleets, overflow: [] };
+    foldable.sort((a, b) => (a.anchored - b.anchored)
+        || (a.latestEventTime - b.latestEventTime)
+        || (a.shipCount - b.shipCount)
+        || b.project.localeCompare(a.project)
+        || b.fleet.group.key.localeCompare(a.fleet.group.key));
+    const foldedSet = new Set();
+    const overflow = [];
+    for (const candidate of foldable) {
+        if (totalHulls <= HARBOR_VILLAGE_HULL_BUDGET) break;
+        foldedSet.add(candidate.fleet);
+        totalHulls -= candidate.fleet.packs.length;
+        overflow.push(candidate.fleet);
+    }
+    if (!foldedSet.size) return { visible: fleets, overflow: [] };
+    overflow.sort((a, b) => ((Number(b.group.latestEventTime) || 0) - (Number(a.group.latestEventTime) || 0))
+        || String(a.group.project || 'unknown').localeCompare(String(b.group.project || 'unknown'))
+        || a.group.key.localeCompare(b.group.key));
+    return {
+        visible: fleets.filter(fleet => !foldedSet.has(fleet)),
+        overflow,
+    };
+}
+
 function dockGroupsForBudget(state) {
     const groups = new Map();
     for (const ship of state?.ships?.values?.() || []) {
@@ -1451,10 +1506,11 @@ export function buildDockLayoutFresh(state) {
             ...extra,
         };
     };
-    const fleetsInOrder = foldBranchConvoys(repoGroups.map(group => ({
+    const foldedConvoys = foldBranchConvoys(repoGroups.map(group => ({
         group,
         packs: planDockedVisualPacks(group.ships, state?.packThresholds?.get?.(group.key) ?? HARBOR_TITAN_MIN_COMMITS),
     })));
+    const { visible: fleetsInOrder, overflow: overflowFleets } = foldExcessSingleBranchRepos(foldedConvoys, state);
     fleetsInOrder.forEach(({ group, packs }, repoGroupIndex) => {
         if (!packs.length) return;
         const slot = repoAnchorageSlot(state, group.project);
@@ -1685,10 +1741,36 @@ export function buildDockLayoutFresh(state) {
         if (lead.pierAnchorageName) meta.pierAnchorageName = lead.pierAnchorageName;
     }
 
+    // Retry assigning valid roadstead moorings to any cutters previously left
+    // stranded at `null` during extreme roadstead saturation once space opens.
+    retryNullRoadsteadMoorings(state, representatives);
+
+    const overflowByShipId = new Map();
+    const overflowRepos = overflowFleets.map(({ group }) => {
+        const entry = Object.freeze({
+            project: group.project,
+            name: group.name,
+            key: group.key,
+            branch: group.branch,
+            count: group.ships.length,
+            shipIds: Object.freeze(group.ships.map(ship => ship.id)),
+            latestEventTime: group.latestEventTime,
+            earliestEventTime: group.earliestEventTime,
+            waitingZone: 'commit-lagoon',
+        });
+        for (const ship of group.ships) overflowByShipId.set(ship.id, entry);
+        return entry;
+    });
+    const overflowShipCount = overflowByShipId.size;
+
     return {
         squads,
         byShipId,
         visualPackByShipId,
+        overflowRepos,
+        overflowByShipId,
+        overflowRepoCount: overflowRepos.length,
+        overflowShipCount,
         totalDocked,
         totalVisible,
         squadCount,
@@ -3326,7 +3408,7 @@ const CUTTER_PROBE = Object.freeze({
 
 function buildRoadsteadFrameIndex(held) {
     const buckets = new Map();
-    for (const other of held) {
+    const add = (other) => {
         const wx = tileWorldX(other.tileX, other.tileY);
         const wy = tileWorldY(other.tileX, other.tileY);
         const box = padMooringBox(cutterFrameBox({ x: wx, y: wy }));
@@ -3334,8 +3416,10 @@ function buildRoadsteadFrameIndex(held) {
         const bucket = buckets.get(key);
         if (bucket) bucket.push(box);
         else buckets.set(key, [box]);
-    }
+    };
+    for (const other of held) add(other);
     return {
+        add,
         free(wx, wy) {
             if (!buckets.size) return true;
             const box = padMooringBox(cutterFrameBox({ x: wx, y: wy }));
@@ -3358,14 +3442,7 @@ function buildRoadsteadFrameIndex(held) {
     };
 }
 
-export function roadsteadMooringTile(occupied = [], hulls = []) {
-    const clearance = harborHullClearance({ isInbound: true, prShip: true });
-    const held = occupied.filter(tile => Number.isFinite(Number(tile?.tileX)) && Number.isFinite(Number(tile?.tileY)));
-    const frameIndex = buildRoadsteadFrameIndex(held);
-    const validHulls = Array.isArray(hulls)
-        ? hulls.filter(hull => hull && Number.isFinite(Number(hull.x)) && Number.isFinite(Number(hull.y)))
-        : [];
-    const hullIndex = validHulls.length ? new BerthIndex(validHulls) : null;
+function findFreeRoadsteadTile(frameIndex, hullIndex, clearance) {
     for (const slot of roadsteadLatticeTiles()) {
         const tile = { tileX: slot.tileX, tileY: slot.tileY };
         if (!roadsteadMooringWaterClear(tile)) continue;
@@ -3394,6 +3471,69 @@ export function roadsteadMooringTile(occupied = [], hulls = []) {
     // Saturated roadstead: reject explicitly rather than overlapping a moored
     // cutter or docked hull.
     return null;
+}
+
+function isRoadsteadCutter(ship) {
+    if (!ship || (ship.status !== 'arriving' && ship.status !== 'anchored')) return false;
+    return ship.arrivingKind === 'fetch' || ship.arrivingKind === 'pr';
+}
+
+function retryNullRoadsteadMoorings(state, hulls = []) {
+    const ships = state?.ships;
+    if (!ships?.values) return 0;
+    let stranded = null;
+    for (const ship of ships.values()) {
+        if (!isRoadsteadCutter(ship) || ship.inboundRoadsteadTile !== null) continue;
+        if (Object.isFrozen(ship)) continue;
+        stranded ||= [];
+        stranded.push(ship);
+    }
+    if (!stranded) return 0;
+    stranded.sort((a, b) => ((Number(a.eventTime) || Number(a.createdAt) || 0) - (Number(b.eventTime) || Number(b.createdAt) || 0))
+        || String(a.id || '').localeCompare(String(b.id || '')));
+    const occupied = [];
+    for (const ship of ships.values()) {
+        if (ship.status === 'exiting') {
+            const exitTile = finiteTileOf(ship.exitFromTile) || finiteTileOf(ship.inboundRoadsteadTile);
+            if (exitTile) occupied.push(exitTile);
+            continue;
+        }
+        if (ship.arrivingKind === 'pr-merge') {
+            const mergeTile = finiteTileOf(ship.arrivingToTile);
+            if (mergeTile) occupied.push(mergeTile);
+            continue;
+        }
+        if (isRoadsteadCutter(ship)) {
+            const tile = finiteTileOf(ship.inboundRoadsteadTile);
+            if (tile) occupied.push(tile);
+        }
+    }
+    const clearance = harborHullClearance({ isInbound: true, prShip: true });
+    const frameIndex = buildRoadsteadFrameIndex(occupied);
+    const validHulls = Array.isArray(hulls)
+        ? hulls.filter(hull => hull && Number.isFinite(Number(hull.x)) && Number.isFinite(Number(hull.y)))
+        : [];
+    const hullIndex = validHulls.length ? new BerthIndex(validHulls) : null;
+    let recovered = 0;
+    for (const ship of stranded) {
+        const tile = findFreeRoadsteadTile(frameIndex, hullIndex, clearance);
+        if (!tile) break;
+        ship.inboundRoadsteadTile = tile;
+        frameIndex.add(tile);
+        recovered += 1;
+    }
+    return recovered;
+}
+
+export function roadsteadMooringTile(occupied = [], hulls = []) {
+    const clearance = harborHullClearance({ isInbound: true, prShip: true });
+    const held = occupied.filter(tile => Number.isFinite(Number(tile?.tileX)) && Number.isFinite(Number(tile?.tileY)));
+    const frameIndex = buildRoadsteadFrameIndex(held);
+    const validHulls = Array.isArray(hulls)
+        ? hulls.filter(hull => hull && Number.isFinite(Number(hull.x)) && Number.isFinite(Number(hull.y)))
+        : [];
+    const hullIndex = validHulls.length ? new BerthIndex(validHulls) : null;
+    return findFreeRoadsteadTile(frameIndex, hullIndex, clearance);
 }
 
 // ─── Return reach (Phase 3.1) ────────────────────────────────────────────────
