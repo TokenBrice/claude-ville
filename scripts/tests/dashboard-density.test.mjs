@@ -41,7 +41,7 @@ function dashboard(t, agents) {
     dash = new DashboardRenderer(world);
     dash.active = true;
     dash._motionQuery = { matches: true };
-    dash._renderQuotaRail = () => {};
+    dash.quotaRail.render = () => {};
     dash._mountHero = () => {};
     // The references normally parsed from the card HTML.
     const fields = names => Object.fromEntries(names.split(' ').map(name => [name, new Element()]));
@@ -543,6 +543,25 @@ test('selection supersedes an in-flight request and uses live tokens until its o
     await Promise.resolve();
     assert.deepEqual([...dash.detailUsage.keys()], ['b']);
     assert.equal(dash._currentUsageFooter(agents[1]).sortValues.tokens, 100);
+});
+
+test('destroy cancels the selected detail poll and ignores its pending response', async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const agent = { id: 'lead', status: 'working' };
+    const dash = dashboard(t, [agent]);
+    eventBus.emit(EVENTS.AGENT_SELECTED, agent);
+    document.hidden = false;
+    const pending = Promise.withResolvers();
+    const fetch = t.mock.method(sessionDetailsService, 'fetchSessionDetailsBatch', () => pending.promise);
+    dash._startDetailFetching();
+    assert.equal(fetch.mock.callCount(), 1);
+    dash.destroy();
+    pending.resolve(new Map([[agent.id, { tokens: { input: 100 }, toolHistory: [] }]]));
+    await pending.promise;
+    t.mock.timers.tick(30_000);
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.equal(dash.detailUsage.size, 0);
+    assert.equal(dash._details.toolHistories.size, 0);
 });
 
 test('a newer token snapshot supersedes accepted detail in the selected row and column sort', async t => {

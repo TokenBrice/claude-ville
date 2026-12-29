@@ -579,6 +579,12 @@ function createMiniDom() {
             else this.children.splice(idx, 0, node);
             return node;
         }
+        remove() {
+            if (!this.parentElement) return;
+            const siblings = this.parentElement.children;
+            siblings.splice(siblings.indexOf(this), 1);
+            this.parentElement = null;
+        }
         after(node) {
             if (!this.parentElement) return;
             const siblings = this.parentElement.children;
@@ -703,6 +709,7 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     globalThis.window = new EventTarget();
     globalThis.Node = dom.MiniElement;
 
+    t.mock.timers.enable({ apis: ['setInterval'] });
     const dash = new DashboardRenderer({ agents: new Map() });
     dash.active = true;
     t.after(() => {
@@ -714,7 +721,7 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
 
     // 1. All 4 providers null -> .dashboard-quota-rail hidden cleanly.
     dash._renderAttentionQueue([]);
-    dash._renderQuotaRail({
+    dash.quotaRail.render({
         quotaAvailable: false,
         quota: { fiveHour: null, sevenDay: null },
         quotaError: null,
@@ -722,11 +729,11 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
         glm: null,
         antigravity: null,
     });
-    assert.ok(dash.quotaRailEl, 'quota rail created');
-    assert.equal(dash.quotaRailEl.className, 'dashboard-quota-rail');
-    assert.equal(dash.quotaRailEl.hidden, true, 'hidden when all 4 providers are null');
+    assert.ok(dash.quotaRail.el, 'quota rail created');
+    assert.equal(dash.quotaRail.el.className, 'dashboard-quota-rail');
+    assert.equal(dash.quotaRail.el.hidden, true, 'hidden when all 4 providers are null');
     assert.equal(dom.root.children[0], dom.attentionEl);
-    assert.equal(dom.root.children[1], dash.quotaRailEl, 'rail mounts right below .dashboard-attention');
+    assert.equal(dom.root.children[1], dash.quotaRail.el, 'rail mounts right below .dashboard-attention');
     assert.equal(dom.root.children[2], dom.gridEl);
 
     // 2. All 4 providers populated via usage:updated event (anchored to live clock
@@ -771,8 +778,8 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     };
     eventBus.emit('usage:updated', fullUsage);
 
-    assert.equal(dash.quotaRailEl.hidden, false);
-    const cards = dash.quotaRailEl.querySelectorAll('.dashboard-quota');
+    assert.equal(dash.quotaRail.el.hidden, false);
+    const cards = dash.quotaRail.el.querySelectorAll('.dashboard-quota');
     assert.equal(cards.length, 4, 'all 4 provider cards rendered in the rail');
     assert.deepEqual(cards.map(c => c.dataset.provider), ['claude', 'codex', 'glm', 'antigravity']);
 
@@ -780,7 +787,7 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     assert.equal(dom.attentionEl.querySelectorAll('.dashboard-quota').length, 0);
 
     // Inspect each card's content, % left fill direction, eyebrow, and provider accents.
-    const eyebrow = dash.quotaRailEl.querySelector('.dashboard-quota-rail__eyebrow');
+    const eyebrow = dash.quotaRail.el.querySelector('.dashboard-quota-rail__eyebrow');
     assert.equal(eyebrow?.textContent, 'WEEKLY LIMITS');
     const [claudeCard, codexCard, glmCard, agCard] = cards;
     assert.match(claudeCard.allText(), /CLAUDE.*42% left.*5h 85% left/);
@@ -798,7 +805,7 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
         quotaError: { status: 429, at: liveNow },
         antigravity: { ...fullUsage.antigravity, geminiWeekly: { usedPercent: 100, resetsAt: new Date(liveWeek).toISOString() } },
     });
-    const stressedCards = dash.quotaRailEl.querySelectorAll('.dashboard-quota');
+    const stressedCards = dash.quotaRail.el.querySelectorAll('.dashboard-quota');
     const claudeFactsFirst = stressedCards[0].querySelector('.dashboard-quota__facts')?.children?.[0];
     assert.equal(claudeFactsFirst?.textContent, 'Throttled (429)', 'error status sits FIRST before reset/5h facts');
     assert.match(stressedCards[3].allText(), /ANTIGRAVITY.*LIMIT.*0% left.*3P 88% left/, 'Antigravity LIMIT badge sits cleanly on head with unclipped 3P fact');
@@ -810,7 +817,7 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
         ...fullUsage,
         quota: { ...fullUsage.quota, highestActiveLimit: { kind: 'weekly_all', usedPercent: 86, severity: 'warning', resetsAt: liveWeek } },
     });
-    const warned = dash.quotaRailEl.querySelectorAll('.dashboard-quota')[0];
+    const warned = dash.quotaRail.el.querySelectorAll('.dashboard-quota')[0];
     assert.match(warned.querySelector('.dashboard-quota__head').allText(), /WARNING/);
     assert.doesNotMatch(warned.querySelector('.dashboard-quota__head').allText(), /left/);
     assert.equal(warned.querySelector('.dashboard-quota__facts').children[0].textContent, '14% left');
@@ -822,20 +829,20 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
         ...shortLimit, fiveHour: shortLimit,
         weekly: { usedPercent: 20, windowMinutes: 10080, resetsAt: liveWeek },
     } };
-    dash._renderQuotaRail(split);
-    const codexText = () => dash.quotaRailEl.querySelector('.dashboard-quota').allText();
+    dash.quotaRail.render(split);
+    const codexText = () => dash.quotaRail.el.querySelector('.dashboard-quota').allText();
     assert.match(codexText(), /80% left.*5h 0% left/);
     assert.doesNotMatch(codexText(), /LIMIT/);
     const afterShort = t.mock.method(Date, 'now', () => live5h + 1);
-    dash._renderQuotaRail(split);
+    dash.quotaRail.render(split);
     assert.match(codexText(), /80% left/);
     assert.doesNotMatch(codexText(), /LIMIT|5h 0% left/);
-    dash._renderQuotaRail({ codex: {
+    dash.quotaRail.render({ codex: {
         ...shortLimit, resetsAt: liveWeek,
         weekly: { usedPercent: 100, limitReached: true, resetsAt: liveWeek },
     } });
     assert.match(codexText(), /LIMIT.*0% left/, 'an active weekly limit displays LIMIT and 0% left');
-    dash._renderQuotaRail({ codex: {
+    dash.quotaRail.render({ codex: {
         ...shortLimit,
         fiveHour: { usedPercent: 10, windowMinutes: 300, limitReached: false, resetsAt: liveWeek },
         weekly: { usedPercent: 100, limitReached: true, resetsAt: live5h },
@@ -848,21 +855,39 @@ test('DashboardRenderer renders all 4 provider cards in .dashboard-quota-rail, h
     eventBus.emit('usage:updated', fullUsage);
 
     // 3. 1 Hz reset countdown ticker updates all 4 provider cards cleanly.
-    const resetNodes = dash.quotaRailEl.querySelectorAll('[data-resets-at]');
+    const resetNodes = dash.quotaRail.el.querySelectorAll('[data-resets-at]');
     assert.equal(resetNodes.length, 4, 'all 4 cards carry a reset countdown');
-    dash._tickResetCountdowns(liveNow);
+    let now = liveNow;
+    const clock = t.mock.method(Date, 'now', () => now);
+    t.mock.timers.tick(1000);
     for (const node of resetNodes) assert.equal(node.textContent, 'Resets 5d');
-    dash._tickResetCountdowns(liveNow + 24 * 60 * 60_000);
+    now += 24 * 60 * 60_000;
+    t.mock.timers.tick(1000);
     for (const node of resetNodes) assert.equal(node.textContent, 'Resets 4d');
 
+    dash._onModeChanged('character');
+    now += 24 * 60 * 60_000;
+    t.mock.timers.tick(1000);
+    for (const node of resetNodes) assert.equal(node.textContent, 'Resets 4d', 'paused rail leaves the ticker');
+    dash._onModeChanged('dashboard');
+    const resumed = dash.quotaRail.el.querySelectorAll('[data-resets-at]');
+    assert.equal(resumed.length, 4);
+    for (const node of resumed) assert.equal(node.textContent, 'Resets 3d');
+
     // No new usage payload is needed for a window to expire.
-    const clock = t.mock.method(Date, 'now', () => liveWeek + 1);
-    dash._renderQuotaRail(fullUsage);
-    const expired = dash.quotaRailEl.querySelectorAll('.dashboard-quota');
+    now = liveWeek + 1;
+    dash.quotaRail.render(fullUsage);
+    const expired = dash.quotaRail.el.querySelectorAll('.dashboard-quota');
     assert.notEqual(expired[0], cards[0]);
     assert.ok(expired.every(card => !card.allText().includes('Resets')));
-    assert.doesNotMatch(dash.quotaRailEl.allText(), /77% left|59% left|28% left|42% left/);
+    assert.doesNotMatch(dash.quotaRail.el.allText(), /77% left|59% left|28% left|42% left/);
     clock.mock.restore();
+
+    const rail = dash.quotaRail.el;
+    dash.destroy();
+    assert.equal(dom.root.contains(rail), false, 'destroy detaches the owned rail');
+    eventBus.emit('usage:updated', fullUsage);
+    assert.equal(dash.quotaRail.el, null);
 
     // 4. quotaCardsSignature detects changes across all 4 providers.
     const sigBase = JSON.stringify(quotaCardsSignature(fullUsage));

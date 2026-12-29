@@ -47,7 +47,7 @@ function dashboard(t, { mobile = false } = {}) {
     dash = new DashboardRenderer(world);
     dash.active = true;
     dash._motionQuery = { matches: true };
-    dash._renderQuotaRail = () => {};
+    dash.quotaRail.render = () => {};
     dash._mountHero = () => {};
     // Provide the references normally parsed from the card HTML.
     const fields = names => Object.fromEntries(names.split(' ').map(name => [name, new Element()]));

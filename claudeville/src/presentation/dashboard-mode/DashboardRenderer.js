@@ -2,48 +2,31 @@ import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
 import { compareByWaitAge, bucketCounts, bucketForAgent, bucketForStatus, isActionableStatus, isYourMove, waitAnchor } from '../../domain/services/SignalLedger.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
-import { normalizeBuildingType } from '../../config/buildings.js';
-import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB } from '../../config/theme.js';
-import { annotateMendBrackets, childProgressTitle, deriveChildProgress, toolExitChip } from '../shared/ToolHistoryView.js';
+import { childProgressTitle, deriveChildProgress } from '../shared/ToolHistoryView.js';
 import { AvatarCanvas, portraitExpressionForAgent } from '../shared/AvatarCanvas.js';
-import { EMPTY_VILLAGE_VIGNETTE_PATH, createProviderCrestNode } from '../shared/UiAssets.js';
+import { EMPTY_VILLAGE_VIGNETTE_PATH } from '../shared/UiAssets.js';
 import {
     ghostTicksForTape,
     HOURS_STRIP_HEIGHT,
     HOURS_STRIP_WIDTH,
     paintHoursStripCanvas,
-    paintSessionStrip,
     paintTape,
-    STRIP_HEIGHT,
-    STRIP_WIDTH,
     TAPE_BUCKET_MS,
     TAPE_HEIGHT,
     TAPE_SHORT_WIDTH,
     tapeSpanForAge,
 } from './ObservedCallTape.js';
 import { i18n } from '../../config/i18n.js';
-import { isClaudeSubagent } from '../../application/SpendLedger.js';
-import { isDetailStale, sessionDetailsService } from '../shared/SessionDetailsService.js';
-import { SESSION_DETAIL_REFRESH_INTERVAL } from '../../config/constants.js';
+import { sessionDetailsService } from '../shared/SessionDetailsService.js';
 import { replaceChildren } from '../shared/DomSafe.js';
-import { normalizeCostSource, sessionCost, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
+import { TokenUsage } from '../../domain/value-objects/TokenUsage.js';
 import {
-    antigravityQuotaFacts,
-    claudeQuotaFacts,
-    codexQuotaFacts,
     collisionsForAgent,
-    formatCost,
-    costSourceTitle,
     formatElapsed,
-    formatQuotaErrorStatus,
     formatRelative,
-    formatResetCountdown,
     formatTokens,
     formatToolDetail,
-    formatWaitAge,
-    glmQuotaFacts,
     normalizeStatus,
-    parseResetTimestamp,
     safePromptDetail,
     shortenHomePath,
     shortProjectName,
@@ -53,7 +36,6 @@ import {
 } from '../shared/Formatters.js';
 import { AgentSelectionMirror, emitAgentDeselected, emitAgentSelected } from '../shared/AgentSelection.js';
 import { DashboardObservers, dashboardProjectKeyFor, leadIdFor } from './DashboardObservers.js';
-export { leadIdFor };
 import { isMobileProfile } from '../shared/ProfileMode.js';
 import { shortcutBlocked, overlayOpen, isEditTarget } from '../shared/ShortcutGuard.js';
 import { HARBOR_FOCUS_FLEET_EVENT, harborLedger, ledgerFailureText, middleTruncate } from '../shared/HarborLedger.js';
@@ -65,7 +47,6 @@ import {
     pixelIcon,
     inspectableText,
     replaceDetailRows,
-    detailFreshnessLabel,
     signalProvenance,
     mcpJobLabel,
     buildingClassForAgent,
@@ -83,11 +64,17 @@ import {
     crewProgressText,
     statusWord,
     waitReasonLabel,
-    toolHistoryNodes,
-    toolHistorySignature,
 } from '../shared/AgentPresentation.js';
 
-const DASHBOARD_TOOL_HISTORY_LIMIT = 12;
+import { DashboardDetailController, indexCrew, isEditClash, ownCost, usageFooterFor } from './DashboardDetailController.js';
+import { districtKeyForAgent, getDistrictBackdrop } from './DashboardDistrictBackdrops.js';
+import { DashboardQuotaRail } from './DashboardQuotaRail.js';
+
+export { leadIdFor };
+export { rowTokenCells } from './DashboardDetailController.js';
+export { DISTRICT_BACKDROP_KEYS, DISTRICT_BACKDROP_SIZE, districtKeyForAgent, getDistrictBackdrop } from './DashboardDistrictBackdrops.js';
+export { claudeQuotaFacts, codexQuotaFacts, glmQuotaFacts, antigravityQuotaFacts, quotaCardsSignature } from '../shared/QuotaModel.js';
+
 const PROMPT_DETAIL_MAX_LENGTH = 200;
 export const DASHBOARD_LOCATE_IN_WORLD_EVENT = EVENTS.DASHBOARD_LOCATE_IN_WORLD;
 // W4.4 (F4/R11, §4.9) — optional grid-level columns allocate only when at
@@ -100,184 +87,6 @@ export function shouldAllocateOptionalColumn(matchCount, totalCount, threshold =
     const matches = Number(matchCount) || 0;
     if (total <= 0 || matches <= 0) return false;
     return (matches / total) + 1e-12 >= threshold;
-}
-
-// W4.4 (§4.9) — nine static cached 44x40 district backdrops for portraits in situ.
-export const DISTRICT_BACKDROP_KEYS = Object.freeze([
-    'command',
-    'taskboard',
-    'archive',
-    'mine',
-    'forge',
-    'harbor',
-    'watchtower',
-    'tavern',
-    'portal',
-]);
-export const DISTRICT_BACKDROP_SIZE = Object.freeze({ width: 44, height: 40 });
-const DISTRICT_BACKDROP_SET = new Set(DISTRICT_BACKDROP_KEYS);
-const _districtBackdropCache = new Map();
-
-export function districtKeyForAgent(agent) {
-    if (!agent) return null;
-    const fromTools = normalizeBuildingType(buildingClassForAgent(agent));
-    if (fromTools && DISTRICT_BACKDROP_SET.has(fromTools)) return fromTools;
-    for (const candidate of [agent.targetBuildingType, agent.lastKnownBuildingType, agent.buildingType, agent.building]) {
-        const normalized = normalizeBuildingType(candidate);
-        if (normalized && DISTRICT_BACKDROP_SET.has(normalized)) return normalized;
-    }
-    const status = normalizeStatus(agent.status);
-    if (status === 'idle' || status === 'completed') return 'tavern';
-    return null;
-}
-
-function paintDistrictBackdrop(ctx, key) {
-    const w = DISTRICT_BACKDROP_SIZE.width;
-    const h = DISTRICT_BACKDROP_SIZE.height;
-    const rgb = BUILDING_ACCENTS_RGB[key] || '139, 139, 158';
-    const accent = BUILDING_ACCENTS[key] || '#8b8b9e';
-    const tint = (alpha) => `rgba(${rgb}, ${alpha})`;
-
-    // Warm dark-keep base + stepped horizon band so the villager face pops cleanly.
-    ctx.fillStyle = '#0e0a08';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = tint(0.14);
-    ctx.fillRect(0, 0, w, 16);
-    ctx.fillStyle = tint(0.08);
-    ctx.fillRect(0, 16, w, 14);
-    ctx.fillStyle = '#140f0c';
-    ctx.fillRect(0, 30, w, 10);
-
-    // Subtle masonry / timber architectural crop specific to each of the 9 districts.
-    ctx.fillStyle = tint(0.24);
-    switch (key) {
-        case 'command':
-            // Battlements + domed hall lintel
-            for (let x = 2; x < w - 2; x += 6) ctx.fillRect(x, 3, 4, 4);
-            ctx.fillRect(4, 7, w - 8, 2);
-            ctx.fillStyle = tint(0.18);
-            ctx.fillRect(10, 9, 4, 21);
-            ctx.fillRect(w - 14, 9, 4, 21);
-            break;
-        case 'taskboard':
-            // Timber eave + slate board frame + twin eave lantern pips
-            ctx.fillRect(3, 5, w - 6, 3);
-            ctx.fillRect(6, 8, 2, 22);
-            ctx.fillRect(w - 8, 8, 2, 22);
-            ctx.fillStyle = accent;
-            ctx.fillRect(5, 9, 2, 2);
-            ctx.fillRect(w - 7, 9, 2, 2);
-            break;
-        case 'archive':
-            // Three tall Gothic lancet arches
-            for (const lx of [6, 19, 32]) {
-                ctx.fillRect(lx + 1, 5, 4, 2);
-                ctx.fillRect(lx, 7, 6, 18);
-                ctx.fillStyle = '#0e0a08';
-                ctx.fillRect(lx + 1, 8, 4, 15);
-                ctx.fillStyle = tint(0.24);
-            }
-            break;
-        case 'mine':
-            // Heavy timber tunnel props + stone lintel + faint ore glints
-            ctx.fillRect(4, 6, w - 8, 4);
-            ctx.fillRect(5, 10, 4, 22);
-            ctx.fillRect(w - 9, 10, 4, 22);
-            ctx.fillStyle = accent;
-            ctx.fillRect(11, 14, 2, 2);
-            ctx.fillRect(w - 14, 19, 2, 2);
-            break;
-        case 'forge':
-            // Brick arch + low ember hearth glow
-            ctx.fillRect(6, 6, w - 12, 3);
-            ctx.fillRect(4, 9, 4, 21);
-            ctx.fillRect(w - 8, 9, 4, 21);
-            ctx.fillStyle = tint(0.32);
-            ctx.fillRect(10, 26, w - 20, 6);
-            ctx.fillStyle = accent;
-            ctx.fillRect(14, 29, w - 28, 2);
-            break;
-        case 'harbor':
-            // Quay timber pilings + stepped sea ripples
-            ctx.fillRect(0, 24, w, 3);
-            ctx.fillRect(6, 14, 3, 18);
-            ctx.fillRect(w - 9, 14, 3, 18);
-            ctx.fillStyle = tint(0.28);
-            ctx.fillRect(4, 31, 12, 1);
-            ctx.fillRect(24, 34, 14, 1);
-            break;
-        case 'watchtower':
-            // Lighthouse masonry courses + narrow coastal slits + beacon band
-            ctx.fillRect(12, 4, w - 24, 3);
-            ctx.fillStyle = accent;
-            ctx.fillRect(15, 7, w - 30, 3);
-            ctx.fillStyle = tint(0.22);
-            ctx.fillRect(11, 10, w - 22, 20);
-            ctx.fillStyle = '#0e0a08';
-            ctx.fillRect(20, 14, 4, 8);
-            break;
-        case 'tavern':
-            // Half-timber crossbeams + warm leaded window pane
-            ctx.fillRect(2, 6, w - 4, 3);
-            ctx.fillRect(4, 9, 3, 21);
-            ctx.fillRect(w - 7, 9, 3, 21);
-            ctx.fillStyle = tint(0.28);
-            ctx.fillRect(12, 12, 8, 10);
-            ctx.fillRect(w - 20, 12, 8, 10);
-            break;
-        case 'portal':
-            // Carved stone arch + perimeter rune pips
-            ctx.fillRect(8, 5, w - 16, 3);
-            ctx.fillRect(6, 8, 3, 22);
-            ctx.fillRect(w - 9, 8, 3, 22);
-            ctx.fillStyle = accent;
-            for (const [rx, ry] of [[10, 10], [w - 12, 10], [8, 18], [w - 10, 18]]) {
-                ctx.fillRect(rx, ry, 2, 2);
-            }
-            break;
-        default:
-            break;
-    }
-
-    // Crisp 1 px inner dark seam
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.fillRect(0, 0, w, 1);
-    ctx.fillRect(0, h - 1, w, 1);
-}
-
-/**
- * Return the static cached 44x40 district backdrop for `building` (zero
- * per-frame allocation; at most 9 entries cached for the lifetime of the tab).
- */
-export function getDistrictBackdrop(building) {
-    const key = normalizeBuildingType(building);
-    if (!key || !DISTRICT_BACKDROP_SET.has(key)) return null;
-    if (_districtBackdropCache.has(key)) return _districtBackdropCache.get(key);
-    let canvas = null;
-    let dataUrl = '';
-    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
-        canvas = document.createElement('canvas');
-        canvas.width = DISTRICT_BACKDROP_SIZE.width;
-        canvas.height = DISTRICT_BACKDROP_SIZE.height;
-        const ctx = canvas.getContext?.('2d');
-        if (ctx) {
-            ctx.imageSmoothingEnabled = false;
-            paintDistrictBackdrop(ctx, key);
-            if (typeof canvas.toDataURL === 'function') {
-                try { dataUrl = canvas.toDataURL('image/png') || ''; } catch { dataUrl = ''; }
-            }
-        }
-    }
-    const entry = Object.freeze({
-        building: key,
-        width: DISTRICT_BACKDROP_SIZE.width,
-        height: DISTRICT_BACKDROP_SIZE.height,
-        accent: BUILDING_ACCENTS[key],
-        canvas,
-        dataUrl,
-    });
-    _districtBackdropCache.set(key, entry);
-    return entry;
 }
 
 // UI-1 — chips, the bell lane and section counts read the one status-word
@@ -446,12 +255,6 @@ function statusSinceMs(agent, now = Date.now()) {
     return Number.isFinite(since) && since > 0 ? Math.max(0, now - since) : null;
 }
 
-// Two agents editing one file in one checkout. A lead's file read by its
-// helper, or one file edited in two worktrees, is routine and stays muted.
-function isEditClash(collision) {
-    return collision?.kind === 'write-write';
-}
-
 function rowExceptionRank(agent) {
     const statusRank = ROW_STATUS_RANK[normalizeStatus(agent?.status)] ?? 7;
     if (statusRank <= 2) return statusRank;
@@ -504,104 +307,6 @@ export function sectionHealthCounts(agents) {
     };
 }
 
-function ownCost(agent, usage) {
-    const cost = sessionCost(agent, usage);
-    const source = normalizeCostSource(cost.source);
-    if (cost.usd === null) return { usd: null, source, unknownModel: false, short: '—', title: 'Cost unavailable' };
-    return {
-        usd: cost.usd,
-        source,
-        unknownModel: cost.unknownModel === true,
-        short: `${source === 'provider' ? '' : '≈'}${formatCost(cost.usd)}`,
-        title: costSourceTitle(cost, agent.provider || 'provider'),
-    };
-}
-
-// Index each relationship once per batch. The cost rollup follows the same
-// bounded ancestry as the session figures, even for cyclic provider data.
-function indexCrew(agents, roster = agents?.values() || [], changed = null) {
-    const direct = new Map();
-    const folded = new Map();
-    const descendants = new Map();
-    const add = (map, id, member) => {
-        if (!map.has(id)) map.set(id, []);
-        map.get(id).push(member);
-    };
-    for (const member of roster) {
-        const id = String(member.id);
-        const refreshLeads = changed?.has(id);
-        const parent = String(member.parentSessionId || '');
-        if (parent && parent !== id) {
-            add(direct, parent, member);
-            if (refreshLeads) changed.add(parent);
-        }
-        const lead = leadIdFor(member);
-        if (!lead) continue;
-        add(folded, lead, member);
-        let above = lead;
-        const seen = new Set([id]);
-        while (above && !seen.has(above) && seen.size <= 9) {
-            seen.add(above);
-            add(descendants, above, member);
-            if (refreshLeads) changed.add(above);
-            above = leadIdFor(agents.get(above));
-        }
-    }
-    return { direct, folded, descendants };
-}
-
-// A Claude session's own total, or its `crewCost`, holds every subagent that ran
-// inside it, but no MCP job or delegate.
-function inSessionFigure(agent, agents) {
-    let one = agent;
-    for (let depth = 0; one && isClaudeSubagent(one) && depth < 8; depth++) {
-        one = agents.get(leadIdFor(one));
-        if (one?.cost?.includesSubagents || one?.crewCost) return true;
-    }
-    return false;
-}
-
-/**
- * What a lead's crew cost beyond the lead's own figure, helpers of helpers
- * included: the server's figure for its own subagents, those that left included
- * (`agent.crewCost`), else the listed ones, unless the lead's total covers them,
- * plus every listed job and delegate. Null without a priced helper to add.
- */
-function crewCost(lead, agents, index = indexCrew(agents)) {
-    if (!agents) return null;
-    const leadId = String(lead?.id || '');
-    const crew = { usd: 0, helpers: 0, unpriced: 0, estimated: false, partial: false };
-    const addServed = ({ usd, agents: helpers, availability }) => {
-        crew.usd += usd;
-        crew.helpers += helpers;
-        crew.estimated = true;
-        crew.partial ||= availability === 'partial';
-    };
-    if (lead?.crewCost && !lead.cost?.includesSubagents) addServed(lead.crewCost);
-    for (const member of index.descendants.get(leadId) || []) {
-        if (inSessionFigure(member, agents)) continue;
-        const cost = sessionCost(member);
-        if (cost.usd === null) {
-            crew.unpriced++;
-            continue;
-        }
-        crew.helpers++;
-        crew.estimated ||= cost.source !== 'provider';
-        if (member.crewCost && !cost.includesSubagents) {
-            crew.usd += ownShare(member, cost.usd);
-            addServed(member.crewCost);
-        } else crew.usd += cost.usd;
-    }
-    return crew.helpers ? crew : null;
-}
-
-// A `partial` total holds an unknown part of what the crew spent: only what the
-// session's own tokens cost is surely its own.
-function ownShare(agent, usd) {
-    if (agent.cost?.availability !== 'partial') return usd;
-    return Math.min(usd, TokenUsage.estimateCost(agent.tokens, agent.model, agent.provider).usd ?? usd);
-}
-
 /**
  * A subagent's home is its lead's kid strip. Its full row shows only while
  * it is selected, matched by an active search or filter, or needs you (the
@@ -619,65 +324,6 @@ export function childRowVisible(agent, { selectedId = null, filtered = false, ex
 /** Stable display order with zero-count buckets omitted. */
 export function nonZeroSectionHealthBuckets(counts) {
     return SECTION_HEALTH_ORDER.filter(bucket => Number(counts?.[bucket]) > 0);
-}
-
-/**
- * UI-4 — the row's TOKENS cell: new tokens first (input, output and cache
- * writes, the top bar's measure), cache reads second, so scanning rows for
- * "who is burning" ranks by work, not by context size times turns.
- */
-export function rowTokenCells(rawUsage) {
-    const usage = TokenUsage.normalize(rawUsage);
-    if (usage.availability === 'unavailable') return { newShort: '—', cacheShort: '', title: 'Usage unavailable' };
-    const fresh = formatTokens(TokenUsage.newTokens(usage));
-    const cache = usage.cacheRead > 0 ? formatTokens(usage.cacheRead) : '';
-    return {
-        newShort: fresh,
-        cacheShort: cache ? `+${cache}` : '',
-        title: `${fresh} new tokens (input, output, cache writes)${cache ? ` · ${cache} cache reads` : ''}${usage.availability === 'partial' ? ' · partial' : ''}`,
-    };
-}
-
-// CLAUDE LIMIT is the longest pair that leaves the head row room for the gauge
-// and the `N% left` reading.
-function quotaReadingOnHead(label, limitWord) {
-    return !limitWord || `${label}${limitWord}`.length <= 11;
-}
-
-// A quota-rail account card holds two lines: the reading on top, its facts
-// (joined by ` · ` in CSS) below.
-function quotaRows(part, head, facts) {
-    const rows = document.createDocumentFragment();
-    const top = part('dashboard-quota__head');
-    top.append(...head);
-    rows.append(top);
-    if (facts.length) {
-        const bottom = part('dashboard-quota__facts');
-        bottom.append(...facts);
-        rows.append(bottom);
-    }
-    return rows;
-}
-
-export { claudeQuotaFacts, codexQuotaFacts, glmQuotaFacts, antigravityQuotaFacts };
-
-/** What the Quota Rail's 4 provider cards read from `/api/usage`: a change to any repaints the rail. */
-export function quotaCardsSignature(usage) {
-    const q = usage?.quota;
-    return {
-        claude: q || usage?.quotaError || usage?.quotaAvailable !== undefined ? {
-            available: usage?.quotaAvailable ?? null,
-            highestActiveLimit: q?.highestActiveLimit ?? null,
-            sevenDay: q?.sevenDay ?? null,
-            sevenDayResetsAt: q?.sevenDayResetsAt ?? null,
-            fiveHour: q?.fiveHour ?? null,
-            fiveHourResetsAt: q?.fiveHourResetsAt ?? null,
-            error: usage?.quotaError ?? null,
-        } : null,
-        codex: usage?.codex ?? null,
-        glm: usage?.glm ?? null,
-        antigravity: usage?.antigravity ?? null,
-    };
 }
 
 /** The edge flash belongs only to a genuine errored status. */
@@ -716,10 +362,7 @@ export class DashboardRenderer {
         this.emptyEl = document.getElementById('dashboardEmpty');
         this._appendEmptyHints();
         this.cards = new Map();
-        this.toolHistories = new Map();
         this.detailUsage = new Map();
-        this._detailObservations = new Map();
-        this.toolHistoryRenderSignatures = new Map();
         this._cardRenderSignatures = new Map();
         this._selectedAgentId = null;
         this._renderedSelectedAgentId = null;
@@ -728,7 +371,6 @@ export class DashboardRenderer {
         this._attentionCursor = 0;
         this._attentionRevealId = null;
         this._dirtyHoursProjects = new Set();
-        this._quotaRailPaused = false;
         this._statusFilters = new Set();
         this._providerFilters = new Set();
         this._searchQuery = '';
@@ -744,8 +386,6 @@ export class DashboardRenderer {
         this._filteredEmptyEl = null;
         this.active = false;
         this._destroyed = false;
-        this._fetchingGeneration = null;
-        this._detailFetchGeneration = 0;
         this._sectionEls = new Map(); // projectPath → section element
         this._pendingAvatarDraws = new Set();
         this._avatarDrawFrame = null;
@@ -783,8 +423,7 @@ export class DashboardRenderer {
             onChange: (nextId, previousId) => {
                 if (nextId !== previousId) this._pendingFocusTarget = null;
                 this._selectedAgentId = nextId;
-                this._detailFetchGeneration++;
-                this.detailUsage.clear();
+                this._details.invalidate();
                 if (this._attentionRevealId && this._attentionRevealId !== nextId) {
                     this._attentionRevealId = null;
                     if (this.active) this._queueFlush({ render: true });
@@ -836,10 +475,6 @@ export class DashboardRenderer {
             this._cancelFlush();
             this.active = mode === 'dashboard';
             if (this.active) {
-                if (this._quotaRailPaused) {
-                    this._quotaRailPaused = false;
-                    this._quotaRailSignature = '';
-                }
                 this.render();
                 this._resumeCardElapsedSubscriptions();
                 if (this._selectionDirty || this._selectedAgentId !== this._renderedSelectedAgentId) {
@@ -851,8 +486,7 @@ export class DashboardRenderer {
             } else {
                 this._dirtyHoursProjects.clear();
                 this._pauseCardElapsedSubscriptions();
-                this._clearQuotaRailSubscriptions();
-                this._quotaRailPaused = true;
+                this.quotaRail.pause();
                 this._stopDetailFetching();
                 this._stopTapeClock();
             }
@@ -912,16 +546,9 @@ export class DashboardRenderer {
             }
         };
         eventBus.on(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
-        // Dedicated 4-provider account quota rail (Claude, Codex, GLM, Antigravity).
-        this.quotaRailEl = null;
-        this._quotaRailSignature = '';
-        this._quotaRailUnsubscribes = [];
-        this._latestUsage = initialUsage;
-        this._onUsageUpdated = (usage) => {
-            this._latestUsage = usage || null;
-            if (this.active) this._renderQuotaRail();
-        };
-        eventBus.on(EVENTS.USAGE_UPDATED, this._onUsageUpdated);
+        this.quotaRail = new DashboardQuotaRail({
+            attentionEl: this.attentionEl, gridEl: this.gridEl, initialUsage, isActive: () => this.active,
+        });
         document.addEventListener('visibilitychange', this._onVisibilityChange);
         // The view's own box (window resize, sidebar collapse), never the
         // grid's, so toggling the roomy tier cannot re-trigger it.
@@ -955,10 +582,9 @@ export class DashboardRenderer {
         }
         this._rememberStableOrder(agents);
         this._renderAttentionQueue(agents);
-        this._renderQuotaRail();
+        this.quotaRail.render();
 
         if (agents.length === 0) {
-            this._detailFetchGeneration++;
             this._clearAllCardsAndSections();
             this.gridEl.style.display = 'none';
             this.emptyEl.classList.add('dashboard__empty--visible');
@@ -1196,14 +822,6 @@ export class DashboardRenderer {
         }
     }
 
-    _cachedToolHistory(agentId) {
-        const local = this.toolHistories.get(agentId);
-        if (Array.isArray(local)) return local;
-        const agent = this.world?.agents?.get?.(agentId);
-        const cached = agent ? sessionDetailsService.detailCacheState(agent)?.value?.toolHistory : null;
-        return Array.isArray(cached) ? cached : null;
-    }
-
     _cardFor(agent) {
         let cardEl = this.cards.get(agent.id);
         if (!cardEl) {
@@ -1263,7 +881,7 @@ export class DashboardRenderer {
         const id = cardEl?.dataset?.agentId;
         if (!canvas || !id || !this._tapes) return;
         const span = this._tapes.span(now);
-        const cached = this._cachedToolHistory(id);
+        const cached = this._details.cachedToolHistory(id);
         const cachedSig = cached ? `${cached.length}:${cached.at(-1)?.ts || 0}` : '';
         const signature = `${this._tapes.signature(id, now)}|${cachedSig}`;
         if (canvas.width !== span.width) canvas.width = span.width;
@@ -1279,43 +897,7 @@ export class DashboardRenderer {
             && this._tapes.hasObservedActivity([id], now)) {
             this._syncTapeColumns(true, now);
         }
-        if (this.selection?.isSelected(id)) this._paintStrip(cardEl, id, now);
-    }
-
-    // 9.11 — the selected row's session strip: built the first time the row
-    // is selected (never for every row), repainted on the tape clock, on a
-    // tape change and when a transcript fetch lands.
-    _paintStrip(cardEl, id, now = Date.now()) {
-        if (document.hidden) return;
-        const refs = cardEl?._elements;
-        if (!refs?.strip || !this._tapes) return;
-        if (!refs.stripCanvas) {
-            const canvas = document.createElement('canvas');
-            canvas.width = STRIP_WIDTH;
-            canvas.height = STRIP_HEIGHT;
-            canvas.className = 'dash-card__strip-canvas';
-            canvas.setAttribute('aria-hidden', 'true');
-            refs.strip.insertBefore(canvas, refs.stripAxis);
-            refs.stripCanvas = canvas;
-        }
-        const history = this.toolHistories.get(id) || null;
-        const hasObserved = this._tapes.hasObservedActivity([id], now);
-        const signature = [
-            this._tapes.signature(id, now),
-            hasObserved ? '1' : '0',
-            history ? toolHistorySignature(history, { limit: history.length, detailLength: 0 }) : 'pending',
-        ].join('|');
-        if (refs.stripCanvas._stripSignature === signature) return;
-        refs.stripCanvas._stripSignature = signature;
-        const { drawn, coveredFrom } = paintSessionStrip(refs.stripCanvas, this._tapes.cells(id, now), history || [], now);
-        refs.strip.hidden = coveredFrom === null && !hasObserved;
-        // The fetch returns a contiguous tail of the transcript: the count is
-        // exact only when that tail reaches back past the 10-minute window.
-        let count = 'loading';
-        if (history && coveredFrom === null) count = 'no calls fetched';
-        else if (history) count = coveredFrom === 0 ? `${drawn} in 10 min` : `last ${drawn} fetched`;
-        this._setText(refs.stripCount, count);
-        refs.strip.title = 'Ticks: tool calls from the fetched transcript at their own times; the rail marks the span it covers. Blocks: calls this tab observed, 15 s per column.';
+        if (this.selection?.isSelected(id)) this._details.paintStrip(cardEl, id, now);
     }
 
     // 9.7a — when bell-lane membership changes, the card that crosses between
@@ -2643,7 +2225,7 @@ export class DashboardRenderer {
         if (barWidth <= 0 || refs.layoutWidth === barWidth) return;
         refs.layoutWidth = barWidth;
 
-        const { heading, list, statusGroup, providerLabel, providerGroup, legend, quotaCards = [] } = refs;
+        const { heading, list, statusGroup, providerLabel, providerGroup, legend } = refs;
         const childWidth = (el) => {
             if (!el) return 0;
             return Math.ceil(el.getBoundingClientRect?.().width || el.offsetWidth || 0);
@@ -2662,17 +2244,16 @@ export class DashboardRenderer {
 
         legend._naturalWidth ??= Math.max(childWidth(legend), legend.scrollWidth || 0);
         const barInner = barWidth - 32; // 16px horizontal padding each side
-        const fixedItems = [heading, ...quotaCards];
-        const fixedWidth = fixedItems.reduce((sum, el) => sum + childWidth(el), 0);
+        const fixedWidth = childWidth(heading);
         const statusWidth = groupWidth(statusGroup);
         const providerWidth = groupWidth(providerGroup);
         const dividerWidth = providerLabel ? 17 : 0; // 1px rule + 8px margin each side
         const listSingleRow = statusWidth + (providerGroup ? dividerWidth + providerWidth : 0);
 
-        const gapsWithLegend = (fixedItems.length + 1) * 16;
+        const gapsWithLegend = 2 * 16;
         const fitsWithLegend = (fixedWidth + listSingleRow + legend._naturalWidth + gapsWithLegend) <= barInner;
 
-        const gapsNow = (fixedItems.length + (fitsWithLegend ? 1 : 0)) * 16;
+        const gapsNow = fitsWithLegend ? gapsWithLegend : 16;
         const listAvailable = barInner - fixedWidth - (fitsWithLegend ? legend._naturalWidth : 0) - gapsNow;
         const wrapped = Boolean(providerGroup) && listSingleRow > listAvailable;
         legend.hidden = !fitsWithLegend;
@@ -2686,342 +2267,6 @@ export class DashboardRenderer {
         const bar = this.attentionEl;
         const barHeight = Math.round(height || bar.getBoundingClientRect?.().height || bar.offsetHeight || 40);
         this._setCustomProperty(this.gridEl?.parentElement, '--dash-attention-height', `${barHeight}px`);
-    }
-
-    _ensureQuotaRail() {
-        if (this.quotaRailEl) return this.quotaRailEl;
-        const existing = typeof document !== 'undefined'
-            ? document.getElementById?.('dashboardQuotaRail')
-            : null;
-        if (existing) {
-            this.quotaRailEl = existing;
-            return existing;
-        }
-        if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
-        const rail = document.createElement('section');
-        rail.id = 'dashboardQuotaRail';
-        rail.className = 'dashboard-quota-rail';
-        rail.setAttribute('aria-label', 'Account weekly limits');
-        rail.hidden = true;
-        const parent = this.attentionEl?.parentElement || this.gridEl?.parentElement || null;
-        if (this.attentionEl && typeof this.attentionEl.after === 'function' && parent) {
-            this.attentionEl.after(rail);
-        } else if (parent && typeof parent.insertBefore === 'function') {
-            const ref = this.gridEl && this.gridEl.parentElement === parent ? this.gridEl : null;
-            parent.insertBefore(rail, ref);
-        } else if (parent && typeof parent.appendChild === 'function') {
-            parent.appendChild(rail);
-        }
-        this.quotaRailEl = rail;
-        return rail;
-    }
-
-    _clearQuotaRailSubscriptions() {
-        clearTimeout(this._quotaExpiryTimer);
-        this._quotaExpiryTimer = null;
-        if (!Array.isArray(this._quotaRailUnsubscribes)) return;
-        for (const unsub of this._quotaRailUnsubscribes) {
-            try { unsub(); } catch { /* ignore */ }
-        }
-        this._quotaRailUnsubscribes.length = 0;
-    }
-
-    _subscribeQuotaElapsed(node, formatter) {
-        const unsub = subscribeElapsedText(node, formatter);
-        if (Array.isArray(this._quotaRailUnsubscribes)) {
-            this._quotaRailUnsubscribes.push(unsub);
-        }
-        return unsub;
-    }
-
-    _quotaResetFact(part, resetsAtMs) {
-        const reset = part('dashboard-quota__fact');
-        reset.dataset.resetsAt = String(resetsAtMs);
-        this._subscribeQuotaElapsed(reset, now => formatResetCountdown(resetsAtMs, now));
-        return reset;
-    }
-
-    _quotaAgeFact(part, observedAtMs) {
-        const age = part('dashboard-quota__age');
-        age.dataset.observedAt = String(observedAtMs);
-        this._subscribeQuotaElapsed(age, now => `${formatWaitAge(Math.max(0, now - observedAtMs))} ago`);
-        return age;
-    }
-
-    _tickResetCountdowns(now = Date.now()) {
-        if (!this.quotaRailEl || typeof this.quotaRailEl.querySelectorAll !== 'function') return;
-        for (const node of this.quotaRailEl.querySelectorAll('[data-resets-at]')) {
-            const resetsAt = Number(node.dataset?.resetsAt);
-            if (!Number.isFinite(resetsAt) || resetsAt <= 0) continue;
-            const next = formatResetCountdown(resetsAt, now);
-            if (node.textContent !== next) node.textContent = next;
-        }
-        for (const node of this.quotaRailEl.querySelectorAll('[data-observed-at]')) {
-            const observedAt = Number(node.dataset?.observedAt);
-            if (!Number.isFinite(observedAt) || observedAt <= 0) continue;
-            const next = `${formatWaitAge(Math.max(0, now - observedAt))} ago`;
-            if (node.textContent !== next) node.textContent = next;
-        }
-    }
-
-    _renderQuotaRail(usage = this._latestUsage) {
-        const rail = this._ensureQuotaRail();
-        if (!rail) return;
-        const signature = JSON.stringify(quotaCardsSignature(usage));
-        const now = Date.now();
-        if (signature === this._quotaRailSignature && rail._renderedOnce && now < this._quotaExpiresAt) return;
-        this._quotaRailSignature = signature;
-        rail._renderedOnce = true;
-
-        this._clearQuotaRailSubscriptions();
-        // Re-evaluate even secondary windows (some appear only in a tooltip).
-        // A one-shot wake-up shares the rail's subscription lifecycle.
-        const { quota, codex, glm, antigravity } = usage || {};
-        const resets = [
-            quota?.highestActiveLimit?.resetsAt, quota?.sevenDayResetsAt, quota?.fiveHourResetsAt,
-            codex?.resetsAt, codex?.weekly?.resetsAt, codex?.fiveHour?.resetsAt,
-            glm?.weekly?.resetsAt, glm?.fiveHour?.resetsAt,
-            antigravity?.geminiWeekly?.resetsAt, antigravity?.sharedWeekly?.resetsAt,
-            antigravity?.geminiFiveHour?.resetsAt, antigravity?.sharedFiveHour?.resetsAt,
-        ].map(parseResetTimestamp).filter(at => at > now);
-        this._quotaExpiresAt = Math.min(...resets);
-        if (Number.isFinite(this._quotaExpiresAt)) {
-            this._quotaExpiryTimer = setTimeout(() => {
-                this._quotaRailSignature = '';
-                if (this.active && !this._destroyed) this._renderQuotaRail(usage);
-            }, Math.min(2_147_483_647, this._quotaExpiresAt - now));
-        }
-        const cards = [
-            this._claudeLimitCard(usage),
-            this._codexQuotaCard(usage),
-            this._glmQuotaCard(usage),
-            this._antigravityQuotaCard(usage),
-        ].filter(Boolean);
-
-        if (cards.length === 0) {
-            replaceChildren(rail, []);
-            rail.hidden = true;
-            return;
-        }
-        const eyebrow = document.createElement('div');
-        eyebrow.className = 'dashboard-quota-rail__eyebrow';
-        eyebrow.textContent = 'WEEKLY LIMITS';
-        replaceChildren(rail, [eyebrow, ...cards]);
-        rail.hidden = false;
-    }
-
-    // Build a compact Quota Rail card head that never clips at 1280px:
-    //   - Provider label (`CLAUDE` / `CODEX` / `GLM` / `ANTIGRAVITY`)
-    //   - Optional non-weekly window tag (e.g. `5H` fallback only; rail eyebrow carries `WEEKLY LIMITS`)
-    //   - Priority status badge (`LIMIT`, `WARNING`, or HTTP error code) placed prominently
-    //   - Crisp 12-segment `% left` gauge + explicit `<N>% left` reading
-    _quotaCardHead(part, { providerKey = null, label, color, windowLabel, lit, leftText, limitWord = '', errorStatus = null, muted = false }) {
-        const provider = part('dashboard-quota__provider', label);
-        provider.style.color = color;
-        const crest = providerKey ? createProviderCrestNode(providerKey, { className: 'dashboard-quota__crest', size: 16 }) : null;
-        const head = crest ? [crest, provider] : [provider];
-        if (windowLabel && windowLabel !== 'weekly') {
-            head.push(part('dashboard-quota__window', windowLabel.toUpperCase()));
-        }
-        if (limitWord) {
-            head.push(part('dashboard-quota__word', limitWord));
-        } else if (muted && errorStatus) {
-            head.push(part('dashboard-quota__err-badge', String(errorStatus)));
-        }
-        const gauge = part('dashboard-quota__gauge');
-        for (let index = 0; index < GAUGE_SEGMENTS; index++) gauge.appendChild(part(index < lit ? 'on' : ''));
-        head.push(gauge);
-        // A long badge pushes the reading off the head row, so neither
-        // `ANTIGRAVITY LIMIT` nor `CLAUDE WARNING` overflows a card at 1280px.
-        if (quotaReadingOnHead(label, limitWord)) {
-            head.push(part('dashboard-quota__used', leftText));
-        }
-        return head;
-    }
-
-    // The Codex account card in the Quota Rail: `CODEX [gauge] 56% left` over
-    // `Resets 4d 2h · 5h 82% left` (credits, credit delta, and age ride in the tooltip).
-    _codexQuotaCard(usage = this._latestUsage) {
-        const codex = usage?.codex;
-        const facts = codexQuotaFacts(codex, Date.now());
-        if (!facts) return null;
-        const part = (className, text = '') => Object.assign(document.createElement('span'), { className, textContent: text });
-        const card = part(`dashboard-quota dashboard-quota--codex${facts.limit ? ' dashboard-quota--limit' : ''}${facts.muted ? ' dashboard-quota--muted' : ''}`);
-        card.dataset.provider = 'codex';
-        const tipParts = ['Codex Weekly'];
-        if (facts.leftPercent !== null) tipParts.push(`${facts.leftText} (${facts.usedText} used)`);
-        if (facts.fiveHourText) {
-            const reset = facts.fiveHourResetsAt ? ` (${formatResetCountdown(facts.fiveHourResetsAt)})` : '';
-            tipParts.push(`${facts.fiveHourText}${reset}`);
-        }
-        if (facts.credits) tipParts.push(facts.credits);
-        if (facts.creditChange) tipParts.push(facts.creditChange);
-        if (facts.observedAt) tipParts.push(`observed ${formatWaitAge(Math.max(0, Date.now() - facts.observedAt))} ago`);
-        tipParts.push('Codex villagers keep their own status.');
-        card.title = tipParts.join(' · ');
-
-        const label = providerPresentation('codex').badge.label.toUpperCase();
-        const head = this._quotaCardHead(part, {
-            providerKey: 'codex',
-            label,
-            color: providerPresentation('codex').badge.color,
-            windowLabel: facts.windowLabel,
-            lit: facts.lit,
-            leftText: facts.leftText,
-            limitWord: facts.limit ? bucketWord('quota', 'upper') : '',
-            muted: facts.muted,
-        });
-        const facts2 = [];
-        if (facts.muted) {
-            facts2.push(part('dashboard-quota__fact', 'Unavailable'));
-            if (facts.fiveHourText) facts2.push(part('dashboard-quota__fact', facts.fiveHourText));
-        } else {
-            if (facts.resetsAt) facts2.push(this._quotaResetFact(part, facts.resetsAt));
-            if (facts.fiveHourText) facts2.push(part('dashboard-quota__fact', facts.fiveHourText));
-            else if (facts.credits) facts2.push(part('dashboard-quota__fact', facts.credits));
-        }
-        card.append(quotaRows(part, head, facts2));
-        return card;
-    }
-
-    // The Claude account card in the Quota Rail: `CLAUDE [gauge] 62% left` over
-    // `Resets 3d 4h · 5h 82% left` (errors always lead FIRST so they never clip).
-    _claudeLimitCard(usage = this._latestUsage) {
-        const facts = claudeQuotaFacts(usage);
-        if (!facts) return null;
-        const part = (className, text = '') => Object.assign(document.createElement('span'), { className, textContent: text });
-        const card = part(`dashboard-quota dashboard-quota--claude${facts.warn ? ' dashboard-quota--limit' : ''}${facts.muted ? ' dashboard-quota--muted' : ''}`);
-        card.dataset.provider = 'claude';
-        const tipParts = ['Claude Weekly'];
-        if (facts.leftPercent !== null) tipParts.push(`${facts.windowLabel} ${facts.leftText} (${facts.usedText} used)`);
-        if (facts.fiveHourText) {
-            const fiveHourReset = facts.fiveHourResetsAt ? ` (${formatResetCountdown(facts.fiveHourResetsAt)})` : '';
-            tipParts.push(`${facts.fiveHourText}${fiveHourReset}`);
-        }
-        if (facts.errorStatus === 401) tipParts.push('stored token expired (401); run `claude` to refresh');
-        else if (facts.errorStatus === 403) tipParts.push('auth rejected (403)');
-        else if (facts.errorStatus === 429) tipParts.push('check throttled (429); backing off');
-        tipParts.push('Claude villagers keep their own status.');
-        card.title = tipParts.join(' · ');
-
-        const label = providerPresentation('claude').badge.label.toUpperCase();
-        const head = this._quotaCardHead(part, {
-            providerKey: 'claude',
-            label,
-            color: providerPresentation('claude').badge.color,
-            windowLabel: facts.windowLabel,
-            lit: facts.lit,
-            leftText: facts.leftText,
-            limitWord: facts.badgeWord,
-            errorStatus: facts.errorStatus,
-            muted: facts.muted,
-        });
-        const facts2 = [];
-        const errorText = formatQuotaErrorStatus(facts.errorStatus);
-        if (errorText) facts2.push(part('dashboard-quota__fact dashboard-quota__fact--error', errorText));
-        if (!quotaReadingOnHead(label, facts.badgeWord)) facts2.push(part('dashboard-quota__used', facts.leftText));
-        if (facts.muted && !errorText) facts2.push(part('dashboard-quota__fact', 'Unavailable'));
-        if (facts.resetsAt) facts2.push(this._quotaResetFact(part, facts.resetsAt));
-        if (!errorText && facts.fiveHourText) facts2.push(part('dashboard-quota__fact', facts.fiveHourText));
-        card.append(quotaRows(part, head, facts2));
-        return card;
-    }
-
-    // The GLM / z.AI account card in the Quota Rail: `GLM [gauge] 59% left` over
-    // `Resets 3d 4h · 5h 91% left` (plan & credit allowance live in the tooltip).
-    _glmQuotaCard(usage = this._latestUsage) {
-        const facts = glmQuotaFacts(usage?.glm);
-        if (!facts) return null;
-        const part = (className, text = '') => Object.assign(document.createElement('span'), { className, textContent: text });
-        const card = part(`dashboard-quota dashboard-quota--glm${facts.limit ? ' dashboard-quota--limit' : ''}${facts.muted ? ' dashboard-quota--muted' : ''}`);
-        card.dataset.provider = 'glm';
-        const tipParts = ['GLM Weekly (z.AI)'];
-        if (facts.plan) tipParts.push(`plan ${facts.plan}`);
-        if (facts.leftPercent !== null) tipParts.push(`${facts.windowLabel} ${facts.leftText} (${facts.usedText} used)`);
-        if (facts.usedCredits !== null && facts.limitCredits !== null) {
-            tipParts.push(`${facts.usedCredits.toLocaleString('en-US', { maximumFractionDigits: 1 })} / ${facts.limitCredits.toLocaleString('en-US', { maximumFractionDigits: 1 })}`);
-        }
-        if (facts.fiveHourText) {
-            const fiveHourReset = facts.fiveHourResetsAt ? ` (${formatResetCountdown(facts.fiveHourResetsAt)})` : '';
-            tipParts.push(`${facts.fiveHourText}${fiveHourReset}`);
-        }
-        if (facts.observedAt) tipParts.push(`observed ${formatWaitAge(Math.max(0, Date.now() - facts.observedAt))} ago`);
-        const errorText = formatQuotaErrorStatus(facts.errorStatus);
-        if (errorText) tipParts.push(errorText);
-        card.title = tipParts.join(' · ');
-
-        const head = this._quotaCardHead(part, {
-            providerKey: 'zai',
-            label: 'GLM',
-            color: providerPresentation('zai').badge.color,
-            windowLabel: facts.windowLabel,
-            lit: facts.lit,
-            leftText: facts.leftText,
-            limitWord: facts.limit ? bucketWord('quota', 'upper') : '',
-            errorStatus: facts.errorStatus,
-            muted: facts.muted,
-        });
-        const facts2 = [];
-        if (errorText) facts2.push(part('dashboard-quota__fact dashboard-quota__fact--error', errorText));
-        if (facts.muted && !errorText) facts2.push(part('dashboard-quota__fact', 'Unavailable'));
-        if (facts.resetsAt) facts2.push(this._quotaResetFact(part, facts.resetsAt));
-        if (!errorText && facts.fiveHourText) facts2.push(part('dashboard-quota__fact', facts.fiveHourText));
-        card.append(quotaRows(part, head, facts2));
-        return card;
-    }
-
-    // The Antigravity Weekly account card in the Quota Rail:
-    // `ANTIGRAVITY [gauge] 77% left` over `Resets 2d 5h · 3P 88% left`.
-    // Gemini models scope, both 5h windows, source, and observed age live in the tooltip.
-    _antigravityQuotaCard(usage = this._latestUsage) {
-        const facts = antigravityQuotaFacts(usage?.antigravity);
-        if (!facts) return null;
-        const part = (className, text = '') => Object.assign(document.createElement('span'), { className, textContent: text });
-        const card = part(`dashboard-quota dashboard-quota--antigravity${facts.limit ? ' dashboard-quota--limit' : ''}${facts.muted ? ' dashboard-quota--muted' : ''}`);
-        card.dataset.provider = 'antigravity';
-        const tipParts = ['Antigravity Weekly'];
-        tipParts.push(`Gemini models ${facts.leftText}`);
-        if (facts.sharedWeeklyText) {
-            const sharedReset = facts.sharedWeeklyResetsAt ? ` (${formatResetCountdown(facts.sharedWeeklyResetsAt)})` : '';
-            tipParts.push(`3P shared ${facts.sharedWeeklyLeft}% left${sharedReset}`);
-        }
-        if (facts.geminiFiveHourText) {
-            const reset = facts.geminiFiveHourResetsAt ? ` (${formatResetCountdown(facts.geminiFiveHourResetsAt)})` : '';
-            tipParts.push(`${facts.geminiFiveHourText}${reset}`);
-        }
-        if (facts.sharedFiveHourText) {
-            const reset = facts.sharedFiveHourResetsAt ? ` (${formatResetCountdown(facts.sharedFiveHourResetsAt)})` : '';
-            tipParts.push(`${facts.sharedFiveHourText}${reset}`);
-        }
-        if (facts.source) tipParts.push(`source ${facts.source}`);
-        if (facts.observedAt) tipParts.push(`observed ${formatWaitAge(Math.max(0, Date.now() - facts.observedAt))} ago`);
-        const errorText = formatQuotaErrorStatus(facts.errorStatus);
-        if (errorText) tipParts.push(errorText);
-        card.title = tipParts.join(' · ');
-
-        const label = providerPresentation('antigravity').badge.label.toUpperCase();
-        const head = this._quotaCardHead(part, {
-            providerKey: 'antigravity',
-            label,
-            color: providerPresentation('antigravity').badge.color,
-            windowLabel: facts.windowLabel,
-            lit: facts.lit,
-            leftText: facts.leftText,
-            limitWord: facts.limit ? bucketWord('quota', 'upper') : '',
-            errorStatus: facts.errorStatus,
-            muted: facts.muted,
-        });
-        const facts2 = [];
-        if (errorText) facts2.push(part('dashboard-quota__fact dashboard-quota__fact--error', errorText));
-        if (!quotaReadingOnHead(label, facts.limit ? bucketWord('quota', 'upper') : '')) {
-            facts2.push(part('dashboard-quota__used', facts.leftText));
-        }
-        if (facts.muted && !errorText) facts2.push(part('dashboard-quota__fact', 'Unavailable'));
-        if (facts.resetsAt) facts2.push(this._quotaResetFact(part, facts.resetsAt));
-        if (!errorText && facts.sharedWeeklyText) facts2.push(part('dashboard-quota__fact', facts.sharedWeeklyText));
-        else if (!facts.muted && !facts.resetsAt && !errorText) facts2.push(part('dashboard-quota__fact', 'Gemini models'));
-        card.append(quotaRows(part, head, facts2));
-        return card;
     }
 
     _filterButton({ key, label, pressed, onClick }) {
@@ -3251,15 +2496,7 @@ export class DashboardRenderer {
             this._scheduleAvatarDraw(cardEl);
         }
 
-        // Render tool history
-        const history = this.toolHistories.get(agent.id);
-        if (history) {
-            this._renderToolHistory(cardEl, agent.id, history);
-        }
-
-        this._renderUsageFooter(cardEl, this._currentUsageFooter(agent));
-
-        this._updateStaleBadge(cardEl, agent);
+        this._details.render(cardEl, agent);
     }
 
     // The hero portrait lives in the call card while the agent is in the bell
@@ -3271,77 +2508,7 @@ export class DashboardRenderer {
     }
 
     _renderWorkingSet(cardEl, agent) {
-        const container = cardEl._elements?.workingSet;
-        if (!container) return;
-        const workingSet = workingSetForAgent(agent);
-        const collisions = collisionsForAgent(agent);
-        container.hidden = !workingSet.length && !collisions.length;
-        const summary = cardEl._elements?.workSummary;
-        const writes = workingSet.filter(item => item.op === 'write').length;
-        const reads = workingSet.filter(item => item.op === 'read').length;
-        // The row names its loudest kind: an edit clash, a shared file, then
-        // one that only meets at merge.
-        const clashes = collisions.filter(isEditClash);
-        const shared = collisions.filter(collision => collision.kind !== 'write-write-worktree');
-        const loudest = [clashes, shared, collisions].find(group => group.length) || [];
-        const overlapText = !loudest.length ? '' : `${loudest.length} ${shared.length ? 'overlap' : 'at merge'}`;
-        const leadPath = loudest[0]?.path || workingSet[0]?.path || '';
-        const counts = [writes ? `${writes} write` : '', reads ? `${reads} read` : ''].filter(Boolean);
-        const prefix = overlapText || counts.join(' · ');
-        const summaryText = leadPath
-            ? `${prefix}${prefix ? ' · ' : ''}${formatToolDetail(leadPath, { max: 38, projectPath: agent.projectPath || '' })}`
-            : '—';
-        this._setText(summary, summaryText);
-        if (summary) summary.title = leadPath;
-        summary?.parentElement?.classList.toggle('dash-card__work-cell--collision', clashes.length > 0);
-        // W4.4 (F4/R11) — compact inline chip in NOW whenever the wide WORKING SET
-        // column is below the 30 % grid allocation threshold.
-        const uniqueFiles = new Set(workingSet.map(item => item?.path).filter(Boolean)).size;
-        const inlineWork = uniqueFiles > 0
-            ? `${uniqueFiles} ${uniqueFiles === 1 ? 'file' : 'files'}`
-            : overlapText;
-        cardEl._inlineWorkText = inlineWork;
-        cardEl._inlineWorkCollision = clashes.length > 0;
-        cardEl._inlineWorkTitle = summaryText;
-        this._syncRowInlineChips(cardEl);
-        const signature = JSON.stringify([workingSet, collisions]);
-        if (container._workingSetSignature === signature) return;
-        container._workingSetSignature = signature;
-
-        const title = document.createElement('div');
-        title.className = 'dash-card__tools-title';
-        title.textContent = 'WORKING SET';
-        const rows = document.createElement('div');
-        rows.className = 'dash-card__tool-list';
-        if (!workingSet.length) {
-            const empty = document.createElement('div');
-            empty.className = 'dash-card__tool-detail';
-            empty.textContent = 'no file activity recorded';
-            rows.appendChild(empty);
-        } else {
-            for (const item of workingSet) {
-                const row = document.createElement('div');
-                row.className = 'dash-card__tool-detail';
-                row.textContent = `${String(item.op).toUpperCase()} · ${item.path}`;
-                row.title = item.path;
-                rows.appendChild(row);
-            }
-        }
-        for (const collision of collisions) {
-            const others = collision.agents
-                .filter(id => String(id) !== String(agent.id))
-                .map(id => this.world.agents.get(String(id))?.name || String(id));
-            const row = document.createElement('div');
-            row.className = 'dash-card__tool-detail';
-            row.textContent = collision.kind === 'write-write-worktree'
-                ? `MEETS AT MERGE: ${collision.path} with ${others.join(', ')} in another worktree`
-                : `OVERLAP: ${collision.path} with ${others.join(', ')}`;
-            row.style.color = isEditClash(collision)
-                ? 'var(--cv-status-errored, #e06c5b)'
-                : 'var(--cv-text-muted, #8b8b9e)';
-            rows.appendChild(row);
-        }
-        replaceChildren(container, [title, rows]);
+        this._details.renderWorkingSet(cardEl, agent);
     }
 
     _updateChildProgress(cardEl, agent) {
@@ -3567,7 +2734,7 @@ export class DashboardRenderer {
             if (agent && card) {
                 if (selected) {
                     this._syncHero(card, agent);
-                    this._paintStrip(card, id);
+                    this._details.paintStrip(card, id);
                 }
                 this._renderUsageFooter(card, this._currentUsageFooter(agent));
             }
@@ -3759,44 +2926,12 @@ export class DashboardRenderer {
     }
 
     _currentUsageFooter(agent) {
-        // A live update can supersede an accepted detail between polls, and a
-        // server-declared stale fallback must never replace live WS telemetry.
-        const detail = this.selection?.isSelected(agent.id) ? this.detailUsage.get(agent.id) : null;
-        const current = detail
-            && !detail.stale
-            && !isDetailStale(detail.usage)
-            && detail.stamp === sessionDetailsService.detailStamp(agent);
-        return this._usageFooterFor(agent, current ? detail.usage : null);
+        const usage = this.selection?.isSelected(agent.id) ? this._details.currentUsage(agent) : null;
+        return this._usageFooterFor(agent, usage);
     }
 
     _usageFooterFor(agent, detailUsage) {
-        const usage = TokenUsage.normalize(detailUsage || agent?.tokens || null);
-        const cells = rowTokenCells(usage);
-        const own = ownCost(agent, usage);
-        const crew = crewCost(agent, this.world?.agents, this._crewIndex);
-        const total = crew ? Math.max(own.usd || 0, ownShare(agent, own.usd || 0) + crew.usd) : own.usd;
-        const approximate = own.source !== 'provider' || crew?.estimated === true;
-        const served = Boolean(agent?.crewCost || agent?.cost?.includesSubagents);
-        const crewTitle = crew
-            ? `${agent.cost?.availability === 'partial' ? `≈${formatCost(total - crew.usd)}` : own.short} for this session + ${crew.estimated ? '≈' : ''}${formatCost(crew.usd)} for ${crew.helpers} ${served ? '' : 'listed '}${crew.helpers === 1 ? 'helper' : 'helpers'}${crew.unpriced ? ` (${crew.unpriced} more without a cost)` : ''}; ${served ? 'subagents that have left are counted' : 'helpers that have left are not counted'}${crew.partial ? ', but some are not read yet' : ''} · `
-            : '';
-        return {
-            tokens: cells.title,
-            cost: total === null ? 'Cost unavailable' : `${approximate ? '~' : ''}${formatCost(total)}`,
-            tokensShort: cells.newShort,
-            cacheShort: cells.cacheShort,
-            partial: usage.availability === 'partial',
-            costShort: total === null ? '—' : `${approximate ? '≈' : ''}${formatCost(total)}`,
-            crewShort: !crew ? '' : crew.partial ? 'some crew' : 'with crew',
-            ownCostShort: own.short,
-            costTitle: `${crewTitle}${own.title}`,
-            source: total === null ? 'unavailable' : own.source,
-            unknownModel: own.unknownModel,
-            sortValues: {
-                tokens: usage.availability === 'unavailable' ? null : TokenUsage.newTokens(usage),
-                cost: total,
-            },
-        };
+        return usageFooterFor(agent, detailUsage, this.world?.agents, this._crewIndex);
     }
 
     _renderUsageFooter(cardEl, footer) {
@@ -3817,183 +2952,44 @@ export class DashboardRenderer {
                 : footer.costTitle;
     }
 
-    _renderDetailError(cardEl, agentId) {
-        delete cardEl.dataset.loading;
-        if (this.toolHistoryRenderSignatures.get(agentId) === '__error__') return;
-        this.toolHistoryRenderSignatures.set(agentId, '__error__');
-        // 4.1 — the error notice needs its container back if an earlier empty
-        // history collapsed it.
-        this._setStyle(cardEl._elements.tools, 'display', '');
-        const errorEl = document.createElement('div');
-        errorEl.className = 'dash-card__tool-error';
-        errorEl.textContent = 'Session details unavailable';
-        replaceChildren(cardEl._elements.toolList, [errorEl]);
+    get _details() {
+        return this._detailController ??= new DashboardDetailController({
+            world: this.world,
+            cards: this.cards,
+            tapes: this._tapes,
+            usage: this.detailUsage,
+            isActive: () => this.active,
+            candidates: () => this._detailCandidates(this.world.agents.values()),
+            syncInlineChips: card => this._syncRowInlineChips(card),
+            renderUsage: (card, agent) => this._renderUsageFooter(card, this._currentUsageFooter(agent)),
+            paintTape: card => this._paintCardTape(card),
+        });
     }
 
-    _updateStaleBadge(cardEl, agent) {
-        const badge = cardEl._elements?.staleBadge;
-        if (!badge) return;
-        const hasDetail = this.toolHistories.has(agent.id) || this.detailUsage.has(agent.id);
-        let cacheState = hasDetail ? sessionDetailsService.detailCacheState(agent) : null;
-        const observed = this._detailObservations.get(agent.id);
-        if (hasDetail && observed && (!cacheState?.hasEntry || observed.failed || observed.stale || observed.stamp !== sessionDetailsService.detailStamp(agent))) {
-            cacheState = {
-                hasEntry: true,
-                isFresh: false,
-                serverStale: observed.stale === true,
-                matchesSnapshot: false,
-                entry: observed,
-                value: { freshness: observed.freshness, stale: observed.stale === true },
-            };
+    _detailCandidates(agents) {
+        if (!this._selectedAgentId) return [];
+        for (const agent of agents) {
+            if (String(agent.id) === String(this._selectedAgentId)) return agent.isDeparted ? [] : [agent];
         }
-        const label = detailFreshnessLabel(agent, cacheState);
-        this._setText(badge, label);
-        this._setStyle(badge, 'display', label ? '' : 'none');
-    }
-
-    _renderToolHistory(cardEl, agentId, tools) {
-        delete cardEl.dataset.loading;
-        const refs = cardEl._elements;
-        const listEl = refs.toolList;
-        const limited = (tools || []).slice(-DASHBOARD_TOOL_HISTORY_LIMIT);
-
-        const signature = toolHistorySignature(limited, {
-            limit: DASHBOARD_TOOL_HISTORY_LIMIT,
-            detailLength: 60,
-        });
-        const exitSignature = limited
-            .map(row => (Number.isFinite(Number(row?.toolExitCode)) ? row.toolExitCode : ''))
-            .join(',');
-        const historySignature = `${signature}|${exitSignature}`;
-
-        if (this.toolHistoryRenderSignatures.get(agentId) === historySignature) return;
-        this.toolHistoryRenderSignatures.set(agentId, historySignature);
-
-        // 4.1 — no tool history: collapse the whole tools block (skeleton and
-        // "No tool usage" copy included) so cards stay compact. The block
-        // returns as soon as real history or an error notice arrives.
-        if (limited.length === 0) {
-            this._setStyle(refs.tools, 'display', 'none');
-            replaceChildren(listEl, []);
-            return;
-        }
-        this._setStyle(refs.tools, 'display', '');
-
-        const nodes = toolHistoryNodes(limited, {
-            limit: DASHBOARD_TOOL_HISTORY_LIMIT,
-            detailLength: 60,
-            emptyText: i18n.t('noToolUsage'),
-            emptyClass: 'dash-card__loading',
-            itemClass: 'dash-card__tool-item',
-            iconClass: 'dash-card__tool-item-icon',
-            nameClass: 'dash-card__tool-item-name',
-            detailClass: 'dash-card__tool-item-detail',
-            timeClass: 'dash-card__tool-item-time',
-            includeCategoryClasses: true,
-            formatDetail: detail => formatToolDetail(detail, {
-                max: 60,
-                projectPath: this.world.agents.get(agentId)?.projectPath || '',
-            }),
-        });
-        const newestFirst = [...limited].reverse();
-        nodes.forEach((node, index) => {
-            const chip = toolExitChip(newestFirst[index], 'dash-card__tool');
-            if (chip) node.querySelector('summary')?.appendChild(chip);
-        });
-        replaceDetailRows(listEl, nodes);
-        const agent = this.world?.agents?.get?.(agentId);
-        annotateMendBrackets(listEl, [...listEl.children], limited, {
-            agentId,
-            provider: agent?.provider || '',
-            classPrefix: 'dash-card__tool',
-        });
+        return [];
     }
 
     _startDetailFetching() {
-        this._stopDetailFetching();
-        this._detailFetchGeneration++;
-        // Run once immediately, then every 3 seconds
-        this._fetchAllDetails();
-        this._globalFetchTimer = setInterval(() => this._fetchAllDetails(), SESSION_DETAIL_REFRESH_INTERVAL);
+        this._details.start();
     }
 
     _stopDetailFetching() {
-        if (this._globalFetchTimer) {
-            clearInterval(this._globalFetchTimer);
-            this._globalFetchTimer = null;
-        }
-        this._detailFetchGeneration++;
+        this._details.stop();
     }
 
-    async _fetchAllDetails() {
-        const generation = this._detailFetchGeneration;
-        if (!this.active || this._fetchingGeneration === generation || document.hidden) return;
-        this._fetchingGeneration = generation;
-
-        const agents = Array.from(this.world.agents.values());
-        try {
-            const candidates = this._detailCandidates(agents);
-            if (!candidates.length) return;
-            const stamps = new Map(candidates.map(agent => [agent.id, sessionDetailsService.detailStamp(agent)]));
-            let detailsByAgentId;
-            try {
-                detailsByAgentId = await sessionDetailsService.fetchSessionDetailsBatch(candidates);
-            } catch {
-                detailsByAgentId = new Map();
-            }
-            if (!this.active || generation !== this._detailFetchGeneration) return;
-            for (const { id } of candidates) {
-                const agent = this.world.agents.get(id);
-                if (!agent) continue;
-                const data = detailsByAgentId.get(agent.id);
-                const cardEl = this.cards.get(agent.id);
-                if (!data) {
-                    const observed = this._detailObservations.get(id);
-                    if (observed) observed.failed = true;
-                    // Fetch failed (or detail unavailable) with nothing cached:
-                    // show an explicit error instead of an eternal spinner.
-                    if (cardEl && !this.toolHistories.has(agent.id)) this._renderDetailError(cardEl, agent.id);
-                    if (cardEl) this._updateStaleBadge(cardEl, agent);
-                    continue;
-                }
-                const cache = sessionDetailsService.detailCacheState(agent);
-                const staleDetail = isDetailStale(data) || cache?.serverStale === true;
-                const stamp = staleDetail ? null : (cache?.entry?.stamp ?? stamps.get(id));
-                this._detailObservations.set(id, {
-                    at: cache?.entry?.at ?? Date.now(),
-                    freshness: data.freshness,
-                    stale: staleDetail,
-                    stamp,
-                });
-                const usage = data.tokenUsage || data.tokens || data.usage || null;
-                if (staleDetail) {
-                    this.detailUsage.delete(id);
-                } else {
-                    this.detailUsage.set(id, { stamp, usage, stale: false });
-                }
-                if (cardEl) this._renderUsageFooter(cardEl, this._currentUsageFooter(agent));
-                // The strip places every fetched call; the list shows the newest.
-                const toolHistory = Array.isArray(data.toolHistory) ? data.toolHistory : [];
-                this.toolHistories.set(agent.id, toolHistory);
-                if (cardEl) {
-                    this._renderToolHistory(cardEl, agent.id, toolHistory);
-                    this._updateStaleBadge(cardEl, agent);
-                    this._paintCardTape(cardEl);
-                    this._paintStrip(cardEl, agent.id);
-                }
-            }
-        } finally {
-            if (this._fetchingGeneration === generation) this._fetchingGeneration = null;
-        }
+    _fetchAllDetails() {
+        return this._details.refresh();
     }
 
     _clearAllCardsAndSections() {
         for (const id of this.cards.keys()) this._removeCard(id, { removeEmptySection: false });
         this._focusedAgentId = null;
-        this.toolHistories.clear();
-        this._detailObservations.clear();
-        this.detailUsage.clear();
-        this.toolHistoryRenderSignatures.clear();
+        this._details.clear();
         this._cardRenderSignatures.clear();
 
         for (const [, sectionEl] of this._sectionEls) {
@@ -4048,10 +3044,7 @@ export class DashboardRenderer {
             this._syncCardTabStops();
             if (focusWasInCard && this._focusedAgentId) this._focusCard(this._focusedAgentId);
         }
-        this.toolHistories.delete(agentId);
-        this._detailObservations.delete(agentId);
-        this.detailUsage.delete(agentId);
-        this.toolHistoryRenderSignatures.delete(agentId);
+        this._details.remove(agentId);
         this._cardRenderSignatures.delete(agentId);
 
         if (!removeEmptySection || !projectPath) return;
@@ -4063,13 +3056,6 @@ export class DashboardRenderer {
             this._sectionEls.delete(projectPath);
         }
     }
-
-    _detailCandidates(agents) {
-        if (!this._selectedAgentId) return [];
-        const selected = agents.find(agent => String(agent.id) === String(this._selectedAgentId));
-        return selected && !selected.isDeparted ? [selected] : [];
-    }
-
 
     async _copyAgentId(agentId) {
         if (!agentId || this._destroyed) return;
@@ -4135,7 +3121,7 @@ export class DashboardRenderer {
         this._cancelFlush();
         this._stopDetailFetching();
         this._stopTapeClock();
-        this._clearQuotaRailSubscriptions();
+        this.quotaRail.destroy();
         for (const timer of this._flipTimers) clearTimeout(timer);
         this._flipTimers.clear();
         if (this._avatarDrawFrame !== null) {
@@ -4150,8 +3136,7 @@ export class DashboardRenderer {
         this._attentionObserver?.disconnect();
         this._bellEl?.remove?.();
         this._filteredEmptyEl?.remove?.();
-        this.quotaRailEl?.remove?.();
-        this._bellEl = this._filteredEmptyEl = this.quotaRailEl = null;
+        this._bellEl = this._filteredEmptyEl = null;
         this.attentionEl?.replaceChildren?.();
         this._attentionRefs = null;
         this.gridEl?.removeEventListener('focusin', this._onDashboardFocusIn);
@@ -4165,6 +3150,5 @@ export class DashboardRenderer {
         eventBus.off(EVENTS.MODE_CHANGED, this._onModeChanged);
         eventBus.off(EVENTS.DASHBOARD_FILTER_CHANGED, this._onSharedFilterChanged);
         eventBus.off(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);
-        eventBus.off(EVENTS.USAGE_UPDATED, this._onUsageUpdated);
     }
 }

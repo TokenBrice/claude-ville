@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { formatToolDetail, safePromptDetail, shortenHomePath } from '../../claudeville/src/presentation/shared/Formatters.js';
+import {
+    codexWindows,
+    formatResetCountdown,
+    formatToolDetail,
+    quotaAuthFailed,
+    quotaErrorStatus,
+    safePromptDetail,
+    shortenHomePath,
+} from '../../claudeville/src/presentation/shared/Formatters.js';
 
 test('safePromptDetail redacts password and secret assignments', () => {
     assert.equal(safePromptDetail({ promptDetail: 'export password=hunter2' }), 'export password=[REDACTED]');
@@ -75,4 +83,21 @@ test('a detached sidebar age resumes on reattachment and stops on unsubscribe', 
     stop();
     t.mock.timers.tick(1000);
     assert.equal(node.textContent, '7000');
+});
+
+test('Formatters preserves split quota windows, countdowns and credential statuses', () => {
+    const now = Date.UTC(2026, 10, 26);
+    const resetsAt = now + 25 * 60 * 60_000;
+    const { weekly, fiveHour } = codexWindows({
+        usedPercent: 100,
+        weekly: { usedPercent: 17, resetsAt: resetsAt / 1000 },
+        fiveHour: { usedPercent: 100, resetsAt: now },
+    }, now);
+    assert.equal(weekly.leftPercent, 83);
+    assert.equal(fiveHour, null);
+    assert.equal(formatResetCountdown(weekly.resetsAt, now), 'Resets 1d 1h');
+    assert.equal(formatResetCountdown(null, now), '');
+    assert.equal(quotaAuthFailed(quotaErrorStatus('401')), true);
+    assert.equal(quotaAuthFailed(quotaErrorStatus('invalid-credential')), true);
+    assert.equal(quotaAuthFailed(quotaErrorStatus('429')), false);
 });
