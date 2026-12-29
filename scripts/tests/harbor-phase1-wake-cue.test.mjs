@@ -108,7 +108,7 @@ test('a full wake is byte-identical with the taper omitted or at step 3', () => 
     }
 });
 
-// The stack50 wake (HarborTraffic._wakeHeading: hold 0.8 × its 197 px
+// The stack50 wake (HarborMotion._wakeHeading: hold 0.8 × its 197 px
 // frame, plus 24 + wakeScale 2.80 × 12 of open water).
 const STACK50 = { length: 216, hold: 158 };
 

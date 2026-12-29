@@ -256,7 +256,7 @@ test('3.1: the drawn boomerang apex is the reducer\'s clearance-verified reach',
     // deterministic sample agree.
     const apexAt = Number(ship.boomerangStartedAt) + 16000 - 1;
     const drawn = harbor._shipDrawable({ ...ship }, apexAt).payload;
-    const sampled = returnVoyageTile(ship, apexAt, { startTile: harbor._shipStartTile(ship) });
+    const sampled = returnVoyageTile(ship, apexAt, { startTile: harbor._motion._shipStartTile(ship) });
     const tile = toTile(drawn.x, drawn.y);
     assert.ok(Math.hypot(tile.tileX - sampled.tileX, tile.tileY - sampled.tileY) < 0.05, 'drawn apex = reducer apex');
     harbor.dispose();
@@ -344,12 +344,12 @@ test('3.3: fleetCardModel passes the push batches and the checks into the card',
     const underWay = harbor.fleetCardModel({ project: '/w/card', branch: 'main', shipId: 'u1' }, { now });
     assert.equal(underWay.mode, 'under-way');
     assert.match(underWay.underWay.target, /upstream\/release/, 'the batch\'s remote and ref reach the card');
-    harbor._checksByShipId.set('pr1', { id: 'k1', project: '/w/card', pr: 7, outcome: 'fail', at: now - 100, source: 'run', counts: { failed: 2 } });
+    harbor._ingest._checksByShipId.set('pr1', { id: 'k1', project: '/w/card', pr: 7, outcome: 'fail', at: now - 100, source: 'run', counts: { failed: 2 } });
     const pr = harbor.fleetCardModel({ project: '/w/card', branch: 'feat', shipId: 'pr1' }, { now });
     assert.equal(pr.mode, 'pr-cutter');
     assert.equal(pr.pr.checks.outcome, 'fail');
     assert.equal(pr.pr.checks.source, 'run', 'the source survives');
-    harbor._checksByShipId.set('pr1', { id: 'k2', project: '/w/card', pr: 7, outcome: 'pending', at: now - 50, source: 'pr' });
+    harbor._ingest._checksByShipId.set('pr1', { id: 'k2', project: '/w/card', pr: 7, outcome: 'pending', at: now - 50, source: 'pr' });
     assert.equal(harbor.fleetCardModel({ project: '/w/card', shipId: 'pr1' }, { now }).pr.checks.outcome, 'pending', 'a pending verdict reads too');
     harbor.dispose();
 });
@@ -366,7 +366,7 @@ test('3.3: the checks version bumps on ingest, transfer and TTL expiry, never on
     assert.equal(harbor.checksStateForShip(harbor.state.ships.get('pr1'), now).outcome, 'pass');
     harbor.observeChecksEvents([pass], now + 10);
     assert.equal(harbor.getChecksVersion(), v1, 'the same verdict again: no bump');
-    harbor._pruneChecksState(now + CHECKS_PENNANT_HOLD_MS + 1);
+    harbor._ingest._pruneChecksState(now + CHECKS_PENNANT_HOLD_MS + 1);
     assert.ok(harbor.getChecksVersion() > v1, 'TTL expiry bumps');
     assert.equal(harbor.checksStateForShip(harbor.state.ships.get('pr1'), now + CHECKS_PENNANT_HOLD_MS + 1), null);
     harbor.dispose();
@@ -498,7 +498,7 @@ test('3.3: orphan gh pr checks stand on the repo\'s jetty slip, keep their sourc
     assert.equal(marks.length, 1);
     assert.equal(marks[0].outcome, 'fail');
     assert.equal(marks[0].source, 'pr');
-    assert.deepEqual(marks[0].tile, harbor._repoSlipTile('/w/jetty'), 'on the repo\'s jetty slip');
+    assert.deepEqual(marks[0].tile, harbor._ingest._repoSlipTile('/w/jetty'), 'on the repo\'s jetty slip');
     const brackets = harbor._failureBracketMarks(now);
     assert.ok(brackets.some(mark => mark.key === 'checks-jetty:/w/jetty' && mark.onShip === false && mark.status === 'failed'), 'the standing failure bracket');
     // A newer pass replaces it: the gold pennant drawable on the jetty.
@@ -524,8 +524,8 @@ test('3.3: orphan gh pr checks stand on the repo\'s jetty slip, keep their sourc
     harbor.observeChecksEvents([{ ...fail, id: 'j-fail-2', completedAt: now + 400 }], now + 400);
     assert.equal(harbor.jettyChecksMarks(now + 400).length, 1);
     const v = harbor.getChecksVersion();
-    harbor._pruneChecksState(now + 400 + CHECKS_PENNANT_HOLD_MS + 1);
-    assert.equal(harbor._jettyChecks.size, 0, 'expired');
+    harbor._ingest._pruneChecksState(now + 400 + CHECKS_PENNANT_HOLD_MS + 1);
+    assert.equal(harbor._ingest._jettyChecks.size, 0, 'expired');
     assert.ok(harbor.getChecksVersion() > v);
     harbor.dispose();
 });
@@ -536,7 +536,7 @@ test('3.3: a jetty verdict transfers to the matching PR cutter once it moors', (
     harbor.observeChecksEvents([{ type: 'checks', id: 't-pass', project: '/w/xfer', pr: 5, outcome: 'pass', completedAt: now, source: 'run' }], now);
     assert.equal(harbor.jettyChecksMarks(now).length, 1);
     harbor.state.ships.set('pr5', { id: 'pr5', project: '/w/xfer', branch: 'feat', status: 'anchored', prShip: true, pr: 5, eventTime: now + 10 });
-    harbor._pruneChecksState(now + 20);
+    harbor._ingest._pruneChecksState(now + 20);
     assert.equal(harbor.jettyChecksMarks(now + 20).length, 0, 'the jetty mark is gone');
     const state = harbor.checksStateForShip(harbor.state.ships.get('pr5'), now + 20);
     assert.equal(state?.outcome, 'pass', 'the cutter carries it');
@@ -628,13 +628,13 @@ test('3.4: a live Keel Laid (maiden) banner never swallows a Home Waters christe
         const now = SIM_T0;
         const harbor = new HarborTraffic({});
         harbor.setActiveBannerProbe(() => [{ tier: 'maiden', project: '/w/home', text: 'Keel Laid - home', expiresAt: now + 5000 }]);
-        harbor._enqueueChristening({ project: '/w/home', repoName: 'home', tileX: 30, tileY: 10 }, now);
+        harbor._cards._enqueueChristening({ project: '/w/home', repoName: 'home', tileX: 30, tileY: 10 }, now);
         assert.equal(emitted.length, 1, 'christened despite the Keel Laid banner');
         harbor.dispose();
 
         const dup = new HarborTraffic({});
         dup.setActiveBannerProbe(() => [{ tier: 'homeWaters', project: '/w/other', text: christeningText('home'), expiresAt: now + 5000 }]);
-        dup._enqueueChristening({ project: '/w/home', repoName: 'home', tileX: 30, tileY: 10 }, now);
+        dup._cards._enqueueChristening({ project: '/w/home', repoName: 'home', tileX: 30, tileY: 10 }, now);
         assert.equal(emitted.length, 1, 'a live Home Waters banner for the repo dedupes it');
         dup.dispose();
     } finally {
@@ -652,7 +652,7 @@ test('3.4: a repo\'s first live landed push folds "Maiden Voyage" into its summa
     harbor.setMetaStore(store);
     await settle();
     harbor.state.batches.set('m1', landedBatch('m1', '/w/maiden'));
-    harbor._observeMaidenVoyages();
+    harbor._cards._observeMaidenVoyages();
     assert.equal(harbor.isMaidenVoyage('m1'), true);
     assert.deepEqual(store.meta.get(HARBOR_MAIDEN_VOYAGES_META_KEY), ['/w/maiden'], 'persisted');
     const ctx = recordingCtx();
@@ -660,7 +660,7 @@ test('3.4: a repo\'s first live landed push folds "Maiden Voyage" into its summa
     assert.ok(ctx.texts.some(text => text.startsWith('Maiden Voyage · maiden · 2 commits')), ctx.texts.join(' | '));
     // The second push of the same repo is an ordinary card.
     harbor.state.batches.set('m2', landedBatch('m2', '/w/maiden', { startedAt: SIM_T0 + 5000, sequence: 2 }));
-    harbor._observeMaidenVoyages();
+    harbor._cards._observeMaidenVoyages();
     assert.equal(harbor.isMaidenVoyage('m2'), false);
     const second = recordingCtx();
     harbor._drawSummaryCard(second, { width: 1280, height: 720 }, null, harbor.state.batches.get('m2'), SIM_T0 + 6000, {});
@@ -668,7 +668,7 @@ test('3.4: a repo\'s first live landed push folds "Maiden Voyage" into its summa
     // A replayed push only records its repo; a failed one is not a landing.
     harbor.state.batches.set('r1', landedBatch('r1', '/w/replayed', { replayed: true }));
     harbor.state.batches.set('f1', landedBatch('f1', '/w/failed', { status: 'failed' }));
-    harbor._observeMaidenVoyages();
+    harbor._cards._observeMaidenVoyages();
     assert.equal(harbor.isMaidenVoyage('r1'), false, 'a replay never earns the title');
     assert.equal(harbor.isMaidenVoyage('f1'), false);
     assert.ok(store.meta.get(HARBOR_MAIDEN_VOYAGES_META_KEY).includes('/w/replayed'), 'the replayed repo is remembered');
@@ -681,7 +681,7 @@ test('3.4: a repo\'s first live landed push folds "Maiden Voyage" into its summa
     await settle();
     reloaded.state.batches.set('m3', landedBatch('m3', '/w/maiden'));
     reloaded.state.batches.set('m4', landedBatch('m4', '/w/replayed'));
-    reloaded._observeMaidenVoyages();
+    reloaded._cards._observeMaidenVoyages();
     assert.equal(reloaded.isMaidenVoyage('m3'), false);
     assert.equal(reloaded.isMaidenVoyage('m4'), false, 'replayed history counted as its first voyage');
     reloaded.dispose();
@@ -690,11 +690,11 @@ test('3.4: a repo\'s first live landed push folds "Maiden Voyage" into its summa
 test('3.4: before the history loads (or without a store) no card is titled', async () => {
     const harbor = new HarborTraffic({});
     harbor.state.batches.set('n1', landedBatch('n1', '/w/nostore'));
-    harbor._observeMaidenVoyages();
+    harbor._cards._observeMaidenVoyages();
     assert.equal(harbor.isMaidenVoyage('n1'), false, 'no store: never');
     const store = memoryStore();
     harbor.setMetaStore(store);
-    harbor._observeMaidenVoyages();
+    harbor._cards._observeMaidenVoyages();
     assert.equal(harbor.isMaidenVoyage('n1'), false, 'still loading');
     await settle();
     assert.equal(harbor.isMaidenVoyage('n1'), true, 'decided once loaded');
@@ -764,7 +764,7 @@ test('3.4 fix: on first deploy the repos already christened are presumed to have
     assert.ok(store.meta.get(HARBOR_MAIDEN_VOYAGES_META_KEY).includes('/w/christened'), 'the seeded history is written at once');
     harbor.state.batches.set('k1', landedBatch('k1', '/w/christened'));
     harbor.state.batches.set('k2', landedBatch('k2', '/w/brand-new'));
-    harbor._observeMaidenVoyages();
+    harbor._cards._observeMaidenVoyages();
     assert.equal(harbor.isMaidenVoyage('k1'), false);
     assert.equal(harbor.isMaidenVoyage('k2'), true);
     harbor.dispose();
@@ -774,7 +774,7 @@ test('3.4 fix: on first deploy the repos already christened are presumed to have
     later.setMetaStore(written);
     await settle();
     later.state.batches.set('k3', landedBatch('k3', '/w/christened'));
-    later._observeMaidenVoyages();
+    later._cards._observeMaidenVoyages();
     assert.equal(later.isMaidenVoyage('k3'), true);
     later.dispose();
 });
@@ -787,7 +787,7 @@ test('3.3 fix: a PR-less `run` pass never lands on a PR cutter opened after it; 
     const cutter = { id: 'pr7', project: '/w/run', branch: 'feat', status: 'anchored', prShip: true, pr: 7, prCreatedAt: T + 10 * 60e3, eventTime: T + 10 * 60e3 };
     harbor.state.ships.set('pr7', cutter);
     const at = T + 10 * 60e3 + 50;
-    harbor._pruneChecksState(at);
+    harbor._ingest._pruneChecksState(at);
     harbor.observeChecksEvents([{ type: 'checks', id: 'run-pass', project: '/w/run', outcome: 'pass', completedAt: T, source: 'run' }], at);
     assert.equal(harbor.checksStateForShip(cutter, at), null, 'no checks pennant on PR #7');
     assert.equal(harbor.checksForFleetCard(cutter, at), null, 'nor on its card');
@@ -876,7 +876,7 @@ test('3.1 fix: a return reads the reducer-bound origin, home and corridor (boome
     const ship = [...harbor.state.ships.values()].find(item => item.status === 'rejecting');
     assert.ok(ship);
     const field = harborWaterField();
-    const slip = harbor._shipStartTile(ship);
+    const slip = harbor._motion._shipStartTile(ship);
     const from = field.nearestClear({ tileX: slip.tileX + 1.5, tileY: slip.tileY - 1 }, harborHullClearance(ship));
     const home = field.nearestClear({ tileX: slip.tileX - 0.8, tileY: slip.tileY + 0.6 }, harborHullClearance(ship));
     const exitId = Object.keys(HARBOR_OPEN_SEA_CORRIDORS).find(id => id === 'open-sea.ne') || Object.keys(HARBOR_OPEN_SEA_CORRIDORS)[0];
@@ -948,7 +948,7 @@ test('3.4 fix: convoy plate claims clear every frame, stay above the chevrons an
     const claims = [];
     const claim = harbor._claimPlate.bind(harbor);
     harbor._claimPlate = (...args) => { claims.push(args); return claim(...args); };
-    harbor._plateMeasure = { get font() { return 'test-wide-font'; }, set font(_) {}, measureText: text => ({ width: String(text).length * 9 }) };
+    harbor._cards._plateMeasure = { get font() { return 'test-wide-font'; }, set font(_) {}, measureText: text => ({ width: String(text).length * 9 }) };
     harbor._plateBoxes.push({ x0: -1e6, x1: 1e6, y0: -1e6, y1: 1e6 });
     const reserved = harbor._reserveConvoyPlate(leader, 1);
     assert.equal(claims.at(-1)[6].above, true);
@@ -966,7 +966,7 @@ test('3.3 fix: a hull behind a building whose mask has not loaded never takes th
     };
     const building = { entry: { id: 'building.lighthouse' }, wx: 0, wy: 0 };
     const behind = hitHarbor({ sprites, item: { behindBuilding: true, behindBuildingDrawable: building } });
-    assert.equal(behind.harbor._buildingMaskTest(building), true, 'no mask yet: covers all');
+    assert.equal(behind.harbor._marks._buildingMaskTest(building), true, 'no mask yet: covers all');
     assert.equal(behind.harbor.hitTestShip(206, 295), null);
     behind.harbor.dispose();
 });
@@ -1008,9 +1008,9 @@ test('09-02: harbor ingest prefers settled commits, _shipPrNumber checks prNumbe
     assert.equal(settledShip?.sha, 'abc1234');
 
     // 2. _shipPrNumber reads ship.prNumber first and ignores free-text `#N` in titles.
-    assert.equal(harbor._shipPrNumber({ prNumber: 17, label: 'PR fixes #99' }), 17);
-    assert.equal(harbor._shipPrNumber({ prNumber: null, label: 'PR fixes #99' }), null);
-    assert.equal(harbor._shipPrNumber({ label: 'PR #42' }), 42);
+    assert.equal(harbor._ingest._shipPrNumber({ prNumber: 17, label: 'PR fixes #99' }), 17);
+    assert.equal(harbor._ingest._shipPrNumber({ prNumber: null, label: 'PR fixes #99' }), null);
+    assert.equal(harbor._ingest._shipPrNumber({ label: 'PR #42' }), 42);
 
     // 3. Inbound pull/fetch ships never swallow a commit sharing the same project/label.
     let state = reduceHarborTrafficState(null, [

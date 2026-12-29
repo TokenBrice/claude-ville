@@ -131,7 +131,7 @@ test('M05-5 riding lights: a moored hull shows its anchor light, a hull under wa
     }
     // The choice reads the ship's own motion only: the same hull under way
     // lights its full strip.
-    harbor._shipUnderWay = () => true;
+    harbor._motion._shipUnderWay = () => true;
     harbor.advance(16);
     for (const item of harbor.enumerateHullDrawables(T + 16)) assert.notEqual(item.pose.lamps.anchor, true);
 });

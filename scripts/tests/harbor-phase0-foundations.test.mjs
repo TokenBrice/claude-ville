@@ -283,7 +283,7 @@ test('0.1: reducer and renderer share one clock; the batch ends with its last hu
         // The renderer draws it to its last texel and not a frame past it.
         const live = harbor._shipDrawable({ ...ship }, timeline.visualEndAt - 200);
         assert.ok(live?.payload, 'still drawn just before its end');
-        const pose = harbor._hullPose(live.payload);
+        const pose = harbor._motion._hullPose(live.payload);
         assert.equal(harbor._departureAlpha(live.payload) < 1, true, 'dissolving at the end');
         assert.equal(pose, null, 'no hull strip loaded in this harness');
         assert.equal(harbor._shipDrawable({ ...ship }, timeline.visualEndAt + 1), null);
@@ -322,7 +322,7 @@ test('0.1: the 25 s failure window stands, with the failed slip sealed', () => {
     assert.equal(batch.sealedOriginPoints.length, 1);
     assert.equal(batch.sealedOriginPoints[0].shipId, 'f-1');
     assert.ok(harbor.getFailedPushState(T + 24 * S), 'the failure stands inside its window');
-    const batchFailures = (now) => [...harbor.state.batches.values()].filter(item => item.status === 'failed' && harbor._batchSummaryAge(item, now) <= PUSH_SUMMARY_WINDOW_MS).length;
+    const batchFailures = (now) => [...harbor.state.batches.values()].filter(item => item.status === 'failed' && harbor._cards._batchSummaryAge(item, now) <= PUSH_SUMMARY_WINDOW_MS).length;
     assert.equal(batchFailures(T + VILLAGE_PUSH_FAILURE_WINDOW_MS - 1), 1);
     assert.equal(batchFailures(T + VILLAGE_PUSH_FAILURE_WINDOW_MS + 1), 0);
     harbor.dispose();
@@ -508,12 +508,12 @@ test('0.5: berth moves and storage transfers keep a constant heading through dis
         at: T - 33, heading: null, stillSince: T, launchAt: 0, status: 'docked',
         relocation: { path, goal: worldToTile(goalWorld.x, goalWorld.y), startedAt: T, duration },
     };
-    harbor._motion.set('mover', m);
+    harbor._motion.byShipId.set('mover', m);
     const times = Array.from({ length: 120 }, (_, i) => T + i * 33);
     assertOpeningHeading('berth move', (now) => {
         if (!m.relocation) return null;
         const payload = { id: 'mover', status: 'docked', x: goalWorld.x, y: goalWorld.y };
-        harbor._settleShipMotion(payload, now);
+        harbor._motion._settleShipMotion(payload, now);
         if (!payload.relocating) return null;
         const distance = easedSailProgress((now - T) / duration) * path.length;
         return { x: payload.x, y: payload.y, tailX: payload.tailX, tailY: payload.tailY, distance };
@@ -522,7 +522,7 @@ test('0.5: berth moves and storage transfers keep a constant heading through dis
     const route = sailPath(composeStorageTransferTiles(from, goal));
     harbor.storageTransfers.set('stored', { id: 'stored', startedAt: T, duration: 6000, route });
     assertOpeningHeading('storage transfer', (now) => {
-        const pos = harbor._storageTransferPosition('stored', goalWorld, now);
+        const pos = harbor._motion._storageTransferPosition('stored', goalWorld, now);
         if (!pos || pos.progress === 1) return null;
         return { ...pos, distance: easedSailProgress((now - T) / 6000) * route.length };
     }, times);
@@ -569,17 +569,17 @@ test('0.4: the release sloop sails on its live tangent at ground speed, lamps ou
     harbor.setLampsLit(true);
     const now = T;
     harbor.launchReleaseSail({ key: 'v1.0.0', now });
-    const sail = harbor._releaseSails.get('v1.0.0');
+    const sail = harbor._cards._releaseSails.get('v1.0.0');
     // The route is measured in ground tiles.
     assert.ok(sail.length > 5 && sail.length < 200, `route ${sail.length} tiles`);
     // At the slip: bow along the first leg, revealing with its lamps out.
-    const arriving = harbor._releaseSailDrawable(sail, now + 10).payload;
+    const arriving = harbor._cards._releaseSailDrawable(sail, now + 10).payload;
     assert.equal(arriving.heading, hullHeadingDirection(sail.lead.x, sail.lead.y));
     // (An authored, unmirrored view: node cannot bake a mirrored lamp strip.)
-    const arrivingPose = harbor._hullPose({ ...arriving, heading: 'sw' });
+    const arrivingPose = harbor._motion._hullPose({ ...arriving, heading: 'sw' });
     assert.ok(arrivingPose.reveal < 1);
     assert.equal(arrivingPose.lamps, null);
-    const whole = harbor._hullPose({ ...harbor._releaseSailDrawable(sail, now + 2000).payload, heading: 'sw' });
+    const whole = harbor._motion._hullPose({ ...harbor._cards._releaseSailDrawable(sail, now + 2000).payload, heading: 'sw' });
     assert.equal(whole.reveal, 1);
     assert.ok(whole.lamps, 'lit once whole');
     harbor.endReleaseSail('v1.0.0', now + 2000);
@@ -587,7 +587,7 @@ test('0.4: the release sloop sails on its live tangent at ground speed, lamps ou
     let previous = null;
     let dissolving = false;
     for (let t = 2000; t < 200_000; t += 100) {
-        const drawable = harbor._releaseSailDrawable(sail, now + t);
+        const drawable = harbor._cards._releaseSailDrawable(sail, now + t);
         if (!drawable) break;
         const payload = drawable.payload;
         const hx = payload.x - payload.tailX;
@@ -595,7 +595,7 @@ test('0.4: the release sloop sails on its live tangent at ground speed, lamps ou
         assert.ok(Math.hypot(hx, hy) > 1, `tangent dropped out at +${t} ms`);
         if (t > 2100) assert.equal(payload.heading, hullHeadingDirection(hx, hy, previous?.heading), `heading off the tangent at +${t} ms`);
         headings.add(payload.heading);
-        const pose = harbor._hullPose({ ...payload, heading: 'sw' });
+        const pose = harbor._motion._hullPose({ ...payload, heading: 'sw' });
         if (pose.reveal < 1) {
             dissolving = true;
             assert.equal(pose.lamps, null, 'lamps out while dissolving');
@@ -918,11 +918,11 @@ test('fix: the waterline collar hugs only a whole hull at rest, and never pages 
     const sprites = hullSprites();
     const harbor = new HarborTraffic({ sprites });
     const base = { id: 'pose', type: 'ship', project: '/w/phase0', branch: 'main', heading: 'sw', x: 400, y: 300, tailX: 400, tailY: 300 };
-    assert.equal(harbor._hullPose({ ...base, status: 'docked' }).collar, true);
-    assert.equal(harbor._hullPose({ ...base, status: 'departing', horizonProgress: 0.4 }).collar, false);
-    assert.equal(harbor._hullPose({ ...base, status: 'scuttling', scuttleElapsed: SCUTTLE_MS * 0.5 }).collar, true);
-    assert.equal(harbor._hullPose({ ...base, status: 'docked', ghost: true, launchAlpha: 1 }).collar, false);
-    assert.equal(harbor._hullPose({ ...base, status: 'docked', ghost: true, launchAlpha: 0.5 }).collar, false);
+    assert.equal(harbor._motion._hullPose({ ...base, status: 'docked' }).collar, true);
+    assert.equal(harbor._motion._hullPose({ ...base, status: 'departing', horizonProgress: 0.4 }).collar, false);
+    assert.equal(harbor._motion._hullPose({ ...base, status: 'scuttling', scuttleElapsed: SCUTTLE_MS * 0.5 }).collar, true);
+    assert.equal(harbor._motion._hullPose({ ...base, status: 'docked', ghost: true, launchAlpha: 1 }).collar, false);
+    assert.equal(harbor._motion._hullPose({ ...base, status: 'docked', ghost: true, launchAlpha: 0.5 }).collar, false);
     harbor.dispose();
 });
 
@@ -937,7 +937,7 @@ test('fix: every ship mark waits on its reveal step', () => {
         '_drawDetachedHeadBand', '_drawAmendSuperscript', '_drawInboundCrates', '_drawCommitPennant',
         '_drawCompactGlyph', '_drawHoverCargoLabel',
     ];
-    for (const name of marks) harbor[name] = () => calls.add(name);
+    for (const name of marks) harbor._marks[name] = () => calls.add(name);
     harbor.checksStateForShip = () => ({ outcome: 'pass' });
     harbor.hoveredShipId = 'marked';
     const ctx = new Proxy({}, { get: (target, key) => (key in target ? target[key] : () => {}), set: (target, key, value) => { target[key] = value; return true; } });

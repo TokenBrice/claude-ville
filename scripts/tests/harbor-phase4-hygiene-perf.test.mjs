@@ -41,7 +41,13 @@ import {
 } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import { BAYER4 as SHARED_BAYER4 } from '../../claudeville/src/domain/utils/ColorMath.js';
 import { BAYER4, WAKE_CREST, WAKE_FOAM } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
-import { CHECKS_PENNANT_HOLD_MS, HarborTraffic, harborShipClass } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import * as traffic from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import * as ingest from '../../claudeville/src/presentation/character-mode/HarborEventIngest.js';
+import * as motion from '../../claudeville/src/presentation/character-mode/HarborMotion.js';
+import * as cards from '../../claudeville/src/presentation/character-mode/HarborMomentsAndCards.js';
+import * as marks from '../../claudeville/src/presentation/character-mode/HarborMarkPainters.js';
+
+const { CHECKS_PENNANT_HOLD_MS, HarborTraffic, harborShipClass } = traffic;
 
 // Phase 4 Track 4B — dead-abstraction cleanup, constant unification and the
 // reducer-only 4 Hz `reconcile` gate (nextLifecycleTransitionAt), the
@@ -339,26 +345,26 @@ test('4.3: a skipped reduction still runs the anchorage and checks observers', (
     const { harbor, agents } = harborWith(R, [commit(R, 'o1', 7, T - 10 * S), commit(R, 'o2', 8, T - 5 * S)], T);
     harbor._nextMaintenanceAt = Infinity;
     const reductions = harbor.getDiagnostics().stateReductions;
-    const key = [...harbor._activeRepoAnchorages.keys()][0];
+    const key = [...harbor._ingest._activeRepoAnchorages.keys()][0];
     assert.ok(key, 'the live repo claims an anchorage');
     harbor.reconcile(agents, T + 2 * MIN);
     assert.equal(harbor.getDiagnostics().stateReductions, reductions);
-    assert.equal(harbor._activeRepoAnchorages.get(key).lastActive, T + 2 * MIN, 'the live repo stays home');
+    assert.equal(harbor._ingest._activeRepoAnchorages.get(key).lastActive, T + 2 * MIN, 'the live repo stays home');
     // A second live repo is a reduction trigger (its anchorage moves in).
     const B = '/w/p4-observers-b';
     harbor.reconcile([...agents, agentFor(B, [], 'b')], T + 2 * MIN + 250);
     assert.equal(harbor.getDiagnostics().stateReductions, reductions + 1);
-    assert.ok(harbor.state.repoAnchorages.size >= 2 || harbor._activeRepoAnchorages.size === 2);
+    assert.ok(harbor.state.repoAnchorages.size >= 2 || harbor._ingest._activeRepoAnchorages.size === 2);
 
     // Checks TTL pruning runs on an unchanged source and bumps the version.
     const both = [...agents, agentFor(B, [], 'b')];
     harbor._nextMaintenanceAt = Infinity;
-    harbor._jettyChecks.set('jetty-k', { project: R, repoRoot: R, pr: 77, outcome: 'fail', at: T + 2 * MIN, source: 'gh' });
+    harbor._ingest._jettyChecks.set('jetty-k', { project: R, repoRoot: R, pr: 77, outcome: 'fail', at: T + 2 * MIN, source: 'gh' });
     const version = harbor.getChecksVersion();
     const before = harbor.getDiagnostics().stateReductions;
     harbor.reconcile(both, T + 2 * MIN + CHECKS_PENNANT_HOLD_MS + S);
     assert.equal(harbor.getDiagnostics().stateReductions, before, 'no reduction was due');
-    assert.equal(harbor._jettyChecks.has('jetty-k'), false, 'the expired verdict is pruned');
+    assert.equal(harbor._ingest._jettyChecks.has('jetty-k'), false, 'the expired verdict is pruned');
     assert.ok(harbor.getChecksVersion() > version, 'a pinned card refreshes on the checks-only change');
     harbor.dispose();
 });
@@ -370,16 +376,16 @@ test('4.3: a skipped reduction releases a clearing departure’s held berth on t
     const leaving = shipsOf(harbor.state, ship => ship.status === 'departing')[0];
     assert.ok(leaving);
     const releaseAt = Number(leaving.departStartedAt) + CAST_OFF_MS + HARBOR_FLEET_HOLD_MS;
-    assert.ok(harbor._dockTargets.has(leaving.id), 'a clearing departure holds its slot');
-    assert.equal(harbor._nextDockTargetsAt, releaseAt);
+    assert.ok(harbor._motion._dockTargets.has(leaving.id), 'a clearing departure holds its slot');
+    assert.equal(harbor._motion._nextDockTargetsAt, releaseAt);
     assert.ok(harbor._nextTransitionAt > releaseAt, 'no reducer deadline falls on the release');
     harbor._nextMaintenanceAt = Infinity;
     const reductions = harbor.getDiagnostics().stateReductions;
     harbor.reconcile(agents, releaseAt - 1);
-    assert.ok(harbor._dockTargets.has(leaving.id));
+    assert.ok(harbor._motion._dockTargets.has(leaving.id));
     harbor.reconcile(agents, releaseAt);
     assert.equal(harbor.getDiagnostics().stateReductions, reductions, 'the reducer stayed gated');
-    assert.equal(harbor._dockTargets.has(leaving.id), false, 'the berth is released at castOff + fleet hold');
+    assert.equal(harbor._motion._dockTargets.has(leaving.id), false, 'the berth is released at castOff + fleet hold');
     harbor.dispose();
 });
 
@@ -435,7 +441,7 @@ test('4.3: hash phases and the hull class live on the motion record', () => {
     const R = '/w/p4-phases';
     const { harbor } = harborWith(R, [commit(R, 'm1', 31, T - 10 * S)], T);
     harbor.enumerateDrawables(T + 16);
-    const m = harbor._motion.get('m1');
+    const m = harbor._motion.byShipId.get('m1');
     assert.ok(m?.phases, 'phases cached on the motion record');
     assert.equal(m.phases.swayPhase, (stableHash('m1:sway') % 1000) / 1000 * Math.PI * 2);
     assert.equal(m.phases.swingHash, stableHash('m1:swing'));
@@ -537,6 +543,21 @@ test('4.2: write-only departure fields are gone; departEventId stays', () => {
     assert.equal(typeof HarborTraffic.prototype.setWaterRouteData, 'undefined');
     assert.equal('waterRouteData' in harbor, false);
     harbor.dispose();
+});
+
+test('HarborTraffic keeps the original bindings for helpers moved to collaborators', () => {
+    for (const [owner, names] of [
+        [ingest, ['CHECKS_PENNANT_HOLD_MS', 'normalizeHarborPullRequestEvent', 'pendingRepoSummariesFromDockSummaries']],
+        [motion, ['CONVOY_ECHELON_TILES', 'CONVOY_SWAY_BUDGET_TILES', 'convoyEchelonOffset', 'convoyLateralOffset',
+            'sailPath', 'sampleSailPath', 'sailTail', 'harborShipClass', 'TURN_BEAT_MS', 'TURN_BEATS', 'headingTurnBeats']],
+        [cards, ['HARBOR_MAIDEN_VOYAGES_META_KEY', 'convoyPlateLabel']],
+        [marks, ['forcePennantFlies']],
+    ]) {
+        for (const name of names) {
+            assert.ok(Object.hasOwn(traffic, name), name);
+            assert.equal(traffic[name], owner[name], name);
+        }
+    }
 });
 
 test('4.2: one tier lookup, one Bayer table, one foam pair, one pier deck lift', () => {
@@ -814,15 +835,15 @@ test('4 fix: a departure turned out of its return releases its berth with no cas
     assert.equal(turned.turnedFromReturn, true);
     assert.equal(turned.castOffEndAt, turned.departStartedAt, 'under way already: no cast-off');
     const releaseAt = turned.castOffEndAt + HARBOR_FLEET_HOLD_MS;
-    assert.equal(harbor._nextDockTargetsAt, releaseAt, 'released at its own cast-off end, not 1.5 s late');
+    assert.equal(harbor._motion._nextDockTargetsAt, releaseAt, 'released at its own cast-off end, not 1.5 s late');
     assert.equal(HarborState.harborBerthReleaseAt(turned), releaseAt);
     assert.ok(HarborState.buildProjectedDockTargets(harbor.state, releaseAt - 1).has('tr1'));
     assert.equal(HarborState.buildProjectedDockTargets(harbor.state, releaseAt).has('tr1'), false);
     harbor._nextMaintenanceAt = Infinity;
     harbor.reconcile([agentFor(R, wire)], releaseAt - 1);
-    assert.ok(harbor._dockTargets.has('tr1'));
+    assert.ok(harbor._motion._dockTargets.has('tr1'));
     harbor.reconcile([agentFor(R, wire)], releaseAt);
-    assert.equal(harbor._dockTargets.has('tr1'), false);
+    assert.equal(harbor._motion._dockTargets.has('tr1'), false);
     harbor.dispose();
 });
 
@@ -864,46 +885,46 @@ test('4 fix: a release sloop settles after a sleep through its crown, and on a l
     const launch = (key) => {
         const harbor = new HarborTraffic({});
         harbor.launchReleaseSail({ key, clock: null, now: T });
-        const sail = harbor._releaseSails.get(key);
+        const sail = harbor._cards._releaseSails.get(key);
         sail.clock = crownClock(harbor, key);
         return { harbor, sail };
     };
     for (const sleep of [10 * MIN, 5 * HOUR]) {
         const { harbor, sail } = launch(`v-sleep-${sleep}`);
         // A few frames into the anticipation, then the tab sleeps.
-        for (let at = T + 600; at <= T + 700; at += 16) harbor._releaseSailDrawable(sail, at);
+        for (let at = T + 600; at <= T + 700; at += 16) harbor._cards._releaseSailDrawable(sail, at);
         assert.equal(sail.castOffAt, null, 'still at its slip');
         const wake = T + 700 + sleep;
-        assert.equal(harbor._releaseSailDrawable(sail, wake), null, 'gone on wake, never launched at 0%');
-        assert.equal(harbor._releaseSails.size, 0);
+        assert.equal(harbor._cards._releaseSailDrawable(sail, wake), null, 'gone on wake, never launched at 0%');
+        assert.equal(harbor._cards._releaseSails.size, 0);
         assert.ok(sail.castOffAt >= T + 600 + 280 - 16 && sail.castOffAt <= T + 700 + 280, 'cast off on the crown clock');
         harbor.dispose();
     }
     // A live frame cadence casts off on the frame the follow begins.
     const live = launch('v-live');
     let at = T + 600;
-    for (; live.sail.castOffAt == null && at < T + 2000; at += 16) live.harbor._releaseSailDrawable(live.sail, at);
+    for (; live.sail.castOffAt == null && at < T + 2000; at += 16) live.harbor._cards._releaseSailDrawable(live.sail, at);
     assert.equal(live.sail.castOffAt, at - 16, 'a live frame casts off at once');
-    const drawn = live.harbor._releaseSailDrawable(live.sail, at + 500);
+    const drawn = live.harbor._cards._releaseSailDrawable(live.sail, at + 500);
     assert.ok(drawn, 'under way');
     // Reduced motion turned on after the cast-off settles it.
     live.harbor.setMotionScale(0);
-    assert.equal(live.harbor._releaseSails.size, 0, 'settled by the toggle');
-    assert.equal(live.harbor._releaseSailDrawable(live.sail, at + 520), null);
+    assert.equal(live.harbor._cards._releaseSails.size, 0, 'settled by the toggle');
+    assert.equal(live.harbor._cards._releaseSailDrawable(live.sail, at + 520), null);
     live.harbor.dispose();
     // One still at its slip keeps its static crown until it ends.
     const still = launch('v-still');
     still.harbor.setMotionScale(0);
-    assert.equal(still.harbor._releaseSails.size, 1);
+    assert.equal(still.harbor._cards._releaseSails.size, 1);
     still.harbor.endReleaseSail('v-still', T + S);
-    assert.equal(still.harbor._releaseSails.size, 0);
+    assert.equal(still.harbor._cards._releaseSails.size, 0);
     still.harbor.dispose();
     // The drawable path alone (no toggle) never lets a cast-off sloop drift on.
     const drift = launch('v-drift');
-    for (at = T + 600; drift.sail.castOffAt == null && at < T + 2000; at += 16) drift.harbor._releaseSailDrawable(drift.sail, at);
+    for (at = T + 600; drift.sail.castOffAt == null && at < T + 2000; at += 16) drift.harbor._cards._releaseSailDrawable(drift.sail, at);
     drift.harbor.motionScale = 0;
-    assert.equal(drift.harbor._releaseSailDrawable(drift.sail, at + 16), null);
-    assert.equal(drift.harbor._releaseSails.size, 0);
+    assert.equal(drift.harbor._cards._releaseSailDrawable(drift.sail, at + 16), null);
+    assert.equal(drift.harbor._cards._releaseSails.size, 0);
     drift.harbor.dispose();
 });
 
@@ -929,7 +950,7 @@ test('recorded rewind clears future ships and replays identical slices without d
     assert.equal(harbor.state.ships.get('early').status, 'departing');
     assert.ok(shipsOf(harbor.state, ship => ship.prShip).length);
     assert.ok(harbor.state.batches.size);
-    assert.ok(harbor._seenChecksIds.has('future-check'));
+    assert.ok(harbor._ingest._seenChecksIds.has('future-check'));
     const version = harbor.getDiagnostics().stateVersion;
 
     harbor.reset();
@@ -938,13 +959,13 @@ test('recorded rewind clears future ships and replays identical slices without d
     assert.equal(harbor.hoveredShipId, null);
     assert.deepEqual(harbor.getPendingRepoSummaries(), []);
     assert.equal(harbor.consumeChecksPassFlash(), false);
-    assert.equal(harbor._checksSnapshotAt, null);
-    assert.equal(harbor._seenChecksIds.size, 0);
-    assert.equal(harbor._motion.size, 0);
-    assert.equal(harbor._releaseSails.size, 0);
+    assert.equal(harbor._ingest._checksSnapshotAt, null);
+    assert.equal(harbor._ingest._seenChecksIds.size, 0);
+    assert.equal(harbor._motion.byShipId.size, 0);
+    assert.equal(harbor._cards._releaseSails.size, 0);
     assert.equal(harbor.enumerateHullDrawables(T).length, 0);
     assert.equal(harbor.sprites, sprites);
-    assert.equal(harbor._activeBannerProbe, bannerProbe);
+    assert.equal(harbor._cards._activeBannerProbe, bannerProbe);
 
     replay(first, T);
     assert.deepEqual([...harbor.state.ships.keys()], ['early']);

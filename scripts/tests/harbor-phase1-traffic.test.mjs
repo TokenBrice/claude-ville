@@ -163,18 +163,18 @@ test('1.3: the V wake tapers 3 → 2 → 1 with the dissolve, its trailing foam 
 test('1.3: the harbor pose tapers its wake on reveal 3 → 2 → 1 (keep 12 → 8 → 4), none only once gone', () => {
     const harbor = new HarborTraffic({});
     const strip = { image: { width: 197, height: 120 }, frameWidth: 197, anchorX: 98, anchorY: 100, direction: 'e' };
-    harbor._hullStripFor = () => strip;
-    harbor._prebuildDissolve = () => false;
+    harbor._motion._hullStripFor = () => strip;
+    harbor._motion._prebuildDissolve = () => false;
     const base = { id: 'taper', type: 'ship', project: '/w/taper', status: 'departing', x: 400, y: 300, tailX: 390, tailY: 295, progress: 0.9, visualPackSize: 50 };
     const steps = [];
     for (const keep of [16, 12, 8, 4]) {
-        harbor._shipRevealLevel = () => keep;
-        const pose = harbor._hullPose(base);
+        harbor._motion._shipRevealLevel = () => keep;
+        const pose = harbor._motion._hullPose(base);
         steps.push({ keep, revealStep: pose?.revealStep, wake: pose?.wake?.taperStep ?? 0 });
     }
     assert.deepEqual(steps.map(step => step.wake), [3, 3, 2, 1]);
-    harbor._shipRevealLevel = () => 0;
-    assert.equal(harbor._hullPose(base), null, 'gone: no pose, no wake');
+    harbor._motion._shipRevealLevel = () => 0;
+    assert.equal(harbor._motion._hullPose(base), null, 'gone: no pose, no wake');
     harbor.dispose();
 });
 
@@ -241,12 +241,12 @@ test('1.3: the dissolve masks pre-build lazily, one per call, then stop', () => 
         const harbor = new HarborTraffic({});
         const fresh = () => ({ image: { width: 32, height: 16 }, frameWidth: 16, anchorX: 8, anchorY: 12 });
         const leaving = { status: 'departing', remainingTiles: 6 };
-        assert.equal(harbor._prebuildDissolve({ status: 'departing', remainingTiles: 20 }, fresh()), false, 'not yet');
-        assert.equal(harbor._prebuildDissolve({ status: 'docked', remainingTiles: 1 }, fresh()), false);
-        assert.equal(harbor._prebuildDissolve(leaving, fresh()), true);
-        assert.equal(harbor._prebuildDissolve({ status: 'exiting', remainingTiles: 2 }, fresh()), false, 'one per frame');
+        assert.equal(harbor._motion._prebuildDissolve({ status: 'departing', remainingTiles: 20 }, fresh()), false, 'not yet');
+        assert.equal(harbor._motion._prebuildDissolve({ status: 'docked', remainingTiles: 1 }, fresh()), false);
+        assert.equal(harbor._motion._prebuildDissolve(leaving, fresh()), true);
+        assert.equal(harbor._motion._prebuildDissolve({ status: 'exiting', remainingTiles: 2 }, fresh()), false, 'one per frame');
         harbor.advance(16);
-        assert.equal(harbor._prebuildDissolve({ status: 'exiting', remainingTiles: 2 }, fresh()), true, 'next frame');
+        assert.equal(harbor._motion._prebuildDissolve({ status: 'exiting', remainingTiles: 2 }, fresh()), true, 'next frame');
         harbor.dispose();
     });
 });
@@ -261,8 +261,8 @@ test('1.4: every force flag flies its pennant on every hull class until the flag
         for (const visualPackSize of [1, 2, 5, 10, 20, 30, 40, 50]) {
             for (const repoDockCount of [1, 3, 4, 6, 8, 12]) {
                 const calls = [];
-                harbor._drawForcePennant = (c, ship, zoom, shipClass) => { calls.push(shipClass.key); classes.add(shipClass.key); };
-                harbor._drawForceIncludesUnderline = () => calls.push('underline');
+                harbor._marks._drawForcePennant = (c, ship, zoom, shipClass) => { calls.push(shipClass.key); classes.add(shipClass.key); };
+                harbor._marks._drawForceIncludesUnderline = () => calls.push('underline');
                 const ship = {
                     id: `f-${force}-${visualPackSize}-${repoDockCount}`, type: 'ship', project: '/w/force', branch: 'main', status: 'departing',
                     pushStatus: 'success', x: 300, y: 300, pushForce: force, visualPackSize, repoDockCount, repoTotalDockCount: repoDockCount, squadShipCount: repoDockCount,
@@ -286,9 +286,9 @@ test('1.4 (P1-Fix-B): a docked hull back from a rejected, cancelled or failed fo
     const ctx = anyCtx();
     let pennants = 0;
     let cautions = 0;
-    harbor._drawForcePennant = () => { pennants++; };
-    harbor._drawForceIncludesUnderline = () => { pennants++; };
-    harbor._drawRejectedCautionFlag = () => { cautions++; };
+    harbor._marks._drawForcePennant = () => { pennants++; };
+    harbor._marks._drawForceIncludesUnderline = () => { pennants++; };
+    harbor._marks._drawRejectedCautionFlag = () => { cautions++; };
     for (const force of [true, 'lease', 'includes']) {
         for (const pushStatus of ['rejected', 'cancelled', 'failed']) {
             for (const visualPackSize of [1, 5, 50]) {
@@ -408,8 +408,8 @@ test('1.5: off-screen beats fold into one edge plate, never on a Pure Stage', ()
     const harbor = new HarborTraffic({});
     const T = 7_000_000;
     for (let i = 0; i < 3; i++) syntheticBatch(harbor, `edge-${i}`, T + i);
-    harbor._castOffPlacement = (moment) => ({ anchor: { mode: 'edge', id: moment.batch.id }, lift: 0, pennantLift: 13, slip: moment.mark.slip });
-    harbor._paintCastOff = () => assert.fail('an off-screen beat never paints');
+    harbor._cards._castOffPlacement = (moment) => ({ anchor: { mode: 'edge', id: moment.batch.id }, lift: 0, pennantLift: 13, slip: moment.mark.slip });
+    harbor._cards._paintCastOff = () => assert.fail('an off-screen beat never paints');
     const result = harbor._drawCastOffs(anyCtx(), 1, T + 10);
     assert.deepEqual(result, { drawn: [], edges: 3, word: '3 PUSHES' });
     const body = String(HarborTraffic.prototype._drawCastOffs);
@@ -430,13 +430,13 @@ test('1.5 (P1-Fix-B): the 4-beat cap applies to on-screen beats only; every off-
         for (let i = 0; i < on; i++) syntheticBatch(harbor, `on-${i}`, T + i);
         for (let i = 0; i < off; i++) syntheticBatch(harbor, `off-${i}`, T + 100 + i);
         const painted = [];
-        harbor._castOffPlacement = (moment) => ({
+        harbor._cards._castOffPlacement = (moment) => ({
             anchor: { mode: moment.batch.id.startsWith('off-') ? 'edge' : 'place', id: moment.batch.id, x: 0, y: 0 },
             lift: 0,
             pennantLift: 13,
             slip: moment.mark.slip,
         });
-        harbor._paintCastOff = (ctx, moment) => painted.push(moment.batch.id);
+        harbor._cards._paintCastOff = (ctx, moment) => painted.push(moment.batch.id);
         const result = harbor._drawCastOffs(anyCtx(), 1, T + 200);
         assert.equal(result.drawn.length, drawnCount, `${on} on + ${off} off: ${drawnCount} drawn`);
         assert.ok(result.drawn.every(id => id.startsWith('on-')));
@@ -454,12 +454,12 @@ test('1.5 (P1-Fix-B): a force push lifts the cast-off pennant one pennant height
     const plain = syntheticBatch(harbor, 'plain', T);
     const forced = syntheticBatch(harbor, 'forced', T, { force: 'lease' });
     const topOf = (batch, phase) => {
-        const mark = harbor._batchMark(batch, T);
+        const mark = harbor._cards._batchMark(batch, T);
         const moment = { batch, mark, phase: { phase, step: 3, alpha: 1 }, still: true };
-        const placement = harbor._castOffPlacement(moment, 1);
+        const placement = harbor._cards._castOffPlacement(moment, 1);
         const ys = [];
-        harbor._castOffPennant = (ctx, x, y) => ys.push(y);
-        harbor._paintCastOff(anyCtx(), moment, placement);
+        harbor._cards._castOffPennant = (ctx, x, y) => ys.push(y);
+        harbor._cards._paintCastOff(anyCtx(), moment, placement);
         assert.equal(ys.length, 1, `${phase}: the pennant drew`);
         return { lift: placement.pennantLift, top: Math.min(...ys) };
     };
@@ -470,8 +470,8 @@ test('1.5 (P1-Fix-B): a force push lifts the cast-off pennant one pennant height
         assert.equal(a.top - b.top, 16, `${phase}: the cloth sits 16 texels higher`);
     }
     // A lead hull flying a force pennant lifts it too.
-    assert.equal(harbor._castOffForced({ force: null }, { status: 'departing', pushStatus: 'success', pushForce: true }), true);
-    assert.equal(harbor._castOffForced({ force: null }, { status: 'docked', pushStatus: 'rejected', pushForce: true }), false);
+    assert.equal(harbor._cards._castOffForced({ force: null }, { status: 'departing', pushStatus: 'success', pushForce: true }), true);
+    assert.equal(harbor._cards._castOffForced({ force: null }, { status: 'docked', pushStatus: 'rejected', pushForce: true }), false);
     harbor.dispose();
 });
 
@@ -506,7 +506,7 @@ test('1.5 (P1-Fix-B): the farewell chevrons paint only ALPHA_QUANTA alphas', () 
             fillStyle: '',
             fillRect() { alphas.add(this.globalAlpha); },
         };
-        harbor._drawFarewell(ctx, { x: 400, y: 300, hx: 1, hy: 0.5, step });
+        harbor._cards._drawFarewell(ctx, { x: 400, y: 300, hx: 1, hy: 0.5, step });
         assert.ok(alphas.size > 0, `step ${step} paints`);
         for (const alpha of alphas) assert.ok(ALPHA_QUANTA.includes(alpha), `step ${step}: alpha ${alpha} on the quanta`);
         assert.equal(ctx.globalAlpha, 1);
@@ -586,9 +586,9 @@ test('1.5 (P1-Fix-B): a full-height side panel over the preferred column moves t
         assert.ok(box.left >= 14);
     }
     // The spot search itself: a blocked column falls back beside the blocker.
-    const spot = harbor._summaryCardSpot(viewport, 900, 100, 344, 82, reserved);
+    const spot = harbor._cards._summaryCardSpot(viewport, 900, 100, 344, 82, reserved);
     assert.ok(spot && spot.x + 344 <= 760 - 6, `fallback column ${spot?.x}`);
-    assert.equal(harbor._summaryCardSpot(viewport, 900, 100, 344, 82, [{ left: 0, top: 0, right: 1280, bottom: 720 }]), null, 'no column at all: none');
+    assert.equal(harbor._cards._summaryCardSpot(viewport, 900, 100, 344, 82, [{ left: 0, top: 0, right: 1280, bottom: 720 }]), null, 'no column at all: none');
     harbor.dispose();
 });
 
@@ -621,14 +621,14 @@ test('1.5 (P1-Fix-B): the beat and the card anchor on the first casting-off lead
     for (const ship of ships) harbor.state.ships.set(ship.id, { type: 'ship', project: '/w/lead', status: 'departing', ...ship });
     const batch = syntheticBatch(harbor, 'lead', T, { shipIds: ships.map(ship => ship.id), sealedOriginPoints: [] });
     const lead = toWorld(26, 14);
-    const origin = harbor._batchOrigin(batch, T + 10);
+    const origin = harbor._cards._batchOrigin(batch, T + 10);
     assert.deepEqual({ x: origin.x, y: origin.y }, { x: lead.x, y: lead.y }, 'the lead hull\'s slip');
     // A pack lead ranks before its ghost on the same cast-off.
     harbor.state.ships.set('m-a', { ...harbor.state.ships.get('m-a'), departStartedAt: T, visualPackLeadId: 'm-b' });
-    assert.equal(harbor._batchLeadShip(batch).id, 'm-b');
+    assert.equal(harbor._cards._batchLeadShip(batch).id, 'm-b');
     // No hull left: the first sealed point, never their mean.
     const sealed = syntheticBatch(harbor, 'sealed', T, { sealedOriginPoints: [{ x: 10, y: 20 }, { x: 900, y: 700 }] });
-    assert.deepEqual(harbor._batchSlipOrigin(sealed), { x: 10, y: 20 });
+    assert.deepEqual(harbor._cards._batchSlipOrigin(sealed), { x: 10, y: 20 });
     harbor.dispose();
 });
 
@@ -664,7 +664,7 @@ test('1.5: a real push: the card and the beat start at cast-off from a frozen sl
         onFrame({ harbor, now }) {
             const batch = harbor.state.batches.get('push-batch:push-p1-plain');
             if (!batch) return;
-            const at = harbor._batchOrigin(batch, now);
+            const at = harbor._cards._batchOrigin(batch, now);
             origin ||= { ...at };
             assert.deepEqual(at, origin, 'the slip never moves');
             castOff ||= harbor.castOffMoments(now)[0]?.phase.phase || null;
@@ -703,7 +703,7 @@ test('1.5: the quiet farewell plays at the offshore dissolve point for its windo
     }
     // Reduced motion: none.
     const harbor = new HarborTraffic({});
-    harbor._farewells.set('x', { x: 1, y: 1, hx: 1, hy: 0, endAt: 100 });
+    harbor._cards._farewells.set('x', { x: 1, y: 1, hx: 1, hy: 0, endAt: 100 });
     harbor.setMotionScale(0);
     assert.equal(harbor.activeFinaleEffects(150).length, 0);
     harbor.dispose();
@@ -725,9 +725,9 @@ test('1.5: a rejected or cancelled push marks its start, never the map edge', ()
             onFrame({ harbor, now }) {
                 const batch = harbor.state.batches.get(`push-batch:push-${status}`);
                 if (!batch || origin) return;
-                origin = harbor._batchOrigin(batch, now);
-                const lead = harbor._batchLeadShip(batch);
-                const tile = harbor._shipStartTile(lead);
+                origin = harbor._cards._batchOrigin(batch, now);
+                const lead = harbor._cards._batchLeadShip(batch);
+                const tile = harbor._motion._shipStartTile(lead);
                 start = toWorld(tile.tileX, tile.tileY);
             },
         });
@@ -741,11 +741,11 @@ test('1.5: a rejected or cancelled push marks its start, never the map edge', ()
 test('1.6: a sea entry rises on the reveal; a moored PR crossing to its quay stays whole', () => {
     const harbor = new HarborTraffic({});
     const base = { id: 'in', type: 'ship', project: '/w/in', status: 'arriving', isInbound: true, horizonProgress: 0.9, x: 0, y: 0 };
-    assert.ok(harbor._shipRevealLevel({ ...base, arrivingKind: 'fetch', seaEntry: true }) < 16);
-    assert.ok(harbor._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', seaEntry: true }) < 16, 'an unmatched merge comes from the sea');
-    assert.equal(harbor._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', seaEntry: false, prFromTile: { tileX: 38, tileY: 13 } }), 16);
-    assert.equal(harbor._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', fromSea: false }), 16);
-    assert.equal(harbor._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', prFromTile: { tileX: 38, tileY: 13 } }), 16, 'legacy: a moored merge');
+    assert.ok(harbor._motion._shipRevealLevel({ ...base, arrivingKind: 'fetch', seaEntry: true }) < 16);
+    assert.ok(harbor._motion._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', seaEntry: true }) < 16, 'an unmatched merge comes from the sea');
+    assert.equal(harbor._motion._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', seaEntry: false, prFromTile: { tileX: 38, tileY: 13 } }), 16);
+    assert.equal(harbor._motion._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', fromSea: false }), 16);
+    assert.equal(harbor._motion._shipRevealLevel({ ...base, arrivingKind: 'pr-merge', prFromTile: { tileX: 38, tileY: 13 } }), 16, 'legacy: a moored merge');
     harbor.dispose();
 });
 
@@ -781,12 +781,12 @@ test('1.6 (P1-Fix-B): an arrival turned back mid-dissolve steps back up to whole
         id: 'pr:back', type: 'ship', project: '/w/back', status: 'arriving', arrivingKind: 'pr-merge', isInbound: true,
         seaEntry: false, prFromTile: { tileX: 40, tileY: 12 }, revealFromKeep: 4, revealFromAt: 10_000, horizonProgress: 0,
     };
-    const levels = [0, 149, 150, 300, 449, 450, 2000].map(dt => harbor._shipRevealLevel({ ...ship, revealClockNow: 10_000 + dt }));
+    const levels = [0, 149, 150, 300, 449, 450, 2000].map(dt => harbor._motion._shipRevealLevel({ ...ship, revealClockNow: 10_000 + dt }));
     assert.deepEqual(levels, [4, 4, 8, 12, 12, 16, 16], 'one Bayer step per 150 ms, never a snap');
-    assert.equal(harbor._shipRevealLevel({ ...ship, revealFromKeep: 16, revealClockNow: 10_000 }), 16);
-    assert.equal(harbor._shipRevealLevel({ ...ship, revealFromKeep: undefined, revealClockNow: 10_000 }), 16, 'no turn-back: whole');
+    assert.equal(harbor._motion._shipRevealLevel({ ...ship, revealFromKeep: 16, revealClockNow: 10_000 }), 16);
+    assert.equal(harbor._motion._shipRevealLevel({ ...ship, revealFromKeep: undefined, revealClockNow: 10_000 }), 16, 'no turn-back: whole');
     harbor.setMotionScale(0);
-    assert.equal(harbor._shipRevealLevel({ ...ship, revealClockNow: 10_000 }), 16, 'reduced motion: whole at once');
+    assert.equal(harbor._motion._shipRevealLevel({ ...ship, revealClockNow: 10_000 }), 16, 'reduced motion: whole at once');
     harbor.dispose();
 });
 
@@ -836,14 +836,14 @@ test('1.2 FP-1b (P1-Fix-B): a fast rejected or cancelled return holds 60 Hz at z
 test('1.2 FP-1b (P1-Fix-B): a release sloop counts its projected screen speed, not its ground speed', () => {
     const harbor = new HarborTraffic({});
     const path = sailPath([{ tileX: 36.2, tileY: 24.8 }, { tileX: 38.6, tileY: 24.8 }, { tileX: 44, tileY: 24.8 }]);
-    harbor._releaseSails.set('release:test', { id: 'release-sloop', castOffAt: 0, still: false, path, length: path.length });
+    harbor._cards._releaseSails.set('release:test', { id: 'release-sloop', castOffAt: 0, still: false, path, length: path.length });
     const pose = { x: 400, y: 300, frame: 0, bob: 0, tide: 0, strip: { anchorX: 20, anchorY: 30, frameWidth: 40 } };
     harbor._hullItems = [{ id: 'release-sloop', status: 'departing', releaseSail: true, pose }];
     harbor._hullFrameNow = 5000;
     const view = { left: 0, top: 0, right: 1000, bottom: 1000 };
-    const projected = harbor._releaseSailProjectedPxPerFrame({ id: 'release-sloop' });
+    const projected = harbor._cards._releaseSailProjectedPxPerFrame({ id: 'release-sloop' });
     assert.ok(projected < FAST_VESSEL_PX_PER_FRAME, `projected ${projected.toFixed(3)} px/frame at z1`);
-    assert.ok(harbor._hullWorldSpeed({ id: 'release-sloop', releaseSail: true }) / 60 > FAST_VESSEL_PX_PER_FRAME, 'its raw ground pace would have tripped it');
+    assert.ok(harbor._cards._hullWorldSpeed({ id: 'release-sloop', releaseSail: true }) / 60 > FAST_VESSEL_PX_PER_FRAME, 'its raw ground pace would have tripped it');
     assert.equal(harbor.hasFastVisibleHull({ ...view, zoom: 1 }), false, 'a slow sloop at z1 holds nothing');
     assert.equal(harbor.hasFastVisibleHull({ ...view, zoom: 2 }), true, 'the same sloop at z2 holds 60 Hz');
     harbor.dispose();
@@ -855,8 +855,8 @@ test('Astra 4 (P1-Fix-B): an arrival the reducer already resolved sails to its a
         id: 'inbound:resolved', type: 'ship', project: '/w/resolved', status: 'arriving', arrivingKind: 'pull', isInbound: true,
         arrivingToTile: { tileX: 29.5, tileY: 17.25 },
     });
-    harbor._observeDockTargets(1000);
-    const target = harbor._dockTargets.get('inbound:resolved');
+    harbor._motion._observeDockTargets(1000);
+    const target = harbor._motion._dockTargets.get('inbound:resolved');
     const world = toWorld(29.5, 17.25);
     assert.deepEqual(target, { tileX: 29.5, tileY: 17.25, x: world.x, y: world.y });
     harbor.dispose();

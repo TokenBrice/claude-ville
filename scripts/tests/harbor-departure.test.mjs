@@ -49,7 +49,7 @@ test('one compact-wire publication unfurls its existing hull and grows a split w
         steps.add(pose.sailStep);
         assert.equal(pose.wake, null);
         const payload = harbor.enumerateDrawables(T + ms).find(item => item.payload.id === commit.id).payload;
-        harbor._drawDepartureLantern({ fillRect: (...rect) => lantern.push(rect) }, payload);
+        harbor._marks._drawDepartureLantern({ fillRect: (...rect) => lantern.push(rect) }, payload);
     }
     assert.deepEqual([...steps], Array.from({ length: FULL_SAIL + 1 }, (_, i) => i));
     assert.ok(lantern.length && lantern.flat().every(Number.isInteger));
@@ -114,8 +114,8 @@ test('reduced motion settles the cargo without animating the hull or lantern', t
     harbor.reconcile([agent(commit, push)], T);
     assert.equal(harbor.enumerateHullDrawables(T).length, 0);
     const sailing = { status: 'departing', pushStatus: 'success', elapsed: 400, castingOff: true };
-    harbor._drawDepartureLantern({ fillRect: () => assert.fail('lantern in reduced motion') }, sailing);
-    assert.equal(harbor._shipRoll(sailing), 0);
+    harbor._marks._drawDepartureLantern({ fillRect: () => assert.fail('lantern in reduced motion') }, sailing);
+    assert.equal(harbor._motion._shipRoll(sailing), 0);
     assert.equal(harbor._shipHeave(sailing), 0);
 });
 

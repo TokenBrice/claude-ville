@@ -286,7 +286,7 @@ test('row 13 (Phase 4): rendered hull colour is the repo colour, branch is a pen
         assert.ok(drawn.length >= repos.length * 2, 'one hull per lane at least');
         for (const { payload } of drawn) {
             const ctx = recordingCtx();
-            traffic._drawRepoFlag(ctx, payload, 1);
+            traffic._marks._drawRepoFlag(ctx, payload, 1);
             const accent = RepoColor.repoProfile(payload.project).accent;
             assert.ok(ctx.fills.includes(rgbOf(accent)), `${payload.project}@${payload.branch} flies its repo colour`);
             assert.equal(payload.pennonKind, payload.branch === 'main' ? 'default' : 'feature');
@@ -519,7 +519,7 @@ test('moored cargo pins a colliding slot and cached stones and buoys follow the 
     });
     eventBus.emit('agent:added', first);
     RepoColor.repoProfile(home);
-    harbor._observeRepoAnchorages([second], T);
+    harbor._ingest._observeRepoAnchorages([second], T);
     eventBus.emit('agent:added', second);
     harbor.reconcile([second], T);
     const pinned = RepoColor.repoProfile(other).accent;

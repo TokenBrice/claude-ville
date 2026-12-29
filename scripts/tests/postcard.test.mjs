@@ -51,9 +51,9 @@ const WORLD_TEXT_SITES = {
         'DebugOverlay.js#drawScreen': 1,
         'DebugOverlay.js#_drawAmbientBlock': 1,
         'EffectStamps.js#drawMomentEdgePlates': 1,
-        'HarborTraffic.js#_drawShipTierBadge': 1,
-        'HarborTraffic.js#_drawRepoShield': 1,
-        'HarborTraffic.js#_drawCommitPennant': 1,
+        'HarborMarkPainters.js#_drawShipTierBadge': 1,
+        'HarborMarkPainters.js#_drawRepoShield': 1,
+        'HarborMarkPainters.js#_drawCommitPennant': 1,
         'IsometricRenderer.js#_drawAtmosphereDebug': 1,
         'SharedFileKnot.js#drawPlate': 1,
         'VillageDirectorOverlay.js#drawVillageDirectorScreen': 1,
@@ -61,7 +61,7 @@ const WORLD_TEXT_SITES = {
     },
     'postcard-safe': { 'Postcard.js#composePostcard': 1 },
     helper: {
-        'HarborTraffic.js#_fillReadableText': 2,
+        'HarborMarkPainters.js#_fillReadableText': 2,
         'WorldFrameRenderer.js#paintBoundsContext': 2,
         'WorldLabelKit.js#paintOutlinedText': 2,
     },
@@ -246,8 +246,8 @@ test('the retained ground redraws on the postcard and again on the next live fra
 test('offscreen cast-offs keep their geometry without folding into a word for postcards or Theatre', () => {
     const harbor = new HarborTraffic({});
     const ctx = new RecordingContext();
-    harbor._castOffMomentsAll = () => [1, 2].map(() => ({ phase: { phase: 'peak' } }));
-    harbor._castOffPlacement = () => ({ anchor: { mode: 'edge', x: 1, y: 1 } });
+    harbor._cards._castOffMomentsAll = () => [1, 2].map(() => ({ phase: { phase: 'peak' } }));
+    harbor._cards._castOffPlacement = () => ({ anchor: { mode: 'edge', x: 1, y: 1 } });
     try {
         const draw = () => harbor._drawCastOffs(ctx, 2, 0);
         assert.deepEqual(draw(), { drawn: [], edges: 2, word: '2 PUSHES' });

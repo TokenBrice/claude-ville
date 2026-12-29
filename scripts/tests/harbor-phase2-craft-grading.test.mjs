@@ -14,6 +14,7 @@ import {
     headingTurnBeats,
     plateSink,
 } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
+import { HarborMarkPainters } from '../../claudeville/src/presentation/character-mode/HarborMarkPainters.js';
 import { branchPennonTones, drawBranchPennon } from '../../claudeville/src/presentation/character-mode/PixelPennant.js';
 import { gradeTone } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
 import { withPostcardFrame } from '../../claudeville/src/presentation/character-mode/Postcard.js';
@@ -115,8 +116,8 @@ test('2.3: physical marks are graded on the ungraded overlay and never twice on 
 
     // Every pennant painter asks the pass for its grade hook.
     const asked = [];
-    const real = harbor._pennantGrade.bind(harbor);
-    harbor._pennantGrade = () => {
+    const real = harbor._marks._pennantGrade.bind(harbor._marks);
+    harbor._marks._pennantGrade = () => {
         const hook = real();
         asked.push(hook);
         return hook;
@@ -128,7 +129,7 @@ test('2.3: physical marks are graded on the ungraded overlay and never twice on 
         asked.length = 0;
         const ctx = recordingCtx();
         harbor._markGrade = context?.ungradedOverlay ? NIGHT : null;
-        for (const name of painters) harbor[name](ctx, flagged, 2);
+        for (const name of painters) harbor._marks[name](ctx, flagged, 2);
         harbor._markGrade = null;
         return [...asked];
     };
@@ -156,7 +157,7 @@ test('2.3: physical marks are graded on the ungraded overlay and never twice on 
     // The `--force-if-includes` underline (it flies on a departing hull).
     const underline = recordingCtx();
     harbor._markGrade = NIGHT;
-    harbor._drawForceIncludesUnderline(underline, marks, 2);
+    harbor._marks._drawForceIncludesUnderline(underline, marks, 2);
     harbor._markGrade = null;
     assert.ok(underline.fills.includes(gradeTone('#ffd34a', NIGHT)));
     // The grade is per pass: nothing lingers after draw().
@@ -305,15 +306,15 @@ test('2.4: the harbour prop painters use whole-texel primitives only (no stroke,
     const banned = ['stroke', 'strokeRect', 'setLineDash', 'beginPath', 'lineTo', 'arc', 'ellipse', 'fill'];
     for (const zoom of [1, 2, 3]) {
         const paint = {
-            _drawReleaseConvoyLine: ctx => harbor._drawReleaseConvoyLine(ctx, convoy, { x: 460, y: 330 }, zoom, 1, profile),
+            _drawReleaseConvoyLine: ctx => harbor._marks._drawReleaseConvoyLine(ctx, convoy, { x: 460, y: 330 }, zoom, 1, profile),
             _drawReleaseConvoyCue: ctx => harbor._drawReleaseConvoyCue(ctx, convoy, zoom, 1, profile),
-            _drawLagoonChannelBuoy: ctx => harbor._drawLagoonChannelBuoy(ctx, { x: 200, y: 200, profile, castOff: 0.5 }, zoom),
-            _drawInboundCrates: ctx => harbor._drawInboundCrates(ctx, ship({ inboundCargoCount: 3 }), zoom, profile),
-            _drawHarborCrate: ctx => harbor._drawHarborCrate(ctx, ship(), zoom, 1, profile),
+            _drawLagoonChannelBuoy: ctx => harbor._marks._drawLagoonChannelBuoy(ctx, { x: 200, y: 200, profile, castOff: 0.5 }, zoom),
+            _drawInboundCrates: ctx => harbor._marks._drawInboundCrates(ctx, ship({ inboundCargoCount: 3 }), zoom, profile),
+            _drawHarborCrate: ctx => harbor._marks._drawHarborCrate(ctx, ship(), zoom, 1, profile),
             _drawMooringTick: ctx => harbor._drawMooringTick(ctx, ship({ status: 'departing' }), zoom, profile, undefined, { shrink: 0.5, puff: true }),
-            _drawRepoLabelIcon: ctx => harbor._drawRepoLabelIcon(ctx, 10, 10, 6, profile),
-            _drawShipClassOverlay: ctx => harbor._drawShipClassOverlay(ctx, ship({ project: '/w/galleon' }), 1, profile, { key: 'galleon', cargoRows: 3, mastCount: 2, trim: 2 }, zoom),
-            _drawFallbackBoat: ctx => harbor._drawFallbackBoat(ctx, 400, 300, 1, { cargoRows: 2, badge: true }, profile),
+            _drawRepoLabelIcon: ctx => harbor._marks._drawRepoLabelIcon(ctx, 10, 10, 6, profile),
+            _drawShipClassOverlay: ctx => harbor._marks._drawShipClassOverlay(ctx, ship({ project: '/w/galleon' }), 1, profile, { key: 'galleon', cargoRows: 3, mastCount: 2, trim: 2 }, zoom),
+            _drawFallbackBoat: ctx => harbor._marks._drawFallbackBoat(ctx, 400, 300, 1, { cargoRows: 2, badge: true }, profile),
             _drawRepoAnchorage: ctx => harbor._drawRepoAnchorage(ctx, { x: 300, y: 300, project: '/w/grading', repoName: 'grading', docked: 2, laneCount: 2, profile }, zoom),
         };
         for (const [name, fn] of Object.entries(paint)) {
@@ -326,7 +327,7 @@ test('2.4: the harbour prop painters use whole-texel primitives only (no stroke,
         // World props keep world texels at every zoom (no 1/zoom shrink):
         // every crate and tick rect sits on whole world texels.
         const crates = recordingCtx();
-        harbor._drawInboundCrates(crates, ship({ inboundCargoCount: 4, x: 400.4, y: 300.6 }), zoom, profile);
+        harbor._marks._drawInboundCrates(crates, ship({ inboundCargoCount: 4, x: 400.4, y: 300.6 }), zoom, profile);
         for (const r of crates.rects) {
             for (const v of [r.x, r.y, r.w, r.h]) assert.ok(Number.isInteger(v), `crate rect ${JSON.stringify(r)} @z${zoom}`);
         }
@@ -334,24 +335,25 @@ test('2.4: the harbour prop painters use whole-texel primitives only (no stroke,
     }
     // The convoy line is a dash of whole texels (6 on, 5 off), not a stroke.
     const line = recordingCtx();
-    harbor._drawReleaseConvoyLine(line, ship({ x: 100, y: 100 }), { x: 160, y: 100 }, 2, 1, profile);
+    harbor._marks._drawReleaseConvoyLine(line, ship({ x: 100, y: 100 }), { x: 160, y: 100 }, 2, 1, profile);
     const xs = [...new Set(line.rects.map(r => r.x))].sort((a, b) => a - b);
     assert.ok(xs.includes(100) && xs.includes(105) && !xs.includes(106) && xs.includes(111), 'dash 6 on, 5 off');
     harbor.dispose();
 });
 
-test('2.4: HarborTraffic.js has no world-space stroke, dash or path left, and no runtime rotation', () => {
-    const source = readFileSync(join(WORLD, 'HarborTraffic.js'), 'utf8');
-    for (const call of ['.stroke(', '.strokeRect(', '.setLineDash(', '.beginPath(', '.lineTo(', '.arc(']) {
-        assert.equal(source.includes(call), false, `no ${call} in HarborTraffic.js`);
+test('2.4: harbor rendering has no world-space stroke, dash or path left, and no runtime rotation', () => {
+    for (const file of ['HarborMarkPainters.js', 'HarborMomentsAndCards.js', 'HarborMotion.js', 'HarborTraffic.js']) {
+        const source = readFileSync(join(WORLD, file), 'utf8');
+        for (const call of ['.stroke(', '.strokeRect(', '.setLineDash(', '.beginPath(', '.lineTo(', '.arc(']) {
+            assert.equal(source.includes(call), false, `no ${call} in ${file}`);
+        }
+        assert.deepEqual(transformViolations(source), [], `${file}: no rotate or non-plate scale`);
     }
-    assert.deepEqual(transformViolations(source), [], 'texel-transform-check: no rotate or non-plate scale');
     // The cleaned painters dropped the 1/zoom world-prop shrink.
     for (const name of ['_drawReleaseConvoyLine', '_drawReleaseConvoyCue', '_drawLagoonChannelBuoy', '_drawInboundCrates', '_drawMooringTick', '_drawHarborCrate']) {
-        const start = source.indexOf(`    ${name}(`);
-        const end = source.indexOf('\n    }\n', start);
-        assert.ok(start > 0 && end > start, name);
-        assert.equal(/1 \/ Math\.max\(1, zoom/.test(source.slice(start, end)), false, `${name} keeps world texels`);
+        const painter = HarborMarkPainters.prototype[name];
+        assert.equal(typeof painter, 'function', name);
+        assert.doesNotMatch(String(painter), /1 \/ Math\.max\(1, zoom/, `${name} keeps world texels`);
     }
 });
 
@@ -378,7 +380,7 @@ test('2.4: headingTurnBeats holds two beats through the quarter view on a revers
 // Drives _settleShipMotion with a crafted payload heading along (hx, hy).
 function sortie(harbor, now, status, [hx, hy], extra = {}) {
     const payload = { id: 'turner', status, x: 640, y: 480, tailX: 640 - hx, tailY: 480 - hy, ...extra };
-    harbor._settleShipMotion(payload, now);
+    harbor._motion._settleShipMotion(payload, now);
     return payload;
 }
 const NE = [32, -16];
@@ -389,7 +391,7 @@ test('2.4: a cast-off from rest swings through two held beats, then takes the fi
     harbor.motionScale = 1;
     const t0 = 1_000_000;
     const moored = { id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' };
-    harbor._settleShipMotion(moored, t0);
+    harbor._motion._settleShipMotion(moored, t0);
     assert.equal(moored.heading, 'sw');
     const seen = [];
     for (let dt = 16; dt <= TURN_BEAT_MS * TURN_BEATS + 120; dt += 16) {
@@ -405,7 +407,7 @@ test('2.4: a cast-off from rest swings through two held beats, then takes the fi
     // Never more than one view change per beat: no 180-degree snap.
     const changes = seen.filter((s, i) => i > 0 && s.heading !== seen[i - 1].heading).length;
     assert.equal(changes, 2, 'sw → quarter → ne');
-    assert.ok(harbor._shipRoll({ turnHeel: 3 }) === 3, 'the beat holds its heel frame');
+    assert.ok(harbor._motion._shipRoll({ turnHeel: 3 }) === 3, 'the beat holds its heel frame');
     harbor.dispose();
 });
 
@@ -435,7 +437,7 @@ test('2.4: a boomerang turnaround steps about on held beats; reduced motion snap
     // Reduced motion: the new heading at once, no heel.
     const still = new HarborTraffic({});
     still.motionScale = 0;
-    still._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
+    still._motion._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
     const snap = sortie(still, t0 + 16, 'departing', NE, { castingOff: true });
     assert.equal(snap.heading, 'ne');
     assert.equal(snap.turnHeel, 0);
@@ -449,7 +451,7 @@ test('2.4: a hull turned from its return (no cast-off) and an under-way course c
     const harbor = new HarborTraffic({});
     harbor.motionScale = 1;
     const t0 = 3_000_000;
-    harbor._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
+    harbor._motion._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
     assert.equal(sortie(harbor, t0 + 16, 'departing', NE, { castingOff: false }).heading, 'ne');
     harbor.dispose();
 });
@@ -462,7 +464,7 @@ test('2.4 (Opus Minor 2): beats fire only leaving rest and at the apex, never on
     const OUT = { boomerangOutbound: true };
     const HOME = { boomerangOutbound: false };
     // Leaving rest: a boomerang from its mooring (SW) onto NE beats.
-    harbor._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
+    harbor._motion._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
     const leave = sortie(harbor, t0 + 16, 'rejecting', NE, OUT);
     assert.equal(leave.heading, 'sw', 'leaving rest: beat 1 holds the moored view');
     assert.notEqual(leave.turnHeel, 0);
@@ -485,12 +487,12 @@ test('2.4 (Opus Minor 2): beats fire only leaving rest and at the apex, never on
         const bend = sortie(harbor, t, 'rejecting', dir, HOME);
         assert.equal(bend.heading, view, `the return bends to ${view} at once`);
         assert.equal(bend.turnHeel, 0);
-        assert.equal(harbor._motion.get('turner').turn, null, 'no turn is running');
+        assert.equal(harbor._motion.byShipId.get('turner').turn, null, 'no turn is running');
     }
     // A departure under way (past its cast-off) bends without a beat too.
     const dep = new HarborTraffic({});
     dep.motionScale = 1;
-    dep._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
+    dep._motion._settleShipMotion({ id: 'turner', status: 'docked', x: 640, y: 480, moorHeading: 'sw' }, t0);
     assert.equal(sortie(dep, t0 + 16, 'departing', NE, { castingOff: true }).heading, 'sw', 'cast-off beats');
     const sail = t0 + 16 + TURN_BEAT_MS * TURN_BEATS + 50;
     assert.equal(sortie(dep, sail, 'departing', NE, { castingOff: false }).heading, 'ne');
@@ -502,7 +504,7 @@ test('2.4 (Opus Minor 2): beats fire only leaving rest and at the apex, never on
 });
 
 test('2.4 (Opus Minor 3): the turn heel is two baked roll steps in code', () => {
-    const source = readFileSync(join(WORLD, 'HarborTraffic.js'), 'utf8');
+    const source = readFileSync(join(WORLD, 'HarborMotion.js'), 'utf8');
     assert.match(source, /const TURN_HEEL_DEG = 3;/);
     assert.ok(headingTurnBeats('sw', 'ne', 1).every(beat => Math.abs(beat.heel) === 3));
 });
@@ -609,7 +611,7 @@ test('2.5: marks, lamp light, lamp glow and lamp cuts all honour the same item.m
     const open = hullItem('open', 800, 400);
     const harbor = harborWith([house, tower, terrace, open], masks);
 
-    const lit = harbor._litLampItems().map(item => item.id).sort();
+    const lit = harbor._marks._litLampItems().map(item => item.id).sort();
     assert.deepEqual(lit, ['open', 'tower'], 'lamp budget: hidden hulls carry no lamps');
     const lights = harbor.lampLightSources(1).map(source => source.id).sort();
     assert.deepEqual(lights, ['harbor-lamp:open', 'harbor-lamp:tower']);
@@ -620,8 +622,8 @@ test('2.5: marks, lamp light, lamp glow and lamp cuts all honour the same item.m
 
     // drawLampGlow consults the same answer for every hull.
     const asked = new Map();
-    const real = harbor._marksHidden.bind(harbor);
-    harbor._marksHidden = (item) => {
+    const real = harbor._marks._marksHidden.bind(harbor._marks);
+    harbor._marks._marksHidden = (item) => {
         const value = real(item);
         asked.set(item.id, value);
         return value;
@@ -634,8 +636,8 @@ test('2.5: marks, lamp light, lamp glow and lamp cuts all honour the same item.m
     assert.equal(harbor._marksHiddenBehindBuilding({ id: 'tower' }), false);
     assert.equal(harbor._marksHiddenBehindBuilding({ id: 'terrace' }), true);
     const drawn = [];
-    harbor._shipRevealLevel = () => 16;
-    harbor._drawRepoFlag = (ctx, s) => drawn.push(s.id);
+    harbor._motion._shipRevealLevel = () => 16;
+    harbor._marks._drawRepoFlag = (ctx, s) => drawn.push(s.id);
     harbor._drawShip(recordingCtx(), ship({ id: 'terrace' }), 2);
     harbor._drawShip(recordingCtx(), ship({ id: 'tower' }), 2);
     assert.deepEqual(drawn, ['tower'], 'the Terrace hides the flag; beside the tower it flies');
@@ -643,11 +645,9 @@ test('2.5: marks, lamp light, lamp glow and lamp cuts all honour the same item.m
 });
 
 test('2.5: every lamp path reads item.marksHidden (no bare behindBuilding test left)', () => {
-    const source = readFileSync(join(WORLD, 'HarborTraffic.js'), 'utf8');
     for (const name of ['_litLampItems', 'drawLampGlow', 'drawLampCuts', '_drawShip']) {
-        const start = source.indexOf(`    ${name}(`);
-        const end = source.indexOf('\n    }\n', start);
-        const body = source.slice(start, end);
+        const owner = name === '_drawShip' ? HarborTraffic : HarborMarkPainters;
+        const body = String(owner.prototype[name]);
         assert.equal(/item\.behindBuilding/.test(body), false, `${name} has no bare behindBuilding test`);
         assert.match(body, /_marksHidden(BehindBuilding)?\(/, `${name} reads the unified answer`);
     }
@@ -881,16 +881,16 @@ test('anchored cutters reef, a rejected sortie unfurls, and the mast marks follo
     const harbor = new HarborTraffic({});
     t.after(() => { harbor.dispose(); setPennantWeather(null, 0); });
     for (const arrivingKind of ['pr', 'fetch']) {
-        assert.equal(harbor._sailStep({ isInbound: true, status: 'anchored', arrivingKind }), 0);
-        assert.equal(harbor._sailStep({ isInbound: true, status: 'arriving', arrivingKind }), FULL_SAIL);
+        assert.equal(harbor._motion._sailStep({ isInbound: true, status: 'anchored', arrivingKind }), 0);
+        assert.equal(harbor._motion._sailStep({ isInbound: true, status: 'arriving', arrivingKind }), FULL_SAIL);
     }
-    assert.equal(harbor._sailStep({ status: 'rejecting', boomerangOutbound: true }), FULL_SAIL);
-    assert.equal(harbor._sailStep({ status: 'rejecting', boomerangOutbound: false }), 0);
+    assert.equal(harbor._motion._sailStep({ status: 'rejecting', boomerangOutbound: true }), FULL_SAIL);
+    assert.equal(harbor._motion._sailStep({ status: 'rejecting', boomerangOutbound: false }), 0);
     setPennantWeather({ windX: -0.5 }, 0);
     const ctx = recordingCtx();
     const marks = ship({ amendCount: 1 });
-    const { x } = harbor._flagAnchor(marks);
-    harbor._drawForceIncludesUnderline(ctx, marks, 2);
+    const { x } = harbor._marks._flagAnchor(marks);
+    harbor._marks._drawForceIncludesUnderline(ctx, marks, 2);
     assert.ok(ctx.rects[0].x + ctx.rects[0].w <= x);
     harbor._drawAmendSuperscript(ctx, marks, 2);
     assert.ok(ctx.getTransform().e < x);
@@ -901,13 +901,13 @@ test('amend and collision marks hold whole texels in 2:1 steps', t => {
     const harbor = new HarborTraffic({});
     t.after(() => harbor.dispose());
     const ctx = recordingCtx();
-    harbor._drawAmendFlash(ctx, ship({ x: 40.4, y: 50.2 }), { accent: '#123456' }, 2);
+    harbor._marks._drawAmendFlash(ctx, ship({ x: 40.4, y: 50.2 }), { accent: '#123456' }, 2);
     assert.equal(ctx.globalAlpha, 1);
     assert.equal(ctx.globalCompositeOperation, 'source-over');
     assert.equal(ctx.rects.length, 10);
     assert.ok(ctx.rects.every(r => Number.isInteger(r.x) && Number.isInteger(r.y) && r.w === 2 && r.h === 1));
     const flare = recordingCtx();
-    harbor._drawCollisionFlare(flare, 100, 100, 0.55);
+    harbor._marks._drawCollisionFlare(flare, 100, 100, 0.55);
     const ring = flare.rects.slice(0, -6);
     const extent = field => Math.max(...ring.map(r => r[field])) - Math.min(...ring.map(r => r[field]));
     assert.ok(Math.abs(extent('x') - 2 * extent('y')) <= 2);

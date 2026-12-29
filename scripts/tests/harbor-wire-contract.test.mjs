@@ -157,7 +157,7 @@ test('a standalone Git scan supplies Harbor without counting as an agent, even a
     assert.equal(source.gitEvents[0].sha, COMMIT.sha);
     reconcile();
     assert.equal(harbor.getPendingRepoSummaries()[0].pendingCommits, 1);
-    assert.equal(harbor._activeRepoAnchorages.size, 0);
+    assert.equal(harbor._ingest._activeRepoAnchorages.size, 0);
 
     manager.handleWebSocketMessage({ ...compact, changes: { sessionIds: [], shared: false } });
     assert.equal(world.repositoryGitSources.get(scan.sessionId), source);
