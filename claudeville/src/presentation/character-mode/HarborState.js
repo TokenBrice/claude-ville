@@ -2886,16 +2886,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
     }
     // Only events read it: a clock pass skips the work.
     const commitIdentityIndex = sorted.length ? buildCommitIdentityIndex(state) : null;
-    let shipsByEventId = null;
-    const shipForEventId = (id) => {
-        if (!shipsByEventId) {
-            shipsByEventId = new Map();
-            for (const ship of state.ships.values()) {
-                for (const eventId of ship.eventIds || [ship.id]) shipsByEventId.set(eventId, ship);
-            }
-        }
-        return shipsByEventId.get(id) || null;
-    };
     // The harbor as it stands: one dock layout for a whole run of pushes,
     // fetches and pull requests. Every hull such a run sails leaves the berth
     // it lay at when the run began, never one it would only have drifted to
@@ -2927,14 +2917,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         ship.scuttleStartedAt = now;
         berthsChanged();
     };
-    // A rewrite or a vanish held while the hull sailed home applies at its berth.
-    const scuttleHeld = (ship) => {
-        const held = ship.scuttleOnDock;
-        if (!held) return;
-        ship.scuttleOnDock = null;
-        scuttle(ship);
-        if (held === 'vanish') ship.vanished = true;
-    };
     // Live-only repos claim coastal slots only after this tail's commits have,
     // so a fresh replay parks fleets first and idle agents fill what's left.
     const activeProjects = Array.isArray(options.activeProjects) ? options.activeProjects : [];
@@ -2961,964 +2943,39 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         }
     }
 
+    // All phases share this pass's indexes and layout caches. Apply events
+    // in wire time order so each one sees the preceding berth changes.
+    const phase = {
+        state, now, motionScale, options, displayName, activeProjects,
+        pushHistory, commitIdentityIndex, shipsByEventId: null,
+        occupiedBerths, standingLayout, berthsChanged, returningHull, scuttle, freshPulls,
+    };
     for (const event of sorted) {
-        if (event.type !== 'push') {
-            if (harborEventIsTombstoned(state, event)) continue;
-            if (state.seenEventIds.has(event.id)) {
-                // X-4 — a later, richer report of an event already seen
-                // updates its ship (sha, branch, a failed completion) instead
-                // of being dropped as a duplicate. VB-3 — the seen set keys
-                // on id, status and URL: a pull, fetch or PR whose settled
-                // result (or URL) arrives later re-applies below.
-                const signature = harborEventSignature(event);
-                if (!SETTLING_EVENT_TYPES.has(event.type) || state.seenEventSignatures.get(event.id) === signature) continue;
-                state.seenEventSignatures.set(event.id, signature);
-                const ship = event.type === 'commit' ? shipForEventId(event.id) : null;
-                if (ship) {
-                    if (ship.status !== 'docked') continue;
-                    if (commitEventFailed(event)) {
-                        if (ship.eventIds.length <= 1) scuttle(ship);
-                        else ship.eventIds = ship.eventIds.filter(id => id !== event.id);
-                        continue;
-                    }
-                    mergeCommitIntoShip(ship, event);
-                    berthsChanged();
-                    indexCommitShip(commitIdentityIndex, ship);
-                    continue;
-                }
-                // No ship yet (an earlier report failed or was unconfirmed):
-                // treat the update as a first sighting below.
-            } else {
-                markHarborEventSeen(state, event, now);
-                state.seenEventSignatures.set(event.id, harborEventSignature(event));
-            }
-        }
-
-        if (event.type === 'commit') {
-            // VB-3 — a commit still waiting on its result has not run.
-            if (commitEventFailed(event) || !commitEventLanded(event)) continue;
-            const containment = pushHistory.landed.has(event.project) || state.containmentRepos.has(event.project)
-                || (hasScanSeq(event) && event.scannedAt > 0);
-            const publication = firstPublicationForCommit(event, pushHistory, containment);
-            if (publicationIsOld(publication, now)) continue;
-            // A fresh publication still waiting on its cargo (a slow push
-            // that completed with this report a second behind it) sails it,
-            // as a reload would: the lane floor it wrote never buries it.
-            const record = publication ? state.pushEvents.get(publication.id) : null;
-            const awaited = Boolean(record) && !record.settledAt && !harborEventIsTombstoned(state, publication.event);
-            if (!awaited && commitIsAtOrBelowReplayFloor(state, event, containment)) continue;
-            const existingShip = findIndexedCommitShip(commitIdentityIndex, event);
-            if (existingShip) {
-                mergeCommitIntoShip(existingShip, event);
-                berthsChanged();
-                indexCommitShip(commitIdentityIndex, existingShip);
-                shipsByEventId?.set(event.id, existingShip);
-                continue;
-            }
-            const branch = eventBranch(event);
-            const sha = normalizeSha(event.sha);
-            const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
-            const laneIndex = stableHash(`${event.project}:${branch}:${event.id}`) % HARBOR_LANE_BAND_COUNT;
-            state.nextSequence++;
-            const ship = {
-                id: event.id,
-                project: event.project,
-                checkout: event.checkout || event.project,
-                worktree: event.worktree || null,
-                branch,
-                branches: eventBranches(event),
-                targetRef: event.targetRef || '',
-                ...gitEventDebugMetadata(event, branch),
-                repoName: displayName(event.project, branch),
-                quayIndex,
-                sha: event.sha,
-                shas: sha ? [sha] : [],
-                shalessEvents: sha ? 0 : 1,
-                label: cachedCleanCommitSubject(event.label || commitMessageFromCommand(event.command)) || event.label,
-                status: 'docked',
-                route: routeGraphMetadata('berth.assignment'),
-                berthIndex,
-                laneIndex,
-                eventTime: event.timestamp || now,
-                createdAt: now,
-                eventIds: [event.id],
-                // 3.6 — edge case flags inferred at commit time
-                detachedHead: branch === '',
-                hasUpstreamHint: typeof event.hasUpstream === 'boolean' ? event.hasUpstream : null,
-                amendCount: 0,
-                ...commitAttribution(event),
-            };
-            applyBranchEvidence(ship, event);
-            state.ships.set(event.id, ship);
-            ensureRepoAnchorage(state, event.project);
-            berthsChanged();
-            occupiedBerths.add(berthIndex);
-            indexCommitShip(commitIdentityIndex, ship);
-            shipsByEventId?.set(event.id, ship);
-            continue;
-        }
-
-        // 2.9 / S-M7 — commits that left a branch without reaching a remote
-        // (rebase, amend, reset). A replacement folds the new sha into the old
-        // ship as its one amend; a commit with no replacement is scuttled
-        // quietly, never sailed.
-        if (event.type === 'rewritten') {
-            berthsChanged();
-            const branch = eventBranch(event);
-            const replacements = new Map();
-            for (const entry of Array.isArray(event.replacements) ? event.replacements : []) {
-                const oldSha = normalizeSha(entry?.oldSha);
-                const newSha = normalizeSha(entry?.newSha);
-                if (oldSha && newSha) replacements.set(oldSha, newSha);
-            }
-            const oldShas = new Set([...(Array.isArray(event.oldShas) ? event.oldShas : []).map(normalizeSha), ...replacements.keys()].filter(Boolean));
-            // R5 — explicit replacements and sha retirements first; a ship
-            // they handled is no ghost.
-            const handled = new Set();
-            for (const ship of oldShas.size ? [...state.ships.values()] : []) {
-                // VB-10 — a hull sailing home from a rejected push is rewritten too.
-                if (ship.project !== event.project || (ship.status !== 'docked' && !returningHull(ship))) continue;
-                const shas = shipShas(ship);
-                const oldSha = [...oldShas].find(candidate => shas.some(sha => shasMatch(sha, candidate)));
-                if (!oldSha) continue;
-                handled.add(ship);
-                const branches = shipBranches(ship);
-                if (branch && branches.length > 1 && branches.includes(branch)) {
-                    // Still reachable from another branch: it only leaves this one.
-                    dropShipBranch(ship, branch);
-                    continue;
-                }
-                const newSha = [...replacements.entries()].find(([candidate]) => shasMatch(candidate, oldSha))?.[1];
-                if (!newSha) {
-                    scuttle(ship);
-                    continue;
-                }
-                for (const twin of [...state.ships.values()]) {
-                    if (twin === ship || twin.project !== ship.project || twin.status !== 'docked') continue;
-                    if (!shipShas(twin).some(sha => shasMatch(sha, newSha))) continue;
-                    handled.add(twin);
-                    unindexCommitShip(commitIdentityIndex, twin);
-                    // The twin is the new sha's own report: the folded hull
-                    // carries its event ids on, so the report keeps it on the
-                    // wire (VB-10; retiring them left no hull at all).
-                    for (const id of twin.eventIds || [twin.id]) {
-                        if (!ship.eventIds.includes(id)) ship.eventIds.push(id);
-                        shipsByEventId?.set(id, ship);
-                    }
-                    state.ships.delete(twin.id);
-                }
-                ship.shas = [...shas.filter(sha => !shasMatch(sha, oldSha)), newSha];
-                ship.sha = newSha;
-                ship.amendCount = Math.max(0, Number(ship.amendCount || 0)) + 1;
-                ship.amendFlashAt = now;
-                indexCommitShip(commitIdentityIndex, ship);
-            }
-            // Ghost commits (an observed sha the repo lacks, or a sha-less
-            // observation no scan matches) retire by event id, quietly.
-            const oldIds = new Set(Array.isArray(event.oldIds) ? event.oldIds.map(String) : []);
-            if (oldIds.size) {
-                for (const ship of [...state.ships.values()]) {
-                    if (handled.has(ship) || ship.project !== event.project || (ship.status !== 'docked' && !returningHull(ship))) continue;
-                    if ((ship.eventIds || [ship.id]).some(id => oldIds.has(id))) scuttle(ship);
-                }
-            }
-            continue;
-        }
-
-        // 3.2 — pull/fetch as inbound ships sailing toward harbor.
-        if (event.type === 'pull' || event.type === 'fetch') {
-            // VB-3 — it sails in only on its reported success; a pending or
-            // failed command brings nothing in.
-            if (!gitEventLanded(event)) continue;
-            // Aged from its result, as a push is (VB-1): one held by an
-            // approval still landed just now.
-            const resultAt = event.completedAt || event.timestamp;
-            const eventAge = Number.isFinite(resultAt) && resultAt > 0
-                ? Math.max(0, now - resultAt)
-                : 0;
-            if (eventAge > RECENT_PUSH_REPLAY_MS) continue;
-            const inboundId = `inbound:${event.id}`;
-            const existing = state.ships.get(inboundId);
-            if (existing) {
-                existing.inboundCargoCount = parseIncomingCommits(event) || existing.inboundCargoCount;
-                continue;
-            }
-            const branch = eventBranch(event);
-            const laneIndex = stableHash(`${event.project}:${branch}:${event.id}:inbound`) % HARBOR_LANE_BAND_COUNT;
-            const cargoCount = parseIncomingCommits(event);
-            // A fetch anchors at the outer roadstead (first free mooring,
-            // HN-1); a pull sails to a berth.
-            const isFetch = event.type === 'fetch';
-            const { berthIndex, quayIndex } = isFetch
-                ? { berthIndex: -1, quayIndex: assignedQuayIndex(state, event.project) }
-                : chooseBerthIndex(state, event.project, occupiedBerths);
-            state.nextSequence++;
-            const ship = {
-                id: inboundId,
-                project: event.project,
-                branch,
-                targetRef: event.targetRef || '',
-                ...gitEventDebugMetadata(event, branch),
-                repoName: displayName(event.project, branch),
-                quayIndex,
-                sha: '',
-                label: inboundGitLabel(event, branch),
-                status: 'arriving',
-                arrivingKind: isFetch ? 'fetch' : 'pull',
-                route: routeGraphMetadata(isFetch ? 'inbound.fetch-roadstead' : 'inbound.pull'),
-                inboundCargoCount: cargoCount,
-                inboundRoadsteadTile: isFetch ? fetchRoadsteadTile(state, now, standingLayout()) : null,
-                berthIndex: berthIndex >= 0 ? berthIndex : (state.nextSequence % BERTHS.length),
-                laneIndex,
-                eventTime: event.timestamp || now,
-                createdAt: now,
-                eventIds: [event.id],
-                isInbound: true,
-                detachedHead: false,
-                amendCount: 0,
-            };
-            // Phase 1.6 — the arrival lasts its route to the mooring it will
-            // take; it rises out of open sea. A sailing pull is planned to
-            // its berth here and to its resolved mooring once, at the end of
-            // the pass (freshPulls).
-            if (isFetch || motionScale === 0) planInboundArrival(state, ship, now);
-            else planInboundArrival(state, ship, now, harborWaterField().nearestClear(BERTHS[ship.berthIndex % BERTHS.length], harborHullClearance(ship)));
-            if (motionScale === 0) {
-                // Phase 1 fix — under reduced motion the cutter lies at its
-                // mooring at once (no sail in), its dwell running from now;
-                // it retires in place when that dwell ends.
-                ship.status = isFetch ? 'anchored' : 'docked';
-                ship.arrivingStartedAt = now - ship.arrivingDuration;
-                ship.arrivedAt = now;
-            } else {
-                freshPulls.push(ship);
-            }
-            state.ships.set(inboundId, ship);
-            if (ship.status === 'docked') berthsChanged();
-            occupiedBerths.add(ship.berthIndex);
-            continue;
-        }
-
-        // W7.9 (SW-P9) — pull requests as the PR cutter class. A failed
-        // command sails nothing; a PR older than the replay window appears
-        // already moored (or already at the quay) instead of re-sailing.
-        if (event.type === 'pr') {
-            // VB-3 — a cutter moors or sails only on the command's reported
-            // success, aged from that result.
-            if (!gitEventLanded(event)) continue;
-            const resultAt = event.completedAt || event.timestamp;
-            const eventAge = Number.isFinite(resultAt) && resultAt > 0
-                ? Math.max(0, now - resultAt)
-                : 0;
-            const sail = motionScale !== 0 && eventAge <= RECENT_PUSH_REPLAY_MS;
-            if (event.action === 'create') {
-                const moored = state.ships.get(`pr:${event.id}`);
-                if (moored) {
-                    const createIdentity = pullRequestIdentity(event);
-                    const mergeIdentity = pullRequestIdentity(moored.prMergeMetadata || {});
-                    const contradictsMerge = moored.arrivingKind === 'pr-merge' && (
-                        (createIdentity.number !== null && mergeIdentity.number !== null
-                            && createIdentity.number !== mergeIdentity.number)
-                        || (createIdentity.repo && mergeIdentity.repo && createIdentity.repo !== mergeIdentity.repo)
-                    );
-                    const mergeId = contradictsMerge && moored.eventIds.find(id => id !== event.id);
-                    if (!mergeId) {
-                        updatePullRequestMetadata(moored, { ...event, url: moored.prUrl || event.url });
-                        continue;
-                    }
-                    // Keep the quay arrival and give the newly identified create its own cutter.
-                    state.ships.delete(moored.id);
-                    moored.id = `pr:${mergeId}`;
-                    moored.eventIds = [mergeId];
-                    moored.prTitle = '';
-                    moored.prUrl = '';
-                    moored.prNumber = null;
-                    updatePullRequestMetadata(moored, moored.prMergeMetadata);
-                    state.ships.set(moored.id, moored);
-                    shipsByEventId = null;
-                }
-                if (eventAge > PR_SHIP_MOOR_MS) continue;
-                const ship = pullRequestShip(state, event, now, displayName);
-                Object.assign(ship, {
-                    status: sail ? 'arriving' : 'anchored',
-                    arrivingKind: 'pr',
-                    route: routeGraphMetadata('inbound.fetch-roadstead'),
-                    inboundRoadsteadTile: pullRequestRoadsteadTile(state, now, standingLayout()),
-                    prMooredAt: sail ? 0 : (event.timestamp || now),
-                });
-                // Phase 1.6 — an explicit arrival from open sea; one already
-                // moored (no sail) moored when it was opened.
-                const mooredAt = event.timestamp || now;
-                planInboundArrival(state, ship, now);
-                if (!sail) {
-                    ship.arrivingStartedAt = mooredAt - ship.arrivingDuration;
-                    ship.arrivedAt = mooredAt;
-                }
-                state.ships.set(ship.id, ship);
-                continue;
-            }
-            if (event.action !== 'merge') continue;
-            // A merge already applied, re-reported richer, sails nothing more.
-            const merged = shipForEventId(event.id);
-            if (merged) {
-                recordMergeMetadata(merged, event);
-                continue;
-            }
-            // Phase 1 fix — an exit already sailed (a suspended tab's first
-            // reduce in a while) retires before any match: the merge then
-            // arrives fresh from open sea, never resurrecting the hull at its
-            // long-left mooring.
-            for (const [id, ship] of [...state.ships]) {
-                if (ship.status !== 'exiting' || !ship.prShip || ship.project !== event.project) continue;
-                const timeline = inboundExitTimeline(ship);
-                const endsAt = timeline?.retireAt ?? ((Number(ship.exitStartedAt) || 0) + (Number(ship.exitDuration) || 0));
-                if (now >= endsAt) retireHarborShip(state, id, ship, now, { recordFloor: false });
-            }
-            const moored = findMooredPullRequest(state, event);
-            if (eventAge > PR_QUAY_HOLD_MS) {
-                if (moored) retireHarborShip(state, moored.id, moored, now, { recordFloor: false });
-                continue;
-            }
-            if (!moored && state.ships.has(`pr:${event.id}`)) continue;
-            const ship = moored || pullRequestShip(state, event, now, displayName);
-            if (moored && !ship.eventIds.includes(event.id)) ship.eventIds.push(event.id);
-            // Phase 1.6 — a cutter already sailing out turns back for its
-            // merge from where it is now, its exit forgotten. Phase 1 fix —
-            // one still sailing in to its roadstead turns for the quay from
-            // where it is on its arrival, never from the mooring it has not
-            // reached; a turn mid-dissolve (or mid-reveal) records the
-            // texels it still shows so the renderer reveals it back from
-            // there.
-            const turnedBack = moored?.status === 'exiting';
-            const diverted = moored?.status === 'arriving';
-            const liveTile = turnedBack
-                ? (inboundExitTile(moored, now) || moored.exitFromTile)
-                : (diverted ? inboundArrivalTile(state, moored, now) : null);
-            const fromTile = liveTile
-                ? harborWaterField().nearestClear({
-                    tileX: Math.round(liveTile.tileX * 100) / 100,
-                    tileY: Math.round(liveTile.tileY * 100) / 100,
-                }, 0.3)
-                : (moored ? moored.inboundRoadsteadTile : null);
-            const revealFromKeep = turnedBack ? inboundExitKeepLevel(moored, now)
-                : (diverted ? inboundArrivalKeepLevel(state, moored, now) : 16);
-            if (moored) {
-                Object.assign(ship, { exitFromTile: null, exitToId: null, exitStartedAt: null, exitDuration: null, exitPlan: null });
-                if (revealFromKeep < 16) Object.assign(ship, { revealFromKeep, revealFromAt: now });
-                else Object.assign(ship, { revealFromKeep: null, revealFromAt: null });
-            }
-            ship.branch = event.branch || ship.branch || '';
-            recordMergeMetadata(ship, event);
-            const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
-            Object.assign(ship, {
-                status: sail || turnedBack || diverted ? 'arriving' : 'anchored',
-                arrivingKind: 'pr-merge',
-                route: routeGraphMetadata('inbound.pull'),
-                prFromTile: fromTile ? { tileX: fromTile.tileX, tileY: fromTile.tileY } : null,
-                inboundRoadsteadTile: null,
-                berthIndex,
-                quayIndex,
-                prMergedAt: event.timestamp || now,
-                prQuayedAt: 0,
-                eventTime: event.timestamp || now,
-            });
-            // Its own route: across the harbor from its mooring (a local
-            // transfer, fully visible), or in from open sea when no cutter
-            // was waiting.
-            planInboundArrival(state, ship, now);
-            if (!sail && !turnedBack && !diverted) {
-                const quayedAt = event.timestamp || now;
-                ship.arrivingStartedAt = quayedAt - ship.arrivingDuration;
-                ship.arrivedAt = quayedAt;
-                ship.prQuayedAt = quayedAt;
-            }
-            state.ships.set(ship.id, ship);
-            occupiedBerths.add(berthIndex);
-            continue;
-        }
-
+        // Pushes track their own status changes and late cargo in pushEvents.
         if (event.type === 'push') {
-            // VB-1 — a push ages from its result: one held by an approval or a
-            // slow pre-push hook past the replay window still landed just now.
-            const resultAt = event.completedAt || event.timestamp;
-            const eventAge = Number.isFinite(resultAt) && resultAt > 0
-                ? Math.max(0, now - resultAt)
-                : 0;
-            // Phase 0.2 — two different reasons to skip the sail, kept apart:
-            // a historical replay (older than the replay window) plays
-            // nothing at all, while a fresh push under reduced motion
-            // settles at once but still shows its static summary card.
-            const skipOldReplay = eventAge > RECENT_PUSH_REPLAY_MS;
-            const reducedMotionPush = motionScale === 0 && !skipOldReplay;
-            const skipDepartureAnimation = reducedMotionPush || skipOldReplay;
-            const pushTime = Number.isFinite(event.timestamp) && event.timestamp > 0 ? event.timestamp : 0;
-            const batchId = `push-batch:${event.id}`;
-            const previousPush = state.pushEvents.get(event.id);
-            if (!previousPush && harborEventIsTombstoned(state, event)) continue;
-            const status = harborEventStatus(event);
-            const previousStatus = previousPush?.status || null;
-            // A stale pending copy must never inherit a result and publish
-            // a different branch. Nor may a less precise copy widen a
-            // verified set of landed SHAs to the entire lane.
-            if (previousStatus && status === 'unknown') continue;
-            if (previousStatus === 'success' && status === 'success'
-                && !event.landedShas?.length && (previousPush.noCargo || previousPush.landedCount)) continue;
-            const existingBatch = state.batches.get(batchId);
-            const statusChanged = previousStatus && previousStatus !== status;
-            // S-H4 / P-D3 — a push whose lifecycle has played is settled: it
-            // never re-fires on a later reduce unless its status changes.
-            // #6 — a later report's reason reaches even a settled push.
-            if (previousPush && event.reason) previousPush.reason = String(event.reason);
-            if (previousPush?.settledAt && !statusChanged) continue;
-            const branch = eventBranch(event);
-            const target = pushTarget(event);
-            if (target.landed.length) state.containmentRepos.add(event.project);
-            if (status === 'success' && target.cargo) {
-                // A floor per pushed lane only: a push with no known branch
-                // writes none (S-H2).
-                for (const pushedBranch of target.branches) {
-                    recordCommitReplayFloor(state, event.project, pushedBranch, pushTime, now);
-                    recordCommitPushFloor(state, event.project, pushedBranch, pushTime, now);
-                }
-                clearHarborDockOverflowForPush(state, event, pushTime, target, now);
-                const landedAt = pushTime || now;
-                if (landedAt > (state.lastLandedPushAt.get(event.project) || 0)) {
-                    state.lastLandedPushAt.delete(event.project);
-                    state.lastLandedPushAt.set(event.project, landedAt);
-                }
-            }
-            const pushMetadata = gitEventDebugMetadata(event, branch);
-            // When this push failed (its result, never later than now), kept
-            // across re-reports; none for a historical replay (Phase 0.2).
-            const failedAt = status === 'failed' && !skipOldReplay
-                ? ((previousStatus === 'failed' && Number(previousPush?.failedAt)) || Math.min(now, Number(resultAt) > 0 ? Number(resultAt) : now))
-                : null;
-            // 3.1 — capture force flag (true / 'lease' / 'includes')
-            const forceFlag = isForcePush(event.force) ? event.force : null;
-            const pushRecord = (overrides) => ({
-                id: event.id,
-                project: event.project,
-                checkout: event.checkout || event.project,
-                branch,
-                status,
-                ...pushMetadata,
-                force: forceFlag,
-                deleted: event.deleted === true,
-                tagsOnly: event.tagsOnly === true,
-                tag: event.tag ? String(event.tag) : '',
-                reason: event.reason ? String(event.reason) : '',
-                landedCount: target.landed.length,
-                noCargo: !target.cargo,
-                eventTime: event.timestamp || now,
-                // Replay retention runs from the completion (pruneHarborReplayState).
-                completedAt: pushCompletedAt(event) || now,
-                // The failure's standing clock (getFailedPushState): when it
-                // failed, never for a historical replay.
-                failedAt,
-                batchId: null,
-                seenAt: previousPush?.seenAt || now,
-                observedAt: previousPush?.observedAt || previousPush?.seenAt || now,
-                celebrated: previousPush?.celebrated === true,
-                settledAt: null,
-                ...overrides,
-            });
-
-            let selectedShips = [];
-            const existingShipIds = new Set(existingBatch?.shipIds || []);
-            const selectedIds = new Set();
-            const addShip = (ship) => {
-                if (!ship || selectedIds.has(ship.id)) return;
-                selectedIds.add(ship.id);
-                selectedShips.push(ship);
-            };
-            if (existingBatch?.shipIds?.length) {
-                existingBatch.shipIds
-                    .map(id => state.ships.get(id))
-                    .filter(Boolean)
-                    .forEach(addShip);
-            }
-            for (const ship of state.ships.values()) {
-                if (!shipEligibleForPush(ship, event, previousPush, now, target, status)) continue;
-                addShip(ship);
-            }
-            selectedShips.sort(compareDepartingShips);
-
-            if (status !== 'success' && status !== 'failed' && status !== 'rejected' && status !== 'cancelled') {
-                if (existingBatch?.status === 'unknown') state.batches.delete(batchId);
-                state.pushEvents.set(event.id, pushRecord());
-                continue;
-            }
-
-            // Phase 3.1 — the landed-SHA publication history, written whenever
-            // a push lands (reduced motion and historical replays included).
-            if (status === 'success' && target.cargo) recordPublishedCommits(state, event, selectedShips, target, now);
-
-            if (!existingBatch && selectedShips.length === 0) {
-                // A non-success push with nothing to sail settles at once.
-                state.pushEvents.set(event.id, pushRecord({ settledAt: status === 'success' ? null : now }));
-                continue;
-            }
-
-            const newShipCount = selectedShips.filter(ship => !existingShipIds.has(ship.id)).length;
-            if (previousPush && !statusChanged && existingBatch && newShipCount === 0) continue;
-
-            const dockLayout = standingLayout();
-            const shipIds = selectedShips.map(ship => ship.id);
-            const acceptedShipIds = [...new Set([...(existingBatch?.acceptedShipIds || existingBatch?.shipIds || []), ...shipIds])]
-                .slice(-MAX_HARBOR_SHIPS);
-            const replayClock = !existingBatch && skipOldReplay ? historicalReplayClock(now) : null;
-            // Phase 3 fix (Astra #3) — a push first observed with no known
-            // cargo (a record, no batch) whose first landed commit reaches
-            // the wire later starts that first visible pack at discovery,
-            // never back at the push's observation: no hull teleports along
-            // its route. The record keeps when it was observed and whether
-            // it has celebrated (`observedAt`, `celebrated`).
-            const firstCargoAfterEmpty = Boolean(previousPush) && !existingBatch && !previousPush.batchId && !statusChanged;
-            const startedAt = existingBatch?.startedAt
-                || (replayClock
-                    ? replayClock.startedAt
-                    : (statusChanged || firstCargoAfterEmpty ? now : previousPush?.seenAt || now));
-            const convoy = status === 'success'
-                ? (existingBatch?.convoy || releaseConvoyMetadata(event, branch, selectedShips, status, forceFlag, displayName))
-                : null;
-            const batch = {
-                ...(existingBatch || {}),
-                id: batchId,
-                project: event.project,
-                branch,
-                quayIndex: assignedQuayIndex(state, event.project),
-                repoName: displayName(event.project, branch),
-                label: event.label || existingBatch?.label || '',
-                targetRef: event.targetRef || existingBatch?.targetRef || '',
-                status,
-                ...pushMetadata,
-                // 3.1 — keep force flag on the batch so renderers can branch on it
-                force: forceFlag,
-                convoy,
-                shipIds,
-                shipCount: shipIds.length,
-                // Phase 0.2 — every distinct hull this push ever accepted (a
-                // verified sha arriving late counts once; a replayed report
-                // of one already carried adds nothing), and the cargo count
-                // it freezes before any hull retires (pruneHarborBatches).
-                acceptedShipIds,
-                cargoCount: acceptedShipIds.length,
-                sequence: existingBatch?.sequence || ++state.nextBatchSequence,
-                eventTime: event.timestamp || existingBatch?.eventTime || now,
-                startedAt,
-                statusUpdatedAt: statusChanged ? now : existingBatch?.statusUpdatedAt || now,
-                failedAt: status === 'failed' ? (failedAt || null) : null,
-            };
-            if (replayClock) {
-                // A historical replay never fires a finale, cast-off moment
-                // or summary card: its arrival is its (past) start.
-                Object.assign(batch, replayClock);
-            } else if (reducedMotionPush && !existingBatch) {
-                // Reduced motion: the hulls settle at once and the static
-                // summary card shows from now for the push's window.
-                batch.reducedMotion = true;
-                batch.lastArrivalAt = startedAt;
-                batch.lastSailMs = 0;
-                // The static card's clock, whatever the motion preference
-                // does afterwards.
-                batch.summaryStartAt = startedAt;
-            }
-            state.batches.set(batchId, batch);
-            state.pushEvents.set(event.id, pushRecord({ batchId }));
-            // The failed push's slip stays the batch's origin even after its
-            // hulls move on (Phase 0.1: success batches seal theirs as they
-            // retire).
-            const sealOrigin = (ship, tile) => {
-                if (!tile) return;
-                const points = batch.sealedOriginPoints = (batch.sealedOriginPoints || []).filter(point => point.shipId !== ship.id);
-                const world = toWorld(tile.tileX, tile.tileY);
-                points.push({ x: world.x, y: world.y, shipId: ship.id });
-            };
-
-            const departSquadCount = Math.max(1, selectedShips.length);
-            // Phase 3.1 — a pack this push already launched is frozen: its
-            // membership, tier, start, plan and bound corridor never change
-            // when late cargo joins the same batch, and it never regroups.
-            // A genuine status correction (statusChanged) re-plans as before.
-            const launchedOnThisPush = (ship) => status === 'success' && !statusChanged
-                && ship.status === 'departing' && ship.departEventId === event.id
-                && Number.isFinite(Number(ship.departStartedAt)) && Number(ship.departMsOverride) > 0;
-            const frozenShips = selectedShips.filter(launchedOnThisPush);
-            const frozenIds = new Set(frozenShips.map(ship => ship.id));
-            // Late joiners: hulls this already-launched success push picks up
-            // on a later reduce. They sail in the next free cast-off slots
-            // and never fire a second cast-off moment (`lateJoin`).
-            const extendingLaunched = Boolean(existingBatch) && status === 'success' && previousStatus === 'success' && !statusChanged
-                && (frozenShips.length > 0 || Number.isFinite(Number(existingBatch.lastArrivalAt)));
-            // Lane-local squad order (per branch), for any reader that sizes
-            // a departing hull by its place in its own lane.
-            const laneOrder = new Map();
-            const laneCounts = new Map();
-            for (const ship of selectedShips) {
-                const lane = normalizeRepoBranch(ship.branch || '');
-                laneOrder.set(ship.id, laneCounts.get(lane) || 0);
-                laneCounts.set(lane, (laneCounts.get(lane) || 0) + 1);
-            }
-            // Titan packs sail as one hull: members of a docked pack that leave
-            // together stay hidden behind the first selected member of that pack.
-            const departPacks = new Map();
-            for (const ship of selectedShips) {
-                if (frozenIds.has(ship.id)) continue;
-                const key = dockLayout.byShipId.get(ship.id)?.visualLeadId || ship.id;
-                const pack = departPacks.get(key) || { key, leadId: ship.id, size: 0, visibleIndex: departPacks.size, memberIds: new Set() };
-                pack.size += 1;
-                pack.memberIds.add(ship.id);
-                departPacks.set(key, pack);
-            }
-            // Phase 3.1 — pre-cast-off hull-class continuity: each departing
-            // pack sails as the tier its visible representative wore at the
-            // dock (never re-sized by its place in the whole push), carrying
-            // its exact departing count. A partial pack (only some of a
-            // docked stack's SHAs landed) sails as the tier of the count it
-            // carries; the members left behind re-form at the dock.
-            for (const pack of departPacks.values()) {
-                const lead = state.ships.get(pack.leadId);
-                const dockMeta = dockLayout.byShipId.get(pack.key);
-                const dockPack = dockLayout.visualPackByShipId.get(pack.key);
-                const dockPackSize = Math.max(1, Number(dockPack?.visualPackSize) || 1);
-                const representative = state.ships.get(pack.key);
-                // Phase 3 fix (Astra #5) — the visible docked lead leaving on
-                // a partial push (a 12-commit stack10 whose lead commit
-                // alone landed) keeps the tier it wore at the dock for its
-                // art, speed and clearance; its badge carries the exact
-                // departing count. Only members leaving from behind a lead
-                // that stays moored sail as the tier of their own count.
-                // A branch convoy is no fleet: a branch pushed out of it, its
-                // lead's included, sails as its own commit's hull.
-                const representativeLeaves = pack.memberIds.has(pack.key) && !dockMeta?.branchConvoy;
-                if (!dockMeta || !representative) {
-                    pack.tierKey = lead?.departTierKey || harborShipTier(lead || {}).key;
-                } else if (pack.size === dockPackSize || representativeLeaves) {
-                    if (pack.size !== dockPackSize) pack.partial = true;
-                    pack.tierKey = harborShipTier({
-                        ...representative,
-                        status: 'docked',
-                        departTierKey: null,
-                        repoDockIndex: dockMeta.repoDockIndex,
-                        repoDockCount: dockMeta.repoDockCount,
-                        repoTotalDockCount: dockMeta.repoTotalDockCount,
-                        repoDockVisibleCount: dockPack?.visibleCount ?? dockMeta.repoDockVisibleCount,
-                        squadShipCount: dockPack?.visibleCount ?? dockMeta.squadShipCount,
-                        visualPackSize: dockPackSize,
-                    }).key;
-                } else {
-                    pack.partial = true;
-                    pack.tierKey = harborShipTier({
-                        status: 'docked',
-                        repoDockIndex: 0,
-                        repoDockCount: pack.size,
-                        visualPackSize: pack.size > 1 ? pack.size : 1,
-                    }).key;
-                }
-            }
-            const departing = [];
-            selectedShips.forEach((ship, departSquadIndex) => {
-                // Phase 3.1 — a launched pack of this push sails on untouched.
-                if (frozenIds.has(ship.id)) return;
-                // A ship a later publication already sent to sea never turns
-                // back for this failed push (#3).
-                if (status !== 'success' && ship.status === 'departing' && ship.pushEventId && ship.pushEventId !== event.id) return;
-                const turning = status === 'success' && (ship.status === 'rejecting' || ship.status === 'cancelling');
-                if (turning) {
-                    // Bind the live start once, before the return clock is
-                    // cleared: where the hull is drawn (the renderer's
-                    // `liveShipTile`), else where its return voyage puts it
-                    // now. Planning, drawing and sealing all sail from it.
-                    const drawn = finiteTile(typeof options.liveShipTile === 'function' ? options.liveShipTile(ship, now) : null);
-                    const live = drawn || returnVoyageTile(ship, now);
-                    if (live) {
-                        ship.sortieFrom = harborWaterField().nearestClear({
-                            tileX: Math.round(live.tileX * 100) / 100,
-                            tileY: Math.round(live.tileY * 100) / 100,
-                        }, 0.3);
-                    }
-                    ship.turnedFromReturn = true;
-                    ship.boomerangStartedAt = null;
-                    ship.cancelReturnStartedAt = null;
-                    clearReturnPlan(ship);
-                } else if (ship.status === 'docked') {
-                    // A hull leaving its mooring is under no earlier turn.
-                    ship.turnedFromReturn = false;
-                }
-                const dockMeta = dockLayout.byShipId.get(ship.id);
-                const departPack = departPacks.get(dockMeta?.visualLeadId || ship.id) || { leadId: ship.id, size: 1, visibleIndex: departSquadIndex };
-                // Always reassign visual pack membership so partial-pack return
-                // splits never keep pointing at a still-returning former leader.
-                ship.visualPackLeadId = departPack.leadId;
-                ship.visualPackSize = departPack.leadId === ship.id ? departPack.size : 1;
-                // P-D3 — only a docked ship takes a new start tile and route;
-                // one already under way keeps the course it is sailing.
-                const placeFromDock = ship.status === 'docked' || !ship.departFromTile;
-                if (placeFromDock || turning) {
-                    // Phase 3.1 — the frozen pre-cast-off tier and the exact
-                    // departing count its badge carries (speed, spacing,
-                    // clearance and art all read the tier).
-                    ship.departTierKey = departPack.tierKey || null;
-                    ship.departCargoCount = departPack.leadId === ship.id ? departPack.size : 1;
-                    ship.departPartialPack = departPack.partial === true;
-                }
-                if (placeFromDock) {
-                    ship.departLaneIndex = laneOrder.get(ship.id) ?? 0;
-                    ship.departLaneCount = laneCounts.get(normalizeRepoBranch(ship.branch || '')) || 1;
-                }
-                if (extendingLaunched) {
-                    ship.lateJoin = true;
-                    ship.departBatchStartedAt = batch.startedAt;
-                } else if (placeFromDock) {
-                    ship.lateJoin = false;
-                }
-                const berth = BERTHS[ship.berthIndex % BERTHS.length] || BERTHS[0];
-                const departWaterZone = dockMeta?.waitingZone || ship.waitingZone || 'harbor';
-                const routeBands = isCommitLagoonZone(departWaterZone)
-                    ? COMMIT_LAGOON_ROUTE_BANDS
-                    : LOCAL_WATER_ROUTE_BANDS;
-                const routeIndex = stableHash(`${event.project}:${branch}:${event.id}:${departWaterZone}:water-route`) % routeBands.length;
-                const routeBand = routeBands[routeIndex] || routeBands[0];
-                const route = placeFromDock ? waterRouteMetadataForBand(routeBand, { ...ship, departWaterZone }) : ship.route;
-                if (convoy && !convoy.routeId && route?.id) convoy.routeId = route.id;
-                if (!batch.route && route) batch.route = route;
-                ship.pushStatus = status;
-                ship.pushSource = pushMetadata.source || '';
-                ship.pushConfidence = pushMetadata.confidence;
-                ship.pushInferred = pushMetadata.inferred === true;
-                ship.pushObserved = pushMetadata.observed === true;
-                ship.pushRemote = pushMetadata.remote || '';
-                ship.pushRef = shipPushRef(event, ship, status) || pushMetadata.ref || '';
-                ship.batchId = batchId;
-                ship.pushEventId = event.id;
-                if (placeFromDock) {
-                    ship.waitingZone = departWaterZone;
-                    ship.departWaterZone = departWaterZone;
-                    ship.departSquadIndex = departSquadIndex;
-                    ship.departSquadCount = departSquadCount;
-                    ship.departRouteIndex = routeIndex;
-                    ship.route = route;
-                    ship.departFromTile = dockMeta
-                        ? { tileX: dockMeta.tileX, tileY: dockMeta.tileY }
-                        : { tileX: berth.tileX, tileY: berth.tileY };
-                }
-                if (dockMeta && placeFromDock) {
-                    ship.repoDockIndex = dockMeta.repoDockIndex;
-                    ship.repoDockCount = dockMeta.repoDockCount;
-                    ship.repoTotalDockCount = dockMeta.repoTotalDockCount;
-                    ship.repoDockVisibleCount = dockMeta.repoDockVisibleCount;
-                    ship.repoSegmentIndex = dockMeta.repoSegmentIndex;
-                    ship.repoSegmentCount = dockMeta.repoSegmentCount;
-                    ship.squadIndex = dockMeta.squadIndex;
-                    ship.squadCount = dockMeta.squadCount;
-                    ship.squadShipIndex = dockMeta.squadShipIndex;
-                    ship.squadShipCount = dockMeta.squadShipCount;
-                    ship.squadDensity = dockMeta.squadDensity;
-                    ship.compactCommitLabel = dockMeta.compactCommitLabel;
-                    ship.showCommitLabel = dockMeta.showCommitLabel;
-                    ship.formationColumn = dockMeta.column;
-                    ship.formationRow = dockMeta.row;
-                    ship.waitingZone = dockMeta.waitingZone;
-                    ship.departWaterZone = dockMeta.waitingZone;
-                    ship.anchorageName = dockMeta.anchorageName;
-                    ship.anchorageIndex = dockMeta.anchorageIndex;
-                }
-                // 3.1 — propagate force flag to each ship so draw/lifecycle helpers can react.
-                ship.pushForce = forceFlag;
-                ship.convoy = convoy ? {
-                    ...convoy,
-                    routeId: convoy.routeId || route?.id || '',
-                    index: departSquadIndex,
-                    leaderShipId: convoy.leaderShipId || selectedShips[0]?.id || ship.id,
-                } : null;
-                if (status === 'failed') {
-                    sealOrigin(ship, ship.departFromTile);
-                    ship.status = 'docked';
-                    ship.failedAt = failedAt;
-                    ship.departEventId = null;
-                    ship.departStartedAt = null;
-                    return;
-                }
-                // Rejected push boomerangs: out then back, redocks with caution flag.
-                if (status === 'rejected') {
-                    const restart = statusChanged || !ship.boomerangStartedAt;
-                    if (restart) {
-                        ship.boomerangStartedAt = skipDepartureAnimation
-                            ? now - BOOMERANG_OUT_MS - BOOMERANG_IN_MS - 1
-                            : now + departPack.visibleIndex * DEPARTURE_STAGGER_MS;
-                    }
-                    ship.status = skipDepartureAnimation ? 'docked' : 'rejecting';
-                    // Phase 3.1 — the clearance-verified reach, bound once.
-                    if (skipDepartureAnimation) {
-                        ship.boomerangReachTiles = null;
-                        clearReturnPlan(ship);
-                    } else if (restart || ship.boomerangReachTiles == null) {
-                        bindReturnPlan(ship, true);
-                    }
-                    ship.departEventId = event.id;
-                    return;
-                }
-                // 5.11 — cancelled push: half-speed return to berth, no collision flare.
-                if (status === 'cancelled') {
-                    const restart = statusChanged || !ship.cancelReturnStartedAt;
-                    if (restart) {
-                        ship.cancelReturnStartedAt = skipDepartureAnimation
-                            ? now - CANCEL_RETURN_MS - 1
-                            : now + departPack.visibleIndex * DEPARTURE_STAGGER_MS;
-                    }
-                    ship.status = skipDepartureAnimation ? 'docked' : 'cancelling';
-                    if (skipDepartureAnimation) {
-                        ship.cancelReachTiles = null;
-                        clearReturnPlan(ship);
-                    } else if (restart || ship.cancelReachTiles == null) {
-                        bindReturnPlan(ship, false);
-                    }
-                    ship.departEventId = event.id;
-                    return;
-                }
-                ship.status = 'departing';
-                ship.departEventId = event.id;
-                if (status === 'success' && previousStatus !== 'success') {
-                    ship.departStartedAt = null;
-                }
-                departing.push({ ship, departPack });
-            });
-            // A hull still docked now carries this push's outcome.
-            if (selectedShips.some(ship => ship.status === 'docked')) berthsChanged();
-            // P-D6/P-D7 — the convoy sails at its slowest hull's cruise speed,
-            // each departure lasting its own route's length, and casts off in
-            // line astern: the hull nearest open water first, then each next
-            // one about 1.5 hull lengths of sailing later, so no ship sails
-            // through a mooring still occupied. Phase 1.4 — a force push
-            // keeps that formation at its boosted speed, spaced for it. Pack
-            // members share their lead's plan so a titan retires together.
-            // Phase 0.1 — each visible pack's voyage is planned once here
-            // (route identity, length, segment durations) and persisted on
-            // its hulls, so the renderer samples the very same clock.
-            const packPlans = new Map();
-            for (const { ship, departPack } of departing) {
-                if (packPlans.has(departPack)) continue;
-                const lead = state.ships.get(departPack.leadId) || ship;
-                const sailing = { ...lead, visualPackSize: departPack.size };
-                // A hull turned out of its return plans from where it was
-                // when the publication landed (#3), never its far slip.
-                const startTile = departureStartTile(lead);
-                // Phase 1.2 — bound once, from the anchorage the hull
-                // actually leaves (HARBOR_CORRIDOR_FAMILIES).
-                const exitId = departureExitId({ ...lead, departExitId: null, sortieFrom: startTile }, null);
-                const routeTiles = departureRouteTiles({ ...lead, departExitId: exitId }, startTile);
-                packPlans.set(departPack, {
-                    // Phase 3 fix (Astra #2) — a hull turned out of its
-                    // return is already under way at sea: it sails on now,
-                    // with no cast-off and no berth stagger.
-                    turned: lead.turnedFromReturn === true,
-                    startTile,
-                    exitId,
-                    length: routeLengthTiles(routeTiles),
-                    // Where the route leaves the map: the inner cruise ends
-                    // there and the open-sea leg begins.
-                    transition: routeSeaLength(routeTiles),
-                    speed: harborCruiseSpeed(sailing),
-                    hull: harborHullLengthTiles(sailing),
-                });
-            }
-            const plans = [...packPlans.values()];
-            // Phase 3.1 — late joiners never sail faster than the packs
-            // already launched (no overtaking), and keep their cast-off
-            // spacing from them.
-            const frozenLeads = frozenShips.filter(ship => !ship.visualPackLeadId || ship.visualPackLeadId === ship.id);
-            const frozenSpeed = Number(existingBatch?.convoySpeed) > 0
-                ? Number(existingBatch.convoySpeed)
-                : (frozenLeads.length ? Math.min(...frozenLeads.map(ship => harborCruiseSpeed(ship))) : null);
-            const convoySpeed = Math.min(1, ...plans.map(plan => plan.speed), ...(extendingLaunched && frozenSpeed ? [frozenSpeed] : []));
-            const forced = isForcePush(forceFlag);
-            // Spaced at the speed the convoy actually sails its inner run.
-            const sailSpeed = convoySpeed * (forced ? FORCE_SPEED_SCALE : 1);
-            const spacingMs = (1.5 * Math.max(0, ...plans.map(plan => plan.hull), ...frozenLeads.map(ship => harborHullLengthTiles(ship))) / sailSpeed) * 1000;
-            // The first cast-off slot a late joiner may take: never in the
-            // past (no hull teleports along its route) and one spacing past
-            // the last pack already launched or scheduled.
-            let slotBase = startedAt;
-            if (extendingLaunched) {
-                const lastLaunched = Math.max(
-                    Number(existingBatch?.lastCastOffAt) || 0,
-                    ...frozenShips.map(ship => Number(ship.departStartedAt) || 0),
-                );
-                const nextFreeSlot = lastLaunched > 0 ? lastLaunched + spacingMs : startedAt;
-                slotBase = Math.max(now, nextFreeSlot);
-            }
-            let berthRank = 0;
-            plans
-                .sort((a, b) => a.length - b.length)
-                .forEach((plan) => {
-                    plan.voyage = planDepartureVoyage({
-                        routeLength: plan.length,
-                        offshoreTransitionDistance: plan.transition,
-                        speed: convoySpeed,
-                        force: forced,
-                    });
-                    plan.durationMs = plan.voyage.sailMs;
-                    // Only packs casting off from a berth take stagger slots.
-                    plan.offset = plan.turned ? 0 : (berthRank++) * spacingMs;
-                });
-            for (const { ship, departPack } of departing) {
-                const plan = packPlans.get(departPack);
-                const { voyage } = plan;
-                ship.sortieFrom = { ...plan.startTile };
-                ship.departExitId = plan.exitId;
-                ship.departRouteLength = voyage.routeLength;
-                ship.offshoreTransitionDistance = voyage.offshoreTransitionDistance;
-                ship.innerDurationMs = voyage.innerDurationMs;
-                ship.offshoreDurationMs = voyage.offshoreDurationMs;
-                ship.offshoreCruiseSpeed = voyage.offshoreSpeed;
-                ship.departMsOverride = plan.durationMs;
-                ship.departStartedAt = skipDepartureAnimation
-                    // Settled at once: its whole clock lies in the past.
-                    ? now - CAST_OFF_MS - ship.departMsOverride - DEPARTURE_WAKE_TAIL_MS - 1
-                    // A hull turned out of its return sails on from now.
-                    : (plan.turned ? now : ship.departStartedAt || Math.round(slotBase + plan.offset));
-                const timeline = departureTimeline(ship);
-                ship.castOffEndAt = timeline.castOffEndAt;
-                ship.dissolveStartDistance = timeline.dissolveStartDistance;
-                ship.dissolveStartAt = timeline.dissolveStartAt;
-                ship.visualEndAt = timeline.visualEndAt;
-                ship.retireAt = timeline.retireAt;
-            }
-            // VB-12 — the finale and the batch's expiry run from its last
-            // hull's last visible texel (the latest absolute end across every
-            // staggered pack), not a fixed 48 s departure.
-            // Phase 3.1 — a late joiner only ever extends the batch's end.
-            if (!skipDepartureAnimation && departing.length) {
-                const last = departing.reduce((latest, { ship }) => (
-                    !latest || ship.visualEndAt > latest.visualEndAt ? ship : latest
-                ), null);
-                const previousEnd = extendingLaunched ? Number(existingBatch?.lastArrivalAt) : NaN;
-                if (!Number.isFinite(previousEnd) || last.visualEndAt >= previousEnd) {
-                    batch.lastArrivalAt = last.visualEndAt;
-                    batch.lastSailMs = last.departMsOverride;
-                }
-            }
-            if (departing.length) {
-                // Phase 3 fix (Astra #4) — a slower late pack lowers the
-                // batch's convoy speed, so no later extension overtakes it;
-                // packs already launched keep their frozen clocks.
-                batch.convoySpeed = extendingLaunched && Number(existingBatch?.convoySpeed) > 0
-                    ? Math.min(Number(existingBatch.convoySpeed), convoySpeed)
-                    : convoySpeed;
-                if (!skipDepartureAnimation) {
-                    const record = state.pushEvents.get(event.id);
-                    if (record) record.celebrated = true;
-                }
-                const lastCastOff = Math.max(0, ...departing.map(({ ship }) => Number(ship.departStartedAt) || 0));
-                batch.lastCastOffAt = Math.max(Number(existingBatch?.lastCastOffAt) || 0, lastCastOff);
-            }
-            if (extendingLaunched && departing.length) {
-                // The batch keeps its first cast-off (`startedAt`); late
-                // joiners are counted, never celebrated again.
-                batch.lateJoinCount = (Number(existingBatch?.lateJoinCount) || 0) + departing.length;
-                batch.lateJoinedAt = now;
-            }
+            reducePushEvent(phase, event);
+            continue;
         }
+        if (harborEventIsTombstoned(state, event)) continue;
+        const seen = state.seenEventIds.has(event.id);
+        if (seen) {
+            // X-4 — a later, richer report of an event already seen
+            // updates its ship (sha, branch, a failed completion) instead
+            // of being dropped as a duplicate. VB-3 — the seen set keys
+            // on id, status and URL: a pull, fetch or PR whose settled
+            // result (or URL) arrives later re-applies below.
+            const signature = harborEventSignature(event);
+            if (!SETTLING_EVENT_TYPES.has(event.type) || state.seenEventSignatures.get(event.id) === signature) continue;
+            state.seenEventSignatures.set(event.id, signature);
+        } else {
+            markHarborEventSeen(state, event, now);
+            state.seenEventSignatures.set(event.id, harborEventSignature(event));
+        }
+
+        if (event.type === 'commit') reduceCommitEvent(phase, event, seen);
+        else if (event.type === 'rewritten') reduceRewrittenEvent(phase, event);
+        else if (event.type === 'pull' || event.type === 'fetch') reduceInboundEvent(phase, event);
+        else if (event.type === 'pr') reducePullRequestEvent(phase, event);
     }
 
     if (liveEventIds) {
@@ -3936,6 +2993,978 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
         }
         reconcileHarborOverflowOnComplete(state, sorted, commitIdentityIndex, pushHistory, now);
     }
+
+    advanceHarborLifecycles(phase);
+    return state;
+}
+
+// Build the lookup only for settled updates or PR merges. A PR split
+// invalidates it, so every event reads the current map from the phase.
+function shipForEventId(phase, id) {
+    if (!phase.shipsByEventId) {
+        phase.shipsByEventId = new Map();
+        for (const ship of phase.state.ships.values()) {
+            for (const eventId of ship.eventIds || [ship.id]) phase.shipsByEventId.set(eventId, ship);
+        }
+    }
+    return phase.shipsByEventId.get(id) || null;
+}
+
+function reduceCommitEvent(phase, event, seen) {
+    const { state, now, displayName, pushHistory, commitIdentityIndex, occupiedBerths, berthsChanged, scuttle } = phase;
+    if (seen) {
+        const ship = shipForEventId(phase, event.id);
+        if (ship) {
+            if (ship.status !== 'docked') return;
+            if (commitEventFailed(event)) {
+                if (ship.eventIds.length <= 1) scuttle(ship);
+                else ship.eventIds = ship.eventIds.filter(id => id !== event.id);
+                return;
+            }
+            mergeCommitIntoShip(ship, event);
+            berthsChanged();
+            indexCommitShip(commitIdentityIndex, ship);
+            return;
+        }
+        // No ship yet (an earlier report failed or was unconfirmed):
+        // treat the update as a first sighting below.
+    }
+
+    // VB-3 — a commit still waiting on its result has not run.
+    if (commitEventFailed(event) || !commitEventLanded(event)) return;
+    const containment = pushHistory.landed.has(event.project) || state.containmentRepos.has(event.project)
+        || (hasScanSeq(event) && event.scannedAt > 0);
+    const publication = firstPublicationForCommit(event, pushHistory, containment);
+    if (publicationIsOld(publication, now)) return;
+    // A fresh publication still waiting on its cargo (a slow push
+    // that completed with this report a second behind it) sails it,
+    // as a reload would: the lane floor it wrote never buries it.
+    const record = publication ? state.pushEvents.get(publication.id) : null;
+    const awaited = Boolean(record) && !record.settledAt && !harborEventIsTombstoned(state, publication.event);
+    if (!awaited && commitIsAtOrBelowReplayFloor(state, event, containment)) return;
+    const existingShip = findIndexedCommitShip(commitIdentityIndex, event);
+    if (existingShip) {
+        mergeCommitIntoShip(existingShip, event);
+        berthsChanged();
+        indexCommitShip(commitIdentityIndex, existingShip);
+        phase.shipsByEventId?.set(event.id, existingShip);
+        return;
+    }
+    const branch = eventBranch(event);
+    const sha = normalizeSha(event.sha);
+    const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
+    const laneIndex = stableHash(`${event.project}:${branch}:${event.id}`) % HARBOR_LANE_BAND_COUNT;
+    state.nextSequence++;
+    const ship = {
+        id: event.id,
+        project: event.project,
+        checkout: event.checkout || event.project,
+        worktree: event.worktree || null,
+        branch,
+        branches: eventBranches(event),
+        targetRef: event.targetRef || '',
+        ...gitEventDebugMetadata(event, branch),
+        repoName: displayName(event.project, branch),
+        quayIndex,
+        sha: event.sha,
+        shas: sha ? [sha] : [],
+        shalessEvents: sha ? 0 : 1,
+        label: cachedCleanCommitSubject(event.label || commitMessageFromCommand(event.command)) || event.label,
+        status: 'docked',
+        route: routeGraphMetadata('berth.assignment'),
+        berthIndex,
+        laneIndex,
+        eventTime: event.timestamp || now,
+        createdAt: now,
+        eventIds: [event.id],
+        // 3.6 — edge case flags inferred at commit time
+        detachedHead: branch === '',
+        hasUpstreamHint: typeof event.hasUpstream === 'boolean' ? event.hasUpstream : null,
+        amendCount: 0,
+        ...commitAttribution(event),
+    };
+    applyBranchEvidence(ship, event);
+    state.ships.set(event.id, ship);
+    ensureRepoAnchorage(state, event.project);
+    berthsChanged();
+    occupiedBerths.add(berthIndex);
+    indexCommitShip(commitIdentityIndex, ship);
+    phase.shipsByEventId?.set(event.id, ship);
+}
+
+// 2.9 / S-M7 — commits that left a branch without reaching a remote
+// (rebase, amend, reset). A replacement folds the new sha into the old
+// ship as its one amend; a commit with no replacement is scuttled
+// quietly, never sailed.
+function reduceRewrittenEvent(phase, event) {
+    const { state, now, commitIdentityIndex, berthsChanged, returningHull, scuttle } = phase;
+    berthsChanged();
+    const branch = eventBranch(event);
+    const replacements = new Map();
+    for (const entry of Array.isArray(event.replacements) ? event.replacements : []) {
+        const oldSha = normalizeSha(entry?.oldSha);
+        const newSha = normalizeSha(entry?.newSha);
+        if (oldSha && newSha) replacements.set(oldSha, newSha);
+    }
+    const oldShas = new Set([...(Array.isArray(event.oldShas) ? event.oldShas : []).map(normalizeSha), ...replacements.keys()].filter(Boolean));
+    // R5 — explicit replacements and sha retirements first; a ship
+    // they handled is no ghost.
+    const handled = new Set();
+    for (const ship of oldShas.size ? [...state.ships.values()] : []) {
+        // VB-10 — a hull sailing home from a rejected push is rewritten too.
+        if (ship.project !== event.project || (ship.status !== 'docked' && !returningHull(ship))) continue;
+        const shas = shipShas(ship);
+        const oldSha = [...oldShas].find(candidate => shas.some(sha => shasMatch(sha, candidate)));
+        if (!oldSha) continue;
+        handled.add(ship);
+        const branches = shipBranches(ship);
+        if (branch && branches.length > 1 && branches.includes(branch)) {
+            // Still reachable from another branch: it only leaves this one.
+            dropShipBranch(ship, branch);
+            continue;
+        }
+        const newSha = [...replacements.entries()].find(([candidate]) => shasMatch(candidate, oldSha))?.[1];
+        if (!newSha) {
+            scuttle(ship);
+            continue;
+        }
+        for (const twin of [...state.ships.values()]) {
+            if (twin === ship || twin.project !== ship.project || twin.status !== 'docked') continue;
+            if (!shipShas(twin).some(sha => shasMatch(sha, newSha))) continue;
+            handled.add(twin);
+            unindexCommitShip(commitIdentityIndex, twin);
+            // The twin is the new sha's own report: the folded hull
+            // carries its event ids on, so the report keeps it on the
+            // wire (VB-10; retiring them left no hull at all).
+            for (const id of twin.eventIds || [twin.id]) {
+                if (!ship.eventIds.includes(id)) ship.eventIds.push(id);
+                phase.shipsByEventId?.set(id, ship);
+            }
+            state.ships.delete(twin.id);
+        }
+        ship.shas = [...shas.filter(sha => !shasMatch(sha, oldSha)), newSha];
+        ship.sha = newSha;
+        ship.amendCount = Math.max(0, Number(ship.amendCount || 0)) + 1;
+        ship.amendFlashAt = now;
+        indexCommitShip(commitIdentityIndex, ship);
+    }
+    // Ghost commits (an observed sha the repo lacks, or a sha-less
+    // observation no scan matches) retire by event id, quietly.
+    const oldIds = new Set(Array.isArray(event.oldIds) ? event.oldIds.map(String) : []);
+    if (oldIds.size) {
+        for (const ship of [...state.ships.values()]) {
+            if (handled.has(ship) || ship.project !== event.project || (ship.status !== 'docked' && !returningHull(ship))) continue;
+            if ((ship.eventIds || [ship.id]).some(id => oldIds.has(id))) scuttle(ship);
+        }
+    }
+}
+
+// 3.2 — pull/fetch as inbound ships sailing toward harbor.
+function reduceInboundEvent(phase, event) {
+    const { state, now, motionScale, displayName, occupiedBerths, standingLayout, berthsChanged, freshPulls } = phase;
+    // VB-3 — it sails in only on its reported success; a pending or
+    // failed command brings nothing in.
+    if (!gitEventLanded(event)) return;
+    // Aged from its result, as a push is (VB-1): one held by an
+    // approval still landed just now.
+    const resultAt = event.completedAt || event.timestamp;
+    const eventAge = Number.isFinite(resultAt) && resultAt > 0
+        ? Math.max(0, now - resultAt)
+        : 0;
+    if (eventAge > RECENT_PUSH_REPLAY_MS) return;
+    const inboundId = `inbound:${event.id}`;
+    const existing = state.ships.get(inboundId);
+    if (existing) {
+        existing.inboundCargoCount = parseIncomingCommits(event) || existing.inboundCargoCount;
+        return;
+    }
+    const branch = eventBranch(event);
+    const laneIndex = stableHash(`${event.project}:${branch}:${event.id}:inbound`) % HARBOR_LANE_BAND_COUNT;
+    const cargoCount = parseIncomingCommits(event);
+    // A fetch anchors at the outer roadstead (first free mooring,
+    // HN-1); a pull sails to a berth.
+    const isFetch = event.type === 'fetch';
+    const { berthIndex, quayIndex } = isFetch
+        ? { berthIndex: -1, quayIndex: assignedQuayIndex(state, event.project) }
+        : chooseBerthIndex(state, event.project, occupiedBerths);
+    state.nextSequence++;
+    const ship = {
+        id: inboundId,
+        project: event.project,
+        branch,
+        targetRef: event.targetRef || '',
+        ...gitEventDebugMetadata(event, branch),
+        repoName: displayName(event.project, branch),
+        quayIndex,
+        sha: '',
+        label: inboundGitLabel(event, branch),
+        status: 'arriving',
+        arrivingKind: isFetch ? 'fetch' : 'pull',
+        route: routeGraphMetadata(isFetch ? 'inbound.fetch-roadstead' : 'inbound.pull'),
+        inboundCargoCount: cargoCount,
+        inboundRoadsteadTile: isFetch ? fetchRoadsteadTile(state, now, standingLayout()) : null,
+        berthIndex: berthIndex >= 0 ? berthIndex : (state.nextSequence % BERTHS.length),
+        laneIndex,
+        eventTime: event.timestamp || now,
+        createdAt: now,
+        eventIds: [event.id],
+        isInbound: true,
+        detachedHead: false,
+        amendCount: 0,
+    };
+    // Phase 1.6 — the arrival lasts its route to the mooring it will
+    // take; it rises out of open sea. A sailing pull is planned to
+    // its berth here and to its resolved mooring once, at the end of
+    // the pass (freshPulls).
+    if (isFetch || motionScale === 0) planInboundArrival(state, ship, now);
+    else planInboundArrival(state, ship, now, harborWaterField().nearestClear(BERTHS[ship.berthIndex % BERTHS.length], harborHullClearance(ship)));
+    if (motionScale === 0) {
+        // Phase 1 fix — under reduced motion the cutter lies at its
+        // mooring at once (no sail in), its dwell running from now;
+        // it retires in place when that dwell ends.
+        ship.status = isFetch ? 'anchored' : 'docked';
+        ship.arrivingStartedAt = now - ship.arrivingDuration;
+        ship.arrivedAt = now;
+    } else {
+        freshPulls.push(ship);
+    }
+    state.ships.set(inboundId, ship);
+    if (ship.status === 'docked') berthsChanged();
+    occupiedBerths.add(ship.berthIndex);
+}
+
+// W7.9 (SW-P9) — pull requests as the PR cutter class. A failed
+// command sails nothing; a PR older than the replay window appears
+// already moored (or already at the quay) instead of re-sailing.
+function reducePullRequestEvent(phase, event) {
+    const { state, now, motionScale, displayName, occupiedBerths, standingLayout } = phase;
+    // VB-3 — a cutter moors or sails only on the command's reported
+    // success, aged from that result.
+    if (!gitEventLanded(event)) return;
+    const resultAt = event.completedAt || event.timestamp;
+    const eventAge = Number.isFinite(resultAt) && resultAt > 0
+        ? Math.max(0, now - resultAt)
+        : 0;
+    const sail = motionScale !== 0 && eventAge <= RECENT_PUSH_REPLAY_MS;
+    if (event.action === 'create') {
+        const moored = state.ships.get(`pr:${event.id}`);
+        if (moored) {
+            const createIdentity = pullRequestIdentity(event);
+            const mergeIdentity = pullRequestIdentity(moored.prMergeMetadata || {});
+            const contradictsMerge = moored.arrivingKind === 'pr-merge' && (
+                (createIdentity.number !== null && mergeIdentity.number !== null
+                    && createIdentity.number !== mergeIdentity.number)
+                || (createIdentity.repo && mergeIdentity.repo && createIdentity.repo !== mergeIdentity.repo)
+            );
+            const mergeId = contradictsMerge && moored.eventIds.find(id => id !== event.id);
+            if (!mergeId) {
+                updatePullRequestMetadata(moored, { ...event, url: moored.prUrl || event.url });
+                return;
+            }
+            // Keep the quay arrival and give the newly identified create its own cutter.
+            state.ships.delete(moored.id);
+            moored.id = `pr:${mergeId}`;
+            moored.eventIds = [mergeId];
+            moored.prTitle = '';
+            moored.prUrl = '';
+            moored.prNumber = null;
+            updatePullRequestMetadata(moored, moored.prMergeMetadata);
+            state.ships.set(moored.id, moored);
+            phase.shipsByEventId = null;
+        }
+        if (eventAge > PR_SHIP_MOOR_MS) return;
+        const ship = pullRequestShip(state, event, now, displayName);
+        Object.assign(ship, {
+            status: sail ? 'arriving' : 'anchored',
+            arrivingKind: 'pr',
+            route: routeGraphMetadata('inbound.fetch-roadstead'),
+            inboundRoadsteadTile: pullRequestRoadsteadTile(state, now, standingLayout()),
+            prMooredAt: sail ? 0 : (event.timestamp || now),
+        });
+        // Phase 1.6 — an explicit arrival from open sea; one already
+        // moored (no sail) moored when it was opened.
+        const mooredAt = event.timestamp || now;
+        planInboundArrival(state, ship, now);
+        if (!sail) {
+            ship.arrivingStartedAt = mooredAt - ship.arrivingDuration;
+            ship.arrivedAt = mooredAt;
+        }
+        state.ships.set(ship.id, ship);
+        return;
+    }
+    if (event.action !== 'merge') return;
+    // A merge already applied, re-reported richer, sails nothing more.
+    const merged = shipForEventId(phase, event.id);
+    if (merged) {
+        recordMergeMetadata(merged, event);
+        return;
+    }
+    // Phase 1 fix — an exit already sailed (a suspended tab's first
+    // reduce in a while) retires before any match: the merge then
+    // arrives fresh from open sea, never resurrecting the hull at its
+    // long-left mooring.
+    for (const [id, ship] of [...state.ships]) {
+        if (ship.status !== 'exiting' || !ship.prShip || ship.project !== event.project) continue;
+        const timeline = inboundExitTimeline(ship);
+        const endsAt = timeline?.retireAt ?? ((Number(ship.exitStartedAt) || 0) + (Number(ship.exitDuration) || 0));
+        if (now >= endsAt) retireHarborShip(state, id, ship, now, { recordFloor: false });
+    }
+    const moored = findMooredPullRequest(state, event);
+    if (eventAge > PR_QUAY_HOLD_MS) {
+        if (moored) retireHarborShip(state, moored.id, moored, now, { recordFloor: false });
+        return;
+    }
+    if (!moored && state.ships.has(`pr:${event.id}`)) return;
+    const ship = moored || pullRequestShip(state, event, now, displayName);
+    if (moored && !ship.eventIds.includes(event.id)) ship.eventIds.push(event.id);
+    // Phase 1.6 — a cutter already sailing out turns back for its
+    // merge from where it is now, its exit forgotten. Phase 1 fix —
+    // one still sailing in to its roadstead turns for the quay from
+    // where it is on its arrival, never from the mooring it has not
+    // reached; a turn mid-dissolve (or mid-reveal) records the
+    // texels it still shows so the renderer reveals it back from
+    // there.
+    const turnedBack = moored?.status === 'exiting';
+    const diverted = moored?.status === 'arriving';
+    const liveTile = turnedBack
+        ? (inboundExitTile(moored, now) || moored.exitFromTile)
+        : (diverted ? inboundArrivalTile(state, moored, now) : null);
+    const fromTile = liveTile
+        ? harborWaterField().nearestClear({
+            tileX: Math.round(liveTile.tileX * 100) / 100,
+            tileY: Math.round(liveTile.tileY * 100) / 100,
+        }, 0.3)
+        : (moored ? moored.inboundRoadsteadTile : null);
+    const revealFromKeep = turnedBack ? inboundExitKeepLevel(moored, now)
+        : (diverted ? inboundArrivalKeepLevel(state, moored, now) : 16);
+    if (moored) {
+        Object.assign(ship, { exitFromTile: null, exitToId: null, exitStartedAt: null, exitDuration: null, exitPlan: null });
+        if (revealFromKeep < 16) Object.assign(ship, { revealFromKeep, revealFromAt: now });
+        else Object.assign(ship, { revealFromKeep: null, revealFromAt: null });
+    }
+    ship.branch = event.branch || ship.branch || '';
+    recordMergeMetadata(ship, event);
+    const { berthIndex, quayIndex } = chooseBerthIndex(state, event.project, occupiedBerths);
+    Object.assign(ship, {
+        status: sail || turnedBack || diverted ? 'arriving' : 'anchored',
+        arrivingKind: 'pr-merge',
+        route: routeGraphMetadata('inbound.pull'),
+        prFromTile: fromTile ? { tileX: fromTile.tileX, tileY: fromTile.tileY } : null,
+        inboundRoadsteadTile: null,
+        berthIndex,
+        quayIndex,
+        prMergedAt: event.timestamp || now,
+        prQuayedAt: 0,
+        eventTime: event.timestamp || now,
+    });
+    // Its own route: across the harbor from its mooring (a local
+    // transfer, fully visible), or in from open sea when no cutter
+    // was waiting.
+    planInboundArrival(state, ship, now);
+    if (!sail && !turnedBack && !diverted) {
+        const quayedAt = event.timestamp || now;
+        ship.arrivingStartedAt = quayedAt - ship.arrivingDuration;
+        ship.arrivedAt = quayedAt;
+        ship.prQuayedAt = quayedAt;
+    }
+    state.ships.set(ship.id, ship);
+    occupiedBerths.add(berthIndex);
+}
+
+function reducePushEvent(phase, event) {
+    const { state, now, motionScale, options, displayName, standingLayout, berthsChanged } = phase;
+    // VB-1 — a push ages from its result: one held by an approval or a
+    // slow pre-push hook past the replay window still landed just now.
+    const resultAt = event.completedAt || event.timestamp;
+    const eventAge = Number.isFinite(resultAt) && resultAt > 0
+        ? Math.max(0, now - resultAt)
+        : 0;
+    // Phase 0.2 — two different reasons to skip the sail, kept apart:
+    // a historical replay (older than the replay window) plays
+    // nothing at all, while a fresh push under reduced motion
+    // settles at once but still shows its static summary card.
+    const skipOldReplay = eventAge > RECENT_PUSH_REPLAY_MS;
+    const reducedMotionPush = motionScale === 0 && !skipOldReplay;
+    const skipDepartureAnimation = reducedMotionPush || skipOldReplay;
+    const pushTime = Number.isFinite(event.timestamp) && event.timestamp > 0 ? event.timestamp : 0;
+    const batchId = `push-batch:${event.id}`;
+    const previousPush = state.pushEvents.get(event.id);
+    if (!previousPush && harborEventIsTombstoned(state, event)) return;
+    const status = harborEventStatus(event);
+    const previousStatus = previousPush?.status || null;
+    // A stale pending copy must never inherit a result and publish
+    // a different branch. Nor may a less precise copy widen a
+    // verified set of landed SHAs to the entire lane.
+    if (previousStatus && status === 'unknown') return;
+    if (previousStatus === 'success' && status === 'success'
+        && !event.landedShas?.length && (previousPush.noCargo || previousPush.landedCount)) return;
+    const existingBatch = state.batches.get(batchId);
+    const statusChanged = previousStatus && previousStatus !== status;
+    // S-H4 / P-D3 — a push whose lifecycle has played is settled: it
+    // never re-fires on a later reduce unless its status changes.
+    // #6 — a later report's reason reaches even a settled push.
+    if (previousPush && event.reason) previousPush.reason = String(event.reason);
+    if (previousPush?.settledAt && !statusChanged) return;
+    const branch = eventBranch(event);
+    const target = pushTarget(event);
+    if (target.landed.length) state.containmentRepos.add(event.project);
+    if (status === 'success' && target.cargo) {
+        // A floor per pushed lane only: a push with no known branch
+        // writes none (S-H2).
+        for (const pushedBranch of target.branches) {
+            recordCommitReplayFloor(state, event.project, pushedBranch, pushTime, now);
+            recordCommitPushFloor(state, event.project, pushedBranch, pushTime, now);
+        }
+        clearHarborDockOverflowForPush(state, event, pushTime, target, now);
+        const landedAt = pushTime || now;
+        if (landedAt > (state.lastLandedPushAt.get(event.project) || 0)) {
+            state.lastLandedPushAt.delete(event.project);
+            state.lastLandedPushAt.set(event.project, landedAt);
+        }
+    }
+    const pushMetadata = gitEventDebugMetadata(event, branch);
+    // When this push failed (its result, never later than now), kept
+    // across re-reports; none for a historical replay (Phase 0.2).
+    const failedAt = status === 'failed' && !skipOldReplay
+        ? ((previousStatus === 'failed' && Number(previousPush?.failedAt)) || Math.min(now, Number(resultAt) > 0 ? Number(resultAt) : now))
+        : null;
+    // 3.1 — capture force flag (true / 'lease' / 'includes')
+    const forceFlag = isForcePush(event.force) ? event.force : null;
+    const pushRecord = (overrides) => ({
+        id: event.id,
+        project: event.project,
+        checkout: event.checkout || event.project,
+        branch,
+        status,
+        ...pushMetadata,
+        force: forceFlag,
+        deleted: event.deleted === true,
+        tagsOnly: event.tagsOnly === true,
+        tag: event.tag ? String(event.tag) : '',
+        reason: event.reason ? String(event.reason) : '',
+        landedCount: target.landed.length,
+        noCargo: !target.cargo,
+        eventTime: event.timestamp || now,
+        // Replay retention runs from the completion (pruneHarborReplayState).
+        completedAt: pushCompletedAt(event) || now,
+        // The failure's standing clock (getFailedPushState): when it
+        // failed, never for a historical replay.
+        failedAt,
+        batchId: null,
+        seenAt: previousPush?.seenAt || now,
+        observedAt: previousPush?.observedAt || previousPush?.seenAt || now,
+        celebrated: previousPush?.celebrated === true,
+        settledAt: null,
+        ...overrides,
+    });
+
+    let selectedShips = [];
+    const existingShipIds = new Set(existingBatch?.shipIds || []);
+    const selectedIds = new Set();
+    const addShip = (ship) => {
+        if (!ship || selectedIds.has(ship.id)) return;
+        selectedIds.add(ship.id);
+        selectedShips.push(ship);
+    };
+    if (existingBatch?.shipIds?.length) {
+        existingBatch.shipIds
+            .map(id => state.ships.get(id))
+            .filter(Boolean)
+            .forEach(addShip);
+    }
+    for (const ship of state.ships.values()) {
+        if (!shipEligibleForPush(ship, event, previousPush, now, target, status)) continue;
+        addShip(ship);
+    }
+    selectedShips.sort(compareDepartingShips);
+
+    if (status !== 'success' && status !== 'failed' && status !== 'rejected' && status !== 'cancelled') {
+        if (existingBatch?.status === 'unknown') state.batches.delete(batchId);
+        state.pushEvents.set(event.id, pushRecord());
+        return;
+    }
+
+    // Phase 3.1 — the landed-SHA publication history, written whenever
+    // a push lands (reduced motion and historical replays included).
+    if (status === 'success' && target.cargo) recordPublishedCommits(state, event, selectedShips, target, now);
+
+    if (!existingBatch && selectedShips.length === 0) {
+        // A non-success push with nothing to sail settles at once.
+        state.pushEvents.set(event.id, pushRecord({ settledAt: status === 'success' ? null : now }));
+        return;
+    }
+
+    const newShipCount = selectedShips.filter(ship => !existingShipIds.has(ship.id)).length;
+    if (previousPush && !statusChanged && existingBatch && newShipCount === 0) return;
+
+    const dockLayout = standingLayout();
+    const shipIds = selectedShips.map(ship => ship.id);
+    const acceptedShipIds = [...new Set([...(existingBatch?.acceptedShipIds || existingBatch?.shipIds || []), ...shipIds])]
+        .slice(-MAX_HARBOR_SHIPS);
+    const replayClock = !existingBatch && skipOldReplay ? historicalReplayClock(now) : null;
+    // Phase 3 fix (Astra #3) — a push first observed with no known
+    // cargo (a record, no batch) whose first landed commit reaches
+    // the wire later starts that first visible pack at discovery,
+    // never back at the push's observation: no hull teleports along
+    // its route. The record keeps when it was observed and whether
+    // it has celebrated (`observedAt`, `celebrated`).
+    const firstCargoAfterEmpty = Boolean(previousPush) && !existingBatch && !previousPush.batchId && !statusChanged;
+    const startedAt = existingBatch?.startedAt
+        || (replayClock
+            ? replayClock.startedAt
+            : (statusChanged || firstCargoAfterEmpty ? now : previousPush?.seenAt || now));
+    const convoy = status === 'success'
+        ? (existingBatch?.convoy || releaseConvoyMetadata(event, branch, selectedShips, status, forceFlag, displayName))
+        : null;
+    const batch = {
+        ...(existingBatch || {}),
+        id: batchId,
+        project: event.project,
+        branch,
+        quayIndex: assignedQuayIndex(state, event.project),
+        repoName: displayName(event.project, branch),
+        label: event.label || existingBatch?.label || '',
+        targetRef: event.targetRef || existingBatch?.targetRef || '',
+        status,
+        ...pushMetadata,
+        // 3.1 — keep force flag on the batch so renderers can branch on it
+        force: forceFlag,
+        convoy,
+        shipIds,
+        shipCount: shipIds.length,
+        // Phase 0.2 — every distinct hull this push ever accepted (a
+        // verified sha arriving late counts once; a replayed report
+        // of one already carried adds nothing), and the cargo count
+        // it freezes before any hull retires (pruneHarborBatches).
+        acceptedShipIds,
+        cargoCount: acceptedShipIds.length,
+        sequence: existingBatch?.sequence || ++state.nextBatchSequence,
+        eventTime: event.timestamp || existingBatch?.eventTime || now,
+        startedAt,
+        statusUpdatedAt: statusChanged ? now : existingBatch?.statusUpdatedAt || now,
+        failedAt: status === 'failed' ? (failedAt || null) : null,
+    };
+    if (replayClock) {
+        // A historical replay never fires a finale, cast-off moment
+        // or summary card: its arrival is its (past) start.
+        Object.assign(batch, replayClock);
+    } else if (reducedMotionPush && !existingBatch) {
+        // Reduced motion: the hulls settle at once and the static
+        // summary card shows from now for the push's window.
+        batch.reducedMotion = true;
+        batch.lastArrivalAt = startedAt;
+        batch.lastSailMs = 0;
+        // The static card's clock, whatever the motion preference
+        // does afterwards.
+        batch.summaryStartAt = startedAt;
+    }
+    state.batches.set(batchId, batch);
+    state.pushEvents.set(event.id, pushRecord({ batchId }));
+    // The failed push's slip stays the batch's origin even after its
+    // hulls move on (Phase 0.1: success batches seal theirs as they
+    // retire).
+    const sealOrigin = (ship, tile) => {
+        if (!tile) return;
+        const points = batch.sealedOriginPoints = (batch.sealedOriginPoints || []).filter(point => point.shipId !== ship.id);
+        const world = toWorld(tile.tileX, tile.tileY);
+        points.push({ x: world.x, y: world.y, shipId: ship.id });
+    };
+
+    const departSquadCount = Math.max(1, selectedShips.length);
+    // Phase 3.1 — a pack this push already launched is frozen: its
+    // membership, tier, start, plan and bound corridor never change
+    // when late cargo joins the same batch, and it never regroups.
+    // A genuine status correction (statusChanged) re-plans as before.
+    const launchedOnThisPush = (ship) => status === 'success' && !statusChanged
+        && ship.status === 'departing' && ship.departEventId === event.id
+        && Number.isFinite(Number(ship.departStartedAt)) && Number(ship.departMsOverride) > 0;
+    const frozenShips = selectedShips.filter(launchedOnThisPush);
+    const frozenIds = new Set(frozenShips.map(ship => ship.id));
+    // Late joiners: hulls this already-launched success push picks up
+    // on a later reduce. They sail in the next free cast-off slots
+    // and never fire a second cast-off moment (`lateJoin`).
+    const extendingLaunched = Boolean(existingBatch) && status === 'success' && previousStatus === 'success' && !statusChanged
+        && (frozenShips.length > 0 || Number.isFinite(Number(existingBatch.lastArrivalAt)));
+    // Lane-local squad order (per branch), for any reader that sizes
+    // a departing hull by its place in its own lane.
+    const laneOrder = new Map();
+    const laneCounts = new Map();
+    for (const ship of selectedShips) {
+        const lane = normalizeRepoBranch(ship.branch || '');
+        laneOrder.set(ship.id, laneCounts.get(lane) || 0);
+        laneCounts.set(lane, (laneCounts.get(lane) || 0) + 1);
+    }
+    // Titan packs sail as one hull: members of a docked pack that leave
+    // together stay hidden behind the first selected member of that pack.
+    const departPacks = new Map();
+    for (const ship of selectedShips) {
+        if (frozenIds.has(ship.id)) continue;
+        const key = dockLayout.byShipId.get(ship.id)?.visualLeadId || ship.id;
+        const pack = departPacks.get(key) || { key, leadId: ship.id, size: 0, visibleIndex: departPacks.size, memberIds: new Set() };
+        pack.size += 1;
+        pack.memberIds.add(ship.id);
+        departPacks.set(key, pack);
+    }
+    // Phase 3.1 — pre-cast-off hull-class continuity: each departing
+    // pack sails as the tier its visible representative wore at the
+    // dock (never re-sized by its place in the whole push), carrying
+    // its exact departing count. A partial pack (only some of a
+    // docked stack's SHAs landed) sails as the tier of the count it
+    // carries; the members left behind re-form at the dock.
+    for (const pack of departPacks.values()) {
+        const lead = state.ships.get(pack.leadId);
+        const dockMeta = dockLayout.byShipId.get(pack.key);
+        const dockPack = dockLayout.visualPackByShipId.get(pack.key);
+        const dockPackSize = Math.max(1, Number(dockPack?.visualPackSize) || 1);
+        const representative = state.ships.get(pack.key);
+        // Phase 3 fix (Astra #5) — the visible docked lead leaving on
+        // a partial push (a 12-commit stack10 whose lead commit
+        // alone landed) keeps the tier it wore at the dock for its
+        // art, speed and clearance; its badge carries the exact
+        // departing count. Only members leaving from behind a lead
+        // that stays moored sail as the tier of their own count.
+        // A branch convoy is no fleet: a branch pushed out of it, its
+        // lead's included, sails as its own commit's hull.
+        const representativeLeaves = pack.memberIds.has(pack.key) && !dockMeta?.branchConvoy;
+        if (!dockMeta || !representative) {
+            pack.tierKey = lead?.departTierKey || harborShipTier(lead || {}).key;
+        } else if (pack.size === dockPackSize || representativeLeaves) {
+            if (pack.size !== dockPackSize) pack.partial = true;
+            pack.tierKey = harborShipTier({
+                ...representative,
+                status: 'docked',
+                departTierKey: null,
+                repoDockIndex: dockMeta.repoDockIndex,
+                repoDockCount: dockMeta.repoDockCount,
+                repoTotalDockCount: dockMeta.repoTotalDockCount,
+                repoDockVisibleCount: dockPack?.visibleCount ?? dockMeta.repoDockVisibleCount,
+                squadShipCount: dockPack?.visibleCount ?? dockMeta.squadShipCount,
+                visualPackSize: dockPackSize,
+            }).key;
+        } else {
+            pack.partial = true;
+            pack.tierKey = harborShipTier({
+                status: 'docked',
+                repoDockIndex: 0,
+                repoDockCount: pack.size,
+                visualPackSize: pack.size > 1 ? pack.size : 1,
+            }).key;
+        }
+    }
+    const departing = [];
+    selectedShips.forEach((ship, departSquadIndex) => {
+        // Phase 3.1 — a launched pack of this push sails on untouched.
+        if (frozenIds.has(ship.id)) return;
+        // A ship a later publication already sent to sea never turns
+        // back for this failed push (#3).
+        if (status !== 'success' && ship.status === 'departing' && ship.pushEventId && ship.pushEventId !== event.id) return;
+        const turning = status === 'success' && (ship.status === 'rejecting' || ship.status === 'cancelling');
+        if (turning) {
+            // Bind the live start once, before the return clock is
+            // cleared: where the hull is drawn (the renderer's
+            // `liveShipTile`), else where its return voyage puts it
+            // now. Planning, drawing and sealing all sail from it.
+            const drawn = finiteTile(typeof options.liveShipTile === 'function' ? options.liveShipTile(ship, now) : null);
+            const live = drawn || returnVoyageTile(ship, now);
+            if (live) {
+                ship.sortieFrom = harborWaterField().nearestClear({
+                    tileX: Math.round(live.tileX * 100) / 100,
+                    tileY: Math.round(live.tileY * 100) / 100,
+                }, 0.3);
+            }
+            ship.turnedFromReturn = true;
+            ship.boomerangStartedAt = null;
+            ship.cancelReturnStartedAt = null;
+            clearReturnPlan(ship);
+        } else if (ship.status === 'docked') {
+            // A hull leaving its mooring is under no earlier turn.
+            ship.turnedFromReturn = false;
+        }
+        const dockMeta = dockLayout.byShipId.get(ship.id);
+        const departPack = departPacks.get(dockMeta?.visualLeadId || ship.id) || { leadId: ship.id, size: 1, visibleIndex: departSquadIndex };
+        // Always reassign visual pack membership so partial-pack return
+        // splits never keep pointing at a still-returning former leader.
+        ship.visualPackLeadId = departPack.leadId;
+        ship.visualPackSize = departPack.leadId === ship.id ? departPack.size : 1;
+        // P-D3 — only a docked ship takes a new start tile and route;
+        // one already under way keeps the course it is sailing.
+        const placeFromDock = ship.status === 'docked' || !ship.departFromTile;
+        if (placeFromDock || turning) {
+            // Phase 3.1 — the frozen pre-cast-off tier and the exact
+            // departing count its badge carries (speed, spacing,
+            // clearance and art all read the tier).
+            ship.departTierKey = departPack.tierKey || null;
+            ship.departCargoCount = departPack.leadId === ship.id ? departPack.size : 1;
+            ship.departPartialPack = departPack.partial === true;
+        }
+        if (placeFromDock) {
+            ship.departLaneIndex = laneOrder.get(ship.id) ?? 0;
+            ship.departLaneCount = laneCounts.get(normalizeRepoBranch(ship.branch || '')) || 1;
+        }
+        if (extendingLaunched) {
+            ship.lateJoin = true;
+            ship.departBatchStartedAt = batch.startedAt;
+        } else if (placeFromDock) {
+            ship.lateJoin = false;
+        }
+        const berth = BERTHS[ship.berthIndex % BERTHS.length] || BERTHS[0];
+        const departWaterZone = dockMeta?.waitingZone || ship.waitingZone || 'harbor';
+        const routeBands = isCommitLagoonZone(departWaterZone)
+            ? COMMIT_LAGOON_ROUTE_BANDS
+            : LOCAL_WATER_ROUTE_BANDS;
+        const routeIndex = stableHash(`${event.project}:${branch}:${event.id}:${departWaterZone}:water-route`) % routeBands.length;
+        const routeBand = routeBands[routeIndex] || routeBands[0];
+        const route = placeFromDock ? waterRouteMetadataForBand(routeBand, { ...ship, departWaterZone }) : ship.route;
+        if (convoy && !convoy.routeId && route?.id) convoy.routeId = route.id;
+        if (!batch.route && route) batch.route = route;
+        ship.pushStatus = status;
+        ship.pushSource = pushMetadata.source || '';
+        ship.pushConfidence = pushMetadata.confidence;
+        ship.pushInferred = pushMetadata.inferred === true;
+        ship.pushObserved = pushMetadata.observed === true;
+        ship.pushRemote = pushMetadata.remote || '';
+        ship.pushRef = shipPushRef(event, ship, status) || pushMetadata.ref || '';
+        ship.batchId = batchId;
+        ship.pushEventId = event.id;
+        if (placeFromDock) {
+            ship.waitingZone = departWaterZone;
+            ship.departWaterZone = departWaterZone;
+            ship.departSquadIndex = departSquadIndex;
+            ship.departSquadCount = departSquadCount;
+            ship.departRouteIndex = routeIndex;
+            ship.route = route;
+            ship.departFromTile = dockMeta
+                ? { tileX: dockMeta.tileX, tileY: dockMeta.tileY }
+                : { tileX: berth.tileX, tileY: berth.tileY };
+        }
+        if (dockMeta && placeFromDock) {
+            ship.repoDockIndex = dockMeta.repoDockIndex;
+            ship.repoDockCount = dockMeta.repoDockCount;
+            ship.repoTotalDockCount = dockMeta.repoTotalDockCount;
+            ship.repoDockVisibleCount = dockMeta.repoDockVisibleCount;
+            ship.repoSegmentIndex = dockMeta.repoSegmentIndex;
+            ship.repoSegmentCount = dockMeta.repoSegmentCount;
+            ship.squadIndex = dockMeta.squadIndex;
+            ship.squadCount = dockMeta.squadCount;
+            ship.squadShipIndex = dockMeta.squadShipIndex;
+            ship.squadShipCount = dockMeta.squadShipCount;
+            ship.squadDensity = dockMeta.squadDensity;
+            ship.compactCommitLabel = dockMeta.compactCommitLabel;
+            ship.showCommitLabel = dockMeta.showCommitLabel;
+            ship.formationColumn = dockMeta.column;
+            ship.formationRow = dockMeta.row;
+            ship.waitingZone = dockMeta.waitingZone;
+            ship.departWaterZone = dockMeta.waitingZone;
+            ship.anchorageName = dockMeta.anchorageName;
+            ship.anchorageIndex = dockMeta.anchorageIndex;
+        }
+        // 3.1 — propagate force flag to each ship so draw/lifecycle helpers can react.
+        ship.pushForce = forceFlag;
+        ship.convoy = convoy ? {
+            ...convoy,
+            routeId: convoy.routeId || route?.id || '',
+            index: departSquadIndex,
+            leaderShipId: convoy.leaderShipId || selectedShips[0]?.id || ship.id,
+        } : null;
+        if (status === 'failed') {
+            sealOrigin(ship, ship.departFromTile);
+            ship.status = 'docked';
+            ship.failedAt = failedAt;
+            ship.departEventId = null;
+            ship.departStartedAt = null;
+            return;
+        }
+        // Rejected push boomerangs: out then back, redocks with caution flag.
+        if (status === 'rejected') {
+            const restart = statusChanged || !ship.boomerangStartedAt;
+            if (restart) {
+                ship.boomerangStartedAt = skipDepartureAnimation
+                    ? now - BOOMERANG_OUT_MS - BOOMERANG_IN_MS - 1
+                    : now + departPack.visibleIndex * DEPARTURE_STAGGER_MS;
+            }
+            ship.status = skipDepartureAnimation ? 'docked' : 'rejecting';
+            // Phase 3.1 — the clearance-verified reach, bound once.
+            if (skipDepartureAnimation) {
+                ship.boomerangReachTiles = null;
+                clearReturnPlan(ship);
+            } else if (restart || ship.boomerangReachTiles == null) {
+                bindReturnPlan(ship, true);
+            }
+            ship.departEventId = event.id;
+            return;
+        }
+        // 5.11 — cancelled push: half-speed return to berth, no collision flare.
+        if (status === 'cancelled') {
+            const restart = statusChanged || !ship.cancelReturnStartedAt;
+            if (restart) {
+                ship.cancelReturnStartedAt = skipDepartureAnimation
+                    ? now - CANCEL_RETURN_MS - 1
+                    : now + departPack.visibleIndex * DEPARTURE_STAGGER_MS;
+            }
+            ship.status = skipDepartureAnimation ? 'docked' : 'cancelling';
+            if (skipDepartureAnimation) {
+                ship.cancelReachTiles = null;
+                clearReturnPlan(ship);
+            } else if (restart || ship.cancelReachTiles == null) {
+                bindReturnPlan(ship, false);
+            }
+            ship.departEventId = event.id;
+            return;
+        }
+        ship.status = 'departing';
+        ship.departEventId = event.id;
+        if (status === 'success' && previousStatus !== 'success') {
+            ship.departStartedAt = null;
+        }
+        departing.push({ ship, departPack });
+    });
+    // A hull still docked now carries this push's outcome.
+    if (selectedShips.some(ship => ship.status === 'docked')) berthsChanged();
+    // P-D6/P-D7 — the convoy sails at its slowest hull's cruise speed,
+    // each departure lasting its own route's length, and casts off in
+    // line astern: the hull nearest open water first, then each next
+    // one about 1.5 hull lengths of sailing later, so no ship sails
+    // through a mooring still occupied. Phase 1.4 — a force push
+    // keeps that formation at its boosted speed, spaced for it. Pack
+    // members share their lead's plan so a titan retires together.
+    // Phase 0.1 — each visible pack's voyage is planned once here
+    // (route identity, length, segment durations) and persisted on
+    // its hulls, so the renderer samples the very same clock.
+    const packPlans = new Map();
+    for (const { ship, departPack } of departing) {
+        if (packPlans.has(departPack)) continue;
+        const lead = state.ships.get(departPack.leadId) || ship;
+        const sailing = { ...lead, visualPackSize: departPack.size };
+        // A hull turned out of its return plans from where it was
+        // when the publication landed (#3), never its far slip.
+        const startTile = departureStartTile(lead);
+        // Phase 1.2 — bound once, from the anchorage the hull
+        // actually leaves (HARBOR_CORRIDOR_FAMILIES).
+        const exitId = departureExitId({ ...lead, departExitId: null, sortieFrom: startTile }, null);
+        const routeTiles = departureRouteTiles({ ...lead, departExitId: exitId }, startTile);
+        packPlans.set(departPack, {
+            // Phase 3 fix (Astra #2) — a hull turned out of its
+            // return is already under way at sea: it sails on now,
+            // with no cast-off and no berth stagger.
+            turned: lead.turnedFromReturn === true,
+            startTile,
+            exitId,
+            length: routeLengthTiles(routeTiles),
+            // Where the route leaves the map: the inner cruise ends
+            // there and the open-sea leg begins.
+            transition: routeSeaLength(routeTiles),
+            speed: harborCruiseSpeed(sailing),
+            hull: harborHullLengthTiles(sailing),
+        });
+    }
+    const plans = [...packPlans.values()];
+    // Phase 3.1 — late joiners never sail faster than the packs
+    // already launched (no overtaking), and keep their cast-off
+    // spacing from them.
+    const frozenLeads = frozenShips.filter(ship => !ship.visualPackLeadId || ship.visualPackLeadId === ship.id);
+    const frozenSpeed = Number(existingBatch?.convoySpeed) > 0
+        ? Number(existingBatch.convoySpeed)
+        : (frozenLeads.length ? Math.min(...frozenLeads.map(ship => harborCruiseSpeed(ship))) : null);
+    const convoySpeed = Math.min(1, ...plans.map(plan => plan.speed), ...(extendingLaunched && frozenSpeed ? [frozenSpeed] : []));
+    const forced = isForcePush(forceFlag);
+    // Spaced at the speed the convoy actually sails its inner run.
+    const sailSpeed = convoySpeed * (forced ? FORCE_SPEED_SCALE : 1);
+    const spacingMs = (1.5 * Math.max(0, ...plans.map(plan => plan.hull), ...frozenLeads.map(ship => harborHullLengthTiles(ship))) / sailSpeed) * 1000;
+    // The first cast-off slot a late joiner may take: never in the
+    // past (no hull teleports along its route) and one spacing past
+    // the last pack already launched or scheduled.
+    let slotBase = startedAt;
+    if (extendingLaunched) {
+        const lastLaunched = Math.max(
+            Number(existingBatch?.lastCastOffAt) || 0,
+            ...frozenShips.map(ship => Number(ship.departStartedAt) || 0),
+        );
+        const nextFreeSlot = lastLaunched > 0 ? lastLaunched + spacingMs : startedAt;
+        slotBase = Math.max(now, nextFreeSlot);
+    }
+    let berthRank = 0;
+    plans
+        .sort((a, b) => a.length - b.length)
+        .forEach((plan) => {
+            plan.voyage = planDepartureVoyage({
+                routeLength: plan.length,
+                offshoreTransitionDistance: plan.transition,
+                speed: convoySpeed,
+                force: forced,
+            });
+            plan.durationMs = plan.voyage.sailMs;
+            // Only packs casting off from a berth take stagger slots.
+            plan.offset = plan.turned ? 0 : (berthRank++) * spacingMs;
+        });
+    for (const { ship, departPack } of departing) {
+        const plan = packPlans.get(departPack);
+        const { voyage } = plan;
+        ship.sortieFrom = { ...plan.startTile };
+        ship.departExitId = plan.exitId;
+        ship.departRouteLength = voyage.routeLength;
+        ship.offshoreTransitionDistance = voyage.offshoreTransitionDistance;
+        ship.innerDurationMs = voyage.innerDurationMs;
+        ship.offshoreDurationMs = voyage.offshoreDurationMs;
+        ship.offshoreCruiseSpeed = voyage.offshoreSpeed;
+        ship.departMsOverride = plan.durationMs;
+        ship.departStartedAt = skipDepartureAnimation
+            // Settled at once: its whole clock lies in the past.
+            ? now - CAST_OFF_MS - ship.departMsOverride - DEPARTURE_WAKE_TAIL_MS - 1
+            // A hull turned out of its return sails on from now.
+            : (plan.turned ? now : ship.departStartedAt || Math.round(slotBase + plan.offset));
+        const timeline = departureTimeline(ship);
+        ship.castOffEndAt = timeline.castOffEndAt;
+        ship.dissolveStartDistance = timeline.dissolveStartDistance;
+        ship.dissolveStartAt = timeline.dissolveStartAt;
+        ship.visualEndAt = timeline.visualEndAt;
+        ship.retireAt = timeline.retireAt;
+    }
+    // VB-12 — the finale and the batch's expiry run from its last
+    // hull's last visible texel (the latest absolute end across every
+    // staggered pack), not a fixed 48 s departure.
+    // Phase 3.1 — a late joiner only ever extends the batch's end.
+    if (!skipDepartureAnimation && departing.length) {
+        const last = departing.reduce((latest, { ship }) => (
+            !latest || ship.visualEndAt > latest.visualEndAt ? ship : latest
+        ), null);
+        const previousEnd = extendingLaunched ? Number(existingBatch?.lastArrivalAt) : NaN;
+        if (!Number.isFinite(previousEnd) || last.visualEndAt >= previousEnd) {
+            batch.lastArrivalAt = last.visualEndAt;
+            batch.lastSailMs = last.departMsOverride;
+        }
+    }
+    if (departing.length) {
+        // Phase 3 fix (Astra #4) — a slower late pack lowers the
+        // batch's convoy speed, so no later extension overtakes it;
+        // packs already launched keep their frozen clocks.
+        batch.convoySpeed = extendingLaunched && Number(existingBatch?.convoySpeed) > 0
+            ? Math.min(Number(existingBatch.convoySpeed), convoySpeed)
+            : convoySpeed;
+        if (!skipDepartureAnimation) {
+            const record = state.pushEvents.get(event.id);
+            if (record) record.celebrated = true;
+        }
+        const lastCastOff = Math.max(0, ...departing.map(({ ship }) => Number(ship.departStartedAt) || 0));
+        batch.lastCastOffAt = Math.max(Number(existingBatch?.lastCastOffAt) || 0, lastCastOff);
+    }
+    if (extendingLaunched && departing.length) {
+        // The batch keeps its first cast-off (`startedAt`); late
+        // joiners are counted, never celebrated again.
+        batch.lateJoinCount = (Number(existingBatch?.lateJoinCount) || 0) + departing.length;
+        batch.lateJoinedAt = now;
+    }
+}
+
+function advanceHarborLifecycles(phase) {
+    const { state, now, motionScale, options, activeProjects, scuttle, freshPulls } = phase;
+    // A rewrite or a vanish held while the hull sailed home applies at its berth.
+    const scuttleHeld = (ship) => {
+        const held = ship.scuttleOnDock;
+        if (!held) return;
+        ship.scuttleOnDock = null;
+        scuttle(ship);
+        if (held === 'vanish') ship.vanished = true;
+    };
 
     let inboundLayout = null;
     // Phase 4.3 — a stage that ended before this pass (a suspended tab
@@ -4139,8 +4168,6 @@ export function reduceHarborTrafficState(previous, events, options = {}) {
             planInboundArrival(state, ship, Number(ship.arrivingStartedAt) || now);
         }
     }
-
-    return state;
 }
 
 export function harborStateHasTimedLifecycle(state) {
