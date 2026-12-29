@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { clamp } from '../../claudeville/src/domain/utils/ColorMath.js';
-import { createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
+import { AUTHORED_DAY_SITE, createAtmosphereSnapshot } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { canvasFramePreimage } from '../../claudeville/src/presentation/character-mode/CanvasGrade.js';
 import { evaluateGrade } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
 import { NIGHT_AIR, NightSky, preExpose } from '../../claudeville/src/presentation/character-mode/NightSky.js';
@@ -156,12 +156,82 @@ test('NightSky.prepare pre-exposes compensated sheets and reach via canvasFrameP
     assert.notEqual(gpu.seaLayer().key, keyBefore, 'seaLayer key moves when reach rebakes');
 });
 
+test('freezing or pinning a live sky uses the exact grade even inside the reuse threshold', t => {
+    t.after(installPixelDocument());
+    const canvas = { width: 64, height: 80 };
+    const at = minute => createAtmosphereSnapshot({
+        now: new Date(2026, 8, 21, 22, minute), solarSite: AUTHORED_DAY_SITE,
+        weatherOverride: 'clear', timelineMode: 'fixed',
+    });
+    const start = at(0), later = at(15);
+    for (const timeline of [{ frozen: true }, { hourOverride: 22.25 }]) {
+        const sky = new NightSky();
+        sky.prepare(canvas, 60, start, false, true);
+        const { air, reach } = sky;
+        sky.prepare(canvas, 60, later, false, true);
+        assert.equal(sky.air, air);
+        assert.equal(sky.reach, reach);
+
+        sky.prepare(canvas, 60, { ...later, timeline }, false, true);
+        const fresh = new NightSky();
+        fresh.prepare(canvas, 60, later, false, true);
+        assert.notDeepEqual(fresh.air._data, air._data);
+        assert.deepEqual(sky.air._data, fresh.air._data);
+        assert.deepEqual(sky.reach._data, fresh.reach._data);
+        const pinned = sky.reach;
+        sky.prepare(canvas, 60, { ...later, timeline, lightGrade: { ...later.lightGrade } }, false, true);
+        assert.equal(sky.reach, pinned, 'repeated captures of the same grade reuse the bake');
+    }
+});
+
+test('NightSky stays within 16 bakes per sheet over a clear night sampled every 30 seconds', t => {
+    t.after(installPixelDocument());
+    const canvas = { width: 64, height: 80 };
+    const canvasSky = new NightSky();
+    const gpuSky = new NightSky();
+    const bakes = { canvasAir: 0, canvasReach: 0, gpuAir: 0, gpuReach: 0 };
+    for (let seconds = 18 * 3600; seconds <= 31 * 3600; seconds += 30) {
+        const atmosphere = createAtmosphereSnapshot({
+            now: new Date(2026, 8, 21, 0, 0, seconds), solarSite: AUTHORED_DAY_SITE,
+            weatherOverride: 'clear', timelineMode: 'fixed',
+        });
+        for (const sky of [canvasSky, gpuSky]) {
+            const { air, reach } = sky;
+            const compensate = sky === canvasSky;
+            sky.prepare(canvas, 60, atmosphere, false, compensate);
+            if (sky.air && sky.air !== air) bakes[compensate ? 'canvasAir' : 'gpuAir']++;
+            if (sky.reach && sky.reach !== reach) bakes[compensate ? 'canvasReach' : 'gpuReach']++;
+        }
+    }
+    assert.equal(bakes.gpuAir, 1, 'resident sky is ungraded');
+    for (const layer of ['canvasAir', 'canvasReach', 'gpuReach']) {
+        assert.ok(bakes[layer] > 1 && bakes[layer] <= 16, `${layer} baked ${bakes[layer]} times`);
+    }
+});
+
 test('NightSky.js and SkyRenderer.js contain zero Math.random() or Date.now() calls', () => {
     for (const rel of ['NightSky.js', 'SkyRenderer.js']) {
         const source = readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${rel}`, import.meta.url), 'utf8');
         assert.equal(/\bMath\.random\s*\(/.test(source), false, `${rel} must not call Math.random()`);
         assert.equal(/\bDate\.now\s*\(/.test(source), false, `${rel} must not call Date.now()`);
     }
+});
+
+test('clock rollback clears an in-flight meteor before replaying its deadline', () => {
+    const sky = new SkyRenderer();
+    sky._currentPhase = 'night';
+    const atmosphere = { effectiveDate: new Date(2026, 7, 12, 22), sky: { starsAlpha: 0.9 } };
+    sky._maybeTriggerAmbientMeteor(atmosphere, 0);
+    const deadline = sky._nextAmbientMeteorAt;
+    sky._maybeTriggerAmbientMeteor(atmosphere, deadline);
+    assert.equal(sky._shootingStars.length, 1);
+    const first = { ...sky._shootingStars[0] };
+
+    sky._maybeTriggerAmbientMeteor(atmosphere, 0);
+    assert.equal(sky._shootingStars.length, 0);
+    assert.equal(sky._nextAmbientMeteorAt, deadline);
+    sky._maybeTriggerAmbientMeteor(atmosphere, deadline);
+    assert.deepEqual(sky._shootingStars, [first]);
 });
 
 test('ambient meteors spawn 100% deterministically across identical clock inputs without Math.random or Date.now', t => {

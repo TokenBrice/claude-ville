@@ -12,6 +12,8 @@ const HEIGHT = 208;
 export const NIGHT_AIR = Object.freeze({
     zenith: '#080c1e', upperBand: '#0d152d', midBand: '#17233f', horizon: '#263a5a', haze: '#354d78',
 });
+const HORIZON_RGB = paddedHexToRgb01(NIGHT_AIR.horizon);
+const SHEET_DRIFT = 5 / 255;
 const BLEED = 0.065;
 const RIDGE_HEIGHT = 88;
 const SEA_HEIGHT = 52;
@@ -385,7 +387,7 @@ export class NightSky {
         this.cols = 0;
         this.strength = 0;
         this.airKey = '';
-        this.skyGradeKey = '';
+        this.gradeProbe = this.bakedProbe = null;
         this.reachGradeKey = '';
     }
 
@@ -401,10 +403,31 @@ export class NightSky {
         this.sparks = [];
         this.cols = 0;
         this.airKey = '';
-        this.skyGradeKey = '';
+        this.gradeProbe = this.bakedProbe = null;
         this.reachGradeKey = '';
         this.reachOrigin = null;
         this.strength = 0;
+    }
+
+    // The horizon samples the shared blue tones of the air, ridges and water.
+    // Compare its preimage to the last bake, so small changes accumulate and
+    // fading sheets tolerate more drift. Probe once per immutable frame grade.
+    _sheetProbe(grade, postFx, timeline) {
+        if (!grade) return null;
+        const baked = this.bakedProbe;
+        if (baked?.postFx === postFx && (baked.grade === grade
+            || (grade.cacheKey && baked.grade.cacheKey === grade.cacheKey))) return baked;
+        if (this.gradeProbe?.grade !== grade || this.gradeProbe.postFx !== postFx) {
+            this.gradeProbe = { grade, postFx, rgb: canvasFramePreimage(HORIZON_RGB, grade, { postFx }) };
+        }
+        if (!baked || baked.postFx !== postFx || timeline?.frozen || timeline?.hourOverride != null) {
+            return this.gradeProbe;
+        }
+        const rgb = this.gradeProbe.rgb;
+        for (let i = 0; i < 3; i++) {
+            if (Math.abs(rgb[i] - baked.rgb[i]) * this.strength >= SHEET_DRIFT) return this.gradeProbe;
+        }
+        return baked;
     }
 
     prepare(canvas, horizon, atmosphere, aurora, compensate = false, palette = NIGHT_AIR, postFx = false) {
@@ -418,13 +441,9 @@ export class NightSky {
         if (!this.strength || !(canvas.width > 0) || typeof document === 'undefined') return;
         const w = Math.ceil(canvas.width);
         const cols = w + 2 * Math.ceil(w * BLEED);
-        const grade = atmosphere?.lightGrade || null;
-        const skyPostFx = postFx === true;
         // The reach renders on the graded ground pass on both backends:
         // Canvas fills when compensate && !postFx, resident grade otherwise.
-        const reachPostFx = !compensate || skyPostFx;
-        const skyGradeKey = compensate && grade ? canvasGradeKey(grade, { postFx: skyPostFx }) : '';
-        const reachGradeKey = grade ? canvasGradeKey(grade, { postFx: reachPostFx }) : '';
+        const reachPostFx = !compensate || postFx === true;
 
         if (this.cols !== w || compensate !== this.compensate) {
             const liveStrength = this.strength;
@@ -434,28 +453,30 @@ export class NightSky {
             this.compensate = compensate;
         }
 
-        let sharedCache = null;
-        const samePreimageMode = compensate && skyPostFx === reachPostFx;
-        const exposeFor = (active, usePostFx) => {
-            if (!active || !grade) return null;
-            const cache = samePreimageMode ? (sharedCache ||= new Map()) : new Map();
-            return { grade, postFx: usePostFx, cache };
-        };
+        // Compensated sheets share the reach's curve. Keep the exact grade
+        // that baked it for any sky layers added later in the same interval.
+        const probe = this._sheetProbe(atmosphere.lightGrade, reachPostFx, atmosphere.timeline);
+        const grade = probe?.grade;
+        const gradeChanged = probe !== this.bakedProbe;
+        const needsReachBake = !this.reach || gradeChanged;
+        const key = palette === NIGHT_AIR ? '' : Object.values(palette).join(',');
+        const skyGradeChanged = compensate && gradeChanged;
+        const needsSkyBake = !this.far || !this.near || !this.air || this.airKey !== key
+            || skyGradeChanged || (aurora && !this.curtain);
+        const expose = grade && (needsReachBake || (compensate && needsSkyBake))
+            ? { grade, postFx: reachPostFx, cache: new Map() } : null;
+        const skyExpose = compensate ? expose : null;
 
-        if (!this.reach || this.reachGradeKey !== reachGradeKey) {
+        if (needsReachBake) {
             releaseCanvasBackingStore(this.reach);
-            this.reachGradeKey = reachGradeKey;
+            this.bakedProbe = probe;
+            this.reachGradeKey = grade?.cacheKey
+                ? `${reachPostFx ? 'p' : 'c'}${grade.cacheKey}` : canvasGradeKey(grade, { postFx: reachPostFx });
             this.reach = sheet(cols, SEA_HEIGHT, (p, cw, ch) => {
                 paintReach(p, cw, ch);
                 coastLights(p, cw, ch, true);
-            }, exposeFor(true, reachPostFx));
+            }, expose);
         }
-
-        const key = palette === NIGHT_AIR ? '' : Object.values(palette).join(',');
-        const skyGradeChanged = this.skyGradeKey !== skyGradeKey;
-        const needsSkyBake = !this.far || !this.near || !this.air || this.airKey !== key
-            || skyGradeChanged || (aurora && !this.curtain);
-        const skyExpose = needsSkyBake ? exposeFor(compensate, skyPostFx) : null;
 
         if (!this.far || !this.near || skyGradeChanged) {
             releaseCanvasBackingStore(this.far);
@@ -487,7 +508,6 @@ export class NightSky {
             releaseCanvasBackingStore(this.echo);
             this.curtain = this.echo = null;
         }
-        this.skyGradeKey = skyGradeKey;
     }
 
     drawAir(ctx, canvas, horizon, moon, aurora, timeMs, twinkle = null) {

@@ -49,6 +49,13 @@ function markPixels(atmosphere) {
         ? hexToRgbTuple(color) : color.match(/\d+/g).slice(0, 3).map(Number));
 }
 
+test('markTint uses the day strength for missing or non-finite night weights', () => {
+    const horizon = { skyHorizon: '#112233' };
+    for (const grade of [horizon, { ...horizon, night: NaN }, { ...horizon, night: Infinity }]) {
+        assert.equal(markTint(grade).worldTint, 'rgba(17, 34, 51, 0.050)');
+    }
+});
+
 test('marks follow the light through dawn, noon, dusk and night, including within a phase', () => {
     const samples = [330, 360, 405, 750, 1080, 1140, 1185, 1320].map(minute => markPixels(atmosphereAt(minute)));
     for (const index of samples[0].keys()) {

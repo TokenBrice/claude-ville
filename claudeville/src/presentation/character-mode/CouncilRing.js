@@ -25,7 +25,8 @@ export function markTint(lightGrade) {
     let tint = markTints.get(lightGrade);
     if (!tint) {
         const rgb = hexToRgbTuple(lightGrade.skyHorizon);
-        const alpha = 0.05 + 0.17 * lightGrade.night;
+        const night = Number.isFinite(lightGrade?.night) ? lightGrade.night : 0;
+        const alpha = 0.05 + 0.17 * night;
         tint = { worldTint: `rgba(${rgb.join(', ')}, ${alpha.toFixed(3)})`, lightGrade };
         markTints.set(lightGrade, tint);
     }
@@ -463,22 +464,6 @@ export function applyTeamPlazaPreferences(relationship, agentSprites) {
 
     for (const sprite of agentSprites.values()) {
         sprite.setTeamPlazaPreference?.(preferredIds.has(sprite.agent?.id));
-    }
-
-    if (snapshot.parentToChildren) {
-        for (const [parentId, childIds] of snapshot.parentToChildren.entries()) {
-            if (!childIds || childIds.size < 2) continue;
-            const parent = agentSprites.get(parentId);
-            if (!parent || !isIdleSprite(parent)) continue;
-            const parentTile = worldToTile(parent.x, parent.y);
-            for (const childId of childIds) {
-                const child = agentSprites.get(childId);
-                if (!child || !isIdleSprite(child)) continue;
-                if (typeof child.setFamilyPlazaPreference === 'function') {
-                    child.setFamilyPlazaPreference(parentTile.tileX, parentTile.tileY);
-                }
-            }
-        }
     }
 
     applyTeamGatherChoreography(relationship, agentSprites);

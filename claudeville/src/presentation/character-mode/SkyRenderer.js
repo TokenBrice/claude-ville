@@ -2035,6 +2035,7 @@ export class SkyRenderer {
         const now = ambientMeteorClockMs(atmosphere, timeMs);
         const clockKey = ambientMeteorClockKey(atmosphere);
         if (this._lastAmbientMeteorNow != null && now < this._lastAmbientMeteorNow) {
+            this._shootingStars.length = 0;
             this._nextAmbientMeteorAt = null;
             this._ambientMeteorIndex = 0;
         }
