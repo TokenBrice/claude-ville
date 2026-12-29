@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 // These checks use inputs shipped in the repository and never write assets.
 const bakers = [
+    'atlas-bake.mjs',
     'author-roster-channels.mjs',
     'bake-carved-motifs.mjs',
     'bake-depth-channels.mjs',

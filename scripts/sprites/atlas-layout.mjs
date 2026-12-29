@@ -27,7 +27,9 @@ export const TERRAIN_GRID_SIZE = 4;
 
 export function resolveAtlasDefinition(manifest, atlasId) {
     const definitions = Array.isArray(manifest?.atlases) ? manifest.atlases : [];
-    const atlas = definitions.find((candidate) => candidate?.id === atlasId);
+    const matches = definitions.filter(candidate => candidate?.id === atlasId);
+    if (matches.length > 1) throw new Error(`duplicate atlas id "${atlasId}"`);
+    const [atlas] = matches;
     if (!atlas) throw new Error(`unknown atlas "${atlasId}"`);
     return atlas;
 }
@@ -36,7 +38,9 @@ export function createAtlasPlan(manifest, atlasDefinition) {
     const entries = collectSpriteEntries(manifest);
     const channels = channelsForManifest(manifest);
     const byId = new Map(entries.map((entry) => [entry.id, entry]));
-    const ids = [...new Set(atlasDefinition?.ids || [])];
+    if (byId.size !== entries.length) throw new Error('duplicate sprite id in atlas sources');
+    const ids = [...(atlasDefinition?.ids || [])];
+    if (new Set(ids).size !== ids.length) throw new Error(`duplicate asset id in atlas ${atlasDefinition.id}`);
     const unknown = ids.filter((id) => !byId.has(id));
     if (unknown.length) throw new Error(`atlas ${atlasDefinition.id} has unknown ids: ${unknown.join(', ')}`);
 
@@ -57,6 +61,7 @@ export function createAtlasPlan(manifest, atlasDefinition) {
     });
     const frameMap = {};
     for (const frame of [...layout.frames].sort((a, b) => a.key.localeCompare(b.key))) {
+        if (Object.hasOwn(frameMap, frame.key)) throw new Error(`duplicate atlas frame key "${frame.key}"`);
         frameMap[frame.key] = {
             rect: frame.rect,
             paddedRect: frame.paddedRect,

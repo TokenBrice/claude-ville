@@ -107,8 +107,6 @@ export const PHOTOMETRIC_STANDING_TARGETS = Object.freeze([
     { id: 'veg.tree.pine.tall.b.snow', relPath: 'vegetation/veg.tree.pine.tall.b.snow.png' },
 ]);
 
-export const SURFACE_V1_VERSION = 1;
-export const OCT_64_TABLE_VERSION = 1;
 export const SURFACE_V1_HEIGHT_SCALE = 16;
 export const SURFACE_V1_MAX_H16 = 65535;
 export const RELIEF_SLOPE_STEP_DEG = 6;
@@ -787,6 +785,9 @@ async function runCli(argv = process.argv.slice(2)) {
                     continue;
                 }
                 console.log(`[depth] OK ${entry.id}: matches on-disk base.surface.png (${baked.width}x${baked.height}, opaque=${baked.validation.stats.opaquePixels})`);
+            } else if (entry?.surfaceSidecar === true) {
+                console.error(`[depth] MISSING declared surface for ${entry.id}: ${diskSurfacePath}`);
+                failures++;
             } else {
                 console.log(`[depth] OK ${entry.id}: validated in memory (${baked.width}x${baked.height}, opaque=${baked.validation.stats.opaquePixels}, maxH=${baked.validation.stats.maxHeightPx}px, on-disk=absent)`);
             }
@@ -846,6 +847,9 @@ async function runCli(argv = process.argv.slice(2)) {
                         continue;
                     }
                     console.log(`[depth] OK ${item.id}: matches on-disk .surface.png (${baked.width}x${baked.height}, opaque=${baked.validation.stats.opaquePixels})`);
+                } else if (entry?.surfaceSidecar === true) {
+                    console.error(`[depth] MISSING declared surface for ${item.id}: ${diskSurfacePath}`);
+                    failures++;
                 } else {
                     console.log(`[depth] OK ${item.id}: validated in memory (${baked.width}x${baked.height}, opaque=${baked.validation.stats.opaquePixels}, on-disk=absent)`);
                 }

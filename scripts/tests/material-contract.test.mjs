@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
 
 import {
+    MATERIAL_CHANNELS,
     MATERIAL_CLASS_IDS,
     companionPathFor,
     defaultChannelPixel,
@@ -24,6 +25,7 @@ import {
     packFrames,
     stableJson,
 } from '../sprites/atlas-packing.mjs';
+import { bakeAtlas, sha256 } from '../sprites/lib/atlas-raster.mjs';
 import { authorSidecars } from '../sprites/author-roster-channels.mjs';
 import { validateMaterialContract } from '../sprites/channel-validation.mjs';
 import { loadSpriteManifest, pathForEntry, spritesRoot } from '../sprites/manifest-utils.mjs';
@@ -112,6 +114,60 @@ test('an emissive character keeps a blank companion for its unlit action strip',
     assert.equal(existsSync(stripSidecar), false);
     assert.equal(authorSidecars(entry, blankProfile, sheets, { root, check: true }), 0);
     assert.equal(validate().errors, 0);
+});
+
+test('a surface prop requires nonzero height and surface code at opaque pixels', t => {
+    const root = makeTempDir('cv-prop-surface-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const entry = { id: 'prop.test', size: 1, materialClass: 'stone', occluderSidecar: true, surfaceCode: true };
+    const file = join(root, pathForEntry(entry));
+    mkdirSync(dirname(file), { recursive: true });
+    const image = new PNG({ width: 1, height: 1 });
+    image.data.set([0, 128, 0, 255]);
+    writeFileSync(file, PNG.sync.write(image));
+    const errors = [];
+    const validate = () => {
+        writeFileSync(file.replace('.png', '.occluder.png'), PNG.sync.write(image));
+        return validateMaterialContract({ props: [entry] }, { root, logger: { error: msg => errors.push(msg) } });
+    };
+    assert.equal(validate().errors, 2);
+    assert.match(errors[0], /prop.test occluder R .*all zero/);
+    assert.match(errors[1], /prop.test occluder B .*all zero/);
+    image.data.set([1, 128, 1, 255]);
+    assert.equal(validate().errors, 0);
+});
+
+test('atlas validation detects a single changed sidecar pixel with unchanged paths and alpha', t => {
+    const root = makeTempDir('cv-atlas-sidecar-');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const entry = { id: 'prop.test', size: 1, materialClass: 'stone', materialSidecar: true };
+    const atlas = {
+        id: 'test', ids: [entry.id], padding: 1, metadata: 'test.json',
+        channels: Object.fromEntries(MATERIAL_CHANNELS.map(key => [key, `${key}.png`])),
+    };
+    const manifest = { props: [entry], atlases: [atlas] };
+    const file = join(root, pathForEntry(entry));
+    const sidecar = file.replace('.png', '.material.png');
+    mkdirSync(dirname(file), { recursive: true });
+    const image = new PNG({ width: 1, height: 1 });
+    image.data.set([1, 0, 0, 255]);
+    writeFileSync(file, PNG.sync.write(image));
+    writeFileSync(sidecar, PNG.sync.write(image));
+    const { plan, outputs } = bakeAtlas(manifest, atlas, root);
+    plan.channelSha256 = {};
+    for (const [channel, png] of Object.entries(outputs)) {
+        const bytes = PNG.sync.write(png);
+        writeFileSync(join(root, atlas.channels[channel]), bytes);
+        plan.channelSha256[channel] = sha256(bytes);
+    }
+    writeFileSync(join(root, atlas.metadata), stableJson(plan));
+    const errors = [];
+    const validate = () => validateMaterialContract(manifest, { root, logger: { error: msg => errors.push(msg) } });
+    assert.equal(validate().errors, 0);
+    image.data[0] = 2;
+    writeFileSync(sidecar, PNG.sync.write(image));
+    assert.equal(validate().errors, 1);
+    assert.match(errors[0], /STALE ATLAS CHANNEL: test:material/);
 });
 
 test('material normalization supplies safe non-emissive defaults', () => {

@@ -2,10 +2,10 @@ import {
     existsSync,
     readFileSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { bakeAtlas, sha256 } from './lib/atlas-raster.mjs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import { alphaAt, readPng } from './lib/png.mjs';
+import { alphaAt, readPng, samePixels } from './lib/png.mjs';
 import {
     AUTHORED_KEY_LIGHT,
     MATERIAL_CHANNELS,
@@ -15,7 +15,6 @@ import {
 } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import {
     canonicalize,
-    createAtlasPlan,
     frameSpecsForEntry,
     resolveAtlasDefinition,
 } from './atlas-layout.mjs';
@@ -176,56 +175,15 @@ export function validateAtlasOutputs(manifest, atlas, { root = spritesRoot, logg
         return { errors: fail(logger, `INVALID ATLAS METADATA: ${atlas.id} (${err.message})`), warnings };
     }
 
-    let expected;
+    let expected, outputs;
     try {
-        expected = createAtlasPlan(manifest, resolveAtlasDefinition(manifest, atlas.id));
+        ({ plan: expected, outputs } = bakeAtlas(manifest, resolveAtlasDefinition(manifest, atlas.id), root));
     } catch (err) {
         return { errors: fail(logger, `INVALID ATLAS PLAN: ${atlas.id} (${err.message})`), warnings };
     }
-    if (metadata.schemaVersion !== 1 || metadata.id !== atlas.id || metadata.sampling !== 'nearest') {
-        errors += fail(logger, `INVALID ATLAS METADATA: ${atlas.id} schema/id/sampling mismatch`);
-    }
-    for (const field of ['width', 'height', 'padding']) {
-        if (Number(metadata[field]) !== Number(expected[field])) {
-            errors += fail(logger, `STALE ATLAS METADATA: ${atlas.id} ${field}=${metadata[field]}, expected ${expected[field]}`);
-        }
-    }
-    if (!deepEqual(metadata.ids, expected.ids) || !deepEqual(metadata.packOrder, expected.packOrder)) {
-        errors += fail(logger, `STALE ATLAS METADATA: ${atlas.id} reviewed ids or pack order changed; rebake`);
-    }
-    for (const [id, asset] of Object.entries(expected.assets)) {
-        const actual = metadata.assets?.[id];
-        if (!actual) {
-            errors += fail(logger, `INVALID ATLAS METADATA: ${atlas.id} missing asset ${id}`);
-            continue;
-        }
-        for (const field of ['sourcePath', 'sourceSize', 'anchor', 'materialClass', 'atlasFrame', 'structureMask', 'frameCount', 'baseFrameCount', 'frames']) {
-            if (!deepEqual(actual[field], asset[field])) {
-                errors += fail(logger, `STALE ATLAS METADATA: ${atlas.id} ${id}.${field} differs from manifest`);
-            }
-        }
-        const sourcePath = absoluteSpritePath(root, asset.sourcePath);
-        if (existsSync(sourcePath) && actual.sourceSha256 !== sha256(readFileSync(sourcePath))) {
-            errors += fail(logger, `STALE ATLAS METADATA: ${atlas.id} ${id} source hash changed; rebake`);
-        }
-    }
-    for (const [key, frame] of Object.entries(expected.frames)) {
-        const actual = metadata.frames?.[key];
-        if (!actual) {
-            errors += fail(logger, `INVALID ATLAS METADATA: ${atlas.id} missing frame ${key}`);
-            continue;
-        }
-        for (const field of ['rect', 'paddedRect', 'sourceRect', 'sourceSize', 'sourcePath', 'anchor', 'materialClass', 'emissive', 'occluder', 'tags', 'sidecars']) {
-            if (!deepEqual(actual[field], frame[field])) {
-                errors += fail(logger, `STALE ATLAS METADATA: ${atlas.id} frame ${key}.${field} differs from plan`);
-            }
-        }
-        const sourcePath = absoluteSpritePath(root, frame.sourcePath);
-        if (existsSync(sourcePath) && actual.sourceSha256 !== sha256(readFileSync(sourcePath))) {
-            errors += fail(logger, `STALE ATLAS METADATA: ${atlas.id} frame ${key} source hash changed; rebake`);
-        }
-    }
-
+    // Hash the shipped bytes for metadata parity. Rebuilding pixels separately
+    // checks every sidecar and registry-derived mask without depending on zlib.
+    expected.channelSha256 = {};
     const channelPngs = {};
     for (const channel of channels) {
         const path = atlas.channels?.[channel];
@@ -241,7 +199,11 @@ export function validateAtlasOutputs(manifest, atlas, { root = spritesRoot, logg
             if (png.width !== metadata.width || png.height !== metadata.height) {
                 errors += fail(logger, `INVALID ATLAS CHANNEL: ${atlas.id}:${channel} is ${png.width}x${png.height}, expected ${metadata.width}x${metadata.height}`);
             }
-            if (metadata.channelSha256?.[channel] !== sha256(bytes)) {
+            if (!samePixels(png, outputs[channel])) {
+                errors += fail(logger, `STALE ATLAS CHANNEL: ${atlas.id}:${channel} differs from current sources or registry; rebake`);
+            }
+            expected.channelSha256[channel] = sha256(bytes);
+            if (metadata.channelSha256?.[channel] !== expected.channelSha256[channel]) {
                 errors += fail(logger, `STALE ATLAS CHANNEL: ${atlas.id}:${channel} hash differs from metadata`);
             }
         } catch (err) {
@@ -249,7 +211,9 @@ export function validateAtlasOutputs(manifest, atlas, { root = spritesRoot, logg
         }
     }
 
-    if (Object.keys(channelPngs).length === channels.length) {
+    if (!deepEqual(metadata, expected)) {
+        errors += fail(logger, `STALE ATLAS METADATA: ${atlas.id} differs from current plan or source hashes; rebake`);
+    } else if (Object.keys(channelPngs).length === channels.length) {
         errors += validateFramePixels(metadata, channelPngs, logger, channels);
     }
     return { errors, warnings };
@@ -481,10 +445,6 @@ function absoluteSpritePath(root, path) {
 
 function relativeSpritePath(path) {
     return String(path || '').replace(/^assets\/sprites\//, '');
-}
-
-function sha256(value) {
-    return createHash('sha256').update(value).digest('hex');
 }
 
 function deepEqual(left, right) {

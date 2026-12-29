@@ -1,0 +1,208 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { PNG } from 'pngjs';
+import { getBuildingVisual, windowRectBounds } from '../../../claudeville/src/presentation/character-mode/BuildingVisualRegistry.js';
+import { defaultChannelPixel } from '../../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
+import { collectSpriteEntries } from '../manifest-utils.mjs';
+import { createAtlasPlan } from '../atlas-layout.mjs';
+
+export function bakeAtlas(manifest, atlas, root) {
+    const plan = createAtlasPlan(manifest, atlas);
+    const channels = Object.keys(plan.channels);
+    const primaryChannel = channels[0];
+    const emissiveChannel = channels[2];
+    const occluderChannel = channels[3];
+    const entriesById = new Map(collectSpriteEntries(manifest).map((entry) => [entry.id, entry]));
+    const sourceCache = new Map();
+    const sourceHashes = new Map();
+    const outputs = Object.fromEntries(channels.map((channel) => [
+        channel,
+        new PNG({ width: plan.width, height: plan.height, colorType: 6 }),
+    ]));
+
+    for (const key of plan.packOrder) {
+        const frame = plan.frames[key];
+        const albedo = readSource(frame.sourcePath);
+        assertSourceDimensions(key, albedo, frame.sourceSize);
+        const companions = {};
+        for (const channel of channels) {
+            if (channel === primaryChannel) continue;
+            const path = frame.sidecars?.[channel];
+            if (!path) continue;
+            if (!existsSync(join(root, path))) {
+                throw new Error(`${key} declares missing ${channel} sidecar ${path}`);
+            }
+            companions[channel] = readSource(path);
+            assertSourceDimensions(`${key}:${channel}`, companions[channel], frame.sourceSize);
+        }
+        for (const channel of channels) {
+            blitFrame({
+                destination: outputs[channel],
+                source: channel === primaryChannel ? albedo : companions[channel] || null,
+                albedo,
+                frame,
+                channel,
+                primaryChannel,
+                emissiveChannel,
+                occluderChannel,
+                entry: entriesById.get(frameAssetId(key, frame, plan)),
+                padding: plan.padding,
+            });
+        }
+        frame.sourceSha256 = sourceHash(frame.sourcePath);
+    }
+
+    for (const [id, asset] of Object.entries(plan.assets)) {
+        asset.sourceSha256 = sourceHash(asset.sourcePath);
+        asset.emissiveSources = (entriesById.get(id)?.emissive?.sources || []).map((source) => source.id);
+    }
+    plan.generator = 'scripts/sprites/atlas-bake.mjs';
+    return { plan, outputs };
+
+    function readSource(path) {
+        if (sourceCache.has(path)) return sourceCache.get(path);
+        const absolute = join(root, path);
+        if (!existsSync(absolute)) throw new Error(`missing source ${path}`);
+        const bytes = readFileSync(absolute);
+        const png = PNG.sync.read(bytes);
+        sourceCache.set(path, png);
+        sourceHashes.set(path, sha256(bytes));
+        return png;
+    }
+
+    function sourceHash(path) {
+        if (!sourceHashes.has(path)) readSource(path);
+        return sourceHashes.get(path);
+    }
+}
+
+function blitFrame({ destination, source, albedo, frame, channel, primaryChannel, emissiveChannel, occluderChannel, entry, padding }) {
+    const { rect } = frame;
+    for (let y = -padding; y < rect.h + padding; y++) {
+        for (let x = -padding; x < rect.w + padding; x++) {
+            const localX = clamp(x, 0, rect.w - 1);
+            const localY = clamp(y, 0, rect.h - 1);
+            const sourceX = frame.sourceRect.x + localX;
+            const sourceY = frame.sourceRect.y + localY;
+            const albedoPixel = pixelAt(albedo, sourceX, sourceY);
+            const rgba = source
+                ? pixelAt(source, sourceX, sourceY)
+                : generatedChannelPixel(channel, frame, entry, sourceX, sourceY, albedoPixel, {
+                    primaryChannel,
+                    emissiveChannel,
+                    occluderChannel,
+                });
+            setPixel(destination, rect.x + x, rect.y + y, rgba);
+        }
+    }
+}
+
+function generatedChannelPixel(channel, frame, entry, sourceX, sourceY, albedoPixel, {
+    primaryChannel,
+    emissiveChannel,
+    occluderChannel,
+}) {
+    const alpha = albedoPixel[3];
+    if (channel === emissiveChannel) {
+        const strength = semanticEmissiveStrength(frame, entry, sourceX, sourceY);
+        if (strength <= 0 || alpha === 0) return [0, 0, 0, 0];
+        return [
+            albedoPixel[0],
+            albedoPixel[1],
+            albedoPixel[2],
+            Math.round(alpha * strength),
+        ];
+    }
+    if (channel === occluderChannel && frame.occluder?.mode === 'none') return [0, 0, 0, 0];
+    if (channel === primaryChannel) return albedoPixel;
+    return defaultChannelPixel(channel, frame.materialClass, alpha);
+}
+
+// Seed masks from declared semantic sources and existing registry anchors.
+// This deliberately does not infer emission from luminance.
+function semanticEmissiveStrength(frame, entry, x, y) {
+    const sources = frame.emissive?.sources || [];
+    if (!sources.length) return frame.materialClass === 'fire' ? 1 : 0;
+    let strength = 0;
+    for (const source of sources) {
+        const geometry = String(source.geometry || '');
+        const sourceStrength = clamp(Number(source.strength ?? 1), 0, 1);
+        if (geometry === 'authored-albedo') strength = Math.max(strength, sourceStrength);
+        if (geometry === 'lightSource' && pointHit(entry?.lightSource, x, y, 6)) {
+            strength = Math.max(strength, sourceStrength);
+        }
+        if (geometry.startsWith('emitters.') && pointHit(entry?.emitters?.[geometry.slice('emitters.'.length)], x, y, 5)) {
+            strength = Math.max(strength, sourceStrength);
+        }
+        if (geometry === 'registry.windowRects') {
+            const type = entry?.id?.replace(/^building\./, '');
+            const rects = getBuildingVisual(type)?.windowRects || [];
+            if (rects.some((candidate) => rectHit(candidate, x, y))) strength = Math.max(strength, sourceStrength);
+        }
+        if (geometry.startsWith('registry.effectAnchors.')) {
+            const type = entry?.id?.replace(/^building\./, '');
+            const key = geometry.slice('registry.effectAnchors.'.length);
+            const anchor = getBuildingVisual(type)?.effectAnchors?.[key];
+            if (objectPointHit(anchor, x, y, 7)) strength = Math.max(strength, sourceStrength);
+        }
+    }
+    return strength;
+}
+
+// BL-3 — registry `at` is the glass centre; the bounds come from the same
+// helper the runtime stamps and the building validator use.
+function rectHit(candidate, x, y) {
+    if (!Array.isArray(candidate?.at)) return false;
+    const { left, top, w, h } = windowRectBounds(candidate);
+    return x >= left && x < left + w && y >= top && y < top + h;
+}
+
+function pointHit(point, x, y, radius) {
+    return Array.isArray(point)
+        && Math.abs(x - Number(point[0])) <= radius
+        && Math.abs(y - Number(point[1])) <= radius;
+}
+
+function objectPointHit(value, x, y, radius) {
+    if (!value || typeof value !== 'object') return false;
+    for (const candidate of Object.values(value)) {
+        if (pointHit(candidate, x, y, radius)) return true;
+        if (candidate && typeof candidate === 'object' && objectPointHit(candidate, x, y, radius)) return true;
+    }
+    return false;
+}
+
+function frameAssetId(key, frame, atlasPlan) {
+    for (const id of atlasPlan.ids) {
+        if (atlasPlan.assets[id]?.frames?.includes(key)) return id;
+    }
+    return frame.assetId || key;
+}
+
+function assertSourceDimensions(label, png, expected) {
+    if (png.width !== expected.w || png.height !== expected.h) {
+        throw new Error(`${label} source is ${png.width}x${png.height}; expected ${expected.w}x${expected.h}`);
+    }
+}
+
+function pixelAt(png, x, y) {
+    const index = (png.width * y + x) * 4;
+    return [png.data[index], png.data[index + 1], png.data[index + 2], png.data[index + 3]];
+}
+
+function setPixel(png, x, y, rgba) {
+    const index = (png.width * y + x) * 4;
+    png.data[index] = rgba[0];
+    png.data[index + 1] = rgba[1];
+    png.data[index + 2] = rgba[2];
+    png.data[index + 3] = rgba[3];
+}
+
+function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+}
+
+export function sha256(value) {
+    return createHash('sha256').update(value).digest('hex');
+}

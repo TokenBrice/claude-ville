@@ -76,6 +76,14 @@ test('ledger updates retain line endings and leave neighbouring entries alone', 
     }
 });
 
+test('atlas definitions, asset IDs and packed frame keys must be unique', () => {
+    const props = ['prop.a', 'prop.b'].map(id => ({ id, size: 1, atlasFrame: { atlas: 'test', key: 'shared' } }));
+    const atlas = { id: 'test', ids: props.map(p => p.id) };
+    assert.throws(() => resolveAtlasDefinition({ atlases: [atlas, atlas] }, atlas.id), /duplicate atlas id/);
+    assert.throws(() => createAtlasPlan({ props }, { ...atlas, ids: ['prop.a', 'prop.a'] }), /duplicate asset id/);
+    assert.throws(() => createAtlasPlan({ props }, atlas), /duplicate atlas frame key/);
+});
+
 test('atlas packing fails loudly when the power-of-two page exceeds max height', () => {
     assert.throws(
         () => packFrames([

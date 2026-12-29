@@ -11,6 +11,7 @@ import { canonicalize } from './atlas-packing.mjs';
 import { readPng } from './lib/png.mjs';
 import {
     PORTRAIT_FIELDS,
+    SPRITE_GROUP_KEYS,
     collectSpriteEntries,
     expectedPathsForEntry,
     loadSpriteManifest,
@@ -99,17 +100,21 @@ export function validateManifest(manifest, orphanAllowlist = new Set()) {
 
     const expected = new Set();
     const ids = new Set();
-    const equipmentEntries = [];
+    const groups = new Map();
     const manifestEntries = [];
     const expectedSurfaceSidecarPaths = new Set();
-    for (const e of collectSpriteEntries(manifest)) {
+    for (const group of SPRITE_GROUP_KEYS) {
+        for (const entry of collectSpriteEntries(manifest, [group])) {
+            groups.set(entry, group);
+            manifestEntries.push(entry);
+        }
+    }
+    for (const e of manifestEntries) {
         if (typeof e?.id !== 'string' || !e.id.trim() || ids.has(e.id)) {
             console.error(`INVALID MANIFEST: missing or duplicate sprite id ${e?.id || '(none)'}`);
             return 1;
         }
         ids.add(e.id);
-        manifestEntries.push(e);
-        if (e.id?.startsWith('equipment.')) equipmentEntries.push(e);
         for (const p of expectedPathsForEntry(e)) expected.add(p);
         const roomMask = roomMaskPathForEntry(e);
         if (roomMask) expected.add(roomMask);
@@ -163,29 +168,28 @@ export function validateManifest(manifest, orphanAllowlist = new Set()) {
 
     let invalidManifest = 0;
     let invalidCharacters = 0;
+    let invalidEquipment = 0;
+    let invalidAtmosphere = 0;
+    let warnings = 0;
     const materialValidation = validateMaterialContract(manifest, {
         visitEntry(entry, read) {
+            const group = groups.get(entry);
             invalidManifest += validateManifestEntry(entry, read);
             if (entry.id.startsWith('agent.')) invalidCharacters += validateCharacterSheet(entry, read);
+            if (entry.id.startsWith('equipment.')) invalidEquipment += validateEquipmentPng(entry, read);
+            if (group === 'atmosphere') invalidAtmosphere += validateAtmospherePng(entry, read);
+            const single = { [group]: [entry] };
+            const quiet = rel => readPngQuietly(rel, read);
+            warnings += warnOnDimensionDrift(single, quiet) + warnOnBlockCubes(single, quiet);
         },
     });
-
-    let invalidEquipment = 0;
-    for (const entry of equipmentEntries) {
-        invalidEquipment += validateEquipmentPng(entry);
-    }
-
-    let invalidAtmosphere = 0;
-    for (const entry of manifest.atmosphere || []) {
-        invalidAtmosphere += validateAtmospherePng(entry);
-    }
 
     const invalidPalettes = validatePaletteParity(manifest, palettes);
     const invalidMaterialAssets = materialValidation.errors;
     const invalidTexelTransforms = validateTexelTransforms({ root: repoRoot, manifestEntries });
 
     const unreferencedIds = validateReferencedIds(manifest);
-    const warnings = warnOnDimensionDrift(manifest) + warnOnBlockCubes(manifest) + materialValidation.warnings;
+    warnings += materialValidation.warnings;
 
     console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  unreferenced IDs: ${unreferencedIds}  warnings: ${warnings}`);
     const errors = missing + orphans + duplicatePngs + invalidManifest + invalidPalettes + invalidCharacters
@@ -250,7 +254,7 @@ function validateManifestEntry(entry, read) {
     }
 
     if (entry.id.startsWith('building.')) {
-        errors += validateBuildingManifestEntry(entry);
+        errors += validateBuildingManifestEntry(entry, read);
     }
 
     if (entry.id.startsWith('bridge.') && entry.lights !== undefined) {
@@ -452,7 +456,7 @@ function validateActionStrip(entry, read) {
     return errors;
 }
 
-function validateBuildingManifestEntry(entry) {
+function validateBuildingManifestEntry(entry, read) {
     let errors = 0;
     const width = Number(entry.width);
     const height = Number(entry.height);
@@ -478,7 +482,7 @@ function validateBuildingManifestEntry(entry) {
         }
     }
 
-    const png = readPngQuietly(pathForEntry(entry));
+    const png = readPngQuietly(pathForEntry(entry), read);
     if (png && (png.width !== width || png.height !== height)) {
         console.error(`INVALID BUILDING: ${entry.id} PNG is ${png.width}x${png.height}, manifest declares ${width}x${height}`);
         errors++;
@@ -691,7 +695,7 @@ function validatePortraitPng(entry) {
     return errors;
 }
 
-function validateEquipmentPng(entry) {
+function validateEquipmentPng(entry, read) {
     const rel = pathForEntry(entry);
     if (!rel) return 0;
     const abs = join(spritesRoot, rel);
@@ -700,7 +704,7 @@ function validateEquipmentPng(entry) {
     const expected = expectedEquipmentDimensions(entry);
     let png;
     try {
-        png = readPng(abs);
+        png = read(abs);
     } catch (err) {
         console.error(`INVALID EQUIPMENT: ${rel} cannot be decoded (${err.message})`);
         return 1;
@@ -739,7 +743,7 @@ function expectedEquipmentDimensions(entry) {
     return { width: size, height: size };
 }
 
-function validateAtmospherePng(entry) {
+function validateAtmospherePng(entry, read) {
     const rel = pathForEntry(entry);
     if (!rel) return 0;
     const abs = join(spritesRoot, rel);
@@ -750,7 +754,7 @@ function validateAtmospherePng(entry) {
 
     let png;
     try {
-        png = readPng(abs);
+        png = read(abs);
     } catch (err) {
         console.error(`INVALID ATMOSPHERE: ${rel} cannot be decoded (${err.message})`);
         return 1;
@@ -787,11 +791,11 @@ function declaredDimensions(entry) {
     return null;
 }
 
-function readPngQuietly(rel) {
+function readPngQuietly(rel, read = readPng) {
     const abs = join(spritesRoot, rel);
     if (!existsSync(abs)) return null;
     try {
-        return readPng(abs);
+        return read(abs);
     } catch {
         return null;
     }
@@ -800,12 +804,12 @@ function readPngQuietly(rel) {
 // PNG dimensions vs the manifest `size`/`width`/`height` declaration. Groups
 // with their own hard checks (characters, equipment, atmosphere, terrain,
 // building bases) are skipped here.
-function warnOnDimensionDrift(manifest) {
+function warnOnDimensionDrift(manifest, read) {
     let warnings = 0;
     const check = (entry, rel, label) => {
         const dims = declaredDimensions(entry);
         if (!dims || !rel) return;
-        const png = readPngQuietly(rel);
+        const png = read(rel);
         if (!png) return;
         if (png.width !== dims.width || png.height !== dims.height) {
             console.warn(`WARN DIMENSION: ${label} ${rel} is ${png.width}x${png.height}, manifest declares ${dims.width}x${dims.height}`);
