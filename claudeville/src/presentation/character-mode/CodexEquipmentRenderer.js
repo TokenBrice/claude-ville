@@ -1,5 +1,6 @@
 import { DIRECTIONS } from './SpriteSheet.js';
 import { equipmentLayer, layerRecord } from './AgentLayerRecords.js';
+import { oldestUnpinnedCacheKey, releaseSharedEntry } from './AgentRenderCaches.js';
 import { codexWeaponPose, drawCodexGauntlet } from './CodexWeaponPose.js';
 import { bakeWeaponFrame, rasterWeaponSource } from './WeaponFrames.js';
 import { CODEX_EQUIPMENT_BY_CLASS } from '../shared/ModelVisualIdentity.js';
@@ -303,7 +304,14 @@ export const CodexEquipmentRenderer = {
     // source rasterized at one pixel per texel, then cleanEdge-resampled
     // through the pose at one output pixel per world texel (WeaponFrames.js).
     // Shared across sprites; nothing is rotated or scaled at draw time.
-    _bakedWeaponFrame(sourceKey, paint, pose, drawScale, oldestUnpinnedCacheKey, releaseSharedEntry) {
+    _bakedWeaponFrame(
+        sourceKey,
+        paint,
+        pose,
+        drawScale,
+        oldestUnpinned = oldestUnpinnedCacheKey,
+        releaseEntry = releaseSharedEntry,
+    ) {
         const scale = drawScale * (pose.scale || 1);
         const angle = pose.angle || 0;
         const flipX = Boolean(pose.flipX);
@@ -326,12 +334,12 @@ export const CodexEquipmentRenderer = {
             codexEquipmentCache.frames.size > CODEX_EQUIPMENT_CACHE_ENTRY_LIMIT
             || codexEquipmentCache.pixels > CODEX_EQUIPMENT_CACHE_PIXEL_LIMIT
         ) {
-            const oldestKey = oldestUnpinnedCacheKey(codexEquipmentCache.frames);
+            const oldestKey = oldestUnpinned(codexEquipmentCache.frames);
             if (oldestKey == null) break;
             const oldest = codexEquipmentCache.frames.get(oldestKey);
             codexEquipmentCache.frames.delete(oldestKey);
             codexEquipmentCache.pixels -= (oldest?.canvas?.width || 0) * (oldest?.canvas?.height || 0);
-            releaseSharedEntry(oldest);
+            releaseEntry(oldest);
         }
         codexEquipmentCache.pixels = Math.max(0, codexEquipmentCache.pixels);
         return cached;

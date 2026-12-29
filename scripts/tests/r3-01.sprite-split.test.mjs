@@ -3,7 +3,20 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 import { AgentGpuOverlayRenderer } from '../../claudeville/src/presentation/character-mode/AgentGpuOverlayRenderer.js';
-import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { AgentMotionController } from '../../claudeville/src/presentation/character-mode/AgentMotionController.js';
+import {
+    BODY_MARK_ALPHA_MIN as CACHES_BODY_MARK_ALPHA_MIN,
+    bodyMarkPixels as cachesBodyMarkPixels,
+    cellOpaqueRowRuns as cachesCellOpaqueRowRuns,
+} from '../../claudeville/src/presentation/character-mode/AgentRenderCaches.js';
+import {
+    AgentSprite,
+    BODY_MARK_ALPHA_MIN,
+    bodyMarkPixels,
+    cellOpaqueRowRuns,
+} from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { CodexEquipmentRenderer } from '../../claudeville/src/presentation/character-mode/CodexEquipmentRenderer.js';
+import { WorldAgentSprite } from '../../claudeville/src/presentation/character-mode/WorldAgentSprite.js';
 
 test('AgentSprite keeps compatibility entry points while delegating GPU overlay ownership', () => {
     const calls = [];
@@ -193,4 +206,107 @@ test('split preserves model-tier behaviour and Agent.speech as the sole copy aut
     }
     assert.match(motionSource, /this\.motionScale/);
     assert.doesNotMatch(overlaySource, /Math\.sin|setInterval|requestAnimationFrame/);
+    assert.match(source, /installDelegateMethods\(AgentSprite\.prototype,\s*\[\s*AgentMotionController,\s*CodexEquipmentRenderer,\s*\]\)/);
+    // Single-line delegate forwarding shims are collapsed into installDelegateMethods.
+    const singleLineDelegateShim = /^\s+[$\w]+\([^)]*\)\s*\{\s*\n\s+return\s+(?:AgentMotionController|CodexEquipmentRenderer)\.[$\w]+\.call\(this\b[^;\n]*\);\s*\n\s+\}/gm;
+    assert.deepEqual([...source.matchAll(singleLineDelegateShim)].map(match => match[0]), []);
+});
+
+test('installDelegateMethods installs non-enumerable motion and equipment methods while preserving overrides and super calls', () => {
+    const ownOverrides = new Set(['_restPlaceForState', '_waitsForPint', '_sustainedWorkStripGroup', '_drawWeaponAt']);
+    for (const delegate of [AgentMotionController, CodexEquipmentRenderer]) {
+        for (const [key, fn] of Object.entries(delegate)) {
+            if (typeof fn !== 'function') continue;
+            const descriptor = Object.getOwnPropertyDescriptor(AgentSprite.prototype, key);
+            assert.ok(descriptor, `missing prototype method ${key}`);
+            assert.equal(descriptor.enumerable, false, `${key} must be non-enumerable`);
+            assert.equal(descriptor.writable, true, `${key} must be writable`);
+            assert.equal(descriptor.configurable, true, `${key} must be configurable`);
+            if (ownOverrides.has(key)) {
+                assert.notEqual(descriptor.value, fn, `${key} must preserve class-defined override`);
+            } else {
+                assert.equal(descriptor.value, fn, `${key} must resolve directly to delegate function`);
+            }
+        }
+    }
+
+    // WorldAgentSprite's super.* hooks resolve through AgentSprite.prototype.
+    for (const superKey of [
+        'setTilePosition',
+        '_screenToTile',
+        '_keepBridgeLanes',
+        '_isScreenSegmentWalkable',
+        '_thoughtOwnsHead',
+        '_drawToolGlyphBadge',
+    ]) {
+        assert.equal(typeof AgentSprite.prototype[superKey], 'function', `super.${superKey} target exists`);
+        assert.equal(typeof WorldAgentSprite.prototype[superKey], 'function', `WorldAgentSprite.${superKey} exists`);
+    }
+});
+
+test('AgentSprite constructor declares motion fields upfront and re-exports AgentRenderCaches helpers', () => {
+    const sprite = new AgentSprite({ id: 'shape-check', position: { tileX: 10, tileY: 10 } }, { deferInitialTarget: true });
+    const expectedDefaults = {
+        leaving: false,
+        visitRole: null,
+        nightPhase: false,
+        _placeKey: null,
+        _placeRetryAt: 0,
+        _restSeat: null,
+        _restBuilding: null,
+        _standRefreshAt: 0,
+        _queueRefreshAt: 0,
+        _lineAdvance: null,
+        _squadGlance: null,
+        _stillWorkPose: null,
+        _stillWorkStation: null,
+        _stillWorkTarget: null,
+        _stillWorkRefusedKey: null,
+        _stillWorkRunBoostUntil: 0,
+        _chatApproachRoute: false,
+        _chatStartMsgKey: null,
+        _straightWalk: false,
+        _fanTarget: null,
+        _crossingTileMap: null,
+        _crossingTilesFor: null,
+        _routeLaneMap: null,
+        _routePlazaTiles: null,
+        _routeBridgeMap: null,
+        _routeBridgeIds: null,
+        _followGap: null,
+        _followYield: null,
+        _followYieldMs: 0,
+        _followKnotMs: 0,
+        _driftFailures: 0,
+        _lastDriftRerouteAt: null,
+        _steeredScratch: null,
+        _preStepFrame: 0,
+        _preStepDistance: 0,
+        _preStepPhase: 0,
+        _running: false,
+        _runEntryPx: 0,
+        _fidgetActiveMs: 0,
+        _fidgetCooldownMs: null,
+        _anchorReinforceMs: null,
+        _stopLookActiveMs: 0,
+        _stopLookCooldownMs: null,
+        _stillX: null,
+        _stillY: null,
+        _motionTimeMs: null,
+        _weather: null,
+        _weatherDate: null,
+        _depthSortY: null,
+        _drawBaseY: null,
+        _workStripMemo: null,
+    };
+    for (const [key, expected] of Object.entries(expectedDefaults)) {
+        assert.equal(Object.hasOwn(sprite, key), true, `missing own field ${key}`);
+        assert.equal(sprite[key], expected, `unexpected initial value for ${key}`);
+    }
+    assert.equal(sprite._crowd.shelterRetryAt, 0);
+
+    assert.equal(BODY_MARK_ALPHA_MIN, CACHES_BODY_MARK_ALPHA_MIN);
+    assert.equal(cellOpaqueRowRuns, cachesCellOpaqueRowRuns);
+    assert.equal(bodyMarkPixels, cachesBodyMarkPixels);
+    sprite.releaseRenderResources();
 });
