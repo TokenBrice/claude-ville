@@ -11,6 +11,9 @@ import { getModelVisualIdentity } from './ModelVisualIdentity.js';
 const ILLUMINATOR_ORIGIN = 'http://claudeville.local';
 const ILLUMINATOR_API_PREFIX = '/api/illuminator/';
 
+export const ILLUMINATOR_PERSONALIZED_COPY =
+    'In Personalized Day (default), Paint Plate sends Gemini the date, activity counts, peak period, project and villager names, sanitized commit and release themes, milestones, character portraits, and your optional note.';
+
 /**
  * Restrict illuminated plate URLs to same-origin `/api/illuminator/` paths so
  * untrusted or cross-origin image/download targets cannot be injected.
@@ -487,8 +490,8 @@ export class ChronicleIlluminatorDrawer {
 
         const isPersonalized = this.detailMode === 'personalized';
         const privacyCopy = isPersonalized
-            ? 'Personalized Day mode: sends this day\'s date, top project names, sanitized commit themes, milestones, and character portraits — never source code, file paths, or secrets.'
-            : 'Strict Zero-PII mode: sends only symbolic counts, sky, season, and character portraits (no project names, villager names, or commit themes).';
+            ? `${ILLUMINATOR_PERSONALIZED_COPY} Choose Strict Zero-PII to omit names, themes, and notes.`
+            : 'In Strict Zero-PII, Paint Plate sends Gemini a symbolic scene based on activity counts, sky, and season, plus reference images such as character portraits. It omits the date, project and villager names, commit and release themes, and your note.';
 
         const nodes = [
             el('div', { className: 'chronicle__illuminator-header' }, [

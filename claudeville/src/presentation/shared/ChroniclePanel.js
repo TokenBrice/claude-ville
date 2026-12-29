@@ -35,7 +35,7 @@ import {
 } from './ChronicleLoom.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { formatCost, formatNumber, shortProjectName } from './Formatters.js';
-import { ChronicleIlluminatorDrawer } from './ChronicleIlluminatorDrawer.js';
+import { ChronicleIlluminatorDrawer, ILLUMINATOR_PERSONALIZED_COPY } from './ChronicleIlluminatorDrawer.js';
 import { createProviderCrestNode, milestoneSealPath } from './UiAssets.js';
 
 const DAY_MILESTONE_DEFS = Object.freeze([
@@ -1915,7 +1915,7 @@ export class ChroniclePanel {
                 ...(illuminateOpen ? ['chronicle__illuminate-button--active'] : []),
             ],
             text: illuminateLabel,
-            title: 'Paint a local zero-PII 16-bit storybook plate for this Chronicle day',
+            title: `${ILLUMINATOR_PERSONALIZED_COPY} Choose Strict Zero-PII in the drawer to omit names, themes, and notes.`,
             ariaLabel: illuminateLabel,
         });
         illuminateButton.type = 'button';

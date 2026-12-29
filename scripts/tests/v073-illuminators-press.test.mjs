@@ -9,7 +9,7 @@ import {
     portraitExpressionForAgent,
     resolveBustFaceWindow,
 } from '../../claudeville/src/presentation/shared/AvatarCanvas.js';
-import { buildChronicleDayMilestones } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
+import { ChroniclePanel, buildChronicleDayMilestones } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
 import {
     TAPESTRY_BANDS,
     renderChronicleTapestry,
@@ -37,7 +37,7 @@ import {
     postcardMatThickness,
     recordLivingPostcard,
 } from '../../claudeville/src/presentation/character-mode/Postcard.js';
-import { installFolioGlobals } from './support/dashboard-folio-dom.mjs';
+import { MiniElement, installFolioGlobals } from './support/dashboard-folio-dom.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const UI_ASSETS_ROOT = path.join(REPO_ROOT, 'claudeville', 'assets', 'ui');
@@ -159,6 +159,42 @@ test('ChroniclePanel day milestone seals detect all 5 earned seals', () => {
         ['keel-laid', 'maiden-voyage', 'release-crown', 'mended', 'long-night'],
     );
     assert.deepEqual(buildChronicleDayMilestones([], null), []);
+});
+
+test('Illuminate Day and Release disclose the personalized default and point to Strict Zero-PII', (t) => {
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        document: {
+            createElement: tag => new MiniElement(tag),
+            createTextNode: textContent => ({ nodeType: 3, textContent }),
+        },
+    });
+    const panel = new ChroniclePanel({ fetchImpl: null });
+    const dateKey = '2026-11-19';
+    function assertDisclosure(copy) {
+        assert.match(copy, /Personalized Day \(default\)/);
+        assert.match(copy, /Paint Plate sends Gemini/);
+        assert.match(copy, /date.*project and villager names.*sanitized commit and release themes.*milestones.*character portraits.*optional note/);
+        assert.match(copy, /Choose Strict Zero-PII/);
+        assert.doesNotMatch(copy, /local zero-PII/i);
+    }
+    for (const hasRelease of [false, true]) {
+        const picker = panel._datePicker(dateKey, null, false, { hasRelease });
+        const button = picker.querySelector('.chronicle__illuminate-button');
+        assert.equal(button.textContent, hasRelease ? 'Illuminate Release' : 'Illuminate Day');
+        assertDisclosure(button.title);
+        assert.match(button.title, /Strict Zero-PII in the drawer/);
+    }
+
+    const drawer = panel._illuminator.createDrawer({ dateKey, events: [], summary: {} });
+    panel._illuminator.toggle(null, dateKey);
+    const selectedMode = () => drawer.querySelector('.chronicle__illuminator-mode-pill--active').textContent;
+    const privacy = () => drawer.querySelector('.chronicle__illuminator-privacy').textContent;
+    assert.equal(selectedMode(), 'Personalized Day');
+    assertDisclosure(privacy());
+    drawer.querySelector('[data-illuminator-mode="symbolic"]').click();
+    assert.equal(selectedMode(), 'Strict Zero-PII');
+    assert.match(privacy(), /Strict Zero-PII.*Gemini.*symbolic scene.*omits.*project and villager names.*themes.*note/);
 });
 
 test('Postcard supports all 4 mat presets and stamps corner ornaments + wax seal cleanly', () => {
