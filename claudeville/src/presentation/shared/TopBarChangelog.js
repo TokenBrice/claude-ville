@@ -1,5 +1,39 @@
 import { el } from './DomSafe.js';
 
+const CHANGELOG_ARCHIVE_PATH = 'docs/changelog-archive.md';
+const CHANGELOG_ARCHIVE_URL = 'https://github.com/TokenBrice/claude-ville/blob/main/docs/changelog-archive.md';
+
+function buildArchiveFooter() {
+    const link = el('a', {
+        className: 'cl-archive-link',
+        text: CHANGELOG_ARCHIVE_PATH,
+        title: CHANGELOG_ARCHIVE_URL,
+        style: {
+            color: 'var(--ink-2)',
+            textDecoration: 'underline',
+        },
+    });
+    link.setAttribute('href', CHANGELOG_ARCHIVE_URL);
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+
+    return el('p', {
+        className: 'cl-archive-note',
+        style: {
+            marginTop: '16px',
+            paddingTop: '12px',
+            borderTop: '1px solid var(--line-1)',
+            color: 'var(--ink-3)',
+        },
+    }, [
+        'Older releases (',
+        el('code', { text: 'v0.1.0–v0.69.x' }),
+        ') live in ',
+        link,
+        '.',
+    ]);
+}
+
 function changelogInlineNodes(text) {
     const value = String(text || '');
     const tokenRe = /(\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|`[^`\n]+?`)/g;
@@ -26,6 +60,7 @@ export function buildChangelogContent(md) {
     const lines = String(md || '').split(/\r?\n/);
     const nodes = [];
     const listStack = [];
+    let inArchiveSection = false;
 
     const closeAllLists = () => {
         listStack.length = 0;
@@ -38,11 +73,14 @@ export function buildChangelogContent(md) {
 
     for (const line of lines) {
         const trimmed = line.trim();
-        if (line.startsWith('# ') || trimmed === '---') {
-            closeAllLists();
-        } else if (line.startsWith('## ')) {
+        if (line.startsWith('## ')) {
             closeAllLists();
             const text = line.slice(3).trim();
+            if (text.toLowerCase() === 'archive') {
+                inArchiveSection = true;
+                continue;
+            }
+            inArchiveSection = false;
             const hotfixM = text.match(/^(v[\d.]+)\s+·\s+(.+?)\s+—\s+Hotfix/);
             const namedM = text.match(/^(v[\d.]+)\s+—\s+\*(.+?)\*\s+·\s+(.+)/);
             if (namedM) {
@@ -60,6 +98,10 @@ export function buildChangelogContent(md) {
                     el('span', { className: 'cl-date', text: date }),
                 ]));
             }
+        } else if (inArchiveSection) {
+            continue;
+        } else if (line.startsWith('# ') || trimmed === '---') {
+            closeAllLists();
         } else {
             const bulletM = line.match(/^([ \t]*)[-*]\s+(.+)$/);
             if (bulletM) {
@@ -88,6 +130,7 @@ export function buildChangelogContent(md) {
             }
         }
     }
+    nodes.push(buildArchiveFooter());
     return nodes;
 }
 

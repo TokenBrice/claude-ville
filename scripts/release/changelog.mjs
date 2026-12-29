@@ -56,11 +56,11 @@ export function extractReleaseSection(text, version) {
     let start;
     let end = text.length;
     for (const { line, index } of changelogHeadings(text)) {
-        if (!line.startsWith('## v')) continue;
         if (start !== undefined) {
             end = index;
             break;
         }
+        if (!line.startsWith('## v')) continue;
         if (parseReleaseHeader(line)?.version === version) start = index;
     }
     if (start === undefined) return null;

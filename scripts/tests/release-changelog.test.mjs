@@ -333,3 +333,77 @@ test('printed gh command preserves the literal title and notes path in a POSIX s
         '--notes-file', join(temp, 'claudeville-release-v0.40.0.md'),
     ]);
 });
+
+test('extractReleaseSection stops cleanly before a trailing Archive section', () => {
+    const text = `# Changelog
+
+---
+
+## v0.70.0 — *The Admiralty's Chart* · Dec 03, 2026
+
+Final active entry.
+
+---
+
+## Archive
+
+Older releases (\`v0.1.0–v0.69.8\`) are archived in [\`docs/changelog-archive.md\`](docs/changelog-archive.md).
+`;
+    assert.equal(
+        extractReleaseSection(text, '0.70.0'),
+        `## v0.70.0 — *The Admiralty's Chart* · Dec 03, 2026
+
+Final active entry.\n`
+    );
+});
+
+test('repo CHANGELOG.md keeps v0.70.0+ and archives v0.1.0–v0.69.x in docs/changelog-archive.md', () => {
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const active = readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8');
+    const archive = readFileSync(join(repoRoot, 'docs/changelog-archive.md'), 'utf8');
+
+    assert.equal(verifyRelease(repoRoot).release.version, '0.83.0');
+    const v70 = extractReleaseSection(active, '0.70.0');
+    assert.ok(v70, 'v0.70.0 stays in CHANGELOG.md');
+    assert.doesNotMatch(v70, /## Archive|changelog-archive\.md/);
+    assert.equal(extractReleaseSection(active, '0.69.8'), null, 'v0.69.8 is archived out of CHANGELOG.md');
+    assert.match(active, /\[`docs\/changelog-archive\.md`\]\(docs\/changelog-archive\.md\)/);
+
+    assert.ok(extractReleaseSection(archive, '0.69.8'), 'v0.69.8 is preserved in docs/changelog-archive.md');
+    assert.ok(extractReleaseSection(archive, '0.1.0'), 'v0.1.0 is preserved in docs/changelog-archive.md');
+});
+
+test('TopBarChangelog renders one DOM-safe archive footer without duplicating markdown Archive prose', async (t) => {
+    const { MiniElement, installFolioGlobals } = await import('./support/dashboard-folio-dom.mjs');
+    const { buildChangelogContent } = await import('../../claudeville/src/presentation/shared/TopBarChangelog.js');
+    const doc = {
+        createElement: tag => new MiniElement(tag),
+        createTextNode: textContent => Object.assign(new MiniElement('#text'), { nodeType: 3, textContent }),
+    };
+    installFolioGlobals(t, { Node: MiniElement, document: doc });
+
+    const nodes = buildChangelogContent([
+        '## v0.70.0 — *The Admiralty\'s Chart* · Dec 03, 2026',
+        '- Active note',
+        '',
+        '---',
+        '',
+        '## Archive',
+        '',
+        'Older releases (`v0.1.0–v0.69.8`) are archived in [`docs/changelog-archive.md`](docs/changelog-archive.md).',
+    ].join('\n'));
+
+    const archiveNotes = nodes.filter(n => n.classList?.contains('cl-archive-note'));
+    assert.equal(archiveNotes.length, 1);
+    const footer = archiveNotes[0];
+    assert.equal(nodes.at(-1), footer);
+    assert.match(footer.textContent, /v0\.1\.0–v0\.69\.x/);
+    assert.match(footer.textContent, /docs\/changelog-archive\.md/);
+    const link = footer.querySelector('a.cl-archive-link') ?? footer.querySelector('a');
+    assert.ok(link, 'footer includes an anchor link');
+    assert.equal(link.textContent, 'docs/changelog-archive.md');
+    assert.equal(link.getAttribute('href'), 'https://github.com/TokenBrice/claude-ville/blob/main/docs/changelog-archive.md');
+    assert.equal(link.getAttribute('target'), '_blank');
+    assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(nodes.some(n => n !== footer && /changelog-archive\.md/.test(n.textContent)), false);
+});
