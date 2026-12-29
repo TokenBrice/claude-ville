@@ -459,6 +459,26 @@ test('theme tokens detect palette drift, aliases, duplicate declarations, alpha,
   }
 });
 
+test('new single-statement .call(this) delegate shims fail in guarded World monoliths', t => {
+  const { module, check } = fixture(t);
+  module('presentation/character-mode/IsometricRenderer', [
+    'export class IsometricRenderer {',
+    '  guarded(x) { if (!x) { return delegate.guarded.call(this, x); } return null; }',
+    '  partial(...args) { return delegate.partial.call(this, IsometricRenderer, ...args); }',
+    '  forwarded(...args) { return delegate.forwarded.call(this, ...args); }',
+    '}',
+  ].join('\n'));
+  module('presentation/character-mode/AgentSprite', [
+    'export class AgentSprite {',
+    '  voidShim(a) { motion.voidShim.call(this, a); }',
+    '}',
+  ].join('\n'));
+  check(
+    'presentation/character-mode/IsometricRenderer.js:4 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/AgentSprite.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+  );
+});
+
 test('artifact and vendor guards fail on ignored tracked files and stale bytes without rewriting', t => {
   const { root, write, git } = fixture(t);
   const artifacts = 'scripts/agents/check-artifacts.mjs';

@@ -317,6 +317,66 @@ function mediumViolations(source, file, tokens) {
   return violations;
 }
 
+const DELEGATE_SHIM_GUARDED_FILES = new Set([
+  'presentation/character-mode/IsometricRenderer.js',
+  'presentation/character-mode/AgentSprite.js',
+  'presentation/character-mode/BuildingSprite.js',
+]);
+
+const CONTROL_FLOW_KEYWORDS = new Set(['if', 'for', 'while', 'with', 'catch', 'switch']);
+
+function delegateShimViolations(source, file, tokens) {
+  if (!DELEGATE_SHIM_GUARDED_FILES.has(file)) return [];
+  const violations = [];
+  // Detect single-statement pass-through forwarding shims on class methods:
+  //   method(a, ...args) { [return] delegate.fn.call(this, a, ...args); }
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].value !== '{' || tokens[i - 1]?.value !== ')') continue;
+    // Walk back to the matching '(' of the parameter list.
+    let pDepth = 1;
+    let pOpen = i - 2;
+    while (pOpen >= 0 && pDepth > 0) {
+      if (tokens[pOpen].value === ')') pDepth++;
+      else if (tokens[pOpen].value === '(') pDepth--;
+      if (pDepth > 0) pOpen--;
+    }
+    if (pDepth !== 0 || pOpen <= 0) continue;
+    const methodName = tokens[pOpen - 1];
+    if (!methodName || methodName.type !== 'ident' || CONTROL_FLOW_KEYWORDS.has(methodName.value)) continue;
+    const paramNames = new Set();
+    for (let k = pOpen + 1; k < i - 1; k++) {
+      if (tokens[k].type === 'ident') paramNames.add(tokens[k].value);
+    }
+
+    let body = i + 1;
+    if (tokens[body]?.value === 'return') body++;
+    const delegate = tokens[body];
+    if (!delegate || delegate.type !== 'ident') continue;
+    if (tokens[body + 1]?.value !== '.' || tokens[body + 2]?.type !== 'prop') continue;
+    if (tokens[body + 3]?.value !== '.' || tokens[body + 4]?.value !== 'call') continue;
+    if (tokens[body + 5]?.value !== '(' || tokens[body + 6]?.value !== 'this') continue;
+    let depth = 1;
+    let cursor = body + 7;
+    let extraInjectedArg = false;
+    while (cursor < tokens.length && depth > 0) {
+      const tok = tokens[cursor];
+      if (tok.value === '(') depth++;
+      else if (tok.value === ')') depth--;
+      else if (depth === 1) {
+        if (tok.type === 'ident' && !paramNames.has(tok.value)) extraInjectedArg = true;
+        else if (tok.type !== 'ident' && tok.value !== ',' && tok.value !== '...') extraInjectedArg = true;
+      }
+      cursor++;
+    }
+    if (depth !== 0 || extraInjectedArg) continue;
+    if (tokens[cursor]?.value === ';') cursor++;
+    if (tokens[cursor]?.value !== '}') continue;
+    const line = source.slice(0, delegate.start).split('\n').length;
+    violations.push(`${file}:${line} forbids single-statement .call(this) delegate shim (use installDelegateMethods)`);
+  }
+  return violations;
+}
+
 function sharedInnerHtmlViolations(source, file, tokens) {
   const violations = [];
   for (const [i, token] of tokens.entries()) {
@@ -362,13 +422,18 @@ function checkLayerImports(baseline, fail) {
     const specifiers = new Set(module?.dependencySpecifiers);
     const isWorld = inSrc && sourcePath.startsWith(world);
     const isShared = inSrc && sourcePath.startsWith('presentation/shared/');
+    const isShimGuarded = inSrc && DELEGATE_SHIM_GUARDED_FILES.has(sourcePath);
     const needsTokens = /\b(?:import|require)\s*(?:\(|\/)/.test(source)
       || (isWorld && /\b(?:arc|ellipse|createRadialGradient|createLinearGradient)\b|\\[xu]/.test(source))
-      || (isShared && /\binnerHTML\b|\\[xu]/.test(source));
+      || (isShared && /\binnerHTML\b|\\[xu]/.test(source))
+      || (isShimGuarded && /\.call\s*\(\s*this\b/.test(source));
     const tokens = needsTokens ? tokenizeJavaScript(source) : [];
     if (isWorld) {
       unusedFiles.delete(sourcePath.slice(world.length));
       for (const issue of mediumViolations(source, sourcePath.slice(world.length), tokens)) fail(world + issue);
+    }
+    if (isShimGuarded) {
+      for (const issue of delegateShimViolations(source, sourcePath, tokens)) fail(issue);
     }
     if (isShared) {
       for (const issue of sharedInnerHtmlViolations(source, sourcePath, tokens)) fail(issue);
