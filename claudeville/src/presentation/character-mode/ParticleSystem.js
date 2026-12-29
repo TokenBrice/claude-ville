@@ -1,4 +1,3 @@
-import { drawEventShape, EVENT_SHAPES } from '../shared/EventShapes.js';
 import {
     getActiveMarkGovernor,
     MarkTier,
@@ -42,33 +41,18 @@ function poolPriority(type, tier) {
 // Canvas sort and the GPU depth key (clamped to its nearest step) agree.
 const PARTICLE_SORT_Y_OPEN_AIR = 100000;
 
-// 0.6 — event-shape motifs as one R8 mask: each 8x8 motif core (the drawn
-// rows and columns 4-11 of its padded 16x16 grid) stacked vertically in
-// EVENT_SHAPES order. The resident particle draw reads it with texelFetch.
-const PARTICLE_MOTIF_IDS = Object.freeze(Object.keys(EVENT_SHAPES));
-const MOTIF_INDEX = new Map(PARTICLE_MOTIF_IDS.map((id, index) => [id, index]));
-const MOTIF_PAD = 4;
-let _motifMask = null;
+// 0.6 / OD-16a — empty R8 stub preserving the GPU `motifs` bind-group slot
+// (shared by WebGL2/WebGPU particle passes and WebGPU surface-channel binding)
+// after retiring the 9 never-shipped EVENT_SHAPES particle motif declarations.
+const EMPTY_MOTIF_MASK = Object.freeze({
+    width: GPU_PARTICLE_MOTIF_SIZE,
+    height: GPU_PARTICLE_MOTIF_SIZE,
+    data: new Uint8Array(GPU_PARTICLE_MOTIF_SIZE * GPU_PARTICLE_MOTIF_SIZE),
+    revision: 'particle-motifs:0',
+});
 
 export function particleMotifMask() {
-    if (_motifMask) return _motifMask;
-    const size = GPU_PARTICLE_MOTIF_SIZE;
-    const data = new Uint8Array(size * size * PARTICLE_MOTIF_IDS.length);
-    PARTICLE_MOTIF_IDS.forEach((id, index) => {
-        const rows = EVENT_SHAPES[id];
-        for (let y = 0; y < size; y++) {
-            for (let x = 0; x < size; x++) {
-                if (rows[y + MOTIF_PAD]?.[x + MOTIF_PAD] === '1') data[(index * size + y) * size + x] = 255;
-            }
-        }
-    });
-    _motifMask = Object.freeze({
-        width: size,
-        height: size * PARTICLE_MOTIF_IDS.length,
-        data,
-        revision: `particle-motifs:${PARTICLE_MOTIF_IDS.length}`,
-    });
-    return _motifMask;
+    return EMPTY_MOTIF_MASK;
 }
 
 // Particle colours arrive as `#rgb`, `#rrggbb`, `rgb()` or `rgba()`; parsed
@@ -219,12 +203,10 @@ class Particle {
             ? (this.gradedColor ? 0 : GPU_PARTICLE_FLAGS.graded)
             : GPU_PARTICLE_FLAGS.emits;
         let shape = GPU_PARTICLE_SHAPES.rect;
-        let motif = 0;
         let left;
         let top;
         let width;
         let height;
-        const motifIndex = MOTIF_INDEX.get(this.shape);
         if (this.shape === 'smoke') {
             // 6.4 — one round three-tone puff; the shader cuts the disc and
             // steps the lit and shade rims from the body tone.
@@ -240,13 +222,6 @@ class Particle {
             top = cy - radius;
             width = radius * 2;
             height = radius * 2;
-        } else if (motifIndex !== undefined) {
-            shape = GPU_PARTICLE_SHAPES.motif;
-            motif = motifIndex;
-            left = cx - 8 + MOTIF_PAD;
-            top = cy - 8 + MOTIF_PAD;
-            width = GPU_PARTICLE_MOTIF_SIZE;
-            height = GPU_PARTICLE_MOTIF_SIZE;
         } else if (this.shape === 'butterfly') {
             const scale = motionEnabled ? Math.abs(Math.sin(age * this.animRate + this.phase)) : 0.6;
             const wingW = Math.max(1, Math.round(this.size * scale));
@@ -285,7 +260,7 @@ class Particle {
         views.u8[byte + 19] = Math.round(coverage * 255);
         views.u8[byte + 20] = shape;
         views.u8[byte + 21] = flags;
-        views.u8[byte + 22] = motif;
+        views.u8[byte + 22] = 0;
         views.u8[byte + 23] = 0;
         views.u16[(byte >> 1) + 12] = this.depthKey;
         views.u16[(byte >> 1) + 13] = 0;
@@ -301,13 +276,6 @@ class Particle {
         const color = this.color;
         const cx = Math.round(this.x);
         const cy = Math.round(this.y);
-
-        if (EVENT_SHAPES[this.shape]) {
-            ctx.globalAlpha = baseAlpha;
-            drawEventShape(ctx, this.shape, cx - 8, cy - 8, 1, color);
-            ctx.globalAlpha = 1;
-            return;
-        }
 
         // C6 — butterfly: two mirrored wing rects flapping about a 1px darker
         // body. Wing x-scale rides |sin| for a 2-frame flutter feel; a fixed
@@ -337,14 +305,15 @@ class Particle {
             ctx.globalAlpha = 1;
             return;
         }
-        // 6.4 — chimney smoke: a round puff in three tones (lit rim upper
-        // left, body, shade rim lower right) growing 3 -> 7 art px in radius
-        // over its life, thinning in four alpha quanta by height.
+        // 6.4 / OD-16 — chimney smoke: a round puff in three tones (lit rim
+        // upper left, body, shade rim lower right) growing 3 -> 7 art px in
+        // radius over its life, thinning in four alpha quanta by height.
+        // First-step hearth smoke (`baseColor`) keeps the same three-tone
+        // rim shading as the GPU particle shaders.
         if (this.shape === 'smoke') {
             const radius = smokePuffRadius(age, this.maxLife);
-            const fire = radius === SMOKE_PUFF_RADII[0] && this.baseColor;
-            drawSmokePuff(ctx, cx, cy, radius, fire ? this.baseColor : color,
-                smokePuffAlpha(this.originY - this.y) * this.alpha, { flat: Boolean(fire) });
+            const body = radius === SMOKE_PUFF_RADII[0] && this.baseColor ? this.baseColor : color;
+            drawSmokePuff(ctx, cx, cy, radius, body, smokePuffAlpha(this.originY - this.y) * this.alpha);
             return;
         }
 
@@ -506,7 +475,6 @@ const PARTICLE_PRESETS = {
         direction: 'up',
     },
     mining: {
-        shape: 'district-mine',
         colors: ['#ffd700', '#ff922b', '#ffec99'],
         size: [2, 4],
         life: [20, 40],
@@ -614,7 +582,6 @@ const PARTICLE_PRESETS = {
         shape: 'tumble',
     },
     portalRune: {
-        shape: 'child-return',
         colors: ['#8feaff', '#76d8ff', '#d7b8ff'],
         size: [1.5, 3],
         life: [22, 44],
@@ -631,7 +598,6 @@ const PARTICLE_PRESETS = {
         direction: 'up',
     },
     forgeSpark: {
-        shape: 'edit-strike',
         colors: ['#fff3a3', '#ffd43b', '#ff7a2f'],
         size: [1.6, 2.6],
         life: [16, 30],
@@ -640,7 +606,6 @@ const PARTICLE_PRESETS = {
         direction: 'random',
     },
     mineDust: {
-        shape: 'district-mine',
         colors: ['#8a7356', '#b79b70', '#d0b07d'],
         size: [1.6, 3.8],
         life: [28, 60],
@@ -649,7 +614,6 @@ const PARTICLE_PRESETS = {
         direction: 'up',
     },
     archiveMote: {
-        shape: 'read-page',
         colors: ['#e9d89a', '#b7d890', '#fff1bd'],
         size: [1, 2.2],
         life: [34, 74],
@@ -658,7 +622,6 @@ const PARTICLE_PRESETS = {
         direction: 'random',
     },
     beaconMote: {
-        shape: 'incident-bracket',
         colors: ['#fff2a3', '#ffd66f', '#ffffff'],
         size: [1.2, 2.8],
         life: [24, 52],
@@ -667,7 +630,6 @@ const PARTICLE_PRESETS = {
         direction: 'random',
     },
     questPing: {
-        shape: 'message-scroll',
         colors: ['#8bd7ff', '#f2d36b', '#ffffff'],
         size: [1.2, 2.6],
         life: [18, 34],
@@ -679,7 +641,6 @@ const PARTICLE_PRESETS = {
     // (mood accent `distressed` #ff8a7a). Sinks rather than rises so the cue
     // reads as a sagging fret, not a celebratory spark.
     fretMote: {
-        shape: 'incident-bracket',
         colors: ['#ff8a7a', '#e57a6c', '#d9a08f'],
         size: [1, 2],
         life: [22, 40],
@@ -713,7 +674,6 @@ const PARTICLE_PRESETS = {
     // reads as a release of tension, not lingering worry. Reduced motion never
     // spawns it — the agent's static upright posture is the recovery cue.
     distressRelief: {
-        shape: 'incident-bracket',
         colors: ['#b8f58a', '#fff1a8', '#86efac', '#fffbe6'],
         size: [1.4, 3],
         life: [16, 34],
