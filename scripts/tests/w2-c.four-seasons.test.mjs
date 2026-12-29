@@ -1,10 +1,9 @@
 import test from 'node:test';
-import { checkGroundBakeTiming } from './support/ground-bake-timing.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { PNG } from 'pngjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
-import { MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from '../../claudeville/src/config/constants.js';
+import { TILE_WIDTH, TILE_HEIGHT } from '../../claudeville/src/config/constants.js';
 import {
     AUTUMN_DRY_PATCH_ON, DEW_SITE_CAP, GRASS_GUST_RAMPS, GRASS_GUST_STOPS, GROUND_STOP_FLAGS, GROUND_TURF, TERRAIN_HAZE_COURSES,
     bakeGround, bakeWinterGround, captureGroundArtifact, groundTurfFor, restoreGroundArtifact, snowRankLumas,
@@ -1153,22 +1152,4 @@ test('§4.9: the Canvas mood layer bakes the far-sea courses on sea texels only,
     drawCanvasWaterMood(target, seaNight, night);
     drawCanvasWaterMood(target, flatNight, night);
     assert.deepEqual(seaNight._coastMoodLayer.canvas.data, flatNight._coastMoodLayer.canvas.data);
-});
-
-// ---- slicing ------------------------------------------------------------------
-
-test('W1 bake slices stay within the 9 ms cap in every season', (t) => {
-    const trees = [{ species: 'ash', size: 'world', variant: 0, tileX: 8, tileY: 30 }];
-    for (let k = 0; k < 120; k++) trees.push({ species: k % 3 ? 'oak' : 'pine', size: k % 4 ? 'large' : 'tall', variant: 0, tileX: 4 + (k * 7) % 32, tileY: 3 + (k * 11) % 33 });
-    const report = [];
-    for (const [season, id] of [['winter', 'winter'], ['spring', 'spring-bare'], ['spring', 'spring'], ['autumn', 'fall-5']]) {
-        const { renderer } = groundFixture(t, season, stage(id), {
-            world: { buildings: new Map([['archive', { type: 'archive', position: { tileX: 3, tileY: 15 }, width: 5, height: 3 }]]) },
-            scenery: { getTreeProps: () => trees },
-        });
-        const longest = checkGroundBakeTiming(renderer, id);
-        report.push(`${id} ${longest.toFixed(2)} ms`);
-    }
-    t.diagnostic(`longest slice: ${report.join(', ')}`);
-    void MAP_SIZE;
 });

@@ -78,7 +78,9 @@ test('a moment beyond a side edge becomes an edge plate on that side, inside the
     clearMomentStage();
 });
 
-test('the peak waits for its note and lands on the frame the note is due', async () => {
+test('the peak waits for its note and lands on the frame the note is due', t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    t.mock.method(performance, 'now', () => Date.now());
     resetCueScore();
     const gate = createCueGate('arrival', 'agent-1');
     const peakAt = 200;
@@ -86,7 +88,7 @@ test('the peak waits for its note and lands on the frame the note is due', async
     assert.equal(cueGatedAge(createCueGate('arrival', 'nobody'), 250, peakAt), 250);
     publishCueScore({ kind: 'arrival', agentId: 'agent-1', startMs: performance.now() + 60, offsetsMs: [0, 220] });
     assert.equal(cueGatedAge(gate, 250, peakAt), peakAt - 1, 'held on the last anticipation frame');
-    await new Promise(resolve => setTimeout(resolve, 90));
+    t.mock.timers.tick(90);
     const age = cueGatedAge(gate, 340, peakAt);
     assert.ok(gate.peakOpen && age >= peakAt, `peak opens once the note is due (age ${age})`);
     // Held time never replays: the clock resumes from the held frame.

@@ -1,5 +1,4 @@
 import test from 'node:test';
-import { checkGroundBakeTiming } from './support/ground-bake-timing.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
@@ -188,21 +187,6 @@ test('X-5: sliced into labelled passes within the transient budget; stepping equ
     assert.ok(once.stats.peakBytes <= GROUND_BAKE_BUDGET.peakBytes, `weather bake peak ${once.stats.peakBytes}`);
     assert.ok(bakeGround(renderer).stats.peakBytes <= GROUND_BAKE_BUDGET.peakBytes);
     assert.deepEqual(GROUND_CHAMFER, { A_X: 5, A_Y: 10, B: 11 });
-});
-
-test('X-5: the measured longest slice stays within the 9 ms cap, stepping off the frame', t => {
-    // A heavier island than the other fixtures: a plaza, an avenue, a crowd
-    // of trees (with the World Ash's wide crown) and a landmark, so the crown
-    // field, the occluders and every pass have real work to slice.
-    const trees = [{ species: 'ash', size: 'world', variant: 0, tileX: 8, tileY: 30 }];
-    for (let k = 0; k < 120; k++) trees.push({ species: k % 3 ? 'oak' : 'pine', size: k % 4 ? 'large' : 'tall', variant: 0, tileX: 4 + (k * 7) % 32, tileY: 3 + (k * 11) % 33 });
-    const { renderer } = fixture(t, {
-        townSquareTiles: tiles(18, 20, 19, 21),
-        mainAvenueTiles: tiles(21, 26, 19, 20),
-        world: { buildings: new Map([['archive', { type: 'archive', position: { tileX: 3, tileY: 15 }, width: 5, height: 3 }]]) },
-        scenery: { getTreeProps: () => trees },
-    });
-    checkGroundBakeTiming(renderer);
 });
 
 test('2.2: the stone lattice, its roles and its key-light faces', () => {

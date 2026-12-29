@@ -2,36 +2,54 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readdirSync, realpathSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { inspect } from 'node:util';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // These suites assert real timing budgets or depend on tight timer windows.
-const serialFiles = new Set([
+const SERIAL_TESTS = new Set([
   'agent-hooks.test.mjs',
-  'agent-manager-digest.test.mjs',
-  'bridge-traffic-controller.test.mjs',
   'building-panel-model.test.mjs',
   'chronicle-loom.test.mjs',
   'claude-scan-budget.test.mjs',
   'coast-bake-slicing-perf.test.mjs',
+  'four-seasons-timing.test.mjs',
+  'ground-bake-timing.test.mjs',
   'hobotnica-push.test.mjs',
-  'moment-staging.test.mjs',
-  'p3-server-codex-backscan.test.mjs',
   'r2-12.git-worker.test.mjs',
   'room-shadow-classes.test.mjs',
-  'shader-recolor-parity.test.mjs',
-  'v069-hall-of-lives.test.mjs',
-  'v069-t3code-adapters.test.mjs',
+  'shader-recolor-parity-timing.test.mjs',
+  't3code-discovery-timing.test.mjs',
   'w0-b.flow-fields.test.mjs',
-  'w1-a.ground-1x1.test.mjs',
-  'w2-c.four-seasons.test.mjs',
-  'w3-f.audio-priority.test.mjs',
-  'w5-c.orca-auction.test.mjs',
   'w6-b-wire.chronicle-loom-live.test.mjs',
 ]);
 
 const signalExitCodes = { SIGINT: 130, SIGTERM: 143 };
 const preload = `--require=${fileURLToPath(import.meta.url)}`;
+
+// Node loads this same module as a reporter in the preloaded test runner.
+// Render errors ourselves so TAP/spec defaults and summary events can vary by Node.
+export default async function* compactReporter(events) {
+  let passed = 0, failed = 0, skipped = 0;
+  const stderr = new Map();
+  for await (const { type, data } of events) {
+    if (type === 'test:stderr') stderr.set(data.file, (stderr.get(data.file) ?? '') + data.message);
+    if (type !== 'test:pass' && type !== 'test:fail') continue;
+    if (data.skip || data.todo) { skipped++; continue; }
+    if (type === 'test:pass') { passed++; continue; }
+    failed++;
+    const { error } = data.details;
+    const location = [data.file, data.line, data.column].filter(Boolean).join(':');
+    yield `\nFAIL ${location} ${data.name}\n`;
+    if (stderr.has(data.file)) {
+      yield stderr.get(data.file);
+      stderr.delete(data.file);
+    }
+    yield inspect(error?.cause ?? error, { depth: null, maxArrayLength: null, maxStringLength: null }) + '\n';
+  }
+  yield `Unit tests (${process.env.CLAUDEVILLE_TEST_LANE}) ${passed} passed, ${failed} failed, ${skipped} skipped\n`;
+}
 
 async function runUnit() {
   const directory = fileURLToPath(new URL('.', import.meta.url));
@@ -39,14 +57,19 @@ async function runUnit() {
     .filter(entry => entry.isFile() && entry.name.endsWith('.test.mjs'))
     .map(entry => entry.name)
     .sort();
-  for (const file of serialFiles) {
+  for (const file of SERIAL_TESTS) {
     assert.ok(files.includes(file), `Serial unit test is missing: ${file}`);
   }
 
-  let concurrency = 4;
+  let concurrency = Math.min(8, Math.max(4, availableParallelism() - 1));
+  let reporter = import.meta.url;
   const selected = new Set();
   for (const arg of process.argv.slice(2)) {
-    if (arg.startsWith('--test-concurrency=')) {
+    if (arg === '--verbose') {
+      reporter = 'spec';
+    } else if (arg === '--strict-timing') {
+      process.env.CLAUDEVILLE_STRICT_TIMING = '1';
+    } else if (arg.startsWith('--test-concurrency=')) {
       concurrency = Number(arg.slice('--test-concurrency='.length));
       assert.ok(Number.isSafeInteger(concurrency) && concurrency > 0, 'Expected --test-concurrency=<positive integer>');
     } else {
@@ -66,7 +89,7 @@ async function runUnit() {
   const lanes = { parallel: [], serial: [] };
   for (const file of files) {
     if (selected.size > 0 && !selected.has(file)) continue;
-    lanes[serialFiles.has(file) ? 'serial' : 'parallel'].push(resolve(directory, file));
+    lanes[SERIAL_TESTS.has(file) ? 'serial' : 'parallel'].push(resolve(directory, file));
   }
 
   let activeChild;
@@ -83,8 +106,9 @@ async function runUnit() {
     if (cancelled) break;
     if (paths.length === 0) continue;
     const workers = lane === 'serial' ? 1 : concurrency;
-    console.log(`Unit tests (${lane}): ${paths.length} files, concurrency ${workers}`);
-    activeChild = spawn(process.execPath, [preload, '--test', `--test-concurrency=${workers}`, ...paths], {
+    if (reporter === 'spec') console.log(`Unit tests (${lane}): ${paths.length} files, concurrency ${workers}`);
+    activeChild = spawn(process.execPath, [preload, '--test', `--test-reporter=${reporter}`, `--test-concurrency=${workers}`, ...paths], {
+      env: { ...process.env, CLAUDEVILLE_TEST_LANE: lane },
       stdio: 'inherit',
     });
     const [status, signal] = await once(activeChild, 'exit');

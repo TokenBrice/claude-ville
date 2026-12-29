@@ -79,10 +79,6 @@ test('hidden lifecycle suppresses ambience but permits summons without a return 
     assert.equal(cueLifecycleDecision({ lane: CUE_LANES.OUTCOME, hidden: true }), 'suppress');
 });
 
-const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
-
-// Short windows keep the timing real without slowing the suite: a 20 ms
-// routine window and an 80 ms team hold stand in for 180 ms and 600 ms.
 function recordingGovernor(options = {}) {
     const governor = new CueGovernor({
         maxPerMinute: 6,
@@ -126,15 +122,16 @@ const ceremony = (kind, supersedes, lane = CUE_LANES.ROUTINE) => ({
     supersedes,
 });
 
-test('a team arrival burst is held until its gathering replaces it', async () => {
+test('a team arrival burst is held until its gathering replaces it', t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
     const { governor, events, play } = recordingGovernor();
     governor.submit(arrival('a', 'blue'), play);
     governor.submit(arrival('b', 'blue'), play);
-    await wait(40);
+    t.mock.timers.tick(40);
     assert.equal(events.some(event => event.stage === 'announce'), false, 'past the plain window, still held');
 
     assert.equal(governor.submit(ceremony('council', ['a', 'b']), play), true);
-    await wait(100);
+    t.mock.timers.tick(100);
 
     assert.deepEqual(events.map(event => `${event.stage}:${event.kind}`), [
         'prepare:arrival',
@@ -149,11 +146,12 @@ test('a team arrival burst is held until its gathering replaces it', async () =>
     governor.destroy();
 });
 
-test('a ceremony replaces a just-announced aggregate and releases its unsounded notes', async () => {
+test('a ceremony replaces a just-announced aggregate and releases its unsounded notes', t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
     const { governor, events, play } = recordingGovernor();
     governor.submit(arrival('a'), play);
     governor.submit(arrival('b'), play);
-    await wait(40);
+    t.mock.timers.tick(40);
     assert.equal(events.at(-1).stage, 'announce');
     assert.equal(events.at(-1).kind, 'aggregate');
 
@@ -173,12 +171,13 @@ test('a ceremony replaces a just-announced aggregate and releases its unsounded 
     governor.destroy();
 });
 
-test('a ceremony never absorbs parts that belong to someone else', async () => {
+test('a ceremony never absorbs parts that belong to someone else', t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
     const { governor, events, play } = recordingGovernor();
     governor.submit(arrival('a', 'blue'), play);
     governor.submit(arrival('stranger'), play);
     governor.submit(ceremony('council', ['a']), play);
-    await wait(100);
+    t.mock.timers.tick(100);
 
     const council = events.find(event => event.kind === 'council');
     assert.equal(council.replaces, null);

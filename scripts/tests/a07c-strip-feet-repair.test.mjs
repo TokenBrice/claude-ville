@@ -38,8 +38,10 @@ function runFeetAudit(ids) {
     return JSON.parse(stdout);
 }
 
+const report = runFeetAudit(REPAIRED_IDS);
+
 test('A07c: all 6 repaired characters have zero non-empty feet-audit failures across all 8 directions', () => {
-    const report = runFeetAudit(REPAIRED_IDS);
+    assert.equal(report.characters.length, REPAIRED_IDS.length);
     const nonEmptyFailures = [];
 
     for (const character of report.characters) {
@@ -60,7 +62,6 @@ test('A07c: all 6 repaired characters have zero non-empty feet-audit failures ac
 });
 
 test('A07c: repaired read and run cycles stay smoothly aligned with no floating fragments', () => {
-    const report = runFeetAudit(REPAIRED_IDS);
     const byId = new Map(report.characters.map((ch) => [ch.id, ch]));
     const framesOf = (id, groupName, dir) => byId.get(id).strips[0].groups
         .find((group) => group.name === groupName).directions[dir].frames;

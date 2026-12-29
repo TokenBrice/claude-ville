@@ -68,7 +68,8 @@ async function withIndexedDb(indexedDb, callback) {
     }
 }
 
-test('a blocked Chronicle upgrade becomes a visible bounded degradation', async () => {
+test('a blocked Chronicle upgrade becomes a visible bounded degradation', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     let request;
     const indexedDb = {
         open() {
@@ -90,6 +91,7 @@ test('a blocked Chronicle upgrade becomes a visible bounded degradation', async 
             assert.equal(store.isDegraded, true);
             assert.equal(store.degradedReason, 'upgrade-blocked');
 
+            t.mock.timers.tick(15);
             await assert.rejects(opening, error => (
                 error.code === 'CHRONICLE_STORE_OPEN_TIMEOUT'
             ));

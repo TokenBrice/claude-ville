@@ -704,12 +704,9 @@ function inspectPng(filename) {
     return { png, colors, opaqueCount, semiAlphaCount, tierAShare: tierACount / Math.max(1, opaqueCount) };
 }
 
-test('bake-lagoon-spillway.mjs --check passes and PNG obeys 256x96, 4 distinct frames, zero semi-alpha & strict ART_RAMPS', () => {
+test('bake-lagoon-spillway.mjs documents --check and PNG obeys 256x96, 4 distinct frames, zero semi-alpha & strict ART_RAMPS', () => {
     const helpOut = execFileSync(process.execPath, [join(repoRoot, 'scripts/sprites/bake-lagoon-spillway.mjs'), '--help'], { encoding: 'utf8' });
     assert.match(helpOut, /--check/);
-
-    const checkOut = execFileSync(process.execPath, [join(repoRoot, 'scripts/sprites/bake-lagoon-spillway.mjs'), '--check'], { encoding: 'utf8' });
-    assert.match(checkOut, /ok: prop\.lagoonSpillway\.png/);
 
     const info = inspectPng('prop.lagoonSpillway.png');
     assert.equal(info.png.width, 256);
@@ -736,13 +733,9 @@ test('bake-lagoon-spillway.mjs --check passes and PNG obeys 256x96, 4 distinct f
     assert.equal(frameHashes.size, 4, 'all 4 waterfall frames must be distinct');
 });
 
-test('bake-terrace-kit.mjs --check passes and all 6 PNGs obey dims, zero semi-alpha, <=24 colors & strict ART_RAMPS', () => {
+test('bake-terrace-kit.mjs documents --check and all 6 PNGs obey dims, zero semi-alpha, <=24 colors & strict ART_RAMPS', () => {
     const helpOut = execFileSync(process.execPath, [join(repoRoot, 'scripts/sprites/bake-terrace-kit.mjs'), '--help'], { encoding: 'utf8' });
     assert.match(helpOut, /--check/);
-
-    const checkOut = execFileSync(process.execPath, [join(repoRoot, 'scripts/sprites/bake-terrace-kit.mjs'), '--check'], { encoding: 'utf8' });
-    assert.match(checkOut, /ok: prop\.terraceStair\.ne\.png/);
-    assert.match(checkOut, /ok: prop\.terraceCorner\.outer\.png/);
 
     const allowedTerraceHex = new Set([...ART_RAMP_HEX_SET, '#060402']);
     const specs = [

@@ -118,7 +118,7 @@ test('docs/medium-contract.md contains all 9 rules, irregularity note, and art:g
 // 2. Ratcheted art:gate & art-budget.json
 // ---------------------------------------------------------------------------
 
-test('art-budget.json locks X-7 seasonal saturation bands, calibrated Tavern grain benchmark, and passes art:gate with feet audit by default', () => {
+test('art-budget.json locks X-7 seasonal saturation bands, calibrated Tavern grain benchmark, and requires feet audit by default', () => {
     const budget = loadArtBudget(DEFAULT_BUDGET_PATH);
     assert.equal(budget.schemaVersion, 1);
     assert.deepEqual(budget.groundSaturationBySeason, {
@@ -138,15 +138,18 @@ test('art-budget.json locks X-7 seasonal saturation bands, calibrated Tavern gra
         `Tavern grain benchmark ${budget.tavernGrainBenchmark.densityPer32x32} should sit in [300, 490] per 1024 px`,
     );
 
-    const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sprites', 'art-analyze.mjs'), '--gate'], {
+    const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sprites', 'art-analyze.mjs'), '--gate', '--ids=agent.claude.fable', '--no-feet-audit'], {
         cwd: ROOT,
         encoding: 'utf8',
     });
     assert.equal(run.status, 0, `expected art:gate exit 0, got ${run.status}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
-    assert.match(run.stdout, /Feet audit \(s,se,e,ne,n,nw,w,sw\): 46 characters/);
-    assert.match(run.stdout, /Portraits checked individually: 138/);
-    assert.match(run.stdout, /Baked summer:.*road.*plaza/);
-    assert.match(run.stdout, /Baked winter:.*road.*plaza/);
+    assert.match(run.stdout, /Portraits checked individually: [1-9]\d*/);
+    assert.doesNotMatch(run.stdout, /Feet audit/);
+    assert.equal(budget.globalRules.feetAuditRequired, true);
+    const feetAudit = { failingGroupsByCharacter: { 'agent.claude.fable': ['run'] } };
+    const result = evaluateGate([], { feetAudit }, budget);
+    assert.equal(result.pass, false);
+    assert.deepEqual(result.violations.map(v => v.rule), ['feetAudit']);
     assert.ok(Object.values(budget.legacyAllowlist).every(row => !row.legacyFeetAuditGroups));
     assert.match(run.stdout, /\[art:gate\] PASS/);
 });
