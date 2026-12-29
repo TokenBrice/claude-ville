@@ -59,7 +59,6 @@ import {
     shipReturnReachTiles,
 } from './HarborState.js';
 import { trafficProfile } from './HarborEventIngest.js';
-import { HarborTraffic } from './HarborTraffic.js';
 
 // The arrival: 1/4, 2/4, 3/4 and all of the hull's texels, each held this
 // long.
@@ -536,6 +535,7 @@ export class HarborMotion {
         this._motionPrimed = false;
         this._dockTargets.clear();
         this._previousDockPositions.clear();
+        this._shipRenderPose.clear();
         this._markerFades.clear();
         this.storageTransfers.clear();
         this._lastDockLayoutByShipId.clear();

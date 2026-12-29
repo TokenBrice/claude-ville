@@ -26,6 +26,7 @@ export const WORLD_FRAME_ERROR_REPORT_INTERVAL_MS = 5000;
 export const WORLD_FRAME_MAX_CONSECUTIVE_FAILURES = 3;
 const WORLD_FRAME_RETRY_INITIAL_MS = 1000;
 const WORLD_FRAME_RETRY_MAX_MS = 8000;
+const WORLD_RESUME_RETRY_DELAYS_MS = [1000, 2000, 4000];
 // Keep the field through a quick return so midday shade is already in the first frame.
 const SHADE_SUSPEND_GRACE_MS = 2000;
 // A tab switch keeps the World's caches (the terrain above all: a re-bake can
@@ -51,6 +52,7 @@ export function initializeWorldLifecycle(renderer) {
     renderer._worldResumePromise = null;
     renderer._worldResumeGeneration = null;
     renderer._worldResumeFailures = 0;
+    renderer._worldResumeRetryTimer = null;
 
     // 0.3 — the boot reveal waits for the opening pose (App._openWorld).
     renderer._firstFrameReason = 'boot-pending';
@@ -143,13 +145,21 @@ function documentHidden() {
 
 // Check both when arming the retry and when it fires. A tab can lose its
 // context or leave World mode during the backoff.
-function canRecoverFrame(renderer) {
+function canResumeWorld(renderer) {
     return !renderer._disposed
         && renderer.running
         && renderer._worldModeActive
-        && !renderer._worldResourcesSuspended
         && !renderer._contextLost
         && !documentHidden();
+}
+
+function canRecoverFrame(renderer) {
+    return canResumeWorld(renderer) && !renderer._worldResourcesSuspended;
+}
+
+function cancelWorldResumeRetry(renderer) {
+    clearTimeout(renderer._worldResumeRetryTimer);
+    renderer._worldResumeRetryTimer = null;
 }
 
 export function resumeAfterFrameFailure(renderer) {
@@ -367,6 +377,7 @@ export const worldLifecycle = {
     },
 
     _stopLoop() {
+        cancelWorldResumeRetry(this);
         this._cancelFrameFailureRecovery();
         if (this.frameId !== null) {
             if (this.frameId === FRAME_SLEEPING) clearTimeout(this._frameSleepTimer);
@@ -724,6 +735,7 @@ export const worldLifecycle = {
     // the page's loading bands show through the cleared surfaces while the
     // resources rebuild, never a black 0x0 opaque canvas.
     _suspendWorldModeResources({ keepSurfaces = false, deferShade = false } = {}) {
+        cancelWorldResumeRetry(this);
         this._cancelFrameFailureRecovery();
         this._cancelFallbackPrep();
         this._clearWorldSwap?.();
@@ -756,14 +768,8 @@ export const worldLifecycle = {
         this._worldResourcesSuspended = true;
     },
 
-    _beginWorldModeResume() {
-        if (
-            this._disposed
-            || !this.running
-            || !this._worldModeActive
-            || this._contextLost
-            || documentHidden()
-        ) return Promise.resolve(false);
+    _beginWorldModeResume(retry = 0) {
+        if (!canResumeWorld(this)) return Promise.resolve(false);
 
         clearTimeout(this._shadeReleaseTimer);
         this._shadeReleaseTimer = null;
@@ -775,15 +781,7 @@ export const worldLifecycle = {
         const operation = Promise.resolve()
             .then(() => this._resumeWorldModeResources(generation))
             .then((ready) => {
-                if (
-                    !ready
-                    || this._disposed
-                    || !this.running
-                    || !this._worldModeActive
-                    || generation !== this._worldResourceGeneration
-                    || this._contextLost
-                    || documentHidden()
-                ) return false;
+                if (!ready || generation !== this._worldResourceGeneration || !canResumeWorld(this)) return false;
                 this._resumeFrameFailures();
                 if (this._worldSpritesDirty) this._reconcileSpritesWithWorld();
                 this.invalidateViewportCaches();
@@ -806,9 +804,18 @@ export const worldLifecycle = {
                 this._worldResumePromise = null;
                 this._worldResumeGeneration = null;
             }
-            if (generation === this._worldResourceGeneration && this.frameId === null) {
+            if (generation !== this._worldResourceGeneration || this.frameId !== null || !canResumeWorld(this)) return;
+            if (!this._worldResourcesSuspended) {
                 this._startLoop();
+                return;
             }
+            // A rejected or unready asset load leaves no frame to drive recovery.
+            // Only automatic retries consume this resume's backoff budget.
+            if (retry >= WORLD_RESUME_RETRY_DELAYS_MS.length) return;
+            this._worldResumeRetryTimer = setTimeout(() => {
+                this._worldResumeRetryTimer = null;
+                if (generation === this._worldResourceGeneration) void this._beginWorldModeResume(retry + 1);
+            }, WORLD_RESUME_RETRY_DELAYS_MS[retry]);
         });
         this._worldResumePromise = wrapped;
         this._worldResumeGeneration = generation;

@@ -3,7 +3,7 @@
 // dirty-rect overlay planning/rebuilding.
 
 import { BAYER4 as CB_BAYER4 } from '../../domain/utils/ColorMath.js';
-import { COAST_FIELD_FLAGS, OCEAN_HORIZON_WORLD_Y } from './SeaContract.js';
+import { OCEAN_HORIZON_WORLD_Y } from './SeaContract.js';
 import { DEEP_DASH_DENSITY } from './gpu/GpuFrameState.js';
 import {
     DEEP_CREST_RUN,

@@ -17,6 +17,72 @@ import { drawVillageDirectorGround, drawVillageDirectorOverlays } from '../../cl
 import { frameFixture, installFrameCanvas, RecordingContext } from './support/world-frame.mjs';
 import { releaseWorldFrameCaches, renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 
+function suspendedWorld(t, resume) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const renderer = new IsometricRenderer({ agents: new Map(), buildings: new Map() });
+    t.after(() => renderer.hide());
+    renderer.running = true;
+    renderer._worldResourcesSuspended = true;
+    renderer.assets = { resume: t.mock.fn(resume) };
+    renderer._prepareTerrainArtifactRead = () => {};
+    return renderer;
+}
+
+test('World retries rejected and unready assets with backoff, then schedules one frame', async t => {
+    t.mock.method(console, 'error', () => {});
+    let attempts = 0;
+    const renderer = suspendedWorld(t, async () => {
+        if (++attempts === 1) throw new Error('temporary asset failure');
+        return attempts === 3;
+    });
+    globalThis.requestAnimationFrame = t.mock.fn(() => 42);
+    globalThis.cancelAnimationFrame = () => {};
+    t.after(() => {
+        delete globalThis.requestAnimationFrame;
+        delete globalThis.cancelAnimationFrame;
+    });
+
+    assert.equal(await renderer._beginWorldModeResume(), false);
+    for (const delay of [1000, 2000]) {
+        t.mock.timers.tick(delay - 1);
+        assert.equal(renderer._worldResumePromise, null);
+        assert.equal(renderer.frameId, null);
+        t.mock.timers.tick(1);
+        assert.ok(renderer._worldResumePromise);
+        await renderer._worldResumePromise;
+    }
+    t.mock.timers.tick(60_000);
+    assert.equal(attempts, 3);
+    assert.equal(renderer._worldResourcesSuspended, false);
+    assert.equal(renderer.frameId, 42);
+    assert.equal(requestAnimationFrame.mock.callCount(), 1);
+});
+
+test('World stops retrying persistently unavailable assets after three retries', async t => {
+    const renderer = suspendedWorld(t, async () => false);
+    await renderer._beginWorldModeResume();
+    for (const delay of [1000, 2000, 4000, 60_000]) {
+        t.mock.timers.tick(delay);
+        await renderer._worldResumePromise;
+    }
+    assert.equal(renderer.assets.resume.mock.callCount(), 4);
+    assert.equal(renderer.frameId, null);
+    assert.equal(renderer._worldResumeRetryTimer, null);
+});
+
+for (const stop of ['_suspendWorldModeResources', 'pauseForVisibility', 'hide']) {
+    test(`World cancels a pending asset retry on ${stop}`, async t => {
+        const renderer = suspendedWorld(t, async () => false);
+        await renderer._beginWorldModeResume();
+        assert.ok(renderer._worldResumeRetryTimer != null);
+        renderer[stop]();
+        assert.equal(renderer._worldResumeRetryTimer, null);
+        t.mock.timers.tick(60_000);
+        await renderer._worldResumePromise;
+        assert.equal(renderer.assets.resume.mock.callCount(), 1);
+    });
+}
+
 test('automatic mark shedding samples pressure and explicit zero still disables it', t => {
     resetFramePressureState({ overBudgetFrames: 1 });
     t.after(() => resetFramePressureState());

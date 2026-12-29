@@ -388,6 +388,23 @@ function departingHarbor({ dockedAfter = false } = {}) {
     return { harbor, ship, timeline: departureTimeline(ship) };
 }
 
+test('rewind drops the cast-off pose before the same ship reappears docked', t => {
+    const { harbor, ship, timeline } = departingHarbor();
+    t.after(() => harbor.dispose());
+    const departing = harbor._shipDrawable(ship, timeline.castOffEndAt - 1).payload;
+    assert.equal(departing.phase, 'casting-off');
+
+    harbor.reset();
+    const commit = { ...commitEvent(ship.id), project: ship.project, timestamp: SIM_T0, completedAt: SIM_T0 };
+    harbor.reconcile([agentAt(ship.project, [commit])], SIM_T0);
+    const docked = harbor.state.ships.get(ship.id);
+    assert.equal(docked.status, 'docked');
+    const pose = harbor._shipDrawable(docked, SIM_T0).payload;
+    assert.equal(pose.phase, docked.phase);
+    assert.equal(pose.tailX, docked.tailX);
+    assert.equal(pose.tailY, docked.tailY);
+});
+
 test('3.3: a card pinned to a departing hull follows it, then hands off at its dissolve', () => {
     const { harbor, ship, timeline } = departingHarbor({ dockedAfter: true });
     const query = { project: ship.project, branch: 'main', shipId: ship.id };
