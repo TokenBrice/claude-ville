@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { Compositor, HEAD_APEX_COLUMNS, STRIP_HEAD_MATCHED, sourceList } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { robeSourceList } from '../../claudeville/src/domain/utils/PaletteSwap.js';
 import { DIRECTIONS, WALK_FRAMES } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
-import { CODEX_WRIST_SPRITE_IDS } from '../../claudeville/src/presentation/character-mode/CodexWeaponPose.js';
+import { CODEX_WRIST_SPRITE_IDS } from '../../claudeville/src/presentation/character-mode/CodexWeaponStyles.js';
 import { PNG } from 'pngjs';
 import { hexToRgb, rgbKey } from './lib/color.mjs';
 import { readPng, samePixels, writePng } from './lib/png.mjs';
@@ -136,9 +136,22 @@ function main() {
     const palettes = {};
     const anchors = {};
     const anchorsPath = join(spritesRoot, 'characters', 'anchors.json');
-    const existingAnchors = existsSync(anchorsPath)
-        ? (JSON.parse(readFileSync(anchorsPath, 'utf8')).models || {})
-        : {};
+    let existingAnchors;
+    try {
+        existingAnchors = JSON.parse(readFileSync(anchorsPath, 'utf8'))?.models ?? {};
+    } catch (error) {
+        console.error(`[author-roster-channels] cannot read anchors.json: ${error.message}`);
+        process.exitCode = 1;
+        return;
+    }
+    // Even --id rewrites the shared file. Check every hand-authored record
+    // before generating any output, including keys a full bake would drop.
+    const wristErrors = validateRosterWrists(entries, existingAnchors);
+    if (wristErrors.length) {
+        for (const error of wristErrors) console.error(`[author-roster-channels] ${error}`);
+        process.exitCode = 1;
+        return;
+    }
     for (const id of ids) {
         const profile = PROFILES[id];
         const entry = entries.get(id);
@@ -153,12 +166,7 @@ function main() {
             const palette = paletteFor(entry, images);
             palettes[id] = palette.model;
             codes = palette.codes;
-            const anchor = anchorsFor(entry, images, existingAnchors[id]);
-            anchors[id] = anchor.model;
-            for (const err of anchor.errors) {
-                console.error(`[author-roster-channels] ${err}`);
-                failures++;
-            }
+            anchors[id] = anchorsFor(entry, images, existingAnchors[id]);
         }
         const sheets = sources.map((sourcePath, i) => ({ sourcePath, albedo: images[i] }));
         failures += authorSidecars(entry, profile, sheets, { check, codes });
@@ -170,7 +178,7 @@ function main() {
         if (requested) {
             // A focused run must never replace the roster with a single model.
             if (!Object.hasOwn(models, requested)) continue;
-            const current = JSON.parse(readFileSync(path, 'utf8')).models;
+            const current = name === 'anchors' ? existingAnchors : JSON.parse(readFileSync(path, 'utf8')).models;
             if (check) {
                 if (JSON.stringify(current[requested]) !== JSON.stringify(models[requested])) {
                     console.error(`[author-roster-channels] STALE ${path}: ${requested}`);
@@ -190,7 +198,7 @@ function main() {
                 console.error('[author-roster-channels] STALE ' + path);
                 failures++;
             }
-        } else writeFileSync(path, json);
+        } else if (failures === 0) writeFileSync(path, json);
     }
     if (failures) {
         console.error(`[author-roster-channels] ${failures} stale or missing channel file(s)`);
@@ -403,6 +411,25 @@ function checkHeadApex(base, image, cell, col, row, idle, point, group) {
     return Math.abs(match[0] - point[0]) >= 5 || Math.abs(match[1] - point[1]) >= 4 ? match : point;
 }
 
+function validateRosterWrists(entries, models) {
+    const errors = [];
+    for (const [id, model] of Object.entries(models)) {
+        if (model && Object.hasOwn(model, 'wristR') && !CODEX_WRIST_SPRITE_IDS.has(id)) {
+            errors.push(`${id}: orphaned hand-authored wristR in anchors.json`);
+        }
+    }
+    for (const id of CODEX_WRIST_SPRITE_IDS) {
+        const entry = entries.get(id);
+        if (!entry || !Object.hasOwn(PROFILES, id) || !declaresSidecarFile(entry)) {
+            errors.push(`${id}: no roster output for required wristR in anchors.json`);
+            continue;
+        }
+        const base = readPng(join(spritesRoot, pathForEntry(entry)));
+        errors.push(...validateHandAuthoredWristR(entry, base, base.width / DIRECTIONS.length, models[id]?.wristR));
+    }
+    return errors;
+}
+
 // `anchors.json` (`models[id].wristR`) is the sole hand-authored wrist-grip
 // authority for Codex/Astra models. Never regenerate `wristR` from JS tables;
 // validate its shape and coordinate bounds while preserving it intact.
@@ -496,8 +523,7 @@ function anchorsFor(entry, [base, actions], existing = null) {
     const waitGrip = waitGripFor(entry, base, actions, cell);
     const held = waitGrip ? { headApex, waitGrip } : { headApex };
     const wristR = existing?.wristR;
-    const errors = validateHandAuthoredWristR(entry, base, cell, wristR);
-    return { model: wristR ? { ...held, wristR } : held, errors };
+    return wristR ? { ...held, wristR } : held;
 }
 
 function authorChannels(albedo, profile, codes) {

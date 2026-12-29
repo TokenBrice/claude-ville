@@ -1,80 +1,21 @@
 import anchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
-import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
+import { DEFAULT_CELL, DIRECTIONS, IDLE_FRAMES, WALK_FRAMES } from './SpriteSheet.js';
+import {
+    ASTRA_SPRITE_IDS, BEHIND_DIRECTIONS, CODEX_STYLE_SPECS, CODEX_WRIST_SPRITE_IDS, FLIP_DIRECTIONS,
+} from './CodexWeaponStyles.js';
 
-const FLIP_DIRECTIONS = Object.freeze(['ne', 'n', 'nw', 'w']);
-const BEHIND_DIRECTIONS = Object.freeze(['e', 'ne']);
-const NO_BACK_DIRECTIONS = Object.freeze([]);
-const NORTH_BACK_DIRECTIONS = Object.freeze(['n']);
+export { CODEX_WRIST_SPRITE_IDS };
 
 const ASTRA_PALETTE = Object.freeze(['#151b2b', '#303c52', '#53627a', '#c49a52']);
-const ASTRA_SPRITE_IDS = Object.freeze(new Set([
-    'agent.codex.gpt6astra',
-    'agent.codex.gpt6astra.b',
-    'agent.codex.gpt6astra.c',
-]));
-
-const SOL_STYLE = Object.freeze({
-    palette: Object.freeze(['#171923', '#544638', '#c5a15d', '#f4daa1']),
-    flipDirections: FLIP_DIRECTIONS,
-    behindDirections: BEHIND_DIRECTIONS,
-    backDirections: NO_BACK_DIRECTIONS,
-    angles: Object.freeze({ s: -0.40, se: -0.35, e: -0.10, ne: -0.35, n: -0.40, nw: -0.35, w: -0.10, sw: -0.40 }),
-    scale: 0.78,
-});
-
-const TERRA_STYLE = Object.freeze({
-    palette: Object.freeze(['#11141c', '#303443', '#566071', '#b19083']),
-    flipDirections: FLIP_DIRECTIONS,
-    behindDirections: BEHIND_DIRECTIONS,
-    backDirections: NO_BACK_DIRECTIONS,
-    angles: Object.freeze({ s: -0.35, se: -0.30, e: -0.05, ne: -0.30, n: -0.35, nw: -0.30, w: -0.05, sw: -0.35 }),
-    scale: 0.80,
-});
-
-const LUNA_STYLE = Object.freeze({
-    palette: Object.freeze(['#00010c', '#637c9b', '#9cc4d5', '#deeff4']),
-    gripScale: 0.8,
-    flipDirections: FLIP_DIRECTIONS,
-    behindDirections: BEHIND_DIRECTIONS,
-    backDirections: NO_BACK_DIRECTIONS,
-    angles: Object.freeze({ s: -0.35, se: -0.30, e: -0.10, ne: -0.30, n: -0.35, nw: -0.30, w: -0.10, sw: -0.35 }),
-    scale: 0.80,
-});
-
-const DEFAULT_BASE_STYLE = Object.freeze({
-    flipDirections: FLIP_DIRECTIONS,
-    behindDirections: BEHIND_DIRECTIONS,
-    backDirections: NORTH_BACK_DIRECTIONS,
-    angles: Object.freeze({ s: -0.35, se: -0.35, e: -0.10, ne: -0.35, n: -0.35, nw: -0.35, w: -0.10, sw: -0.35 }),
-    scale: 0.78,
-    gripScale: 0.85,
-});
-
-const CODEX_STYLE_SPECS = Object.freeze({
-    'agent.codex.gpt56sol': SOL_STYLE,
-    'agent.codex.gpt56sol.b': SOL_STYLE,
-    'agent.codex.gpt56sol.c': SOL_STYLE,
-    'agent.codex.gpt56terra': TERRA_STYLE,
-    'agent.codex.gpt56luna': LUNA_STYLE,
-    'agent.codex.gpt56luna.b': LUNA_STYLE,
-    'agent.codex.default': Object.freeze({
-        ...DEFAULT_BASE_STYLE,
-        palette: Object.freeze(['#060402', '#213943', '#436165', '#628385']),
-    }),
-    'agent.codex.default.b': Object.freeze({
-        ...DEFAULT_BASE_STYLE,
-        palette: Object.freeze(['#060402', '#1b3945', '#28555f', '#556077']),
-    }),
-});
 
 // Sole hand-authored wrist-grip authority: `anchors.json` (`models[id].wristR`).
 function anchoredWrists(spriteId) {
-    const wristR = anchors.models[spriteId]?.wristR;
+    const wristR = anchors?.models?.[spriteId]?.wristR;
     const wrists = {};
     for (const direction of DIRECTIONS) {
         wrists[direction] = [
-            ...(wristR?.walk?.[direction] || []),
-            ...(wristR?.idle?.[direction] || []),
+            ...Array.from({ length: WALK_FRAMES }, (_, frame) => wristAnchor(spriteId, 'walk', direction, frame)),
+            ...Array.from({ length: IDLE_FRAMES }, (_, frame) => wristAnchor(spriteId, 'idle', direction, frame)),
         ];
     }
     const poseWrists = {};
@@ -95,15 +36,16 @@ export const CODEX_GRIP_PROFILES = Object.freeze(
     ),
 );
 
-export const CODEX_WRIST_SPRITE_IDS = Object.freeze(new Set([
-    ...Object.keys(CODEX_STYLE_SPECS),
-    ...ASTRA_SPRITE_IDS,
-]));
+function validWristPoint(point) {
+    return Array.isArray(point) && point.length === 2 && Number.isFinite(point[0]) && Number.isFinite(point[1]);
+}
 
 // Hand-authored 92px wrist center for any pose group (`walk`, `idle`, `run`, …).
 export function wristAnchor(spriteId, group, direction, frame) {
-    const track = anchors.models[spriteId];
-    return (track?.wristR || track?.wristL)?.[group]?.[direction]?.[frame] || null;
+    const track = anchors?.models?.[spriteId];
+    const frames = (track?.wristR || track?.wristL)?.[group]?.[direction];
+    const point = Array.isArray(frames) ? frames[frame] : null;
+    return validWristPoint(point) ? point : null;
 }
 
 function resolveWristPoint(spriteId, { cell, poseGroup = null, poseFrame = null }, direction) {
@@ -120,8 +62,11 @@ function resolveWristPoint(spriteId, { cell, poseGroup = null, poseFrame = null 
 // (`grip.sheathe` only covers groups whose hands are posed for a prop).
 export function codexPoseGripped(spriteId, group) {
     if (!group || group === 'walk' || group === 'idle' || !CODEX_WRIST_SPRITE_IDS.has(spriteId)) return false;
-    const table = anchors.models[spriteId]?.wristR?.[group];
-    return Boolean(table) && DIRECTIONS.every(direction => Array.isArray(table[direction]) && table[direction].length > 0);
+    const table = anchors?.models?.[spriteId]?.wristR?.[group];
+    return Boolean(table) && DIRECTIONS.every(direction => {
+        const frames = table[direction];
+        return Array.isArray(frames) && frames.length > 0 && frames.every(validWristPoint);
+    });
 }
 
 export function astraWeaponPose({ cell, dx, dy, drawScale = 1, poseGroup = null, poseFrame = null }, direction, equipment, spriteId = 'agent.codex.gpt6astra') {
