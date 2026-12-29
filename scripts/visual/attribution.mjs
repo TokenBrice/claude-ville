@@ -228,7 +228,7 @@ export function classifyRecordRegion(record) {
     }
     if (id.startsWith('agent:') || kind === 'agent') {
         if (
-            id.includes(':weapon') || id.includes(':hat') || id.includes(':head')
+            id.includes(':weapon') || id.includes(':hat') || /(?:[:\-])head(?:$|:)/.test(id)
             || id.includes(':attachment') || id.includes(':artifact') || id.includes(':cape')
             || kind === 'agent-attachment'
         ) {

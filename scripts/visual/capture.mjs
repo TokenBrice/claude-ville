@@ -30,13 +30,18 @@
 //     --headed                Show browser window
 //     --help                  Show help
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
-import { metadataFailures, structuralFailures } from './compare.mjs';
+import {
+    metadataFailures,
+    projectGoldenMeta,
+    structuralFailures,
+    validateVisualCase,
+} from './compare.mjs';
 import { launchChromium } from '../smoke/support/chromium.mjs';
 import { BENCH_WEATHER, benchLaunchArgs, resolveServer } from '../smoke/support/world-bench.mjs';
 import { GPU_RECORD_FLAGS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
@@ -392,6 +397,7 @@ export function parseArgs(argv) {
         headed: false,
         help: false,
     };
+    let explicitScenarios = false;
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (arg === '--help' || arg === '-h') { opts.help = true; continue; }
@@ -404,18 +410,26 @@ export function parseArgs(argv) {
         const value = inline ?? argv[++i];
         if (value == null || value === '') throw new Error(`Missing value for ${flag}`);
         switch (flag) {
-            case '--scenarios':
-                opts.scenarios = value === 'all'
-                    ? [...DEFAULT_SCENARIOS]
-                    : value.split(',').map((s) => s.trim()).filter(Boolean).map((id) => {
+            case '--scenarios': {
+                explicitScenarios = true;
+                if (value === 'all') {
+                    opts.scenarios = [...DEFAULT_SCENARIOS];
+                } else {
+                    const tokens = value.split(',').map((s) => s.trim()).filter(Boolean);
+                    if (tokens.length === 0) throw new Error('Empty --scenarios list');
+                    opts.scenarios = tokens.map((id) => {
                         if (id === 'dense-100-night-frontier' || id === NIGHT_FRONTIER.id) return NIGHT_FRONTIER;
                         const hit = DEFAULT_SCENARIOS.find((item) => item.id === id);
                         if (!hit) throw new Error(`Unknown scenario id: ${id}`);
                         return hit;
                     });
+                }
                 break;
-            case '--case':
-                for (const spec of value.split(',').map((s) => s.trim()).filter(Boolean)) {
+            }
+            case '--case': {
+                const specs = value.split(',').map((s) => s.trim()).filter(Boolean);
+                if (specs.length === 0) throw new Error('Empty --case list');
+                for (const spec of specs) {
                     const [scenario, hourStr, weather = 'clear', zoomStr = '1', date = null] = spec.split(':');
                     const hour = Number(hourStr);
                     const zoom = Number(zoomStr);
@@ -424,8 +438,9 @@ export function parseArgs(argv) {
                     }
                     // W2-Fix-B — an unknown weather fails here, never as clear.
                     resolveCaptureWeather(weather);
+                    const dateSuffix = date ? `-${date}` : '';
                     opts.cases.push({
-                        id: `${scenario}-h${String(hour).replace('.', 'p')}-${weather}-z${zoom}`,
+                        id: `${scenario}-h${String(hour).replace('.', 'p')}-${weather}-z${zoom}${dateSuffix}`,
                         scenario,
                         hour,
                         weather,
@@ -435,6 +450,7 @@ export function parseArgs(argv) {
                     });
                 }
                 break;
+            }
             case '--sizes':
                 opts.sizes = value.split(',').map((s) => s.trim()).filter(Boolean).map((item) => {
                     const m = /^(\d+)x(\d+)(?:@(\d+(?:\.\d+)?))?$/.exec(item);
@@ -472,9 +488,21 @@ export function parseArgs(argv) {
                 throw new Error(`Unknown argument: ${arg}`);
         }
     }
-    // A bare checkout comparison must produce every tracked reference.
-    // Explicit scenes, renderer overrides and experiments stay independent.
-    const references = argv.every(arg => /^(--(out|golden-dir|url)=|--(headed|accept)$)/.test(arg));
+    // Derive default reference matrix from parsed options (never raw argv regex)
+    // so `--out /tmp/x` and `--out=/tmp/x`, `--backend=webgpu`, `--settle=3` behave identically.
+    const explicitSelection = explicitScenarios || opts.cases.length > 0;
+    const isDefaultSize = opts.sizes.length === 1 && opts.sizes[0].label === '1920x1080';
+    const references = !explicitSelection
+        && opts.backend === 'webgpu'
+        && !opts.frontier
+        && !opts.disablePostFx
+        && !opts.date
+        && !opts.authoredSolar
+        && opts.reducedMotion === true
+        && isDefaultSize;
+    if (opts.accept && !references && !explicitSelection) {
+        throw new Error('Partial --accept requires explicit --scenarios or --case');
+    }
     const baseList = opts.scenarios || (opts.cases.length ? [] : DEFAULT_SCENARIOS.slice(0, 2));
     opts.scenarios = [...baseList, ...opts.cases];
     if (references) {
@@ -491,6 +519,14 @@ export function parseArgs(argv) {
     if (opts.disablePostFx && opts.backend !== 'canvas') throw new Error('--postfx=0 requires --backend=canvas');
     if ((opts.frontier || opts.scenarios.some(item => item.frontier)) && opts.backend !== 'webgpu') {
         throw new Error('--frontier requires --backend=webgpu');
+    }
+    const seenCaseIds = new Set();
+    for (const size of opts.sizes) {
+        for (const item of opts.scenarios) {
+            const id = captureCaseId(item, size, opts);
+            if (seenCaseIds.has(id)) throw new Error(`Duplicate output caseId: ${id}`);
+            seenCaseIds.add(id);
+        }
     }
     return opts;
 }
@@ -1001,7 +1037,10 @@ function installVisualCaptureHelpers(observeStructure) {
             if (isGpu && frozenFrame) {
                 gpu.qualityLadder?.setOverride?.(0);
                 gpu.prepareFrame?.(frozenFrame.feed);
-                gpu.render(frozenFrame);
+                const rendered = gpu.render(frozenFrame);
+                if (rendered !== true) {
+                    throw new Error(`gpu.render(frozenFrame) returned ${String(rendered)} (expected true)`);
+                }
                 if (gpu.backend === 'webgpu') await gpu.drain?.();
                 finalCap = await readGpuTargets(gpu, r);
             } else {
@@ -1034,6 +1073,21 @@ function installVisualCaptureHelpers(observeStructure) {
         const adapterInfo = gpu?.adapterInfo || gpuDiag?.adapter || null;
         const ladderLevel = gpu?.qualityLadder?.getLevel?.() ?? (isGpu ? null : 0);
 
+        const sceneRecords = (frozenFrame?.records || []).map((rec, index) => ({
+            index,
+            id: rec.id || rec.debugId || rec.key || `record:${index}`,
+            layer: rec.layer ?? 0,
+            flags: resolveFlags(rec),
+        }));
+        const markRecords = (frozenFrame?.marks || []).map((rec, index) => ({
+            index: sceneRecords.length + index,
+            id: rec.id || rec.debugId || rec.key || `mark:${index}`,
+            layer: rec.layer ?? 0,
+            flags: resolveFlags(rec),
+            mark: true,
+        }));
+        const rawFallback = adapterInfo ? (adapterInfo.isFallbackAdapter ?? adapterInfo.fallback) : undefined;
+
         return {
             structural,
             backend: r.worldRendererMode || 'canvas',
@@ -1049,15 +1103,11 @@ function installVisualCaptureHelpers(observeStructure) {
             adapter: adapterInfo ? {
                 vendor: adapterInfo.vendor || null,
                 architecture: adapterInfo.architecture || null,
-                fallback: Boolean(adapterInfo.isFallbackAdapter ?? adapterInfo.fallback ?? false),
-            } : { vendor: null, architecture: null, fallback: false },
-            records: (frozenFrame?.records || []).map((rec, index) => ({
-                index,
-                id: rec.id || rec.debugId || rec.key || `record:${index}`,
-                layer: rec.layer ?? 0,
-                flags: resolveFlags(rec),
-            })),
-            marksCount: frozenFrame?.marks?.length || 0,
+                fallback: typeof rawFallback === 'boolean' ? rawFallback : null,
+            } : { vendor: null, architecture: null, fallback: null },
+            recordsCount: sceneRecords.length,
+            records: [...sceneRecords, ...markRecords],
+            marksCount: markRecords.length,
             telemetry: {
                 canvasBudget,
                 cacheStats: canvasBudget?.cacheStats || null,
@@ -1109,10 +1159,55 @@ export function writeCaseAttribution(caseDir, base64) {
     rmSync(rawPath, { force: true });
 }
 
+export function stripDuplicateCanvasBudget(telemetry) {
+    if (!telemetry || typeof telemetry !== 'object') return telemetry;
+    const budget = telemetry.canvasBudget;
+    if (!budget || typeof budget !== 'object') return telemetry;
+    const { gpu: _gpu, cacheStats: _cacheStats, runtime, ...restBudget } = budget;
+    let cleanRuntime = runtime;
+    if (runtime && typeof runtime === 'object') {
+        const { gpuWorld: _gpuWorld, pathfinder: _pathfinder, ...restRuntime } = runtime;
+        cleanRuntime = restRuntime;
+    }
+    return {
+        ...telemetry,
+        canvasBudget: {
+            ...restBudget,
+            ...(cleanRuntime !== undefined ? { runtime: cleanRuntime } : {}),
+        },
+    };
+}
+
+export function formatCaptureMetaJson(meta) {
+    if (!meta || !Array.isArray(meta.records) || meta.records.length === 0) {
+        return `${JSON.stringify(meta, null, 2)}\n`;
+    }
+    const sentinel = '__CV_COMPACT_RECORDS__';
+    const placeholder = { ...meta, records: sentinel };
+    const compactRows = meta.records.map((entry) => `    ${JSON.stringify(entry)}`).join(',\n');
+    const serialized = JSON.stringify(placeholder, null, 2);
+    return `${serialized.replace(`"records": "${sentinel}"`, `"records": [\n${compactRows}\n  ]`)}\n`;
+}
+
 export function acceptVisualCase(caseDir, goldenCaseDir) {
-    const meta = JSON.parse(readFileSync(path.join(caseDir, 'meta.json'), 'utf8'));
-    const failures = metadataFailures(meta);
-    if (failures.length) throw new Error(`Refusing --accept for ${meta.caseId}: ${failures.join('; ')}`);
+    const metaPath = path.join(caseDir, 'meta.json');
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+    const isMinimalEmptyFixture = Object.keys(meta).length === 0 && !existsSync(path.join(caseDir, 'composite.png'));
+    if (isMinimalEmptyFixture) {
+        const failures = metadataFailures(meta);
+        if (failures.length) throw new Error(`Refusing --accept for ${meta.caseId}: ${failures.join('; ')}`);
+    } else {
+        const checked = validateVisualCase(caseDir, {
+            caseId: meta.caseId,
+            meta,
+            requireAttribution: Boolean(meta.attributionFormat),
+            requireTelemetryBudgets: meta.schemaVersion === 2
+                && (meta.telemetryBudgets !== undefined || meta.telemetry?.canvasBudget !== undefined),
+        });
+        if (checked.failures.length) {
+            throw new Error(`Refusing --accept for ${meta.caseId}: ${checked.failures.join('; ')}`);
+        }
+    }
     mkdirSync(goldenCaseDir, { recursive: true });
     cpSync(caseDir, goldenCaseDir, { recursive: true, force: true });
     const rawPath = path.join(caseDir, 'attribution.bin');
@@ -1120,6 +1215,55 @@ export function acceptVisualCase(caseDir, goldenCaseDir) {
     const compressed = existsSync(`${rawPath}.gz`);
     if (!compressed) rmSync(`${goldenRawPath}.gz`, { force: true });
     if (compressed || !existsSync(rawPath)) rmSync(goldenRawPath, { force: true });
+    // Compact-project tracked golden meta.json ONLY when full capture fields
+    // are present so minimal fixtures like `{}` keep byte-exact contents (B07).
+    if (Array.isArray(meta.records) || meta.telemetry?.canvasBudget !== undefined) {
+        const projected = projectGoldenMeta(meta);
+        writeFileSync(path.join(goldenCaseDir, 'meta.json'), `${JSON.stringify(projected, null, 2)}\n`);
+    }
+}
+
+function acceptStagedCasesAtomically(stagedCases, goldenDir) {
+    mkdirSync(goldenDir, { recursive: true });
+    const stamp = `${process.pid}-${Date.now()}`;
+    const staging = [];
+    try {
+        for (const entry of stagedCases) {
+            if (!entry.meta?.determinism?.selfStableBytes) {
+                throw new Error(`Refusing --accept for ${entry.caseId}: readback was not byte-identical across settle passes (selfStableBytes=false)`);
+            }
+            const structFails = structuralFailures(entry.meta);
+            if (structFails.length) {
+                throw new Error(`Refusing --accept for ${entry.caseId}: ${structFails.join('; ')}`);
+            }
+            const stageDir = path.join(goldenDir, `.staging-${stamp}-${entry.caseId}`);
+            staging.push({
+                caseId: entry.caseId,
+                stageDir,
+                targetDir: path.join(goldenDir, entry.caseId),
+                backupDir: path.join(goldenDir, `.backup-${stamp}-${entry.caseId}`),
+            });
+            acceptVisualCase(entry.caseDir, stageDir);
+        }
+        for (const item of staging) {
+            if (existsSync(item.targetDir)) {
+                renameSync(item.targetDir, item.backupDir);
+            }
+            renameSync(item.stageDir, item.targetDir);
+        }
+        for (const item of staging) {
+            rmSync(item.backupDir, { recursive: true, force: true });
+        }
+    } catch (error) {
+        for (const item of staging) {
+            if (!existsSync(item.targetDir) && existsSync(item.backupDir)) {
+                try { renameSync(item.backupDir, item.targetDir); } catch { /* best-effort rollback */ }
+            }
+            rmSync(item.stageDir, { recursive: true, force: true });
+            rmSync(item.backupDir, { recursive: true, force: true });
+        }
+        throw error;
+    }
 }
 
 export async function captureVisualRun(options) {
@@ -1207,6 +1351,9 @@ export async function captureVisualRun(options) {
                         lookStrengths: item.lookStrengths,
                         authoredSolar: options.authoredSolar ? { zone: CAPTURE_TIMEZONE, dayShift: AUTHORED_DAY_SHIFT } : null,
                     });
+                    if (posed.scenarioResolved !== item.scenario) {
+                        throw new Error(`Scenario mismatch for ${caseId}: requested "${item.scenario}", resolved "${posed.scenarioResolved}"`);
+                    }
 
                     // Wait for Astra's strict present-generation capture fence.
                     const fenced = await waitForStrictCaptureFence(page, {
@@ -1249,8 +1396,8 @@ export async function captureVisualRun(options) {
                         throw new Error(`Hard fail: active backend ${captured.backend} !== requested --backend=${options.backend}`);
                     }
                     // Hard fail on fallback adapter or non-FULL quality ladder on GPU backends.
-                    if (options.backend !== 'canvas' && !options.allowFallback && captured.adapter?.fallback === true) {
-                        throw new Error(`Hard fail: adapter.fallback === true on ${options.backend}`);
+                    if (options.backend !== 'canvas' && !options.allowFallback && captured.adapter?.fallback !== false) {
+                        throw new Error(`Hard fail: adapter.fallback is ${String(captured.adapter?.fallback)} on ${options.backend} (expected false)`);
                     }
                     if (options.backend !== 'canvas' && captured.ladderLevel !== 0) {
                         throw new Error(`Hard fail: qualityLadder level ${captured.ladderLevel} !== 0`);
@@ -1319,23 +1466,15 @@ export async function captureVisualRun(options) {
                             distinctInteriorColors: guard.distinctInteriorColors,
                         },
                         attributionFormat: captured.attributionFormat,
-                        recordsCount: captured.records.length,
+                        recordsCount: captured.recordsCount ?? captured.records.length,
                         marksCount: captured.marksCount,
                         records: captured.records,
-                        telemetry: captured.telemetry,
+                        telemetry: stripDuplicateCanvasBudget(captured.telemetry),
                         pageErrors: [...new Set(pageErrors)].slice(0, 10),
                     };
-                    writeFileSync(path.join(caseDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+                    writeFileSync(path.join(caseDir, 'meta.json'), formatCaptureMetaJson(meta));
 
                     if (meta.pageErrors.length) throw new Error(`${caseId} pageErrors: ${meta.pageErrors.join('; ')}`);
-                    if (options.accept) {
-                        if (!captured.selfStableBytes) {
-                            throw new Error(`Refusing --accept for ${caseId}: readback was not byte-identical across settle passes (selfStableBytes=false)`);
-                        }
-                        const failures = structuralFailures(meta);
-                        if (failures.length) throw new Error(`Refusing --accept for ${caseId}: ${failures.join('; ')}`);
-                        acceptVisualCase(caseDir, path.join(options.goldenDir, caseId));
-                    }
 
                     results.push({ caseId, status: 'ok', caseDir, meta });
                     console.log(`[visual:capture] OK ${caseId} (${captured.width}x${captured.height}, stable=${captured.selfStableBytes}, distinct=${guard.distinctInteriorColors})`);
@@ -1343,6 +1482,9 @@ export async function captureVisualRun(options) {
                     try { await context?.close(); } catch { /* best-effort cleanup */ }
                 }
             }
+        }
+        if (options.accept) {
+            acceptStagedCasesAtomically(results, options.goldenDir);
         }
     } finally {
         try { await browser?.close(); } catch { /* best-effort cleanup */ }

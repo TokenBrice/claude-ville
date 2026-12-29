@@ -39,6 +39,57 @@ export const REQUIRED_GOLDEN_CASES = Object.freeze([
     'harbor-blue-1920x1080-webgpu-frontier',
 ]);
 
+export const SPRITE_ID_RE = /\b(?:agent|equipment|overlay|building|prop|veg|terrain|bridge|dock|atmosphere|fauna|lut)\.[\w.-]+/g;
+
+export function extractManifestSpriteIds(value) {
+    const matches = JSON.stringify(value ?? {}).match(SPRITE_ID_RE);
+    if (!matches) return [];
+    const seen = new Set();
+    for (const id of matches) {
+        if (id.startsWith('bridge.rail.')) continue;
+        seen.add(id);
+    }
+    return [...seen].sort();
+}
+
+export function projectGoldenMeta(meta) {
+    const telemetryBudgets = extractTelemetryBudgets(meta);
+    const activeProfileKeys =
+        meta?.telemetry?.cacheStats?.agentSprites?.activeProfileKeys
+        ?? meta?.telemetry?.canvasBudget?.cacheStats?.agentSprites?.activeProfileKeys
+        ?? null;
+    const spriteIds = extractManifestSpriteIds(meta);
+    const compactTelemetry = {};
+    if (Array.isArray(activeProfileKeys)) {
+        compactTelemetry.cacheStats = {
+            agentSprites: { activeProfileKeys: [...activeProfileKeys] },
+        };
+    }
+    if (meta?.telemetry?.gpuTimerSupported !== undefined) {
+        compactTelemetry.gpuTimerSupported = meta.telemetry.gpuTimerSupported;
+    }
+    if (meta?.telemetry?.gpuPassTimestampsMs !== undefined) {
+        compactTelemetry.gpuPassTimestampsMs = meta.telemetry.gpuPassTimestampsMs;
+    }
+    const out = {};
+    const keepKeys = [
+        'schemaVersion', 'structural', 'caseId', 'capturedAt', 'scenario', 'hour',
+        'weather', 'zoom', 'date', 'timezone', 'season', 'backend', 'profile',
+        'cvProfile', 'worldBackendReason', 'gradeKey', 'afterglow', 'rimStrength',
+        'solar', 'weatherProfile', 'snow', 'backing', 'dpr', 'adapter', 'cameraPose',
+        'frontier', 'substrateRevision', 'determinism', 'fence', 'attributionFormat',
+        'recordsCount', 'marksCount',
+    ];
+    for (const key of keepKeys) {
+        if (Object.hasOwn(meta, key)) out[key] = meta[key];
+    }
+    out.spriteIds = spriteIds;
+    out.telemetryBudgets = telemetryBudgets;
+    out.telemetry = compactTelemetry;
+    if (Object.hasOwn(meta, 'pageErrors')) out.pageErrors = meta.pageErrors;
+    return out;
+}
+
 // Records use colon-separated render IDs. Nested cache keys also carry sprite
 // IDs, followed by pipe-separated equipment, model and palette fields.
 function manifestIds() {
@@ -59,7 +110,7 @@ export function metadataFailures(meta, ids = manifestIds()) {
         }
     }
     if (meta?.pageErrors?.length) failures.push(`pageErrors: ${JSON.stringify(meta.pageErrors)}`);
-    const references = JSON.stringify(meta ?? {}).match(/\b(?:agent|equipment|overlay|building|prop|veg|terrain|bridge|dock|atmosphere|fauna|lut)\.[\w.-]+/g);
+    const references = JSON.stringify(meta ?? {}).match(SPRITE_ID_RE);
     for (const id of new Set(references)) {
         // BridgeParapet and TerrainSceneBuild generate one record per span.
         if (id.startsWith('bridge.rail.')) continue;
@@ -462,8 +513,11 @@ export function evaluateVerdict({
     if (!determinism || determinism.selfStableBytes !== true) {
         failures.push('determinism.selfStableBytes is not true');
     }
-    if (determinism?.ladderLevel !== undefined && determinism?.ladderLevel !== null && determinism.ladderLevel !== 0) {
-        failures.push(`determinism.ladderLevel ${determinism.ladderLevel} !== 0`);
+    if (determinism?.ladderLevel !== 0) {
+        failures.push(`determinism.ladderLevel ${determinism?.ladderLevel} !== 0`);
+    }
+    if (!Array.isArray(determinism?.nondeterministicMasks)) {
+        failures.push('determinism.nondeterministicMasks must be an array');
     }
     if (!adapter || adapter.fallback !== false) {
         failures.push(
@@ -655,79 +709,163 @@ export function extractTelemetryBudgets(meta) {
     return out;
 }
 
-function checkGoldenCase(goldenDir, caseId, thresholds, ids) {
-    const dir = path.join(goldenDir, caseId);
-    const extraFailures = [];
-    let meta;
-    try {
-        meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
-        extraFailures.push(...metadataFailures(meta, ids));
-    } catch (error) {
-        extraFailures.push(`meta.json: ${error.message}`);
+const REQUIRED_SCHEMA2_BUDGET_KEYS = Object.freeze([
+    'derivedCpuBytes',
+    'gpuEquippedMaxComposeMs',
+    'pathLookupAvgMs',
+]);
+
+function requiredBudgetKeysForMeta(meta, explicitKeys = null) {
+    if (Array.isArray(explicitKeys)) return explicitKeys;
+    const keys = [...REQUIRED_SCHEMA2_BUDGET_KEYS];
+    if (meta?.backend === 'webgpu' || meta?.backend === 'webgl') keys.push('gpuOwnedBytes');
+    return keys;
+}
+
+export function validateVisualCase(dir, {
+    caseId = null,
+    meta: providedMeta = null,
+    ids = manifestIds(),
+    requireGoldenBackend = false,
+    requireAttribution = false,
+    checkAllAttributionFiles = false,
+    requireTelemetryBudgets = false,
+    requiredBudgetKeys = null,
+    allowFallback = false,
+    thresholds = DEFAULT_THRESHOLDS,
+} = {}) {
+    const failures = [];
+    let meta = providedMeta;
+    if (!meta) {
+        try {
+            meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+        } catch (error) {
+            return { meta: null, failures: [`meta.json: ${error.message}`], compositePng: null, telemetryBudgets: {} };
+        }
     }
-    if (meta?.caseId !== caseId
+    failures.push(...metadataFailures(meta, ids));
+
+    const expectedCaseId = caseId ?? meta?.caseId;
+    if ((caseId && meta?.caseId !== caseId)
+        || !meta?.caseId
         || !['webgpu', 'webgl', 'canvas'].includes(meta?.backend)
-        || (REQUIRED_GOLDEN_CASES.includes(caseId) && meta.backend !== 'webgpu')) {
-        extraFailures.push('meta.json must identify the case and backend');
+        || (requireGoldenBackend && REQUIRED_GOLDEN_CASES.includes(expectedCaseId) && meta.backend !== 'webgpu')) {
+        failures.push('meta.json must identify the case and backend');
+    }
+    if (!meta?.adapter || (!allowFallback && meta.adapter.fallback !== false) || (allowFallback && typeof meta.adapter.fallback !== 'boolean')) {
+        failures.push(
+            meta?.adapter?.fallback === true
+                ? 'adapter.fallback === true (software adapter forbidden)'
+                : 'adapter.fallback must be explicitly false',
+        );
+    }
+    if (!meta?.determinism || meta.determinism.selfStableBytes !== true) {
+        failures.push('determinism.selfStableBytes is not true');
     }
     if (meta?.determinism?.ladderLevel !== 0 || !Array.isArray(meta?.determinism?.nondeterministicMasks)) {
-        extraFailures.push('determinism must report ladder level 0 and a nondeterministicMasks array');
+        failures.push('determinism must report ladder level 0 and a nondeterministicMasks array');
     }
     const fence = meta?.fence;
     if (typeof fence?.terrainKey !== 'string' || !fence.terrainKey.trim()
         || !Number.isSafeInteger(fence.presentGeneration) || fence.presentGeneration < 1
         || !Number.isFinite(fence.greenFillShare) || fence.greenFillShare < 0) {
-        extraFailures.push('fence must report a terrain key, positive present generation and valid green-fill share');
+        failures.push('fence must report a terrain key, positive present generation and valid green-fill share');
     }
 
     const backing = meta?.backing;
     const validBacking = Array.isArray(backing) && backing.length === 2
         && backing.every((size) => Number.isSafeInteger(size) && size > 0)
         && Number.isSafeInteger(backing[0] * backing[1] * 4);
-    if (!validBacking) extraFailures.push('meta.backing must contain two positive pixel dimensions');
+    if (!validBacking) failures.push('meta.backing must contain two positive pixel dimensions');
 
-    const files = readdirSync(dir).sort();
-    if (!files.includes('composite.png')) extraFailures.push('golden composite.png missing');
+    const files = existsSync(dir) ? readdirSync(dir).sort() : [];
+    let compositePng = null;
+    if (!files.includes('composite.png')) failures.push('composite.png missing');
     for (const file of files.filter((name) => name.endsWith('.png'))) {
         try {
             const png = readPngFile(path.join(dir, file));
+            if (file === 'composite.png') compositePng = png;
             if (validBacking && (png.width !== backing[0] || png.height !== backing[1])) {
-                extraFailures.push(`${file}: ${png.width}x${png.height} does not match meta.backing ${backing.join('x')}`);
+                failures.push(`${file}: ${png.width}x${png.height} does not match meta.backing ${backing.join('x')}`);
             }
         } catch (error) {
-            extraFailures.push(`${file}: ${error.message}`);
+            failures.push(`${file}: ${error.message}`);
         }
     }
 
-    for (const file of ['attribution.bin', 'attribution.bin.gz']) {
-        if (!validBacking || !files.includes(file)) continue;
+    const hasAttrGz = files.includes('attribution.bin.gz');
+    const hasAttrRaw = files.includes('attribution.bin');
+    const mustHaveAttribution = requireAttribution || Boolean(meta?.attributionFormat);
+    if (mustHaveAttribution && !hasAttrGz && !hasAttrRaw) {
+        failures.push('required attribution.bin(.gz) missing');
+    }
+    const attrFilesToCheck = checkAllAttributionFiles
+        ? ['attribution.bin', 'attribution.bin.gz'].filter((file) => files.includes(file))
+        : (hasAttrGz ? ['attribution.bin.gz'] : hasAttrRaw ? ['attribution.bin'] : []);
+    for (const file of attrFilesToCheck) {
+        if (!validBacking) continue;
         const expected = backing[0] * backing[1] * 4;
         const filePath = path.join(dir, file);
         try {
             const bytes = file.endsWith('.gz')
                 ? gunzipSync(readFileSync(filePath), { maxOutputLength: expected }).length
                 : statSync(filePath).size;
-            if (bytes !== expected) extraFailures.push(`${file}: expected ${expected} bytes, got ${bytes}`);
+            if (bytes !== expected) failures.push(`${file}: expected ${expected} bytes, got ${bytes}`);
         } catch (error) {
-            extraFailures.push(`${file}: ${error.message}`);
+            failures.push(`${file}: ${error.message}`);
         }
     }
 
+    const telemetryBudgets = extractTelemetryBudgets(meta);
+    const shouldRequireBudgets = meta?.schemaVersion === 2
+        && (requireTelemetryBudgets || meta?.telemetryBudgets !== undefined || (Array.isArray(requiredBudgetKeys) && requiredBudgetKeys.length > 0));
+    if (shouldRequireBudgets) {
+        for (const key of requiredBudgetKeysForMeta(meta, requiredBudgetKeys)) {
+            const value = telemetryBudgets[key];
+            if (!Number.isFinite(value) || value < 0) {
+                failures.push(`telemetryBudgets.${key} missing or invalid for schema 2 capture`);
+            }
+        }
+    }
+
+    failures.push(...structuralFailures({ schemaVersion: meta?.schemaVersion ?? null, structural: meta?.structural }, thresholds));
+
+    return { meta, failures, compositePng, telemetryBudgets };
+}
+
+function checkGoldenCase(goldenDir, caseId, thresholds, ids) {
+    const dir = path.join(goldenDir, caseId);
+    let rawMeta = null;
+    try {
+        rawMeta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+    } catch { /* reported by validateVisualCase */ }
+    const checked = validateVisualCase(dir, {
+        caseId,
+        meta: rawMeta,
+        ids,
+        requireGoldenBackend: true,
+        requireAttribution: Boolean(rawMeta?.attributionFormat),
+        checkAllAttributionFiles: true,
+        requireTelemetryBudgets: rawMeta?.schemaVersion === 2
+            && (rawMeta?.telemetryBudgets !== undefined || rawMeta?.telemetry?.canvasBudget !== undefined),
+        thresholds,
+    });
+    const meta = checked.meta;
     const { verdict, failures } = evaluateVerdict({
         caseId,
         backend: meta?.backend,
         profile: meta?.profile ?? meta?.cvProfile ?? null,
         adapter: meta?.adapter ?? null,
         determinism: meta?.determinism ?? null,
-        fence,
+        fence: meta?.fence,
         requireFenceMetadata: true,
         schemaVersion: meta?.schemaVersion ?? null,
         structural: meta?.structural,
-        telemetryBudgets: extractTelemetryBudgets(meta),
+        telemetryBudgets: checked.telemetryBudgets,
         thresholds,
-        extraFailures,
+        extraFailures: checked.failures,
     });
-    return { caseId, verdict, failures };
+    return { caseId, verdict, failures: [...new Set(failures)] };
 }
 
 export function runVisualGate({
@@ -773,18 +911,41 @@ export function runVisualGate({
         try {
             const refMeta = JSON.parse(readFileSync(path.join(refDir, 'meta.json'), 'utf8'));
             const refPng = readPngFile(path.join(refDir, 'composite.png'));
-            const candPng = readPngFile(path.join(candDir, 'composite.png'));
-            const candMeta = JSON.parse(readFileSync(path.join(candDir, 'meta.json'), 'utf8'));
+            const refHasAttr = ['attribution.bin.gz', 'attribution.bin'].some((file) => existsSync(path.join(refDir, file)));
+            const refBudgets = extractTelemetryBudgets(refMeta);
+            const refRequiredBudgetKeys = refMeta?.schemaVersion === 2
+                ? requiredBudgetKeysForMeta(refMeta).filter((key) => Number.isFinite(refBudgets[key]))
+                : [];
+
+            const candCheck = validateVisualCase(candDir, {
+                caseId,
+                ids,
+                requireAttribution: Boolean(refMeta?.attributionFormat || refHasAttr),
+                requireTelemetryBudgets: refRequiredBudgetKeys.length > 0,
+                requiredBudgetKeys: refRequiredBudgetKeys.length > 0 ? refRequiredBudgetKeys : null,
+                thresholds,
+            });
+            const candMeta = candCheck.meta || {};
+            const candPng = candCheck.compositePng || readPngFile(path.join(candDir, 'composite.png'));
             const attrPath = ['attribution.bin.gz', 'attribution.bin']
                 .map((file) => path.join(candDir, file))
                 .find((file) => existsSync(file));
+            const attrReadFailures = [];
+            let attrData = null;
+            if (attrPath) {
+                try {
+                    attrData = readAttributionFile(attrPath, candPng.data.length);
+                } catch (error) {
+                    attrReadFailures.push(error.message);
+                }
+            }
             const cmp = comparePngBuffers(refPng, candPng, {
-                attribution: attrPath ? readAttributionFile(attrPath, candPng.data.length) : null,
+                attribution: attrData,
                 attributionFormat: candMeta.attributionFormat || 'auto',
                 records: candMeta.records || [],
             });
 
-            return evaluateVerdict({
+            const result = evaluateVerdict({
                 caseId,
                 backend: candMeta.backend || 'unknown',
                 profile: candMeta.profile ?? candMeta.cvProfile ?? null,
@@ -798,8 +959,9 @@ export function runVisualGate({
                 structural: candMeta.structural || {},
                 extraFailures: [
                     ...metadataFailures(refMeta, ids).map(f => 'golden ' + f),
-                    ...metadataFailures(candMeta, ids).map(f => 'candidate ' + f),
                     ...structuralFailures(refMeta, thresholds).map(f => 'golden ' + f),
+                    ...candCheck.failures.map(f => 'candidate ' + f),
+                    ...attrReadFailures,
                     ...(candMeta.caseId !== caseId || candMeta.backend !== refMeta.backend
                         ? ['candidate must identify the same case and backend'] : []),
                     ...(refMeta.frontier?.featureMask != null && refMeta.frontier.featureMask !== candMeta.frontier?.featureMask
@@ -807,9 +969,10 @@ export function runVisualGate({
                     ...(refMeta.schemaVersion === 2 && candMeta.schemaVersion === 1
                         ? ['candidate schemaVersion 1 lacks required schema 2 structural observations'] : []),
                 ],
-                telemetryBudgets: extractTelemetryBudgets(candMeta),
+                telemetryBudgets: candCheck.telemetryBudgets,
                 thresholds,
             });
+            return { ...result, failures: [...new Set(result.failures)] };
         } catch (error) {
             return { caseId, verdict: 'fail', failures: [error.message] };
         }
