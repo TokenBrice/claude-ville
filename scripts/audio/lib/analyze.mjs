@@ -326,7 +326,7 @@ function onsetPitches(mid, fs, times, limit = 240) {
 // Log-frequency dB matrix (rows top=fmax → bottom=fmin), max-pooled per
 // pixel column so short chirps survive long renders. Values are dBFS per bin
 // where a full-scale sine's peak bin reads 0 dB.
-export function spectrogram(mid, fs, { width, height = 420, fmin = 30, fmax = 20000 } = {}) {
+function spectrogram(mid, fs, { width, height = 420, fmin = 30, fmax = 20000 } = {}) {
     const dur = mid.length / fs;
     const n = dur < 20 ? 2048 : 4096;
     const plan = fftPlan(n);

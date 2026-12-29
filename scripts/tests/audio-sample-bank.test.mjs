@@ -217,11 +217,11 @@ test('a reserved one-shot holds its lane before it starts, so the next reservati
         }),
     };
     // Reserved 2 s ahead of the clock, as a strike trails its flash.
-    const roll = pool.reserveOneShot(ctx, 'brown', 6, { rate: 0.9, at: 5 });
+    const roll = pool.reserveOneShot(ctx, 'white', 6, { rate: 0.9, at: 5 });
     assert.equal(roll.playbackRate.value, 0.9);
     assert.equal(roll.buffer, fakeBuffer);
     assert.ok(Math.abs(roll.read.span - 5.4) < 1e-9);
-    const next = pool.reserveOneShot(ctx, 'brown', 6, { at: 5 });
+    const next = pool.reserveOneShot(ctx, 'white', 6, { at: 5 });
     const a = { start: 5, end: 11, rate: 0.9, offset: roll.read.offset };
     const b = { start: 5, end: 11, rate: 1, offset: next.read.offset };
     assert.ok(laneMargin(a, b, period) >= LANE_SEPARATION_SEC);
@@ -242,15 +242,7 @@ test('a pool build is deterministic per seed, seamless at the loop and carries t
     for (let i = 0; i < L.length; i++) { lr += L[i] * R[i]; ll += L[i] * L[i]; rr += R[i] * R[i]; }
     assert.ok(Math.abs(lr / Math.sqrt(ll * rr) - NOISE_ICC) < 0.01);
 
-    // Brown: a one-pole low-pass, so neighbouring samples barely move — the
-    // loop seam (end → start) must be no bigger a step than the body's steps.
-    const [bL] = new NoiseBuild('brown', 1, rngStream('noise.pool.brown:1')).finish();
-    let maxStep = 0;
-    for (let i = 1; i < bL.length; i++) maxStep = Math.max(maxStep, Math.abs(bL[i] - bL[i - 1]));
-    assert.ok(Math.abs(bL[0] - bL[bL.length - 1]) <= maxStep * 1.2);
-    let sum = 0;
-    for (const v of bL) sum += v * v;
-    assert.ok(Math.abs(Math.sqrt(sum / bL.length) - NOISE_POOL.brown.rms) < 0.02, 'brown keeps today\'s RMS');
+    assert.ok(Math.abs(Math.sqrt(ll / L.length) - NOISE_POOL.white.peak / Math.sqrt(3)) < 0.002);
 });
 
 test('graph errors, render rejection and postprocess errors release the next bake', async () => {

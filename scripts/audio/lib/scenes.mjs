@@ -21,7 +21,7 @@ const LONG_TURN_MS = 25000;
 // SND-1: a turn of two minutes or more finishes out loud ("your move").
 const YOUR_MOVE_TURN_MS = 150000;
 
-export function laneActions(lane, at, agentIndex) {
+function laneActions(lane, at, agentIndex) {
     const tag = { lane, label: `${lane}#${agentIndex}` };
     if (lane === 'needsYou') {
         return [
@@ -63,7 +63,7 @@ export const SCENES = {
     // MusicClock frames (6.5's routine-cue clash reads both).
     townBand: { mode: 'bgm', world: BUSY_WORLD, atmosphere: DAY, warmup: 10, seconds: 180, actions: busyActions(), stems: ['music', 'cue'], musicProbe: {} },
     // The same busy stretch in Signals: the attention voices over silence.
-    signalsBusy: { mode: 'signals', world: BUSY_WORLD, atmosphere: DAY, warmup: 10, seconds: 180, actions: busyActions(), stems: ['cue'] },
+    signalsBusy: { mode: 'signals', world: BUSY_WORLD, atmosphere: DAY, warmup: 10, seconds: 180, actions: busyActions() },
     // Must-never 12: Signals → Town band at 15 s, back at 45 s (the
     // controller's 0.8 s signals fade both ways).
     presetSwitch: {
@@ -117,7 +117,7 @@ export function marginScene(bedName, lane) {
         mode: bed.mode, world, atmosphere: DAY,
         ...(bed.piece ? { bgm: { piece: bed.piece } } : {}),
         warmup: 10, seconds, actions: [...(lead?.actions ?? []), ...actions].sort((a, b) => a.at - b.at),
-        stems: ['music', 'limiterIn', 'limiterOut'],
+        stems: bed.bed === 'music' ? ['music', 'limiterIn', 'limiterOut'] : ['limiterIn', 'limiterOut'],
     };
 }
 
@@ -277,8 +277,8 @@ export function ladderSilentScene(family, { ackAt = null, seconds = LADDER_SECON
 // must wake the paused context. The audio clock freezes while suspended, so
 // `seconds` is audio time (the visible start and every wake); the tab shows
 // again at the end so the render finishes.
-export const WAKE_HIDE_SEC = 25;
-export const WAKE_SHOW_SEC = 940;
+const WAKE_HIDE_SEC = 25;
+const WAKE_SHOW_SEC = 940;
 export const WAKE_SCENE = {
     mode: 'signals', world: { counts: { working: 3 } }, atmosphere: DAY, warmup: 10, seconds: 120, freezeOnSuspend: true,
     stems: ['cue'], lint: false,
@@ -294,13 +294,13 @@ export const WAKE_SCENE = {
 // and holds it, so L2 lands ≥ 4 LU under L1 and L3 keeps urgent GR ≤ 3 dB.
 export const LADDER_TRIM_SCENE = {
     mode: 'signals', world: { counts: { working: 4 } }, atmosphere: DAY, warmup: 10, seconds: 380,
-    stems: ['cue', 'limiterIn', 'limiterOut'], lint: false,
+    stems: ['limiterIn', 'limiterOut'], lint: false,
     actions: openWait('needsYou', LADDER_OPEN_SEC, 0),
 };
 
 // The same wait over the Town band (reel v3: there the ladder held its first
 // reminder's trim, not the entry's).
-export const LADDER_TRIM_BAND_SCENE = { ...LADDER_TRIM_SCENE, mode: 'bgm' };
+export const LADDER_TRIM_BAND_SCENE = { ...LADDER_TRIM_SCENE, mode: 'bgm', stems: ['cue', ...LADDER_TRIM_SCENE.stems] };
 
 // SIG-10 cluster: one raise vs six same-tick raises in Signals, needs-you or
 // errors.
@@ -309,7 +309,7 @@ export const CLUSTER_KIND = Object.freeze({ needsYou: 'summons', errors: 'distre
 export function clusterScene(n, family = 'needsYou') {
     return {
         mode: 'signals', world: { counts: { working: 6 + n } }, atmosphere: DAY, warmup: 10, seconds: 16,
-        stems: ['cue', 'limiterIn', 'limiterOut'],
+        stems: ['limiterIn', 'limiterOut'],
         actions: Array.from({ length: n }, (_, i) => openWait(family, CLUSTER_AT, 6 + i)).flat(),
     };
 }
@@ -327,7 +327,6 @@ export const STALE_SCENE = {
             { status: 'working', resident: true },
         ],
     },
-    stems: ['cue'],
     actions: [
         { at: 5, status: { index: 2, status: 'waiting_on_user' } },
         { at: 5.01, emit: 'attention:raised', payload: { waitingCount: 1, oldestWaitMs: 0, status: 'waiting_on_user' }, agentIndex: 2, label: 'stale needs-you' },
@@ -341,7 +340,7 @@ export const STALE_SCENE = {
 // Agents: 0–3 workers, 4 a parent with sub-agents added below.
 const OUTCOME_WORLD = { counts: { working: 5 } };
 export const OUTCOME_SCENE = {
-    mode: 'bgm', world: OUTCOME_WORLD, atmosphere: DAY, warmup: 10, seconds: 150, stems: ['cue'], captions: ['auto', 'events'], collect: ['starts'],
+    mode: 'bgm', world: OUTCOME_WORLD, atmosphere: DAY, warmup: 10, seconds: 150, captions: ['auto', 'events'], collect: ['starts'],
     actions: [
         // A verified push: silent under the v0.69 calm signal diet, captioned when events are opted in.
         { at: 3, emit: 'outcome:verified', payload: { kind: 'push', project: 'probe' }, agentIndex: 0, label: 'push', lane: 'push' },
@@ -361,7 +360,7 @@ export const OUTCOME_SCENE = {
 
 // Dashboard: the World-model transitions only (no tool:result producer).
 export const DASHBOARD_SCENE = {
-    mode: 'bgm', world: OUTCOME_WORLD, atmosphere: DAY, warmup: 10, seconds: 45, stems: ['cue'],
+    mode: 'bgm', world: OUTCOME_WORLD, atmosphere: DAY, warmup: 10, seconds: 45,
     actions: [
         { at: 1, emit: 'mode:changed', payload: 'dashboard', raw: true, label: 'dashboard' },
         { at: 4, status: { index: 3, status: 'working' } },
@@ -374,7 +373,7 @@ export const DASHBOARD_SCENE = {
 // v0.69 calm signal diet in Signals: 25 s and 150 s finished turns both stay
 // silent (announceOnly) and caption only when event captions are opted in.
 export const SIGNALS_LONG_TURN_SCENE = {
-    mode: 'signals', world: { counts: { working: 4 } }, atmosphere: DAY, warmup: 6, seconds: 50, stems: ['cue'], captions: ['auto', 'events'],
+    mode: 'signals', world: { counts: { working: 4 } }, atmosphere: DAY, warmup: 6, seconds: 50, captions: ['auto', 'events'],
     actions: [
         { at: 2, status: { index: 0, status: 'working' } },
         { at: 3, status: { index: 0, status: 'idle', fields: { lastTurnDurationMs: LONG_TURN_MS } }, label: 'short turn', lane: 'shortTurn' },
@@ -392,7 +391,7 @@ export const SIGNALS_LONG_TURN_SCENE = {
 // 6/min); each on its own agent.
 export const CAPTION_MODES = Object.freeze(['signals', 'bgm', 'bgmOnly']);
 export const CAPTION_SETTINGS = ['auto', 'signals', 'events', 'all'];
-export const CAPTION_KINDS = Object.freeze([
+const CAPTION_KINDS = Object.freeze([
     ['summons', { level: 1 }], ['distress', {}], ['limit', {}], ['reminder', { level: 2, family: 'needsYou', count: 1, oldestMs: 120000 }],
     ['turnDone', { count: 1 }], ['subagentReturn', { count: 1 }], ['toolFailed', { count: 1 }], ['commit', {}], ['mended', {}], ['push', {}],
     ['release', {}], ['pushFailed', {}], ['dispatch', { count: 2 }],
@@ -406,7 +405,7 @@ export function captionScene(mode, { soundOn }) {
     const actions = CAPTION_KINDS.map(([kind, payload], i) => ({ at: 2 + i * CAPTION_SPACING, cue: kind, payload, agentIndex: i, label: kind, lane: kind }));
     const seconds = 2 + CAPTION_KINDS.length * CAPTION_SPACING + 4;
     const base = { mode, world: { counts: { working: CAPTION_KINDS.length + 2 } }, atmosphere: DAY, seconds, actions, captions: CAPTION_SETTINGS };
-    return soundOn ? { ...base, warmup: 6, stems: ['cue'], lint: false } : base;
+    return soundOn ? { ...base, warmup: 6, lint: false } : base;
 }
 
 // ======================================================= the busy island ====
@@ -416,11 +415,11 @@ export function captionScene(mode, { soundOn }) {
 // (phase 0.4 s) as the real feed delivers it. Each start also burns tokens,
 // which keeps the Mine working (WorkshopModel, the Town band's percussion
 // densities).
-export const WORK_POLL = Object.freeze({ phaseSec: 0.4, periodSec: 2 });
+const WORK_POLL = Object.freeze({ phaseSec: 0.4, periodSec: 2 });
 const snapPoll = t => WORK_POLL.phaseSec + Math.ceil((t - WORK_POLL.phaseSec - 1e-9) / WORK_POLL.periodSec) * WORK_POLL.periodSec;
 
 // One tool per building, varied by call so each start changes the key.
-export const WORK_TOOLS = Object.freeze({
+const WORK_TOOLS = Object.freeze({
     forge: k => ({ currentTool: 'Edit', currentToolInput: { file_path: `src/work-${k}.js` } }),
     archive: k => ({ currentTool: 'Read', currentToolInput: { file_path: `docs/notes-${k}.md` } }),
     taskboard: k => ({ currentTool: 'TodoWrite', currentToolInput: { todos: [{ content: `step ${k}` }] } }),
@@ -440,7 +439,7 @@ function lcg(seed) {
 // agents: [{ b, gap (median s between starts) }] then `idle` idle
 // bystanders. → { world, actions }. Times are scene seconds (after warmup);
 // the world's initial tool is the first start, observed at the enable.
-export function workFixture(agents, { seconds, seed = 4242, idle = 0 } = {}) {
+function workFixture(agents, { seconds, seed = 4242, idle = 0 } = {}) {
     const rng = lcg(seed);
     const world = { agents: [] };
     const actions = [];
@@ -484,7 +483,7 @@ export function quietMixScene({ blur = true } = {}) {
 // ================================================================ Wave 6 ====
 
 // Every seat a voicing can admit.
-export const MUSIC_SEATS = SEATS;
+const MUSIC_SEATS = SEATS;
 // The Town band is judged half an hour into the `noon` and `night`
 // keyframes (13:00 and 22:30 on the authored day). LA-2 moves the night key
 // with the real dusk (about 23:10 in a Belgrade July), so both are pinned by
@@ -568,7 +567,7 @@ export function percussionScene({ segments = PERCUSSION_SEGMENTS, seconds = 600 
     }
     return {
         mode: 'bgm', world: { agents }, atmosphere: DAY, warmup: 2, seconds, sampleRate: 24000, lint: false,
-        actions: actions.sort((x, y) => x.at - y.at), stems: ['music'], musicProbe: { seatStems: ['lead', 'percussion'] },
+        actions: actions.sort((x, y) => x.at - y.at), musicProbe: { seatStems: ['lead', 'percussion'] },
     };
 }
 
@@ -591,13 +590,13 @@ export function rainSwitchScene() {
 export const SIGNALS_ANSWER_AT = 70;
 export function signalsScene({ openWait: keepOpen = false } = {}) {
     const actions = busyActions().filter(a => !(keepOpen && a.at === SIGNALS_ANSWER_AT && a.status?.index === 0));
-    return { mode: 'signals', world: BUSY_WORLD, atmosphere: DAY, warmup: 10, seconds: 180, actions, stems: ['cue'], captions: ['auto'] };
+    return { mode: 'signals', world: BUSY_WORLD, atmosphere: DAY, warmup: 10, seconds: 180, actions, captions: ['auto'] };
 }
 
 // v0.69 3.A Town band only: continuous music with zero cue synthesis or
 // ducking; urgent captions still appear under auto.
 export function townBandOnlyScene() {
-    return { mode: 'bgmOnly', world: BUSY_WORLD, atmosphere: DAY, warmup: 10, seconds: 180, actions: busyActions(), stems: ['music', 'cue'], captions: ['auto'] };
+    return { mode: 'bgmOnly', world: BUSY_WORLD, atmosphere: DAY, warmup: 10, seconds: 180, actions: busyActions(), stems: ['cue'], captions: ['auto'] };
 }
 
 // 7.4: the first enable of a page session in the Town band (the default
@@ -607,7 +606,7 @@ export function townBandOnlyScene() {
 export const AWAKEN = Object.freeze({ steadyFrom: 10, steadyTo: 25, needsYouAt: 26, offAt: 33, onAt: 35, stAtSec: 4 });
 export const AWAKEN_SCENE = {
     // 10:15, off the hour: no hour bell at the enable (D7) over the awakening.
-    mode: 'bgm', world: { counts: { working: 4, idle: 1 } }, atmosphere: { ...DAY, hour: 10.25 }, warmup: 0, seconds: 40, stems: ['cue', 'music'], musicProbe: {},
+    mode: 'bgm', world: { counts: { working: 4, idle: 1 } }, atmosphere: { ...DAY, hour: 10.25 }, warmup: 0, seconds: 40, stems: ['cue'], musicProbe: {},
     actions: [
         ...laneActions('needsYou', AWAKEN.needsYouAt, 0),
         { at: AWAKEN.offAt, preset: 'off' },
@@ -620,13 +619,13 @@ export const AWAKEN_SCENE = {
 // `outputScene`: the Town band (Willowbrook pinned), cue-free — the program
 // is the band (Mono's fold). `outputBusyScene`: the same band with a needs-you
 // (Mono's loudness with cues).
-export function listeningStorage({ output, soften } = {}) {
+function listeningStorage({ output, soften } = {}) {
     return {
         ...(output != null ? { 'claudeville.sound.output': output } : {}),
         ...(soften != null ? { 'claudeville.sound.soften': soften } : {}),
     };
 }
-export function outputScene(listening = {}) {
+function outputScene(listening = {}) {
     return { mode: 'bgm', world: { counts: { working: 4, idle: 1 } }, atmosphere: DAY, bgm: { piece: 'willowbrook' }, warmup: 6, seconds: 30, stems: [], storage: listeningStorage(listening) };
 }
 export function outputBusyScene(listening = {}) {

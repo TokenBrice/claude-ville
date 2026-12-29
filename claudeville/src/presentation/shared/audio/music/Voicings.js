@@ -4,10 +4,6 @@
 // voice to a seat and plays it on the seat's instrument
 // (`Instruments.js`). Pure; importable from Node.
 //
-// Two voices (D2): the Isle Band — the island's own acoustic players, the
-// default — and Chip, the restored console waves, a one-click Town band
-// voicing.
-//
 // One arrangement per (voice, keyframe, weather, season, piece), compiled
 // once and memoised; the working band only admits seats. Precedence (C4):
 // the keyframe row (MUSL-8, 6.8: the day coloured by instrumentation and
@@ -18,9 +14,9 @@
 // 6.9): rain and snow soften attacks and change the comp's figure (let-ring
 // chords, a high glitter), a storm thins the band to a drone. A piece's
 // players keep their instruments in every weather; only the keyframe rows
-// (Chip, or no piece) swap colours (rain's whistle, snow's music box, a harp
+// (no piece) swap colours (rain's whistle, snow's music box, a harp
 // comp). At a night keyframe a piece's players then play NIGHT_BRIGHT
-// darker (6.3). Chip stays keyframe-based. The sequencer applies a changed
+// darker (6.3). The sequencer applies a changed
 // arrangement at the next chunk boundary and `tempoScale` only at a piece
 // start.
 //
@@ -71,7 +67,7 @@ export const NIGHT_LEAD_CEILING_MIDI = 81;
 // from 12 kHz to 3.1 kHz at bright 1 (from 3.1 kHz to 1.8 kHz at an
 // arranged 0.6), a live wave (fiddle, concertina, whistle) tilts two
 // quarter steps (the probe's isleband gate measured 0.6 short for the
-// dulcimer's and the lute's pieces). Keyframe rows (Chip, or no piece) are
+// dulcimer's and the lute's pieces). Keyframe rows (no piece) are
 // dark as written.
 export const NIGHT_BRIGHT = 0.5;
 // 6.3: the harp and the dulcimer carry the night's 2–5 kHz (the dulcimer
@@ -419,8 +415,8 @@ const cache = new Map();
 /**
  * The band for a moment: `{ key, voice, keyframe, weather, season, piece,
  * night, band, maxBand, tempoScale, colourRow, seats, admitted }`. `piece`
- * (a piece name) seats that piece's own Isle Band players (C4); Chip and an
- * unknown or absent piece play the keyframe row. `seats` holds every seat
+ * (a piece name) seats that piece's own Isle Band players (C4); An
+ * unknown or absent piece plays the keyframe row. `seats` holds every seat
  * of the arrangement (the same object for every band of one arrangement);
  * `admitted` the seats that play at `band` (0..3 or a `BANDS` name), capped
  * by the arrangement (a storm's). Unknown inputs fall back to the default

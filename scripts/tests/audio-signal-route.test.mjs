@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OUTCOME_AGGREGATE_MS } from '../../claudeville/src/application/OutcomeSignals.js';
+import { OUTCOME_AGGREGATE_MS, isAggregatedOutcome } from '../../claudeville/src/application/OutcomeSignals.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { BgmDirector } from '../../claudeville/src/presentation/shared/audio/BgmDirector.js';
 import { CueGovernor } from '../../claudeville/src/presentation/shared/audio/CueGovernor.js';
@@ -14,7 +14,7 @@ function makeRoute(t, agents = []) {
         world: { agents: new Map(agents.map(agent => [agent.id, agent])) },
         cues: {
             kit: { play: (kind, payload) => Boolean(played.push({ ...payload, kind })) },
-            governor: { admitLongTurn: () => true },
+            governor: {},
         },
     });
     t.after(() => route.dispose());
@@ -93,7 +93,8 @@ test('shared outcomes track primed agents and play one cue per exact batch', (t)
     ]);
     assert.equal(played[0].version, '1.0');
     assert.equal(played[4].label, 'Ada');
-    assert.equal(played[4].tier, 'medium');
+    assert.equal(played[4].announceOnly, true);
+    assert.ok(played.slice(2).every(cue => isAggregatedOutcome(cue.kind)));
     assert.equal(played[5].building, 'forge');
     assert.equal(played[6].repo, 'village');
     assert.equal(played[6].agentId, null);

@@ -229,6 +229,7 @@ registerProcessor('har-recorder', HarRecorder);
     window.__harPull = (offset, length, name = '__harPcm') => {
         const src = window[name];
         const view = new Uint8Array(src.buffer, src.byteOffset + offset * 4, Math.min(length, src.length - offset) * 4);
+        if (typeof view.toBase64 === 'function') return view.toBase64();
         let s = '';
         const step = 0x8000;
         for (let i = 0; i < view.length; i += step) s += String.fromCharCode.apply(null, view.subarray(i, i + step));

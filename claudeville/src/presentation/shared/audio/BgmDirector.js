@@ -8,8 +8,7 @@
 // The village's real working count picks a working band (MUSL-3: each band
 // adds a player), applied at the band's next four-bar boundary; music never
 // replaces the visible counts, and a real wait is never hidden behind a busy
-// band. The band is the one music Sequencer, Town band preset, in the voice
-// the operator chose (D2: the Isle Band by default, Chip restored on request).
+// band. The Town band Sequencer plays the Isle Band arrangement.
 //
 // Wave 6 (D4) — the band carries the village without adding a layer: the
 // workshop model's per-building densities drive the band's percussion (6.9),
@@ -49,14 +48,14 @@ import { SignalRoute } from './SignalRoute.js';
 import { familyCuePayload, hourChimeFor } from './ActionableRouting.js';
 import { audibleAgents } from './AudibleWorld.js';
 import { arrangementKeyframeAt } from './DayArc.js';
-import { BandEngine, EVENSONG_BREATH_SEC, holdTownBand } from './bgm/BandEngine.js';
+import { EVENSONG_BREATH_SEC } from './music/BandLayer.js';
+import { BandEngine } from './bgm/BandEngine.js';
 import { EVENSONG_QUEUE_CAP_MS, composeEvensong, createEvensongDayLedger, evensongDayKey } from './bgm/Evensong.js';
 import { phaseKey } from './MusicalScale.js';
 import { Sequencer } from './music/Sequencer.js';
 import { arrangementWeatherFor } from './music/Voicings.js';
 import { ACCENT_CAP_PER_MIN, BUILDING_IDS, buildWorkshopState, createWorkshopMemory } from './WorkshopModel.js';
 
-const TICK_MS = 1000;
 // Pause in place (2.1): the band closes over 80 ms and reopens over 250 ms.
 const PAUSE_CLOSE_SEC = 0.08;
 const RESUME_OPEN_SEC = 0.25;
@@ -171,9 +170,6 @@ export class BgmDirector extends SignalRoute {
         this._linkOk = options?.linkOk ?? (() => true);
         this._selected = options?.ownsSignals ?? (() => true);
         this.player = null;
-        this.running = false;
-        this.paused = false;
-        this._interval = null;
         this._lastBellHour = null;
         this._section = { applied: 'steady', pending: null, pendingSince: 0 };
         this._counts = workingSectionCounts(null);
@@ -189,7 +185,6 @@ export class BgmDirector extends SignalRoute {
         this._dayLedger = createEvensongDayLedger();
         this._evensong = { day: null, state: 'idle' };
         this._evensongBand = null;
-        this._releaseBandHold = null;
         this._ledgerOffs = [
             eventBus.on(EVENTS.OUTCOME_VERIFIED, outcome => this._recordDayFact(outcome)),
             eventBus.on(EVENTS.DISTRESS_WATCHTOWER, (payload) => {
@@ -243,7 +238,9 @@ export class BgmDirector extends SignalRoute {
         this.engine.transport.resume();
 
         this._workshopMemory = createWorkshopMemory();
-        this.player = new Sequencer(this.engine, { preset: 'townBand', director: 'bgm' });
+        this.player = new Sequencer(this.engine, {
+            preset: 'townBand', director: 'bgm', onVisitHandover: t => this._onBandBreath(t),
+        });
         // Everything the first chunk reads is in place before the band starts:
         // the sky, and the band the counts want now (the hysteresis is for
         // changes, not for the start).
@@ -259,9 +256,16 @@ export class BgmDirector extends SignalRoute {
         this._startTicking();
     }
 
-    _startTicking() {
-        this._interval = setInterval(() => this._tick(), TICK_MS);
-        this._tick();
+    setMutedIdle(idle) {
+        super.setMutedIdle(idle);
+        // The scheduled visit stays on the frozen clock. Release the World
+        // effect until the remaining bars can actually play.
+        const song = this._evensong;
+        if (idle && song.state === 'playing' && song.announced) {
+            song.announced = false;
+            song.remainingMs = Math.max(0, Math.round((song.endsAt - this.engine.now()) * 1000));
+            eventBus.emit(EVENTS.AUDIO_EVENSONG, { active: false, reason: 'muted', day: song.day });
+        }
     }
 
     // Pause in place (2.1): the band holds its place in the tune; the
@@ -454,12 +458,6 @@ export class BgmDirector extends SignalRoute {
             season: arrangement.season,
             level: BGM_LEVEL,
         });
-        this._releaseBandHold?.();
-        this._releaseBandHold = holdTownBand(this.player, t => this._onBandBreath(t)) || null;
-        if (!this._releaseBandHold) {
-            this._cancelEvensong('unsupported');
-            return;
-        }
         evensong.score = score;
         evensong.state = 'queued';
     }
@@ -484,8 +482,6 @@ export class BgmDirector extends SignalRoute {
         evensong.startsAt = result.startsAt;
         evensong.endsAt = result.endsAt;
         evensong.durationMs = result.durationMs;
-        this._releaseBandHold?.();
-        this._releaseBandHold = null;
         return { resumeAt: result.endsAt + EVENSONG_BREATH_SEC };
     }
 
@@ -502,9 +498,9 @@ export class BgmDirector extends SignalRoute {
             return;
         }
         if (evensong.state === 'playing') {
-            if (!evensong.announced && now >= evensong.startsAt) {
+            if (!evensong.announced && now >= evensong.startsAt && now < evensong.endsAt) {
                 evensong.announced = true;
-                eventBus.emit(EVENTS.AUDIO_EVENSONG, { active: true, durationMs: evensong.durationMs, day: evensong.day });
+                eventBus.emit(EVENTS.AUDIO_EVENSONG, { active: true, durationMs: evensong.remainingMs ?? evensong.durationMs, day: evensong.day });
             }
             if (now >= evensong.endsAt) this._settleEvensong('finished');
             return;
@@ -517,8 +513,6 @@ export class BgmDirector extends SignalRoute {
     _settleEvensong(reason) {
         const evensong = this._evensong;
         const wasLive = EVENSONG_LIVE_STATES.has(evensong.state) && reason !== 'silent';
-        this._releaseBandHold?.();
-        this._releaseBandHold = null;
         evensong.state = reason === 'silent' ? 'silent' : 'done';
         evensong.reason = reason;
         evensong.score = reason === 'silent' ? null : evensong.score;
@@ -529,8 +523,6 @@ export class BgmDirector extends SignalRoute {
         const evensong = this._evensong;
         if (!EVENSONG_LIVE_STATES.has(evensong.state)) return false;
         const wasPlaying = evensong.state === 'playing';
-        this._releaseBandHold?.();
-        this._releaseBandHold = null;
         if (wasPlaying) this._evensongBand?.stop();
         evensong.state = 'cancelled';
         evensong.reason = reason;

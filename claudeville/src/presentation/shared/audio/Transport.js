@@ -16,8 +16,6 @@
 
 const TRANSPORT_INTERVAL_MS = 250;
 export const TRANSPORT_HORIZON_SEC = 1.5;
-// The work stratum's window (S4): strikes stay cancellable.
-export const WORK_HORIZON_SEC = 0.35;
 // Ticks kept for the p95 statistics: one minute at 4 Hz.
 const STATS_WINDOW = 240;
 

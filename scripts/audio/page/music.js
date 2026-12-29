@@ -120,15 +120,15 @@ export async function installMusicProbe(spec, { connectSeat }) {
         return result;
     };
     if (counter) {
-        const schedule = proto.schedule;
-        proto.schedule = function countedSchedule(...a) {
+        const play = proto._play;
+        proto._play = function countedNote(...a) {
             base = counter.n;
-            return schedule.apply(this, a);
+            return play.apply(this, a);
         };
     }
     // The director's calls the probe correlates against (6.9): workshop
     // densities and arrangement requests, stamped in audio time.
-    for (const name of ['setWorkshopDensity', 'setArrangement', 'setWaiting', 'setBand', 'setVoice']) {
+    for (const name of ['setWorkshopDensity', 'setArrangement', 'setWaiting', 'setBand']) {
         const orig = proto[name];
         if (typeof orig !== 'function') continue;
         proto[name] = function recordedCall(arg, ...rest) {

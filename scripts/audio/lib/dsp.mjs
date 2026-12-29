@@ -66,7 +66,7 @@ export function fft(re, im, inverse = false) {
     if (inverse) for (let i = 0; i < plan.n; i++) { re[i] /= plan.n; im[i] /= plan.n; }
 }
 
-export function hann(n) {
+function hann(n) {
     const w = new Float64Array(n);
     for (let i = 0; i < n; i++) w[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n);
     return w;

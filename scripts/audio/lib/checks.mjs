@@ -57,7 +57,7 @@ export function judgeSceneTargets(scenes, targets = LOUDNESS_TARGETS) {
 // --------------------------------------------------------- lane windows ----
 // Every lane is held to its full S2 window per bed (the Wave-1 interim
 // floors retired with the Wave-3 signal voices).
-export const URGENT_LANES = Object.freeze(['needsYou', 'error', 'limit']);
+const URGENT_LANES = Object.freeze(['needsYou', 'error', 'limit']);
 
 // bed: 'village' (no music: CueLevel's bed id) | 'music'. → { min, max } (either may be null).
 export function laneWindow(lane, bed, { windows = AUDIBILITY_WINDOWS } = {}) {
@@ -113,7 +113,7 @@ export function judgeLane(lane, bed, placements, { grMaxDb = LOUDNESS_TARGETS.ce
 // Gain reduction from the limiter's input and output taps. The limiter
 // delays by its lookahead; the delay is found once on the loudest second of
 // the input, then each block's GR is its input peak over its output peak.
-export function limiterDelay(inp, out, sr, { maxSec = 0.012 } = {}) {
+function limiterDelay(inp, out, sr, { maxSec = 0.012 } = {}) {
     const win = Math.min(inp.length, sr);
     let best = 0;
     let bestE = -1;
@@ -356,7 +356,7 @@ const finite = v => Number.isFinite(v);
 // max. The SampleBank idle pump (SampleBank.js, its own timer site) can
 // only delay a tick's start — lateness, which has its own INFO-bounded
 // check — never its measured duration.
-export const TRANSPORT_LIMITS = Object.freeze({
+const TRANSPORT_LIMITS = Object.freeze({
     horizonSec: 1.5, tickP95Ms: 0.5, tickP995Ms: 1.5, tickMaxMs: 10, underruns: 0,
     site: /(^|\/)Transport\.js:\d+$/,
 });
@@ -431,7 +431,7 @@ export function energyRatioDb(a, b) {
 // ------------------------------------------------------------- SampleBank ----
 // S8 / 2.6: resident bytes per client within MEMORY_BUDGET, the total within
 // its budget, every bake slice ≤ 5 ms of main thread.
-export const BAKE_SLICE_MAX_MS = 5;
+const BAKE_SLICE_MAX_MS = 5;
 
 export function judgeBank(stats, sliceMaxMs, budget = MEMORY_BUDGET) {
     const failures = [];
@@ -475,7 +475,7 @@ export function judgeDiscrimination(rows) {
 // on one pitch (within half a semitone); unpitched notes (hz null) have no
 // pitch and never pair. `notes`: [{ ms, hz }] with chords collapsed to their
 // melody note.
-export const SAME_PITCH_MIN_GAP_MS = 1000;
+const SAME_PITCH_MIN_GAP_MS = 1000;
 
 export function quickSamePitchOpening(notes, { minGapMs = SAME_PITCH_MIN_GAP_MS } = {}) {
     const [a, b] = notes;
@@ -531,7 +531,7 @@ export function judgeLadder(observed, expected, { earlySec = 1, lateSec = 3, lad
 // 3.3 held trim: the ladder takes its cue trim once, at entry, and holds it
 // for every reminder of that wait, so L2 lands ≥ 4 LU under L1 and L3 keeps
 // urgent GR ≤ 3 dB. `calls`: [{ level, margin, grDb, trimDb }] in order.
-export const LADDER_TRIM = Object.freeze({ l2UnderL1Lu: 4, trimTolDb: 0.05 });
+const LADDER_TRIM = Object.freeze({ l2UnderL1Lu: 4, trimTolDb: 0.05 });
 
 export function judgeHeldTrim(calls, { grMaxDb = LOUDNESS_TARGETS.ceiling.urgentGrMaxDb, limits = LADDER_TRIM } = {}) {
     const at = level => calls.find(c => c.level === level) ?? null;
@@ -562,7 +562,7 @@ export function judgeWakes(dueSec, heardSec, { withinSec = 60 } = {}) {
 // -------------------------------------------------------------- cluster ----
 // SIG-10 / 3.3: six same-tick raises ring one call — M-max within +1 LU of
 // a single call — and every agent keeps its caption.
-export const CLUSTER_MAX_OVER_ONE_LU = 1;
+const CLUSTER_MAX_OVER_ONE_LU = 1;
 
 export function judgeCluster({ oneMaxLufs, manyMaxLufs, agents, captionedAgents }) {
     const over = Number.isFinite(oneMaxLufs) && Number.isFinite(manyMaxLufs) ? manyMaxLufs - oneMaxLufs : null;

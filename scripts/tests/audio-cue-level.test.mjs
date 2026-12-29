@@ -114,7 +114,6 @@ function soundingEngine({ now = 0, bedLufs = -45 } = {}) {
         now: () => engine.clock,
         connectVoice: () => ({ output: fakeNode(), dispose() {} }),
         bedLoudness: () => bedLufs,
-        releaseVoice() {},
         noiseSource: () => fakeNode({ playbackRate: fakeParam(1), start() {}, stop() {} }),
         duck(window) {
             const record = { ...window, cancelled: false };
@@ -167,8 +166,7 @@ test('a prepared silent arrival keeps its score and deferred caption without a c
     const offScore = eventBus.on('audio:cue-scheduled', score => scores.push(score));
     const offCaption = eventBus.on('audio:cue-played', caption => captions.push(caption));
     try {
-        const cancel = kit._playAccepted(cue, { prepare: true });
-        assert.equal(typeof cancel, 'function');
+        assert.equal(kit._playAccepted(cue, { prepare: true }), true);
         assert.equal(scores.length, 1);
         assert.equal(scores[0].silent, true);
         assert.equal(scores[0].sourceEventId, 'arrival:1');

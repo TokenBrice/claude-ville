@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { pullPcm } from '../audio/lib/capture.mjs';
+import { makeRenderer } from '../audio/lib/probe-virtual.mjs';
 
 import {
     avSync, compareBaseline, duckedTime, frameCostDelta, judgeAirT60, judgeBank, judgeLane, judgeQuietMix, judgeSceneTargets,
@@ -274,4 +276,31 @@ test('a partial tolerance override retains the other baseline limits', () => {
         { scene: { lufsI: -20, stMax: -16 } }, { lufsI: 3 });
     assert.equal(rows.find(row => row.metric === 'lufsI').pass, true);
     assert.equal(rows.find(row => row.metric === 'stMax').pass, false);
+});
+
+test('PCM extraction preserves stereo offsets across chunks and rejects short transfers', async () => {
+    const step = 1 << 20;
+    const pcm = new Float32Array(step + 4);
+    pcm.set([0.25, -0.5, 1, -1, 0.75, 0], step - 2);
+    const page = {
+        async evaluate(_fn, [off, count]) {
+            const part = pcm.subarray(off, off + count);
+            return Buffer.from(part.buffer, part.byteOffset, part.byteLength).toString('base64');
+        },
+    };
+    const { L, R } = await pullPcm(page, pcm.length);
+    assert.deepEqual([...L.slice(-3)], [0.25, 1, 0.75]);
+    assert.deepEqual([...R.slice(-3)], [-0.5, -1, 0]);
+    await assert.rejects(pullPcm(page, pcm.length + 2), /Incomplete PCM/);
+});
+
+test('only shared scenes reuse a render and the last consumer evicts it', async () => {
+    let renders = 0;
+    const browser = { async newContext() { renders++; throw new Error('test render'); } };
+    const render = makeRenderer(browser, '', { consumers: { townBand: 2 } });
+    const first = render('townBand', {});
+    assert.equal(render('townBand', {}), first);
+    const results = await Promise.allSettled([first, render('townBand', {}), render('ladder', {}), render('ladder', {})]);
+    assert.ok(results.every(result => result.reason?.message === 'test render'));
+    assert.equal(renders, 4);
 });

@@ -45,7 +45,7 @@ const W = 'working', WU = 'waiting_on_user', ER = 'errored', RL = 'rate_limited'
 // unanswered for four minutes, one answered in 18 s, an error that recovers,
 // a push, a failed push, a lull where everything goes quiet, then work
 // resumes and a rate limit lands.
-export function busySessionActions(seconds = 600, seed = 0x5c4e) {
+function busySessionActions(seconds = 600, seed = 0x5c4e) {
     const rnd = mulberry32(seed);
     const acts = [];
     // Episodes that take an agent out of the tool rotation: [id, from, to].
@@ -119,27 +119,5 @@ export const PLANS = {
     'scn-session-bgm-10min': {
         scenario: 'mixed-tools', hour: 10.4, weather: 'clear', mode: 'bgm', seconds: 600,
         actions: () => busySessionActions(600),
-    },
-    // Scenario moments: enable sound over an empty island, then replay the fixture live.
-    'scn-moment-team-gather': { scenario: 'no-agents', hour: 11.3, weather: 'clear', mode: 'bgm', seconds: 60, actions: () => [{ t: 6, scenario: 'team-gather', label: 'team-gather starts' }] },
-    'scn-moment-release-parade': { scenario: 'no-agents', hour: 14.3, weather: 'clear', mode: 'bgm', seconds: 60, actions: () => [{ t: 6, scenario: 'release-parade', label: 'release-parade starts' }] },
-    'scn-moment-failed-push': { scenario: 'no-agents', hour: 16.3, weather: 'clear', mode: 'bgm', seconds: 60, actions: () => [{ t: 6, scenario: 'failed-push', label: 'failed-push starts' }] },
-    'scn-moment-waiting-signals': { scenario: 'no-agents', hour: 10.4, weather: 'clear', mode: 'signals', seconds: 75, actions: () => [{ t: 6, scenario: 'waiting-on-user', label: 'waiting-on-user starts' }] },
-    'scn-moment-waiting-bgm': { scenario: 'no-agents', hour: 10.4, weather: 'clear', mode: 'bgm', seconds: 75, actions: () => [{ t: 6, scenario: 'waiting-on-user', label: 'waiting-on-user starts' }] },
-    // Lived UX: first enable, mode switch both ways, blur/return, hidden-tab summons, return.
-    'scn-ux-journey': {
-        scenario: 'mixed-tools', hour: 10.4, weather: 'clear', mode: 'signals', seconds: 170,
-        actions: () => {
-            const acts = busySessionActions(170, 0x0e).filter(a => a.quiet);
-            acts.push({ t: 35, mode: 'bgm', label: 'click → Town band' });
-            acts.push({ t: 70, mode: 'signals', label: 'click → Signals' });
-            acts.push({ t: 95, blur: true, label: 'window blur (terminal)' });
-            acts.push({ t: 105, step: { agentId: 'sim2', status: WU, tool: 'AskUserQuestion', input: 'question=Proceed?', lastMessage: 'Proceed?' }, label: 'sim2 needs you (blurred)' });
-            acts.push({ t: 120, focus: true, label: 'window focus (return)' });
-            acts.push({ t: 130, hide: true, label: 'tab hidden' });
-            acts.push({ t: 140, step: { agentId: 'sim5', status: WU, tool: 'AskUserQuestion', input: 'question=Merge?', lastMessage: 'Merge?' }, label: 'sim5 needs you (hidden)' });
-            acts.push({ t: 155, show: true, label: 'tab visible (return)' });
-            return acts.sort((a, b) => a.t - b.t);
-        },
     },
 };

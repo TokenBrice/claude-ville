@@ -8,7 +8,6 @@ import { AUDIO_DIR } from './server.mjs';
 import { loudness, writeWavFloat } from './analyze.mjs';
 import { buildTargets } from './targets.mjs';
 import { newHarnessPage, openHarness, pullPcm, readHazards } from './capture.mjs';
-import { startIsolatedServer } from '../../smoke/support/isolated-server.mjs';
 import { marginAt, wallTimeline } from './timeline.mjs';
 import { fmt, shortSite, signed } from './format.mjs';
 import { AUDIBILITY_WINDOWS } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
@@ -46,7 +45,7 @@ export async function lintUnits(browser, server, { seed, verdict, info }) {
         if (!t) throw new Error(`catalog target ${name} missing`);
         return t;
     };
-    const offline = catalog.filter(t => t.name === 'cue-gallery' || (t.category === 'cues' && t.name.endsWith('-night')));
+    const offline = [byName('cue-gallery')];
     // The Town band, then its switch to Signals (bgm-night-to-signals).
     const realtime = [byName('bgm-night-to-signals')];
     const kinds = [...new Set(offline.flatMap(t => t.cues.map(c => c.kind)))];
@@ -147,8 +146,7 @@ async function enableSound(h, preset = 'townBand') {
     return ms;
 }
 
-export async function appBusyUnit(browser, { seed, only, log }) {
-    const app = await startIsolatedServer();
+export async function appBusyUnit(browser, app, { seed, only, log }) {
     const h = await openApp(browser, app, 'mixed-tools', 10.4, seed);
     try {
         // Probe-owned agents, added before sound is on so their arrivals do
@@ -207,7 +205,6 @@ export async function appBusyUnit(browser, { seed, only, log }) {
         return { ids, names, routing, away, logRows, hazards, snapshot, tap, pcm, errors: h.errors };
     } finally {
         await h.context.close();
-        await app.stop();
     }
 }
 
@@ -263,8 +260,7 @@ export function judgeBusy(cap, { only, out, verdict, info }) {
     info('lint', `app session: ${hz} envelope hazard(s)${hz ? ` — ${cap.hazards.map(x => `x${x.count} ${shortSite(x.site)}`).join(' | ')}` : ''}; wakes ${cap.snapshot?.wakeCount ?? '—'}; page errors ${cap.errors.length}${cap.errors.length ? `: ${cap.errors.slice(0, 3).join(' | ')}` : ''}`);
 }
 
-export async function appCeremonyUnit(browser, { seed }) {
-    const app = await startIsolatedServer();
+export async function appCeremonyUnit(browser, app, { seed }) {
     const h = await openApp(browser, app, 'no-agents', 11.3, seed);
     try {
         await enableSound(h);
@@ -275,7 +271,6 @@ export async function appCeremonyUnit(browser, { seed }) {
         return { rows, errors: h.errors };
     } finally {
         await h.context.close();
-        await app.stop();
     }
 }
 
@@ -295,8 +290,7 @@ export function judgeCeremony({ rows }, { verdict }) {
 // the blur.
 const CONTINUITY = { blurMs: 3000, afterMs: 1500, settleMs: 9000, levelDb: 6, withinSec: 0.3 };
 
-export async function appContinuityUnit(browser, { seed }) {
-    const app = await startIsolatedServer();
+export async function appContinuityUnit(browser, app, { seed }) {
     const h = await openApp(browser, app, 'mixed-tools', 10.4, seed);
     try {
         await enableSound(h, 'townBand');
@@ -307,7 +301,6 @@ export async function appContinuityUnit(browser, { seed }) {
         return { ep, tap, pcm, errors: h.errors };
     } finally {
         await h.context.close();
-        await app.stop();
     }
 }
 
@@ -333,8 +326,7 @@ export function judgeContinuity({ ep, tap, pcm, errors }, { verdict }) {
 // the limit itself, the delta is reported as INFO, not judged.
 const FRAME_COST = { segmentMs: 15000, settleMs: 3000, scenario: 'perf-12-agents' };
 
-export async function appFrameCostUnit(browser, { seed }) {
-    const app = await startIsolatedServer();
+export async function appFrameCostUnit(browser, app, { seed }) {
     const h = await openApp(browser, app, FRAME_COST.scenario, 12, seed);
     try {
         const segment = async () => {
@@ -354,7 +346,6 @@ export async function appFrameCostUnit(browser, { seed }) {
         return { off1, off2, on1, on2, errors: h.errors };
     } finally {
         await h.context.close();
-        await app.stop();
     }
 }
 
@@ -377,8 +368,7 @@ export function judgeFrameCost({ off1, off2, on1, on2, errors }, { verdict, info
 // over [10, 20] s after it is INFO here (judged on the virtual clock).
 const AWAKENING = { onsetDbfs: -70, settleMs: 20000, offOnGapMs: 2000, afterMs: 4000 };
 
-export async function appAwakeningUnit(browser, { seed }) {
-    const app = await startIsolatedServer();
+export async function appAwakeningUnit(browser, app, { seed }) {
     const h = await openApp(browser, app, 'mixed-tools', 10.4, seed);
     try {
         await enableSound(h, 'townBand');
@@ -393,7 +383,6 @@ export async function appAwakeningUnit(browser, { seed }) {
         return { rows, tap, pcm, errors: h.errors };
     } finally {
         await h.context.close();
-        await app.stop();
     }
 }
 
@@ -425,8 +414,7 @@ export function judgeAwakening({ rows, tap, pcm, errors }, { verdict, info }, li
 // captions a needs-you raised through the live producers, and an error.
 const CAPTION_PROBE = { waitMs: 4000 };
 
-export async function appCaptionUnit(browser, { seed }) {
-    const app = await startIsolatedServer();
+export async function appCaptionUnit(browser, app, { seed }) {
     const h = await openApp(browser, app, 'mixed-tools', 10.4, seed);
     try {
         const agents = [
@@ -448,7 +436,6 @@ export async function appCaptionUnit(browser, { seed }) {
         return { raised, rows, snapshot, errors: h.errors };
     } finally {
         await h.context.close();
-        await app.stop();
     }
 }
 

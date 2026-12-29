@@ -1,8 +1,8 @@
 // The band's instruments (plan 6.1, MUSL-1, MUSL-5, C5): the Isle Band — a
 // breathy wooden whistle; a bowed fiddle and a free-reed concertina;
 // Karplus–Strong lute, harp, hammered dulcimer and pizzicato upright; a
-// modal marimba and a steel-comb music box; brushes and a small kit — and
-// the Chip band's console waves, behind one note API:
+// modal marimba and a steel-comb music box; brushes and a small kit —
+// behind one note API:
 //
 //   createInstrument(engine, name, { dest, rng })
 //     → { name, note(t, hz, dur, vel, { pan, bright, soft }) → end | null,
@@ -722,7 +722,8 @@ class Instrument {
         this.rng = typeof rng === 'function' ? rng : rngStream(`music.instrument.${name}`);
         this._voices = new Set();
         this._lane = null;
-        this._laneSpec = null;
+        this._laneSpec = name === 'whistle' ? WHISTLE.lane : name === 'fiddle' ? FIDDLE.lane : null;
+        this._laneActive = false;
         const bank = engine?.bank;
         this.ready = this.row.baked ? bakeInstrument(bank, name) : Promise.resolve(true);
     }
@@ -765,7 +766,7 @@ class Instrument {
     // A vacated seat can let its pitched tails ring out normally. Only
     // the looping noise source needs an explicit stop at the boundary.
     closeLane(t) {
-        this._laneSpec = null;
+        this._laneActive = false;
         if (!this._lane) return;
         this._releaseLane(t);
         for (const src of this._lane.sources) {
@@ -1065,10 +1066,8 @@ class Instrument {
         nodes.push(depth);
     }
 
-    // The noise lane (the whistle's breath, the fiddle's bow hair): one per
-    // instance, opened by its first note (a player that never plays holds no
-    // lane) and kept, silent between notes, until dispose(); each note moves
-    // its band and chiffs its gain (L: the recipe's `lane`).
+    // One noise lane per occupied wind or bow seat. Notes move its band
+    // and gain, and vacating the seat stops its looping source.
     _openLane(ctx, at, L) {
         if (typeof ctx.createBiquadFilter !== 'function') return null;
         const src = this.engine?.noiseSource?.('white', { rng: this.rng });
@@ -1090,22 +1089,21 @@ class Instrument {
         return { sources: [src], env, bp };
     }
 
-    // Open a deferred continuous noise lane before the Transport schedules
-    // the next window so no later note absorbs the lane's setup nodes.
+    // Seat selection opens the lane before the first note. Transport retries
+    // deferred opens only for occupied seats while the pool is warming up.
+    activateLane(ctx, at) {
+        this._laneActive = true;
+        this.prepareLane(ctx, at);
+    }
+
     prepareLane(ctx, at) {
-        if (this._lane || !this._laneSpec || !ctx) return;
-        const lane = this._openLane(ctx, at, this._laneSpec);
-        if (lane) {
-            this._lane = lane;
-            this._laneSpec = null;
-        }
+        if (!this._laneActive || this._lane || !this._laneSpec || !ctx) return;
+        this._lane = this._openLane(ctx, at, this._laneSpec);
     }
 
     _laneNote(ctx, t, hz, end, level, L) {
-        if (!this._lane && !this._laneSpec) {
-            this._lane = this._openLane(ctx, t, L);
-            if (!this._lane) this._laneSpec = L;
-        }
+        // Standalone players have no seat selector.
+        if (!this._laneActive) this.activateLane(ctx, t);
         const lane = this._lane;
         if (!lane) return;
         const g = level * LANE_NOISE_MATCH;

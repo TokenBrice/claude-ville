@@ -30,7 +30,7 @@ export async function pinSequencer({ preset, piece, onMark = null }) {
 
 // ---------------------------------------------------------------- world ----
 let agentSeq = 0;
-export function makeAgent(status, provider = 'claude', extra = {}) {
+function makeAgent(status, provider = 'claude', extra = {}) {
     agentSeq++;
     return {
         id: `har-${agentSeq}`,
@@ -62,7 +62,7 @@ export function makeWorld(spec = {}) {
 }
 
 // ----------------------------------------------------------- atmosphere ----
-export const FIXED_DATE = () => new Date(2026, 6, 15, 12, 0, 0); // mid-July: summer
+const FIXED_DATE = () => new Date(2026, 6, 15, 12, 0, 0); // mid-July: summer
 
 // Find the hour that lands the requested phase at the requested progress for
 // this weather, scanning the day in 2-minute steps. Minute 0 is avoided so the
@@ -83,7 +83,7 @@ export function hourFor(phase, progress = 0.5, weatherOverride = null) {
 // date and night on another. A scene that means a place in the colour script
 // pins it by grade key (`key` plus `keyOffsetMin`) on FIXED_DATE's own day
 // shift, the way world:golden-hours pins its scenes.
-export function hourForKey(key, offsetMin = 0, weatherOverride = null) {
+function hourForKey(key, offsetMin = 0, weatherOverride = null) {
     const snap = createAtmosphereSnapshot({ now: FIXED_DATE(), weatherOverride });
     const minute = gradeKeyMinute(key, dayShiftFor(snap)) + offsetMin;
     return (((minute % 1440) + 1440) % 1440) / 60;

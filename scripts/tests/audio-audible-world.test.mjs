@@ -5,7 +5,6 @@ import {
     LINK_LOST_AFTER_MS,
     LinkHealth,
     audibleAgents,
-    digestNotes,
     waitState,
 } from '../../claudeville/src/presentation/shared/audio/AudibleWorld.js';
 
@@ -69,23 +68,4 @@ test('reconnect flutter, a cold start and a live polling fallback are not losses
     assert.equal(polling.check(60_000), null);
     polling.observe('watcher:state', { ok: false, code: 'poll-failed' }, 61_000);
     assert.equal(polling.check(61_000 + LINK_LOST_AFTER_MS), 'lost');
-});
-
-test('the digest phrase is past first and the open wait last', () => {
-    assert.deepEqual(
-        digestNotes({ awayMs: 90_000, summary: { errorAgentCount: 1, waitingAgents: 1, pushes: 2 } }),
-        ['gold', 'gold', 'red', 'amber'],
-    );
-    assert.deepEqual(digestNotes({ summary: { completed: 1, commits: 1, rateLimitAgentCount: 1 } }),
-        ['gold', 'stone', 'amber']);
-});
-
-test('the digest phrase keeps five notes, two per family, dropping good news before bad and never the wait', () => {
-    const notes = digestNotes({ summary: { pushes: 9, completed: 9, errorAgentCount: 9, waitingAgents: 9 } });
-    assert.deepEqual(notes, ['gold', 'red', 'red', 'amber', 'amber']);
-});
-
-test('an empty digest is no phrase', () => {
-    assert.deepEqual(digestNotes({ awayMs: 90_000, summary: {} }), []);
-    assert.deepEqual(digestNotes(null), []);
 });

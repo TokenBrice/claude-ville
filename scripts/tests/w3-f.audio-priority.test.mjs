@@ -4,11 +4,9 @@ import assert from 'node:assert/strict';
 import {
     CUE_LANES,
     CueGovernor,
-    LONG_TURN_CAPS,
     collapseCueBurst,
     compareCuePriority,
     cueLifecycleDecision,
-    longTurnDetails,
 } from '../../claudeville/src/presentation/shared/audio/CueGovernor.js';
 
 test('an urgent cue preempts a routine cue', () => {
@@ -91,7 +89,7 @@ function recordingGovernor(options = {}) {
     const play = (cue, stage = {}) => {
         if (stage.prepare) {
             events.push({ stage: 'prepare', kind: cue.kind });
-            return () => events.push({ stage: 'cancel', kind: cue.kind });
+            return;
         }
         events.push({
             stage: stage.announceOnly ? 'announce' : (cue.flock ? 'flock' : 'play'),
@@ -135,18 +133,17 @@ test('a team arrival burst is held until its gathering replaces it', t => {
 
     assert.deepEqual(events.map(event => `${event.stage}:${event.kind}`), [
         'prepare:arrival',
-        'cancel:arrival',
         'play:council',
     ]);
     assert.deepEqual(
-        { count: events[2].replaces.count, parts: events[2].replaces.parts },
+        { count: events[1].replaces.count, parts: events[1].replaces.parts },
         { count: 2, parts: '2 arrivals' },
     );
     assert.equal(governor.snapshot().ceremonies.superseded, 1);
     governor.destroy();
 });
 
-test('a ceremony replaces a just-announced aggregate and releases its unsounded notes', t => {
+test('a ceremony replaces a just-announced aggregate', t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
     const { governor, events, play } = recordingGovernor();
     governor.submit(arrival('a'), play);
@@ -157,8 +154,7 @@ test('a ceremony replaces a just-announced aggregate and releases its unsounded 
 
     // Inside the spacing window the council would be refused without supersedes.
     assert.equal(governor.submit(ceremony('council', ['a', 'b', 'c']), play), true);
-    assert.deepEqual(events.slice(-2).map(event => `${event.stage}:${event.kind}`), [
-        'cancel:arrival',
+    assert.deepEqual(events.slice(-1).map(event => `${event.stage}:${event.kind}`), [
         'play:council',
     ]);
     assert.deepEqual(events.at(-1).replaces, {
@@ -271,30 +267,6 @@ test('outcomes keep a reserve of the routine budget; one Major at a time', () =>
     assert.equal(governor.submit(outcome('commit'), play), true);
     assert.equal(governor.submit(outcome('push'), play), false, 'the shared 6 per minute is spent');
     assert.deepEqual(events.map(event => event.kind), ['r0', 'r1', 'r2', 'r3', 'release', 'commit']);
-    governor.destroy();
-}));
-
-test('a long turn sounds as a Medium "your move" at most once a minute and 12 times an hour (SND-1)', () => withClock((clock) => {
-    const governor = new CueGovernor();
-    const long = { kind: 'turnDone', long: true, count: 1 };
-    assert.deepEqual(LONG_TURN_CAPS, { minGapMs: 60_000, perHour: 12, windowMs: 3_600_000 });
-    assert.deepEqual(longTurnDetails(long, governor), { long: true, tier: 'medium' });
-    clock.now += 59_000;
-    assert.deepEqual(longTurnDetails(long, governor), {}, 'closer than 60 s: an ordinary finished turn');
-    // A hidden page hears no outcomes and spends no cap; an ordinary turn is never long.
-    clock.now += 1_000;
-    assert.deepEqual(longTurnDetails(long, governor, true), {});
-    assert.deepEqual(longTurnDetails({ kind: 'turnDone', long: false }, governor), {});
-    assert.deepEqual(longTurnDetails({ kind: 'push', long: true }, governor), {});
-    const first = 1_000_000;
-    let heard = 1;
-    for (let i = 0; i < 30; i++) {
-        if (longTurnDetails(long, governor).long) heard++;
-        clock.now += 60_000;
-    }
-    assert.equal(heard, 12, 'an hour holds 12');
-    clock.now = first + LONG_TURN_CAPS.windowMs;
-    assert.equal(longTurnDetails(long, governor).long, true, 'the first one has left the window');
     governor.destroy();
 }));
 

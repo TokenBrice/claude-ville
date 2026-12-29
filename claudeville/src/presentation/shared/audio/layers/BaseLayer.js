@@ -27,7 +27,6 @@ export class BaseLayer {
         this.out = null;
         this.airOut = null;
         this._nodes = [];
-        this._sources = [];
         this._processes = new Set();
     }
 
@@ -41,7 +40,7 @@ export class BaseLayer {
         this._start(ctx);
     }
 
-    // Subclasses build their graph here; nodes registered via track()/trackSource().
+    // Subclasses build their graph here; nodes registered via track().
     _start(_ctx) {}
 
     // Intensity 0..1, scaled by the layer's mix trim. Long time constants keep
@@ -84,21 +83,12 @@ export class BaseLayer {
         for (const node of nodes) if (node) this._nodes.push(node);
     }
 
-    trackSource(...sources) {
-        for (const source of sources) if (source) this._sources.push(source);
-    }
-
     // Put a scheduler on the engine Transport (S4): `proc.schedule(from, to)`
     // places sounds in audio time; timers never do. Unregistered on stop().
     registerProcess(proc) {
         if (!this.running || !proc) return proc;
         this._processes.add(proc);
         return this.engine.transport.register(proc);
-    }
-
-    unregisterProcess(proc) {
-        if (!this._processes.delete(proc)) return;
-        this.engine.transport.unregister(proc);
     }
 
     // An Island Air send of `amount` (linear), after the layer's level so dry
@@ -140,17 +130,15 @@ export class BaseLayer {
 
         const silentAt = this.out ? this.engine.stopGroup(this.out, 0.08) : this.engine.now();
         if (this.airOut) this.engine.stopGroup(this.airOut, 0.08);
-        for (const source of this._sources) {
-            try { source.stop(silentAt + 0.01); } catch { /* already stopped */ }
-        }
-        const doomed = [...this._sources, ...this._nodes, this.out, this.airOut];
+        const doomed = [...this._nodes, this.out, this.airOut];
         const disconnectMs = Math.max(0, (silentAt - this.engine.now() + 0.2) * 1000);
-        setTimeout(() => {
+        const disconnect = () => {
             for (const node of doomed) {
                 try { node?.disconnect?.(); } catch { /* already disconnected */ }
             }
-        }, disconnectMs);
-        this._sources = [];
+        };
+        if (this.engine.afterFade) this.engine.afterFade(disconnect, disconnectMs);
+        else disconnect();
         this._nodes = [];
         this.out = null;
         this.airOut = null;

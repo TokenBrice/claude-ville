@@ -14,26 +14,17 @@
 // per Transport window (S4), never by timers; a note whose time has passed
 // is dropped, never moved.
 //
-// The Sequencer owns its playlist and has no public "hold" hook, so
-// `holdTownBand` wraps the one call where a visit hands over to the next
-// (`_planTownBand`, called a breath after a visit ends) on that instance
-// only, and hands it back untouched on release.
-
 import { chordPitchClasses, musicKey } from './ScoreKit.js';
-import { BaseLayer } from '../layers/BaseLayer.js';
+import { dbToGain } from '../DuckScheduler.js';
+import { BandLayer, TOWN_BAND_TRIM, withinRange } from '../music/BandLayer.js';
 import { noteHz } from '../MusicalScale.js';
 import { rngStream } from '../Rng.js';
-import { INSTRUMENTS, createInstrument } from '../music/Instruments.js';
+import { INSTRUMENTS } from '../music/Instruments.js';
 import { cellScore, engineFigure, nearestVoicing } from '../music/Sequencer.js';
 import { voicingFor } from '../music/Voicings.js';
 import { EVENSONG_BPM, EVENSONG_DAY_BARS, EVENSONG_GAIN_DB, EVENSONG_VOICES } from './Evensong.js';
 
 const EPS = 1e-6;
-const dbToGain = db => Math.pow(10, (Number(db) || 0) / 20);
-
-// Sequencer PRESETS.townBand.trim (S2) and its breath between visits.
-export const TOWN_BAND_TRIM = 0.536;
-export const EVENSONG_BREATH_SEC = 1.4;
 // The Evensong layer's trim: the band's, 3 dB down (EVENSONG_GAIN_DB).
 export const EVENSONG_TRIM = TOWN_BAND_TRIM * dbToGain(EVENSONG_GAIN_DB);
 // The three-voice balance the harness calibrated against the shipped engine
@@ -121,53 +112,13 @@ export function compileEvensongEvents(score) {
     return { events, totalSec: beatToSec(totalBeats) };
 }
 
-function withinRange(semi, range) {
-    if (!range) return semi;
-    let s = semi;
-    while (s > range[1]) s -= 12;
-    while (s < range[0]) s += 12;
-    return s > range[1] ? null : s;
-}
-
-/**
- * Hold the Town band's next visit for an Evensong: `onBreath(t)` is asked at
- * each hand-over (`t`, audio seconds, is where the next visit's first note
- * would fall) and returns null to let the band go on, or `{ resumeAt }` to
- * keep the band silent until `resumeAt`. Returns `release()`, which restores
- * the instance's own method. False when the sequencer has no hand-over to
- * hold.
- */
-export function holdTownBand(sequencer, onBreath) {
-    if (!sequencer || typeof sequencer._planTownBand !== 'function' || typeof onBreath !== 'function') return false;
-    const own = Object.prototype.hasOwnProperty.call(sequencer, '_planTownBand') ? sequencer._planTownBand : null;
-    const plan = sequencer._planTownBand;
-    const held = function heldPlanTownBand(t) {
-        let taken = null;
-        try {
-            taken = onBreath(t);
-        } catch {
-            taken = null; // an Evensong never stops the band
-        }
-        const resumeAt = Number(taken?.resumeAt);
-        return plan.call(this, Number.isFinite(resumeAt) && resumeAt > t ? resumeAt : t);
-    };
-    sequencer._planTownBand = held;
-    return function release() {
-        if (sequencer._planTownBand !== held) return;
-        if (own) sequencer._planTownBand = own;
-        else delete sequencer._planTownBand;
-    };
-}
-
-export class BandEngine extends BaseLayer {
+export class BandEngine extends BandLayer {
     constructor(engine, options = {}) {
         super(engine, {
             trim: EVENSONG_TRIM, group: 'music', director: 'bgm', rng: 'music.evensong.choice', ...options,
         });
         this.name = 'music:evensong';
         this._perform = rngStream('music.evensong.perform');
-        this._seats = null;
-        this._players = new Map();
         this._song = null; // { events, index, startsAt, endsAt, family }
         this._prepared = null; // the arrangement the seats were built for
         this.dropped = 0;
@@ -191,7 +142,6 @@ export class BandEngine extends BaseLayer {
             band: EVENSONG_VOICING_BAND,
         });
         const offsets = EVENSONG_SEAT_OFFSET_DB[fam];
-        const ctx = this.engine.context;
         const now = this.engine.now();
         for (const name of EVENSONG_VOICES) {
             const spec = voicing.seats?.[name];
@@ -202,7 +152,7 @@ export class BandEngine extends BaseLayer {
             seat.bus.gain.setTargetAtTime(gain, now, 0.02);
             this.setSeatPan(seat, spec?.pan, now);
             seat.air?.gain.setTargetAtTime(spec ? Math.max(0, Number(spec.air) || 0) : 0, now, 0.02);
-            if (spec?.instrument) this._player(name, spec.instrument, ctx);
+            if (spec?.instrument) this._player(name, spec.instrument);
         }
         this.setLevel(level, 0.05);
         this._prepared = { family: fam, keyframe: voicing.keyframe ?? keyframe, voicing };
@@ -223,6 +173,12 @@ export class BandEngine extends BaseLayer {
         const { events, totalSec } = compileEvensongEvents(score);
         if (!events.length) return { ok: false, why: 'silent' };
         const startsAt = Math.max(Number(at) || 0, this.engine.now());
+        // Preparing a queued song may precede its visit by several minutes.
+        // Start continuous lanes only when that visit takes the seats.
+        for (const name of EVENSONG_VOICES) {
+            const instrument = this._seats[name]?.spec?.instrument;
+            if (instrument) this._player(name, instrument)?.activateLane(this.engine.context, startsAt);
+        }
         this._song = { events, index: 0, startsAt, endsAt: startsAt + totalSec, family };
         this._publishClock(score, startsAt, this._song.endsAt);
         this.registerProcess(this);
@@ -281,30 +237,14 @@ export class BandEngine extends BaseLayer {
     // ── layer lifecycle ──
 
     _start(ctx) {
-        this._seats = {};
-        for (const name of EVENSONG_VOICES) {
-            const bus = ctx.createGain();
-            bus.gain.value = 0;
-            let pan = bus;
-            if (ctx.createStereoPanner) {
-                pan = ctx.createStereoPanner();
-                bus.connect(pan);
-            }
-            pan.connect(this.out);
-            const air = this.airSend(0, pan);
-            this.track(bus, pan);
-            this._seats[name] = { bus, pan, air, spec: null };
-        }
+        this._buildSeats(ctx, EVENSONG_VOICES, this.out);
         this._prepared = null;
     }
 
     stop() {
         if (!this.running) return undefined;
         const silentAt = super.stop() ?? this.engine.now();
-        for (const player of this._players.values()) player.dispose?.(silentAt);
-        this._players.clear();
         this.engine.musicClock?.clear('evensong');
-        this._seats = null;
         this._song = null;
         this._prepared = null;
         return silentAt;
@@ -313,12 +253,6 @@ export class BandEngine extends BaseLayer {
     // ── Transport process ──
 
     rearm() {}
-
-    prepareWindow(from) {
-        const ctx = this.engine.context;
-        if (!this.running || !ctx) return;
-        for (const player of this._players.values()) player.prepareLane?.(ctx, from);
-    }
 
     schedule(from, to) {
         const song = this._song;
@@ -339,19 +273,6 @@ export class BandEngine extends BaseLayer {
         }
         this.dropped += dropped;
         return dropped;
-    }
-
-    _player(seatName, instrument) {
-        const key = `${seatName}|${instrument}`;
-        let player = this._players.get(key);
-        if (!player) {
-            const seat = this._seats?.[seatName];
-            if (!seat) return null;
-            player = createInstrument(this.engine, instrument, { dest: seat.bus, rng: this._perform });
-            if (!player) return null;
-            this._players.set(key, player);
-        }
-        return player;
     }
 
     _play(t, ev) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { AmbientAudioController } from '../../claudeville/src/presentation/shared/AmbientAudioController.js';
+import { BaseLayer } from '../../claudeville/src/presentation/shared/audio/layers/BaseLayer.js';
 import { AudioEngine } from '../../claudeville/src/presentation/shared/audio/AudioEngine.js';
 import { IslandAir, airCrossfadeGains } from '../../claudeville/src/presentation/shared/audio/IslandAir.js';
 import { NoisePool, SampleBank } from '../../claudeville/src/presentation/shared/audio/SampleBank.js';
@@ -262,6 +263,11 @@ test('the controller keeps playing Signals through idle, without re-arming or re
     assert.equal(engine.idle, true);
     assert.equal(controller.soundView().soundState, 'playing');
     assert.equal(controller.unlockArmed, false);
+    const resumes = context.resumes;
+    assert.equal(controller._debugSnapshot().rms, 0);
+    assert.equal(engine.rms(), 0);
+    assert.equal(context.analysers, 0);
+    assert.equal(context.resumes, resumes);
 
     engine.connectVoice(node()).dispose();
     await settle();
@@ -345,15 +351,8 @@ test('a cold noise pool lends one-shots a short grain and never finishes a build
     assert.equal(warm.buffer.length, 681607);
     assert.ok(pool.source(ctx, 'white', { rng: () => 0.5 }));
 
-    // Completing brown:0 while brown:1..2 still build must reuse brown:0 without
-    // spawning an orphaned brown:0 NoiseBuild in _builds.
-    pool.prebuild('brown');
-    while (!pool._buffers.has('brown:0') && idle.length) idle.shift()({ didTimeout: true });
-    assert.ok(pool._buffers.has('brown:0'));
-    assert.equal(pool._builds.has('brown:0'), false);
-    const partial = pool.reserveOneShot(ctx, 'brown', 0.1);
-    assert.equal(partial.buffer, pool._buffers.get('brown:0'));
-    assert.equal(pool._builds.has('brown:0'), false, 'ready buffer reused without orphaned build');
+    assert.equal(warm.buffer, pool._buffers.get('white:0'));
+    assert.equal(pool._builds.has('white:0'), false, 'ready buffer reused without orphaned build');
 });
 
 test('AudioEngine handles failed idle wake, late native resume, running prewarm and missing getOutputTimestamp', async (t) => {
@@ -384,7 +383,7 @@ test('AudioEngine handles failed idle wake, late native resume, running prewarm 
         get state() { return this._startedRunning ? 'running' : super.state; }
         async suspend() { this._startedRunning = false; return super.suspend(); }
     }
-    setGlobal(t, 'window', { AudioContext: RunningOnCreate });
+    window.AudioContext = RunningOnCreate;
     const pre = stubGraph(new AudioEngine());
     t.after(() => pre.dispose());
     await pre.prewarm();
@@ -435,7 +434,7 @@ test('AudioEngine drops stale voices on rejected idle resume and suspends a late
         context.resumes++;
         return new Promise(resolve => { resolveLate = resolve; });
     };
-    engine.rms(); // wakes idle context
+    void engine.sampleRms(); // explicit QA wake
     await settle();
     const suspendPromise = engine.suspend();
     await pass(1_500);
@@ -447,6 +446,135 @@ test('AudioEngine drops stale voices on rejected idle resume and suspends a late
     await settle();
     assert.equal(realState(context), 'suspended', 'late native resume re-suspended');
 });
+
+test('a volume reset while off leaves the next idle wake usable', async t => {
+    const { engine, context, pass } = await startedEngine(t);
+    engine.start();
+    await pass(12_000);
+    engine.stop();
+    engine.setVolumeStep(6);
+    assert.equal(engine._idleResume, null);
+    engine.start();
+    await settle();
+    assert.equal(realState(context), 'running');
+    assert.equal(engine._idleResume, null);
+    await pass(12_000);
+    assert.equal(await engine.sampleRms(), 0.5);
+});
+
+test('failed idle suspend rolls back and an external resume re-arms idle checks', async t => {
+    const { engine, context, pass } = await startedEngine(t);
+    engine.start();
+    const suspend = t.mock.method(context, 'suspend');
+    suspend.mock.mockImplementationOnce(async () => { throw new Error('busy'); });
+    await pass(11_000);
+    assert.equal(engine.idle, false);
+    assert.ok(engine._idleTimer);
+    await context.suspend();
+    await pass(11_000);
+    assert.equal(engine._idleTimer, null);
+    await context.resume();
+    await pass(11_000);
+    assert.equal(engine.idle, true);
+    engine.air = { settle: t.mock.fn(), destroy() {} };
+    await engine.suspend();
+    assert.equal(engine.air.settle.mock.callCount(), 1);
+});
+
+test('disposing during an idle wake disconnects the pending voice and cancels graph cleanup timers', async t => {
+    const { engine, context, pass } = await startedEngine(t);
+    engine.start();
+    await pass(12_000);
+    context.refuses = true;
+    const source = node();
+    engine.connectVoice(source);
+    assert.equal(engine._pendingIdleVoices.size, 1);
+    const layer = new BaseLayer(engine, { group: 'music', director: 'bgm' });
+    const out = node();
+    out.connect(engine.fadeGain);
+    layer.out = out;
+    layer.running = true;
+    layer.stop();
+    engine._openWake();
+    const close = engine.endWake(10);
+    assert.equal(engine._graphTimers.size, 2);
+    await engine.dispose();
+    assert.equal(await close, false);
+    assert.equal(out.outputs.size + source.outputs.size, 0);
+    assert.equal(engine._pendingIdleVoices.size + engine._graphTimers.size, 0);
+    assert.equal(engine._idleResume, null);
+});
+
+test('idle timeout alone re-suspends a late native resume', async t => {
+    const { engine, context, pass } = await startedEngine(t);
+    engine.start();
+    await pass(12_000);
+    const native = context.resume.bind(context);
+    const late = Promise.withResolvers();
+    context.resume = () => late.promise;
+    engine.connectVoice(node());
+    await pass(1_250);
+    assert.equal(engine._idleResume, null);
+    assert.equal(engine._wantRunning, false);
+    assert.equal(engine._liveVoices, 0);
+    await native();
+    late.resolve();
+    await settle();
+    assert.equal(realState(context), 'suspended');
+});
+
+test('a timed-out automatic wake leaves a late native resume suspended', async t => {
+    const { engine, context, pass } = await startedEngine(t);
+    const native = context.resume.bind(context);
+    await engine.suspend();
+    const late = Promise.withResolvers();
+    context.resume = () => late.promise;
+    const wake = engine.wake();
+    await pass(1_250);
+    assert.equal(await wake, false);
+    assert.equal(engine._wantRunning, false);
+    assert.equal(engine.idleResumeFailed, true);
+    await native();
+    late.resolve();
+    await settle();
+    assert.equal(realState(context), 'suspended');
+    context.resume = native;
+    assert.equal(await engine.wake(), true);
+    assert.equal(engine.idleResumeFailed, false);
+});
+
+for (const failure of ['hung', 'rejected']) {
+    test(`a ${failure} hidden resume captions once, releases the agent and restores OS alerts`, async t => {
+        let controller;
+        const { engine, context, pass } = await startedEngine(t, () => {
+            controller = new AmbientAudioController();
+            t.after(() => controller.destroy());
+            return controller.engine;
+        });
+        Object.assign(controller, {
+            _gestureSeen: true, _windowBlurred: true, enabled: true, mode: 'signals', background: 'signals',
+        });
+        controller._syncPresence(true);
+        controller._emitBellState();
+        assert.equal(controller._bellRings, true);
+        await engine.suspend();
+        const play = t.mock.method(controller.directors.signals, 'cue', () => true);
+        if (failure === 'hung') context.refuses = true;
+        else t.mock.method(context, 'resume', async () => { throw new Error('denied'); });
+        controller._handleHiddenSummons({ agentId: 'ada' });
+        controller._handleHiddenSummons({ agentId: 'ada' });
+        await pass(1_250);
+        assert.equal(play.mock.callCount(), 1);
+        assert.equal(play.mock.calls[0].arguments[1].announceOnly, true);
+        assert.equal(controller._hiddenSummonsPending.size, 0);
+        assert.equal(controller._bellRings, false);
+        controller._windowBlurred = false;
+        controller._startActivation();
+        await pass(1_250);
+        assert.equal(controller._activation, null);
+        assert.equal(controller._bellRings, false);
+    });
+}
 
 test('the spend sections walk the roster once', () => {
     let walks = 0;
@@ -509,5 +637,17 @@ test('fiddle defers opening its noise lane to prepareLane() when the pool is sti
     created = 0;
     fiddle.note(2.6, 440, 1.0, 0.8);
     assert.equal(created, 4);
-    fiddle.dispose(3.0);
+    for (const player of [fiddle, createInstrument(engine, 'whistle', { dest, rng: () => 0.5 })]) {
+        player.activateLane(ctx, 3);
+        player.closeLane(4);
+        created = 0;
+        player.prepareLane(ctx, 5);
+        assert.equal(created, 0, 'vacant seats stay closed');
+        player.activateLane(ctx, 6);
+        assert.equal(created, 3, 'seat selection opens the lane');
+        created = 0;
+        player.note(6.1, 440, 1.0, 0.8);
+        assert.ok(created <= 4, `${player.name} returning note used ${created} nodes`);
+        player.dispose(8);
+    }
 });

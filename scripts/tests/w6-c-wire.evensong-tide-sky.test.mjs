@@ -37,14 +37,13 @@ import { AmbientAudioController } from '../../claudeville/src/presentation/share
 import { BgmDirector } from '../../claudeville/src/presentation/shared/audio/BgmDirector.js';
 import { MusicClock } from '../../claudeville/src/presentation/shared/audio/MusicClock.js';
 import { setRngSeed } from '../../claudeville/src/presentation/shared/audio/Rng.js';
+import { Sequencer } from '../../claudeville/src/presentation/shared/audio/music/Sequencer.js';
+import { TOWN_BAND_TRIM, EVENSONG_BREATH_SEC } from '../../claudeville/src/presentation/shared/audio/music/BandLayer.js';
 import {
     BandEngine,
-    EVENSONG_BREATH_SEC,
     EVENSONG_SEAT_OFFSET_DB,
     EVENSONG_TRIM,
-    TOWN_BAND_TRIM,
     compileEvensongEvents,
-    holdTownBand,
 } from '../../claudeville/src/presentation/shared/audio/bgm/BandEngine.js';
 import {
     EVENSONG_GAIN_DB,
@@ -321,6 +320,26 @@ test('an agent that leaves closes its open error in the ledger, as in the Chroni
     }
 });
 
+test('muted idle clears the World effect and stops polling until Evensong continues', () => {
+    const band = bandAt21({ events: WORK_DAY });
+    try {
+        const { director, emitted } = band;
+        band.setClock(21, 0);
+        for (let i = 0; i < 400 && !emitted.length; i++) band.step();
+        assert.deepEqual(emitted.map(e => e.active), [true]);
+        band.step(3);
+        director.setMutedIdle(true);
+        assert.equal(director._interval, null);
+        assert.deepEqual(emitted.map(e => e.active), [true, false]);
+        director.setMutedIdle(false);
+        assert.ok(director._interval);
+        assert.deepEqual(emitted.map(e => e.active), [true, false, true]);
+        assert.ok(emitted.at(-1).durationMs < emitted[0].durationMs);
+    } finally {
+        band.close();
+    }
+});
+
 test('Evensong waits for the soft 21:00 chime, then plays in the breath after the current visit', () => {
     const band = bandAt21({ events: WORK_DAY });
     try {
@@ -569,17 +588,13 @@ test('a paused band at 21:00 queues nothing, and the day provider replaces the l
     }
 });
 
-test('holdTownBand delays the hand-over and restores the sequencer on release', () => {
-    const calls = [];
-    const sequencer = { _planTownBand(t) { calls.push(t); } };
-    const release = holdTownBand(sequencer, t => (t === 10 ? { resumeAt: 70 } : null));
-    sequencer._planTownBand(10);
-    sequencer._planTownBand(80);
-    assert.deepEqual(calls, [70, 80]);
-    release();
-    sequencer._planTownBand(5);
-    assert.deepEqual(calls, [70, 80, 5]);
-    assert.equal(holdTownBand({}, () => null), false);
+test('a guest can defer a visit, but a stale or failed handover cannot stop the band', () => {
+    const seq = new Sequencer({}, { onVisitHandover: () => ({ resumeAt: 70 }) });
+    assert.equal(seq._handoverAt(10), 70);
+    assert.equal(seq._handoverAt(80), 80);
+    seq.onVisitHandover = () => { throw new Error('unavailable'); };
+    assert.equal(seq._handoverAt(10), 10);
+    assert.equal(new Sequencer({})._handoverAt(10), 10);
 });
 
 // ─── 2. The lunar tide ───────────────────────────────────────────────────────

@@ -17,15 +17,15 @@ export function defaultStorage() {
     try { return globalThis.window?.localStorage ?? null; } catch { return null; }
 }
 
-export const SOUND_ENABLED_KEY = 'claudeville.sound.enabled';
+const SOUND_ENABLED_KEY = 'claudeville.sound.enabled';
 // The single volume step of profiles before 7.8: read once, to seed every
 // preset's step (`migratePresetVolumes`), never written again.
-export const LEGACY_SOUND_VOLUME_KEY = 'claudeville.sound.volume';
-export const SOUND_VOLUMES_KEY = 'claudeville.sound.volumes';
-export const SOUND_CALIBRATION_KEY = 'claudeville.sound.calibration';
+const LEGACY_SOUND_VOLUME_KEY = 'claudeville.sound.volume';
+const SOUND_VOLUMES_KEY = 'claudeville.sound.volumes';
+const SOUND_CALIBRATION_KEY = 'claudeville.sound.calibration';
 // The level standard the stored steps are calibrated to. A profile without it
 // predates the calibrated master (1.1) and is reset once (D5).
-export const SOUND_CALIBRATION = '2';
+const SOUND_CALIBRATION = '2';
 export const SOUND_STEP_MAX = 10;
 export const SOUND_RECALIBRATED_MESSAGE = 'Sound was recalibrated to a new standard level.';
 
@@ -33,7 +33,7 @@ export const SOUND_RECALIBRATED_MESSAGE = 'Sound was recalibrated to a new stand
 // the four ways to listen and never shows a mode id. A mode id stored by an
 // older build (the retired Village, 'ambient') is not a choice any more and
 // reads as the default, the Town band.
-export const SOUND_MODE_KEY = 'claudeville.sound.mode';
+const SOUND_MODE_KEY = 'claudeville.sound.mode';
 export const SOUND_MODES = Object.freeze(['signals', 'bgm', 'bgmOnly']);
 export const DEFAULT_SOUND_MODE = 'bgm';
 export const SOUND_PRESETS = Object.freeze(['off', 'signals', 'townBand', 'townBandOnly']);
@@ -62,45 +62,45 @@ export function isTownBandPreset(preset) {
 }
 
 // What a visible but unfocused window plays (D3, UX-4).
-export const SOUND_BACKGROUND_KEY = 'claudeville.sound.background';
+const SOUND_BACKGROUND_KEY = 'claudeville.sound.background';
 export const SOUND_BACKGROUNDS = Object.freeze(['play', 'signals']);
-export const DEFAULT_SOUND_BACKGROUND = 'play';
+const DEFAULT_SOUND_BACKGROUND = 'play';
 
 // Signal reminders (D6): Standard follows the capped ladder, Gentle and Off
 // are the operator's quieter choices.
-export const SOUND_REMINDERS_KEY = 'claudeville.sound.reminders';
-export const SOUND_REMINDER_SETTINGS = Object.freeze(['standard', 'gentle', 'off']);
-export const DEFAULT_SOUND_REMINDERS = 'standard';
+const SOUND_REMINDERS_KEY = 'claudeville.sound.reminders';
+const SOUND_REMINDER_SETTINGS = Object.freeze(['standard', 'gentle', 'off']);
+const DEFAULT_SOUND_REMINDERS = 'standard';
 
 // Captions (3.8, S6): `auto` shows signals only whether sound is off or on;
 // `events` and `all` opt into routine/event and scenery captions.
-export const CAPTIONS_KEY = 'claudeville.captions';
+const CAPTIONS_KEY = 'claudeville.captions';
 export const CAPTION_SETTINGS = Object.freeze(['auto', 'signals', 'events', 'all']);
-export const DEFAULT_CAPTIONS = 'auto';
+const DEFAULT_CAPTIONS = 'auto';
 
 // Output (7.7, UX-10): chosen by hand, never detected.
-export const SOUND_OUTPUT_KEY = 'claudeville.sound.output';
-export const SOUND_OUTPUTS = Object.freeze(['speakers', 'headphones', 'mono']);
-export const DEFAULT_SOUND_OUTPUT = 'speakers';
+const SOUND_OUTPUT_KEY = 'claudeville.sound.output';
+const SOUND_OUTPUTS = Object.freeze(['speakers', 'headphones', 'mono']);
+const DEFAULT_SOUND_OUTPUT = 'speakers';
 
 // Soften sudden sounds (7.7, UX-14): `auto` follows Reduce motion.
-export const SOUND_SOFTEN_KEY = 'claudeville.sound.soften';
-export const SOUND_SOFTEN_SETTINGS = Object.freeze(['auto', 'on', 'off']);
-export const DEFAULT_SOUND_SOFTEN = 'auto';
+const SOUND_SOFTEN_KEY = 'claudeville.sound.soften';
+const SOUND_SOFTEN_SETTINGS = Object.freeze(['auto', 'on', 'off']);
+const DEFAULT_SOUND_SOFTEN = 'auto';
 
 // Hush and quiet hours (7.7, UX-11): drop Town band to Signals (or pause
 // Town band only). Hush is a timestamp (ms since the epoch, 0 = none) and
 // survives a reload; quiet hours are fixed local-clock windows.
-export const SOUND_HUSH_UNTIL_KEY = 'claudeville.sound.hushUntil';
+const SOUND_HUSH_UNTIL_KEY = 'claudeville.sound.hushUntil';
 export const HUSH_DURATION_MS = 60 * 60 * 1000;
-export const SOUND_QUIET_HOURS_KEY = 'claudeville.sound.quietHours';
-export const QUIET_HOURS_SETTINGS = Object.freeze(['off', '22-08', '20-08', '23-07']);
-export const DEFAULT_QUIET_HOURS = 'off';
+const SOUND_QUIET_HOURS_KEY = 'claudeville.sound.quietHours';
+const QUIET_HOURS_SETTINGS = Object.freeze(['off', '22-08', '20-08', '23-07']);
+const DEFAULT_QUIET_HOURS = 'off';
 
 // Once per profile (7.5, UX-6): the moment-of-need offer was made.
 export const SOUND_INVITED_KEY = 'claudeville.sound.invited';
 // 7.1: the first-ever click on the sound control opened the presets.
-export const SOUND_CHIP_SEEN_KEY = 'claudeville.sound.chipSeen';
+const SOUND_CHIP_SEEN_KEY = 'claudeville.sound.chipSeen';
 
 const PRESET_VOLUME_DEFAULTS = Object.freeze(Object.fromEntries(VOLUME_MODES.map(mode => [mode, STANDARD_VOLUME_STEP])));
 
@@ -157,7 +157,7 @@ export function soundStep(value, fallback) {
     return Math.max(0, Math.min(SOUND_STEP_MAX, Math.round(number)));
 }
 
-export function soundCalibrated(storage = defaultStorage()) {
+function soundCalibrated(storage = defaultStorage()) {
     return storageGet(storage, SOUND_CALIBRATION_KEY) !== null;
 }
 
@@ -237,7 +237,7 @@ export function writePresetVolumeStep(preset, step, storage = defaultStorage()) 
 }
 
 /** Every preset's step, keyed by volume mode id (`{ signals, bgm }`). */
-export function readPresetVolumeSteps(storage = defaultStorage()) {
+function readPresetVolumeSteps(storage = defaultStorage()) {
     return Object.fromEntries(VOLUME_MODES.map(mode => [mode, readPresetVolumeStep(mode, storage)]));
 }
 

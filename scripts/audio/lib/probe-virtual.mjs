@@ -54,12 +54,18 @@ export function levelDiffCurve(a, b, sr, { hopSec = 0.1, floor = 1e-7 } = {}) {
     return out;
 }
 
-// Renders are cached per key so several checks share one render.
-export function makeRenderer(browser, baseUrl, { seed, noWorklets }) {
+// Only multi-unit renders survive their consumer. Long single-use PCM can be collected at once.
+export function makeRenderer(browser, baseUrl, { seed, noWorklets, consumers = {} }) {
     const cache = new Map();
-    return (key, spec) => {
-        if (!cache.has(key)) cache.set(key, renderVirtual(browser, baseUrl, { ...spec, name: key, noWorklets }, { seed }));
-        return cache.get(key);
+    return (key, spec, { program = true } = {}) => {
+        const entry = cache.get(key);
+        if (entry) {
+            if (--entry.remaining === 0) cache.delete(key);
+            return entry.render;
+        }
+        const render = renderVirtual(browser, baseUrl, { ...spec, name: key, noWorklets }, { seed, program });
+        if (consumers[key] > 1) cache.set(key, { render, remaining: consumers[key] - 1 });
+        return render;
     };
 }
 

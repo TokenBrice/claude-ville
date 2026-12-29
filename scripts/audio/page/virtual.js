@@ -39,7 +39,7 @@ const SETUP_LIMIT_MS = 20000;
 
 // Stem taps: the music bus post-duck (what it adds to the program sum), the
 // cue sum before its trim, and both sides of the limiter.
-export const STEM_SOURCES = {
+const STEM_SOURCES = {
     music: engine => engine._busOut('music'),
     cue: engine => engine.busInput('cue'),
     limiterIn: engine => engine._limiterIn,
@@ -161,7 +161,7 @@ function publishPcm(buffer, stems, extra = {}) {
     return [...names, ...Object.keys(extra)];
 }
 
-export function stage(name) {
+function stage(name) {
     const i = rendered?.names.indexOf(name) ?? -1;
     const pair = rendered?.extra[name];
     if (i < 0 && !pair) throw new Error(`no rendered channel pair ${name}`);
@@ -412,7 +412,7 @@ function scheduleActions(actions, { world, mark, controller, captions, at, onAcc
 // Actions also take {visibility:'hidden'|'visible'} and {window:'blur'|'focus'}.
 // Action `at` is seconds after warmup. Every returned time is audio time in
 // seconds from the start of the render.
-export async function runVirtual(spec) {
+async function runVirtual(spec) {
     const sampleRate = spec.sampleRate || 48000;
     // Wave 6: `musicProbe: { seatStems: [seat], countNodes, stopLint }` adds
     // one stem pair per seat (`seat:<name>`) after the bus stems.
@@ -570,7 +570,7 @@ export async function runVirtual(spec) {
 // what a real Toast renders per caption setting. Every time is seconds from
 // the start. spec: { mode, world, atmosphere, seconds, actions, storage,
 // captions, stepMs }.
-export async function runSilent(spec) {
+async function runSilent(spec) {
     const rngInfo = await setupRng(spec);
     seedSoundStorage({ ...spec, soundOff: true });
     const world = makeWorld(spec.world);
@@ -614,7 +614,7 @@ export async function runSilent(spec) {
 // level stated at the limiter input (1.1 acceptance: a +12 dBFS burst, the
 // static gain at -20 dBFS). The fade is pinned open.
 //   signals: [{ at, dur, dbAtLimiter, hz? (sine) | noise: true }]
-export async function runEngineUnit(spec) {
+async function runEngineUnit(spec) {
     const sampleRate = spec.sampleRate || 48000;
     const stems = spec.stems || ['limiterIn', 'limiterOut'];
     if (spec.noWorklets) globalThis.__claudevilleAudioNoWorklets = true;
@@ -666,7 +666,7 @@ export async function runEngineUnit(spec) {
 // {screenX, screenY, viewportW, viewportH} }]`. Taps: the music bus (dry;
 // the one bus beside the cues) and the air's wet return, both before the
 // program trim.
-export async function runAirUnit(spec) {
+async function runAirUnit(spec) {
     const sampleRate = spec.sampleRate || 48000;
     const stems = ['music', 'airWet'];
     const rngInfo = await setupRng(spec);

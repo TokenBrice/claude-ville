@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 
 import {
     ACCENT_CAP_PER_MIN,
-    BUILDINGS,
     BUILDING_IDS,
     accentRateFor,
     buildWorkshopState,
@@ -32,7 +31,7 @@ function silent(state) {
         const b = state.buildings[id];
         assert.equal(b.working, 0, id);
         assert.equal(b.accentRate, 0, id);
-        assert.deepEqual(b.slots, [], id);
+        assert.equal(b.startsPerMin, 0, id);
     }
 }
 
@@ -54,23 +53,6 @@ test('stale agents, a lost link and an idle village produce an empty work stratu
     silent(buildWorkshopState({ agents: [], now: NOW, memory }));
     // an observation older than staleMs is stale too
     silent(buildWorkshopState({ agents: [forgeEdit('a', 'x', { signalObservedAt: NOW - 90_000 })], now: NOW, staleMs: 60_000 }));
-});
-
-test('two agents at the forge hold two distinct slot pitches, stable while they stay', () => {
-    const memory = createWorkshopMemory();
-    let state = observeEdits(memory, ['smith-a', 'smith-b'], 5);
-    const forge = state.buildings.forge;
-    assert.equal(forge.working, 2);
-    const pitches = forge.slots.map(slot => slot.pitchIndex);
-    assert.equal(new Set(pitches).size, 2);
-    assert.ok(pitches.every(p => p >= 0 && p < BUILDINGS.forge.pitches));
-    // A third arrival never takes a pitch already sounding.
-    const before = new Map(forge.slots.map(s => [s.agentId, s.pitchIndex]));
-    state = buildWorkshopState({ agents: [forgeEdit('smith-a', 'z'), forgeEdit('smith-b', 'z'), forgeEdit('smith-c', 'z')], now: NOW + 12_000, memory });
-    const after = new Map(state.buildings.forge.slots.map(s => [s.agentId, s.pitchIndex]));
-    assert.equal(after.get('smith-a'), before.get('smith-a'));
-    assert.equal(after.get('smith-b'), before.get('smith-b'));
-    assert.equal(new Set(after.values()).size, 3);
 });
 
 test('the accent rate rises with tool-start density, saturates, and is never one per call', () => {
@@ -107,21 +89,17 @@ test('an agent whose starts stopped carries no density while its neighbour keeps
     }
     const forge = state.buildings.forge;
     assert.equal(forge.working, 2);
-    assert.equal(forge.slots.find(s => s.agentId === 'stuck').weight, 0);
-    assert.ok(forge.slots.find(s => s.agentId === 'busy').weight > 0);
-    assert.equal(forge.startsPerMin, forge.slots.find(s => s.agentId === 'busy').weight);
+    assert.equal(forge.startsPerMin, 31, 'only the active neighbour contributes starts');
 });
 
-test('the mine works from token burn, and focus follows the selected agent', () => {
+test('the mine works from token burn alongside tool activity', () => {
     const memory = createWorkshopMemory();
     const read = (tokens, now) => agent('reader', 'Read', { file_path: 'docs/x.md' }, { tokens: { input: tokens, output: 0 }, signalObservedAt: now });
     buildWorkshopState({ agents: [read(1000, NOW)], now: NOW, memory });
-    let state = buildWorkshopState({ agents: [read(5000, NOW + 2000)], now: NOW + 2000, memory, selectedAgentId: 'reader' });
+    let state = buildWorkshopState({ agents: [read(5000, NOW + 2000)], now: NOW + 2000, memory });
     assert.equal(state.buildings.archive.working, 1);
     assert.equal(state.buildings.mine.working, 1);
     assert.equal(state.total, 1);
-    assert.ok(state.buildings.archive.focused && state.buildings.mine.focused);
-    assert.ok(state.buildings.archive.slots[0].focused);
     // no burn for longer than the mine window: the mine falls quiet
     state = buildWorkshopState({ agents: [read(5000, NOW + 20_000)], now: NOW + 20_000, memory });
     assert.equal(state.buildings.mine.working, 0);

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
     TRANSPORT_HORIZON_SEC,
     Transport,
-    WORK_HORIZON_SEC,
 } from '../../claudeville/src/presentation/shared/audio/Transport.js';
 
 // A stepped audio clock, a wall clock and a manual interval queue.
@@ -44,7 +43,7 @@ const close = (a, b) => Math.abs(a - b) < 1e-9;
 test('windows tile the audio clock: no gap, no overlap, each process at its own horizon', () => {
     const { engine, transport, tick } = rig();
     const music = transport.register(recorder('music'));
-    const work = transport.register(recorder('work', WORK_HORIZON_SEC));
+    const work = transport.register(recorder('work', 0.35));
     const greedy = transport.register(recorder('greedy', 30));
 
     // Registration commits the first window at once.
@@ -58,14 +57,14 @@ test('windows tile the audio clock: no gap, no overlap, each process at its own 
     }
     const now = engine.context.currentTime;
     assert.ok(close(music.windows.at(-1)[1], now + TRANSPORT_HORIZON_SEC));
-    assert.ok(close(work.windows.at(-1)[1], now + WORK_HORIZON_SEC), 'work commits ≤ 350 ms ahead');
+    assert.ok(close(work.windows.at(-1)[1], now + 0.35), 'work commits ≤ 350 ms ahead');
     assert.ok(close(greedy.windows.at(-1)[1], now + TRANSPORT_HORIZON_SEC), 'no process looks past 1.5 s');
 
     const diagnostics = transport.diagnostics();
     assert.equal(diagnostics.underruns, 0);
     assert.ok(diagnostics.aheadSec <= TRANSPORT_HORIZON_SEC + 1e-9);
     const byName = Object.fromEntries(diagnostics.processes.map((p) => [p.name, p]));
-    assert.ok(byName.work.maxAheadSec <= WORK_HORIZON_SEC + 1e-9);
+    assert.ok(byName.work.maxAheadSec <= 0.35 + 1e-9);
 });
 
 test('a stall past the horizon drops the missed events and counts them, never smears them onto now', () => {

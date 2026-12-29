@@ -9,8 +9,7 @@
 // Two cues "differ" on a dimension when:
 //   contour  (round 2, binding per S1) the OPENING interval differs: its sign
 //            differs, or the same sign and |Δ| ≥ 3 semitones; a single note is
-//            a flat (0) opening. Round 1 (`differsRound1`) also counted note
-//            count and later intervals.
+//            a flat (0) opening.
 //   rhythm   onset count differs, or any aligned IOI differs by ≥ 100 ms
 //   timbre   brightness ratio ≥ 1.35, strike Δ ≥ 6 dB, or ring ratio ≥ 1.6
 //   register first-note Δ ≥ 7 semitones (reported, never counted)
@@ -19,7 +18,7 @@
 // identical opening interval on the same pitch class ("it quotes the call").
 
 // Note name (A4, C#5, …) → semitones from A4.
-export function semitonesFromA4(name) {
+function semitonesFromA4(name) {
     const m = /^([A-G])(#?)(-?\d)$/.exec(name);
     if (!m) throw new Error(`note ${name}`);
     return { C: -9, D: -7, E: -5, F: -4, G: -2, A: 0, B: 2 }[m[1]] + (m[2] ? 1 : 0) + (Number(m[3]) - 4) * 12;
@@ -87,7 +86,7 @@ function timbreDiffers(a, b) {
     return ratio(a.bright, b.bright) >= 1.35 || Math.abs(a.strike - b.strike) >= 6 || ratio(a.ring, b.ring) >= 1.6;
 }
 
-export function differs(a, b) {
+function differs(a, b) {
     const oa = opening(a);
     const ob = opening(b);
     const contour = Math.sign(oa) !== Math.sign(ob) || Math.abs(oa - ob) >= 3;
@@ -96,15 +95,6 @@ export function differs(a, b) {
     const register = Math.abs(a.first - b.first) >= 7;
     const sameOpening = a.intervals.length > 0 && b.intervals.length > 0 && oa === ob && (((a.first - b.first) % 12) + 12) % 12 === 0;
     return { contour, rhythm, timbre, register, sameOpening, n: [contour, rhythm, timbre].filter(Boolean).length };
-}
-
-export function differsRound1(a, b) {
-    const contour = a.intervals.length !== b.intervals.length
-        || a.intervals.some((x, i) => Math.sign(x) !== Math.sign(b.intervals[i]) || Math.abs(x - b.intervals[i]) >= 3);
-    const rhythm = rhythmDiffers(a, b);
-    const timbre = timbreDiffers(a, b);
-    const register = Math.abs(a.first - b.first) >= 7;
-    return { contour, rhythm, timbre, register, n: [contour, rhythm, timbre].filter(Boolean).length };
 }
 
 // Every signal cue against every other voice. → [{ signal, other, n, dims, sameOpening, pass }]

@@ -249,6 +249,7 @@ export class AmbientAudioController {
         this._ladder = null;
         this._lastInputAt = 0;
         this._bellRings = null;
+        this._resumeFailed = false;
         this._view = null;
         // The Reminders choice, null until read again. SET writes it straight
         // to storage, and a page hears no storage event for its own write:
@@ -281,6 +282,9 @@ export class AmbientAudioController {
                 linkOk: () => !this.directors.signals.linkLost,
                 ownsSignals: () => isTownBandMode(this._playingMode) && !this._otherSpeaker,
             }),
+        };
+        this.engine.onIdleChange = idle => {
+            for (const director of Object.values(this.directors)) director.setMutedIdle(idle);
         };
         this.directors.signals.setHiddenSummonsHandler((payload) => {
             this._handleHiddenSummons(payload);
@@ -417,7 +421,7 @@ export class AmbientAudioController {
         this._gestureSeen = true;
         this._syncSpeaker(true);
         if (this.enabled && !this.isRunning() && !this._pageInactive()) {
-            this._startActivation();
+            this._startActivation(true);
             return this.preset;
         }
         return this.setPreset(this.enabled ? 'off' : this.lastPreset, { fromUser: true });
@@ -431,7 +435,7 @@ export class AmbientAudioController {
         this._gestureSeen = true;
         this._syncSpeaker(true);
         if (this.enabled && !this.isRunning() && !this._activation && !this._pageInactive()) {
-            this._startActivation();
+            this._startActivation(true);
         }
         return this.preset;
     }
@@ -471,12 +475,12 @@ export class AmbientAudioController {
             this._enablePending = true;
             this._armUnlockListeners();
             if (fromUser) this._syncSpeaker(true);
-            this._startActivation();
+            this._startActivation(fromUser);
         } else if (this.isRunning()) {
             this._applyEffectiveMode();
         } else if (fromUser) {
             this._syncSpeaker(true);
-            this._startActivation();
+            this._startActivation(fromUser);
         }
         this._emitBellState();
         this._publishView();
@@ -836,8 +840,8 @@ export class AmbientAudioController {
     }
 
     // One activation at a time; `testCall` waits for it.
-    _startActivation() {
-        const activation = this._activate().finally(() => {
+    _startActivation(fromUser = false) {
+        const activation = this._activate(fromUser).finally(() => {
             if (this._activation === activation) this._activation = null;
             this._syncSignalRouting();
             this._emitBellState();
@@ -847,7 +851,7 @@ export class AmbientAudioController {
         return activation;
     }
 
-    async _activate() {
+    async _activate(fromUser) {
         this._syncSpeaker();
         if (!this.enabled || !this.available || this._destroyed || this._pageInactive()) return;
         if (this._suspendTimer) {
@@ -866,8 +870,9 @@ export class AmbientAudioController {
         const visibilityGeneration = this._visibilityGeneration;
         let ready = false;
         try {
-            ready = await this.engine.ensureContext();
+            ready = await this.engine.ensureContext(fromUser ? {} : { bounded: true });
         } catch {
+            if (activationGeneration === this._activationGeneration) this._resumeFailed = true;
             return;
         }
         if (
@@ -883,7 +888,8 @@ export class AmbientAudioController {
         }
 
         this._watchContext();
-        if (!ready && !this.engine.running) return;
+        this._resumeFailed = !ready && !this.engine.running;
+        if (this._resumeFailed) return;
         this.engine.start();
         // The latch goes first, before any director builds (7.4), unless
         // starting silenced (e.g. Town band only during quiet hours).
@@ -943,6 +949,7 @@ export class AmbientAudioController {
 
     _deactivate({ forceSuspend = false, visibilityGeneration = this._visibilityGeneration } = {}) {
         this._activationGeneration++;
+        this._activation = null;
         this._wakeToken++;
         this._wakeHoldUntil = 0;
         this._paused = null;
@@ -972,7 +979,7 @@ export class AmbientAudioController {
 
         this._gestureSeen = true;
         this._syncSpeaker(true);
-        this._startActivation();
+        this._startActivation(true);
     }
 
     // Storage events are notifications. Read the complete current settings
@@ -1065,6 +1072,7 @@ export class AmbientAudioController {
     // freezes the audio clock with the committed notes still on it.
     _pause(visibilityGeneration) {
         this._activationGeneration++;
+        this._activation = null;
         // Pending routine cues describe a moment the listener has left.
         this.cues.governor.clearRoutine();
         let silentAt = this.engine.now();
@@ -1130,7 +1138,7 @@ export class AmbientAudioController {
     // even if the other window's storage event has not arrived yet.
     _deferUrgent(kind, details, { retryIdle = true } = {}) {
         if (retryIdle && !this._activation && this.enabled && !this._pageInactive()
-            && this._speaker.owns() && this.engine.idleResumeFailed) {
+            && this._speaker.owns() && (this.engine.idleResumeFailed || this._resumeFailed)) {
             this._startActivation();
         }
         if (!this._activation || this._pageInactive()) return false;
@@ -1194,8 +1202,10 @@ export class AmbientAudioController {
             // plays through whichever path now owns the audio, for its caption.
             const kind = this._urgentKind(payload);
             const audible = this._signalsAudible() && this._speaker?.owns() !== false;
-            this._playHiddenUrgent(audible ? payload : { ...payload, announceOnly: true });
             finish();
+            if (generation === this._visibilityGeneration && audible) this._resumeFailed = !woke;
+            this._emitBellState();
+            this._playHiddenUrgent(woke && audible ? payload : { ...payload, announceOnly: true });
             if (!woke || !audible || generation !== this._visibilityGeneration) {
                 // stop() can invalidate the wake while resume() is pending.
                 // Its late completion can leave a non-speaker running.
@@ -1377,7 +1387,7 @@ export class AmbientAudioController {
         const rings = Boolean(
             this.available
             && this._bellsEnabled()
-            && (this._otherSpeaker || (this.mayStart && !this.engine.idleResumeFailed)),
+            && (this._otherSpeaker || (this.mayStart && !this.engine.idleResumeFailed && !this._resumeFailed)),
         );
         if (rings === this._bellRings) return;
         this._bellRings = rings;
@@ -1399,7 +1409,7 @@ export class AmbientAudioController {
         if (this._destroyed) return;
         if (this.enabled) {
             if (!this.engine.running) this._armUnlockListeners();
-            else if (!this._activation && !this.isRunning() && !this._pageInactive()) this._startActivation();
+            else if (!this.engine.idleResumeFailed && !this._activation && !this.isRunning() && !this._pageInactive()) this._startActivation();
         }
         this._emitBellState();
         this._publishView();
@@ -1547,7 +1557,8 @@ export class AmbientAudioController {
             limiterKind: this.engine.limiterKind ?? null,
             running: this.director.running,
             volumeStep: this.volumeStep,
-            rms: this.engine.rms(),
+            rms: this.engine.idle ? 0 : this.engine.rms(),
+            sampleRms: () => this.engine.sampleRms(),
             ...this.director.snapshot(),
             preset: view.preset,
             mode: this._effectiveMode(),
@@ -1603,6 +1614,7 @@ export class AmbientAudioController {
         if (this._destroyPromise) return this._destroyPromise;
         this._destroyed = true;
         this._activationGeneration++;
+        this._activation = null;
         this._visibilityGeneration++;
         this._wakeToken++;
         this._removeUnlockListeners();

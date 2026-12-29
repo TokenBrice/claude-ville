@@ -21,7 +21,7 @@ import {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-export const modules = {
+const modules = {
     AmbientAudioController, eventBus, createAtmosphereSnapshot, AudioEngine,
     SignalDirector, CueKit, CueGovernor, cueNoteOffsetsMs, PIECES, laneForCueKind,
 };
@@ -31,7 +31,7 @@ export const modules = {
 //         atmosphere:{phase,progress,weather}, bgm:{piece, loop}, warmup,
 //         seconds, actions:[see scene.js runAction], maxSeconds, tailSeconds,
 //         snippet }
-export async function runRealtime(spec) {
+async function runRealtime(spec) {
     seedSoundStorage(spec);
 
     const world = makeWorld(spec.world);
@@ -108,7 +108,6 @@ export async function runRealtime(spec) {
             levels: snap.levels,
             nowPlaying: snap.nowPlaying,
             section: snap.section?.applied,
-            framePressureLevel: snap.framePressureLevel,
             rms: snap.rms,
         }));
     }, 1000);
@@ -160,7 +159,7 @@ export async function runRealtime(spec) {
 // OfflineAudioContext and the cue goes through CueKit._playAccepted, i.e. the
 // same schedule/anchor/voice path the governor calls once a cue is admitted.
 // The fade stage is pinned open (engine.start() would fade in over ~1 s).
-export async function runOfflineCues(spec) {
+async function runOfflineCues(spec) {
     const sampleRate = spec.sampleRate || 48000;
     const seconds = spec.seconds || 6;
     const ctx = new OfflineAudioContext(2, Math.ceil(seconds * sampleRate), sampleRate);
@@ -203,7 +202,7 @@ export async function runOfflineCues(spec) {
 // a real AudioEngine whose master chain already feeds that destination, so
 // connecting to engine.busInput('cue' | 'music') hears the
 // shipped mix.
-export async function runSnippet({ url, seconds = 8, offline = false, sampleRate = 48000, volumeStep = STANDARD_VOLUME_STEP }) {
+async function runSnippet({ url, seconds = 8, offline = false, sampleRate = 48000, volumeStep = STANDARD_VOLUME_STEP }) {
     const mod = await import(url);
     const fn = mod.default || mod.render;
     if (typeof fn !== 'function') throw new Error('snippet must export default async function(api)');

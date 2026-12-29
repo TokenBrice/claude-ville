@@ -21,9 +21,9 @@ import { PLANS } from '../fixtures/scn-plans.mjs';
 import { sessionMetrics } from '../metrics/session-metrics.mjs';
 import { DUCKED_TIME_BUDGET } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
 
-export const SOAK_PLANS = ['scn-session-signals-10min', 'scn-session-bgm-10min'];
+const SOAK_PLANS = ['scn-session-signals-10min', 'scn-session-bgm-10min'];
 const SOAK_BASELINE = path.join(AUDIO_DIR, 'baselines/soak.json');
-export const SOAK_AGREEMENT = Object.freeze({ lufsI: 1, musicOnPct: 3, reheardPct: 5 });
+const SOAK_AGREEMENT = Object.freeze({ lufsI: 1, musicOnPct: 3, reheardPct: 5 });
 const CHROME_ARGS = ['--autoplay-policy=no-user-gesture-required', ...BACKGROUND_ARGS];
 
 async function captureSession(browser, planName, { seed, seconds, log }) {

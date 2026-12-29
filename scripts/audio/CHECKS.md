@@ -11,7 +11,7 @@ The level, margin, switch, duck, music, and sync checks render the **shipped** c
 - **Hidden tab (`freezeOnSuspend`):** Used by `pause` scenes; while the context is suspended, the audio clock freezes while the virtual clock runs on.
 - **Stems (HAR-5):** Extra destination channels via a channel merger, sample-aligned with program: `music` post-duck (`engine._busOut('music')`), `cue` (`engine.busInput('cue')`), `limiterIn`/`limiterOut`, and `airWet` (`engine.airReturns.wet`). Stem levels are reported output-referred (+ `PROGRAM_TRIM_DB` and volume step gain).
 - **Sound off and captions (`runSilent`):** Builds the controller without an `AudioContext` and steps the virtual clock, exercising the signal route (1 Hz ladder timer, captions via per-setting real `Toast` instances, published scores) at ~1 hour/second.
-- **Music probe (`page/music.js`):** Patches `Sequencer` to record `observe()` marks (`note`, `perc`, `start`/`end`, `loop`/`chunk`/`interlude`, `rendition`, `breath`, `cadence`, `arrangement`, `stinger`, `nightfall`), director calls, `MusicClock` frames, seat stems (`seat:<name>`), per-note node constructions (`countNodes`), and AudioParam automation (`stopLint`, S8 ≤ −60 dB re peak). `lib/music-sim.mjs` runs `Sequencer` headless in Node (8 hours in ~1 s).
+- **Music probe (`page/music.js`):** Patches `Sequencer` to record `observe()` marks (`note`, `perc`, `start`/`end`, `loop`/`chunk`/`interlude`, `rendition`, `breath`, `cadence`, `arrangement`, `stinger`, `nightfall`), director calls, `MusicClock` frames, seat stems (`seat:<name>`), node constructions inside each `_play` call (`countNodes`), and AudioParam automation (`stopLint`, S8 ≤ −60 dB re peak). `lib/music-sim.mjs` runs `Sequencer` headless in Node (8 hours in ~1 s).
 - **Timer and source accounting:** `page/virtual-clock.js` tags every timer by its first app call-site frame, times synchronous callbacks on the real clock, logs every `start()` with context state and buffer identity, and traces node→node connections to the cue or music bus.
 - **Scene driving (`lib/scenes.mjs`, `page/scene.js`):** Starts from a calibrated stored profile (`bgm` unless `signals`, standard volume step 6, `claudeville.sound.calibration = 2`), discards `warmup` seconds, and emits real `eventBus` events after mutating synthetic agent statuses while respecting CueKit cooldowns and governor budgets.
 
@@ -84,13 +84,13 @@ Pure Node modules operating on Float32 stereo channels (`lib/dsp.mjs` supplies s
 
 | Module | Functions |
 | --- | --- |
-| `metrics/discrim.mjs` | `cueFeatures`, `differs` (S1 opening-interval contour), `differsRound1`, `discriminationMatrix`, `semitonesFromA4` |
-| `metrics/cuebands.mjs` | `cueBandRise` (⅓-octave rise and duck hole), `presenceRise`, `thirdOctavePower` |
+| `metrics/discrim.mjs` | `cueFeatures`, `discriminationMatrix` (S1 opening-interval contour) |
+| `metrics/cuebands.mjs` | `cueBandRise` (⅓-octave rise and duck hole), `presenceRise` |
 | `metrics/levelmap.mjs` | `levelMap`: K-weighted band shares, 2–5 kHz share, S/M, correlation, mono fold, laptop loss, quiet share |
-| `metrics/session-metrics.mjs` | `sessionMetrics` (silence, tonal/n-gram re-hearing, music on-time, cue density), `writeSsmPng` |
-| `metrics/amb-metrics.mjs` | `repetition` (autocorrelation, ICC), `rt60` (Schroeder T20/octave, C80), `wetDry`, `autocorrelation`, `icc` |
+| `metrics/session-metrics.mjs` | `sessionMetrics` (silence, tonal/n-gram re-hearing, music on-time, cue density) |
+| `metrics/amb-metrics.mjs` | `rt60` (Schroeder T20/octave, C80, ICC) |
 | `metrics/musl-measure.mjs` | `musicMeasure`: LUFS, laptop Δ, 2–5 kHz share, holes/min, momentary spread |
-| `fixtures/scn-plans.mjs` | SCN session and moment plans (`busySessionActions`, `PLANS`) |
+| `fixtures/scn-plans.mjs` | Signals and Town band session fixtures (`PLANS`) |
 
 ## Capture methods (`audio-capture.mjs`)
 

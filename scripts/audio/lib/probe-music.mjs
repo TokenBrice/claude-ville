@@ -10,11 +10,11 @@ import { outputGainDb } from './probe-virtual.mjs';
 import { levelMap } from '../metrics/levelmap.mjs';
 import { musicMeasure } from '../metrics/musl-measure.mjs';
 
-export const OCTAVE_CENTERS = Object.freeze([63, 125, 250, 500, 1000, 2000, 4000, 8000]);
+const OCTAVE_CENTERS = Object.freeze([63, 125, 250, 500, 1000, 2000, 4000, 8000]);
 
 // A stem scaled to the output (bus and seat taps sit before the program
 // trim and the volume), so BS.1770's absolute gate reads what is heard.
-export function toOutput(pair, gainDb) {
+function toOutput(pair, gainDb) {
     const g = 10 ** (gainDb / 20);
     const L = new Float32Array(pair.L.length);
     const R = new Float32Array(pair.R.length);
@@ -22,7 +22,7 @@ export function toOutput(pair, gainDb) {
     return { L, R };
 }
 
-export function sumOf(pairs, n) {
+function sumOf(pairs, n) {
     const L = new Float32Array(n);
     const R = new Float32Array(n);
     for (const p of pairs) for (let i = 0; i < n; i++) { L[i] += p.L[i]; R[i] += p.R[i]; }
@@ -30,7 +30,7 @@ export function sumOf(pairs, n) {
 }
 
 // Octave-band levels (dB, power) of a stereo pair, 63 Hz – 8 kHz.
-export function octaveBandsDb({ L, R }, sr) {
+function octaveBandsDb({ L, R }, sr) {
     if (L.length < 8192) return OCTAVE_CENTERS.map(() => -Infinity);
     const psd = welch([L, R]);
     const N = (psd.length - 1) * 2;
@@ -47,7 +47,7 @@ export function octaveBandsDb({ L, R }, sr) {
 }
 
 // The render's window [from, to): the warmup to the end by default.
-export function windowOf(r, { from = r.meta.warmup, to = r.meta.warmup + r.meta.seconds } = {}) {
+function windowOf(r, { from = r.meta.warmup, to = r.meta.warmup + r.meta.seconds } = {}) {
     return { from, to };
 }
 
@@ -109,11 +109,8 @@ export function armRow(r, win = windowOf(r)) {
     return { ...measure(mix), dry: measure(music), air: Boolean(wet) };
 }
 
-// ≤ 4 nodes per note: node constructions attributed to each note
-// (page/music.js counts constructions inside the sequencer's schedule
-// between one note's mark and the next). A player's first note also builds
-// the player (createInstrument), so each (seat, instrument)'s first note is
-// reported apart and not judged. → { notes, max, over, byInstrument, firsts }
+// Count nodes inside the Sequencer's _play call, excluding seat setup.
+// Report each player's first note separately for continuity with earlier runs.
 export function nodesPerNoteRow(r, { from = r.meta.warmup, limit = 4 } = {}) {
     const seen = new Set();
     const byInstrument = {};

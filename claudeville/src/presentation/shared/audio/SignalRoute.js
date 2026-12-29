@@ -8,19 +8,17 @@ import {
     OutcomeRouter,
     OutcomeTracker,
     failedPushFacts,
-    isAggregatedOutcome,
     toolFailedFact,
     verifiedOutcomeFact,
 } from '../../../application/OutcomeSignals.js';
 import { createLiveAtmosphereSnapshot } from '../../character-mode/AtmosphereState.js';
-import { longTurnDetails } from './CueGovernor.js';
-import { expectCueScore } from './CueScore.js';
 import { URGENT_SOUNDING } from './cues/CueKit.js';
 import { resolveCueSpot } from './SpatialField.js';
 import { ActionableCueRouter, attentionStatus } from './ActionableRouting.js';
 import { isAudibleAgent } from './AudibleWorld.js';
 
 const ATMO_FRESH_MS = 3000;
+const TICK_MS = 1000;
 
 // 8.3 — how long an admitted aggregated outcome holds its moment's peak for
 // its score: the aggregation window plus CueKit's lead and the band's grid
@@ -42,23 +40,14 @@ export function outcomeExpectationKey(fact) {
     return fact.agentId ?? null;
 }
 
-/**
- * Declare the score a sounding director will publish for an admitted fact
- * (CueScore.expectCueScore). Only aggregated kinds: an outcome emitted at
- * once publishes inside `submit`, so an expectation registered after it
- * would hold its moment to the cap.
- */
-function expectOutcomeScore(fact) {
-    if (!fact || !isAggregatedOutcome(fact.kind)) return false;
-    expectCueScore(fact.kind, outcomeExpectationKey(fact), OUTCOME_EXPECT_MS);
-    return true;
-}
-
 export class SignalRoute {
     // The controller owns this arbiter; its budgets and cooldowns survive
     // a preset switch or a director stopping.
     constructor({ engine, world = null, cues = null } = {}) {
         this.engine = engine;
+        this.running = false;
+        this.paused = false;
+        this._interval = null;
         this.world = world;
         this.cueKit = cues?.kit ?? null;
         this.governor = cues?.governor ?? null;
@@ -72,6 +61,28 @@ export class SignalRoute {
         this._atmosphereAt = 0;
         this._atmosphereSource = 'none';
         this._atmosphereOff = null;
+    }
+
+    // Muted idle freezes the audio clock without changing the playing preset.
+    setMutedIdle(idle) {
+        if (!this.running || this.paused) return;
+        if (idle) {
+            clearInterval(this._interval);
+            this._interval = null;
+            this.engine.transport.pause();
+        } else if (this._interval === null) {
+            this.engine.transport.resume();
+            this._startTicking();
+        }
+    }
+
+    _startTicking() {
+        if (this.engine.idle && this.engine.volumeStep === 0) {
+            this.setMutedIdle(true);
+            return;
+        }
+        this._interval = setInterval(() => this._tick(), TICK_MS);
+        this._tick();
     }
 
     _subscribe() {
@@ -223,17 +234,9 @@ export class SignalRoute {
         return this.cue(kind, details);
     }
 
-    _expectsOutcomeScore(kind) {
-        // Caption-only batches never hold the visual moment for their score.
-        return this._cuesEnabled && URGENT_SOUNDING.has(kind) && Boolean(this.cueKit && this.engine?.started);
-    }
-
     _submitOutcomes(facts) {
         if (!this._ownsSignals() || !this._outcomes) return;
-        for (const fact of facts) {
-            const admitted = this._outcomes.submit(fact);
-            if (admitted && this._expectsOutcomeScore(fact.kind)) expectOutcomeScore(fact);
-        }
+        for (const fact of facts) this._outcomes.submit(fact);
     }
 
     _playOutcome(outcome) {
@@ -245,7 +248,6 @@ export class SignalRoute {
             repo: outcome.repo,
             version: outcome.version,
             ...(outcome.building ? { building: outcome.building } : {}),
-            ...longTurnDetails(outcome, this.governor, this.hidden),
         });
     }
 

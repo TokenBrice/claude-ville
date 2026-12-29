@@ -5,7 +5,7 @@
 import { loudness, kWeightCoeffs } from '../lib/analyze.mjs';
 import { biquadMag2, round, welch } from '../lib/dsp.mjs';
 
-export const LEVEL_BANDS = [
+const LEVEL_BANDS = [
     ['sub<80', 20, 80], ['low80-250', 80, 250], ['box250-800', 250, 800], ['mid0.8-2k', 800, 2000],
     ['pres2-5k', 2000, 5000], ['hi5-10k', 5000, 10000], ['air>10k', 10000, 24000],
 ];

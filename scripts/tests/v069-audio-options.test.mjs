@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import * as SoundSettings from '../../claudeville/src/presentation/shared/SoundSettings.js';
+import { DEFAULT_SOUND_MODE, SOUND_PRESETS } from '../../claudeville/src/presentation/shared/SoundSettings.js';
 import { AmbientAudioController } from '../../claudeville/src/presentation/shared/AmbientAudioController.js';
 import { BgmDirector } from '../../claudeville/src/presentation/shared/audio/BgmDirector.js';
 import { SignalDirector, URGENT_SOUNDING } from '../../claudeville/src/presentation/shared/audio/SignalDirector.js';
@@ -56,7 +56,6 @@ function spyEngine() {
             return { output: fakeNode(), dispose() {} };
         },
         bedLoudness: () => -45,
-        releaseVoice() {},
         duck() {
             ducks++;
             return { cancel() {} };
@@ -540,14 +539,6 @@ test('4.A & 4.B: chip voice, tone shelf, and count-hours exports and registries 
     assert.equal(typeof engine.wave, 'undefined');
     assert.equal('tone' in engine.outputSnapshot(), false);
     assert.equal('toneDb' in engine.outputSnapshot(), false);
-
-    for (const retired of [
-        'readSoundTone', 'writeSoundTone', 'toneDb',
-        'readTownBandVoice', 'writeTownBandVoice',
-        'readCountHours', 'writeCountHours',
-    ]) {
-        assert.equal(retired in SoundSettings, false, `${retired} should be removed from SoundSettings`);
-    }
 });
 
 // ---------------------------------------------------------------------------
@@ -897,7 +888,7 @@ test('4.C: SettingsPanel renders 4 consolidated sections, collapsible details, 4
 
 test('4.C / 3.A: TopBar sound popover hides Preview in Off and Town band only', () => {
     const bar = Object.create(TopBar.prototype);
-    const radios = Object.fromEntries(SoundSettings.SOUND_PRESETS.map((p) => {
+    const radios = Object.fromEntries(SOUND_PRESETS.map((p) => {
         const node = new FakeNode('button');
         node.dataset.preset = p;
         node.tabIndex = -1;
@@ -1015,7 +1006,7 @@ test('Opus P2 #3/#4/#9: orphan TopBar setters removed, reset clears retired keys
         assert.equal(storage.getItem('claudeville.sound.countHours'), null, 'retired countHours key cleared');
         assert.equal(storage.getItem('claudeville.sound.townBandVoice'), null, 'retired townBandVoice key cleared');
         assert.equal(audio.enabled, false);
-        assert.equal(audio.mode, SoundSettings.DEFAULT_SOUND_MODE, 'live controller mode reset to default bgm');
+        assert.equal(audio.mode, DEFAULT_SOUND_MODE, 'live controller mode reset to default bgm');
         assert.equal(audio.lastPreset, 'townBand');
 
         // Pressing M (`toggleFromUser`) after Reset must turn on default Town band, not pre-reset Signals.

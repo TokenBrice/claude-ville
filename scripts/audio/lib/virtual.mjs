@@ -16,9 +16,10 @@ async function openVirtual(browser, baseUrl, seed) {
     return h;
 }
 
-async function pullAll(page, res) {
+async function pullAll(page, res, { program = true } = {}) {
     const out = {};
     for (const name of res.names) {
+        if (name === 'program' && !program) continue;
         const frames = await page.evaluate(n => window.__vcRender.stage(n), name);
         out[name] = await pullPcm(page, frames * 2, '__vcStage');
     }
@@ -27,11 +28,11 @@ async function pullAll(page, res) {
 }
 
 // → { sr, program: {L, R}, stems: {name: {L, R}}, meta, hazards, errors }
-export async function renderVirtual(browser, baseUrl, spec, { seed }) {
+export async function renderVirtual(browser, baseUrl, spec, { seed, program: transferProgram = true }) {
     const h = await openVirtual(browser, baseUrl, seed);
     try {
         const meta = await h.page.evaluate(s => window.__vcRender.runVirtual(s), spec);
-        const pcm = await pullAll(h.page, meta);
+        const pcm = await pullAll(h.page, meta, { program: transferProgram });
         const { program, ...stems } = pcm;
         const hazards = await readHazards(h.page);
         return { sr: meta.sampleRate, program, stems, meta, hazards, errors: [...h.errors, ...meta.clock.errors] };

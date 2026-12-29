@@ -41,7 +41,6 @@ function soundingEngine(now = 100) {
         now: () => engine.clock,
         connectVoice: () => ({ output: fakeNode(), dispose() {} }),
         bedLoudness: () => null,
-        releaseVoice() {},
         duck: () => ({ cancel() {} }),
         context: {
             sampleRate: 48000,
@@ -159,13 +158,15 @@ test('link loss keeps its bar alignment over the Town band', async () => {
 
 test('signal cues keep their fixed pitches and never wait for the grid', async () => {
     const idle = soundingEngine(100.01);
+    idle.context.getOutputTimestamp = () => ({ contextTime: idle.clock, performanceTime: 1000 });
     const calm = await publishedNotes(idle, 'summons', {});
     const band = soundingEngine(100.01);
+    band.context.getOutputTimestamp = () => ({ contextTime: band.clock, performanceTime: 2000 });
     band.musicClock.publish(frame(F_MAJOR)); // E5 against F is a semitone
     const over = await publishedNotes(band, 'summons', {});
     assertPitches(over, ['E5', 'E5', 'E5', 'E5'], 'needs-you over music');
     assert.deepEqual(offsetsOf(over), [0, 150, 650, 800]);
-    assert.ok(Math.abs(over[0].atMs - calm[0].atMs) < 5, 'no added latency');
+    assert.ok(Math.abs((over[0].atMs - 2000) - (calm[0].atMs - 1000)) < 0.01, 'no added latency');
     assertPitches(await publishedNotes(band, 'distress', {}), ['E4', 'A3'], 'the cracked bell over music');
 });
 

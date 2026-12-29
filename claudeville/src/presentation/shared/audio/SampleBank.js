@@ -353,16 +353,9 @@ export class SampleBank {
 
 // ----------------------------------------------------------------- noise pool
 
-// Per colour: stored rate, prime buffer lengths (co-prime loop periods, all
-// > 20 s) and level. Each continuous lane gets a buffer of its own while
-// there are enough (brown: wind, rain rumble, murmur), so no two lanes of a
-// texture are the same noise at a fixed lag. Levels keep today's in-band
-// noise: white is uniform ±0.6 at 48 kHz in power density (±0.6·√(32/48) at
-// 32 kHz); brown is today's one-pole low-pass of that white (corner
-// 151.3 Hz, RMS 0.184), rebuilt at 5 kHz (its consumers sit below 1.2 kHz).
+// White noise at the same power density as uniform ±0.6 at 48 kHz.
 export const NOISE_POOL = Object.freeze({
     white: Object.freeze({ sampleRate: 32000, frames: Object.freeze([681607]), peak: 0.6 * Math.sqrt(32000 / 48000) }),
-    brown: Object.freeze({ sampleRate: 5000, frames: Object.freeze([110251, 113051, 115853]), cornerHz: 151.28, rms: 0.184 }),
 });
 // Inter-channel correlation baked into every pool buffer: wide but not
 // hollow (world-bed ICC 0.15–0.5; mono fold of a lane −1.6 dB).
@@ -401,14 +394,6 @@ export class NoiseBuild {
         this.i = 0;
         this.sA = xorshiftSeed(rng);
         this.sB = xorshiftSeed(rng);
-        this.yL = 0;
-        this.yR = 0;
-        if (color === 'brown') {
-            this.a = Math.exp(-2 * Math.PI * spec.cornerHz / spec.sampleRate);
-            // Uniform ±1 has variance 1/3; a one-pole's output variance is
-            // b²·σ²/(1 − a²).
-            this.b = spec.rms * Math.sqrt(3 * (1 - this.a * this.a));
-        }
     }
 
     get done() {
@@ -421,32 +406,18 @@ export class NoiseBuild {
         const mix = Math.sqrt(1 - NOISE_ICC * NOISE_ICC);
         let sA = this.sA;
         let sB = this.sB;
-        const brown = this.color === 'brown';
         const peak = this.spec.peak;
-        const a = this.a;
-        const b = this.b;
-        let yL = this.yL;
-        let yR = this.yR;
         for (let i = this.i; i < end; i++) {
             sA ^= sA << 13; sA ^= sA >>> 17; sA ^= sA << 5;
             sB ^= sB << 13; sB ^= sB >>> 17; sB ^= sB << 5;
             const wA = (sA >>> 0) / 2147483648 - 1;
             const wB = (sB >>> 0) / 2147483648 - 1;
             const wR = NOISE_ICC * wA + mix * wB;
-            if (brown) {
-                yL = a * yL + b * wA;
-                yR = a * yR + b * wR;
-                left[i] = yL;
-                right[i] = yR;
-            } else {
-                left[i] = peak * wA;
-                right[i] = peak * wR;
-            }
+            left[i] = peak * wA;
+            right[i] = peak * wR;
         }
         this.sA = sA;
         this.sB = sB;
-        this.yL = yL;
-        this.yR = yR;
         this.i = end;
         return this.done;
     }
@@ -575,7 +546,7 @@ function dropExpired(lanes, at) {
 }
 
 export class NoisePool {
-    // `rngFor(key)` → the stream that fills pool buffer `key` ('brown:1').
+    // `rngFor(key)` → the stream that fills pool buffer `key` ('white:0').
     constructor(bank, rngFor) {
         this.bank = bank;
         this._rngFor = rngFor;
@@ -589,7 +560,7 @@ export class NoisePool {
         this._destroyed = false;
     }
 
-    // The band and cues use white. Keep the unused brown pool unallocated.
+    // The band and cues use white.
     prebuild(color = 'white') {
         if (this._destroyed) return;
         NOISE_POOL[color].frames.forEach((_, i) => {

@@ -7,15 +7,15 @@
 // What it carries: the actionable calls (summons, distress, limit) routed
 // once per agent entry, the ladder's reminders, the `answered` strike at
 // the end of a wait, outcomes aggregated into one cue with its exact count,
-// arrivals, departures, councils and milestones, the feed's link cues and
-// the return digest. A hidden page hands every cue that must be heard to the
+// arrivals, departures, councils, milestones and the feed's link cues.
+// A hidden page hands every cue that must be heard to the
 // controller's wake path instead of the suspended mix.
 //
 // Playing as the Signals preset it sounds only the attention voices (the
 // calls, the ladder, recovery and `answered`) and captions every other kind
 // through the governor without sounding it. While the Town band owns the
 // signals (`setSignalRouting(false)`) the band routes the calls itself; the
-// feed's link cues, the return digest and an outcome batch that closes
+// feed's link cues and an outcome batch that closes
 // after the switch stay with this director and sound in the band's context.
 //
 // Honest silence (plan 3.7): only audible (non-stale) agents count toward a
@@ -29,19 +29,17 @@
 // Town band owns the signals the band sets it, so the two never fight.
 
 import { eventBus } from '../../../domain/events/DomainEvent.js';
-import { UNATTENDED_DIGEST_THRESHOLD_MS } from '../../../application/AttentionService.js';
 import { createAtmosphereSnapshot } from '../../character-mode/AtmosphereState.js';
 import { cueLifecycleDecision } from './CueGovernor.js';
 import { URGENT_SOUNDING, cuePlacementKind, laneForCueKind } from './cues/CueKit.js';
 import { buildingOf, explicitSpot, resolveCueSpot } from './SpatialField.js';
 import { familyCuePayload } from './ActionableRouting.js';
-import { LinkHealth, digestNotes, waitState } from './AudibleWorld.js';
+import { LinkHealth, waitState } from './AudibleWorld.js';
 import { SignalRoute } from './SignalRoute.js';
 
 export { URGENT_SOUNDING };
 export { OUTCOME_EXPECT_MS, outcomeExpectationKey } from './SignalRoute.js';
 
-const TICK_MS = 1000;
 const DIRECTOR_ID = 'signals';
 // Pause in place (2.1): the groups close over 80 ms and reopen over 250 ms.
 const PAUSE_CLOSE_SEC = 0.08;
@@ -89,9 +87,6 @@ export class SignalDirector extends SignalRoute {
     constructor(options) {
         super(options);
         this._deferUrgent = options?.deferUrgent;
-        this.running = false;
-        this.paused = false;
-        this._interval = null;
         this._presenceOffs = [];
         this._signalRouting = true;
         this.hidden = false;
@@ -130,8 +125,7 @@ export class SignalDirector extends SignalRoute {
         this.engine.transport.resume();
         this._subscribeAtmosphere();
         this._airPhase = null;
-        this._interval = setInterval(() => this._tick(), TICK_MS);
-        this._tick();
+        this._startTicking();
     }
 
     // The shared governor's prepared routine cue is not this director's to
@@ -164,8 +158,7 @@ export class SignalDirector extends SignalRoute {
         this.paused = false;
         this.engine.fadeDirector(DIRECTOR_ID, 1, { duration: RESUME_OPEN_SEC });
         this.engine.transport.resume();
-        this._interval = setInterval(() => this._tick(), TICK_MS);
-        this._tick();
+        this._startTicking();
     }
 
     // The local clock's phase: the same source before and after an absence
@@ -239,8 +232,6 @@ export class SignalDirector extends SignalRoute {
         on('ws:state', (payload) => this._observeLink('ws:state', payload));
         on('ws:disconnected', () => this._observeLink('ws:disconnected'));
         on('watcher:state', (payload) => this._observeLink('watcher:state', payload));
-        // The return digest's phrase: sound-only, its toast is the caption.
-        on('attention:digest', (payload) => this._playDigest(payload));
     }
 
     _ownsSignals() {
@@ -399,15 +390,6 @@ export class SignalDirector extends SignalRoute {
             if (this._link.check(Date.now()) === 'lost') this._signalCue('linkLost', this._presetDetails());
             else this._armLinkTimer();
         }, Math.max(0, due - Date.now()));
-    }
-
-    // The return digest (SIG-15): a bounded phrase, past first and the open
-    // wait last; nothing when nothing happened.
-    _playDigest(payload) {
-        if (!(Number(payload?.awayMs) >= UNATTENDED_DIGEST_THRESHOLD_MS)) return false;
-        const notes = digestNotes(payload);
-        if (!notes.length) return false;
-        return this.cue('digest', { notes, soundOnly: true, ...this._presetDetails() });
     }
 
     _prepareCue(kind, payload) {

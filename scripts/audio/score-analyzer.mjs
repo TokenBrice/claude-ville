@@ -88,7 +88,7 @@ export function parallelPerfects(upper, lower) {
 }
 
 /** Lower-line onsets where the lower voice sounds above the upper one. */
-export function crossings(upper, lower) {
+function crossings(upper, lower) {
     const out = [];
     const points = [...upper.map(n => n.start), ...lower.map(n => n.start)].sort((a, b) => a - b);
     for (const t of points) {
@@ -122,7 +122,7 @@ export function cueClash(cues, chords) {
 }
 
 /** Every routine cue role resolved over a chord (`{ rootPc, pcs }`) against it. */
-export function routineRoleClashes(chord) {
+function routineRoleClashes(chord) {
     return CUE_ROLES.filter(role => clashesWithChord(roleSemi(role, chord), chord));
 }
 
@@ -130,7 +130,7 @@ export function routineRoleClashes(chord) {
 
 // S1: no music voice plays a quick same-pitch pair (the ship's bell strikes
 // its note twice 150 ms apart). Onsets of one pitch closer than this fail.
-export const QUICK_PAIR_SEC = 0.3;
+const QUICK_PAIR_SEC = 0.3;
 
 /** Same-pitch consecutive onsets of a line closer than `QUICK_PAIR_SEC`. */
 export function quickPairs(line, secPerUnit = 1) {
@@ -316,12 +316,12 @@ export function motifStatements(notes, { seats = ['lead'], excludePieces = [], m
 // 2.25 for Lanternlight; every tune stays between a lullaby and an engine).
 // The ranges (`RANGES`) are the songbook's own (ScoreKit), absolute in
 // every key.
-export const MELODY_DENSITY = Object.freeze({ min: 1, max: 6 });
-export const MUS5_DENSITY = Object.freeze({ paintedIsle: 3.75, lanternlight: 2.25 });
+const MELODY_DENSITY = Object.freeze({ min: 1, max: 6 });
+const MUS5_DENSITY = Object.freeze({ paintedIsle: 3.75, lanternlight: 2.25 });
 // An interlude plays its melody at 40–50 % of the piece's density (6.7).
-export const INTERLUDE_DENSITY = Object.freeze({ min: 0.4, max: 0.5 });
+const INTERLUDE_DENSITY = Object.freeze({ min: 0.4, max: 0.5 });
 // MUSL-3: every band adds a player.
-export const BAND_SIZE_MIN_STEP = 1;
+const BAND_SIZE_MIN_STEP = 1;
 const PHASES = Object.freeze(['dawn', 'day', 'dusk', 'night']);
 
 function chordSpans(chords, beatsPerBar, offset = 0) {
@@ -411,7 +411,7 @@ function slotJoins(piece) {
 }
 
 /** One piece: every invariant this songbook relies on. */
-export function analyzePiece(piece, { fail, book = SONGBOOK }) {
+function analyzePiece(piece, { fail, book = SONGBOOK }) {
     const bpb = piece.beatsPerBar;
     const night = piece.family === 'night';
     const opts = { beatsPerBar: bpb, bpm: piece.bpm, night, fail, book };

@@ -237,10 +237,6 @@ const URGENT_GUARD_MS = Object.freeze({
     summons: 2800,
 });
 
-// A superseded note that has not sounded yet is released over this ramp, so
-// cancelling it can never click (S8: every stop is a ≥ 60 ms ramp).
-const CANCEL_RELEASE_SEC = 0.06;
-
 // Flock strikes (SIG-10): after the lead's last note, 70 ms apart, −9 dB.
 const FLOCK_GAP_MS = 220;
 const FLOCK_SPACING_MS = 70;
@@ -432,7 +428,6 @@ export class CueKit {
     _playAccepted(cue = {}, {
         prepare = false,
         announceOnly = false,
-        delayMs = 0,
     } = {}) {
         const { kind, lane } = cue;
         if (announceOnly) return this._emitCue(cue);
@@ -463,12 +458,11 @@ export class CueKit {
             const now = monotonicNow();
             const startMs = now + anchoredCueDelayMs(kind, cueScoreKey(cue), offsetsMs, 0, 0, now);
             publishCueScore({ ...identity, startMs, offsetsMs, pitches, silent: true });
-            if (prepare) return () => {};
+            if (prepare) return true;
             return this._emitCue(cue);
         }
 
-        const cancels = [];
-        let t = this.engine.now() + (START_LEAD_MS + Math.max(0, Number(delayMs) || 0)) / 1000;
+        let t = this.engine.now() + START_LEAD_MS / 1000;
         // Link loss keeps its scenery timing over a playing band.
         if (kind === 'linkLost' && clock?.playing(t)) {
             const { beatSec, beatsPerBar } = clock.snapshot(t);
@@ -476,10 +470,10 @@ export class CueKit {
         }
         const P = pitchRules(clock, cue, t, offsetsMs);
         const pitches = scorePitches(kind, cue, offsetsMs, P);
-        const sink = this._openSink(kind, cue, t, cancels);
+        const sink = this._openSink(kind, cue, t);
         this._playVoice(kind, cue, sink, P, pitches);
         this._closeSink(sink);
-        this._duck(kind, lane, cue, t, offsetsMs, cancels);
+        this._duck(kind, lane, cue, t, offsetsMs);
         if (isUrgentCueLane(lane)) {
             this._leads.set(lane, { t, lastMs: offsetsMs.at(-1), trimDb: sink.trimDb });
         }
@@ -491,7 +485,6 @@ export class CueKit {
             silent: false,
         });
 
-        if (prepare) return () => { for (const cancel of cancels) cancel(); };
         if (cue.test) return true;
         return this._emitCue(this._withFamilyLine(cue));
     }
@@ -565,11 +558,11 @@ export class CueKit {
     playAwaken({ phase = 'day' } = {}) {
         if (!this.engine?.context || !this.engine.started) return false;
         const t = this.engine.now() + START_LEAD_MS / 1000;
-        const sink = this._openSink('awaken', {}, t, [], { trimDb: 0 });
+        const sink = this._openSink('awaken', {}, t, { trimDb: 0 });
         const { voice, nodes } = this._voiceGain(sink, G.tick * 0.2);
         const sources = [];
         for (const [hz, g] of AWAKEN_LATCH) this._mode(t, voice, hz, g, AWAKEN_LATCH_T60_SEC, sources, nodes);
-        this._track(sink, t, voice, sources, nodes);
+        this._track(sink, sources, nodes);
         const chime = awakenBell(phase);
         for (const bell of AWAKEN_BELLS) {
             // A soft mallet: no noise transient, so nothing here waits on the noise pool.
@@ -599,7 +592,7 @@ export class CueKit {
             ? lead.t + (lead.lastMs + FLOCK_GAP_MS + (index - 1) * FLOCK_SPACING_MS) / 1000
             : earliest;
         const t = Math.max(earliest, planned);
-        const sink = this._openSink(kind, cue, t, [], fresh ? { trimDb: lead.trimDb } : {});
+        const sink = this._openSink(kind, cue, t, fresh ? { trimDb: lead.trimDb } : {});
         let hz = null;
         if (kind === 'summons') {
             hz = noteHz(SHIP_BELL_SEMI);
@@ -613,7 +606,7 @@ export class CueKit {
             this._tick(sink, t, G.tick * FLOCK_GAIN);
         }
         this._closeSink(sink);
-        this._duck(kind, lane, cue, t, [0], []);
+        this._duck(kind, lane, cue, t, [0]);
         publishCueScore({
             ...identity,
             startMs: monotonicTimeForAudioTime(this.engine, t),
@@ -628,9 +621,8 @@ export class CueKit {
     // their own bed-aware level, placed once (S5). The distance gain acts on
     // the direct path: the send is divided back out, so the air keeps the
     // cue's level and a far cue is quieter and relatively wetter (AMB-2). The
-    // sink collects the cue's cancels and counts its live sources; the chain
-    // is disposed when the last one has ended.
-    _openSink(kind, cue, t, cancels, { trimDb = this._levelDb(kind, cue) } = {}) {
+    // sink counts its live sources and disconnects when the last one ends.
+    _openSink(kind, cue, t, { trimDb = this._levelDb(kind, cue) } = {}) {
         const placement = cuePlacement(kind, cue);
         const out = this.engine.context.createGain();
         const voiceDb = VOICE_LEVEL_DB[voiceKind(kind, cue)] ?? 0;
@@ -642,7 +634,7 @@ export class CueKit {
             lowpassHz: placement.lowpassHz,
         });
         this.lastLevel = { kind, trimDb, at: t };
-        return { out, voice, cancels, trimDb, live: 0, closed: false };
+        return { out, voice, trimDb, live: 0, closed: false };
     }
 
     _closeSink(sink) {
@@ -657,8 +649,7 @@ export class CueKit {
 
     // Every source of a strike is counted on its sink; the strike's nodes are
     // released when its last source ends, the sink after its last strike.
-    // A strike still ahead of the audio clock can be cancelled with a ramp.
-    _track(sink, t, voiceGain, sources, nodes) {
+    _track(sink, sources, nodes) {
         let pending = sources.length;
         sink.live += pending;
         const ended = () => {
@@ -672,14 +663,6 @@ export class CueKit {
             if (sink.closed && sink.live === 0) this._disposeSink(sink);
         };
         for (const source of sources) source.onended = ended;
-        let cancelled = false;
-        sink.cancels.push(() => {
-            if (cancelled) return;
-            cancelled = true;
-            const now = this.engine.now();
-            if (t <= now) return;
-            this.engine.releaseVoice({ sources, env: voiceGain, at: now, sec: CANCEL_RELEASE_SEC });
-        });
     }
 
     // A strike's own level gain → [voice low-pass] → the sink.
@@ -736,7 +719,7 @@ export class CueKit {
         if (plan.transient) bursts.push({ ...plan.transient, type: 'bandpass' });
         if (plan.thud) bursts.push({ hz: plan.thud.lp, q: 0.7, dur: plan.thud.dur, gain: plan.thud.gain, type: 'lowpass' });
         this._noiseBursts(t, voice, bursts, sources, nodes);
-        this._track(sink, t, voice, sources, nodes);
+        this._track(sink, sources, nodes);
     }
 
     // Filtered noise bursts at `t`, all from one pool grain read for the
@@ -793,7 +776,7 @@ export class CueKit {
         const sources = [];
         this._noiseBursts(t, voice, [{ ...ESCAPEMENT.click, type: 'bandpass' }], sources, nodes);
         this._mode(t, voice, noteHz(ESCAPEMENT.bodySemi), ESCAPEMENT.bodyGain, ESCAPEMENT.bodyT60, sources, nodes);
-        this._track(sink, t, voice, sources, nodes);
+        this._track(sink, sources, nodes);
     }
 
     // The watchtower horn (L4), only under a call: A2 + E3 saws, low-passed,
@@ -818,7 +801,7 @@ export class CueKit {
             sources.push(osc);
             nodes.push(osc, env);
         }
-        this._track(sink, t, voice, sources, nodes);
+        this._track(sink, sources, nodes);
     }
 
     // Filtered noise swept from `fromHz` to `toHz` over `sec`, rising to its
@@ -841,7 +824,7 @@ export class CueKit {
         src.start(t);
         src.stop(end + 0.02);
         nodes.push(src, filter, env);
-        this._track(sink, t, voice, [src], nodes);
+        this._track(sink, [src], nodes);
     }
 
     // One read of the pre-duck bed at schedule time (S3). Urgent trims taken
@@ -867,10 +850,8 @@ export class CueKit {
         return trimDb;
     }
 
-    // The bed yields from the first note to the last note + its hold. A cue
-    // withdrawn before its first note sounds withdraws its duck with it, so
-    // the bed never dips for a cue that did not play.
-    _duck(kind, lane, cue, t, offsetsMs, cancels) {
+    // The bed yields from the first note to the last note plus its hold.
+    _duck(kind, lane, cue, t, offsetsMs) {
         const table = duckDepthsFor(kind, lane, cue);
         if (!table) return;
         const light = table !== DUCK_DEPTHS.urgent;
@@ -878,12 +859,9 @@ export class CueKit {
         const from = t + (offsetsMs[0] || 0) / 1000;
         const hold = light ? LIGHT_DUCK_HOLD_SEC : DUCK_HOLD_AFTER_LAST_NOTE_SEC;
         const until = t + (offsetsMs[offsetsMs.length - 1] || 0) / 1000 + hold;
-        const token = this.engine.duck(light
+        this.engine.duck(light
             ? { from, until, depths, release: LIGHT_DUCK_RELEASE_SEC }
             : { from, until, depths });
-        cancels.push(() => {
-            if (this.engine.now() < from) token?.cancel?.();
-        });
     }
 
     // A ceremony that absorbed an announced aggregate names it in `replaces`

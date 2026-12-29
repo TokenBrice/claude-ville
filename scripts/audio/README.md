@@ -8,9 +8,12 @@ For full per-check acceptance criteria, virtual-clock mechanics, capture methods
 
 ## The probe (`npm run audio:probe`)
 
+For a short feedback loop run `npm run audio:probe:fast` (`--quick`). It checks the songbook, eight simulated Town band hours, Evensong grammar, limiter, alert honesty and runtime gain lint. Use `--only songbook,townbandhours,evensong` to run the three analysis checks without Chromium.
+
 A **local maintainer gate**, separate from `validate:full` and CI. Exits non-zero on any `FAIL` and writes artifacts only with `--out` or `--update`. Typical runtime is ~12–15 minutes with `--jobs 2` (virtual-clock checks ≈ 8–10 min — `musicstems` runs two renders per piece of `PIECES`, day and night in the Isle Band, growing with the songbook — plus live-app checks ≈ 4.5 min). Run on a quiet host for `fps` and `bank` slice timings.
 
 ```sh
+npm run audio:probe:fast                              # quick regression checks
 npm run audio:probe                                   # all virtual-clock + live-app checks
 node scripts/audio/probe.mjs --only scenes            # subset (e.g. calibrate PROGRAM_TRIM_DB)
 node scripts/audio/probe.mjs --only scenes,margins --no-worklets  # native limiter/meter fallbacks
@@ -31,7 +34,7 @@ Each line prints `PASS`, `FAIL`, `INFO`, or `WARN`. Targets come from `Loudness.
 | Signals, ladder & captions | `discrim`, `ladder`, `cluster`, `outcomes`, `captions`, `honesty`, `quietmix` | 5 live cue voices + 18 retired silent scores, 61-min D6 reminder ladder, 6-raise cluster, outcome/caption matrix, stale honesty, blurred −3 dB quiet mix. |
 | Music & songbook | `musicstems`, `isleband`, `nightmusic`, `score`, `townband`, `percussion` | All `PIECES` × day/night (Isle Band, 2 renders/piece): per-seat balance, band steps, laptop/mono/night presence, ≤ −60 dB stop lint, 8-hr headless `score-analyzer.mjs`, 60-min Town band rotation/breaths/deceptive cadence, workshop percussion correlation. |
 | Front-door & listening options | `signals`, `awaken`, `listening` | Signals −80 dBFS floor, first-enable awakening level, Mono/Speakers parity & Soften attack/duck scaling. |
-| Live-app (isolated server) | `lint`, `routing`, `away`, `resume`, `ceremony`, `continuity`, `fps`, `awakening`, `captionprobe` | HAR-4 envelope lint, bucket routing, away/blur/resume wake, council ceremony, blur continuity, `perf-12-agents` ≤ 0.1 ms p95 frame cost, ≤ 150 ms real-click awakening, sound-off caption toasts. |
+| Live-app (isolated server) | `lint`, `routing`, `away`, `ceremony`, `continuity`, `fps`, `awakening`, `captionprobe` | HAR-4 envelope lint, bucket routing, away/blur/resume wake, council ceremony, blur continuity, `perf-12-agents` ≤ 0.1 ms p95 frame cost, ≤ 150 ms real-click awakening, sound-off caption toasts. |
 
 ## Listening harness
 
@@ -80,6 +83,7 @@ A snippet is an ES module served to the harness page (`await import('/src/…')`
 | `audio-capture.mjs` | Listening harness CLI, capture orchestration, `INDEX.md` writer (`--help` prints `## Listening harness`) |
 | `score-analyzer.mjs` | Songbook composition gate (`node scripts/audio/score-analyzer.mjs`, exits 1 on failure) and MUS-18 analyzer |
 | `evensong-harness.mjs` | Manual 10-day Evensong harness (`--synthetic` or `--input-dir`), anonymizing CSV inputs and gating −34 ± 1 LUFS-I |
+| `lib/units-*.mjs` | Probe checks grouped by transport, signals, music and listening options |
 | `lib/probe-*.mjs`, `lib/soak.mjs` | Probe runners: virtual scenes (`probe-virtual`), live app (`probe-app`), transport/air (`probe-transport-air`), gallery/ladder/captions (`probe-gallery`), music stems/percussion (`probe-music`), Wave-7 options (`probe-listening-options`), and 20-min soak (`soak`) |
 | `lib/checks.mjs` | Pure judges unit-tested in `scripts/tests/audio-probe-*.test.mjs` |
 | `lib/scenes.mjs`, `lib/virtual.mjs`, `lib/music-sim.mjs` | Named probe scenes, virtual-clock runner, and headless Node `Sequencer` simulator |

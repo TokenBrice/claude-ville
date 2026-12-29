@@ -190,7 +190,6 @@ async function publishedNotes(kind) {
         now: () => engine.clock,
         connectVoice: () => ({ output: fakeNode(), dispose() {} }),
         bedLoudness: () => null,
-        releaseVoice() {},
         duck: () => ({ cancel() {} }),
         context: {
             sampleRate: 48000,

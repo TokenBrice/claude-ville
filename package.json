@@ -65,6 +65,7 @@
     "verify:server": "NODE_NO_WARNINGS=1 node scripts/smoke/boot-contract.mjs && NODE_NO_WARNINGS=1 node scripts/smoke/server-security.mjs && NODE_NO_WARNINGS=1 node scripts/smoke/server-fatal.mjs && NODE_NO_WARNINGS=1 node scripts/smoke/scoped-invalidation.mjs && NODE_NO_WARNINGS=1 node scripts/smoke/watcher-runtime.mjs",
     "verify:render": "NODE_NO_WARNINGS=1 node scripts/smoke/render-smoke.mjs",
     "verify:browser": "npm run verify:render && NODE_NO_WARNINGS=1 node scripts/smoke/browser-lifecycle.mjs --count=20 && NODE_NO_WARNINGS=1 node scripts/smoke/emission-flight.mjs && NODE_NO_WARNINGS=1 node scripts/smoke/ui-remediation.mjs",
+    "audio:probe:fast": "node scripts/audio/probe.mjs --quick",
     "audio:probe": "NODE_NO_WARNINGS=1 node scripts/audio/probe.mjs",
     "art:analyze": "node scripts/sprites/art-analyze.mjs",
     "art:gate": "node scripts/sprites/art-analyze.mjs --gate",

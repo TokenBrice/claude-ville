@@ -50,7 +50,6 @@ function soundingEngine({ softened = false } = {}) {
         now: () => 10,
         connectVoice: () => ({ output: node(), dispose() {} }),
         bedLoudness: () => -45,
-        releaseVoice() {},
         duck(window) { ducks.push(window); return { cancel() {} }; },
         context: {
             sampleRate: 48000,

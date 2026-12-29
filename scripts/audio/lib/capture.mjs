@@ -7,7 +7,7 @@ import path from 'node:path';
 import { AUDIO_DIR } from './server.mjs';
 import { tempRoot } from '../../tests/support/tmp.mjs';
 
-export const INIT_JS = fs.readFileSync(path.join(AUDIO_DIR, 'page/init.js'), 'utf8');
+const INIT_JS = fs.readFileSync(path.join(AUDIO_DIR, 'page/init.js'), 'utf8');
 export const DEFAULT_SEED = 0x5eed;
 
 // Renders never land in the repository: the default root lives under
@@ -22,17 +22,22 @@ export const BACKGROUND_ARGS = ['--disable-background-timer-throttling', '--disa
 export const HARNESS_CHROME_ARGS = ['--autoplay-policy=no-user-gesture-required', ...BACKGROUND_ARGS];
 
 export async function pullPcm(page, floats, name = '__harPcm') {
-    const parts = [];
+    // Deinterleave as each chunk arrives. Long scenes never need another
+    // full-length copy of the PCM for Buffer.concat.
+    const L = new Float32Array(floats / 2);
+    const R = new Float32Array(floats / 2);
     const step = 1 << 20;
     for (let off = 0; off < floats; off += step) {
-        const b64 = await page.evaluate(([o, n, k]) => window.__harPull(o, n, k), [off, step, name]);
-        parts.push(Buffer.from(b64, 'base64'));
+        const count = Math.min(step, floats - off);
+        const b64 = await page.evaluate(([o, n, k]) => window.__harPull(o, n, k), [off, count, name]);
+        const buf = Buffer.from(b64, 'base64');
+        if (buf.length !== count * 4) throw new Error(`Incomplete PCM at float ${off} of ${floats}`);
+        const chunk = new Float32Array(buf.buffer, buf.byteOffset, count);
+        for (let i = 0; i < count; i += 2) {
+            L[(off + i) / 2] = chunk[i];
+            R[(off + i) / 2] = chunk[i + 1];
+        }
     }
-    const buf = Buffer.concat(parts);
-    const f = new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4);
-    const frames = f.length / 2;
-    const L = new Float32Array(frames), R = new Float32Array(frames);
-    for (let i = 0; i < frames; i++) { L[i] = f[2 * i]; R[i] = f[2 * i + 1]; }
     return { L, R };
 }
 
@@ -75,7 +80,7 @@ export function clockToIndex(info, t) {
     return frame - info.firstFrame - removed;
 }
 
-export function windowGaps(info, startT, endT) {
+function windowGaps(info, startT, endT) {
     const sr = info.sampleRate;
     const inside = (info.gapList || []).filter(([at]) => at / sr >= startT && at / sr <= endT);
     return {

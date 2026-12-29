@@ -1,7 +1,6 @@
 // Honest silence (plan S6, 3.7; SIG-9, SIG-15). One gate decides which agents
 // a sound may follow — never a stale observation — and one small
-// state machine decides whether the feed itself is live. The return digest's
-// notes are derived here too, so the phrase and the toast read one summary.
+// state machine decides whether the feed itself is live.
 // Pure and DOM-free: time is always passed in.
 
 import { bucketForStatus, compareByWaitAge, isActionableStatus } from '../../../domain/services/SignalLedger.js';
@@ -10,17 +9,6 @@ import { resolveObservation } from '../../character-mode/ObservationCertainty.js
 // A feed that stays non-live this long is lost (SIG-9: reconnect flutter
 // shorter than this is not news).
 export const LINK_LOST_AFTER_MS = 10_000;
-
-// The digest phrase (SIG-15): at most five notes, at most two per family —
-// the ear hears "some", the toast holds the number.
-const DIGEST_MAX_NOTES = 5;
-const DIGEST_FAMILY_MAX = 2;
-// Past first, the open wait last (3.7): what shipped, what finished, what
-// failed, then who is still waiting.
-const DIGEST_ORDER = Object.freeze(['gold', 'stone', 'red', 'amber']);
-// Over budget, the phrase gives up the least urgent news first; the open
-// wait is never dropped.
-const DIGEST_DROP_ORDER = Object.freeze(['stone', 'gold', 'red']);
 
 export function isAudibleAgent(agent, now = Date.now()) {
     return Boolean(agent) && resolveObservation(agent, now).state !== 'stale';
@@ -70,50 +58,6 @@ export function waitState(world, now = Date.now()) {
         unheard,
         family: oldest ? bucketForStatus(oldest.status) : null,
     };
-}
-
-function count(value) {
-    const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
-}
-
-// The digest counts, read the way AttentionService's formatter reads them:
-// unresolved counts first, then the flat summary, then its routine block.
-function digestCount(summary, field, fallback = null) {
-    const unresolved = summary?.unresolved?.[field];
-    if (unresolved != null) return count(unresolved);
-    if (summary?.[field] != null) return count(summary[field]);
-    if (summary?.routine?.[field] != null) return count(summary.routine[field]);
-    return fallback ? count(summary?.[fallback]) : 0;
-}
-
-/**
- * The notes of the return phrase for an `attention:digest` payload (or its
- * summary): gold for commits, pushes and releases, stone for finished turns,
- * red for errors, amber for anyone still waiting (a person or a quota). An
- * empty summary is no phrase.
- */
-export function digestNotes(payload) {
-    const summary = payload?.summary ?? payload;
-    const families = {
-        gold: digestCount(summary, 'pushes') + digestCount(summary, 'commits') + digestCount(summary, 'releases'),
-        stone: digestCount(summary, 'completed'),
-        red: digestCount(summary, 'errorAgentCount', 'errors'),
-        amber: digestCount(summary, 'waitingAgents', 'waits') + digestCount(summary, 'rateLimitAgentCount', 'rateLimits'),
-    };
-    const notes = {};
-    let total = 0;
-    for (const family of DIGEST_ORDER) {
-        notes[family] = Math.min(DIGEST_FAMILY_MAX, families[family]);
-        total += notes[family];
-    }
-    for (const family of DIGEST_DROP_ORDER) {
-        while (total > DIGEST_MAX_NOTES && notes[family] > 0) {
-            notes[family] -= 1;
-            total -= 1;
-        }
-    }
-    return DIGEST_ORDER.flatMap(family => Array(notes[family]).fill(family));
 }
 
 /**

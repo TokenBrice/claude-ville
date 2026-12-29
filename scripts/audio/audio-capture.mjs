@@ -23,6 +23,10 @@ function parseArgs(argv) {
     const out = { _: [] };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
+        if (a.startsWith('--jobs=')) {
+            out.jobs = a.slice(7);
+            continue;
+        }
         if (a.startsWith('--')) {
             const key = a.slice(2);
             const next = argv[i + 1];
@@ -64,7 +68,7 @@ async function captureRealtime(browser, server, target, opts) {
                 stateLog: result.stateLog.map(s => ({ ...s, t: Number((s.t - start).toFixed(2)) })),
                 finalState: {
                     state: result.finalSnapshot?.state, mode: result.finalSnapshot?.mode,
-                    levels: result.finalSnapshot?.levels, framePressureLevel: result.finalSnapshot?.framePressureLevel,
+                    levels: result.finalSnapshot?.levels,
                     atmosphereSource: result.finalSnapshot?.atmosphereSource, section: result.finalSnapshot?.section,
                     volumeStep: result.finalSnapshot?.volumeStep,
                 },
@@ -113,7 +117,7 @@ async function captureApp(browser, target) {
             const stateLog = [];
             const timer = setInterval(() => {
                 const s = window.__claudevilleAudio?.();
-                if (s) stateLog.push({ t: ctx.currentTime, levels: s.levels, framePressureLevel: s.framePressureLevel, atmosphereSource: s.atmosphereSource, phase: s.phase, nowPlaying: s.nowPlaying, section: s.section?.applied });
+                if (s) stateLog.push({ t: ctx.currentTime, levels: s.levels, atmosphereSource: s.atmosphereSource, phase: s.phase, nowPlaying: s.nowPlaying, section: s.section?.applied });
             }, 1000);
             await sleep(warmup * 1000);
             const start = ctx.currentTime;
@@ -136,7 +140,7 @@ async function captureApp(browser, target) {
                 stateLog: result.stateLog.map(s => ({ ...s, t: Number((s.t - result.start).toFixed(2)) })),
                 finalState: {
                     mode: result.final?.mode, levels: result.final?.levels,
-                    framePressureLevel: result.final?.framePressureLevel, atmosphereSource: result.final?.atmosphereSource,
+                    atmosphereSource: result.final?.atmosphereSource,
                     phase: result.final?.phase, section: result.final?.section, volumeStep: result.final?.volumeStep,
                 },
                 pageErrors: h.errors.slice(0, 20),
@@ -300,12 +304,16 @@ async function pool(items, jobs, fn) {
         }
     });
     await Promise.all(workers);
+    const failures = results.filter(r => r?.error);
+    if (failures.length) throw new AggregateError(failures.map(r => r.error), `${failures.length} captures failed`);
     return results;
 }
 
 // ----------------------------------------------------------------- main ----
 async function main() {
     const args = parseArgs(process.argv.slice(2));
+    const jobs = Number(args.jobs ?? 6);
+    if (!/^[1-9]\d*$/.test(args.jobs ?? '6') || !Number.isSafeInteger(jobs)) throw new Error('--jobs requires a positive integer');
     const cmd = args._[0];
     const targets = buildTargets();
 
@@ -369,7 +377,7 @@ async function main() {
                 const { metrics, plot } = analyze(wav.L, wav.R, wav.sampleRate, { markers: j.markers || [] });
                 metrics.voices = j.metrics.voices ?? null;
                 j.metrics = metrics;
-                j.analyzedFrom = 'wav16';
+                j.analyzedFrom = 'wav32f';
                 fs.writeFileSync(file, JSON.stringify(j, null, 2));
                 await plotter.plot(file.replace(/\.json$/, '.png'), {
                     title: `${j.name}  [${j.category}]`,
@@ -431,7 +439,7 @@ async function main() {
         if (args.name && selected.length === 1) selected = [{ ...selected[0], name: String(args.name) }];
         if (snippetUrl && selected.some(t => t.method !== 'realtime')) throw new Error('--snippet with a target needs a realtime target (use the "snippet" command for standalone renders)');
         const outDir = path.resolve(args.out || (cmd === 'all' ? path.join(RENDERS, 'baseline') : path.join(RENDERS, 'scratch')));
-        const jobs = Number(args.jobs || 6);
+
         const opts = { seconds: args.seconds, seed: args.seed != null ? Number(args.seed) : undefined, snippetUrl };
         const t0 = Date.now();
         const rows = [];
@@ -479,7 +487,7 @@ async function main() {
             log(`app start ${t.name}`);
             const cap = await captureApp(browser, t);
             rows.push(await writeRender(plotter, outDir, t, cap, 'app-realtime'));
-            log(`app done ${t.name} LUFS-I ${rows.at(-1).metrics.loudness.integratedLUFS} framePressure ${cap.meta.finalState?.framePressureLevel}`);
+            log(`app done ${t.name} LUFS-I ${rows.at(-1).metrics.loudness.integratedLUFS}`);
         }
         if (outDir.startsWith(path.join(RENDERS, 'baseline'))) writeIndex(path.join(RENDERS, 'baseline'));
         log(`${rows.length}/${selected.length} renders in ${((Date.now() - t0) / 1000).toFixed(0)} s → ${outDir}`);

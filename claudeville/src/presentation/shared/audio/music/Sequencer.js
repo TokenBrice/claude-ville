@@ -39,7 +39,8 @@
 
 import { eventBus } from '../../../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../../../domain/events/eventNames.js';
-import { BaseLayer } from '../layers/BaseLayer.js';
+import { dbToGain } from '../DuckScheduler.js';
+import { BandLayer, TOWN_BAND_TRIM, EVENSONG_BREATH_SEC, withinRange } from './BandLayer.js';
 import { pick, rand } from '../AudioEngine.js';
 import { noteHz } from '../MusicalScale.js';
 import { rngStream } from '../Rng.js';
@@ -47,7 +48,7 @@ import {
     CHORDS, NIGHTFALL_TAG, PERCUSSION_VOICE, PIECES, PLAYLISTS, RELEASE_FANFARE,
     applyFeel, chordPitchClasses, musicKey, tonicChord,
 } from '../bgm/BgmSongbook.js';
-import { INSTRUMENTS, createInstrument } from './Instruments.js';
+import { INSTRUMENTS } from './Instruments.js';
 import { DEFAULT_VOICE, SEATS, voicingFor } from './Voicings.js';
 
 const EPS = 1e-6;
@@ -56,7 +57,6 @@ const CHUNK_BARS = 4; // the grain of band, arrangement, voice and cadence chang
 
 // ── Town band (6.7) ──
 const LOOPS_PER_VISIT = 2;
-const BREATH_SEC = 1.4; // from the written end to the next first note
 const FIRST_PIECE_SEC = 0.6;
 const NO_RETURN_SEC = 360;
 const NO_RETURN_SMALL_SET_SEC = 240;
@@ -98,12 +98,11 @@ const PRESETS = Object.freeze({
     // −28 at the standard step (S2): the Isle Band measures −31.2 (stem ST
     // max −29.2) in the probe's 3-min `townBand` scene, where a wait leans it
     // back −2 dB for most of it, and −30.3 over the 60-min `townband` session.
-    townBand: Object.freeze({ trim: 0.536, director: 'bgm' }),
+    townBand: Object.freeze({ trim: TOWN_BAND_TRIM, director: 'bgm' }),
 });
 
 const byBeat = (a, b) => a.beat - b.beat;
 const pcOf = semi => (((semi % 12) + 12) % 12);
-const dbToGain = db => Math.pow(10, (Number(db) || 0) / 20);
 
 function timedChord(name, time) {
     const pcs = chordPitchClasses(name);
@@ -353,18 +352,10 @@ export function engineFigure(pattern, voicing, b0, b1, bpb, barBeat, { held = fa
     return out;
 }
 
-function withinRange(semi, range) {
-    if (!range) return semi;
-    let s = semi;
-    while (s > range[1]) s -= 12;
-    while (s < range[0]) s += 12;
-    return s > range[1] ? null : s;
-}
-
 // ── the sequencer ──
 
-export class Sequencer extends BaseLayer {
-    constructor(engine, { preset = 'townBand', ...options } = {}) {
+export class Sequencer extends BandLayer {
+    constructor(engine, { preset = 'townBand', onVisitHandover = null, ...options } = {}) {
         const config = PRESETS[preset];
         if (!config) throw new Error(`unknown music preset ${preset}`);
         super(engine, {
@@ -385,12 +376,11 @@ export class Sequencer extends BaseLayer {
         this._homeOwed = false;
         this._nightfallPending = false;
         this._choice = this.rng;
+        this.onVisitHandover = onVisitHandover;
         this._perform = rngStream(`music.${preset}.perform`);
         this._percRng = rngStream(`music.${preset}.percussion`);
         this._voicing = this._voicingNow();
-        this._seats = null;
         this._mix = null;
-        this._players = new Map();
         this._listeners = new Set();
         this._marks = [];
         this._visit = null; // what is planned or playing: { kind, name, piece, reason }
@@ -553,19 +543,7 @@ export class Sequencer extends BaseLayer {
         this._mix.gain.value = 1;
         this._mix.connect(this.out);
         this.track(this._mix);
-        this._seats = {};
-        for (const name of SEATS) {
-            const bus = ctx.createGain();
-            let pan = bus;
-            if (ctx.createStereoPanner) {
-                pan = ctx.createStereoPanner();
-                bus.connect(pan);
-            }
-            pan.connect(this._mix);
-            const air = this.airSend(0, pan);
-            this.track(bus, pan);
-            this._seats[name] = { bus, pan, air };
-        }
+        this._buildSeats(ctx, SEATS, this._mix);
         // What the director set before the start is what the band opens with.
         this._applyPending(ctx.currentTime);
         this._voicing = this._voicingNow();
@@ -577,10 +555,7 @@ export class Sequencer extends BaseLayer {
 
     stop() {
         const silentAt = super.stop() ?? this.engine.now();
-        for (const player of this._players.values()) player.dispose?.(silentAt);
-        this._players.clear();
         this.engine.musicClock?.clear(this.preset);
-        this._seats = null;
         this._mix = null;
         this._visit = null;
         this._queue = [];
@@ -596,12 +571,6 @@ export class Sequencer extends BaseLayer {
     rearm(now) {
         this._skipBefore = now;
         if (this._nextAt !== null && this._nextAt < now) this._nextAt = now;
-    }
-
-    prepareWindow(from) {
-        const ctx = this.engine.context;
-        if (!this.running || !ctx) return;
-        for (const player of this._players.values()) player.prepareLane?.(ctx, from);
     }
 
     schedule(from, to) {
@@ -724,11 +693,20 @@ export class Sequencer extends BaseLayer {
             kind: 'end', t: endT, what: visit.kind, name: visit.name, piece: visit.piece, reason: visit.reason,
         }, true);
         if (this.running) {
-            const written = endT + BREATH_SEC;
+            const written = endT + EVENSONG_BREATH_SEC;
             const next = written < from ? from + FIRST_PIECE_SEC : written;
             this._mark({ kind: 'breath', t: endT, until: next }, true);
-            this._planTownBand(next);
+            this._planTownBand(this._handoverAt(next));
         }
+    }
+
+    // A guest performance can defer the next visit, never the first one.
+    _handoverAt(next) {
+        try {
+            const resumeAt = this.onVisitHandover?.(next)?.resumeAt;
+            if (Number.isFinite(resumeAt) && resumeAt > next) return resumeAt;
+        } catch { /* a failed guest must not stop the band */ }
+        return next;
     }
 
     _playlist() {
@@ -1032,7 +1010,7 @@ export class Sequencer extends BaseLayer {
         t = Math.max(t, this.engine.now());
         for (const [name, seat] of Object.entries(this._seats || {})) {
             const spec = voicing.seats?.[name];
-            const gain = spec ? dbToGain(spec.gainDb) : 0;
+            const gain = spec ? dbToGain(Number(spec.gainDb) || 0) : 0;
             const air = spec ? Math.max(0, Number(spec.air) || 0) : 0;
             this.setSeatPan(seat, spec?.pan, t, immediate);
             if (immediate) {
@@ -1173,8 +1151,10 @@ export class Sequencer extends BaseLayer {
         for (const [key, player] of this._players) {
             if (player.name !== 'whistle' && player.name !== 'fiddle') continue;
             const seat = key.split('|')[0];
-            if (seats.has(seat) && this._voicing.seats[seat]?.instrument === player.name) continue;
-            player.closeLane(Math.max(t, this.engine.now()));
+            const at = Math.max(t, this.engine.now());
+            if (seats.has(seat) && this._voicing.seats[seat]?.instrument === player.name) {
+                player.activateLane(this.engine.context, at);
+            } else player.closeLane(at);
         }
         const events = [];
 
@@ -1394,19 +1374,6 @@ export class Sequencer extends BaseLayer {
     }
 
     // ── voices ──
-
-    _player(seatName, instrument) {
-        const key = `${seatName}|${instrument}`;
-        let player = this._players.get(key);
-        if (!player) {
-            const seat = this._seats?.[seatName];
-            if (!seat) return null;
-            player = createInstrument(this.engine, instrument, { dest: seat.bus, rng: this._perform });
-            if (!player) return null;
-            this._players.set(key, player);
-        }
-        return player;
-    }
 
     _play(t, ev, seg) {
         const spec = this._voicing.seats?.[ev.seat];

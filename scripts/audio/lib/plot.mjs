@@ -3,8 +3,8 @@
 // One page is reused for many plots.
 import fs from 'node:fs';
 
-export const SPEC_DB_FLOOR = -120;
-export const SPEC_DB_CEIL = -30;
+const SPEC_DB_FLOOR = -120;
+const SPEC_DB_CEIL = -30;
 
 const PAGE_JS = String.raw`
 window.drawPlot = function drawPlot(d) {

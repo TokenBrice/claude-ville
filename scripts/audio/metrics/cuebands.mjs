@@ -8,13 +8,13 @@ import { welch } from '../lib/dsp.mjs';
 
 const N = 4096;
 // ⅓-octave centres 100 Hz … 8 kHz.
-export const THIRD_OCTAVE_CENTERS = Array.from({ length: 20 }, (_, i) => 1000 * Math.pow(2, (i - 10) / 3));
+const THIRD_OCTAVE_CENTERS = Array.from({ length: 20 }, (_, i) => 1000 * Math.pow(2, (i - 10) / 3));
 
 function span(L, R, sr, t0, t1) {
     return { start: Math.max(0, Math.floor(t0 * sr)), end: Math.min(L.length, Math.floor(t1 * sr)) };
 }
 
-export function thirdOctavePower(L, R, sr, t0, t1) {
+function thirdOctavePower(L, R, sr, t0, t1) {
     const psd = welch([L, R], { n: N, hop: N / 4, ...span(L, R, sr, t0, t1) });
     return THIRD_OCTAVE_CENTERS.map((fc) => {
         const lo = fc / Math.pow(2, 1 / 6);

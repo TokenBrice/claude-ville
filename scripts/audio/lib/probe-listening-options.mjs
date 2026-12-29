@@ -10,7 +10,7 @@ const toDb = x => (x > 0 ? 10 * Math.log10(x) : -Infinity);
 
 // Program RMS (dBFS, both channels' energy mean) in `winSec` windows every
 // `hopSec` → [[start, dB]].
-export function rmsCurveDb({ L, R }, sr, { winSec = 0.4, hopSec = 0.1, from = 0 } = {}) {
+function rmsCurveDb({ L, R }, sr, { winSec = 0.4, hopSec = 0.1, from = 0 } = {}) {
     const win = Math.round(winSec * sr);
     const hop = Math.round(hopSec * sr);
     const out = [];
@@ -114,7 +114,7 @@ export function outputRow(r) {
 // window above −40 dB re the peak to the first within 1 dB of it (a linear
 // 25 ms ramp reads 24–25 ms, the 12 ms default 11–13 ms, on struck
 // partials from 0.5 to 3.5 kHz); `peakDb` the envelope's peak (dBFS).
-export function attackOf(pair, sr, onset, { spanSec = 0.3, winMs = 5, hopMs = 1 } = {}) {
+function attackOf(pair, sr, onset, { spanSec = 0.3, winMs = 5, hopMs = 1 } = {}) {
     const w = Math.max(1, Math.round(sr * winMs / 1000));
     const h = Math.max(1, Math.round(sr * hopMs / 1000));
     const a = Math.max(0, Math.round((onset - 0.02) * sr));

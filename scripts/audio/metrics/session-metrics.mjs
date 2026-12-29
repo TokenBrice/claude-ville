@@ -3,9 +3,7 @@
 // (chroma-sequence self-similarity), melodic n-gram repetition, loudness per
 // minute, music on-time and the Town band pieces heard, cue density. Pure
 // Node; used by the probe's --soak.
-import fs from 'node:fs';
 import { fftPlan, midOf, powerSpectrum } from '../lib/dsp.mjs';
-import { encodeRgbPng } from '../lib/png.mjs';
 import { loudness, onsets } from '../lib/analyze.mjs';
 
 // Tonal chroma per 0.5 s frame: only spectral peaks ≥ 12 dB above the local
@@ -33,12 +31,6 @@ function tonalChromaFrames(mid, fs) {
         frames.push({ c, tonal });
     }
     return { frames, hopS: 0.5 };
-}
-
-function cos(a, b) {
-    let ab = 0, aa = 0, bb = 0;
-    for (let i = 0; i < a.length; i++) { ab += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i]; }
-    return aa > 0 && bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
 }
 
 // Windows of W s (hop H s) of the chroma sequence, each frame sqrt-compressed
@@ -90,16 +82,6 @@ function repetition(rawFrames, hopS, { W = 10, H = 5, minLag = 30, thresh = 0.9 
         return n >= fw * 0.4 ? dot / n : 0;
     };
     const N = wins.length;
-    // Matrix (for the picture): window vs window, best over ±2.5 s alignment.
-    const M = Array.from({ length: N }, () => new Float32Array(N));
-    for (let i = 0; i < N; i++) {
-        for (let j = 0; j < i; j++) {
-            let best = 0;
-            for (let sh = -5; sh <= 5; sh++) best = Math.max(best, seqSim(wins[i].s, wins[j].s + sh));
-            M[i][j] = M[j][i] = best;
-        }
-        M[i][i] = 1;
-    }
     // Déjà-heard: slide each tonal window over EVERY earlier frame position ≥ minLag back.
     const tonalWins = wins.map((w, i) => ({ ...w, i })).filter(w => w.tonal);
     let reheard = 0, firstRepeat = null;
@@ -121,7 +103,6 @@ function repetition(rawFrames, hopS, { W = 10, H = 5, minLag = 30, thresh = 0.9 
         dejaHeardPct: tonalWins.length ? Number((100 * reheard / tonalWins.length).toFixed(1)) : 0,
         firstRepeatAtS: firstRepeat,
         medianRepeatLagS: lags.length ? lags[lags.length >> 1] : null,
-        matrix: M, winTonal: wins.map(w => w.tonal),
     };
 }
 
@@ -204,7 +185,7 @@ export function sessionMetrics(L, R, fs, { state = [], timeline = [] } = {}) {
             dejaHeardPct: rep.dejaHeardPct, tonalPct: rep.tonalPct, firstRepeatAtS: rep.firstRepeatAtS,
             medianRepeatLagS: rep.medianRepeatLagS, windows: rep.windows, tonalWindows: rep.tonalWindows,
             def: `10 s tonal-chroma sequence windows (hop 5 s, 0.5 s frames, peaks ≥12 dB over local median); a tonal window is "re-heard" if its best match ≥ ${rep.threshold} cosine at a lag ≥ ${rep.minLagS} s`,
-            ngram: ng, matrix: rep.matrix, winTonal: rep.winTonal,
+            ngram: ng,
         },
         music: {
             onPct: playingStates.length ? Number((100 * musicOn.length / playingStates.length).toFixed(1)) : null,
@@ -219,23 +200,4 @@ export function sessionMetrics(L, R, fs, { state = [], timeline = [] } = {}) {
         curves: { shortTerm1s: st1 },
         onsetTimes: onsetTimes.map(t => Number(t.toFixed(3))),
     };
-}
-
-// ---- tiny PNG writer for the self-similarity matrix ----
-export function writeSsmPng(file, M, winTonal, scale = 4) {
-    const N = M.length, W = N * scale;
-    const stride = W * 3 + 1;
-    const raw = Buffer.alloc(stride * W);
-    for (let y = 0; y < W; y++) {
-        for (let x = 0; x < W; x++) {
-            const i = Math.floor(y / scale), j = Math.floor(x / scale);
-            const v = Math.max(0, Math.min(1, (M[i][j] - 0.5) / 0.5));
-            const both = winTonal[i] && winTonal[j];
-            // tonal pairs: black→yellow; non-tonal: dark blue-grey
-            const o = y * stride + 1 + x * 3;
-            if (both) { raw[o] = Math.round(255 * v); raw[o + 1] = Math.round(220 * v * v); raw[o + 2] = Math.round(40 * v); }
-            else { raw[o] = 20; raw[o + 1] = 24; raw[o + 2] = Math.round(40 + 30 * v); }
-        }
-    }
-    fs.writeFileSync(file, encodeRgbPng(W, W, raw));
 }
