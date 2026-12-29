@@ -4,6 +4,7 @@
 // parallax offsets, never the shape or seed of a mountain or a curtain.
 import { BAYER4, clamp, paddedHexToRgb01 } from '../../domain/utils/ColorMath.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
+import { canvasFramePreimage, canvasGradeKey } from './CanvasGrade.js';
 
 const HEIGHT = 208;
 // The air's own course colours are the reference for calendar tints. Keep
@@ -27,22 +28,35 @@ function noise(x, seed) {
     return mix(hash(i, seed), hash(i + 1, seed), f * f * (3 - 2 * f));
 }
 
-// In the Canvas paths a second grade is applied to the completed scene.
-// Pre-expose the cold sky and the emitted light to offset the night curve.
-// A single set of coefficients for the whole plate avoids rebaking on
-// every clock tick. The reach also passes through the ground grade.
-function preExpose(data) {
+// In the Canvas and PostFx paths a second grade is applied to the completed
+// scene; the reach also passes through the ground grade on both backends.
+// Pre-expose directly via CanvasGrade.canvasFramePreimage so every compensated
+// sheet lands on its authored night colours without a duplicate inverse curve.
+export function preExpose(data, grade, { postFx = false, cache = null } = {}) {
+    if (!grade) return;
+    const map = cache || new Map();
+    const rgb = [0, 0, 0];
     for (let i = 0; i < data.length; i += 4) {
         if (!data[i + 3]) continue;
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        const gray = 0.21 * r + 0.72 * g + 0.07 * b;
-        data[i] = (r + (r - gray) * 0.42) * 2.25;
-        data[i + 1] = (g + (g - gray) * 0.46) * 1.99;
-        data[i + 2] = (b + (b - gray) * 0.23) * 1.29;
+        const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+        let packed = map.get(key);
+        if (packed === undefined) {
+            rgb[0] = data[i] / 255;
+            rgb[1] = data[i + 1] / 255;
+            rgb[2] = data[i + 2] / 255;
+            const out = canvasFramePreimage(rgb, grade, { postFx });
+            packed = (Math.round(clamp(out[0]) * 255) << 16)
+                | (Math.round(clamp(out[1]) * 255) << 8)
+                | Math.round(clamp(out[2]) * 255);
+            map.set(key, packed);
+        }
+        data[i] = (packed >> 16) & 255;
+        data[i + 1] = (packed >> 8) & 255;
+        data[i + 2] = packed & 255;
     }
 }
 
-function sheet(cols, rows, paint, compensate = false) {
+function sheet(cols, rows, paint, expose = null) {
     const canvas = document.createElement('canvas');
     canvas.width = cols;
     canvas.height = rows;
@@ -50,7 +64,7 @@ function sheet(cols, rows, paint, compensate = false) {
     const image = ctx?.createImageData?.(cols, rows);
     if (!image) { releaseCanvasBackingStore(canvas); return null; }
     paint(image.data, cols, rows);
-    if (compensate) preExpose(image.data);
+    if (expose?.grade) preExpose(image.data, expose.grade, expose);
     ctx.putImageData(image, 0, 0);
     return canvas;
 }
@@ -370,6 +384,9 @@ export class NightSky {
     constructor() {
         this.cols = 0;
         this.strength = 0;
+        this.airKey = '';
+        this.skyGradeKey = '';
+        this.reachGradeKey = '';
     }
 
     *canvases() {
@@ -383,11 +400,14 @@ export class NightSky {
         this.air = this.curtain = this.echo = this.far = this.near = this.reach = null;
         this.sparks = [];
         this.cols = 0;
+        this.airKey = '';
+        this.skyGradeKey = '';
+        this.reachGradeKey = '';
         this.reachOrigin = null;
         this.strength = 0;
     }
 
-    prepare(canvas, horizon, atmosphere, aurora, compensate = false, palette = NIGHT_AIR) {
+    prepare(canvas, horizon, atmosphere, aurora, compensate = false, palette = NIGHT_AIR, postFx = false) {
         const cover = clamp(atmosphere?.weather?.cloudCover ?? 0);
         const strength = clamp(((atmosphere?.sky?.starsAlpha ?? 0) - 0.09) / 0.81)
             * clamp(1.18 - cover * 1.43);
@@ -398,38 +418,76 @@ export class NightSky {
         if (!this.strength || !(canvas.width > 0) || typeof document === 'undefined') return;
         const w = Math.ceil(canvas.width);
         const cols = w + 2 * Math.ceil(w * BLEED);
+        const grade = atmosphere?.lightGrade || null;
+        const skyPostFx = postFx === true;
+        // The reach renders on the graded ground pass on both backends:
+        // Canvas fills when compensate && !postFx, resident grade otherwise.
+        const reachPostFx = !compensate || skyPostFx;
+        const skyGradeKey = compensate && grade ? canvasGradeKey(grade, { postFx: skyPostFx }) : '';
+        const reachGradeKey = grade ? canvasGradeKey(grade, { postFx: reachPostFx }) : '';
+
         if (this.cols !== w || compensate !== this.compensate) {
-            const strength = this.strength;
+            const liveStrength = this.strength;
             this.release();
-            this.strength = strength;
+            this.strength = liveStrength;
             this.cols = w;
             this.compensate = compensate;
+        }
+
+        let sharedCache = null;
+        const samePreimageMode = compensate && skyPostFx === reachPostFx;
+        const exposeFor = (active, usePostFx) => {
+            if (!active || !grade) return null;
+            const cache = samePreimageMode ? (sharedCache ||= new Map()) : new Map();
+            return { grade, postFx: usePostFx, cache };
+        };
+
+        if (!this.reach || this.reachGradeKey !== reachGradeKey) {
+            releaseCanvasBackingStore(this.reach);
+            this.reachGradeKey = reachGradeKey;
             this.reach = sheet(cols, SEA_HEIGHT, (p, cw, ch) => {
                 paintReach(p, cw, ch);
                 coastLights(p, cw, ch, true);
-            }, true);
-            this.far = sheet(cols, RIDGE_HEIGHT, (p, cw, ch) => ridge(p, cw, ch, false), compensate);
+            }, exposeFor(true, reachPostFx));
+        }
+
+        const key = palette === NIGHT_AIR ? '' : Object.values(palette).join(',');
+        const skyGradeChanged = this.skyGradeKey !== skyGradeKey;
+        const needsSkyBake = !this.far || !this.near || !this.air || this.airKey !== key
+            || skyGradeChanged || (aurora && !this.curtain);
+        const skyExpose = needsSkyBake ? exposeFor(compensate, skyPostFx) : null;
+
+        if (!this.far || !this.near || skyGradeChanged) {
+            releaseCanvasBackingStore(this.far);
+            releaseCanvasBackingStore(this.near);
+            this.far = sheet(cols, RIDGE_HEIGHT, (p, cw, ch) => ridge(p, cw, ch, false), skyExpose);
             this.near = sheet(cols, RIDGE_HEIGHT, (p, cw, ch) => {
                 ridge(p, cw, ch, true);
                 coastLights(p, cw, ch, false);
-            }, compensate);
+            }, skyExpose);
         }
-        const key = palette === NIGHT_AIR ? '' : Object.values(palette).join(',');
-        if (!this.air || this.airKey !== key) {
+        if (!this.air || this.airKey !== key || skyGradeChanged) {
             releaseCanvasBackingStore(this.air);
             this.airKey = key;
             this.sparks = [];
             this.air = sheet(w, HEIGHT, (pixels, cw, ch) => {
                 paintAir(pixels, cw, ch, palette);
                 paintStars(pixels, cw, ch, this.sparks);
-            }, compensate);
+            }, skyExpose);
         }
-        if (aurora && !this.curtain) {
+        if (aurora && (!this.curtain || skyGradeChanged)) {
+            releaseCanvasBackingStore(this.curtain);
+            releaseCanvasBackingStore(this.echo);
             // Whole 2 × 2 cells for the broad rays keep both layers within
             // the sky budget, including an extra column for odd viewports.
-            this.curtain = sheet(Math.ceil(cols / 2), HEIGHT / 2, paintCurtain, compensate);
-            this.echo = sheet(Math.ceil(cols / 2), HEIGHT / 2, paintEcho, compensate);
+            this.curtain = sheet(Math.ceil(cols / 2), HEIGHT / 2, paintCurtain, skyExpose);
+            this.echo = sheet(Math.ceil(cols / 2), HEIGHT / 2, paintEcho, skyExpose);
+        } else if (!aurora && skyGradeChanged && (this.curtain || this.echo)) {
+            releaseCanvasBackingStore(this.curtain);
+            releaseCanvasBackingStore(this.echo);
+            this.curtain = this.echo = null;
         }
+        this.skyGradeKey = skyGradeKey;
     }
 
     drawAir(ctx, canvas, horizon, moon, aurora, timeMs, twinkle = null) {
@@ -488,7 +546,8 @@ export class NightSky {
     seaLayer() {
         if (!this.strength || !this.reach || !this.reachOrigin) return null;
         return {
-            id: 'night-reach', canvas: this.reach, key: `night-reach:${this.reach.width}`,
+            id: 'night-reach', canvas: this.reach,
+            key: `night-reach:${this.reach.width}${this.reachGradeKey ? `:${this.reachGradeKey}` : ''}`,
             x: this.reachOrigin.x, y: this.reachOrigin.y,
             width: this.reach.width / this.zoom, height: SEA_HEIGHT / this.zoom,
             alpha: this.strength * 0.79,

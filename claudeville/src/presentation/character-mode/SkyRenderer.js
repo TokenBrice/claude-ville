@@ -460,7 +460,11 @@ export class SkyRenderer {
         this.ridgeBakes = 0;
         this._fallbackAtmosphere = null;
         this._shootingStars = [];
-        this._nextAmbientMeteorAt = 0;
+        this._nextAmbientMeteorAt = null;
+        this._lastAmbientMeteorNow = null;
+        this._ambientMeteorClockKey = 'night';
+        this._ambientMeteorIndex = 0;
+        this._shootingStarSeq = 0;
         this._sunStamp = null;
         this._godrayStamp = null;
         this._codeMoonStamp = null;
@@ -493,7 +497,7 @@ export class SkyRenderer {
         const aurora = auroraGateOpen(snapshot);
         this._publishCalmSceneHints(snapshot);
         const twinkle = liveTwinkleBudget({ calm: resolveCalmGate(), motionScale });
-        this._nightSky.prepare(canvas, this._horizonY, snapshot, aurora, !backdropGraded, skyKeyPalette(NIGHT_AIR, snapshot.skyKeys));
+        this._nightSky.prepare(canvas, this._horizonY, snapshot, aurora, !backdropGraded, skyKeyPalette(NIGHT_AIR, snapshot.skyKeys), this.postFx);
         this._nightSky.drawAir(ctx, canvas, this._horizonY, snapshot.sky?.moon, aurora, motionScale > 0 ? timeMs : null, twinkle);
         if (this._horizonY > 0) {
             // Keep only the visible celestial band, in 64 px height buckets.
@@ -512,7 +516,7 @@ export class SkyRenderer {
         this._nightSky.drawRange(ctx, camera, canvas, this._horizonY, false);
         this._drawHorizonDeck(ctx, camera, canvas, snapshot, motionScale > 0 ? timeMs : null);
         this._nightSky.drawRange(ctx, camera, canvas, this._horizonY, true);
-        this._maybeTriggerAmbientMeteor(snapshot);
+        this._maybeTriggerAmbientMeteor(snapshot, timeMs);
     }
 
     // The calm gate reads the sky's own state only: the weather and an
@@ -569,18 +573,21 @@ export class SkyRenderer {
     // Reduced motion is honored at draw time (a fixed-pose streak on a 3-step
     // envelope) so RM sessions still see the ambient meteor. A shower meteor
     // (5.8) carries its radiant and streaks directly away from it.
-    triggerShootingStar({ angle = null, length = null, radiant = null } = {}) {
+    triggerShootingStar({ angle = null, length = null, radiant = null, seed = null } = {}) {
         if (!SHOOTING_STAR_NIGHT_PHASES.has(this._currentPhase)) return false;
         if (this._shootingStars.length >= SHOOTING_STAR_MAX) return false;
+        const resolvedSeed = Number.isFinite(seed)
+            ? (seed >>> 0)
+            : ambientMeteorSeed(this._ambientMeteorClockKey || 'night', this._shootingStarSeq++);
         const resolvedAngle = Number.isFinite(angle)
             ? angle
-            : Math.PI / 3 + Math.random() * (Math.PI / 6);
+            : Math.PI / 3 + random01(resolvedSeed, 2) * (Math.PI / 6);
         const resolvedLength = Number.isFinite(length) ? length : 0.18;
-        const startXFrac = 0.05 + Math.random() * 0.75;
+        const startXFrac = 0.05 + random01(resolvedSeed, 4) * 0.75;
         // A share of the visible sky band (top of canvas to the sea horizon
         // or the star ceiling, whichever is higher), resolved at draw time,
         // so a meteor always starts in open sky.
-        const startSkyFrac = 0.08 + Math.random() * 0.5;
+        const startSkyFrac = 0.08 + random01(resolvedSeed, 5) * 0.5;
         this._shootingStars.push({
             angle: resolvedAngle,
             lengthFrac: resolvedLength,
@@ -2014,9 +2021,10 @@ export class SkyRenderer {
     // starfield is actually visible (at most SHOOTING_STAR_MAX in flight),
     // every 20–70 s within a day of a meteor-shower peak (IMO calendar),
     // then from the shower's radiant. The first eligible clear night only
-    // arms the timer — no boot-time meteor. The sky answers to no agent
-    // event (V3).
-    _maybeTriggerAmbientMeteor(atmosphere) {
+    // arms the timer — no boot-time meteor. Seeded deterministically from the
+    // sky clock (date/hour) and monotonic index so night renders and visual
+    // captures reproduce identically. The sky answers to no agent event (V3).
+    _maybeTriggerAmbientMeteor(atmosphere, timeMs = null) {
         if (!allowAmbientMeteor({ motionScale: this._currentMotionScale })) return;
         if (!SHOOTING_STAR_NIGHT_PHASES.has(this._currentPhase)) return;
         if ((atmosphere.sky?.starsAlpha ?? 0) < AMBIENT_METEOR_MIN_STARS_ALPHA) return;
@@ -2024,16 +2032,30 @@ export class SkyRenderer {
         const shower = meteorShowerFor(atmosphere.effectiveDate);
         const minMs = shower ? SHOWER_METEOR_MIN_MS : AMBIENT_METEOR_MIN_MS;
         const spanMs = shower ? SHOWER_METEOR_SPAN_MS : AMBIENT_METEOR_SPAN_MS;
-        const now = Date.now();
-        if (!this._nextAmbientMeteorAt || this._nextAmbientMeteorAt - now > minMs + spanMs) {
-            this._nextAmbientMeteorAt = now + minMs + Math.random() * spanMs;
+        const now = ambientMeteorClockMs(atmosphere, timeMs);
+        const clockKey = ambientMeteorClockKey(atmosphere);
+        if (this._lastAmbientMeteorNow != null && now < this._lastAmbientMeteorNow) {
+            this._nextAmbientMeteorAt = null;
+            this._ambientMeteorIndex = 0;
+        }
+        this._lastAmbientMeteorNow = now;
+        if (clockKey !== this._ambientMeteorClockKey) {
+            this._ambientMeteorClockKey = clockKey;
+            this._ambientMeteorIndex = 0;
+        }
+        if (this._nextAmbientMeteorAt == null || this._nextAmbientMeteorAt - now > minMs + spanMs) {
+            const armSeed = ambientMeteorSeed(clockKey, this._ambientMeteorIndex);
+            this._nextAmbientMeteorAt = now + minMs + random01(armSeed, 1) * spanMs;
             return;
         }
         if (now < this._nextAmbientMeteorAt) return;
-        this._nextAmbientMeteorAt = now + minMs + Math.random() * spanMs;
-        const angle = Math.PI / 3 + Math.random() * (Math.PI / 6);
-        const length = 0.12 + Math.random() * 0.10;
-        this.triggerShootingStar({ angle, length, radiant: shower ? shower.radiant : null });
+        const spawnIndex = this._ambientMeteorIndex++;
+        const spawnSeed = ambientMeteorSeed(clockKey, spawnIndex);
+        const nextSeed = ambientMeteorSeed(clockKey, this._ambientMeteorIndex);
+        this._nextAmbientMeteorAt = now + minMs + random01(nextSeed, 1) * spanMs;
+        const angle = Math.PI / 3 + random01(spawnSeed, 2) * (Math.PI / 6);
+        const length = 0.12 + random01(spawnSeed, 3) * 0.10;
+        this.triggerShootingStar({ angle, length, radiant: shower ? shower.radiant : null, seed: spawnSeed });
     }
 
     _firstAvailable(ids) {
@@ -2093,7 +2115,11 @@ export class SkyRenderer {
     dispose() {
         this.releaseCache();
         this._shootingStars.length = 0;
-        this._nextAmbientMeteorAt = 0;
+        this._nextAmbientMeteorAt = null;
+        this._lastAmbientMeteorNow = null;
+        this._ambientMeteorClockKey = 'night';
+        this._ambientMeteorIndex = 0;
+        this._shootingStarSeq = 0;
         this._fallbackAtmosphere?.dispose?.();
         this._fallbackAtmosphere = null;
     }
@@ -2524,4 +2550,27 @@ function random01(seed, salt) {
     value ^= value >>> 17;
     value ^= value << 5;
     return (value >>> 0) / 4294967296;
+}
+
+function ambientMeteorClockMs(atmosphere, timeMs) {
+    if (Number.isFinite(timeMs)) return timeMs;
+    const date = atmosphere?.effectiveDate;
+    if (date instanceof Date && !Number.isNaN(date.getTime())) return date.getTime();
+    return 0;
+}
+
+function ambientMeteorClockKey(atmosphere) {
+    const date = atmosphere?.effectiveDate;
+    if (date instanceof Date && !Number.isNaN(date.getTime())) {
+        return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}|${date.getHours()}`;
+    }
+    const minute = Number(atmosphere?.clock?.minuteOfDay);
+    if (Number.isFinite(minute)) return `m:${Math.floor(minute / 60)}`;
+    const progress = Number(atmosphere?.dayProgress);
+    if (Number.isFinite(progress)) return `h:${Math.floor(progress * 24)}`;
+    return 'night';
+}
+
+function ambientMeteorSeed(clockKey, index) {
+    return hashString(`${clockKey}|meteor|${index}`);
 }
