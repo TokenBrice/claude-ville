@@ -31,6 +31,10 @@ try {
 const tracked = git(['ls-files', '-z', '--', 'agents']).split('\0').filter(Boolean);
 for (const file of tracked) problems.push(`${file}: agent scratch is tracked; remove it from the index (git rm --cached).`);
 
+for (const file of git(['ls-files', '-ci', '--exclude-standard', '-z']).split('\0').filter(Boolean)) {
+  problems.push(`${file}: ignored file is tracked.`);
+}
+
 if (problems.length > 0) {
   for (const problem of problems) console.error(problem);
   process.exitCode = 1;

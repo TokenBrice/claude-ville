@@ -10,7 +10,7 @@ import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
 test('literal eventBus names are registered in EVENTS', () => {
   const root = fileURLToPath(new URL('../../claudeville/src/', import.meta.url));
   const names = new Set(Object.values(EVENTS));
-  const calls = /\beventBus\s*\.\s*(?:on|off|emit|once)\s*\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*[,)]/g;
+  const calls = /\beventBus\s*\??\.\s*(?:on|off|emit|once)\s*\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*[,)]/g;
   for (const file of fs.readdirSync(root, { recursive: true })) {
     if (!/\.[cm]?js$/.test(file)) continue;
     const source = fs.readFileSync(path.join(root, file), 'utf8');
@@ -42,6 +42,18 @@ function fixture(t) {
   write('CLAUDE.md', '@AGENTS.md\n');
   write('claudeville/adapters/index.js', '');
   write('claudeville/css/dashboard.css', '');
+  for (const helper of ['dialogue', 'gitEvents', 'hobotnicaPush', 'hooks', 'sessionPresentation', 'shared', 't3code', 'toolResults', 'turnState']) {
+    write(`claudeville/adapters/${helper}.js`, '');
+  }
+  write('claudeville/css/character.css', '.first-run-hint, .world-grammar { position: fixed }');
+  write('claudeville/css/layout.css', '.toast-container { position: fixed }');
+  write('claudeville/css/modal.css', '.modal-overlay { position: fixed }');
+  write('claudeville/css/strip.css', ':root[data-cv-profile="strip"] #stripRail { position: fixed }');
+  write('claudeville/css/topbar.css', '.topbar__connection-panel, .topbar__spend-panel, .topbar__sound-panel { position: fixed }');
+  for (const name of ['AtmosphereState', 'TerrainTileset', 'DebugOverlay', 'BuildingSprite', 'WorldFrameRenderer', 'GroundCueRecords']) {
+    const file = `claudeville/src/presentation/character-mode/${name}.js`;
+    write(file, fs.readFileSync(new URL('../../' + file, import.meta.url)));
+  }
   write('claudeville/server.js', "const PORT = 4000; const LOOPBACK_HOST = '127.0.0.1'; server.listen(PORT, LOOPBACK_HOST, callback);");
   for (const layer of ['application', 'config', 'domain', 'infrastructure', 'presentation', 'presentation/character-mode', 'presentation/dashboard-mode', 'presentation/shared']) {
     module(`${layer}/current`, '');
@@ -60,7 +72,7 @@ function fixture(t) {
     assert.deepEqual(result.stderr.trim().split('\n').sort(),
       failures.map(message => `architecture check failed: ${message}`).sort());
   };
-  return { write, module, baseline, check, git };
+  return { root, write, module, baseline, check, git };
 }
 
 test('layer checks cover static imports, re-exports and literal dynamic imports', t => {
@@ -161,6 +173,7 @@ test('Markdown links use the Git index and skip code and external destinations',
   write('scripts/agents/check-artifacts.mjs', '');
   write('docs/file (one).md', '# One');
   const guide = [
+    '# Anchor',
     '[Check](../scripts/agents/check-artifacts.mjs)',
     '[Angled](<file (one).md#one> "One")',
     '[Encoded](file%20%28one%29.md)',
@@ -256,7 +269,8 @@ A paragraph line
 test('desktop CSS rejects width upper bounds and preserves profile and wide-screen rules', t => {
   const { write, check } = fixture(t);
   for (const profile of ['mobile', 'strip']) {
-    write(`claudeville/css/${profile}.css`, `@media (width <= 500px) { :root[data-cv-profile="${profile}"] .main {} }`);
+    write(`claudeville/css/${profile}.css`, `@media (width <= 500px) { :root[data-cv-profile="${profile}"] .main {} }`
+      + (profile === 'strip' ? ':root[data-cv-profile="strip"] #stripRail { position: fixed }' : ''));
   }
   const dashboard = `
     /* @media (max-width: 800px) {} */
@@ -294,7 +308,8 @@ test('Rule 1 checks Canvas calls, including expressions, but skips literal text 
   const world = 'presentation/character-mode/';
   module(world + 'sky/Sky', source);
   const call = 'ctx.arc(x, y, radius, 0, Math.PI * 2);';
-  module(world + 'DebugOverlay', call + call);
+  module(world + 'DebugOverlay', call + call
+    + 'ctx.arc(point.x, point.y - 4, 6, 0, Math.PI * 2);ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);');
   check(
     ...['5 arc', '6 ellipse', '7 createRadialGradient', '8 arc'].map(entry => {
       const [line, method] = entry.split(' ');
@@ -315,6 +330,8 @@ test('Rule 1 catches indirect primitive references and escaped member names', t 
     ['ctx["arc"].apply(ctx, args);', 'arc'],
     ['const paint = ctx.createRadialGradient.bind(ctx);', 'createRadialGradient'],
     ['const f = ctx.arc;', 'arc'],
+    ['const { arc } = ctx; arc();', 'arc'],
+    ['const { other, ellipse: draw } = canvas; draw();', 'ellipse'],
   ];
   module(world + 'Literals', 'const labels = ["arc"];');
   check(...cases.map(([source, method], i) => {
@@ -329,4 +346,120 @@ test('CLAUDE.md must be an exact @AGENTS.md pointer', t => {
   check();
   write('CLAUDE.md', '# CLAUDE\n\nDrifted copy\n');
   check('root parity mismatch: CLAUDE.md must contain only @AGENTS.md');
+});
+
+test('runtime dependencies and bare imports fail across the client and server', t => {
+  const { write, module, check } = fixture(t);
+  write('package.json', JSON.stringify({ optionalDependencies: { optional: '*' }, peerDependencies: { peer: '*' } }));
+  module('domain/current', "import 'client-lib'; import('lazy-lib'); import 'node:path';");
+  write('claudeville/services/helper.cjs', "require('fs'); require /* comment */ ('server-lib');");
+  write('claudeville/extra.mjs', "export * from '@scope/more';");
+  check(
+    'package.json has runtime optionalDependencies: optional',
+    'package.json has runtime peerDependencies: peer',
+    'bare runtime import: claudeville/src/domain/current.js -> client-lib',
+    'bare runtime import: claudeville/src/domain/current.js -> lazy-lib',
+    'bare runtime import: claudeville/services/helper.cjs -> server-lib',
+    'bare runtime import: claudeville/extra.mjs -> @scope/more',
+  );
+});
+
+test('adapter registration resolves the local CommonJS constructor alias', t => {
+  const { write, check } = fixture(t);
+  write('claudeville/adapters/new.js', '');
+  const declaration = "const { NewAdapter: Local } = require('./new');";
+  write('claudeville/adapters/index.js', declaration + 'new Local();');
+  check();
+  write('claudeville/adapters/index.js', declaration + 'new NewAdapter();');
+  check('unregistered adapter: claudeville/adapters/new.js');
+});
+
+test('unused Canvas, fixed position and adapter allowances fail', t => {
+  const { root, module, write, check } = fixture(t);
+  module('presentation/character-mode/BuildingSprite', '');
+  fs.unlinkSync(path.join(root, 'claudeville/adapters/shared.js'));
+  write('claudeville/css/layout.css', '.toast-container { content: "position: fixed" }');
+  check(
+    'presentation/character-mode/BuildingSprite.js unused Rule 1 exception: ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);',
+    'unused adapter helper: shared.js',
+    'unused position: fixed allowance: layout.css .toast-container',
+  );
+});
+
+test('fixed overlays respect grouping, strings and nested conditional blocks', t => {
+  const { write, check } = fixture(t);
+  write('claudeville/css/dashboard.css', `
+    .hint { content: "position: fixed" }
+    @media screen { @supports (display: grid) {
+      :is(.one, .two), [title="a,b"] { content: "}"; position:fixed }
+    } }
+  `);
+  check(...[':is(.one, .two)', '[title="a,b"]'].map(selector =>
+    `position: fixed is not allowlisted: claudeville/css/dashboard.css selector ${selector}`));
+});
+
+test('Markdown fragments resolve visible local and remote headings, including duplicates', t => {
+  const { write, git, check } = fixture(t);
+  write('page.md', '# Café: `x.y`!\n## Café: xy\n~~~\n# Hidden\n~~~\n');
+  write('guide.md', '## Local\n[one](page.md#caf%C3%A9-xy) [two](page.md#café-xy-1) [here](#local)');
+  git('add', 'guide.md', 'page.md');
+  check();
+  write('guide.md', '[bad](page.md#hidden)\n[here](#missing)\n[ref]: page.md#café-xy-2');
+  check(...['page.md#hidden', '#missing', 'page.md#café-xy-2'].map(href =>
+    `missing Markdown fragment: guide.md -> ${href}`));
+});
+
+test('theme tokens detect palette drift, aliases, duplicate declarations, alpha, grid and JS writes', t => {
+  const { root, write } = fixture(t);
+  const read = file => fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
+  const script = 'scripts/smoke/theme-tokens.mjs';
+  const reset = 'claudeville/css/reset.css';
+  for (const file of [script, 'claudeville/css/frame-kit.css', 'claudeville/css/topbar.css', 'claudeville/src/config/theme.js']) {
+    write(file, read(file));
+  }
+  const css = read(reset).replace(/(--cv-status-errored:[^;]+);/, '$1 } :root {');
+  write(reset, css);
+  const js = 'claudeville/src/config/check.js';
+  write(js, `// style.setProperty('--cv-status-idle', 'red')
+    const note = "idle: '#abc'";`);
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8' });
+  const good = run();
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.equal(good.stdout.trim().split('\n').length, 1);
+  assert.match(run('--verbose').stdout, /PASS reset.css/);
+  write(reset, css.replace('--cv-status-errored: #e06c5b', '--cv-status-errored: #ffffff')
+    .replace(/--ink-3:[^;]+;/, '--ink-3: rgba(255,255,255,10%); --ink-3: #fff;'));
+  write('claudeville/css/other.css', '.panel { --cv-status-idle: var(--gold); --fs-body: 13px; --lh-body: 1.25 }');
+  write(js, `const colors = { 'idle': /* split */ '#abc' };
+    style.setProperty(
+      '--cv-status-idle', 'red');`);
+  const bad = run();
+  assert.equal(bad.status, 1);
+  for (const reason of ['duplicate declaration of --ink-3', 'STATUS_VISUALS.errored.color', '4.5:1',
+    '--cv-status-idle', '--fs-body: 13px', '--lh-body: 1.25', 'private status hex table', 're-stamp']) {
+    assert.ok(bad.stdout.includes(reason), bad.stdout);
+  }
+});
+
+test('artifact and vendor guards fail on ignored tracked files and stale bytes without rewriting', t => {
+  const { root, write, git } = fixture(t);
+  const artifacts = 'scripts/agents/check-artifacts.mjs';
+  const refresh = 'scripts/vendor/refresh-js-yaml.mjs';
+  for (const script of [artifacts, refresh]) write(script, fs.readFileSync(new URL('../../' + script, import.meta.url)));
+  write('.gitignore', '/agents/\n*.tmp\n');
+  write('bad.tmp', 'scratch');
+  git('add', '-f', 'bad.tmp');
+  const run = script => spawnSync(process.execPath, [script, '--check'], { cwd: root, encoding: 'utf8' });
+  const ignored = run(artifacts);
+  assert.equal(ignored.status, 1);
+  assert.match(ignored.stderr, /bad.tmp: ignored file is tracked/);
+  write('package-lock.json', JSON.stringify({ packages: { 'node_modules/js-yaml': { version: '1' } } }));
+  write('node_modules/js-yaml/package.json', '{"version":"1"}');
+  write('node_modules/js-yaml/dist/js-yaml.min.js', 'current');
+  const vendor = 'claudeville/vendor/js-yaml.min.js';
+  write(vendor, 'old');
+  assert.equal(run(refresh).status, 1);
+  assert.equal(fs.readFileSync(path.join(root, vendor), 'utf8'), 'old');
+  write(vendor, 'current');
+  assert.equal(run(refresh).status, 0);
 });

@@ -15,18 +15,17 @@ function fixture(t) {
   };
   const git = (...args) => execFileSync('git', args, { cwd: root });
   git('init', '-q');
-  for (const file of ['check-exports.mjs', 'support/js-tokens.mjs']) {
+  for (const file of ['check-exports.mjs', 'support/js-tokens.mjs', 'support/dep-graph.mjs']) {
     write(`scripts/smoke/${file}`, readFileSync(new URL(`../smoke/${file}`, import.meta.url)));
   }
   return {
-    write,
+    write, git,
     check(...diagnostics) {
-      git('add', '.');
       const result = spawnSync(process.execPath, ['scripts/smoke/check-exports.mjs'], { cwd: root, encoding: 'utf8' });
       assert.ifError(result.error);
       const unused = diagnostics.filter(line => line.includes(': unused export ')).length;
-      assert.equal(result.status, unused ? 1 : 0, result.stderr);
-      if (unused) diagnostics.push(`check:exports failed (${unused} unused exports)`);
+      assert.equal(result.status, diagnostics.length ? 1 : 0, result.stderr);
+      if (diagnostics.length) diagnostics.push(`check:exports failed (${unused} unused exports)`);
       else assert.match(result.stdout, /0 unused exports/);
       assert.equal(result.stderr.trim(), diagnostics.join('\n'));
     },
@@ -207,7 +206,7 @@ test('discards bare dynamic imports and preserves imports consumed by expression
   check(...['boot', 'conditional', 'implicit', 'preload', 'switchCase', 'switchDefault', 'switchNullish'].map(name => `claudeville/src/${name}.js: unused export fn`));
 });
 
-test('warns about computed imports with an unresolved prefix in an audited directory', t => {
+test('rejects computed imports with an unresolved prefix in an audited directory', t => {
   const { write, check } = fixture(t);
   write('claudeville/src/index.js', 'export const unused = 1;');
   write('claudeville/src/consumer.js', `
@@ -238,4 +237,21 @@ test('preserves all five hashed terrain config namespaces and the explicit entry
   write('claudeville/server.js', 'module.exports = { _wireTest: true };');
   write('claudeville/src/config/ordinary.js', 'export const unused = true;');
   check('claudeville/src/config/ordinary.js: unused export unused');
+});
+
+test('untracked consumers and modules participate while ignored files do not', t => {
+  const { write, git, check } = fixture(t);
+  write('claudeville/src/new.js', 'export const fresh = true;');
+  write('.gitignore', 'ignored.mjs');
+  write('ignored.mjs', "import { fresh } from './claudeville/src/new.js';");
+  check('claudeville/src/new.js: unused export fresh');
+  git('add', 'claudeville/src/new.js');
+  write('consumer.mjs', "import { fresh } from './claudeville/src/new.js';");
+  check();
+});
+
+test('an unresolved audited import fails even with no unused exports', t => {
+  const { write, check } = fixture(t);
+  write('consumer.mjs', "import('./claudeville/src/' + plugin);");
+  check('consumer.mjs: unresolvable computed import with prefix "./claudeville/src/"');
 });

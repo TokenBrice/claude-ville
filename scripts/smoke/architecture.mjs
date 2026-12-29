@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
+import { isBuiltin } from 'node:module';
 import { tokenizeJavaScript } from './support/js-tokens.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -115,7 +116,7 @@ function splitSelectorList(prelude) {
   return selectors;
 }
 
-function collectStyleRuleSelectors(css, out = []) {
+function collectStyleRules(css, out = []) {
   let i = 0;
   const len = css.length;
   while (i < len) {
@@ -181,11 +182,21 @@ function collectStyleRuleSelectors(css, out = []) {
     if (!prelude) continue;
     if (prelude.startsWith('@')) {
       if (/^@(?:media|supports|layer|container|starting-style|scope|document)\b/i.test(prelude)) {
-        collectStyleRuleSelectors(body, out);
+        collectStyleRules(body, out);
       }
       continue;
     }
-    for (const selector of splitSelectorList(prelude)) out.push(selector);
+    // Keep child declarations out of the parent, even for native CSS nesting.
+    const masked = body.replace(cssStrings, '');
+    let declarations = '';
+    let nested = 0;
+    for (const ch of masked) {
+      if (ch === '{') nested++;
+      else if (ch === '}' && --nested === 0) declarations += ';';
+      else if (!nested) declarations += ch;
+    }
+    for (const selector of splitSelectorList(prelude)) out.push({ selector, body: declarations });
+    if (masked.includes('{')) collectStyleRules(body, out);
   }
   return out;
 }
@@ -200,6 +211,8 @@ function isScopedToProfile(selector, prefix) {
 const forbiddenPrimitives = new Set(['arc', 'ellipse', 'createRadialGradient', 'createLinearGradient']);
 // Exact, single-use references. New uses in these files still fail.
 const exceptions = {
+  // Moon phase data names the illuminated arc, not a Canvas method.
+  'AtmosphereState.js': ['const { arc, ageDays, fade } = arcState || moonArc(date, minute, solar, site);'],
   // Terrain sectors store a numeric distance along the arc.
   'TerrainTileset.js': [
     'sectorOut.arc = Math.min(frac, 1 - frac) * (TAU / n) * re;',
@@ -231,24 +244,31 @@ function mediumViolations(source, file, tokens) {
     const receiver = tokens[i - 2];
     const computed = token.type === 'string' && tokens[i - 1]?.value === '[' && tokens[i + 1]?.value === ']'
       && (['ident', 'prop'].includes(receiver?.type) || [')', ']', '?.'].includes(receiver?.value));
-    if (!computed && token.type !== 'prop') continue;
+    let destructured = false;
+    if (['{', ','].includes(tokens[i - 1]?.value)) {
+      let end = i + 1;
+      while (end < tokens.length && !['{', '}', ';'].includes(tokens[end].value)) end++;
+      destructured = tokens[end]?.value === '}' && tokens[end + 1]?.value === '=';
+    }
+    if (!computed && !destructured && token.type !== 'prop') continue;
     const start = receiver?.start ?? token.start;
     const exception = [...allowed].find(call => source.startsWith(call, start));
     if (exception && allowed.delete(exception)) continue;
     const line = source.slice(0, token.start).split('\n').length;
     violations.push(`${file}:${line} Medium Contract Rule 1 forbids ${token.value}()`);
   }
+  for (const call of allowed) violations.push(`${file} unused Rule 1 exception: ${call}`);
   return violations;
 }
 
-function collectDynamicImportSpecifiers(tokens) {
+function collectLiteralCalls(tokens) {
   return tokens.flatMap((token, index) => {
     const open = tokens[index + 1];
     const specifier = tokens[index + 2];
     const close = tokens[index + 3];
-    return token.type === 'ident' && token.value === 'import'
+    return token.type === 'ident' && ['import', 'require'].includes(token.value)
       && open?.type === 'punct' && open.value === '('
-      && specifier?.type === 'string' && /^(?:\.\.?\/|\/)/.test(specifier.value)
+      && specifier?.type === 'string'
       && close?.type === 'punct' && [')', ','].includes(close.value)
       ? [specifier.value] : [];
   });
@@ -257,23 +277,36 @@ function collectDynamicImportSpecifiers(tokens) {
 function checkLayerImports(baseline, fail) {
   const srcDirectoryUrl = pathToFileURL(SRC_DIR + path.sep);
   const observed = new Set();
-  for (const file of fs.readdirSync(SRC_DIR, { recursive: true }).filter(file => /\.m?js$/.test(file)).sort()) {
+  const runtime = path.join(REPO_ROOT, 'claudeville');
+  const world = 'presentation/character-mode/';
+  const unusedFiles = new Set(Object.keys(exceptions));
+  for (const entry of fs.readdirSync(runtime, { recursive: true }).filter(file => /\.[cm]?js$/.test(file)).sort()) {
+    const inSrc = entry.startsWith('src' + path.sep);
+    const file = inSrc ? entry.slice(4) : entry;
     const sourcePath = file.split(path.sep).join('/');
     const baseUrl = new URL(pathToFileURL(path.join(SRC_DIR, file)).href.slice(srcDirectoryUrl.href.length), SOURCE_ROOT);
-    const source = fs.readFileSync(path.join(SRC_DIR, file), 'utf8');
-    const module = new vm.SourceTextModule(source, { identifier: sourcePath });
+    const source = fs.readFileSync(path.join(runtime, entry), 'utf8');
+    const module = inSrc || /\b(?:import|export)\b/.test(source)
+      ? new vm.SourceTextModule(source, { identifier: sourcePath }) : null;
     const [layer] = sourcePath.split('/');
-    const specifiers = new Set(module.dependencySpecifiers);
-    const tokens = tokenizeJavaScript(source);
-    const world = 'presentation/character-mode/';
-    if (sourcePath.startsWith(world)) {
+    const specifiers = new Set(module?.dependencySpecifiers);
+    const isWorld = inSrc && sourcePath.startsWith(world);
+    const needsTokens = /\b(?:import|require)\s*(?:\(|\/)/.test(source)
+      || (isWorld && /\b(?:arc|ellipse|createRadialGradient|createLinearGradient)\b|\\[xu]/.test(source));
+    const tokens = needsTokens ? tokenizeJavaScript(source) : [];
+    if (isWorld) {
+      unusedFiles.delete(sourcePath.slice(world.length));
       for (const issue of mediumViolations(source, sourcePath.slice(world.length), tokens)) fail(world + issue);
     }
-    for (const dynamicSpecifier of collectDynamicImportSpecifiers(tokens)) {
+    for (const dynamicSpecifier of collectLiteralCalls(tokens)) {
       specifiers.add(dynamicSpecifier);
     }
     for (const specifier of specifiers) {
-      if (!/^(?:\.\.?\/|\/)/.test(specifier)) continue;
+      if (!/^(?:\.\.?\/|\/)/.test(specifier)) {
+        if (!isBuiltin(specifier)) fail(`bare runtime import: claudeville/${entry} -> ${specifier}`);
+        continue;
+      }
+      if (!inSrc) continue;
       const url = new URL(specifier, baseUrl);
       if (!url.href.startsWith(SOURCE_ROOT)) continue;
       const targetPath = decodeURIComponent(url.pathname.slice('/src/'.length));
@@ -288,6 +321,7 @@ function checkLayerImports(baseline, fail) {
       }
     }
   }
+  for (const file of unusedFiles) fail(`${world}${file} unused Rule 1 exceptions: missing file`);
   for (const edge of baseline) {
     if (!observed.has(edge)) fail(`stale shared-to-character-mode baseline entry: ${edge}`);
   }
@@ -471,31 +505,58 @@ function withoutHiddenMarkdown(markdown) {
   return visible.join('\n');
 }
 
+// GitHub keeps Unicode letters, numbers, combining marks, hyphens and
+// underscores, converts each space to a dash and numbers repeated headings.
+function markdownAnchors(markdown) {
+  const anchors = new Set();
+  const lines = markdown.split('\n');
+  for (const [i, line] of lines.entries()) {
+    const text = line.replace(/^(?: {0,3}>[ \t]?)+/, '').trim();
+    const heading = text.match(/^#{1,6}\s+(.+?)(?:\s+#+)?$/)?.[1]
+      ?? (/^(?:=+|-+)\s*$/.test(lines[i + 1]?.trim()) ? text : '');
+    if (!heading) continue;
+    const slug = heading.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&').replace(/&(?:lt|gt|quot|apos);/g, '')
+      .toLowerCase().replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').replaceAll(' ', '-');
+    let id = slug;
+    for (let n = 1; anchors.has(id); n++) id = `${slug}-${n}`;
+    anchors.add(id);
+  }
+  for (const [, id] of markdown.matchAll(/<a\b[^>]*?\b(?:name|id)=["']([^"']+)["']/gi)) anchors.add(id);
+  return anchors;
+}
+
 function checkMarkdownLinks(tracked, read, fail) {
+  const anchors = new Map();
+  const visible = new Map(tracked.filter(file => file.endsWith('.md')).map(file => [file, withoutHiddenMarkdown(read(file))]));
   const trackedPaths = new Set(tracked);
   // shortcut: one level of inline link nesting, use a Markdown parser if deeper nesting needs checking.
   const link = /(?<!\\)(?=\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\]\(\s*(?:<([^<>\n]*)>|((?:\\.|[^\\\s()]|\([^()\s]*\))+))\s*(?:(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))\s*)?\))/g;
   const reference = /^(?: {0,3}>[ \t]?)*[ \t]*\[(?:[^\[\]\\\n]|\\.)+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^<>\n]*)>|((?:\\.|[^\s\\<>])+))/gm;
-  for (const file of tracked.filter(file => file.endsWith('.md'))) {
-    const markdown = withoutHiddenMarkdown(read(file)).replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
+  for (const [file, text] of visible) {
+    const markdown = text.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
     for (const [, angled, bare] of [...markdown.matchAll(link), ...markdown.matchAll(reference)]) {
       const href = angled ?? bare;
-      if (!href || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)) continue;
+      if (!href || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) continue;
       const pathname = href.split(/[?#]/, 1)[0].replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '$1');
-      let destination;
+      let destination, fragment;
       try {
         destination = decodeURIComponent(pathname);
+        fragment = decodeURIComponent(href.split('#').slice(1).join('#'));
       } catch {
         fail(`invalid Markdown link: ${file} -> ${href}`);
         continue;
       }
-      const target = path.posix.normalize(destination.startsWith('/')
+      const target = !destination ? file : path.posix.normalize(destination.startsWith('/')
         ? destination.slice(1)
         : path.posix.join(path.posix.dirname(file), destination)).replace(/\/$/, '');
       if (target === 'agents' || target.startsWith('agents/')) {
         fail(`Markdown link into agents/: ${file} -> ${href}`);
       } else if (target !== '.' && !trackedPaths.has(target) && !tracked.some(file => file.startsWith(`${target}/`))) {
         fail(`untracked Markdown link target: ${file} -> ${href}`);
+      } else if (fragment && visible.has(target)) {
+        if (!anchors.has(target)) anchors.set(target, markdownAnchors(visible.get(target)));
+        if (!anchors.get(target).has(fragment)) fail(`missing Markdown fragment: ${file} -> ${href}`);
       }
     }
   }
@@ -516,8 +577,9 @@ const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: REPO_ROOT, encodi
 checkMarkdownLinks(tracked, read, fail);
 
 const packageJson = JSON.parse(read('package.json'));
-if (packageJson.dependencies && Object.keys(packageJson.dependencies).length > 0) {
-  fail(`package.json has runtime dependencies: ${Object.keys(packageJson.dependencies).sort().join(', ')}`);
+for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+  const packages = Object.keys(packageJson[key] ?? {});
+  if (packages.length) fail(`package.json has runtime ${key}: ${packages.sort().join(', ')}`);
 }
 
 const adapterIndex = read('claudeville/adapters/index.js');
@@ -525,10 +587,15 @@ const adapterImports = new Map();
 const requirePattern = /const\s*\{([^}]+)\}\s*=\s*require\(['"]\.\/([^'"]+)['"]\)/g;
 for (const match of adapterIndex.matchAll(requirePattern)) {
   const fileName = match[2].endsWith('.js') ? match[2] : `${match[2]}.js`;
-  const constructors = match[1].split(',').map(value => value.trim().split(/\s+as\s+/)[0]);
-  adapterImports.set(fileName, constructors.filter(name => name.endsWith('Adapter')));
+  const constructors = match[1].split(',').map(value => value.trim().split(/\s*:\s*/))
+    .filter(([name]) => name.endsWith('Adapter')).map(parts => parts.at(-1));
+  adapterImports.set(fileName, constructors);
 }
-const adapterFiles = fs.readdirSync(ADAPTER_DIR)
+const adapterNames = fs.readdirSync(ADAPTER_DIR);
+for (const helper of ADAPTER_HELPERS) {
+  if (!adapterNames.includes(helper) || adapterImports.get(helper)?.length) fail(`unused adapter helper: ${helper}`);
+}
+const adapterFiles = adapterNames
   .filter(fileName => fileName.endsWith('.js'))
   .filter(fileName => fileName !== 'index.js' && !ADAPTER_HELPERS.has(fileName))
   .sort();
@@ -549,28 +616,36 @@ if (!/\.listen\(\s*PORT\s*,\s*LOOPBACK_HOST\s*,/.test(serverSource)) {
   fail('server bind contract: claudeville/server.js must listen on PORT and LOOPBACK_HOST');
 }
 
+const unusedFixed = new Map([...FIXED_POSITION_ALLOWLIST].map(([file, selectors]) => [file, new Set(selectors)]));
+const cssStrings = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
 for (const fileName of fs.readdirSync(CSS_DIR).filter(name => name.endsWith('.css')).sort()) {
-  const css = fs.readFileSync(path.join(CSS_DIR, fileName), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const allowedSelectors = FIXED_POSITION_ALLOWLIST.get(fileName) || new Set();
-  for (const block of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    if (!/position\s*:\s*fixed\b/i.test(block[2])) continue;
-    const selectors = block[1].split(',').map(selector => selector.trim().replace(/\s+/g, ' '));
-    for (const selector of selectors) {
-      if (!allowedSelectors.has(selector)) fail(`position: fixed is not allowlisted: claudeville/css/${fileName} selector ${selector}`);
+  const css = fs.readFileSync(path.join(CSS_DIR, fileName), 'utf8').replace(
+    /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, match => match.startsWith('/*') ? '' : match,
+  );
+  const rules = collectStyleRules(css);
+  for (const { selector, body } of rules) {
+    if (!/(?:^|[;}])\s*position\s*:\s*fixed\b/i.test(body)) continue;
+    if (!FIXED_POSITION_ALLOWLIST.get(fileName)?.has(selector)) {
+      fail(`position: fixed is not allowlisted: claudeville/css/${fileName} selector ${selector}`);
     }
+    unusedFixed.get(fileName)?.delete(selector);
   }
   const requiredScope = PROFILE_CSS_SCOPES.get(fileName);
   if (!requiredScope && /@media\b[^{};]*(?:\(\s*max-(?:device-)?width\s*:|(?<![-\w])(?:device-)?width\s*<|>=?\s*(?:device-)?width(?![-\w]))/i
-      .test(css.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ''))) {
+      .test(css.replace(cssStrings, ''))) {
     fail(`desktop CSS width upper-bound media query: claudeville/css/${fileName}`);
   }
   if (requiredScope) {
-    for (const selector of collectStyleRuleSelectors(css)) {
+    for (const { selector } of rules) {
       if (!isScopedToProfile(selector, requiredScope)) {
         fail(`profile CSS scope violation: claudeville/css/${fileName} selector "${selector}" must be scoped under ${requiredScope}`);
       }
     }
   }
+}
+
+for (const [file, selectors] of unusedFixed) {
+  for (const selector of selectors) fail(`unused position: fixed allowance: ${file} ${selector}`);
 }
 
 if (read('CLAUDE.md').trim() !== '@AGENTS.md') {

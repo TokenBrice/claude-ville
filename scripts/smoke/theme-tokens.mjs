@@ -1,10 +1,9 @@
 // Token-conformance smoke (visual-quality plan 1.4). The status ramps forked
 // twice between theme.js (JS authority) and reset.css (CSS fallback), so this
 // script fails validate:quick if:
-//   1. reset.css no longer defines every --cv-status-* at its authority or
-//      declared CSS fallback color (or STATUS_CSS_VARS drifts from the
+//   1. reset.css no longer defines every --cv-status-* at its authority color (or STATUS_CSS_VARS drifts from the
 //      STATUS_VISUALS keys);
-//   2. another CSS file re-defines a --cv-status-* literal;
+//   2. another CSS file re-defines a --cv-status-* token;
 //   3. a new private status hex table appears in src/ outside the allowlist;
 //   4. anything but the App.js boot bridge touches --cv-status-* from JS;
 //   5. a CSS file other than reset.css re-scopes the chrome palette/seam ramp
@@ -14,6 +13,7 @@
 //      baked attention faces (frame-kit.css --cv-attn-fill-*).
 
 import assert from 'node:assert/strict';
+import { tokenizeJavaScript } from './support/js-tokens.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,14 +33,6 @@ const RAW_TAILWIND_HEXES = Object.freeze([
     '#ef4444', '#facc15', '#eab308', '#60a5fa',
     '#a78bfa', '#34d399', '#f59e0b', '#c084fc',
 ]);
-
-// CSS retains the house-ramp fallback values for these two status colors. The
-// JS status authority is still checked for every other status below; when its
-// owning palette changes, these overrides can be removed in the same commit.
-const CSS_STATUS_FALLBACK_OVERRIDES = Object.freeze({
-    errored: '#e06c5b',
-    waiting_on_user: '#e8d44d',
-});
 
 const EXPECTED_HOUSE_TOKENS = Object.freeze({
     '--cv-purple': '#b79ae6',
@@ -84,14 +76,17 @@ const JS_VAR_TOUCH_ALLOWLIST = new Set([
     path.join(REPO_ROOT, 'claudeville/src/presentation/App.js'), // boot bridge
 ]);
 
-let failed = false;
+const verbose = process.argv.includes('--verbose');
+let failed = 0;
+let passed = 0;
 
 function pass(message) {
-    console.log(`  PASS ${message}`);
+    passed++;
+    if (verbose) console.log(`  PASS ${message}`);
 }
 
 function fail(message, err) {
-    failed = true;
+    failed++;
     console.log(`  FAIL ${message}${err ? `: ${err.message || err}` : ''}`);
 }
 
@@ -126,19 +121,12 @@ function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function readCustomProperty(css, name) {
-    const pattern = new RegExp(`${escapeRegExp(name)}\\s*:\\s*([^;]+);`);
-    const match = css.match(pattern);
-    assert.ok(match, `${name} is not defined`);
-    return match[1].trim();
-}
-
 // Follow `var(--token)` aliases through the given stylesheets (first match
 // wins per lookup) down to a literal colour value.
 function resolveCustomProperty(sources, name, seen = new Set()) {
     assert.ok(!seen.has(name), `${name} has a circular var() reference`);
     seen.add(name);
-    const pattern = new RegExp(`(?<![\\w-])${escapeRegExp(name)}\\s*:\\s*([^;]+);`);
+    const pattern = new RegExp(`(?<![\\w-])${escapeRegExp(name)}\\s*:\\s*([^;}]+)(?=[;}]|$)`);
     const css = [].concat(sources).find((text) => pattern.test(text));
     assert.ok(css, `${name} is not defined`);
     const value = css.match(pattern)[1].trim();
@@ -155,7 +143,7 @@ function resolveValue(sources, value) {
 // `selector` as a complete member (`.a, .b {` matches `.a` and `.b`).
 function readRuleDeclaration(css, selector, declaration) {
     const declarationPattern = new RegExp(
-        `(?:^|\\s)${escapeRegExp(declaration)}\\s*:\\s*([^;]+);`,
+        `(?:^|[;\\s])${escapeRegExp(declaration)}\\s*:\\s*([^;}]+)(?=[;}]|$)`,
     );
     const rulePattern = new RegExp(
         `(?:^|[\\s,}])${escapeRegExp(selector)}\\s*(?:,[^{}]*)?\\{([^}]*)\\}`,
@@ -202,7 +190,7 @@ function parseColor(value) {
         assert.ok(Number.isFinite(number), `invalid color channel '${part}'`);
         return Math.max(0, Math.min(255, number)) / 255;
     });
-    const alpha = parts.length === 4 ? Number.parseFloat(parts[3]) : 1;
+    const alpha = parts.length === 4 ? Number.parseFloat(parts[3]) / (parts[3].endsWith('%') ? 100 : 1) : 1;
     assert.ok(Number.isFinite(alpha), `invalid color alpha '${parts[3]}'`);
     return { r: channels[0], g: channels[1], b: channels[2], a: Math.max(0, Math.min(1, alpha)) };
 }
@@ -272,21 +260,19 @@ function run() {
         );
     });
 
-    // reset.css defines each --cv-status-* at the JS authority color, except
-    // for the two house-ramp fallback overrides declared above.
+    check('reset.css defines each owned token once', () => {
+        const declared = new Set();
+        for (const [, name] of resetCss.matchAll(/(?:^|[{;}])\s*(--[\w-]+)\s*:/g)) {
+            assert.ok(!declared.has(name), `duplicate declaration of ${name}`);
+            declared.add(name);
+        }
+    });
+
     for (const [status, visual] of Object.entries(STATUS_VISUALS)) {
-        const varName = STATUS_CSS_VARS[status] || '(unmapped)';
-        const override = CSS_STATUS_FALLBACK_OVERRIDES[status];
-        const expectedLabel = override
-            ? `CSS house-ramp fallback for ${status}`
-            : `STATUS_VISUALS.${status}.color`;
-        check(`reset.css ${varName} == ${expectedLabel}`, () => {
-            assert.ok(STATUS_CSS_VARS[status], `STATUS_CSS_VARS is missing '${status}'`);
-            const pattern = new RegExp(`${varName.replace(/-/g, '\\-')}\\s*:\\s*([^;]+);`);
-            const match = resetCss.match(pattern);
-            assert.ok(match, `${varName} is not defined in reset.css`);
-            const expected = override || visual.color;
-            assert.equal(normalizeHex(match[1]), normalizeHex(expected));
+        const varName = STATUS_CSS_VARS[status];
+        check(`reset.css ${varName} == STATUS_VISUALS.${status}.color`, () => {
+            assert.ok(varName, `STATUS_CSS_VARS is missing '${status}'`);
+            assert.equal(normalizeHex(resolveCustomProperty(resetCss, varName)), normalizeHex(visual.color));
         });
     }
 
@@ -373,9 +359,9 @@ function run() {
         }
     });
 
-    // No other CSS file may re-define a --cv-status-* literal (consumption via
+    // No other CSS file may re-define a --cv-status-* token (consumption via
     // var(--cv-status-*) is fine — that is the point of the tokens).
-    const cssDefinition = /(?:^|[{;}])\s*(--cv-status-[a-z-]+)\s*:(?!\s*var\()([^;}]+)/gi;
+    const cssDefinition = /(?:^|[{;}])\s*(--cv-status-[\w-]+)\s*:/gi;
     for (const file of walk(CSS_DIR).filter((f) => f.endsWith('.css'))) {
         if (CSS_DEFINITION_ALLOWLIST.has(file)) continue;
         check(`${path.relative(REPO_ROOT, file)} does not re-define --cv-status-*`, () => {
@@ -393,11 +379,11 @@ function run() {
     check('chrome ramp scanner catches multiline/nested overrides and ignores strings/comments/var()', () => {
         const hit = [...maskCommentsAndStrings('.x { --ink-3\n  : red; & > i { color: red } --brass: #fff; }').matchAll(rampDefinition)].map((m) => m[1]);
         const miss = [...maskCommentsAndStrings('.x { content: "--ink-3: red; /* --bg-0: #000 */"; /* --gold: #fff; */ color: var(--ink-3); }').matchAll(rampDefinition)].map((m) => m[1]);
-        const statusMiss = [...maskCommentsAndStrings('.x { --cv-status-working: var(--green); --cv-status-idle:var(--blue); --cv-status-waiting:\n  var(--amber); }').matchAll(cssDefinition)].map((m) => m[1]);
+        const statusAliases = [...maskCommentsAndStrings('.x { --cv-status-working: var(--green); --cv-status-idle:var(--blue); --cv-status-waiting:\n  var(--amber); }').matchAll(cssDefinition)].map((m) => m[1]);
         const statusHit = [...maskCommentsAndStrings('.x { & > i { color: red } --cv-status-working: #fff; }').matchAll(cssDefinition)].map((m) => m[1]);
         assert.deepEqual(hit, ['--ink-3', '--brass']);
         assert.deepEqual(miss, []);
-        assert.deepEqual(statusMiss, []);
+        assert.deepEqual(statusAliases, ['--cv-status-working', '--cv-status-idle', '--cv-status-waiting']);
         assert.deepEqual(statusHit, ['--cv-status-working']);
     });
     for (const file of walk(CSS_DIR).filter((f) => f.endsWith('.css'))) {
@@ -414,7 +400,7 @@ function run() {
     // CSS math functions are rejected on font-size/line-height (use a token).
     // Line-height accepts tokens, whole px, whole unitless numbers or keywords
     // — never fractional px (15.5px) or fractional multipliers (1.35).
-    const typeDeclaration = /(?:^|[{;\s])(font-size|font|line-height)\s*:\s*([^;{}]+)/g;
+    const typeDeclaration = /(?:^|[{;\s])(font-size|font|line-height|--(?:fs|lh)-[\w-]+)\s*:\s*([^;{}]+)/g;
     const gridSize = (px) => px === 0 || (Number.isInteger(px) && (px % 8 === 0 || px % 11 === 0));
     const fractional = (value) => /^\d*\.\d+$/.test(value) && !Number.isInteger(Number(value));
     const nonPixelUnit = /^\d*\.?\d+(?:em|rem|ex|rex|cap|rcap|ch|rch|ic|ric|lh|rlh|%|pt|pc|in|cm|mm|q|vw|vh|vi|vb|vmin|vmax|sv\w+|lv\w+|dv\w+|cq\w+)$/i;
@@ -460,9 +446,9 @@ function run() {
         for (const [, property, raw] of css.matchAll(typeDeclaration)) {
             const value = raw.replace(/!important/i, '').trim();
             const declaration = `${property}: ${value}`;
-            if (property === 'font-size') {
+            if (property === 'font-size' || property.startsWith('--fs-')) {
                 if (isOffGridSize(value)) offenders.push(declaration);
-            } else if (property === 'line-height') {
+            } else if (property === 'line-height' || property.startsWith('--lh-')) {
                 if (isOffGridLeading(value)) offenders.push(declaration);
             } else {
                 const tokens = splitTopLevelFont(value);
@@ -487,7 +473,7 @@ function run() {
             '.a { font-size: 12px; } .b { font: 13px/16px x; } .c { line-height: 1.35; } .d { font: var(--fs-body)/1.4 x; } .e { font-size: 10px !important; } .f { line-height: 15.5px; } .g { font: 11px/15.5px x; } .h { font-size: calc(11px + 1px); } .i { font-size: 0.9rem; } .j { font: calc(33px / 1.5) x; } .k { line-height: 1vw; } .l { font: 11px/2vh x; } .m { font-size: 1lh; } .n { font: var(--weight) 13px x; }',
         ));
         const miss = c5TypeOffenders(maskCommentsAndStrings(
-            '.a { font: var(--fs-body)/var(--lh-body) x; font: var(--fs-body, calc(33px / 1.5))/16px x; font: var(--weight) 11px x; font-size: 0; font-size: 22px; font-size: 33px; line-height: 16px; line-height: 1; line-height: normal; font: 11px/14px x; font: 700 16px x; font: inherit; -webkit-font-smoothing: none; --lh-body: 1.5; content: "font-size: 12px"; } /* line-height: 1.35 */',
+            '.a { font: var(--fs-body)/var(--lh-body) x; font: var(--fs-body, calc(33px / 1.5))/16px x; font: var(--weight) 11px x; font-size: 0; font-size: 22px; font-size: 33px; line-height: 16px; line-height: 1; line-height: normal; font: 11px/14px x; font: 700 16px x; font: inherit; -webkit-font-smoothing: none; --lh-body: 16px; content: "font-size: 12px"; } /* line-height: 1.35 */',
         ));
         assert.deepEqual(hit, [
             'font-size: 12px',
@@ -515,26 +501,28 @@ function run() {
 
     // No private status-keyed hex tables in src/ outside the allowlist, e.g.
     // `working: '#4ade80'` or `rate_limited: '#f59e0b'`.
-    const statusHex = /['"]?(?:working|idle|waiting|errored|rate_limited|rateLimited|waiting_on_user|waitingOnUser|completed|chatting)['"]?\s*:\s*['"]#[0-9a-fA-F]{3,8}\b/;
-    for (const file of walk(SRC_DIR).filter((f) => f.endsWith('.js'))) {
-        if (HEX_TABLE_ALLOWLIST.has(file)) continue;
-        check(`${path.relative(REPO_ROOT, file)} has no private status hex table`, () => {
-            const text = fs.readFileSync(file, 'utf8');
-            const offenders = text.split('\n').filter((line) => statusHex.test(line));
-            assert.deepEqual(offenders, []);
-        });
-    }
-
-    // Only the boot bridge may setProperty --cv-status-* at runtime (reading
-    // via var(--cv-status-*) in inline styles is fine — that is the point).
-    const setStatusVar = /setProperty\(\s*['"]--cv-status-/;
-    for (const file of walk(SRC_DIR).filter((f) => f.endsWith('.js'))) {
-        if (JS_VAR_TOUCH_ALLOWLIST.has(file)) continue;
-        check(`${path.relative(REPO_ROOT, file)} does not re-stamp --cv-status-*`, () => {
-            const text = fs.readFileSync(file, 'utf8');
-            const offenders = text.split('\n').filter((line) => setStatusVar.test(line));
-            assert.deepEqual(offenders, []);
-        });
+    const statusKey = /^(?:working|idle|waiting|errored|rate_limited|rateLimited|waiting_on_user|waitingOnUser|completed|chatting)$/;
+    for (const file of walk(SRC_DIR).filter((f) => /\.[cm]?js$/.test(f))) {
+        const text = fs.readFileSync(file, 'utf8');
+        const tokens = /#|setProperty|\\[ux]/.test(text) ? tokenizeJavaScript(text) : [];
+        const tables = [];
+        const writes = [];
+        for (const [i, token] of tokens.entries()) {
+            const op = tokens[i + 1];
+            const value = tokens[i + 2];
+            if (op?.type !== 'punct') continue;
+            if (statusKey.test(token.value) && op.value === ':' && value?.type === 'string'
+                && /^#[a-f\d]{3,8}$/i.test(value.value)) tables.push(token.value);
+            if (token.value === 'setProperty' && op.value === '(' && ['string', 'template_head'].includes(value?.type)
+                && value.value.startsWith('--cv-status-')) writes.push(value.value);
+        }
+        const relative = path.relative(REPO_ROOT, file);
+        if (!HEX_TABLE_ALLOWLIST.has(file)) {
+            check(`${relative} has no private status hex table`, () => assert.deepEqual(tables, []));
+        }
+        if (!JS_VAR_TOUCH_ALLOWLIST.has(file)) {
+            check(`${relative} does not re-stamp --cv-status-*`, () => assert.deepEqual(writes, []));
+        }
     }
 }
 
@@ -544,8 +532,5 @@ try {
     fail('uncaught failure in smoke', err);
 }
 
-if (failed) {
-    console.log(`[${SCRIPT_NAME}] FAIL`);
-    process.exit(1);
-}
-console.log(`[${SCRIPT_NAME}] PASS`);
+console.log(`[${SCRIPT_NAME}] ${failed ? 'FAIL' : 'PASS'} (${passed} passed, ${failed} failed)`);
+if (failed) process.exitCode = 1;
