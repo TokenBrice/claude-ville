@@ -365,6 +365,16 @@ export const worldLightSources = {
         return sources;
     },
 
+    // NL-4 (look `nl4`, CarriedLantern.js) — marks this frame's lantern
+    // carriers (`sprite.lanternCarried`, read by the body's draw: every
+    // eligible body, whatever the camera) and returns one small fixture light
+    // per carrier that keeps a pool: EFFECT_BUDGET `carried-lanterns` (FULL
+    // 24, REDUCED 12, MINIMAL 0; NE v0.67.1 L) nearest the view centre, with
+    // moving carriers prioritised ahead of standing ones (priority 0 vs -1)
+    // within lightRoleRank 4. The light's foot is the carrier's foot (no 2.8
+    // cast on its own carrier), it never breathes (`fire` false), and status
+    // never enters: only presence, place, the lamp clock and the round at its
+    // tile.
     _carriedLanternLightSources(lighting) {
         const sprites = this.agentSprites;
         if (!sprites?.size) return [];
@@ -468,14 +478,6 @@ export const worldLightSources = {
         return { building, ambient };
     },
 
-    _ensureWetReflectionPlan() {
-        if (this._wetReflectionPlanReady === false) {
-            this._wetReflectionPlanReady = true;
-            this._wetReflectionPlan = this._planWetSourceReflections(this._wetReflectionSources);
-        }
-        return this._wetReflectionPlan;
-    },
-
     // 3.2 (Canvas/hybrid half) — at most CANVAS_WET_REFLECTION_CAP admitted
     // sources lay a stepped patch of their own hue on genuinely wet ground.
     // The receiver test is the authored road/quay tile set, not a guess from
@@ -492,7 +494,7 @@ export const worldLightSources = {
             if (light.kind && light.kind !== 'point' && light.kind !== 'spark') continue;
             const foot = light.ground || light;
             if (!Number.isFinite(foot.x) || !Number.isFinite(foot.y)) continue;
-            const tiles = this._wetGroundTilesNear(foot.x, foot.y).filter(tile =>
+            const tiles = wetGroundTilesNear(this, foot.x, foot.y).filter(tile =>
                 Math.abs(tile.x - foot.x) <= TILE_WIDTH / 2 + light.radius * 0.26
                 && tile.y - foot.y <= TILE_HEIGHT / 2 + light.radius * 0.40);
             if (!tiles.length) continue;
@@ -509,35 +511,11 @@ export const worldLightSources = {
         return { wetness, entries: ranked };
     },
 
-    _wetGroundTilesNear(worldX, worldY) {
-        const out = [];
-        // Rows of tile centres alternate by half a diamond. Search the
-        // projected height range too, so the row on top of a terrace can
-        // catch a reflection without drawing another one at sea level.
-        const registry = this.surfaceRegistry;
-        const [low, high] = registry?.heightRange ?? [0, 0];
-        const halfH = TILE_HEIGHT / 2;
-        const first = Math.ceil((worldY + low) / halfH) - 1;
-        const last = Math.floor((worldY + high) / halfH) + 1 + 2 * WET_REFLECTION_TILE_REACH;
-        for (let row = first; row <= last; row++) {
-            const centre = Math.round(row / 2 + worldX / TILE_WIDTH);
-            for (let tileX = centre - 1; tileX <= centre + 1; tileX++) {
-                const tileY = row - tileX;
-                const key = `${tileX},${tileY}`;
-                if (!this.pathTiles?.has(key) && this.bridgeTiles?.get(key)?.kind !== 'dock') continue;
-                const iso = isoFromTile(tileX, tileY);
-                iso.y -= supportHeight(tileX, tileY, registry ?? null);
-                if (iso.y >= worldY - halfH) out.push(iso);
-            }
-        }
-        return out;
-    },
-
     // World-space test used by the damp-mark pass: does a planned reflection
     // already carry this patch of wet ground? Half a tile of slack keeps a
     // fleck from sitting on the reflection's own stepped edge.
     _wetReflectionCovers(worldX, worldY) {
-        const plan = this._ensureWetReflectionPlan();
+        const plan = ensureWetReflectionPlan(this);
         if (!plan) return false;
         for (const entry of plan.entries) {
             const light = entry.light;
@@ -555,7 +533,7 @@ export const worldLightSources = {
     // consume the same exposure envelope. The reflection is always dimmer than
     // the core it comes from and is clipped to the wet tiles it belongs to.
     _drawWetSourceReflections(ctx, canvas, atmosphere = null) {
-        const plan = this._ensureWetReflectionPlan();
+        const plan = ensureWetReflectionPlan(this);
         if (!plan) return;
         const core = sourceEnergyFor(atmosphere?.lighting).core;
         if (core <= 0.2) return;
@@ -569,7 +547,7 @@ export const worldLightSources = {
             if (p.x < -120 || p.y < -120 || p.x > canvas.width + 120 || p.y > canvas.height + 120) continue;
             const width = Math.max(6, Math.round(light.radius * 0.52 * zoom));
             const height = Math.max(4, Math.round(light.radius * 0.40 * zoom));
-            const stamp = this._getWetReflectionStamp(light.color, width, height, plan.wetness);
+            const stamp = getWetReflectionStamp(this, light.color, width, height, plan.wetness);
             ctx.beginPath();
             for (const tile of entry.tiles) {
                 const c = this.camera.worldToScreen(tile.x, tile.y);
@@ -581,7 +559,7 @@ export const worldLightSources = {
             }
             ctx.save();
             ctx.clip();
-            ctx.globalAlpha = this._quantizedAlpha(
+            ctx.globalAlpha = quantizedAlpha(
                 Math.min(0.34, 0.30 * plan.wetness * core * (Number(light.intensity) || 1)),
             );
             // Quantize the origin to two screen pixels so the stepped courses
@@ -592,60 +570,6 @@ export const worldLightSources = {
             ctx.restore();
         }
         ctx.restore();
-    },
-
-    _getWetReflectionStamp(color, width, height, wetness) {
-        const wetBucket = Math.round(clampUnit(wetness) * 4);
-        const key = `${color}|${width}x${height}|w${wetBucket}`;
-        const cached = this.lightGradientCache.get(key);
-        if (cached) {
-            this.lightGradientCache.delete(key);
-            this.lightGradientCache.set(key, cached);
-            return cached;
-        }
-        const stamp = document.createElement('canvas');
-        stamp.width = Math.max(1, width);
-        stamp.height = Math.max(1, height);
-        const stampCtx = stamp.getContext('2d');
-        SpriteRenderer.disableSmoothing(stampCtx);
-        // Interrupted horizontal glints along wet joints. The centre
-        // carries through the three courses, with fewer and shorter glints
-        // at the tip. No changing phase when rain or the camera moves.
-        const edges = [0.72, 0.44, 0.24].map(a => this._withAlpha(color, a));
-        const cores = [0.94, 0.68, 0.38].map(a => this._withAlpha(color, a));
-        for (let y = 0; y < height; y++) {
-            const row = (y * 37 + (y >> 2) * 13) & 15;
-            if (row < 5 - wetBucket) continue;
-            const course = Math.floor(3 * y / height);
-            const span = Math.max(2, Math.floor(width * (0.2 - 0.04 * course + row / 90)));
-            const centre = Math.round(width / 2) + (row % 5) - 2;
-            stampCtx.fillStyle = edges[course];
-            for (let x = centre - span; x < centre + span; x += 4) {
-                if (((x + row) & 7) < 2) continue;
-                stampCtx.fillRect(x, y, 2 + ((row + x) & 1), 1);
-            }
-            if (row >= 11) {
-                stampCtx.fillStyle = cores[course];
-                stampCtx.fillRect(centre - 2, y, 4, 1);
-            }
-        }
-        const stampPixels = canvasPixelCount(stamp);
-        if (stampPixels <= MAX_LIGHT_GRADIENT_STAMP_PIXELS) {
-            let retainedPixels = canvasMapPixelCount(this.lightGradientCache);
-            while (
-                this.lightGradientCache.size > 0 &&
-                (this.lightGradientCache.size >= 240 ||
-                    retainedPixels + stampPixels > MAX_LIGHT_GRADIENT_CACHE_PIXELS)
-            ) {
-                const oldestKey = this.lightGradientCache.keys().next().value;
-                const oldest = this.lightGradientCache.get(oldestKey);
-                retainedPixels -= canvasPixelCount(oldest);
-                releaseCanvasBackingStore(oldest);
-                this.lightGradientCache.delete(oldestKey);
-            }
-            this.lightGradientCache.set(key, stamp);
-        }
-        return stamp;
     },
 
     _ambientLightSources(atmosphere = null) {
@@ -714,8 +638,8 @@ export const worldLightSources = {
         const grade = atmosphere?.lightGrade || NEUTRAL_GRADE;
         const zoom = this.camera?.zoom || 1;
         const cell = Math.max(1, Math.round(zoom));
-        const rgb = this._parseLightColor(light.color);
-        const quantizedEnergy = this._quantizedAlpha(energy);
+        const rgb = parseLightColor(this, light.color);
+        const quantizedEnergy = quantizedAlpha(energy);
         const ambientTint = grade.ambientTint || [1, 1, 1];
         const poolGain = grade.poolGain ?? 1;
         let frame = this._lightStampFrame || 0;
@@ -783,123 +707,211 @@ export const worldLightSources = {
             normal,
             attention,
         });
-        this._cacheLightGlowStamp(key, stamp, frame);
+        cacheLightGlowStamp(this, key, stamp, frame);
         return stamp;
     },
 
-    _cacheLightGlowStamp(key, stamp, frame = 0) {
-        const stampPixels = canvasPixelCount(stamp);
-        if (stampPixels > MAX_LIGHT_GRADIENT_STAMP_PIXELS) return;
-        const cache = this.lightGradientCache;
-        let retainedPixels = canvasMapPixelCount(cache);
-        const fits = () => cache.size < 240 && retainedPixels + stampPixels <= MAX_LIGHT_GRADIENT_CACHE_PIXELS;
 
-        if (!fits()) {
-            // Evict entries untouched in both the current and prior frame in
-            // strict LRU order first, preventing cyclic scan-thrashing when a
-            // single frame's unique stamps slightly exceed the pixel budget.
-            for (const [candidateKey, candidate] of cache) {
-                if (fits()) break;
-                if (frame > 0 && candidate._poolLastFrame >= frame - 1) continue;
-                retainedPixels -= canvasPixelCount(candidate);
-                releaseCanvasBackingStore(candidate);
-                cache.delete(candidateKey);
-            }
+};
+
+function ensureWetReflectionPlan(renderer) {
+    if (renderer._wetReflectionPlanReady === false) {
+        renderer._wetReflectionPlanReady = true;
+        renderer._wetReflectionPlan = renderer._planWetSourceReflections(renderer._wetReflectionSources);
+    }
+    return renderer._wetReflectionPlan;
+}
+
+function wetGroundTilesNear(renderer, worldX, worldY) {
+    const out = [];
+    // Rows of tile centres alternate by half a diamond. Search the
+    // projected height range too, so the row on top of a terrace can
+    // catch a reflection without drawing another one at sea level.
+    const registry = renderer.surfaceRegistry;
+    const [low, high] = registry?.heightRange ?? [0, 0];
+    const halfH = TILE_HEIGHT / 2;
+    const first = Math.ceil((worldY + low) / halfH) - 1;
+    const last = Math.floor((worldY + high) / halfH) + 1 + 2 * WET_REFLECTION_TILE_REACH;
+    for (let row = first; row <= last; row++) {
+        const centre = Math.round(row / 2 + worldX / TILE_WIDTH);
+        for (let tileX = centre - 1; tileX <= centre + 1; tileX++) {
+            const tileY = row - tileX;
+            const key = `${tileX},${tileY}`;
+            if (!renderer.pathTiles?.has(key) && renderer.bridgeTiles?.get(key)?.kind !== 'dock') continue;
+            const iso = isoFromTile(tileX, tileY);
+            iso.y -= supportHeight(tileX, tileY, registry ?? null);
+            if (iso.y >= worldY - halfH) out.push(iso);
         }
+    }
+    return out;
+}
 
-        if (!fits() && frame > 0) {
-            // Every remaining entry is live in the current frame: avoid
-            // scan-thrashing the working set for a single-use stamp, but admit
-            // a stamp that has already repeated this frame by reclaiming
-            // single-use current-frame entries when enough pixels are available.
-            const uncached = this._frameUncachedPoolKeys || (this._frameUncachedPoolKeys = new Set());
-            if (!uncached.has(key)) {
-                uncached.add(key);
-                return;
-            }
-            const reclaim = [];
-            let reclaimPixels = 0;
-            for (const [candidateKey, candidate] of cache) {
-                if ((candidate._poolLastFrameUses || 0) > 1 || (candidate._poolPrevFrameUses || 0) > 1) continue;
-                reclaim.push([candidateKey, candidate]);
-                reclaimPixels += canvasPixelCount(candidate);
-                if (cache.size - reclaim.length < 240
-                    && retainedPixels - reclaimPixels + stampPixels <= MAX_LIGHT_GRADIENT_CACHE_PIXELS) {
-                    break;
-                }
-            }
-            if (cache.size - reclaim.length >= 240
-                || retainedPixels - reclaimPixels + stampPixels > MAX_LIGHT_GRADIENT_CACHE_PIXELS) {
-                return;
-            }
-            for (const [candidateKey, candidate] of reclaim) {
-                retainedPixels -= canvasPixelCount(candidate);
-                releaseCanvasBackingStore(candidate);
-                cache.delete(candidateKey);
-            }
-            uncached.delete(key);
-            stamp._poolLastFrame = frame;
-            stamp._poolLastFrameUses = 2;
-            cache.set(key, stamp);
+function getWetReflectionStamp(renderer, color, width, height, wetness) {
+    const wetBucket = Math.round(clampUnit(wetness) * 4);
+    const key = `${color}|${width}x${height}|w${wetBucket}`;
+    const cached = renderer.lightGradientCache.get(key);
+    if (cached) {
+        renderer.lightGradientCache.delete(key);
+        renderer.lightGradientCache.set(key, cached);
+        return cached;
+    }
+    const stamp = document.createElement('canvas');
+    stamp.width = Math.max(1, width);
+    stamp.height = Math.max(1, height);
+    const stampCtx = stamp.getContext('2d');
+    SpriteRenderer.disableSmoothing(stampCtx);
+    // Interrupted horizontal glints along wet joints. The centre
+    // carries through the three courses, with fewer and shorter glints
+    // at the tip. No changing phase when rain or the camera moves.
+    const edges = [0.72, 0.44, 0.24].map(a => withAlpha(renderer, color, a));
+    const cores = [0.94, 0.68, 0.38].map(a => withAlpha(renderer, color, a));
+    for (let y = 0; y < height; y++) {
+        const row = (y * 37 + (y >> 2) * 13) & 15;
+        if (row < 5 - wetBucket) continue;
+        const course = Math.floor(3 * y / height);
+        const span = Math.max(2, Math.floor(width * (0.2 - 0.04 * course + row / 90)));
+        const centre = Math.round(width / 2) + (row % 5) - 2;
+        stampCtx.fillStyle = edges[course];
+        for (let x = centre - span; x < centre + span; x += 4) {
+            if (((x + row) & 7) < 2) continue;
+            stampCtx.fillRect(x, y, 2 + ((row + x) & 1), 1);
+        }
+        if (row >= 11) {
+            stampCtx.fillStyle = cores[course];
+            stampCtx.fillRect(centre - 2, y, 4, 1);
+        }
+    }
+    const stampPixels = canvasPixelCount(stamp);
+    if (stampPixels <= MAX_LIGHT_GRADIENT_STAMP_PIXELS) {
+        let retainedPixels = canvasMapPixelCount(renderer.lightGradientCache);
+        while (
+            renderer.lightGradientCache.size > 0 &&
+            (renderer.lightGradientCache.size >= 240 ||
+                retainedPixels + stampPixels > MAX_LIGHT_GRADIENT_CACHE_PIXELS)
+        ) {
+            const oldestKey = renderer.lightGradientCache.keys().next().value;
+            const oldest = renderer.lightGradientCache.get(oldestKey);
+            retainedPixels -= canvasPixelCount(oldest);
+            releaseCanvasBackingStore(oldest);
+            renderer.lightGradientCache.delete(oldestKey);
+        }
+        renderer.lightGradientCache.set(key, stamp);
+    }
+    return stamp;
+}
+
+function cacheLightGlowStamp(renderer, key, stamp, frame = 0) {
+    const stampPixels = canvasPixelCount(stamp);
+    if (stampPixels > MAX_LIGHT_GRADIENT_STAMP_PIXELS) return;
+    const cache = renderer.lightGradientCache;
+    let retainedPixels = canvasMapPixelCount(cache);
+    const fits = () => cache.size < 240 && retainedPixels + stampPixels <= MAX_LIGHT_GRADIENT_CACHE_PIXELS;
+
+    if (!fits()) {
+        // Evict entries untouched in both the current and prior frame in
+        // strict LRU order first, preventing cyclic scan-thrashing when a
+        // single frame's unique stamps slightly exceed the pixel budget.
+        for (const [candidateKey, candidate] of cache) {
+            if (fits()) break;
+            if (frame > 0 && candidate._poolLastFrame >= frame - 1) continue;
+            retainedPixels -= canvasPixelCount(candidate);
+            releaseCanvasBackingStore(candidate);
+            cache.delete(candidateKey);
+        }
+    }
+
+    if (!fits() && frame > 0) {
+        // Every remaining entry is live in the current frame: avoid
+        // scan-thrashing the working set for a single-use stamp, but admit
+        // a stamp that has already repeated this frame by reclaiming
+        // single-use current-frame entries when enough pixels are available.
+        const uncached = renderer._frameUncachedPoolKeys || (renderer._frameUncachedPoolKeys = new Set());
+        if (!uncached.has(key)) {
+            uncached.add(key);
             return;
         }
-
-        if (!fits()) return;
-        if (frame > 0) {
-            stamp._poolLastFrame = frame;
-            stamp._poolLastFrameUses = 1;
+        const reclaim = [];
+        let reclaimPixels = 0;
+        for (const [candidateKey, candidate] of cache) {
+            if ((candidate._poolLastFrameUses || 0) > 1 || (candidate._poolPrevFrameUses || 0) > 1) continue;
+            reclaim.push([candidateKey, candidate]);
+            reclaimPixels += canvasPixelCount(candidate);
+            if (cache.size - reclaim.length < 240
+                && retainedPixels - reclaimPixels + stampPixels <= MAX_LIGHT_GRADIENT_CACHE_PIXELS) {
+                break;
+            }
         }
+        if (cache.size - reclaim.length >= 240
+            || retainedPixels - reclaimPixels + stampPixels > MAX_LIGHT_GRADIENT_CACHE_PIXELS) {
+            return;
+        }
+        for (const [candidateKey, candidate] of reclaim) {
+            retainedPixels -= canvasPixelCount(candidate);
+            releaseCanvasBackingStore(candidate);
+            cache.delete(candidateKey);
+        }
+        uncached.delete(key);
+        stamp._poolLastFrame = frame;
+        stamp._poolLastFrameUses = 2;
         cache.set(key, stamp);
-    },
+        return;
+    }
 
-    _quantizedAlpha(value) {
-        return Math.max(
-            0,
-            Math.min(1, Math.round((Number(value) || 0) * LIGHT_COLOR_QUANTIZATION_STEPS) / LIGHT_COLOR_QUANTIZATION_STEPS),
-        );
-    },
+    if (!fits()) return;
+    if (frame > 0) {
+        stamp._poolLastFrame = frame;
+        stamp._poolLastFrameUses = 1;
+    }
+    cache.set(key, stamp);
+}
 
-    _cacheLightFadeColor(key, value) {
-        if (!this.lightFadeColorCache.has(key) && this.lightFadeColorCache.size >= LIGHT_FADE_COLOR_CACHE_LIMIT) {
-            this.lightFadeColorCache.delete(this.lightFadeColorCache.keys().next().value);
-            this._lightFadeColorCacheEvictions++;
-        }
-        this.lightFadeColorCache.set(key, value);
-        return value;
-    },
+function quantizedAlpha(value) {
+    return Math.max(
+        0,
+        Math.min(1, Math.round((Number(value) || 0) * LIGHT_COLOR_QUANTIZATION_STEPS) / LIGHT_COLOR_QUANTIZATION_STEPS),
+    );
+}
 
-    // Cache `color` → rgba(r,g,b,a) strings keyed by `${color}|${alpha}` so the
-    // light pass doesn't re-parse colors per frame.
-    _withAlpha(color, alpha) {
-        const normalizedColor = String(color || '#ffffff');
-        const normalizedAlpha = this._quantizedAlpha(alpha);
-        const key = `${normalizedColor}|${normalizedAlpha}`;
-        if (this.lightFadeColorCache.has(key)) return this.lightFadeColorCache.get(key);
-        const [r, g, b] = this._parseLightColor(normalizedColor);
-        const out = `rgba(${r}, ${g}, ${b}, ${normalizedAlpha})`;
-        return this._cacheLightFadeColor(key, out);
-    },
+function cacheLightFadeColor(renderer, key, value) {
+    if (!renderer.lightFadeColorCache.has(key) && renderer.lightFadeColorCache.size >= LIGHT_FADE_COLOR_CACHE_LIMIT) {
+        renderer.lightFadeColorCache.delete(renderer.lightFadeColorCache.keys().next().value);
+        renderer._lightFadeColorCacheEvictions++;
+    }
+    renderer.lightFadeColorCache.set(key, value);
+    return value;
+}
 
-    _parseLightColor(color) {
-        const key = String(color || '#ffffff');
-        const cached = this.lightColorRgbCache.get(key);
-        if (cached) return cached;
-        let rgb = [255, 255, 255];
-        if (key.startsWith('#') && key.length === 7) {
-            rgb = [
-                parseInt(key.slice(1, 3), 16),
-                parseInt(key.slice(3, 5), 16),
-                parseInt(key.slice(5, 7), 16),
-            ];
-        } else {
-            const match = key.match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
-            if (match) rgb = [+match[1], +match[2], +match[3]];
-        }
-        if (this.lightColorRgbCache.size >= LIGHT_COLOR_RGB_CACHE_LIMIT) {
-            this.lightColorRgbCache.delete(this.lightColorRgbCache.keys().next().value);
-            this._lightColorRgbCacheEvictions++;
-        }
-        this.lightColorRgbCache.set(key, rgb);
-        return rgb;
-    },
-};
+// Cache `color` → rgba(r,g,b,a) strings keyed by `${color}|${alpha}` so the
+// light pass doesn't re-parse colors per frame.
+function withAlpha(renderer, color, alpha) {
+    const normalizedColor = String(color || '#ffffff');
+    const normalizedAlpha = quantizedAlpha(alpha);
+    const key = `${normalizedColor}|${normalizedAlpha}`;
+    if (renderer.lightFadeColorCache.has(key)) return renderer.lightFadeColorCache.get(key);
+    const [r, g, b] = parseLightColor(renderer, normalizedColor);
+    const out = `rgba(${r}, ${g}, ${b}, ${normalizedAlpha})`;
+    return cacheLightFadeColor(renderer, key, out);
+}
+
+function parseLightColor(renderer, color) {
+    const key = String(color || '#ffffff');
+    const cached = renderer.lightColorRgbCache.get(key);
+    if (cached) return cached;
+    let rgb = [255, 255, 255];
+    if (key.startsWith('#') && key.length === 7) {
+        rgb = [
+            parseInt(key.slice(1, 3), 16),
+            parseInt(key.slice(3, 5), 16),
+            parseInt(key.slice(5, 7), 16),
+        ];
+    } else {
+        const match = key.match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+        if (match) rgb = [+match[1], +match[2], +match[3]];
+    }
+    if (renderer.lightColorRgbCache.size >= LIGHT_COLOR_RGB_CACHE_LIMIT) {
+        renderer.lightColorRgbCache.delete(renderer.lightColorRgbCache.keys().next().value);
+        renderer._lightColorRgbCacheEvictions++;
+    }
+    renderer.lightColorRgbCache.set(key, rgb);
+    return rgb;
+}

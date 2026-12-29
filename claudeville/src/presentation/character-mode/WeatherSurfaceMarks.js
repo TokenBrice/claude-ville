@@ -67,38 +67,8 @@ export const weatherSurfaceMarks = {
                 }
             }
         }
-        this._drawShorePuddles(ctx, reactions, alphaBase, pulseFrame);
+        drawShorePuddles(this, ctx, reactions, alphaBase, pulseFrame);
         ctx.restore();
-    },
-
-    // Wet-cobble shore sheen: after rain the low shore tiles glisten with a
-    // cool puddle film that warms toward gold at dawn/dusk. Tiles come from the
-    // deterministic SceneryEngine subset so the sheen never strobes; per-frame
-    // cost is only the pulse, and `STATIC_WATER_SHIMMER` carries the reduced-
-    // motion path with a steady sheen.
-    _drawShorePuddles(ctx, reactions, alphaBase, pulseFrame) {
-        if (!this.wetShoreTiles?.size) return;
-        const { startX, endX, startY, endY } = this._getVisibleTileBounds(2);
-        const warm = reactions.warmGlint || 0;
-        const night = reactions.nightReflection || 0;
-        for (let y = startY; y <= endY; y++) {
-            for (let x = startX; x <= endX; x++) {
-                const key = `${x},${y}`;
-                if (!this.wetShoreTiles.has(key)) continue;
-                if (this._isVisualWaterTile(x, y, key) || this.bridgeTiles?.has(key)) continue;
-                const seed = this.terrainSeed[y * MAP_SIZE + x] || 0;
-                const screenX = (x - y) * TILE_WIDTH / 2;
-                const screenY = (x + y) * TILE_HEIGHT / 2;
-                const pulse = this.motionScale ? (Math.sin(pulseFrame * 1.2 + seed * 6.3) + 1) / 2 : 0.55;
-                const alpha = Math.min(0.16, alphaBase * (0.14 + seed * 0.2 + pulse * 0.1) * (1 + night * 0.2));
-                ctx.fillStyle = warm > 0.12
-                    ? `rgba(255, 208, 142, ${alpha * 0.7})`
-                    : `rgba(168, 222, 230, ${alpha})`;
-                const cx = Math.round(screenX + (seed - 0.5) * 16);
-                const cy = Math.round(screenY + 3 + (seed - 0.5) * 4);
-                wetStoneGlint(ctx, cx, cy, seed);
-            }
-        }
     },
 
     _drawSurfaceWetnessMarks(ctx, layer = 'ground') {
@@ -228,3 +198,33 @@ export const weatherSurfaceMarks = {
         return true;
     },
 };
+
+// Wet-cobble shore sheen: after rain the low shore tiles glisten with a
+// cool puddle film that warms toward gold at dawn/dusk. Tiles come from the
+// deterministic SceneryEngine subset so the sheen never strobes; per-frame
+// cost is only the pulse, and `STATIC_WATER_SHIMMER` carries the reduced-
+// motion path with a steady sheen.
+function drawShorePuddles(renderer, ctx, reactions, alphaBase, pulseFrame) {
+    if (!renderer.wetShoreTiles?.size) return;
+    const { startX, endX, startY, endY } = renderer._getVisibleTileBounds(2);
+    const warm = reactions.warmGlint || 0;
+    const night = reactions.nightReflection || 0;
+    for (let y = startY; y <= endY; y++) {
+        for (let x = startX; x <= endX; x++) {
+            const key = `${x},${y}`;
+            if (!renderer.wetShoreTiles.has(key)) continue;
+            if (renderer._isVisualWaterTile(x, y, key) || renderer.bridgeTiles?.has(key)) continue;
+            const seed = renderer.terrainSeed[y * MAP_SIZE + x] || 0;
+            const screenX = (x - y) * TILE_WIDTH / 2;
+            const screenY = (x + y) * TILE_HEIGHT / 2;
+            const pulse = renderer.motionScale ? (Math.sin(pulseFrame * 1.2 + seed * 6.3) + 1) / 2 : 0.55;
+            const alpha = Math.min(0.16, alphaBase * (0.14 + seed * 0.2 + pulse * 0.1) * (1 + night * 0.2));
+            ctx.fillStyle = warm > 0.12
+                ? `rgba(255, 208, 142, ${alpha * 0.7})`
+                : `rgba(168, 222, 230, ${alpha})`;
+            const cx = Math.round(screenX + (seed - 0.5) * 16);
+            const cy = Math.round(screenY + 3 + (seed - 0.5) * 4);
+            wetStoneGlint(ctx, cx, cy, seed);
+        }
+    }
+}

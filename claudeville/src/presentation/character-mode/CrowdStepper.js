@@ -411,7 +411,7 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
                     // Opposing conflict on a two-way bridge (e.g. straddler):
                     // asymmetric right-of-way prevents mutual freeze while
                     // preserving ORCA's lateral peel component.
-                    const hasPriority = renderer._hasBridgeRightOfWay(desc, blocker.other);
+                    const hasPriority = hasBridgeRightOfWay(desc, blocker.other);
                     if (hasPriority) {
                         const pCrossStep = (proposedX - desc.x) * perpX + (proposedY - desc.y) * perpY;
                         const crossErr = desiredCross - desc.bridgeCrossOffset;
@@ -480,7 +480,7 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
                 // Opposing contact on a platoon span (e.g. cold spawn on
                 // deck or exiting past a held approacher): higher-progress
                 // walker clears out while preserving ORCA's lateral peel.
-                if (renderer._hasBridgeRightOfWay(desc, blocker.other) && stepLen > 1e-6) {
+                if (hasBridgeRightOfWay(desc, blocker.other) && stepLen > 1e-6) {
                     const travelX = desc.bridgeDir * desc.bridgeTangentX;
                     const travelY = desc.bridgeDir * desc.bridgeTangentY;
                     const perpX = desc.bridgePerpX;
@@ -520,7 +520,7 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
                 // bridge-held opposing waiter: peel around into open
                 // bank space or step smoothly off-span so the deck
                 // always drains and releases the waiting platoon.
-                const bypassSide = renderer._hasLateralBypassRoom(desc, blocker, pools.agents, pools.activeCount);
+                const bypassSide = hasLateralBypassRoom(renderer, desc, blocker, pools.agents, pools.activeCount);
                 if (bypassSide !== 0) {
                     const bx = desc.x + (stepFx * MIN_CLOSE_FORWARD_DOT + (-stepFy * bypassSide) * MAX_CLOSE_LATERAL_SIN) * stepLen;
                     const by = desc.y + (stepFy * MIN_CLOSE_FORWARD_DOT + (stepFx * bypassSide) * MAX_CLOSE_LATERAL_SIN) * stepLen;
@@ -563,7 +563,7 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
                     // blocker instead of stalling; yield only when
                     // neither lateral side is clear (narrow corridor).
                     const bypassSide = !onAnyBridgeCorridor && stepLen > 1e-6
-                        ? renderer._hasLateralBypassRoom(desc, blocker, pools.agents, pools.activeCount)
+                        ? hasLateralBypassRoom(renderer, desc, blocker, pools.agents, pools.activeCount)
                         : 0;
                     if (bypassSide !== 0) {
                         const bx75 = desc.x + (stepFx * MIN_CLOSE_FORWARD_DOT + (-stepFy * bypassSide) * MAX_CLOSE_LATERAL_SIN) * stepLen;
@@ -604,7 +604,7 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
                     const cross = stepFx * oy - stepFy * ox;
                     const side = Math.abs(cross) > 1e-6
                         ? (cross > 0 ? 1 : -1)
-                        : ((renderer._stableHash(desc.id || '') & 1) ? 1 : -1);
+                        : ((stableHash(desc.id || '') & 1) ? 1 : -1);
                     const cdx = stepFx * minDot + (-stepFy * side) * maxSin;
                     const cdy = stepFy * minDot + (stepFx * side) * maxSin;
                     targetX = desc.x + cdx * stepLen;
@@ -632,7 +632,7 @@ export function strideSteer(renderer, pools, desc, proposedX, proposedY) {
                     return pools.scratchSteer;
                 }
             }
-            const bypassSide = renderer._hasLateralBypassRoom(desc, blocker, pools.agents, pools.activeCount);
+            const bypassSide = hasLateralBypassRoom(renderer, desc, blocker, pools.agents, pools.activeCount);
             if (bypassSide !== 0 && bypassSide !== clampedCloseSide) {
                 const ox75 = desc.x + (stepFx * MIN_CLOSE_FORWARD_DOT + (-stepFy * bypassSide) * MAX_CLOSE_LATERAL_SIN) * stepLen;
                 const oy75 = desc.y + (stepFy * MIN_CLOSE_FORWARD_DOT + (stepFx * bypassSide) * MAX_CLOSE_LATERAL_SIN) * stepLen;
@@ -766,17 +766,11 @@ function releaseOrcaSprites(pools, activeCount, agentSprites) {
 }
 
 export const crowdStepper = {
-    _parentSpriteFor(agent, { requireWorldAgent = false } = {}) {
-        const parentId = agent?.parentSessionId;
-        if (requireWorldAgent && parentId && !this.world?.agents?.has?.(parentId)) return null;
-        return parentId ? this.agentSprites.get(parentId) : null;
-    },
-
     _beginRelationshipArrival(agent) {
         if (this.replay?.recorded) return false;
         const sprite = this.agentSprites.get(agent?.id);
         if (!sprite || !this.arrivalDeparture) return false;
-        const parentSprite = this._parentSpriteFor(agent);
+        const parentSprite = parentSpriteFor(this, agent);
         const now = performance.now();
         if (agent.parentSessionId) {
             // The child already has a Portal entry. Only a live, visible
@@ -791,7 +785,7 @@ export const crowdStepper = {
             sprite.setTilePosition?.(landing.tileX, landing.tileY);
             const started = this.arrivalDeparture.beginSubagentDispatch(parentSprite, sprite, {
                 now,
-                onLanded: () => this._resolveLandingOverlap(sprite),
+                onLanded: () => resolveLandingOverlap(this, sprite),
             });
             // The pending state dropped any reservation; hold the landing visit
             // tile for the child so its first visit pick keeps it there instead
@@ -804,7 +798,7 @@ export const crowdStepper = {
                 if (this._portalEntryQueue?.length) {
                     this._portalEntryQueue = this._portalEntryQueue.filter(entry => entry.sprite !== sprite);
                 }
-                if (!started) this._resolveLandingOverlap(sprite);
+                if (!started) resolveLandingOverlap(this, sprite);
                 this._markSpritesDirty();
                 return true;
             }
@@ -869,7 +863,7 @@ export const crowdStepper = {
             }
             return true;
         };
-        const jitter = this._gateJitter(agent, 'land-side', 1) + 0.5;
+        const jitter = gateJitter(agent, 'land-side', 1) + 0.5;
         // The child joins its parent's work, so the parent's building wins a
         // tie; any building's visit tile in the band beats open ground.
         const parentBuilding = parentSprite._lastBuildingType || null;
@@ -885,7 +879,7 @@ export const crowdStepper = {
                 if (!isFree(tileX, tileY)) continue;
                 const score = Math.abs(dist - 2.5)
                     + (building.type === parentBuilding ? 0 : 1)
-                    + ((this._gateJitter(agent, `land:${tileX},${tileY}`, 1) + 0.5) * 0.3);
+                    + ((gateJitter(agent, `land:${tileX},${tileY}`, 1) + 0.5) * 0.3);
                 if (score < bestScore) {
                     best = { tileX, tileY, building, tile };
                     bestScore = score;
@@ -906,22 +900,9 @@ export const crowdStepper = {
         return null;
     },
 
-    // After a dispatched child lands, a body that walked onto its tile during
-    // the flight sends the child to its own visit instead of stacking.
-    _resolveLandingOverlap(sprite) {
-        if (!sprite || sprite.leaving || this.agentSprites.get(sprite.agent?.id) !== sprite) return;
-        for (const other of this.agentSprites.values()) {
-            if (other === sprite || other.leaving || other.isArrivalPending?.()) continue;
-            if (Math.hypot(other.x - sprite.x, other.y - sprite.y) < 20) {
-                if (sprite.retargetVisit?.()) this._markSpritesDirty();
-                return;
-            }
-        }
-    },
-
     _beginRelationshipDeparture(agent) {
         const sprite = this.agentSprites.get(agent?.id);
-        const parentSprite = this._parentSpriteFor(agent, { requireWorldAgent: true });
+        const parentSprite = parentSpriteFor(this, agent, { requireWorldAgent: true });
         const now = performance.now();
 
         if (parentSprite) {
@@ -972,14 +953,6 @@ export const crowdStepper = {
         return false;
     },
 
-    _gateJitter(agent, axis = 'x', amount = 0.18) {
-        const seed = String(agent?.id || '') + axis;
-        let hash = 0;
-        for (let i = 0; i < seed.length; i++) hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619);
-        const unit = ((hash >>> 0) / 4294967295) - 0.5;
-        return unit * amount;
-    },
-
     _beginAgentGateArrival(agent, sprite) {
         if (!sprite) return;
         if (this.replay?.recorded) {
@@ -995,27 +968,27 @@ export const crowdStepper = {
         if (parentRef) {
             if (this.motionScale <= 0) {
                 sprite.setTilePosition?.(
-                    PORTAL_SPAWN_TILE.tileX + this._gateJitter(agent, 'portal-x', 0.32),
-                    PORTAL_SPAWN_TILE.tileY + this._gateJitter(agent, 'portal-y', 0.22),
+                    PORTAL_SPAWN_TILE.tileX + gateJitter(agent, 'portal-x', 0.32),
+                    PORTAL_SPAWN_TILE.tileY + gateJitter(agent, 'portal-y', 0.22),
                 );
                 return;
             }
             sprite.setTilePosition?.(PORTAL_SPAWN_TILE.tileX, PORTAL_SPAWN_TILE.tileY);
-            this._walkInThroughPortal(agent, sprite);
+            walkInThroughPortal(this, agent, sprite);
             return;
         }
 
         if (this.motionScale <= 0) {
             sprite.setTilePosition?.(
-                VILLAGE_GATE.inside.tileX + this._gateJitter(agent, 'arrival-x', 0.32),
-                VILLAGE_GATE.inside.tileY + this._gateJitter(agent, 'arrival-y', 0.22),
+                VILLAGE_GATE.inside.tileX + gateJitter(agent, 'arrival-x', 0.32),
+                VILLAGE_GATE.inside.tileY + gateJitter(agent, 'arrival-y', 0.22),
             );
             return;
         }
 
         sprite.setTilePosition?.(
-            VILLAGE_GATE.outside.tileX + this._gateJitter(agent, 'outside-x', 0.28),
-            VILLAGE_GATE.outside.tileY + this._gateJitter(agent, 'outside-y', 0.18),
+            VILLAGE_GATE.outside.tileX + gateJitter(agent, 'outside-x', 0.28),
+            VILLAGE_GATE.outside.tileY + gateJitter(agent, 'outside-y', 0.18),
         );
         this._walkInThroughGate(agent, sprite);
     },
@@ -1079,18 +1052,6 @@ export const crowdStepper = {
             if (dx * dx + dy * dy < gapSq) return false;
         }
         return true;
-    },
-
-    // 7.4 — subagent Portal arrivals join a two-lane release queue so fleets
-    // emerge spaced by at least PORTAL_ENTRY_GAP_PX instead of piling on one
-    // tile.
-    _walkInThroughPortal(agent, sprite) {
-        const queue = this._portalEntryQueue ||= [];
-        if (!queue.some(entry => entry.sprite === sprite)) {
-            queue.push({ agent, sprite, queuedAt: Date.now() });
-        }
-        sprite.setArrivalState?.('pending');
-        if (!this._deferPortalRelease) this._releasePortalEntries();
     },
 
     _releasePortalEntries(now = Date.now()) {
@@ -1192,24 +1153,6 @@ export const crowdStepper = {
         this._markSpritesDirty();
     },
 
-    _beginAgentGateDeparture(agent) {
-        const sprite = this.agentSprites.get(agent.id);
-        if (!sprite || this.motionScale <= 0) {
-            this._removeAgentSprite(agent.id);
-            return;
-        }
-
-        sprite.selected = false;
-        // Walk out as the villager it was, not as the grey departed tableau.
-        sprite.leaving = true;
-        sprite.walkToTile?.(
-            VILLAGE_GATE.outside.tileX + this._gateJitter(agent, 'depart-x', 0.30),
-            VILLAGE_GATE.outside.tileY + this._gateJitter(agent, 'depart-y', 0.20),
-        );
-        this.gateTransits.set(agent.id, { type: 'departure', since: Date.now() });
-        this._markSpritesDirty();
-    },
-
     // A villager leaves the moment its agent departs; the exit runs once.
     // Subagents merge back into their parent, orphans return to the Portal
     // Gate, and top-level sessions walk out through the village gate.
@@ -1218,7 +1161,7 @@ export const crowdStepper = {
         const sprite = this.agentSprites.get(agent?.id);
         if (!sprite || sprite._archiveAnim || this._isGateTransit(sprite, 'departure')) return;
         const handled = this._beginRelationshipDeparture(agent);
-        if (!handled) this._beginAgentGateDeparture(agent);
+        if (!handled) beginAgentGateDeparture(this, agent);
     },
 
     // EF-2 — a walk out has reached the gate's arch mouth: the column takes
@@ -1379,7 +1322,7 @@ export const crowdStepper = {
         if (!this.pathTiles?.size) return lanes;
         const crossings = bridgeCrossingTiles(this.bridgeTiles);
         for (const key of this.pathTiles) {
-            if (!this._isRoadLikeTileKey(key)) continue;
+            if (!isRoadLikeTileKey(this, key)) continue;
             const tile = this._parseTileKey(key);
             if (!tile) continue;
             if (this.pathfinder && !this.pathfinder.isWalkable(tile.tileX, tile.tileY)) continue;
@@ -1387,7 +1330,7 @@ export const crowdStepper = {
             const crossing = crossings.get(key);
             const bridgeLanding = Boolean(crossing?.landing);
             const bridgeAxis = laneAxisForBridgeOrientation(bridge?.orientation || (bridgeLanding ? crossing.info?.orientation : null));
-            const axis = bridgeAxis || this._bestRoadAxis(tile.tileX, tile.tileY);
+            const axis = bridgeAxis || bestRoadAxis(this, tile.tileX, tile.tileY);
             if (!axis) continue;
             const center = tileToWorld(tile.tileX, tile.tileY);
             const next = tileToWorld(tile.tileX + axis.dx, tile.tileY + axis.dy);
@@ -1424,18 +1367,6 @@ export const crowdStepper = {
         return lanes;
     },
 
-    _isRoadLikeTileKey(key) {
-        return !!(
-            this.pathTiles?.has(key) &&
-            (
-                this.mainAvenueTiles?.has(key) ||
-                this.dirtPathTiles?.has(key) ||
-                this.commandCenterRoadTiles?.has(key) ||
-                this.bridgeTiles?.has?.(key)
-            )
-        );
-    },
-
     _roadMaterialForKey(key) {
         if (this.bridgeTiles?.has?.(key)) return 'bridge';
         if (this.mainAvenueTiles?.has(key) || this.commandCenterRoadTiles?.has(key)) return 'avenue';
@@ -1448,77 +1379,10 @@ export const crowdStepper = {
         for (let dx = -1; dx <= 1; dx++) {
             for (let dy = -1; dy <= 1; dy++) {
                 if (dx === 0 && dy === 0) continue;
-                if (this._isRoadLikeTileKey(`${tileX + dx},${tileY + dy}`)) count++;
+                if (isRoadLikeTileKey(this, `${tileX + dx},${tileY + dy}`)) count++;
             }
         }
         return count;
-    },
-
-    _bestRoadAxis(tileX, tileY) {
-        const axes = [
-            { dx: 1, dy: 0 },
-            { dx: 0, dy: 1 },
-            { dx: 1, dy: 1 },
-            { dx: 1, dy: -1 },
-        ];
-        let best = null;
-        let bestScore = 0;
-        for (const axis of axes) {
-            let score = 0;
-            if (this._isRoadLikeTileKey(`${tileX + axis.dx},${tileY + axis.dy}`)) score++;
-            if (this._isRoadLikeTileKey(`${tileX - axis.dx},${tileY - axis.dy}`)) score++;
-            if (score > bestScore) {
-                best = axis;
-                bestScore = score;
-            }
-        }
-        return best;
-    },
-
-    _ensureLaneIntIndex() {
-        const lanes = this._laneTiles;
-        if (
-            this._laneTilesByInt
-            && this._laneTilesByIntSource === lanes
-            && this._laneTilesByIntSize === (lanes?.size || 0)
-        ) {
-            return this._laneTilesByInt;
-        }
-        const byInt = this._laneTilesByInt || (this._laneTilesByInt = new Map());
-        byInt.clear();
-        if (lanes?.size) {
-            for (const lane of lanes.values()) {
-                if (!lane || !Number.isFinite(lane.tileX) || !Number.isFinite(lane.tileY)) continue;
-                byInt.set(((lane.tileX + 1024) << 12) | (lane.tileY + 1024), lane);
-            }
-        }
-        this._laneTilesByIntSource = lanes || null;
-        this._laneTilesByIntSize = lanes?.size || 0;
-        return byInt;
-    },
-
-    _getCrossingIntSet(crossingMap) {
-        if (!crossingMap || !crossingMap.size) return null;
-        if (
-            this._crossingIntSet
-            && this._crossingIntSource === crossingMap
-            && this._crossingIntSize === crossingMap.size
-        ) {
-            return this._crossingIntSet;
-        }
-        const set = this._crossingIntSet || (this._crossingIntSet = new Set());
-        set.clear();
-        for (const key of crossingMap.keys()) {
-            const comma = String(key).indexOf(',');
-            if (comma < 0) continue;
-            const tx = Number(String(key).slice(0, comma));
-            const ty = Number(String(key).slice(comma + 1));
-            if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
-            set.add(((tx + 1024) << 12) | (ty + 1024));
-        }
-        this._crossingIntSource = crossingMap;
-        this._crossingIntSize = crossingMap.size;
-        return set;
     },
 
     _laneInfoForSprite(sprite) {
@@ -1532,7 +1396,7 @@ export const crowdStepper = {
         const tileY = (sy / halfH - sx / halfW) * 0.5;
         const baseX = Math.round(tileX);
         const baseY = Math.round(tileY);
-        const byInt = this._ensureLaneIntIndex();
+        const byInt = ensureLaneIntIndex(this);
         const direct = byInt.get(((baseX + 1024) << 12) | (baseY + 1024));
         if (direct) return direct;
 
@@ -1561,7 +1425,7 @@ export const crowdStepper = {
         const vy = Number(sprite?.targetY) - Number(sprite?.y);
         const along = vx * lane.tangentX + vy * lane.tangentY;
         if (Math.abs(along) > 0.05) return along >= 0 ? 1 : -1;
-        return (this._stableHash(sprite?.agent?.id || sprite?.id || '') % 2) === 0 ? 1 : -1;
+        return (stableHash(sprite?.agent?.id || sprite?.id || '') % 2) === 0 ? 1 : -1;
     },
 
     _ensureBridgeTraffic() {
@@ -1652,23 +1516,6 @@ export const crowdStepper = {
             }
         }
         return !desc.hasStep || this._isSpritePositionWalkable(sprite, ox, oy);
-    },
-
-    // Asymmetric right-of-way for opposing walkers on a bridge span:
-    // the walker already deeper on the deck (higher progress toward its exit)
-    // keeps advancing so opposing traffic never freezes symmetrically.
-    _hasBridgeRightOfWay(desc, other) {
-        if (!desc || !other) return false;
-        if (other.planted && other.sprite?.moving !== true) return false;
-        const aOnDeck = desc.bridgeZone === 'deck';
-        const bOnDeck = other.bridgeZone === 'deck';
-        if (aOnDeck && !bOnDeck) return true;
-        if (!aOnDeck && bOnDeck) return false;
-        if (desc.bridgeSpanId && desc.bridgeSpanId === other.bridgeSpanId) {
-            const diff = (desc.bridgeProgress || 0) - (other.bridgeProgress || 0);
-            if (Math.abs(diff) > 0.03) return diff > 0;
-        }
-        return String(desc.id || '') < String(other.id || '');
     },
 
     // Zero-allocation check for a same-tier ORCA neighbor lying ahead of `desc`
@@ -1803,64 +1650,6 @@ export const crowdStepper = {
         return outBlocker;
     },
 
-    // Zero-allocation pure-perpendicular corridor-width probe: returns the clear
-    // away side (+1 or -1) if at least one lateral stride perpendicular to the
-    // walker's heading is walkable and clear of neighbors; returns 0 only in a
-    // genuine narrow corridor or wall-pinched landing where the walker must yield.
-    _hasLateralBypassRoom(desc, blocker, agents, activeCount) {
-        const sprite = desc.sprite;
-        const other = blocker?.other;
-        if (!sprite || !other) return 0;
-        let dx = desc.hasStep ? (desc.origX - desc.x) : ((Number.isFinite(desc.targetX) ? desc.targetX : desc.x) - desc.x);
-        let dy = desc.hasStep ? (desc.origY - desc.y) : ((Number.isFinite(desc.targetY) ? desc.targetY : desc.y) - desc.y);
-        let len = Math.hypot(dx, dy);
-        if (!(len > 1e-6)) {
-            dx = (Number.isFinite(desc.targetX) ? desc.targetX : desc.x) - desc.x;
-            dy = (Number.isFinite(desc.targetY) ? desc.targetY : desc.y) - desc.y;
-            len = Math.hypot(dx, dy);
-            if (!(len > 1e-6)) return 0;
-        }
-        const fx = dx / len;
-        const fy = dy / len;
-        const px = -fy;
-        const py = fx;
-        const dotPerp = (other.x - desc.x) * px + (other.y - desc.y) * py;
-        const awaySide = dotPerp >= 0 ? -1 : 1;
-        const probeDist = 4.5;
-        const selfR = desc.radius || ORCA_AGENT_RADIUS;
-
-        for (let pass = 0; pass < 2; pass++) {
-            const side = pass === 0 ? awaySide : -awaySide;
-            const lx = desc.x + px * side * probeDist;
-            const ly = desc.y + py * side * probeDist;
-            if (!this._isSpritePositionWalkable(sprite, lx, ly)) continue;
-            const bdx = other.x - lx;
-            const bdy = (other.y - ly) * ORCA_Y_SCALE;
-            if (bdx * bdx + bdy * bdy < blocker.distSq) continue;
-            let sideClear = true;
-            const bins = this._orcaPools?.agents === agents && this._orcaPools.bins;
-            const count = bins ? bins.query(lx, ly, (selfR + bins.maxRadius) * 0.85) : activeCount;
-            for (let k = 0; k < count; k++) {
-                const cand = agents[bins ? bins.hits[k] : k];
-                if (!cand || cand === desc || cand === other) continue;
-                if (!sharesAvoidancePlane(desc, cand)) continue;
-                const cdx = cand.x - lx;
-                const cdy = (cand.y - ly) * ORCA_Y_SCALE;
-                const curDx = cand.x - desc.x;
-                const curDy = (cand.y - desc.y) * ORCA_Y_SCALE;
-                const nextSq = cdx * cdx + cdy * cdy;
-                const curSq = curDx * curDx + curDy * curDy;
-                const minSep = (selfR + (cand.radius || ORCA_AGENT_RADIUS)) * 0.85;
-                if (nextSq < minSep * minSep && nextSq < curSq) {
-                    sideClear = false;
-                    break;
-                }
-            }
-            if (sideClear) return side;
-        }
-        return 0;
-    },
-
     // W5-C — lazy-initialized preallocated pools for the 2D ORCA crowd solver.
     // Reused across frames (zero per-frame heap allocations) and safe on
     // `Object.create(IsometricRenderer.prototype)` test harnesses.
@@ -1993,66 +1782,6 @@ export const crowdStepper = {
         return desc;
     },
 
-    _populateOrcaObstacles(pools, extraObstacles = null) {
-        const obstacles = pools.obstacles;
-        const includeFixtures = this._disableStaticOrcaFixtures !== true;
-        obstacles.length = includeFixtures ? pools.staticFixtureCount : 0;
-        let wildlifeIdx = 0;
-
-        const wildlife = this.wildlifeRenderer;
-        const livestock = wildlife?._livestockPoses;
-        if (Array.isArray(livestock)) {
-            for (let i = 0; i < livestock.length; i++) {
-                const pose = livestock[i];
-                if (!pose || !pose.route || !(pose.alpha > 0.05)) continue;
-                if (!Number.isFinite(pose.x) || !Number.isFinite(pose.y)) continue;
-                let obs = pools.wildlifePool[wildlifeIdx];
-                if (!obs) {
-                    obs = { x: 0, y: 0, radius: 10, tau: ORCA_TAU_OBST, surfaceTier: 0, kind: 'wildlife' };
-                    pools.wildlifePool[wildlifeIdx] = obs;
-                }
-                wildlifeIdx++;
-                obs.x = pose.x;
-                obs.y = pose.y;
-                obs.radius = 10;
-                obs.surfaceTier = 0;
-                obstacles.push(obs);
-            }
-        }
-        const deer = wildlife?._deerPose;
-        if (deer && deer.walking && deer.alpha > 0.05) {
-            const dx = Number.isFinite(deer.x)
-                ? deer.x
-                : (Number.isFinite(deer.tileX) && Number.isFinite(deer.tileY)
-                    ? (deer.tileX - deer.tileY) * (TILE_WIDTH * 0.5)
-                    : NaN);
-            const dy = Number.isFinite(deer.y)
-                ? deer.y
-                : (Number.isFinite(deer.tileX) && Number.isFinite(deer.tileY)
-                    ? (deer.tileX + deer.tileY) * (TILE_HEIGHT * 0.5)
-                    : NaN);
-            if (Number.isFinite(dx) && Number.isFinite(dy)) {
-                let obs = pools.wildlifePool[wildlifeIdx];
-                if (!obs) {
-                    obs = { x: 0, y: 0, radius: 11, tau: ORCA_TAU_OBST, surfaceTier: 0, kind: 'wildlife' };
-                    pools.wildlifePool[wildlifeIdx] = obs;
-                }
-                wildlifeIdx++;
-                obs.x = dx;
-                obs.y = dy;
-                obs.radius = 11;
-                obs.surfaceTier = 0;
-                obstacles.push(obs);
-            }
-        }
-        if (Array.isArray(extraObstacles)) {
-            for (let i = 0; i < extraObstacles.length; i++) {
-                if (extraObstacles[i]) obstacles.push(extraObstacles[i]);
-            }
-        }
-        return obstacles;
-    },
-
     _fillOrcaDescriptor(desc, sprite, forcePlanted, dtSec, fallbackIdx) {
         const hasSteerFn = typeof sprite.steeredPosition === 'function';
         const planted = forcePlanted
@@ -2108,10 +1837,10 @@ export const crowdStepper = {
                         const nudge = Math.max(-6, Math.min(6, correction));
                         tx += lane.perpX * nudge;
                         ty += lane.perpY * nudge;
-                        this._markLaneDiscipline(sprite, lane.tileKey, side, desiredOffset);
+                        markLaneDiscipline(sprite, lane.tileKey, side, desiredOffset);
                         if (this._localAvoidanceMetrics) this._localAvoidanceMetrics.laneCorrections++;
                     } else {
-                        this._markLaneDiscipline(sprite, lane.tileKey, side, desiredOffset);
+                        markLaneDiscipline(sprite, lane.tileKey, side, desiredOffset);
                     }
                 } else {
                     sprite._laneDiscipline = null;
@@ -2214,14 +1943,6 @@ export const crowdStepper = {
         desc.bridgeCrossOffset = 0;
         desc.bridgeHold = false;
         return desc;
-    },
-
-    _markLaneDiscipline(sprite, tileKey, side, offsetPx) {
-        const mark = sprite._laneDisciplineMark ||= { tileKey: '', side: 0, offsetPx: 0 };
-        mark.tileKey = tileKey;
-        mark.side = side;
-        mark.offsetPx = offsetPx;
-        sprite._laneDiscipline = mark;
     },
 
     // V7 — steering proposes a position; the body keeps its stride. A sprite
@@ -2401,15 +2122,15 @@ export const crowdStepper = {
                 && desc.bridgeProgress >= 0.5
                 && blocker.other?.bridgeSpanId === desc.bridgeSpanId
                 && blocker.other?.bridgeHold === true;
-            if (!blocker.sameDirection && (exitingPastHeld || (onBridgeCorridor && this._hasBridgeRightOfWay(desc, blocker.other)))) {
+            if (!blocker.sameDirection && (exitingPastHeld || (onBridgeCorridor && hasBridgeRightOfWay(desc, blocker.other)))) {
                 continue;
             }
-            if (onBridgeCorridor || this._hasLateralBypassRoom(desc, blocker, agents, activeCount) === 0) {
+            if (onBridgeCorridor || hasLateralBypassRoom(this, desc, blocker, agents, activeCount) === 0) {
                 sprite._followYield = blocker.sameDirection ? true : 'knot';
             }
         }
 
-        const obstacles = this._populateOrcaObstacles(pools, extraObstacles);
+        const obstacles = populateOrcaObstacles(this, pools, extraObstacles);
         let lines = 0;
         let adjustments = 0;
         let waypointAdvances = 0;
@@ -2526,7 +2247,7 @@ export const crowdStepper = {
                         if (crossingMap?.size) {
                             const wtx = Math.round((sprite.targetX / halfW + sprite.targetY / halfH) * 0.5);
                             const wty = Math.round((sprite.targetY / halfH - sprite.targetX / halfW) * 0.5);
-                            const crossingInts = this._getCrossingIntSet(crossingMap);
+                            const crossingInts = getCrossingIntSet(this, crossingMap);
                             onCrossing = Boolean(crossingInts?.has(((wtx + 1024) << 12) | (wty + 1024)));
                         }
                         let canAdvanceCrossing = false;
@@ -2621,24 +2342,12 @@ export const crowdStepper = {
     // on the corners. Whole texels, so a standing body stays on the grid.
     _fanRingPlace(anchor, index, hashKey, scale = 1) {
         if (index <= 0) return { x: Math.round(anchor.x), y: Math.round(anchor.y) };
-        const side = this._stableHash(hashKey) % 2 ? 1 : -1;
+        const side = stableHash(hashKey) % 2 ? 1 : -1;
         const [ux, uy] = FAN_RING_PLACES[(index - 1) % FAN_RING_PLACES.length];
         return {
             x: Math.round(anchor.x + ux * side * PERFORMING_FAN.radiusXPx * scale),
             y: Math.round(anchor.y + uy * PERFORMING_FAN.radiusYPx * scale),
         };
-    },
-
-    // The anchor of the fan `occupant` stands in: its recorded anchor while it
-    // still stands on that anchor's ring, else its own foot. A body keeps
-    // `_fanAnchor` after it walks on, and fanning round a stale anchor aimed
-    // a walker's last leg straight across the island (over water and baked
-    // fixtures such as the well) to a ring by some old stop.
-    _fanAnchorOf(occupant) {
-        const anchor = occupant._fanAnchor;
-        if (anchor && Math.abs(occupant.x - anchor.x) <= PERFORMING_FAN.radiusXPx * 2 + 1
-            && Math.abs(occupant.y - anchor.y) <= PERFORMING_FAN.radiusYPx * 2 + 1) return anchor;
-        return occupant;
     },
 
     // Rank both rings once at arrival. A clear hand or face beats a shorter
@@ -2731,7 +2440,7 @@ export const crowdStepper = {
             }
             // A screen-column conflict may be a whole tile away. Fan from
             // the actual stop in that case, never across the intervening tile.
-            const anchor = stacked ? this._fanAnchorOf(stacked) : { x: stop.x, y: stop.y };
+            const anchor = stacked ? fanAnchorOf(stacked) : { x: stop.x, y: stop.y };
             const place = this._freeFanPlace(sprite, anchor, 1, taken, `${sprite._lastBuildingType}|${anchor.x | 0},${anchor.y | 0}`);
             if (!place || (canStay && taken.costAt(place, sprite, surfaces, POSE_OCCLUSION_COST) >= POSE_OCCLUSION_COST)) {
                 taken.add({ x: stop.x, y: stop.y }, surfaces);
@@ -2883,16 +2592,6 @@ export const crowdStepper = {
         );
     },
 
-    _stableHash(value) {
-        const text = String(value || '');
-        let hash = 2166136261;
-        for (let i = 0; i < text.length; i++) {
-            hash ^= text.charCodeAt(i);
-            hash = Math.imul(hash, 16777619);
-        }
-        return hash >>> 0;
-    },
-
     _emptyCrowdStats() {
         return {
             agentCount: 0,
@@ -3006,7 +2705,7 @@ export const crowdStepper = {
             const aRerouted = a.behavior?.lastRerouteAt || 0;
             const bRerouted = b.behavior?.lastRerouteAt || 0;
             const loser = aRerouted === bRerouted
-                ? (this._stableHash(`${this._spriteStableId(a)}|${this._spriteStableId(b)}`) % 2 ? a : b)
+                ? (stableHash(`${this._spriteStableId(a)}|${this._spriteStableId(b)}`) % 2 ? a : b)
                 : aRerouted < bRerouted ? a : b;
             if (loser.retargetVisit?.()) {
                 retargets++;
@@ -3089,3 +2788,304 @@ export const crowdStepper = {
         return true;
     },
 };
+
+function parentSpriteFor(renderer, agent, { requireWorldAgent = false } = {}) {
+    const parentId = agent?.parentSessionId;
+    if (requireWorldAgent && parentId && !renderer.world?.agents?.has?.(parentId)) return null;
+    return parentId ? renderer.agentSprites.get(parentId) : null;
+}
+
+// After a dispatched child lands, a body that walked onto its tile during
+// the flight sends the child to its own visit instead of stacking.
+function resolveLandingOverlap(renderer, sprite) {
+    if (!sprite || sprite.leaving || renderer.agentSprites.get(sprite.agent?.id) !== sprite) return;
+    for (const other of renderer.agentSprites.values()) {
+        if (other === sprite || other.leaving || other.isArrivalPending?.()) continue;
+        if (Math.hypot(other.x - sprite.x, other.y - sprite.y) < 20) {
+            if (sprite.retargetVisit?.()) renderer._markSpritesDirty();
+            return;
+        }
+    }
+}
+
+function gateJitter(agent, axis = 'x', amount = 0.18) {
+    const seed = String(agent?.id || '') + axis;
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619);
+    const unit = ((hash >>> 0) / 4294967295) - 0.5;
+    return unit * amount;
+}
+
+// 7.4 — subagent Portal arrivals join a two-lane release queue so fleets
+// emerge spaced by at least PORTAL_ENTRY_GAP_PX instead of piling on one
+// tile.
+function walkInThroughPortal(renderer, agent, sprite) {
+    const queue = renderer._portalEntryQueue ||= [];
+    if (!queue.some(entry => entry.sprite === sprite)) {
+        queue.push({ agent, sprite, queuedAt: Date.now() });
+    }
+    sprite.setArrivalState?.('pending');
+    if (!renderer._deferPortalRelease) renderer._releasePortalEntries();
+}
+
+function beginAgentGateDeparture(renderer, agent) {
+    const sprite = renderer.agentSprites.get(agent.id);
+    if (!sprite || renderer.motionScale <= 0) {
+        renderer._removeAgentSprite(agent.id);
+        return;
+    }
+
+    sprite.selected = false;
+    // Walk out as the villager it was, not as the grey departed tableau.
+    sprite.leaving = true;
+    sprite.walkToTile?.(
+        VILLAGE_GATE.outside.tileX + gateJitter(agent, 'depart-x', 0.30),
+        VILLAGE_GATE.outside.tileY + gateJitter(agent, 'depart-y', 0.20),
+    );
+    renderer.gateTransits.set(agent.id, { type: 'departure', since: Date.now() });
+    renderer._markSpritesDirty();
+}
+
+function isRoadLikeTileKey(renderer, key) {
+    return !!(
+        renderer.pathTiles?.has(key) &&
+        (
+            renderer.mainAvenueTiles?.has(key) ||
+            renderer.dirtPathTiles?.has(key) ||
+            renderer.commandCenterRoadTiles?.has(key) ||
+            renderer.bridgeTiles?.has?.(key)
+        )
+    );
+}
+
+function bestRoadAxis(renderer, tileX, tileY) {
+    const axes = [
+        { dx: 1, dy: 0 },
+        { dx: 0, dy: 1 },
+        { dx: 1, dy: 1 },
+        { dx: 1, dy: -1 },
+    ];
+    let best = null;
+    let bestScore = 0;
+    for (const axis of axes) {
+        let score = 0;
+        if (isRoadLikeTileKey(renderer, `${tileX + axis.dx},${tileY + axis.dy}`)) score++;
+        if (isRoadLikeTileKey(renderer, `${tileX - axis.dx},${tileY - axis.dy}`)) score++;
+        if (score > bestScore) {
+            best = axis;
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
+function ensureLaneIntIndex(renderer) {
+    const lanes = renderer._laneTiles;
+    if (
+        renderer._laneTilesByInt
+        && renderer._laneTilesByIntSource === lanes
+        && renderer._laneTilesByIntSize === (lanes?.size || 0)
+    ) {
+        return renderer._laneTilesByInt;
+    }
+    const byInt = renderer._laneTilesByInt || (renderer._laneTilesByInt = new Map());
+    byInt.clear();
+    if (lanes?.size) {
+        for (const lane of lanes.values()) {
+            if (!lane || !Number.isFinite(lane.tileX) || !Number.isFinite(lane.tileY)) continue;
+            byInt.set(((lane.tileX + 1024) << 12) | (lane.tileY + 1024), lane);
+        }
+    }
+    renderer._laneTilesByIntSource = lanes || null;
+    renderer._laneTilesByIntSize = lanes?.size || 0;
+    return byInt;
+}
+
+function getCrossingIntSet(renderer, crossingMap) {
+    if (!crossingMap || !crossingMap.size) return null;
+    if (
+        renderer._crossingIntSet
+        && renderer._crossingIntSource === crossingMap
+        && renderer._crossingIntSize === crossingMap.size
+    ) {
+        return renderer._crossingIntSet;
+    }
+    const set = renderer._crossingIntSet || (renderer._crossingIntSet = new Set());
+    set.clear();
+    for (const key of crossingMap.keys()) {
+        const comma = String(key).indexOf(',');
+        if (comma < 0) continue;
+        const tx = Number(String(key).slice(0, comma));
+        const ty = Number(String(key).slice(comma + 1));
+        if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        set.add(((tx + 1024) << 12) | (ty + 1024));
+    }
+    renderer._crossingIntSource = crossingMap;
+    renderer._crossingIntSize = crossingMap.size;
+    return set;
+}
+
+// Asymmetric right-of-way for opposing walkers on a bridge span:
+// the walker already deeper on the deck (higher progress toward its exit)
+// keeps advancing so opposing traffic never freezes symmetrically.
+function hasBridgeRightOfWay(desc, other) {
+    if (!desc || !other) return false;
+    if (other.planted && other.sprite?.moving !== true) return false;
+    const aOnDeck = desc.bridgeZone === 'deck';
+    const bOnDeck = other.bridgeZone === 'deck';
+    if (aOnDeck && !bOnDeck) return true;
+    if (!aOnDeck && bOnDeck) return false;
+    if (desc.bridgeSpanId && desc.bridgeSpanId === other.bridgeSpanId) {
+        const diff = (desc.bridgeProgress || 0) - (other.bridgeProgress || 0);
+        if (Math.abs(diff) > 0.03) return diff > 0;
+    }
+    return String(desc.id || '') < String(other.id || '');
+}
+
+// Zero-allocation pure-perpendicular corridor-width probe: returns the clear
+// away side (+1 or -1) if at least one lateral stride perpendicular to the
+// walker's heading is walkable and clear of neighbors; returns 0 only in a
+// genuine narrow corridor or wall-pinched landing where the walker must yield.
+function hasLateralBypassRoom(renderer, desc, blocker, agents, activeCount) {
+    const sprite = desc.sprite;
+    const other = blocker?.other;
+    if (!sprite || !other) return 0;
+    let dx = desc.hasStep ? (desc.origX - desc.x) : ((Number.isFinite(desc.targetX) ? desc.targetX : desc.x) - desc.x);
+    let dy = desc.hasStep ? (desc.origY - desc.y) : ((Number.isFinite(desc.targetY) ? desc.targetY : desc.y) - desc.y);
+    let len = Math.hypot(dx, dy);
+    if (!(len > 1e-6)) {
+        dx = (Number.isFinite(desc.targetX) ? desc.targetX : desc.x) - desc.x;
+        dy = (Number.isFinite(desc.targetY) ? desc.targetY : desc.y) - desc.y;
+        len = Math.hypot(dx, dy);
+        if (!(len > 1e-6)) return 0;
+    }
+    const fx = dx / len;
+    const fy = dy / len;
+    const px = -fy;
+    const py = fx;
+    const dotPerp = (other.x - desc.x) * px + (other.y - desc.y) * py;
+    const awaySide = dotPerp >= 0 ? -1 : 1;
+    const probeDist = 4.5;
+    const selfR = desc.radius || ORCA_AGENT_RADIUS;
+
+    for (let pass = 0; pass < 2; pass++) {
+        const side = pass === 0 ? awaySide : -awaySide;
+        const lx = desc.x + px * side * probeDist;
+        const ly = desc.y + py * side * probeDist;
+        if (!renderer._isSpritePositionWalkable(sprite, lx, ly)) continue;
+        const bdx = other.x - lx;
+        const bdy = (other.y - ly) * ORCA_Y_SCALE;
+        if (bdx * bdx + bdy * bdy < blocker.distSq) continue;
+        let sideClear = true;
+        const bins = renderer._orcaPools?.agents === agents && renderer._orcaPools.bins;
+        const count = bins ? bins.query(lx, ly, (selfR + bins.maxRadius) * 0.85) : activeCount;
+        for (let k = 0; k < count; k++) {
+            const cand = agents[bins ? bins.hits[k] : k];
+            if (!cand || cand === desc || cand === other) continue;
+            if (!sharesAvoidancePlane(desc, cand)) continue;
+            const cdx = cand.x - lx;
+            const cdy = (cand.y - ly) * ORCA_Y_SCALE;
+            const curDx = cand.x - desc.x;
+            const curDy = (cand.y - desc.y) * ORCA_Y_SCALE;
+            const nextSq = cdx * cdx + cdy * cdy;
+            const curSq = curDx * curDx + curDy * curDy;
+            const minSep = (selfR + (cand.radius || ORCA_AGENT_RADIUS)) * 0.85;
+            if (nextSq < minSep * minSep && nextSq < curSq) {
+                sideClear = false;
+                break;
+            }
+        }
+        if (sideClear) return side;
+    }
+    return 0;
+}
+
+function populateOrcaObstacles(renderer, pools, extraObstacles = null) {
+    const obstacles = pools.obstacles;
+    const includeFixtures = renderer._disableStaticOrcaFixtures !== true;
+    obstacles.length = includeFixtures ? pools.staticFixtureCount : 0;
+    let wildlifeIdx = 0;
+
+    const wildlife = renderer.wildlifeRenderer;
+    const livestock = wildlife?._livestockPoses;
+    if (Array.isArray(livestock)) {
+        for (let i = 0; i < livestock.length; i++) {
+            const pose = livestock[i];
+            if (!pose || !pose.route || !(pose.alpha > 0.05)) continue;
+            if (!Number.isFinite(pose.x) || !Number.isFinite(pose.y)) continue;
+            let obs = pools.wildlifePool[wildlifeIdx];
+            if (!obs) {
+                obs = { x: 0, y: 0, radius: 10, tau: ORCA_TAU_OBST, surfaceTier: 0, kind: 'wildlife' };
+                pools.wildlifePool[wildlifeIdx] = obs;
+            }
+            wildlifeIdx++;
+            obs.x = pose.x;
+            obs.y = pose.y;
+            obs.radius = 10;
+            obs.surfaceTier = 0;
+            obstacles.push(obs);
+        }
+    }
+    const deer = wildlife?._deerPose;
+    if (deer && deer.walking && deer.alpha > 0.05) {
+        const dx = Number.isFinite(deer.x)
+            ? deer.x
+            : (Number.isFinite(deer.tileX) && Number.isFinite(deer.tileY)
+                ? (deer.tileX - deer.tileY) * (TILE_WIDTH * 0.5)
+                : NaN);
+        const dy = Number.isFinite(deer.y)
+            ? deer.y
+            : (Number.isFinite(deer.tileX) && Number.isFinite(deer.tileY)
+                ? (deer.tileX + deer.tileY) * (TILE_HEIGHT * 0.5)
+                : NaN);
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+            let obs = pools.wildlifePool[wildlifeIdx];
+            if (!obs) {
+                obs = { x: 0, y: 0, radius: 11, tau: ORCA_TAU_OBST, surfaceTier: 0, kind: 'wildlife' };
+                pools.wildlifePool[wildlifeIdx] = obs;
+            }
+            wildlifeIdx++;
+            obs.x = dx;
+            obs.y = dy;
+            obs.radius = 11;
+            obs.surfaceTier = 0;
+            obstacles.push(obs);
+        }
+    }
+    if (Array.isArray(extraObstacles)) {
+        for (let i = 0; i < extraObstacles.length; i++) {
+            if (extraObstacles[i]) obstacles.push(extraObstacles[i]);
+        }
+    }
+    return obstacles;
+}
+
+function markLaneDiscipline(sprite, tileKey, side, offsetPx) {
+    const mark = sprite._laneDisciplineMark ||= { tileKey: '', side: 0, offsetPx: 0 };
+    mark.tileKey = tileKey;
+    mark.side = side;
+    mark.offsetPx = offsetPx;
+    sprite._laneDiscipline = mark;
+}
+
+// The anchor of the fan `occupant` stands in: its recorded anchor while it
+// still stands on that anchor's ring, else its own foot. A body keeps
+// `_fanAnchor` after it walks on, and fanning round a stale anchor aimed
+// a walker's last leg straight across the island (over water and baked
+// fixtures such as the well) to a ring by some old stop.
+function fanAnchorOf(occupant) {
+    const anchor = occupant._fanAnchor;
+    if (anchor && Math.abs(occupant.x - anchor.x) <= PERFORMING_FAN.radiusXPx * 2 + 1
+        && Math.abs(occupant.y - anchor.y) <= PERFORMING_FAN.radiusYPx * 2 + 1) return anchor;
+    return occupant;
+}
+
+function stableHash(value) {
+    const text = String(value || '');
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+}

@@ -221,7 +221,7 @@ export const terrainSceneBuild = {
                 this.pathTiles.add(key);
                 this.yardTiles.set(key, b.type);
             }
-            for (const tile of this._buildingApproachTiles(b)) {
+            for (const tile of buildingApproachTiles(b)) {
                 if (!this._inMapBounds(tile.tileX, tile.tileY)) continue;
                 const tx = Math.round(tile.tileX);
                 const ty = Math.round(tile.tileY);
@@ -241,7 +241,7 @@ export const terrainSceneBuild = {
                     this.pathTiles.add(`${x},${y}`);
                 }
             }
-            for (const tile of this._buildingApproachTiles(command)) {
+            for (const tile of buildingApproachTiles(command)) {
                 if (this._inMapBounds(tile.tileX, tile.tileY)) {
                     this.pathTiles.add(`${Math.round(tile.tileX)},${Math.round(tile.tileY)}`);
                 }
@@ -249,16 +249,16 @@ export const terrainSceneBuild = {
         }
         // CM-1 — the square is centred one row out from the door, so it runs
         // from the gate steps to the river bank at the bridge's north landing.
-        this._generateTownSquare(plazaHub.x, plazaHub.y + 1);
-        this._generatePlannedRoads();
-        this._generateGateApproach();
+        generateTownSquare(this, plazaHub.x, plazaHub.y + 1);
+        generatePlannedRoads(this);
+        generateGateApproach(this);
         // Fallback connection for future buildings that are not covered by
         // the authored road plan.
         for (const bDef of buildingDefs) {
-            const destination = this._buildingRoadDestination(bDef);
+            const destination = buildingRoadDestination(bDef);
             const key = `${destination.x},${destination.y}`;
             if (!this.pathTiles.has(key)) {
-                this._addTownRoad(plazaHub.x, plazaHub.y, destination.x, destination.y);
+                addTownRoad(this, plazaHub.x, plazaHub.y, destination.x, destination.y);
             }
         }
         this._classifyRoadMaterials(plazaHub.x, plazaHub.y);
@@ -350,13 +350,6 @@ export const terrainSceneBuild = {
         }
     },
 
-    _buildingApproachTiles(building) {
-        const out = [];
-        if (building?.entrance) out.push(building.entrance);
-        if (Array.isArray(building?.visitTiles)) out.push(...building.visitTiles);
-        return out;
-    },
-
     _buildHarborWaterApronTiles() {
         const set = new Set();
         const harbor = this.world.buildings.get('harbor');
@@ -369,85 +362,6 @@ export const terrainSceneBuild = {
             }
         }
         return set;
-    },
-
-    _generatePlannedRoads() {
-        for (const route of TOWN_ROAD_ROUTES) {
-            this._addRoadPolyline(route.points, route.width || 1, route.material || 'lane');
-        }
-    },
-
-    _addRoadPolyline(points = [], width = 1, material = 'lane') {
-        if (points.length < 2) return;
-        for (let i = 0; i < points.length - 1; i++) {
-            this._addRoadSegment(points[i], points[i + 1], width, material);
-        }
-    },
-
-    _addRoadSegment(from, to, width = 1, material = 'lane') {
-        const [fromX, fromY] = from;
-        const [toX, toY] = to;
-        const steps = Math.max(Math.abs(toX - fromX), Math.abs(toY - fromY), 1) * 2;
-        // Brush spans [lo, hi] tiles: width 1 → the tile, width 2 → a 2×2
-        // brush (the radiating civic arms), width 3 → centred 3×3.
-        const lo = -Math.floor((Math.max(1, width) - 1) / 2);
-        const hi = Math.floor(Math.max(1, width) / 2);
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const x = Math.round(fromX + (toX - fromX) * t);
-            const y = Math.round(fromY + (toY - fromY) * t);
-            for (let ox = lo; ox <= hi; ox++) {
-                for (let oy = lo; oy <= hi; oy++) {
-                    const tx = x + ox;
-                    const ty = y + oy;
-                    if (!this._inMapBounds(tx, ty)) continue;
-                    const key = `${tx},${ty}`;
-                    this.pathTiles.add(key);
-                    this._markRoadMaterial(key, material);
-                }
-            }
-        }
-    },
-
-    _generateGateApproach() {
-        this._addRoadPolyline([[18, 38], [20, 38], [21, 38], [20, 39], [18, 39]], 1, 'lane');
-        for (let x = 18; x <= 21; x++) {
-            for (let y = 38; y <= 39; y++) {
-                if (!this._inMapBounds(x, y)) continue;
-                const key = `${x},${y}`;
-                this.pathTiles.add(key);
-                this._markRoadMaterial(key, 'lane');
-            }
-        }
-    },
-
-    // Records the authored material of a route tile. Where routes cross the
-    // busier one wins (avenue > dock > lane), so material changes only at
-    // junctions; `_classifyRoadMaterials` turns this into the tile sets.
-    _markRoadMaterial(key, material) {
-        const current = this.roadMaterialTiles.get(key);
-        const rank = (m) => (m === 'avenue' ? 3 : m === 'dock' ? 2 : m ? 1 : 0);
-        if (rank(material) > rank(current)) this.roadMaterialTiles.set(key, material);
-        if (material === 'avenue') {
-            this.commandCenterRoadTiles.add(key);
-            this.avenueTiles?.add(key);
-        }
-    },
-
-    _buildingRoadDestination(building) {
-        const visit = typeof building.primaryVisitTile === 'function'
-            ? building.primaryVisitTile()
-            : building.entrance;
-        if (visit && Number.isFinite(visit.tileX) && Number.isFinite(visit.tileY)) {
-            return {
-                x: Math.round(visit.tileX),
-                y: Math.round(visit.tileY),
-            };
-        }
-        return {
-            x: Math.floor(building.position.tileX + building.width / 2),
-            y: Math.floor(building.position.tileY + building.height / 2),
-        };
     },
 
     _commandPlazaHub(command) {
@@ -464,36 +378,6 @@ export const terrainSceneBuild = {
             };
         }
         return { x: 20, y: 22 };
-    },
-
-    _generateTownSquare(centerX, centerY) {
-        for (let x = centerX - 3; x <= centerX + 4; x++) {
-            for (let y = centerY - 2; y <= centerY + 2; y++) {
-                const dx = (x - centerX) / 3.2;
-                const dy = (y - centerY) / 2.2;
-                if ((dx * dx + dy * dy) <= 1.0 && this._inMapBounds(x, y)) {
-                    const key = `${x},${y}`;
-                    this.townSquareTiles.add(key);
-                    this.pathTiles.add(key);
-                }
-            }
-        }
-    },
-
-    _addTownRoad(fromX, fromY, toX, toY) {
-        const midX = toX;
-        const startX = Math.min(fromX, midX);
-        const endX = Math.max(fromX, midX);
-        for (let x = startX; x <= endX; x++) {
-            this.pathTiles.add(`${x},${fromY}`);
-            this.pathTiles.add(`${x},${fromY + 1}`);
-        }
-        const startY = Math.min(fromY, toY);
-        const endY = Math.max(fromY, toY);
-        for (let y = startY; y <= endY; y++) {
-            this.pathTiles.add(`${midX},${y}`);
-            this.pathTiles.add(`${midX + 1},${y}`);
-        }
     },
 
     // v0.61.2 — every lane is laid in the street stone: a path tile is paved
@@ -562,13 +446,13 @@ export const terrainSceneBuild = {
         const southGateX = cx + Math.floor(w / 2);
 
         // Processional approach lanes.
-        this._addCommandRoadLine(cx - 7, southY, cx - 1, southY);
-        this._addCommandRoadLine(cx - 2, southY, southGateX - 1, southY);
-        this._addCommandRoadLine(cx + w - 1, southY + 1, eastX + 6, southY + 1);
+        addCommandRoadLine(this, cx - 7, southY, cx - 1, southY);
+        addCommandRoadLine(this, cx - 2, southY, southGateX - 1, southY);
+        addCommandRoadLine(this, cx + w - 1, southY + 1, eastX + 6, southY + 1);
 
         // North-side command lane.
-        this._addCommandRoadLine(cx + 1, northY, cx + w + 3, northY);
-        this._addCommandRoadLine(cx + w + 3, northY, cx + w + 3, cy + 1);
+        addCommandRoadLine(this, cx + 1, northY, cx + w + 3, northY);
+        addCommandRoadLine(this, cx + w + 3, northY, cx + w + 3, cy + 1);
 
         // Hard guardrails at the approach mouths and northern shoulder.
         this.commandCenterRoadTiles.add(`${southGateX},${southY + 1}`);
@@ -579,55 +463,6 @@ export const terrainSceneBuild = {
         this.commandCenterRoadTiles.add(`${cx + w + 2},${northY + 1}`);
         this.commandCenterRoadTiles.add(`${cx - 2},${southY + 1}`);
         this.commandCenterRoadTiles.add(`${cx - 2},${southY - 1}`);
-    },
-
-    _addCommandRoadLine(startX, startY, endX, endY) {
-        const x1 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(startX)));
-        const y1 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(startY)));
-        const x2 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(endX)));
-        const y2 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(endY)));
-
-        if (x1 === x2) {
-            const fromY = Math.min(y1, y2);
-            const toY = Math.max(y1, y2);
-            for (let y = fromY; y <= toY; y++) {
-                this._markCommandRoadTile(x2, y);
-                const key = `${x2},${y}`;
-                this.pathTiles.add(key);
-                this.mainAvenueTiles.add(key);
-            }
-            return;
-        }
-
-        if (y1 === y2) {
-            const fromX = Math.min(x1, x2);
-            const toX = Math.max(x1, x2);
-            for (let x = fromX; x <= toX; x++) {
-                this._markCommandRoadTile(x, y1);
-                const key = `${x},${y1}`;
-                this.pathTiles.add(key);
-                this.mainAvenueTiles.add(key);
-            }
-            return;
-        }
-
-        // Diagonal fallback for robustness; keeps intent even if future paths shift.
-        const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const x = Math.round(x1 + (x2 - x1) * t);
-            const y = Math.round(y1 + (y2 - y1) * t);
-            this._markCommandRoadTile(x, y);
-            const key = `${x},${y}`;
-            this.pathTiles.add(key);
-            this.mainAvenueTiles.add(key);
-        }
-    },
-
-    _markCommandRoadTile(tileX, tileY) {
-        if (tileX < 0 || tileX >= MAP_SIZE || tileY < 0 || tileY >= MAP_SIZE) return;
-        const key = `${tileX},${tileY}`;
-        this.commandCenterRoadTiles.add(key);
     },
 
     _tileNoise(tileX, tileY) {
@@ -661,7 +496,7 @@ export const terrainSceneBuild = {
         if (this._shouldUseFastStaticProps()) {
             return this._enumerateFastPropDrawables();
         }
-        return this._enumerateVisibleStaticPropDrawables();
+        return enumerateVisibleStaticPropDrawables(this);
     },
 
     _buildStaticPropDrawables() {
@@ -676,30 +511,11 @@ export const terrainSceneBuild = {
         return (this._staticPropSprites || []).map((sprite) => ({
             sprite,
             // A column-sliced prop has no single depth; its slices always draw.
-            columns: sprite.occlusionColumns?.map((column) => this._cachedPropDepthDrawable(sprite, 'column', column)) || null,
-            whole: sprite.occlusionColumns ? null : this._cachedPropDepthDrawable(sprite),
-            back: sprite.splitForOcclusion ? this._cachedPropDepthDrawable(sprite, 'back') : null,
-            front: sprite.splitForOcclusion ? this._cachedPropDepthDrawable(sprite, 'front') : null,
+            columns: sprite.occlusionColumns?.map((column) => cachedPropDepthDrawable(sprite, 'column', column)) || null,
+            whole: sprite.occlusionColumns ? null : cachedPropDepthDrawable(sprite),
+            back: sprite.splitForOcclusion ? cachedPropDepthDrawable(sprite, 'back') : null,
+            front: sprite.splitForOcclusion ? cachedPropDepthDrawable(sprite, 'front') : null,
         }));
-    },
-
-    _enumerateVisibleStaticPropDrawables() {
-        const viewport = this._screenViewport();
-        if (!viewport || !this.camera) return this._staticPropDrawables;
-        const out = this._staticPropVisibleFrameDrawables;
-        out.length = 0;
-        for (const drawable of this._staticPropDrawables || []) {
-            const sprite = drawable?.payload?.sprite;
-            if (!sprite || this._propVisibleOnScreen(sprite, viewport)) out.push(drawable);
-        }
-        return out;
-    },
-
-    _cachedPropDepthDrawable(sprite, part = 'whole', column = null) {
-        const kind = part === 'whole' ? 'prop' : `prop-${part}`;
-        return createDepthDrawable(kind, propPartSortY(sprite, part, column), { sprite, part, column }, (ctx, zoom, _context, payload) => {
-            payload?.sprite?.drawCachedPart?.(ctx, payload.part || 'whole', zoom, payload.column);
-        });
     },
 
     _shouldUseFastStaticProps() {
@@ -1020,10 +836,10 @@ export const terrainSceneBuild = {
                 slope: TILE_HEIGHT / TILE_WIDTH,
             }),
             materialClass: 'stone',
-            drawFn: (ctx, x, y) => this._drawVillageGatehouse(ctx, x, y),
+            drawFn: (ctx, x, y) => drawVillageGatehouse(this, ctx, x, y),
             channels: {
-                occluder: (ctx, x, y) => this._drawVillageGatehouse(ctx, x, y, 'surface'),
-                emissive: (ctx, x, y) => this._drawVillageGatehouse(ctx, x, y, 'emissive'),
+                occluder: (ctx, x, y) => drawVillageGatehouse(this, ctx, x, y, 'surface'),
+                emissive: (ctx, x, y) => drawVillageGatehouse(this, ctx, x, y, 'emissive'),
             },
         });
         gateSprite.emitterGate = () => (this._wallLanternsLit === true ? 1 : 0);
@@ -1226,28 +1042,11 @@ export const terrainSceneBuild = {
     _bridgeNearRailQuad(span, t0, t1) {
         const rail = span.nearRail;
         return [
-            this._bridgeRailPoint(span, t0, rail.inner, rail.top),
-            this._bridgeRailPoint(span, t1, rail.inner, rail.top),
-            this._bridgeRailPoint(span, t1, rail.outer, -rail.bottom),
-            this._bridgeRailPoint(span, t0, rail.outer, -rail.bottom),
+            bridgeRailPoint(this, span, t0, rail.inner, rail.top),
+            bridgeRailPoint(this, span, t1, rail.inner, rail.top),
+            bridgeRailPoint(this, span, t1, rail.outer, -rail.bottom),
+            bridgeRailPoint(this, span, t0, rail.outer, -rail.bottom),
         ];
-    },
-
-    // A corner of the near-rail band, `height` px over its base line: the
-    // sine arch (`_bridgePoint`), or on a measured span the rail's own lift
-    // profile (`nearRail.lift`, [along, px] pairs like `deckProfile`: the
-    // rail curves more than the deck it stands on), else the deck profile.
-    _bridgeRailPoint(span, t, crossOffset, height) {
-        const profile = span.nearRail.lift || span.deckProfile;
-        if (!profile) return this._bridgePoint(span, t, crossOffset, height);
-        const x = span.start.x + (span.end.x - span.start.x) * t;
-        const y = span.start.y + (span.end.y - span.start.y) * t;
-        const tile = worldToTile(x, y);
-        const along = span.orientation === 'EW' ? tile.tileX - span.centerTile.x : tile.tileY - span.centerTile.y;
-        return {
-            x: x + span.crossUnit.x * crossOffset,
-            y: y + span.crossUnit.y * crossOffset - bridgeProfileAt(profile, along) - height,
-        };
     },
 
     // The two curtain runs (VillageWall), each one cached image with its 2.3
@@ -1273,7 +1072,7 @@ export const terrainSceneBuild = {
                 const mid = this._tileToWorld(midTile.tileX, midTile.tileY);
                 const localStart = { x: start.x - mid.x, y: start.y - mid.y };
                 const localEnd = { x: end.x - mid.x, y: end.y - mid.y };
-                const wallBounds = this._villageWallBounds(localStart, localEnd);
+                const wallBounds = villageWallBounds(localStart, localEnd);
                 // The west run meets the gatehouse's west stub at its end, the
                 // east run the east stub at its start: open there (no end
                 // face, no ink), so the curtain reads as one wall.
@@ -1296,12 +1095,12 @@ export const terrainSceneBuild = {
                     splitForOcclusion: false,
                     sortY,
                     materialClass: 'stone',
-                    drawFn: (ctx, x, y) => this._drawVillageWallSegment(ctx, x, y, localStart, localEnd, i, options),
+                    drawFn: (ctx, x, y) => drawVillageWallSegment(this, ctx, x, y, localStart, localEnd, i, options),
                     channels: {
-                        occluder: (ctx, x, y) => this._drawVillageWallSegment(ctx, x, y, localStart, localEnd, i, { ...options, channel: 'surface' }),
+                        occluder: (ctx, x, y) => drawVillageWallSegment(this, ctx, x, y, localStart, localEnd, i, { ...options, channel: 'surface' }),
                     },
                 }));
-                const fixtures = this._villageWallFixtureSprites(route.id, i, start, end, options, sortY);
+                const fixtures = villageWallFixtureSprites(this, route.id, i, start, end, options, sortY);
                 lanterns.push(...fixtures.lanterns);
                 braziers.push(...fixtures.braziers);
                 out.push(...fixtures.stores);
@@ -1311,140 +1110,6 @@ export const terrainSceneBuild = {
         this._wallBrazierSprites = braziers;
         out.push(...lanterns, ...braziers);
         return out;
-    },
-
-    // The fixtures of one run, from the painter's own layout, each sorted
-    // just after its run (they stand in front of or on its stone):
-    // - a bracket lantern on each lantern pier, a prop standing on the ground
-    //   under its glass;
-    // - the sentry brazier (`pier.brazier`) on its pier's lookout crown,
-    //   cold by day and burning on the lamps clock (`_wallLanternsLit`),
-    //   its flame a `lamps` fixture light (`_villageWallLanternLightSources`);
-    // - the barrel store (`prop.barrelStack`) on the verge at the wall foot
-    //   beside the stair: outside the curtain, where no walk node reaches
-    //   (`_wallMassNodes` closes the row under the wall and the verge holds
-    //   none), clear of the lantern feet and the ivy curtains.
-    _villageWallFixtureSprites(routeId, index, start, end, { seed, startTurret = false }, wallSortY) {
-        const S = WALL_SPEC;
-        const x1 = Math.round(start.x);
-        const y1 = Math.round(start.y);
-        const x2 = Math.round(end.x);
-        const y2 = Math.round(end.y);
-        const slope = (y2 - y1) / Math.max(1, x2 - x1);
-        // The painter's lattice: a point d px before (negative) the base line
-        // at height h, in screen column c, lands on row yb(c) - d - h.
-        const yb = (c) => y1 + Math.floor((c - x1) * slope + 0.5);
-        const layout = wallRunLayout({ x1, x2, seed, piers: true, ivy: true, startTurret });
-        const arm = S.lanternArmH;
-        const lanterns = [];
-        const braziers = [];
-        for (const pier of layout.piers) {
-            const cu = pier.u0 + Math.floor(S.pier.width / 2);
-            if (pier.brazier) braziers.push(this._villageWallBrazierSprite(routeId, index, pier, cu, yb, wallSortY));
-            if (!pier.lantern) continue;
-            // The arm tip stands `pier.project + lanternReach` in front of
-            // the base line under the pier's centre; its foot is the ground
-            // there (the lattice row yb(c) - d).
-            const d = -(S.pier.project + S.lanternReach);
-            const c = cu + d;
-            const fx = c;
-            const fy = yb(c) - d;
-            const tile = worldToTile(fx, fy);
-            const sprite = new StaticPropSprite({
-                tileX: tile.tileX,
-                tileY: tile.tileY,
-                id: `village.wallLantern.${routeId}.${index}.${pier.n}`,
-                bounds: { left: -5, right: 8, top: -arm - 3, bottom: 2, splitY: 0 },
-                sortY: wallSortY + 0.5,
-                materialClass: 'metal',
-                drawFn: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true }),
-                channels: {
-                    emissive: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true, emissive: true }),
-                },
-            });
-            sprite.lanternFoot = { x: fx, y: fy, height: arm - 7 };
-            lanterns.push(sprite);
-        }
-        const store = this._villageWallStoreSprite(routeId, index, layout, x1, x2, yb, wallSortY);
-        return { lanterns, braziers, stores: store ? [store] : [] };
-    },
-
-    // The sentry brazier: the tripod's front foot one row behind the front
-    // lip of the lookout crown's top face (h walk + merlonH + 3; the splayed
-    // back feet then land on its 4 rows), the cold sheet by day and the lit
-    // one while the lamps burn; its emissive channel is the lit sheet's
-    // flame sidecar. The light's ground foot is the verge in front of the
-    // pier, straight under the flame, so its pool and the courses it warms
-    // fall on the face the camera sees.
-    _villageWallBrazierSprite(routeId, index, pier, cu, yb, wallSortY) {
-        const S = WALL_SPEC;
-        const crownTop = S.walk + S.merlonH + 3;
-        const depth = 1;
-        const fx = cu + depth;
-        const standY = yb(fx) - depth - crownTop;
-        const fy = yb(fx) + S.pier.project + 1;
-        const tile = worldToTile(fx, fy);
-        let sprite = null;
-        const flame = (ctx) => {
-            if (sprite.lanternLit !== true) return;
-            const glow = this.assets?.getCompanion?.(WALL_BRAZIER.litId, 'emissive') || null;
-            // Repaint once more when the sidecar lands after a lit bake.
-            sprite.flamePending = !glow;
-            if (!glow) return;
-            const [ax, ay] = this.assets.getAnchor(WALL_BRAZIER.litId);
-            ctx.drawImage(glow, fx - ax, standY - ay);
-        };
-        sprite = new StaticPropSprite({
-            tileX: tile.tileX,
-            tileY: tile.tileY,
-            id: `village.wallBrazier.${routeId}.${index}.${pier.n}`,
-            bounds: { left: -17, right: 17, top: standY - fy - 30, bottom: 2, splitY: 0 },
-            sortY: wallSortY + 0.5,
-            materialClass: 'metal',
-            drawFn: (ctx) => this.sprites?.drawSprite(ctx, sprite.lanternLit === true ? WALL_BRAZIER.litId : WALL_BRAZIER.id, fx, standY),
-            channels: { emissive: flame },
-        });
-        sprite.lanternFoot = { x: fx, y: fy, height: fy - (standY - WALL_BRAZIER.flame) };
-        sprite.flamePending = false;
-        return sprite;
-    },
-
-    // The barrel store at the wall foot: a `prop.barrelStack` on the verge
-    // just left of the stair's foot (else right of its pier), its back
-    // clear of the plinth, its top clear of the ivy curtains and 32 px from
-    // any lantern's foot. A run with no stair, or no clear place, has none.
-    _villageWallStoreSprite(routeId, index, layout, x1, x2, yb, wallSortY) {
-        const S = WALL_SPEC;
-        const id = 'prop.barrelStack';
-        const stair = layout.piers.find((pier) => pier.stair);
-        if (!stair || !this.assets?.getDims?.(id)) return null;
-        const half = 16;
-        const s0 = stair.u0 - WALL_STAIR.steps * WALL_STAIR.run;
-        const clear = (u) => u - half > x1 + 30 && u + half < x2 - 30
-            && layout.piers.every((pier) => !pier.lantern || Math.abs(pier.u0 + S.pier.width / 2 - u) > 32 + half)
-            && layout.piers.every((pier) => pier.u1 + 2 < u - half || pier.u0 - 2 > u + half)
-            && layout.ivySprites.every((slot) => slot.u1 + 2 < u - half || slot.u0 - 2 > u + half);
-        const u = [s0 - half - 4, s0 - half - 20, stair.u1 + half + 6, stair.u1 + half + 22].find(clear);
-        if (u === undefined) return null;
-        // Foot 9 rows before the base line: the group's back (4 rows behind
-        // its anchor) stands in front of the plinth's 2-px batter.
-        const d = -9;
-        const fx = u + d;
-        const fy = yb(fx) - d;
-        const tile = worldToTile(fx, fy);
-        return new StaticPropSprite({
-            tileX: tile.tileX,
-            tileY: tile.tileY,
-            id: `village.wallStore.${routeId}.${index}`,
-            bounds: this._assetPropBounds(id),
-            splitForOcclusion: false,
-            sortY: wallSortY + 0.5,
-            materialClass: 'timber',
-            drawFn: (ctx) => {
-                this._drawPropContactShadow(ctx, fx, fy, id, tile.tileX, tile.tileY);
-                this.sprites?.drawSprite(ctx, id, fx, fy, this._winterPropOpts(id));
-            },
-        });
     },
 
     _villageWallVisualEndTile(route, startTile, endTile) {
@@ -1541,16 +1206,6 @@ export const terrainSceneBuild = {
         };
     },
 
-    _villageWallBounds(start, end) {
-        return {
-            left: Math.min(start.x, end.x) - 72,
-            right: Math.max(start.x, end.x) + 72,
-            top: Math.min(start.y, end.y) - 126,
-            bottom: Math.max(start.y, end.y) + 42,
-            splitY: Math.min(start.y, end.y) - 42,
-        };
-    },
-
     _assetPropBounds(id, splitRatio = 0.58) {
         const dims = this.assets?.getDims?.(id);
         if (!dims) return { left: -32, right: 32, top: -64, bottom: 12, splitY: -18 };
@@ -1562,49 +1217,6 @@ export const terrainSceneBuild = {
             bottom: dims.h - ay,
             splitY: -ay + Math.round(dims.h * splitRatio),
         };
-    },
-
-    // The gatehouse (prop.villageGate, baked at scale 1 from
-    // VILLAGE_GATE_GEOMETRY by scripts/sprites/bake-village-gate.mjs): the
-    // curtain's two stubs, the door leaves, then the towers and the arch
-    // block over them. `channel` paints the same composite's 2.3 surface
-    // channel ('surface') or its glass ('emissive': the towers' guard lamps,
-    // only while the village's lamps are lit; a fixture, never a work light).
-    _drawVillageGatehouse(ctx, originX, originY, channel = null) {
-        const id = VILLAGE_GATE.id;
-        if (channel === 'emissive') {
-            if (this._wallLanternsLit === true) this.sprites?.drawCompanion(ctx, id, 'emissive', originX, originY);
-            return;
-        }
-        const [west, east] = VILLAGE_GATE_GEOMETRY.towerX;
-        const halfWidth = VILLAGE_GATE.widthTiles / 2;
-        const center = this._tileToWorld(VILLAGE_GATE.tileX, VILLAGE_GATE.tileY);
-        const localPoint = (dx) => {
-            const p = this._tileToWorld(VILLAGE_GATE.tileX + dx, VILLAGE_GATE.tileY);
-            return { x: p.x - center.x, y: p.y - center.y };
-        };
-        const surface = channel === 'surface';
-        const pass = surface ? { channel: 'surface' } : {};
-        // Each stub leaves open the end where it meets its curtain run (the
-        // run's own gate-side end is open too), so the courses run on.
-        this._drawVillageWallSegment(ctx, originX, originY, localPoint(-halfWidth), localPoint(west - VILLAGE_GATE_STUB_INSET), 0, { ...pass, openStart: true });
-        this._drawVillageWallSegment(ctx, originX, originY, localPoint(east + VILLAGE_GATE_STUB_INSET), localPoint(halfWidth), 1, { ...pass, openEnd: true });
-        this._drawVillageGateDoors(ctx, originX, originY, surface);
-        if (surface) this.sprites?.drawCompanion(ctx, id, 'occluder', originX, originY);
-        else this.sprites?.drawSprite(ctx, id, originX, originY, this._winterPropOpts(id));
-    },
-
-    // The door leaves under the arch (prop.villageGateDoors): frame 1 while
-    // the doors stand open for a villager passing (_updateGateDoorState),
-    // frame 0 shut. `surface` paints their 2.3 surface channel.
-    _drawVillageGateDoors(ctx, originX, originY, surface = false) {
-        const id = VILLAGE_GATE_DOORS_SPRITE_ID;
-        const image = surface ? this.assets?.getCompanion?.(id, 'occluder') : this.assets?.get?.(id);
-        if (!image) return;
-        const frameW = Math.floor(image.width / 2);
-        const [ax, ay] = this.assets.getAnchor(id);
-        ctx.drawImage(image, this.gateDoorsOpen ? frameW : 0, 0, frameW, image.height,
-            Math.round(originX - ax), Math.round(originY - ay), frameW, image.height);
     },
 
     // The gate's two bracket lanterns on the arch block's face, either side
@@ -1634,49 +1246,6 @@ export const terrainSceneBuild = {
             sprite.lanternFoot = { x: fx, y: fy, height: arm - 7 };
             return sprite;
         });
-    },
-
-    // One run of the stone curtain (VillageWall.paintWallRun) between two
-    // local points of a prop drawn at (originX, originY). The gatehouse
-    // stubs call it bare; the full runs pass `{ piers, ivy, seed }`, and an
-    // ivy run hangs the `prop.wallIvyCurtain` sheet at its layout's slots.
-    // The paint is memoized per run, snow bucket and ivy sheet, so the
-    // albedo cache and the surface channel (`channel: 'surface'`) share one
-    // rasterization.
-    _drawVillageWallSegment(ctx, originX, originY, start, end, phase = 0, options = {}) {
-        const out = this._villageWallPaint(originX + start.x, originY + start.y, originX + end.x, originY + end.y, phase, options);
-        if (!out) return null;
-        ctx.drawImage(options.channel === 'surface' ? out.surface : out.albedo, out.left, out.top);
-        return out;
-    },
-
-    _villageWallPaint(ax, ay, bx, by, phase = 0, { piers = false, ivy = false, seed = null, endFace = true, openStart = false, openEnd = false, startTurret = false } = {}) {
-        const snowBucket = this.propWinter?.bucket || 0;
-        const x1 = Math.round(ax);
-        const y1 = Math.round(ay);
-        const x2 = Math.round(bx);
-        const y2 = Math.round(by);
-        const runSeed = seed ?? (phase + 1) * 977;
-        const baseIvy = ivy ? this.assets?.get?.(WALL_IVY_SPRITE.id) || null : null;
-        // The ivy's seasonal turn (PropWinter AUTUMN_PROPS: crimson in autumn).
-        const seasonalIvy = baseIvy ? this.propWinter?.image?.(WALL_IVY_SPRITE.id) || null : null;
-        const ivyImage = seasonalIvy || baseIvy;
-        // Phase 2-B — the NB3 ashlar face grain; until it loads the run
-        // paints procedural faces and re-keys once it arrives.
-        const ashlarGrainImage = this.assets?.get?.(ASHLAR_GRAIN_SPRITE_ID) || null;
-        const key = `${x1},${y1},${x2},${y2}|${runSeed}|${piers ? 1 : 0}${ivy ? 1 : 0}${endFace ? 1 : 0}${openStart ? 1 : 0}${openEnd ? 1 : 0}${startTurret ? 1 : 0}|${snowBucket}|${ivyImage ? 1 : 0}${seasonalIvy ? `:${this.propWinter?.key ?? ''}` : ''}${ashlarGrainImage ? 1 : 0}`;
-        const cache = this._wallPaintCache || (this._wallPaintCache = new Map());
-        if (cache.has(key)) return cache.get(key);
-        if (cache.size > 24) {
-            for (const entry of cache.values()) {
-                releaseCanvasBackingStore(entry?.albedo);
-                releaseCanvasBackingStore(entry?.surface);
-            }
-            cache.clear();
-        }
-        const out = paintWallRun({ x1, y1, x2, y2, seed: runSeed, piers, ivy, endFace, snowBucket, openStart, openEnd, startTurret, ivyImage, ashlarGrainImage });
-        cache.set(key, out);
-        return out;
     },
 
     _terrainCacheBounds() {
@@ -1912,65 +1481,11 @@ export const terrainSceneBuild = {
             }
 
             if (tiles.length) {
-                spans.push(this._bridgeSpanFromTiles(tiles, orientation, info));
+                spans.push(bridgeSpanFromTiles(this, tiles, orientation, info));
             }
         }
 
         return spans.sort((a, b) => a.depth - b.depth);
-    },
-
-    _bridgeSpanFromTiles(tiles, orientation, info = {}) {
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minY = Infinity;
-        let maxY = -Infinity;
-
-        for (const tile of tiles) {
-            minX = Math.min(minX, tile.x);
-            maxX = Math.max(maxX, tile.x);
-            minY = Math.min(minY, tile.y);
-            maxY = Math.max(maxY, tile.y);
-        }
-
-        const isEastWest = orientation === 'EW';
-        const centerX = (minX + maxX) / 2;
-        const centerY = (minY + maxY) / 2;
-        const startTile = isEastWest
-            ? { x: minX - 0.45, y: centerY }
-            : { x: centerX, y: minY - 0.45 };
-        const endTile = isEastWest
-            ? { x: maxX + 0.45, y: centerY }
-            : { x: centerX, y: maxY + 0.45 };
-        const axisVector = isEastWest
-            ? { x: TILE_WIDTH / 2, y: TILE_HEIGHT / 2 }
-            : { x: -TILE_WIDTH / 2, y: TILE_HEIGHT / 2 };
-        const crossVector = isEastWest
-            ? { x: -TILE_WIDTH / 2, y: TILE_HEIGHT / 2 }
-            : { x: TILE_WIDTH / 2, y: TILE_HEIGHT / 2 };
-        const crossLength = Math.hypot(crossVector.x, crossVector.y) || 1;
-        const axisLength = Math.hypot(axisVector.x, axisVector.y) || 1;
-        const lengthTiles = isEastWest ? maxX - minX + 1 : maxY - minY + 1;
-        const crossTiles = isEastWest ? maxY - minY + 1 : maxX - minX + 1;
-
-        return {
-            id: info.bridgeId || null,
-            style: info.style || 'civic',
-            orientation,
-            start: this._tileToScreen(startTile.x, startTile.y),
-            end: this._tileToScreen(endTile.x, endTile.y),
-            axisUnit: { x: axisVector.x / axisLength, y: axisVector.y / axisLength },
-            crossUnit: { x: crossVector.x / crossLength, y: crossVector.y / crossLength },
-            halfWidth: Math.max(34, Math.min(54, 24 + crossTiles * 8)),
-            deckRise: info.deckRise || 0,
-            deckProfile: info.deckProfile || null,
-            nearRail: info.nearRail || null,
-            laneOffsetPx: info.laneOffsetPx ?? null,
-            treeExclusion: info.treeExclusion !== false,
-            underDeckShadow: info.underDeckShadow !== false,
-            centerTile: { x: centerX, y: centerY },
-            lengthTiles,
-            depth: (centerX + centerY) * TILE_HEIGHT / 2,
-        };
     },
 
     _tileToScreen(tileX, tileY) {
@@ -2000,7 +1515,7 @@ export const terrainSceneBuild = {
         const x = (tileX - tileY) * TILE_WIDTH / 2, y = (tileX + tileY) * TILE_HEIGHT / 2;
         for (const span of this.bridgeSpans) {
             if (span.deckProfile) {
-                const lift = this._bridgeProfileLift(span, tileX, tileY);
+                const lift = bridgeProfileLift(span, tileX, tileY);
                 if (lift > 0) return lift;
                 continue;
             }
@@ -2013,21 +1528,6 @@ export const terrainSceneBuild = {
             return Math.sin(Math.PI * along / axisLength) * span.deckRise;
         }
         return 0;
-    },
-
-    // A span's art-measured deck (`deckProfile`, scenery.js BRIDGE_HINTS):
-    // [along, lift] pairs, `along` in tiles from the span's centre along its
-    // axis (+ toward the larger tile coordinate), `lift` in px, linear between
-    // points and 0 past the first and last, so the stairs ramp the feet
-    // onto the planks. The lift holds across the walk column (half a tile
-    // either side of the centre line) and fades to 0 a tile out, so a body
-    // turning off the stairs onto the bank steps down rather than drops.
-    _bridgeProfileLift(span, tileX, tileY) {
-        const eastWest = span.orientation === 'EW';
-        const across = Math.abs(eastWest ? tileY - span.centerTile.y : tileX - span.centerTile.x);
-        if (across >= 1) return 0;
-        const lift = bridgeProfileAt(span.deckProfile, eastWest ? tileX - span.centerTile.x : tileY - span.centerTile.y);
-        return across <= 0.5 ? lift : lift * (1 - across) * 2;
     },
 
     // The busiest walk keeps a clear verge: no trunk within
@@ -2283,3 +1783,503 @@ export const terrainSceneBuild = {
         ctx.restore();
     },
 };
+
+function buildingApproachTiles(building) {
+    const out = [];
+    if (building?.entrance) out.push(building.entrance);
+    if (Array.isArray(building?.visitTiles)) out.push(...building.visitTiles);
+    return out;
+}
+
+function generatePlannedRoads(renderer) {
+    for (const route of TOWN_ROAD_ROUTES) {
+        addRoadPolyline(renderer, route.points, route.width || 1, route.material || 'lane');
+    }
+}
+
+function addRoadPolyline(renderer, points = [], width = 1, material = 'lane') {
+    if (points.length < 2) return;
+    for (let i = 0; i < points.length - 1; i++) {
+        addRoadSegment(renderer, points[i], points[i + 1], width, material);
+    }
+}
+
+function addRoadSegment(renderer, from, to, width = 1, material = 'lane') {
+    const [fromX, fromY] = from;
+    const [toX, toY] = to;
+    const steps = Math.max(Math.abs(toX - fromX), Math.abs(toY - fromY), 1) * 2;
+    // Brush spans [lo, hi] tiles: width 1 → the tile, width 2 → a 2×2
+    // brush (the radiating civic arms), width 3 → centred 3×3.
+    const lo = -Math.floor((Math.max(1, width) - 1) / 2);
+    const hi = Math.floor(Math.max(1, width) / 2);
+    for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = Math.round(fromX + (toX - fromX) * t);
+        const y = Math.round(fromY + (toY - fromY) * t);
+        for (let ox = lo; ox <= hi; ox++) {
+            for (let oy = lo; oy <= hi; oy++) {
+                const tx = x + ox;
+                const ty = y + oy;
+                if (!renderer._inMapBounds(tx, ty)) continue;
+                const key = `${tx},${ty}`;
+                renderer.pathTiles.add(key);
+                markRoadMaterial(renderer, key, material);
+            }
+        }
+    }
+}
+
+function generateGateApproach(renderer) {
+    addRoadPolyline(renderer, [[18, 38], [20, 38], [21, 38], [20, 39], [18, 39]], 1, 'lane');
+    for (let x = 18; x <= 21; x++) {
+        for (let y = 38; y <= 39; y++) {
+            if (!renderer._inMapBounds(x, y)) continue;
+            const key = `${x},${y}`;
+            renderer.pathTiles.add(key);
+            markRoadMaterial(renderer, key, 'lane');
+        }
+    }
+}
+
+// Records the authored material of a route tile. Where routes cross the
+// busier one wins (avenue > dock > lane), so material changes only at
+// junctions; `_classifyRoadMaterials` turns this into the tile sets.
+function markRoadMaterial(renderer, key, material) {
+    const current = renderer.roadMaterialTiles.get(key);
+    const rank = (m) => (m === 'avenue' ? 3 : m === 'dock' ? 2 : m ? 1 : 0);
+    if (rank(material) > rank(current)) renderer.roadMaterialTiles.set(key, material);
+    if (material === 'avenue') {
+        renderer.commandCenterRoadTiles.add(key);
+        renderer.avenueTiles?.add(key);
+    }
+}
+
+function buildingRoadDestination(building) {
+    const visit = typeof building.primaryVisitTile === 'function'
+        ? building.primaryVisitTile()
+        : building.entrance;
+    if (visit && Number.isFinite(visit.tileX) && Number.isFinite(visit.tileY)) {
+        return {
+            x: Math.round(visit.tileX),
+            y: Math.round(visit.tileY),
+        };
+    }
+    return {
+        x: Math.floor(building.position.tileX + building.width / 2),
+        y: Math.floor(building.position.tileY + building.height / 2),
+    };
+}
+
+function generateTownSquare(renderer, centerX, centerY) {
+    for (let x = centerX - 3; x <= centerX + 4; x++) {
+        for (let y = centerY - 2; y <= centerY + 2; y++) {
+            const dx = (x - centerX) / 3.2;
+            const dy = (y - centerY) / 2.2;
+            if ((dx * dx + dy * dy) <= 1.0 && renderer._inMapBounds(x, y)) {
+                const key = `${x},${y}`;
+                renderer.townSquareTiles.add(key);
+                renderer.pathTiles.add(key);
+            }
+        }
+    }
+}
+
+function addTownRoad(renderer, fromX, fromY, toX, toY) {
+    const midX = toX;
+    const startX = Math.min(fromX, midX);
+    const endX = Math.max(fromX, midX);
+    for (let x = startX; x <= endX; x++) {
+        renderer.pathTiles.add(`${x},${fromY}`);
+        renderer.pathTiles.add(`${x},${fromY + 1}`);
+    }
+    const startY = Math.min(fromY, toY);
+    const endY = Math.max(fromY, toY);
+    for (let y = startY; y <= endY; y++) {
+        renderer.pathTiles.add(`${midX},${y}`);
+        renderer.pathTiles.add(`${midX + 1},${y}`);
+    }
+}
+
+function addCommandRoadLine(renderer, startX, startY, endX, endY) {
+    const x1 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(startX)));
+    const y1 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(startY)));
+    const x2 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(endX)));
+    const y2 = Math.max(0, Math.min(MAP_SIZE - 1, Math.floor(endY)));
+
+    if (x1 === x2) {
+        const fromY = Math.min(y1, y2);
+        const toY = Math.max(y1, y2);
+        for (let y = fromY; y <= toY; y++) {
+            markCommandRoadTile(renderer, x2, y);
+            const key = `${x2},${y}`;
+            renderer.pathTiles.add(key);
+            renderer.mainAvenueTiles.add(key);
+        }
+        return;
+    }
+
+    if (y1 === y2) {
+        const fromX = Math.min(x1, x2);
+        const toX = Math.max(x1, x2);
+        for (let x = fromX; x <= toX; x++) {
+            markCommandRoadTile(renderer, x, y1);
+            const key = `${x},${y1}`;
+            renderer.pathTiles.add(key);
+            renderer.mainAvenueTiles.add(key);
+        }
+        return;
+    }
+
+    // Diagonal fallback for robustness; keeps intent even if future paths shift.
+    const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
+    for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = Math.round(x1 + (x2 - x1) * t);
+        const y = Math.round(y1 + (y2 - y1) * t);
+        markCommandRoadTile(renderer, x, y);
+        const key = `${x},${y}`;
+        renderer.pathTiles.add(key);
+        renderer.mainAvenueTiles.add(key);
+    }
+}
+
+function markCommandRoadTile(renderer, tileX, tileY) {
+    if (tileX < 0 || tileX >= MAP_SIZE || tileY < 0 || tileY >= MAP_SIZE) return;
+    const key = `${tileX},${tileY}`;
+    renderer.commandCenterRoadTiles.add(key);
+}
+
+function enumerateVisibleStaticPropDrawables(renderer) {
+    const viewport = renderer._screenViewport();
+    if (!viewport || !renderer.camera) return renderer._staticPropDrawables;
+    const out = renderer._staticPropVisibleFrameDrawables;
+    out.length = 0;
+    for (const drawable of renderer._staticPropDrawables || []) {
+        const sprite = drawable?.payload?.sprite;
+        if (!sprite || renderer._propVisibleOnScreen(sprite, viewport)) out.push(drawable);
+    }
+    return out;
+}
+
+function cachedPropDepthDrawable(sprite, part = 'whole', column = null) {
+    const kind = part === 'whole' ? 'prop' : `prop-${part}`;
+    return createDepthDrawable(kind, propPartSortY(sprite, part, column), { sprite, part, column }, (ctx, zoom, _context, payload) => {
+        payload?.sprite?.drawCachedPart?.(ctx, payload.part || 'whole', zoom, payload.column);
+    });
+}
+
+// A corner of the near-rail band, `height` px over its base line: the
+// sine arch (`_bridgePoint`), or on a measured span the rail's own lift
+// profile (`nearRail.lift`, [along, px] pairs like `deckProfile`: the
+// rail curves more than the deck it stands on), else the deck profile.
+function bridgeRailPoint(renderer, span, t, crossOffset, height) {
+    const profile = span.nearRail.lift || span.deckProfile;
+    if (!profile) return renderer._bridgePoint(span, t, crossOffset, height);
+    const x = span.start.x + (span.end.x - span.start.x) * t;
+    const y = span.start.y + (span.end.y - span.start.y) * t;
+    const tile = worldToTile(x, y);
+    const along = span.orientation === 'EW' ? tile.tileX - span.centerTile.x : tile.tileY - span.centerTile.y;
+    return {
+        x: x + span.crossUnit.x * crossOffset,
+        y: y + span.crossUnit.y * crossOffset - bridgeProfileAt(profile, along) - height,
+    };
+}
+
+// The fixtures of one run, from the painter's own layout, each sorted
+// just after its run (they stand in front of or on its stone):
+// - a bracket lantern on each lantern pier, a prop standing on the ground
+//   under its glass;
+// - the sentry brazier (`pier.brazier`) on its pier's lookout crown,
+//   cold by day and burning on the lamps clock (`_wallLanternsLit`),
+//   its flame a `lamps` fixture light (`_villageWallLanternLightSources`);
+// - the barrel store (`prop.barrelStack`) on the verge at the wall foot
+//   beside the stair: outside the curtain, where no walk node reaches
+//   (`_wallMassNodes` closes the row under the wall and the verge holds
+//   none), clear of the lantern feet and the ivy curtains.
+function villageWallFixtureSprites(renderer, routeId, index, start, end, { seed, startTurret = false }, wallSortY) {
+    const S = WALL_SPEC;
+    const x1 = Math.round(start.x);
+    const y1 = Math.round(start.y);
+    const x2 = Math.round(end.x);
+    const y2 = Math.round(end.y);
+    const slope = (y2 - y1) / Math.max(1, x2 - x1);
+    // The painter's lattice: a point d px before (negative) the base line
+    // at height h, in screen column c, lands on row yb(c) - d - h.
+    const yb = (c) => y1 + Math.floor((c - x1) * slope + 0.5);
+    const layout = wallRunLayout({ x1, x2, seed, piers: true, ivy: true, startTurret });
+    const arm = S.lanternArmH;
+    const lanterns = [];
+    const braziers = [];
+    for (const pier of layout.piers) {
+        const cu = pier.u0 + Math.floor(S.pier.width / 2);
+        if (pier.brazier) braziers.push(villageWallBrazierSprite(renderer, routeId, index, pier, cu, yb, wallSortY));
+        if (!pier.lantern) continue;
+        // The arm tip stands `pier.project + lanternReach` in front of
+        // the base line under the pier's centre; its foot is the ground
+        // there (the lattice row yb(c) - d).
+        const d = -(S.pier.project + S.lanternReach);
+        const c = cu + d;
+        const fx = c;
+        const fy = yb(c) - d;
+        const tile = worldToTile(fx, fy);
+        const sprite = new StaticPropSprite({
+            tileX: tile.tileX,
+            tileY: tile.tileY,
+            id: `village.wallLantern.${routeId}.${index}.${pier.n}`,
+            bounds: { left: -5, right: 8, top: -arm - 3, bottom: 2, splitY: 0 },
+            sortY: wallSortY + 0.5,
+            materialClass: 'metal',
+            drawFn: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true }),
+            channels: {
+                emissive: (ctx) => drawWallLantern(ctx, fx, fy - arm, { lit: sprite.lanternLit === true, emissive: true }),
+            },
+        });
+        sprite.lanternFoot = { x: fx, y: fy, height: arm - 7 };
+        lanterns.push(sprite);
+    }
+    const store = villageWallStoreSprite(renderer, routeId, index, layout, x1, x2, yb, wallSortY);
+    return { lanterns, braziers, stores: store ? [store] : [] };
+}
+
+// The sentry brazier: the tripod's front foot one row behind the front
+// lip of the lookout crown's top face (h walk + merlonH + 3; the splayed
+// back feet then land on its 4 rows), the cold sheet by day and the lit
+// one while the lamps burn; its emissive channel is the lit sheet's
+// flame sidecar. The light's ground foot is the verge in front of the
+// pier, straight under the flame, so its pool and the courses it warms
+// fall on the face the camera sees.
+function villageWallBrazierSprite(renderer, routeId, index, pier, cu, yb, wallSortY) {
+    const S = WALL_SPEC;
+    const crownTop = S.walk + S.merlonH + 3;
+    const depth = 1;
+    const fx = cu + depth;
+    const standY = yb(fx) - depth - crownTop;
+    const fy = yb(fx) + S.pier.project + 1;
+    const tile = worldToTile(fx, fy);
+    let sprite = null;
+    const flame = (ctx) => {
+        if (sprite.lanternLit !== true) return;
+        const glow = renderer.assets?.getCompanion?.(WALL_BRAZIER.litId, 'emissive') || null;
+        // Repaint once more when the sidecar lands after a lit bake.
+        sprite.flamePending = !glow;
+        if (!glow) return;
+        const [ax, ay] = renderer.assets.getAnchor(WALL_BRAZIER.litId);
+        ctx.drawImage(glow, fx - ax, standY - ay);
+    };
+    sprite = new StaticPropSprite({
+        tileX: tile.tileX,
+        tileY: tile.tileY,
+        id: `village.wallBrazier.${routeId}.${index}.${pier.n}`,
+        bounds: { left: -17, right: 17, top: standY - fy - 30, bottom: 2, splitY: 0 },
+        sortY: wallSortY + 0.5,
+        materialClass: 'metal',
+        drawFn: (ctx) => renderer.sprites?.drawSprite(ctx, sprite.lanternLit === true ? WALL_BRAZIER.litId : WALL_BRAZIER.id, fx, standY),
+        channels: { emissive: flame },
+    });
+    sprite.lanternFoot = { x: fx, y: fy, height: fy - (standY - WALL_BRAZIER.flame) };
+    sprite.flamePending = false;
+    return sprite;
+}
+
+// The barrel store at the wall foot: a `prop.barrelStack` on the verge
+// just left of the stair's foot (else right of its pier), its back
+// clear of the plinth, its top clear of the ivy curtains and 32 px from
+// any lantern's foot. A run with no stair, or no clear place, has none.
+function villageWallStoreSprite(renderer, routeId, index, layout, x1, x2, yb, wallSortY) {
+    const S = WALL_SPEC;
+    const id = 'prop.barrelStack';
+    const stair = layout.piers.find((pier) => pier.stair);
+    if (!stair || !renderer.assets?.getDims?.(id)) return null;
+    const half = 16;
+    const s0 = stair.u0 - WALL_STAIR.steps * WALL_STAIR.run;
+    const clear = (u) => u - half > x1 + 30 && u + half < x2 - 30
+        && layout.piers.every((pier) => !pier.lantern || Math.abs(pier.u0 + S.pier.width / 2 - u) > 32 + half)
+        && layout.piers.every((pier) => pier.u1 + 2 < u - half || pier.u0 - 2 > u + half)
+        && layout.ivySprites.every((slot) => slot.u1 + 2 < u - half || slot.u0 - 2 > u + half);
+    const u = [s0 - half - 4, s0 - half - 20, stair.u1 + half + 6, stair.u1 + half + 22].find(clear);
+    if (u === undefined) return null;
+    // Foot 9 rows before the base line: the group's back (4 rows behind
+    // its anchor) stands in front of the plinth's 2-px batter.
+    const d = -9;
+    const fx = u + d;
+    const fy = yb(fx) - d;
+    const tile = worldToTile(fx, fy);
+    return new StaticPropSprite({
+        tileX: tile.tileX,
+        tileY: tile.tileY,
+        id: `village.wallStore.${routeId}.${index}`,
+        bounds: renderer._assetPropBounds(id),
+        splitForOcclusion: false,
+        sortY: wallSortY + 0.5,
+        materialClass: 'timber',
+        drawFn: (ctx) => {
+            renderer._drawPropContactShadow(ctx, fx, fy, id, tile.tileX, tile.tileY);
+            renderer.sprites?.drawSprite(ctx, id, fx, fy, renderer._winterPropOpts(id));
+        },
+    });
+}
+
+function villageWallBounds(start, end) {
+    return {
+        left: Math.min(start.x, end.x) - 72,
+        right: Math.max(start.x, end.x) + 72,
+        top: Math.min(start.y, end.y) - 126,
+        bottom: Math.max(start.y, end.y) + 42,
+        splitY: Math.min(start.y, end.y) - 42,
+    };
+}
+
+// The gatehouse (prop.villageGate, baked at scale 1 from
+// VILLAGE_GATE_GEOMETRY by scripts/sprites/bake-village-gate.mjs): the
+// curtain's two stubs, the door leaves, then the towers and the arch
+// block over them. `channel` paints the same composite's 2.3 surface
+// channel ('surface') or its glass ('emissive': the towers' guard lamps,
+// only while the village's lamps are lit; a fixture, never a work light).
+function drawVillageGatehouse(renderer, ctx, originX, originY, channel = null) {
+    const id = VILLAGE_GATE.id;
+    if (channel === 'emissive') {
+        if (renderer._wallLanternsLit === true) renderer.sprites?.drawCompanion(ctx, id, 'emissive', originX, originY);
+        return;
+    }
+    const [west, east] = VILLAGE_GATE_GEOMETRY.towerX;
+    const halfWidth = VILLAGE_GATE.widthTiles / 2;
+    const center = renderer._tileToWorld(VILLAGE_GATE.tileX, VILLAGE_GATE.tileY);
+    const localPoint = (dx) => {
+        const p = renderer._tileToWorld(VILLAGE_GATE.tileX + dx, VILLAGE_GATE.tileY);
+        return { x: p.x - center.x, y: p.y - center.y };
+    };
+    const surface = channel === 'surface';
+    const pass = surface ? { channel: 'surface' } : {};
+    // Each stub leaves open the end where it meets its curtain run (the
+    // run's own gate-side end is open too), so the courses run on.
+    drawVillageWallSegment(renderer, ctx, originX, originY, localPoint(-halfWidth), localPoint(west - VILLAGE_GATE_STUB_INSET), 0, { ...pass, openStart: true });
+    drawVillageWallSegment(renderer, ctx, originX, originY, localPoint(east + VILLAGE_GATE_STUB_INSET), localPoint(halfWidth), 1, { ...pass, openEnd: true });
+    drawVillageGateDoors(renderer, ctx, originX, originY, surface);
+    if (surface) renderer.sprites?.drawCompanion(ctx, id, 'occluder', originX, originY);
+    else renderer.sprites?.drawSprite(ctx, id, originX, originY, renderer._winterPropOpts(id));
+}
+
+// The door leaves under the arch (prop.villageGateDoors): frame 1 while
+// the doors stand open for a villager passing (_updateGateDoorState),
+// frame 0 shut. `surface` paints their 2.3 surface channel.
+function drawVillageGateDoors(renderer, ctx, originX, originY, surface = false) {
+    const id = VILLAGE_GATE_DOORS_SPRITE_ID;
+    const image = surface ? renderer.assets?.getCompanion?.(id, 'occluder') : renderer.assets?.get?.(id);
+    if (!image) return;
+    const frameW = Math.floor(image.width / 2);
+    const [ax, ay] = renderer.assets.getAnchor(id);
+    ctx.drawImage(image, renderer.gateDoorsOpen ? frameW : 0, 0, frameW, image.height,
+        Math.round(originX - ax), Math.round(originY - ay), frameW, image.height);
+}
+
+// One run of the stone curtain (VillageWall.paintWallRun) between two
+// local points of a prop drawn at (originX, originY). The gatehouse
+// stubs call it bare; the full runs pass `{ piers, ivy, seed }`, and an
+// ivy run hangs the `prop.wallIvyCurtain` sheet at its layout's slots.
+// The paint is memoized per run, snow bucket and ivy sheet, so the
+// albedo cache and the surface channel (`channel: 'surface'`) share one
+// rasterization.
+function drawVillageWallSegment(renderer, ctx, originX, originY, start, end, phase = 0, options = {}) {
+    const out = villageWallPaint(renderer, originX + start.x, originY + start.y, originX + end.x, originY + end.y, phase, options);
+    if (!out) return null;
+    ctx.drawImage(options.channel === 'surface' ? out.surface : out.albedo, out.left, out.top);
+    return out;
+}
+
+function villageWallPaint(renderer, ax, ay, bx, by, phase = 0, { piers = false, ivy = false, seed = null, endFace = true, openStart = false, openEnd = false, startTurret = false } = {}) {
+    const snowBucket = renderer.propWinter?.bucket || 0;
+    const x1 = Math.round(ax);
+    const y1 = Math.round(ay);
+    const x2 = Math.round(bx);
+    const y2 = Math.round(by);
+    const runSeed = seed ?? (phase + 1) * 977;
+    const baseIvy = ivy ? renderer.assets?.get?.(WALL_IVY_SPRITE.id) || null : null;
+    // The ivy's seasonal turn (PropWinter AUTUMN_PROPS: crimson in autumn).
+    const seasonalIvy = baseIvy ? renderer.propWinter?.image?.(WALL_IVY_SPRITE.id) || null : null;
+    const ivyImage = seasonalIvy || baseIvy;
+    // Phase 2-B — the NB3 ashlar face grain; until it loads the run
+    // paints procedural faces and re-keys once it arrives.
+    const ashlarGrainImage = renderer.assets?.get?.(ASHLAR_GRAIN_SPRITE_ID) || null;
+    const key = `${x1},${y1},${x2},${y2}|${runSeed}|${piers ? 1 : 0}${ivy ? 1 : 0}${endFace ? 1 : 0}${openStart ? 1 : 0}${openEnd ? 1 : 0}${startTurret ? 1 : 0}|${snowBucket}|${ivyImage ? 1 : 0}${seasonalIvy ? `:${renderer.propWinter?.key ?? ''}` : ''}${ashlarGrainImage ? 1 : 0}`;
+    const cache = renderer._wallPaintCache || (renderer._wallPaintCache = new Map());
+    if (cache.has(key)) return cache.get(key);
+    if (cache.size > 24) {
+        for (const entry of cache.values()) {
+            releaseCanvasBackingStore(entry?.albedo);
+            releaseCanvasBackingStore(entry?.surface);
+        }
+        cache.clear();
+    }
+    const out = paintWallRun({ x1, y1, x2, y2, seed: runSeed, piers, ivy, endFace, snowBucket, openStart, openEnd, startTurret, ivyImage, ashlarGrainImage });
+    cache.set(key, out);
+    return out;
+}
+
+function bridgeSpanFromTiles(renderer, tiles, orientation, info = {}) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    for (const tile of tiles) {
+        minX = Math.min(minX, tile.x);
+        maxX = Math.max(maxX, tile.x);
+        minY = Math.min(minY, tile.y);
+        maxY = Math.max(maxY, tile.y);
+    }
+
+    const isEastWest = orientation === 'EW';
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const startTile = isEastWest
+        ? { x: minX - 0.45, y: centerY }
+        : { x: centerX, y: minY - 0.45 };
+    const endTile = isEastWest
+        ? { x: maxX + 0.45, y: centerY }
+        : { x: centerX, y: maxY + 0.45 };
+    const axisVector = isEastWest
+        ? { x: TILE_WIDTH / 2, y: TILE_HEIGHT / 2 }
+        : { x: -TILE_WIDTH / 2, y: TILE_HEIGHT / 2 };
+    const crossVector = isEastWest
+        ? { x: -TILE_WIDTH / 2, y: TILE_HEIGHT / 2 }
+        : { x: TILE_WIDTH / 2, y: TILE_HEIGHT / 2 };
+    const crossLength = Math.hypot(crossVector.x, crossVector.y) || 1;
+    const axisLength = Math.hypot(axisVector.x, axisVector.y) || 1;
+    const lengthTiles = isEastWest ? maxX - minX + 1 : maxY - minY + 1;
+    const crossTiles = isEastWest ? maxY - minY + 1 : maxX - minX + 1;
+
+    return {
+        id: info.bridgeId || null,
+        style: info.style || 'civic',
+        orientation,
+        start: renderer._tileToScreen(startTile.x, startTile.y),
+        end: renderer._tileToScreen(endTile.x, endTile.y),
+        axisUnit: { x: axisVector.x / axisLength, y: axisVector.y / axisLength },
+        crossUnit: { x: crossVector.x / crossLength, y: crossVector.y / crossLength },
+        halfWidth: Math.max(34, Math.min(54, 24 + crossTiles * 8)),
+        deckRise: info.deckRise || 0,
+        deckProfile: info.deckProfile || null,
+        nearRail: info.nearRail || null,
+        laneOffsetPx: info.laneOffsetPx ?? null,
+        treeExclusion: info.treeExclusion !== false,
+        underDeckShadow: info.underDeckShadow !== false,
+        centerTile: { x: centerX, y: centerY },
+        lengthTiles,
+        depth: (centerX + centerY) * TILE_HEIGHT / 2,
+    };
+}
+
+// A span's art-measured deck (`deckProfile`, scenery.js BRIDGE_HINTS):
+// [along, lift] pairs, `along` in tiles from the span's centre along its
+// axis (+ toward the larger tile coordinate), `lift` in px, linear between
+// points and 0 past the first and last, so the stairs ramp the feet
+// onto the planks. The lift holds across the walk column (half a tile
+// either side of the centre line) and fades to 0 a tile out, so a body
+// turning off the stairs onto the bank steps down rather than drops.
+function bridgeProfileLift(span, tileX, tileY) {
+    const eastWest = span.orientation === 'EW';
+    const across = Math.abs(eastWest ? tileY - span.centerTile.y : tileX - span.centerTile.x);
+    if (across >= 1) return 0;
+    const lift = bridgeProfileAt(span.deckProfile, eastWest ? tileX - span.centerTile.x : tileY - span.centerTile.y);
+    return across <= 0.5 ? lift : lift * (1 - across) * 2;
+}

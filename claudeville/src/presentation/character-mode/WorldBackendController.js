@@ -316,7 +316,7 @@ export const worldBackendController = {
     },
 
     disposeWorldBackend() {
-        worldBackendController._cancelHiddenRelease.call(this);
+        cancelHiddenRelease(this);
         this.postFx?.dispose?.();
         this.postFx = null;
         this.gpuWorld?.dispose?.();
@@ -484,8 +484,8 @@ export const worldBackendController = {
             this.worldRendererMode = swap.previousMode;
             const note = String(error?.message || error);
             if (swap.fallback) {
-                // _dropToCanvasWorld owns both the failed world and its candidate.
-                this._dropToCanvasWorld(swap.fallback + ' · ' + note);
+                // dropToCanvasWorld owns both the failed world and its candidate.
+                dropToCanvasWorld(this, swap.fallback + ' · ' + note);
             } else {
                 this._worldSwap = null;
                 swap.gpuWorld.dispose?.();
@@ -534,7 +534,7 @@ export const worldBackendController = {
         }
         next.dispose?.();
         if (!this.running) return;
-        if (swap.fallback && this.gpuWorld === swap.previous) this._dropToCanvasWorld(`${swap.fallback} · WebGL2 fallback failed`);
+        if (swap.fallback && this.gpuWorld === swap.previous) dropToCanvasWorld(this, `${swap.fallback} · WebGL2 fallback failed`);
         else if (!swap.fallback) this._noteWorldBackend('failed to start');
     },
 
@@ -569,7 +569,7 @@ export const worldBackendController = {
                 this._stepFallbackPrep({ prep });
             });
         } catch (error) {
-            this._failFallbackPrep(prep, error);
+            failFallbackPrep(this, prep, error);
         }
     },
 
@@ -625,7 +625,7 @@ export const worldBackendController = {
                         prep.stage = 'build';
                         this._stepFallbackPrep({ prep });
                     }).catch(error => {
-                        if (this._fallbackPrep === prep) this._failFallbackPrep(prep, error);
+                        if (this._fallbackPrep === prep) failFallbackPrep(this, prep, error);
                     });
                     return;
                 }
@@ -651,7 +651,7 @@ export const worldBackendController = {
                 this._fallbackPrep = null;
             } else {
                 this._cancelFallbackPrep();
-                this._dropToCanvasWorld(`${prep.note} · WebGL2 unavailable`);
+                dropToCanvasWorld(this, `${prep.note} · WebGL2 unavailable`);
             }
             this._invalidateIdleFrame();
             if (now) return;
@@ -659,32 +659,7 @@ export const worldBackendController = {
             this._lastFrameTime = null;
             this.renderNow();
         } catch (error) {
-            this._failFallbackPrep(prep, error);
-        }
-    },
-
-    _failFallbackPrep(prep, error) {
-        if (prep?.timerId != null) {
-            clearTimeout(prep.timerId);
-            prep.timerId = null;
-        }
-        if (this._fallbackPrep === prep) this._fallbackPrep = null;
-        if (this._worldSwap?.gpuWorld === prep.next) this._worldSwap = null;
-        try {
-            prep.next?.dispose?.();
-        } catch (disposeError) {
-            this._reportFrameFailure(disposeError, 'fallback-dispose');
-        }
-        prep.next = null;
-        this._reportFrameFailure(error, `fallback-${prep.stage}`);
-        try {
-            this._dropToCanvasWorld(`${prep.note} · ${error?.message || error} · Canvas recovery`);
-        } catch (recoveryError) {
-            this._reportFrameFailure(recoveryError, 'fallback-canvas');
-        } finally {
-            this._lastFrameTime = null;
-            this._invalidateIdleFrame();
-            this._startLoop();
+            failFallbackPrep(this, prep, error);
         }
     },
 
@@ -698,37 +673,6 @@ export const worldBackendController = {
         const next = prep?.next;
         if (prep) prep.next = null;
         next?.dispose?.();
-    },
-
-    // The Canvas world for the rest of the session (no GPU world at all).
-    _dropToCanvasWorld(note) {
-        const prep = this._fallbackPrep;
-        const swap = this._worldSwap;
-        const previous = this.gpuWorld;
-        this._fallbackPrep = null;
-        if (prep?.timerId != null) {
-            clearTimeout(prep.timerId);
-            prep.timerId = null;
-        }
-        this._worldSwap = null;
-        this.gpuWorld = null;
-        this.worldRendererMode = 'canvas';
-        this._postFxCanvasVisible = null;
-        try {
-            this._setPostFxCanvasVisible(false);
-            this._applyDisplayColor();
-            this._noteWorldBackend(note);
-        } finally {
-            try {
-                prep?.next?.dispose?.();
-            } finally {
-                try {
-                    swap?.gpuWorld?.dispose?.();
-                } finally {
-                    previous?.dispose?.();
-                }
-            }
-        }
     },
 
     // Every #worldFxCanvas replacement goes through here: the new element
@@ -764,13 +708,8 @@ export const worldBackendController = {
         }, HIDDEN_RELEASE_GRACE_MS);
     },
 
-    _cancelHiddenRelease() {
-        clearTimeout(this._hiddenReleaseTimer);
-        this._hiddenReleaseTimer = null;
-    },
-
     resumeFromVisibility({ active = true } = {}) {
-        worldBackendController._cancelHiddenRelease.call(this);
+        cancelHiddenRelease(this);
         this._visibilityPaused = false;
         this._worldModeActive = Boolean(active);
         this._lastFrameTime = performance.now();
@@ -808,26 +747,19 @@ export const worldBackendController = {
             // start. Cancel the compile or drop its already queued world.
             this._backendSessionNote = 'GPU process crashed twice in 2 min: Canvas world, no reload';
             this.releaseResolvedBackend();
-            this._dropToCanvasWorld(this.worldBackendNotes?.webgpu ?? 'not probed');
+            dropToCanvasWorld(this, this.worldBackendNotes?.webgpu ?? 'not probed');
         }
         if (!this._worldModeActive) return Promise.resolve(false);
         this._suspendWorldModeResources({ keepSurfaces: true });
         return this._beginWorldModeResume();
     },
 
-    _releaseWorldShade() {
-        clearTimeout(this._shadeReleaseTimer);
-        this._shadeReleaseTimer = null;
-        releaseFrameShade(this);
-        releaseShadeField(this);
-    },
-
     releaseVolatileCaches({ deferShade = false } = {}) {
-        worldBackendController._cancelHiddenRelease.call(this);
+        cancelHiddenRelease(this);
         if (deferShade && this._shadeFieldState?.ready) {
-            this._shadeReleaseTimer ??= setTimeout(() => this._releaseWorldShade(), SHADE_SUSPEND_GRACE_MS);
+            this._shadeReleaseTimer ??= setTimeout(() => releaseWorldShade(this), SHADE_SUSPEND_GRACE_MS);
         } else {
-            this._releaseWorldShade();
+            releaseWorldShade(this);
         }
         this._releaseTerrainArtifactWork();
         for (const pass of this._terrainBakePasses || []) pass.release?.();
@@ -1245,3 +1177,71 @@ export const worldBackendController = {
         return painted;
     },
 };
+
+function failFallbackPrep(renderer, prep, error) {
+    if (prep?.timerId != null) {
+        clearTimeout(prep.timerId);
+        prep.timerId = null;
+    }
+    if (renderer._fallbackPrep === prep) renderer._fallbackPrep = null;
+    if (renderer._worldSwap?.gpuWorld === prep.next) renderer._worldSwap = null;
+    try {
+        prep.next?.dispose?.();
+    } catch (disposeError) {
+        renderer._reportFrameFailure(disposeError, 'fallback-dispose');
+    }
+    prep.next = null;
+    renderer._reportFrameFailure(error, `fallback-${prep.stage}`);
+    try {
+        dropToCanvasWorld(renderer, `${prep.note} · ${error?.message || error} · Canvas recovery`);
+    } catch (recoveryError) {
+        renderer._reportFrameFailure(recoveryError, 'fallback-canvas');
+    } finally {
+        renderer._lastFrameTime = null;
+        renderer._invalidateIdleFrame();
+        renderer._startLoop();
+    }
+}
+
+// The Canvas world for the rest of the session (no GPU world at all).
+function dropToCanvasWorld(renderer, note) {
+    const prep = renderer._fallbackPrep;
+    const swap = renderer._worldSwap;
+    const previous = renderer.gpuWorld;
+    renderer._fallbackPrep = null;
+    if (prep?.timerId != null) {
+        clearTimeout(prep.timerId);
+        prep.timerId = null;
+    }
+    renderer._worldSwap = null;
+    renderer.gpuWorld = null;
+    renderer.worldRendererMode = 'canvas';
+    renderer._postFxCanvasVisible = null;
+    try {
+        renderer._setPostFxCanvasVisible(false);
+        renderer._applyDisplayColor();
+        renderer._noteWorldBackend(note);
+    } finally {
+        try {
+            prep?.next?.dispose?.();
+        } finally {
+            try {
+                swap?.gpuWorld?.dispose?.();
+            } finally {
+                previous?.dispose?.();
+            }
+        }
+    }
+}
+
+function cancelHiddenRelease(renderer) {
+    clearTimeout(renderer._hiddenReleaseTimer);
+    renderer._hiddenReleaseTimer = null;
+}
+
+function releaseWorldShade(renderer) {
+    clearTimeout(renderer._shadeReleaseTimer);
+    renderer._shadeReleaseTimer = null;
+    releaseFrameShade(renderer);
+    releaseShadeField(renderer);
+}

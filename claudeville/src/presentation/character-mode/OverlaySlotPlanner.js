@@ -224,7 +224,7 @@ function placedIdentityRect(renderer, sprite, slot = 0, out) {
 }
 
 function identityWidth(renderer, sprite, plate) {
-    const text = renderer._agentIdentityText(sprite);
+    const text = agentIdentityText(sprite);
     const ctx = renderer.overlayCtx;
     const cached = sprite._identityMeasure;
     if (cached && cached.text === text && cached.plate === plate && cached.ctx === ctx
@@ -385,13 +385,6 @@ export const overlaySlotPlanner = {
         return false;
     },
 
-    _rectListHasOverlap(items, rect) {
-        for (const item of items) {
-            if (this._rectsOverlap(rect, item.rect || item)) return true;
-        }
-        return false;
-    },
-
     _firstRectGridOverlap(grid, rect) {
         if (!grid || !rect) return null;
         const size = grid.cellSize;
@@ -546,7 +539,7 @@ export const overlaySlotPlanner = {
         };
         const hitsPrimary = rect => useSpatialGrid
             ? this._rectGridHasOverlap(nameGrid, rect)
-            : this._rectListHasOverlap(nameRects, rect);
+            : rectListHasOverlap(this, nameRects, rect);
         const hitsPlaque = rect => sharedGrid.overlapsMaxLayer(
             rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, OVERLAY_LAYER_PLAQUE, 0);
 
@@ -716,7 +709,7 @@ export const overlaySlotPlanner = {
             sprite.labelAlpha = 1;
             sprite.foldedIntoBuilding = false;
             sprite.plateOffFrame = false;
-            if (sprite.decisionFocusMuted) this._clearThoughtPlacement(sprite);
+            if (sprite.decisionFocusMuted) clearThoughtPlacement(sprite);
             else bubbleSprites.push(sprite);
 
             // T2 — selected, camera-focused and hovered agents wear the plate.
@@ -728,7 +721,7 @@ export const overlaySlotPlanner = {
                 sprite.gpuActionOverlay = true;
                 // S13 — clamped inside the canvas while the body is in view;
                 // no plate at all once the body has left the frame.
-                if (!this._clampIdentityPlate(sprite, viewport, zoom)) {
+                if (!clampIdentityPlate(this, sprite, viewport, zoom)) {
                     sprite.plateOffFrame = true;
                     sprite.overlaySlot = null;
                     sprite.nameTagSlot = null;
@@ -782,8 +775,8 @@ export const overlaySlotPlanner = {
             // Plan 2.5 — a routine name never crosses another body: if it
             // would, it is dropped (identity stays one hover away).
             while (slot < slotCap && (hitsPrimary(rect) || (plaqueCount && hitsPlaque(rect))
-                || this._nameRectHitsOtherBody(rect, sprite, prioritized)
-                || (propCheck && this._nameSlotRectHitsProp(rect, sprite.y)))) {
+                || nameRectHitsOtherBody(this, rect, sprite, prioritized)
+                || (propCheck && nameSlotRectHitsProp(this, rect, sprite.y)))) {
                 slot++;
                 rect.y = homeY + slot * slotStep;
             }
@@ -887,8 +880,8 @@ export const overlaySlotPlanner = {
             if (!sprite?.agent) continue;
             if (speechPlan) sprite._thoughtBubblesDrawn = speechPlan.drawBubbles;
             sprite._thoughtFrame = frame;
-            if (this._spriteWantsBubble(sprite) && (!hasView || this._thoughtSpeakerOnScreen(sprite, viewport, zoom))) order.push(sprite);
-            else this._clearThoughtPlacement(sprite);
+            if (this._spriteWantsBubble(sprite) && (!hasView || thoughtSpeakerOnScreen(this, sprite, viewport, zoom))) order.push(sprite);
+            else clearThoughtPlacement(sprite);
         }
         // Focus, long waits, then a column inside its seat hold, then the
         // freshest line; the id breaks ties so the order cannot flicker.
@@ -940,7 +933,7 @@ export const overlaySlotPlanner = {
                         sp._statusClock = false;
                         sp._thoughtAnchorX = sp.x;
                         sp.bubbleOccluded = Boolean((sp._occludedByWorld || sp._behindBuilding) && !sp.selected);
-                        if (!sp.bubbleOccluded || !this._thoughtOccluderBase(sp, s)) {
+                        if (!sp.bubbleOccluded || !thoughtOccluderBase(this, sp, s)) {
                             sp.bubbleBaseY = typeof sp._headTopY === 'function'
                                 ? (typeof sp._labelTopY === 'function' ? sp._labelTopY(sp._headTopY()) : sp._headTopY())
                                 : sp.y;
@@ -959,7 +952,7 @@ export const overlaySlotPlanner = {
                     }
                 }
                 for (let i = 0; i < order.length; i++) {
-                    if (order[i] !== scribe) this._clearThoughtPlacement(order[i]);
+                    if (order[i] !== scribe) clearThoughtPlacement(order[i]);
                 }
                 const stats = occ.stats;
                 stats.frames++;
@@ -970,7 +963,7 @@ export const overlaySlotPlanner = {
                 stats.totalPlaced += stats.placed;
                 const seated = this._thoughtSeated || (this._thoughtSeated = []);
                 for (const sp of seated) {
-                    if (sp._thoughtFrame !== frame) this._clearThoughtPlacement(sp);
+                    if (sp._thoughtFrame !== frame) clearThoughtPlacement(sp);
                 }
                 seated.length = 0;
                 if (scribe) seated.push(scribe);
@@ -1010,7 +1003,7 @@ export const overlaySlotPlanner = {
                 order[prepared++] = sprite;
                 continue;
             }
-            this._clearThoughtPlacement(sprite);
+            clearThoughtPlacement(sprite);
             if (prepared >= shortlistLimit) sprite._thoughtFiltered = true;
         }
         order.length = prepared;
@@ -1098,7 +1091,7 @@ export const overlaySlotPlanner = {
                 sprite._bubbleCandidate = null;
                 continue;
             }
-            if (sprite.bubbleMergedCount > 1) this._layoutThoughtColumns(sprite);
+            if (sprite.bubbleMergedCount > 1) layoutThoughtColumns(sprite);
             const focused = sprite._thoughtRank >= 2;
             if (!focused && nonFocusedAdmitted >= budget) {
                 overflowSprites.push(sprite);
@@ -1116,9 +1109,9 @@ export const overlaySlotPlanner = {
             const committed = sprite._bubbleCandidate ?? null;
             const wasClamped = Boolean(sprite._bubbleClamped);
             if (committed !== null) {
-                const committedClampX = wasClamped && viewWorld ? this._thoughtClampX(sprite, committed, s, viewWorld) : 0;
+                const committedClampX = wasClamped && viewWorld ? thoughtClampX(this, sprite, committed, s, viewWorld) : 0;
                 const committedRects = this._thoughtCandidateRects(sprite, committed, s, committedClampX);
-                const outOfBounds = this._thoughtBoundsViolationArea(committedRects.body, viewWorld, reservedWorld) > 0;
+                const outOfBounds = thoughtBoundsViolationArea(this, committedRects.body, viewWorld, reservedWorld) > 0;
                 const blockedByHardOrHigher = rectsOverlapHardOrHigher(committedRects, spPriority);
                 if (!outOfBounds && !blockedByHardOrHigher && rectsOverlapGrid(committedRects)) {
                     if (!sprite._bubbleBlockedSince) sprite._bubbleBlockedSince = now;
@@ -1159,7 +1152,7 @@ export const overlaySlotPlanner = {
                     let betterFree = false;
                     for (let c = 0; c < returnLimit; c++) {
                         const r = this._thoughtCandidateRects(sprite, c, s, 0);
-                        if (!rectsOverlapGrid(r) && this._thoughtBoundsViolationArea(r.body, viewWorld, reservedWorld) === 0) {
+                        if (!rectsOverlapGrid(r) && thoughtBoundsViolationArea(this, r.body, viewWorld, reservedWorld) === 0) {
                             betterFree = true;
                             break;
                         }
@@ -1189,7 +1182,7 @@ export const overlaySlotPlanner = {
                     if (viewWorld) {
                         const body = rects.body;
                         const neededClamp = body.x >= viewWorld.left && body.x + body.w <= viewWorld.right
-                            ? 0 : this._thoughtClampX(sprite, c, s, viewWorld);
+                            ? 0 : thoughtClampX(this, sprite, c, s, viewWorld);
                         if (neededClamp !== 0) {
                             clampX = neededClamp;
                             rects = this._thoughtCandidateRects(sprite, c, s, clampX);
@@ -1262,7 +1255,7 @@ export const overlaySlotPlanner = {
                         const score = grid.overlapArea(r.body.x, r.body.y, r.body.x + r.body.w, r.body.y + r.body.h, 0)
                             + (r.leader ? grid.overlapArea(r.v.x, r.v.y, r.v.x + r.v.w, r.v.y + r.v.h, 0) : 0)
                             + (r.horizontal ? grid.overlapArea(r.h.x, r.h.y, r.h.x + r.h.w, r.h.y + r.h.h, 0) : 0)
-                            + this._thoughtBoundsViolationArea(r.body, viewWorld, reservedWorld) * 1000;
+                            + thoughtBoundsViolationArea(this, r.body, viewWorld, reservedWorld) * 1000;
                         if (score < leastScore) {
                             leastScore = score;
                             least = c;
@@ -1275,7 +1268,7 @@ export const overlaySlotPlanner = {
                     }
                 }
 
-                this._clearThoughtPlacement(sprite);
+                clearThoughtPlacement(sprite);
                 sprite._thoughtFiltered = true;
                 filteredCount++;
             }
@@ -1290,17 +1283,17 @@ export const overlaySlotPlanner = {
                 let foundClampX = 0;
                 for (let c = 0; c < candidateLimit; c++) {
                     const r = this._thoughtCandidateRects(sprite, c, s, 0);
-                    if (!rectsOverlapGrid(r) && this._thoughtBoundsViolationArea(r.body, viewWorld, reservedWorld) === 0) {
+                    if (!rectsOverlapGrid(r) && thoughtBoundsViolationArea(this, r.body, viewWorld, reservedWorld) === 0) {
                         found = c;
                         break;
                     }
                 }
                 if (found < 0 && viewWorld) {
                     for (let c = 0; c < candidateLimit; c++) {
-                        const cx = this._thoughtClampX(sprite, c, s, viewWorld);
+                        const cx = thoughtClampX(this, sprite, c, s, viewWorld);
                         if (cx === 0) continue;
                         const r = this._thoughtCandidateRects(sprite, c, s, cx);
-                        if (!rectsOverlapGrid(r) && this._thoughtBoundsViolationArea(r.body, viewWorld, reservedWorld) === 0) {
+                        if (!rectsOverlapGrid(r) && thoughtBoundsViolationArea(this, r.body, viewWorld, reservedWorld) === 0) {
                             found = c;
                             foundClampX = cx;
                             break;
@@ -1312,7 +1305,7 @@ export const overlaySlotPlanner = {
                     continue;
                 }
             }
-            this._clearThoughtPlacement(sprite);
+            clearThoughtPlacement(sprite);
             sprite._thoughtFiltered = true;
             filteredCount++;
         }
@@ -1330,7 +1323,7 @@ export const overlaySlotPlanner = {
         // instead of carrying them stale until it returns.
         const seated = this._thoughtSeated || (this._thoughtSeated = []);
         for (const sprite of seated) {
-            if (sprite._thoughtFrame !== frame) this._clearThoughtPlacement(sprite);
+            if (sprite._thoughtFrame !== frame) clearThoughtPlacement(sprite);
         }
         seated.length = 0;
         for (const sprite of order) {
@@ -1367,10 +1360,10 @@ export const overlaySlotPlanner = {
             sprite._thoughtSideFor = sprite.agent.id;
             sprite._thoughtSide = (hash & 1) ? 1 : -1;
         }
-        this._layoutThoughtColumns(sprite);
+        layoutThoughtColumns(sprite);
         sprite._thoughtAnchorX = sprite.x;
         sprite.bubbleOccluded = Boolean((sprite._occludedByWorld || sprite._behindBuilding) && !sprite.selected);
-        if (sprite.bubbleOccluded && this._thoughtOccluderBase(sprite, s)) return true;
+        if (sprite.bubbleOccluded && thoughtOccluderBase(this, sprite, s)) return true;
         sprite.bubbleBaseY = typeof sprite._headTopY === 'function'
             ? (typeof sprite._labelTopY === 'function' ? sprite._labelTopY(sprite._headTopY()) : sprite._headTopY())
             : sprite.y;
@@ -1396,80 +1389,6 @@ export const overlaySlotPlanner = {
             }
         }
         return table.tags.get(name) ?? speakerTagFor(name);
-    },
-
-    _layoutThoughtColumns(sprite) {
-        const thread = sprite._statusThread || THOUGHT_NO_THREAD;
-        const clock = sprite._statusClock === true;
-        const chip = !clock && Boolean(sprite.thoughtRepoAccent?.());
-        const tagLength = clock ? 0 : (sprite.thoughtSpeakerTag?.() || '').length;
-        const merged = sprite.bubbleMergedCount || 1;
-        const history = sprite._thoughtHistoryLimit ?? THOUGHT_HISTORY_LIMIT;
-        const maxText = sprite._thoughtHeadMaxText ?? THOUGHT_HEAD.maxText;
-        sprite._thoughtColumn = layoutThoughtColumn(sprite._thoughtColumn || createThoughtColumn(), thread, clock, chip, 0, merged, history, maxText);
-        sprite._thoughtColumnTagged = layoutThoughtColumn(sprite._thoughtColumnTagged || createThoughtColumn(), thread, clock, chip, tagLength, merged, history, maxText);
-    },
-
-    _clearThoughtPlacement(sprite) {
-        sprite.bubbleSlot = null;
-        sprite.bubbleLateral = 0;
-        sprite.bubbleClampX = 0;
-        sprite._bubbleClamped = false;
-        sprite.bubbleOccluded = false;
-        sprite.bubbleMergedCount = 1;
-        sprite.bubbleMergedInto = null;
-        sprite._bubbleCandidate = null;
-        sprite._bubbleBlockedSince = 0;
-        sprite._bubbleBetterSince = 0;
-        sprite._thoughtSeatedAt = 0;
-        sprite._thoughtFiltered = false;
-    },
-
-    // Speakers wholly outside the visible canvas skip thought slots so they
-    // never burn THOUGHT_BUDGET or draw off-screen clipped bubbles.
-    _thoughtSpeakerOnScreen(sprite, viewport, zoom) {
-        const point = this.camera.worldToScreen(sprite.x, sprite.y);
-        const box = sprite._bodyBox;
-        const bodyLeft = point.x + (box ? box.left : -12) * zoom;
-        const bodyRight = point.x + (box ? box.right : 12) * zoom;
-        const bodyTop = point.y + (box ? box.top : -48) * zoom;
-        const bodyBottom = point.y + (box ? box.bottom : 0) * zoom;
-        return bodyRight > 0 && bodyLeft < viewport.width && bodyBottom > 0 && bodyTop < viewport.height;
-    },
-
-    // W3.4 — the base and leader landing for a speaker the depth pass hid
-    // behind a split building: the tail tip sits THOUGHT_CROWN_GAP px above the
-    // building's highest opaque row and the leader lands on the roofline in the
-    // speaker's own column. False when the building's mask is unknown.
-    _thoughtOccluderBase(sprite, s) {
-        const drawable = sprite._behindBuildingDrawable;
-        const id = drawable?.entry?.id;
-        const assets = this.assets;
-        if (!id || !assets?.getDims) return false;
-        const crowns = this._thoughtCrowns || (this._thoughtCrowns = new Map());
-        let crown = crowns.get(id);
-        if (!crown) {
-            const dims = assets.getDims(id);
-            const mask = assets.getMask?.(id);
-            if (!dims || !mask) return false;
-            const first = mask.indexOf(1);
-            crown = { w: dims.w, h: dims.h, mask, firstRow: first >= 0 ? Math.floor(first / dims.w) : 0 };
-            crowns.set(id, crown);
-        }
-        const [ax, ay] = assets.getAnchor(id);
-        const left = drawable.wx - ax;
-        const top = drawable.wy - ay;
-        const column = Math.max(0, Math.min(crown.w - 1, Math.round(sprite.x - left)));
-        let roof = crown.firstRow;
-        for (let row = crown.firstRow; row < crown.h; row++) {
-            if (crown.mask[row * crown.w + column]) {
-                roof = row;
-                break;
-            }
-        }
-        sprite.bubbleBaseY = top + crown.firstRow - (THOUGHT_CROWN_GAP + THOUGHT_LEADER_TIP) * s;
-        sprite.bubbleAnchorDy = Math.round((top + roof - sprite.bubbleBaseY) / s);
-        return true;
     },
 
     // World rects of candidate `index`: the column body, plus the leader's
@@ -1507,45 +1426,6 @@ export const overlaySlotPlanner = {
             h.h = 3 * s;
         }
         return rects;
-    },
-
-    // Horizontal screen-px shift required to keep candidate `index` inside
-    // `[viewWorld.left, viewWorld.right]`, or 0 when it already fits.
-    _thoughtClampX(sprite, index, s, viewWorld) {
-        if (!viewWorld) return 0;
-        const unclamped = this._thoughtCandidateRects(sprite, index, s, 0).body;
-        if (unclamped.x >= viewWorld.left && unclamped.x + unclamped.w <= viewWorld.right) return 0;
-        const lateral = THOUGHT_CANDIDATE_LATERAL[index] * (sprite._thoughtSide || 1);
-        const column = sprite._thoughtColumnTagged;
-        const baseLeft = sprite._thoughtAnchorX + (thoughtLateralShift(column, lateral) + column.left) * s;
-        const width = column.width * s;
-        if (baseLeft < viewWorld.left) return Math.ceil((viewWorld.left - baseLeft) / s);
-        if (baseLeft + width > viewWorld.right) {
-            const targetLeft = Math.max(viewWorld.left, viewWorld.right - width);
-            return Math.floor((targetLeft - baseLeft) / s);
-        }
-        return 0;
-    },
-
-    // World area of `body` that falls outside `viewWorld` or overlaps any
-    // reserved chrome rect (`getReservedRects()`). Zero means fully in bounds
-    // and clear of chrome.
-    _thoughtBoundsViolationArea(body, viewWorld, reservedWorld) {
-        let penalty = 0;
-        if (viewWorld) {
-            const viewRect = this._thoughtViewRectScratch || (this._thoughtViewRectScratch = { x: 0, y: 0, w: 0, h: 0 });
-            viewRect.x = viewWorld.left;
-            viewRect.y = viewWorld.top;
-            viewRect.w = Math.max(0, viewWorld.right - viewWorld.left);
-            viewRect.h = Math.max(0, viewWorld.bottom - viewWorld.top);
-            const inside = rectIntersectionArea(body, viewRect);
-            const total = Math.max(0, body.w * body.h);
-            if (inside < total) penalty += total - inside;
-        }
-        if (reservedWorld?.length) {
-            for (const chrome of reservedWorld) penalty += rectIntersectionArea(body, chrome);
-        }
-        return penalty;
     },
 
     // 3.8 — identical-bubble merge. Within one bubble-slot cluster (sprites
@@ -1634,7 +1514,7 @@ export const overlaySlotPlanner = {
     _foldRoutineClusterNames(cluster) {
         if (!this._annotationMode || this._annotationMode === 'full' || cluster.members.length <= 5) return;
         for (const sprite of cluster.members) {
-            if (!this._isRoutineFoldCandidate(sprite)) continue;
+            if (!isRoutineFoldCandidate(this, sprite)) continue;
             const buildingType = sprite._foldBuildingType;
             if (!buildingType) continue;
             let building = null;
@@ -1655,15 +1535,6 @@ export const overlaySlotPlanner = {
             // routine labels only when a slot survives.
             sprite.labelAlpha = 0;
         }
-    },
-
-    _isRoutineFoldCandidate(sprite) {
-        if (!sprite || sprite.selected || sprite.hovered || sprite.agent?.userNamed) return false;
-        if (isAttentionStatus(sprite.agent?.status)) return false;
-        const spawnAge = performance.now() - (sprite.addedAt || 0);
-        // A burst must not grant twelve seconds of overlapping names to the whole crowd.
-        if (this.agentSprites.size < 24 && spawnAge >= 0 && spawnAge < 12000) return false;
-        return true;
     },
 
     // W3.7 — merge identity is everything the column will draw: every row's
@@ -1756,12 +1627,6 @@ export const overlaySlotPlanner = {
         return out;
     },
 
-    _agentIdentityText(sprite) {
-        const baseName = String(sprite.agent?.name || sprite.agent?.displayName || '').trim() || 'Agent';
-        if (sprite.labelPlate) return sprite.nickname ? `${baseName} ${sprite.nickname}` : baseName;
-        return sprite.readVerb || baseName;
-    },
-
     // World rect of the T2 plate or T4 name under the feet (screen-fixed
     // pixels divided back into the world), matching AgentSprite's paint.
     _agentIdentityRect(sprite, slot = 0, out = {}) {
@@ -1784,71 +1649,6 @@ export const overlaySlotPlanner = {
         return out;
     },
 
-    // S13 — the T2 plate stays inside the visible canvas: a body at the edge
-    // keeps its plate whole (shifted along the edge), never cut by the frame
-    // or the Activity Panel beside it. Screen px, applied by AgentSprite.
-    // Returns false when no part of the body is in the canvas: a plate held
-    // at the edge for an unseen body would be an orphan.
-    _clampIdentityPlate(sprite, viewport, zoom) {
-        if (!this.camera?.worldToScreen || !viewport?.width) return true;
-        const point = this.camera.worldToScreen(sprite.x, sprite._visualAnchorY?.() ?? sprite.y);
-        const box = sprite._bodyBox;
-        const bodyLeft = point.x + (box ? box.left : -12) * zoom;
-        const bodyRight = point.x + (box ? box.right : 12) * zoom;
-        const bodyTop = point.y + (box ? box.top : -48) * zoom;
-        const bodyBottom = point.y + (box ? box.bottom : 0) * zoom;
-        if (bodyRight <= 0 || bodyLeft >= viewport.width || bodyBottom <= 0 || bodyTop >= viewport.height) return false;
-        const width = identityWidth(this, sprite, true);
-        const top = point.y + (typeof sprite.identityLabelTopPx === 'function' ? sprite.identityLabelTopPx(zoom) : identityLabelTop(zoom));
-        const left = point.x - Math.round(width / 2);
-        const margin = 4;
-        let shiftX = 0;
-        if (left < margin) shiftX = margin - left;
-        else if (left + width > viewport.width - margin) shiftX = viewport.width - margin - (left + width);
-        let shiftY = 0;
-        const bottom = top + IDENTITY_LABEL.plateHeight;
-        if (bottom > viewport.height - margin) shiftY = viewport.height - margin - bottom;
-        sprite.labelShiftX = Math.round(shiftX);
-        sprite.labelShiftY = Math.round(shiftY);
-        return true;
-    },
-
-    // True when a T4 name rect (world units) crosses the drawn body of any
-    // other visible villager.
-    _nameRectHitsOtherBody(rect, owner, sprites) {
-        const grid = this._overlayBodyGrid;
-        if (grid && sprites === this._overlayPrioritizedSprites && sprites.length > 32) {
-            // Build lazily. Overview and decision focus often admit no T4
-            // candidates at all. Keep the unlifted body geometry of the scan.
-            if (grid.built !== grid.generation) {
-                grid.built = grid.generation;
-                for (const other of sprites) {
-                    const box = other._bodyBox;
-                    if (!box) continue;
-                    const body = other._nameObstacle ||= {};
-                    body.x = other.x + box.left;
-                    body.y = other.y + box.top;
-                    body.w = box.right - box.left;
-                    body.h = box.bottom - box.top;
-                    this._insertRectGridItem(grid, body);
-                }
-            }
-            return overlaySlotPlanner._rectGridHasOverlap.call(this, grid, rect, owner._nameObstacle);
-        }
-        for (const other of sprites) {
-            if (other === owner) continue;
-            const box = other._bodyBox;
-            if (!box) continue;
-            const left = other.x + box.left;
-            const top = other.y + box.top;
-            if (rect.x < left + (box.right - box.left)
-                && rect.x + rect.w > left
-                && rect.y < top + (box.bottom - box.top)
-                && rect.y + rect.h > top) return true;
-        }
-        return false;
-    },
-
     // 3.4 — coarse world-space index over static prop footprints (trees,
     // boulders, district props), keyed by NAME_SLOT_PROP_CELL cells. Built once
     // at init: props never move, so the name-tag slot clamp pays only a few
@@ -1868,7 +1668,7 @@ export const overlaySlotPlanner = {
                 w: bounds.right - bounds.left,
                 h: bounds.bottom - bandTop,
                 // Occlusion front parts sort at prop.y; only props in front of
-                // the agent can cover its tag (see _nameSlotRectHitsProp).
+                // the agent can cover its tag (see nameSlotRectHitsProp).
                 baseY: prop.y,
             };
             if (rect.w <= 0 || rect.h <= 0) continue;
@@ -1891,29 +1691,6 @@ export const overlaySlotPlanner = {
         return index;
     },
 
-    // True when a candidate name-tag rect overlaps the front band of a static
-    // prop that draws IN FRONT of the agent (baseY > spriteY, matching the
-    // depth sort). Props behind the agent draw under the tag and stay allowed.
-    _nameSlotRectHitsProp(rect, spriteY) {
-        const index = this._propFootprintIndex;
-        if (!index || !index.size) return false;
-        const x0 = Math.floor(rect.x / NAME_SLOT_PROP_CELL);
-        const x1 = Math.floor((rect.x + rect.w) / NAME_SLOT_PROP_CELL);
-        const y0 = Math.floor(rect.y / NAME_SLOT_PROP_CELL);
-        const y1 = Math.floor((rect.y + rect.h) / NAME_SLOT_PROP_CELL);
-        for (let cx = x0; cx <= x1; cx++) {
-            for (let cy = y0; cy <= y1; cy++) {
-                const bucket = index.get(`${cx},${cy}`);
-                if (!bucket) continue;
-                for (const propRect of bucket) {
-                    if (propRect.baseY <= spriteY) continue;
-                    if (this._rectsOverlap(rect, propRect)) return true;
-                }
-            }
-        }
-        return false;
-    },
-
     _rectsOverlap(a, b) {
         return a.x < b.x + b.w
             && a.x + a.w > b.x
@@ -1921,3 +1698,226 @@ export const overlaySlotPlanner = {
             && a.y + a.h > b.y;
     },
 };
+
+function rectListHasOverlap(renderer, items, rect) {
+    for (const item of items) {
+        if (renderer._rectsOverlap(rect, item.rect || item)) return true;
+    }
+    return false;
+}
+
+function layoutThoughtColumns(sprite) {
+    const thread = sprite._statusThread || THOUGHT_NO_THREAD;
+    const clock = sprite._statusClock === true;
+    const chip = !clock && Boolean(sprite.thoughtRepoAccent?.());
+    const tagLength = clock ? 0 : (sprite.thoughtSpeakerTag?.() || '').length;
+    const merged = sprite.bubbleMergedCount || 1;
+    const history = sprite._thoughtHistoryLimit ?? THOUGHT_HISTORY_LIMIT;
+    const maxText = sprite._thoughtHeadMaxText ?? THOUGHT_HEAD.maxText;
+    sprite._thoughtColumn = layoutThoughtColumn(sprite._thoughtColumn || createThoughtColumn(), thread, clock, chip, 0, merged, history, maxText);
+    sprite._thoughtColumnTagged = layoutThoughtColumn(sprite._thoughtColumnTagged || createThoughtColumn(), thread, clock, chip, tagLength, merged, history, maxText);
+}
+
+function clearThoughtPlacement(sprite) {
+    sprite.bubbleSlot = null;
+    sprite.bubbleLateral = 0;
+    sprite.bubbleClampX = 0;
+    sprite._bubbleClamped = false;
+    sprite.bubbleOccluded = false;
+    sprite.bubbleMergedCount = 1;
+    sprite.bubbleMergedInto = null;
+    sprite._bubbleCandidate = null;
+    sprite._bubbleBlockedSince = 0;
+    sprite._bubbleBetterSince = 0;
+    sprite._thoughtSeatedAt = 0;
+    sprite._thoughtFiltered = false;
+}
+
+// Speakers wholly outside the visible canvas skip thought slots so they
+// never burn THOUGHT_BUDGET or draw off-screen clipped bubbles.
+function thoughtSpeakerOnScreen(renderer, sprite, viewport, zoom) {
+    const point = renderer.camera.worldToScreen(sprite.x, sprite.y);
+    const box = sprite._bodyBox;
+    const bodyLeft = point.x + (box ? box.left : -12) * zoom;
+    const bodyRight = point.x + (box ? box.right : 12) * zoom;
+    const bodyTop = point.y + (box ? box.top : -48) * zoom;
+    const bodyBottom = point.y + (box ? box.bottom : 0) * zoom;
+    return bodyRight > 0 && bodyLeft < viewport.width && bodyBottom > 0 && bodyTop < viewport.height;
+}
+
+// W3.4 — the base and leader landing for a speaker the depth pass hid
+// behind a split building: the tail tip sits THOUGHT_CROWN_GAP px above the
+// building's highest opaque row and the leader lands on the roofline in the
+// speaker's own column. False when the building's mask is unknown.
+function thoughtOccluderBase(renderer, sprite, s) {
+    const drawable = sprite._behindBuildingDrawable;
+    const id = drawable?.entry?.id;
+    const assets = renderer.assets;
+    if (!id || !assets?.getDims) return false;
+    const crowns = renderer._thoughtCrowns || (renderer._thoughtCrowns = new Map());
+    let crown = crowns.get(id);
+    if (!crown) {
+        const dims = assets.getDims(id);
+        const mask = assets.getMask?.(id);
+        if (!dims || !mask) return false;
+        const first = mask.indexOf(1);
+        crown = { w: dims.w, h: dims.h, mask, firstRow: first >= 0 ? Math.floor(first / dims.w) : 0 };
+        crowns.set(id, crown);
+    }
+    const [ax, ay] = assets.getAnchor(id);
+    const left = drawable.wx - ax;
+    const top = drawable.wy - ay;
+    const column = Math.max(0, Math.min(crown.w - 1, Math.round(sprite.x - left)));
+    let roof = crown.firstRow;
+    for (let row = crown.firstRow; row < crown.h; row++) {
+        if (crown.mask[row * crown.w + column]) {
+            roof = row;
+            break;
+        }
+    }
+    sprite.bubbleBaseY = top + crown.firstRow - (THOUGHT_CROWN_GAP + THOUGHT_LEADER_TIP) * s;
+    sprite.bubbleAnchorDy = Math.round((top + roof - sprite.bubbleBaseY) / s);
+    return true;
+}
+
+// Horizontal screen-px shift required to keep candidate `index` inside
+// `[viewWorld.left, viewWorld.right]`, or 0 when it already fits.
+function thoughtClampX(renderer, sprite, index, s, viewWorld) {
+    if (!viewWorld) return 0;
+    const unclamped = renderer._thoughtCandidateRects(sprite, index, s, 0).body;
+    if (unclamped.x >= viewWorld.left && unclamped.x + unclamped.w <= viewWorld.right) return 0;
+    const lateral = THOUGHT_CANDIDATE_LATERAL[index] * (sprite._thoughtSide || 1);
+    const column = sprite._thoughtColumnTagged;
+    const baseLeft = sprite._thoughtAnchorX + (thoughtLateralShift(column, lateral) + column.left) * s;
+    const width = column.width * s;
+    if (baseLeft < viewWorld.left) return Math.ceil((viewWorld.left - baseLeft) / s);
+    if (baseLeft + width > viewWorld.right) {
+        const targetLeft = Math.max(viewWorld.left, viewWorld.right - width);
+        return Math.floor((targetLeft - baseLeft) / s);
+    }
+    return 0;
+}
+
+// World area of `body` that falls outside `viewWorld` or overlaps any
+// reserved chrome rect (`getReservedRects()`). Zero means fully in bounds
+// and clear of chrome.
+function thoughtBoundsViolationArea(renderer, body, viewWorld, reservedWorld) {
+    let penalty = 0;
+    if (viewWorld) {
+        const viewRect = renderer._thoughtViewRectScratch || (renderer._thoughtViewRectScratch = { x: 0, y: 0, w: 0, h: 0 });
+        viewRect.x = viewWorld.left;
+        viewRect.y = viewWorld.top;
+        viewRect.w = Math.max(0, viewWorld.right - viewWorld.left);
+        viewRect.h = Math.max(0, viewWorld.bottom - viewWorld.top);
+        const inside = rectIntersectionArea(body, viewRect);
+        const total = Math.max(0, body.w * body.h);
+        if (inside < total) penalty += total - inside;
+    }
+    if (reservedWorld?.length) {
+        for (const chrome of reservedWorld) penalty += rectIntersectionArea(body, chrome);
+    }
+    return penalty;
+}
+
+function isRoutineFoldCandidate(renderer, sprite) {
+    if (!sprite || sprite.selected || sprite.hovered || sprite.agent?.userNamed) return false;
+    if (isAttentionStatus(sprite.agent?.status)) return false;
+    const spawnAge = performance.now() - (sprite.addedAt || 0);
+    // A burst must not grant twelve seconds of overlapping names to the whole crowd.
+    if (renderer.agentSprites.size < 24 && spawnAge >= 0 && spawnAge < 12000) return false;
+    return true;
+}
+
+function agentIdentityText(sprite) {
+    const baseName = String(sprite.agent?.name || sprite.agent?.displayName || '').trim() || 'Agent';
+    if (sprite.labelPlate) return sprite.nickname ? `${baseName} ${sprite.nickname}` : baseName;
+    return sprite.readVerb || baseName;
+}
+
+// S13 — the T2 plate stays inside the visible canvas: a body at the edge
+// keeps its plate whole (shifted along the edge), never cut by the frame
+// or the Activity Panel beside it. Screen px, applied by AgentSprite.
+// Returns false when no part of the body is in the canvas: a plate held
+// at the edge for an unseen body would be an orphan.
+function clampIdentityPlate(renderer, sprite, viewport, zoom) {
+    if (!renderer.camera?.worldToScreen || !viewport?.width) return true;
+    const point = renderer.camera.worldToScreen(sprite.x, sprite._visualAnchorY?.() ?? sprite.y);
+    const box = sprite._bodyBox;
+    const bodyLeft = point.x + (box ? box.left : -12) * zoom;
+    const bodyRight = point.x + (box ? box.right : 12) * zoom;
+    const bodyTop = point.y + (box ? box.top : -48) * zoom;
+    const bodyBottom = point.y + (box ? box.bottom : 0) * zoom;
+    if (bodyRight <= 0 || bodyLeft >= viewport.width || bodyBottom <= 0 || bodyTop >= viewport.height) return false;
+    const width = identityWidth(renderer, sprite, true);
+    const top = point.y + (typeof sprite.identityLabelTopPx === 'function' ? sprite.identityLabelTopPx(zoom) : identityLabelTop(zoom));
+    const left = point.x - Math.round(width / 2);
+    const margin = 4;
+    let shiftX = 0;
+    if (left < margin) shiftX = margin - left;
+    else if (left + width > viewport.width - margin) shiftX = viewport.width - margin - (left + width);
+    let shiftY = 0;
+    const bottom = top + IDENTITY_LABEL.plateHeight;
+    if (bottom > viewport.height - margin) shiftY = viewport.height - margin - bottom;
+    sprite.labelShiftX = Math.round(shiftX);
+    sprite.labelShiftY = Math.round(shiftY);
+    return true;
+}
+
+// True when a T4 name rect (world units) crosses the drawn body of any
+// other visible villager.
+function nameRectHitsOtherBody(renderer, rect, owner, sprites) {
+    const grid = renderer._overlayBodyGrid;
+    if (grid && sprites === renderer._overlayPrioritizedSprites && sprites.length > 32) {
+        // Build lazily. Overview and decision focus often admit no T4
+        // candidates at all. Keep the unlifted body geometry of the scan.
+        if (grid.built !== grid.generation) {
+            grid.built = grid.generation;
+            for (const other of sprites) {
+                const box = other._bodyBox;
+                if (!box) continue;
+                const body = other._nameObstacle ||= {};
+                body.x = other.x + box.left;
+                body.y = other.y + box.top;
+                body.w = box.right - box.left;
+                body.h = box.bottom - box.top;
+                renderer._insertRectGridItem(grid, body);
+            }
+        }
+        return overlaySlotPlanner._rectGridHasOverlap.call(renderer, grid, rect, owner._nameObstacle);
+    }
+    for (const other of sprites) {
+        if (other === owner) continue;
+        const box = other._bodyBox;
+        if (!box) continue;
+        const left = other.x + box.left;
+        const top = other.y + box.top;
+        if (rect.x < left + (box.right - box.left)
+            && rect.x + rect.w > left
+            && rect.y < top + (box.bottom - box.top)
+            && rect.y + rect.h > top) return true;
+    }
+    return false;
+}
+
+// True when a candidate name-tag rect overlaps the front band of a static
+// prop that draws IN FRONT of the agent (baseY > spriteY, matching the
+// depth sort). Props behind the agent draw under the tag and stay allowed.
+function nameSlotRectHitsProp(renderer, rect, spriteY) {
+    const index = renderer._propFootprintIndex;
+    if (!index || !index.size) return false;
+    const x0 = Math.floor(rect.x / NAME_SLOT_PROP_CELL);
+    const x1 = Math.floor((rect.x + rect.w) / NAME_SLOT_PROP_CELL);
+    const y0 = Math.floor(rect.y / NAME_SLOT_PROP_CELL);
+    const y1 = Math.floor((rect.y + rect.h) / NAME_SLOT_PROP_CELL);
+    for (let cx = x0; cx <= x1; cx++) {
+        for (let cy = y0; cy <= y1; cy++) {
+            const bucket = index.get(`${cx},${cy}`);
+            if (!bucket) continue;
+            for (const propRect of bucket) {
+                if (propRect.baseY <= spriteY) continue;
+                if (renderer._rectsOverlap(rect, propRect)) return true;
+            }
+        }
+    }
+    return false;
+}

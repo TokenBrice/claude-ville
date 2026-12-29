@@ -60,7 +60,7 @@ function agentAt(renderer, worldX, worldY, surface) {
         const sprite = visible[i];
         if (!isSelectableSprite(renderer, sprite)) continue;
         if (sprite.hitTest(worldX, worldY) && renderer.agentSprites.get(sprite.agent.id) === sprite
-            && !renderer._surfaceHidesBody(surface, sprite)) return sprite;
+            && !surfaceHidesBody(surface, sprite)) return sprite;
     }
     return null;
 }
@@ -166,7 +166,7 @@ export const worldInput = {
                 cancelAnimationFrame(this._agentHoverRafId);
                 this._agentHoverRafId = null;
             }
-            this._setHoveredAgentSprite(null);
+            setHoveredAgentSprite(this, null);
             this.buildingRenderer?.setHovered(null);
             this.villageDirector?.setHoveredBuilding?.(null);
             this.harborTraffic?.setHoveredShip?.(null);
@@ -228,7 +228,7 @@ export const worldInput = {
             cancelAnimationFrame(this._agentHoverRafId);
             this._agentHoverRafId = null;
         }
-        this._setHoveredAgentSprite(null);
+        setHoveredAgentSprite(this, null);
         if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
         this._onKeyDown = null;
         this._fleetCard?.close();
@@ -351,11 +351,11 @@ export const worldInput = {
         }
 
         if (event.code === 'Equal' || event.code === 'NumpadAdd') {
-            if (this._zoomByKeyboard(1)) event.preventDefault();
+            if (zoomByKeyboard(this, 1)) event.preventDefault();
             return;
         }
         if (event.code === 'Minus' || event.code === 'NumpadSubtract') {
-            if (this._zoomByKeyboard(-1)) event.preventDefault();
+            if (zoomByKeyboard(this, -1)) event.preventDefault();
             return;
         }
         if (event.code === 'KeyF') {
@@ -418,34 +418,6 @@ export const worldInput = {
         return Boolean(this.selectedAgent);
     },
 
-    _zoomByKeyboard(direction = 1) {
-        const camera = this.camera;
-        if (!camera) return false;
-        if (typeof camera.zoomByStep === 'function') return camera.zoomByStep(direction);
-        const steps = Array.isArray(camera.zoomSteps) && camera.zoomSteps.length
-            ? camera.zoomSteps
-            : [camera.minZoom || 1, camera.maxZoom || 3];
-        const zoom = camera.zoom || 1;
-        const currentIndex = steps.reduce((bestIndex, step, index) => (
-            Math.abs(step - zoom) < Math.abs(steps[bestIndex] - zoom) ? index : bestIndex
-        ), 0);
-        const nextIndex = Math.max(0, Math.min(steps.length - 1, currentIndex + direction));
-        const targetZoom = steps[nextIndex];
-        if (targetZoom === zoom) return false;
-        camera.abortDirectorGlide?.();
-        camera.noteUserInput?.();
-        camera._setZoomAboutCenter?.(targetZoom);
-        return true;
-    },
-
-    _surfaceHidesBody(surface, sprite) {
-        if (!surface || (surface.selectable && surface.h <= 0)) return false;
-        const h = sprite._currentBridgeLift?.() || 0;
-        // Upright cutout height at the pointer, measured from the lifted foot.
-        const bodyH = Math.max(h, sprite.y - surface.y);
-        return surface.blockerDepth > 2 * sprite.y + bodyH / 2;
-    },
-
     _handleClick(worldX, worldY, touch = false) {
         if (!this.agentSprites.size && !this.buildingRenderer) return;
         this._invalidateIdleFrame();
@@ -481,7 +453,7 @@ export const worldInput = {
             const visible = pickList(this);
             for (let i = visible.length - 1; i >= 0; i--) {
                 const sprite = visible[i];
-                if (!isSelectableSprite(this, sprite) || sprite.isArrivalPending() || this._surfaceHidesBody(surface, sprite)) continue;
+                if (!isSelectableSprite(this, sprite) || sprite.isArrivalPending() || surfaceHidesBody(surface, sprite)) continue;
                 const box = sprite._bodyBox;
                 const x = sprite._placeX ?? sprite.x;
                 const y = sprite._placeY ?? sprite.y;
@@ -511,7 +483,7 @@ export const worldInput = {
             const pillar = this.isleLandmarks?.hitTestQuotaPillar?.(worldX, worldY) ?? null;
             if (pillar) {
                 this._closeFleetCard();
-                this._openQuotaLedgerCard(pillar.provider, { focus: true });
+                openQuotaLedgerCard(this, pillar.provider, { focus: true });
                 return;
             }
         }
@@ -539,7 +511,7 @@ export const worldInput = {
             if (this._disposed) return;
             const plate = this._sampleHoverPlate();
             if (!plate) return;
-            if (this._hoverPoint) this._ensureHoverPlate()?.update(plate.text, this._hoverPoint, plate.target, plate.key ?? plate.text);
+            if (this._hoverPoint) ensureHoverPlate(this)?.update(plate.text, this._hoverPoint, plate.target, plate.key ?? plate.text);
         });
     },
 
@@ -551,10 +523,10 @@ export const worldInput = {
         if (!point || !this.camera) return null;
         const world = this.camera.screenToWorld(point.x, point.y);
         const attention = attentionAgentAt(this._attentionLayout, point.x, point.y);
-        const hit = attention ? null : this._applyAgentHover(world.x, world.y);
+        const hit = attention ? null : applyAgentHover(this, world.x, world.y);
         const lore = attention || hit ? null : this._worldHoverInfo(world.x, world.y);
         if (attention) {
-            this._setHoveredAgentSprite(null);
+            setHoveredAgentSprite(this, null);
             this.buildingRenderer?.setHovered(null);
             this.villageDirector?.setHoveredBuilding?.(null);
             this.harborTraffic?.setHoveredShip?.(null);
@@ -577,53 +549,6 @@ export const worldInput = {
         if (sample) plate.update(sample.text, this._hoverPoint, sample.target, sample.key ?? sample.text);
     },
 
-    _applyAgentHover(worldX, worldY) {
-        const surface = pickSurfaceAtWorld(worldX, worldY, this.surfaceRegistry, this.waterTiles);
-        const hit = agentAt(this, worldX, worldY, surface);
-        this._setHoveredAgentSprite(hit);
-        if (hit) {
-            // Agents win over buildings/ships/monuments, same precedence as
-            // _handleClick: suppress the hover the synchronous pass applied.
-            this.buildingRenderer?.setHovered(null);
-            this.villageDirector?.setHoveredBuilding?.(null);
-            this.harborTraffic?.setHoveredShip?.(null);
-        }
-        return hit;
-    },
-
-    _ensureHoverPlate() {
-        const host = this.canvas?.parentElement;
-        if (!host) return null;
-        this._hoverPlate ||= new WorldHoverPlate({
-            host,
-            reservedRects: () => [
-                ...getReservedRects(),
-                ...(this._attentionLayout?.plates || []).map(plate => plate.rect),
-            ],
-            resample: () => this._sampleHoverPlate(),
-        });
-        return this._hoverPlate;
-    },
-
-    // An arrival proves the building only where the body stands on one of
-    // that building's visit tiles (a chat approach records an arrival too,
-    // wherever the partner stood).
-    _standsOnVisitTile(sprite, buildingType) {
-        const building = sprite._buildingForType?.(buildingType);
-        const tiles = building?.visitTiles;
-        if (!Array.isArray(tiles) || !tiles.length) return false;
-        const at = worldToTile(sprite.x, sprite.y);
-        return tiles.some((tile) => tile
-            && Math.abs(Number(tile.tileX) - at.tileX) <= 0.5
-            && Math.abs(Number(tile.tileY) - at.tileY) <= 0.5);
-    },
-
-    _screenRectForWorld(left, top, right, bottom) {
-        const a = this.camera.worldToScreen(left, top);
-        const b = this.camera.worldToScreen(right, bottom);
-        return { left: a.x, top: a.y, right: b.x, bottom: b.y };
-    },
-
     // XP-4 — the plate's text and the screen rect it must not cover. A
     // villager gets its `name · building · tool · age` line beside its body,
     // the building only once it has arrived there and stands still, and a
@@ -635,24 +560,16 @@ export const worldInput = {
         const box = hit._bodyBox;
         const anchorY = hit._visualAnchorY?.() ?? hit.y;
         const target = box
-            ? this._screenRectForWorld(hit.x + box.left, anchorY + box.top, hit.x + box.right, anchorY + Math.max(box.bottom, 4))
+            ? screenRectForWorld(this, hit.x + box.left, anchorY + box.top, hit.x + box.right, anchorY + Math.max(box.bottom, 4))
             : null;
         const behavior = hit.behavior;
         const arrived = !hit.moving && hit._lastBuildingType
             && behavior?.arrivedAt != null && behavior.building === hit._lastBuildingType
-            && this._standsOnVisitTile(hit, hit._lastBuildingType);
+            && standsOnVisitTile(hit, hit._lastBuildingType);
         const line = villagerHoverLine(hit.agent, { buildingType: arrived ? hit._lastBuildingType : null });
         const entry = hit._activitySnapshot;
         const source = entry?.text && entry.source ? dialogueSourceLabel(entry) : '';
         return { text: source ? `${line}\n${source}` : line, target, key: `agent:${hit.agent?.id ?? ''}` };
-    },
-
-    _setHoveredAgentSprite(sprite) {
-        if (this._hoveredAgentSprite === sprite) return;
-        this._invalidateIdleFrame();
-        if (this._hoveredAgentSprite) this._hoveredAgentSprite.setHovered(false);
-        this._hoveredAgentSprite = sprite || null;
-        if (this._hoveredAgentSprite) this._hoveredAgentSprite.setHovered(true);
     },
 
     // The scenery under a world point as `{ text, target }`: its lore and the
@@ -708,7 +625,7 @@ export const worldInput = {
             : hoveredShip ? this.harborTraffic?.shipWorldBounds?.(hoveredShip)
                 : repoStone ? this.chronicleMonuments?.repoStones?.worldBounds?.(repoStone)
                     : quotaPillar ? this.isleLandmarks?.quotaPillarWorldBounds?.(quotaPillar) : null;
-        if (bounds) return { text, key, clickable, target: this._screenRectForWorld(bounds.left, bounds.top, bounds.right, bounds.bottom) };
+        if (bounds) return { text, key, clickable, target: screenRectForWorld(this, bounds.left, bounds.top, bounds.right, bounds.bottom) };
         const point = this.camera.worldToScreen(worldX, worldY);
         const pad = HOVER_PLATE_POINTER_PAD;
         return { text, key, clickable, target: { left: point.x - pad, top: point.y - pad, right: point.x + pad, bottom: point.y + pad } };
@@ -755,27 +672,6 @@ export const worldInput = {
 
     _closeFleetCard() {
         this._fleetCard?.close();
-    },
-
-    // ─── v0.69 E2 Runic Tide-Terrace Quota Ledger card ───────────────────
-    _openQuotaLedgerCard(provider = null, { focus = false } = {}) {
-        const landmarks = this.isleLandmarks;
-        const host = this.canvas?.parentElement;
-        if (!landmarks || !host) return;
-        const snap = landmarks.usageSnapshot?.() || { usage: null, version: 0 };
-        const model = buildQuotaLedgerModel(snap.usage, { activeProvider: provider });
-        this._quotaLedgerCard ||= new QuotaLedgerCard({
-            host,
-            onClose: () => {
-                this._quotaLedgerProvider = null;
-                this._quotaLedgerVersion = -1;
-            },
-        });
-        this._quotaLedgerProvider = provider || null;
-        this._quotaLedgerVersion = snap.version;
-        this._quotaLedgerCard.open(model, { activeProvider: provider, focus });
-        this._updateQuotaLedgerCard();
-        this._invalidateIdleFrame();
     },
 
     _closeQuotaLedgerCard(opts) {
@@ -859,10 +755,10 @@ export const worldInput = {
         // (a tap still opens the fleet card). The agent pass uses the same
         // front-most/arrival filters, and a villager wins over the scenery.
         const lore = this._worldHoverInfo(world.x, world.y, { touch: true });
-        const plate = this._hoverPlateContent(this._applyAgentHover(world.x, world.y), lore);
+        const plate = this._hoverPlateContent(applyAgentHover(this, world.x, world.y), lore);
         this._onMouseLeaveMain();
         if (!plate.text) return false;
-        return this._ensureHoverPlate()?.showNow(plate.text, { x: clientX - rect.left, y: clientY - rect.top }, { target: plate.target }) || false;
+        return ensureHoverPlate(this)?.showNow(plate.text, { x: clientX - rect.left, y: clientY - rect.top }, { target: plate.target }) || false;
     },
 
     _dismissTouchInfo() {
@@ -884,3 +780,107 @@ export const worldInput = {
         return reasons.length ? `${label}: ${count} - ${reasons.join(', ')}` : `${label}: ${count}`;
     },
 };
+
+function zoomByKeyboard(renderer, direction = 1) {
+    const camera = renderer.camera;
+    if (!camera) return false;
+    if (typeof camera.zoomByStep === 'function') return camera.zoomByStep(direction);
+    const steps = Array.isArray(camera.zoomSteps) && camera.zoomSteps.length
+        ? camera.zoomSteps
+        : [camera.minZoom || 1, camera.maxZoom || 3];
+    const zoom = camera.zoom || 1;
+    const currentIndex = steps.reduce((bestIndex, step, index) => (
+        Math.abs(step - zoom) < Math.abs(steps[bestIndex] - zoom) ? index : bestIndex
+    ), 0);
+    const nextIndex = Math.max(0, Math.min(steps.length - 1, currentIndex + direction));
+    const targetZoom = steps[nextIndex];
+    if (targetZoom === zoom) return false;
+    camera.abortDirectorGlide?.();
+    camera.noteUserInput?.();
+    camera._setZoomAboutCenter?.(targetZoom);
+    return true;
+}
+
+function surfaceHidesBody(surface, sprite) {
+    if (!surface || (surface.selectable && surface.h <= 0)) return false;
+    const h = sprite._currentBridgeLift?.() || 0;
+    // Upright cutout height at the pointer, measured from the lifted foot.
+    const bodyH = Math.max(h, sprite.y - surface.y);
+    return surface.blockerDepth > 2 * sprite.y + bodyH / 2;
+}
+
+function applyAgentHover(renderer, worldX, worldY) {
+    const surface = pickSurfaceAtWorld(worldX, worldY, renderer.surfaceRegistry, renderer.waterTiles);
+    const hit = agentAt(renderer, worldX, worldY, surface);
+    setHoveredAgentSprite(renderer, hit);
+    if (hit) {
+        // Agents win over buildings/ships/monuments, same precedence as
+        // _handleClick: suppress the hover the synchronous pass applied.
+        renderer.buildingRenderer?.setHovered(null);
+        renderer.villageDirector?.setHoveredBuilding?.(null);
+        renderer.harborTraffic?.setHoveredShip?.(null);
+    }
+    return hit;
+}
+
+function ensureHoverPlate(renderer) {
+    const host = renderer.canvas?.parentElement;
+    if (!host) return null;
+    renderer._hoverPlate ||= new WorldHoverPlate({
+        host,
+        reservedRects: () => [
+            ...getReservedRects(),
+            ...(renderer._attentionLayout?.plates || []).map(plate => plate.rect),
+        ],
+        resample: () => renderer._sampleHoverPlate(),
+    });
+    return renderer._hoverPlate;
+}
+
+// An arrival proves the building only where the body stands on one of
+// that building's visit tiles (a chat approach records an arrival too,
+// wherever the partner stood).
+function standsOnVisitTile(sprite, buildingType) {
+    const building = sprite._buildingForType?.(buildingType);
+    const tiles = building?.visitTiles;
+    if (!Array.isArray(tiles) || !tiles.length) return false;
+    const at = worldToTile(sprite.x, sprite.y);
+    return tiles.some((tile) => tile
+        && Math.abs(Number(tile.tileX) - at.tileX) <= 0.5
+        && Math.abs(Number(tile.tileY) - at.tileY) <= 0.5);
+}
+
+function screenRectForWorld(renderer, left, top, right, bottom) {
+    const a = renderer.camera.worldToScreen(left, top);
+    const b = renderer.camera.worldToScreen(right, bottom);
+    return { left: a.x, top: a.y, right: b.x, bottom: b.y };
+}
+
+function setHoveredAgentSprite(renderer, sprite) {
+    if (renderer._hoveredAgentSprite === sprite) return;
+    renderer._invalidateIdleFrame();
+    if (renderer._hoveredAgentSprite) renderer._hoveredAgentSprite.setHovered(false);
+    renderer._hoveredAgentSprite = sprite || null;
+    if (renderer._hoveredAgentSprite) renderer._hoveredAgentSprite.setHovered(true);
+}
+
+// ─── v0.69 E2 Runic Tide-Terrace Quota Ledger card ───────────────────
+function openQuotaLedgerCard(renderer, provider = null, { focus = false } = {}) {
+    const landmarks = renderer.isleLandmarks;
+    const host = renderer.canvas?.parentElement;
+    if (!landmarks || !host) return;
+    const snap = landmarks.usageSnapshot?.() || { usage: null, version: 0 };
+    const model = buildQuotaLedgerModel(snap.usage, { activeProvider: provider });
+    renderer._quotaLedgerCard ||= new QuotaLedgerCard({
+        host,
+        onClose: () => {
+            renderer._quotaLedgerProvider = null;
+            renderer._quotaLedgerVersion = -1;
+        },
+    });
+    renderer._quotaLedgerProvider = provider || null;
+    renderer._quotaLedgerVersion = snap.version;
+    renderer._quotaLedgerCard.open(model, { activeProvider: provider, focus });
+    renderer._updateQuotaLedgerCard();
+    renderer._invalidateIdleFrame();
+}

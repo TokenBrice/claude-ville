@@ -11,9 +11,9 @@ import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { patinaFor } from '../../application/AgentBiographyService.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { Camera } from './Camera.js';
-import { createMotionClock, advanceMotionClock, virtualFramesFor, SPEED_RUNGS } from './MotionClock.js';
-import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, admitFrame, ambientFrame, createFramePacing, frameSleepMs, resetFramePacing } from './FramePacing.js';
-import { takeLiveMoment, releaseEffectStamps } from './EffectStamps.js';
+import { createMotionClock, SPEED_RUNGS } from './MotionClock.js';
+import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, ambientFrame } from './FramePacing.js';
+import { takeLiveMoment } from './EffectStamps.js';
 import {
     createFrameEnvelope,
     recordFrameEnvelope,
@@ -91,7 +91,7 @@ import { CouncilRibbon } from './CouncilRibbon.js';
 import { InspectionGlass, GLASS_EVENT, readGlassSetting } from './InspectionGlass.js';
 import { postcardFrame, strikePostcard } from './Postcard.js';
 import { fireBreath, HEARTH_TONE } from './LightSourceRegistry.js';
-import { applyTeamPlazaPreferences, getCouncilRingDiagnostics, releaseCouncilRingState } from './CouncilRing.js';
+import { applyTeamPlazaPreferences, getCouncilRingDiagnostics } from './CouncilRing.js';
 import { ArrivalDepartureController } from './ArrivalDeparture.js';
 import { agentPathAlias, extractRecipientName } from '../../domain/services/RecipientResolver.js';
 import { isAgentMessageTool } from '../../domain/services/ToolIdentity.js';
@@ -109,7 +109,19 @@ import { setRestSeatVisualBeat } from './RestSeats.js';
 import { worldEffectLevel } from './postfx/PostFxLadder.js';
 import { renderWorldFrame } from './WorldFrameRenderer.js';
 import { snapshotWebglFence } from './gpu/WebglProbe.js';
+import { installDelegateMethods } from './installDelegateMethods.js';
 import { worldBackendController } from './WorldBackendController.js';
+import {
+    WORLD_FRAME_ERROR_REPORT_INTERVAL_MS,
+    WORLD_FRAME_MAX_CONSECUTIVE_FAILURES,
+    destroyWorld,
+    initializeWorldLifecycle,
+    invalidateViewportCaches,
+    resumeAfterFrameFailure,
+    setWorldModeActive,
+    startWorld,
+    worldLifecycle,
+} from './WorldLifecycle.js';
 import {
     ARTIFACT_MIN_ZOOM,
     CAIRN_DOOR_ZONE_CAP,
@@ -139,7 +151,6 @@ import {
     gpuResourceAccounting,
     canvasDpr,
     releaseCanvasBackingStore,
-    releaseCanvasMap,
     unifiedRendererResourceAccounting,
 } from './CanvasBudget.js';
 import { weatherSurfaceMarks } from './WeatherSurfaceMarks.js';
@@ -151,17 +162,7 @@ import { createTrackedRosterMap, crowdStepper, PORTAL_COLD_SETTLE_LIMIT } from '
 
 export { GATE_ENTRY_LANES } from './CrowdStepper.js';
 
-// #8 — cadence of harbor reconciliation while the World loop is stopped.
-const HARBOR_SEMANTICS_IDLE_MS = 1000;
-const WATER_FRAME_STEP = 0.03;
 const NICKNAME_CACHE_LIMIT = 256;
-const WORLD_FRAME_ERROR_REPORT_INTERVAL_MS = 5000;
-const WORLD_FRAME_MAX_CONSECUTIVE_FAILURES = 3;
-const WORLD_FRAME_RETRY_INITIAL_MS = 1000;
-const WORLD_FRAME_RETRY_MAX_MS = 8000;
-// `frameId` while the loop sleeps between frames: a frame is still pending.
-const FRAME_SLEEPING = -1;
-const DEBUG_GLOBAL_OWNERS = new WeakMap();
 
 function snapshotWorldAgents(world, target) {
     target.length = 0;
@@ -345,9 +346,6 @@ export function orderedDither4(x = 0, y = 0) {
     return ((px + 2 * py) & 3) / 3;
 }
 
-
-
-
 // The Chronicle stores the live walker's floor together with its plan coordinates.
 class WorldTrailRenderer extends TrailRenderer {
     _addSample(sample, pending) {
@@ -520,12 +518,7 @@ export class IsometricRenderer {
         this._drawables = [];
         this._familiarMoteDrawables = [];
         this._harborPendingSignature = null; // so the first state goes out even when empty
-        this._contextLost = false;
-        this._disposed = false;
-        this.running = false;
-        this.frameId = null;
-        this._frameSleepTimer = null;
-        this._framePacing = createFramePacing();
+        initializeWorldLifecycle(this);
         // FP-1b — the ambient (30 fps) cadence: the last frame's verdict, the
         // camera it was judged on, and the last pointer input (rAF timebase).
         this._ambientHint = false;
@@ -649,39 +642,11 @@ export class IsometricRenderer {
         this._chronicleNextUpdateAt = 0;
         this._chronicleUpdating = false;
         this._chronicleUpdatePromise = null;
-        this._worldModeActive = true;
-        this._worldResourcesSuspended = false;
-        this._worldResourceGeneration = 0;
-        this._worldResumePromise = null;
-        this._worldResumeGeneration = null;
-        this._worldResumeFailures = 0;
-        // 0.3 — the boot reveal waits for the opening pose (App._openWorld).
-        this._firstFrameReason = 'boot-pending';
-        this.presentGeneration = 0;
-        this._worldSpritesDirty = false;
-        // VB-4 — between pauseForVisibility and resumeFromVisibility the agent
-        // handlers take the inactive branch: no frame would advance a walk.
-        this._visibilityPaused = false;
         this._idleFrameDirty = true;
         this._idleLastRenderCamera = { x: NaN, y: NaN, zoom: NaN };
         this._idleResourceWorkObserved = false;
         this._harborFailedPushState = null;
         this._activeWorkingCount = 0;
-        this._onModeChanged = null;
-        this._debugGlobals = new Map();
-        this._frameFailureStats = {
-            total: 0,
-            consecutive: 0,
-            lastStage: null,
-            lastMessage: null,
-            lastAt: 0,
-            lastReportedAt: -Infinity,
-            byStage: {},
-            paused: false,
-        };
-        this._frameFailureRecoveryTimer = null;
-        this._frameFailureRetryMs = WORLD_FRAME_RETRY_INITIAL_MS;
-        this._frameFailureEpisode = false;
         this._performanceSamples = null;
         this._frameEnvelope = createFrameEnvelope();
         this._frameTimer = null;
@@ -870,26 +835,6 @@ export class IsometricRenderer {
         this._prepareTerrainArtifactRead();
     }
 
-    _generatePaths() {
-        return terrainSceneBuild._generatePaths.call(this);
-    }
-
-    _buildingFrontageKeys(building) {
-        return terrainSceneBuild._buildingFrontageKeys.call(this, building);
-    }
-
-    _generateFrontageSpurs() {
-        return terrainSceneBuild._generateFrontageSpurs.call(this);
-    }
-
-    _buildingApproachTiles(building) {
-        return terrainSceneBuild._buildingApproachTiles.call(this, building);
-    }
-
-    _buildHarborWaterApronTiles() {
-        return terrainSceneBuild._buildHarborWaterApronTiles.call(this);
-    }
-
     _isVisualWaterTile(tileX, tileY, key = `${tileX},${tileY}`) {
         return this.waterTiles.has(key) || this.harborWaterApronTiles?.has(key);
     }
@@ -943,68 +888,12 @@ export class IsometricRenderer {
         return descriptors;
     }
 
-    _generatePlannedRoads() {
-        return terrainSceneBuild._generatePlannedRoads.call(this);
-    }
-
-    _addRoadPolyline(...args) {
-        return terrainSceneBuild._addRoadPolyline.call(this, ...args);
-    }
-
-    _addRoadSegment(from, to, ...args) {
-        return terrainSceneBuild._addRoadSegment.call(this, from, to, ...args);
-    }
-
-    _generateGateApproach() {
-        return terrainSceneBuild._generateGateApproach.call(this);
-    }
-
-    _markRoadMaterial(key, material) {
-        return terrainSceneBuild._markRoadMaterial.call(this, key, material);
-    }
-
-    _buildingRoadDestination(building) {
-        return terrainSceneBuild._buildingRoadDestination.call(this, building);
-    }
-
-    _commandPlazaHub(command) {
-        return terrainSceneBuild._commandPlazaHub.call(this, command);
-    }
-
-    _generateTownSquare(centerX, centerY) {
-        return terrainSceneBuild._generateTownSquare.call(this, centerX, centerY);
-    }
-
-    _addTownRoad(fromX, fromY, toX, toY) {
-        return terrainSceneBuild._addTownRoad.call(this, fromX, fromY, toX, toY);
-    }
-
-    _classifyRoadMaterials(plazaHubX, plazaHubY) {
-        return terrainSceneBuild._classifyRoadMaterials.call(this, plazaHubX, plazaHubY);
-    }
-
-    _generateTerrainFeatures() {
-        return terrainSceneBuild._generateTerrainFeatures.call(this);
-    }
-
-    _generateCommandCenterAmbience() {
-        return terrainSceneBuild._generateCommandCenterAmbience.call(this);
-    }
-
     _inMapBounds(tileX, tileY) {
         return tileX >= 0 && tileX <= MAP_SIZE - 1 && tileY >= 0 && tileY <= MAP_SIZE - 1;
     }
 
     _getCommandBuilding() {
         return this.world.buildings.get('command');
-    }
-
-    _addCommandRoadLine(startX, startY, endX, endY) {
-        return terrainSceneBuild._addCommandRoadLine.call(this, startX, startY, endX, endY);
-    }
-
-    _markCommandRoadTile(tileX, tileY) {
-        return terrainSceneBuild._markCommandRoadTile.call(this, tileX, tileY);
     }
 
     _generateAmbientEmitters() {
@@ -1028,67 +917,6 @@ export class IsometricRenderer {
         }));
     }
 
-    _tileNoise(tileX, tileY) {
-        return terrainSceneBuild._tileNoise.call(this, tileX, tileY);
-    }
-
-    _smoothNoise(x, y, ...args) {
-        return terrainSceneBuild._smoothNoise.call(this, x, y, ...args);
-    }
-
-    _installDebugGlobal(name, value) {
-        if (typeof window === 'undefined' || !name) return;
-        if (!this._debugGlobals.has(name)) {
-            this._debugGlobals.set(name, {
-                hadOwn: Object.prototype.hasOwnProperty.call(window, name),
-                previous: window[name],
-                value,
-            });
-        } else {
-            this._debugGlobals.get(name).value = value;
-        }
-        if (value && (typeof value === 'object' || typeof value === 'function')) {
-            DEBUG_GLOBAL_OWNERS.set(value, this);
-        }
-        window[name] = value;
-    }
-
-    _installFrameHealthHelper() {
-        if (typeof window === 'undefined') return;
-        if (!this._frameHealthHelper) {
-            this._frameHealthHelper = () => this.frameHealth();
-        }
-        const existing = window.__claudeVillePerf || {};
-        if (existing.frameHealth === this._frameHealthHelper) return;
-        window.__claudeVillePerf = {
-            ...existing,
-            frameHealth: this._frameHealthHelper,
-        };
-    }
-
-    _releaseFrameHealthHelper() {
-        if (typeof window === 'undefined') return;
-        const perf = window.__claudeVillePerf;
-        if (!perf || perf.frameHealth !== this._frameHealthHelper) return;
-        delete perf.frameHealth;
-    }
-
-    _releaseDebugGlobals() {
-        if (typeof window === 'undefined') {
-            this._debugGlobals.clear();
-            return;
-        }
-        for (const [name, entry] of this._debugGlobals) {
-            if (window[name] !== entry.value) continue;
-            const previousOwner = entry.previous && (typeof entry.previous === 'object' || typeof entry.previous === 'function')
-                ? DEBUG_GLOBAL_OWNERS.get(entry.previous)
-                : null;
-            if (entry.hadOwn && (!previousOwner || previousOwner.running)) window[name] = entry.previous;
-            else delete window[name];
-        }
-        this._debugGlobals.clear();
-    }
-
     /**
      * Stage B — start resolving the WebGPU world for `search` now (App calls
      * this as soon as the module loads, beside the asset fetch). A no-op when
@@ -1101,7 +929,7 @@ export class IsometricRenderer {
     }
 
     static prewarmBackend(...args) {
-        return worldBackendController.prewarmBackend.call(this, ...args);
+        return worldBackendController.prewarmBackend(...args);
     }
 
     /**
@@ -1114,51 +942,11 @@ export class IsometricRenderer {
      * takes WebGL2 (a fallback adapter takes Canvas).
      */
     resolveBackend(...args) {
-        return worldBackendController.resolveBackend.call(this, IsometricRenderer, ...args);
-    }
-
-    releaseResolvedBackend() {
-        return worldBackendController.releaseResolvedBackend.call(this);
-    }
-
-    _noteWorldBackend(webgpuNote) {
-        return worldBackendController._noteWorldBackend.call(this, webgpuNote);
-    }
-
-    _queueWebGpuSwitch(entry) {
-        return worldBackendController._queueWebGpuSwitch.call(this, entry);
-    }
-
-    _beginWorldSwap() {
-        return worldBackendController._beginWorldSwap.call(this);
-    }
-
-    _endWorldSwap(swap) {
-        return worldBackendController._endWorldSwap.call(this, swap);
-    }
-
-    _fallBackFromWebGpu(...args) {
-        return worldBackendController._fallBackFromWebGpu.call(this, ...args);
-    }
-
-    _stepFallbackPrep(...args) {
-        return worldBackendController._stepFallbackPrep.call(this, ...args);
-    }
-
-    _failFallbackPrep(prep, error) {
-        return worldBackendController._failFallbackPrep.call(this, prep, error);
-    }
-
-    _cancelFallbackPrep() {
-        return worldBackendController._cancelFallbackPrep.call(this);
-    }
-
-    _dropToCanvasWorld(note) {
-        return worldBackendController._dropToCanvasWorld.call(this, note);
-    }
-
-    _replaceFxCanvas(next) {
-        return worldBackendController._replaceFxCanvas.call(this, next);
+        return worldBackendController.resolveBackend.call(
+            this,
+            IsometricRenderer, // Owns the prewarm shared by all instances.
+            ...args,
+        );
     }
 
     show(canvas) {
@@ -1174,14 +962,10 @@ export class IsometricRenderer {
             return true;
         }
 
-        if (worldBackendController.initializeWorldBackend.call(this, canvas) === false) return false;
-        // #8 — the harbor's semantics (reconcile + `harbor:updated`) stay
-        // live while the World loop is stopped (Dashboard mode), so the
-        // sidebar ledger and the Dashboard lane chips never freeze. While the
-        // loop runs, `_update` reconciles and this timer does nothing.
-        this._harborSemanticsTimer = typeof setInterval === 'function'
-            ? setInterval(() => this._reconcileHarborWhileWorldStopped(), HARBOR_SEMANTICS_IDLE_MS)
-            : null;
+        return startWorld(this, canvas);
+    }
+
+    _initializeWorldScene(canvas) {
         if (!this.villageDirector) {
             this.villageDirector = new VillageDirector(this.world);
             this.villageDirector.setMotionScale?.(this.motionScale);
@@ -1286,8 +1070,9 @@ export class IsometricRenderer {
         this._installDebugGlobal('__villageDirector', () => this.villageDirector?.getSnapshot?.() || null);
         this._installDebugGlobal('__worldPerformance', () => this.getWorldPerformanceDiagnostics());
         this._installFrameHealthHelper();
+    }
 
-        // Subscribe to domain events
+    _subscribeWorldEvents() {
         this._unsubscribers.push(
             eventBus.on('audio:evensong', ({ active }) => {
                 this._evensongActive = Boolean(active);
@@ -1423,19 +1208,6 @@ export class IsometricRenderer {
             };
             this.chronicleStore.channel.addEventListener('message', this._chronicleChannelListener);
         }
-
-        worldInput._bindWorldInput.call(this, canvas);
-        this._onModeChanged = (mode) => this.setWorldModeActive(mode !== 'dashboard');
-        this._unsubscribers.push(eventBus.on('mode:changed', this._onModeChanged));
-
-        worldInput._bindTheatreWhisper.call(this);
-        this.running = true;
-        this._startLoop();
-        return true;
-    }
-
-    _handleDebugShortcut(event, ...args) {
-        return worldInput._handleDebugShortcut.call(this, event, ...args);
     }
 
     setReadMode(on) {
@@ -1462,19 +1234,11 @@ export class IsometricRenderer {
         return next;
     }
 
-    _releaseWorldKeys(event) {
-        return worldInput._releaseWorldKeys.call(this, event);
-    }
-
     setReadLock(locked) {
         this._readLocked = Boolean(locked);
         this.setReadMode(false);
         eventBus.emit('world:read-lock', this._readLocked);
         this._invalidateIdleFrame();
-    }
-
-    _scheduleWhisper(visible, delay) {
-        return worldInput._scheduleWhisper.call(this, visible, delay);
     }
 
     setTheatreMode(active, instant = false) {
@@ -1622,216 +1386,11 @@ export class IsometricRenderer {
     }
 
     hide() {
-        if (this._disposed) return;
-        this._disposed = true;
-        this._biographyReadGeneration++;
-        this._worldResourceGeneration++;
-        this.running = false;
-        this._stopLoop();
-        worldBackendController.disposeWorldBackend.call(this);
-        if (this.camera) {
-            this.camera.detach();
-        }
-        this.cameraDirector?.dispose?.();
-        this.cameraDirector = null;
-        this._offscreenCueState?.dispose?.();
-        this._unbindMotionPreference();
-        for (const unsub of this._unsubscribers) {
-            unsub();
-        }
-        this._unsubscribers = [];
-        if (this._invalidateWorldInputRect) worldInput._unbindWorldInput.call(this);
-        if (this._chronicleChannelListener && this.chronicleStore?.channel?.removeEventListener) {
-            this.chronicleStore.channel.removeEventListener('message', this._chronicleChannelListener);
-        }
-        this._chronicleChannelListener = null;
-        this.setTheatreMode(false, true);
-        this._clearCouncilFocus();
-        this.setReadLock(false);
-        this.postcardStudio?.destroy();
-        this.retoldScrubber?.destroy();
-        this._onModeChanged = null;
-        this.chronicler?.destroy?.();
-        this._sortedSprites = [];
-        this._allSpritesSnapshot.length = 0;
-        this._activeAgentsSnapshot.length = 0;
-        this._completedDepartures.length = 0;
-        this._visibleSortedSprites.length = 0;
-        this._visibleSpriteCandidates.clear();
-        this._overlayPrioritizedSprites.length = 0;
-        this._overlayBubbleSprites.length = 0;
-        this._overlayBubbleOrder.length = 0;
-        this._overlayBubbleBaseRects.length = 0;
-        if (this._thoughtSeated) this._thoughtSeated.length = 0;
-        this._agentLabelHitRects.length = 0;
-        this._overlayNameRects.length = 0;
-        this._overlayNameGrid.buckets.clear();
-        this._overlayClusterGrid.buckets.clear();
-        this._spritesNeedSort = true;
-        const alreadySuspended = this._worldResourcesSuspended;
-        this._suspendWorldModeResources();
-        if (alreadySuspended) this.releaseVolatileCaches();
-        releaseEffectStamps();
-        this.agentSprites.clear();
-        this._nicknames.clear();
-        this._patinaByIdentity?.clear?.();
-        this._benchClaimsByIdentity?.clear?.();
-        this._benchPatinaBySeat?.clear?.();
-        this._restSeatBackProps?.clear?.();
-        this._seatedSeatByAgent?.clear?.();
-        this._allyNodCooldowns?.clear?.();
-        this._occupancySummary = null;
-        this._cairnScratch = null;
-        this._childTrimById?.clear?.();
-        this._workflowRibbons?.byAgentId?.clear?.();
-        this._workflowRibbons?.byParentId?.clear?.();
-        AgentSprite.releaseSharedCaches?.();
-        this.compositor?.dispose?.();
-        this.gateTransits.clear();
-        this.particleSystem.clear();
-        this.buildingRenderer?.dispose?.();
-        this.trailRenderer?.dispose?.();
-        this.trailRenderer = null;
-        this.agentEventStream?.dispose?.();
-        this._unbindSquadNotice?.();
-        this._unbindSquadNotice = null;
-        this._unbindVerifiedOutcomes?.();
-        this._unbindVerifiedOutcomes = null;
-        releaseCouncilRingState(this.relationshipState);
-        this.relationshipState?.dispose?.();
-        if (this._harborSemanticsTimer) clearInterval(this._harborSemanticsTimer);
-        this._harborSemanticsTimer = null;
-        this.harborTraffic?.dispose?.();
-        this.landmarkActivity?.dispose?.();
-        this.chronicleMonuments?.dispose?.();
-        if (this._deferredChronicleBanners) this._deferredChronicleBanners.length = 0;
-        this.ritualConductor?.dispose?.();
-        this.villageDirector?.dispose?.();
-        if (getActiveMarkGovernor() === this.markGovernor) setActiveMarkGovernor(null);
-        this._releaseFrameHealthHelper();
-        this._releaseDebugGlobals();
-        this.agentEventStream = null;
-        this.relationshipState = null;
-        this.ritualConductor = null;
-        this.villageDirector = null;
-        this.visitIntentManager?.dispose?.();
-        this.visitTileAllocator?.dispose?.();
-        this._pairBuckets.clear();
-        this._pairIds.clear();
-        this._pairIdentityRanks.clear();
-        this._pairDuplicatePairs.clear();
-        this._pairColumnPool.length = 0;
-        this._pairBucketPool.length = 0;
-        if (this._orcaPools) {
-            this._orcaPools.agents.length = 0;
-            this._orcaPools.obstacles.length = 0;
-            this._orcaPools.seenSet.clear();
-        }
-        this.foliageRenderer?.clear?.();
-        this._atmosphereEffectSpriteCache.clear();
-        this.weatherRenderer?.dispose?.();
-        this.atmosphereState?.dispose?.();
-        // SeasonalAmbience holds no resources today; the optional chain keeps
-        // the lifecycle hook in place if a dispose method lands.
-        this.seasonalAmbience?.dispose?.();
-        this.overlayCtx = null;
-        this.overlayCanvas = null;
-        this.fxCanvas = null;
-    }
-
-    _startLoop() {
-        if (
-            !this.running
-            || this._disposed
-            || this.frameId !== null
-            || !this._worldModeActive
-            || this._worldResourcesSuspended
-            || this._contextLost
-            || this._frameFailureStats.paused
-        ) return;
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        const nowMs = performance.now();
-        const sleepMs = frameSleepMs(this._framePacing, nowMs, this._ambientTick(nowMs));
-        if (sleepMs > 0) {
-            this.frameId = FRAME_SLEEPING;
-            this._frameSleepTimer = setTimeout(() => this._wakeLoop(), sleepMs);
-            return;
-        }
-        this.frameId = requestAnimationFrame(frameTime => this._loop(frameTime));
-    }
-
-    // The sleep between frames is over, or input arrived during it.
-    _wakeLoop() {
-        if (this.frameId !== FRAME_SLEEPING) return;
-        clearTimeout(this._frameSleepTimer);
-        this.frameId = null;
-        this._startLoop();
-    }
-
-    _stopLoop() {
-        this._cancelFrameFailureRecovery();
-        if (this.frameId !== null) {
-            if (this.frameId === FRAME_SLEEPING) clearTimeout(this._frameSleepTimer);
-            else cancelAnimationFrame(this.frameId);
-            this.frameId = null;
-        }
-        resetFramePacing(this._framePacing);
-        this._fpsFrames = 0;
-        this._fpsWindowStart = null;
-        eventBus.emit('fps:updated', null);
+        destroyWorld(this);
     }
 
     setWorldModeActive(active) {
-        const nextActive = Boolean(active);
-        if (this._worldModeActive === nextActive) {
-            if (!nextActive) this._suspendWorldModeResources({ deferShade: true });
-            else void this._beginWorldModeResume();
-            return;
-        }
-        if (!nextActive) {
-            this.setTheatreMode(false, true);
-            this.setReadLock(false);
-            this._clearCouncilFocus();
-            this.inspectionGlass?.onBlur();
-            this.inspectionGlass?.setArmed(false);
-            eventBus.emit('world:glass-armed', false);
-            this.postcardStudio?.close();
-            this._closeFleetCard();
-            this._closeQuotaLedgerCard();
-        }
-        this._worldModeActive = nextActive;
-        this._lastFrameTime = performance.now();
-        if (nextActive) {
-            void this._beginWorldModeResume();
-        } else {
-            this._worldResourceGeneration++;
-            this._stopLoop();
-            this._suspendWorldModeResources({ deferShade: true });
-        }
-    }
-
-    pauseForVisibility() {
-        return worldBackendController.pauseForVisibility.call(this);
-    }
-
-    resumeFromVisibility(...args) {
-        return worldBackendController.resumeFromVisibility.call(this, ...args);
-    }
-
-    handleContextLost() {
-        return worldBackendController.handleContextLost.call(this);
-    }
-
-    handleContextRestored(...args) {
-        return worldBackendController.handleContextRestored.call(this, ...args);
-    }
-
-    _releaseWorldShade() {
-        return worldBackendController._releaseWorldShade.call(this);
-    }
-
-    releaseVolatileCaches(...args) {
-        return worldBackendController.releaseVolatileCaches.call(this, ...args);
+        setWorldModeActive(this, active);
     }
 
     _ensureTrailRenderer() {
@@ -1843,18 +1402,6 @@ export class IsometricRenderer {
             motionScale: this.motionScale,
             surfaceAt: (worldX, worldY) => this._trailSurfaceAt(worldX, worldY),
         });
-    }
-
-    _suspendWorldModeResources(...args) {
-        return worldBackendController._suspendWorldModeResources.call(this, ...args);
-    }
-
-    _beginWorldModeResume() {
-        return worldBackendController._beginWorldModeResume.call(this);
-    }
-
-    _resumeWorldModeResources(...args) {
-        return worldBackendController._resumeWorldModeResources.call(this, ...args);
     }
 
     _reconcileSpritesWithWorld() {
@@ -2009,38 +1556,6 @@ export class IsometricRenderer {
         this._sortedSprites = visible;
         this._spritesNeedSort = false;
         return visible;
-    }
-
-    _enumeratePropDrawables() {
-        return terrainSceneBuild._enumeratePropDrawables.call(this);
-    }
-
-    _buildStaticPropDrawables() {
-        return terrainSceneBuild._buildStaticPropDrawables.call(this);
-    }
-
-    _buildStaticPropFastDrawables() {
-        return terrainSceneBuild._buildStaticPropFastDrawables.call(this);
-    }
-
-    _enumerateVisibleStaticPropDrawables() {
-        return terrainSceneBuild._enumerateVisibleStaticPropDrawables.call(this);
-    }
-
-    _cachedPropDepthDrawable(sprite, ...args) {
-        return terrainSceneBuild._cachedPropDepthDrawable.call(this, sprite, ...args);
-    }
-
-    _shouldUseFastStaticProps() {
-        return terrainSceneBuild._shouldUseFastStaticProps.call(this);
-    }
-
-    _enumerateFastPropDrawables() {
-        return terrainSceneBuild._enumerateFastPropDrawables.call(this);
-    }
-
-    _propVisibleOnScreen(prop, viewport) {
-        return terrainSceneBuild._propVisibleOnScreen.call(this, prop, viewport);
     }
 
     _bindMotionPreference() {
@@ -2494,11 +2009,6 @@ export class IsometricRenderer {
     strikePostcard(options) {
         return strikePostcard(this, options);
     }
-
-    renderNow() {
-        return worldBackendController.renderNow.call(this);
-    }
-
 
     applyScenarioMetadata(metadata = {}) {
         if (!metadata || typeof metadata !== 'object') return false;
@@ -3006,51 +2516,8 @@ export class IsometricRenderer {
         return this.agentEventStream?.emitInitialToolEvents?.(replay) || 0;
     }
 
-    _handleWorldKeyboardCommand(event) {
-        return worldInput._handleWorldKeyboardCommand.call(this, event);
-    }
-
-    _handleCameraKeyboardCommand(event, activeElement) {
-        return worldInput._handleCameraKeyboardCommand.call(this, event, activeElement);
-    }
-
-    _isKeyboardEditTarget(element) {
-        return worldInput._isKeyboardEditTarget.call(this, element);
-    }
-
-    _worldOwnsFocus(element) {
-        return worldInput._worldOwnsFocus.call(this, element);
-    }
-
-    _isModalOpen() {
-        return worldInput._isModalOpen.call(this);
-    }
-
-    _cycleAgentSelection(...args) {
-        return worldInput._cycleAgentSelection.call(this, ...args);
-    }
-
-    _zoomByKeyboard(...args) {
-        return worldInput._zoomByKeyboard.call(this, ...args);
-    }
-
     invalidateViewportCaches() {
-        this._invalidateIdleFrame();
-        releaseCanvasBackingStore(this.atmosphereVignetteCache);
-        this.atmosphereVignetteCache = null;
-        this.atmosphereVignetteCacheKey = '';
-        releaseCanvasBackingStore(this._fastVignetteStamp);
-        this._fastVignetteStamp = null;
-        this._fastVignetteStampKey = '';
-        releaseCanvasBackingStore(this._poolLayer);
-        releaseCanvasBackingStore(this._poolShadeLayer);
-        this._poolLayer = null;
-        this._poolShadeLayer = null;
-        this._poolLayerRect = null;
-        releaseCanvasMap(this.lightGradientCache);
-        if (this.skyRenderer?.dispose) this.skyRenderer.dispose();
-        else this.skyRenderer?.releaseCache?.();
-        this.trailRenderer?.releaseCache?.();
+        invalidateViewportCaches(this);
     }
 
     _screenDpr() {
@@ -3081,14 +2548,6 @@ export class IsometricRenderer {
         const dpr = this._screenDpr();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         SpriteRenderer.disableSmoothing(ctx);
-    }
-
-    _resizeAuxiliaryBackingStores(width, height) {
-        return worldBackendController._resizeAuxiliaryBackingStores.call(this, width, height);
-    }
-
-    _setPostFxCanvasVisible(active) {
-        return worldBackendController._setPostFxCanvasVisible.call(this, active);
     }
 
     _addAgentSprite(agent) {
@@ -3135,7 +2594,7 @@ export class IsometricRenderer {
                 onArrive: (arrived) => this._enqueueArrivalRitual(arrived),
                 onCelebrationArrived: (celebrant, _pending, until) => notifySquadWatchers(celebrant, this.agentSprites.values(), until),
                 isPointWalkable: (x, y) => this._isWorldPointWalkable(x, y),
-                chatPositionCost: (sender, target, x, y) => crowdStepper._chatPositionCost.call(this, sender, target, x, y),
+                chatPositionCost: (sender, target, x, y) => this._chatPositionCost(sender, target, x, y),
                 // VB-15 — _beginAgentGateArrival places it below.
                 deferInitialTarget: true,
             });
@@ -3296,74 +2755,6 @@ export class IsometricRenderer {
         }
     }
 
-    _parentSpriteFor(agent, ...args) {
-        return crowdStepper._parentSpriteFor.call(this, agent, ...args);
-    }
-
-    _beginRelationshipArrival(agent) {
-        return crowdStepper._beginRelationshipArrival.call(this, agent);
-    }
-
-    _subagentLandingTile(agent, parentSprite) {
-        return crowdStepper._subagentLandingTile.call(this, agent, parentSprite);
-    }
-
-    _resolveLandingOverlap(sprite) {
-        return crowdStepper._resolveLandingOverlap.call(this, sprite);
-    }
-
-    _beginRelationshipDeparture(agent) {
-        return crowdStepper._beginRelationshipDeparture.call(this, agent);
-    }
-
-    _gateJitter(agent, ...args) {
-        return crowdStepper._gateJitter.call(this, agent, ...args);
-    }
-
-    _beginAgentGateArrival(agent, sprite) {
-        return crowdStepper._beginAgentGateArrival.call(this, agent, sprite);
-    }
-
-    _walkInThroughGate(agent, sprite) {
-        return crowdStepper._walkInThroughGate.call(this, agent, sprite);
-    }
-
-    _releaseGateEntries() {
-        return crowdStepper._releaseGateEntries.call(this);
-    }
-
-    _gateLaneClear(lane, ...args) {
-        return crowdStepper._gateLaneClear.call(this, lane, ...args);
-    }
-
-    _walkInThroughPortal(agent, sprite) {
-        return crowdStepper._walkInThroughPortal.call(this, agent, sprite);
-    }
-
-    _releasePortalEntries(...args) {
-        return crowdStepper._releasePortalEntries.call(this, ...args);
-    }
-
-    _settlePortalColdBurst(sprites) {
-        return crowdStepper._settlePortalColdBurst.call(this, sprites);
-    }
-
-    _beginAgentGateDeparture(agent) {
-        return crowdStepper._beginAgentGateDeparture.call(this, agent);
-    }
-
-    _beginAgentDeparture(agent) {
-        return crowdStepper._beginAgentDeparture.call(this, agent);
-    }
-
-    _finishGateDeparture(agentId) {
-        return crowdStepper._finishGateDeparture.call(this, agentId);
-    }
-
-    _returnFromGateDeparture(agent, sprite) {
-        return crowdStepper._returnFromGateDeparture.call(this, agent, sprite);
-    }
-
     _removeAgentSprite(agentId, { fade = true } = {}) {
         const sprite = this.agentSprites.get(agentId);
         if (!sprite) return;
@@ -3434,22 +2825,6 @@ export class IsometricRenderer {
         if (removed) this._markSpritesDirty();
     }
 
-    _isGateTransit(sprite, ...args) {
-        return crowdStepper._isGateTransit.call(this, sprite, ...args);
-    }
-
-    _isInGateChannelZone(sprite) {
-        return crowdStepper._isInGateChannelZone.call(this, sprite);
-    }
-
-    _isGateChannelTransit(sprite) {
-        return crowdStepper._isGateChannelTransit.call(this, sprite);
-    }
-
-    _updateGateDoorState(...args) {
-        return crowdStepper._updateGateDoorState.call(this, ...args);
-    }
-
     // 5.2 — steps the flora props' winter state from the season and the C-W2
     // snow bucket (called once a frame after the ground state). A step drops
     // the derived images and repaints the sorted flora props; the `cache`
@@ -3463,120 +2838,8 @@ export class IsometricRenderer {
         this._invalidateIdleFrame?.();
     }
 
-    _winterPropOpts(id) {
-        return terrainSceneBuild._winterPropOpts.call(this, id);
-    }
-
-    _terrainSurfaceOverlays() {
-        return terrainSceneBuild._terrainSurfaceOverlays.call(this);
-    }
-
-    _hasAgentNearGate() {
-        return crowdStepper._hasAgentNearGate.call(this);
-    }
-
-    _surfaceHidesBody(surface, sprite) {
-        return worldInput._surfaceHidesBody.call(this, surface, sprite);
-    }
-
-    _handleClick(worldX, worldY, ...args) {
-        return worldInput._handleClick.call(this, worldX, worldY, ...args);
-    }
-
-    _scheduleAgentHoverTest() {
-        return worldInput._scheduleAgentHoverTest.call(this);
-    }
-
-    _sampleHoverPlate() {
-        return worldInput._sampleHoverPlate.call(this);
-    }
-
-    _refreshHoverPlate(...args) {
-        return worldInput._refreshHoverPlate.call(this, ...args);
-    }
-
-    _applyAgentHover(worldX, worldY) {
-        return worldInput._applyAgentHover.call(this, worldX, worldY);
-    }
-
-    _ensureHoverPlate() {
-        return worldInput._ensureHoverPlate.call(this);
-    }
-
-    _standsOnVisitTile(sprite, buildingType) {
-        return worldInput._standsOnVisitTile.call(this, sprite, buildingType);
-    }
-
-    _screenRectForWorld(left, top, right, bottom) {
-        return worldInput._screenRectForWorld.call(this, left, top, right, bottom);
-    }
-
-    _hoverPlateContent(hit, ...args) {
-        return worldInput._hoverPlateContent.call(this, hit, ...args);
-    }
-
-    _setHoveredAgentSprite(sprite) {
-        return worldInput._setHoveredAgentSprite.call(this, sprite);
-    }
-
-    _worldHoverInfo(worldX, worldY, ...args) {
-        return worldInput._worldHoverInfo.call(this, worldX, worldY, ...args);
-    }
-
-    _shipHitSlop(...args) {
-        return worldInput._shipHitSlop.call(this, ...args);
-    }
-
-    _agentNameFor(id) {
-        return worldInput._agentNameFor.call(this, id);
-    }
-
-    _openFleetCard(query, ...args) {
-        return worldInput._openFleetCard.call(this, query, ...args);
-    }
-
-    _closeFleetCard() {
-        return worldInput._closeFleetCard.call(this);
-    }
-
-    _openQuotaLedgerCard(...args) {
-        return worldInput._openQuotaLedgerCard.call(this, ...args);
-    }
-
-    _closeQuotaLedgerCard(opts) {
-        return worldInput._closeQuotaLedgerCard.call(this, opts);
-    }
-
-    _updateQuotaLedgerCard() {
-        return worldInput._updateQuotaLedgerCard.call(this);
-    }
-
-    _updateFleetCard() {
-        return worldInput._updateFleetCard.call(this);
-    }
-
-    _focusFleet(query) {
-        return worldInput._focusFleet.call(this, query);
-    }
-
-    _showTouchInfo(clientX, clientY) {
-        return worldInput._showTouchInfo.call(this, clientX, clientY);
-    }
-
-    _dismissTouchInfo() {
-        return worldInput._dismissTouchInfo.call(this);
-    }
-
-    _buildingVisitorTooltip(building) {
-        return worldInput._buildingVisitorTooltip.call(this, building);
-    }
-
     _invalidateIdleFrame() {
         this._idleFrameDirty = true;
-    }
-
-    _requiresFreshGpuOutput() {
-        return worldBackendController._requiresFreshGpuOutput.call(this);
     }
 
     _cameraIdleStable() {
@@ -3657,10 +2920,6 @@ export class IsometricRenderer {
             || (Number(this._surfaceWetness) || 0) > 0.001
         ) return true;
         return false;
-    }
-
-    _pendingIdleResourceWork() {
-        return worldBackendController._pendingIdleResourceWork.call(this);
     }
 
     _canSkipIdleFrame(now = Date.now()) {
@@ -3771,228 +3030,8 @@ export class IsometricRenderer {
         return moved;
     }
 
-    _loop(frameTime) {
-        if (!this.running) return;
-        this.frameId = null;
-        if (!this._worldModeActive || this._contextLost) return;
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        // FP-1a: at most 60 fps on every backend (FP-1b: 30 for an ambient-only
-        // frame). A tick the cap holds only re-arms rAF: no update, clock,
-        // envelope or FPS sample.
-        const tickMs = Number.isFinite(frameTime) ? frameTime : performance.now();
-        if (!admitFrame(this._framePacing, tickMs, this._ambientTick(tickMs))) {
-            this._startLoop();
-            return;
-        }
-        let now = 0;
-        let frameGapMs = 0;
-        let perf = null;
-        let updateToken = null;
-        let renderToken = null;
-        let stage = 'pacing';
-        let updateMs = 0;
-        let renderMs = 0;
-        let updateStart = 0;
-        let renderStart = 0;
-        try {
-            now = performance.now();
-            updateStart = now;
-            renderStart = now;
-            frameGapMs = Number.isFinite(this._lastFrameTime) ? now - this._lastFrameTime : 0;
-            const dt = this._lastFrameTime ? Math.min(50, now - this._lastFrameTime) : 16;
-            // Only uninterrupted rAF timestamps are display-interval samples,
-            // and the ladder hears the paced interval (FP-5): never under the
-            // 60 fps period, so a frame the cap held is not a missed frame.
-            const presentIntervalMs = this._framePacing.intervalMs;
-            if (this._lastFrameTime === this._lastLoopFrameTime && presentIntervalMs !== null) {
-                this.gpuWorld?.notePresentInterval?.(presentIntervalMs);
-                this.postFx?.notePresentInterval?.(presentIntervalMs);
-            }
-            this._settleAfterFrameGap(now); // VB-4: no parade after a long gap
-            this._lastLoopFrameTime = now;
-            this._lastFrameTime = now;
-            stage = 'fallback-prep';
-            if (worldBackendController.shouldHoldFallbackFrame.call(this, now)) return;
-            if (this._frameFailureStats.paused) return;
-            stage = 'clock';
-            advanceMotionClock(this._motionClock, dt, this.motionScale ?? 1);
-            // Keep the film at real playback speed across a missed frame.
-            // Scene motion still uses its short, clamped stride delta.
-            if (this._worldFramePresented && this.replay && !this.retoldScrubber?.paused) {
-                this.replay.advanceReplay((frameGapMs || dt) * (this.retoldScrubber?.speed || 1), this.motionScale <= 0);
-                const clock = this.replay.replayClock;
-                if (this.retoldScrubber && clock && clock.now !== this._scrubClockMs) {
-                    this._scrubClockMs = clock.now;
-                    this.retoldScrubber.update({ progress: clock.playhead / clock.duration, clockMs: clock.now });
-                }
-            }
-            stage = 'idle';
-            const skipIdlePaint = this._canSkipIdleFrame(Date.now());
-            this.waterFrame = virtualFramesFor(this.motionTimeMs) * WATER_FRAME_STEP;
-            perf = getClientPerfMetrics();
-            stage = 'update';
-            if (perf?.enabled) updateToken = perf.beginRenderStage('world-update');
-            this._update(dt);
-            const afterUpdate = performance.now();
-            updateMs = afterUpdate - updateStart;
-            if (updateToken) {
-                perf.endRenderStage(updateToken);
-                updateToken = null;
-            }
-            if (skipIdlePaint && !this._requiresFreshGpuOutput()) {
-                stage = 'telemetry';
-                this._recordFrameEnvelope(updateMs, 0, afterUpdate - updateStart, frameGapMs, null);
-                if (this._performanceSamples) this._recordPerformanceSample(updateMs, 0, afterUpdate - updateStart);
-                this._trackFps(now);
-                this._recordFrameSuccess();
-                return;
-            }
-            stage = 'render';
-            renderStart = afterUpdate;
-            if (perf?.enabled) renderToken = perf.beginRenderStage('world-render');
-            // Stage B — a WebGPU world that finished compiling after a
-            // WebGL2 mount takes over at this frame when it draws it; a
-            // failed WebGPU world hands over to its WebGL2 fallback the same way.
-            const worldSwap = this._beginWorldSwap();
-            const allowTerrainArtifactWait = !this._worldFramePresented
-                && this._worldResourceGeneration === 0
-                && (this._firstFrameReason === 'boot' || this._firstFrameReason === 'boot-pending');
-            const painted = this._renderWithFallback(dt, allowTerrainArtifactWait, worldSwap);
-            const afterRender = performance.now();
-            renderMs = afterRender - renderStart;
-            if (painted !== false) {
-                this._recordIdleRenderState();
-                this.presentGeneration += 1;
-                this._signalFirstFrame();
-            }
-            if (renderToken) {
-                perf.endRenderStage(renderToken);
-                renderToken = null;
-            }
-            this._recordFrameEnvelope(updateMs, renderMs, afterRender - updateStart, frameGapMs, null);
-            if (this._performanceSamples) {
-                this._recordPerformanceSample(updateMs, renderMs, afterRender - updateStart);
-            }
-            stage = 'telemetry';
-            this._trackFps(now);
-            this._recordFrameSuccess();
-        } catch (error) {
-            const failedAt = performance.now();
-            if (stage === 'update') {
-                updateMs = failedAt - updateStart;
-            } else if (stage === 'render') {
-                updateMs = renderStart - updateStart;
-                renderMs = failedAt - renderStart;
-            }
-            this._reportFrameFailure(error, stage, now);
-            this._recordFrameEnvelope(updateMs, renderMs, failedAt - updateStart, frameGapMs, stage);
-        } finally {
-            this._noteAmbientFrame();
-            try {
-                if (updateToken) perf?.endRenderStage?.(updateToken);
-                if (renderToken) perf?.endRenderStage?.(renderToken);
-            } catch (error) {
-                this._reportFrameFailure(error, 'telemetry');
-            } finally {
-                this._startLoop();
-            }
-        }
-    }
-
-    _reportFrameFailure(error, stage, now = performance.now()) {
-        const stats = this._frameFailureStats;
-        const message = error instanceof Error ? error.message : String(error);
-        const changed = stats.lastStage !== stage || stats.lastMessage !== message;
-        stats.total++;
-        stats.consecutive++;
-        stats.lastStage = stage;
-        stats.lastMessage = message;
-        stats.lastAt = now;
-        stats.byStage[stage] = (stats.byStage[stage] || 0) + 1;
-        this._invalidateIdleFrame();
-        if (stage === 'render') this._resetContextAfterFrameFailure();
-        const tripped = !stats.paused && stats.consecutive >= WORLD_FRAME_MAX_CONSECUTIVE_FAILURES;
-        if (tripped) {
-            stats.paused = true;
-            this._frameFailureEpisode = true;
-            this._stopLoop();
-            this._scheduleFrameFailureRecovery();
-        }
-        // A changing fault can report sooner, but never at frame rate.
-        const reportIntervalMs = changed ? 1000 : WORLD_FRAME_ERROR_REPORT_INTERVAL_MS;
-        if (!tripped && now - stats.lastReportedAt < reportIntervalMs) return;
-        stats.lastReportedAt = now;
-        const detail = {
-            stage,
-            message: stats.lastMessage,
-            total: stats.total,
-            consecutive: stats.consecutive,
-            paused: stats.paused,
-            retrying: this._frameFailureEpisode,
-        };
-        try { console.error(`[IsometricRenderer] ${stage} frame failed`, error); } catch (_) { /* no-op */ }
-        try { eventBus.emit('world:frame-error', detail); } catch (_) { /* keep the frame loop alive */ }
-    }
-
-    _resetContextAfterFrameFailure() {
-        return worldBackendController._resetContextAfterFrameFailure.call(this);
-    }
-
-    _resumeFrameFailures() {
-        this._cancelFrameFailureRecovery();
-        this._frameFailureStats.paused = false;
-        this._frameFailureStats.consecutive = 0;
-    }
-
-    _cancelFrameFailureRecovery() {
-        if (this._frameFailureRecoveryTimer != null) {
-            clearTimeout(this._frameFailureRecoveryTimer);
-            this._frameFailureRecoveryTimer = null;
-        }
-    }
-
-    _scheduleFrameFailureRecovery() {
-        if (
-            this._frameFailureRecoveryTimer !== null
-            || this._disposed
-            || !this.running
-            || !this._worldModeActive
-            || this._worldResourcesSuspended
-            || this._contextLost
-            || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
-        ) return;
-        const generation = this._worldResourceGeneration;
-        const delay = this._frameFailureRetryMs;
-        this._frameFailureRetryMs = Math.min(WORLD_FRAME_RETRY_MAX_MS, delay * 2);
-        this._frameFailureRecoveryTimer = setTimeout(() => {
-            this._frameFailureRecoveryTimer = null;
-            if (generation !== this._worldResourceGeneration) return;
-            this.resumeAfterFrameFailure();
-        }, delay);
-    }
-
-    _recordFrameSuccess() {
-        const recovering = this._frameFailureEpisode;
-        this._resumeFrameFailures();
-        this._frameFailureRetryMs = WORLD_FRAME_RETRY_INITIAL_MS;
-        this._frameFailureEpisode = false;
-        if (recovering) eventBus.emit('world:frame-recovered', { total: this._frameFailureStats.total });
-    }
-
     resumeAfterFrameFailure() {
-        if (
-            this._disposed
-            || !this.running
-            || !this._worldModeActive
-            || this._worldResourcesSuspended
-            || this._contextLost
-            || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
-        ) return false;
-        this._resumeFrameFailures();
-        this._invalidateIdleFrame();
-        this._lastFrameTime = performance.now();
-        this._startLoop();
-        return this.frameId !== null;
+        return resumeAfterFrameFailure(this);
     }
 
     // Emit a smoothed FPS reading roughly twice a second; TopBar renders it.
@@ -4849,26 +3888,6 @@ export class IsometricRenderer {
         return out;
     }
 
-    _ensureWalkClearance() {
-        return crowdStepper._ensureWalkClearance.call(this);
-    }
-
-    _isWorldPointWalkable(x, y) {
-        return crowdStepper._isWorldPointWalkable.call(this, x, y);
-    }
-
-    _isSpritePositionWalkable(sprite, x, y) {
-        return crowdStepper._isSpritePositionWalkable.call(this, sprite, x, y);
-    }
-
-    _isSpriteStandable(sprite, x, y) {
-        return crowdStepper._isSpriteStandable.call(this, sprite, x, y);
-    }
-
-    _buildLaneTileIndex() {
-        return crowdStepper._buildLaneTileIndex.call(this);
-    }
-
     _parseTileKey(key) {
         const comma = String(key).indexOf(',');
         if (comma < 0) return null;
@@ -4876,14 +3895,6 @@ export class IsometricRenderer {
         const tileY = Number(String(key).slice(comma + 1));
         if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) return null;
         return { tileX, tileY };
-    }
-
-    _isRoadLikeTileKey(key) {
-        return crowdStepper._isRoadLikeTileKey.call(this, key);
-    }
-
-    _roadMaterialForKey(key) {
-        return crowdStepper._roadMaterialForKey.call(this, key);
     }
 
     // #42 — surface material under a tile, used to key terrain-aware footfall
@@ -4900,158 +3911,6 @@ export class IsometricRenderer {
         if (this.mainAvenueTiles?.has(key) || this.commandCenterRoadTiles?.has(key)) return 'cobble';
         if (this.dirtPathTiles?.has(key) || this.pathTiles?.has(key)) return 'dirt';
         return 'grass';
-    }
-
-    _roadNeighborCount(tileX, tileY) {
-        return crowdStepper._roadNeighborCount.call(this, tileX, tileY);
-    }
-
-    _bestRoadAxis(tileX, tileY) {
-        return crowdStepper._bestRoadAxis.call(this, tileX, tileY);
-    }
-
-    _ensureLaneIntIndex() {
-        return crowdStepper._ensureLaneIntIndex.call(this);
-    }
-
-    _getCrossingIntSet(crossingMap) {
-        return crowdStepper._getCrossingIntSet.call(this, crossingMap);
-    }
-
-    _laneInfoForSprite(sprite) {
-        return crowdStepper._laneInfoForSprite.call(this, sprite);
-    }
-
-    _laneSideForSprite(sprite, lane) {
-        return crowdStepper._laneSideForSprite.call(this, sprite, lane);
-    }
-
-    _ensureBridgeTraffic() {
-        return crowdStepper._ensureBridgeTraffic.call(this);
-    }
-
-    _isSameDirBridgeLeader(desc, other) {
-        return crowdStepper._isSameDirBridgeLeader.call(this, desc, other);
-    }
-
-    _isFinalStopClearOfStationary(desc, blocker, agents, activeCount) {
-        return crowdStepper._isFinalStopClearOfStationary.call(this, desc, blocker, agents, activeCount);
-    }
-
-    _hasBridgeRightOfWay(desc, other) {
-        return crowdStepper._hasBridgeRightOfWay.call(this, desc, other);
-    }
-
-    _findNarrowCorridorBlocker(desc, agents, activeCount, outBlocker) {
-        return crowdStepper._findNarrowCorridorBlocker.call(this, desc, agents, activeCount, outBlocker);
-    }
-
-    _hasLateralBypassRoom(desc, blocker, agents, activeCount) {
-        return crowdStepper._hasLateralBypassRoom.call(this, desc, blocker, agents, activeCount);
-    }
-
-    _ensureOrcaPools() {
-        return crowdStepper._ensureOrcaPools.call(this);
-    }
-
-    _acquireOrcaDescriptor(pools, index) {
-        return crowdStepper._acquireOrcaDescriptor.call(this, pools, index);
-    }
-
-    _populateOrcaObstacles(pools, ...args) {
-        return crowdStepper._populateOrcaObstacles.call(this, pools, ...args);
-    }
-
-    _fillOrcaDescriptor(desc, sprite, forcePlanted, dtSec, fallbackIdx) {
-        return crowdStepper._fillOrcaDescriptor.call(this, desc, sprite, forcePlanted, dtSec, fallbackIdx);
-    }
-
-    _markLaneDiscipline(sprite, tileKey, side, offsetPx) {
-        return crowdStepper._markLaneDiscipline.call(this, sprite, tileKey, side, offsetPx);
-    }
-
-    _strideKeptSteer(sprite, proposed) {
-        return crowdStepper._strideKeptSteer.call(this, sprite, proposed);
-    }
-
-    _stepOrcaCrowd(movingSprites, ...args) {
-        return crowdStepper._stepOrcaCrowd.call(this, movingSprites, ...args);
-    }
-
-    _applyLocalAvoidance(movingSprites, ...args) {
-        return crowdStepper._applyLocalAvoidance.call(this, movingSprites, ...args);
-    }
-
-    getCrowdOrcaDiagnostics() {
-        return crowdStepper.getCrowdOrcaDiagnostics.call(this);
-    }
-
-    getBridgeTrafficDiagnostics() {
-        return crowdStepper.getBridgeTrafficDiagnostics.call(this);
-    }
-
-    _steerAroundStanding(movingSprites, headings) {
-        return crowdStepper._steerAroundStanding.call(this, movingSprites, headings);
-    }
-
-    _fanRingPlace(anchor, index, hashKey, ...args) {
-        return crowdStepper._fanRingPlace.call(this, anchor, index, hashKey, ...args);
-    }
-
-    _fanAnchorOf(occupant) {
-        return crowdStepper._fanAnchorOf.call(this, occupant);
-    }
-
-    _freeFanPlace(sprite, anchor, startIndex, taken, hashKey) {
-        return crowdStepper._freeFanPlace.call(this, sprite, anchor, startIndex, taken, hashKey);
-    }
-
-    _fanArrivals(movingSprites) {
-        return crowdStepper._fanArrivals.call(this, movingSprites);
-    }
-
-    _fanStopOf(sprite, ...args) {
-        return crowdStepper._fanStopOf.call(this, sprite, ...args);
-    }
-
-    _forEachNearbySpritePair(sprites, cellSize, visitor) {
-        return crowdStepper._forEachNearbySpritePair.call(this, sprites, cellSize, visitor);
-    }
-
-    _spriteStableId(sprite, ...args) {
-        return crowdStepper._spriteStableId.call(this, sprite, ...args);
-    }
-
-    _stableHash(value) {
-        return crowdStepper._stableHash.call(this, value);
-    }
-
-    _emptyCrowdStats() {
-        return crowdStepper._emptyCrowdStats.call(this);
-    }
-
-    _sampleBehaviorTelemetry(now) {
-        return crowdStepper._sampleBehaviorTelemetry.call(this, now);
-    }
-
-    _summarizeCrowdClusters() {
-        return crowdStepper._summarizeCrowdClusters.call(this);
-    }
-
-    _resolveStationaryOverlaps() {
-        return crowdStepper._resolveStationaryOverlaps.call(this);
-    }
-
-    _resolveDuplicateRestSeats() {
-        return crowdStepper._resolveDuplicateRestSeats.call(this);
-    }
-
-    _isPlanted(sprite) {
-        return crowdStepper._isPlanted.call(this, sprite);
-    }
-
-    _canStationaryRetarget(sprite, ...args) {
-        return crowdStepper._canStationaryRetarget.call(this, sprite, ...args);
     }
 
     _updateAmbientEffects(dt = 16) {
@@ -5108,20 +3967,12 @@ export class IsometricRenderer {
         });
     }
 
-    _updateRainSplashes(...args) {
-        return weatherSurfaceMarks._updateRainSplashes.call(this, ...args);
-    }
-
     _ambientEmitterBudget(emitter) {
         const nearHarbor = emitter.tileX >= 30 && emitter.tileY >= 15 && emitter.tileY <= 25;
         const nearCommand = emitter.tileX >= 16 && emitter.tileX <= 24 && emitter.tileY >= 16 && emitter.tileY <= 23;
         if (nearCommand) return 0.9;
         if (nearHarbor) return 0.45;
         return 0.65;
-    }
-
-    _renderWithFallback(dt, allowTerrainArtifactWait, worldSwap) {
-        return worldBackendController._renderWithFallback.call(this, dt, allowTerrainArtifactWait, worldSwap);
     }
 
     _render(dt = 16, allowTerrainArtifactWait = false, options = null) {
@@ -5200,42 +4051,6 @@ export class IsometricRenderer {
         return drawables;
     }
 
-    _agentRenderMode(...args) {
-        return overlaySlotPlanner._agentRenderMode.call(this, ...args);
-    }
-
-    _createRectGrid(...args) {
-        return overlaySlotPlanner._createRectGrid.call(this, ...args);
-    }
-
-    _beginRectGridFrame(grid) {
-        return overlaySlotPlanner._beginRectGridFrame.call(this, grid);
-    }
-
-    _insertRectGridItem(grid, rect, ...args) {
-        return overlaySlotPlanner._insertRectGridItem.call(this, grid, rect, ...args);
-    }
-
-    _rectGridHasOverlap(grid, rect) {
-        return overlaySlotPlanner._rectGridHasOverlap.call(this, grid, rect);
-    }
-
-    _rectListHasOverlap(items, rect) {
-        return overlaySlotPlanner._rectListHasOverlap.call(this, items, rect);
-    }
-
-    _firstRectGridOverlap(grid, rect) {
-        return overlaySlotPlanner._firstRectGridOverlap.call(this, grid, rect);
-    }
-
-    _ensureOverlayAuctionPools() {
-        return overlaySlotPlanner._ensureOverlayAuctionPools.call(this);
-    }
-
-    getLabelAuctionDiagnostics() {
-        return overlaySlotPlanner.getLabelAuctionDiagnostics.call(this);
-    }
-
     _reconcileChronicleBanners(now = Date.now()) {
         const list = this.chronicleMonuments?._activeBanners;
         if (!Array.isArray(list)) return null;
@@ -5270,18 +4085,6 @@ export class IsometricRenderer {
         return list;
     }
 
-    _assignAgentOverlaySlots(sprites, ...args) {
-        return overlaySlotPlanner._assignAgentOverlaySlots.call(this, sprites, ...args);
-    }
-
-    _screenRectToWorld(rect) {
-        return overlaySlotPlanner._screenRectToWorld.call(this, rect);
-    }
-
-    _assignAgentBubbleSlots(sprites, ...args) {
-        return overlaySlotPlanner._assignAgentBubbleSlots.call(this, sprites, ...args);
-    }
-
     _prepareThought(sprite, s) {
         if (!overlaySlotPlanner._prepareThought.call(this, sprite, s)) return false;
         if (sprite._thoughtRank >= 2 && this._thoughtViewWorld) {
@@ -5295,58 +4098,6 @@ export class IsometricRenderer {
         return true;
     }
 
-    _speakerTagFor(name) {
-        return overlaySlotPlanner._speakerTagFor.call(this, name);
-    }
-
-    _layoutThoughtColumns(sprite) {
-        return overlaySlotPlanner._layoutThoughtColumns.call(this, sprite);
-    }
-
-    _clearThoughtPlacement(sprite) {
-        return overlaySlotPlanner._clearThoughtPlacement.call(this, sprite);
-    }
-
-    _thoughtSpeakerOnScreen(sprite, viewport, zoom) {
-        return overlaySlotPlanner._thoughtSpeakerOnScreen.call(this, sprite, viewport, zoom);
-    }
-
-    _thoughtOccluderBase(sprite, s) {
-        return overlaySlotPlanner._thoughtOccluderBase.call(this, sprite, s);
-    }
-
-    _thoughtCandidateRects(sprite, index, s, ...args) {
-        return overlaySlotPlanner._thoughtCandidateRects.call(this, sprite, index, s, ...args);
-    }
-
-    _thoughtClampX(sprite, index, s, viewWorld) {
-        return overlaySlotPlanner._thoughtClampX.call(this, sprite, index, s, viewWorld);
-    }
-
-    _thoughtBoundsViolationArea(body, viewWorld, reservedWorld) {
-        return overlaySlotPlanner._thoughtBoundsViolationArea.call(this, body, viewWorld, reservedWorld);
-    }
-
-    _mergeIdenticalClusterBubbles(order, baseRects, ...args) {
-        return overlaySlotPlanner._mergeIdenticalClusterBubbles.call(this, order, baseRects, ...args);
-    }
-
-    _foldRoutineClusterNames(cluster) {
-        return overlaySlotPlanner._foldRoutineClusterNames.call(this, cluster);
-    }
-
-    _isRoutineFoldCandidate(sprite) {
-        return overlaySlotPlanner._isRoutineFoldCandidate.call(this, sprite);
-    }
-
-    _bubbleMergeKey(sprite) {
-        return overlaySlotPlanner._bubbleMergeKey.call(this, sprite);
-    }
-
-    _spriteWantsBubble(sprite) {
-        return overlaySlotPlanner._spriteWantsBubble.call(this, sprite);
-    }
-
     _agentLabelPriority(sprite, now = performance.now()) {
         const priority = overlaySlotPlanner._agentLabelPriority.call(this, sprite, now);
         // Give a newly admitted routine name a brief tie-break over peers.
@@ -5357,42 +4108,6 @@ export class IsometricRenderer {
         }
         sprite._routineNamedAt ??= now;
         return now - sprite._routineNamedAt < 500 ? priority + 1 : priority;
-    }
-
-    _noteLabelToolChange(sprite, ...args) {
-        return overlaySlotPlanner._noteLabelToolChange.call(this, sprite, ...args);
-    }
-
-    _collectAgentLabelHitRects(sprites) {
-        return overlaySlotPlanner._collectAgentLabelHitRects.call(this, sprites);
-    }
-
-    _agentIdentityText(sprite) {
-        return overlaySlotPlanner._agentIdentityText.call(this, sprite);
-    }
-
-    _agentIdentityRect(sprite, ...args) {
-        return overlaySlotPlanner._agentIdentityRect.call(this, sprite, ...args);
-    }
-
-    _clampIdentityPlate(sprite, viewport, zoom) {
-        return overlaySlotPlanner._clampIdentityPlate.call(this, sprite, viewport, zoom);
-    }
-
-    _nameRectHitsOtherBody(rect, owner, sprites) {
-        return overlaySlotPlanner._nameRectHitsOtherBody.call(this, rect, owner, sprites);
-    }
-
-    _buildPropFootprintIndex(props) {
-        return overlaySlotPlanner._buildPropFootprintIndex.call(this, props);
-    }
-
-    _nameSlotRectHitsProp(rect, spriteY) {
-        return overlaySlotPlanner._nameSlotRectHitsProp.call(this, rect, spriteY);
-    }
-
-    _rectsOverlap(a, b) {
-        return overlaySlotPlanner._rectsOverlap.call(this, a, b);
     }
 
     _drawTerrain(ctx, profileMark = null) {
@@ -5501,222 +4216,6 @@ export class IsometricRenderer {
         return out;
     }
 
-    _getTerrainCache(...args) {
-        return terrainSceneBuild._getTerrainCache.call(this, ...args);
-    }
-
-    _landTerrainBake(cacheCtx, canvas, bounds, dpr, season) {
-        return terrainSceneBuild._landTerrainBake.call(this, cacheCtx, canvas, bounds, dpr, season);
-    }
-
-    _stageTerrainOffFrame(key, bounds, dpr, season, allowResident) {
-        return terrainSceneBuild._stageTerrainOffFrame.call(this, key, bounds, dpr, season, allowResident);
-    }
-
-    _cancelTerrainRestage() {
-        return terrainSceneBuild._cancelTerrainRestage.call(this);
-    }
-
-    _stepTerrainRestage(job, privateOnly = false) {
-        return terrainSceneBuild._stepTerrainRestage.call(this, job, privateOnly);
-    }
-
-    _terrainSpritesLanded(ctx, bounds) {
-        return terrainSceneBuild._terrainSpritesLanded.call(this, ctx, bounds);
-    }
-
-    _retryTerrainBake() {
-        return terrainSceneBuild._retryTerrainBake.call(this);
-    }
-
-    releaseTerrainCanvas() {
-        return terrainSceneBuild.releaseTerrainCanvas.call(this);
-    }
-
-    _persistedTerrainInputs(bounds, dpr, season) {
-        return terrainSceneBuild._persistedTerrainInputs.call(this, bounds, dpr, season);
-    }
-
-    _persistedTerrainKey(bounds, dpr, season) {
-        return terrainSceneBuild._persistedTerrainKey.call(this, bounds, dpr, season);
-    }
-
-    _prepareTerrainArtifactRead() {
-        return terrainSceneBuild._prepareTerrainArtifactRead.call(this);
-    }
-
-    _readTerrainArtifact(key, bounds) {
-        return terrainSceneBuild._readTerrainArtifact.call(this, key, bounds);
-    }
-
-    _prepareTerrainArtifactFrame(...args) {
-        return terrainSceneBuild._prepareTerrainArtifactFrame.call(this, ...args);
-    }
-
-    _terrainArtifactReadAllowsBake(allowWait) {
-        return terrainSceneBuild._terrainArtifactReadAllowsBake.call(this, allowWait);
-    }
-
-    _queueTerrainArtifactWrite(canvas, bounds, dpr, season) {
-        return terrainSceneBuild._queueTerrainArtifactWrite.call(this, canvas, bounds, dpr, season);
-    }
-
-    _canPersistTerrainArtifact(write) {
-        return terrainSceneBuild._canPersistTerrainArtifact.call(this, write);
-    }
-
-    _scheduleTerrainArtifactWrite() {
-        return terrainSceneBuild._scheduleTerrainArtifactWrite.call(this);
-    }
-
-    _persistTerrainArtifact(write) {
-        return terrainSceneBuild._persistTerrainArtifact.call(this, write);
-    }
-
-    _discardTerrainArtifactRead() {
-        return terrainSceneBuild._discardTerrainArtifactRead.call(this);
-    }
-
-    _discardTerrainArtifactWrite() {
-        return terrainSceneBuild._discardTerrainArtifactWrite.call(this);
-    }
-
-    _releaseTerrainArtifactWork() {
-        return terrainSceneBuild._releaseTerrainArtifactWork.call(this);
-    }
-
-    dropTerrainResident() {
-        return terrainSceneBuild.dropTerrainResident.call(this);
-    }
-
-    _terrainBakeKey(bounds, dpr, season, ...args) {
-        return terrainSceneBuild._terrainBakeKey.call(this, bounds, dpr, season, ...args);
-    }
-
-    registerTerrainBakePass(pass) {
-        return terrainSceneBuild.registerTerrainBakePass.call(this, pass);
-    }
-
-    _runTerrainBakePasses(ctx, stage) {
-        return terrainSceneBuild._runTerrainBakePasses.call(this, ctx, stage);
-    }
-
-    _drawStaticTerrainSurface(ctx) {
-        return terrainSceneBuild._drawStaticTerrainSurface.call(this, ctx);
-    }
-
-    _terrainSurfaceSteps(ctx) {
-        return terrainSceneBuild._terrainSurfaceSteps.call(this, ctx);
-    }
-
-    _bakeAtmosphericPerspective(ctx) {
-        return terrainSceneBuild._bakeAtmosphericPerspective.call(this, ctx);
-    }
-
-    _buildTerraceProps() {
-        return terrainSceneBuild._buildTerraceProps.call(this);
-    }
-
-    _buildDistrictPropSprites() {
-        return terrainSceneBuild._buildDistrictPropSprites.call(this);
-    }
-
-    _buildBridgeNearRailSprites() {
-        return terrainSceneBuild._buildBridgeNearRailSprites.call(this);
-    }
-
-    _bridgeWalk(span) {
-        return terrainSceneBuild._bridgeWalk.call(this, span);
-    }
-
-    _bridgeNearRailQuad(span, t0, t1) {
-        return terrainSceneBuild._bridgeNearRailQuad.call(this, span, t0, t1);
-    }
-
-    _bridgeRailPoint(span, t, crossOffset, height) {
-        return terrainSceneBuild._bridgeRailPoint.call(this, span, t, crossOffset, height);
-    }
-
-    _buildVillageWallSprites() {
-        return terrainSceneBuild._buildVillageWallSprites.call(this);
-    }
-
-    _villageWallFixtureSprites(routeId, index, start, end, ...args) {
-        return terrainSceneBuild._villageWallFixtureSprites.call(this, routeId, index, start, end, ...args);
-    }
-
-    _villageWallBrazierSprite(routeId, index, pier, cu, yb, wallSortY) {
-        return terrainSceneBuild._villageWallBrazierSprite.call(this, routeId, index, pier, cu, yb, wallSortY);
-    }
-
-    _villageWallStoreSprite(routeId, index, layout, x1, x2, yb, wallSortY) {
-        return terrainSceneBuild._villageWallStoreSprite.call(this, routeId, index, layout, x1, x2, yb, wallSortY);
-    }
-
-    _villageWallLanternLightSources(...args) {
-        return worldLightSources._villageWallLanternLightSources.call(this, ...args);
-    }
-
-    _villageWallVisualEndTile(route, startTile, endTile) {
-        return terrainSceneBuild._villageWallVisualEndTile.call(this, route, startTile, endTile);
-    }
-
-    _buildWatchtowerBeaconBuoySprites() {
-        return terrainSceneBuild._buildWatchtowerBeaconBuoySprites.call(this);
-    }
-
-    _buildVillageWallTerminalSprites() {
-        return terrainSceneBuild._buildVillageWallTerminalSprites.call(this);
-    }
-
-    _villageWallSeaTowerTile(endTile, prevTile) {
-        return terrainSceneBuild._villageWallSeaTowerTile.call(this, endTile, prevTile);
-    }
-
-    _villageWallBounds(start, end) {
-        return terrainSceneBuild._villageWallBounds.call(this, start, end);
-    }
-
-    _assetPropBounds(id, ...args) {
-        return terrainSceneBuild._assetPropBounds.call(this, id, ...args);
-    }
-
-    _drawVillageGatehouse(ctx, originX, originY, ...args) {
-        return terrainSceneBuild._drawVillageGatehouse.call(this, ctx, originX, originY, ...args);
-    }
-
-    _drawVillageGateDoors(ctx, originX, originY, ...args) {
-        return terrainSceneBuild._drawVillageGateDoors.call(this, ctx, originX, originY, ...args);
-    }
-
-    _villageGateLanternSprites() {
-        return terrainSceneBuild._villageGateLanternSprites.call(this);
-    }
-
-    _drawVillageWallSegment(ctx, originX, originY, start, end, ...args) {
-        return terrainSceneBuild._drawVillageWallSegment.call(this, ctx, originX, originY, start, end, ...args);
-    }
-
-    _villageWallPaint(ax, ay, bx, by, ...args) {
-        return terrainSceneBuild._villageWallPaint.call(this, ax, ay, bx, by, ...args);
-    }
-
-    _terrainCacheBounds() {
-        return terrainSceneBuild._terrainCacheBounds.call(this);
-    }
-
-    _getTerrainCacheMeta(...args) {
-        return terrainSceneBuild._getTerrainCacheMeta.call(this, ...args);
-    }
-
-    _emitTerrainCacheLimitWarning(meta) {
-        return terrainSceneBuild._emitTerrainCacheLimitWarning.call(this, meta);
-    }
-
-    getTerrainCacheDiagnostics() {
-        return terrainSceneBuild.getTerrainCacheDiagnostics.call(this);
-    }
-
     // 3.12 — the Canvas water on the resident grammar: the mood copy of the
     // baked water (3.4), then its state (CanvasWaterState: the sunlit course,
     // swell caps and paws, crests, current, swash, rings, caustics, specks,
@@ -5726,110 +4225,6 @@ export class IsometricRenderer {
         const atmosphere = this._replaySea?.atmosphere ?? this._lastAtmosphere;
         drawCanvasWaterMood(ctx, this, atmosphere);
         drawCanvasWaterState(ctx, this, atmosphere);
-    }
-
-    _drawWeatherPuddles(ctx) {
-        return weatherSurfaceMarks._drawWeatherPuddles.call(this, ctx);
-    }
-
-    _drawShorePuddles(ctx, reactions, alphaBase, pulseFrame) {
-        return weatherSurfaceMarks._drawShorePuddles.call(this, ctx, reactions, alphaBase, pulseFrame);
-    }
-
-    _drawSurfaceWetnessMarks(ctx, ...args) {
-        return weatherSurfaceMarks._drawSurfaceWetnessMarks.call(this, ctx, ...args);
-    }
-
-    _getAtmosphereEffectSprite(id) {
-        return weatherSurfaceMarks._getAtmosphereEffectSprite.call(this, id);
-    }
-
-    _drawAtmosphereEffectSprite(ctx, id, ...args) {
-        return weatherSurfaceMarks._drawAtmosphereEffectSprite.call(this, ctx, id, ...args);
-    }
-
-    _drawTerrainOverlayTiles(ctx) {
-        return terrainSceneBuild._drawTerrainOverlayTiles.call(this, ctx);
-    }
-
-    _mirroredPlankPlacement(id, wx, wy, useWinter) {
-        return terrainSceneBuild._mirroredPlankPlacement.call(this, id, wx, wy, useWinter);
-    }
-
-    _drawMirroredPlankSprite(ctx, id, wx, wy, ...args) {
-        return terrainSceneBuild._drawMirroredPlankSprite.call(this, ctx, id, wx, wy, ...args);
-    }
-
-    _litFarmBridgePlacement() {
-        return terrainSceneBuild._litFarmBridgePlacement.call(this);
-    }
-
-    _drawHarborCausewayTile(ctx, screenX, screenY, ...args) {
-        return terrainSceneBuild._drawHarborCausewayTile.call(this, ctx, screenX, screenY, ...args);
-    }
-
-    _buildBridgeSpans() {
-        return terrainSceneBuild._buildBridgeSpans.call(this);
-    }
-
-    _bridgeSpanFromTiles(tiles, orientation, ...args) {
-        return terrainSceneBuild._bridgeSpanFromTiles.call(this, tiles, orientation, ...args);
-    }
-
-    _tileToScreen(tileX, tileY) {
-        return terrainSceneBuild._tileToScreen.call(this, tileX, tileY);
-    }
-
-    _drawLandmarkBridgeSpans(ctx) {
-        return terrainSceneBuild._drawLandmarkBridgeSpans.call(this, ctx);
-    }
-
-    _bridgePoint(span, t, ...args) {
-        return terrainSceneBuild._bridgePoint.call(this, span, t, ...args);
-    }
-
-    getBridgeLift(tileX, tileY) {
-        return terrainSceneBuild.getBridgeLift.call(this, tileX, tileY);
-    }
-
-    _bridgeProfileLift(span, tileX, tileY) {
-        return terrainSceneBuild._bridgeProfileLift.call(this, span, tileX, tileY);
-    }
-
-    _nearMainAvenue(tileX, tileY) {
-        return terrainSceneBuild._nearMainAvenue.call(this, tileX, tileY);
-    }
-
-    _isInBridgeTreeExclusion(tileX, tileY) {
-        return terrainSceneBuild._isInBridgeTreeExclusion.call(this, tileX, tileY);
-    }
-
-    _bridgeSidePoints(span, crossOffset, ...args) {
-        return terrainSceneBuild._bridgeSidePoints.call(this, span, crossOffset, ...args);
-    }
-
-    _traceBridgeRibbon(ctx, leftPoints, rightPoints) {
-        return terrainSceneBuild._traceBridgeRibbon.call(this, ctx, leftPoints, rightPoints);
-    }
-
-    _drawBridgeUnderDeckWaterShadow(ctx, span) {
-        return terrainSceneBuild._drawBridgeUnderDeckWaterShadow.call(this, ctx, span);
-    }
-
-    _bridgeSpriteId(span) {
-        return terrainSceneBuild._bridgeSpriteId.call(this, span);
-    }
-
-    _bridgeSpritePlacement(span) {
-        return terrainSceneBuild._bridgeSpritePlacement.call(this, span);
-    }
-
-    _drawLandmarkBridgeSpan(ctx, span) {
-        return terrainSceneBuild._drawLandmarkBridgeSpan.call(this, ctx, span);
-    }
-
-    _worldDiamondPoints() {
-        return terrainSceneBuild._worldDiamondPoints.call(this);
     }
 
     // 3.4 — the outer ocean beyond the island: one cached, quarter-resolution
@@ -5888,42 +4283,6 @@ export class IsometricRenderer {
 
     _tileToWorld(tileX, tileY) {
         return tileToWorld(tileX, tileY);
-    }
-
-    _familiarMoteLightSources(...args) {
-        return worldLightSources._familiarMoteLightSources.call(this, ...args);
-    }
-
-    villageLampsLit() {
-        return worldLightSources.villageLampsLit.call(this);
-    }
-
-    lampRoundLit() {
-        return worldLightSources.lampRoundLit.call(this);
-    }
-
-    _litLanternGlowSources() {
-        return worldLightSources._litLanternGlowSources.call(this);
-    }
-
-    _lanternGroundLightSources(...args) {
-        return worldLightSources._lanternGroundLightSources.call(this, ...args);
-    }
-
-    _hearthLightSources(...args) {
-        return worldLightSources._hearthLightSources.call(this, ...args);
-    }
-
-    _bridgeLightFixtures() {
-        return worldLightSources._bridgeLightFixtures.call(this);
-    }
-
-    bridgeLightsLit(span) {
-        return worldLightSources.bridgeLightsLit.call(this, span);
-    }
-
-    _attentionLightSources() {
-        return worldLightSources._attentionLightSources.call(this);
     }
 
     setVisualBeat(beat) {
@@ -6334,53 +4693,6 @@ export class IsometricRenderer {
             if (doorKey) doorCounts.set(doorKey, doorCount + 1);
         }
         return admittedCairns;
-    }
-
-    // NL-4 (look `nl4`, CarriedLantern.js) — marks this frame's lantern
-    // carriers (`sprite.lanternCarried`, read by the body's draw: every
-    // eligible body, whatever the camera) and returns one small fixture light
-    // per carrier that keeps a pool: EFFECT_BUDGET `carried-lanterns` (FULL
-    // 24, REDUCED 12, MINIMAL 0; NE v0.67.1 L) nearest the view centre, with
-    // moving carriers prioritised ahead of standing ones (priority 0 vs -1)
-    // within lightRoleRank 4. The light's foot is the carrier's foot (no 2.8
-    // cast on its own carrier), it never breathes (`fire` false), and status
-    // never enters: only presence, place, the lamp clock and the round at its
-    // tile.
-
-    _carriedLanternLightSources(lighting) {
-        return worldLightSources._carriedLanternLightSources.call(this, lighting);
-    }
-
-    _computeFrameLightSources(...args) {
-        return worldLightSources._computeFrameLightSources.call(this, ...args);
-    }
-
-    _ensureWetReflectionPlan() {
-        return worldLightSources._ensureWetReflectionPlan.call(this);
-    }
-
-    _planWetSourceReflections(sources) {
-        return worldLightSources._planWetSourceReflections.call(this, sources);
-    }
-
-    _wetGroundTilesNear(worldX, worldY) {
-        return worldLightSources._wetGroundTilesNear.call(this, worldX, worldY);
-    }
-
-    _wetReflectionCovers(worldX, worldY) {
-        return worldLightSources._wetReflectionCovers.call(this, worldX, worldY);
-    }
-
-    _drawWetSourceReflections(ctx, canvas, ...args) {
-        return worldLightSources._drawWetSourceReflections.call(this, ctx, canvas, ...args);
-    }
-
-    _getWetReflectionStamp(color, width, height, wetness) {
-        return worldLightSources._getWetReflectionStamp.call(this, color, width, height, wetness);
-    }
-
-    _ambientLightSources(...args) {
-        return worldLightSources._ambientLightSources.call(this, ...args);
     }
 
     // 1.4 / 3.4 Canvas parity — called from the Canvas terrain pass with the
@@ -6879,14 +5191,6 @@ export class IsometricRenderer {
         }
     }
 
-    _lanternNightFactor(...args) {
-        return worldLightSources._lanternNightFactor.call(this, ...args);
-    }
-
-    _lanternGlowSources() {
-        return worldLightSources._lanternGlowSources.call(this);
-    }
-
     _shouldUseFastAtmosphere() {
         const cssPixels = this._screenWidth() * this._screenHeight();
         return cssPixels >= FAST_ATMOSPHERE_CSS_PIXELS && (this.camera?.zoom || 1) >= 1.5;
@@ -6978,14 +5282,6 @@ export class IsometricRenderer {
         const pools = this._beginPoolLayer(ctx, canvas);
         this._drawLightGlowStamps(pools, canvas, atmosphere, nearest);
         this._landPoolLayer(ctx);
-    }
-
-    _getLightGlowStamp(light, radius, ...args) {
-        return worldLightSources._getLightGlowStamp.call(this, light, radius, ...args);
-    }
-
-    _cacheLightGlowStamp(key, stamp, ...args) {
-        return worldLightSources._cacheLightGlowStamp.call(this, key, stamp, ...args);
     }
 
     _getAtmosphereVignette(canvas, atmosphere = null) {
@@ -7214,29 +5510,17 @@ export class IsometricRenderer {
         }
         ctx.restore();
     }
-
-    _quantizedAlpha(value) {
-        return worldLightSources._quantizedAlpha.call(this, value);
-    }
-
-    _cacheLightFadeColor(key, value) {
-        return worldLightSources._cacheLightFadeColor.call(this, key, value);
-    }
-
-    _withAlpha(color, alpha) {
-        return worldLightSources._withAlpha.call(this, color, alpha);
-    }
-
-    _parseLightColor(color) {
-        return worldLightSources._parseLightColor.call(this, color);
-    }
-
-    _drawAmbientGroundProps(ctx) {
-        return terrainSceneBuild._drawAmbientGroundProps.call(this, ctx);
-    }
-
-    _drawPropContactShadow(ctx, x, y, id, tileX, tileY) {
-        return terrainSceneBuild._drawPropContactShadow.call(this, ctx, x, y, id, tileX, tileY);
-    }
-
 }
+
+// Keep the prewarm entry points static. The class adapts resolveBackend and
+// extends the overlay planner's thought placement and label priority.
+installDelegateMethods(IsometricRenderer.prototype, [
+    terrainSceneBuild,
+    crowdStepper,
+    worldInput,
+    worldLifecycle,
+    overlaySlotPlanner,
+    { methods: worldBackendController, skip: ['prewarmBackend', 'releasePrewarmedBackend'] },
+    worldLightSources,
+    weatherSurfaceMarks,
+]);
