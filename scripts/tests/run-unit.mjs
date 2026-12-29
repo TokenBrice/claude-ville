@@ -23,6 +23,7 @@ const SERIAL_TESTS = new Set([
   'shader-recolor-parity-timing.test.mjs',
   't3code-discovery-timing.test.mjs',
   'w0-b.flow-fields.test.mjs',
+  'w5-c.orca-auction.test.mjs',
   'w6-b-wire.chronicle-loom-live.test.mjs',
 ]);
 
