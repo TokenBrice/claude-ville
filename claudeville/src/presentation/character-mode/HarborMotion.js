@@ -244,6 +244,7 @@ export function convoyLateralOffset(pos, tail, {
 const _sailPaths = new WeakMap();
 
 export function sailPath(tiles) {
+    if (!Array.isArray(tiles) || !tiles.length) return null;
     let path = _sailPaths.get(tiles);
     if (path) return path;
     const points = tiles.map(point => toWorld(point.tileX, point.tileY));
@@ -603,8 +604,11 @@ export class HarborMotion {
                 tileX: Number(current.tileX),
                 tileY: Number(current.tileY),
             };
-            // Lane-graph passage at about a tile a second (P-D7).
-            const route = sailPath(composeStorageTransferTiles(fromTile, toTile));
+            // Lane-graph passage at about a tile a second (P-D7). Skip when
+            // no water connects the berths (never sail across land).
+            const routeTiles = composeStorageTransferTiles(fromTile, toTile);
+            if (!routeTiles || routeTiles.length < 2) continue;
+            const route = sailPath(routeTiles);
             this.storageTransfers.set(id, {
                 id,
                 startedAt: now + transferIndex * STORAGE_TRANSFER_STAGGER_MS,
@@ -711,13 +715,22 @@ export class HarborMotion {
                 m.relocation = null;
             } else if (dt > 0) {
                 const goal = toTile(tx, ty);
+                let disconnectedRelocation = false;
                 if (moored && (m.relocation
                     ? Math.hypot(goal.tileX - m.relocation.goal.tileX, goal.tileY - m.relocation.goal.tileY) > 0.05
                     : Math.hypot(tx - m.tx, ty - m.ty) > RELOCATE_TILES * HARBOR_GROUND_PX_PER_TILE * 0.8
                         && tileDistance(toTile(m.x, m.y), goal) > RELOCATE_TILES)) {
-                    // P-D2 — the slot moved across the water: sail there.
-                    const path = sailPath(composeWaterPath(toTile(m.x, m.y), goal));
-                    m.relocation = { path, goal, startedAt: now, duration: clamp(path.length / RELOCATE_TILES_PER_S * 1000, 1500, 30000) };
+                    // P-D2 — the slot moved across the water: sail there. If
+                    // no water connects the two, reject explicitly rather than
+                    // sailing or spring-gliding across land.
+                    const routeTiles = composeWaterPath(toTile(m.x, m.y), goal);
+                    if (routeTiles && routeTiles.length >= 2) {
+                        const path = sailPath(routeTiles);
+                        m.relocation = { path, goal, startedAt: now, duration: clamp(path.length / RELOCATE_TILES_PER_S * 1000, 1500, 30000) };
+                    } else {
+                        m.relocation = null;
+                        disconnectedRelocation = true;
+                    }
                     m.ox = 0;
                     m.oy = 0;
                     m.ovx = 0;
@@ -725,7 +738,7 @@ export class HarborMotion {
                 } else if (!moored) {
                     m.relocation = null;
                 }
-                if (!m.relocation && Math.hypot(tx - m.tx, ty - m.ty) > Math.max(MOTION_JUMP_PX, MOTION_JUMP_SPEED * dt)) {
+                if (!m.relocation && !disconnectedRelocation && Math.hypot(tx - m.tx, ty - m.ty) > Math.max(MOTION_JUMP_PX, MOTION_JUMP_SPEED * dt)) {
                     m.ox = m.x - tx;
                     m.oy = m.y - ty;
                     if (Math.hypot(m.ox, m.oy) > MOTION_SNAP_PX) {
@@ -999,7 +1012,9 @@ export class HarborMotion {
     _launchShip(m, payload, now) {
         const target = toTile(payload.x, payload.y);
         const slipway = target.tileX < LAGOON_EAST_TILE_X ? LAGOON_SLIPWAY : HARBOR_SLIPWAY;
-        const path = sailPath(composeWaterPath(slipway, target));
+        const routeTiles = composeWaterPath(slipway, target);
+        if (!routeTiles || routeTiles.length < 2) return;
+        const path = sailPath(routeTiles);
         const run = Math.min(LAUNCH_RUN_TILES, path.length);
         if (run < 0.3) return;
         const from = sampleSailPath(path, path.length - run);
@@ -1119,66 +1134,72 @@ export class HarborMotion {
             const timeline = Number.isFinite(Number(ship.departStartedAt))
                 ? departureTimeline(ship)
                 : departureTimeline({ ...ship, departStartedAt: startedAt });
-            const runLength = path.length;
             // Past its last visible texel the hull is gone (the reducer
             // retires it on its next pass: no invisible tail).
             if (this.frame.motionScale > 0 && now > timeline.visualEndAt) return null;
-            if (this.frame.motionScale > 0 && now < timeline.castOffEndAt) {
-                // Cast-off: the mooring lines come in; the hull holds on its
-                // mooring, bow already on its first leg.
-                castingOff = true;
-                phase = 'casting-off';
-                castOff = elapsed / CAST_OFF_MS;
-                place(path, 0);
+            if (!path || path.tiles.length < 2) {
+                // Disconnected departure route: never sail across land; hold at
+                // mooring until the departure window ends.
+                if (this.frame.motionScale === 0) return null;
             } else {
-                if (phase === 'casting-off') phase = 'departing';
-                // A hull turned from its return is already under way: no cast-off.
-                const sailElapsed = Math.max(0, now - timeline.castOffEndAt);
-                progress = this.frame.motionScale === 0 ? 1 : Math.max(0, Math.min(1, sailElapsed / Math.max(1, timeline.sailMs)));
-                // The reducer's share of its route, laid onto the path drawn
-                // here (its start may be where the hull was drawn).
-                const distance = this.frame.motionScale === 0 ? runLength : sampleDepartureFraction(timeline.voyage, sailElapsed) * runLength;
-                const pos = place(path, distance);
-                const dissolveMs = timeline.visualEndAt - timeline.dissolveStartAt;
-                horizonProgress = dissolveMs > 0
-                    ? clamp((now - timeline.dissolveStartAt) / dissolveMs, 0, 1)
-                    : (now >= timeline.visualEndAt ? 1 : 0);
-                extra = { remainingTiles: Math.max(0, runLength - distance), sailedTiles: distance };
-                // v0.23 A5 — a slow serpentine weave across the heading, by
-                // distance sailed, so a convoy never moves dead-straight; and
-                // P-D6 — an echelon: odd and even convoy members stand a third
-                // of a tile to either side of the lead's track where the water
-                // is wide enough.
-                if (this.frame.motionScale > 0) {
-                    const { swayPhase } = this._shipPhases(ship);
-                    const sway = Math.sin(distance * 1.4 + swayPhase) * 3 * Math.min(1, distance / 2);
-                    const index = Math.max(0, Number(ship.convoy?.index ?? ship.departSquadIndex) || 0);
-                    const side = index === 0 ? 0 : (index % 2 ? 1 : -1);
-                    // Phase 3.2 — the echelon is laid in tile space (one
-                    // isotropic ground offset, verified clear of land, buoys
-                    // and props with the weave's own reach budgeted), then
-                    // projected to world px: never a screen-space offset
-                    // stretched twice down the iso slope. The combined
-                    // displacement (echelon + weave) is validated once more
-                    // at the final hull position; the weave scales down
-                    // where it alone would carry the hull ashore.
-                    const lateral = convoyLateralOffset(pos, { x: tailX, y: tailY }, {
-                        sway,
-                        side,
-                        ramp: Math.min(1, distance / 3),
-                        hullClearance: harborHullClearance(ship),
-                    });
-                    // The tail shifts with the hull: the weave never turns it.
-                    const lateralX = lateral.dx;
-                    const lateralY = lateral.dy;
-                    x += lateralX;
-                    y += lateralY;
-                    tailX += lateralX;
-                    tailY += lateralY;
+                const runLength = path.length;
+                if (this.frame.motionScale > 0 && now < timeline.castOffEndAt) {
+                    // Cast-off: the mooring lines come in; the hull holds on its
+                    // mooring, bow already on its first leg.
+                    castingOff = true;
+                    phase = 'casting-off';
+                    castOff = elapsed / CAST_OFF_MS;
+                    place(path, 0);
+                } else {
+                    if (phase === 'casting-off') phase = 'departing';
+                    // A hull turned from its return is already under way: no cast-off.
+                    const sailElapsed = Math.max(0, now - timeline.castOffEndAt);
+                    progress = this.frame.motionScale === 0 ? 1 : Math.max(0, Math.min(1, sailElapsed / Math.max(1, timeline.sailMs)));
+                    // The reducer's share of its route, laid onto the path drawn
+                    // here (its start may be where the hull was drawn).
+                    const distance = this.frame.motionScale === 0 ? runLength : sampleDepartureFraction(timeline.voyage, sailElapsed) * runLength;
+                    const pos = place(path, distance);
+                    const dissolveMs = timeline.visualEndAt - timeline.dissolveStartAt;
+                    horizonProgress = dissolveMs > 0
+                        ? clamp((now - timeline.dissolveStartAt) / dissolveMs, 0, 1)
+                        : (now >= timeline.visualEndAt ? 1 : 0);
+                    extra = { remainingTiles: Math.max(0, runLength - distance), sailedTiles: distance };
+                    // v0.23 A5 — a slow serpentine weave across the heading, by
+                    // distance sailed, so a convoy never moves dead-straight; and
+                    // P-D6 — an echelon: odd and even convoy members stand a third
+                    // of a tile to either side of the lead's track where the water
+                    // is wide enough.
+                    if (this.frame.motionScale > 0) {
+                        const { swayPhase } = this._shipPhases(ship);
+                        const sway = Math.sin(distance * 1.4 + swayPhase) * 3 * Math.min(1, distance / 2);
+                        const index = Math.max(0, Number(ship.convoy?.index ?? ship.departSquadIndex) || 0);
+                        const side = index === 0 ? 0 : (index % 2 ? 1 : -1);
+                        // Phase 3.2 — the echelon is laid in tile space (one
+                        // isotropic ground offset, verified clear of land, buoys
+                        // and props with the weave's own reach budgeted), then
+                        // projected to world px: never a screen-space offset
+                        // stretched twice down the iso slope. The combined
+                        // displacement (echelon + weave) is validated once more
+                        // at the final hull position; the weave scales down
+                        // where it alone would carry the hull ashore.
+                        const lateral = convoyLateralOffset(pos, { x: tailX, y: tailY }, {
+                            sway,
+                            side,
+                            ramp: Math.min(1, distance / 3),
+                            hullClearance: harborHullClearance(ship),
+                        });
+                        // The tail shifts with the hull: the weave never turns it.
+                        const lateralX = lateral.dx;
+                        const lateralY = lateral.dy;
+                        x += lateralX;
+                        y += lateralY;
+                        tailX += lateralX;
+                        tailY += lateralY;
+                    }
+                    if (progress >= 1 && this.frame.motionScale === 0) return null;
+                    // Phase 1.5 — where its last texel goes, the quiet farewell.
+                    if (horizonProgress > 0) this.noteFarewell(ship, x, y, timeline.visualEndAt, tailX, tailY);
                 }
-                if (progress >= 1 && this.frame.motionScale === 0) return null;
-                // Phase 1.5 — where its last texel goes, the quiet farewell.
-                if (horizonProgress > 0) this.noteFarewell(ship, x, y, timeline.visualEndAt, tailX, tailY);
             }
         } else if (ship.status === 'exiting') {
             // Phase 1.6 — an inbound cutter whose dwell ran out weighs anchor
@@ -1188,8 +1209,8 @@ export class HarborMotion {
             // 4-step Bayer order (with the wake taper) over its last tiles.
             const timeline = inboundExitTimeline(ship);
             const route = inboundExitRouteTiles(ship);
-            if (!timeline || route.length < 2) {
-                if (this.frame.motionScale === 0) return null;
+            if (!timeline || !route || route.length < 2) {
+                if (this.frame.motionScale === 0 || (timeline && now > timeline.visualEndAt)) return null;
             } else {
                 if (this.frame.motionScale === 0 || now > timeline.visualEndAt) return null;
                 const path = sailPath(route);
@@ -1232,34 +1253,49 @@ export class HarborMotion {
             const elapsed = Math.max(0, now - startedAt);
             const outMs = rejecting ? BOOMERANG_OUT_MS : CANCEL_RETURN_MS / 2;
             const inMs = rejecting ? BOOMERANG_IN_MS : CANCEL_RETURN_MS / 2;
-            // Phase 3.1 — the clearance-verified reach the reducer bound
-            // (`boomerangReachTiles` / `cancelReachTiles`, else the same
-            // verified computation over this route): the drawn apex and
-            // HarborState.returnVoyageTile share one value.
-            const apex = shipReturnReachTiles(routeShip, {
-                rejecting,
-                startTile: returnFrom,
-                route: path.tiles,
-                ...(boundHome ? { homeTile: boundHome } : null),
-            });
             let phaseProgress;
             let outbound = true;
-            if (elapsed < outMs) {
-                phaseProgress = elapsed / outMs;
-                place(path, apex * easedDeparture(phaseProgress));
-                progress = (apex * easedDeparture(phaseProgress)) / Math.max(0.001, path.length);
+            if (!path || path.tiles.length < 2) {
+                // Disconnected water: hold at returnFrom rather than crossing land.
+                const hold = toWorld(returnFrom.tileX, returnFrom.tileY);
+                x = hold.x;
+                y = hold.y;
+                phaseProgress = Math.min(1, elapsed / Math.max(1, outMs + inMs));
+                outbound = elapsed < outMs;
             } else {
-                outbound = false;
-                phaseProgress = Math.min(1, (elapsed - outMs) / inMs);
-                // Home to its slot in the fleet as it will be, unless that
-                // lies across the water: then to where it left (a relocation
-                // sails the rest once it has redocked).
-                const target = this._dockTargets.get(ship.id);
-                const home = boundHome
-                    || (target && tileDistance(target, returnFrom) < RELOCATE_TILES * 1.6 ? target : returnFrom);
-                const back = sailPath(composeWaterPath(sailPathTile(path, apex), home));
-                place(back, back.length * easedDeparture(phaseProgress));
-                progress = (apex * (1 - easedDeparture(phaseProgress))) / Math.max(0.001, path.length);
+                // Phase 3.1 — the clearance-verified reach the reducer bound
+                // (`boomerangReachTiles` / `cancelReachTiles`, else the same
+                // verified computation over this route): the drawn apex and
+                // HarborState.returnVoyageTile share one value.
+                const apex = shipReturnReachTiles(routeShip, {
+                    rejecting,
+                    startTile: returnFrom,
+                    route: path.tiles,
+                    ...(boundHome ? { homeTile: boundHome } : null),
+                });
+                if (elapsed < outMs) {
+                    phaseProgress = elapsed / outMs;
+                    place(path, apex * easedDeparture(phaseProgress));
+                    progress = (apex * easedDeparture(phaseProgress)) / Math.max(0.001, path.length);
+                } else {
+                    outbound = false;
+                    phaseProgress = Math.min(1, (elapsed - outMs) / inMs);
+                    // Home to its slot in the fleet as it will be, unless that
+                    // lies across the water: then to where it left (a relocation
+                    // sails the rest once it has redocked).
+                    const target = this._dockTargets.get(ship.id);
+                    const home = boundHome
+                        || (target && tileDistance(target, returnFrom) < RELOCATE_TILES * 1.6 ? target : returnFrom);
+                    const back = sailPath(composeWaterPath(sailPathTile(path, apex), home));
+                    if (back && back.tiles.length >= 2) {
+                        place(back, back.length * easedDeparture(phaseProgress));
+                    } else {
+                        // Never cross land on the return leg: retrace the
+                        // verified outbound track back to returnFrom.
+                        place(path, apex * (1 - easedDeparture(phaseProgress)));
+                    }
+                    progress = (apex * (1 - easedDeparture(phaseProgress))) / Math.max(0.001, path.length);
+                }
             }
             extra = rejecting
                 ? { boomerangOutbound: outbound, boomerangPhaseProgress: phaseProgress }
@@ -1270,29 +1306,37 @@ export class HarborMotion {
             // its roadstead mooring, from the horizon; W7.9 — a merged PR
             // from its mooring to a quay berth.
             const moorsOut = ship.arrivingKind === 'fetch' || ship.arrivingKind === 'pr';
+            // Explicit null on a roadstead cutter means the roadstead was
+            // saturated: suppress drawing instead of stacking on an occupied slot.
+            if (moorsOut && ship.inboundRoadsteadTile === null) return null;
             const field = harborWaterField();
             const dockTile = moorsOut
                 ? field.nearestClear(ship.inboundRoadsteadTile || HARBOR_ROADSTEAD_FALLBACK_TILE, harborHullClearance(ship))
                 : (this._dockTargets.get(ship.id) || field.nearestClear(startTile, harborHullClearance(ship)));
-            let path;
-            if (ship.arrivingKind === 'pr-merge' && ship.prFromTile) {
-                path = sailPath(composeWaterPath(ship.prFromTile, dockTile));
+            const path = sailPath(ship.arrivingKind === 'pr-merge' && ship.prFromTile
+                ? composeWaterPath(ship.prFromTile, dockTile)
+                : composeInboundRouteTiles(dockTile, { ...ship, departFromTile: dockTile }));
+            if (!path || path.tiles.length < 2) {
+                // Disconnected arrival route: hold at dockTile instead of crossing land.
+                const hold = toWorld(dockTile.tileX, dockTile.tileY);
+                x = hold.x;
+                y = hold.y;
+                inboundProgress = 1;
             } else {
-                path = sailPath(composeInboundRouteTiles(dockTile, { ...ship, departFromTile: dockTile }));
+                const startedAt = ship.arrivingStartedAt || now;
+                const duration = Math.max(1, Number(ship.arrivingDuration) || INBOUND_DURATION_MS);
+                const elapsed = Math.max(0, now - startedAt);
+                inboundProgress = this.frame.motionScale === 0 ? 1 : Math.max(0, Math.min(1, elapsed / duration));
+                // Slows into its mooring: the departure profile run backwards.
+                const distance = this.frame.motionScale === 0 || inboundProgress >= 1
+                    ? path.length
+                    : path.length - harborSailDistance(duration - elapsed, path.length, duration);
+                place(path, distance);
+                // Phase 1.6 — only a genuine sea entry rises out of the open sea
+                // on the reveal; a moored PR's merge crossing the harbor to its
+                // quay stays whole.
+                if (this._shipSeaEntry(ship)) horizonProgress = clamp(1 - distance / HORIZON_DISSOLVE_TILES, 0, 1);
             }
-            const startedAt = ship.arrivingStartedAt || now;
-            const duration = Math.max(1, Number(ship.arrivingDuration) || INBOUND_DURATION_MS);
-            const elapsed = Math.max(0, now - startedAt);
-            inboundProgress = this.frame.motionScale === 0 ? 1 : Math.max(0, Math.min(1, elapsed / duration));
-            // Slows into its mooring: the departure profile run backwards.
-            const distance = this.frame.motionScale === 0 || inboundProgress >= 1
-                ? path.length
-                : path.length - harborSailDistance(duration - elapsed, path.length, duration);
-            place(path, distance);
-            // Phase 1.6 — only a genuine sea entry rises out of the open sea
-            // on the reveal; a moored PR's merge crossing the harbor to its
-            // quay stays whole.
-            if (this._shipSeaEntry(ship)) horizonProgress = clamp(1 - distance / HORIZON_DISSOLVE_TILES, 0, 1);
         }
 
         if (ship.id) this._shipRenderPose.set(ship.id, { tailX, tailY, phase });

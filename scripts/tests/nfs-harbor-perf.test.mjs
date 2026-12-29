@@ -5,6 +5,7 @@ import {
     HARBOR_BUOY_OBSTACLES,
     HARBOR_GROUND_PX_PER_TILE,
     HARBOR_HULL_BUDGET_HIGH,
+    HARBOR_VILLAGE_HULL_BUDGET,
     HARBOR_OFFSHORE_OBSTACLES,
     HARBOR_PIER_DECKS,
     HARBOR_WATER_REACH,
@@ -219,8 +220,27 @@ test('the convoy reads as a convoy: exact badge, tooltip and a whole-repo card',
 test('72 separate pier hulls (two full repos) never stack two hull bodies', () => {
     const state = reduce(null, [...singletons('/w/sat-a', 36), ...singletons('/w/sat-b', 36, T + 500)]);
     const leads = leadsOf(buildDockSquadLayout(state));
-    assert.equal(leads.length, 72);
+    assert.equal(leads.length, HARBOR_VILLAGE_HULL_BUDGET);
     assert.ok(leads.filter(meta => meta.pierOverflow).length > 40, 'most of the fleet moors in overflow water');
+    assertHullsApart(leads);
+});
+
+test('30 repos x 5 branches cap-fold to the village hull budget in under 100 ms with zero overlapping hulls', () => {
+    const makeBatch = (run) => {
+        const events = [];
+        for (let r = 0; r < 30; r++) events.push(...singletons(`/w/multi-${run}-${r}`, 5, T + r * 50));
+        return reduce(null, events);
+    };
+    const states = Array.from({ length: 6 }, (_, run) => makeBatch(run));
+    let layout = null;
+    const { count } = searches(() => { layout = buildDockSquadLayout(states[0]); });
+    const ms = bestMs(5, run => buildDockSquadLayout(states[run + 1]));
+    const leads = leadsOf(layout);
+    assert.ok(leads.length <= HARBOR_VILLAGE_HULL_BUDGET, `expected <= ${HARBOR_VILLAGE_HULL_BUDGET} hulls, got ${leads.length}`);
+    assert.equal(count, leads.length, 'one berth search per visible hull');
+    assert.ok(ms < 100, `cold 30x5 layout took ${ms.toFixed(1)} ms`);
+    assert.equal(layout.byShipId.size, 150);
+    assert.equal(leads.reduce((sum, meta) => sum + layout.visualPackByShipId.get(meta.id).visualPackSize, 0), 150);
     assertHullsApart(leads);
 });
 
