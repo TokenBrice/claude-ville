@@ -107,7 +107,7 @@ export const worldInput = {
             }
             this._worldInputRect = null;
             const rect = inputRect(this, canvas);
-            const id = attentionAgentAt(this._attentionLayout, e.clientX - rect.left, e.clientY - rect.top);
+            const id = attentionAgentAt(this._attentionLayout, e.clientX - rect.left, e.clientY - rect.top, this.inspectionGlass);
             if (!id) return;
             e.stopImmediatePropagation();
             // An agent walking out cannot be opened; its plate leaves the selection alone.
@@ -522,7 +522,7 @@ export const worldInput = {
         const point = this._hoverPoint;
         if (!point || !this.camera) return null;
         const world = this.camera.screenToWorld(point.x, point.y);
-        const attention = attentionAgentAt(this._attentionLayout, point.x, point.y);
+        const attention = attentionAgentAt(this._attentionLayout, point.x, point.y, this.inspectionGlass);
         const hit = attention ? null : applyAgentHover(this, world.x, world.y);
         const lore = attention || hit ? null : this._worldHoverInfo(world.x, world.y);
         if (attention) {

@@ -39,6 +39,8 @@ import { buildingCenterToWorld } from '../../claudeville/src/presentation/charac
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import {
     CREST_CHIP,
+    attentionAgentAt,
+    attentionKeyAt,
     attentionMarkRecords,
     drawAttentionPlates,
     layoutAttentionPlates,
@@ -722,6 +724,26 @@ test('P2: a crest chip\'s age notch sits in the motif cell\'s right gutter, not 
         const notchRecord = records.find(r => r.textureKey === 'mark:inks' && r.width === 6 && r.height === 4 && r.x === nx * 2 && r.y === ny * 2);
         assert.ok(notchRecord, 'the GPU notch record matches the overlay fill, pixel for pixel');
     });
+});
+
+test('expanded Glass twins answer only within the stepped clip, including in Theatre', () => {
+    const glassScreen = { cx: 0, cy: 250 };
+    for (const theatreMode of [false, true]) {
+        const layout = layoutAttentionPlates(ctx7, {
+            sprites: [waiting('a', 60, 45_000)], camera, viewport: { width: 120, height: 900 },
+            now: NOW, theatreMode, glassScreen,
+        });
+        const plate = layout.plates[0];
+        const y = plate.glass.rect.top + 8;
+        const span = GLASS_ROW_SPANS.find(row => row.y === y - glassScreen.cy);
+        const edge = glassScreen.cx + span.x0 + span.width;
+        assert.ok(plate.rect.right < edge && edge < plate.glass.rect.right, 'the lens cuts through the expanded wing');
+        assert.equal(attentionAgentAt(layout, edge - 0.1, y), 'a');
+        assert.equal(attentionKeyAt(layout, edge - 0.1, y), plate.key);
+        assert.equal(attentionAgentAt(layout, edge, y), null);
+        assert.equal(attentionKeyAt(layout, edge, y), null);
+        assert.equal(attentionAgentAt(layout, plate.glass.rect.left - 1, y), null);
+    }
 });
 
 test('P2: READ inside Theatre (effective theatreMode false) lays out and draws the full plates', () => {

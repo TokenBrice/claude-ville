@@ -8,6 +8,7 @@ import { TAPESTRY_BANDS, TAPESTRY_HEIGHT, TAPESTRY_WIDTH } from '../../claudevil
 import { installFrameCanvas, recordingCanvas } from './support/world-frame.mjs';
 import { installFolioGlobals, MiniElement } from './support/dashboard-folio-dom.mjs';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
+import { layoutAttentionPlates } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
 import { InspectionGlass } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
 import { writeGlassSetting } from '../../claudeville/src/presentation/shared/DisplaySettings.js';
 import { CouncilRibbon } from '../../claudeville/src/presentation/character-mode/CouncilRibbon.js';
@@ -88,6 +89,52 @@ test('Inspection Glass magnifies without a renderer cutaway controller', t => {
     const r = surface(t);
     assert.equal(r._updateGlassCutaway, undefined);
     assert.equal(r._cutawayContext, undefined);
+});
+
+test('Theatre clicks and hover follow the visible Glass twin until the lens moves or closes', t => {
+    const r = surface(t);
+    r.canvas = Object.assign(new EventTarget(), {
+        style: {}, getBoundingClientRect: () => ({ left: 45, top: 72 }),
+    });
+    r.camera.worldToScreen = r.camera.screenToWorld = (x, y) => ({ x, y });
+    r.gateTransits = new Map();
+    r.agentSprites.set('ada', {
+        x: 400, y: 300, hitTest: () => false,
+        agent: { id: 'ada', name: 'Ada', status: 'waiting_on_user', statusSince: 1000 },
+    });
+    const selected = [];
+    r.selectAgentById = id => selected.push(id);
+    r.inspectionGlass.setEnabled(true);
+    r.inspectionGlass.onPointerMove(470, 250);
+    press(r, 'KeyG');
+    r._attentionLayout = layoutAttentionPlates({ measureText: text => ({ width: text.length * 7 }) }, {
+        sprites: r.agentSprites.values(), camera: r.camera, viewport: { width: 800, height: 600 },
+        now: 46000, theatreMode: true, glassScreen: { cx: 470, cy: 250 },
+    });
+    const rect = r._attentionLayout.plates[0].glass.rect;
+    const y = rect.top + 2;
+    function probe(x, hit) {
+        r._hoverPoint = { x, y };
+        r._sampleHoverPlate();
+        assert.equal(r.canvas.style.cursor, hit ? 'pointer' : 'grab');
+        let stopped = false;
+        r._onAttentionClick({ clientX: x + 45, clientY: y + 72, detail: 1, stopImmediatePropagation() { stopped = true; } });
+        assert.equal(stopped, hit);
+        assert.deepEqual(selected.splice(0), hit ? ['ada'] : []);
+    }
+    r._bindWorldInput(r.canvas);
+    try {
+        probe(400, true);
+        probe(rect.left + 1, false);
+        // Input can arrive before the next layout replaces the previous twin.
+        r.inspectionGlass.onPointerMove(650, 250);
+        probe(400, false);
+        r.inspectionGlass.onPointerMove(470, 250);
+        r._releaseWorldKeys({ code: 'KeyG' });
+        probe(400, false);
+    } finally {
+        r._unbindWorldInput();
+    }
 });
 
 test('wall display boot, stepped Theatre entry, reduced-motion exit, and mode change cleanup', async t => {

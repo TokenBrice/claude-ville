@@ -571,6 +571,7 @@ export function layoutAttentionPlates(ctx, {
     if (occupancyGrid) reserveAttentionLayoutInGrid(occupancyGrid, layout);
     layout.tallies = theatreMode ? [] : layoutTallies(ctx, silent, viewport, [...layout.plates, ...layout.beacons, ...tallyAvoid]);
     if (glassScreen && Number.isFinite(glassScreen.cx) && Number.isFinite(glassScreen.cy)) {
+        layout.glassScreen = { cx: glassScreen.cx, cy: glassScreen.cy };
         markGlassTwins(layout, [...items, ...edgeItems, ...quietItems], glassScreen, viewport);
     }
     pruneState(mem, clock);
@@ -952,9 +953,18 @@ function drawnWidth(plate) {
     return plate.compact ? plate.chip.width : plate.widths.width;
 }
 
-// The drawn plate under a screen point. Theatre lays plates out but draws none.
-function plateAt(layout, x, y) {
-    for (const plate of layout.theatre ? [] : layout.plates || []) {
+// Twins paint over the resting plates and can overlap one another. Match the
+// drawn clip, and reject stale hits if the live lens moved or closed between frames.
+function plateAt(layout, x, y, glass) {
+    const { plates = [], glassScreen } = layout;
+    if (glassScreen && inGlass(glassScreen.cx, glassScreen.cy, x, y) && (!glass || glass.inLens(x, y))) {
+        for (let i = plates.length - 1; i >= 0; i--) {
+            const r = plates[i].glass?.rect;
+            if (r && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return plates[i];
+        }
+    }
+    if (layout.theatre) return null;
+    for (const plate of plates) {
         const r = plate.rect;
         if (r && x >= r.left && x < r.right && y >= r.top && y < r.bottom + (plate.side ? 0 : NOTCH_ROWS)) return plate;
     }
@@ -983,9 +993,9 @@ export function attentionKeyAt(layout, x, y) {
  * The agent a click at that point opens, or null. Plate members are ordered
  * longest-waiting first, so a shared plate opens its oldest.
  */
-export function attentionAgentAt(layout, x, y) {
+export function attentionAgentAt(layout, x, y, glass = null) {
     if (!layout || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-    return plateAt(layout, x, y)?.ids[0] || beaconIdAt(layout, x, y);
+    return plateAt(layout, x, y, glass)?.ids[0] || beaconIdAt(layout, x, y);
 }
 
 // W5.6 — a silent agent wholly beyond the frame: the side it lies beyond
