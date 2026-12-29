@@ -10,6 +10,8 @@ import {
 } from '../../claudeville/src/presentation/character-mode/VillageCalendar.js';
 import {
     CHRONICLE_DRESSING_ANCHORS,
+    eclipseSkyKeyAt,
+    PARTIAL_SOLAR_CAP,
     VILLAGE_CALENDAR_DRESSINGS,
 } from '../../claudeville/src/config/villageCalendar.js';
 import { VILLAGE_GATE, VILLAGE_GATE_GEOMETRY } from '../../claudeville/src/config/townPlan.js';
@@ -17,6 +19,70 @@ import { tileToWorld } from '../../claudeville/src/presentation/character-mode/P
 
 const at = (y, m, d, h = 12) => new Date(y, m - 1, d, h, 0, 0);
 const ids = (date) => calendarDressingAt(date).map((row) => row.id).sort();
+
+test('the original lunar and solar keys and all 2028–2035 solar peaks resolve in UTC', () => {
+    // New solar rows include NASA GSFC's coordinates of greatest eclipse.
+    const peaks = [
+        ['2026-03-03T11:33:37Z', 'moon', 'total', 1],
+        ['2026-08-12T17:45:53Z', 'sun', 'total', 1],
+        ['2026-08-28T04:12:52Z', 'moon', 'partial', 0.75],
+        ['2027-02-06T15:59:35Z', 'sun', 'annular', 0.75],
+        ['2027-08-02T10:06:29Z', 'sun', 'total', 1],
+        ['2028-01-26T15:07:46Z', 'sun', 'annular', 0.75, 3, -52],
+        ['2028-07-22T02:55:26Z', 'sun', 'total', 1, -16, 127],
+        ['2029-01-14T17:12:34Z', 'sun', 'partial', 0.75, 64, -114],
+        ['2029-06-12T04:05:00Z', 'sun', 'partial', 0.25, 67, -66],
+        ['2029-07-11T15:36:05Z', 'sun', 'partial', 0.25, -64, -86],
+        ['2029-12-05T15:02:44Z', 'sun', 'partial', 0.75, -68, 136],
+        ['2030-06-01T06:27:59Z', 'sun', 'annular', 0.75, 57, 80],
+        ['2030-11-25T06:50:23Z', 'sun', 'total', 1, -44, 71],
+        ['2031-05-21T07:14:50Z', 'sun', 'annular', 0.75, 9, 72],
+        ['2031-11-14T21:06:16Z', 'sun', 'hybrid', 1, -1, -138],
+        ['2032-05-09T13:25:28Z', 'sun', 'annular', 0.75, -51, -7],
+        ['2032-11-03T05:32:58Z', 'sun', 'partial', 0.75, 70, 133],
+        ['2033-03-30T18:01:20Z', 'sun', 'total', 1, 71, -156],
+        ['2033-09-23T13:53:16Z', 'sun', 'partial', 0.5, -72, -121],
+        ['2034-03-20T10:17:30Z', 'sun', 'total', 1, 16, 22],
+        ['2034-09-12T16:18:12Z', 'sun', 'annular', 0.75, -18, -73],
+        ['2035-03-09T23:04:37Z', 'sun', 'annular', 0.75, -29, -155],
+        ['2035-09-02T01:55:30Z', 'sun', 'total', 1, 29, 158],
+    ];
+    for (const [instant, body, type, strength, lat, lon] of peaks) {
+        const id = `${body === 'sun' ? 'solar' : 'lunar'}-${instant.slice(0, 10)}`;
+        assert.deepEqual(eclipseSkyKeyAt(Date.parse(instant)), { id, body, type, strength }, instant);
+        if (lat != null) {
+            const expected = type === 'partial' ? Math.min(strength, PARTIAL_SOLAR_CAP) : strength;
+            assert.equal(eclipseSkyKeyAt(Date.parse(instant), { lat, lon })?.strength, expected, id);
+        }
+    }
+});
+
+test('solar windows include first contact and exclude last contact, even across UTC midnight', () => {
+    for (const [start, end] of [
+        ['2028-07-22T01:30:39Z', '2028-07-22T04:20:03Z'],
+        ['2029-01-14T15:01:56Z', '2029-01-14T19:23:04Z'],
+        ['2035-03-09T21:25:03Z', '2035-03-10T00:44:19Z'],
+    ]) {
+        const id = `solar-${start.slice(0, 10)}`;
+        assert.equal(eclipseSkyKeyAt(Date.parse(start) - 1), null);
+        assert.equal(eclipseSkyKeyAt(Date.parse(start)).id, id);
+        assert.equal(eclipseSkyKeyAt(Date.parse(end) - 1).id, id);
+        assert.equal(eclipseSkyKeyAt(Date.parse(end)), null);
+    }
+});
+
+test('solar visibility distinguishes central, partial and distant sites through 2035', () => {
+    const sydney = Date.parse('2028-07-22T02:55:26Z');
+    assert.equal(eclipseSkyKeyAt(sydney, { lat: -33.87, lon: 151.21 }).strength, 1);
+    assert.equal(eclipseSkyKeyAt(sydney, { lat: -37.81, lon: 144.96 }).strength, PARTIAL_SOLAR_CAP);
+    assert.equal(eclipseSkyKeyAt(sydney, { lat: 51.48, lon: 0 }), null);
+    const partial = Date.parse('2029-01-14T17:12:34Z');
+    assert.equal(eclipseSkyKeyAt(partial, { lat: 40.71, lon: -74 }).strength, PARTIAL_SOLAR_CAP);
+    assert.equal(eclipseSkyKeyAt(partial, { lat: -33.87, lon: 151.21 }), null);
+    const pacific = Date.parse('2035-03-09T23:04:37Z');
+    assert.equal(eclipseSkyKeyAt(pacific, { lat: -29, lon: 205 }).strength, 0.75);
+    assert.equal(eclipseSkyKeyAt(pacific, { lat: -29, lon: 0 }), null);
+});
 
 test('winter solstice week: lantern garland, decorated pine, door wreaths', () => {
     const date = at(2026, 12, 21);

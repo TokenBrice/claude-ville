@@ -12,7 +12,6 @@ import {
 } from './VisitIntentSemantics.js';
 
 const MAX_RECENT_BUILDINGS = 5;
-const FAMILY_PLAZA_TTL_MS = 30000;
 const PLAN_MODE_PERSIST_MS = 1000;
 const RETRY_WINDOW_MS = 20000;
 const RETRY_BUFFER_LIMIT = 8;
@@ -157,7 +156,6 @@ export class AgentBehaviorState {
         this.goalHistory = [];
         this.currentItinerary = null;
         this.itineraryHistory = [];
-        this.familyPlazaPreference = null;
         this.planMode = false;
         this._lastPlanReasonAt = 0;
         this._lastToolKey = null;
@@ -349,22 +347,6 @@ export class AgentBehaviorState {
         return this.recentBuildings.filter((entry) => entry === type).length;
     }
 
-    setFamilyPlazaPreference(tileX, tileY) {
-        const x = Number(tileX);
-        const y = Number(tileY);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-        this.familyPlazaPreference = { tileX: x, tileY: y, ts: this.now() };
-    }
-
-    getFamilyPlazaPreference() {
-        if (!this.familyPlazaPreference) return null;
-        if (this.now() - this.familyPlazaPreference.ts > FAMILY_PLAZA_TTL_MS) {
-            this.familyPlazaPreference = null;
-            return null;
-        }
-        return { ...this.familyPlazaPreference };
-    }
-
     observeToolTransition({ tool = null, input = null, reason = null } = {}) {
         const toolKey = String(tool || '').trim();
         const time = this.now();
@@ -539,7 +521,6 @@ export class AgentBehaviorState {
             goalHistory: this.goalHistory.map((entry) => ({ ...entry })),
             currentItinerary: cloneItinerary(this.currentItinerary),
             itineraryHistory: this.itineraryHistory.map((entry) => cloneItinerary(entry)),
-            familyPlazaPreference: this.familyPlazaPreference ? { ...this.familyPlazaPreference } : null,
             planMode: this.planMode,
             lastRetryAt: this.lastRetryAt,
             lastRetryCount: this.lastRetryCount,

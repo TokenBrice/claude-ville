@@ -233,6 +233,263 @@ export const ECLIPSE_SKY_KEYS = Object.freeze([
         ]),
     }),
 ]);
+
+// Keep the original five-key export stable for consumers enumerating 2026–27.
+// The resolver also covers every solar eclipse through 2035. Contact times
+// are EclipseWise UT1 predictions rounded to seconds (U1–U4 for central
+// eclipses, P1–P4 for partials). NASA GSFC path tables guide the boxes.
+// https://www.eclipsewise.com/solar/SEcatalog/SE2001-2100.html
+// https://eclipse.gsfc.nasa.gov/SEdecade/SEdecade2021.html
+// https://eclipse.gsfc.nasa.gov/SEdecade/SEdecade2031.html
+const ALL_ECLIPSE_SKY_KEYS = Object.freeze([
+    ...ECLIPSE_SKY_KEYS,
+    Object.freeze({
+        id: 'solar-2028-01-26', body: 'sun', type: 'annular', magnitude: 0.921,
+        start: utc(2028, 1, 26, 13, 14, 50), fullFrom: null, peak: utc(2028, 1, 26, 15, 7, 46),
+        fullTo: null, end: utc(2028, 1, 26, 17, 0, 32),
+        visibility: Object.freeze([
+            box(-6, -2, -82, -62, 1),
+            box(-4, 1, -62, -55, 1),
+            box(0, 5, -55, -49, 1),
+            box(34, 39, -12, -5, 1),
+            box(36, 42, -5, 3, 1),
+            box(-29, 55, -125, -30, PARTIAL_SOLAR_CAP),
+            box(5, 60, -30, 17, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2028-07-22', body: 'sun', type: 'total', magnitude: 1,
+        start: utc(2028, 7, 22, 1, 30, 39), fullFrom: null, peak: utc(2028, 7, 22, 2, 55, 26),
+        fullTo: null, end: utc(2028, 7, 22, 4, 20, 3),
+        visibility: Object.freeze([
+            box(-14, -10, 114, 123, 1),
+            box(-17, -12, 123, 129, 1),
+            box(-21, -16, 129, 134, 1),
+            box(-25, -20, 134, 139, 1),
+            box(-29, -24, 139, 144, 1),
+            box(-33, -28, 144, 149, 1),
+            box(-36, -31.5, 149, 154, 1),
+            box(-48, -43, 166, 173, 1),
+            box(-55, 20, 75, 180, PARTIAL_SOLAR_CAP),
+            box(-55, -25, -180, -160, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2029-01-14', body: 'sun', type: 'partial', magnitude: 0.871,
+        start: utc(2029, 1, 14, 15, 1, 56), fullFrom: null, peak: utc(2029, 1, 14, 17, 12, 34),
+        fullTo: null, end: utc(2029, 1, 14, 19, 23, 4),
+        visibility: Object.freeze([
+            box(7, 66, -139, -49, PARTIAL_SOLAR_CAP),
+            box(31, 55, -49, -28, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2029-06-12', body: 'sun', type: 'partial', magnitude: 0.458,
+        start: utc(2029, 6, 12, 2, 26, 27), fullFrom: null, peak: utc(2029, 6, 12, 4, 5, 0),
+        fullTo: null, end: utc(2029, 6, 12, 5, 43, 29),
+        visibility: Object.freeze([
+            box(60, 90, -180, 180, PARTIAL_SOLAR_CAP),
+            box(50, 60, 20, 180, PARTIAL_SOLAR_CAP),
+            box(48, 60, -180, -135, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2029-07-11', body: 'sun', type: 'partial', magnitude: 0.23,
+        start: utc(2029, 7, 11, 14, 27, 43), fullFrom: null, peak: utc(2029, 7, 11, 15, 36, 5),
+        fullTo: null, end: utc(2029, 7, 11, 16, 44, 7),
+        visibility: Object.freeze([
+            box(-67, -43, -109, -28, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2029-12-05', body: 'sun', type: 'partial', magnitude: 0.891,
+        start: utc(2029, 12, 5, 13, 6, 39), fullFrom: null, peak: utc(2029, 12, 5, 15, 2, 44),
+        fullTo: null, end: utc(2029, 12, 5, 16, 58, 51),
+        visibility: Object.freeze([
+            box(-90, -60, -180, 180, PARTIAL_SOLAR_CAP),
+            box(-60, -39, -128, -30, PARTIAL_SOLAR_CAP),
+            box(-60, -47, -30, 34, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2030-06-01', body: 'sun', type: 'annular', magnitude: 0.944,
+        start: utc(2030, 6, 1, 4, 47, 12), fullFrom: null, peak: utc(2030, 6, 1, 6, 27, 59),
+        fullTo: null, end: utc(2030, 6, 1, 8, 8, 43),
+        visibility: Object.freeze([
+            box(28, 35, 3, 14, 1),
+            box(33, 39, 14, 24, 1),
+            box(38, 43, 24, 32, 1),
+            box(42, 48, 32, 41, 1),
+            box(46, 52, 41, 51, 1),
+            box(50, 56, 51, 66, 1),
+            box(54, 58, 66, 106, 1),
+            box(51, 56, 106, 121, 1),
+            box(47, 53, 121, 132, 1),
+            box(41, 49, 132, 146, 1),
+            box(10, 90, -25, 180, PARTIAL_SOLAR_CAP),
+            box(55, 90, -180, -135, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2030-11-25', body: 'sun', type: 'total', magnitude: 1,
+        start: utc(2030, 11, 25, 5, 14, 20), fullFrom: null, peak: utc(2030, 11, 25, 6, 50, 23),
+        fullTo: null, end: utc(2030, 11, 25, 8, 26, 23),
+        visibility: Object.freeze([
+            box(-26, -21, 15, 23, 1),
+            box(-29.5, -25, 23, 30, 1),
+            box(-32, -28, 30, 35, 1),
+            box(-45, -41, 63, 104, 1),
+            box(-36, -32, 127, 137, 1),
+            box(-33, -29, 137, 144, 1),
+            box(-30, -26, 144, 152, 1),
+            box(-90, -5, -15, 165, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2031-05-21', body: 'sun', type: 'annular', magnitude: 0.959,
+        start: utc(2031, 5, 21, 5, 18, 38), fullFrom: null, peak: utc(2031, 5, 21, 7, 14, 50),
+        fullTo: null, end: utc(2031, 5, 21, 9, 11, 6),
+        visibility: Object.freeze([
+            box(-18, -13, 15, 24, 1),
+            box(-14, -9, 24, 32, 1),
+            box(-10, -5, 32, 42, 1),
+            box(8, 10.7, 69, 85, 1),
+            box(7, 10, 85, 96, 1),
+            box(4.5, 8, 96, 105, 1),
+            box(1, 5, 105, 115, 1),
+            box(-5, 2, 115, 131, 1),
+            box(-38, 36, -15, 145, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2031-11-14', body: 'sun', type: 'hybrid', magnitude: 1,
+        start: utc(2031, 11, 14, 19, 23, 51), fullFrom: null, peak: utc(2031, 11, 14, 21, 6, 16),
+        fullTo: null, end: utc(2031, 11, 14, 22, 48, 42),
+        visibility: Object.freeze([
+            box(19, 26, 164, 180, 1),
+            box(14, 20, -180, -169, 1),
+            box(8, 15, -169, -157, 1),
+            box(2, 9, -157, -145, 1),
+            box(-3, 2, -145, -103, 1),
+            box(0, 5, -104, -90, 1),
+            box(4, 9, -90, -78, 1),
+            box(-20, 42, 145, 180, PARTIAL_SOLAR_CAP),
+            box(-34, 39, -180, -60, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2032-05-09', body: 'sun', type: 'annular', magnitude: 0.996,
+        start: utc(2032, 5, 9, 12, 47, 12), fullFrom: null, peak: utc(2032, 5, 9, 13, 25, 28),
+        fullTo: null, end: utc(2032, 5, 9, 14, 3, 59),
+        visibility: Object.freeze([
+            box(-70, -58, -43, -23, 1),
+            box(-59, -52, -23, -10, 1),
+            box(-53, -49, -10, 20, 1),
+            box(-56, -52, 20, 31, 1),
+            box(-75, -15, -85, 50, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2032-11-03', body: 'sun', type: 'partial', magnitude: 0.855,
+        start: utc(2032, 11, 3, 3, 22, 20), fullFrom: null, peak: utc(2032, 11, 3, 5, 32, 58),
+        fullTo: null, end: utc(2032, 11, 3, 7, 43, 43),
+        visibility: Object.freeze([
+            box(15, 72, 38, 155, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2033-03-30', body: 'sun', type: 'total', magnitude: 1,
+        start: utc(2033, 3, 30, 17, 35, 47), fullFrom: null, peak: utc(2033, 3, 30, 18, 1, 20),
+        fullTo: null, end: utc(2033, 3, 30, 18, 26, 30),
+        visibility: Object.freeze([
+            box(58, 66, 174, 180, 1),
+            box(58, 66, -180, -164, 1),
+            box(63, 70, -169, -155, 1),
+            box(68, 79, -161, -150, 1),
+            box(77, 85, -180, -151, 1),
+            box(80, 85, 125, 180, 1),
+            box(25, 90, -180, -50, PARTIAL_SOLAR_CAP),
+            box(45, 90, 145, 180, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2033-09-23', body: 'sun', type: 'partial', magnitude: 0.689,
+        start: utc(2033, 9, 23, 11, 47, 51), fullFrom: null, peak: utc(2033, 9, 23, 13, 53, 16),
+        fullTo: null, end: utc(2033, 9, 23, 15, 58, 22),
+        visibility: Object.freeze([
+            box(-90, -65, -130, -40, PARTIAL_SOLAR_CAP),
+            box(-65, -22, -97, -40, PARTIAL_SOLAR_CAP),
+            box(-90, -48, -40, 37, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2034-03-20', body: 'sun', type: 'total', magnitude: 1,
+        start: utc(2034, 3, 20, 8, 36, 54), fullFrom: null, peak: utc(2034, 3, 20, 10, 17, 30),
+        fullTo: null, end: utc(2034, 3, 20, 11, 57, 59),
+        visibility: Object.freeze([
+            box(4, 8, 1, 7, 1),
+            box(7, 11, 7, 13, 1),
+            box(10, 14, 13, 18, 1),
+            box(13, 17, 18, 24, 1),
+            box(16, 21, 24, 30, 1),
+            box(20, 24, 30, 36, 1),
+            box(23, 27, 36, 42, 1),
+            box(26, 30, 42, 51, 1),
+            box(29, 33, 51, 64, 1),
+            box(32, 36, 64, 93, 1),
+            box(-30, 65, -40, 105, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2034-09-12', body: 'sun', type: 'annular', magnitude: 0.974,
+        start: utc(2034, 9, 12, 14, 32, 7), fullFrom: null, peak: utc(2034, 9, 12, 16, 18, 12),
+        fullTo: null, end: utc(2034, 9, 12, 18, 4, 9),
+        visibility: Object.freeze([
+            box(-21, -17, -74, -69, 1),
+            box(-24, -20, -69, -64, 1),
+            box(-27, -23, -64, -58, 1),
+            box(-30, -26, -58, -53, 1),
+            box(-32, -29, -53, -48, 1),
+            box(-63, 19, -130, -5, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2035-03-09', body: 'sun', type: 'annular', magnitude: 0.992,
+        start: utc(2035, 3, 9, 21, 25, 3), fullFrom: null, peak: utc(2035, 3, 9, 23, 4, 37),
+        fullTo: null, end: utc(2035, 3, 10, 0, 44, 19),
+        visibility: Object.freeze([
+            box(-45, -42, 127, 166, 1),
+            box(-43, -39, 166, 180, 1),
+            box(-40, -34, -180, -165, 1),
+            box(-35, -28, -165, -153, 1),
+            box(-29, -22, -153, -143, 1),
+            box(-23, -15, -143, -130, 1),
+            box(-16, -8, -130, -97, 1),
+            box(-90, -10, 110, 180, PARTIAL_SOLAR_CAP),
+            box(-80, 25, -180, -85, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+    Object.freeze({
+        id: 'solar-2035-09-02', body: 'sun', type: 'total', magnitude: 1,
+        start: utc(2035, 9, 2, 0, 15, 49), fullFrom: null, peak: utc(2035, 9, 2, 1, 55, 30),
+        fullTo: null, end: utc(2035, 9, 2, 3, 35, 17),
+        visibility: Object.freeze([
+            box(37, 41, 79, 115, 1),
+            box(39, 41, 115, 125, 1),
+            box(37, 40, 125, 135, 1),
+            box(36.1, 38, 135, 142, 1),
+            box(31, 36, 142, 154, 1),
+            box(26, 32, 154, 163, 1),
+            box(21, 27, 163, 172, 1),
+            box(16, 22, 172, 180, 1),
+            box(10, 17, -180, -165, 1),
+            box(5, 11, -165, -143, 1),
+            box(5, 75, 70, 180, PARTIAL_SOLAR_CAP),
+            box(-10, 60, -180, -130, PARTIAL_SOLAR_CAP),
+        ]),
+    }),
+]);
+
 // Keys step in quarters (palette-snapped strength), never a smooth ramp.
 const ECLIPSE_KEY_STEPS = 4;
 
@@ -278,7 +535,7 @@ export function eclipseVisibilityCap(row, site = null) {
 export function eclipseSkyKeyAt(utcMs, site = null) {
     const t = Number(utcMs);
     if (!Number.isFinite(t)) return null;
-    for (const row of ECLIPSE_SKY_KEYS) {
+    for (const row of ALL_ECLIPSE_SKY_KEYS) {
         if (t < row.start || t >= row.end) continue;
         const cap = eclipseVisibilityCap(row, site);
         if (!(cap > 0)) continue;
