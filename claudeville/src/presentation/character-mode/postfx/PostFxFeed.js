@@ -360,7 +360,7 @@ export function createPostFxFeed() {
                 lightCount++;
             }
 
-            if (hazeCount < MAX_HAZE && isHazeLight(src)) {
+            if (!gpuWorldActive && hazeCount < MAX_HAZE && isHazeLight(src)) {
                 const slot = hazeSlot(hazeCount);
                 slot.x = bx;
                 slot.y = by;
@@ -371,7 +371,7 @@ export function createPostFxFeed() {
                 hazeCount++;
             }
 
-            if (lightCount >= MAX_LIGHTS && hazeCount >= MAX_HAZE) break;
+            if (lightCount >= MAX_LIGHTS && (gpuWorldActive || hazeCount >= MAX_HAZE)) break;
         }
 
         // Baked lantern/brazier prop halos for the hybrid Canvas + PostFx pass:
@@ -708,7 +708,7 @@ export function createPostFxFeed() {
             feed.grade = atmosphere?.grade ?? null;
             feed.lightGrade = atmosphere?.lightGrade ?? null;
             feed.lighting = atmosphere?.lighting ?? null;
-            feed.sun = fillSun(atmosphere, viewport);
+            feed.sun = args.gpuWorldActive === true ? null : fillSun(atmosphere, viewport);
             feed.lights = lightsOut;
             feed.water = waterObj;
             feed.haze = hazeOut;

@@ -100,22 +100,6 @@ function share(value, fallback) {
     return Math.max(0, Math.min(1, finite(value, fallback)));
 }
 
-function positiveOrNull(value) {
-    if (value === null || value === undefined) return null;
-    const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? number : null;
-}
-
-function timeOrNull(value) {
-    if (value === null || value === undefined) return null;
-    const number = Number(value);
-    return Number.isFinite(number) ? number : null;
-}
-
-function count(value) {
-    return Math.max(0, Math.floor(finite(value)));
-}
-
 function normalizeOptions(options = {}) {
     const merged = { ...DEFAULT_OPTIONS, ...options };
     const probeBackoffMs = positive(merged.probeBackoffMs, DEFAULT_OPTIONS.probeBackoffMs);
@@ -175,85 +159,102 @@ export function latchDisplayPeriod(gapsMs = []) {
     return { refreshHz, periodMs: 1000 / refreshHz, p5Ms: p5 };
 }
 
-export function assessPostFxTimings(metrics = {}) {
-    if (Number.isFinite(Number(metrics.totalMs))
+const NO_METRICS = Object.freeze({});
+const COMPONENTS = ['uploadMs', 'auxUploadMs', 'setupCpuMs', 'shaderCpuMs', 'gpuMs'];
+const MISSED_REASONS = Object.fromEntries([...COMPONENTS, 'frameGapMs', 'total'].map(name => [name, `missed-frames:${name}`]));
+
+function createScoreSlot() {
+    return {
+        sample: { score: 0, driver: 'none', components: null },
+        total: { totalMs: 0 },
+        parts: { uploadMs: 0, auxUploadMs: 0, setupCpuMs: 0, shaderCpuMs: 0, gpuMs: 0, frameGapPenaltyMs: 0 },
+    };
+}
+
+export function assessPostFxTimings(metrics = NO_METRICS) {
+    return assessInto(createScoreSlot(), metrics, false, false);
+}
+
+function assessInto(slot, metrics, skipGap, ignoreUploads) {
+    const sample = slot.sample;
+    if (!ignoreUploads && Number.isFinite(Number(metrics.totalMs))
         && !Number.isFinite(Number(metrics.uploadMs))
         && !Number.isFinite(Number(metrics.cpuMs))
         && !Number.isFinite(Number(metrics.shaderCpuMs))) {
-        return {
-            score: Math.max(0, Number(metrics.totalMs)),
-            driver: 'total',
-            components: { totalMs: Math.max(0, Number(metrics.totalMs)) },
-        };
+        sample.score = slot.total.totalMs = Math.max(0, Number(metrics.totalMs));
+        sample.driver = 'total';
+        sample.components = slot.total;
+        return sample;
     }
-    const upload = finite(metrics.uploadMs);
-    const auxiliaryUpload = finite(metrics.auxUploadMs);
-    const setupCpu = finite(metrics.setupCpuMs);
-    const cpu = Number.isFinite(Number(metrics.shaderCpuMs))
-        ? Number(metrics.shaderCpuMs)
-        : finite(metrics.cpuMs);
-    const gpu = Number.isFinite(Number(metrics.gpuMs)) ? Number(metrics.gpuMs) : 0;
-    const components = {
-        uploadMs: Math.max(0, upload),
-        auxUploadMs: Math.max(0, auxiliaryUpload),
-        setupCpuMs: Math.max(0, setupCpu),
-        shaderCpuMs: Math.max(0, cpu),
-        gpuMs: Math.max(0, gpu),
-        frameGapPenaltyMs: 0,
-    };
-    let score = components.uploadMs
-        + components.auxUploadMs
-        + components.setupCpuMs
-        + components.shaderCpuMs
-        + components.gpuMs;
-    let driver = Object.entries(components)
-        .filter(([name]) => name !== 'frameGapPenaltyMs')
-        .sort((a, b) => b[1] - a[1])[0]?.[0] || 'combined';
+    const components = slot.parts;
+    components.uploadMs = ignoreUploads ? 0 : Math.max(0, finite(metrics.uploadMs));
+    components.auxUploadMs = ignoreUploads ? 0 : Math.max(0, finite(metrics.auxUploadMs));
+    components.setupCpuMs = Math.max(0, finite(metrics.setupCpuMs));
+    components.shaderCpuMs = Math.max(0, finite(metrics.shaderCpuMs, finite(metrics.cpuMs)));
+    components.gpuMs = Math.max(0, finite(metrics.gpuMs));
+    components.frameGapPenaltyMs = 0;
+    let score = 0;
+    let driver = COMPONENTS[0];
+    for (let i = 0; i < COMPONENTS.length; i++) {
+        const name = COMPONENTS[i];
+        score += components[name];
+        if (components[name] > components[driver]) driver = name;
+    }
     // Without a GPU timer, driver stalls can land outside the instrumented
     // windows: an oversized gap between consecutive renders is the only
     // visible symptom, so fold the excess above ~30 FPS pacing in. With a
     // timer the gap is wall time the GPU did not spend (a main-thread stall,
     // a busy host): counting it would shed bloom and lamp pools at 0.5 ms of
     // GPU work for no gain (plan T1).
-    const frameGap = Math.min(MAX_SAMPLE_MS, finite(metrics.frameGapMs));
+    const frameGap = skipGap ? 0 : Math.min(MAX_SAMPLE_MS, finite(metrics.frameGapMs));
     if (frameGap > 35 && !hasTimer(metrics)) {
         components.frameGapPenaltyMs = frameGap - 33;
         if (components.frameGapPenaltyMs > score) driver = 'frameGapMs';
         score = Math.max(score, components.frameGapPenaltyMs);
     }
-    return { score: Math.max(0, score), driver, components };
+    sample.score = score;
+    sample.driver = driver;
+    sample.components = components;
+    return sample;
 }
 
-function hasTimer(metrics) {
-    for (const key of ['gpuMs', 'totalMs']) {
-        const value = metrics[key];
-        if (value !== null && value !== undefined && Number.isFinite(Number(value))) return true;
+function hasTimer({ gpuMs, totalMs }) {
+    return (gpuMs != null && Number.isFinite(Number(gpuMs)))
+        || (totalMs != null && Number.isFinite(Number(totalMs)));
+}
+
+// The cursor advances through reusable assessments. Keep a second array
+// ordered by score, inserting after ties to retain the chronological median.
+function pushScore(state, metrics, now, scores) {
+    const { slots, sorted, median } = scores;
+    const window = state.scoreWindow;
+    const slot = slots[scores.cursor];
+    scores.cursor = (scores.cursor + 1) % slots.length;
+    let count = window.length;
+    if (count === slots.length) {
+        const at = sorted.indexOf(slot.sample);
+        for (let i = at + 1; i < count; i++) sorted[i - 1] = sorted[i];
+        count--;
+        for (let i = 0; i < count; i++) window[i] = window[i + 1];
     }
-    return false;
-}
-
-function normalizeSample(sample) {
-    if (!sample || typeof sample !== 'object') return null;
-    const score = Math.max(0, finite(sample.score));
-    return {
-        score,
-        driver: typeof sample.driver === 'string' ? sample.driver : 'none',
-        components: sample.components && typeof sample.components === 'object'
-            ? { ...sample.components }
-            : {},
-    };
-}
-
-function medianAssessment(samples) {
-    const sorted = [...samples].sort((a, b) => a.score - b.score);
-    const middle = Math.floor(sorted.length / 2);
-    if (sorted.length % 2 === 1) return sorted[middle];
-    const lower = sorted[middle - 1];
+    const sample = assessInto(slot, metrics, state.skipInterval, false);
+    if (now < state.uploadGraceUntilMs && (sample.driver === 'uploadMs' || sample.driver === 'auxUploadMs')) {
+        assessInto(slot, metrics, state.skipInterval, true);
+    }
+    window[count] = sample;
+    let at = count;
+    while (at > 0 && sorted[at - 1].score > sample.score) {
+        sorted[at] = sorted[at - 1];
+        at--;
+    }
+    sorted[at] = sample;
+    const middle = Math.floor(window.length / 2);
     const upper = sorted[middle];
-    return {
-        ...(upper.score >= lower.score ? upper : lower),
-        score: (lower.score + upper.score) / 2,
-    };
+    if (window.length % 2) return upper;
+    median.score = (sorted[middle - 1].score + upper.score) / 2;
+    median.driver = upper.driver;
+    median.components = upper.components;
+    return median;
 }
 
 // The private ring holds only this level's bounded display intervals. Its
@@ -319,14 +320,27 @@ function recordInterval(state, interval, ring, now) {
     gaps.push(gap);
     if (gaps.length < config.latchSamples) {
         if (state.provisional || gaps.length < ring.length) return;
-        if (gaps.reduce((sum, ms) => sum + ms, 0) < MAX_WARMUP_MS) return;
+        let elapsed = 0;
+        for (let i = 0; i < gaps.length; i++) elapsed += gaps[i];
+        if (elapsed < MAX_WARMUP_MS) return;
     }
-    const latched = latchDisplayPeriod(gaps);
-    state.refreshHz = latched.refreshHz;
-    state.periodMs = latched.periodMs;
-    state.budgetMs = latched.periodMs * 0.5;
-    state.provisional = latched.p5Ms > smoothLimit;
-    state.latchSamples = [];
+    // The live window already contains validated, capped gaps. Sort it in
+    // place on the latch frame, then reuse it for a later relatch.
+    for (let i = 1; i < gaps.length; i++) {
+        const gapMs = gaps[i];
+        let at = i;
+        while (at > 0 && gaps[at - 1] > gapMs) {
+            gaps[at] = gaps[at - 1];
+            at--;
+        }
+        gaps[at] = gapMs;
+    }
+    const p5 = gaps[Math.floor((gaps.length - 1) * 0.05)];
+    state.refreshHz = snapRefreshRateHz(1000 / p5);
+    state.periodMs = 1000 / state.refreshHz;
+    state.budgetMs = state.periodMs * 0.5;
+    state.provisional = p5 > smoothLimit;
+    gaps.length = 0;
     // Reclassify only the current level's intervals against the real period.
     state.pacingMisses = 0;
     for (let i = 0; i < state.pacingCount; i++) {
@@ -334,83 +348,41 @@ function recordInterval(state, interval, ring, now) {
     }
 }
 
-function normalizePending(pending) {
-    if (!pending || typeof pending !== 'object') return null;
-    if (pending.kind !== 'probe' && pending.kind !== 'step') return null;
-    const fromLevel = clampLevel(pending.fromLevel);
-    if (fromLevel === null) return null;
+function initialState(options, level = POST_FX_LEVELS.FULL, skipInterval = false) {
+    level = clampLevel(level) ?? POST_FX_LEVELS.FULL;
     return {
-        kind: pending.kind,
-        fromLevel,
-        baselineShare: share(pending.baselineShare, 0),
-        baselineMs: finite(pending.baselineMs),
-        atMs: finite(pending.atMs),
+        level, override: null, pacedLevel: level, effectiveLevel: level,
+        periodMs: null, refreshHz: null, budgetMs: options.budgetMs,
+        skipInterval, provisional: false, latchSamples: [],
+        pacingMs: 0, pacingMisses: 0, severeCount: 0, pacingCount: 0,
+        windowIntervals: 0, windowMisses: 0, missShare: 0, pending: null,
+        stepFailures: 0, holdUntilMs: null, probeFailures: 0, nextProbeAtMs: null,
+        uploadGraceUntilMs: null, scoreWindow: [], lastSampleAtMs: null,
+        lastScore: 0, lastDriver: 'none', timerVeto: 'waived',
+        lastDecisionReason: POST_FX_LADDER_REASONS.INITIAL,
+        lastDegradationReason: null, lastTransitionReason: null,
+        lastTransitionAtMs: null, lastTransitionMetrics: null, transitions: 0, options,
     };
 }
 
-function normalizeState(state = {}, options = {}) {
-    const config = normalizeOptions({ ...(state.options || {}), ...options });
-    const level = clampLevel(state.level) ?? POST_FX_LEVELS.FULL;
-    const periodMs = positiveOrNull(state.periodMs);
-    return {
-        level,
-        override: clampLevel(state.override),
-        pacedLevel: clampLevel(state.pacedLevel) ?? level,
-        periodMs,
-        refreshHz: periodMs === null ? null : positiveOrNull(state.refreshHz),
-        budgetMs: positive(state.budgetMs, config.budgetMs),
-        skipInterval: Boolean(state.skipInterval),
-        provisional: Boolean(state.provisional),
-        latchSamples: Array.isArray(state.latchSamples)
-            ? state.latchSamples.map(Number).filter(Number.isFinite).slice(-config.latchSamples)
-            : [],
-        pacingMs: finite(state.pacingMs),
-        pacingMisses: count(state.pacingMisses),
-        severeCount: count(state.severeCount),
-        pacingCount: Math.min(MAX_PACING_WINDOW, count(state.pacingCount)),
-        windowIntervals: count(state.windowIntervals),
-        windowMisses: count(state.windowMisses),
-        missShare: share(state.missShare, 0),
-        pending: normalizePending(state.pending),
-        stepFailures: count(state.stepFailures),
-        holdUntilMs: timeOrNull(state.holdUntilMs),
-        probeFailures: count(state.probeFailures),
-        nextProbeAtMs: timeOrNull(state.nextProbeAtMs),
-        uploadGraceUntilMs: timeOrNull(state.uploadGraceUntilMs),
-        scoreWindow: Array.isArray(state.scoreWindow)
-            ? state.scoreWindow.map(normalizeSample).filter(Boolean).slice(-config.scoreWindowFrames)
-            : [],
-        lastSampleAtMs: timeOrNull(state.lastSampleAtMs),
-        lastScore: Math.max(0, finite(state.lastScore)),
-        lastDriver: typeof state.lastDriver === 'string' ? state.lastDriver : 'none',
-        timerVeto: typeof state.timerVeto === 'string' ? state.timerVeto : 'waived',
-        lastDecisionReason: typeof state.lastDecisionReason === 'string'
-            ? state.lastDecisionReason
-            : POST_FX_LADDER_REASONS.INITIAL,
-        lastDegradationReason: typeof state.lastDegradationReason === 'string'
-            ? state.lastDegradationReason
-            : null,
-        lastTransitionReason: typeof state.lastTransitionReason === 'string'
-            ? state.lastTransitionReason
-            : null,
-        lastTransitionAtMs: timeOrNull(state.lastTransitionAtMs),
-        lastTransitionMetrics: state.lastTransitionMetrics && typeof state.lastTransitionMetrics === 'object'
-            ? { ...state.lastTransitionMetrics }
-            : null,
-        transitions: count(state.transitions),
-        options: config,
-    };
+function beginEvaluation(state, pending, kind, baselineMs, now) {
+    pending.kind = kind;
+    pending.fromLevel = state.level;
+    pending.baselineShare = state.missShare;
+    pending.baselineMs = baselineMs;
+    pending.atMs = now;
+    state.pending = pending;
 }
 
-function transition(state, level, reason, now, median) {
-    state.lastTransitionMetrics = {
-        score: median.score,
-        driver: median.driver,
-        missShare: state.missShare,
-        periodMs: state.periodMs,
-        budgetMs: state.budgetMs,
-        ...median.components,
-    };
+function transition(state, level, reason, now, median, scores) {
+    const metrics = median.driver === 'total' ? scores.totalTransition : scores.transition;
+    metrics.score = median.score;
+    metrics.driver = median.driver;
+    metrics.missShare = state.missShare;
+    metrics.periodMs = state.periodMs;
+    metrics.budgetMs = state.budgetMs;
+    Object.assign(metrics, median.components);
+    state.lastTransitionMetrics = metrics;
     state.level = level;
     state.lastDecisionReason = reason;
     state.lastTransitionReason = reason;
@@ -424,7 +396,7 @@ function backoff(baseMs, maxMs, failures) {
     return Math.min(maxMs, baseMs * 2 ** Math.max(0, failures - 1));
 }
 
-function evaluatePending(state, now, median, config, gpuConfirmed) {
+function evaluatePending(state, now, median, config, gpuConfirmed, scores) {
     const pending = state.pending;
     const window = config.pacingWindow;
     if (pending.kind === 'probe') {
@@ -441,7 +413,7 @@ function evaluatePending(state, now, median, config, gpuConfirmed) {
             state.pending = null;
             state.probeFailures += 1;
             state.nextProbeAtMs = now + backoff(config.probeBackoffMs, config.probeBackoffMaxMs, state.probeFailures);
-            transition(state, pending.fromLevel, POST_FX_LADDER_REASONS.PROBE_REVERTED, now, median);
+            transition(state, pending.fromLevel, POST_FX_LADDER_REASONS.PROBE_REVERTED, now, median, scores);
         } else if (state.windowIntervals >= window) {
             state.pending = null;
             state.probeFailures = 0;
@@ -468,18 +440,19 @@ function evaluatePending(state, now, median, config, gpuConfirmed) {
     // Shedding did not reduce the misses: they are not this ladder's to fix.
     state.stepFailures += 1;
     state.holdUntilMs = now + backoff(config.coolDownMs, config.coolDownMaxMs, state.stepFailures);
-    transition(state, pending.fromLevel, POST_FX_LADDER_REASONS.STEP_REVERTED, now, median);
+    transition(state, pending.fromLevel, POST_FX_LADDER_REASONS.STEP_REVERTED, now, median, scores);
     if (state.provisional && meanMs === MAX_SAMPLE_MS) {
         // A full window of capped durations cannot establish a refresh
         // rate. During cool-down wait for a measurable display cadence.
         state.periodMs = null;
         state.refreshHz = null;
         state.provisional = false;
-        state.latchSamples = [];
+        state.latchSamples.length = 0;
     }
 }
 
 function finish(state) {
+    state.effectiveLevel = state.override ?? state.level;
     state.pacedLevel = state.pending?.kind === 'probe' ? state.pending.fromLevel : state.level;
     return state;
 }
@@ -490,22 +463,14 @@ function finish(state) {
  * cadence and carries no pacing sample); without it `frameGapMs` stands in.
  * The veto reads the median timing score: `gpuMs` is the renderer's timer p25,
  * and without a timer (Safari, Firefox) the veto is waived, so pacing and the
- * shed-did-not-help guard decide alone. Returns a new state.
+ * shed-did-not-help guard decide alone. The result is live until the next
+ * update. Call getState() for an independent snapshot.
  */
-function advancePostFxLadder(state, metrics, nowMs, ring) {
-    const next = normalizeState(state);
+function advancePostFxLadder(next, metrics, nowMs, ring, scores) {
     const config = next.options;
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-
-    if (next.skipInterval) metrics = { ...metrics, frameGapMs: 0 };
-    const rawAssessment = assessPostFxTimings(metrics);
     next.uploadGraceUntilMs ??= now + config.uploadGraceMs;
-    const uploadDriven = rawAssessment.driver === 'uploadMs' || rawAssessment.driver === 'auxUploadMs';
-    const assessment = uploadDriven && now < next.uploadGraceUntilMs
-        ? assessPostFxTimings({ ...metrics, uploadMs: 0, auxUploadMs: 0 })
-        : rawAssessment;
-    next.scoreWindow = [...next.scoreWindow, assessment].slice(-config.scoreWindowFrames);
-    const median = medianAssessment(next.scoreWindow);
+    const median = pushScore(next, metrics, now, scores);
     next.lastSampleAtMs = now;
     next.lastScore = median.score;
     next.lastDriver = median.driver;
@@ -529,7 +494,7 @@ function advancePostFxLadder(state, metrics, nowMs, ring) {
         return finish(next);
     }
     if (next.pending) {
-        evaluatePending(next, now, median, config, vetoWaived || timerOver);
+        evaluatePending(next, now, median, config, vetoWaived || timerOver, scores);
         return finish(next);
     }
 
@@ -546,12 +511,9 @@ function advancePostFxLadder(state, metrics, nowMs, ring) {
         } else if (next.holdUntilMs !== null && now < next.holdUntilMs) {
             next.lastDecisionReason = POST_FX_LADDER_REASONS.MISSING_COOL_DOWN;
         } else {
-            next.pending = {
-                kind: 'step', fromLevel: next.level, baselineShare: next.missShare,
-                baselineMs: stepBaselineMs(next, ring), atMs: now,
-            };
-            next.lastDegradationReason = `missed-frames:${median.driver}`;
-            transition(next, next.level + 1, POST_FX_LADDER_REASONS.DEMOTE, now, median);
+            beginEvaluation(next, scores.pending, 'step', stepBaselineMs(next, ring), now);
+            next.lastDegradationReason = MISSED_REASONS[median.driver];
+            transition(next, next.level + 1, POST_FX_LADDER_REASONS.DEMOTE, now, median, scores);
         }
         return finish(next);
     }
@@ -565,11 +527,8 @@ function advancePostFxLadder(state, metrics, nowMs, ring) {
             // Frames already miss and the timer says the GPU is the reason.
             next.lastDecisionReason = POST_FX_LADDER_REASONS.HOLD_GPU_OVER_BUDGET;
         } else {
-            next.pending = {
-                kind: 'probe', fromLevel: next.level, baselineShare: next.missShare,
-                baselineMs: next.pacingMs / next.pacingCount, atMs: now,
-            };
-            transition(next, next.level - 1, POST_FX_LADDER_REASONS.PROBE, now, median);
+            beginEvaluation(next, scores.pending, 'probe', next.pacingMs / next.pacingCount, now);
+            transition(next, next.level - 1, POST_FX_LADDER_REASONS.PROBE, now, median, scores);
         }
         return finish(next);
     }
@@ -579,15 +538,20 @@ function advancePostFxLadder(state, metrics, nowMs, ring) {
 }
 
 export function createPostFxLadder(options = {}) {
-    let state = normalizeState({}, options);
+    let state = initialState(normalizeOptions(options));
+    const size = state.options.scoreWindowFrames;
+    const scores = {
+        pending: {}, transition: {}, totalTransition: {},
+        cursor: 0, slots: Array.from({ length: size }, createScoreSlot),
+        sorted: new Array(size), median: { score: 0, driver: 'none', components: null },
+    };
     const ring = new Float64Array(state.options.pacingWindow);
 
     return {
-        update(metrics = {}, nowMs = Date.now()) {
-            state = advancePostFxLadder(state, metrics, nowMs, ring);
-            return this.getState();
+        update(metrics = NO_METRICS, nowMs = Date.now()) {
+            return advancePostFxLadder(state, metrics, nowMs, ring, scores);
         },
-        step(metrics = {}, nowMs = Date.now()) {
+        step(metrics = NO_METRICS, nowMs = Date.now()) {
             return this.update(metrics, nowMs);
         },
         /** A disjoint GPU clock invalidates the median, but not display pacing. */
@@ -598,7 +562,13 @@ export function createPostFxLadder(options = {}) {
             return state.override ?? state.level;
         },
         getState() {
-            return { ...state, effectiveLevel: state.override ?? state.level };
+            return {
+                ...state, effectiveLevel: this.getLevel(), options: { ...state.options },
+                latchSamples: state.latchSamples.slice(),
+                scoreWindow: state.scoreWindow.map(sample => ({ ...sample, components: { ...sample.components } })),
+                pending: state.pending && { ...state.pending },
+                lastTransitionMetrics: state.lastTransitionMetrics && { ...state.lastTransitionMetrics },
+            };
         },
         setOverride(levelOrNull) {
             state = { ...state, override: clampLevel(levelOrNull) };
@@ -651,7 +621,7 @@ export function createPostFxLadder(options = {}) {
         },
         reset(level = POST_FX_LEVELS.FULL) {
             const skipInterval = state.lastSampleAtMs !== null;
-            state = normalizeState({ level, override: null, skipInterval }, state.options);
+            state = initialState(state.options, level, skipInterval);
             return this.getState();
         },
     };

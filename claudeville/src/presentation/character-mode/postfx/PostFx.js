@@ -434,6 +434,7 @@ class PostFxInstance {
         this.pendingGpuQueries = [];
         this.timerExtension = null;
         this.ladder = createPostFxLadder();
+        this._ladderMetrics = {};
         this._onVisibilityChange = () => {
             this._lastRenderEndMs = null;
             this._pendingPresentIntervalMs = null;
@@ -1319,15 +1320,15 @@ class PostFxInstance {
             if (changed) this.ladder.relatch();
             const intervalMs = changed ? null : this._pendingPresentIntervalMs;
             this._pendingPresentIntervalMs = null;
-            this.ladder.update({
-                intervalMs,
-                uploadMs: this.uploadMs || 0,
-                auxUploadMs: this.maskUploadMs || 0,
-                setupCpuMs: this.setupCpuMs || 0,
-                shaderCpuMs: this.shaderCpuMs || 0,
-                gpuMs: this.gpuMs,
-                frameGapMs,
-            }, frameEnd);
+            const metrics = this._ladderMetrics;
+            metrics.intervalMs = intervalMs;
+            metrics.uploadMs = this.uploadMs || 0;
+            metrics.auxUploadMs = this.maskUploadMs || 0;
+            metrics.setupCpuMs = this.setupCpuMs || 0;
+            metrics.shaderCpuMs = this.shaderCpuMs || 0;
+            metrics.gpuMs = this.gpuMs;
+            metrics.frameGapMs = frameGapMs;
+            this.ladder.update(metrics, frameEnd);
             this.frames++;
             return true;
         } catch (error) {
