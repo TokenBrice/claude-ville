@@ -823,6 +823,11 @@ export class AgentManager {
             }
             : null;
         const signalSource = normalizeSignalSource(session.signalSource);
+        // normalizeSession validates the question tool before sending transcript text.
+        const transcriptQuestion = signalSource === 'transcript'
+            && session.turnState === TurnState.TOOL_PENDING
+            && session.waitReason === 'question';
+        const canShowPrompt = signalSource === 'hook' || signalSource === 'registry' || signalSource === 'push' || transcriptQuestion;
 
         // Team name is an explicit provider field. Do not infer it from project
         // paths; Codex/Gemini intentionally degrade to null.
@@ -947,8 +952,8 @@ export class AgentManager {
                 ? Math.max(0, Number(session.lastTurnDurationMs))
                 : null,
             signalSource,
-            promptDetail: (signalSource === 'hook' || signalSource === 'registry' || signalSource === 'push') && typeof session.promptDetail === 'string'
-                ? session.promptDetail.slice(0, 200)
+            promptDetail: canShowPrompt && typeof session.promptDetail === 'string'
+                ? session.promptDetail.slice(0, 200).trim() || null
                 : null,
             signalCertainty: session.signalCertainty || 'unavailable',
             signalObservedAt: session.signalObservedAt ?? null,

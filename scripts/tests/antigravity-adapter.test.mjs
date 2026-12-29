@@ -5,9 +5,12 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
 import './support/adapter-fixture-env.cjs';
+import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
+import { World } from '../../claudeville/src/domain/entities/World.js';
 import { classifyTool, toolActionCategory } from '../../claudeville/src/domain/services/ToolIdentity.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
+import { safePromptDetail } from '../../claudeville/src/presentation/shared/Formatters.js';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -1021,7 +1024,7 @@ test('a T3 Code thread the operator renamed names its Antigravity villager, like
   }
 });
 
-test('Antigravity exposes only the selected pending question to the operator', t => {
+test('Antigravity shows each pending question in the browser and clears it on a command', t => {
   const rootDir = makeTempDir('cv-antigravity-question-');
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
   const file = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript.jsonl');
@@ -1032,15 +1035,26 @@ test('Antigravity exposes only the selected pending question to the operator', t
     ] },
   ];
   const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
-  const read = () => {
+  const world = new World();
+  const manager = new AgentManager(world, null);
+  t.after(() => manager.stop());
+  const checkPrompt = expected => {
     writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
-    return normalizeSession(adapter.getActiveSessions(60_000)[0]);
+    const session = normalizeSession(adapter.getActiveSessions(60_000)[0]);
+    assert.equal(session.promptDetail, expected);
+    manager.handleWebSocketMessage({ sessions: [session] });
+    const agent = world.agents.get(session.sessionId);
+    assert.equal(safePromptDetail(agent), expected ?? '');
+    return agent;
   };
-  assert.equal(read().promptDetail, 'Use token=[REDACTED] for this run?');
+  checkPrompt('Use token=[REDACTED] for this run?');
   rows.push({ step_index: 1, type: 'GENERIC', status: 'DONE' });
-  assert.equal(read().promptDetail, 'Proceed?');
+  checkPrompt('Proceed?');
   rows.push({ step_index: 2, type: 'GENERIC', status: 'DONE' });
-  assert.equal(read().promptDetail, undefined);
+  const running = checkPrompt(undefined);
+  assert.equal(running.pendingTool, 'run_command');
+  assert.equal(running.lastToolInput, 'npm test');
+  assert.equal(running.promptDetail, null);
 });
 
 test('transcript prompt detail requires an observed operator question from a recognized tool', () => {
