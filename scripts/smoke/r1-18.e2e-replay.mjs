@@ -449,7 +449,7 @@ function assertProviderPayload(sessions, fixtures) {
 
   const openCode = sessionForProvider(sessions, 'opencode');
   assert.equal(openCode.sessionId, fixtures.expected.openCodeSessionId);
-  assert.equal(openCode.agentName, 'build');
+  assert.equal(openCode.agentName, 'OpenCode replay');
   assert.equal(openCode.model, 'deepseek/deepseek-v4-pro');
   assert.equal(openCode.lastTool, 'Bash');
   assert.equal(openCode.lastMessage, 'OpenCode replay ready');
