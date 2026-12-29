@@ -53,12 +53,13 @@ face). A metronome is a defect.
 - **Brightest-thing rule (3).** Cap the Tier-A share of each asset at 5% outside reserved status, emissive and snow roles, subject to legacy limits. Each portrait expression (default, alert or celebration) has its own Tier-A cap.
 - **Grain (6).** Only props, vegetation, bridges and terrain are gated. Count interior texels whose mean four-neighbour OKLab ΔE reaches 0.14, normalized to 32×32. A ratio requires at least 64 interior texels. The default range is 0.70–1.30 times the Tavern benchmark. Building grain is reported for comparison.
 - **Character strip alignment (V7).** `art:gate` runs `scripts/sprites/feet-audit.mjs` across all eight directions (`s,se,e,ne,n,nw,w,sw`) by default and ratchets legacy failures by group.
+- **Forbidden Canvas calls (1).** `npm run verify:architecture` (`scripts/smoke/architecture.mjs`) rejects `createLinearGradient`, `createRadialGradient`, `arc`, and `ellipse` in world and sky rendering source.
 
-### Planned (`Wave 1 bake export` / `Wave 2`)
+### Manual review targets
 
-These are manual review targets until the corresponding checks ship (`planned (Wave 1 bake export)` / `Wave 2`). A passing gate supplies no evidence for them.
+These checks remain manual review targets; a passing `art:gate` supplies no evidence for them.
 
-- **Grid (1).** Inspect alpha edges for off-lattice work and review world and sky source for forbidden drawing calls.
+- **Grid (1).** Inspect alpha edges for off-lattice work.
 - **Terrain bake (2).** Check rendered texels against ramp stops (target OKLab ΔE ≤ 0.02).
 - **Paving (6).** Review individual stone shapes and target ≥ 85% stone-ID coverage in a bake export.
 - **Water contact (8).** Target ≥ 90% bank-face coverage outside beaches and zero detached mirror runs more than 10 px from their source.

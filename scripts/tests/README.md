@@ -37,7 +37,7 @@ Set `CLAUDEVILLE_TEST_TMPDIR` to a writable directory when the normal temporary 
 
 | File | Contract |
 | --- | --- |
-| `model-registry.test.mjs` | Generated ESM/CJS resolver parity across all 78 model rows (revision `2026-12-11`), including Claude 5.5 aliases and rates and GPT-6.3 Astra identity/context/pricing, presentation identity parity, and bidirectional registry/manifest completeness. |
+| `model-registry.test.mjs` | Generated ESM/CJS resolver parity across all 81 model rows (revision `2026-12-26`), including Claude 5.5 aliases and rates and GPT-6.3 Astra identity/context/pricing, presentation identity parity, and bidirectional registry/manifest completeness. |
 | `usage-quota.test.mjs` | The Claude usage fixture (`fixtures/claude-usage-limits.json`) covers the highest active account limit and the five-hour fallback. The tests also cover legacy windows, staleness, failures, and Codex balance comparisons across scans. |
 | `spend-ledger.test.mjs`, `r2-11.chronicle-export.test.mjs` | Local-date spend through midnight, missing and zero records, project attribution, and the Chronicle panel and exports sharing the selected day's snapshot. |
 | `chronicle-scenario.test.mjs` | The Day Retold checks arrival identity, recorded positions and statuses, gate waits, departures, git outcomes, silent agents, still steps and a full synthetic day of 25 agents at 1 Hz. |

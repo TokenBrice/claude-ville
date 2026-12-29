@@ -19,7 +19,6 @@ colors:
   ink-4: "#6e604f"
   gold: "#f2c75c"
   gold-hi: "#ffe08a"
-  harbor-teal: "#7ac8d8"
   status-working: "#79d975"
   status-idle: "#86bfe0"
   status-waiting: "#df8c3f"

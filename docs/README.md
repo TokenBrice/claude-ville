@@ -23,7 +23,7 @@ ClaudeVille documentation stays current, task-oriented, and close to the code it
 | [`docs/motion-budget.md`](motion-budget.md) | Current | Contract | Defines animation allocation gates, pulse bands, and reduced-motion fallbacks. |
 | [`docs/pixellab-reference.md`](pixellab-reference.md) | Current | Reference | Covers PixelLab capabilities, parameters, lifecycle, and API pitfalls; the generation runbook remains under `scripts/sprites/`. |
 | [`docs/rendering-baselines.md`](rendering-baselines.md) | Current | Reference | Defines deterministic renderer evidence, capture metadata, scenario matrix, and performance comparisons. |
-| [`docs/three-waters.md`](three-waters.md) | Current | Art direction | Records the five Three Waters milestones, terrain and room contracts, and visual checks. |
+| [`docs/three-waters.md`](three-waters.md) | Historical | Art direction | Records the five Three Waters milestones, terrain and room contracts, and visual checks. |
 | [`docs/troubleshooting.md`](troubleshooting.md) | Current | Runbook | Diagnoses first-hour setup, providers, APIs, graphics, sound, sprite tooling, and opt-in hook ingestion. |
 | [`docs/visual-experience-crafting.md`](visual-experience-crafting.md) | Current | Reference | Explains how to adapt ClaudeVille's world-metaphor method to other domains. |
 | [`docs/world-visual-qa-checklist.md`](world-visual-qa-checklist.md) | Current | Checklist | Reviews deterministic World scenes, visual hierarchy, effects, materials, and regressions. |
@@ -62,7 +62,7 @@ Automatic shots depend on visible world area. The survey shot uses the highest e
 | Location | Purpose |
 | --- | --- |
 | [`README.md`](../README.md) | Operator overview, quick start, providers, privacy, and README screenshots. |
-| [`AGENTS.md`](../AGENTS.md) / [`CLAUDE.md`](../CLAUDE.md) | Shared-checkout rules, project map, validation routing, and changelog grammar (kept identical after line 2). |
+| [`AGENTS.md`](../AGENTS.md) / [`CLAUDE.md`](../CLAUDE.md) | Shared-checkout rules, project map, validation routing, and changelog grammar (`CLAUDE.md` imports `@AGENTS.md`). |
 | [`CHANGELOG.md`](../CHANGELOG.md) | Release history, served in-app through `/api/changelog`; the top entry drives `release:check` and `release:verify`. |
 | [`PRODUCT.md`](../PRODUCT.md) / [`DESIGN.md`](../DESIGN.md) | Product purpose, audience, and the shared UI design language. |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution lanes, setup, remotes, pull requests, and release publication. |

@@ -3,7 +3,7 @@
 **Keep an eye on every coding agent. Give them a village.**
 
 [![Release](https://img.shields.io/github/v/release/TokenBrice/claude-ville)](https://github.com/TokenBrice/claude-ville/releases)
-[![CI](https://img.shields.io/github/actions/workflows/ci.yml/badge.svg)](https://github.com/TokenBrice/claude-ville/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/TokenBrice/claude-ville/ci.yml?label=CI)](https://github.com/TokenBrice/claude-ville/actions/workflows/ci.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-3c873a)](./package.json)
 

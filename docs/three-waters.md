@@ -1,8 +1,10 @@
 # Three Waters
 
+> **Historical art brief and milestone record** (archived from v0.77.1–v0.78.0; see [`docs/README.md`](README.md) and [`character-mode/README.md`](../claudeville/src/presentation/character-mode/README.md) for current contracts).
+
 Three Waters shipped in v0.77.1 on December 12, 2026. This document preserves the art brief and dated verification record.
 
-The v0.77.1.1 hotfix moved the farm uphill and cleared the windmill stairs. v0.77.1.2 widened the grazing loops, added a second hen and adjusted the ducks, lily pads, Forge dog and Archive cat. The Hundred-Strong (v0.78.0, December 15) followed with swarm rendering, crowd simulation and WebGPU residency changes. The top bar now reads `v0.78`.
+The v0.77.1.1 hotfix moved the farm uphill and cleared the windmill stairs. v0.77.1.2 widened the grazing loops, added a second hen and adjusted the ducks, lily pads, Forge dog and Archive cat. The Hundred-Strong (v0.78.0, December 15) followed with swarm rendering, crowd simulation and WebGPU residency changes.
 
 The goal is a village that explains the state of the agents in three seconds and holds the eye for three minutes. The test of this redesign is whether someone could recognize ClaudeVille from a crop of a single bridge.
 

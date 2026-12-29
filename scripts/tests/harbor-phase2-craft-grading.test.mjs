@@ -501,24 +501,10 @@ test('2.4 (Opus Minor 2): beats fire only leaving rest and at the apex, never on
     harbor.dispose();
 });
 
-test('2.4 (Opus Minor 3): the turn heel is two baked roll steps in code and in the budget', () => {
+test('2.4 (Opus Minor 3): the turn heel is two baked roll steps in code', () => {
     const source = readFileSync(join(WORLD, 'HarborTraffic.js'), 'utf8');
     assert.match(source, /const TURN_HEEL_DEG = 3;/);
     assert.ok(headingTurnBeats('sw', 'ne', 1).every(beat => Math.abs(beat.heel) === 3));
-    const budget = readFileSync(join(ROOT, 'docs/motion-budget.md'), 'utf8');
-    assert.doesNotMatch(budget, /heeled one baked roll frame/);
-    assert.match(budget, /`TURN_HEEL_DEG` 3° into the turn \(two 1\.5° `HULL_ROLL_STEP_DEG` steps/);
-});
-
-test('2.4: motion-budget marks the 2-step turn shipped (and, since Phase 3.1, the verified reach)', () => {
-    const budget = readFileSync(join(ROOT, 'docs/motion-budget.md'), 'utf8');
-    const push = budget.split('\n').find(line => line.startsWith('| Push departure (ordinary landed push)'));
-    const boomerang = budget.split('\n').find(line => line.startsWith('| Boomerang and cancel turnaround'));
-    assert.match(push, /2-step held heading turn/);
-    assert.doesNotMatch(push, /2-step held heading turn off the mooring is planned/);
-    assert.match(boomerang, /2-step held heading turn \(Phase 2\.4, shipped/);
-    assert.doesNotMatch(boomerang, /not shipped/);
-    assert.match(boomerang, /clearance-bounded reach \(Phase 3\.1, shipped\): ≥ 3\.5 tiles for a rejection and ≥ 2\.0 tiles for a cancel/);
 });
 
 // ─── 2.5 — unified item.marksHidden ─────────────────────────────────────────

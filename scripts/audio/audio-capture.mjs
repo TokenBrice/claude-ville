@@ -310,7 +310,15 @@ async function main() {
     const targets = buildTargets();
 
     if (!cmd || cmd === 'help' || args.help) {
-        console.log(fs.readFileSync(path.join(AUDIO_DIR, 'README.md'), 'utf8').split('\n').slice(0, 60).join('\n'));
+        const readme = fs.readFileSync(path.join(AUDIO_DIR, 'README.md'), 'utf8');
+        const marker = '## Listening harness';
+        const start = readme.indexOf(marker);
+        if (start >= 0) {
+            const next = readme.indexOf('\n## ', start + marker.length);
+            console.log((next >= 0 ? readme.slice(start, next) : readme.slice(start)).trimEnd());
+        } else {
+            console.log('Usage: node scripts/audio/audio-capture.mjs <list|all|target|category|analyze|index|replot|snippet> [--seconds N] [--out dir] [--jobs N] [--seed N] [--name id] [--offline]');
+        }
         return;
     }
     if (cmd === 'list') {

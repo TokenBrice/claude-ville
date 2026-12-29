@@ -366,7 +366,7 @@ selection as well as shader inputs.
     ordering holds against the NEEDS YOU hue; darker marks (the error red,
     the limit violet) keep only the gain ordering, since outranking a white
     flame core in light would dim the core below its SDR value.
-    Under HDR bloom is off, and every non-role pixel holds the 8-bit value
+    Under HDR bloom runs at half strength alongside the role gain, and every non-role pixel holds the 8-bit value
     the SDR canvas would store.
   - *P3*: every pixel becomes Display P3 numbers for the same colour; role
     pixels gain OKLab chroma ×1.22 at their own OKLab lightness and hue,
@@ -486,7 +486,7 @@ entry counts its actual bytes (`width × height × bytesPerTexel`).
 unconstrained desktop WebGPU and 160 MiB on WebGL2, mobile or constrained
 WebGPU. Fallback adapters and limits below 8192 for `maxTextureDimension2D`
 or 256 MiB for `maxBufferSize` count as constrained. The cache also trims
-above 768 texture keys. Its byte ceiling reserves 360,448 bytes for the 64×256
+above 768 texture keys. Its byte ceiling reserves 557,056 bytes for the 64×1024
 RGBA8 palette LUT and two 256×144 RGBA8 fields. `worldMemoryBudgets` takes the smaller of that
 ceiling and the remaining budget after other textures and non-texture
 allocations, floored at zero. Desktop WebGPU trims to that target after two
@@ -664,7 +664,7 @@ three ways; the record's flags choose the reading:
   image sources, their sub-rect patches and albedo-page slots go through
   `copyExternalImageToTexture` with `premultipliedAlpha: false, flipY: false`,
   measured byte-identical to `texImage2D` with `UNPACK_PREMULTIPLY_ALPHA_WEBGL
-  false` at every alpha 0–255 (`output/waking-isle/WGPUCore/probe-bytes.html`),
+  false` at every alpha 0–255,
   so no atlas byte changes for the port. The texture cache keeps each entry's
   source beside its GPU handle, so a device rebuild re-uploads from source; a
   B.2 GPU-resident stand-in reports `hasResidentTexture` false after a loss and

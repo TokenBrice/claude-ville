@@ -14,7 +14,7 @@ For UI or canvas changes, include screenshots and console evidence from `npm run
 
 ## Release (release PRs only)
 
-Remove this section for ordinary contributions. Release PRs must pass `npm run gate:release`. Run `npm run art:gate` and `npm run visual:gate` separately and report both results above. Publication follows [CONTRIBUTING.md](https://github.com/TokenBrice/claude-ville/blob/main/CONTRIBUTING.md#releases) only when explicitly requested. Do not create a tag or GitHub release as part of an ordinary pull request.
+Remove this section for ordinary contributions. Release PRs must pass `npm run gate:release`, `npm run sprites:check-bakers`, `npm run art:gate`, and `npm run visual:gate` (report results above). Publication follows [CONTRIBUTING.md](https://github.com/TokenBrice/claude-ville/blob/main/CONTRIBUTING.md#releases) only when explicitly requested, after `main` CI is green on the release commit. Do not create a tag or GitHub release as part of an ordinary pull request.
 
 ## Notes
 

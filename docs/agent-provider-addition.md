@@ -1,6 +1,6 @@
 # Provider, Model, And Agent Addition Runbook
 
-Use this runbook when adding a new CLI provider, a new model for an existing provider, or a new visual identity/sprite variant. Keep the app desktop-only and zero-build.
+Use this runbook when adding a new CLI provider, a new model for an existing provider, or a new visual identity/sprite variant. Keep the app desktop-first (with profile-scoped `/m/` and `/strip/` layouts) and zero-build.
 
 ## Common Contract
 
@@ -19,7 +19,7 @@ Required session-list fields:
 | `lastTool` | `null` | Most recent tool name. |
 | `lastMessage` | `null` | Short assistant/user-facing summary. |
 | `tokenUsage` | `null` | Use normalized aliases documented in `claudeville/adapters/README.md`. |
-| `gitEvents` | `[]` | Commit/push events only; omit dry-runs. |
+| `gitEvents` | `[]` | Repository events (`commit`, `push`, `pull`, `fetch`, `pr`, `issue`, `release`, `rewritten`); omit dry-runs. |
 | `turnState` | `'unknown'` | Derive through `turnState.js` from recorded lifecycle only; never guess from elapsed time. |
 | `dialogue` | `null` | Only text the model wrote, built with `dialogue.js`; nothing invented. |
 | `lastResults` | `[]` | Only outcomes the provider recorded (see `toolResults.js`); never synthesized. |

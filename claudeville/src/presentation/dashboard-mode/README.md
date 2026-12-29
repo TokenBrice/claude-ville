@@ -15,7 +15,7 @@ Desktop-first constraint: validate at browser widths of 1280px or wider. Do not 
 
 ## Lifecycle
 
-- `App.js` loads `DashboardRenderer.js` and its stylesheet during boot, concurrently with the World renderer module, and constructs the renderer before boot reports ready, so a mode switch right after boot paints on the next frame.
+- `App.js` defers loading and constructing `DashboardRenderer` until the first visit to Dashboard mode (or immediately at boot when Dashboard is the initial mode), keeping World-first boot free of Dashboard DOM work.
 - `ModeManager` emits `mode:changed`.
 - `DashboardRenderer` sets `active = true` only for `dashboard`.
 - Detail polling starts when Dashboard mode becomes active and stops when leaving Dashboard mode.

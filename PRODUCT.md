@@ -20,7 +20,7 @@ The zero-build Node server runs locally on port 4000. It has read-only access to
 
 The village follows the local clock and models weather by default. Network features are optional. With credentials available, ClaudeVille can check Claude, GLM and Antigravity account quotas online. Codex quota comes from local session data. Opt into **Real sky** to use Open-Meteo forecasts for your timezone’s city, with modeled weather as the fallback if the forecast is unavailable or over three hours old. The opt-in **Illuminated Chronicle** studio uses your own Gemini API key (BYOK) to paint a plate from the day’s story.
 
-The canvas village's visual system (its terrain and water palette, its nine buildings, sprite identity, and the real-time atmosphere engine for day/dusk/night, weather, and seasons) is the brand's center, but it is not captured in DESIGN.md, which documents the DOM chrome only. The canonical references for anything drawn on canvas are `claudeville/src/config/theme.js`, `docs/visual-experience-crafting.md`, `docs/motion-budget.md`, and `docs/world-visual-qa-checklist.md`.
+The canvas village's visual system (its terrain and water palette, its nine buildings, sprite identity, and the real-time atmosphere engine for day/dusk/night, weather, and seasons) is the brand's center, but it is not captured in DESIGN.md, which documents the DOM chrome only. The canonical references for anything drawn on canvas are `claudeville/src/config/artPalette.js`, `claudeville/src/config/theme.js`, `docs/medium-contract.md`, `docs/building-style-contract.md`, `docs/motion-budget.md`, and `docs/world-visual-qa-checklist.md`.
 
 ## Brand Personality
 

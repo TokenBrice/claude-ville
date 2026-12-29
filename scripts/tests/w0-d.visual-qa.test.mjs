@@ -109,7 +109,6 @@ test('docs/medium-contract.md contains all 9 rules, irregularity note, and art:g
     assert.ok(body.includes('A metronome is a defect.'));
     assert.ok(body.includes('`art:gate` checks for the ★ rules:'));
     assert.ok(body.includes('Enforced today by `npm run art:gate`'));
-    assert.ok(body.includes('planned (Wave 1 bake export)'));
 
     const docsIndex = readFileSync(path.join(ROOT, 'docs', 'README.md'), 'utf8');
     assert.ok(docsIndex.includes('docs/medium-contract.md'), 'docs/README.md should register docs/medium-contract.md');
