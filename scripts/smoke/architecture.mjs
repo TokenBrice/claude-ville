@@ -573,9 +573,9 @@ for (const fileName of fs.readdirSync(CSS_DIR).filter(name => name.endsWith('.cs
   }
 }
 
-const claudeTail = read('CLAUDE.md').split(/\r?\n/).slice(2).join('\n');
-const agentsTail = read('AGENTS.md').split(/\r?\n/).slice(2).join('\n');
-if (claudeTail !== agentsTail) fail('root parity mismatch: CLAUDE.md and AGENTS.md differ after line 2');
+if (read('CLAUDE.md').trim() !== '@AGENTS.md') {
+  fail('root parity mismatch: CLAUDE.md must contain only @AGENTS.md');
+}
 
 if (failures.length > 0) {
   for (const failure of failures) console.error(`architecture check failed: ${failure}`);

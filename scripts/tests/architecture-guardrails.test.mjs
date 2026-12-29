@@ -39,7 +39,7 @@ function fixture(t) {
   baseline();
   write('package.json', '{}');
   write('AGENTS.md', '# AGENTS\n\n');
-  write('CLAUDE.md', '# CLAUDE\n\n');
+  write('CLAUDE.md', '@AGENTS.md\n');
   write('claudeville/adapters/index.js', '');
   write('claudeville/css/dashboard.css', '');
   write('claudeville/server.js', "const PORT = 4000; const LOOPBACK_HOST = '127.0.0.1'; server.listen(PORT, LOOPBACK_HOST, callback);");
@@ -322,4 +322,11 @@ test('Rule 1 catches indirect primitive references and escaped member names', t 
     module(world + 'Indirect' + i, source);
     return `${world}Indirect${i}.js:1 Medium Contract Rule 1 forbids ${method}()`;
   }));
+});
+
+test('CLAUDE.md must be an exact @AGENTS.md pointer', t => {
+  const { write, check } = fixture(t);
+  check();
+  write('CLAUDE.md', '# CLAUDE\n\nDrifted copy\n');
+  check('root parity mismatch: CLAUDE.md must contain only @AGENTS.md');
 });

@@ -3,10 +3,10 @@
 - Work from the repository root (the directory containing this file).
 - ClaudeVille is a local, zero-build Node/vanilla-JS dashboard for watching AI coding CLI sessions as a browser village. Do not add a bundler, transpiler, TypeScript, framework, or runtime dependency.
 - Desktop first. `/` assumes viewports at least 1280px wide. Do not add breakpoints or responsive shrinking there. The same shell serves `/m/` (`data-cv-profile="mobile"`, `claudeville/css/mobile.css`, `m.webmanifest`) and `/strip/` (`data-cv-profile="strip"`, `claudeville/css/strip.css`, `strip.webmanifest`). Keep each profile's layout in its own stylesheet under its `:root[data-cv-profile="…"]` selector and gate profile-specific JS accordingly. Touch/pen input is generic and must leave mouse behavior unchanged.
-- This is a shared checkout. Start with `git status --short`, preserve unrelated edits, and touch only task-owned files. Prefer `rg` and `rg --files` for discovery.
+- This is a shared checkout. Start with `git status --short`, preserve unrelated edits, and touch only task-owned files. Prefer `rg` and `rg --files` for discovery. Root `.ignore` hides generated, vendored, and historical bulk (`CHANGELOG.md`, golden `meta.json`, sprite atlases/anchors/palettes, `models.generated.js`, `vendor/`, `package-lock.json`) while keeping them Git-tracked; pass `rg --no-ignore` or an explicit path when you need them.
 - Use English for new or edited UI copy, docs, comments, and agent-facing text.
 
-Start the maintained local server with `npm run dev` at `http://localhost:4000`. Node `>=22.13.0` is required. The runtime needs no install. Development scripts may require the existing dev dependencies.
+The operator starts and maintains the local server with `npm run dev` at `http://localhost:4000`; agents must not start, stop, or touch port 4000. Node `>=22.13.0` is required. The runtime needs no install. Development scripts may require the existing dev dependencies.
 
 ## Project Map
 
@@ -22,12 +22,12 @@ Start the maintained local server with `npm run dev` at `http://localhost:4000`.
 | Sound | `claudeville/src/presentation/shared/AmbientAudioController.js` + `claudeville/src/presentation/shared/audio/` | [`shared/README.md`](claudeville/src/presentation/shared/README.md), [`scripts/audio/README.md`](scripts/audio/README.md) |
 | Domain / application / config / infra | `claudeville/src/{domain,application,config,infrastructure}/` | [`claudeville/CLAUDE.md`](claudeville/CLAUDE.md) |
 | Sprite assets | `claudeville/assets/sprites/` | [`generate.md`](scripts/sprites/generate.md), [`pixellab-reference.md`](docs/pixellab-reference.md) |
-| Contributor workflows | `.claude/skills/` | `add-model`, `add-provider`, `sprite-character`, `release`, `verify-architecture`, `verify-server`, `verify-ui` |
+| Contributor workflows | `.claude/skills/` (shared via `.agents/skills/`) | `add-model`, `add-provider`, `sprite-character`, `release`, `verify-architecture`, `verify-server`, `verify-ui` |
 | Claude Code hooks | `.claude/settings.json` + `scripts/agent-hooks/claude-hook.cjs` | [`troubleshooting.md`](docs/troubleshooting.md#permission-prompts-are-inferred-or-arrive-late) |
 | Codex config | `.codex/config.toml` | Project-scoped PixelLab MCP |
 | Model registry | `claudeville/src/config/models.json` (+ generated `.js`) | [`.claude/skills/add-model/SKILL.md`](.claude/skills/add-model/SKILL.md) |
 | Tests / smoke | `scripts/tests/`, `scripts/smoke/` | [test README](scripts/tests/README.md), [smoke README](scripts/smoke/README.md) |
-| CI | `.github/workflows/ci.yml` | `npm ci --ignore-scripts`, `validate:full`, `art:gate` and browser-free `visual:gate` (golden integrity) on Node 22.13.0, 22, 24 and 26; a separate `browser-boot` job (Node 22) boots World, Dashboard and panel on Canvas and fails on console errors |
+| CI | `.github/workflows/ci.yml` | `npm ci --ignore-scripts`, `validate:full`, `sprites:check-bakers`, `art:gate` and browser-free `visual:gate` (golden integrity) on Node 22.13.0, 22, 24 and 26; a separate `browser-boot` job (Node 22) boots World, Dashboard and panel on Canvas and fails on console errors |
 | Documentation | `docs/` | [`docs/README.md`](docs/README.md) |
 
 `/agents/` is gitignored local scratch for agent plans, research, and handovers: never commit it, and never link to it from tracked files.
@@ -53,7 +53,7 @@ Match the command to the change:
 | World buildings / terrain config | `npm run world:validate-buildings`; `npm run world:validate-terrain` |
 | Sound / audio | `npm run audio:probe` (local gate; not in CI) |
 | Broad regression | `npm run validate:quick` (fast); `npm run validate:full` (CI) |
-| Release gate | `npm run gate:release` runs `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI’s remaining gates, then `npm run verify:browser`, `npm run truth:check` and `npm run smoke:cold-load` on the release machine. |
+| Release gate | `npm run gate:release` runs `release:verify` and `validate:full`; run `npm run sprites:check-bakers`, `npm run art:gate` and `npm run visual:gate` alongside it (every browser-free CI gate; unified into `gate:release`), then `npm run verify:browser`, `npm run truth:check` and `npm run smoke:cold-load` on the release machine. Wait for green `main` CI before tagging. |
 
 Set `CLAUDEVILLE_TEST_TMPDIR` to a writable directory when a sandbox cannot write to its default temp directory. Browser judgment remains manual; `verify:render` automates evidence capture.
 
@@ -62,7 +62,7 @@ Set `CLAUDEVILLE_TEST_TMPDIR` to a writable directory when a sandbox cannot writ
 - Re-run `git status --short` before editing, committing, or handing off. Preserve unrelated modifications and untracked files; never absorb, revert, stage, or format them.
 - Do not run destructive commands such as `git reset --hard`, `git checkout --`, `git restore`, `git clean`, `rm -rf`, stash deletion, bulk formatters, or port-killing commands without explicit approval.
 - Do not change remotes, branches, or fork workflow unless asked. Contributor setup and publication details live in [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- Claude Code Git Hygiene is enforced by `.claude/settings.json`; Codex relies on its sandbox.
+- Claude Code Git Hygiene is guarded (best-effort) by `.claude/settings.json`; Codex relies on its sandbox.
 
 ## Changelog
 

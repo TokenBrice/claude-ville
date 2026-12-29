@@ -1,0 +1,10 @@
+# Generated, vendored, and historical bulk hidden from default rg/fd searches.
+# Files remain Git-tracked; use `rg --no-ignore` or an explicit path to search them.
+/CHANGELOG.md
+/claudeville/visual/golden/*/meta.json
+/claudeville/assets/sprites/atlases/*.json
+/claudeville/assets/sprites/characters/anchors.json
+/claudeville/assets/sprites/characters/roster-palettes.json
+/claudeville/src/config/models.generated.js
+/claudeville/vendor/
+/package-lock.json
