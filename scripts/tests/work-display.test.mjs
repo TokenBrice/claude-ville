@@ -255,14 +255,27 @@ test('all reading and searching tools on code files route to Archive while edits
         ['Grep', { pattern: 'create', path: 'src/app.js' }],
         ['Glob', { pattern: '**/*.js' }],
         ['LS', { path: 'src' }],
+        ['list_directory', { dir_path: 'src' }],
+        ['read_many_files', { paths: ['src/app.js'] }],
+        ['search_file_content', { pattern: 'create', dir_path: 'src' }],
+        ['find_files', { pattern: '**/*.js' }],
+        ['ReadFile', { path: 'src/app.js' }],
         ['Bash', 'rg "ToolGlyphBadge" claudeville/src/'],
         ['Bash', 'cat claudeville/server.js'],
         ['read_custom_code', { path: 'src/main.ts' }],
     ]) {
         assert.equal(classifyTool(tool, input)?.building, 'archive', `${tool} ${JSON.stringify(input)}`);
     }
-    assert.equal(classifyTool('Edit', { file_path: 'src/app.js' })?.building, 'forge');
-    assert.equal(classifyTool('Write', { file_path: 'src/app.js' })?.building, 'forge');
+    for (const [tool, input] of [
+        ['Edit', { file_path: 'src/app.js' }],
+        ['Write', { file_path: 'src/app.js' }],
+        ['replace', { file_path: 'src/app.py' }],
+        ['write_file', { file_path: 'src/app.py' }],
+        ['StrReplaceFile', { path: 'src/app.py' }],
+        ['WriteFile', { path: 'src/app.py' }],
+    ]) {
+        assert.equal(classifyTool(tool, input)?.building, 'forge', `${tool} ${JSON.stringify(input)}`);
+    }
 });
 
 // --- Item 4: READ mode verbs, hideCount, placedToolBuilding, arrivalPending --

@@ -23,6 +23,7 @@ const TOOL_METADATA = Object.freeze({
     },
     LS: {
         classification: { building: 'archive', reason: 'list-local', confidence: 0.64 },
+        category: 'read',
         localInspection: true,
     },
 
@@ -221,9 +222,11 @@ const TOOL_METADATA = Object.freeze({
     },
     EnterPlanMode: {
         classification: { building: 'taskboard', reason: 'plan-mode-enter', confidence: 0.94 },
+        category: 'task',
     },
     ExitPlanMode: {
         classification: { building: 'taskboard', reason: 'plan-mode-exit', confidence: 0.94 },
+        category: 'task',
     },
     update_plan: {
         classification: { building: 'taskboard', reason: 'plan-work', confidence: 0.95 },
@@ -266,31 +269,57 @@ const TOOL_METADATA = Object.freeze({
     },
 });
 
-// OMP preserves these names in transcripts. Reuse canonical metadata and
-// classifier branches rather than maintaining a second provider-specific table.
+// OMP, Antigravity, Gemini CLI, and Kimi Code preserve native tool names in
+// transcripts. Reuse canonical metadata and classifier branches rather than
+// maintaining provider-specific tables.
 const TOOL_NAME_ALIASES = Object.freeze({
     read: 'Read',
     read_file: 'Read',
+    read_many_files: 'Read',
+    ReadFile: 'Read',
+    ReadMediaFile: 'Read',
+    view_image: 'Read',
+    list_directory: 'LS',
     grep: 'Grep',
+    grep_search: 'Grep',
+    search_file_content: 'Grep',
     glob: 'Glob',
     find: 'Glob',
+    find_files: 'Glob',
     search: 'Grep',
     edit: 'Edit',
     edit_file: 'Edit',
+    replace: 'Edit',
+    StrReplaceFile: 'Edit',
+    str_replace: 'Edit',
+    str_replace_editor: 'Edit',
     write: 'Write',
     write_file: 'Write',
+    WriteFile: 'Write',
     ast_edit: 'Edit',
     lsp: 'Read',
     ast_grep: 'Grep',
     bash: 'Bash',
+    Shell: 'Bash',
     run_command: 'Bash',
+    run_shell_command: 'Bash',
     eval: 'Bash',
     task: 'Task',
+    CreateSubagent: 'Task',
     todo: 'TodoWrite',
     todowrite: 'TodoWrite',
     update_steps: 'TodoWrite',
+    write_todos: 'TodoWrite',
+    SetTodoList: 'TodoWrite',
+    enter_plan_mode: 'EnterPlanMode',
+    exit_plan_mode: 'ExitPlanMode',
     web_search: 'WebSearch',
     search_web: 'WebSearch',
+    google_web_search: 'WebSearch',
+    SearchWeb: 'WebSearch',
+    web_fetch: 'WebFetch',
+    FetchURL: 'WebFetch',
+    ask_user: 'ask',
     ask_question: 'AskUserQuestion',
     request_user_input: 'functions.request_user_input',
     schedule: 'ScheduleWakeup',
@@ -331,6 +360,7 @@ export const MULTI_TOOL_NAMES = new Set([
 
 export const SHELL_TOOL_NAMES = new Set([
     'Bash',
+    'Shell',
     'run_command',
     'run_shell_command',
     'shell',
@@ -354,6 +384,10 @@ const NORMALIZED_INPUT_FIELDS = Object.freeze([
     'url',
     'path',
     'Path',
+    'paths',
+    'dir_path',
+    'directory',
+    'absolute_path',
     'ScriptPath',
     'file_path',
     'cwd',
@@ -844,13 +878,20 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     fetchurl: 'search',
     'web.run': 'search',
     search_file_content: 'search',
+    grep_search: 'search',
+    find_files: 'search',
 
     update_plan: 'task',
     update_steps: 'task',
     todowrite: 'task',
+    write_todos: 'task',
     settodolist: 'task',
     enterplanmode: 'task',
     exitplanmode: 'task',
+    enter_plan_mode: 'task',
+    exit_plan_mode: 'task',
+    createsubagent: 'task',
+    ask_user: 'task',
     spawn_agent: 'task',
     send_input: 'task',
     wait_agent: 'task',
@@ -873,9 +914,9 @@ const TOOL_ACTION_CATEGORIES = Object.freeze({
     rg: 'search', sed: 'read',
     notebookread: 'read', todoread: 'read',
     toolsearch: 'search', searchtools: 'search', grep_search: 'search', codebase_search: 'search', file_search: 'search',
-    ask: 'think', askuserquestion: 'think', ask_question: 'think',
+    ask: 'think', ask_user: 'think', askuserquestion: 'think', ask_question: 'think',
     plan: 'think', think: 'think', reason: 'think', reasoning: 'think',
-    enterplanmode: 'think', exitplanmode: 'think', update_plan: 'think', update_steps: 'think',
+    enterplanmode: 'think', exitplanmode: 'think', enter_plan_mode: 'think', exit_plan_mode: 'think', update_plan: 'think', update_steps: 'think',
     'mcp__sequential-thinking__sequentialthinking': 'think',
     message: 'message', sendmessage: 'message', send_message: 'message', post_message: 'message',
 });
@@ -912,5 +953,5 @@ export function isTaskCommandInput(input) {
 }
 
 export function isCommandToolName(toolName) {
-    return COMMAND_TOOL_NAMES.has(normalizeToolKey(toolName));
+    return COMMAND_TOOL_NAMES.has(normalizeToolKey(canonicalToolName(toolName)));
 }

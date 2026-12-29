@@ -19,6 +19,7 @@ const TOOL_PRESENTATION = Object.freeze({
     Read: { icon: '📖', actionLabel: 'Reading' },
     Grep: { icon: '🔍', actionLabel: 'Searching' },
     Glob: { icon: '📁', actionLabel: 'Finding' },
+    LS: { icon: '📁', actionLabel: 'Listing' },
 
     WebSearch: { icon: '🌐', actionLabel: 'Researching' },
     WebFetch: { icon: '🌐', actionLabel: 'Fetching' },

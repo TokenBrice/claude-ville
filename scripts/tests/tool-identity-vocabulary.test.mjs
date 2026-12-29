@@ -9,13 +9,16 @@ import assert from 'node:assert/strict';
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import {
+    SHELL_TOOL_NAMES,
     classifyTool,
     isCommandToolName,
     placedBuildingForTool,
+    toolActionCategory,
     toolCategory,
 } from '../../claudeville/src/domain/services/ToolIdentity.js';
 import {
     toolActionLabel,
+    toolIcon,
     toolVerbLabel,
 } from '../../claudeville/src/domain/services/ToolCatalog.js';
 import { AgentAction, resolveAgentAction } from '../../claudeville/src/presentation/character-mode/ActionVocabulary.js';
@@ -269,5 +272,86 @@ test('watch-only batches have finite confidence and Command tools follow metadat
     assert.ok(Number.isFinite(watch.confidence));
     assert.ok(isCommandToolName('Agent'));
     assert.ok(isCommandToolName('functions.wait_agent'));
+    assert.ok(isCommandToolName('CreateSubagent'));
+    assert.ok(isCommandToolName('ask_user'));
     assert.equal(isCommandToolName('other_team_file'), false);
+});
+
+const GEMINI_AND_KIMI_CASES = [
+    // Gemini CLI code-editing tools -> Forge (non-JS too) and docs -> Archive
+    ['replace', { file_path: 'app.py' }, 'forge', 'edit-file', 'edit', 'write', 'Editing', '✏️'],
+    ['replace', { file_path: 'src/app.js' }, 'forge', 'edit-file', 'edit', 'write', 'Editing', '✏️'],
+    ['replace', { file_path: 'docs/README.md' }, 'archive', 'edit-docs', 'edit docs', 'write', 'Editing', '✏️'],
+    ['replace', { absolute_path: 'docs/README.md' }, 'archive', 'edit-docs', 'edit docs', 'write', 'Editing', '✏️'],
+    ['write_file', { file_path: 'app.py' }, 'forge', 'write-file', 'write', 'write', 'Writing', '📝'],
+    ['write_file', { file_path: 'docs/guide.md' }, 'archive', 'edit-docs', 'edit docs', 'write', 'Writing', '📝'],
+    ['str_replace', { path: 'worker.py' }, 'forge', 'edit-file', 'edit', 'write', 'Editing', '✏️'],
+    ['str_replace_editor', { path: 'worker.py' }, 'forge', 'edit-file', 'edit', 'write', 'Editing', '✏️'],
+
+    // Gemini CLI reading/search/inspection tools -> Archive
+    ['read_file', { file_path: 'notes.txt' }, 'archive', 'read-local', 'read', 'read', 'Reading', '📖'],
+    ['read_file', { file_path: 'src/app.js' }, 'archive', 'inspect-code', 'inspect', 'read', 'Reading', '📖'],
+    ['read_many_files', { paths: ['notes.txt'] }, 'archive', 'read-local', 'read', 'read', 'Reading', '📖'],
+    ['read_many_files', { paths: ['src/app.js', 'src/b.js'] }, 'archive', 'inspect-code', 'inspect', 'read', 'Reading', '📖'],
+    ['list_directory', { dir_path: '.' }, 'archive', 'list-local', 'list', 'read', 'Listing', '📁'],
+    ['list_directory', { dir_path: 'src' }, 'archive', 'inspect-code', 'inspect', 'read', 'Listing', '📁'],
+    ['view_image', { path: 'screens/village.png' }, 'archive', 'read-local', 'read', 'read', 'Reading', '📖'],
+    ['search_file_content', { pattern: 'village', dir_path: 'notes' }, 'archive', 'search-local', 'search', 'search', 'Searching', '🔍'],
+    ['search_file_content', { pattern: 'village', dir_path: 'src' }, 'archive', 'inspect-code', 'inspect', 'search', 'Searching', '🔍'],
+    ['grep_search', { pattern: 'village', dir_path: 'notes' }, 'archive', 'search-local', 'search', 'search', 'Searching', '🔍'],
+    ['find_files', { pattern: '*.txt' }, 'archive', 'find-local', 'find', 'search', 'Finding', '📁'],
+    ['find_files', { pattern: '**/*.js' }, 'archive', 'inspect-code', 'inspect', 'search', 'Finding', '📁'],
+
+    // Gemini CLI shell, web, planning, and user-question tools
+    ['run_shell_command', { command: 'git status' }, 'harbor', 'git-flow', 'git', 'exec', 'Running', '⚡'],
+    ['run_shell_command', { command: 'npm test' }, 'taskboard', 'verify', 'verify', 'exec', 'Running', '⚡'],
+    ['run_shell_command', { command: 'rg foo src/' }, 'archive', 'inspect-code', 'inspect', 'exec', 'Running', '⚡'],
+    ['google_web_search', { query: 'Node.js test runner' }, 'portal', 'web-search', 'search web', 'search', 'Researching', '🌐'],
+    ['web_fetch', { url: 'https://example.com/docs' }, 'portal', 'web-fetch', 'fetch', 'search', 'Fetching', '🌐'],
+    ['web_fetch', { url: 'http://localhost:4000/' }, 'portal', 'portal-preview', 'preview', 'search', 'Fetching', '🌐'],
+    ['write_todos', { todos: [{ content: 'Ship fix' }] }, 'taskboard', 'plan-work', 'plan', 'task', 'write_todos', '📋'],
+    ['enter_plan_mode', {}, 'taskboard', 'plan-mode-enter', 'plan', 'task', 'enter_plan_mode', '📐'],
+    ['exit_plan_mode', {}, 'taskboard', 'plan-mode-exit', 'plan', 'task', 'exit_plan_mode', '📐'],
+    ['ask_user', { question: 'Proceed?' }, 'command', 'ask-decision', 'ask', 'task', 'Asking', '🔧'],
+
+    // Kimi Code native tools -> Forge, Archive, Shell, Portal, Taskboard, Command
+    ['StrReplaceFile', { path: 'engine.py' }, 'forge', 'edit-file', 'edit', 'write', 'Editing', '✏️'],
+    ['StrReplaceFile', { path: 'src/engine.js' }, 'forge', 'edit-file', 'edit', 'write', 'Editing', '✏️'],
+    ['StrReplaceFile', { path: 'docs/README.md' }, 'archive', 'edit-docs', 'edit docs', 'write', 'Editing', '✏️'],
+    ['WriteFile', { path: 'engine.py' }, 'forge', 'write-file', 'write', 'write', 'Writing', '📝'],
+    ['WriteFile', { path: 'docs/architecture.md' }, 'archive', 'edit-docs', 'edit docs', 'write', 'Writing', '📝'],
+    ['ReadFile', { path: 'notes.txt' }, 'archive', 'read-local', 'read', 'read', 'Reading', '📖'],
+    ['ReadFile', { path: 'src/engine.js' }, 'archive', 'inspect-code', 'inspect', 'read', 'Reading', '📖'],
+    ['ReadMediaFile', { path: 'sprites/tower.png' }, 'archive', 'read-local', 'read', 'read', 'Reading', '📖'],
+    ['Glob', { pattern: '**/*.py' }, 'archive', 'find-local', 'find', 'search', 'Finding', '📁'],
+    ['Grep', { pattern: 'token', path: 'notes.txt' }, 'archive', 'search-local', 'search', 'search', 'Searching', '🔍'],
+    ['Shell', { command: 'git push origin main' }, 'harbor', 'git-flow', 'git', 'exec', 'Running', '⚡'],
+    ['Shell', { command: 'pytest -q' }, 'taskboard', 'verify', 'verify', 'exec', 'Running', '⚡'],
+    ['Shell', { command: 'cp a.py b.py' }, 'forge', 'modify-files', 'edit', 'exec', 'Running', '⚡'],
+    ['Shell', { command: 'cat src/app.js' }, 'archive', 'inspect-code', 'inspect', 'exec', 'Running', '⚡'],
+    ['FetchURL', { url: 'https://docs.python.org/3/' }, 'portal', 'web-fetch', 'fetch', 'search', 'Fetching', '🌐'],
+    ['FetchURL', { url: 'http://127.0.0.1:4000/' }, 'portal', 'portal-preview', 'preview', 'search', 'Fetching', '🌐'],
+    ['SearchWeb', { query: 'WebGPU render pass' }, 'portal', 'web-search', 'search web', 'search', 'Researching', '🌐'],
+    ['SetTodoList', { todos: [{ title: 'Verify' }] }, 'taskboard', 'plan-work', 'plan', 'task', 'SetTodoList', '📋'],
+    ['CreateSubagent', { prompt: 'Inspect adapter' }, 'command', 'delegate-task', 'delegate', 'task', 'Delegating', '📋'],
+];
+
+test('OD-08d: Gemini CLI and Kimi Code native tools route cleanly to their village buildings', () => {
+    for (const [tool, input, building, reason, verb, category, actionLabel, icon] of GEMINI_AND_KIMI_CASES) {
+        const actual = classifyTool(tool, input);
+        assert.equal(actual?.building, building, `${tool} building`);
+        assert.equal(actual?.reason, reason, `${tool} reason`);
+        assert.equal(placedBuildingForTool(tool, input), building, `${tool} placedBuilding`);
+        assert.equal(toolVerbLabel(tool, input), verb, `${tool} verb`);
+        assert.equal(toolCategory(tool), category, `${tool} category`);
+        assert.equal(toolActionLabel(tool), actionLabel, `${tool} actionLabel`);
+        assert.equal(toolIcon(tool), icon, `${tool} icon`);
+    }
+    assert.ok(SHELL_TOOL_NAMES.has('Shell'));
+    assert.ok(SHELL_TOOL_NAMES.has('run_shell_command'));
+    assert.equal(classifyTool('FetchURL', { url: 'https://docs.python.org/3/' }).currentToolInputHost, 'docs.python.org');
+    assert.equal(classifyTool('web_fetch', { url: 'https://example.com/docs' }).currentToolInputHost, 'example.com');
+    assert.equal(toolActionCategory('ask_user'), 'think');
+    assert.equal(toolActionCategory('enter_plan_mode'), 'think');
+    assert.equal(toolActionCategory('exit_plan_mode'), 'think');
 });
