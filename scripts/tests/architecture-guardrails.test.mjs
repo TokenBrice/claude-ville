@@ -462,20 +462,64 @@ test('theme tokens detect palette drift, aliases, duplicate declarations, alpha,
 test('new single-statement .call(this) delegate shims fail in guarded World monoliths', t => {
   const { module, check } = fixture(t);
   module('presentation/character-mode/IsometricRenderer', [
+    'function topLevel(x) { return fn.call(this, x); }',
     'export class IsometricRenderer {',
     '  guarded(x) { if (!x) { return delegate.guarded.call(this, x); } return null; }',
     '  partial(...args) { return delegate.partial.call(this, IsometricRenderer, ...args); }',
+    '  reordered(a, b) { return delegate.reordered.call(this, b, a); }',
+    '  transformed(x) { return delegate.transformed.call(this, x(123)); }',
+    '  nestedFn(x) { function inner(y) { return fn.call(this, y); } return inner(x); }',
+    '  nestedArrow(x) { const f = (y) => { return fn.call(this, y); }; return f(x); }',
+    '  defaultExtra(a = DEFAULT_VAL) { return fn.call(this, a, DEFAULT_VAL); }',
+    '  destructured({ a = 1 } = {}) { return fn.call(this, a); }',
+    '  nonRestApply(args) { return ns.fn.apply(this, args); }',
+    '  static staticShim(x) { return ns.fn.call(this, x); }',
+    '  get accessor() { return ns.getVal.call(this); }',
+    '  set accessor(v) { ns.setVal.call(this, v); }',
     '  forwarded(...args) { return delegate.forwarded.call(this, ...args); }',
+    '  bareCall(x) { return fn.call(this, x); }',
+    '  bareOptCall(x) { return fn?.call(this, x); }',
+    '  spreadArguments() { return ns.fn.call(this, ...arguments); }',
+    '  chainedRest(...args) { return a.b.fn.call(this, ...args); }',
+    '  applyRest(...args) { return ns.fn.apply(this, args); }',
+    '  applyArguments(a, b) { return ns.fn.apply(this, arguments); }',
+    '  optChainCall(x) { return ns.fn?.call(this, x); }',
+    '  computedMemberCall(x) { return ns[\'fn\'].call(this, x); }',
+    '  async awaitCall(x) { return await ns.fn.call(this, x); }',
+    '  defaultPass(a = 1, b = make(2, 3)) { return ns.fn.call(this, a, b); }',
     '}',
   ].join('\n'));
   module('presentation/character-mode/AgentSprite', [
     'export class AgentSprite {',
     '  voidShim(a) { motion.voidShim.call(this, a); }',
+    '  drawInject(ctx, zoom = 1, renderMode = \'full\') { return drawAtScreenPosition.call(this, ctx, zoom, renderMode, ACTIVE_PROFILE_REFS); }',
+    '}',
+  ].join('\n'));
+  module('presentation/character-mode/HarborTraffic', [
+    'export class HarborTraffic {',
+    '  shipShim(x) { return harbor.shipShim.call(this, x); }',
+    '}',
+  ].join('\n'));
+  module('presentation/character-mode/WorldLifecycle', [
+    'export class WorldLifecycle {',
+    '  async bootShim(...args) { await lifecycle.bootShim.apply(this, args); }',
     '}',
   ].join('\n'));
   check(
-    'presentation/character-mode/IsometricRenderer.js:4 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:15 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:16 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:17 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:18 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:19 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:20 forbids single-statement .apply(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:21 forbids single-statement .apply(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:22 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:23 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:24 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/IsometricRenderer.js:25 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
     'presentation/character-mode/AgentSprite.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/HarborTraffic.js:2 forbids single-statement .call(this) delegate shim (use installDelegateMethods)',
+    'presentation/character-mode/WorldLifecycle.js:2 forbids single-statement .apply(this) delegate shim (use installDelegateMethods)',
   );
 });
 

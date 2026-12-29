@@ -321,58 +321,302 @@ const DELEGATE_SHIM_GUARDED_FILES = new Set([
   'presentation/character-mode/IsometricRenderer.js',
   'presentation/character-mode/AgentSprite.js',
   'presentation/character-mode/BuildingSprite.js',
+  'presentation/character-mode/HarborTraffic.js',
+  'presentation/character-mode/WorldLifecycle.js',
 ]);
 
-const CONTROL_FLOW_KEYWORDS = new Set(['if', 'for', 'while', 'with', 'catch', 'switch']);
+const NON_DELEGATE_CALLEE_KEYWORDS = new Set([
+  'this', 'super', 'new', 'typeof', 'void', 'delete', 'throw', 'yield', 'await', 'return',
+  'if', 'for', 'while', 'do', 'switch', 'try', 'catch', 'with', 'function', 'class', 'case',
+]);
+
+const MODIFIER_EXPR_PREV = new Set(['=', ':', '?', ',', '=>']);
+
+function buildTokenMates(tokens) {
+  const mate = [];
+  const stack = [];
+  const closes = { ')': '(', ']': '[', '}': '{' };
+  for (let i = 0; i < tokens.length; i++) {
+    const { type, value } = tokens[i];
+    if (type === 'punct' && (value === '{' || value === '[' || value === '(')) {
+      stack.push(i);
+    } else if (type === 'punct' && closes[value] === tokens[stack.at(-1)]?.value && stack.length) {
+      const open = stack.pop();
+      mate[i] = open;
+      mate[open] = i;
+    }
+  }
+  return mate;
+}
+
+function findClassBodyOpen(tokens, mate, classIdx) {
+  let k = classIdx + 1;
+  if (tokens[k]?.type === 'punct' && (tokens[k].value === ':' || tokens[k].value === '(')) return -1;
+  if (tokens[k]?.type === 'ident' && tokens[k].value !== 'extends') k++;
+  if (tokens[k]?.type === 'ident' && tokens[k].value === 'extends') {
+    k++;
+    while (k < tokens.length) {
+      const tok = tokens[k];
+      if (tok.type === 'ident' && tok.value === 'class') {
+        const innerOpen = findClassBodyOpen(tokens, mate, k);
+        if (innerOpen < 0 || mate[innerOpen] === undefined) return -1;
+        k = mate[innerOpen] + 1;
+        continue;
+      }
+      if (tok.type === 'punct') {
+        if (tok.value === '{') break;
+        if (tok.value === '(' || tok.value === '[') {
+          if (mate[k] === undefined) return -1;
+          k = mate[k] + 1;
+          continue;
+        }
+        if (tok.value === ';' || tok.value === ')' || tok.value === ']' || tok.value === '}') return -1;
+      }
+      k++;
+    }
+  }
+  return tokens[k]?.type === 'punct' && tokens[k].value === '{' && mate[k] !== undefined ? k : -1;
+}
+
+function splitTopLevelSpans(tokens, mate, openIdx, closeIdx) {
+  const spans = [];
+  let spanStart = openIdx + 1;
+  let templateDepth = 0;
+  let i = openIdx + 1;
+  while (i < closeIdx) {
+    const tok = tokens[i];
+    if (tok.type === 'template_head') {
+      templateDepth++;
+      i++;
+      continue;
+    }
+    if (tok.type === 'template_tail') {
+      templateDepth = Math.max(0, templateDepth - 1);
+      i++;
+      continue;
+    }
+    if (templateDepth === 0 && tok.type === 'punct') {
+      if (tok.value === '(' || tok.value === '[' || tok.value === '{') {
+        const end = mate[i];
+        if (end === undefined || end >= closeIdx) return null;
+        i = end + 1;
+        continue;
+      }
+      if (tok.value === ',') {
+        if (i > spanStart) spans.push([spanStart, i - 1]);
+        spanStart = i + 1;
+      }
+    }
+    i++;
+  }
+  if (closeIdx > spanStart) spans.push([spanStart, closeIdx - 1]);
+  return spans;
+}
+
+function parseFormalParams(tokens, mate, pOpen, pClose) {
+  const rawSpans = splitTopLevelSpans(tokens, mate, pOpen, pClose);
+  if (!rawSpans) return null;
+  const params = [];
+  for (const [start, end] of rawSpans) {
+    let idx = start;
+    const rest = tokens[idx]?.type === 'punct' && tokens[idx].value === '...';
+    if (rest) idx++;
+    let bindEnd = end;
+    let templateDepth = 0;
+    for (let k = idx; k <= end; k++) {
+      const tok = tokens[k];
+      if (tok.type === 'template_head') { templateDepth++; continue; }
+      if (tok.type === 'template_tail') { templateDepth = Math.max(0, templateDepth - 1); continue; }
+      if (templateDepth > 0) continue;
+      if (tok.type === 'punct' && (tok.value === '(' || tok.value === '[' || tok.value === '{')) {
+        const close = mate[k];
+        if (close === undefined || close > end) return null;
+        k = close;
+        continue;
+      }
+      if (tok.type === 'punct' && tok.value === '=' && tokens[k + 1]?.value !== '=') {
+        bindEnd = k - 1;
+        break;
+      }
+    }
+    if (idx === bindEnd && tokens[idx]?.type === 'ident') {
+      params.push({ kind: 'ident', rest, name: tokens[idx].value });
+    } else if (idx <= bindEnd) {
+      params.push({ kind: 'pattern', rest, name: null });
+    } else {
+      return null;
+    }
+  }
+  return params;
+}
+
+function isExactDelegateForward(invokeMethod, formalParams, forwardedSpans, tokens) {
+  if (invokeMethod === 'call') {
+    if (forwardedSpans.length === 1) {
+      const [s, e] = forwardedSpans[0];
+      if (e - s === 1 && tokens[s]?.type === 'punct' && tokens[s].value === '...'
+          && tokens[e]?.type === 'ident' && tokens[e].value === 'arguments') {
+        return true;
+      }
+    }
+    if (forwardedSpans.length !== formalParams.length) return false;
+    for (let idx = 0; idx < formalParams.length; idx++) {
+      const param = formalParams[idx];
+      if (param.kind !== 'ident') return false;
+      const [s, e] = forwardedSpans[idx];
+      if (param.rest) {
+        if (e - s !== 1 || tokens[s]?.type !== 'punct' || tokens[s].value !== '...'
+            || tokens[e]?.type !== 'ident' || tokens[e].value !== param.name) {
+          return false;
+        }
+      } else if (e !== s || tokens[s]?.type !== 'ident' || tokens[s].value !== param.name) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (invokeMethod === 'apply') {
+    if (forwardedSpans.length === 0) return formalParams.length === 0;
+    if (forwardedSpans.length !== 1) return false;
+    const [s, e] = forwardedSpans[0];
+    if (e !== s || tokens[s]?.type !== 'ident') return false;
+    if (tokens[s].value === 'arguments') return true;
+    return formalParams.length === 1
+      && formalParams[0].kind === 'ident'
+      && formalParams[0].rest
+      && tokens[s].value === formalParams[0].name;
+  }
+  return false;
+}
 
 function delegateShimViolations(source, file, tokens) {
   if (!DELEGATE_SHIM_GUARDED_FILES.has(file)) return [];
   const violations = [];
-  // Detect single-statement pass-through forwarding shims on class methods:
-  //   method(a, ...args) { [return] delegate.fn.call(this, a, ...args); }
+  const mate = buildTokenMates(tokens);
+  const classBodies = new Set();
   for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i].value !== '{' || tokens[i - 1]?.value !== ')') continue;
-    // Walk back to the matching '(' of the parameter list.
-    let pDepth = 1;
-    let pOpen = i - 2;
-    while (pOpen >= 0 && pDepth > 0) {
-      if (tokens[pOpen].value === ')') pDepth++;
-      else if (tokens[pOpen].value === '(') pDepth--;
-      if (pDepth > 0) pOpen--;
+    if (tokens[i].type === 'ident' && tokens[i].value === 'class') {
+      const open = findClassBodyOpen(tokens, mate, i);
+      if (open >= 0) classBodies.add(open);
     }
-    if (pDepth !== 0 || pOpen <= 0) continue;
-    const methodName = tokens[pOpen - 1];
-    if (!methodName || methodName.type !== 'ident' || CONTROL_FLOW_KEYWORDS.has(methodName.value)) continue;
-    const paramNames = new Set();
-    for (let k = pOpen + 1; k < i - 1; k++) {
-      if (tokens[k].type === 'ident') paramNames.add(tokens[k].value);
-    }
+  }
 
-    let body = i + 1;
-    if (tokens[body]?.value === 'return') body++;
-    const delegate = tokens[body];
-    if (!delegate || delegate.type !== 'ident') continue;
-    if (tokens[body + 1]?.value !== '.' || tokens[body + 2]?.type !== 'prop') continue;
-    if (tokens[body + 3]?.value !== '.' || tokens[body + 4]?.value !== 'call') continue;
-    if (tokens[body + 5]?.value !== '(' || tokens[body + 6]?.value !== 'this') continue;
-    let depth = 1;
-    let cursor = body + 7;
-    let extraInjectedArg = false;
-    while (cursor < tokens.length && depth > 0) {
-      const tok = tokens[cursor];
-      if (tok.value === '(') depth++;
-      else if (tok.value === ')') depth--;
-      else if (depth === 1) {
-        if (tok.type === 'ident' && !paramNames.has(tok.value)) extraInjectedArg = true;
-        else if (tok.type !== 'ident' && tok.value !== ',' && tok.value !== '...') extraInjectedArg = true;
+  // Detect single-statement exact pass-through forwarding shims on instance class methods:
+  //   method(a, ...args) { [return] [await] fn[.call|.apply](this, a, ...args); }
+  for (const classOpen of classBodies) {
+    const classClose = mate[classOpen];
+    for (let pos = classOpen + 1; pos < classClose; pos++) {
+      const tok = tokens[pos];
+      if (tok.type === 'punct' && (tok.value === '(' || tok.value === '[')) {
+        if (mate[pos] !== undefined) pos = mate[pos];
+        continue;
       }
-      cursor++;
+      if (tok.type !== 'punct' || tok.value !== '{') continue;
+      const braceClose = mate[pos];
+      if (braceClose === undefined || braceClose > classClose) break;
+      const nextPos = braceClose;
+
+      if (!classBodies.has(pos) && tokens[pos - 1]?.type === 'punct' && tokens[pos - 1].value === ')') {
+        const pClose = pos - 1;
+        const pOpen = mate[pClose];
+        if (pOpen !== undefined && pOpen > classOpen) {
+          const nameEnd = pOpen - 1;
+          let nameStart = -1;
+          if (tokens[nameEnd]?.type === 'punct' && tokens[nameEnd].value === ']') {
+            const brOpen = mate[nameEnd];
+            if (brOpen !== undefined && brOpen > classOpen) nameStart = brOpen;
+          } else if (['ident', 'string', 'number'].includes(tokens[nameEnd]?.type)
+              && !(tokens[nameEnd].type === 'ident' && tokens[nameEnd].value === 'function')) {
+            nameStart = nameEnd;
+            if (tokens[nameStart - 1]?.type === 'punct' && tokens[nameStart - 1].value === '#') {
+              nameStart--;
+            }
+          }
+          if (nameStart > classOpen) {
+            let isStatic = false;
+            let isAccessor = false;
+            let mod = nameStart - 1;
+            while (mod > classOpen) {
+              const t = tokens[mod];
+              const isMod = (t.type === 'punct' && t.value === '*')
+                || (t.type === 'ident' && (t.value === 'static' || t.value === 'async' || t.value === 'get' || t.value === 'set'));
+              if (!isMod) break;
+              if (mod - 1 > classOpen && tokens[mod - 1]?.type === 'punct' && MODIFIER_EXPR_PREV.has(tokens[mod - 1].value)) {
+                break;
+              }
+              if (t.type === 'ident' && t.value === 'static') isStatic = true;
+              if (t.type === 'ident' && (t.value === 'get' || t.value === 'set')) isAccessor = true;
+              mod--;
+            }
+            const beforeMethod = tokens[mod];
+            const isFunctionExpr = beforeMethod?.type === 'ident' && beforeMethod.value === 'function';
+            const isFieldExpr = mod > classOpen && beforeMethod?.type === 'punct' && MODIFIER_EXPR_PREV.has(beforeMethod.value);
+            if (!isStatic && !isAccessor && !isFunctionExpr && !isFieldExpr) {
+              const formalParams = parseFormalParams(tokens, mate, pOpen, pClose);
+              if (formalParams) {
+                let cur = pos + 1;
+                if (tokens[cur]?.type === 'ident' && tokens[cur].value === 'return') cur++;
+                if (tokens[cur]?.type === 'ident' && tokens[cur].value === 'await') cur++;
+                const exprStart = cur;
+                const base = tokens[cur];
+                if (base?.type === 'ident' && !NON_DELEGATE_CALLEE_KEYWORDS.has(base.value)) {
+                  cur++;
+                  let lastMember = null;
+                  while (cur < braceClose) {
+                    const t = tokens[cur];
+                    if (t.type === 'punct' && (t.value === '.' || t.value === '?.') && tokens[cur + 1]?.type === 'prop') {
+                      lastMember = tokens[cur + 1].value;
+                      cur += 2;
+                      continue;
+                    }
+                    if (t.type === 'punct' && t.value === '?.' && tokens[cur + 1]?.type === 'punct' && tokens[cur + 1].value === '[') {
+                      const brOpen = cur + 1;
+                      const brClose = mate[brOpen];
+                      if (brClose === undefined || brClose >= braceClose) { lastMember = null; break; }
+                      lastMember = brClose === brOpen + 2 && tokens[brOpen + 1]?.type === 'string'
+                        ? tokens[brOpen + 1].value : null;
+                      cur = brClose + 1;
+                      continue;
+                    }
+                    if (t.type === 'punct' && t.value === '[') {
+                      const brClose = mate[cur];
+                      if (brClose === undefined || brClose >= braceClose) { lastMember = null; break; }
+                      lastMember = brClose === cur + 2 && tokens[cur + 1]?.type === 'string'
+                        ? tokens[cur + 1].value : null;
+                      cur = brClose + 1;
+                      continue;
+                    }
+                    break;
+                  }
+                  if (lastMember === 'call' || lastMember === 'apply') {
+                    if (tokens[cur]?.type === 'punct' && tokens[cur].value === '?.') cur++;
+                    if (tokens[cur]?.type === 'punct' && tokens[cur].value === '(' && mate[cur] !== undefined && mate[cur] < braceClose) {
+                      const callOpen = cur;
+                      const callClose = mate[cur];
+                      let afterCall = callClose + 1;
+                      if (tokens[afterCall]?.type === 'punct' && tokens[afterCall].value === ';') afterCall++;
+                      if (afterCall === braceClose) {
+                        const callSpans = splitTopLevelSpans(tokens, mate, callOpen, callClose);
+                        if (callSpans && callSpans.length >= 1) {
+                          const [firstStart, firstEnd] = callSpans[0];
+                          if (firstStart === firstEnd && tokens[firstStart]?.type === 'ident' && tokens[firstStart].value === 'this') {
+                            if (isExactDelegateForward(lastMember, formalParams, callSpans.slice(1), tokens)) {
+                              const line = source.slice(0, tokens[exprStart].start).split('\n').length;
+                              violations.push(`${file}:${line} forbids single-statement .${lastMember}(this) delegate shim (use installDelegateMethods)`);
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      pos = nextPos;
     }
-    if (depth !== 0 || extraInjectedArg) continue;
-    if (tokens[cursor]?.value === ';') cursor++;
-    if (tokens[cursor]?.value !== '}') continue;
-    const line = source.slice(0, delegate.start).split('\n').length;
-    violations.push(`${file}:${line} forbids single-statement .call(this) delegate shim (use installDelegateMethods)`);
   }
   return violations;
 }
@@ -426,7 +670,7 @@ function checkLayerImports(baseline, fail) {
     const needsTokens = /\b(?:import|require)\s*(?:\(|\/)/.test(source)
       || (isWorld && /\b(?:arc|ellipse|createRadialGradient|createLinearGradient)\b|\\[xu]/.test(source))
       || (isShared && /\binnerHTML\b|\\[xu]/.test(source))
-      || (isShimGuarded && /\.call\s*\(\s*this\b/.test(source));
+      || (isShimGuarded && /\b(?:call|apply)\b|\\[xu]/.test(source));
     const tokens = needsTokens ? tokenizeJavaScript(source) : [];
     if (isWorld) {
       unusedFiles.delete(sourcePath.slice(world.length));
