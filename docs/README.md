@@ -30,9 +30,7 @@ ClaudeVille documentation stays current, task-oriented, and close to the code it
 
 ## Choosing Your Zoom
 
-Use the wheel or `+`/`-` to change camera zoom. Browser zoom can also change the canvas backing DPR. [`Camera.js`](../claudeville/src/presentation/character-mode/Camera.js) scales logical tiers 1, 2 and 3 to whole backing pixels per world texel (`k`). When `Math.round(backingDpr) >= 2`, including DPR 1.5, the ladder adds a `k = 1` survey rung. At DPR 2, zooms 1.5 and 2.5 are manual stops. From DPR 1.5 up to but excluding 2, the extra `k = 3` rung (`3 / backingDpr`) also participates in automatic framing.
-
-Automatic shots depend on visible world area. The survey shot uses the highest eligible zoom showing at least 95% of the island. The opening uses wide if no survey fits. Auto normally rests at medium. On a non-mobile canvas at least 960 CSS pixels wide, it uses the first eligible zoom of 2 or more as a minimum if that still shows at least 240,000 square world pixels.
+Use the wheel or `+`/`-` to change camera zoom. For the canonical DPR zoom ladder, shot scales, and automatic framing thresholds, see [`character-mode/docs/camera.md`](../claudeville/src/presentation/character-mode/docs/camera.md).
 
 ## Workflow Index
 
@@ -68,7 +66,8 @@ Automatic shots depend on visible world area. The survey shot uses the highest e
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution lanes, setup, remotes, pull requests, and release publication. |
 | [`claudeville/CLAUDE.md`](../claudeville/CLAUDE.md) | Server invariants, model registry, frontend ownership, sprites, and event bus. |
 | [`claudeville/adapters/README.md`](../claudeville/adapters/README.md) | Adapter contract and per-provider source formats. |
-| [World mode README](../claudeville/src/presentation/character-mode/README.md) | Renderer pipeline, selection, draw order, and canvas contracts. |
+| [World mode README](../claudeville/src/presentation/character-mode/README.md) | World mode router, file ownership, draw order, selection, and event-bus lifecycle. |
+| [World topic docs](../claudeville/src/presentation/character-mode/docs/harbor.md) | Deep subsystem contracts: [`harbor.md`](../claudeville/src/presentation/character-mode/docs/harbor.md), [`coast-water.md`](../claudeville/src/presentation/character-mode/docs/coast-water.md), [`lighting-grade.md`](../claudeville/src/presentation/character-mode/docs/lighting-grade.md), [`agents-motion.md`](../claudeville/src/presentation/character-mode/docs/agents-motion.md), [`camera.md`](../claudeville/src/presentation/character-mode/docs/camera.md), [`gpu-backends.md`](../claudeville/src/presentation/character-mode/docs/gpu-backends.md). |
 | [Dashboard mode README](../claudeville/src/presentation/dashboard-mode/README.md) | Card lifecycle, details, and keyboard behavior. |
 | [Shared presentation README](../claudeville/src/presentation/shared/README.md) | Shared chrome, Activity Panel, model identity, selection, detail cache, and the sound system. |
 | [`scripts/audio/README.md`](../scripts/audio/README.md) | Listening harness and the local `npm run audio:probe` gate. |
