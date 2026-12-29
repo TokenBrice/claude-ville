@@ -13,8 +13,10 @@ import {
     PROVIDER_REGALIA_ID_PREFIX,
     PROVIDER_REGALIA_OVERLAY_IDS,
     PROVIDER_REGALIA_TIERS,
+    behindHeadEffortOrigin,
     buildProviderRegaliaFallbackGrid,
     clearProviderEffortRegaliaCache,
+    effortHeadOffsetX,
     providerEffortRegaliaFamily,
     providerEffortRegaliaHeadCenterY,
     providerEffortRegaliaHoverLift,
@@ -433,4 +435,12 @@ test('walk head tracks stay continuous through every stride and the wrap to fram
     for (const [x, y] of anchors.models['agent.gemini.neon'].headApex.run.s) {
         assert.ok(x >= 44 && x <= 48 && y >= 20, 'Neon follows the hair between the blades');
     }
+});
+
+test('behindHeadEffortOrigin unifies Layer-1 behind-head placement with effortHeadOffsetX', () => {
+    assert.equal(providerRegaliaHeadOffsetX, effortHeadOffsetX);
+    const origin = behindHeadEffortOrigin(100, 200, 92, 'agent.zai.glm', 28, 41, 41, 'run', 6, 0);
+    const expectedX = 100 + 46 + effortHeadOffsetX('agent.zai.glm', 'run', 6, 0, 92) - (41 >> 1);
+    assert.equal(origin.x, expectedX);
+    assert.equal(origin.baseY, 200 + 28 - (41 >> 1));
 });

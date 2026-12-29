@@ -7,6 +7,7 @@ import {
 } from './Compositor.js';
 import { bodyNightPreimage } from './CanvasGrade.js';
 import { DEFAULT_CELL, DIRECTIONS, WALK_FRAMES } from './SpriteSheet.js';
+import { wristAnchor } from './CodexWeaponPose.js';
 
 export const PALETTE_LUT_WIDTH = 64;
 // Rows 0-2 hold the firelight ramp and row 3 is spare: 1,020 identity rows.
@@ -520,8 +521,7 @@ export function equipmentLayer(sprite, identity, geometry, layer) {
         if (drawScale === 0.5) {
             const full = equipmentLayer(sprite, identity, { ...geometry, drawScale: 1 }, layer);
             const pose = poseGroup ? { group: poseGroup, frame: poseFrame } : headPose(cell);
-            const track = anchors.models[model];
-            const wrist = (track?.wristR || track?.wristL)?.[pose.group]?.[DIRECTIONS[sprite.direction]]?.[pose.frame];
+            const wrist = wristAnchor(model, pose.group, DIRECTIONS[sprite.direction], pose.frame);
             return halfWeaponStamp(full, wrist, key);
         }
         const pad = Math.ceil(32 * drawScale);

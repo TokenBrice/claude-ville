@@ -17,7 +17,6 @@ const WHOLE_FILES = [
     'WeaponFrames.js',
     EQUIPMENT_RENDERER,
     'CodexWeaponPose.js',
-    'AstraWeaponPose.js',
 ];
 // AgentSprite methods that paint or place held equipment.
 const AGENT_SPRITE = 'AgentSprite.js';

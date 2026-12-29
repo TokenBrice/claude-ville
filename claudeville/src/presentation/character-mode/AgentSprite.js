@@ -96,7 +96,8 @@ import {
 } from './ClaudeEffortHalo.js';
 import {
     PROVIDER_REGALIA_ID_PREFIX,
-    effortHeadDelta,
+    behindHeadEffortOrigin,
+    effortHeadOffsetX,
     providerEffortRegaliaFamily,
     providerEffortRegaliaHeadCenterY,
     providerEffortRegaliaHoverLift,
@@ -190,6 +191,77 @@ const LANTERN_MATERIAL = materialClassId('fire');
 const NEON_PRISM_MATERIAL = materialClassId('glass-rune');
 // Claude wizards' behind-head arcane effort halo shares glass-rune shading.
 const CLAUDE_HALO_MATERIAL = materialClassId('glass-rune');
+// Unified GPU record descriptors for the three apex effort cues (Neon prism on
+// Layer 3; Claude halo and provider-native regalia on Layer 1).
+const EFFORT_MARK_GPU_SPECS = Object.freeze({
+    prism: Object.freeze({
+        field: '_neonPrismGpuRecord',
+        slot: 'prism',
+        prefix: NEON_PRISM_ID_PREFIX,
+        elevation: 0.56,
+        writesDepth: undefined,
+        material: NEON_PRISM_MATERIAL,
+    }),
+    halo: Object.freeze({
+        field: '_claudeHaloGpuRecord',
+        slot: 'halo',
+        prefix: CLAUDE_HALO_ID_PREFIX,
+        elevation: 0.5,
+        writesDepth: false,
+        material: CLAUDE_HALO_MATERIAL,
+    }),
+    regalia: Object.freeze({
+        field: '_providerRegaliaGpuRecord',
+        slot: 'regalia',
+        prefix: PROVIDER_REGALIA_ID_PREFIX,
+        elevation: 0.5,
+        writesDepth: false,
+        material: null,
+    }),
+});
+
+function canLayoutEffortMark(sprite, dx, dy, bounds) {
+    return !departedTableau(sprite)
+        && !sprite.isArrivalPending?.()
+        && Boolean(bounds)
+        && Number.isFinite(dx)
+        && Number.isFinite(dy);
+}
+
+function effortMarkRecord(sprite, mark, spec) {
+    const source = mark?.source || mark?.stamp;
+    const body = sprite._gpuFrameRecord;
+    if (!source || !body) return null;
+    let record = sprite[spec.field];
+    if (!record) {
+        record = {
+            sx: 0, sy: 0, elevation: spec.elevation, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
+            materialSource: null, occluderSource: null, sourceKind: 'individual',
+        };
+        if (spec.writesDepth === false) record.writesDepth = false;
+        if (spec.material !== null) record.material = spec.material;
+        sprite[spec.field] = record;
+    }
+    record.id = record.stableKey = markRecordId(sprite, spec.slot, spec.prefix);
+    if (spec.material === null) record.material = materialClassId(mark.materialName || 'glass-rune');
+    const textureKey = mark.key || source.__cvPrismKey || source.__cvHaloKey;
+    if (record.source !== source || record.textureKey !== textureKey) {
+        record.source = source;
+        record.textureKey = textureKey;
+        record.sidecarKey = `${textureKey}:channels`;
+        record.textureRevision = record.sidecarRevision = textureKey;
+        record.sourceWidth = mark.width ?? source.width;
+        record.sourceHeight = mark.height ?? source.height;
+        record.sw = record.width = record.sourceWidth;
+        record.sh = record.height = record.sourceHeight;
+    }
+    record.emissiveSource = mark.emissive !== undefined ? (mark.emissive || null) : (source.__cvEmissive || null);
+    record.x = mark.x;
+    record.y = mark.y;
+    record.alpha = body.alpha;
+    record.shadeExempt = body.shadeExempt;
+    return record;
+}
 
 // Plan 2.1 (C3): villagers draw at exactly one world texel per authored pixel,
 // the same density as buildings, trees and tiles. Hit bounds come from the
@@ -208,10 +280,7 @@ export const ONE_SIDED_CHAT_GRACE_MS = 8000;
 // Cap on mutual chats driven by an unchanged static messaging tool call so a
 // lingering SendMessage snapshot cannot pin two villagers indefinitely.
 export const MUTUAL_CHAT_MAX_MS = 12000;
-export function providerRegaliaHeadOffsetX(spriteId, poseGroup = null, direction = null, poseFrame = 0, cellSize = 92) {
-    const delta = effortHeadDelta(spriteId, poseGroup, direction, poseFrame, 0);
-    return Math.round(Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92 ? (delta * cellSize) / 92 : delta);
-}
+export { effortHeadOffsetX as providerRegaliaHeadOffsetX };
 
 // V7 — the foot anchor of a body whose sheet is not ready yet.
 const FALLBACK_FOOT_ANCHOR = Object.freeze({ cx2: DEFAULT_CELL - 1, maxY: DEFAULT_CELL - 18 });
@@ -1401,14 +1470,7 @@ export class AgentSprite {
     // prism diamond centred above the head, riding the head layer (layer 3) on
     // both Canvas 2D and GPU backends so the body silhouette stays untouched.
     _layoutNeonPrismMark(identity, dx, dy, bounds, cellSize, group, direction, frame, spriteId = identity?.spriteId, hat = this._layerFrame?.hat) {
-        if (
-            identity?.modelClass !== 'neon'
-            || departedTableau(this)
-            || this.isArrivalPending?.()
-            || !bounds
-            || !Number.isFinite(dx)
-            || !Number.isFinite(dy)
-        ) {
+        if (identity?.modelClass !== 'neon' || !canLayoutEffortMark(this, dx, dy, bounds)) {
             this._neonPrismMark = null;
             return;
         }
@@ -1418,55 +1480,28 @@ export class AgentSprite {
             return;
         }
         const [x, y] = neonPrismApex(spriteId, group, direction, frame, cellSize, bounds, hat);
-        const centerX = Math.round(dx + x);
         const baseY = Math.round(dy + y) - stamp.height - NEON_PRISM_GAP;
         const hover = neonPrismHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
         const mark = this._neonPrismMarkState || (this._neonPrismMarkState = {
             kind: 'neon-prism', stamp: null, x: 0, y: 0, baseY: 0,
         });
         mark.stamp = stamp;
-        mark.x = centerX - (stamp.width >> 1);
+        mark.x = Math.round(dx + x) - (stamp.width >> 1);
         mark.y = baseY + hover;
         mark.baseY = baseY;
         this._neonPrismMark = mark;
     }
 
     _neonPrismRecord() {
-        const mark = this._neonPrismMark;
-        const body = this._gpuFrameRecord;
-        if (!mark?.stamp || !body) return null;
-        const stamp = mark.stamp;
-        const record = this._neonPrismGpuRecord || (this._neonPrismGpuRecord = {
-            sx: 0, sy: 0, elevation: 0.56, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
-            material: NEON_PRISM_MATERIAL, materialSource: null, occluderSource: null, sourceKind: 'individual',
-        });
-        record.id = record.stableKey = markRecordId(this, 'prism', NEON_PRISM_ID_PREFIX);
-        if (record.source !== stamp) {
-            stampRecord(record, stamp, '', stamp.__cvPrismKey);
-            record.sidecarKey = `${record.textureKey}:channels`;
-            record.textureRevision = record.sidecarRevision = record.textureKey;
-        }
-        record.emissiveSource = stamp.__cvEmissive || null;
-        record.x = mark.x;
-        record.y = mark.y;
-        record.alpha = body.alpha;
-        record.shadeExempt = body.shadeExempt;
-        return record;
+        return effortMarkRecord(this, this._neonPrismMark, EFFORT_MARK_GPU_SPECS.prism);
     }
 
     // Provider-native behind-head effort regalia (DeepSeek, Gemini non-Neon,
-    // Grok, Codex) at apex reasoning tiers (xhigh/max/ultra): rides Layer 1
-    // behind the head/shoulders on Canvas 2D, WebGL2, and WebGPU with its
-    // authored `.emissive.png` companion.
+    // Grok, Codex, Z.ai, Kimi) at apex reasoning tiers (xhigh/max/ultra): rides
+    // Layer 1 behind the head/shoulders on Canvas 2D, WebGL2, and WebGPU with
+    // its authored `.emissive.png` companion.
     _layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize, poseGroup = null, direction = null, poseFrame = 0) {
-        if (
-            !providerEffortRegaliaFamily(identity)
-            || departedTableau(this)
-            || this.isArrivalPending?.()
-            || !bounds
-            || !Number.isFinite(dx)
-            || !Number.isFinite(dy)
-        ) {
+        if (!providerEffortRegaliaFamily(identity) || !canLayoutEffortMark(this, dx, dy, bounds)) {
             this._providerRegaliaMark = null;
             return;
         }
@@ -1475,19 +1510,11 @@ export class AgentSprite {
             this._providerRegaliaMark = null;
             return;
         }
-        // The head's per-frame lean (anchors.json headApex x) moves the halo
-        // with it, as headY below carries the head's bob.
-        const centerX = Math.round(dx + cellSize / 2)
-            + providerRegaliaHeadOffsetX(spriteId || identity.spriteId, poseGroup, direction, poseFrame, cellSize);
-        const headY = providerEffortRegaliaHeadCenterY(
-            spriteId || identity.spriteId,
-            bounds,
-            cellSize,
-            poseGroup,
-            direction,
-            poseFrame,
+        const model = spriteId || identity.spriteId;
+        const headY = providerEffortRegaliaHeadCenterY(model, bounds, cellSize, poseGroup, direction, poseFrame);
+        const { x, baseY } = behindHeadEffortOrigin(
+            dx, dy, cellSize, model, headY, resolved.width, resolved.height, poseGroup, direction, poseFrame,
         );
-        const baseY = Math.round(dy + headY) - (resolved.height >> 1);
         const hover = providerEffortRegaliaHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
         const mark = this._providerRegaliaMarkState || (this._providerRegaliaMarkState = {
             kind: 'provider-regalia',
@@ -1513,38 +1540,14 @@ export class AgentSprite {
         mark.height = resolved.height;
         mark.key = resolved.key;
         mark.materialName = resolved.materialName;
-        mark.x = centerX - (resolved.width >> 1);
+        mark.x = x;
         mark.y = baseY + hover;
         mark.baseY = baseY;
         this._providerRegaliaMark = mark;
     }
 
     _providerRegaliaRecord() {
-        const mark = this._providerRegaliaMark;
-        const body = this._gpuFrameRecord;
-        if (!mark?.source || !body) return null;
-        const record = this._providerRegaliaGpuRecord || (this._providerRegaliaGpuRecord = {
-            sx: 0, sy: 0, elevation: 0.5, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
-            writesDepth: false, materialSource: null, occluderSource: null, sourceKind: 'individual',
-        });
-        record.id = markRecordId(this, 'regalia', PROVIDER_REGALIA_ID_PREFIX);
-        record.stableKey = record.id;
-        record.material = materialClassId(mark.materialName || 'glass-rune');
-        record.textureKey = mark.key;
-        record.sidecarKey = `${mark.key}:channels`;
-        record.emissiveSource = mark.emissive || null;
-        record.textureRevision = mark.key;
-        record.sidecarRevision = mark.key;
-        record.source = mark.source;
-        record.sourceWidth = mark.width;
-        record.sourceHeight = mark.height;
-        record.sw = record.width = mark.width;
-        record.sh = record.height = mark.height;
-        record.x = mark.x;
-        record.y = mark.y;
-        record.alpha = body.alpha;
-        record.shadeExempt = body.shadeExempt;
-        return record;
+        return effortMarkRecord(this, this._providerRegaliaMark, EFFORT_MARK_GPU_SPECS.regalia);
     }
 
     // Claude wizards' apex effort cue (xhigh/max/ultra): a crisp pixel-art
@@ -1552,14 +1555,7 @@ export class AgentSprite {
     // (`weaponBack` slot, painted before `body`) on both Canvas 2D and GPU
     // backends so hoods, pointed hats, and Fable's star-crown stay crisp.
     _layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize, group, direction, frame) {
-        if (
-            !isClaudeWizardIdentity(identity)
-            || departedTableau(this)
-            || this.isArrivalPending?.()
-            || !bounds
-            || !Number.isFinite(dx)
-            || !Number.isFinite(dy)
-        ) {
+        if (!isClaudeWizardIdentity(identity) || !canLayoutEffortMark(this, dx, dy, bounds)) {
             this._claudeHaloMark = null;
             return;
         }
@@ -1569,42 +1565,23 @@ export class AgentSprite {
             return;
         }
         const model = spriteId || identity.spriteId;
-        const centerX = Math.round(dx + cellSize / 2) + providerRegaliaHeadOffsetX(model, group, direction, frame, cellSize);
         const headY = claudeHaloHeadCenterY(model, bounds, cellSize, group, direction, frame);
-        const baseY = Math.round(dy + headY) - (stamp.height >> 1);
+        const { x, baseY } = behindHeadEffortOrigin(
+            dx, dy, cellSize, model, headY, stamp.width, stamp.height, group, direction, frame,
+        );
         const hover = claudeHaloHoverLift(this.agent?.id, this._motionNowMs(), this.motionScale > 0);
         const mark = this._claudeHaloMarkState || (this._claudeHaloMarkState = {
             kind: 'claude-halo', stamp: null, x: 0, y: 0, baseY: 0,
         });
         mark.stamp = stamp;
-        mark.x = centerX - (stamp.width >> 1);
+        mark.x = x;
         mark.y = baseY + hover;
         mark.baseY = baseY;
         this._claudeHaloMark = mark;
     }
 
     _claudeHaloRecord() {
-        const mark = this._claudeHaloMark;
-        const body = this._gpuFrameRecord;
-        if (!mark?.stamp || !body) return null;
-        const stamp = mark.stamp;
-        const record = this._claudeHaloGpuRecord || (this._claudeHaloGpuRecord = {
-            sx: 0, sy: 0, elevation: 0.5, occluder: 0, emissive: 0, emissiveGate: 1, ownerSlot: 0,
-            writesDepth: false, material: CLAUDE_HALO_MATERIAL, materialSource: null, occluderSource: null,
-            sourceKind: 'individual',
-        });
-        record.id = record.stableKey = markRecordId(this, 'halo', CLAUDE_HALO_ID_PREFIX);
-        if (record.source !== stamp) {
-            stampRecord(record, stamp, '', stamp.__cvHaloKey);
-            record.sidecarKey = `${record.textureKey}:channels`;
-            record.textureRevision = record.sidecarRevision = record.textureKey;
-        }
-        record.emissiveSource = stamp.__cvEmissive || null;
-        record.x = mark.x;
-        record.y = mark.y;
-        record.alpha = body.alpha;
-        record.shadeExempt = body.shadeExempt;
-        return record;
+        return effortMarkRecord(this, this._claudeHaloMark, EFFORT_MARK_GPU_SPECS.halo);
     }
 
     // Spec 04 §2.2 — carried artifact (6×6 code-drawn pixel stamp): held

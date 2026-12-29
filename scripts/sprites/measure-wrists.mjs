@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-// Propose CodexCelestialGrips wrist tables for a regenerated Codex body: one
-// PixelLab /estimate-skeleton per cell (≈0.1 generation each, cached by cell
-// hash), reporting the tracked hand's wrist (`LEFT ARM`: screen-right facing
-// S, the far hand facing E/NE, screen-left facing N — the hand the shipped
-// tables follow) in 92px cell coordinates. Review the overlay before pasting:
-// an estimate can swap hands on a turn or drift onto a cape.
+// Propose hand-authored `anchors.json` (`models[id].wristR`) wrist tables for a
+// regenerated Codex/Astra body: one PixelLab /estimate-skeleton per cell
+// (≈0.1 generation each, cached by cell hash), reporting the tracked hand's
+// wrist (`LEFT ARM`: screen-right facing S, the far hand facing E/NE,
+// screen-left facing N — the hand the shipped tables follow) in 92px cell
+// coordinates. Review the overlay before pasting into
+// `claudeville/assets/sprites/characters/anchors.json`: an estimate can swap
+// hands on a turn or drift onto a cape.
 //
 // Usage:
 //   node scripts/sprites/measure-wrists.mjs --id=agent.codex.gpt56luna [--overlay=<png>]
-//       base sheet: six walk rows then four idle rows → `wrists`
+//       base sheet: six walk rows + four idle rows → `models[id].wristR.{walk,idle}`
 //   node scripts/sprites/measure-wrists.mjs --id=… --strip-group=run [--overlay=<png>]
-//       an actionStrip group's rows → `poseWrists.<group>`
+//       an actionStrip group's rows → `models[id].wristR.<group>`
 //   … --rows=6   only those rows (calibrate against a shipped table first)
 
 import { createHash } from 'node:crypto';
@@ -95,8 +97,19 @@ for (let col = 0; col < SHORT.length; col++) {
     }
 }
 
-for (const [dir, points] of Object.entries(table)) {
-    console.log(`            ${`${dir}:`.padEnd(4)}${points.map(([x, y]) => `[${x},${y}]`).join(', ')},`);
+const WALK_FRAMES = 6;
+const rowsFilter = option('rows');
+if (stripGroup) {
+    console.log(JSON.stringify({ [stripGroup]: table }));
+} else if (rowsFilter) {
+    console.log(JSON.stringify({ rows, wristR: table }));
+} else {
+    const wristR = { walk: {}, idle: {} };
+    for (const [dir, points] of Object.entries(table)) {
+        wristR.walk[dir] = points.slice(0, WALK_FRAMES);
+        wristR.idle[dir] = points.slice(WALK_FRAMES);
+    }
+    console.log(JSON.stringify({ wristR }));
 }
 
 if (overlayPath) {

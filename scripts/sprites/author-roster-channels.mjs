@@ -15,9 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { Compositor, HEAD_APEX_COLUMNS, STRIP_HEAD_MATCHED, sourceList } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { robeSourceList } from '../../claudeville/src/domain/utils/PaletteSwap.js';
 import { DIRECTIONS, WALK_FRAMES } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
-import { CODEX_CELESTIAL_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexCelestialGrips.js';
-import { CODEX_DEFAULT_GRIPS } from '../../claudeville/src/presentation/character-mode/CodexDefaultGrips.js';
-import { ASTRA_WRIST_TABLES, ASTRA_POSE_WRIST_TABLES } from '../../claudeville/src/presentation/character-mode/AstraWeaponPose.js';
+import { CODEX_WRIST_SPRITE_IDS } from '../../claudeville/src/presentation/character-mode/CodexWeaponPose.js';
 import { PNG } from 'pngjs';
 import { hexToRgb, rgbKey } from './lib/color.mjs';
 import { readPng, samePixels, writePng } from './lib/png.mjs';
@@ -137,6 +135,10 @@ function main() {
     }
     const palettes = {};
     const anchors = {};
+    const anchorsPath = join(spritesRoot, 'characters', 'anchors.json');
+    const existingAnchors = existsSync(anchorsPath)
+        ? (JSON.parse(readFileSync(anchorsPath, 'utf8')).models || {})
+        : {};
     for (const id of ids) {
         const profile = PROFILES[id];
         const entry = entries.get(id);
@@ -151,7 +153,12 @@ function main() {
             const palette = paletteFor(entry, images);
             palettes[id] = palette.model;
             codes = palette.codes;
-            anchors[id] = anchorsFor(entry, images);
+            const anchor = anchorsFor(entry, images, existingAnchors[id]);
+            anchors[id] = anchor.model;
+            for (const err of anchor.errors) {
+                console.error(`[author-roster-channels] ${err}`);
+                failures++;
+            }
         }
         const sheets = sources.map((sourcePath, i) => ({ sourcePath, albedo: images[i] }));
         failures += authorSidecars(entry, profile, sheets, { check, codes });
@@ -396,7 +403,62 @@ function checkHeadApex(base, image, cell, col, row, idle, point, group) {
     return Math.abs(match[0] - point[0]) >= 5 || Math.abs(match[1] - point[1]) >= 4 ? match : point;
 }
 
-function anchorsFor(entry, [base, actions]) {
+// `anchors.json` (`models[id].wristR`) is the sole hand-authored wrist-grip
+// authority for Codex/Astra models. Never regenerate `wristR` from JS tables;
+// validate its shape and coordinate bounds while preserving it intact.
+export function validateHandAuthoredWristR(entry, base, cell, wristR) {
+    const errors = [];
+    const required = CODEX_WRIST_SPRITE_IDS.has(entry.id);
+    if (!wristR) {
+        if (required) errors.push(`${entry.id}: missing hand-authored wristR in anchors.json`);
+        return errors;
+    }
+    if (typeof wristR !== 'object' || Array.isArray(wristR)) {
+        errors.push(`${entry.id}: wristR must be an object of pose groups`);
+        return errors;
+    }
+    const idleFrames = Math.round(base.height / cell) - WALK_FRAMES;
+    const expectedCounts = { walk: WALK_FRAMES, idle: idleFrames };
+    const stripGroups = entry.actionStrip?.groups || {};
+    if (required && stripGroups.run) {
+        const [first, last] = stripGroups.run.rows;
+        expectedCounts.run = last - first + 1;
+    }
+    for (const group of Object.keys(wristR)) {
+        if (group === 'walk' || group === 'idle' || Object.hasOwn(expectedCounts, group)) continue;
+        const meta = stripGroups[group];
+        if (!meta?.rows) {
+            errors.push(`${entry.id}: wristR.${group} has no matching actionStrip group`);
+            continue;
+        }
+        expectedCounts[group] = meta.rows[1] - meta.rows[0] + 1;
+    }
+    for (const [group, expectedLength] of Object.entries(expectedCounts)) {
+        const table = wristR[group];
+        if (!table || typeof table !== 'object' || Array.isArray(table)) {
+            errors.push(`${entry.id}: missing hand-authored wristR.${group} in anchors.json`);
+            continue;
+        }
+        for (const direction of DIRECTIONS) {
+            const frames = table[direction];
+            if (!Array.isArray(frames) || frames.length !== expectedLength) {
+                errors.push(`${entry.id}: wristR.${group}.${direction} expected ${expectedLength} frames, got ${Array.isArray(frames) ? frames.length : typeof frames}`);
+                continue;
+            }
+            for (let i = 0; i < frames.length; i++) {
+                const point = frames[i];
+                if (!Array.isArray(point) || point.length !== 2
+                    || !Number.isInteger(point[0]) || !Number.isInteger(point[1])
+                    || point[0] < 0 || point[0] >= cell || point[1] < 0 || point[1] >= cell) {
+                    errors.push(`${entry.id}: wristR.${group}.${direction}[${i}] must be integer [x, y] within 0..${cell - 1}`);
+                }
+            }
+        }
+    }
+    return errors;
+}
+
+function anchorsFor(entry, [base, actions], existing = null) {
     const cell = base.width / DIRECTIONS.length;
     const scan = Compositor.prototype;
     const columns = HEAD_APEX_COLUMNS[entry.id];
@@ -433,15 +495,9 @@ function anchorsFor(entry, [base, actions]) {
     }
     const waitGrip = waitGripFor(entry, base, actions, cell);
     const held = waitGrip ? { headApex, waitGrip } : { headApex };
-    const grip = CODEX_CELESTIAL_GRIPS[entry.id] || CODEX_DEFAULT_GRIPS[entry.id];
-    const tracks = grip?.wrists || ASTRA_WRIST_TABLES[entry.id];
-    if (!tracks) return held;
-    const wrists = { walk: {}, idle: {}, ...(grip?.poseWrists || ASTRA_POSE_WRIST_TABLES[entry.id]) };
-    for (const [dir, frames] of Object.entries(tracks)) {
-        wrists.walk[dir] = frames.slice(0, WALK_FRAMES);
-        wrists.idle[dir] = frames.slice(WALK_FRAMES);
-    }
-    return { ...held, wristR: wrists };
+    const wristR = existing?.wristR;
+    const errors = validateHandAuthoredWristR(entry, base, cell, wristR);
+    return { model: wristR ? { ...held, wristR } : held, errors };
 }
 
 function authorChannels(albedo, profile, codes) {

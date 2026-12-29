@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { astraWeaponPose } from '../../claudeville/src/presentation/character-mode/AstraWeaponPose.js';
-import { codexWeaponPose } from '../../claudeville/src/presentation/character-mode/CodexWeaponPose.js';
+import anchors from '../../claudeville/assets/sprites/characters/anchors.json' with { type: 'json' };
+import {
+    CODEX_WRIST_SPRITE_IDS,
+    astraWeaponPose,
+    codexWeaponPose,
+    wristAnchor,
+} from '../../claudeville/src/presentation/character-mode/CodexWeaponPose.js';
 import { equipmentLayer } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { SpriteSheet, DIRECTIONS } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
@@ -98,13 +103,40 @@ test('the second Astra body carries the halberd on its own measured wrists', () 
 });
 
 test('both Astra bodies keep Worldsplitter in hand across all 8 directions of their run strip', () => {
-    for (const spriteId of ['agent.codex.gpt6astra', 'agent.codex.gpt6astra.b']) {
+    for (const spriteId of ['agent.codex.gpt6astra', 'agent.codex.gpt6astra.b', 'agent.codex.gpt6astra.c']) {
         for (const direction of DIRECTIONS) {
             for (let frame = 0; frame < 6; frame++) {
                 const pose = codexWeaponPose(spriteId, { cell: null, dx: 0, dy: 0, poseGroup: 'run', poseFrame: frame }, direction, 'worldsplitter');
                 assert.ok(pose, `${spriteId} run ${direction}#${frame} needs a grip`);
                 assert.equal(pose.angle, -0.35, 'running halberd leans forward like walk');
                 assert.ok(pose.x > 8 && pose.x < 84 && pose.y > 30 && pose.y < 80);
+            }
+        }
+    }
+});
+
+test('anchors.json models[id].wristR is the sole wrist-grip authority for full and half scale', () => {
+    const sheet = new SpriteSheet(null);
+    assert.equal(CODEX_WRIST_SPRITE_IDS.size, 11);
+    for (const spriteId of CODEX_WRIST_SPRITE_IDS) {
+        const wristR = anchors.models[spriteId]?.wristR;
+        assert.ok(wristR, `${spriteId} has hand-authored wristR in anchors.json`);
+        for (let d = 0; d < DIRECTIONS.length; d++) {
+            const dir = DIRECTIONS[d];
+            for (let f = 0; f < 6; f++) {
+                const pose = codexWeaponPose(spriteId, { cell: sheet.cell('walk', d, f), dx: 0, dy: 0 }, dir, 'runeblade');
+                assert.deepEqual([pose.x, pose.y], wristR.walk[dir][f], `${spriteId} walk ${dir}#${f}`);
+                assert.deepEqual(wristAnchor(spriteId, 'walk', dir, f), wristR.walk[dir][f]);
+            }
+            for (let f = 0; f < 4; f++) {
+                const pose = codexWeaponPose(spriteId, { cell: sheet.cell('idle', d, f), dx: 0, dy: 0 }, dir, 'runeblade');
+                assert.deepEqual([pose.x, pose.y], wristR.idle[dir][f], `${spriteId} idle ${dir}#${f}`);
+                assert.deepEqual(wristAnchor(spriteId, 'idle', dir, f), wristR.idle[dir][f]);
+            }
+            for (let f = 0; f < 6; f++) {
+                const pose = codexWeaponPose(spriteId, { cell: null, dx: 0, dy: 0, poseGroup: 'run', poseFrame: f }, dir, 'runeblade');
+                assert.deepEqual([pose.x, pose.y], wristR.run[dir][f], `${spriteId} run ${dir}#${f}`);
+                assert.deepEqual(wristAnchor(spriteId, 'run', dir, f), wristR.run[dir][f]);
             }
         }
     }

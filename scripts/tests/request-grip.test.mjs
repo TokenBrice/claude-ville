@@ -7,7 +7,7 @@ import anchors from '../../claudeville/assets/sprites/characters/anchors.json' w
 import { drawRequest, waitHand } from '../../claudeville/src/presentation/character-mode/GuildGestures.js';
 import { gradeTone } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
-import { waitGripAt } from '../sprites/author-roster-channels.mjs';
+import { validateHandAuthoredWristR, waitGripAt } from '../sprites/author-roster-channels.mjs';
 
 const CELL = 92;
 
@@ -66,4 +66,22 @@ test('the slip stands on the fist and is not graded into the night', () => {
     assert.notEqual(gradeTone(fills.at(-1).tone, grade), fills.at(-1).tone, 'this grade does recolour');
     const night = slip({ spriteId: 'agent.claude.opus', direction: 1, frameIndex: 2, grade });
     assert.deepEqual(night.map(f => f.tone), fills.map(f => f.tone));
+});
+
+test('author-roster-channels validates hand-authored wristR in anchors.json rather than regenerating it', () => {
+    const base = { height: CELL * 10 };
+    const entry = { id: 'agent.codex.gpt6astra', actionStrip: { groups: { run: { rows: [21, 26] } } } };
+    const shipped = anchors.models[entry.id].wristR;
+    assert.deepEqual(validateHandAuthoredWristR(entry, base, CELL, shipped), []);
+
+    // Hand-editing a valid coordinate in anchors.json stays valid without JS sync.
+    const edited = structuredClone(shipped);
+    edited.walk.s[0] = [62, 55];
+    assert.deepEqual(validateHandAuthoredWristR(entry, base, CELL, edited), []);
+
+    // Missing or malformed wristR for a gripped model fails validation.
+    assert.ok(validateHandAuthoredWristR(entry, base, CELL, null).some(err => err.includes('missing hand-authored wristR')));
+    const bad = structuredClone(shipped);
+    bad.run.e[0] = [999, 10];
+    assert.ok(validateHandAuthoredWristR(entry, base, CELL, bad).some(err => err.includes('wristR.run.e[0]')));
 });

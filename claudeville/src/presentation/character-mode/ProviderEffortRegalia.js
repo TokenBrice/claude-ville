@@ -278,6 +278,33 @@ export function effortHeadDelta(spriteId, group, direction, frame, axis) {
     return idle && pose ? pose[axis] - idle[axis] : 0;
 }
 
+export function effortHeadOffsetX(spriteId, poseGroup = null, direction = null, poseFrame = 0, cellSize = 92) {
+    const delta = effortHeadDelta(spriteId, poseGroup, direction, poseFrame, 0);
+    return Math.round(Number.isFinite(cellSize) && cellSize > 0 && cellSize !== 92 ? (delta * cellSize) / 92 : delta);
+}
+
+// Shared behind-head placement for Layer 1 effort regalia (Claude arcane halos
+// and provider-native regalia): tracks horizontal head lean via anchors.json
+// `headApex` and centers the stamp on the calibrated head center Y.
+export function behindHeadEffortOrigin(
+    dx,
+    dy,
+    cellSize,
+    spriteId,
+    headCenterY,
+    width,
+    height,
+    poseGroup = null,
+    direction = null,
+    poseFrame = 0,
+) {
+    const centerX = Math.round(dx + cellSize / 2) + effortHeadOffsetX(spriteId, poseGroup, direction, poseFrame, cellSize);
+    return {
+        x: centerX - (width >> 1),
+        baseY: Math.round(dy + headCenterY) - (height >> 1),
+    };
+}
+
 export function providerEffortRegaliaHeadCenterY(
     spriteId,
     bounds = null,
