@@ -112,3 +112,95 @@ test('same-model sessions keep their world trim across cached draws, team and ha
     }
     assert.equal(seen.size, 4);
 });
+
+test('fallback paints a crisp pixel hooded silhouette tinted by provider and team without vector strokes', t => {
+    const prevDoc = globalThis.document;
+    const prevImage = globalThis.Image;
+    const calls = [];
+    globalThis.Image = class {
+        constructor() {
+            this.complete = false;
+            this.naturalWidth = 0;
+        }
+        set src(v) { this._src = v; }
+        get src() { return this._src; }
+    };
+    globalThis.document = {
+        createElement() {
+            const canvas = {
+                width: 0,
+                height: 0,
+                style: {},
+                getContext() {
+                    return {
+                        imageSmoothingEnabled: true,
+                        fillStyle: '',
+                        clearRect(x, y, w, h) { calls.push({ op: 'clearRect', x, y, w, h }); },
+                        fillRect(x, y, w, h) { calls.push({ op: 'fillRect', x, y, w, h, fill: this.fillStyle }); },
+                        arc() { calls.push({ op: 'arc' }); },
+                        ellipse() { calls.push({ op: 'ellipse' }); },
+                        stroke() { calls.push({ op: 'stroke' }); },
+                    };
+                },
+            };
+            return canvas;
+        },
+    };
+    t.after(() => {
+        if (prevDoc === undefined) delete globalThis.document;
+        else globalThis.document = prevDoc;
+        if (prevImage === undefined) delete globalThis.Image;
+        else globalThis.Image = prevImage;
+    });
+
+    for (const size of ['chip', 'niche', 'nicheRoomy', 'hero', 'sheet']) {
+        calls.length = 0;
+        const avatar = new AvatarCanvas({ id: `s-${size}`, provider: 'claude', model: 'claude-sonnet-4-6' }, size);
+        t.after(() => avatar.destroy());
+        const rects = calls.filter(c => c.op === 'fillRect');
+        assert.ok(rects.length > 0, `${size} paints silhouette rects`);
+        assert.equal(calls.some(c => c.op === 'arc' || c.op === 'ellipse' || c.op === 'stroke'), false,
+            `${size} fallback uses pixel rects only`);
+        const w = avatar.canvas.width;
+        const h = avatar.canvas.height;
+        for (const r of rects) {
+            assert.ok(Number.isInteger(r.x) && Number.isInteger(r.y) && Number.isInteger(r.w) && Number.isInteger(r.h),
+                `${size} coordinates stay on the integer pixel grid`);
+            assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h,
+                `${size} stays inside canvas bounds`);
+            assert.match(r.fill, /^#[0-9a-f]{6}$/i, `${size} fillStyle is a valid hex color`);
+        }
+        assert.equal(Math.max(...rects.map(r => r.y + r.h)), h, `${size} bust sits flush on the bottom edge`);
+
+        // Unchanged identity skips redundant repaints.
+        const countBefore = calls.length;
+        avatar.draw();
+        assert.equal(calls.length, countBefore, `${size} cached draw is a no-op`);
+    }
+
+    // Distinct providers produce distinct palette fills, and team trim invalidates & tints the collar.
+    const paletteFor = (agent) => {
+        calls.length = 0;
+        const av = new AvatarCanvas(agent, 'niche');
+        const colors = new Set(calls.filter(c => c.op === 'fillRect').map(c => c.fill.toLowerCase()));
+        av.destroy();
+        return colors;
+    };
+    const claudeColors = paletteFor({ id: 'p-claude', provider: 'claude', model: 'claude-sonnet-4-6' });
+    const codexColors = paletteFor({ id: 'p-codex', provider: 'codex', model: 'gpt-5.4' });
+    const unknownColors = paletteFor({ id: 'p-unknown', provider: 'unknown' });
+    assert.notDeepEqual(claudeColors, codexColors, 'provider palettes tint distinct cloaks');
+    assert.ok(unknownColors.size >= 4, 'unknown provider without appearance still paints a shaded silhouette');
+
+    const agent = { id: 'p-team', provider: 'claude', model: 'claude-sonnet-4-6' };
+    calls.length = 0;
+    const teamAvatar = new AvatarCanvas(agent, 'niche');
+    t.after(() => teamAvatar.destroy());
+    const soloColors = new Set(calls.filter(c => c.op === 'fillRect').map(c => c.fill.toLowerCase()));
+    calls.length = 0;
+    agent.agentColor = 'cyan';
+    teamAvatar.draw();
+    const teamColors = new Set(calls.filter(c => c.op === 'fillRect').map(c => c.fill.toLowerCase()));
+    assert.ok(teamColors.size > 0, 'team/harness color change triggers a repaint');
+    assert.notDeepEqual(teamColors, soloColors, 'team/harness accent tints the silhouette collar');
+});

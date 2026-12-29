@@ -1,7 +1,6 @@
 import { avatarIdleCell } from '../character-mode/AgentLayerRecords.js';
 /**
- * Mini character avatar canvas for the dashboard
- * Static recreation of AgentSprite drawing logic
+ * Shared character portrait canvas for Dashboard, Sidebar, Activity Panel, and Chronicle.
  */
 import { getModelVisualIdentity, providerPaletteKey } from './ModelVisualIdentity.js';
 import { agentTrimAccent } from './TeamColor.js';
@@ -365,6 +364,39 @@ function loadPortraitImage(relativePath) {
 // Idle, south-facing frame row: matches SpriteSheet.js layout.
 const IDLE_SOUTH_ROW = 6;
 
+// Crisp 12x12 hooded villager bust silhouette shown while sprites decode or if
+// a character sheet is unavailable. Symbols map to palette slots:
+// o = ink outline, r = cloak body, h = hood/shoulder highlight,
+// d = hood shadow, e = subtle eye glint, t = collar/sash trim, a = clasp accent.
+const FALLBACK_SILHOUETTE = Object.freeze([
+    '.....oo.....',
+    '....ohho....',
+    '...ohrrho...',
+    '..ohrrrrho..',
+    '..orddddro..',
+    '..oreddero..',
+    '..orddddro..',
+    '...otttto...',
+    '..orrttrro..',
+    '.ohrraarrho.',
+    '.orrrttrrro.',
+    '.orrrrrrrro.',
+]);
+
+function shadeHex(hex, factor, fallback) {
+    if (typeof hex !== 'string') return fallback;
+    const raw = hex.trim().replace(/^#/, '');
+    const expanded = raw.length === 3
+        ? raw[0] + raw[0] + raw[1] + raw[1] + raw[2] + raw[2]
+        : raw;
+    if (!/^[0-9a-f]{6}$/i.test(expanded)) return fallback;
+    const value = Number.parseInt(expanded, 16);
+    const scale = (channel) => Math.max(0, Math.min(255, Math.round(channel * factor)))
+        .toString(16)
+        .padStart(2, '0');
+    return `#${scale((value >> 16) & 255)}${scale((value >> 8) & 255)}${scale(value & 255)}`;
+}
+
 export function fitAvatarFrame(width, height, maxWidth, maxHeight, integer = false) {
     const fit = Math.min(maxWidth / Math.max(1, width), maxHeight / Math.max(1, height));
     const scale = integer && fit >= 1 ? Math.min(4, Math.floor(fit)) : fit;
@@ -446,9 +478,8 @@ export class AvatarCanvas {
         const ctx = this.canvas.getContext('2d', { willReadFrequently: true });
         const w = this.canvas.width;
         const h = this.canvas.height;
-        const app = this.agent.appearance;
+        const app = this.agent?.appearance || {};
         const identity = getModelVisualIdentity(this.agent.model, this.agent.effort, this.agent.provider, this.agent.id);
-        const trim = identity.trim?.[0] || app.shirt;
         const accent = identity.accent?.[0] || app.skin;
 
         const key = this._renderKey(identity, app);
@@ -462,115 +493,50 @@ export class AvatarCanvas {
             return;
         }
 
-        ctx.save();
-        ctx.translate(w / 2, h / 2 + 4);
+        this._drawFallbackSilhouette(ctx, identity, app);
+    }
 
-        // Scale up for visibility
-        const scale = 1.3;
-        ctx.scale(scale, scale);
-
-        // Legs
-        ctx.strokeStyle = app.pants;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(-3, 8);
-        ctx.lineTo(-4, 16);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(3, 8);
-        ctx.lineTo(4, 16);
-        ctx.stroke();
-
-        // Body
-        ctx.fillStyle = identity.family === 'codex' || identity.family === 'claude' || identity.family === 'kimi' || identity.family === 'deepseek' || identity.family === 'zai' ? trim : app.shirt;
-        ctx.fillRect(-5, -2, 10, 12);
-        this._drawModelInsignia(ctx, identity, accent, trim);
-
-        // Arms
-        ctx.strokeStyle = app.skin;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(-5, 0);
-        ctx.lineTo(-8, 7);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(5, 0);
-        ctx.lineTo(8, 7);
-        ctx.stroke();
-
-        // Head
-        ctx.fillStyle = app.skin;
-        ctx.beginPath();
-        ctx.arc(0, -6, 5, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Hair
-        ctx.fillStyle = app.hair;
-        switch (app.hairStyle) {
-            case 'short':
-                ctx.beginPath();
-                ctx.arc(0, -8, 5, Math.PI, 0);
-                ctx.fill();
-                break;
-            case 'long':
-                ctx.beginPath();
-                ctx.arc(0, -8, 5, Math.PI, 0);
-                ctx.fill();
-                ctx.fillRect(-5, -8, 2, 8);
-                ctx.fillRect(3, -8, 2, 8);
-                break;
-            case 'spiky':
-                ctx.beginPath();
-                ctx.moveTo(-4, -8);
-                ctx.lineTo(-2, -14);
-                ctx.lineTo(0, -9);
-                ctx.lineTo(2, -14);
-                ctx.lineTo(4, -8);
-                ctx.fill();
-                break;
-            case 'mohawk':
-                ctx.fillRect(-1, -14, 2, 6);
-                break;
+    _drawFallbackSilhouette(ctx, identity, app) {
+        const w = this.canvas.width;
+        const h = this.canvas.height;
+        if (w <= 0 || h <= 0) return;
+        const providerKey = providerPaletteKey(this.agent);
+        const paletteKey = identity.paletteKey || providerKey;
+        const baseTint = identity.trim?.[0]
+            || MANIFEST_PALETTES?.[paletteKey]?.trim?.[0]
+            || app?.shirt
+            || '#8b8b9e';
+        const trimTint = this._teamTrimAccent() || baseTint;
+        const accentTint = identity.accent?.[0] || trimTint;
+        const palette = {
+            o: '#1b1410',
+            d: '#241b16',
+            r: shadeHex(baseTint, 0.56, '#4f463e'),
+            h: shadeHex(baseTint, 0.80, '#73685c'),
+            t: trimTint,
+            a: accentTint,
+            e: shadeHex(accentTint, 0.92, '#efe3c6'),
+        };
+        const rows = FALLBACK_SILHOUETTE.length;
+        const cols = FALLBACK_SILHOUETTE[0].length;
+        const px = Math.max(1, Math.floor(Math.min(w / cols, h / rows)));
+        const ox = Math.floor((w - cols * px) / 2);
+        const oy = Math.max(0, h - rows * px);
+        for (let row = 0; row < rows; row++) {
+            const line = FALLBACK_SILHOUETTE[row];
+            let col = 0;
+            while (col < cols) {
+                const sym = line[col];
+                let end = col + 1;
+                while (end < cols && line[end] === sym) end++;
+                const color = palette[sym];
+                if (color) {
+                    ctx.fillStyle = color;
+                    ctx.fillRect(ox + col * px, oy + row * px, (end - col) * px, px);
+                }
+                col = end;
+            }
         }
-
-        // Eyes
-        ctx.fillStyle = '#000';
-        switch (app.eyeStyle) {
-            case 'normal':
-                ctx.fillRect(-3, -7, 2, 2);
-                ctx.fillRect(1, -7, 2, 2);
-                break;
-            case 'happy':
-                ctx.lineWidth = 0.8;
-                ctx.strokeStyle = '#000';
-                ctx.beginPath();
-                ctx.arc(-2, -6, 1.5, 0, Math.PI);
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.arc(2, -6, 1.5, 0, Math.PI);
-                ctx.stroke();
-                break;
-            case 'determined':
-                ctx.fillRect(-3, -7, 2, 1.5);
-                ctx.fillRect(1, -7, 2, 1.5);
-                break;
-            case 'sleepy':
-                ctx.strokeStyle = '#000';
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(-3, -6);
-                ctx.lineTo(-1, -6);
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.moveTo(1, -6);
-                ctx.lineTo(3, -6);
-                ctx.stroke();
-                break;
-        }
-
-        this._drawModelHeadgear(ctx, identity, accent, trim, app);
-
-        ctx.restore();
     }
 
     _drawGeneratedSprite(ctx, identity, accent) {
@@ -951,366 +917,6 @@ export class AvatarCanvas {
         }
         if (identity.effortTier === 'minimal') {
             ctx.fillRect(cx - 1, cy - 1, 2, 2);
-        }
-    }
-
-    _drawModelInsignia(ctx, identity, accent, trim) {
-        if (identity.modelClass === 'fable' || identity.modelClass === 'mythos') {
-            // four-point radiant star — mythic tier above the opus diamond
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(0, -3);
-            ctx.lineTo(2, 2);
-            ctx.lineTo(6, 3);
-            ctx.lineTo(2, 4);
-            ctx.lineTo(0, 9);
-            ctx.lineTo(-2, 4);
-            ctx.lineTo(-6, 3);
-            ctx.lineTo(-2, 2);
-            ctx.closePath();
-            ctx.stroke();
-            ctx.fillStyle = '#ffd6f0';
-            ctx.fillRect(-1, 2, 2, 2);
-            return;
-        }
-
-        if (identity.modelClass === 'opus') {
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(0, -2);
-            ctx.lineTo(4, 3);
-            ctx.lineTo(0, 9);
-            ctx.lineTo(-4, 3);
-            ctx.closePath();
-            ctx.stroke();
-            ctx.fillStyle = '#ffe7a8';
-            ctx.fillRect(-1, 3, 2, 3);
-            return;
-        }
-
-        if (identity.modelClass === 'sonnet') {
-            ctx.fillStyle = accent;
-            ctx.fillRect(-3, 0, 6, 2);
-            ctx.strokeStyle = '#fff4cf';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(-4, 7);
-            ctx.lineTo(4, 1);
-            ctx.stroke();
-            return;
-        }
-
-        if (identity.modelClass === 'glm') {
-            // filled hex sigil — GLM flagship
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(2.6, 1.5);
-            ctx.lineTo(2.6, 4.5);
-            ctx.lineTo(0, 6);
-            ctx.lineTo(-2.6, 4.5);
-            ctx.lineTo(-2.6, 1.5);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = trim;
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            return;
-        }
-
-        if (identity.modelClass === 'glm-flash') {
-            // lightning bolt — flash tier
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.moveTo(1, 0);
-            ctx.lineTo(-2, 3);
-            ctx.lineTo(0, 3);
-            ctx.lineTo(-1, 6);
-            ctx.lineTo(2, 3);
-            ctx.lineTo(0, 3);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        }
-
-        if (identity.modelClass === 'haiku') {
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.moveTo(-3, 4);
-            ctx.lineTo(3, 4);
-            ctx.lineTo(0, 8);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        }
-
-        if (identity.modelClass === 'spark') {
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.moveTo(1, -1);
-            ctx.lineTo(5, -1);
-            ctx.lineTo(2, 3);
-            ctx.lineTo(5, 3);
-            ctx.lineTo(-1, 9);
-            ctx.lineTo(1, 5);
-            ctx.lineTo(-3, 5);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        }
-
-        if (identity.modelClass === 'gpt55') {
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(4, 4);
-            ctx.lineTo(0, 8);
-            ctx.lineTo(-4, 4);
-            ctx.closePath();
-            ctx.stroke();
-            ctx.fillStyle = trim;
-            ctx.fillRect(-1, 3, 2, 2);
-            return;
-        }
-
-        if (identity.modelClass === 'gpt54') {
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.arc(0, 4, 4, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.fillStyle = trim;
-            ctx.fillRect(-1, 1, 2, 6);
-            return;
-        }
-
-        if (identity.modelClass === 'gpt6astra') {
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.moveTo(0, -2);
-            ctx.lineTo(2, 2);
-            ctx.lineTo(6, 4);
-            ctx.lineTo(2, 6);
-            ctx.lineTo(0, 10);
-            ctx.lineTo(-2, 6);
-            ctx.lineTo(-6, 4);
-            ctx.lineTo(-2, 2);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        }
-
-        if (identity.modelClass === 'gpt56sol') {
-            // radiant sun disc — 5.6 flagship
-            ctx.fillStyle = trim;
-            ctx.beginPath();
-            ctx.arc(0, 4, 2.5, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            for (let i = 0; i < 8; i++) {
-                const a = (Math.PI / 4) * i;
-                ctx.moveTo(Math.cos(a) * 4, 4 + Math.sin(a) * 4);
-                ctx.lineTo(Math.cos(a) * 6, 4 + Math.sin(a) * 6);
-            }
-            ctx.stroke();
-            return;
-        }
-
-        if (identity.modelClass === 'gpt56terra') {
-            // twin mountain peaks — earth sentinel
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(-5, 8);
-            ctx.lineTo(-2, 2);
-            ctx.lineTo(0, 5);
-            ctx.lineTo(2, 0);
-            ctx.lineTo(5, 8);
-            ctx.stroke();
-            ctx.fillStyle = trim;
-            ctx.fillRect(-1, 7, 2, 2);
-            return;
-        }
-
-        if (identity.modelClass === 'gpt56luna') {
-            // crescent moon — moonlit skirmisher
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.arc(0, 4, 4, Math.PI * 0.25, Math.PI * 1.75);
-            ctx.arc(1.6, 4, 3, Math.PI * 1.75, Math.PI * 0.25, true);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        }
-
-        if (identity.modelClass === 'carbon') {
-            // faceted diamond prism — Carbon grand alchemist
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.moveTo(0, -1);
-            ctx.lineTo(5, 4);
-            ctx.lineTo(0, 9);
-            ctx.lineTo(-5, 4);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = trim;
-            ctx.lineWidth = 0.8;
-            ctx.stroke();
-            return;
-        }
-
-        if (identity.modelClass === 'argon') {
-            // twin noble-gas phials — Argon savant
-            ctx.fillStyle = accent;
-            ctx.fillRect(-4, 1, 3, 7);
-            ctx.fillRect(1, 1, 3, 7);
-            ctx.fillStyle = trim;
-            ctx.fillRect(-4, 0, 3, 1.5);
-            ctx.fillRect(1, 0, 3, 1.5);
-            return;
-        }
-
-        if (identity.modelClass === 'neon') {
-            // prism-arc emblem — central faceted prism flanked by twin curved discharge arcs
-            ctx.fillStyle = trim;
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(2.5, 4);
-            ctx.lineTo(0, 8);
-            ctx.lineTo(-2.5, 4);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1.1;
-            ctx.beginPath();
-            ctx.arc(-1.8, 4, 4.4, Math.PI * 0.68, Math.PI * 1.32);
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.arc(1.8, 4, 4.4, -Math.PI * 0.32, Math.PI * 0.32);
-            ctx.stroke();
-            return;
-        }
-
-        if (identity.modelClass === 'helium') {
-            // solar-aether orb with incandescent glint and tilted orbital ring — Gemini Helium aeronaut
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.arc(0, 4.5, 2.8, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = '#fff9d6';
-            ctx.beginPath();
-            ctx.arc(-0.85, 3.65, 0.95, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = trim;
-            ctx.lineWidth = 0.9;
-            ctx.beginPath();
-            ctx.ellipse(0, 4.5, 5.2, 2.1, -0.35, 0, Math.PI * 2);
-            ctx.stroke();
-            return;
-        }
-
-        if (identity.modelClass === 'hydrogen' || identity.modelClass === 'gemini-flash') {
-            // round spark alembic flask — Hydrogen / Gemini Flash
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.arc(0, 5, 3.2, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = trim;
-            ctx.fillRect(-1.5, 0, 3, 2.2);
-        }
-    }
-
-    _drawModelHeadgear(ctx, identity, accent, trim, app) {
-        if (identity.effortTier === 'xhigh' || identity.effortTier === 'max' || identity.effortTier === 'ultra') {
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            ctx.arc(0, -14, 6, 0, Math.PI * 2);
-            ctx.stroke();
-            if (identity.effortTier === 'ultra') {
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(0, -23);
-                ctx.lineTo(0, -20);
-                ctx.moveTo(-9, -14);
-                ctx.lineTo(-6.5, -14);
-                ctx.moveTo(6.5, -14);
-                ctx.lineTo(9, -14);
-                ctx.stroke();
-            }
-        } else if (identity.effortTier === 'high') {
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.moveTo(-5, -12);
-            ctx.lineTo(0, -17);
-            ctx.lineTo(5, -12);
-            ctx.closePath();
-            ctx.fill();
-        } else if (identity.effortTier === 'medium') {
-            ctx.fillStyle = trim;
-            ctx.fillRect(-5, -13, 10, 2);
-        } else if (identity.effortTier === 'low') {
-            ctx.fillStyle = trim;
-            ctx.fillRect(-2, -13, 4, 2);
-        } else if (identity.effortTier === 'minimal') {
-            ctx.fillStyle = trim;
-            ctx.fillRect(-1, -13, 2, 2);
-        }
-
-        if (identity.modelClass === 'haiku') {
-            // small hooded cap, no brim — apprentice tier
-            ctx.fillStyle = trim;
-            ctx.beginPath();
-            ctx.moveTo(-4, -10);
-            ctx.lineTo(0, -13);
-            ctx.lineTo(4, -10);
-            ctx.lineTo(2, -7);
-            ctx.lineTo(-2, -7);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        }
-
-        if (identity.family === 'claude') {
-            ctx.fillStyle = trim;
-            ctx.beginPath();
-            ctx.moveTo(-6, -10);
-            ctx.lineTo(0, -16);
-            ctx.lineTo(6, -10);
-            ctx.lineTo(3, -8);
-            ctx.lineTo(-3, -8);
-            ctx.closePath();
-            ctx.fill();
-            return;
-        }
-
-        if (identity.family === 'codex') {
-            ctx.strokeStyle = '#182b31';
-            ctx.lineWidth = 0.8;
-            ctx.beginPath();
-            ctx.rect(-4, -8, 3, 3);
-            ctx.rect(1, -8, 3, 3);
-            ctx.moveTo(-1, -6.5);
-            ctx.lineTo(1, -6.5);
-            ctx.stroke();
-            return;
-        }
-
-        switch (app.accessory) {
-            case 'crown':
-                ctx.fillStyle = '#ffd700';
-                ctx.fillRect(-4, -14, 8, 2);
-                break;
-            case 'hat':
-                ctx.fillStyle = '#8b4513';
-                ctx.fillRect(-6, -12, 12, 2);
-                ctx.fillRect(-3, -16, 6, 4);
-                break;
         }
     }
 
