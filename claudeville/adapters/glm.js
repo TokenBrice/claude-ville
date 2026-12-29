@@ -31,10 +31,12 @@ const fs = require('fs');
 const { cachedStateQuery, resolveSourceDbPaths, stateDbWatchPaths } = require('./lib/t3StateDb');
 const { normalizedIdsKey } = require('./lib/t3Lineage');
 const { createClaudeMcpRecordApplier, createMcpJournal, groupStartedJobs } = require('./lib/mcpJournal');
+const { readTranscriptUsage } = require('./lib/fileCursor');
+const { t3ProviderAliases } = require('./lib/providerIdentity');
 const path = require('path');
 const os = require('os');
 const { claudeTranscript } = require('./claude');
-const { deriveTurnState, toEpochMs } = require('./turnState');
+const { deriveTurnState, selectPendingTool, toEpochMs } = require('./turnState');
 const { pickDialogue } = require('./dialogue');
 const { normalizeProjectPath } = require('./gitEvents');
 const { createGlmTranscript, summarizeGlmCommand } = require('./lib/glmTranscript');
@@ -74,7 +76,7 @@ const JOURNAL_FILE = path.join(STATE_DIR, 'journal.jsonl');
 const JOBS_DIR = path.join(STATE_DIR, 'jobs');
 const THREADS_DIR = path.join(STATE_DIR, 'threads');
 // What Hobotnica calls the GLM agent whose session files are read below.
-const HOBOTNICA_GLM_PROVIDER = 'glm-acp';
+const HOBOTNICA_GLM_PROVIDERS = t3ProviderAliases('zai');
 const ACP_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const ACP_EXIT_CODE_RE = /(?:^|\n)Exit code:\s*(\d+)\b/i;
 
@@ -100,6 +102,122 @@ const FAILED_STATUSES = new Set(['failed', 'timeout', 'crashed']);
 
 const _threadFiles = new Map();
 const _missions = new Map();
+const _byModelUsageCache = new Map();
+const BY_MODEL_USAGE_ID_WINDOW = 64;
+
+function readNumericUsageField(obj, keys) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const key of keys) {
+    const val = obj[key];
+    if (val != null && val !== '' && typeof val !== 'boolean') {
+      const n = Number(val);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  }
+  return null;
+}
+
+function isModelStub(model) {
+  if (typeof model !== 'string') return false;
+  const trimmed = model.trim().toLowerCase();
+  return !trimmed || trimmed === '<synthetic>' || trimmed === 'synthetic';
+}
+
+function cloneByModelState(sum) {
+  const byModel = {};
+  for (const [name, bucket] of Object.entries(sum.byModel)) {
+    byModel[name] = { ...bucket };
+  }
+  return {
+    byModel,
+    usageById: new Map([...sum.usageById.entries()].map(([id, entry]) => [id, { ...entry }])),
+    lastModel: sum.lastModel,
+  };
+}
+
+function addGlmByModelLine(sum, line) {
+  const entry = safeJsonParse(line);
+  const msg = entry?.message;
+  if (!msg?.usage || entry.isVirtual || isModelStub(msg.model || entry.model)) return;
+  const usage = msg.usage;
+  const input = readNumericUsageField(usage, ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens']);
+  const output = readNumericUsageField(usage, ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens']);
+  const cacheRead = readNumericUsageField(usage, ['cache_read_input_tokens', 'cacheReadInputTokens', 'cache_read', 'cached_input_tokens']);
+  const cacheCreate = readNumericUsageField(usage, ['cache_creation_input_tokens', 'cacheCreationInputTokens', 'cache_create_tokens', 'cache_write']);
+  const id = typeof msg.id === 'string' && msg.id ? msg.id : null;
+  const previous = id ? sum.usageById.get(id) ?? null : null;
+  const longWrites = readNumericUsageField(usage.cache_creation, ['ephemeral_1h_input_tokens']) ?? (previous?.cacheCreate1h ?? 0);
+  const shortWrites = readNumericUsageField(usage.cache_creation, ['ephemeral_5m_input_tokens'])
+    ?? ((previous?.cacheCreate ?? 0) - (previous?.cacheCreate1h ?? 0));
+  const writes = cacheCreate ?? (shortWrites + longWrites);
+  const model = (typeof msg.model === 'string' && msg.model.trim())
+    || (typeof entry.model === 'string' && entry.model.trim())
+    || previous?.model
+    || sum.lastModel
+    || null;
+  if (model) sum.lastModel = model;
+  const contribution = {
+    model,
+    input: input ?? previous?.input ?? 0,
+    output: output ?? previous?.output ?? 0,
+    cacheRead: cacheRead ?? previous?.cacheRead ?? 0,
+    cacheCreate: writes,
+    cacheCreate1h: Math.max(0, Math.min(longWrites, writes)),
+  };
+  const delta = {
+    input: contribution.input - (previous?.input ?? 0),
+    output: contribution.output - (previous?.output ?? 0),
+    cacheRead: contribution.cacheRead - (previous?.cacheRead ?? 0),
+    cacheCreate: contribution.cacheCreate - (previous?.cacheCreate ?? 0),
+  };
+  if (id) {
+    sum.usageById.delete(id);
+    sum.usageById.set(id, contribution);
+    while (sum.usageById.size > BY_MODEL_USAGE_ID_WINDOW) {
+      sum.usageById.delete(sum.usageById.keys().next().value);
+    }
+  }
+  if (!model) return;
+  const bucket = sum.byModel[model] || (sum.byModel[model] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 });
+  bucket.input += delta.input;
+  bucket.output += delta.output;
+  bucket.cacheRead += delta.cacheRead;
+  bucket.cacheCreate += delta.cacheCreate;
+}
+
+function readGlmByModel(filePath) {
+  let stat;
+  try {
+    stat = fs.lstatSync(filePath);
+    if (!stat.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const { usage } = readTranscriptUsage(
+    _byModelUsageCache,
+    filePath,
+    stat,
+    () => ({ byModel: {}, usageById: new Map(), lastModel: null }),
+    addGlmByModelLine,
+    CACHE_MAX,
+    { clone: cloneByModelState },
+  );
+  if (!usage?.byModel) return null;
+  const entries = Object.entries(usage.byModel).filter(([, part]) =>
+    part.input >= 0 && part.output >= 0 && part.cacheRead >= 0 && part.cacheCreate >= 0
+    && (part.input || part.output || part.cacheRead || part.cacheCreate));
+  return entries.length ? Object.fromEntries(entries.map(([name, part]) => [name, { ...part }])) : null;
+}
+
+function readGlmTokenUsage(target, model) {
+  if (!target) return null;
+  return readTranscript(target, (f) => {
+    const tokenUsage = claudeTranscript.tokenUsage(f, model, 'zai');
+    if (!f || !tokenUsage || tokenUsage.byModel || tokenUsage.availability === 'unavailable') return tokenUsage;
+    const byModel = readGlmByModel(f);
+    return byModel ? { ...tokenUsage, byModel } : tokenUsage;
+  });
+}
 
 // ─── Journal ────────────────────────────────────────────
 
@@ -195,6 +313,7 @@ function transcriptTarget(threadId, thread) {
     // planted where the transcript belongs must not keep the cached data and
     // pending scans of the pathname it displaced.
     claudeTranscript.invalidate(file);
+    _byModelUsageCache.delete(file);
     return { file, target: null };
   }
   return { file, target: { file, dev: identity.dev, ino: identity.ino } };
@@ -246,6 +365,7 @@ function readTranscript(target, read) {
   const intact = (identity) => identity && identity.dev === target.dev && identity.ino === target.ino;
   if (!intact(transcriptIdentityAt(file))) {
     claudeTranscript.invalidate(file);
+    _byModelUsageCache.delete(file);
     return read(null);
   }
   let result;
@@ -256,6 +376,7 @@ function readTranscript(target, read) {
   }
   if (!intact(transcriptIdentityAt(file))) {
     claudeTranscript.invalidate(file);
+    _byModelUsageCache.delete(file);
     return read(null);
   }
   return result;
@@ -307,8 +428,12 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   } else {
     turn = readTranscript(target, f => claudeTranscript.turnState(f, null, now));
     // The server says the job runs; before Claude Code's first answer the
-    // transcript cannot.
-    if (turn.turnState === 'unknown') turn = { ...deriveTurnState({}), turnStartedAt: job.startedAt };
+    // transcript cannot, and a continued thread still carries the previous
+    // job's closed turn until the new job writes.
+    if (turn.turnState === 'unknown'
+      || (turn.turnState === 'awaiting_input' && turn.awaitingSince != null && turn.awaitingSince < job.startedAt)) {
+      turn = { ...deriveTurnState({}), turnStartedAt: job.startedAt };
+    }
   }
   const failed = FAILED_STATUSES.has(job.status);
 
@@ -337,7 +462,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
       ? { kind: job.errorKind || job.status, status: null, at: job.endedAt }
       : (job.endedAt ? null : turn.apiError || null),
     dialogue: summary.dialogue,
-    tokenUsage: target ? readTranscript(target, f => claudeTranscript.tokenUsage(f, model, 'zai')) : null,
+    tokenUsage: readGlmTokenUsage(target, model),
     lastResults: readTranscript(target, f => claudeTranscript.toolResults(f, sessionId)),
     gitEvents: target ? readTranscript(target, f => claudeTranscript.gitEvents(f, { provider: 'zai', sessionId, project })) : [],
     subagentKind: 'mcp',
@@ -549,9 +674,12 @@ function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous, detail) {
   } = transcript.finish();
 
   let turn;
-  if (pendingCalls.size > 0) {
-    const firstPending = pendingCalls.values().next().value;
-    turn = deriveTurnState({ pendingTool: firstPending.toolName, pendingSince: firstPending.ts });
+  const selectedPending = selectPendingTool(
+    [...pendingCalls.values()].map(call => ({ tool: call.toolName, ts: call.ts })),
+    'zai',
+  );
+  if (selectedPending) {
+    turn = deriveTurnState({ pendingTool: selectedPending.tool, pendingSince: selectedPending.ts, provider: 'zai' });
   } else if (lastNonSystemRole === 'assistant' && !lastAssistantHadTools) {
     turn = deriveTurnState({ turnEnded: true, turnEndedAt: lastActivity });
   } else {
@@ -651,8 +779,8 @@ function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), exc
   }
   // The files name no parent. Hobotnica knows which lead started each one.
   const ids = sessions.map(session => session.agentId);
-  const lineage = readT3Lineage(HOBOTNICA_GLM_PROVIDER, ids);
-  const titles = readT3RenamedTitles(HOBOTNICA_GLM_PROVIDER, ids);
+  const lineage = readT3Lineage(HOBOTNICA_GLM_PROVIDERS, ids);
+  const titles = readT3RenamedTitles(HOBOTNICA_GLM_PROVIDERS, ids);
   for (const session of sessions) {
     const id = session.agentId.toLowerCase();
     const link = lineage.get(id);
@@ -724,7 +852,7 @@ function scopeGlmDiscovery(dbPath, cutoffMs, key, children) {
       WITH candidates AS (
         SELECT thread_id FROM orchestration_v2_projection_threads
         WHERE ${dirty ? 'thread_id IN (SELECT value FROM json_each(?)) AND' : ''}
-          (${provider} LIKE '%glm%' OR json_extract(payload_json, '$.modelSelection.model') LIKE '%glm%')
+          (${provider} LIKE '%glm%' OR (json_valid(payload_json) AND json_extract(payload_json, '$.modelSelection.model') LIKE '%glm%'))
       )
       SELECT thread_id FROM candidates
       EXCEPT
@@ -739,6 +867,7 @@ function scopeGlmDiscovery(dbPath, cutoffMs, key, children) {
       ${children.length ? `UNION
         SELECT json_extract(payload_json, '$.lineage.parentThreadId') FROM orchestration_v2_projection_threads
         WHERE thread_id IN (SELECT value FROM json_each(?))
+          AND json_valid(payload_json)
           AND json_extract(payload_json, '$.lineage.parentThreadId') IN (SELECT thread_id FROM candidates)` : ''}
     `).all(...params);
     const records = dirty ? cached.records.filter(record => !dirty.has(record.threadId)) : [];
@@ -803,8 +932,9 @@ class GlmAdapter {
     const acpDir = acpGlmSessionDir();
     for (const session of t3Sessions) {
       if (Array.isArray(session.todos) && session.todos.length > 0) continue;
-      if (!session.agentId) continue;
-      const candidatePath = path.join(acpDir, `${session.agentId}.json`);
+      const cleanId = typeof session.agentId === 'string' ? session.agentId.trim() : '';
+      if (!cleanId || cleanId.includes('/') || cleanId.includes('\\') || cleanId.includes('\0') || cleanId === '.' || cleanId === '..') continue;
+      const candidatePath = path.join(acpDir, `${cleanId}.json`);
       try {
         const lstat = fs.lstatSync(candidatePath);
         const standalone = readStandaloneAcpJsonFile(candidatePath, lstat);
@@ -854,7 +984,7 @@ class GlmAdapter {
         toolHistory: readTranscript(target, claudeTranscript.toolHistory),
         messages: readTranscript(target, claudeTranscript.recentMessages),
         finalMessage: readTranscript(target, f => claudeTranscript.finalMessage(f, project)),
-        tokenUsage: readTranscript(target, f => claudeTranscript.tokenUsage(f, latestJob?.model || null, 'zai')),
+        tokenUsage: readGlmTokenUsage(target, latestJob?.model || null),
       });
     }
     const t3Detail = readT3AcpGlmSessionDetail(threadId, project);

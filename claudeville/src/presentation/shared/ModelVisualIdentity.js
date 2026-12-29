@@ -2,21 +2,8 @@ import {
     MODEL_DEFAULTS,
     contextWindowForModel,
     findModelRow,
-    normalizeModel,
+    inferModelProvider,
 } from '../../config/models.generated.js';
-
-const DEFAULT_CODEX_IDENTITY = Object.freeze({
-    family: 'codex',
-    modelClass: MODEL_DEFAULTS.codex.modelClass,
-    modelTier: MODEL_DEFAULTS.codex.modelTier,
-    label: MODEL_DEFAULTS.codex.label,
-    shortLabel: MODEL_DEFAULTS.codex.shortLabel,
-    spriteId: MODEL_DEFAULTS.codex.spriteId,
-    paletteKey: MODEL_DEFAULTS.codex.paletteKey,
-    trim: MODEL_DEFAULTS.codex.trim,
-    accent: MODEL_DEFAULTS.codex.accent,
-    minimapColor: MODEL_DEFAULTS.codex.color,
-});
 
 const EFFORT_LABELS = Object.freeze({
     off: 'off',
@@ -46,7 +33,7 @@ const EFFORT_FLOOR_RINGS = Object.freeze({
     high: 'overlay.status.effortHigh',
 });
 
-const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
+export const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
     codex: 'runeblade',
     spark: 'runeblade',
     gpt54: 'runeblade',
@@ -123,26 +110,6 @@ export function providerPaletteKey(agent) {
     return 'default';
 }
 
-function inferredRegistryProvider(model, provider = '') {
-    const normalizedModel = normalizeModel(model);
-    if (normalizedModel.includes('deepseek')) return 'deepseek';
-    if (normalizedModel.includes('glm')) return 'zai';
-    if (normalizedModel.includes('gemini')) return 'gemini';
-    if (normalizedModel.includes('codex') || normalizedModel.includes('gpt')) return 'codex';
-    if (normalizedModel.includes('claude')) return 'claude';
-    if (normalizedModel.includes('kimi')) return 'kimi';
-    if (normalizedModel.includes('grok')) return 'grok';
-    const normalizedProvider = String(provider || '').toLowerCase();
-    if (normalizedProvider.includes('deepseek')) return 'deepseek';
-    if (normalizedProvider.includes('zai') || normalizedProvider.includes('zhipu') || normalizedProvider.includes('glm')) return 'zai';
-    if (normalizedProvider.includes('gemini') || normalizedProvider.includes('antigravity') || normalizedProvider === 'agy') return 'gemini';
-    if (normalizedProvider.includes('codex') || normalizedProvider.includes('openai')) return 'codex';
-    if (normalizedProvider.includes('claude')) return 'claude';
-    if (normalizedProvider.includes('kimi')) return 'kimi';
-    if (normalizedProvider.includes('grok')) return 'grok';
-    return normalizedProvider;
-}
-
 function selectModelRow(model, provider = '') {
     const direct = findModelRow(model, provider);
     if (!direct.isDefault) return direct;
@@ -150,7 +117,7 @@ function selectModelRow(model, provider = '') {
     const modelMatch = findModelRow(model);
     if (!modelMatch.isDefault) return modelMatch;
 
-    const inferredProvider = inferredRegistryProvider(model, provider);
+    const inferredProvider = inferModelProvider(model, provider);
     if (inferredProvider && inferredProvider !== String(provider || '').toLowerCase()) {
         const inferred = findModelRow(model, inferredProvider);
         if (inferred.row) return inferred;
@@ -226,20 +193,18 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         };
     }
 
-    const baseIdentity = row === MODEL_DEFAULTS.codex
-        ? DEFAULT_CODEX_IDENTITY
-        : {
-            family: isDefault ? row.paletteKey : row.provider,
-            modelClass: row.modelClass,
-            modelTier: row.modelTier,
-            label: row.label,
-            shortLabel: row.shortLabel,
-            spriteId: row.spriteId,
-            paletteKey: row.paletteKey,
-            trim: row.trim,
-            accent: row.accent,
-            minimapColor: row.color,
-        };
+    const baseIdentity = {
+        family: isDefault ? row.paletteKey : row.provider,
+        modelClass: row.modelClass,
+        modelTier: row.modelTier,
+        label: row.label,
+        shortLabel: row.shortLabel,
+        spriteId: row.spriteId,
+        paletteKey: row.paletteKey,
+        trim: row.trim,
+        accent: row.accent,
+        minimapColor: row.color,
+    };
 
     if (row.paletteKey !== 'codex') {
         // DeepSeek Flash is the one non-Codex row whose body upgrades with

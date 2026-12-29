@@ -99,3 +99,47 @@ test('Kimi Code keeps custom titles and full usage when records roll out of the 
   assert.equal(row.tokenUsage.cacheRead, 10);
   assert.equal(row.tokenUsage.contextWindow, 7);
 });
+
+test('Kimi Code clears pending calls on turn.end, returns unknown on empty wire, prioritizes blocked tools, keeps canonical modelId, and tracks byModel/coverage', (t) => {
+  const root = makeTempDir('cv-kimi-fixes-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const now = Date.now();
+
+  writeSession(root, 'empty-wire', []);
+  writeSession(root, 'turn-end-clears', [
+    { type: 'context.append_message', message: { role: 'user', content: 'Go.' }, time: now - 5000 },
+    { type: 'context.append_loop_event', event: { type: 'tool.call', toolCallId: 'c1', name: 'Bash', args: { command: 'ls' }, time: now - 4000 }, time: now - 4000 },
+    { type: 'context.append_loop_event', event: { type: 'turn.end', time: now - 1000 }, time: now - 1000 },
+  ]);
+  writeSession(root, 'parallel-question', [
+    { type: 'context.append_message', message: { role: 'user', content: 'Run.' }, time: now - 5000 },
+    { type: 'context.append_loop_event', event: { type: 'tool.call', toolCallId: 'c1', name: 'AskUserQuestion', args: { questions: [{ question: 'Ship?' }] }, time: now - 4000 }, time: now - 4000 },
+    { type: 'context.append_loop_event', event: { type: 'tool.call', toolCallId: 'c2', name: 'Bash', args: { command: 'sleep 5' }, time: now - 3000 }, time: now - 3000 },
+    { type: 'usage.record', model: 'kimi-k3.1-pro', usage: { inputOther: 100, output: 20 }, time: now - 2500 },
+    { type: 'usage.record', model: 'kimi-k3', usage: { inputOther: 50, output: 10 }, time: now - 2000 },
+  ]);
+  writeSession(root, 'partial-usage', [
+    { type: 'usage.record', model: 'kimi-k3', usage: { output: 7 }, time: now - 2000 },
+  ]);
+  writeSession(root, 'zero-usage', [
+    { type: 'usage.record', model: 'kimi-k3', usage: { inputOther: 0, output: 0 }, time: now - 2000 },
+  ]);
+
+  const sessions = readSessions(root);
+  const byId = id => sessions.find(s => s.sessionId === `kimi-${id}`);
+
+  assert.equal(byId('empty-wire').turnState, 'unknown');
+  assert.equal(byId('turn-end-clears').turnState, 'awaiting_input');
+  assert.equal(byId('turn-end-clears').pendingTool, null);
+
+  const parallel = byId('parallel-question');
+  assert.equal(parallel.turnState, 'tool_pending');
+  assert.equal(parallel.pendingTool, 'AskUserQuestion');
+  assert.equal(parallel.waitReason, 'question');
+  assert.equal(parallel.model, 'kimi-k3');
+  assert.deepEqual(Object.keys(parallel.tokenUsage.byModel).sort(), ['kimi-k3', 'kimi-k3.1-pro']);
+  assert.equal(parallel.tokenUsage.availability, 'observed');
+
+  assert.equal(byId('partial-usage').tokenUsage.availability, 'partial');
+  assert.equal(byId('zero-usage').tokenUsage.availability, 'observed');
+});

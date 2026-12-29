@@ -83,8 +83,15 @@ test('the Claude server estimate prices five-minute and one-hour cache writes se
   const model = 'claude-fable-5-1';
   const { rate } = ratesForModel(model, 'claude');
   assert.equal(estimateServerCost(raw, model, 'claude').usd, rate.cacheCreate);
+  assert.equal(TokenUsage.estimateCost(raw, model, 'claude').usd, rate.cacheCreate);
   raw.cache_creation = { ephemeral_5m_input_tokens: 750_000, ephemeral_1h_input_tokens: 250_000 };
-  assert.equal(estimateServerCost(raw, model, 'claude').usd, 0.75 * rate.cacheCreate + 0.25 * 2 * rate.input);
+  const expected = 0.75 * rate.cacheCreate + 0.25 * 2 * rate.input;
+  assert.equal(estimateServerCost(raw, model, 'claude').usd, expected);
+  assert.equal(TokenUsage.estimateCost(raw, model, 'claude').usd, expected);
+  // Reasoning-only usage is partial in both browser and server normalization.
+  const reasoningOnly = { reasoning_tokens: 42 };
+  assert.equal(estimateServerCost(reasoningOnly, model, 'claude').availability, 'partial');
+  assert.equal(TokenUsage.estimateCost(reasoningOnly, model, 'claude').availability, 'partial');
 });
 
 test('unknown Claude ids disclose use of the default rate', () => {

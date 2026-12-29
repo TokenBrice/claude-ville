@@ -15,7 +15,7 @@
  */
 const fs = require('fs');
 const { stateDbWatchPaths } = require('./lib/t3StateDb');
-const { deriveTurnState, WaitReason } = require('./turnState');
+const { deriveTurnState, selectPendingTool, WaitReason } = require('./turnState');
 const path = require('path');
 const os = require('os');
 const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
@@ -25,6 +25,7 @@ const {
   getTailCacheDiagnostics,
   normalizeCacheTokens,
   createJsonlReader,
+  parseEpochMsScalingSeconds,
   summarizeToolInput: summarizeSharedToolInput,
   trimCache,
   statCacheKey,
@@ -38,14 +39,13 @@ const {
 const { finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
 const { readT3Lineage, readT3RenamedTitles } = require('./t3code');
-const { normalizeToolResults, toolResultId } = require('./toolResults');
+const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const MAX_DIALOGUE_CANDIDATES_PER_KIND = 8;
 
 const GROK_DIR = path.join(os.homedir(), '.grok');
 const SESSIONS_DIR = path.join(GROK_DIR, 'sessions');
-const ACTIVE_SESSIONS_FILE = path.join(GROK_DIR, 'active_sessions.json');
 
 const MAX_HEAD_BYTES = 512 * 1024;
 const TAIL_CHUNK_BYTES = 64 * 1024;
@@ -127,16 +127,6 @@ function readJsonFile(filePath) {
   }
 }
 
-function parseTimestampMs(value) {
-  if (value == null) return 0;
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    // Seconds vs ms heuristic
-    return value < 1e12 ? value * 1000 : value;
-  }
-  const ms = Date.parse(String(value));
-  return Number.isFinite(ms) ? ms : 0;
-}
-
 function decodeProjectDirName(encoded) {
   try {
     return decodeURIComponent(encoded);
@@ -145,7 +135,7 @@ function decodeProjectDirName(encoded) {
   }
 }
 
-function getSummary(summaryPath, fileStat = null) {
+function getSummaryRecord(summaryPath, fileStat = null) {
   try {
     const stat = fileStat || fs.statSync(summaryPath);
     const key = statCacheKey(summaryPath, stat);
@@ -153,17 +143,21 @@ function getSummary(summaryPath, fileStat = null) {
     if (cached?.key === key) {
       _summaryCache.delete(summaryPath);
       _summaryCache.set(summaryPath, cached);
-      return cached.summary;
+      return { summary: cached.summary, hit: true };
     }
     const summary = readJsonFile(summaryPath);
-    if (!summary) return null;
+    if (!summary) return { summary: null, hit: false };
     _summaryCache.set(summaryPath, { key, summary });
     trimCache(_summaryCache, SESSION_CACHE_MAX);
-    return summary;
+    return { summary, hit: false };
   } catch (error) {
     noteReadFailure(error, summaryPath);
-    return null;
+    return { summary: null, hit: false };
   }
+}
+
+function getSummary(summaryPath, fileStat = null) {
+  return getSummaryRecord(summaryPath, fileStat).summary;
 }
 
 function summarizeGrokToolInput(input, { maxLength = 60, missingValue = null } = {}) {
@@ -220,9 +214,9 @@ function extractTextContent(content) {
 }
 
 function recordTimestampMs(record, { includeMeta = false } = {}) {
-  const timestamp = parseTimestampMs(record?.timestamp);
+  const timestamp = parseEpochMsScalingSeconds(record?.timestamp);
   if (timestamp || !includeMeta) return timestamp;
-  return parseTimestampMs(record?.params?._meta?.agentTimestampMs);
+  return parseEpochMsScalingSeconds(record?.params?._meta?.agentTimestampMs);
 }
 
 function actionIdFromRecord(record, update = null) {
@@ -391,6 +385,7 @@ function parseLiveDetail(entry, project = null) {
     lastMessage: null,
     contextTokens: 0,
     lifecycle: deriveTurnState({ known: false }),
+    latestUpdateAt: 0,
     finalMessage: null,
     dialogueCandidates: [],
   };
@@ -429,8 +424,19 @@ function parseLiveDetail(entry, project = null) {
     for (const record of records) {
       const update = record?.params?.update || record?.update;
       const kind = update?.sessionUpdate;
-      if (kind === 'user_message_chunk') { known = true; turnEnded = false; turnText = null; pending.clear(); }
-      if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') { known = true; turnEnded = false; }
+      const at = recordTimestampMs(record, { includeMeta: true });
+      if (kind === 'user_message_chunk') {
+        known = true;
+        turnEnded = false;
+        turnText = null;
+        pending.clear();
+        if (at > detail.latestUpdateAt) detail.latestUpdateAt = at;
+      }
+      if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+        known = true;
+        turnEnded = false;
+        if (at > detail.latestUpdateAt) detail.latestUpdateAt = at;
+      }
       if (kind === 'agent_message_chunk') {
         const text = typeof update.content === 'string' ? update.content
           : typeof update.content?.text === 'string' ? update.content.text : extractTextContent(update.content);
@@ -442,7 +448,8 @@ function parseLiveDetail(entry, project = null) {
       if (kind === 'turn_completed') {
         known = true;
         turnEnded = true;
-        turnEndedAt = recordTimestampMs(record, { includeMeta: true }) || null;
+        turnEndedAt = at || null;
+        if (at > detail.latestUpdateAt) detail.latestUpdateAt = at;
         finalText = turnText;
         pending.clear();
       }
@@ -450,11 +457,23 @@ function parseLiveDetail(entry, project = null) {
       if (kind === 'tool_call' && update.toolCallId) {
         known = true;
         turnEnded = false;
-        pending.set(update.toolCallId, { pendingTool: toolNameFromUpdate(update) || 'tool', pendingSince: recordTimestampMs(record, { includeMeta: true }) });
+        if (at > detail.latestUpdateAt) detail.latestUpdateAt = at;
+        pending.set(update.toolCallId, { tool: toolNameFromUpdate(update) || 'tool', since: at });
       }
-      if (kind === 'tool_call_update' && ['completed', 'failed'].includes(update.status)) pending.delete(update.toolCallId);
+      if (kind === 'tool_call_update' && ['completed', 'failed'].includes(update.status)) {
+        pending.delete(update.toolCallId);
+        if (at > detail.latestUpdateAt) detail.latestUpdateAt = at;
+      }
     }
-    detail.lifecycle = deriveTurnState({ provider: 'grok', known, turnEnded, turnEndedAt, ...[...pending.values()].at(-1) });
+    const selectedPending = selectPendingTool(pending.values(), 'grok', { fallback: 'last' });
+    detail.lifecycle = deriveTurnState({
+      provider: 'grok',
+      known,
+      turnEnded,
+      turnEndedAt,
+      pendingTool: selectedPending?.tool || null,
+      pendingSince: selectedPending?.since || null,
+    });
     detail.finalMessage = finalMessage(finalText, { project });
     for (let i = records.length - 1; i >= 0; i--) {
       const record = records[i];
@@ -529,16 +548,28 @@ function parseLiveDetail(entry, project = null) {
       const pending = new Map();
       let known = false;
       for (const record of records) {
-        if (record?.type === 'user') { known = true; pending.clear(); }
+        const at = recordTimestampMs(record, { includeMeta: true });
+        if (record?.type === 'user') {
+          known = true;
+          pending.clear();
+          if (at > detail.latestUpdateAt) detail.latestUpdateAt = at;
+        }
         if (record?.type === 'assistant') {
           known = true;
+          if (at > detail.latestUpdateAt) detail.latestUpdateAt = at;
           for (const call of Array.isArray(record.tool_calls) ? record.tool_calls : []) {
-            if (call.id) pending.set(call.id, { pendingTool: call.name || 'tool', pendingSince: recordTimestampMs(record, { includeMeta: true }) });
+            if (call.id) pending.set(call.id, { tool: call.name || 'tool', since: at });
           }
         }
         if (record?.type === 'tool_result') pending.delete(record.tool_call_id);
       }
-      detail.lifecycle = deriveTurnState({ provider: 'grok', known, ...[...pending.values()].at(-1) });
+      const selectedChatPending = selectPendingTool(pending.values(), 'grok', { fallback: 'last' });
+      detail.lifecycle = deriveTurnState({
+        provider: 'grok',
+        known,
+        pendingTool: selectedChatPending?.tool || null,
+        pendingSince: selectedChatPending?.since || null,
+      });
     }
     for (let i = records.length - 1; i >= 0; i--) {
       const record = records[i];
@@ -573,8 +604,8 @@ function getToolHistory(entry, maxItems = 15) {
       if (!update || update.sessionUpdate !== 'tool_call') continue;
       const name = toolNameFromUpdate(update) || 'tool';
       const input = toolInputFromUpdate(update);
-      const ts = parseTimestampMs(record.timestamp)
-        || parseTimestampMs(record?.params?._meta?.agentTimestampMs)
+      const ts = parseEpochMsScalingSeconds(record.timestamp)
+        || parseEpochMsScalingSeconds(record?.params?._meta?.agentTimestampMs)
         || 0;
       tools.push({
         tool: name,
@@ -666,14 +697,14 @@ function liveFold(entry, sessionId, project, signatures) {
 
 // events.jsonl alone records permission prompts and how a turn ended. It is read
 // outside liveFold: it grows on every phase change, which must not reparse the rest.
-function withTurnEvents(entry, lifecycle) {
+function withTurnEvents(entry, lifecycle, latestUpdateAt = 0) {
   if (!fs.existsSync(entry.eventsPath)) return lifecycle;
   const waiting = [];
   let failed = null;
   let closedAt = null;
   for (const record of readJsonLines(entry.eventsPath, { from: 'end', count: EVENTS_SCAN_LINES })) {
     const type = record?.type;
-    const at = parseTimestampMs(record?.ts) || null;
+    const at = parseEpochMsScalingSeconds(record?.ts) || null;
     if (type === 'turn_started' || type === 'turn_ended') {
       waiting.length = 0;
       closedAt = type === 'turn_ended' ? at : null;
@@ -686,15 +717,19 @@ function withTurnEvents(entry, lifecycle) {
     }
   }
   if (waiting.length) {
-    return {
-      ...deriveTurnState({ pendingTool: waiting[0].tool, pendingSince: waiting[0].at }),
-      awaitingSince: waiting[0].at,
-      waitReason: WaitReason.APPROVAL,
-    };
+    const waitAt = waiting[0].at || 0;
+    if (!latestUpdateAt || !waitAt || waitAt >= latestUpdateAt) {
+      return {
+        ...deriveTurnState({ pendingTool: waiting[0].tool, pendingSince: waiting[0].at, provider: 'grok' }),
+        awaitingSince: waiting[0].at,
+        waitReason: WaitReason.APPROVAL,
+      };
+    }
   }
   if (closedAt === null) return lifecycle;
+  if (latestUpdateAt && closedAt < latestUpdateAt) return lifecycle;
   const ended = lifecycle.turnState === 'awaiting_input'
-    ? lifecycle : deriveTurnState({ turnEnded: true, turnEndedAt: closedAt });
+    ? lifecycle : deriveTurnState({ turnEnded: true, turnEndedAt: closedAt, provider: 'grok' });
   return failed ? { ...ended, apiError: failed } : ended;
 }
 
@@ -726,11 +761,18 @@ function getToolOutcomes(entry, context) {
         exitCode, success: exitCode === 0, completedAt: ts,
         output: [raw.stdout, raw.output, raw.stderr].filter(value => typeof value === 'string').join('\n').slice(-65536),
       };
+      const command = typeof call.input?.command === 'string'
+        ? call.input.command
+        : (typeof call.input?.cmd === 'string' ? call.input.cmd : null);
+      const cwd = typeof call.input?.cwd === 'string' && call.input.cwd.trim()
+        ? call.input.cwd.trim()
+        : (context.project || null);
       results.push({
         id: toolResultId({ ...context, callId: sourceId }),
         tool: call.tool || 'tool', detail: call.input ? summarizeGrokToolInput(call.input, { maxLength: 80 }) : '',
         exitCode, exitCodeSource: 'exit', completedAt: ts, source: 'transcript',
         durationMs: call.ts && ts && call.ts !== ts ? ts - call.ts : null,
+        location: toolResultLocation({ cwd, command }),
       });
     });
     for (const call of calls.values()) {
@@ -879,13 +921,15 @@ class GrokAdapter {
         continue;
       }
 
-      pass.filesOpened += 1;
-      pass.bytesRead += Math.min(summaryStat.size, MAX_HEAD_BYTES);
-      const summary = getSummary(entry.summaryPath, summaryStat);
+      const { summary, hit } = getSummaryRecord(entry.summaryPath, summaryStat);
+      if (!hit) {
+        pass.filesOpened += 1;
+        pass.bytesRead += Math.min(summaryStat.size, MAX_HEAD_BYTES);
+      }
       if (!summary) continue;
 
-      const lastActivity = Math.max(latest, parseTimestampMs(summary.last_active_at),
-        parseTimestampMs(summary.updated_at), parseTimestampMs(summary.created_at));
+      const lastActivity = Math.max(latest, parseEpochMsScalingSeconds(summary.last_active_at),
+        parseEpochMsScalingSeconds(summary.updated_at), parseEpochMsScalingSeconds(summary.created_at));
       if (!lastActivity || inactiveByAge(now - lastActivity, threshold)) continue;
       activeEntries.push({ entry, summary, lastActivity, signatures });
     }
@@ -940,7 +984,7 @@ class GrokAdapter {
         lastMessage: live.lastMessage,
         dialogue: pickDialogue(live.dialogueCandidates, { now: Date.now() }),
         apiError: null,
-        ...withTurnEvents(entry, live.lifecycle),
+        ...withTurnEvents(entry, live.lifecycle, live.latestUpdateAt),
         tokenUsage: buildTokenUsage(summary, live),
         parentSessionId: parentUuid ? `grok-${parentUuid}` : link?.parentSessionId || null,
         reasoningEffort: summary.reasoning_effort || null,
@@ -984,18 +1028,21 @@ class GrokAdapter {
     if (!entry) return createDetailResponse({ sessionId: prefixed });
 
     const summary = getSummary(entry.summaryPath);
+    const sessionUuid = summary?.info?.id || entry.sessionUuid;
     const project = summary?.info?.cwd || summary?.git_root_dir || entry.projectFromName || null;
     const projectClean = project ? String(project).replace(/\/$/, '') : null;
     const live = parseLiveDetail(entry, projectClean);
+    const renamedTitle = readT3RenamedTitles('grok', [sessionUuid]).get(sessionUuid.toLowerCase()) || null;
+    const title = renamedTitle || summary?.custom_title || summary?.user_title || null;
     return createDetailResponse({
       toolHistory: getToolHistory(entry),
       messages: getRecentMessages(entry),
       tokenUsage: buildTokenUsage(summary, live),
       sessionId: prefixed,
-      agentName: summary?.agent_name || summary?.generated_title || null,
+      agentName: title || summary?.agent_name || summary?.generated_title || summary?.session_summary || null,
       finalMessage: live.finalMessage,
       resumeCommand: summary && summary.session_kind !== 'subagent'
-        ? resumeCommand('grok', summary.info?.id || entry.sessionUuid, projectClean)
+        ? resumeCommand('grok', sessionUuid, projectClean)
         : null,
     });
   }
@@ -1003,13 +1050,10 @@ class GrokAdapter {
   getWatchPaths({ sessions = [] } = {}) {
     const paths = stateDbWatchPaths();
     if (fs.existsSync(GROK_DIR)) {
-      paths.push({ type: 'directory', path: GROK_DIR, filters: ['sessions', 'active_sessions.json'], scope: 'discovery' });
+      paths.push({ type: 'directory', path: GROK_DIR, filters: ['sessions'], scope: 'discovery' });
     }
     if (fs.existsSync(SESSIONS_DIR)) {
       paths.push({ type: 'directory', path: SESSIONS_DIR, scope: 'discovery' });
-    }
-    if (fs.existsSync(ACTIVE_SESSIONS_FILE)) {
-      paths.push({ type: 'file', path: ACTIVE_SESSIONS_FILE, scope: 'discovery', probe: true });
     }
     for (const session of sessions) {
       const entry = _sessionIndex.get(session.sessionId);

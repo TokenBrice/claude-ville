@@ -25,10 +25,11 @@ const {
 } = require('./shared');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
-const { readTranscriptUsage } = require('./antigravity');
-const { dedupeGitEvents, extractGitEventsFromCommandSource } = require('./gitEvents');
-const { deriveTurnState } = require('./turnState');
-const { normalizeToolResults, toolResultId, TOOL_RESULT_LIMIT } = require('./toolResults');
+const { readTranscriptUsage } = require('./lib/fileCursor');
+const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, isGitEnrichmentDisabled } = require('./gitEvents');
+const { contextWindowForModel } = require('../src/config/models.generated.js');
+const { deriveTurnState, selectPendingTool } = require('./turnState');
+const { normalizeToolResults, toolResultId, toolResultLocation, TOOL_RESULT_LIMIT } = require('./toolResults');
 
 const OMP_HOME = path.join(os.homedir(), '.omp');
 const DEFAULT_SESSIONS_DIR = path.join(OMP_HOME, 'agent', 'sessions');
@@ -165,29 +166,92 @@ function applyTodoOperation(todos, rawArguments) {
 }
 
 
+function isNonNegativeUsageNumber(value) {
+  return value != null && value !== '' && typeof value !== 'boolean'
+    && Number.isFinite(Number(value)) && Number(value) >= 0;
+}
+
+function readUsageNumber(rawUsage, keys) {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(rawUsage, key) && isNonNegativeUsageNumber(rawUsage[key])) {
+      return Number(rawUsage[key]);
+    }
+  }
+  return null;
+}
+
 function emptyUsage() {
-  return { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, reasoningTokens: 0, turnCount: 0, contextWindow: 0 };
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheCreate: 0,
+    reasoningTokens: 0,
+    turnCount: 0,
+    contextWindow: 0,
+    hasInput: false,
+    hasOutput: false,
+    hasAnyToken: false,
+    currentModel: null,
+    byModel: {},
+  };
+}
+
+function cloneOmpUsage(sum) {
+  const byModel = {};
+  if (sum.byModel) {
+    for (const [name, bucket] of Object.entries(sum.byModel)) {
+      byModel[name] = { ...bucket };
+    }
+  }
+  return { ...sum, byModel };
 }
 
 function addUsageLine(total, line) {
-  if (!line.includes('"usage"')) return;
+  if (!line.includes('"usage"') && !line.includes('"model_change"')) return;
   const row = safeJsonParse(line);
-  if (row?.type === 'message') readUsage(row.message?.usage, total);
+  if (row?.type === 'model_change' && row.model) {
+    total.currentModel = String(row.model);
+    return;
+  }
+  if (row?.type === 'message') {
+    const model = row.message?.model ? String(row.message.model) : total.currentModel;
+    if (model) total.currentModel = model;
+    readUsage(row.message?.usage, total, model);
+  }
 }
 
-function readUsage(rawUsage, total) {
+function readUsage(rawUsage, total, model = null) {
   if (!rawUsage || typeof rawUsage !== 'object') return null;
-  const number = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
-  const input = number(rawUsage.input ?? rawUsage.totalInput ?? rawUsage.input_tokens);
-  const output = number(rawUsage.output ?? rawUsage.totalOutput ?? rawUsage.output_tokens);
+  const inputRaw = readUsageNumber(rawUsage, ['input', 'totalInput', 'input_tokens']);
+  const outputRaw = readUsageNumber(rawUsage, ['output', 'totalOutput', 'output_tokens']);
+  const cacheReadRaw = readUsageNumber(rawUsage, ['cacheRead', 'cache_read']);
+  const cacheCreateRaw = readUsageNumber(rawUsage, ['cacheWrite', 'cacheCreate', 'cache_create']);
+  const reasoningRaw = readUsageNumber(rawUsage, ['reasoningTokens', 'reasoning_tokens']);
+  if (inputRaw != null) { total.hasInput = true; total.hasAnyToken = true; }
+  if (outputRaw != null) { total.hasOutput = true; total.hasAnyToken = true; }
+  if (cacheReadRaw != null || cacheCreateRaw != null || reasoningRaw != null) total.hasAnyToken = true;
+  const input = inputRaw ?? 0;
+  const output = outputRaw ?? 0;
   const { cacheRead, cacheCreate } = normalizeCacheTokens(rawUsage, OMP_CACHE_FIELD_MAP);
+  const reasoning = reasoningRaw ?? 0;
   total.contextWindow = input + cacheRead + cacheCreate;
   total.input += input;
   total.output += output;
   total.cacheRead += cacheRead;
   total.cacheCreate += cacheCreate;
-  total.reasoningTokens += number(rawUsage.reasoningTokens ?? rawUsage.reasoning_tokens);
+  total.reasoningTokens += reasoning;
   total.turnCount += 1;
+  const modelKey = typeof model === 'string' && model.trim() ? model.trim() : null;
+  if (modelKey) {
+    const bucket = total.byModel[modelKey]
+      || (total.byModel[modelKey] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, reasoningTokens: 0 });
+    bucket.input += input;
+    bucket.output += output;
+    bucket.cacheRead += cacheRead;
+    bucket.cacheCreate += cacheCreate;
+    bucket.reasoningTokens += reasoning;
+  }
   return true;
 }
 function mergeRecords(head, tail) {
@@ -249,7 +313,6 @@ function reduceOmpTranscript(records, {
   let underlyingProvider = null;
   let latestActivity = 0;
   let latestAssistantText = null;
-  let latestAssistantTs = 0;
   let lastPrompt = null;
   let gitBranch = null;
   let turnStartedAt = null;
@@ -333,7 +396,7 @@ function reduceOmpTranscript(records, {
     latestActivity = Math.max(latestActivity, messageTs);
     if (message.provider) underlyingProvider = String(message.provider);
     if (message.model) model = String(message.model);
-    if (transcriptUsage === undefined && message.usage) readUsage(message.usage, usage);
+    if (transcriptUsage === undefined && message.usage) readUsage(message.usage, usage, model);
 
     const role = String(message.role || '');
     if (role === 'assistant') {
@@ -343,7 +406,6 @@ function reduceOmpTranscript(records, {
       const text = extractText(message.content);
       if (text) {
         latestAssistantText = compactText(text);
-        latestAssistantTs = messageTs;
         turnEnded = true;
         turnEndedAt = messageTs || turnEndedAt;
         rememberDialogue({
@@ -400,12 +462,21 @@ function reduceOmpTranscript(records, {
         latestToolInput = entry.detail || null;
         if (detail) toolHistory.push(entry);
         let command = null;
+        let commandText = null;
+        let commandCwd = null;
         if (!interrupted && /^(bash|shell|terminal)$/i.test(tool)) {
           const input = typeof args === 'string' ? safeJsonParse(args) || args : args;
           command = { input, sourceId: toolCallId, ts: messageTs };
           commands.push(command);
+          if (typeof input === 'string') {
+            commandText = input;
+          } else if (input && typeof input === 'object') {
+            commandText = typeof input.command === 'string' ? input.command
+              : (typeof input.cmd === 'string' ? input.cmd : null);
+            commandCwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : null;
+          }
         }
-        pendingTools.set(toolCallId, { ...entry, command });
+        pendingTools.set(toolCallId, { ...entry, command, commandText, commandCwd });
         turnEnded = false;
         turnEndedAt = null;
       }
@@ -443,15 +514,25 @@ function reduceOmpTranscript(records, {
           if (typeof message.isError === 'boolean') call.command.success = !message.isError;
           if (Number.isInteger(message.details?.exitCode)) call.command.exitCode = message.details.exitCode;
         }
+        const hasExitCode = Number.isInteger(message.details?.exitCode);
+        const hasErrorFlag = Object.hasOwn(message, 'isError') && typeof message.isError === 'boolean';
+        const exitCode = hasExitCode
+          ? message.details.exitCode
+          : (hasErrorFlag ? (message.isError ? 1 : 0) : null);
+        const exitCodeSource = hasExitCode ? 'exit' : (hasErrorFlag ? 'flag' : null);
         lastResults.push({
           id: toolResultId({ provider: 'omp', sessionId: transcriptId(session?.id), callId }),
           tool: call.tool,
           detail: call.detail,
-          exitCode: Object.hasOwn(message, 'isError') ? (message.isError ? 1 : 0) : null,
-          exitCodeSource: 'flag',
+          exitCode,
+          exitCodeSource,
           durationMs: call.ts && messageTs ? messageTs - call.ts : null,
           completedAt: messageTs,
           source: 'transcript',
+          location: toolResultLocation({
+            cwd: call.commandCwd || session?.cwd || fallbackProject || null,
+            command: call.commandText,
+          }),
         });
         if (lastResults.length > TOOL_RESULT_LIMIT) lastResults.shift();
         pendingTools.delete(callId);
@@ -488,8 +569,20 @@ function reduceOmpTranscript(records, {
 
   const gitEvents = dedupeGitEvents(commands.flatMap(({ input, ...command }) =>
     extractGitEventsFromCommandSource(input, { provider: 'omp', sessionId, project, ...command })));
-  const tokenUsage = usage.turnCount > 0 ? {
+  const resolvedModel = model || 'omp';
+  const resolvedProvider = underlyingProvider || modelProvider(resolvedModel);
+  const contextWindowMax = contextWindowForModel(resolvedModel, 'omp') || 0;
+  const usageAvailability = usage.hasInput && usage.hasOutput
+    ? 'observed'
+    : (usage.hasAnyToken ? 'partial' : 'unavailable');
+  const byModelEntries = usage.byModel
+    ? Object.entries(usage.byModel).filter(([, b]) =>
+      b.input || b.output || b.cacheRead || b.cacheCreate || b.reasoningTokens)
+    : [];
+  const tokenUsage = usage.turnCount > 0 || usage.hasAnyToken ? {
+    availability: usageAvailability,
     contextWindow: usage.contextWindow,
+    contextWindowMax,
     input: usage.input,
     output: usage.output,
     cacheRead: usage.cacheRead,
@@ -500,18 +593,16 @@ function reduceOmpTranscript(records, {
     reasoningTokens: usage.reasoningTokens,
     reasoningInOutput: false,
     turnCount: usage.turnCount,
+    ...(byModelEntries.length ? { byModel: Object.fromEntries(byModelEntries.map(([name, b]) => [name, { ...b }])) } : {}),
   } : null;
-  const pending = pendingTools.values().next().value || null;
+  const pending = selectPendingTool(pendingTools.values(), 'omp');
   const turnDescriptor = {
     pendingTool: sessionEndedAt ? null : pending?.tool || null,
     pendingSince: sessionEndedAt ? null : pending?.ts || null,
     turnEnded,
     turnEndedAt,
     provider: 'omp',
-    permissionMode: 'bypassPermissions',
   };
-  const resolvedModel = model || 'omp';
-  const resolvedProvider = underlyingProvider || modelProvider(resolvedModel);
   const newestPaths = buildWorkingSet(workingSet, {
     project,
     filesystem: 'standard',
@@ -579,7 +670,7 @@ function presentOmpTranscript(reduced, { now = Date.now(), activeThresholdMs = n
       todos: reduced.session.todos.map(item => ({ ...item })),
       workingSet: reduced.session.workingSet.map(item => ({ ...item })),
       dialogue: dialogue ? { ...dialogue } : null,
-      ...deriveTurnState(reduced.turnDescriptor, now),
+      ...deriveTurnState(reduced.turnDescriptor),
     },
     detail: {
       ...reduced.detail,
@@ -824,7 +915,11 @@ class OmpAdapter {
       cached = null;
     }
     const kind = detail ? 'detail' : 'summary';
-    if (cached && Object.prototype.hasOwnProperty.call(cached, kind)) {
+    const cachedEntry = cached && Object.prototype.hasOwnProperty.call(cached, kind) ? cached[kind] : undefined;
+    const gitEventsValid = !cachedEntry || (
+      cached.frozenGit?.[kind]?.every(([id, ref]) => frozenGitEventFields(id) === ref) ?? true
+    );
+    if (cached && Object.prototype.hasOwnProperty.call(cached, kind) && gitEventsValid) {
       this._perf.reducedHits += 1;
       this._reducedCache.delete(filePath);
       this._reducedCache.set(filePath, cached);
@@ -835,7 +930,15 @@ class OmpAdapter {
       let totals;
       for (let attempt = 0; attempt < 2; attempt++) {
         const { records, whole } = this._readRecords(filePath, detail ? DETAIL_TAIL_LINES : TRANSCRIPT_TAIL_LINES);
-        totals = whole ? null : readTranscriptUsage(this._usageTotals, filePath, fileStat, emptyUsage, addUsageLine, REDUCED_CACHE_MAX);
+        totals = whole ? null : readTranscriptUsage(
+          this._usageTotals,
+          filePath,
+          fileStat,
+          emptyUsage,
+          addUsageLine,
+          REDUCED_CACHE_MAX,
+          { clone: cloneOmpUsage },
+        );
         this._usageBytes += totals?.bytesRead || 0;
         reduced = reduceOmpTranscript(records, {
           filePath,
@@ -873,9 +976,15 @@ class OmpAdapter {
         signature = statIdentity(fileStat);
       }
       if (totals && !totals.complete) return presentOmpTranscript(reduced, { now: this.now(), activeThresholdMs });
-      cached ||= { signature, estimatedBytes: 0 };
+      if (!isGitEnrichmentDisabled() && reduced?.session?.gitEvents?.some(event => event.unresolved)) {
+        if (reduced) this._rememberIdentity(stripSessionIdPrefix(reduced.session.sessionId, 'omp'), filePath, observed);
+        return presentOmpTranscript(reduced, { now: this.now(), activeThresholdMs });
+      }
+      cached ||= { signature, estimatedBytes: 0, frozenGit: {} };
+      cached.frozenGit ||= {};
       this._deleteReduced(filePath);
       cached[kind] = reduced;
+      cached.frozenGit[kind] = (reduced?.session?.gitEvents || []).map(event => [event.id, frozenGitEventFields(event.id)]);
       cached.estimatedBytes = 256 + filePath.length * 2 + Buffer.byteLength(JSON.stringify(cached), 'utf8') * 2;
       this._reducedCache.set(filePath, cached);
       this._reducedCacheBytes += cached.estimatedBytes;
@@ -1005,10 +1114,17 @@ class OmpAdapter {
       filesRead += 1;
       let fd;
       try {
-        fd = fs.openSync(filePath, 'r');
+        fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
         const stat = fs.fstatSync(fd);
+        if (!stat.isFile()) return null;
         const buffer = Buffer.allocUnsafe(Math.min(DETAIL_HEADER_MAX_BYTES, DETAIL_DISCOVERY_MAX_BYTES - bytesRead));
-        const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+        let read = 0;
+        try {
+          read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+        } catch (error) {
+          if (error?.code === 'EAGAIN') return null;
+          throw error;
+        }
         bytesRead += read;
         file.headerGeneration = this._discoveryGeneration;
         file.stat = stat;

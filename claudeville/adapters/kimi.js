@@ -15,15 +15,15 @@
  *   {"timestamp": <unix_ts>, "message": {"type": "StatusUpdate", "payload": {"token_usage": {"input_other": N, "output": N, "input_cache_read": N, "input_cache_creation": N}, "context_tokens": N, "max_context_tokens": N}}}
  */
 const fs = require('fs');
-const { readTranscriptUsage } = require('./antigravity');
+const { readTranscriptUsage } = require('./lib/fileCursor');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
-const { deriveTurnState } = require('./turnState');
-const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
+const { deriveTurnState, selectPendingTool } = require('./turnState');
+const { TOOL_RESULT_LIMIT, toolResultId, toolResultLocation } = require('./toolResults');
 const {
   createDetailResponse,
   fileSignature,
@@ -33,6 +33,7 @@ const {
   safeJsonParse,
   normalizeCacheTokens,
   createJsonlReader,
+  parseEpochMsScalingSeconds,
   summarizeToolInput: summarizeSharedToolInput,
   noteReadFailure,
   readFailures,
@@ -169,8 +170,9 @@ const _stateFiles = new Map();
 
 function wireStat(record, cutoff) {
   // Directory discovery also indexes old wires. Only restat the active
-  // frontier between reconciliations, including quiet parents of live agents.
-  if (record.stat.mtimeMs < cutoff && record.agentName !== 'main') return record.stat;
+  // frontier between reconciliations, including quiet parents of live agents
+  // and legacy single-agent wires (which carry no agentName).
+  if (record.stat.mtimeMs < cutoff && record.agentName && record.agentName !== 'main') return record.stat;
   try {
     const stat = fs.statSync(record.wirePath);
     if (!stat.isFile()) return null;
@@ -197,19 +199,20 @@ function sessionState(statePath, read) {
 
 // The shared reader guards and parses appends. Cache the derived values
 // separately so an unchanged wire never needs another 5,000-entry walk.
-function activeWire(filePath, stat, projectHint, sessionId, code, now) {
+function activeWire(filePath, stat, projectHint, sessionId, code) {
   const key = statCacheKey(filePath, stat);
   const cached = _wireFolds.get(filePath);
   if (cached?.key === key && cached.projectHint === projectHint && cached.sessionId === sessionId
     && cached.frozen?.every(([id, ref]) => frozenGitEventFields(id) === ref)) return cached;
   const entries = readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
   const detail = (code ? parseWireDetailV2 : parseWireDetail)(filePath, projectHint, entries);
+  const projectForResults = projectHint || detail.project || null;
   return {
     // A sibling wire may supply the project. Keep entries only for this pass.
     key, detail, sessionId, projectHint, code, entries,
     ...wireUsage(filePath, code, stat),
-    turn: code ? deriveKimiCodeTurnState(entries, now) : null,
-    results: code ? kimiCodeToolResults(entries, sessionId) : null,
+    turn: code ? deriveKimiCodeTurnState(entries) : null,
+    results: code ? kimiCodeToolResults(entries, sessionId, projectForResults) : null,
   };
 }
 
@@ -280,11 +283,16 @@ function readConfigToml(filePath = CONFIG_TOML, cache = _configCache) {
   }
 }
 
-function resolveModelInfo(config) {
-  const defaultModelKey = config.defaultModel || 'kimi-for-coding';
-  const modelEntry = config.models[defaultModelKey];
-  if (modelEntry) return modelEntry;
-  return { model: 'kimi-for-coding', displayName: 'Kimi-k2.6', provider: 'kimi', maxContext: 0 };
+function resolveKimiModel(modelKey, config) {
+  const requested = typeof modelKey === 'string' && modelKey.trim() ? modelKey.trim() : null;
+  const defaultKey = (typeof config?.defaultModel === 'string' && config.defaultModel.trim())
+    || 'kimi-for-coding';
+  const lookupKey = requested || defaultKey;
+  const entry = config?.models?.[lookupKey] || null;
+  const model = entry?.model || lookupKey;
+  const displayModel = entry?.displayName && entry.displayName !== model ? entry.displayName : null;
+  const maxContext = entry?.maxContext || contextWindowForModel(model, 'kimi') || 0;
+  return { model, displayModel, maxContext };
 }
 
 function addKimiCodeIndexEntry(map, key, entry) {
@@ -652,19 +660,9 @@ function summarizeQuestionPrompt(argsStr, maxLength) {
 const KIMI_DIALOGUE_INTENT_FIELDS = Object.freeze(['description', 'activeForm', 'i']);
 const DIALOGUE_CANDIDATE_LIMIT = 8;
 
-function parseKimiTimestamp(value) {
-  if (value == null || value === '') return 0;
-  const numeric = Number(value);
-  if (Number.isFinite(numeric)) {
-    return Math.abs(numeric) < 1e12 ? numeric * 1000 : numeric;
-  }
-  const parsed = new Date(value).getTime();
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
 function parseKimiCodeDialogueTimestamp(entry, event) {
-  const eventAt = parseKimiTimestamp(event?.time);
-  return eventAt || parseKimiTimestamp(entry?.time);
+  const eventAt = parseEpochMsScalingSeconds(event?.time);
+  return eventAt || parseEpochMsScalingSeconds(entry?.time);
 }
 
 function parseKimiToolArgs(args) {
@@ -745,7 +743,7 @@ function parseWireDetail(filePath, project = null, wireEntries = null) {
           text: intent.text,
           kind: 'intent',
           source: `kimi.tool.${intent.field}`,
-          observedAt: parseKimiTimestamp(entry.timestamp),
+          observedAt: parseEpochMsScalingSeconds(entry.timestamp),
           actionId: payload.function.id || payload.id || msg.id || entry.id || null,
         });
       }
@@ -763,7 +761,7 @@ function parseWireDetail(filePath, project = null, wireEntries = null) {
           text: payload.text,
           kind: 'assistant',
           source: 'kimi.message',
-          observedAt: parseKimiTimestamp(entry.timestamp),
+          observedAt: parseEpochMsScalingSeconds(entry.timestamp),
           actionId: msg.id || payload.id || entry.id || null,
         });
       }
@@ -835,15 +833,48 @@ function reserveUsageCursor(file) {
   return false;
 }
 
+function kimiUsageField(usage, ...keys) {
+  if (!usage || typeof usage !== 'object') return null;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(usage, key)) continue;
+    const raw = usage[key];
+    if (raw == null || raw === '' || typeof raw === 'boolean') continue;
+    const value = Number(raw);
+    if (Number.isFinite(value) && value >= 0) return value;
+  }
+  return null;
+}
+
+function emptyUsageBucket() {
+  return { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
+}
+
+function cloneKimiUsage(sum) {
+  const byModel = {};
+  if (sum.byModel) {
+    for (const [name, bucket] of Object.entries(sum.byModel)) {
+      byModel[name] = { ...bucket };
+    }
+  }
+  return { ...sum, byModel };
+}
+
 function addWireUsage(total, line) {
   if (!line.includes('StatusUpdate')) return;
   const message = safeJsonParse(line)?.message;
   if (message?.type !== 'StatusUpdate' || !message.payload) return;
   const { token_usage: usage, context_tokens: context, max_context_tokens: max } = message.payload;
   if (usage && typeof usage === 'object') {
+    const input = kimiUsageField(usage, 'input_other');
+    const output = kimiUsageField(usage, 'output');
+    const cacheReadRaw = kimiUsageField(usage, 'input_cache_read');
+    const cacheCreateRaw = kimiUsageField(usage, 'input_cache_creation');
     const cache = normalizeCacheTokens(usage, KIMI_LEGACY_CACHE_FIELD_MAP);
-    total.input += Number(usage.input_other) || 0;
-    total.output += Number(usage.output) || 0;
+    if (input != null) { total.hasInput = true; total.hasAnyToken = true; }
+    if (output != null) { total.hasOutput = true; total.hasAnyToken = true; }
+    if (cacheReadRaw != null || cacheCreateRaw != null) total.hasAnyToken = true;
+    total.input += input ?? 0;
+    total.output += output ?? 0;
     total.cacheRead += cache.cacheRead;
     total.cacheCreate += cache.cacheCreate;
     total.turnCount++;
@@ -856,31 +887,70 @@ function addCodeUsage(total, line) {
   if (!line.includes('usage.record')) return;
   const entry = safeJsonParse(line);
   if (entry?.type !== 'usage.record' || !entry.usage) return;
-  const input = kimiCodeUsageNumber(entry.usage, 'inputOther', 'input_other');
+  const inputRaw = kimiUsageField(entry.usage, 'inputOther', 'input_other');
+  const outputRaw = kimiUsageField(entry.usage, 'output', 'output_tokens');
+  const cacheReadRaw = kimiUsageField(entry.usage, 'inputCacheRead', 'input_cache_read');
+  const cacheCreateRaw = kimiUsageField(entry.usage, 'inputCacheCreation', 'input_cache_creation');
+  const input = inputRaw ?? 0;
+  const output = outputRaw ?? 0;
   const { cacheRead, cacheCreate } = normalizeCacheTokens(entry.usage, KIMI_CODE_CACHE_FIELD_MAP);
+  if (inputRaw != null) { total.hasInput = true; total.hasAnyToken = true; }
+  if (outputRaw != null) { total.hasOutput = true; total.hasAnyToken = true; }
+  if (cacheReadRaw != null || cacheCreateRaw != null) total.hasAnyToken = true;
   total.input += input;
-  total.output += kimiCodeUsageNumber(entry.usage, 'output', 'output_tokens');
+  total.output += output;
   total.cacheRead += cacheRead;
   total.cacheCreate += cacheCreate;
   total.turnCount++;
   total.contextWindow = input + cacheRead + cacheCreate;
+  const modelName = typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : null;
+  if (modelName) {
+    const bucket = total.byModel[modelName] || (total.byModel[modelName] = emptyUsageBucket());
+    bucket.input += input;
+    bucket.output += output;
+    bucket.cacheRead += cacheRead;
+    bucket.cacheCreate += cacheCreate;
+  }
 }
 
 function wireUsage(file, code, stat = fs.statSync(file), contextWindowMax = 0) {
   const { usage, complete, bytesRead } = reserveUsageCursor(file)
-    ? readTranscriptUsage(usageTotals, file, stat, emptyKimiCodeUsage, code ? addCodeUsage : addWireUsage, USAGE_CURSOR_LIMIT)
+    ? readTranscriptUsage(
+      usageTotals,
+      file,
+      stat,
+      emptyKimiCodeUsage,
+      code ? addCodeUsage : addWireUsage,
+      USAGE_CURSOR_LIMIT,
+      { clone: cloneKimiUsage },
+    )
     : { usage: null, complete: false, bytesRead: 0 };
   if (complete) pendingUsage.delete(file);
   else if (usageTotals.has(file)) pendingUsage.set(file, usagePass);
   _perf.usageScanBytes += bytesRead;
   const total = usage || emptyKimiCodeUsage();
+  const availability = total.hasInput && total.hasOutput
+    ? 'observed'
+    : (total.hasAnyToken ? 'partial' : 'unavailable');
+  const byModelEntries = total.byModel
+    ? Object.entries(total.byModel).filter(([, b]) => b.input || b.output || b.cacheRead || b.cacheCreate)
+    : [];
+  const tokenUsage = {
+    availability,
+    input: total.input,
+    output: total.output,
+    cacheRead: total.cacheRead,
+    cacheCreate: total.cacheCreate,
+    totalInput: total.input,
+    totalOutput: total.output,
+    contextWindow: total.contextWindow,
+    contextWindowMax: contextWindowMax || total.contextWindowMax,
+    turnCount: total.turnCount,
+    ...(byModelEntries.length ? { byModel: Object.fromEntries(byModelEntries.map(([name, b]) => [name, { ...b }])) } : {}),
+  };
   return {
     complete,
-    tokenUsage: {
-      ...total, totalInput: total.input, totalOutput: total.output,
-      availability: total.turnCount ? 'observed' : 'unavailable',
-      contextWindowMax: contextWindowMax || total.contextWindowMax,
-    },
+    tokenUsage,
   };
 }
 
@@ -1122,14 +1192,21 @@ function parseWireDetailV2(filePath, project = null, wireEntries = null) {
       }
     }
 
-    if (detail.project && detail.model && detail.lastTool && detail.lastMessage) break;
+    if (!collectDialogue && detail.project && detail.model && detail.lastTool && detail.lastMessage) break;
   }
 
   return detail;
 }
 
-function deriveKimiCodeTurnState(wireEntries, now) {
-  const entries = wireEntries;
+function deriveKimiCodeTurnState(wireEntries) {
+  const entries = Array.isArray(wireEntries) ? wireEntries : [];
+  if (!entries.length) {
+    return {
+      ...deriveTurnState({ known: false }),
+      signalSource: 'transcript',
+      turnStartedAt: null,
+    };
+  }
   let turnStartIndex = -1;
   let turnStartedAt = null;
 
@@ -1155,11 +1232,13 @@ function deriveKimiCodeTurnState(wireEntries, now) {
   const pendingCalls = new Map();
   let turnEnded = false;
   let turnEndedAt = null;
+  let sawActivity = turnStartIndex >= 0;
   const scopedEntries = turnStartIndex >= 0 ? entries.slice(turnStartIndex) : entries;
 
   for (const entry of scopedEntries) {
     const call = loopEvent(entry, 'tool.call');
     if (call) {
+      sawActivity = true;
       const callId = kimiCodeToolCallId(call);
       if (callId) {
         pendingCalls.set(callId, {
@@ -1174,6 +1253,7 @@ function deriveKimiCodeTurnState(wireEntries, now) {
 
     const result = loopEvent(entry, 'tool.result');
     if (result) {
+      sawActivity = true;
       const callId = kimiCodeToolCallId(result);
       if (callId) pendingCalls.delete(callId);
       continue;
@@ -1181,33 +1261,49 @@ function deriveKimiCodeTurnState(wireEntries, now) {
 
     const event = entry?.event;
     if (event?.type === 'step.begin' || event?.type === 'turn.begin') {
+      sawActivity = true;
       turnEnded = false;
       turnEndedAt = null;
       continue;
     }
     if (event?.type === 'turn.end') {
+      sawActivity = true;
+      pendingCalls.clear();
       turnEnded = true;
       turnEndedAt = kimiCodeEventTime(entry, event) || null;
       continue;
     }
     if (event?.type === 'step.end') {
+      sawActivity = true;
       const finishReason = String(event.finishReason || event.finish_reason || '').toLowerCase();
       if (finishReason && !['tool_use', 'tool_calls', 'function_call'].includes(finishReason)) {
+        pendingCalls.clear();
         turnEnded = true;
         turnEndedAt = kimiCodeEventTime(entry, event) || null;
       }
     }
   }
 
-  const pending = [...pendingCalls.values()].sort((a, b) => (b.at || 0) - (a.at || 0))[0] || null;
+  if (!sawActivity) {
+    return {
+      ...deriveTurnState({ known: false }),
+      signalSource: 'transcript',
+      turnStartedAt: null,
+    };
+  }
+
+  const pending = selectPendingTool(
+    [...pendingCalls.values()].sort((a, b) => (b.at || 0) - (a.at || 0)),
+    'kimi',
+  );
   return {
     ...deriveTurnState({
       pendingTool: pending?.tool || null,
       pendingSince: pending?.at || null,
       turnEnded,
       turnEndedAt,
-      permissionMode: 'bypassPermissions',
-    }, now),
+      provider: 'kimi',
+    }),
     signalSource: 'transcript',
     turnStartedAt,
   };
@@ -1287,7 +1383,7 @@ function kimiCodeExplicitExitCode(result) {
 // Newest-first bounded result records for one Kimi Code wire. Duration is the
 // span between the call and its own result in the same transcript, never a
 // difference of event-bus receipt times.
-function kimiCodeToolResults(wireEntries, sessionId) {
+function kimiCodeToolResults(wireEntries, sessionId, project = null) {
   const entries = Array.isArray(wireEntries) ? wireEntries : [];
   const callsById = new Map();
   for (const entry of entries) {
@@ -1313,6 +1409,9 @@ function kimiCodeToolResults(wireEntries, sessionId) {
     const tool = call?.name || event.name || null;
     if (!tool) continue;
     const detail = call ? (summarizeToolInput(call.args, { maxLength: 80, basenameFile: false }) || '') : '';
+    const parsedArgs = call ? parseKimiToolArgs(call.args) : null;
+    const command = typeof parsedArgs?.command === 'string' ? parsedArgs.command : null;
+    const cwd = typeof parsedArgs?.cwd === 'string' && parsedArgs.cwd.trim() ? parsedArgs.cwd.trim() : project;
     results.push({
       id: toolResultId({ provider: 'kimi', sessionId, callId, tool, detail, completedAt }),
       tool,
@@ -1322,6 +1421,7 @@ function kimiCodeToolResults(wireEntries, sessionId) {
       durationMs: call?.at ? Math.max(0, completedAt - call.at) : null,
       completedAt,
       source: 'transcript',
+      location: toolResultLocation({ cwd, command }),
     });
   }
   return results;
@@ -1368,6 +1468,10 @@ function emptyKimiCodeUsage(contextWindowMax = 0) {
     contextWindow: 0,
     contextWindowMax,
     turnCount: 0,
+    hasInput: false,
+    hasOutput: false,
+    hasAnyToken: false,
+    byModel: {},
   };
 }
 
@@ -1378,8 +1482,7 @@ function kimiCodeSessionDirFromWire(wirePath) {
 function getKimiCodeWireContext(wirePath, fallbackProject = null) {
   const detail = parseWireDetailV2(wirePath);
   const config = readConfigToml(KIMI_CODE_CONFIG_TOML, _codeConfigCache);
-  const modelInfo = resolveModelInfo(config);
-  const modelEntry = detail.model ? config.models[detail.model] : null;
+  const resolved = resolveKimiModel(detail.model, config);
   const sessionDir = kimiCodeSessionDirFromWire(wirePath);
   const index = readKimiCodeIndex();
   const indexEntry = sessionDir ? (index.get(sessionDir) || index.get(path.basename(sessionDir))) : null;
@@ -1387,10 +1490,9 @@ function getKimiCodeWireContext(wirePath, fallbackProject = null) {
   const stateMeta = statePath && fs.existsSync(statePath)
     ? readKimiCodeState(statePath)
     : { title: null, agents: {} };
-  const modelId = (modelEntry && modelEntry.model) || detail.model || modelInfo.model;
   return {
     project: indexEntry?.workDir || kimiCodeProjectFromState(stateMeta) || detail.project || fallbackProject || null,
-    contextWindowMax: (modelEntry && modelEntry.maxContext) || modelInfo.maxContext || contextWindowForModel(modelId, 'kimi') || 0,
+    contextWindowMax: resolved.maxContext,
   };
 }
 
@@ -1490,7 +1592,6 @@ function getActiveSessionsV2(activeThresholdMs, now) {
 
   const index = readKimiCodeIndex();
   const config = readConfigToml(KIMI_CODE_CONFIG_TOML, _codeConfigCache);
-  const modelInfo = resolveModelInfo(config);
   const sessions = [];
   const sessionRecords = [];
 
@@ -1548,7 +1649,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
       }
       _perf.parsedActiveAgentWires++;
       const sessionId = record.agentName === 'main' ? `kimi-${sessionDirName}` : `kimi-${sessionDirName}::${record.agentName}`;
-      const fold = activeWire(record.wirePath, record.stat, projectHint, sessionId, true, now);
+      const fold = activeWire(record.wirePath, record.stat, projectHint, sessionId, true);
       const { detail } = fold;
       folds.set(record.agentName, fold);
       detailsByAgentName.set(record.agentName, detail);
@@ -1559,10 +1660,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
     if (!hasMainRecord) {
       const modelKey = kimiCodeSessionModelKey(detailsByAgentName, agentRecords, now, activeThresholdMs)
         || config.defaultModel;
-      const modelEntry = modelKey ? config.models[modelKey] : null;
-      const model = (modelEntry && modelEntry.displayName) || modelInfo.displayName || modelInfo.model || 'kimi';
-      const modelId = (modelEntry && modelEntry.model) || modelKey || modelInfo.model || model;
-      const ctxMax = (modelEntry && modelEntry.maxContext) || modelInfo.maxContext || contextWindowForModel(modelId, 'kimi') || 0;
+      const resolvedModel = resolveKimiModel(modelKey, config);
       const sessionId = `kimi-${sessionDirName}`;
       sessions.push(sessionFromFiles({
         sessionId,
@@ -1572,7 +1670,8 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         agentName: title,
         userNamed: Boolean(title),
         agentType: 'main',
-        model,
+        model: resolvedModel.model,
+        ...(resolvedModel.displayModel ? { displayModel: resolvedModel.displayModel } : {}),
         status: 'active',
         lastActivity: latestAgentActivity,
         project,
@@ -1580,7 +1679,18 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         lastTool: null,
         lastToolInput: null,
         dialogue: null,
-        tokenUsage: emptyKimiCodeUsage(ctxMax),
+        tokenUsage: {
+          availability: 'unavailable',
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheCreate: 0,
+          totalInput: 0,
+          totalOutput: 0,
+          contextWindow: 0,
+          contextWindowMax: resolvedModel.maxContext,
+          turnCount: 0,
+        },
         gitEvents: [],
         parentSessionId: null,
       }, path.join(sessionPath, 'agents', 'main', 'wire.jsonl'), statePath));
@@ -1595,11 +1705,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
 
       const fold = folds.get(agentName);
       const { detail, sessionId } = fold;
-      const modelKey = detail.model || config.defaultModel;
-      const modelEntry = modelKey ? config.models[modelKey] : null;
-      const model = (modelEntry && modelEntry.displayName) || modelInfo.displayName || modelInfo.model || 'kimi';
-      const modelId = (modelEntry && modelEntry.model) || modelKey || modelInfo.model || model;
-      const ctxMax = (modelEntry && modelEntry.maxContext) || modelInfo.maxContext || contextWindowForModel(modelId, 'kimi') || 0;
+      const resolvedModel = resolveKimiModel(detail.model, config);
       const agentLabel = isMain ? title : agentName;
 
       sessions.push(sessionFromFiles({
@@ -1610,7 +1716,8 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         agentName: agentLabel,
         userNamed: isMain && Boolean(title),
         agentType: isMain ? 'main' : 'sub-agent',
-        model,
+        model: resolvedModel.model,
+        ...(resolvedModel.displayModel ? { displayModel: resolvedModel.displayModel } : {}),
         status: 'active',
         lastActivity,
         project,
@@ -1618,7 +1725,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
         lastTool: detail.lastTool,
         lastToolInput: detail.lastToolInput,
         dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-        tokenUsage: { ...fold.tokenUsage, contextWindowMax: ctxMax },
+        tokenUsage: { ...fold.tokenUsage, contextWindowMax: resolvedModel.maxContext },
         gitEvents: wireGitEvents(wirePath, fold, project),
         lastResults: fold.results.slice(),
         ...fold.turn,
@@ -1775,7 +1882,6 @@ class KimiAdapter {
     const legacyWires = discoverLegacyKimiWires();
     if (legacyWires.length) {
       const config = readConfigToml();
-      const modelInfo = resolveModelInfo(config);
 
       try {
         for (const record of legacyWires) {
@@ -1785,8 +1891,9 @@ class KimiAdapter {
           const project = resolveProjectPath(projectHash);
 
           const title = sessionState(statePath, getSessionTitle);
-          const fold = activeWire(wirePath, stat, project, `kimi-${sessionId}`, false, now);
+          const fold = activeWire(wirePath, stat, project, `kimi-${sessionId}`, false);
           const { detail } = fold;
+          const resolvedModel = resolveKimiModel(detail.model, config);
 
           sessions.push(sessionFromFiles({
             sessionId: `kimi-${sessionId}`,
@@ -1796,7 +1903,8 @@ class KimiAdapter {
             agentName: title,
             userNamed: Boolean(title),
             agentType: 'main',
-            model: detail.model || modelInfo.displayName || modelInfo.model || 'kimi',
+            model: resolvedModel.model,
+            ...(resolvedModel.displayModel ? { displayModel: resolvedModel.displayModel } : {}),
             status: 'active',
             lastActivity: stat.mtimeMs,
             project,
@@ -1804,7 +1912,7 @@ class KimiAdapter {
             lastTool: detail.lastTool,
             lastToolInput: detail.lastToolInput,
             dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-            tokenUsage: { ...fold.tokenUsage },
+            tokenUsage: { ...fold.tokenUsage, contextWindowMax: fold.tokenUsage.contextWindowMax || resolvedModel.maxContext },
             gitEvents: wireGitEvents(wirePath, fold, project),
             parentSessionId: null,
           }, wirePath, statePath));

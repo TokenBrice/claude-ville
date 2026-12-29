@@ -128,6 +128,7 @@ test('OpenCode session projection emits transcript provenance, timing, state, an
   assert.equal(session.turnStartedAt, startedAt);
   assert.deepEqual(session.cost, {
     usd: 0.0125,
+    availability: 'observed',
     source: 'provider',
     rateMatch: null,
     rateRevision: session.cost.rateRevision,
@@ -135,4 +136,34 @@ test('OpenCode session projection emits transcript provenance, timing, state, an
   });
   assert.equal(typeof session.cost.rateRevision, 'string');
   assert.ok(session.cost.rateRevision.length > 0);
+});
+
+test('OpenCode keeps streaming assistant text working until step-finish or completed message, and prioritizes blocked questions', () => {
+  const streaming = getOpenCodeTurnState([
+    userTurn(),
+    part({ id: 'partial-text', type: 'text', created: NOW - 2_000, data: { text: 'Checking files...' } }),
+  ]);
+  assert.equal(streaming.turnState, 'working');
+
+  const completedMsg = getOpenCodeTurnState([
+    userTurn(),
+    { ...part({ id: 'done-text', type: 'text', created: NOW - 2_000, data: { text: 'All done.' } }), messageCompleted: NOW - 1_500 },
+  ]);
+  assert.equal(completedMsg.turnState, 'awaiting_input');
+  assert.equal(completedMsg.awaitingSince, NOW - 1_500);
+
+  for (const tools of [['bash', 'question'], ['question', 'bash']]) {
+    const state = getOpenCodeTurnState([
+      userTurn(),
+      ...tools.map((tool, index) => part({
+        id: `t-${index}`,
+        type: 'tool',
+        created: NOW - 5_000 + index * 100,
+        data: { tool, state: { status: 'running', time: { start: NOW - 5_000 + index * 100 } } },
+      })),
+    ]);
+    assert.equal(state.turnState, 'tool_pending');
+    assert.equal(state.pendingTool, 'question');
+    assert.equal(state.waitReason, 'question');
+  }
 });

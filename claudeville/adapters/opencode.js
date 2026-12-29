@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { MODEL_REVISION, contextWindowForModel } = require('../src/config/models.generated.js');
-const { dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
+const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, resolveRepoIdentity, stableHash } = require('./gitEvents');
 const {
   createDetailResponse,
   normalizeCacheTokens,
@@ -23,8 +23,8 @@ const {
 const { createSqliteReader } = require('./lib/t3StateDb');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
-const { classifyPendingTool, deriveTurnState } = require('./turnState');
-const { TOOL_RESULT_LIMIT, toolResultId } = require('./toolResults');
+const { deriveTurnState, selectPendingTool } = require('./turnState');
+const { TOOL_RESULT_LIMIT, toolResultId, toolResultLocation } = require('./toolResults');
 
 const OPENCODE_CONFIG_DIR = process.env.CLAUDEVILLE_OPENCODE_CONFIG_DIR
   || path.join(os.homedir(), '.config', 'opencode');
@@ -67,11 +67,19 @@ const ACTIVE_SESSION_CANDIDATE_SQL = `
   SELECT ${SESSION_FIELDS},
          COUNT(candidate_part.rowid) AS partCount, MAX(candidate_part.rowid) AS lastPart,
          MAX(candidate_part.time_updated) AS partUpdated,
+         COALESCE(SUM(LENGTH(candidate_part.data)), 0) AS partBytes,
          MAX(s.time_updated, COALESCE(MAX(candidate_part.time_updated), 0)) AS latestActivity
   FROM session s
   LEFT JOIN project p ON p.id = s.project_id
   LEFT JOIN part candidate_part ON candidate_part.session_id = s.id
-  WHERE s.time_archived IS NULL AND s.time_updated >= :cutoff
+  WHERE s.time_archived IS NULL
+    AND (
+      s.time_updated >= :cutoff
+      OR EXISTS (
+        SELECT 1 FROM part recent_part
+        WHERE recent_part.session_id = s.id AND recent_part.time_updated >= :cutoff
+      )
+    )
   GROUP BY s.id
   ORDER BY latestActivity DESC, s.id
   LIMIT :limit
@@ -218,6 +226,7 @@ function normalizePartRow(row) {
     messageId: row.message_id,
     sessionId: row.session_id,
     role: row.role || null,
+    messageCompleted: Number(row.message_completed) || null,
     timeCreated: Number(row.time_created) || 0,
     timeUpdated: Number(row.time_updated) || 0,
     type: data?.type || null,
@@ -278,6 +287,7 @@ function partProjectionSelect() {
     p.time_created,
     p.time_updated,
     json_extract(m.data, '$.role') AS role,
+    json_extract(m.data, '$.time.completed') AS message_completed,
     json_extract(p.data, '$.type') AS part_type,
     json_extract(p.data, '$.tool') AS tool,
     substr(json_extract(p.data, '$.text'), 1, 1200) AS text,
@@ -403,11 +413,11 @@ function getLastMessage(parts) {
   return null;
 }
 
-function getOpenCodeTurnState(parts, now = Date.now()) {
+function getOpenCodeTurnState(parts) {
   const projectedParts = Array.isArray(parts) ? parts : [];
   if (!projectedParts.length) {
     return {
-      ...deriveTurnState({ known: false }, now),
+      ...deriveTurnState({ known: false }),
       apiError: null,
       turnStartedAt: null,
     };
@@ -424,19 +434,19 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
   }
 
   const currentTurn = projectedParts.slice(turnStartIndex);
-  let pendingTool = null;
-  let pendingSince = null;
+  const pendingCalls = [];
   for (const part of currentTurn) {
     if (part?.type !== 'tool') continue;
     const status = String(part.data?.state?.status || '').toLowerCase();
     if (status !== 'pending' && status !== 'running') continue;
-    const tool = normalizeToolName(part.data?.tool);
-    const blocked = classifyPendingTool({ provider: 'opencode', tool }).blocked;
-    if (pendingTool && !blocked) continue;
-    pendingTool = tool;
-    pendingSince = Number(part.data?.state?.time?.start) || observedAtForPart(part);
-    if (blocked) break;
+    pendingCalls.push({
+      tool: normalizeToolName(part.data?.tool),
+      since: Number(part.data?.state?.time?.start) || observedAtForPart(part),
+    });
   }
+  const selectedPending = selectPendingTool(pendingCalls, 'opencode');
+  let pendingTool = selectedPending?.tool || null;
+  let pendingSince = selectedPending?.since || null;
 
   const failure = currentTurn.find(part => part?.type === 'message-error') || null;
   if (failure) pendingTool = pendingSince = null;
@@ -450,13 +460,16 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
     }
   }
   const finishReason = String(lastFinish?.data?.reason || '').toLowerCase();
-  const turnEnded = !!failure || !pendingTool && (
-    (lastFinish && finishReason && finishReason !== 'tool-calls')
-    || (!finishReason && !!lastAssistantText)
+  const hasTerminalFinish = Boolean(
+    lastFinish && finishReason !== 'tool-calls' && finishReason !== 'tool_calls',
   );
+  const hasCompletedMessage = Boolean(lastAssistantText?.messageCompleted);
+  const turnEnded = !!failure || (!pendingTool && (hasTerminalFinish || hasCompletedMessage));
   const turnEndedAt = failure
     ? failure.data.completedAt || observedAtForPart(failure)
-    : observedAtForPart(lastFinish) || observedAtForPart(lastAssistantText);
+    : (hasTerminalFinish ? observedAtForPart(lastFinish) : null)
+      || lastAssistantText?.messageCompleted
+      || observedAtForPart(lastAssistantText);
   // An abort is the operator's own doing: the turn is over, nothing errored.
   const apiError = failure && failure.data.name !== 'MessageAbortedError'
     ? { kind: failure.data.name, status: failure.data.status, at: turnEndedAt }
@@ -469,8 +482,7 @@ function getOpenCodeTurnState(parts, now = Date.now()) {
       turnEnded,
       turnEndedAt,
       provider: 'opencode',
-      permissionMode: 'bypassPermissions',
-    }, now),
+    }),
     apiError,
     turnStartedAt,
   };
@@ -482,6 +494,7 @@ function providerCostFromRow(row) {
   if (!Number.isFinite(usd) || usd < 0) return null;
   return {
     usd,
+    availability: 'observed',
     source: 'provider',
     rateMatch: null,
     rateRevision: MODEL_REVISION,
@@ -525,7 +538,7 @@ function toolInputForPart(part) {
   return null;
 }
 
-function getDialogue(parts, project) {
+function getDialogueCandidates(parts, project) {
   const candidates = [];
   const counts = { intent: 0, thinking: 0, assistant: 0 };
   const projectedParts = Array.isArray(parts) ? parts : [];
@@ -586,7 +599,7 @@ function getDialogue(parts, project) {
     }
   }
 
-  return pickDialogue(candidates, { now: Date.now() });
+  return candidates;
 }
 
 function getTextMessages(parts, maxItems = DETAIL_MESSAGE_OUTPUT_LIMIT) {
@@ -629,7 +642,7 @@ function getToolHistory(parts, maxItems = DETAIL_TOOL_LIMIT) {
 // OpenCode records a command's process exit in the tool part's own state. That
 // number is the only outcome evidence here: a part that merely finished, with
 // no `metadata.exit`, produces no result record.
-function getToolResults(parts, sessionId) {
+function getToolResults(parts, sessionId, project = null) {
   const results = [];
   for (const part of parts) {
     if (part.type !== 'tool') continue;
@@ -641,8 +654,11 @@ function getToolResults(parts, sessionId) {
     const startedAt = Number(state.time?.start) || null;
     const tool = normalizeToolName(part.data.tool);
     if (!tool) continue;
-    const detail = summarizeToolInput(state.input || part.data.input || {}, { maxLength: 80 }) || '';
+    const input = state.input || part.data.input || {};
+    const detail = summarizeToolInput(input, { maxLength: 80 }) || '';
     const callId = part.data.callID || part.data.callId || part.id || null;
+    const command = typeof input.command === 'string' ? input.command : (typeof input.cmd === 'string' ? input.cmd : null);
+    const cwd = typeof input.workdir === 'string' && input.workdir.trim() ? input.workdir.trim() : project;
     results.push({
       id: toolResultId({ provider: 'opencode', sessionId, callId, tool, detail, completedAt }),
       tool,
@@ -652,6 +668,7 @@ function getToolResults(parts, sessionId) {
       durationMs: startedAt ? Math.max(0, completedAt - startedAt) : null,
       completedAt,
       source: 'transcript',
+      location: toolResultLocation({ cwd, command }),
     });
   }
   return results.slice(-TOOL_RESULT_LIMIT).reverse();
@@ -716,39 +733,61 @@ function rawSessionId(sessionId) {
   return String(sessionId || '').replace(/^opencode-/, '');
 }
 
-function buildOpenCodeSession(row, parts, now = Date.now()) {
+function buildOpenCodeSessionRecord(row, parts) {
   const model = parseModel(row.model);
   const sessionId = `opencode-${row.id}`;
   const tool = getLastTool(parts);
   const project = row.directory || row.worktree || null;
-  const dialogue = getDialogue(parts, project);
+  const dialogueCandidates = getDialogueCandidates(parts, project);
   const title = compactText(row.title, 80) || null;
   const agentName = row.agent || title;
-  const turn = getOpenCodeTurnState(parts, now);
+  const turn = getOpenCodeTurnState(parts);
   const cost = providerCostFromRow(row);
+  const gitEvents = getGitEvents(parts, { provider: 'opencode', sessionId, project });
+  const unresolvedDirs = [...new Set(
+    gitEvents.filter(event => event.unresolved).map(event => event.cwd || project).filter(Boolean),
+  )];
   return {
-    sessionId,
-    provider: 'opencode',
-    agentId: row.id,
-    agentName,
-    name: agentName,
-    agentType: row.parent_id ? 'sub-agent' : 'main',
-    parentSessionId: row.parent_id ? `opencode-${row.parent_id}` : null,
-    project,
-    model: model.label,
-    status: 'active',
-    lastActivity: Number(row.latestActivity) || Number(row.time_updated) || 0,
-    lastTool: tool.lastTool,
-    lastToolInput: tool.lastToolInput,
-    lastMessage: getLastMessage(parts),
-    dialogue,
-    tokenUsage: tokenUsageFromSession(row, parts),
-    ...(cost ? { cost } : {}),
-    ...turn,
-    signalSource: 'transcript',
-    lastResults: getToolResults(parts, sessionId),
-    gitEvents: getGitEvents(parts, { provider: 'opencode', sessionId, project }),
+    dialogueCandidates,
+    frozenGit: gitEvents.map(event => [event.id, frozenGitEventFields(event.id)]),
+    unresolvedGit: gitEvents.some(event => event.unresolved),
+    unresolvedDirs,
+    session: {
+      sessionId,
+      provider: 'opencode',
+      agentId: row.id,
+      agentName,
+      name: agentName,
+      agentType: row.parent_id ? 'sub-agent' : 'main',
+      parentSessionId: row.parent_id ? `opencode-${row.parent_id}` : null,
+      project,
+      model: model.label,
+      status: 'active',
+      lastActivity: Number(row.latestActivity) || Number(row.time_updated) || 0,
+      lastTool: tool.lastTool,
+      lastToolInput: tool.lastToolInput,
+      lastMessage: getLastMessage(parts),
+      dialogue: null,
+      tokenUsage: tokenUsageFromSession(row, parts),
+      ...(cost ? { cost } : {}),
+      ...turn,
+      signalSource: 'transcript',
+      lastResults: getToolResults(parts, sessionId, project),
+      gitEvents,
+    },
   };
+}
+
+function presentOpenCodeSession(record, now = Date.now()) {
+  const dialogue = pickDialogue(record.dialogueCandidates, { now });
+  return {
+    ...record.session,
+    dialogue: dialogue ? { ...dialogue } : null,
+  };
+}
+
+function buildOpenCodeSession(row, parts, now = Date.now()) {
+  return presentOpenCodeSession(buildOpenCodeSessionRecord(row, parts), now);
 }
 
 // Counts and rowids catch deletes and backdated inserts independently of
@@ -818,6 +857,14 @@ function scheduleWalTrailingRefresh(delayMs) {
   _walTrailingTimer.unref?.();
 }
 
+function cachedGitFresh(entry, { allowUnresolvedIfMissing = false } = {}) {
+  if (!entry) return false;
+  if (!entry.frozenGit.every(([id, ref]) => frozenGitEventFields(id) === ref)) return false;
+  if (!entry.unresolvedGit) return true;
+  if (!allowUnresolvedIfMissing) return false;
+  return !entry.unresolvedDirs?.some(dir => Boolean(resolveRepoIdentity(dir)?.repoRoot));
+}
+
 function activeSessions(db, threshold) {
   const now = Date.now();
   const cutoff = now - threshold;
@@ -832,13 +879,16 @@ function activeSessions(db, threshold) {
   if (deferWal && prior.revision !== db.revision && hasUrgentWalChange(db, cutoff, prior.at)) {
     deferWal = false;
   }
+  const priorGitFresh = prior
+    ? prior.orderedIds.every(id => cachedGitFresh(prior.byId.get(id), { allowUnresolvedIfMissing: true }))
+    : false;
   if (prior && prior.threshold === threshold && (prior.revision === db.revision || deferWal)
-    && cutoff >= prior.cutoff && cutoff <= prior.expires) {
+    && cutoff >= prior.cutoff && cutoff <= prior.expires && priorGitFresh) {
     if (deferWal && prior.revision !== db.revision) {
       scheduleWalTrailingRefresh(walWindowRemaining);
     }
     hits++;
-    return prior.sessions;
+    return prior.orderedIds.map(id => presentOpenCodeSession(prior.byId.get(id), now));
   }
   cancelWalTrailingRefresh();
   misses++;
@@ -848,11 +898,15 @@ function activeSessions(db, threshold) {
   const byId = new Map();
   const dirty = [];
   let expires = Infinity;
+  const revisionChanged = !prior || prior.revision !== db.revision;
   for (const row of rows) {
-    expires = Math.min(expires, row.time_updated);
+    const activity = Number(row.latestActivity) || Number(row.time_updated) || 0;
+    expires = Math.min(expires, activity);
     const old = prior?.byId.get(row.id);
     const message = messages.get(row.id);
-    if (old && old.message === message && Object.keys(row).every(field => row[field] === old.row[field])) {
+    const pendingCollisionRisk = revisionChanged && old?.session?.turnState === 'tool_pending';
+    if (old && !pendingCollisionRisk && cachedGitFresh(old) && old.message === message
+      && Object.keys(row).every(field => row[field] === old.row[field])) {
       byId.set(row.id, old);
     } else {
       dirty.push(row);
@@ -865,12 +919,22 @@ function activeSessions(db, threshold) {
     const batch = dirty.slice(i, i + PART_SESSION_BATCH);
     const parts = getRecentPartsForSessions(db, batch.map(row => row.id));
     for (const row of batch) {
-      const session = sessionFromFiles(buildOpenCodeSession(row, parts.get(row.id), now), OPENCODE_DB);
-      byId.set(row.id, { row, message: messages.get(row.id), session });
+      const built = buildOpenCodeSessionRecord(row, parts.get(row.id));
+      const session = sessionFromFiles(built.session, OPENCODE_DB);
+      byId.set(row.id, {
+        row,
+        message: messages.get(row.id),
+        session,
+        dialogueCandidates: built.dialogueCandidates,
+        frozenGit: built.frozenGit,
+        unresolvedGit: built.unresolvedGit,
+        unresolvedDirs: built.unresolvedDirs,
+      });
     }
   }
-  const sessions = rows.map(row => byId.get(row.id).session);
-  db.active = { byId, sessions, threshold, cutoff, expires, revision: db.revision, main, at: now };
+  const orderedIds = rows.map(row => row.id);
+  const sessions = orderedIds.map(id => presentOpenCodeSession(byId.get(id), now));
+  db.active = { byId, orderedIds, sessions, threshold, cutoff, expires, revision: db.revision, main, at: now };
   activeCount = sessions.length;
   return sessions;
 }

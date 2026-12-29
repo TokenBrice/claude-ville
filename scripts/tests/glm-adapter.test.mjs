@@ -265,15 +265,18 @@ test('a message split over several records counts its usage once', () => {
     assert.equal(session.contextWindowMax, 1_000_000);
 });
 
-test('normalization gives the z.AI identity and a registry cost estimate', () => {
+test('normalization gives the z.AI identity and a per-model registry cost estimate', () => {
     const session = normalizeSession(byName('lane-a'));
     assert.equal(session.provider, 'zai');
     assert.equal(session.spriteId, 'agent.zai.glm');
     assert.equal(session.headless, true);
-    // Claude Code prices a model it does not know; that figure is dropped.
+    // lane-a spans glm-5.3-flash (150 in / 100 cacheRead / 30 out) and glm-5.3 (80 in / 150 cacheRead / 15 out).
+    assert.deepEqual(Object.keys(session.tokenUsage.byModel).sort(), ['glm-5.3', 'glm-5.3-flash']);
     assert.equal(session.cost.source, 'estimate');
-    assert.equal(session.cost.rateMatch, 'glm-5-3');
+    assert.equal(session.cost.rateMatch, null);
     assert.equal(session.cost.unknownModel, false);
+    const expectedUsd = (150 * 0.15 + 30 * 0.5 + 100 * 0.03 + 80 * 1.4 + 15 * 4.4 + 150 * 0.26) / 1e6;
+    assert.ok(Math.abs(session.cost.usd - expectedUsd) < 1e-12, `expected ${expectedUsd}, got ${session.cost.usd}`);
 });
 
 test('a failed job in a worktree closes its turn in error', () => {
@@ -423,4 +426,93 @@ test('watch paths cover the journal and running transcripts only', () => {
     const paths = adapter.getWatchPaths({ sessions });
     assert.deepEqual(paths.filter(item => item.kind === 'discovery').map(item => item.path).sort(), [STATE, path.join(STATE, 'journal.jsonl')].sort());
     assert.deepEqual(paths.filter(item => item.kind === 'transcript').map(item => item.sessionId), ['zai-glmth_mvt0aaaa_0000000a']);
+});
+
+test('live continuation job resets preceding closed turn until the new job writes', () => {
+    const journalPath = path.join(STATE, 'journal.jsonl');
+    const originalJournal = fs.readFileSync(journalPath, 'utf8');
+    const threadId = 'glmth_mwt0cont_000000c1';
+    const sessionUuid = 'c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1';
+    const threadMeta = path.join(STATE, 'threads', `${threadId}.json`);
+    const transcriptDir = path.join(STATE, 'threads', threadId, 'home', 'projects', slug(PROJECT));
+    const transcriptPath = path.join(transcriptDir, `${sessionUuid}.jsonl`);
+    try {
+        fs.mkdirSync(transcriptDir, { recursive: true });
+        fs.writeFileSync(threadMeta, JSON.stringify({ claude_session: sessionUuid, cwd: PROJECT }));
+        fs.writeFileSync(transcriptPath, `${JSON.stringify({
+            type: 'assistant',
+            uuid: 'c1-prev',
+            timestamp: new Date(NOW - 30_000).toISOString(),
+            message: {
+                role: 'assistant',
+                id: 'msg_prev_end',
+                model: 'glm-5.4',
+                stop_reason: 'end_turn',
+                content: [{ type: 'text', text: 'Previous turn finished.' }],
+            },
+        })}\n`);
+        fs.appendFileSync(journalPath, `\n${JSON.stringify({
+            ts: NOW - 5_000,
+            event: 'started',
+            job_id: 'glm_mwt0cont_000000c2',
+            session_id: threadId,
+            kind: 'continue',
+            owner_pid: process.pid,
+            owner_start: liveStartTime(),
+            model: 'glm-5.4',
+            cwd: PROJECT,
+            label: 'lane-continue',
+        })}\n`);
+        const cont = adapter.getActiveSessions(THRESHOLD_MS).find(s => s.agentName === 'lane-continue');
+        assert.ok(cont);
+        assert.equal(cont.turnState, 'working');
+        assert.equal(cont.turnStartedAt, NOW - 5_000);
+    } finally {
+        fs.writeFileSync(journalPath, originalJournal);
+        fs.rmSync(threadMeta, { force: true });
+        fs.rmSync(path.join(STATE, 'threads', threadId), { recursive: true, force: true });
+    }
+});
+
+test('standalone ACP prioritizes blocked question tools over parallel running tools', () => {
+    const previous = process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR;
+    const dir = path.join(ROOT, 'acp-select-pending');
+    fs.mkdirSync(dir, { recursive: true });
+    process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR = dir;
+    try {
+        for (const [id, calls] of [
+            ['order-ab', [
+                { id: 'c1', function: { name: 'run_command', arguments: { command: 'sleep 10' } } },
+                { id: 'c2', function: { name: 'AskUserQuestion', arguments: { question: 'Proceed?' } } },
+            ]],
+            ['order-ba', [
+                { id: 'c1', function: { name: 'AskUserQuestion', arguments: { question: 'Proceed?' } } },
+                { id: 'c2', function: { name: 'run_command', arguments: { command: 'sleep 10' } } },
+            ]],
+        ]) {
+            const file = path.join(dir, `${id}.json`);
+            fs.writeFileSync(file, JSON.stringify({
+                sessionId: id,
+                cwd: PROJECT,
+                model: 'glm-5.4',
+                updatedAt: new Date(NOW).toISOString(),
+                messages: [
+                    { role: 'user', timestamp: new Date(NOW - 5000).toISOString(), content: 'Check.' },
+                    { role: 'assistant', timestamp: new Date(NOW - 1000).toISOString(), tool_calls: calls },
+                ],
+            }));
+            fs.utimesSync(file, NOW / 1000, NOW / 1000);
+        }
+        const active = adapter.getActiveSessions(THRESHOLD_MS);
+        for (const id of ['order-ab', 'order-ba']) {
+            const found = active.find(s => s.sessionId === `zai-${id}`);
+            assert.equal(found?.turnState, 'tool_pending');
+            assert.equal(found?.pendingTool, 'AskUserQuestion');
+            assert.equal(found?.waitReason, 'question');
+        }
+    } finally {
+        if (previous === undefined) delete process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR;
+        else process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR = previous;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

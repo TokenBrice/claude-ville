@@ -85,8 +85,29 @@ const _transcripts = new Map();
 const _threadTails = new Map();
 const _missions = new Map();
 
+function stateRoot() {
+  try {
+    return fs.realpathSync(STATE_DIR);
+  } catch {
+    return path.resolve(STATE_DIR);
+  }
+}
+
 function jobFile(jobId, name) {
   return path.join(JOBS_DIR, jobId, name);
+}
+
+function resolvedJobFile(jobId, name) {
+  return path.join(stateRoot(), 'jobs', jobId, name);
+}
+
+function resolvedJournalFile() {
+  return path.join(stateRoot(), 'journal.jsonl');
+}
+
+function isNonNegativeNumber(value) {
+  return value != null && value !== '' && typeof value !== 'boolean'
+    && Number.isFinite(Number(value)) && Number(value) >= 0;
 }
 
 // The state dir belongs to deepseek-cc-mcp, whose agents run every command
@@ -111,11 +132,12 @@ function regularFileStat(filePath, maxBytes = Infinity) {
 }
 
 function openStateFile(filePath, maxBytes, stat) {
+  let fd;
   try {
     const flags = fs.constants.O_RDONLY
       | (fs.constants.O_NONBLOCK || 0)
       | (fs.constants.O_NOFOLLOW || 0);
-    const fd = fs.openSync(filePath, flags);
+    fd = fs.openSync(filePath, flags);
     const fdStat = fs.fstatSync(fd);
     // Windows reports no inode numbers, so there is no identity to compare.
     if (
@@ -123,13 +145,18 @@ function openStateFile(filePath, maxBytes, stat) {
       || fdStat.size > maxBytes
       || (stat.ino && (fdStat.ino !== stat.ino || fdStat.dev !== stat.dev))
     ) {
-      fs.closeSync(fd);
       return null;
     }
-    return { fd, stat: fdStat };
+    const opened = { fd, stat: fdStat };
+    fd = undefined;
+    return opened;
   } catch (error) {
     if (error?.code) noteReadFailure(error, filePath);
     return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
   }
 }
 
@@ -164,7 +191,18 @@ function emptyTranscript() {
     open: null,
     pendingTool: null,
     pendingSince: null,
-    usage: { input: 0, cacheRead: 0, output: 0, reasoning: 0, turns: 0, costUsd: null },
+    usage: {
+      input: 0,
+      cacheRead: 0,
+      output: 0,
+      reasoning: 0,
+      turns: 0,
+      costUsd: null,
+      inputCount: 0,
+      outputCount: 0,
+      cacheReadCount: 0,
+      reasoningCount: 0,
+    },
     contextTokens: 0,
   };
 }
@@ -181,6 +219,10 @@ function foldTranscriptLine(fold, job, record) {
     usage.cacheRead -= expired.cacheRead;
     usage.output -= expired.output;
     usage.reasoning -= expired.reasoning;
+    usage.inputCount -= expired.hasInput ? 1 : 0;
+    usage.outputCount -= expired.hasOutput ? 1 : 0;
+    usage.cacheReadCount -= expired.hasCacheRead ? 1 : 0;
+    usage.reasoningCount -= expired.hasReasoning ? 1 : 0;
     usage.turns--;
     if (!usage.turns) {
       fold.open = null;
@@ -191,16 +233,25 @@ function foldTranscriptLine(fold, job, record) {
   if (fold.tools[0]?.line <= cutoff) fold.tools.shift();
   const at = job.startedAt + (Number(record?.t_ms) || 0);
   if (record?.type === 'model') {
-    const prompt = Number(record.prompt_tokens) || 0;
-    const cacheRead = Number(record.cache_hit) || 0;
+    const hasPrompt = isNonNegativeNumber(record.prompt_tokens);
+    const hasCacheRead = isNonNegativeNumber(record.cache_hit);
+    const hasOutput = isNonNegativeNumber(record.output_tokens);
+    const hasReasoning = isNonNegativeNumber(record.reasoning_tokens);
+    const prompt = hasPrompt ? Number(record.prompt_tokens) : 0;
+    const cacheRead = hasCacheRead ? Number(record.cache_hit) : 0;
     const input = Math.max(0, prompt - cacheRead);
-    const output = Number(record.output_tokens) || 0;
-    const reasoning = Number(record.reasoning_tokens) || 0;
-    fold.models.push({ line, input, cacheRead, output, reasoning });
+    const output = hasOutput ? Number(record.output_tokens) : 0;
+    const reasoning = hasReasoning ? Number(record.reasoning_tokens) : 0;
+    const hasInput = hasPrompt;
+    fold.models.push({ line, input, cacheRead, output, reasoning, hasInput, hasOutput, hasCacheRead, hasReasoning });
     usage.input += input;
     usage.cacheRead += cacheRead;
     usage.output += output;
     usage.reasoning += reasoning;
+    if (hasInput) usage.inputCount++;
+    if (hasOutput) usage.outputCount++;
+    if (hasCacheRead) usage.cacheReadCount++;
+    if (hasReasoning) usage.reasoningCount++;
     usage.turns++;
     usage.costUsd = reportedCost(record.cost_usd);
     fold.contextTokens = prompt;
@@ -221,8 +272,8 @@ function foldTranscriptLine(fold, job, record) {
   }
 }
 
-function readTranscript(job, stat = regularFileStat(jobFile(job.jobId, 'transcript.jsonl'))) {
-  const file = path.resolve(jobFile(job.jobId, 'transcript.jsonl'));
+function readTranscript(job, stat = regularFileStat(resolvedJobFile(job.jobId, 'transcript.jsonl'))) {
+  const file = resolvedJobFile(job.jobId, 'transcript.jsonl');
   if (!stat) {
     _transcripts.delete(job.jobId);
     return emptyTranscript();
@@ -323,7 +374,21 @@ function readThreadTail(threadId) {
   try {
     const length = Math.min(THREAD_TAIL_BYTES, stat.size);
     const buffer = Buffer.allocUnsafe(length);
-    const bytesRead = Math.max(0, fs.readSync(fd, buffer, 0, length, stat.size - length));
+    let bytesRead = 0;
+    while (bytesRead < length) {
+      let chunk;
+      try {
+        chunk = fs.readSync(fd, buffer, bytesRead, length - bytesRead, stat.size - length + bytesRead);
+      } catch (error) {
+        if (error?.code === 'EAGAIN') {
+          noteReadFailure(error, filePath);
+          return null;
+        }
+        throw error;
+      }
+      if (chunk <= 0) break;
+      bytesRead += chunk;
+    }
     const text = buffer.toString('utf-8', 0, bytesRead);
     if (bytesRead !== length || !/\]\s*}\s*$/.test(text)) throw new SyntaxError('Incomplete thread JSON');
     const open = text.lastIndexOf(ASSISTANT_START);
@@ -358,11 +423,20 @@ function readJobHead(jobId, name, maxBytes = MISSION_HEAD_BYTES) {
 }
 
 function readMission(jobId) {
-  if (_missions.has(jobId)) return _missions.get(jobId);
-  const text = readJobHead(jobId, 'mission.txt');
-  if (sessionFileReadFailed(jobFile(jobId, 'mission.txt'))) return null;
+  const filePath = jobFile(jobId, 'mission.txt');
+  const stat = regularFileStat(filePath);
+  if (!stat) {
+    _missions.delete(jobId);
+    return null;
+  }
+  const key = statCacheKey(filePath, stat);
+  const cached = _missions.get(jobId);
+  if (cached?.key === key && cached.dev === stat.dev) return cached.mission;
+  const text = readHeadText(filePath, MISSION_HEAD_BYTES).trim();
+  if (sessionFileReadFailed(filePath)) return null;
   const mission = text ? text.slice(0, 200) : null;
-  _missions.set(jobId, mission);
+  _missions.delete(jobId);
+  _missions.set(jobId, { key, dev: stat.dev, mission });
   trimCache(_missions, CACHE_MAX);
   return mission;
 }
@@ -371,7 +445,7 @@ function readMission(jobId) {
 
 function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepseek') {
   const usage = {
-    availability: 'observed',
+    availability: 'unavailable',
     input: 0,
     output: 0,
     cacheRead: 0,
@@ -387,6 +461,9 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
   };
   let costUsd = 0;
   let billedJobs = 0;
+  let hasInput = false;
+  let hasOutput = false;
+  let hasAnyToken = false;
   const addBill = value => {
     if (value == null) return;
     costUsd += value;
@@ -394,16 +471,26 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
   };
   for (const job of jobs) {
     if (job.usage) {
-      usage.input += Number(job.usage.input_cache_miss_tokens) || 0;
-      usage.cacheRead += Number(job.usage.input_cache_hit_tokens) || 0;
-      usage.output += Number(job.usage.output_tokens) || 0;
-      usage.reasoningTokens += Number(job.usage.reasoning_tokens) || 0;
+      const jobHasInput = isNonNegativeNumber(job.usage.input_cache_miss_tokens);
+      const jobHasCacheRead = isNonNegativeNumber(job.usage.input_cache_hit_tokens);
+      const jobHasOutput = isNonNegativeNumber(job.usage.output_tokens);
+      const jobHasReasoning = isNonNegativeNumber(job.usage.reasoning_tokens);
+      if (jobHasInput) { hasInput = true; hasAnyToken = true; }
+      if (jobHasOutput) { hasOutput = true; hasAnyToken = true; }
+      if (jobHasCacheRead || jobHasReasoning) hasAnyToken = true;
+      usage.input += jobHasInput ? Number(job.usage.input_cache_miss_tokens) : 0;
+      usage.cacheRead += jobHasCacheRead ? Number(job.usage.input_cache_hit_tokens) : 0;
+      usage.output += jobHasOutput ? Number(job.usage.output_tokens) : 0;
+      usage.reasoningTokens += jobHasReasoning ? Number(job.usage.reasoning_tokens) : 0;
       usage.turnCount += Number(job.usage.model_calls) || 0;
       addBill(reportedCost(job.usage.cost_usd));
       continue;
     }
     // Unfinished: the journal has no totals yet, the transcript does.
     const fold = job === latest ? latestFold : readTranscript(job);
+    if (fold.usage.inputCount > 0) { hasInput = true; hasAnyToken = true; }
+    if (fold.usage.outputCount > 0) { hasOutput = true; hasAnyToken = true; }
+    if (fold.usage.cacheReadCount > 0 || fold.usage.reasoningCount > 0) hasAnyToken = true;
     usage.input += fold.usage.input;
     usage.cacheRead += fold.usage.cacheRead;
     usage.output += fold.usage.output;
@@ -413,14 +500,16 @@ function threadUsage(jobs, latest, latestFold, model = latest?.model || 'deepsee
   }
   usage.totalInput = usage.input;
   usage.totalOutput = usage.output;
-  if (!billedJobs && !usage.input && !usage.output && !usage.cacheRead && !usage.reasoningTokens) usage.availability = 'unavailable';
+  usage.availability = hasInput && hasOutput
+    ? 'observed'
+    : (hasAnyToken || billedJobs > 0 ? 'partial' : 'unavailable');
   return { usage, costUsd: billedJobs ? costUsd : null, billedJobs };
 }
 
 function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   const job = jobs[jobs.length - 1];
   const live = !job.endedAt && ownerAlive(job);
-  const stat = regularFileStat(jobFile(job.jobId, 'transcript.jsonl'));
+  const stat = regularFileStat(resolvedJobFile(job.jobId, 'transcript.jsonl'));
   const lastActivity = job.endedAt || Math.max(job.startedAt, stat?.mtimeMs || 0);
   // A live job stays however quiet it is: a non-streaming model call or a
   // long build writes nothing until it ends.
@@ -428,7 +517,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
 
   const fold = readTranscript(job, stat);
   const sessionId = `deepseek-${threadId}`;
-  const project = job.cwd || null;
+  const project = job.workspace || job.cwd || null;
   const failed = FAILED_STATUSES.has(job.status);
   const turn = job.endedAt
     ? deriveTurnState({ turnEnded: true, turnEndedAt: job.endedAt })
@@ -449,13 +538,14 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
   }
 
   const transcriptPaths = jobs.filter(item => item === job || !item.usage)
-    .map(item => jobFile(item.jobId, 'transcript.jsonl'));
+    .map(item => resolvedJobFile(item.jobId, 'transcript.jsonl'));
   return sessionFromFiles({
     sessionId,
     provider: 'deepseek',
     agentId: threadId,
     agentType: 'main',
     agentName: [...jobs].reverse().find(item => item.label)?.label || null,
+    headless: true,
     model: job.model || 'deepseek',
     reasoningEffort: job.effort,
     status: 'active',
@@ -483,7 +573,7 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
     },
     subagentKind: 'mcp',
     parentSessionId: null,
-  }, JOURNAL_FILE, path.join(THREADS_DIR, `${threadId}.json`), jobFile(job.jobId, 'mission.txt'), ...transcriptPaths);
+  }, resolvedJournalFile(), path.join(THREADS_DIR, `${threadId}.json`), jobFile(job.jobId, 'mission.txt'), ...transcriptPaths);
 }
 
 // ─── Adapter class ──────────────────────────────────────

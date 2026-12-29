@@ -2,23 +2,13 @@ import { DIRECTIONS } from './SpriteSheet.js';
 import { equipmentLayer, layerRecord } from './AgentLayerRecords.js';
 import { codexWeaponPose, drawCodexGauntlet } from './CodexWeaponPose.js';
 import { bakeWeaponFrame, rasterWeaponSource } from './WeaponFrames.js';
+import { CODEX_EQUIPMENT_BY_CLASS } from '../shared/ModelVisualIdentity.js';
 
 export const codexEquipmentCache = { frames: new Map(), pixels: 0 };
 // Baked weapon frames (3.8): one per (source, flip, scale, angle), shared by
 // every sprite; a full roster of weapons, gear and grips over 8 facings.
 const CODEX_EQUIPMENT_CACHE_ENTRY_LIMIT = 320;
 const CODEX_EQUIPMENT_CACHE_PIXEL_LIMIT = 2_000_000;
-
-const CODEX_EQUIPMENT_BY_CLASS = Object.freeze({
-    codex: 'runeblade',
-    spark: 'runeblade',
-    gpt54: 'runeblade',
-    gpt55: 'runeblade',
-    gpt56sol: 'dawnblade',
-    gpt56terra: 'earthbreaker',
-    gpt56luna: 'crescentSaber',
-    gpt6astra: 'worldsplitter',
-});
 // Exported so the layering invariant is testable: a weapon whose sprite is
 // authored empty-handed must not be forced behind the body, or the villager
 // grips air while the blade hides in its own silhouette.
@@ -215,49 +205,22 @@ export const CodexEquipmentRenderer = {
         if (this.assets?.has?.(identity?.spriteId)) {
             geometry.authoredGrip = codexWeaponPose(identity.spriteId, frameGeometry, directionKey, equipment);
         }
-        const heavyGearBaked = identity?.codexHeavyGearBaked && this.assets?.has?.(identity.spriteId);
-        const heavyArmor = !heavyGearBaked && (equipment === 'greatsword' || equipment === 'polearm');
-        const warlord = equipment === 'polearm';
         const assetDef = CODEX_WEAPON_ASSETS[equipment] || null;
         const assetDrawsBehindBody = geometry.authoredGrip
             ? geometry.authoredGrip.backLayer
             : assetDef && this._assetWeaponBackLayer(assetDef, directionKey);
 
-        if (equipment === 'multitool' && geometry.authoredGrip) {
-            if (layer === (assetDrawsBehindBody ? 'back' : 'front')) {
-                this._drawWeaponAt(ctx, geometry.authoredGrip, geometry.drawScale, 'multitool', c => this._drawCodexMultitool(c));
-            }
-            if (layer === (geometry.authoredGrip.behindBody ? 'back' : 'front')) {
-                drawCodexGauntlet(ctx, geometry.authoredGrip, geometry.drawScale);
-            }
-            return;
-        }
-
         if (layer === 'back') {
-            if (heavyArmor) {
-                this._drawWeaponAt(ctx, geometry.torso, geometry.drawScale, `cape:${warlord ? 1 : 0}:${directionKey}`,
-                    c => this._drawCodexCape(c, warlord, directionKey));
-            }
-
             if (assetDef && assetDrawsBehindBody) {
                 this._drawCodexAssetEquipment(ctx, assetDef, geometry, directionKey, 'asset');
                 if (geometry.authoredGrip?.behindBody) {
                     this._drawCodexAssetEquipment(ctx, assetDef, geometry, directionKey, 'hands');
                 }
-            } else if (!geometry.authoredGrip && equipment === 'engineerWrench' && this._weaponBackCarryDirection(directionKey)) {
-                this._drawWeaponAt(ctx, geometry.backCarry, geometry.drawScale, 'backWrench', c => this._drawCodexBackWrench(c));
             }
             return;
         }
 
         if (layer !== 'front') return;
-
-        if (heavyArmor) {
-            this._drawWeaponAt(ctx, geometry.torso, geometry.drawScale, `armor:${warlord ? 1 : 0}:${directionKey}`,
-                c => this._drawCodexHeavyArmor(c, warlord, directionKey));
-            this._drawWeaponAt(ctx, geometry.head, geometry.drawScale, `helmet:${warlord ? 1 : 0}:${directionKey}`,
-                c => this._drawCodexHeavyHelmet(c, warlord, directionKey));
-        }
 
         if (assetDef) {
             if (!assetDrawsBehindBody) this._drawCodexAssetEquipment(ctx, assetDef, geometry, directionKey, 'asset');
@@ -265,19 +228,7 @@ export const CodexEquipmentRenderer = {
             return;
         }
 
-        if (equipment === 'multitool') {
-            this._drawWeaponAt(ctx, geometry.rightHand, geometry.drawScale, 'multitool+grip', c => {
-                this._drawCodexMultitool(c);
-                this._drawWeaponGripHand(c);
-            });
-        } else if (equipment === 'runeblade') {
-            this._drawWeaponAt(ctx, geometry.rightHand, geometry.drawScale, 'runeblade+grip', c => {
-                this._drawCodexRuneblade(c);
-                this._drawWeaponGripHand(c);
-            });
-        } else if (equipment === 'swordShield') {
-            this._drawWeaponAt(ctx, geometry.shield, geometry.drawScale, `shield:${geometry.shieldSlim ? 1 : 0}`,
-                c => this._drawCodexShield(c, geometry.shieldSlim));
+        if (equipment === 'runeblade') {
             this._drawWeaponAt(ctx, geometry.rightHand, geometry.drawScale, 'runeblade+grip', c => {
                 this._drawCodexRuneblade(c);
                 this._drawWeaponGripHand(c);
@@ -565,26 +516,6 @@ export const CodexEquipmentRenderer = {
         return -0.54;
     },
 
-    _drawCodexMultitool(ctx) {
-        this._drawWeaponStroke(ctx, '#0b2430', 5, [[-6, 5], [6, -3]]);
-        this._drawWeaponStroke(ctx, '#7f8f9b', 3, [[-6, 5], [6, -3]]);
-        ctx.fillStyle = '#0b2430';
-        ctx.fillRect(3, -8, 9, 6);
-        ctx.fillStyle = '#dce8ec';
-        ctx.fillRect(5, -7, 5, 2);
-        ctx.fillRect(9, -6, 3, 4);
-        ctx.fillStyle = '#0b2430';
-        ctx.fillRect(9, -4, 4, 2);
-        ctx.fillStyle = '#0b2430';
-        ctx.fillRect(-5, 3, 8, 5);
-        ctx.fillStyle = '#b47a35';
-        ctx.fillRect(-4, 4, 6, 3);
-        ctx.fillStyle = '#f8c45f';
-        ctx.fillRect(-1, 4, 2, 2);
-        ctx.fillStyle = '#7be3d7';
-        ctx.fillRect(-3, 5, 1, 1);
-    },
-
     _drawCodexRuneblade(ctx) {
         this._drawTaperedBlade(ctx, 0, -2, 10, -29, 4.0, 0.7);
         ctx.strokeStyle = '#7be3d7';
@@ -654,214 +585,6 @@ export const CodexEquipmentRenderer = {
         ctx.fillRect(-16, 24, 9, 4);
     },
 
-    _drawCodexShield(ctx, slim = false, ornate = false) {
-        const outline = slim
-            ? [[-7, -15], [9, -11], [8, 8], [1, 18], [-7, 9]]
-            : [[-13, -17], [12, -12], [10, 9], [0, 19], [-11, 9]];
-        const face = slim
-            ? [[-5, -13], [7, -9], [6, 7], [1, 15], [-5, 7]]
-            : [[-10, -14], [9, -10], [8, 7], [0, 16], [-9, 7]];
-        ctx.fillStyle = '#0b2430';
-        this._fillWeaponPolygon(ctx, outline);
-        ctx.fillStyle = ornate ? '#a6b2b8' : '#7f8f9b';
-        this._fillWeaponPolygon(ctx, face);
-        ctx.fillStyle = ornate ? '#2e5360' : '#214b5a';
-        this._fillWeaponPolygon(ctx, face.map(([x, y]) => [x + (slim ? 1 : 2), y + 2]));
-        ctx.fillStyle = '#f8c45f';
-        ctx.fillRect(slim ? 0 : -1, -7, 3, 12);
-        ctx.fillRect(slim ? -3 : -5, -2, slim ? 9 : 12, 3);
-        if (ornate) {
-            ctx.fillStyle = '#7be3d7';
-            ctx.fillRect(slim ? 1 : 0, -11, 2, 4);
-            ctx.fillRect(slim ? 1 : 0, 7, 2, 3);
-            ctx.fillStyle = '#fff1b8';
-            ctx.fillRect(slim ? -4 : -6, -1, slim ? 11 : 14, 1);
-        }
-        ctx.fillStyle = '#0b2430';
-        ctx.fillRect(slim ? 3 : 5, -5, slim ? 5 : 6, 9);
-        ctx.fillStyle = '#7be3d7';
-        ctx.fillRect(slim ? 4 : 6, -4, slim ? 3 : 4, 7);
-        ctx.fillStyle = '#f8c45f';
-        ctx.fillRect(slim ? 3 : 5, -1, slim ? 6 : 8, 2);
-        ctx.fillStyle = 'rgba(223, 252, 255, 0.75)';
-        ctx.fillRect(slim ? -3 : -7, -10, slim ? 3 : 4, 2);
-    },
-
-    _drawCodexCape(ctx, majestic = false, directionKey = 's') {
-        const sideBias = ['e', 'ne', 'se'].includes(directionKey)
-            ? -3
-            : ['w', 'nw', 'sw'].includes(directionKey)
-                ? 3
-                : 0;
-        const topHalf = majestic ? 22 : 17;
-        const bottomHalf = majestic ? 25 : 19;
-        const length = majestic ? 56 : 46;
-        const lift = directionKey === 'n' ? -4 : 0;
-        const cape = [
-            [-topHalf + sideBias, -3 + lift],
-            [topHalf + sideBias, -3 + lift],
-            [bottomHalf + sideBias + 5, length],
-            [0 + sideBias, length + (majestic ? 8 : 4)],
-            [-bottomHalf + sideBias - 5, length],
-        ];
-        ctx.fillStyle = '#0b1118';
-        this._fillWeaponPolygon(ctx, cape.map(([x, y]) => [x, y + 2]));
-        ctx.fillStyle = majestic ? '#3e183f' : '#26364c';
-        this._fillWeaponPolygon(ctx, cape);
-        ctx.fillStyle = majestic ? '#64305f' : '#38536b';
-        this._fillWeaponPolygon(ctx, [
-            [-7 + sideBias, 0 + lift],
-            [topHalf - 2 + sideBias, 0 + lift],
-            [bottomHalf - 5 + sideBias, length - 2],
-            [1 + sideBias, length + (majestic ? 5 : 2)],
-        ]);
-        ctx.strokeStyle = majestic ? '#f8c45f' : '#7be3d7';
-        ctx.lineWidth = majestic ? 2 : 1;
-        ctx.beginPath();
-        ctx.moveTo(-topHalf + sideBias, -1 + lift);
-        ctx.lineTo(-bottomHalf + sideBias - 3, length - 1);
-        ctx.moveTo(topHalf + sideBias, -1 + lift);
-        ctx.lineTo(bottomHalf + sideBias + 3, length - 1);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(255, 241, 184, 0.62)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(sideBias, 4 + lift);
-        ctx.lineTo(sideBias - 4, length - 6);
-        ctx.moveTo(sideBias + 10, 7 + lift);
-        ctx.lineTo(sideBias + 7, length - 13);
-        ctx.stroke();
-    },
-
-    _drawCodexHeavyArmor(ctx, warlord = false, directionKey = 's') {
-        const sideView = directionKey === 'e' || directionKey === 'w';
-        const torsoW = sideView ? 14 : (warlord ? 22 : 18);
-        const armorTop = -4;
-        ctx.fillStyle = '#081218';
-        ctx.fillRect(-torsoW / 2 - 3, armorTop - 1, torsoW + 6, 32);
-        ctx.fillStyle = warlord ? '#233340' : '#263a43';
-        this._fillWeaponPolygon(ctx, [
-            [-torsoW / 2, armorTop],
-            [torsoW / 2, armorTop],
-            [torsoW / 2 - 3, 26],
-            [0, 32],
-            [-torsoW / 2 + 3, 26],
-        ]);
-        ctx.fillStyle = warlord ? '#526878' : '#415862';
-        this._fillWeaponPolygon(ctx, [
-            [-torsoW / 2 + 3, 1],
-            [torsoW / 2 - 2, 0],
-            [torsoW / 2 - 5, 13],
-            [0, 18],
-            [-torsoW / 2 + 4, 13],
-        ]);
-        ctx.fillStyle = '#0b2430';
-        ctx.fillRect(-torsoW / 2 - 2, 15, torsoW + 4, 3);
-        ctx.fillStyle = '#f8c45f';
-        ctx.fillRect(-torsoW / 2 + 1, 16, torsoW - 2, 1);
-        ctx.fillRect(-2, 1, 4, 16);
-        ctx.fillStyle = '#7be3d7';
-        ctx.fillRect(-2, 7, 4, 4);
-
-        const pauldronY = warlord ? -3 : 0;
-        const shoulderReach = warlord ? 7 : 5;
-        const shoulderDrop = warlord ? 6 : 5;
-        const leftPauldron = [
-            [-torsoW / 2, pauldronY],
-            [-torsoW / 2 - shoulderReach, pauldronY + 2],
-            [-torsoW / 2 - shoulderReach + 2, pauldronY + shoulderDrop],
-            [-torsoW / 2 - 1, pauldronY + shoulderDrop + 1],
-        ];
-        const rightPauldron = leftPauldron.map(([x, y]) => [-x, y]);
-        ctx.fillStyle = '#071015';
-        this._fillWeaponPolygon(ctx, leftPauldron);
-        this._fillWeaponPolygon(ctx, rightPauldron);
-        ctx.fillStyle = warlord ? '#657682' : '#4d626b';
-        this._fillWeaponPolygon(ctx, leftPauldron.map(([x, y], index) => [
-            x + 1,
-            y + (index === 0 ? 1 : 0),
-        ]));
-        this._fillWeaponPolygon(ctx, rightPauldron.map(([x, y], index) => [
-            x - 1,
-            y + (index === 0 ? 1 : 0),
-        ]));
-        ctx.fillStyle = '#f8c45f';
-        ctx.fillRect(Math.round(-torsoW / 2 - shoulderReach + 3), pauldronY + 2, shoulderReach - 2, 1);
-        ctx.fillRect(Math.round(torsoW / 2 + 1), pauldronY + 2, shoulderReach - 2, 1);
-        if (warlord) {
-            ctx.fillStyle = '#fff1b8';
-            ctx.fillRect(-torsoW / 2 - 5, pauldronY + 1, 3, 1);
-            ctx.fillRect(torsoW / 2 + 2, pauldronY + 1, 3, 1);
-            ctx.fillStyle = '#7be3d7';
-            ctx.fillRect(-torsoW / 2 - 3, 7, 1, 2);
-            ctx.fillRect(torsoW / 2 + 2, 7, 1, 2);
-        }
-    },
-
-    _drawCodexHeavyHelmet(ctx, warlord = false, directionKey = 's') {
-        const visorHidden = directionKey === 'n' || directionKey === 'nw' || directionKey === 'ne';
-        ctx.fillStyle = '#071015';
-        this._fillWeaponPolygon(ctx, [
-            [-12, -7],
-            [-9, -14],
-            [0, -18],
-            [9, -14],
-            [12, -7],
-            [9, 7],
-            [-9, 7],
-        ]);
-        ctx.fillStyle = warlord ? '#61717b' : '#4b6068';
-        this._fillWeaponPolygon(ctx, [
-            [-9, -7],
-            [-7, -12],
-            [0, -15],
-            [7, -12],
-            [9, -7],
-            [7, 5],
-            [-7, 5],
-        ]);
-        ctx.fillStyle = '#f8c45f';
-        ctx.fillRect(-8, -7, 16, 2);
-        ctx.fillRect(-1, -14, 3, 20);
-        if (!visorHidden) {
-            ctx.fillStyle = '#091015';
-            ctx.fillRect(-6, -4, 12, 4);
-            ctx.fillStyle = '#7be3d7';
-            ctx.fillRect(-5, -3, 10, 1);
-        }
-        ctx.fillStyle = '#26343c';
-        ctx.fillRect(-10, -2, 3, 10);
-        ctx.fillRect(7, -2, 3, 10);
-        if (warlord) {
-            ctx.fillStyle = '#0b1118';
-            this._fillWeaponPolygon(ctx, [[-5, -15], [0, -26], [5, -15]]);
-            ctx.fillStyle = '#f8c45f';
-            this._fillWeaponPolygon(ctx, [[-3, -14], [0, -22], [3, -14]]);
-            ctx.fillStyle = '#7be3d7';
-            ctx.fillRect(-1, -19, 3, 4);
-            ctx.fillStyle = '#fff1b8';
-            ctx.fillRect(-12, -10, 4, 2);
-            ctx.fillRect(8, -10, 4, 2);
-        }
-    },
-
-    _drawCodexBackArsenal(ctx, directionKey = 's') {
-        const lean = directionKey === 'e' || directionKey === 'ne' || directionKey === 'se' ? 2
-            : directionKey === 'w' || directionKey === 'nw' || directionKey === 'sw' ? -2
-                : 0;
-        this._drawWeaponStroke(ctx, '#081015', 5, [[-22 + lean, 36], [-5 + lean, -18]]);
-        this._drawWeaponStroke(ctx, '#7f8f9b', 2, [[-22 + lean, 36], [-5 + lean, -18]]);
-        this._drawTaperedBlade(ctx, -5 + lean, -16, -2 + lean, -33, 3.2, 0.6);
-        this._drawWeaponStroke(ctx, '#081015', 5, [[23 + lean, 37], [6 + lean, -15]]);
-        this._drawWeaponStroke(ctx, '#8a5a2a', 2, [[23 + lean, 37], [6 + lean, -15]]);
-        ctx.fillStyle = '#081015';
-        ctx.fillRect(2 + lean, -24, 12, 8);
-        ctx.fillStyle = '#f8c45f';
-        ctx.fillRect(4 + lean, -22, 8, 4);
-        ctx.fillStyle = '#7be3d7';
-        ctx.fillRect(7 + lean, -21, 2, 2);
-    },
-
     _drawCodexShoulderWrench(ctx) {
         this._drawWeaponStroke(ctx, '#0b2430', 6, [[-5, 16], [9, -13]]);
         this._drawWeaponStroke(ctx, '#8a5a2a', 3, [[-5, 16], [9, -13]]);
@@ -869,15 +592,6 @@ export const CodexEquipmentRenderer = {
         this._drawCodexWrenchHead(ctx, 9, -17);
         ctx.fillStyle = '#7be3d7';
         ctx.fillRect(3, -2, 2, 2);
-    },
-
-    _drawCodexBackWrench(ctx) {
-        this._drawWeaponStroke(ctx, '#0b2430', 6, [[-10, 23], [13, -20]]);
-        this._drawWeaponStroke(ctx, '#8a5a2a', 3, [[-10, 23], [13, -20]]);
-        this._drawWeaponStroke(ctx, '#d7a456', 1, [[-7, 16], [12, -18]]);
-        this._drawCodexWrenchHead(ctx, 13, -24);
-        ctx.fillStyle = '#7be3d7';
-        ctx.fillRect(2, 0, 2, 2);
     },
 
     _drawCodexWrenchHead(ctx, x, y) {

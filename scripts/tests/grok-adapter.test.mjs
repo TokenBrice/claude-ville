@@ -129,4 +129,34 @@ test('Grok assembles speech, pairs recorded command exits and probes streams onc
   warm.row();
   const probes = spy.mock.calls.filter(call => String(call.arguments[0]).includes(path.sep + 'warm' + path.sep));
   assert.equal(probes.length, 4);
+  assert.match(row.lastResults[0].location, /^[0-9a-f]{8}$/);
+  assert.equal(adapter.getSessionDetail('grok-outcomes').agentName, 'Builder');
+});
+
+test('Grok prioritizes blocked questions, ignores stale turn_ended events, omits active_sessions watch, and does not count summary cache hits as opens', () => {
+  const grok = session('stale-event', { custom_title: 'Renamed Grok' });
+  const dir = path.join(home, '.grok', 'sessions', '%2Fsrv%2Fapp', 'stale-event');
+  // Older turn_ended in events.jsonl must not override a newer turn/question in updates.jsonl.
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), `${JSON.stringify({
+    type: 'turn_ended',
+    ts: (seconds - 20) * 1000,
+    outcome: 'error',
+  })}\n`);
+  grok.write('user_message_chunk', { content: { type: 'text', text: 'Next turn' } });
+  grok.write('tool_call', { toolCallId: 'q1', title: 'ask_user_question' });
+  grok.write('tool_call', { toolCallId: 't1', title: 'run_terminal_command' });
+
+  const row = grok.row();
+  assert.equal(row.turnState, 'tool_pending');
+  assert.equal(row.pendingTool, 'ask_user_question');
+  assert.equal(row.waitReason, 'question');
+  assert.equal(row.apiError, null);
+  assert.equal(grok.detail().agentName, 'Renamed Grok');
+
+  // Warm pass must not count cached summaries as newly opened files.
+  adapter.getActiveSessions(120_000);
+  const before = adapter.getPerfStats().filesOpened;
+  adapter.getActiveSessions(120_000);
+  assert.equal(adapter.getPerfStats().filesOpened, before);
+  assert.ok(!adapter.getWatchPaths().some(w => String(w.path).endsWith('active_sessions.json')));
 });

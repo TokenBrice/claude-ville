@@ -96,6 +96,21 @@ test('Codex decimal aliases match alternate spellings without claiming longer ve
     for (const raw of ['gpt-5.45', 'gpt-5-45', 'openai/gpt_5_45-preview']) {
         assert.equal(browserRegistry.findModelRow(raw, 'codex').row.id, 'codex.gpt-5', raw);
     }
+    // Version boundaries apply across all versioned aliases (e.g. glm-5.10 != glm-5.1).
+    assert.equal(browserRegistry.findModelRow('glm-5.10', 'zai').isDefault, true);
+    assert.equal(browserRegistry.contextWindowForModel('glm-5.10', 'zai'), 1_000_000);
+    assert.deepEqual(
+        [browserRegistry.ratesForModel('glm-5.10', 'zai').match, browserRegistry.ratesForModel('glm-5.10', 'zai').isGuess],
+        ['glm-5-4', true],
+    );
+    // Bare omp/opencode aliases resolve provider-agnostically while unknown IDs stay unpriced.
+    for (const provider of ['omp', 'opencode']) {
+        assert.equal(browserRegistry.ratesForModel('v4-pro', provider).match, 'v4-pro');
+        assert.equal(browserRegistry.ratesForModel('reasoner', provider).match, 'reasoner');
+        assert.equal(browserRegistry.ratesForModel('4-carbon', provider).match, '4-carbon');
+        assert.equal(browserRegistry.ratesForModel('codex-mini', provider).match, 'default:openai');
+        assert.equal(browserRegistry.ratesForModel('openrouter/qwen/qwen3-coder', provider).rate, null);
+    }
 });
 
 test('Astra identity resolves canonical and provider-qualified IDs without claiming other models', () => {

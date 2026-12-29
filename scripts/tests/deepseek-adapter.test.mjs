@@ -513,3 +513,37 @@ test('job folds survive split appends, reset on rewrites, and skip unchanged fil
     assert.equal(scan().cost.usd, 0);
     assert.equal(scan().cost.availability, 'observed');
 });
+
+test('DeepSeek marks headless, uses workspace project, re-reads newly created mission, handles symlinked STATE_DIR and usage coverage', (t) => {
+    assert.equal(byName('lane-a').headless, true);
+    assert.equal(byName('lane-b').headless, true);
+    assert.equal(byName('lane-b').project, WORKTREE);
+
+    // Absent mission.txt is never permanently cached as null.
+    const realState = hostileState(Date.now());
+    const linkParent = makeTempDir('claudeville-deepseek-symlink-');
+    const linkedState = path.join(linkParent, 'state-link');
+    fs.symlinkSync(realState, linkedState);
+    t.after(() => {
+        fs.rmSync(realState, { recursive: true, force: true });
+        fs.rmSync(linkParent, { recursive: true, force: true });
+    });
+
+    const linkedAdapter = adapterFor(linkedState);
+    const first = linkedAdapter.getActiveSessions(THRESHOLD_MS)[0];
+    assert.ok(first, 'symlinked STATE_DIR is readable');
+    assert.equal(first.headless, true);
+    assert.equal(first.lastPrompt, null);
+    assert.equal(first.tokenUsage.availability, 'unavailable');
+
+    // Create mission.txt after first poll — must be picked up on next poll.
+    fs.writeFileSync(path.join(realState, 'jobs', HOSTILE_JOB_ID, 'mission.txt'), 'Late mission prompt');
+    assert.equal(linkedAdapter.getActiveSessions(THRESHOLD_MS)[0].lastPrompt, 'Late mission prompt');
+
+    // Output-only usage is partial; explicit zero input+output is observed.
+    const transcript = path.join(realState, 'jobs', HOSTILE_JOB_ID, 'transcript.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'model', t_ms: 1, output_tokens: 12 })}\n`);
+    assert.equal(linkedAdapter.getActiveSessions(THRESHOLD_MS)[0].tokenUsage.availability, 'partial');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'model', t_ms: 2, prompt_tokens: 0, output_tokens: 0 })}\n`);
+    assert.equal(linkedAdapter.getActiveSessions(THRESHOLD_MS)[0].tokenUsage.availability, 'observed');
+});

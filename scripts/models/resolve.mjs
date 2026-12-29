@@ -22,18 +22,22 @@ const {
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 function usage() {
-    console.error('Usage: node scripts/models/resolve.mjs <provider> <modelString> [--effort=high] [--json]');
+    console.error('Usage: node scripts/models/resolve.mjs <provider> <modelString> [--effort=high] [--expect=<rowId>] [--json]');
 }
 
 function parseArguments(argv) {
     const positional = [];
     let effort = null;
+    let expect = null;
     let json = false;
     for (const argument of argv) {
         if (argument === '--json') {
             json = true;
         } else if (argument.startsWith('--effort=')) {
             effort = argument.slice('--effort='.length) || null;
+        } else if (argument.startsWith('--expect=')) {
+            expect = argument.slice('--expect='.length) || null;
+            if (!expect) throw new Error('--expect requires a rowId.');
         } else if (argument.startsWith('--')) {
             throw new Error(`Unknown option: ${argument}`);
         } else {
@@ -41,7 +45,20 @@ function parseArguments(argv) {
         }
     }
     if (positional.length !== 2) throw new Error('Provider and modelString are required.');
-    return { provider: positional[0], model: positional[1], effort, json };
+    return { provider: positional[0], model: positional[1], effort, expect, json };
+}
+
+function resolveEffectiveMatch(registry, model, provider) {
+    const direct = registry.findModelRow(model, provider);
+    if (!direct.isDefault) return direct;
+    const agnostic = registry.findModelRow(model);
+    if (!agnostic.isDefault) return agnostic;
+    const inferred = registry.inferModelProvider(model, provider);
+    if (inferred) {
+        const fallback = registry.findModelRow(model, inferred);
+        if (fallback.row) return fallback;
+    }
+    return direct;
 }
 
 function pngDimensions(path) {
@@ -85,9 +102,11 @@ try {
 }
 
 if (options) {
-    const { provider, model, effort, json } = options;
-    const browserMatch = browserRegistry.findModelRow(model, provider);
-    const serverMatch = serverRegistry.findModelRow(model, provider);
+    const { provider, model, effort, expect, json } = options;
+    const browserDirect = browserRegistry.findModelRow(model, provider);
+    const serverDirect = serverRegistry.findModelRow(model, provider);
+    const browserEffective = resolveEffectiveMatch(browserRegistry, model, provider);
+    const serverEffective = resolveEffectiveMatch(serverRegistry, model, provider);
     const browserPricing = browserRegistry.ratesForModel(model, provider);
     const serverPricing = adapterRatesForModel(model, provider);
     const browserContextWindow = browserRegistry.contextWindowForModel(model, provider);
@@ -96,7 +115,7 @@ if (options) {
     const serverIdentity = modelIdentity(model, effort, provider);
     const browserLabel = browserFormatModelLabel(model, effort, provider);
     const serverLabel = serverFormatModelLabel(model, effort, provider);
-    const resolvedRow = browserMatch.row;
+    const resolvedRow = browserEffective.row;
     // Source adapters (omp, opencode) resolve identity through the inferred
     // model family, so check the sprite the presentation actually renders.
     const spriteId = browserIdentity.spriteId || resolvedRow?.spriteId || null;
@@ -128,19 +147,20 @@ if (options) {
         }
     }
 
-    const providerKey = String(provider || '').toLowerCase() === 'openai'
-        ? 'codex'
-        : String(provider || '').toLowerCase();
-    const rowId = browserMatch.isDefault ? `default:${providerKey || 'unknown'}` : browserMatch.row?.id;
+    const rowId = browserEffective.isDefault ? browserEffective.match : browserEffective.row?.id;
+    const matchEntry = (entry) => ({ id: entry.row?.id || null, match: entry.match, isDefault: entry.isDefault });
     const result = {
         raw: model,
         provider,
         effort,
+        expect,
         normalizedCandidates: browserRegistry.pricingModelCandidates(model),
         row: rowId,
         matches: {
-            browser: { id: browserMatch.row?.id || null, match: browserMatch.match, isDefault: browserMatch.isDefault },
-            server: { id: serverMatch.row?.id || null, match: serverMatch.match, isDefault: serverMatch.isDefault },
+            direct: { browser: matchEntry(browserDirect), server: matchEntry(serverDirect) },
+            effective: { browser: matchEntry(browserEffective), server: matchEntry(serverEffective) },
+            browser: matchEntry(browserEffective),
+            server: matchEntry(serverEffective),
         },
         pricing: { browser: browserPricing, server: serverPricing },
         contextWindow: { browser: browserContextWindow, server: serverContextWindow },
@@ -157,7 +177,8 @@ if (options) {
     };
 
     const disagreements = [];
-    if (!sameValue(result.matches.browser, result.matches.server)) disagreements.push('registry match');
+    if (!sameValue(result.matches.direct.browser, result.matches.direct.server)) disagreements.push('direct registry match');
+    if (!sameValue(result.matches.effective.browser, result.matches.effective.server)) disagreements.push('effective registry match');
     if (!sameValue(browserPricing, serverPricing)) disagreements.push('pricing');
     if (browserContextWindow !== serverContextWindow) disagreements.push('context window');
     if (browserIdentity.spriteId !== serverIdentity.spriteId) disagreements.push('spriteId');
@@ -168,6 +189,12 @@ if (options) {
         disagreements.push('sprite sheet dimensions');
     }
     if (manifestError) disagreements.push('manifest load');
+    if (expect) {
+        if (browserEffective.isDefault) disagreements.push(`expected row ${expect} (fell back to default ${rowId})`);
+        else if (rowId !== expect) disagreements.push(`expected row ${expect} (got ${rowId})`);
+        if (browserPricing.isDefault) disagreements.push('pricing fell back to default');
+        if (browserPricing.isGuess === true) disagreements.push(`pricing guessed from ${browserPricing.match}`);
+    }
     result.ok = disagreements.length === 0;
     result.failures = disagreements;
 
@@ -178,7 +205,8 @@ if (options) {
             ['raw', `${provider} / ${model}`],
             ['normalized candidates', result.normalizedCandidates.join(', ')],
             ['registry row', rowId],
-            ['match (server/browser)', `${serverMatch.match} / ${browserMatch.match}`],
+            ['direct match (server/browser)', `${serverDirect.match} / ${browserDirect.match}`],
+            ['effective match (server/browser)', `${serverEffective.match} / ${browserEffective.match}`],
             ['pricing (server)', serverPricing],
             ['pricing (browser)', browserPricing],
             ['context (server/browser)', `${display(serverContextWindow)} / ${display(browserContextWindow)}`],

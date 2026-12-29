@@ -82,6 +82,34 @@ test('OpenCode keeps deltas through overflow, WAL bursts, promotions and archive
   assert.equal(rows(), 1027);
   now += windowMs;
   assert.deepEqual(list(), []);
+
+  // A session with an old time_updated is promoted when a part updates within the window,
+  // revalidates pending tool status on same-ms collisions, and ages dialogue past 90s on cached reads.
+  const staleSessionAt = now - windowMs * 2;
+  db.prepare('INSERT INTO session (id, time_updated) VALUES (?, ?)').run('part-only', staleSessionAt);
+  db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run('m-part', 'part-only', now, now, JSON.stringify({ role: 'assistant' }));
+  db.prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)').run(
+    'p-tool', 'part-only', 'm-part', now, now,
+    JSON.stringify({ type: 'tool', tool: 'bash', state: { status: 'pending', input: { description: 'Run check' } } }),
+  );
+  now += 2000;
+  const fresh = list().find(s => s.agentId === 'part-only');
+  assert.ok(fresh, 'fresh part promotes a session whose own time_updated is older than cutoff');
+  assert.equal(fresh.turnState, 'tool_pending');
+  assert.ok(fresh.dialogue?.text);
+  // Same-ms in-place tool completion on the pending part must be revalidated.
+  db.prepare('UPDATE part SET data=? WHERE id=?').run(
+    JSON.stringify({ type: 'tool', tool: 'bash', state: { status: 'completed', input: { description: 'Run check' } } }),
+    'p-tool',
+  );
+  now += 2000;
+  const completed = list().find(s => s.agentId === 'part-only');
+  assert.equal(completed.turnState, 'working');
+  // Advancing past 90s DIALOGUE_MAX_AGE_MS without changing the DB expires dialogue on cached read.
+  now += 95_000;
+  const aged = list().find(s => s.agentId === 'part-only');
+  assert.ok(aged);
+  assert.equal(aged.dialogue, null);
 });
 
 test('Kimi advances a multi-pass wire alongside 256 other active wires', () => {

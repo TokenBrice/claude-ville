@@ -199,8 +199,15 @@ test('OMP adapter discovers parent and nested agent transcripts with details and
     assert.equal(parent.lastToolInput, 'Review the fixture');
     assert.equal(parent.lastMessage, 'Parent completed the task.');
     assert.deepEqual(parent.tokenUsage, {
+      availability: 'observed',
       input: 100, output: 20, cacheRead: 30, cacheCreate: 4, cacheWrite: 4, contextWindow: 134,
+      contextWindowMax: 1_050_000,
       totalInput: 100, totalOutput: 20, reasoningTokens: 5, reasoningInOutput: false, turnCount: 1,
+      byModel: {
+        'openai-codex/gpt-5.6-luna': {
+          input: 100, output: 20, cacheRead: 30, cacheCreate: 4, reasoningTokens: 5,
+        },
+      },
     });
 
     assert.ok(child);
@@ -335,6 +342,60 @@ test('OMP thinking level changes become the session reasoning effort', () => {
 
   const silent = parseOmpTranscript([sessionRecord], options);
   assert.equal(silent.session.reasoningEffort, null);
+});
+
+test('OMP tracks per-model usage, coverage parity, blocked-first pending tools, exitCodeSource, and result location', () => {
+  const id = '01900000-0000-7000-8000-000000000099';
+  const ts = '2026-08-12T10:00:10.000Z';
+  const opts = { filePath: '/nonexistent/omp-99.jsonl', now: Date.parse('2026-08-12T10:01:00.000Z'), fileMtimeMs: Date.parse(ts) };
+  const parsed = parseOmpTranscript([
+    { type: 'session', id, timestamp: ts, cwd: '/workspace/proj' },
+    { type: 'model_change', model: 'zai/glm-5.3-flash', timestamp: ts },
+    {
+      type: 'message', id: 'm1', timestamp: ts,
+      message: {
+        role: 'assistant', model: 'glm-5.3-flash',
+        content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'cd sub && npm test' } }],
+        usage: { input: 100, output: 20, cacheRead: 50, cacheWrite: 0 },
+      },
+    },
+    {
+      type: 'message', id: 'r1', timestamp: '2026-08-12T10:00:12.000Z',
+      message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', isError: true, details: { exitCode: 2 }, content: [] },
+    },
+    {
+      type: 'message', id: 'm2', timestamp: '2026-08-12T10:00:15.000Z',
+      message: {
+        role: 'assistant', model: 'glm-5.3',
+        content: [
+          { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'sleep 5' } },
+          { type: 'toolCall', id: 'c3', name: 'ask', arguments: { question: 'Continue?' } },
+        ],
+        usage: { input: 40, output: 10, cacheRead: 0, cacheWrite: 0 },
+      },
+    },
+  ], opts);
+
+  assert.equal(parsed.session.tokenUsage.availability, 'observed');
+  assert.equal(parsed.session.tokenUsage.contextWindowMax, 1_000_000);
+  assert.deepEqual(Object.keys(parsed.session.tokenUsage.byModel).sort(), ['glm-5.3', 'glm-5.3-flash']);
+  assert.equal(parsed.session.pendingTool, 'ask');
+  assert.equal(parsed.session.waitReason, 'question');
+  assert.equal(parsed.session.lastResults[0].exitCode, 2);
+  assert.equal(parsed.session.lastResults[0].exitCodeSource, 'exit');
+  assert.match(parsed.session.lastResults[0].location, /^[0-9a-f]{8}$/);
+
+  const partial = parseOmpTranscript([
+    { type: 'session', id, timestamp: ts, cwd: '/workspace/proj' },
+    { type: 'message', id: 'p1', timestamp: ts, message: { role: 'assistant', content: [], usage: { output: 5 } } },
+  ], opts);
+  assert.equal(partial.session.tokenUsage.availability, 'partial');
+
+  const zero = parseOmpTranscript([
+    { type: 'session', id, timestamp: ts, cwd: '/workspace/proj' },
+    { type: 'message', id: 'z1', timestamp: ts, message: { role: 'assistant', content: [], usage: { input: 0, output: 0 } } },
+  ], opts);
+  assert.equal(zero.session.tokenUsage.availability, 'observed');
 });
 
 test('OMP inactive nested details reduce only the selected transcript, not historical tails', () => {

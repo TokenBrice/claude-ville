@@ -1,108 +1,10 @@
 const { MODEL_REVISION, ratesForModel } = require('../src/config/models.generated.js');
+const { TokenUsage } = require('../src/domain/value-objects/TokenUsage.js');
 const { formatModelLabel, getModelVisualIdentity } = require('../src/presentation/shared/ModelVisualIdentity.js');
 
-const DEFAULT_TOKEN_USAGE = Object.freeze({
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheCreate: 0,
-  cacheWrite: 0,
-  totalInput: 0,
-  totalOutput: 0,
-  reasoningTokens: 0,
-  reasoningInOutput: false,
-});
-
-const FIELD_ALIASES = Object.freeze({
-  input: ['input', 'totalInput', 'input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens', 'total_input_tokens', 'total_input'],
-  output: ['output', 'totalOutput', 'output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens', 'total_output_tokens', 'total_output'],
-  cacheRead: ['cacheRead', 'cached_input_tokens', 'cache_read_input_tokens', 'cacheReadInputTokens', 'cache_read'],
-  cacheCreate: ['cacheCreate', 'cacheWrite', 'cache_write', 'cacheCreationInputTokens', 'cache_creation_input_tokens', 'cache_create_tokens'],
-  totalInput: ['totalInput', 'total_input', 'total_input_tokens', 'input'],
-  totalOutput: ['totalOutput', 'total_output', 'total_output_tokens', 'output'],
-  cacheWrite: ['cacheWrite', 'cache_write'],
-  reasoningTokens: ['reasoningTokens', 'reasoning', 'reasoning_tokens', 'reasoning_output_tokens', 'reasoningOutputTokens', 'tokens_reasoning'],
-});
-
-function normalizeNumber(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : 0;
-}
-
-function coerceTokenField(raw, candidates) {
-  for (const candidate of candidates) {
-    if (raw[candidate] !== undefined && raw[candidate] !== null) {
-      return normalizeNumber(raw[candidate]);
-    }
-  }
-  return 0;
-}
-
-function isLikelyNormalized(raw) {
-  if (!raw || typeof raw !== 'object') return false;
-  return ['input', 'output', 'cacheRead', 'cacheCreate'].every((key) => Number.isFinite(Number(raw[key])));
-}
-
-function normalizeTokenUsage(raw = null) {
-  const has = keys => keys.some(key => raw?.[key] != null && raw[key] !== ''
-    && typeof raw[key] !== 'boolean' && Number.isFinite(Number(raw[key])) && Number(raw[key]) >= 0);
-  const availability = ['observed', 'partial', 'unavailable'].includes(raw?.availability) ? raw.availability
-    : has(FIELD_ALIASES.input) && has(FIELD_ALIASES.output) ? 'observed'
-      : ['input', 'output', 'cacheRead', 'cacheCreate'].some(field => has(FIELD_ALIASES[field])) ? 'partial' : 'unavailable';
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_TOKEN_USAGE, availability };
-  if (isLikelyNormalized(raw)) {
-    return {
-      availability,
-      input: normalizeNumber(raw.input),
-      output: normalizeNumber(raw.output),
-      cacheRead: normalizeNumber(raw.cacheRead),
-      cacheCreate: normalizeNumber(raw.cacheCreate ?? raw.cacheWrite),
-      cacheWrite: normalizeNumber(raw.cacheWrite ?? raw.cache_create ?? raw.cacheCreate),
-      totalInput: normalizeNumber(raw.totalInput ?? raw.input),
-      totalOutput: normalizeNumber(raw.totalOutput ?? raw.output),
-      reasoningTokens: normalizeNumber(raw.reasoningTokens ?? raw.reasoning),
-      reasoningInOutput: raw.reasoningInOutput === true,
-    };
-  }
-
-  const input = coerceTokenField(raw, FIELD_ALIASES.input);
-  const output = coerceTokenField(raw, FIELD_ALIASES.output);
-  const cacheRead = coerceTokenField(raw, FIELD_ALIASES.cacheRead);
-  const cacheCreate = coerceTokenField(raw, FIELD_ALIASES.cacheCreate);
-  return {
-    availability,
-    input,
-    output,
-    cacheRead,
-    cacheCreate,
-    cacheWrite: coerceTokenField(raw, FIELD_ALIASES.cacheWrite) || cacheCreate,
-    totalInput: coerceTokenField(raw, FIELD_ALIASES.totalInput) || input,
-    totalOutput: coerceTokenField(raw, FIELD_ALIASES.totalOutput) || output,
-    reasoningTokens: coerceTokenField(raw, FIELD_ALIASES.reasoningTokens),
-    reasoningInOutput: raw.reasoningInOutput === true,
-  };
-}
-
 function estimateCost(rawUsage, model, provider) {
-  const usage = normalizeTokenUsage(rawUsage);
-  const { rate, match, isDefault, isGuess } = ratesForModel(model, provider);
-  // Reasoning tokens are billed at the output rate. Skip them when the
-  // provider already counts them inside output (e.g. Codex) to avoid
-  // double pricing.
-  const longWrites = provider === 'claude'
-    ? normalizeNumber(rawUsage?.cacheCreate1h ?? rawUsage?.cache_creation?.ephemeral_1h_input_tokens) : 0;
-  const billableReasoning = usage.reasoningInOutput ? 0 : usage.reasoningTokens;
-  return {
-    availability: usage.availability,
-    usd: !rate || usage.availability === 'unavailable' ? null : (
-      usage.input * rate.input +
-      (usage.output + billableReasoning) * rate.output +
-      usage.cacheRead * rate.cacheRead +
-      (usage.cacheCreate - longWrites) * rate.cacheCreate + longWrites * 2 * rate.input
-    ) / 1000000,
-    rateMatch: match || null,
-    unknownModel: !rate || isDefault || isGuess === true,
-  };
+  const { availability, usd, rateMatch, unknownModel } = TokenUsage.estimateCost(rawUsage, model, provider);
+  return { availability, usd, rateMatch, unknownModel };
 }
 
 function modelIdentity(model, effort, provider = '') {
@@ -121,14 +23,17 @@ function estimateByModel(usage, model, provider) {
   const parts = Object.entries(usage.byModel);
   if (!parts.length) return null;
 
-  const remaining = normalizeTokenUsage(usage);
+  const remaining = TokenUsage.normalize(usage);
   const fields = ['input', 'output', 'cacheRead', 'cacheCreate', 'reasoningTokens'];
   let inconsistent = false;
   const estimates = parts.map(([name, part]) => {
-    const normalized = normalizeTokenUsage(part);
+    const normalized = TokenUsage.normalize(part);
     for (const field of fields) {
       remaining[field] -= normalized[field];
       if (normalized[field] < 0 || remaining[field] < 0) inconsistent = true;
+    }
+    if (normalized.cacheCreate1h > 0) {
+      remaining.cacheCreate1h = Math.max(0, remaining.cacheCreate1h - normalized.cacheCreate1h);
     }
     return estimateCost({
       ...part,

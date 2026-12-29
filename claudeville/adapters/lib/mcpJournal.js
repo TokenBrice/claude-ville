@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const {
   deleteTailState,
@@ -61,11 +62,20 @@ function consumeAppends(file, stat, cursor) {
   };
 }
 
+function resolveJournalFile(journalPath) {
+  const resolved = path.resolve(journalPath);
+  const dir = path.dirname(resolved);
+  try {
+    return path.join(fs.realpathSync(dir), path.basename(resolved));
+  } catch {
+    return resolved;
+  }
+}
+
 // Each provider applies records idempotently, since the tail can overlap
 // the cursor. Retain live jobs and recent completions when their start
 // records roll out of the tail.
 function createMcpJournal(journalPath, { source, applyRecord, project = jobs => jobs, readTail = null }) {
-  const file = path.resolve(journalPath);
   const empty = project(new Map());
   let state = { jobs: new Map(), value: empty, cursor: null, key: null, behind: false };
 
@@ -75,6 +85,7 @@ function createMcpJournal(journalPath, { source, applyRecord, project = jobs => 
   let sequence = 0;
 
   function read() {
+    const file = resolveJournalFile(journalPath);
     const stat = stateFileStat(file);
     if (!stat) return empty;
     const key = `${stat.dev}:${statCacheKey(file, stat)}`;

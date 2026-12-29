@@ -90,7 +90,7 @@ export class TokenUsage {
                 contextWindowMax: normalizeNumber(raw.contextWindowMax ?? raw.contextWindowLimit ?? raw.context_window_max ?? raw.context_window_limit ?? raw.context_max),
                 turnCount: normalizeNumber(raw.turnCount ?? raw.turn_count ?? raw.numTurns),
                 cacheWrite: normalizeNumber(raw.cacheWrite ?? raw.cache_create ?? raw.cacheCreate),
-                cacheCreate1h: normalizeNumber(raw.cacheCreate1h),
+                cacheCreate1h: normalizeNumber(raw.cacheCreate1h ?? raw.cache_creation?.ephemeral_1h_input_tokens),
                 reasoningTokens: coerceTokenField(raw, FIELD_ALIASES.reasoningTokens),
                 reasoningInOutput: raw.reasoningInOutput === true,
             };
@@ -108,7 +108,7 @@ export class TokenUsage {
             cacheRead,
             cacheCreate,
             cacheWrite: coerceTokenField(raw, FIELD_ALIASES.cacheWrite) || cacheCreate,
-            cacheCreate1h: normalizeNumber(raw.cacheCreate1h),
+            cacheCreate1h: normalizeNumber(raw.cacheCreate1h ?? raw.cache_creation?.ephemeral_1h_input_tokens),
             totalInput: coerceTokenField(raw, FIELD_ALIASES.totalInput) || input,
             totalOutput: coerceTokenField(raw, FIELD_ALIASES.totalOutput) || output,
             contextWindow: coerceTokenField(raw, FIELD_ALIASES.contextWindow),
