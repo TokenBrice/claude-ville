@@ -173,7 +173,7 @@ function run() {
     assert.ok(parent);
     assert.equal(parent.provider, 'opencode');
     assert.equal(parent.model, 'deepseek/deepseek-v4-pro');
-    assert.equal(parent.agentName, 'build');
+    assert.equal(parent.agentName, 'Fixture parent');
     assert.equal(parent.agentType, 'main');
     assert.equal(parent.project, '/tmp/claude-ville');
     assert.equal(parent.lastTool, 'Bash');
@@ -191,6 +191,7 @@ function run() {
     assert.ok(parent.lastResults[0].location);
 
     assert.ok(child);
+    assert.equal(child.agentName, 'Fixture child');
     assert.equal(child.agentType, 'sub-agent');
     assert.equal(child.parentSessionId, 'opencode-ses_parent');
     assert.equal(child.model, 'deepseek/deepseek-v4-flash');
@@ -205,6 +206,7 @@ function run() {
     const detail = adapter.getSessionDetail('opencode-ses_parent', '/tmp/claude-ville');
     assert.equal(detail.provider, 'opencode');
     assert.equal(detail.sessionId, 'opencode-ses_parent');
+    assert.equal(detail.agentName, 'Fixture parent');
     assert.equal(detail.toolHistory.length, 1);
     assert.equal(detail.toolHistory[0].tool, 'Bash');
     assert.equal(detail.messages.at(-1).text, 'Done.');

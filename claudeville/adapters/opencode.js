@@ -739,14 +739,17 @@ function rawSessionId(sessionId) {
   return String(sessionId || '').replace(/^opencode-/, '');
 }
 
+function resolveOpenCodeAgentName(row) {
+  return compactText(row?.title, 80) || compactText(row?.agent, 80) || null;
+}
+
 function buildOpenCodeSessionRecord(row, parts) {
   const model = parseModel(row.model);
   const sessionId = `opencode-${row.id}`;
   const tool = getLastTool(parts);
   const project = row.directory || row.worktree || null;
   const dialogueCandidates = getDialogueCandidates(parts, project);
-  const title = compactText(row.title, 80) || null;
-  const agentName = row.agent || title;
+  const agentName = resolveOpenCodeAgentName(row);
   const turn = getOpenCodeTurnState(parts);
   const cost = providerCostFromRow(row);
   const gitEvents = getGitEvents(parts, { provider: 'opencode', sessionId, project });
@@ -973,7 +976,7 @@ class OpenCodeAdapter {
         provider: 'opencode',
         sessionId,
         project: row.directory || row.worktree || project || '',
-        agentName: row.agent || row.title || null,
+        agentName: resolveOpenCodeAgentName(row),
         toolHistory: getToolHistory(parts),
         messages: getTextMessages(parts),
         tokenUsage: tokenUsageFromSession(row, parts),

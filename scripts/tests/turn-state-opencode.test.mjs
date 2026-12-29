@@ -123,6 +123,8 @@ test('OpenCode session projection emits transcript provenance, timing, state, an
     }),
   ], NOW);
 
+  assert.equal(session.agentName, 'Fixture');
+  assert.equal(session.name, 'Fixture');
   assert.equal(session.turnState, 'tool_pending');
   assert.equal(session.signalSource, 'transcript');
   assert.equal(session.turnStartedAt, startedAt);

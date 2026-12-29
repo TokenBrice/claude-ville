@@ -160,3 +160,50 @@ test('Grok prioritizes blocked questions, ignores stale turn_ended events, omits
   assert.equal(adapter.getPerfStats().filesOpened, before);
   assert.ok(!adapter.getWatchPaths().some(w => String(w.path).endsWith('active_sessions.json')));
 });
+
+test('Grok prefers task titles over generic CLI profile agent_name and falls back when absent', () => {
+  const withGenerated = session('title-generated', {
+    agent_name: 'grok-build-plan',
+    generated_title: 'Refactor adapter naming',
+    session_summary: 'Fallback summary',
+  });
+  const generatedRow = withGenerated.row();
+  assert.equal(generatedRow.agentName, 'Refactor adapter naming');
+  assert.equal(generatedRow.userNamed, false);
+  assert.equal(withGenerated.detail().agentName, 'Refactor adapter naming');
+
+  const withSummary = session('title-summary', {
+    agent_name: 'grok-build-plan',
+    generated_title: '   ',
+    session_summary: 'Investigate SQLite cache',
+  });
+  const summaryRow = withSummary.row();
+  assert.equal(summaryRow.agentName, 'Investigate SQLite cache');
+  assert.equal(summaryRow.userNamed, false);
+  assert.equal(withSummary.detail().agentName, 'Investigate SQLite cache');
+
+  const withCustom = session('title-custom', {
+    agent_name: 'grok-build-plan',
+    generated_title: 'Auto title',
+    custom_title: 'Operator title',
+  });
+  const customRow = withCustom.row();
+  assert.equal(customRow.agentName, 'Operator title');
+  assert.equal(customRow.userNamed, true);
+  assert.equal(withCustom.detail().agentName, 'Operator title');
+
+  const profileFallback = session('title-fallback', {
+    agent_name: 'grok-build-plan',
+  });
+  const fallbackRow = profileFallback.row();
+  assert.equal(fallbackRow.agentName, 'grok-build-plan');
+  assert.equal(fallbackRow.userNamed, false);
+  assert.equal(profileFallback.detail().agentName, 'grok-build-plan');
+
+  const unnamed = session('title-none', {
+    generated_title: '',
+    agent_name: '  ',
+  });
+  assert.equal(unnamed.row().agentName, null);
+  assert.equal(unnamed.detail().agentName, null);
+});

@@ -118,6 +118,13 @@ const readJsonLines = createJsonlReader({
   tailMaxBytes: MAX_TAIL_BYTES,
   source: 'grok',
 });
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+
 function readJsonFile(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
@@ -957,8 +964,16 @@ class GrokAdapter {
       const projectClean = project ? String(project).replace(/\/$/, '') : null;
       const { detail: live, events, results } = liveFold(entry, prefixedId, projectClean, signatures);
       const model = summary.current_model_id || 'grok';
-      const title = titles.get(sessionUuid.toLowerCase()) || summary.custom_title || summary.user_title;
-      const agentName = summary.agent_name || summary.generated_title || summary.session_summary || null;
+      const title = firstNonEmpty(
+        titles.get(sessionUuid.toLowerCase()),
+        summary.custom_title,
+        summary.user_title,
+      );
+      const agentName = firstNonEmpty(
+        summary.generated_title,
+        summary.session_summary,
+        summary.agent_name,
+      );
       const isSubagent = summary.session_kind === 'subagent';
       const parentUuid = subagentParents.get(sessionUuid)
         || summary.parent_session_id
@@ -972,8 +987,8 @@ class GrokAdapter {
         agentId: sessionUuid,
         agentType: isSubagent || link ? 'sub-agent' : 'main',
         ...(link ? { subagentKind: 'delegate' } : {}),
-        // `agent_name` is the CLI profile, the same for every run.
-        agentName: title || link?.title || agentName,
+        // Prefer user and task titles over `agent_name`, which is the generic CLI profile.
+        agentName: title || firstNonEmpty(link?.title) || agentName,
         userNamed: Boolean(title || link?.titleRenamed),
         project: projectClean,
         model,
@@ -1033,13 +1048,18 @@ class GrokAdapter {
     const projectClean = project ? String(project).replace(/\/$/, '') : null;
     const live = parseLiveDetail(entry, projectClean);
     const renamedTitle = readT3RenamedTitles('grok', [sessionUuid]).get(sessionUuid.toLowerCase()) || null;
-    const title = renamedTitle || summary?.custom_title || summary?.user_title || null;
+    const title = firstNonEmpty(renamedTitle, summary?.custom_title, summary?.user_title);
     return createDetailResponse({
       toolHistory: getToolHistory(entry),
       messages: getRecentMessages(entry),
       tokenUsage: buildTokenUsage(summary, live),
       sessionId: prefixed,
-      agentName: title || summary?.agent_name || summary?.generated_title || summary?.session_summary || null,
+      agentName: firstNonEmpty(
+        title,
+        summary?.generated_title,
+        summary?.session_summary,
+        summary?.agent_name,
+      ),
       finalMessage: live.finalMessage,
       resumeCommand: summary && summary.session_kind !== 'subagent'
         ? resumeCommand('grok', sessionUuid, projectClean)
