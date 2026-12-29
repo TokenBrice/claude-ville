@@ -962,7 +962,8 @@ function createGitShellParser(repo, wire) {
 
   function findGhCheckCommand(tokens) {
     const found = findGhInvocation(tokens, GH_CHECK_COMMANDS);
-    return found ? { source: found.group, action: found.action, actionIndex: found.actionIndex, hasHelp: found.hasHelp } : null;
+    if (!found || found.hasHelp) return null;
+    return { source: found.group, action: found.action, actionIndex: found.actionIndex };
   }
 
   const GH_PR_CHECKS_ARG_SPEC = {

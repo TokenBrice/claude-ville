@@ -218,8 +218,18 @@ test('a lost landing probe is retried without reading the log again', (t) => {
   const broken = path.join(directory, 'broken');
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
   fs.writeFileSync(path.join(directory, 'git'), `#!/bin/sh
-printf '%s\\n' "$3" >> '${calls}'
-if [ "$3" = diff ] && [ -e '${broken}' ]; then exit 1; fi
+subcmd=""
+skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -C|-c|--git-dir|--work-tree) skip=1 ;;
+    -*) ;;
+    *) subcmd="$a"; break ;;
+  esac
+done
+printf '%s\\n' "$subcmd" >> '${calls}'
+if [ "$subcmd" = diff ] && [ -e '${broken}' ]; then exit 1; fi
 exec '${realGit}' "$@"
 `, { mode: 0o755 });
   const pathBefore = process.env.PATH;

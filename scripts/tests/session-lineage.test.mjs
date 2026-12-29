@@ -139,7 +139,7 @@ test('Hobotnica stopping an idle process leaves its finished lead waiting for yo
   assert.ok(find(all, 'cli-finished').sessionEndedAt >= now, 'quitting the CLI ends its session');
   assert.equal(find(all, 'hbt-finished').sessionEndedAt, null);
   assert.equal(find(all, 'hbt-finished').turnState, 'awaiting_input');
-  residency.merge(all);
+  residency.acknowledgePublished(residency.merge(all));
   assert.deepEqual(residency.merge([]).map(s => s.sessionId).filter(id => id.endsWith('-finished')), ['hbt-finished']);
 });
 
