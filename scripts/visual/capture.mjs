@@ -1189,20 +1189,39 @@ export function formatCaptureMetaJson(meta) {
 }
 
 export function acceptVisualCase(caseDir, goldenCaseDir, caseId) {
-    const { meta, failures } = checkGoldenCase(caseDir, { caseId, checkAllAttributionFiles: false });
+    const { meta, failures } = checkGoldenCase(caseDir, {
+        caseId,
+        checkAllAttributionFiles: false,
+        forbidDebugPngs: false,
+    });
     if (failures.length) {
         throw new Error(`Refusing --accept for ${caseId ?? meta?.caseId ?? caseDir}: ${failures.join('; ')}`);
     }
     mkdirSync(goldenCaseDir, { recursive: true });
-    cpSync(caseDir, goldenCaseDir, { recursive: true, force: true });
+    cpSync(path.join(caseDir, 'composite.png'), path.join(goldenCaseDir, 'composite.png'), { force: true });
+    // Keep scene.png and emission.png in candidate --out dirs for local
+    // debugging only; never copy uncompared debug passes into tracked goldens.
+    rmSync(path.join(goldenCaseDir, 'scene.png'), { force: true });
+    rmSync(path.join(goldenCaseDir, 'emission.png'), { force: true });
     const rawPath = path.join(caseDir, 'attribution.bin');
     const goldenRawPath = path.join(goldenCaseDir, 'attribution.bin');
-    const compressed = existsSync(`${rawPath}.gz`);
-    if (!compressed) rmSync(`${goldenRawPath}.gz`, { force: true });
-    if (compressed || !existsSync(rawPath)) rmSync(goldenRawPath, { force: true });
+    const gzPath = `${rawPath}.gz`;
+    const goldenGzPath = `${goldenRawPath}.gz`;
+    if (existsSync(gzPath)) {
+        cpSync(gzPath, goldenGzPath, { force: true });
+        rmSync(goldenRawPath, { force: true });
+    } else if (existsSync(rawPath)) {
+        cpSync(rawPath, goldenRawPath, { force: true });
+        rmSync(goldenGzPath, { force: true });
+    } else {
+        rmSync(goldenGzPath, { force: true });
+        rmSync(goldenRawPath, { force: true });
+    }
     if (Array.isArray(meta.records) || meta.telemetry?.canvasBudget !== undefined) {
         const projected = projectGoldenMeta(meta);
         writeFileSync(path.join(goldenCaseDir, 'meta.json'), `${JSON.stringify(projected, null, 2)}\n`);
+    } else {
+        cpSync(path.join(caseDir, 'meta.json'), path.join(goldenCaseDir, 'meta.json'), { force: true });
     }
 }
 

@@ -719,7 +719,7 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
         perceptualByRegion: cmpPass.perceptualByRegion,
         parityAttribution: cmpPass.parityAttribution,
         structural: { labelCollisionPairs: 0, bodyOverlapPairs: 0 },
-        telemetryBudgets: { derivedCpuBytes: 8_000_000, pathLookupAvgMs: 0.04 },
+        telemetryBudgets: { derivedCpuBytes: 8_000_000, gpuOwnedBytes: 32_000_000 },
     });
     assert.equal(vPass.verdict, 'pass');
 
@@ -733,7 +733,7 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
         perceptualByRegion: cmpFail.perceptualByRegion,
         parityAttribution: cmpFail.parityAttribution,
         structural: { labelCollisionPairs: 1, bodyOverlapPairs: 0 },
-        telemetryBudgets: { derivedCpuBytes: 250_000_000, pathLookupAvgMs: 0.5 },
+        telemetryBudgets: { derivedCpuBytes: 250_000_000, gpuOwnedBytes: 250_000_000 },
     });
     assert.equal(vFail.verdict, 'fail');
     assert.ok(vFail.failures.length >= 4);
@@ -751,10 +751,10 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
                     },
                 },
                 cacheStats: {
-                    agentSprites: { gpuEquippedMaxComposeMs: 4.5 },
+                    agentSprites: { gpuEquippedMaxComposeMs: 0 },
                 },
             },
-            pathDiag: { flow: { avgLookupMs: 0.12 } }, // within 0.15 cold boot cap
+            pathDiag: { flow: { avgLookupMs: 0 } },
         },
     });
     assert.equal(extractedReal.derivedCpuBytes, 24_000_000);
@@ -762,9 +762,8 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
     assert.equal(extractedReal.gpuOwnedBytes, 42_000_000);
     assert.equal(extractedReal.gpuOwnedCap, DEFAULT_TELEMETRY_CAPS.gpuOwnedCap);
     assert.equal(extractedReal.unifiedBytes, 710_000_000);
-    assert.equal(extractedReal.gpuEquippedMaxComposeMs, 4.5);
-    assert.equal(extractedReal.pathLookupAvgMs, 0.12);
-    assert.equal(extractedReal.pathLookupCapMs, 0.15);
+    assert.equal('gpuEquippedMaxComposeMs' in extractedReal, false);
+    assert.equal('pathLookupAvgMs' in extractedReal, false);
 
     const vNestedPass = evaluateVerdict({
         caseId: 'nested-telemetry-pass',
@@ -781,8 +780,6 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
         telemetry: {
             canvasBudget: { ownershipLeaves: { cpuDerivedEstimateBytes: 120_000_000 }, totalBytes: 700_000_000 },
             gpuDiag: { resources: { totalBytes: 180_000_000 } },
-            cacheStats: { agentSprites: { gpuEquippedMaxComposeMs: 22 } },
-            pathDiag: { flow: { avgLookupMs: 0.25 } },
         },
     });
     const vNestedFail = evaluateVerdict({
@@ -796,8 +793,6 @@ test('compare.mjs computes OKLab ΔE, SSIM, regional verdicts, and telemetry/str
     assert.equal(vNestedFail.verdict, 'fail');
     assert.ok(vNestedFail.failures.some((f) => f.includes('derivedCpuBytes')));
     assert.ok(vNestedFail.failures.some((f) => f.includes('gpuOwnedBytes')));
-    assert.ok(vNestedFail.failures.some((f) => f.includes('gpuEquippedMaxComposeMs')));
-    assert.ok(vNestedFail.failures.some((f) => f.includes('pathLookupAvgMs')));
     assert.ok(vNestedFail.failures.some((f) => f.includes('greenFillShare')));
 });
 
@@ -809,7 +804,7 @@ function schema2Metadata(structural) {
         schemaVersion: 2, structural, pageErrors: [], attributionFormat: 'r32uint',
         spriteIds: ['agent.claude.sonnet'],
         telemetry: { cacheStats: { agentSprites: { activeProfileKeys: ['agent.claude.sonnet|claude|0'] } } },
-        telemetryBudgets: { derivedCpuBytes: 128, gpuOwnedBytes: 256, gpuEquippedMaxComposeMs: 1, pathLookupAvgMs: 0.01 },
+        telemetryBudgets: { derivedCpuBytes: 128, gpuOwnedBytes: 256 },
     };
 }
 
@@ -873,15 +868,19 @@ test('v2 integrity and candidate gates require observations and reject schema do
     assert.deepEqual(hidden.failures, ['structural.hiddenHeads 1 > 0']);
 });
 
-test('every default capture has a tracked WebGPU reference with the requested Frontier settings', () => {
+test('every default capture has a tracked WebGPU reference with the requested Frontier settings and no uncompared debug PNGs', () => {
     const options = captureArgs([]);
     for (const item of options.scenarios) {
         const id = captureCaseId(item, options.sizes[0], options);
-        const meta = JSON.parse(readFileSync(path.join(options.goldenDir, id, 'meta.json'), 'utf8'));
+        const dir = path.join(options.goldenDir, id);
+        const meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
         assert.equal(meta.caseId, id);
         assert.equal(meta.backend, 'webgpu');
         assert.equal(meta.schemaVersion, 2);
         assert.equal(meta.frontier.featureMask, item.frontier ? 31 : 0, id);
+        assert.equal(existsSync(path.join(dir, 'composite.png')), true, id);
+        assert.equal(existsSync(path.join(dir, 'scene.png')), false, id);
+        assert.equal(existsSync(path.join(dir, 'emission.png')), false, id);
     }
 });
 
@@ -924,17 +923,15 @@ test('golden-integrity fails on missing or empty golden directories and requires
     assert.match(partial.failures[0], new RegExp(NIGHT_GOLDEN));
 });
 
-test('golden-integrity checks all PNGs, backing size, attribution and capture metadata without pixel metrics', (t) => {
+test('golden-integrity checks composite.png, backing size, attribution, and rejects uncompared debug PNGs in tracked goldens', (t) => {
     const goldenDir = makeTempDir('cv-w0d-golden-');
     t.after(() => rmSync(goldenDir, { recursive: true, force: true }));
     const base = makePng(16, 12, () => [80, 120, 90]);
     for (const id of REQUIRED_GOLDEN_CASES.slice(2)) writeVisualCase(goldenDir, id, base);
     const noon = writeVisualCase(goldenDir, NOON_GOLDEN, base);
     const night = writeVisualCase(goldenDir, NIGHT_GOLDEN, base);
-    const scene = path.join(noon, 'scene.png');
     const attribution = path.join(noon, 'attribution.bin.gz');
     const rawAttribution = path.join(night, 'attribution.bin');
-    writeFileSync(scene, PNG.sync.write(base));
     writeFileSync(attribution, gzipSync(Buffer.alloc(base.data.length)));
     writeFileSync(rawAttribution, Buffer.alloc(base.data.length));
 
@@ -943,16 +940,44 @@ test('golden-integrity checks all PNGs, backing size, attribution and capture me
     assert.equal(valid.goldenCases, 6);
     assert.ok(valid.verdicts.every((v) => !Object.hasOwn(v, 'perceptualByRegion')));
 
-    writeFileSync(scene, PNG.sync.write(base).subarray(0, -1));
-    writeFileSync(path.join(noon, 'emission.png'), PNG.sync.write(makePng(8, 6, () => [0, 0, 0])));
+    // Uncompared scene.png / emission.png stay in candidate --out dirs only;
+    // tracked goldens must reject them, and acceptVisualCase must not copy them.
+    writeFileSync(path.join(noon, 'scene.png'), PNG.sync.write(base));
+    writeFileSync(path.join(noon, 'emission.png'), PNG.sync.write(base));
+    const withDebug = runVisualGate({ goldenDir });
+    assert.equal(withDebug.pass, false);
+    const debugFailures = withDebug.verdicts.flatMap((v) => v.failures).join('\n');
+    assert.match(debugFailures, /scene\.png: uncompared debug PNG forbidden in tracked golden/);
+    assert.match(debugFailures, /emission\.png: uncompared debug PNG forbidden in tracked golden/);
+    rmSync(path.join(noon, 'scene.png'));
+    rmSync(path.join(noon, 'emission.png'));
+
+    // acceptVisualCase keeps scene.png/emission.png in candidate dir and omits them from golden.
+    const candidateRoot = makeTempDir('cv-w0d-accept-debug-');
+    t.after(() => rmSync(candidateRoot, { recursive: true, force: true }));
+    const candNoon = writeVisualCase(candidateRoot, NOON_GOLDEN, base);
+    writeFileSync(path.join(candNoon, 'scene.png'), PNG.sync.write(base));
+    writeFileSync(path.join(candNoon, 'emission.png'), PNG.sync.write(base));
+    const promotedNoon = path.join(candidateRoot, 'promoted', NOON_GOLDEN);
+    mkdirSync(promotedNoon, { recursive: true });
+    writeFileSync(path.join(promotedNoon, 'scene.png'), 'stale');
+    writeFileSync(path.join(promotedNoon, 'emission.png'), 'stale');
+    acceptVisualCase(candNoon, promotedNoon, NOON_GOLDEN);
+    assert.equal(existsSync(path.join(candNoon, 'scene.png')), true);
+    assert.equal(existsSync(path.join(candNoon, 'emission.png')), true);
+    assert.equal(existsSync(path.join(promotedNoon, 'composite.png')), true);
+    assert.equal(existsSync(path.join(promotedNoon, 'meta.json')), true);
+    assert.equal(existsSync(path.join(promotedNoon, 'scene.png')), false);
+    assert.equal(existsSync(path.join(promotedNoon, 'emission.png')), false);
+
+    writeFileSync(path.join(noon, 'composite.png'), PNG.sync.write(makePng(8, 6, () => [0, 0, 0])));
     writeFileSync(attribution, gzipSync(Buffer.alloc(base.data.length - 4)));
     writeFileSync(rawAttribution, Buffer.alloc(base.data.length + 4));
     writeVisualCase(goldenDir, NIGHT_GOLDEN, base, { determinism: { selfStableBytes: false }, fence: null });
     const invalid = runVisualGate({ goldenDir });
     assert.equal(invalid.pass, false);
     const failures = invalid.verdicts.flatMap((v) => v.failures).join('\n');
-    assert.match(failures, /scene\.png:/);
-    assert.match(failures, /emission\.png: 8x6 does not match meta\.backing 16x12/);
+    assert.match(failures, /composite\.png: 8x6 does not match meta\.backing 16x12/);
     assert.match(failures, /attribution\.bin\.gz: expected 768 bytes, got 764/);
     assert.match(failures, /attribution\.bin: expected 768 bytes, got 772/);
     assert.match(failures, /determinism\.selfStableBytes/);

@@ -17,7 +17,7 @@ npm run visual:capture -- --out="$run_dir"
 npm run visual:gate -- --candidate-dir "$run_dir"
 ```
 
-Default capture records 6 cases at `1920×1080` (noon/night controls + 4 Frontier cases: night bells, winter snow, dense-100 noon, dusk Harbor). Optional 00:49 swarm check: `npm run visual:capture -- --scenarios=dense-100-night-frontier --out="$(mktemp -d)"`.
+Default capture records 6 cases at `1920×1080` (noon/night controls + 4 Frontier cases: night bells, winter snow, dense-100 noon, dusk Harbor). Candidate `--out` dirs retain `scene.png` and `emission.png` for local debugging, while tracked `claudeville/visual/golden/` keeps only `composite.png`, `attribution.bin.gz`, and compact `meta.json`. Optional 00:49 swarm check: `npm run visual:capture -- --scenarios=dense-100-night-frontier --out="$(mktemp -d)"`.
 
 - Inspect full shell for names, requests, and focus (WebGPU composite omits text overlay). In interaction smoke, verify a reader keeps the bell through selection, resumes with one book, and drops the bell under both motion settings.
 - Check Command queue against firelight, message sender beside recipient, and Archive open folio staying put while leaves swing (`node scripts/sprites/bake-thresholds.mjs && npm run sprites:atlas-bake`).
@@ -27,7 +27,7 @@ Default capture records 6 cases at `1920×1080` (noon/night controls + 4 Frontie
 ## Frozen Renderer Baselines
 
 - Read [`rendering-baselines.md`](rendering-baselines.md) before renderer, trail, PostFX, atmosphere, or material changes.
-- Run `npm run world:capture-render-baselines -- --dry-run` after manifest edits; capture `webgl`, `postfx`, and `canvas` (WebGPU parity is gated by `npm run smoke:webgpu-parity`). Never compare forced-FULL with adaptive levels without reporting both.
+- Capture deterministic stills with `npm run visual:capture` (`--backend=webgpu`, `--backend=webgl`, `--backend=canvas`, or `--backend=canvas --postfx=0`) and compare via `npm run visual:gate -- --candidate-dir <dir>` (WebGPU parity is gated by `npm run smoke:webgpu-parity`). Never compare forced-FULL with adaptive levels without reporting both.
 - Include full hardware/driver/OS/viewport/DPR/zoom/power metadata on any performance claim.
 - Run `npm run world:benchmark-trails` after trail/camera/cache changes: manual pan, follow, and director glide must produce zero historical trail-cache repaints.
 

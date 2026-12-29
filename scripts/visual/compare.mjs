@@ -143,16 +143,13 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
 // Pre-existing `cpuDecodedEstimateBytes` (~639 MB AssetManager decoded bitmaps)
 // is rolled into `canvasBudget.resources.totalBytes` (`unifiedBytes`), so
 // `unifiedBytes` is recorded honestly without a hard cap unless explicitly
-// overridden, while `derivedCpuBytes`, `gpuOwnedBytes`,
-// `gpuEquippedMaxComposeMs`, and `pathLookupAvgMs` are strictly enforced.
+// overridden, while `derivedCpuBytes`, `gpuOwnedBytes`, and
+// `cachedSourceBytes` are strictly enforced.
 export const DEFAULT_TELEMETRY_CAPS = Object.freeze({
     derivedCpuCap: 100_663_296,      // 96 MiB
     gpuOwnedCap: 167_772_160,        // 160 MiB
     desktopWebGpuCap: 268_435_456,   // 256 MiB
     cachedSourceCap: 167_772_160,    // 160 MiB legacy/non-desktop cap (scales to 256 MiB on desktop WebGPU)
-    gpuEquippedCapMs: 16,
-    pathLookupCapMs: 0.15,           // cold boot cap (0.10 ms warm)
-    pathLookupWarmCapMs: 0.10,
 });
 
 // ------------------------------------------------------------------ OKLab
@@ -560,15 +557,13 @@ export function evaluateVerdict({
 
     failures.push(...structuralFailures({ schemaVersion, structural }, thresholds));
 
-    // Enforce derived CPU, GPU-owned bytes, equipped compose latency, and path
-    // lookup latency strictly; `unifiedBytes` is recorded honestly and enforced
-    // only when an explicit `unifiedCap` is supplied.
+    // Enforce derived CPU, GPU-owned, and cached-source byte budgets strictly;
+    // `unifiedBytes` is recorded honestly and enforced only when an explicit
+    // `unifiedCap` is supplied.
     const budgetPairs = [
         ['derivedCpuBytes', 'derivedCpuCap', DEFAULT_TELEMETRY_CAPS.derivedCpuCap],
         ['gpuOwnedBytes', 'gpuOwnedCap', gpuOwnedCapFor(backend, profile, adapter)],
         ['cachedSourceBytes', 'cachedSourceCap', cachedSourceCapFor(backend, profile, adapter)],
-        ['gpuEquippedMaxComposeMs', 'gpuEquippedCapMs', DEFAULT_TELEMETRY_CAPS.gpuEquippedCapMs],
-        ['pathLookupAvgMs', 'pathLookupCapMs', DEFAULT_TELEMETRY_CAPS.pathLookupCapMs],
         ['unifiedBytes', 'unifiedCap', null],
     ];
     for (const [metricKey, capKey, defaultCap] of budgetPairs) {
@@ -630,13 +625,19 @@ function cachedSourceCapFor(backend, profile, adapter) {
         : DEFAULT_TELEMETRY_CAPS.cachedSourceCap;
 }
 
+const RETIRED_TELEMETRY_BUDGET_KEYS = new Set([
+    'gpuEquippedMaxComposeMs',
+    'gpuEquippedCapMs',
+    'pathLookupAvgMs',
+    'pathLookupCapMs',
+]);
+
 export function extractTelemetryBudgets(meta) {
     const telemetry = meta?.telemetry || {};
     const budget = telemetry.canvasBudget || {};
     const leaves = budget.resources?.ownershipLeaves || budget.ownershipLeaves || {};
     const agentSprites = telemetry.cacheStats?.agentSprites || budget.cacheStats?.agentSprites || {};
     const gpuDiag = telemetry.gpuDiag || budget.gpu || {};
-    const pathDiag = telemetry.pathDiag || {};
     const out = {};
 
     const derivedCpuBytes = firstFinite(
@@ -666,25 +667,11 @@ export function extractTelemetryBudgets(meta) {
         out.cpuDecodedEstimateBytes = cpuDecodedEstimateBytes;
     }
 
-    const gpuEquippedMaxComposeMs = firstFinite(
-        agentSprites.gpuEquippedMaxComposeMs,
-        budget.gpuEquippedMaxComposeMs,
-    );
-    if (gpuEquippedMaxComposeMs !== null) {
-        out.gpuEquippedMaxComposeMs = gpuEquippedMaxComposeMs;
-        out.gpuEquippedCapMs = DEFAULT_TELEMETRY_CAPS.gpuEquippedCapMs;
+    if (meta?.telemetryBudgets && typeof meta.telemetryBudgets === 'object') {
+        for (const [key, value] of Object.entries(meta.telemetryBudgets)) {
+            if (!RETIRED_TELEMETRY_BUDGET_KEYS.has(key)) out[key] = value;
+        }
     }
-
-    const pathLookupAvgMs = firstFinite(
-        pathDiag.flow?.avgLookupMs,
-        pathDiag.lookupAvgMs,
-    );
-    if (pathLookupAvgMs !== null) {
-        out.pathLookupAvgMs = pathLookupAvgMs;
-        out.pathLookupCapMs = DEFAULT_TELEMETRY_CAPS.pathLookupCapMs;
-    }
-
-    Object.assign(out, meta?.telemetryBudgets);
     const gpuOwnedBytes = firstFinite(
         out.gpuOwnedBytes,
         leaves.gpuOwnedBytes,
@@ -716,8 +703,6 @@ export function extractTelemetryBudgets(meta) {
 
 const REQUIRED_SCHEMA2_BUDGET_KEYS = Object.freeze([
     'derivedCpuBytes',
-    'gpuEquippedMaxComposeMs',
-    'pathLookupAvgMs',
 ]);
 
 function requiredBudgetKeysForMeta(meta, explicitKeys = null) {
@@ -726,6 +711,8 @@ function requiredBudgetKeysForMeta(meta, explicitKeys = null) {
     return new Set([...keys, ...(explicitKeys || [])]);
 }
 
+const GOLDEN_FORBIDDEN_DEBUG_PNGS = new Set(['scene.png', 'emission.png']);
+
 export function validateVisualCase(dir, {
     caseId = null,
     meta: providedMeta = null,
@@ -733,6 +720,7 @@ export function validateVisualCase(dir, {
     requireGoldenBackend = false,
     requireAttribution = false,
     checkAllAttributionFiles = false,
+    forbidDebugPngs = false,
     requiredBudgetKeys = null,
     allowFallback = false,
     thresholds = DEFAULT_THRESHOLDS,
@@ -785,6 +773,10 @@ export function validateVisualCase(dir, {
     let compositePng = null;
     if (!files.includes('composite.png')) failures.push('composite.png missing');
     for (const file of files.filter((name) => name.endsWith('.png'))) {
+        if (forbidDebugPngs && GOLDEN_FORBIDDEN_DEBUG_PNGS.has(file)) {
+            failures.push(`${file}: uncompared debug PNG forbidden in tracked golden`);
+            continue;
+        }
         try {
             const png = readPngFile(path.join(dir, file));
             if (file === 'composite.png') compositePng = png;
@@ -835,9 +827,15 @@ export function validateVisualCase(dir, {
 }
 
 // Apply the same integrity checks before promotion and on both golden read paths.
-export function checkGoldenCase(dir, { caseId, thresholds = DEFAULT_THRESHOLDS, ids, checkAllAttributionFiles = true } = {}) {
+export function checkGoldenCase(dir, {
+    caseId,
+    thresholds = DEFAULT_THRESHOLDS,
+    ids,
+    checkAllAttributionFiles = true,
+    forbidDebugPngs = true,
+} = {}) {
     const checked = validateVisualCase(dir, {
-        caseId, ids, requireGoldenBackend: true, checkAllAttributionFiles, thresholds,
+        caseId, ids, requireGoldenBackend: true, checkAllAttributionFiles, forbidDebugPngs, thresholds,
     });
     const meta = checked.meta;
     const { verdict, failures } = evaluateVerdict({

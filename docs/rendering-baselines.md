@@ -1,12 +1,12 @@
 # Rendering Baselines
 
-ClaudeVille's renderer baselines are deterministic review evidence, not universal browser benchmarks. Every report records the exact Chromium build, viewport, DPR, browser zoom, GPU/driver string, OS, CPU, machine label, power-state label, and host load.
+ClaudeVille's renderer baselines are deterministic review evidence, not universal browser benchmarks. Every report records the exact Chromium build, viewport, DPR, adapter/backend metadata, OS, CPU, and capture fence telemetry.
 
-The maintained app server must already be running at `http://localhost:4000`. All captures use `?sim=1` fixtures and never read or mutate provider session data.
+Visual captures boot an isolated ephemeral-port server by default (never touching port 4000). All captures use `?sim=1` fixtures and never read or mutate provider session data.
 
 ## Capture manifest
 
-[`scripts/world/render-baseline-manifest.json`](../scripts/world/render-baseline-manifest.json) is the review matrix. Each entry declares:
+[`scripts/world/render-baseline-manifest.json`](../scripts/world/render-baseline-manifest.json) documents the review scenario matrix across viewports, atmospheres, and populations (validated by `scripts/tests/render-baseline-manifest.test.mjs`). Each entry declares:
 
 - scenario and deterministic timeline cut;
 - atmosphere, weather seed, and reduced-motion state;
@@ -16,39 +16,33 @@ The maintained app server must already be running at `http://localhost:4000`. Al
 
 The matrix covers the practical 1440x900 second-screen composition, 1920x1080 reference desktop, and 2560x1440 large desktop. It includes normal, dense-24, dense-100, empty, one-agent, needs-user, errored, selected-behind-building, building replay, and reduced-motion storm states. Clear noon, dusk, torchlit night, rain, and storm are represented.
 
-Every manifest case expands to three outputs now that the GPU-resident path is available:
+Frozen-frame visual QA captures run through [`scripts/visual/capture.mjs`](../scripts/visual/capture.mjs) and compare through [`scripts/visual/compare.mjs`](../scripts/visual/compare.mjs):
 
-- `webgl`: load the GPU-resident World renderer with `?renderer=webgl`;
-- `postfx`: measure the adaptive ladder, then pin FULL for the deterministic source still;
-- `canvas`: load with `?renderer=canvas&postfx=0` and record the allocation-free Canvas fallback independently.
+- `--backend=webgpu`: default six WebGPU reference cases (noon/night controls plus four Frontier poses);
+- `--backend=webgl`: GPU-resident WebGL2 captures;
+- `--backend=canvas` (or `--backend=canvas --postfx=0`): hybrid PostFX or pure Canvas fallback captures.
 
 ## Commands
 
-Validate the matrix without opening a browser:
+Capture the default six WebGPU reference cases to a temporary candidate directory and run the visual comparator:
 
 ```bash
-npm run world:capture-render-baselines -- --dry-run
+run_dir=$(mktemp -d)
+npm run visual:capture -- --out="$run_dir"
+npm run visual:gate -- --candidate-dir "$run_dir"
 ```
 
-Capture one review case while developing:
+Capture a single ad-hoc case on any backend (for example WebGL2 or pure Canvas):
 
 ```bash
-npm run world:capture-render-baselines -- \
-  --only=north-star-clear-day \
-  --profile-ms=1500 \
-  --machine="workstation-name" \
-  --power-state=ac
+npm run visual:capture -- \
+  --case=mixed-tools:12:clear:2 \
+  --sizes=1920x1080 \
+  --backend=webgl \
+  --out=output/visual-capture/dev
 ```
 
-Run the full matrix:
-
-```bash
-npm run world:capture-render-baselines -- \
-  --machine="reference-workstation" \
-  --power-state=performance
-```
-
-Artifacts go to `output/render-baselines/current/` by default. Each PNG has a same-name JSON record; `capture-run.json` lists the full run. Output is review-only and is not a committed golden set unless a release task explicitly approves and relocates selected frames.
+Candidate directories under `output/visual-capture/` store `composite.png`, `attribution.bin.gz`, full `meta.json`, plus local debug passes (`scene.png`, `emission.png`). Tracked golden directories under `claudeville/visual/golden/` store only `composite.png`, `attribution.bin.gz`, and compact projected `meta.json` (updated only when `--accept` is explicitly passed).
 
 For a clustered WebGPU workload, run `node scripts/smoke/world-fps-benchmark.mjs --mode=live-parity`. Defaults are 100 and 150 working agents, clear weather at 00:49, Frontier on, 2560×1440 at DPR 1, collapsed Sidebar and automatic camera starting at zoom 2. Use `--counts=50,100,150` to include the smaller cohort. Each default run warms up for 4 s and samples for 8 s. Compare successful paints separately from animation callbacks, then check paint intervals, the 60 Hz budget hit share and WebGPU telemetry.
 
