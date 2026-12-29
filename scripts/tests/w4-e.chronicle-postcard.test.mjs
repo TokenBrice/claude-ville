@@ -941,8 +941,10 @@ test('W4-E PostcardStudio: manages crop preview, border styles, save/copy fallba
         windowRef: win,
     });
 
+    studio._sheet.rect = { left: 120, top: 80, right: 1320, bottom: 820, width: 1200, height: 740 };
     assert.equal(studio.open(), true);
     assert.equal(studio.isOpen(), true);
+    assert.deepEqual(reserved, [{ left: 120, top: 80, right: 1320, bottom: 820, width: 1200, height: 740 }]);
     assert.deepEqual(studio.getState().cropRect, { x: 0, y: 0, width: 1440, height: 900, aspect: 'full' });
 
     studio.setCrop('16:9');
@@ -965,12 +967,17 @@ test('W4-E PostcardStudio: manages crop preview, border styles, save/copy fallba
     assert.equal(livingCalls[0].border, 'woodcut');
     assert.match(studio.getState().statusMessage, /aborted.*attention/i);
 
-    // Esc closes the studio cleanly.
+    // Esc closes the studio cleanly and releases the reserved screen rect.
     let prevented = false;
     win.dispatch('keydown', { key: 'Escape', code: 'Escape', preventDefault: () => { prevented = true; }, stopPropagation() {} });
     assert.equal(prevented, true);
     assert.equal(studio.isOpen(), false);
     assert.equal(closedCount, 1);
+    assert.equal(reserved.at(-1), null, 'closing releases the reserved box');
+
+    // Re-opening and destroying also publishes then releases the reservation.
+    assert.equal(studio.open(), true);
+    assert.deepEqual(reserved.at(-1), { left: 120, top: 80, right: 1320, bottom: 820, width: 1200, height: 740 });
 
     // Instant P strikePostcard default contract remains intact (full + clean).
     const instant = await strikePostcard(fakeRenderer, { save: false, documentRef: doc });
@@ -979,7 +986,8 @@ test('W4-E PostcardStudio: manages crop preview, border styles, save/copy fallba
     assert.equal(instant.canvas.height, 900 + postcardBandHeight(1));
 
     studio.destroy();
-    assert.ok(reserved.length >= 0);
+    assert.equal(reserved.at(-1), null, 'destroying releases the reserved box');
+    assert.equal(reserved.length, 4);
 });
 
 test('an Illuminated Plate saves and copies without any caption ink or added band', async () => {

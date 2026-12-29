@@ -9,7 +9,7 @@ import { makeOwnedTempDir } from './support/tmp.mjs';
 
 const script = fileURLToPath(new URL('../smoke/nfs-benchmark.mjs', import.meta.url));
 
-test('NFS count probes are repeatable without pinning pre-fix losses', async () => {
+test('NFS count probes are repeatable and hold post-fix invariants', async () => {
     const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
     const only = [
         'ws_backpressure_1mb', 'hooks_approval_retention', 'outcome_signals_300',
@@ -21,23 +21,24 @@ test('NFS count probes are repeatable without pinning pre-fix losses', async () 
     assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), before);
 
     const { closed, closedAt } = results.ws_backpressure_1mb;
-    assert.equal(typeof closed, 'boolean');
-    assert.ok(closed ? [1, 2, 3].includes(closedAt) : closedAt === null);
+    assert.equal(closed, false);
+    assert.equal(closedAt, null);
     const hooks = results.hooks_approval_retention;
     assert.equal(hooks.expected, 20);
-    assert.ok(hooks.survived >= 0 && hooks.survived <= hooks.expected);
+    assert.equal(hooks.survived, 20);
     const turns = results.outcome_signals_300;
     assert.equal(turns.expected, 300);
-    assert.ok(turns.detected >= 0 && turns.detected <= turns.expected);
+    assert.equal(turns.detected, 300);
     const outcomes = results.verified_outcomes_600;
     assert.equal(outcomes.initial, 600);
-    assert.ok(outcomes.duplicates >= 0 && outcomes.duplicates <= outcomes.initial);
-    assert.ok(results.postfx_ladder_overload.tier);
-    assert.ok(results.postfx_ladder_overload.deepestTier);
-    assert.ok(Number.isInteger(results.postfx_ladder_overload.transitions));
-    assert.ok(Number.isInteger(results.postfx_ladder_overload.windowMisses));
+    assert.equal(outcomes.duplicates, 0);
+    assert.equal(results.postfx_ladder_overload.tier, 'FULL');
+    assert.equal(results.postfx_ladder_overload.deepestTier, 'REDUCED');
+    assert.ok(Number.isInteger(results.postfx_ladder_overload.transitions) && results.postfx_ladder_overload.transitions > 0);
+    assert.ok(Number.isInteger(results.postfx_ladder_overload.windowMisses) && results.postfx_ladder_overload.windowMisses > 0);
     const palette = results.palette_lut_500;
-    assert.equal(palette.rows + palette.overflows, 500);
+    assert.equal(palette.rows, 500);
+    assert.equal(palette.overflows, 0);
 });
 
 test('NFS CLI prints Markdown by default and writes the same JSON it prints', t => {

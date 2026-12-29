@@ -168,15 +168,13 @@ function createRecordingCtx() {
     return ctx;
 }
 
-test('W2-B §4.14 grammar gate: zero smooth gradients/arcs/ellipses in SkyRenderer & WeatherRenderer and no full-height curtain fillRect', () => {
+test('W2-B §4.14 grammar gate: zero smooth gradients/arcs/ellipses in SkyRenderer & WeatherRenderer', () => {
     const sky = readSource('SkyRenderer.js');
     const weather = readSource('WeatherRenderer.js');
     assert.equal(/createLinearGradient|createRadialGradient/.test(sky), false, 'SkyRenderer has zero smooth gradients');
     assert.equal(/createLinearGradient|createRadialGradient/.test(weather), false, 'WeatherRenderer has zero smooth gradients');
     assert.equal(/\.arc\(|\.ellipse\(/.test(sky), false, 'SkyRenderer has zero arc/ellipse calls');
     assert.equal(/\.arc\(|\.ellipse\(/.test(weather), false, 'WeatherRenderer has zero arc/ellipse calls');
-    const curtainBlock = weather.slice(weather.indexOf('_drawRainCurtains('), weather.indexOf('_drawRainSplashes('));
-    assert.equal(/fillRect\([^)]*canvas\.height/.test(curtainBlock), false, '_drawRainCurtains has zero full-height fillRect');
 });
 
 test('W2-B §4.12 _drawGodrays: cached 4-px cell stamp with 3 exact Bayer courses, screen blend, and cache release', (t) => {

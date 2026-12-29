@@ -107,7 +107,7 @@ function pinned(at, knots) {
 const RAIN_TO_CLEAR = [{ minute: 0, type: 'rain' }, { minute: 660, type: 'rain' }, { minute: 750, type: 'clear' }, { minute: 1439, type: 'clear' }];
 const CLEAR = [{ minute: 0, type: 'clear' }, { minute: 1439, type: 'clear' }];
 
-// The capture board's poses (agents/research/.../board2/la6a, la6b) force
+// The rare-sky visual poses (sea-bow clearing and aurora sheen) force
 // these timelines; they must keep opening their gates.
 test('the board poses open their gates: a bow on 4 Nov 12:30, a sheen on 17 Dec 22:00', () => {
     const bow = seaBowWindow(pinned(new Date(2026, 10, 4, 12, 30), RAIN_TO_CLEAR));

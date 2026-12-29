@@ -11,10 +11,9 @@ import { COAST_ANCHORAGE_SLOTS } from '../../claudeville/src/presentation/charac
 import * as RepoColor from '../../claudeville/src/presentation/shared/RepoColor.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
-// Client rows of the harbor acceptance matrix (agents/plans: refinement plan
-// §4). Events follow the v1 wire contract: `repoRoot` is the canonical repo,
-// `checkout`/`worktree` are presentation detail; the client keys on
-// `repoRoot || project`.
+// Client rows of the harbor multi-repo acceptance matrix. Events follow the
+// v1 wire contract: `repoRoot` is the canonical repo, `checkout`/`worktree`
+// are presentation detail; the client keys on `repoRoot || project`.
 
 const T = Date.parse('2026-10-15T10:00:00Z');
 const S = 1000;

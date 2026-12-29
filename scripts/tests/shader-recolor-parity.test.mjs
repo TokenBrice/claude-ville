@@ -6,7 +6,8 @@ import { PNG } from 'pngjs';
 import { collectSpriteEntries, loadSpriteManifest, pathForEntry, actionStripPathsForEntry, spritesRoot } from '../sprites/manifest-utils.mjs';
 import { Compositor, bakeSpriteOutline, downsampleMajorityWithChannels, LOD_OUTLINE_ALPHA } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { AgentPaletteLutTable, CANVAS_CELL_CACHE, agentLayerRecords, canvasPoseCell, modelLayerSheet, finishAgentLayerFrame,
-    clearLayerCaches, headLayer, outlineHat, paletteIdentity, recolorCellBytes } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
+    clearLayerCaches, headLayer, outlineHat, paletteIdentity, recolorCellBytes, writePaletteRow } from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
+import rosterPalettes from '../../claudeville/assets/sprites/characters/roster-palettes.json' with { type: 'json' };
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { GPU_RECORD_FLAGS, normalizeGpuRecord } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { packGeometryPixels } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
@@ -82,10 +83,46 @@ test('every sheet and strip texel matches the legacy palette swap for all varian
         }
     }
     assert.equal(images, roster.length * 2);
-    // Retiring agent.codex.gpt53spark (#7bb9b0 robe / #73ada8 trim) leaves zero
-    // overlapping robe/trim anchors on the surviving roster; keep asserting the
-    // counter stays non-negative and zero-diff for every live pair above.
-    assert.ok(overlap >= 0);
+
+    // Synthetic overlapping robe/trim anchor regression check: even when the
+    // live roster has zero overlapping anchors, exercise both variant 0 (trim
+    // wins) and shifted variants (robe turn wins) against legacy palette swap.
+    const synthId = 'agent.synthetic.robeTrimOverlap';
+    const synthSource = { robe: ['#7bb9b0'], trim: ['#73ada8'] };
+    rosterPalettes.models[synthId] = {
+        robeAnchors: [[123, 185, 176]],
+        trimAnchors: [[115, 173, 168]],
+        robeColors: [[123, 185, 176, 0, 0]],
+    };
+    try {
+        const synthAlbedo = new Uint8ClampedArray([123, 185, 176, 255]);
+        const synthPacked = new Uint8Array([0, 0, 1 << 1, 0]);
+        const synthRow = new Uint8Array(256);
+        let trimShiftedOnVariant0 = false;
+        let robeShiftedOnVariant2 = false;
+        for (const variant of [0, 2, 5]) {
+            for (const trim of trims) {
+                const identity = paletteIdentity(synthId, variant, trim);
+                writePaletteRow(synthRow, identity);
+                const actual = synthAlbedo.slice(), expected = synthAlbedo.slice();
+                legacy._applyPaletteSwap({ getImageData: () => ({ data: expected }), putImageData() {} },
+                    1, 1, '', variant, trim, synthSource);
+                recolorCellBytes(actual, synthPacked, synthRow, false);
+                assert.deepEqual(actual, expected, `${synthId}|${variant}|${trim}`);
+                if (variant === 0 && trim === '#e85d75') {
+                    trimShiftedOnVariant0 = actual[0] !== synthAlbedo[0] || actual[1] !== synthAlbedo[1] || actual[2] !== synthAlbedo[2];
+                }
+                if (variant === 2 && trim === '#e85d75') {
+                    robeShiftedOnVariant2 = actual[0] !== synthAlbedo[0] || actual[1] !== synthAlbedo[1] || actual[2] !== synthAlbedo[2];
+                }
+            }
+        }
+        assert.equal(trimShiftedOnVariant0, true, 'overlapping robe/trim anchor takes trim shift at variant 0');
+        assert.equal(robeShiftedOnVariant2, true, 'overlapping robe/trim anchor takes robe shift at non-zero variant');
+    } finally {
+        delete rosterPalettes.models[synthId];
+    }
+
     const fire = read('luts/light-ramp.command.png').data;
     for (let y = 0; y < 3; y++) assert.deepEqual([...lut.data.subarray(y*256, y*256+44)], [...fire.subarray(y*44, (y+1)*44)]);
     assert.equal(lut.data.byteLength, 262144);

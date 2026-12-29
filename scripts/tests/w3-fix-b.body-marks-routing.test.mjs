@@ -8,6 +8,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 
+function sourceBlock(src, start, end) {
+    const from = src.indexOf(start);
+    assert.ok(from >= 0, `sourceBlock start marker not found: ${JSON.stringify(start)}`);
+    const to = src.indexOf(end, from + start.length);
+    assert.ok(to > from, `sourceBlock end marker not found after start: ${JSON.stringify(end)}`);
+    return src.slice(from, to);
+}
+
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
@@ -355,7 +363,7 @@ test('the ally nod stamps and reads the motion clock, never the wall clock', () 
     reduced.triggerAllyNod();
     assert.equal(reduced._allyNodStart, undefined);
     const source = fs.readFileSync(path.join(WORLD, 'AgentDrawPhases.js'), 'utf8');
-    const nod = source.slice(source.indexOf('// W3-D — the PairAffinity ally nod: a 1-texel dip'), source.indexOf('// V7 — every cell of this facing'));
+    const nod = sourceBlock(source, '// W3-D — the PairAffinity ally nod: a 1-texel dip', '// V7 — every cell of this facing');
     assert.match(nod, /this\._motionNowMs\(\) - this\._allyNodStart/);
     assert.doesNotMatch(nod, /Date\.now\(\)/);
 });
@@ -394,8 +402,11 @@ test('Canvas strikes the body-slot marks in the GPU LAYER_ORDER, with the Report
     assert.deepEqual(records.map(r => [r.id, r.layer]), [['b', 2], ['a', 5], ['r', 5], ['t', 6], ['c', 6]]);
 
     const source = fs.readFileSync(path.join(WORLD, 'AgentDrawPhases.js'), 'utf8');
-    const start = source.indexOf("if (canvasBody && !sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'front');");
-    const block = source.slice(start, source.indexOf('if (departedBody) ctx.restore();', start));
+    const block = sourceBlock(
+        source,
+        "if (canvasBody && !sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'front');",
+        'if (departedBody) ctx.restore();',
+    );
     const order = [
         ['weaponFront', "_drawCodexEquipment(ctx, identity, frameGeometry, 'front')"],
         ['artifact', 'ctx.drawImage(artifact.stamp'],
@@ -600,7 +611,7 @@ test('workflow ribbons paint a 3×5 / 4×6 swallowtail device in the repo accent
     assert.equal(far._ribbonMark, null);
     // No text anywhere in the ribbon path: the postcard holds by construction.
     const source = fs.readFileSync(path.join(WORLD, 'AgentSprite.js'), 'utf8');
-    const ribbonPath = source.slice(source.indexOf('    _layoutRibbonMark(frameGeometry) {'), source.indexOf('    _ribbonRecord() {'));
+    const ribbonPath = sourceBlock(source, '    _layoutRibbonMark(frameGeometry) {', '    _ribbonRecord() {');
     assert.doesNotMatch(ribbonPath, /fillText|strokeText/);
 });
 

@@ -9,9 +9,8 @@ import {
 import * as RepoColor from '../../claudeville/src/presentation/shared/RepoColor.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
-// Client fixes from the independent Phase 1/2 verification
-// (agents/research/harbor-review/07-codex-verify-ab.md): P1-1, P1-3 (client
-// side), P1-4, P2-11, P2-12 and per-ref partial acceptance.
+// Client fixes from Phase 1/2 verification: P1-1, P1-3 (client side),
+// P1-4, P2-11, P2-12 and per-ref partial acceptance.
 
 const T = Date.parse('2026-10-15T10:00:00Z');
 const S = 1000;

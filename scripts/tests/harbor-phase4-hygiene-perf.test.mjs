@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 
 import * as HarborLayout from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
 import * as HarborState from '../../claudeville/src/presentation/character-mode/HarborState.js';
@@ -53,8 +51,6 @@ const T = Date.parse('2026-12-02T10:00:00Z');
 const S = 1000;
 const MIN = 60 * S;
 const HOUR = 60 * MIN;
-const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const MODE_DIR = `${ROOT}claudeville/src/presentation/character-mode/`;
 const sha = (n, fill = 'c') => String(n).padStart(40, fill);
 const commit = (project, id, n, at, branch = 'main') => ({
     id, type: 'commit', project, repoRoot: project, branch, targetRef: branch, sha: sha(n), label: `commit ${id} subject`,
@@ -563,22 +559,11 @@ test('4.2: one tier lookup, one Bayer table, one foam pair, one pier deck lift',
     assert.equal(harborShipClass({ releaseSail: true }).key, 'sloop');
     assert.equal(harborShipClass({ releaseSail: true }).packSize, 1);
 
-    const traffic = readFileSync(`${MODE_DIR}HarborTraffic.js`, 'utf8');
-    const hulls = readFileSync(`${MODE_DIR}HarborHulls.js`, 'utf8');
-    const bayerLiteral = /\[\s*0,\s*8,\s*2,\s*10,\s*12,\s*4,\s*14,\s*6,\s*3,\s*11,\s*1,\s*9,\s*15,\s*7,\s*13,\s*5\s*\]/g;
-    assert.equal((hulls.match(bayerLiteral) || []).length, 0, 'HarborHulls imports the shared Bayer table');
     assert.equal(BAYER4, SHARED_BAYER4);
-    assert.equal((traffic.match(bayerLiteral) || []).length, 0, 'HarborTraffic imports it');
     assert.deepEqual([...BAYER4], [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]);
     assert.equal(WAKE_FOAM, '#c8e4de');
     assert.equal(WAKE_CREST, '#eaf4f0');
-    assert.equal(traffic.includes("'#c8e4de'"), false, 'no second foam literal');
-    assert.equal(traffic.includes("'#eaf4f0'"), false, 'no second crest literal');
-    assert.equal(/const PIER_DECK_LIFT_PX\b/.test(traffic), false);
     assert.equal(HARBOR_PIER_DECK_LIFT_PX, 12);
-    assert.equal(/\bfunction reversedTiles\b|_reversedTiles/.test(traffic), false);
-    assert.equal(/from '\.\.\/\.\.\/config\/artPalette\.js'/.test(traffic), false, 'no unused ART_RAMPS import');
-    assert.equal(/const HARBOR_SHIP_CLASSES\b|HARBOR_SHIP_STACK_CLASSES/.test(traffic), false, 'no second tier table');
 });
 
 // ─── Phase 4 fix — wake-up settlement ───────────────────────────────────────

@@ -7,7 +7,7 @@ import {
     reduceHarborTrafficState,
 } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 
-// Re-verification (agents/research/harbor-review/09-codex-reverify.md):
+// Harbor scan/amend precedence:
 // R4 scanned branch membership is authoritative per scan and can shrink;
 // R5 explicit amend replacements win over ghost retirement by id.
 

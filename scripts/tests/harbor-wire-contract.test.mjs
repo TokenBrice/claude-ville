@@ -10,10 +10,9 @@ import { AgentManager, countAgentSessions } from '../../claudeville/src/applicat
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import gitEvents from '../../claudeville/adapters/gitEvents.js';
 
-// Harbor wire contract v1 (agents/plans/harbor-wire-contract.md), client side:
+// Harbor wire contract v1, client side:
 // every server field survives the shared normalizer and reaches the harbor.
-// Track A's fixture (scripts/tests/fixtures/harbor-wire-v1.json) is consumed
-// when present; these events follow the same spec until it lands.
+// Consumes the tracked fixture at scripts/tests/fixtures/harbor-wire-v1.json.
 
 const T = Date.parse('2026-10-15T10:00:00Z');
 const ROOT = '/w/repo';
@@ -251,7 +250,7 @@ test('URL-less PR selectors and same-ID metadata reach live cutters through the 
     assert.equal(ship(selectorlessMerge), undefined);
 });
 
-test('Track A fixture events normalize without losing contract fields', { skip: !fs.existsSync(FIXTURE) && 'fixture not written yet' }, () => {
+test('Track A fixture events normalize without losing contract fields', () => {
     const raw = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
     const events = Array.isArray(raw) ? raw : raw.events || [];
     assert.ok(events.length > 0);
@@ -273,15 +272,40 @@ const fixtureEvents = () => {
     const raw = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
     return Array.isArray(raw) ? raw : raw.events || [];
 };
-const fixtureHas = (key) => fs.existsSync(FIXTURE) && fixtureEvents().some(event => event[key] !== undefined);
 
-test('Track A fixture: ghost ids, branch sets and unresolved events reach the harbor', {
-    skip: !(fixtureHas('oldIds') && fixtureHas('branches')) && 'fixture not regenerated with oldIds/branches yet',
-}, () => {
+test('Track A fixture: ghost ids and branch sets normalize, and unresolved events carry no repo and spawn no ships', () => {
     const events = fixtureEvents().map((event, index) => normalizeGitEvent(event, {}, index));
     const rewritten = events.find(event => event.type === 'rewritten' && event.oldIds?.length);
     assert.ok(rewritten, 'a rewritten event lists oldIds');
     const scanned = events.find(event => event.type === 'commit' && event.branches?.length);
+    assert.ok(scanned, 'a scanned commit carries branches');
     assert.equal(scanned.branch || '', scanned.branches[0], 'branch is the first of branches');
-    for (const event of events.filter(item => item.unresolved)) assert.equal(event.repoRoot, '', 'unresolved events carry no repo');
+
+    // Explicit unresolved event contract: survives normalization with empty
+    // repoRoot and is ignored by HarborTraffic without creating phantom ships.
+    const unresolvedRaw = {
+        id: 'wire-unresolved-commit',
+        type: 'commit',
+        project: ROOT,
+        repoRoot: '',
+        branch: 'main',
+        sha: 'deadbeef',
+        label: 'Unresolved harness commit',
+        ts: T + 10_000,
+        success: true,
+        exitCode: 0,
+        unresolved: true,
+    };
+    const unresolved = normalizeGitEvent(unresolvedRaw, {}, 0);
+    assert.equal(unresolved.unresolved, true);
+    assert.equal(unresolved.repoRoot, '');
+    const harbor = new HarborTraffic();
+    harbor.reconcile([{
+        id: 'agent-unresolved',
+        name: 'Unresolved',
+        provider: 'claude',
+        projectPath: ROOT,
+        gitEvents: [unresolvedRaw],
+    }], T + 11_000);
+    assert.equal(harbor.state.ships.size, 0, 'unresolved events do not spawn harbor ships');
 });

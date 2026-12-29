@@ -7,10 +7,10 @@ import {
     reduceHarborTrafficState,
 } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 
-// Re-verify #2, R4 (agents/research/harbor-review/10-codex-reverify-2.md),
-// wire v1.1: scanned events carry `scanSeq` (strictly increasing per repo),
-// `scannedAt` (the scan's wall time) and `branchesComplete`. Their
-// `completedAt` is the commit time, so it cannot order scans.
+// Wire v1.1 scan sequencing: scanned events carry `scanSeq` (strictly
+// increasing per repo), `scannedAt` (the scan's wall time) and
+// `branchesComplete`. Their `completedAt` is the commit time, so it cannot
+// order scans.
 
 const T = Date.parse('2026-10-15T10:00:00Z');
 const S = 1000;

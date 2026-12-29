@@ -3,12 +3,146 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BUILDING_EVENTS, eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
+import { FolioLayoutElement as MiniElement, installFolioGlobals, raster } from './support/dashboard-folio-dom.mjs';
 
 import {
+    ActivityPanel,
     resolveClose,
     shouldFocusActivityPanel,
     shouldHandleActivityPanelEscape,
 } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
+
+function createActivityPanelFixture(t) {
+    const body = new MiniElement('body');
+    const idOf = (el, id) => { el.id = id; return el; };
+
+    const panelEl = idOf(new MiniElement('aside'), 'activityPanel');
+    const header = new MiniElement('div');
+    header.className = 'activity-panel__header';
+    const agentInfo = new MiniElement('div');
+    agentInfo.className = 'activity-panel__agent-info';
+    const closeBtn = idOf(new MiniElement('button'), 'panelClose');
+    const actions = new MiniElement('span');
+    actions.appendChild(closeBtn);
+    const statusLine = new MiniElement('div');
+    statusLine.appendChild(idOf(new MiniElement('span'), 'panelAgentStatus'));
+    agentInfo.append(
+        idOf(new MiniElement('span'), 'panelAgentName'),
+        actions,
+        statusLine,
+        idOf(new MiniElement('div'), 'panelProvenance'),
+    );
+    header.appendChild(agentInfo);
+
+    const meta = new MiniElement('div');
+    meta.className = 'activity-panel__meta';
+    for (const [rowId, valId] of [
+        ['panelLevelRow', 'panelLevel'],
+        ['panelTeamRow', 'panelTeam'],
+        ['panelMoodRow', 'panelMood'],
+        ['panelLastActiveRow', 'panelLastActive'],
+        ['panelModeRow', 'panelMode'],
+    ]) {
+        const row = idOf(new MiniElement('div'), rowId);
+        row.appendChild(idOf(new MiniElement('span'), valId));
+        meta.appendChild(row);
+    }
+
+    const costSec = new MiniElement('div');
+    costSec.className = 'activity-panel__section';
+    costSec.dataset.section = 'cost-tokens';
+    const tokenUsage = idOf(new MiniElement('div'), 'panelTokenUsage');
+    const barWrap = new MiniElement('div');
+    barWrap.className = 'activity-panel__context-bar-wrap';
+    barWrap.appendChild(idOf(new MiniElement('div'), 'panelContextBar'));
+    const tokenGrid = idOf(new MiniElement('div'), 'panelTokenGrid');
+    for (const id of ['panelInputTokens', 'panelOutputTokens', 'panelCacheRead', 'panelCacheCreate', 'panelCacheHit', 'panelTurnCount']) {
+        tokenGrid.appendChild(idOf(new MiniElement('span'), id));
+    }
+    const statWrap = new MiniElement('div');
+    statWrap.append(idOf(new MiniElement('span'), 'panelContextNumeral'), idOf(new MiniElement('span'), 'panelContextSize'));
+    const costRow = idOf(new MiniElement('div'), 'panelCostRow');
+    costRow.append(idOf(new MiniElement('span'), 'panelEstCost'), idOf(new MiniElement('span'), 'panelCostLabel'));
+    tokenUsage.append(statWrap, costRow, barWrap, tokenGrid, idOf(new MiniElement('div'), 'panelNoUsage'));
+    costSec.appendChild(tokenUsage);
+
+    const curSec = new MiniElement('div');
+    curSec.className = 'activity-panel__section';
+    curSec.dataset.section = 'current-tool';
+    const curTool = idOf(new MiniElement('div'), 'panelCurrentTool');
+    for (const cls of ['activity-panel__tool-icon', 'activity-panel__tool-name', 'activity-panel__tool-input']) {
+        const span = new MiniElement('span');
+        span.className = cls;
+        curTool.appendChild(span);
+    }
+    curSec.appendChild(curTool);
+
+    const histSec = new MiniElement('div');
+    histSec.className = 'activity-panel__section';
+    histSec.dataset.section = 'tool-history';
+    histSec.appendChild(idOf(new MiniElement('div'), 'panelToolHistory'));
+
+    const msgSec = new MiniElement('div');
+    msgSec.className = 'activity-panel__section';
+    msgSec.dataset.section = 'messages';
+    msgSec.appendChild(idOf(new MiniElement('div'), 'panelMessages'));
+
+    const triggerBtn = new MiniElement('button');
+    let triggerFocusCalls = 0;
+    triggerBtn.focus = () => { triggerFocusCalls += 1; };
+
+    panelEl.append(header, meta, costSec, curSec, histSec, msgSec);
+    body.append(panelEl, triggerBtn);
+
+    const findById = (root, targetId) => {
+        if (!root || root.nodeType !== 1) return null;
+        if (root.id === targetId) return root;
+        for (const child of root.children || []) {
+            const hit = findById(child, targetId);
+            if (hit) return hit;
+        }
+        return null;
+    };
+
+    const doc = Object.assign(new EventTarget(), {
+        body,
+        activeElement: triggerBtn,
+        hidden: true,
+        getElementById: (id) => findById(body, id),
+        createElement: (tag) => {
+            const el = new MiniElement(tag);
+            if (tag === 'canvas') {
+                const { ctx } = raster(64, 64, { record: true });
+                el.getContext = () => ctx;
+            }
+            return el;
+        },
+        createElementNS: (_ns, tag) => new MiniElement(tag),
+        createTextNode: (textContent) => ({ nodeType: 3, textContent, remove() {} }),
+        querySelectorAll: () => [],
+    });
+
+    let panel;
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        Image: class {},
+        window: new EventTarget(),
+        document: doc,
+    }, () => panel?.destroy());
+
+    const agent = {
+        id: 'villager-1',
+        name: 'Oak',
+        provider: 'claude',
+        status: 'working',
+        turnState: 'working',
+        turnStartedAt: Date.now() - 1000,
+        appearance: { pants: '#3b4252', shirt: '#5e81ac', skin: '#e8c4a0', hair: '#4c3a2d' },
+    };
+    const world = { agents: new Map([[agent.id, agent]]) };
+    panel = new ActivityPanel({ world, toast: { show() {} } });
+    return { panel, agent, doc, triggerBtn, getTriggerFocusCalls: () => triggerFocusCalls };
+}
 
 test('activity panel requests focus only for keyboard-origin selection', () => {
     assert.equal(shouldFocusActivityPanel('pointer'), false);
@@ -33,83 +167,86 @@ test('activity panel Escape yields to a modal', () => {
     }), false);
 });
 
-test('activity panel closes on agent deselection without re-emitting or moving focus', async () => {
-    const source = await readFile(new URL('../../claudeville/src/presentation/shared/ActivityPanel.js', import.meta.url), 'utf8');
-    const eventClose = resolveClose({ origin: 'event' });
-    assert.deepEqual(eventClose, {
+test('activity panel closes on agent deselection without re-emitting or moving focus', (t) => {
+    const { panel, agent, getTriggerFocusCalls } = createActivityPanelFixture(t);
+    assert.deepEqual(resolveClose({ origin: 'event' }), {
         emit: false,
         stopPolling: true,
         moveFocus: false,
     });
-    const handlerStart = source.indexOf('this._onAgentDeselected =');
-    const handlerEnd = source.indexOf('this._onAgentUpdated =', handlerStart);
-    const handler = source.slice(handlerStart, handlerEnd);
-    assert.match(handler, /this\._onAgentDeselected = \(\) => \{\s*if \(this\._viewMode === 'dashboard'\) \{\s*this\.currentAgent = null;\s*return;\s*\}\s*if \(this\._mode === 'agent' && this\.currentAgent\) this\._close\(\{ origin: 'event' \}\);\s*\};/);
-    assert.doesNotMatch(handler, /this\.hide\(\)/);
     assert.equal(EVENTS.AGENT_DESELECTED, 'agent:deselected');
-    assert.match(source, /eventBus\.on\(EVENTS\.AGENT_DESELECTED, this\._onAgentDeselected\);/);
-    assert.match(source, /eventBus\.off\(EVENTS\.AGENT_DESELECTED, this\._onAgentDeselected\);/);
-    assert.match(source, /this\._mode = null;\s*if \(wasAgent && emit\) emitAgentDeselected\(\);/);
 
-    const bus = {
-        emissions: 0,
-        listeners: [],
-        on(listener) {
-            this.listeners.push(listener);
-        },
-        emit() {
-            this.emissions++;
-            for (const listener of this.listeners) listener();
-        },
-    };
-    let closeCalls = 0;
-    bus.on(() => {
-        closeCalls++;
-        if (eventClose.emit) bus.emit('agent:deselected');
-    });
-    bus.emit('agent:deselected');
-    assert.equal(closeCalls, 1);
-    assert.equal(bus.emissions, 1);
+    panel.show(agent);
+    assert.equal(panel._mode, 'agent');
+    assert.equal(panel.currentAgent, agent);
+
+    let deselectedCount = 0;
+    const off = eventBus.on(EVENTS.AGENT_DESELECTED, () => { deselectedCount += 1; });
+    t.after(off);
+
+    eventBus.emit(EVENTS.AGENT_DESELECTED);
+    assert.equal(deselectedCount, 1, 'event-origin close does not re-emit agent:deselected');
+    assert.equal(panel._mode, null);
+    assert.equal(panel.currentAgent, null);
+    assert.equal(panel._pollTimer, null);
+    assert.equal(getTriggerFocusCalls(), 0, 'event-origin close does not move focus');
+
+    // After destroy, the panel is detached from the event bus.
+    panel.destroy();
+    eventBus.emit(EVENTS.AGENT_DESELECTED);
+    assert.equal(deselectedCount, 2);
 });
 
-test('dashboard mode switches retain selection but dashboard deselection clears it', async () => {
-    const source = await readFile(new URL('../../claudeville/src/presentation/shared/ActivityPanel.js', import.meta.url), 'utf8');
-    const modeClose = resolveClose({ origin: 'mode' });
-    assert.deepEqual(modeClose, {
+test('dashboard mode switches retain selection but dashboard deselection clears it', (t) => {
+    const { panel, agent } = createActivityPanelFixture(t);
+    assert.deepEqual(resolveClose({ origin: 'mode' }), {
         emit: false,
         stopPolling: true,
         moveFocus: false,
     });
 
-    const modeHandlerStart = source.indexOf('this._onModeChanged =');
-    const modeHandlerEnd = source.indexOf('// Pause polling while the tab is hidden', modeHandlerStart);
-    const modeHandler = source.slice(modeHandlerStart, modeHandlerEnd);
-    assert.match(modeHandler, /if \(mode === 'dashboard'\) \{\s*if \(this\._mode !== null\) this\._close\(\{ origin: 'mode' \}\);\s*return;\s*\}/);
-    assert.match(modeHandler, /if \(mode === 'character' && this\._mode === null && this\.currentAgent\) \{\s*this\.show\(this\.currentAgent\);\s*\}/);
-    assert.match(source, /const keepCurrentAgent = origin === 'mode' && wasAgent;\s*const retainedAgent = keepCurrentAgent \? this\.currentAgent : null;/);
+    panel.show(agent);
+    let deselectedCount = 0;
+    const off = eventBus.on(EVENTS.AGENT_DESELECTED, () => { deselectedCount += 1; });
+    t.after(off);
 
-    const deselectionStart = source.indexOf('this._onAgentDeselected =');
-    const deselectionEnd = source.indexOf('this._onAgentUpdated =', deselectionStart);
-    const deselectionHandler = source.slice(deselectionStart, deselectionEnd);
-    assert.match(deselectionHandler, /if \(this\._viewMode === 'dashboard'\) \{\s*this\.currentAgent = null;\s*return;\s*\}/);
+    eventBus.emit(EVENTS.MODE_CHANGED, 'dashboard');
+    assert.equal(panel._mode, null);
+    assert.equal(panel.currentAgent, agent, 'switching to dashboard retains currentAgent');
+    assert.equal(deselectedCount, 0, 'mode-origin close does not emit agent:deselected');
+
+    eventBus.emit(EVENTS.MODE_CHANGED, 'character');
+    assert.equal(panel._mode, 'agent', 'returning to character mode reopens retained agent');
+    assert.equal(panel.currentAgent, agent);
+
+    eventBus.emit(EVENTS.MODE_CHANGED, 'dashboard');
+    eventBus.emit(EVENTS.AGENT_DESELECTED);
+    assert.equal(panel.currentAgent, null, 'deselecting in dashboard clears retained agent');
+    eventBus.emit(EVENTS.MODE_CHANGED, 'character');
+    assert.equal(panel._mode, null, 'returning to character mode stays closed after dashboard deselection');
 });
 
-test('activity panel close initiated by the panel emits once and restores focus after stopping polling', () => {
-    const decision = resolveClose({ origin: 'panel' });
-    assert.deepEqual(decision, {
+test('activity panel close initiated by the panel emits once and restores focus after stopping polling', (t) => {
+    const { panel, agent, getTriggerFocusCalls } = createActivityPanelFixture(t);
+    assert.deepEqual(resolveClose({ origin: 'panel' }), {
         emit: true,
         stopPolling: true,
         moveFocus: true,
     });
 
-    const bus = {
-        emissions: 0,
-        emit() {
-            this.emissions++;
-        },
-    };
-    if (decision.emit) bus.emit('agent:deselected');
-    assert.equal(bus.emissions, 1);
+    panel.show(agent);
+    assert.equal(panel._mode, 'agent');
+
+    let deselectedCount = 0;
+    const off = eventBus.on(EVENTS.AGENT_DESELECTED, () => { deselectedCount += 1; });
+    t.after(off);
+
+    panel.hide();
+    assert.equal(deselectedCount, 1, 'panel-origin close emits agent:deselected once');
+    assert.equal(panel._mode, null);
+    assert.equal(panel.currentAgent, null);
+    assert.equal(panel._pollTimer, null);
+    assert.equal(getTriggerFocusCalls(), 1, 'panel-origin close restores focus to trigger');
 });
 
 test('lazy Activity opens only the latest selection still valid when it loads', async (t) => {
