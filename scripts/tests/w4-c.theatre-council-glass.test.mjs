@@ -8,8 +8,9 @@ import { TAPESTRY_BANDS, TAPESTRY_HEIGHT, TAPESTRY_WIDTH } from '../../claudevil
 import { installFrameCanvas, recordingCanvas } from './support/world-frame.mjs';
 import { installFolioGlobals, MiniElement } from './support/dashboard-folio-dom.mjs';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
-import { layoutAttentionPlates } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
+import { attentionAgentAt, attentionKeyAt, layoutAttentionPlates } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
 import { InspectionGlass } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
+import { overlaySlotPlanner } from '../../claudeville/src/presentation/character-mode/OverlaySlotPlanner.js';
 import { writeGlassSetting } from '../../claudeville/src/presentation/shared/DisplaySettings.js';
 import { CouncilRibbon } from '../../claudeville/src/presentation/character-mode/CouncilRibbon.js';
 import { drawQuillPip, resolveSpeechDisplay, scribeSpeaker, usesScribeLine } from '../../claudeville/src/presentation/character-mode/ThoughtColumn.js';
@@ -135,6 +136,92 @@ test('Theatre clicks and hover follow the visible Glass twin until the lens move
     } finally {
         r._unbindWorldInput();
     }
+});
+
+test('closing Inspection Glass clears hover over a wider twin so compact chips do not stay stuck expanded', t => {
+    const r = surface(t);
+    const sprite = {
+        x: 400, y: 300, gpuWorldEnabled: true,
+        agent: { id: 'ada', name: 'Ada Lovelace', status: 'waiting_on_user', statusSince: 1000 },
+    };
+    const offscreen = {
+        x: -200, y: 300, gpuWorldEnabled: true,
+        agent: { id: 'edge', name: 'Edge Scout', status: 'waiting_on_user', statusSince: 1000 },
+    };
+    Object.assign(r, overlaySlotPlanner, {
+        overlayCtx: { font: '', measureText: text => ({ width: text.length * 7 }) },
+        camera: { zoom: 1, worldToScreen: (x, y) => ({ x, y }), screenToWorld: (x, y) => ({ x, y }) },
+        agentSprites: new Map([['ada', sprite], ['edge', offscreen]]),
+        // Flanking plaques leave room for the compact chip above the beacon,
+        // forcing the resting plate to stay compact unless hovered or widened.
+        buildingRenderer: {
+            plaqueWorldRects: [
+                { left: 260, top: 150, right: 375, bottom: 260 },
+                { left: 425, top: 150, right: 540, bottom: 260 },
+            ],
+        },
+        _screenViewport: () => ({ width: 800, height: 600 }),
+        _agentVisibleOnScreen: sp => sp === sprite,
+        _reconcileChronicleBanners: () => null,
+        markGovernor: { reserve() {} },
+        getSpeechDisplay: () => 'bubbles',
+        _overlayNameRects: [], _overlayRegionCounts: new Map(),
+        _overlayNameGrid: overlaySlotPlanner._createRectGrid(),
+        _overlayPrioritizedSprites: [], _overlayBubbleSprites: [],
+        _attentionWorldRects: [], _agentLabelHitRects: [],
+    });
+
+    // Frame 0 (Glass closed): compact resting chip.
+    r._assignAgentOverlaySlots([sprite], 1);
+    const resting = r._attentionLayout.plates.find(p => p.ids[0] === 'ada');
+    assert.equal(resting.compact, true);
+    assert.equal(resting.glass ?? null, null);
+
+    // Frame 1: open Glass over the chip so the wider twin paints while pointer rests in its wing (outside the chip).
+    const wingX = resting.rect.right + 16;
+    const wingY = resting.rect.top + 4;
+    r.inspectionGlass.setEnabled(true);
+    r.inspectionGlass.onPointerMove(wingX, wingY);
+    press(r, 'KeyG');
+    r._hoverPoint = { x: wingX, y: wingY };
+    r._assignAgentOverlaySlots([sprite], 1);
+    const withGlass = r._attentionLayout;
+    const plate = withGlass.plates.find(p => p.ids[0] === 'ada');
+    assert.equal(plate.compact, true);
+    assert.ok(plate.glass && plate.glass.rect.right > wingX && wingX > plate.rect.right, 'pointer is inside the wider Glass twin but outside the compact chip');
+    assert.equal(attentionKeyAt(withGlass, wingX, wingY, r.inspectionGlass), plate.key);
+    assert.equal(attentionAgentAt(withGlass, wingX, wingY, r.inspectionGlass), 'ada');
+    // Non-side twins include their 3-row notch strip inside the visible lens.
+    const notchY = plate.glass.rect.bottom + 2;
+    assert.equal(attentionKeyAt(withGlass, wingX, notchY, r.inspectionGlass), plate.key);
+    assert.equal(attentionKeyAt(withGlass, wingX, plate.glass.rect.bottom + 3, r.inspectionGlass), null);
+    // Side edge twins have no bottom notch strip.
+    const edgePlate = withGlass.plates.find(p => p.ids[0] === 'edge');
+    const edgeGlass = new InspectionGlass({ enabled: true });
+    const edgeCenterX = (edgePlate.rect.left + edgePlate.rect.right) / 2;
+    const edgeCenterY = (edgePlate.rect.top + edgePlate.rect.bottom) / 2;
+    edgeGlass.onPointerMove(edgeCenterX, edgeCenterY);
+    edgeGlass.onKeyDown('KeyG');
+    const edgeLayout = layoutAttentionPlates(r.overlayCtx, {
+        sprites: [offscreen], camera: r.camera, viewport: { width: 800, height: 600 },
+        now: 46000, theatreMode: true, glassScreen: { cx: edgeCenterX, cy: edgeCenterY },
+    });
+    const edgeTwin = edgeLayout.plates[0].glass;
+    assert.ok(edgeTwin?.side, 'off-frame plate produces a side Glass twin');
+    assert.equal(attentionKeyAt(edgeLayout, edgeTwin.rect.right - 2, edgeTwin.rect.bottom - 1, edgeGlass), edgeLayout.plates[0].key);
+    assert.equal(attentionKeyAt(edgeLayout, edgeTwin.rect.right - 2, edgeTwin.rect.bottom, edgeGlass), null);
+
+    // Close Glass before the next layout pass: stale twin must not hit or keep the chip expanded.
+    r._releaseWorldKeys({ code: 'KeyG' });
+    assert.equal(r.inspectionGlass.isActive(), false);
+    assert.equal(attentionKeyAt(withGlass, wingX, wingY, r.inspectionGlass), null);
+    assert.equal(attentionKeyAt(withGlass, wingX, notchY, r.inspectionGlass), null);
+    r._assignAgentOverlaySlots([sprite], 1);
+    const afterClose = r._attentionLayout.plates.find(p => p.ids[0] === 'ada');
+    assert.equal(afterClose.compact, true, 'compact chip stays compact after Glass closes');
+    assert.equal(afterClose.glass ?? null, null);
+    r._assignAgentOverlaySlots([sprite], 1);
+    assert.equal(r._attentionLayout.plates.find(p => p.ids[0] === 'ada').compact, true);
 });
 
 test('wall display boot, stepped Theatre entry, reduced-motion exit, and mode change cleanup', async t => {

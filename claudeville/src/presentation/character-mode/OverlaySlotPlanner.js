@@ -613,7 +613,7 @@ export const overlaySlotPlanner = {
             state: this._attentionState || (this._attentionState = {}),
             dwellNow: now,
             hoveredAgentId: this._hoveredAgentSprite?.agent.id,
-            hoveredAttentionKey: this._hoverPoint ? attentionKeyAt(this._attentionLayout, this._hoverPoint.x, this._hoverPoint.y) : null,
+            hoveredAttentionKey: this._hoverPoint ? attentionKeyAt(this._attentionLayout, this._hoverPoint.x, this._hoverPoint.y, this.inspectionGlass) : null,
             selectedAgentId: this.selectedAgent?.id,
             attentionHold: Boolean(this.cameraDirector?.attentionFrame?.hold && !this.cameraDirector.attentionFrame.hold.done),
             readMode,

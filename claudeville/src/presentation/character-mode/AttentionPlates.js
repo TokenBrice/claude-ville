@@ -959,8 +959,9 @@ function plateAt(layout, x, y, glass) {
     const { plates = [], glassScreen } = layout;
     if (glassScreen && inGlass(glassScreen.cx, glassScreen.cy, x, y) && (!glass || glass.inLens(x, y))) {
         for (let i = plates.length - 1; i >= 0; i--) {
-            const r = plates[i].glass?.rect;
-            if (r && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return plates[i];
+            const twin = plates[i].glass;
+            const r = twin?.rect;
+            if (r && x >= r.left && x < r.right && y >= r.top && y < r.bottom + (twin.side ? 0 : NOTCH_ROWS)) return plates[i];
         }
     }
     if (layout.theatre) return null;
@@ -983,9 +984,9 @@ function beaconIdAt(layout, x, y) {
  * whose rect holds it, else the beacon's agent, else null. Hand it back as
  * `hoveredAttentionKey` on the next layout to bring the full plate.
  */
-export function attentionKeyAt(layout, x, y) {
+export function attentionKeyAt(layout, x, y, glass = null) {
     if (!layout || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-    const plate = plateAt(layout, x, y);
+    const plate = plateAt(layout, x, y, glass);
     return plate ? plate.key || attentionPlateKey(plate.ids) : beaconIdAt(layout, x, y);
 }
 
