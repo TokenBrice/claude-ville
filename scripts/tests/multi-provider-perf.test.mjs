@@ -195,12 +195,13 @@ test('commit index consumes the earliest compatible candidate across SHA, text a
 
 test('unchanged Kimi folds survive shared tail eviction and refresh on append, rewrite, shrink and rotation', t => {
   const root = fixture(t);
-  const dir = path.join(root, '.kimi', 'sessions', 'work', 'session');
-  fs.mkdirSync(dir, { recursive: true });
-  const wire = path.join(dir, 'wire.jsonl');
-  const usage = n => JSON.stringify({ message: { type: 'StatusUpdate', payload: { token_usage: { output: n } } } }) + '\n';
+  const dir = path.join(root, '.kimi-code', 'sessions', 'work', 'session');
+  const wireDir = path.join(dir, 'agents', 'main');
+  fs.mkdirSync(wireDir, { recursive: true });
+  const wire = path.join(wireDir, 'wire.jsonl');
+  const usage = n => JSON.stringify({ type: 'usage.record', usage: { output: n } }) + '\n';
   fs.writeFileSync(wire, usage(1));
-  fs.writeFileSync(path.join(dir, 'state.json'), '{"custom_title":"Archivist"}');
+  fs.writeFileSync(path.join(dir, 'state.json'), '{"isCustomTitle":true,"title":"Archivist"}');
   const { KimiAdapter } = require('../../claudeville/adapters/kimi');
   const { clearTailCache, getTailCacheDiagnostics } = require('../../claudeville/adapters/shared');
   const adapter = new KimiAdapter();

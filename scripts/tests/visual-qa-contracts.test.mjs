@@ -226,8 +226,9 @@ test('projectGoldenMeta and acceptVisualCase preserve telemetryBudgets, activePr
     assert.ok(projected.spriteIds.includes('agent.claude.sonnet'));
     assert.equal(projected.telemetryBudgets.derivedCpuBytes, 12_000_000);
     assert.equal(projected.telemetryBudgets.gpuOwnedBytes, 90_000_000);
-    assert.equal(projected.telemetryBudgets.gpuEquippedMaxComposeMs, 2.5);
-    assert.equal(projected.telemetryBudgets.pathLookupAvgMs, 0.03);
+    assert.equal(projected.telemetryBudgets.cachedSourceBytes, 48_000_000);
+    assert.equal(projected.telemetryBudgets.gpuEquippedMaxComposeMs, undefined);
+    assert.equal(projected.telemetryBudgets.pathLookupAvgMs, undefined);
     assert.deepEqual(extractTelemetryBudgets(projected), projected.telemetryBudgets);
 
     const stageDir = writeCase(root, caseId, png, fullMeta);
@@ -377,7 +378,11 @@ test('compare.mjs candidate mode fails closed on backing mismatch, missing attri
     const legacyDir = writeCase(goldenDir, caseId, png, legacy, { withAttribution: false });
     rmSync(path.join(legacyDir, 'attribution.bin.gz'));
     mutateAndAssertFail('unreferenced attribution', m => { delete m.attributionFormat; }, /attribution\.bin/, { withAttribution: false });
-    mutateAndAssertFail('unreferenced budgets', m => { delete m.telemetry.pathDiag; }, /telemetryBudgets\.pathLookupAvgMs/);
+    mutateAndAssertFail('unreferenced budgets', m => {
+        delete m.telemetry.gpuDiag;
+        delete m.telemetry.canvasBudget.gpu;
+        delete m.telemetry.canvasBudget.resources.ownershipLeaves.gpuOwnedBytes;
+    }, /telemetryBudgets\.gpuOwnedBytes/);
 
     // Restoring valid candidate passes again.
     writeCase(candidateDir, caseId, png, validCandMeta, { withAttribution: true });

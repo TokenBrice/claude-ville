@@ -367,10 +367,8 @@ test('provider health records distinguish absence, emptiness, parser damage, and
 
     await t.test('Kimi retries incomplete discovery and torn state on ordinary polls', (t) => {
       const codeWorkspace = path.join(tmpHome, '.kimi-code', 'sessions', 'workspace');
-      const legacyProject = path.join(tmpHome, '.kimi', 'sessions', 'project');
       const fixtures = [
         { dir: codeWorkspace, id: 'code', wire: 'agents/main/wire.jsonl', state: { isCustomTitle: true, title: 'Code' } },
-        { dir: legacyProject, id: 'legacy', wire: 'wire.jsonl', state: { custom_title: 'Legacy' } },
       ];
       for (const { dir, id, wire, state } of fixtures) {
         const wirePath = path.join(dir, id, wire);
@@ -387,13 +385,12 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       };
       const initial = scan();
       assert.equal(initial.get('kimi-code').agentName, 'Code');
-      assert.equal(initial.get('kimi-legacy').agentName, 'Legacy');
       now += 5_000;
 
       const readdirSync = fs.readdirSync;
       let deny = true;
       t.mock.method(fs, 'readdirSync', (dir, ...args) => {
-        if (deny && (dir === codeWorkspace || dir === legacyProject)) {
+        if (deny && dir === codeWorkspace) {
           throw Object.assign(new Error('fixture denial'), { code: 'EACCES' });
         }
         return readdirSync(dir, ...args);
@@ -401,7 +398,6 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       for (let i = 0; i < 2; i++) {
         const rows = scan();
         assert.equal(rows.get('kimi-code')?.freshness.state, 'stale');
-        assert.equal(rows.get('kimi-legacy')?.freshness.state, 'stale');
         assert.equal(healthFor(registry, 'kimi').errorCode, 'EACCES');
       }
       deny = false;
@@ -411,13 +407,11 @@ test('provider health records distinguish absence, emptiness, parser damage, and
       for (let i = 0; i < 2; i++) {
         const rows = scan();
         assert.equal(rows.get('kimi-code')?.freshness.state, 'stale');
-        assert.equal(rows.get('kimi-legacy')?.freshness.state, 'stale');
         assert.equal(healthFor(registry, 'kimi').health, 'healthy');
       }
       for (const { dir, id, state } of fixtures) fs.writeFileSync(path.join(dir, id, 'state.json'), JSON.stringify(state));
       const recovered = scan();
       assert.equal(recovered.get('kimi-code')?.freshness.state, 'fresh');
-      assert.equal(recovered.get('kimi-legacy')?.freshness.state, 'fresh');
     });
 
     await t.test('a watch-path error degrades only the failing provider', () => {

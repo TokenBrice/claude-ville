@@ -17,6 +17,7 @@ const SERIAL_TESTS = new Set([
   'four-seasons-timing.test.mjs',
   'ground-bake-timing.test.mjs',
   'hobotnica-push.test.mjs',
+  'opencode-adapter.test.mjs',
   'r2-12.git-worker.test.mjs',
   'room-shadow-classes.test.mjs',
   'shader-recolor-parity-timing.test.mjs',

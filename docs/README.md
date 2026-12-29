@@ -16,6 +16,7 @@ ClaudeVille documentation stays current, task-oriented, and close to the code it
 | [`docs/README.md`](README.md) | Current | Reference | Indexes maintained documentation and routes contributors to owner-level guidance. |
 | [`docs/agent-provider-addition.md`](agent-provider-addition.md) | Current | Runbook | Adds providers or model-registry rows, including fixture and validation routes. |
 | [`docs/building-style-contract.md`](building-style-contract.md) | Current | Contract | Defines building silhouette, material, palette, lighting, and landmark-quality rules. |
+| [`docs/changelog-archive.md`](changelog-archive.md) | Historical | Reference | Archived release notes for `v0.1.0`–`v0.69.x`; active release entries live in `CHANGELOG.md`. |
 | [`docs/design-decisions.md`](design-decisions.md) | Current | Reference | Records load-bearing architecture decisions, rationale, and change obligations. |
 | [`docs/local-api.md`](local-api.md) | Current | Reference | Local HTTP endpoints, hook ingestion, and WebSocket updates. |
 | [`docs/material-channel-contract.md`](material-channel-contract.md) | Current | Contract | Defines semantic drawables, material channels, sidecars, atlases, and deterministic defaults. |
