@@ -468,15 +468,13 @@ export function createPostFxFeed() {
         }
 
         const zoom = Math.max(1e-6, finite(camera?.zoom, 1));
-        const camX = finite(camera?.x, 0);
-        const camY = finite(camera?.y, 0);
         const maskW = Math.max(1, Math.round(viewport.width * WATER_MASK_SCALE));
         const maskH = Math.max(1, Math.round(viewport.height * WATER_MASK_SCALE));
         // Pose + viewport key: mask is view-dependent; tile set is static.
         const key = [
-            camX.toFixed(2),
-            camY.toFixed(2),
-            zoom.toFixed(4),
+            viewport.offsetX,
+            viewport.offsetY,
+            zoom,
             viewport.width | 0,
             viewport.height | 0,
             dpr.toFixed(3),

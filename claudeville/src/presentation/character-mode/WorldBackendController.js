@@ -1,3 +1,5 @@
+import { releaseOcclusionFrame } from './DrawablePass.js';
+import { releaseWorldFrameCaches } from './WorldFrameRenderer.js';
 import { overlayContextAttributes } from '../shared/DisplaySettings.js';
 import { installP3OverlayInks } from './DisplayColor.js';
 import { AgentSprite } from './AgentSprite.js';
@@ -144,14 +146,24 @@ async function rebuildLostDevice(renderer, world, rebuild) {
     const attempt = `${losses.length}/${attempts}`;
     const current = () => renderer.gpuWorld === world && !renderer._disposed;
     if (current()) renderer._noteWorldBackend(`device lost; rebuild ${attempt} in ${delay / 1000} s`);
-    await new Promise((resolve) => { setTimeout(resolve, Math.max(0, lostAt + delay - performance.now())); });
-    if (!isDeviceLost(world)) return Boolean(world.contextHealthy && !world.disposed);
-    let timer = null;
-    const rebuilt = await Promise.race([
-        rebuild(),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(null), DEVICE_REBUILD_TIMEOUT_MS); }),
-    ]);
-    clearTimeout(timer);
+    let timer;
+    let rebuilt;
+    const cancelled = new Promise(resolve => { world._cancelDeviceRebuild = () => resolve(false); });
+    try {
+        await Promise.race([
+            cancelled,
+            new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, lostAt + delay - performance.now())); }),
+        ]);
+        if (!isDeviceLost(world)) return Boolean(world.contextHealthy && !world.disposed);
+        rebuilt = await Promise.race([
+            cancelled,
+            rebuild(),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), DEVICE_REBUILD_TIMEOUT_MS); }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+        world._cancelDeviceRebuild = null;
+    }
     if (rebuilt === null) world.deviceRebuildError = 'timed out';
     if (rebuilt && current()) {
         renderer._noteWorldBackend(`ready (device rebuilt, ${attempt})`);
@@ -313,11 +325,15 @@ export const worldBackendController = {
         return true;
     },
 
+    releasePrewarmedBackend() {
+        releaseWebGpuWorld(earlyWebGpu?.entry);
+        earlyWebGpu = null;
+    },
+
     prewarmBackend(search = globalThis.location?.search || '') {
         const key = String(search || '');
         if (earlyWebGpu?.search === key) return true;
-        releaseWebGpuWorld(earlyWebGpu?.entry);
-        earlyWebGpu = null;
+        worldBackendController.releasePrewarmedBackend();
         if (!wantsWebGpu(new URLSearchParams(key))) return false;
         earlyWebGpu = { search: key, entry: resolveWebGpuWorld() };
         return true;
@@ -404,27 +420,46 @@ export const worldBackendController = {
         const swap = this._worldSwap;
         if (!swap || (!this.gpuWorld && (swap.fallback || this.worldRendererMode !== 'canvas'))) return null;
         if (this._firstFrameReason && !swap.fallback && this.gpuWorld?.isActive?.()) return null;
-        this._worldSwap = null;
         swap.previous = this.gpuWorld;
         swap.previousMode = this.worldRendererMode;
-        swap.gpuWorld.resize?.(swap.previous?.width ?? this.fxCanvas.width, swap.previous?.height ?? this.fxCanvas.height);
-        // Both backends keep the same fall history even if the swap frame is retried.
-        if (swap.previous?._rain && swap.gpuWorld._rain) swap.gpuWorld._rain.motion = swap.previous._rain.motion;
-        if (swap.previous?._seaState && swap.gpuWorld._seaState) swap.gpuWorld._seaState = swap.previous._seaState;
-        const ladder = swap.previous?.qualityLadder?.getState?.();
-        if (ladder && swap.gpuWorld.qualityLadder) {
-            swap.gpuWorld.qualityLadder.reset(ladder.level);
-            if (ladder.override != null) swap.gpuWorld.qualityLadder.setOverride(ladder.override);
+        try {
+            swap.gpuWorld.resize?.(swap.previous?.width ?? this.fxCanvas.width, swap.previous?.height ?? this.fxCanvas.height);
+            if (swap.gpuWorld.isActive?.() === false) throw new Error('candidate resize failed');
+            // Both backends keep the same fall history even if the swap frame is retried.
+            if (swap.previous?._rain && swap.gpuWorld._rain) swap.gpuWorld._rain.motion = swap.previous._rain.motion;
+            if (swap.previous?._seaState && swap.gpuWorld._seaState) swap.gpuWorld._seaState = swap.previous._seaState;
+            const ladder = swap.previous?.qualityLadder?.getState?.();
+            if (ladder && swap.gpuWorld.qualityLadder) {
+                swap.gpuWorld.qualityLadder.reset(ladder.level);
+                if (ladder.override != null) swap.gpuWorld.qualityLadder.setOverride(ladder.override);
+            }
+            if (swap.previous?.surfaceReliefMode != null) {
+                swap.gpuWorld.setSurfaceRelief?.(swap.previous.surfaceReliefMode);
+            }
+            if (swap.previousMode === 'canvas') {
+                for (const sprite of this.agentSprites?.values() || []) sprite.setGpuWorldEnabled?.(true);
+            }
+            this.gpuWorld = swap.gpuWorld;
+            this.worldRendererMode = swap.gpuWorld.backend || 'webgl';
+            this._applyDisplayColor();
+        } catch (error) {
+            this.gpuWorld = swap.previous;
+            this.worldRendererMode = swap.previousMode;
+            const note = String(error?.message || error);
+            if (swap.fallback) {
+                // _dropToCanvasWorld owns both the failed world and its candidate.
+                this._dropToCanvasWorld(swap.fallback + ' · ' + note);
+            } else {
+                this._worldSwap = null;
+                swap.gpuWorld.dispose?.();
+                if (swap.previousMode === 'canvas') {
+                    for (const sprite of this.agentSprites?.values() || []) sprite.setGpuWorldEnabled?.(false);
+                }
+                this._noteWorldBackend('failed to start: ' + note);
+            }
+            return null;
         }
-        if (swap.previous?.surfaceReliefMode != null) {
-            swap.gpuWorld.setSurfaceRelief?.(swap.previous.surfaceReliefMode);
-        }
-        if (swap.previousMode === 'canvas') {
-            for (const sprite of this.agentSprites?.values() || []) sprite.setGpuWorldEnabled?.(true);
-        }
-        this.gpuWorld = swap.gpuWorld;
-        this.worldRendererMode = swap.gpuWorld.backend || 'webgl';
-        this._applyDisplayColor();
+        this._worldSwap = null;
         return swap;
     },
 
@@ -769,7 +804,15 @@ export const worldBackendController = {
         releaseCanvasMap(this.lightGradientCache);
         this.lightFadeColorCache?.clear?.();
         this.lightColorRgbCache?.clear?.();
-        this.skyRenderer?.releaseCache?.();
+        releaseOcclusionFrame(this.sprites);
+        releaseWorldFrameCaches(this);
+        this._thoughtCrowns?.clear();
+        this._attentionState = this._attentionLayout = null;
+        if (this.skyRenderer?.dispose) this.skyRenderer.dispose();
+        else this.skyRenderer?.releaseCache?.();
+        this.propWinter?.release?.();
+        (this.coastBake ?? this._coastBake)?.release?.();
+        this.wildlifeRenderer?.releaseCache?.();
         this.trailRenderer?.pause?.();
         this.weatherRenderer?.dispose?.();
         // The water mask is a viewport-sized volatile surface like the rest of
@@ -1036,7 +1079,7 @@ export const worldBackendController = {
             }
             const swap = this._worldSwap?.fallback ? this._beginWorldSwap() : null;
             const painted = this._renderWithFallback(0, false, swap);
-            if (painted === false) {
+            if (painted === false || this.gpuWorld?.lastFrameHeld) {
                 this._recordFrameSuccess();
                 return false;
             }

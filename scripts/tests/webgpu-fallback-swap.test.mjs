@@ -161,3 +161,23 @@ test('a pending WebGPU compile can replace Canvas after WebGL2 returns no world'
     assert.equal(postFx.dispose.mock.callCount(), 1);
     assert.equal(renderer.postFx, null);
 });
+
+for (const fallback of [false, true]) {
+    test('failed candidate resize releases once and ' + (fallback ? 'recovers to Canvas' : 'retains WebGL'), t => {
+        const previous = world(fallback ? 'webgpu' : 'webgl', { active: !fallback });
+        const next = world(fallback ? 'webgl' : 'webgpu');
+        const renderer = host({ swap: { gpuWorld: next, fallback } });
+        renderer.gpuWorld = previous;
+        renderer.worldRendererMode = previous.backend;
+        renderer._noteWorldBackend = () => {};
+        next.dispose = t.mock.fn();
+        previous.dispose = t.mock.fn();
+        next.resize = () => { throw new Error('incomplete FBO'); };
+        assert.equal(renderer._beginWorldSwap(), null);
+        assert.equal(next.dispose.mock.callCount(), 1);
+        assert.equal(previous.dispose.mock.callCount(), Number(fallback));
+        assert.equal(renderer._worldSwap, null);
+        assert.equal(renderer.gpuWorld, fallback ? null : previous);
+        assert.equal(renderer.worldRendererMode, fallback ? 'canvas' : 'webgl');
+    });
+}

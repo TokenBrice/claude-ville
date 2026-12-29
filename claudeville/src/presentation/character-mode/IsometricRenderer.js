@@ -103,7 +103,8 @@ import { tileToWorld, worldToTile, buildingCenterToWorld, tileToWorldElevated } 
 import { createThoughtCandidatePool } from './ThoughtColumn.js';
 import { StaticPropSprite } from './StaticPropDrawables.js';
 import { setRestSeatVisualBeat } from './RestSeats.js';
-import { renderWorldFrame, releaseWorldFrameCaches } from './WorldFrameRenderer.js';
+import { worldEffectLevel } from './postfx/PostFxLadder.js';
+import { renderWorldFrame } from './WorldFrameRenderer.js';
 import { snapshotWebglFence } from './gpu/GpuWorldRenderer.js';
 import { worldBackendController } from './WorldBackendController.js';
 import {
@@ -140,7 +141,7 @@ import {
 } from './CanvasBudget.js';
 import { weatherSurfaceMarks } from './WeatherSurfaceMarks.js';
 import { LIGHT_FADE_COLOR_CACHE_LIMIT, LIGHT_COLOR_RGB_CACHE_LIMIT, worldLightSources } from './WorldLightSources.js';
-import { worldInput } from './WorldInput.js';
+import { isSelectableSprite, worldInput } from './WorldInput.js';
 import { overlaySlotPlanner } from './OverlaySlotPlanner.js';
 import { terrainSceneBuild } from './TerrainSceneBuild.js';
 import { createTrackedRosterMap, crowdStepper, PORTAL_COLD_SETTLE_LIMIT } from './CrowdStepper.js';
@@ -398,13 +399,7 @@ export class IsometricRenderer {
             ? new BuildingSprite(this.assets, this.sprites, this.particleSystem)
             : null;
         this.harborTraffic = new HarborTraffic({ sprites: this.sprites });
-        // #8 — the harbor's semantics (reconcile + `harbor:updated`) stay
-        // live while the World loop is stopped (Dashboard mode), so the
-        // sidebar ledger and the Dashboard lane chips never freeze. While the
-        // loop runs, `_update` reconciles and this timer does nothing.
-        this._harborSemanticsTimer = typeof setInterval === 'function'
-            ? setInterval(() => this._reconcileHarborWhileWorldStopped(), HARBOR_SEMANTICS_IDLE_MS)
-            : null;
+        this._harborSemanticsTimer = null;
         this.visitIntentManager = new VisitIntentManager({ world: this.world });
         this.visitTileAllocator = new VisitTileAllocator();
         this.atmosphereState = new AtmosphereState(this.replay
@@ -1098,6 +1093,10 @@ export class IsometricRenderer {
      * or no forced mode in a Chromium browser with `navigator.gpu` and a
      * hardware WebGL2 rasterizer). Returns whether a resolution is running.
      */
+    static releasePrewarmedBackend() {
+        worldBackendController.releasePrewarmedBackend();
+    }
+
     static prewarmBackend(...args) {
         return worldBackendController.prewarmBackend.call(this, ...args);
     }
@@ -1173,6 +1172,13 @@ export class IsometricRenderer {
         }
 
         if (worldBackendController.initializeWorldBackend.call(this, canvas) === false) return false;
+        // #8 — the harbor's semantics (reconcile + `harbor:updated`) stay
+        // live while the World loop is stopped (Dashboard mode), so the
+        // sidebar ledger and the Dashboard lane chips never freeze. While the
+        // loop runs, `_update` reconciles and this timer does nothing.
+        this._harborSemanticsTimer = typeof setInterval === 'function'
+            ? setInterval(() => this._reconcileHarborWhileWorldStopped(), HARBOR_SEMANTICS_IDLE_MS)
+            : null;
         if (!this.villageDirector) {
             this.villageDirector = new VillageDirector(this.world);
             this.villageDirector.setMotionScale?.(this.motionScale);
@@ -1320,6 +1326,10 @@ export class IsometricRenderer {
                     if (agent.isDeparted) return;
                     this._addAgentSprite(agent);
                     this._beginRelationshipArrival(agent);
+                    return;
+                }
+                if (sprite._archiveAnim && !agent.isDeparted) {
+                    this._addAgentSprite(agent);
                     return;
                 }
                 if (sprite.applyAgentUpdate) sprite.applyAgentUpdate(agent);
@@ -1627,7 +1637,7 @@ export class IsometricRenderer {
             unsub();
         }
         this._unsubscribers = [];
-        worldInput._unbindWorldInput.call(this);
+        if (this._invalidateWorldInputRect) worldInput._unbindWorldInput.call(this);
         if (this._chronicleChannelListener && this.chronicleStore?.channel?.removeEventListener) {
             this.chronicleStore.channel.removeEventListener('message', this._chronicleChannelListener);
         }
@@ -1655,8 +1665,9 @@ export class IsometricRenderer {
         this._overlayNameGrid.buckets.clear();
         this._overlayClusterGrid.buckets.clear();
         this._spritesNeedSort = true;
+        const alreadySuspended = this._worldResourcesSuspended;
         this._suspendWorldModeResources();
-        releaseWorldFrameCaches(this);
+        if (alreadySuspended) this.releaseVolatileCaches();
         releaseEffectStamps();
         this.agentSprites.clear();
         this._nicknames.clear();
@@ -1676,7 +1687,6 @@ export class IsometricRenderer {
         this.gateTransits.clear();
         this.particleSystem.clear();
         this.buildingRenderer?.dispose?.();
-        this.releaseVolatileCaches();
         this.trailRenderer?.dispose?.();
         this.trailRenderer = null;
         this.agentEventStream?.dispose?.();
@@ -1717,7 +1727,6 @@ export class IsometricRenderer {
         this.foliageRenderer?.clear?.();
         this._atmosphereEffectSpriteCache.clear();
         this.weatherRenderer?.dispose?.();
-        this.skyRenderer?.releaseCache?.();
         this.atmosphereState?.dispose?.();
         // SeasonalAmbience holds no resources today; the optional chain keeps
         // the lifecycle hook in place if a dispose method lands.
@@ -2891,7 +2900,7 @@ export class IsometricRenderer {
         const context = this._ritualContext ||= {
             isAgentVisible: (agentId) => {
                 const sprite = this.agentSprites.get(agentId);
-                return Boolean(sprite && !sprite.isArrivalPending?.() && !this._isGateTransit(sprite, 'departure'));
+                return isSelectableSprite(this, sprite) && !sprite.isArrivalPending?.();
             },
         };
         context.world = this.world;
@@ -3036,7 +3045,8 @@ export class IsometricRenderer {
         this._poolShadeLayer = null;
         this._poolLayerRect = null;
         releaseCanvasMap(this.lightGradientCache);
-        this.skyRenderer?.releaseCache?.();
+        if (this.skyRenderer?.dispose) this.skyRenderer.dispose();
+        else this.skyRenderer?.releaseCache?.();
         this.trailRenderer?.releaseCache?.();
     }
 
@@ -3081,10 +3091,12 @@ export class IsometricRenderer {
     _addAgentSprite(agent) {
         const existing = this.agentSprites.get(agent.id);
         if (existing) {
+            const reviving = Boolean(existing._archiveAnim);
+            existing._archiveAnim = null;
             if (existing.applyAgentUpdate) existing.applyAgentUpdate(agent);
             else existing.agent = agent;
             this._updateSummaryBucket(existing);
-            if (this._isGateTransit(existing, 'departure')) {
+            if (reviving || existing.leaving || this._isGateTransit(existing, 'departure')) {
                 this._returnFromGateDeparture(agent, existing);
             }
             this._markSpritesDirty();
@@ -3379,6 +3391,7 @@ export class IsometricRenderer {
         // (`fade: false`, VB-4).
         const motionScale = this.motionScale ?? 1;
         if (fade && motionScale > 0 && !sprite._archiveAnim) {
+            sprite._lastReservationId = null;
             sprite._archiveAnim = {
                 startedAt: Date.now(),
                 total: ARCHIVE_FADE_DURATION_MS,
@@ -3403,6 +3416,12 @@ export class IsometricRenderer {
             if (!anim) continue;
             if (nowMs - anim.startedAt >= anim.total) {
                 this.gateTransits.delete(agentId);
+                this.visitTileAllocator?.release?.(agentId);
+                if (this.selectedAgent?.id === agentId) {
+                    this.selectedAgent = null;
+                    this._inspectionPose = null;
+                }
+                if (this.camera?.followTarget === sprite) this.camera.stopFollow();
                 sprite.releaseRenderResources?.();
                 this.agentSprites.delete(agentId);
                 this._updateSummaryBucket(sprite, true);
@@ -3560,19 +3579,8 @@ export class IsometricRenderer {
     _cameraIdleStable() {
         const camera = this.camera;
         if (!camera) return false;
-        if (
-            camera.dragging
-            || (camera.followTarget && (!camera._reducedMotion || camera.followTarget.moving))
-            || camera._panKeys?.size
-            || camera._momentum
-            || camera._snapZoom
-            || camera._zoomAnimation
-            || camera._directorGlide
-            || camera._idleDrift
-            || camera._villageTour
-            || camera._followEase
-            || camera.isDirectorGliding?.()
-        ) return false;
+        const state = camera.motionState?.() ?? Camera.prototype.motionState.call(camera);
+        if (!state.settled) return false;
         const last = this._idleLastRenderCamera;
         return camera.x === last.x && camera.y === last.y && camera.zoom === last.zoom;
     }
@@ -3739,16 +3747,8 @@ export class IsometricRenderer {
 
     _cameraEasing() {
         const camera = this.camera;
-        return Boolean(camera && (
-            camera.dragging
-            || camera._momentum
-            || camera._snapZoom
-            || camera._zoomAnimation
-            || camera._directorGlide
-            || camera._villageTour
-            || camera._followEase
-            || camera.isDirectorGliding?.()
-        ));
+        if (!camera) return false;
+        return (camera.motionState?.() ?? Camera.prototype.motionState.call(camera)).moving;
     }
 
     // A follow spring or a soft follow moves the camera without an easing
@@ -3803,6 +3803,7 @@ export class IsometricRenderer {
             const presentIntervalMs = this._framePacing.intervalMs;
             if (this._lastFrameTime === this._lastLoopFrameTime && presentIntervalMs !== null) {
                 this.gpuWorld?.notePresentInterval?.(presentIntervalMs);
+                this.postFx?.notePresentInterval?.(presentIntervalMs);
             }
             this._settleAfterFrameGap(now); // VB-4: no parade after a long gap
             this._lastLoopFrameTime = now;
@@ -4474,6 +4475,7 @@ export class IsometricRenderer {
     }
 
     selectAgentById(agentId) {
+        if (agentId && this.selectedAgent?.id === agentId) return;
         if (this.focusedSquadIds && !this.focusedSquadIds.has(agentId)) this._clearCouncilFocus();
         this._invalidateIdleFrame();
         if (agentId && !this.selectedAgent) this._inspectionPose = this.camera.capturePose?.();
@@ -4482,7 +4484,7 @@ export class IsometricRenderer {
         }
         if (agentId) {
             const sprite = this.agentSprites.get(agentId);
-            if (sprite && !this._isGateTransit(sprite, 'departure')) {
+            if (isSelectableSprite(this, sprite)) {
                 sprite.selected = true;
                 this.selectedAgent = sprite.agent;
                 this.camera.followAgent(sprite);
@@ -4637,6 +4639,10 @@ export class IsometricRenderer {
         const frameLightGrade = this._lastAtmosphere?.lightGrade || null;
         const frameNightPhase = this._lastAtmosphere?.phase === 'night';
         for (const sprite of this.agentSprites.values()) {
+            if (sprite._archiveAnim) {
+                sprite._lastReservationId = null;
+                continue;
+            }
             sprite._motionTimeMs = frameMotionTimeMs;
             sprite.overlayLightGrade = frameLightGrade;
             sprite.nightPhase = frameNightPhase;
@@ -4652,7 +4658,7 @@ export class IsometricRenderer {
                 }
             } else if (((staggerDwell && !visible) || sprite._deferredDwellMs)
                 && !sprite.moving && !transit && !sprite.leaving && !sprite._straightWalk
-                && !sprite._archiveAnim && !sprite.isArrivalPending?.()
+                && !sprite.isArrivalPending?.()
                 && !sprite.chatting && !sprite.chatPartner && !this._chatApproachClaims?.has(sprite)) {
                 this._updateStationarySprite(sprite, particleSink, dt, staggerDwell && !visible);
             } else {
@@ -4794,7 +4800,7 @@ export class IsometricRenderer {
         // W6.10 — the calendar turns at most once a local midnight (and holds
         // its turn through a live release reveal).
         const lampsLit = lampsLitAt(this._lastAtmosphere);
-        (this.villageCalendar ||= new VillageCalendar()).update(now, {
+        (this.villageCalendar ||= new VillageCalendar()).update(this._atmosphereClockMs ?? now, {
             lampsLit,
             revealLive: this.chronicleMonuments?.releaseRevealLive?.() === true,
         });
@@ -5501,8 +5507,8 @@ export class IsometricRenderer {
         return terrainSceneBuild._cancelTerrainRestage.call(this);
     }
 
-    _stepTerrainRestage(job) {
-        return terrainSceneBuild._stepTerrainRestage.call(this, job);
+    _stepTerrainRestage(job, privateOnly = false) {
+        return terrainSceneBuild._stepTerrainRestage.call(this, job, privateOnly);
     }
 
     _terrainSpritesLanded(ctx, bounds) {
@@ -5998,8 +6004,7 @@ export class IsometricRenderer {
         }
 
         // 3. Carried artifacts (EFFECT_BUDGET['carried-artifacts']) & workflow ribbons.
-        const level = this.gpuWorld?._compositeQualityLevel
-            ?? (this.postFx?.isActive?.() === true ? (this.postFx?.ladder?.effectiveLevel ?? 0) : 0);
+        const level = worldEffectLevel(this);
         const artifactBudget = effectBudgetMode('carried-artifacts', level);
         const zoom = this.camera?.zoom || 1;
         const showArtifacts = zoom >= ARTIFACT_MIN_ZOOM && artifactBudget > 0;
@@ -7087,7 +7092,22 @@ export class IsometricRenderer {
                 ...Object.fromEntries(Object.entries(gpuWorldResources.buffers || {}).map(([name, bytes]) => [`gpuWorld.${name}`, bytes])),
             },
         });
+        let wallPaint = 0;
+        for (const entry of this._wallPaintCache?.values() || []) {
+            wallPaint += canvasPixelCount(entry.albedo) + canvasPixelCount(entry.surface);
+        }
         const volatile = {
+            wallPaint,
+            wildlife: this.wildlifeRenderer?.getCanvasBudget?.()?.volatilePixels || 0,
+            roofWeather: this.buildingRenderer?.roofWeather?.getCanvasBudget?.()?.volatilePixels || 0,
+            hazeField: canvasPixelCount(this._hazeField),
+            canvasPuddleLayer: canvasPixelCount(this._canvasPuddleLayer),
+            seaFretBanks: canvasPixelCount(this._seaFretBanks),
+            fastVignette: canvasPixelCount(this._fastVignetteStamp),
+            poolLayer: canvasPixelCount(this._poolLayer),
+            poolShadeLayer: canvasPixelCount(this._poolShadeLayer),
+            gpuPackedMaterialSidecars: canvasMapPixelCount(this._gpuPackedMaterialSidecars),
+            gpuTerrainMaterialSidecar: canvasPixelCount(this._gpuTerrainMaterialSidecar),
             terrain: canvasPixelCount(this.terrainCache),
             sky: sky.volatilePixels || 0,
             trail: trail.volatilePixels || 0,

@@ -1,3 +1,4 @@
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { WORLD_BODY_FONT } from '../../config/theme.js';
 import { UI_FRAME_PATHS, getCachedUiImage, loadUiImage } from '../shared/UiAssets.js';
@@ -531,6 +532,10 @@ function canvasFromTexels(texels, width, height, colorSpace, documentRef) {
     return canvas;
 }
 
+function releasePostcardLayers(layers) {
+    for (const surface of layers?.surfaces || []) releaseCanvasBackingStore(surface);
+}
+
 async function capturePostcardFrameLayers(renderer, { trace = false, restoreLive = true, documentRef = globalThis.document } = {}) {
     const world = renderer?.canvas;
     const width = world?.width || 0;
@@ -545,7 +550,7 @@ async function capturePostcardFrameLayers(renderer, { trace = false, restoreLive
     try {
         if (width && height && typeof renderer.renderNow === 'function') {
             ({ result: layers, textCalls, textSites } = withPostcardFrame(() => {
-                if (!renderer.renderNow()) return null;
+                if (!renderer.renderNow() || renderer.gpuWorld?.lastFrameHeld) return null;
                 // The caption reads the frame just drawn, before any await: a
                 // replay tick or a session update may land before the readback.
                 const atmosphere = renderer._lastAtmosphere || null;
@@ -586,7 +591,11 @@ async function capturePostcardFrameLayers(renderer, { trace = false, restoreLive
         fx = targets?.composite && targets.width === width && targets.height === height
             ? canvasFromTexels(targets.composite, width, height, layers.colorSpace, documentRef)
             : null;
-        if (!fx) layers = null;
+        if (!fx) {
+            releaseCanvasBackingStore(layers.world);
+            releaseCanvasBackingStore(layers.overlay);
+            layers = null;
+        }
     }
     if (!layers) return { layers: null, width, height, textCalls, textSites };
     return {
@@ -621,18 +630,23 @@ export async function strikePostcard(renderer, {
         return { ok: false, reason: 'not-drawn', textCalls, textSites };
     }
     const caption = layers.caption;
-    const frameAssets = border !== 'clean' ? await loadPostcardFrameAssets() : null;
-    const canvas = composePostcard({
-        surfaces: layers.surfaces,
-        width,
-        height,
-        caption,
-        unit,
-        crop,
-        border,
-        frameAssets,
-        documentRef,
-    });
+    let canvas;
+    try {
+        const frameAssets = border !== 'clean' ? await loadPostcardFrameAssets() : null;
+        canvas = composePostcard({
+            surfaces: layers.surfaces,
+            width,
+            height,
+            caption,
+            unit,
+            crop,
+            border,
+            frameAssets,
+            documentRef,
+        });
+    } finally {
+        releasePostcardLayers(layers);
+    }
     if (textCalls > 0) console.warn(`[Postcard] ${textCalls} text call(s) reached the postcard frame and were dropped`);
     const fileName = postcardFileName(new Date());
     if (save && !(await saveCanvas(canvas, fileName, documentRef))) {
@@ -810,7 +824,10 @@ export async function recordLivingPostcard(renderer, {
             : null;
         if (aborted) return abortResult();
         const first = await Promise.race([
-            capturePostcardFrameLayers(renderer, { trace, restoreLive: false, documentRef }),
+            capturePostcardFrameLayers(renderer, { trace, restoreLive: false, documentRef }).then(frame => {
+                if (aborted) releasePostcardLayers(frame.layers);
+                return frame;
+            }),
             loopDone,
         ]);
         if (aborted) return abortResult();
@@ -824,23 +841,27 @@ export async function recordLivingPostcard(renderer, {
         const resized = () => renderer.canvas?.width !== first.width
             || renderer.canvas?.height !== first.height
             || (renderer.canvas._claudeVilleDpr || globalThis.devicePixelRatio || 1) !== first.unit;
-        if (resized()) {
-            triggerAbort('resized');
-            return abortResult();
-        }
+        try {
+            if (resized()) {
+                triggerAbort('resized');
+                return abortResult();
+            }
 
-        // Dedicated compose canvas — NEVER the live GPU/world canvas.
-        composeCanvas = composePostcard({
-            surfaces: first.layers.surfaces,
-            width: first.width,
-            height: first.height,
-            caption: first.layers.caption,
-            unit: first.unit,
-            crop,
-            border,
-            frameAssets,
-            documentRef,
-        });
+            // Dedicated compose canvas — NEVER the live GPU/world canvas.
+            composeCanvas = composePostcard({
+                surfaces: first.layers.surfaces,
+                width: first.width,
+                height: first.height,
+                caption: first.layers.caption,
+                unit: first.unit,
+                crop,
+                border,
+                frameAssets,
+                documentRef,
+            });
+        } finally {
+            releasePostcardLayers(first.layers);
+        }
 
         if (typeof composeCanvas?.captureStream !== 'function') {
             const message = 'Living postcard unavailable · canvas captureStream unsupported';
@@ -908,28 +929,32 @@ export async function recordLivingPostcard(renderer, {
                     return;
                 }
                 const frame = await capturePostcardFrameLayers(renderer, { trace, restoreLive: false, documentRef });
-                if (aborted || hasActionNeeded?.()) {
-                    if (!aborted) triggerAbort('attention-needed');
-                    return;
-                }
-                if (recorderFailed) return;
-                if (resized()) return triggerAbort('resized');
-                if (frame.layers) {
-                    frames += 1;
-                    totalTextCalls += frame.textCalls;
-                    perFrameTextCalls.push(frame.textCalls);
-                    composePostcard({
-                        surfaces: frame.layers.surfaces,
-                        width: frame.width,
-                        height: frame.height,
-                        caption: frame.layers.caption,
-                        unit: frame.unit,
-                        crop,
-                        border,
-                        frameAssets,
-                        targetCanvas: composeCanvas,
-                        documentRef,
-                    });
+                try {
+                    if (aborted || hasActionNeeded?.()) {
+                        if (!aborted) triggerAbort('attention-needed');
+                        return;
+                    }
+                    if (recorderFailed) return;
+                    if (resized()) return triggerAbort('resized');
+                    if (frame.layers) {
+                        frames += 1;
+                        totalTextCalls += frame.textCalls;
+                        perFrameTextCalls.push(frame.textCalls);
+                        composePostcard({
+                            surfaces: frame.layers.surfaces,
+                            width: frame.width,
+                            height: frame.height,
+                            caption: frame.layers.caption,
+                            unit: frame.unit,
+                            crop,
+                            border,
+                            frameAssets,
+                            targetCanvas: composeCanvas,
+                            documentRef,
+                        });
+                    }
+                } finally {
+                    releasePostcardLayers(frame.layers);
                 }
                 const afterElapsed = Math.max(0, now() - startedAt);
                 emitStatus({

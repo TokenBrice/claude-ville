@@ -303,7 +303,7 @@ test('clicks reset user idle time but only a manual camera move cancels inspecti
 });
 
 test('interrupting a follow zoom with arrow keys or drag settles on the zoom ladder', () => {
-    for (const gesture of ['arrow', 'drag']) {
+    for (const gesture of ['arrow', 'drag', 'stop']) {
         const { camera, press, drag, release } = cameraHarness();
         camera._presented = true;
         camera.zoomSteps = [1, 2, 3];
@@ -313,7 +313,9 @@ test('interrupting a follow zoom with arrow keys or drag settles on the zoom lad
         camera.update(80);
         assert.ok(camera.zoom > 1 && camera.zoom < 2);
         const resting = camera.resolveRestingZoom(camera.zoom);
-        if (gesture === 'arrow') {
+        if (gesture === 'stop') {
+            camera.stopFollow();
+        } else if (gesture === 'arrow') {
             camera.setPanKey('ArrowLeft', true);
             camera.setPanKey('ArrowLeft', false);
         } else {
@@ -346,4 +348,16 @@ test('the focusable World canvas lets Tab and Shift+Tab out at either end of the
     assert.equal(tab(true), true);
     assert.equal(tab(true), false);
     assert.deepEqual(selected, ['ada', 'bo', 'ada']);
+});
+
+test('Tab skips fading sprites and a selection echo does not restart follow', t => {
+    const { renderer } = clickHarness(t);
+    renderer.agentSprites.get('ada')._archiveAnim = {};
+    renderer.selectAgentById('ada');
+    assert.equal(renderer.selectedAgent, null);
+    const follow = t.mock.method(renderer.camera, 'followAgent');
+    assert.ok(renderer._cycleAgentSelection(1));
+    assert.equal(renderer.selectedAgent.id, 'bo');
+    renderer.selectAgentById('bo');
+    assert.equal(follow.mock.callCount(), 1);
 });

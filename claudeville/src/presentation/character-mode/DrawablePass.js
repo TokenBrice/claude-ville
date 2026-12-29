@@ -440,6 +440,21 @@ const _occlusionFrame = {
     offshoreProps: null,
 };
 
+// A late hide from an older renderer must leave the current depth pass intact.
+export function releaseOcclusionFrame(sprites) {
+    const frame = _occlusionFrame;
+    if (frame.sprites !== sprites) return;
+    frame.consumed = true;
+    frame.buildingDrawables = frame.propDrawables = frame.sprites = frame.resolvedAssets = null;
+    frame.splitBuildings = frame.allBuildings = frame.columnBuildings = frame.offshoreProps = null;
+    for (const scratch of [_splitBuildingScratch, _allBuildingScratch, _columnBuildingScratch,
+        _columnBuildingPool, _offshoreStandingScratch, _occluderScratch, _worldOccluderScratch,
+        _bridgeRailScratch, _openFloorScratch]) scratch.length = 0;
+    _columnBuildingByBuilding.clear();
+    _frontByBuilding.clear();
+    _seenBuildings.clear();
+}
+
 function prepareOcclusionFrame(buildingDrawables, propDrawables, sprites, assets, propWinter) {
     const frame = _occlusionFrame;
     const resolvedAssets = assets || sprites?.assets || null;

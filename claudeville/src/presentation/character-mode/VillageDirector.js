@@ -410,7 +410,6 @@ export class VillageDirector {
         if (emitDue) {
             this._lastSnapshotEmitAt = now;
             eventBus.emit('village:director', this.lastSnapshot);
-            if (selectedBuildingSignal) eventBus.emit('village:building-signal', selectedBuildingSignal);
             // #21 — surface the frame-worthy moments to the CameraDirector. The
             // camera layer owns cooldowns/abort; here we only resolve targets.
             this._emitCameraCues(this.lastSnapshot, now);
@@ -1086,6 +1085,8 @@ export class VillageDirector {
                 teamName: agent.teamName || null,
                 parentSessionId: agent.parentSessionId || null,
                 currentTool: compactToolName(agent.currentTool),
+                lastSessionActivity: agent.lastSessionActivity,
+                lastActive: agent.lastActive,
                 awaitingSince: agent.awaitingSince || agent.lastSessionActivity || null,
                 building: agentBuilding(agent) || null,
                 x: Number(sprite.x) || 0,
@@ -1166,7 +1167,7 @@ export class VillageDirector {
             const building = this._buildingFor(buildingType);
             // The session's own activity time, so the scene id holds while the
             // incident stands; `lastActive` is restamped by every message (VB-14).
-            const startedAt = Number(agent.lastSessionActivity || agent.lastActive || now);
+            const startedAt = Number(agent.lastSessionActivity || agent.lastActive || agent.awaitingSince || now);
             out.push({
                 id: sceneId('incident-live', { agentId: agent.id, kind: agent.status, ts: startedAt }),
                 type: 'incident',

@@ -21,10 +21,11 @@ test('PostFX feed reports water-mask reuse and camera-pose rebuilds', () => {
         },
     };
     const camera = {
-        x: 0,
+        x: 0.499,
+        get renderOffsetX() { return Math.round(this.x); },
         y: 0,
         zoom: 1,
-        worldToScreen(x, y) { return { x: x + this.x + 50, y: y + this.y + 50 }; },
+        worldToScreen(x, y) { return { x: x + this.renderOffsetX + 50, y: y + this.y + 50 }; },
     };
     const renderer = {
         canvas: { width: 400, height: 240, _claudeVilleDpr: 1 },
@@ -46,7 +47,7 @@ test('PostFX feed reports water-mask reuse and camera-pose rebuilds', () => {
         assert.equal(diagnostics.maskLastReason, 'cache-hit');
         assert.equal(diagnostics.maskPixels, 100 * 60);
 
-        camera.x = 2;
+        camera.x = 0.501; // Same toFixed(2), different snapped backing pixel.
         feed.build({ renderer, atmosphere: { phase: 'day' }, nowMs: 30 });
         diagnostics = feed.getDiagnostics();
         assert.equal(diagnostics.maskRebuilds, 2);

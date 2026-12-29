@@ -1,3 +1,4 @@
+import { overlayOpen } from './ShortcutGuard.js';
 import { resolveObservation } from '../character-mode/ObservationCertainty.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
@@ -298,26 +299,6 @@ export function resolveClose({ origin = 'panel' } = {}) {
         stopPolling: true,
         moveFocus: origin === 'panel',
     };
-}
-
-function hasOpenPopover(documentRef = globalThis.document) {
-    if (documentRef?.querySelector?.('[data-popover-open="true"]')) return true;
-    for (const id of ['soundPanel', 'spendBreakdownPanel', 'topbarConnectionDetails']) {
-        const panel = documentRef?.getElementById?.(id);
-        if (panel && !panel.hidden && panel.style?.display !== 'none') return true;
-    }
-
-    const popovers = documentRef?.querySelectorAll?.('[popover]') || [];
-    return [...popovers].some(popover => {
-        if (typeof popover.matches === 'function') {
-            try {
-                return popover.matches(':popover-open') === true;
-            } catch {
-                // Older engines do not know :popover-open; use the fallback state.
-            }
-        }
-        return popover.hasAttribute?.('open') === true || popover.open === true;
-    });
 }
 
 const BEHAVIOR_STATE_LABELS = Object.freeze({
@@ -661,7 +642,7 @@ export class ActivityPanel {
             if (!shouldHandleActivityPanelEscape({
                 panelOpen: this._mode !== null,
                 modalOpen,
-                popoverOpen: hasOpenPopover(document),
+                popoverOpen: overlayOpen(document),
             })) return;
             event.preventDefault();
             event.stopPropagation();

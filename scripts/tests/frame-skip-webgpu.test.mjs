@@ -595,3 +595,69 @@ test('Harbor dispatches a 256-ember budget and suspends the ripple solver offscr
     render();
     assert.equal(encode.mock.callCount(), 2);
 });
+
+test('an explicit capture and restore submit through backpressure and recover held simulation time', async t => {
+    const { renderer, input } = await frontierFixture(t);
+    const pending = [];
+    renderer.device.queue.onSubmittedWorkDone = () => new Promise(resolve => pending.push(resolve));
+    const ripple = t.mock.method(renderer, '_encodeRipples');
+    const wind = t.mock.method(renderer._frontierPasses.get('wind').pass, 'encode');
+    input.feed.motionScale = 1;
+    input.feed.reducedMotion = false;
+    for (let i = 0; i < 3; i++) {
+        renderer.notePresentInterval(40);
+        input.feed.timeMs += 40;
+        assert.equal(renderer.render(input), true);
+    }
+    assert.equal(renderer.frames, 2);
+    assert.equal(renderer.lastFrameHeld, true);
+    input.forceFreshOutput = true;
+    assert.ok(renderer.render(input));
+    assert.equal(renderer.lastFrameHeld, false);
+    assert.ok(ripple.mock.calls.at(-1).arguments[4] >= 0.04);
+    assert.ok(wind.mock.calls.at(-1).arguments[1].dtSeconds >= 0.04);
+    assert.ok(renderer.render(input));
+    assert.equal(renderer.frames, 4);
+    for (const resolve of pending) resolve();
+    await Promise.resolve();
+    assert.equal(renderer.inFlightSubmits, 0);
+});
+
+test('a failed readback copy frees the staging buffers and balances validation', async t => {
+    const { renderer, input } = fixture(t);
+    assert.ok(renderer.render(input));
+    const device = renderer.device;
+    const destroy = t.mock.fn();
+    device.createBuffer = () => ({ destroy });
+    let scopes = 0;
+    device.pushErrorScope = () => { scopes++; };
+    device.popErrorScope = async () => { scopes--; };
+    device.createCommandEncoder = () => ({ copyTextureToBuffer() { throw new Error('copy failed'); } });
+    await assert.rejects(renderer.debugCaptureTargets({ compositeOnly: true }), /copy failed/);
+    assert.equal(scopes, 0);
+    assert.equal(destroy.mock.callCount(), 1);
+    assert.equal(renderer._readbackPending, 0);
+});
+
+test('Frontier validates allocations after asynchronous compilation without overlapping device scopes', async t => {
+    const { renderer, input } = fixture(t);
+    renderer.setFrontierConfig({ enabled: true, mirror: false, shafts: false, wind: false, surfaceDepth: false });
+    const device = renderer.device;
+    let depth = 0;
+    let failure;
+    device.pushErrorScope = () => { depth++; };
+    device.popErrorScope = async () => { depth--; return failure; };
+    device.createBindGroup = () => {
+        assert.equal(depth, 1);
+        failure = new Error('invalid ripple group');
+        return {};
+    };
+    renderer._prepareFrontier(null, input.feed);
+    assert.equal(depth, 0);
+    await new Promise(resolve => setImmediate(resolve));
+    const entry = renderer._frontierPasses.get('ripples');
+    assert.equal(entry.ready, false);
+    assert.equal(entry.error, 'invalid ripple group');
+    assert.equal(entry.pass.getDiagnostics().allocatedBytes, 0);
+    assert.equal(depth, 0);
+});

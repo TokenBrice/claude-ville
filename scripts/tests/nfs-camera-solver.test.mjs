@@ -165,3 +165,14 @@ test('16 px refinement respects the lowest fully visible body and ignores croppe
     assert.equal(held.y, pose.y + 48, 'the lowest whole body limits the upward move');
     assert.equal(held.x, pose.x);
 });
+
+test('preferPan keeps a resting rung between the requested zoom limits', () => {
+    const camera = makeCamera();
+    const box = { minX: 100, minY: 200, maxX: 180, maxY: 300 };
+    for (const zoom of [0.5, 1.2702, 1.99]) {
+        camera.zoom = zoom;
+        const pose = camera._poseForWorldBox(box, { preferPan: true, minZoom: 2, maxZoom: 3, allowZoomIn: false });
+        assert.ok(camera.zoomSteps.includes(pose.zoom));
+        assert.ok(pose.zoom >= camera.tierZoom(2));
+    }
+});

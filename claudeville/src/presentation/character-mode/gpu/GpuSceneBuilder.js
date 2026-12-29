@@ -1954,14 +1954,14 @@ function assignWalkStrips(renderer, eligible) {
     return assigned;
 }
 
-function atlasCellUpdate(source, { x, y }, width, height) {
-    return { x, y, sx: x, sy: y, width: Math.ceil(width), height: Math.ceil(height), source };
+function atlasCellUpdate(source, { x, y }, width, height, baseRevision) {
+    return { x, y, sx: x, sy: y, width: Math.ceil(width), height: Math.ceil(height), source, baseRevision };
 }
 
 // Occupancy belongs to the physical cell. A replacement without a sidecar
 // must erase the previous owner's pixels, even if its pose band was discarded.
 function paintAgentChannels(channels, record, cellIndex, origin, cell) {
-    for (const { name, state, updates } of channels) {
+    for (const { name, state, updates, baseRevision } of channels) {
         if (!state.atlas) continue;
         const old = state.occupied.get(cellIndex);
         const source = record[name];
@@ -1990,7 +1990,7 @@ function paintAgentChannels(channels, record, cellIndex, origin, cell) {
             const y = Math.min(before.y, after.y);
             const width = Math.max(before.x + before.width, after.x + after.width) - x;
             const height = Math.max(before.y + before.height, after.y + after.height) - y;
-            updates.push(atlasCellUpdate(state.atlas, { x, y }, width, height));
+            updates.push(atlasCellUpdate(state.atlas, { x, y }, width, height, baseRevision));
         }
     }
 }
@@ -2031,7 +2031,7 @@ function fillWalkStrips(renderer, agentRecords, assigned, layout) {
         const origin = agentCellOrigin(cellIndex, columns, cell);
         ctx.clearRect(origin.x, origin.y, cell, cell);
         ctx.drawImage(source.source, source.sx, source.sy, source.sw, source.sh, origin.x, origin.y, source.sw, source.sh);
-        if (!resized) renderer._gpuAgentAlbedoTextureUpdates.push(atlasCellUpdate(atlas, origin, source.sw, source.sh));
+        if (!resized) renderer._gpuAgentAlbedoTextureUpdates.push(atlasCellUpdate(atlas, origin, source.sw, source.sh, layout.albedoBase));
         paintAgentChannels(channels, source, cellIndex, origin, cell);
         strip.filled |= bit;
         fills++;
@@ -2367,14 +2367,23 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
     const immediate = new Set(dirtyRecords.filter(record => record.urgentPose
         || (poses.has(record.id) && poses.get(record.id) !== record.poseKey)));
     const force = rebuild || newSlot || missingFrame || !frameKeys.size;
+    // Pose bands and walk strips can both advance the atlas in one build.
+    // Every patch in the combined list starts at the same resident revision.
+    const albedoBase = renderer._gpuAgentFrameAtlasRevision;
     renderer._gpuAgentAlbedoTextureUpdates = [];
     renderer._gpuAgentMaterialTextureUpdates = [];
     renderer._gpuAgentEmissiveTextureUpdates = [];
     const tick = renderer._gpuAgentBandTick = (renderer._gpuAgentBandTick || 0) + 1;
     let drawnCells = 0;
     const channels = [
-        { name: 'materialSource', state: materialAtlasState, updates: renderer._gpuAgentMaterialTextureUpdates },
-        { name: 'emissiveSource', state: emissiveAtlasState, updates: renderer._gpuAgentEmissiveTextureUpdates },
+        {
+            name: 'materialSource', state: materialAtlasState,
+            updates: renderer._gpuAgentMaterialTextureUpdates, baseRevision: renderer._gpuAgentMaterialRevision ?? 0,
+        },
+        {
+            name: 'emissiveSource', state: emissiveAtlasState,
+            updates: renderer._gpuAgentEmissiveTextureUpdates, baseRevision: renderer._gpuAgentEmissiveRevision ?? 0,
+        },
     ];
     if (changed && (force || cadenceElapsed || immediate.size)) {
         const ctx = atlas.getContext('2d', { alpha: true });
@@ -2394,7 +2403,7 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
                 const origin = agentCellOrigin(cellIndex, columns, cell);
                 ctx.clearRect(origin.x, origin.y, cell, cell);
                 ctx.drawImage(record.source, record.sx, record.sy, record.sw, record.sh, origin.x, origin.y, record.sw, record.sh);
-                if (!resized) renderer._gpuAgentAlbedoTextureUpdates.push(atlasCellUpdate(atlas, origin, record.sw, record.sh));
+                if (!resized) renderer._gpuAgentAlbedoTextureUpdates.push(atlasCellUpdate(atlas, origin, record.sw, record.sh, albedoBase));
                 paintAgentChannels(channels, record, cellIndex, origin, cell);
                 band.keys[bandIndex] = key;
                 drawnCells++;
@@ -2411,7 +2420,7 @@ export function packGpuAgentFrameAtlas(renderer, records, candidates = records) 
         if (cadenceElapsed || force) renderer._gpuAgentAtlasUpdatedAt = now;
     }
     fillWalkStrips(renderer, agentRecords, stripped, {
-        cell, columns, stripBase, atlas, resized, stripsMoved, channels,
+        cell, columns, stripBase, atlas, resized, stripsMoved, channels, albedoBase,
     });
     if (channels.some(({ updates, state }) => updates.length || state.resized)) {
         renderer._gpuAgentSidecarRevision = (renderer._gpuAgentSidecarRevision || 0) + 1;

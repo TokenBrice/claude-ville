@@ -4667,8 +4667,8 @@ export class GpuWorldRenderer {
             }
             try {
                 this._initResources();
-                this.resize(this.width, this.height);
                 this.contextHealthy = true;
+                this.resize(this.width, this.height);
             } catch (error) {
                 console.warn('[GpuWorldRenderer] context restore failed:', error);
                 this.contextHealthy = false;
@@ -4693,8 +4693,6 @@ export class GpuWorldRenderer {
         this.markP3Uniforms = null;
 
         if (!canvas?.getContext) return;
-        canvas.addEventListener?.('webglcontextlost', this._onContextLost, false);
-        canvas.addEventListener?.('webglcontextrestored', this._onContextRestored, false);
         try {
             this.gl = canvas.getContext('webgl2', {
                 alpha: true,
@@ -4707,13 +4705,20 @@ export class GpuWorldRenderer {
                 depth: false,
             });
             if (!this.gl) return;
-            this.supported = true;
             this.contextHealthy = true;
             this._initResources();
             this.resize(this.width, this.height);
+            if (!this.contextHealthy) {
+                this._releaseGpuResources();
+                return;
+            }
+            canvas.addEventListener?.('webglcontextlost', this._onContextLost, false);
+            canvas.addEventListener?.('webglcontextrestored', this._onContextRestored, false);
+            this.supported = true;
         } catch (error) {
             console.warn('[GpuWorldRenderer] initialization failed:', error);
             this.contextHealthy = false;
+            this.dispose();
         }
     }
 
@@ -5102,6 +5107,8 @@ export class GpuWorldRenderer {
     }
 
     _abandonGpuResources() {
+        this._frameReuse?.reset();
+        this._stagedShaderTimeMs = undefined;
         this.sceneTarget = null;
         this.bloomA = null;
         this.bloomB = null;
@@ -5211,7 +5218,13 @@ export class GpuWorldRenderer {
             this.canvas.style.pointerEvents = 'none';
             this.canvas.style.imageRendering = 'pixelated';
         }
-        if (this.gl && this.contextHealthy && !this.suspended) this._ensureTargets();
+        if (!this.gl || !this.contextHealthy || this.suspended) return;
+        try {
+            this._ensureTargets();
+        } catch (error) {
+            this.contextHealthy = false;
+            console.warn('[GpuWorldRenderer] resize failed:', error);
+        }
     }
 
     isActive() {
@@ -5255,6 +5268,7 @@ export class GpuWorldRenderer {
         }
         try {
             this.suspended = false;
+            this.contextHealthy = true;
             this._initResources();
             this.resize(this.width, this.height);
             // 0.1 — a Dashboard return resumes the last paced level (the
@@ -5264,8 +5278,7 @@ export class GpuWorldRenderer {
             this._invalidateGpuTimer();
             this._lastRenderAtMs = null;
             this._pendingPresentIntervalMs = null;
-            this.contextHealthy = true;
-            return true;
+            return this.contextHealthy;
         } catch (error) {
             this.suspended = true;
             this.contextHealthy = false;
@@ -5362,16 +5375,9 @@ export class GpuWorldRenderer {
             // stub may not implement the query; then bind nothing back.
             const bound = typeof gl.getParameter === 'function'
                 ? gl.getParameter(gl.TEXTURE_BINDING_2D) : null;
-            // A patch list holds only this revision's changes: it applies
-            // only to a texture that saw the preceding revision. A source
-            // returning after frames on the albedo page needs a whole upload.
-            // Accumulated patches can span skipped frames if their base is still resident.
-            const hasBaseRevision = hasUpdates && updates.some(update => update?.baseRevision !== undefined);
-            const continuous = hasBaseRevision
-                ? updates.every(update => update?.baseRevision != null && update.baseRevision === entry.revision)
-                : (entry.lastUsedFrame === this.frames || entry.lastUsedFrame === currentFrame);
-            const canPatch = !storageChanged && hasUpdates && continuous
-                && updates.every(update => validTexturePatch(update, width, height));
+            // A patch may span skipped frames only if its base is still resident.
+            const canPatch = !storageChanged && hasUpdates
+                && updates.every(update => validTexturePatch(update, width, height, entry.revision));
             // Never overwrite a backing already sampled by an earlier batch in
             // this same frame (shared or exclusively-detached mid-frame): copy
             // on write into a fresh texture and defer deleting the replaced one
@@ -5395,59 +5401,74 @@ export class GpuWorldRenderer {
                 this._cachedTextureBytes = (this._cachedTextureBytes || 0) - (entry.bytes || 0);
                 entry.texture = null;
             }
-            if (!entry.texture) entry.texture = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, entry.texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-            if (needFreshTexture && canPatch) {
-                // Seed the new revision with all prior patches, including texels absent from this update.
-                const previousFramebuffer = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
-                const framebuffer = gl.createFramebuffer();
-                try {
-                    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, framebuffer);
-                    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, previousTexture, 0);
-                    gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 0, 0, width, height, 0);
-                } finally {
-                    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, previousFramebuffer);
-                    gl.deleteFramebuffer(framebuffer);
-                }
-            }
             let uploadedBytes = 0;
-            if (canPatch) {
-                for (const update of updates) {
-                    if (!update?.source) continue;
-                    if (update.sx != null || update.sy != null) {
-                        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, update.source.width);
-                        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, Math.floor(update.sx || 0));
-                        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, Math.floor(update.sy || 0));
-                        gl.texSubImage2D(gl.TEXTURE_2D, 0, Math.floor(update.x || 0), Math.floor(update.y || 0),
-                            Math.floor(update.width || update.source.width), Math.floor(update.height || update.source.height), gl.RGBA, gl.UNSIGNED_BYTE, update.source);
-                        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-                        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-                        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
-                    } else {
-                        gl.texSubImage2D(
-                            gl.TEXTURE_2D,
-                            0,
-                            Math.max(0, Math.floor(update.x || 0)),
-                            Math.max(0, Math.floor(update.y || 0)),
-                            gl.RGBA,
-                            gl.UNSIGNED_BYTE,
-                            update.source,
-                        );
+            try {
+                if (!entry.texture) entry.texture = gl.createTexture();
+                gl.bindTexture(gl.TEXTURE_2D, entry.texture);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+                if (needFreshTexture && canPatch) {
+                    // Seed the new revision with all prior patches, including texels absent from this update.
+                    const previousFramebuffer = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+                    const framebuffer = gl.createFramebuffer();
+                    try {
+                        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, framebuffer);
+                        gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, previousTexture, 0);
+                        gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 0, 0, width, height, 0);
+                    } finally {
+                        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, previousFramebuffer);
+                        gl.deleteFramebuffer(framebuffer);
                     }
-                    uploadedBytes += Math.max(0, Math.floor(update.width || update.source.width || 0))
-                        * Math.max(0, Math.floor(update.height || update.source.height || 0)) * 4;
                 }
-            } else {
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-                uploadedBytes = width * height * 4;
+                if (canPatch) {
+                    for (const update of updates) {
+                        if (!update?.source) continue;
+                        if (update.sx != null || update.sy != null) {
+                            try {
+                                gl.pixelStorei(gl.UNPACK_ROW_LENGTH, update.source.width);
+                                gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, Math.floor(update.sx || 0));
+                                gl.pixelStorei(gl.UNPACK_SKIP_ROWS, Math.floor(update.sy || 0));
+                                gl.texSubImage2D(gl.TEXTURE_2D, 0, Math.floor(update.x || 0), Math.floor(update.y || 0),
+                                    Math.floor(update.width || update.source.width), Math.floor(update.height || update.source.height), gl.RGBA, gl.UNSIGNED_BYTE, update.source);
+                            } finally {
+                                gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+                                gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+                                gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+                            }
+                        } else {
+                            gl.texSubImage2D(
+                                gl.TEXTURE_2D,
+                                0,
+                                Math.max(0, Math.floor(update.x || 0)),
+                                Math.max(0, Math.floor(update.y || 0)),
+                                gl.RGBA,
+                                gl.UNSIGNED_BYTE,
+                                update.source,
+                            );
+                        }
+                        uploadedBytes += Math.max(0, Math.floor(update.width || update.source.width || 0))
+                            * Math.max(0, Math.floor(update.height || update.source.height || 0)) * 4;
+                    }
+                } else {
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+                    uploadedBytes = width * height * 4;
+                }
+            } catch {
+                // A partial patch cannot serve as a base on retry.
+                cache.invalidateEntrySource(entry);
+                entry.revision = null;
+                if (!entry.backing && entry.texture) {
+                    gl.deleteTexture(entry.texture);
+                    entry.texture = null;
+                }
+                return null;
+            } finally {
+                gl.bindTexture(gl.TEXTURE_2D, bound && gl.isTexture(bound) ? bound : null);
             }
-            gl.bindTexture(gl.TEXTURE_2D, bound && gl.isTexture(bound) ? bound : null);
             // Canvas and image sources upload as RGBA8: 4 B per texel.
             const bytes = width * height * TEXTURE_FORMATS.rgba8.bytesPerTexel;
             if (entry.backing) {
@@ -6904,7 +6925,7 @@ export class GpuWorldRenderer {
         if (occluderChannelEnabled && this._occluderChannelSkipped) {
             const cache = this._textureCache();
             for (const [key, entry] of this._textureEntries) {
-                if (key.startsWith('occluder:')) {
+                if (entry.revision == null && key.startsWith('occluder:')) {
                     cache.invalidateEntrySource(entry);
                     entry._sourceInvalidated = true;
                 }

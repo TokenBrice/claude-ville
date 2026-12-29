@@ -1313,6 +1313,20 @@ export class Camera {
             this._populationUnsub = null;
         }
         this._villageTour = null;
+        this._panKeys.clear();
+        this.dragging = false;
+        this.followTarget = this._followEase = this._followTrack = null;
+        this._momentum = this._zoomAnimation = this._snapZoom = this._directorGlide = null;
+        this._spriteMetrics = this._landmarkCache = this._tourStopsCache = null;
+        this.onTouchStart = this.onTouchDismiss = this.onTouchLongPress = null;
+    }
+
+    motionState() {
+        // A tour dwell is stationary. The glide owns the actual motion.
+        const moving = Boolean(this.dragging || this._panKeys?.size || this._momentum
+            || this._snapZoom || this._zoomAnimation || this._directorGlide || this._followEase);
+        const following = this.followTarget && (!this._reducedMotion || this.followTarget.moving);
+        return { moving, settled: !moving && !following && !this._idleDrift };
     }
 
     followAgent(sprite) {
@@ -1357,11 +1371,13 @@ export class Camera {
     }
 
     stopFollow() {
+        const interrupted = this.followTarget || this._snapZoom || this._followEase;
         this.followTarget = null;
         this._followEase = null;
         this._snapZoom = null;
         this._momentum = null;
         this._followSpring = { vx: 0, vy: 0 };
+        if (interrupted) this._settleToRestingZoom();
     }
 
     capturePose() {
@@ -1425,7 +1441,7 @@ export class Camera {
             this._directorGlide = null;
             this._idleDrift = null;
             this._settleToRestingZoom();
-            // #54 — a live tour holds where it stands: no circuit.
+            this._villageTour = null;
         }
     }
 
@@ -2224,6 +2240,7 @@ export class Camera {
                 idealZoom: zoom,
                 paddingPx,
                 maxZoom,
+                minZoom,
                 zoomHysteresis,
                 allowZoomIn,
             });
@@ -2486,13 +2503,15 @@ export class Camera {
 
     _stableZoomForWorldBox(box, {
         idealZoom,
+        minZoom = 1,
         paddingPx = 96,
         maxZoom = 2,
         zoomHysteresis = 0.85,
         allowZoomIn = true,
     } = {}) {
         const maxAllowedZoom = this._maxZoomForLimit(maxZoom);
-        const current = Math.max(this.minZoom, Math.min(this.zoom || this.minZoom, maxAllowedZoom));
+        const minAllowedZoom = Math.min(maxAllowedZoom, this._maxZoomForLimit(minZoom));
+        const current = Math.max(minAllowedZoom, Math.min(this.resolveRestingZoom(this.zoom), maxAllowedZoom));
         const boxW = Math.max(1, box.maxX - box.minX);
         const boxH = Math.max(1, box.maxY - box.minY);
         const w = this._viewportWidth();
@@ -2634,7 +2653,7 @@ export class Camera {
     // `_updateDirectorGlide` owns the move and the rest of update() parks.
     _updateVillageTour(dt, renderNow = performance.now()) {
         const tour = this._villageTour;
-        if (this._frameClaim) { this._endVillageTour({ restore: false }); return; }
+        if (this._reducedMotion || this._frameClaim) { this._endVillageTour({ restore: false }); return; }
         if (!tour) {
             if (!this._villageEmpty || !this._villageEmptySince) return;
             if (renderNow - this._villageEmptySince < TOUR_EMPTY_DELAY_MS) return;
@@ -2642,11 +2661,9 @@ export class Camera {
             if (this.dragging || this.followTarget || this._momentum
                 || this._zoomAnimation || this._snapZoom || this._directorGlide) return;
             this._villageTour = { index: 0, dwellUntil: 0 };
-            if (!this._reducedMotion) this._startNextTourGlide(renderNow);
+            this._startNextTourGlide(renderNow);
             return;
         }
-        // Reduced motion: no circuit; the frame stays where it is.
-        if (this._reducedMotion) return;
         if (this._directorGlide) return;
         if (renderNow < tour.dwellUntil) return;
         this._startNextTourGlide(renderNow);

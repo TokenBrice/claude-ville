@@ -1232,7 +1232,7 @@ test('both renderers copy the staged backing before applying a second revisionâ€
             const atlas = { width: 4, height: 4 };
             const first = renderer._textureFor('agent-frame-atlas', atlas, 1);
             const second = renderer._textureFor('agent-frame-atlas', atlas, 2, [{
-                source: atlas, x: 3, y: 2, sy: 1, width: 1, height: 1,
+                source: atlas, baseRevision: 1, x: 3, y: 2, sy: 1, width: 1, height: 1,
             }]);
             assert.ok(second);
             assert.notEqual(second, first);
@@ -1326,9 +1326,9 @@ test('GPU readback preserves every staged atlas revision and independent patch o
                     }
                     const original = stage(1);
                     paint(atlas, [99], 1);
-                    const updated = stage(2, [{ source: atlas, x: 1, sx: 1, width: 1, height: 1 }]);
-                    const cropped = stage(3, [{ source: patch, sy: 1, x: 2, width: 1, height: 1 }]);
-                    const last = stage(4, [{ source: patch, sy: 0, x: 3, width: 1, height: 1 }]);
+                    const updated = stage(2, [{ baseRevision: 1, source: atlas, x: 1, sx: 1, width: 1, height: 1 }]);
+                    const cropped = stage(3, [{ baseRevision: 2, source: patch, sy: 1, x: 2, width: 1, height: 1 }]);
+                    const last = stage(4, [{ baseRevision: 3, source: patch, sy: 0, x: 3, width: 1, height: 1 }]);
                     for (const texture of [original, updated, cropped, last]) {
                         if (backend === GpuWorldRenderer) {
                             const framebuffer = gl.createFramebuffer();
@@ -1363,3 +1363,53 @@ test('GPU readback preserves every staged atlas revision and independent patch o
             await server.stop();
         }
     });
+
+test('held agent atlas revisions force full uploads on all channels and both backends', t => {
+    const gpu = makeWebGpuStub();
+    t.after(gpu.cleanup);
+    for (const { renderer } of [makeWebGlStub(), gpu]) {
+        for (const key of ['agent-frame-atlas', 'material:agent-frame-atlas', 'emissive:agent-frame-atlas']) {
+            const source = { width: 8, height: 8 };
+            const rect = { source, sx: 0, sy: 0, x: 0, y: 0, width: 1, height: 1 };
+            renderer._textureFor(key, source, 1);
+            for (const [revision, baseRevision, bytes] of [[3, 2, 256], [4, 3, 4], [5, undefined, 256]]) {
+                renderer.frames++;
+                const before = renderer.uploadBytes;
+                assert.ok(renderer._textureFor(key, source, revision, [{ ...rect, baseRevision }]));
+                assert.equal(renderer.uploadBytes - before, bytes, key);
+            }
+        }
+    }
+});
+
+test('a paged atlas must patch the resident revision even after a held frame', () => {
+    const page = new GpuAlbedoPage(fakeGl().gl, 14);
+    const source = { width: 8, height: 8 };
+    const record = { textureKey: 'agent-frame-atlas', source, sourceWidth: 8, sourceHeight: 8, textureRevision: 1 };
+    page.beginFrame(0);
+    page.place(record);
+    assert.ok(page.repackIfOverflowed());
+    assert.ok(page.place(record));
+    page.flushUploads();
+    for (const revision of [3, 4]) {
+        page.beginFrame(revision - 2);
+        const patch = { source, sx: 1, sy: 1, width: 2, height: 2, baseRevision: revision - 1 };
+        assert.ok(page.place({ ...record, textureRevision: revision, textureUpdates: [patch] }));
+        assert.equal(page.flushUploads(), revision === 3 ? 256 : 16);
+    }
+});
+
+test('an unreadable WebGL patch resets row unpacking and retries with a whole image', () => {
+    const { renderer, gl, fullUploads } = makeWebGlStub();
+    const source = { width: 4, height: 4 };
+    const state = new Map();
+    gl.pixelStorei = (key, value) => state.set(key, value);
+    gl.texSubImage2D = () => { throw new Error('decode failed'); };
+    renderer._textureFor('atlas', source, 1);
+    renderer.frames++;
+    const patch = { source, baseRevision: 1, sx: 1, sy: 1, width: 1, height: 1 };
+    assert.equal(renderer._textureFor('atlas', source, 2, [patch]), null);
+    for (const key of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS]) assert.equal(state.get(key), 0);
+    assert.ok(renderer._textureFor('atlas', source, 2, [patch]));
+    assert.equal(fullUploads.length, 2);
+});

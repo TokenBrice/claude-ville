@@ -1,3 +1,4 @@
+import { releaseOcclusionFrame, resolveSceneCategoryOcclusion } from '../../claudeville/src/presentation/character-mode/DrawablePass.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -244,4 +245,40 @@ test('zoom tiers stay the canonical [1, 2, 3] at whole device ratios', () => {
     assert.deepEqual([...displayPixelZoomSteps(2)], [1, 2, 3]);
     // Below 1 the historical 1/dpr widening still applies.
     assert.deepEqual([...displayPixelZoomSteps(0.5)], [2, 4, 6]);
+});
+
+test('frame, lighting, wall and material canvases count and shrink on volatile release', () => {
+    const surfaces = Array.from({ length: 10 }, () => ({ width: 8, height: 4 }));
+    const renderer = Object.assign(Object.create(IsometricRenderer.prototype), {
+        _screenDpr: () => 1,
+        _releaseTerrainArtifactWork() {},
+        getTerrainCacheDiagnostics: () => null,
+        getWorldPerformanceDiagnostics: () => null,
+        _hazeField: { canvas: surfaces[0] }, _canvasPuddleLayer: { canvas: surfaces[1] },
+        _seaFretBanks: { canvas: surfaces[2] }, _fastVignetteStamp: surfaces[3],
+        _poolLayer: surfaces[4], _poolShadeLayer: surfaces[5],
+        _wallPaintCache: new Map([['wall', { albedo: surfaces[6], surface: surfaces[7] }]]),
+        _gpuPackedMaterialSidecars: new Map([['packed', { canvas: surfaces[8] }]]),
+        _gpuTerrainMaterialSidecar: { canvas: surfaces[9] },
+        _thoughtCrowns: new Map([['mask', {}]]), _attentionState: {}, _attentionLayout: {},
+    });
+    assert.equal(renderer.getCanvasBudget().volatilePixels, 320);
+    renderer.releaseVolatileCaches();
+    assert.equal(renderer.getCanvasBudget().volatilePixels, 0);
+    assert.ok(surfaces.every(canvas => !canvas.width && !canvas.height));
+    assert.equal(renderer._thoughtCrowns.size, 0);
+    assert.equal(renderer._attentionState, null);
+    assert.equal(renderer._attentionLayout, null);
+});
+
+test('occlusion scratch is released only by its current renderer', () => {
+    const sprites = {};
+    const frame = resolveSceneCategoryOcclusion({ sprites, propDrawables: [{ drawFn() {} }] });
+    releaseOcclusionFrame({});
+    assert.equal(frame.sprites, sprites);
+    assert.equal(frame.consumed, false);
+    releaseOcclusionFrame(sprites);
+    assert.equal(frame.sprites, null);
+    assert.equal(frame.propDrawables, null);
+    assert.equal(frame.consumed, true);
 });

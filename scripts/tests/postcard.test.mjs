@@ -43,7 +43,9 @@ const WORLD_TEXT_SITES = {
         'BuildingSprite.js#_drawAttentionBannerBoard': 1,
         'BuildingSprite.js#_paintTaskboardChalk': 1,
         'BuildingSprite.js#_drawTaskboardPlanTabs': 2,
-        'BuildingSprite.js#drawGroundingDebug': 1,
+        [typeof BuildingSprite.prototype.drawGroundingDebug === 'function'
+            ? 'BuildingSprite.js#drawGroundingDebug'
+            : 'DebugOverlay.js#drawGroundingDebug']: 1,
         'ChronicleMonuments.js#_drawBanner': 1,
         'CouncilRing.js#drawGatherRollCall': 1,
         'CrowdClusterOverlay.js#drawCrowdClusterBadges': 2,
@@ -168,6 +170,10 @@ test('a live postcard renders beacons and the scene, redraws live chrome, and ex
             assert.ok(scene[0].marks.length > 0, 'resident postcard keeps beacon marks');
             assert.ok(scene[1].marks.length > scene[0].marks.length, 'leaders and plate fills return on the live frame');
         }
+        const snapshots = card.canvas.getContext().calls.filter(call => call[0] === 'drawImage');
+        assert.ok(snapshots.length >= 2);
+        assert.ok(snapshots.every(call => call[3].width === 0 && call[3].height === 0));
+        assert.ok(renderer.canvas.width > 0 && renderer.overlayCanvas.width > 0);
         const out = textPaint(card.canvas.getContext());
         assert.deepEqual(out.map(call => call[1]), ['ClaudeVille · 19 Nov · 15:25 dusk · 1 villager']);
         assert.equal(card.canvas.width, 320);

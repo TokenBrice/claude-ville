@@ -5,7 +5,7 @@ import { QuotaLedgerCard, buildQuotaLedgerModel, isInQuotaLedgerCard } from '../
 import { WorldHoverPlate, villagerHoverLine } from '../shared/WorldHoverPlate.js';
 import { dialogueSourceLabel } from '../../config/dialogue.js';
 import { emitAgentSelected } from '../shared/AgentSelection.js';
-import { shortcutBlocked } from '../shared/ShortcutGuard.js';
+import { overlayOpen, shortcutBlocked } from '../shared/ShortcutGuard.js';
 import { BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
 import { worldToTile, pickSurfaceAtWorld } from './Projection.js';
 import { attentionAgentAt } from './AttentionPlates.js';
@@ -48,13 +48,17 @@ function pickList(renderer) {
     return sprites;
 }
 
+export function isSelectableSprite(renderer, sprite) {
+    return Boolean(sprite && !sprite._archiveAnim && !renderer._isGateTransit(sprite, 'departure'));
+}
+
 // Pick in reverse paint order, including the renderer's tie-break for equal Y.
 // A sprite can be removed between the last paint and a pointer event.
 function agentAt(renderer, worldX, worldY, surface) {
     const visible = pickList(renderer);
     for (let i = visible.length - 1; i >= 0; i--) {
         const sprite = visible[i];
-        if (renderer._isGateTransit(sprite, 'departure')) continue;
+        if (!isSelectableSprite(renderer, sprite)) continue;
         if (sprite.hitTest(worldX, worldY) && renderer.agentSprites.get(sprite.agent.id) === sprite
             && !renderer._surfaceHidesBody(surface, sprite)) return sprite;
     }
@@ -108,7 +112,7 @@ export const worldInput = {
             e.stopImmediatePropagation();
             // An agent walking out cannot be opened; its plate leaves the selection alone.
             const sprite = this.agentSprites.get(id);
-            if (!sprite || this._isGateTransit(sprite, 'departure')) return;
+            if (!isSelectableSprite(this, sprite)) return;
             plateClicked = true;
             this._invalidateIdleFrame();
             this._closeFleetCard();
@@ -395,20 +399,12 @@ export const worldInput = {
     },
 
     _isModalOpen() {
-        if (this.modal?.overlay?.style?.display === 'flex') return true;
-        // An open auto popover (World controls) owns the keyboard: Escape must
-        // reach its light-dismiss close request instead of being cancelled here.
-        if (typeof document === 'undefined') return false;
-        try {
-            return Boolean(document.querySelector('[popover]:not([popover="manual"]):popover-open'));
-        } catch {
-            return false;
-        }
+        return this.modal?.overlay?.style?.display === 'flex' || overlayOpen();
     },
 
     _cycleAgentSelection(direction = 1) {
         const ids = Array.from(this.agentSprites.entries())
-            .filter(([, sprite]) => sprite && !this._isGateTransit(sprite, 'departure') && !sprite.isArrivalPending?.())
+            .filter(([, sprite]) => isSelectableSprite(this, sprite) && !sprite.isArrivalPending?.())
             .map(([id]) => id);
         if (!ids.length) return false;
         const currentIndex = this.selectedAgent?.id ? ids.indexOf(this.selectedAgent.id) : -1;
@@ -464,8 +460,10 @@ export const worldInput = {
         // thing the operator clicked.
         if (!clicked) {
             const instrument = this.buildingRenderer?.hitTestInstrument?.(worldX, worldY) ?? null;
+            const instrumentSprite = instrument?.agentId && this.agentSprites.get(instrument.agentId);
+            if (instrumentSprite && !isSelectableSprite(this, instrumentSprite)) return;
             const instrumentAgent = instrument?.agentId
-                ? (this.agentSprites.get(instrument.agentId)?.agent
+                ? (instrumentSprite?.agent
                     || this.world?.agents?.get?.(instrument.agentId)
                     || null)
                 : null;
@@ -483,7 +481,7 @@ export const worldInput = {
             const visible = pickList(this);
             for (let i = visible.length - 1; i >= 0; i--) {
                 const sprite = visible[i];
-                if (this._isGateTransit(sprite, 'departure') || sprite.isArrivalPending() || this._surfaceHidesBody(surface, sprite)) continue;
+                if (!isSelectableSprite(this, sprite) || sprite.isArrivalPending() || this._surfaceHidesBody(surface, sprite)) continue;
                 const box = sprite._bodyBox;
                 const x = sprite._placeX ?? sprite.x;
                 const y = sprite._placeY ?? sprite.y;

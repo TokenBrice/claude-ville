@@ -166,3 +166,23 @@ test('a queued device-loss recovery cannot replace a newer device', t => {
     fired();
     assert.equal(rebuild.mock.callCount(), 0);
 });
+
+test('cancelled boot releases unclaimed WebGPU prewarm after device acquisition', async t => {
+    const pending = Promise.withResolvers();
+    const { device, requested } = candidateDevice(t, pending.promise);
+    IsometricRenderer.prewarmBackend('?renderer=webgpu');
+    await requested;
+    IsometricRenderer.releasePrewarmedBackend();
+    pending.resolve(device);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(device.destroy.mock.callCount(), 1);
+});
+
+test('a cancelled unmounted World owns no harbor timer and releases its subscriptions', () => {
+    const renderer = new IsometricRenderer({ agents: new Map(), buildings: new Map() });
+    assert.equal(renderer._harborSemanticsTimer, null);
+    assert.ok(renderer.villageDirector);
+    renderer.hide();
+    assert.equal(renderer.villageDirector, null);
+    assert.equal(renderer._disposed, true);
+});

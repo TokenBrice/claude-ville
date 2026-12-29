@@ -219,3 +219,32 @@ test('the sigil lands at the walk out\'s start only without motion', () => {
         assert.equal(renderer.arrivalDeparture.sigils.length, motionScale ? 0 : 1, `motionScale ${motionScale}`);
     }
 });
+
+test('a return at 799ms cancels the archive sweep and stale gate departure', () => {
+    const sprite = Object.assign(body(), { leaving: true, _lastReservationId: 'seat' });
+    const renderer = rendererWith([sprite]);
+    renderer._removeAgentSprite(AGENT.id);
+    assert.equal(sprite._lastReservationId, null);
+    const start = sprite._archiveAnim.startedAt;
+    renderer._pruneArchiveFadedSprites(start + 799);
+    renderer._addAgentSprite(AGENT);
+    renderer._pruneArchiveFadedSprites(start + 801);
+    assert.equal(renderer.agentSprites.get(AGENT.id), sprite);
+    assert.equal(sprite._archiveAnim, null);
+    assert.equal(sprite.leaving, false);
+    assert.equal(sprite.released, 0);
+});
+
+test('sweeping a fade drops the final reservation, selection and follow', t => {
+    const sprite = body();
+    const renderer = rendererWith([sprite]);
+    renderer._removeAgentSprite(AGENT.id);
+    const release = t.mock.method(renderer.visitTileAllocator, 'release');
+    renderer.selectedAgent = AGENT;
+    renderer.camera = { followTarget: sprite, stopFollow() { this.followTarget = null; } };
+    renderer._pruneArchiveFadedSprites(sprite._archiveAnim.startedAt + 801);
+    assert.equal(release.mock.calls[0].arguments[0], AGENT.id);
+    assert.equal(renderer.selectedAgent, null);
+    assert.equal(renderer.camera.followTarget, null);
+    assert.equal(sprite.released, 1);
+});

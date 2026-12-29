@@ -126,7 +126,7 @@ async function burst(page, { levels, frames, reps, debugLoad, renderer: requeste
     const pixel = new Uint8Array(4);
     const drain = async () => {
       if (typeof gpu.drain === 'function') {
-        await gpu.drain();
+        if (!await gpu.drain()) throw new Error('GPU drain failed or timed out during the burst');
         return;
       }
       if (!gpu.ensureFreshOutput()) throw new Error('resident readback repaint failed');
@@ -157,19 +157,24 @@ async function burst(page, { levels, frames, reps, debugLoad, renderer: requeste
           const cpus = [];
           for (let rep = 0; rep < reps; rep++) {
             let cpu = 0;
+            const initial = gpu.frames;
             const started = performance.now();
             for (let frame = 0; frame < frames; frame++) {
+              if (gpu.inFlightSubmits >= 2) await drain();
               const submit = performance.now();
               renderOnce();
               cpu += performance.now() - submit;
             }
             await drain();
-            walls.push((performance.now() - started) / frames);
+            const submitted = gpu.frames - initial;
+            if (submitted !== frames) throw new Error('GPU submitted ' + submitted + ' of ' + frames + ' burst frames');
+            walls.push((performance.now() - started) / submitted);
             cpus.push(cpu / frames);
           }
           arms.push({
             level,
             debugLoadPasses: loadPasses,
+            submitted: frames,
             wallMs: middle(walls),
             wallMinMs: Math.min(...walls),
             wallMaxMs: Math.max(...walls),

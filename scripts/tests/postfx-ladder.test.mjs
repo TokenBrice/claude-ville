@@ -8,6 +8,7 @@ import {
     assessPostFxTimings,
     createPostFxLadder,
     latchDisplayPeriod,
+    worldEffectLevel,
 } from '../../claudeville/src/presentation/character-mode/postfx/PostFxLadder.js';
 import {
     EFFECT_BUDGET,
@@ -365,4 +366,16 @@ test('resident GPU quality starts full through sparse presents and still sheds u
     const active = drive(ladder, steady(P60, 1), 3000, idleEnd);
     drive(ladder, sheddable(P60), 5000, active);
     assert.equal(ladder.getLevel(), REDUCED);
+});
+
+test('CPU effects follow the active resident or hybrid ladder', () => {
+    const ladder = createPostFxLadder();
+    ladder.setOverride(MINIMAL);
+    const renderer = { postFx: { isActive: () => true, ladder } };
+    assert.equal(worldEffectLevel(renderer), MINIMAL);
+    renderer.gpuWorld = { _compositeQualityLevel: FULL };
+    assert.equal(worldEffectLevel(renderer), FULL);
+    renderer.gpuWorld = null;
+    renderer.postFx.isActive = () => false;
+    assert.equal(worldEffectLevel(renderer), FULL);
 });

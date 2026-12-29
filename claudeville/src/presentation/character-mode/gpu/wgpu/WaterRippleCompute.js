@@ -420,6 +420,7 @@ export class WaterRippleCompute {
         this.flowScale = Math.max(0, Math.min(0.15, Number(flowScale) || 0));
 
         this.device = null;
+        this._prepareSerial = 0;
         this.ready = false;
 
         this.pingPongTextures = [null, null];
@@ -453,6 +454,16 @@ export class WaterRippleCompute {
     async prepare(device, { boundaryData = null } = {}) {
         if (!device) throw new Error('WaterRippleCompute.prepare requires a WebGPU device');
         this.release();
+        const serial = this._prepareSerial;
+        try {
+            return await this._prepare(device, serial, boundaryData);
+        } catch (error) {
+            if (serial === this._prepareSerial) this.release();
+            throw error;
+        }
+    }
+
+    async _prepare(device, serial, boundaryData) {
         this.device = device;
 
         const tu = gpuTextureUsage();
@@ -523,11 +534,15 @@ export class WaterRippleCompute {
         });
 
         const module = await compileComputeModule(device, WATER_RIPPLE_COMPUTE_WGSL, 'water-ripple.wgsl');
-        this.pipeline = await device.createComputePipelineAsync({
+        if (serial !== this._prepareSerial) return this;
+        const pipeline = await device.createComputePipelineAsync({
             label: 'water-ripple-compute-pipeline',
             layout: this.pipelineLayout,
             compute: { module, entryPoint: 'waterRippleMain' },
         });
+
+        if (serial !== this._prepareSerial) return this;
+        this.pipeline = pipeline;
 
         // Two strictly disjoint bind groups so the storage output is NEVER
         // simultaneously bound as a sampled texture.
@@ -721,6 +736,7 @@ export class WaterRippleCompute {
     }
 
     release() {
+        this._prepareSerial++;
         for (let i = 0; i < 2; i++) {
             this.pingPongTextures[i]?.destroy?.();
             this.pingPongTextures[i] = null;

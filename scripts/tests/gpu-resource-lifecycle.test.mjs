@@ -1,3 +1,4 @@
+import { createPostFx } from '../../claudeville/src/presentation/character-mode/postfx/PostFx.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -257,4 +258,47 @@ test('a resumed renderer allocates the frame VBO before filling it', () => {
         firstBufferBytes,
         'the resumed buffer reports the capacity it just allocated',
     );
+});
+
+for (const [name, create] of [['WebGL', canvas => new GpuWorldRenderer(canvas)], ['PostFX', canvas => createPostFx({ canvas })]]) {
+    test(name + ' initialization and resize failures leave no active renderer or listener', t => {
+        t.mock.method(console, 'warn', () => {});
+        const gl = stubGl();
+        const canvas = stubCanvas(gl);
+        const listeners = new Set();
+        canvas.addEventListener = (_, listener) => listeners.add(listener);
+        canvas.removeEventListener = (_, listener) => listeners.delete(listener);
+        gl.checkFramebufferStatus = () => 0;
+        const failed = create(canvas);
+        assert.equal(failed?.supported ?? false, false);
+        assert.equal(listeners.size, 0);
+        gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+        const renderer = create(canvas);
+        assert.ok(renderer.isActive());
+        renderer._createTarget = () => { throw new Error('framebuffer incomplete'); };
+        renderer.resize(200, 200);
+        assert.equal(renderer.contextHealthy, false);
+        renderer.dispose();
+        assert.equal(listeners.size, 0);
+    });
+}
+
+test('hybrid MINIMAL omits pools, samples present intervals and relatches on DPR change', t => {
+    const renderer = createPostFx({ canvas: stubCanvas(stubGl()) });
+    t.after(() => renderer.dispose());
+    const update = t.mock.method(renderer.ladder, 'update');
+    const relatch = t.mock.method(renderer.ladder, 'relatch');
+    const feed = { viewport: { dpr: 1 }, lighting: { beaconIntensity: 1 }, lights: [{ x: 1, y: 1, night: true }] };
+    renderer.ladder.setOverride(0);
+    renderer.notePresentInterval(17);
+    assert.equal(renderer.render(renderer.canvas, feed), true);
+    assert.equal(renderer.lightCount, 1);
+    assert.equal(update.mock.calls[0].arguments[0].intervalMs, 17);
+    renderer.ladder.setOverride(2);
+    feed.viewport.dpr = 2;
+    renderer.notePresentInterval(18);
+    assert.equal(renderer.render(renderer.canvas, feed), true);
+    assert.equal(renderer.lightCount, 0);
+    assert.equal(relatch.mock.callCount(), 1);
+    assert.equal(update.mock.calls[1].arguments[0].intervalMs, null);
 });

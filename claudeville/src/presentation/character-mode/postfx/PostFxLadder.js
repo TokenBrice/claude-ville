@@ -656,3 +656,9 @@ export function createPostFxLadder(options = {}) {
         },
     };
 }
+
+// CPU effects share the active compositor's budget on either rendering path.
+export function worldEffectLevel(renderer) {
+    return renderer?.gpuWorld?._compositeQualityLevel
+        ?? (renderer?.postFx?.isActive?.() === true ? renderer.postFx.ladder.getLevel() : 0);
+}

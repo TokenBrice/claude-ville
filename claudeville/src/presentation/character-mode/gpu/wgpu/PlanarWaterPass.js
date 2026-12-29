@@ -1158,6 +1158,15 @@ export class PlanarWaterPass {
         if (!device) throw new Error('PlanarWaterPass.prepare requires a WebGPU device');
         this.release();
         const serial = this._prepareSerial;
+        try {
+            return await this._prepare(device, serial, colorFormat, emissionFormat, withEmission);
+        } catch (error) {
+            if (serial === this._prepareSerial) this.release();
+            throw error;
+        }
+    }
+
+    async _prepare(device, serial, colorFormat, emissionFormat, withEmission) {
         this.device = device;
 
         const tu = gpuTextureUsage();

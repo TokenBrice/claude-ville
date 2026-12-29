@@ -74,7 +74,6 @@ export const EVENTS = Object.freeze({
     TOOL_INVOKED: 'tool:invoked',
     TOOL_RESULT: 'tool:result',
     USAGE_UPDATED: 'usage:updated',
-    VILLAGE_BUILDING_SIGNAL: 'village:building-signal',
     VILLAGE_CAMERA_CUE: 'village:camera-cue',
     VILLAGE_DIRECTOR: 'village:director',
     VILLAGE_POPULATION: 'village:population',

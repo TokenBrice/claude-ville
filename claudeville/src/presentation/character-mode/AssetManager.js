@@ -701,13 +701,9 @@ export class AssetManager {
         if (this.has(id, { request: false })) return Promise.resolve(true);
 
         const existing = this._characterLoads.get(id);
-        if (existing) {
-            const controller = this._characterLoadControllers.get(id);
-            const forwardAbort = () => controller?.abort(signal?.reason);
-            signal?.addEventListener?.('abort', forwardAbort, { once: true });
-            return existing.finally(() => {
-                signal?.removeEventListener?.('abort', forwardAbort);
-            });
+        const demand = this._characterLoadControllers.get(id);
+        if (existing && !demand.controller.signal.aborted) {
+            return this._joinCharacterLoad(existing, demand, signal);
         }
 
         const failure = this._characterFailures.get(id);
@@ -723,10 +719,8 @@ export class AssetManager {
 
         const controller = new AbortController();
         const generation = this._loadGeneration;
-        const forwardAbort = () => controller.abort(signal?.reason);
-        if (signal?.aborted) forwardAbort();
-        else signal?.addEventListener?.('abort', forwardAbort, { once: true });
-        this._characterLoadControllers.set(id, controller);
+        const request = { controller, callers: 0 };
+        this._characterLoadControllers.set(id, request);
 
         const operation = this._loadCharacterEntry(entry, {
             signal: controller.signal,
@@ -742,14 +736,27 @@ export class AssetManager {
             return false;
         });
         const tracked = operation.finally(() => {
-            signal?.removeEventListener?.('abort', forwardAbort);
             if (this._characterLoads.get(id) === tracked) this._characterLoads.delete(id);
-            if (this._characterLoadControllers.get(id) === controller) {
+            if (this._characterLoadControllers.get(id) === request) {
                 this._characterLoadControllers.delete(id);
             }
         });
         this._characterLoads.set(id, tracked);
-        return tracked;
+        return this._joinCharacterLoad(tracked, request, signal);
+    }
+
+    _joinCharacterLoad(operation, request, signal) {
+        request.callers++;
+        if (!signal) return operation;
+        return new Promise((resolve, reject) => {
+            const cancel = () => {
+                if (--request.callers === 0) request.controller.abort(signal.reason);
+                resolve(false);
+            };
+            signal.addEventListener('abort', cancel, { once: true });
+            operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+            if (signal.aborted) cancel();
+        });
     }
 
     async _loadCharacterEntry(entry, { signal, generation }) {
@@ -1189,7 +1196,7 @@ export class AssetManager {
         this._optionalReloadController?.abort();
         this._optionalReloadController = null;
         this._optionalReloads.clear();
-        for (const controller of this._characterLoadControllers.values()) controller.abort();
+        for (const { controller } of this._characterLoadControllers.values()) controller.abort();
         this._characterLoadControllers.clear();
         this._characterLoads.clear();
         for (const controller of this._actionStripLoadControllers.values()) controller.abort();
@@ -1198,6 +1205,7 @@ export class AssetManager {
         for (const reservation of this._stripReservations.values()) this._cancelStripReservation(reservation);
         this._stripRefusals.clear();
         this._cancelSidecarSweep();
+        for (const { controller } of this._seasonalLoads?.values() || []) controller.abort();
         this._seasonalLoads?.clear();
     }
 
@@ -1228,20 +1236,25 @@ export class AssetManager {
      * Load authored seasonal architectural overlays (`winter` or `autumn`)
      * off the critical boot path when a season activates. Idempotent per season.
      */
-    requestSeasonalAssets(season, { signal = null } = {}) {
+    requestSeasonalAssets(season, { signal: caller = null } = {}) {
         if (season !== 'winter' && season !== 'autumn') return Promise.resolve(false);
-        if (this._disposed || this._suspended || signal?.aborted) return Promise.resolve(false);
+        if (this._disposed || this._suspended || caller?.aborted) return Promise.resolve(false);
+        if (!this._entriesCache) return Promise.resolve(false);
         this._seasonalLoads ||= new Map();
         const existing = this._seasonalLoads.get(season);
-        if (existing) return existing;
+        if (existing && !existing.controller.signal.aborted) return existing.promise;
+        const controller = new AbortController();
+        const { signal } = controller;
+        const abort = () => controller.abort(caller.reason);
+        caller?.addEventListener('abort', abort, { once: true });
         const generation = this._loadGeneration;
-        const entries = this._entriesCache || [];
+        const entries = this._entriesCache;
         const jobs = [];
         for (const entry of entries) {
             if (!entry || entry.sourceOnly === true) continue;
             if (entry.seasonalOverlay === true && entry.id?.endsWith(`.${season}`)) {
                 if (!this.has(entry.id, { request: false })) {
-                    jobs.push(this._loadEntry(entry, { signal, generation }));
+                    jobs.push(this._loadEntry(entry, { signal, generation }).then(() => !this.missing.has(entry.id)));
                 }
             }
             if (entry.id?.startsWith('building.') && entry.layers) {
@@ -1250,14 +1263,21 @@ export class AssetManager {
                     const layerId = `${entry.id}.${season}`;
                     if (!this.has(layerId, { request: false })) {
                         const layerPath = `assets/sprites/buildings/${entry.id}/${season}.png`;
-                        jobs.push(this._loadLayer(layerId, layer, layerPath, { signal, generation }));
+                        jobs.push(this._loadLayer(layerId, layer, layerPath, { signal, generation }).then(() => !this.missing.has(layerId)));
                     }
                 }
             }
         }
-        if (!jobs.length) return Promise.resolve(true);
-        const promise = Promise.all(jobs).then(() => true).catch(() => false);
-        this._seasonalLoads.set(season, promise);
+        const promise = Promise.all(jobs).catch(() => {
+            controller.abort();
+            return [];
+        }).then(results => {
+            caller?.removeEventListener('abort', abort);
+            const loaded = this._canCommitLoad(signal, generation) && results.every(Boolean);
+            if (!loaded && this._seasonalLoads.get(season)?.promise === promise) this._seasonalLoads.delete(season);
+            return loaded;
+        });
+        this._seasonalLoads.set(season, { promise, controller });
         return promise;
     }
 
@@ -1423,11 +1443,12 @@ export class AssetManager {
         });
     }
 
-    async _decodeCompanions({ signal, generation }) {
+    async _decodeCompanions({ signal, generation, characters }) {
         if (!this._canCommitLoad(signal, generation)) return;
         const sidecarLoads = [];
         for (const entry of this._entryById.values()) {
             if (entry?.sourceOnly === true || (this._isCharacterEntry(entry) && !this.bitmaps.has(entry.id))) continue;
+            if (this._isCharacterEntry(entry)) characters.add(entry.id);
             const basePath = this._pathFor(entry);
             for (const channel of MATERIAL_CHANNELS) {
                 if (channel === 'albedo') continue;
@@ -1451,9 +1472,10 @@ export class AssetManager {
         const atlasLoads = (this.manifest?.atlases || []).map((atlas) => (
             this._loadAtlas(atlas, { signal, generation })
         ));
+        const characters = new Set();
         const companions = albedoReady
-            ? albedoReady.then(() => this._decodeCompanions({ signal, generation }))
-            : this._decodeCompanions({ signal, generation });
+            ? albedoReady.then(() => this._decodeCompanions({ signal, generation, characters }))
+            : this._decodeCompanions({ signal, generation, characters });
         await Promise.all([companions, ...atlasLoads]);
         if (!this._canCommitLoad(signal, generation)) return false;
         const harbor = this.bitmaps.get('building.harbor');
@@ -1474,6 +1496,22 @@ export class AssetManager {
                 return (lo | hi << 8) / 16;
             });
         }
+        // Demand loads can publish sheets while companions or atlases await
+        // decode. Reconcile each newcomer once, including arrivals during this
+        // pass, then switch to private per-sheet loading without another await.
+        while (this._canCommitLoad(signal, generation)) {
+            const late = [];
+            for (const id of this.bitmaps.keys()) {
+                if (!id.startsWith('agent.') || characters.has(id)) continue;
+                const entry = this._entryById.get(id);
+                if (!entry) continue;
+                characters.add(id);
+                late.push(this._loadCharacterCompanions(entry, { signal, generation }));
+            }
+            if (!late.length) break;
+            await Promise.all(late);
+        }
+        if (!this._canCommitLoad(signal, generation)) return false;
         this._invalidateDerivedArt();
         this._materialDecodedLoaded = true;
         this._scheduleSidecarSweep();
@@ -1785,6 +1823,7 @@ export class AssetManager {
     }
 
     _buildAlphaMask(img) {
+        if (!img?.width || !img.height) return new Uint8Array(0);
         const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;

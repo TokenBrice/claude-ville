@@ -195,17 +195,48 @@ const FRONTIER_PASS_NAMES = ['surfaceDepth', 'mirror', 'ripples', 'wind', 'shaft
 // Only immutable objects survive suspension. Each new pass owns fresh storage,
 // bind groups and simulation state. PlanarWaterPass caches its own programs.
 function frontierPassDevice(device) {
-    const factories = { queue: device.queue, limits: device.limits };
-    for (const method of ['createBuffer', 'createTexture', 'createBindGroup']) {
-        factories[method] = descriptor => device[method](descriptor);
+    let checks = null;
+    const factories = {
+        queue: device.queue,
+        limits: device.limits,
+        get preparing() { return checks !== null; },
+    };
+    // GPU error scopes are a device-wide stack. A pass can resume after an
+    // await interleaved with other passes or a live frame. Scope each allocation
+    // synchronously and collect the results before publishing the pass.
+    factories.validate = async prepare => {
+        checks = [];
+        try {
+            await prepare();
+            const error = (await Promise.all(checks)).find(Boolean);
+            if (error) throw error;
+        } finally {
+            checks = null;
+        }
+    };
+    function allocate(method, descriptor) {
+        if (!checks) return device[method](descriptor);
+        device.pushErrorScope('validation');
+        try {
+            return device[method](descriptor);
+        } finally {
+            checks.push(device.popErrorScope().catch(error => error));
+        }
+    }
+    factories.programs = {
+        createShaderModule: descriptor => allocate('createShaderModule', descriptor),
+        createRenderPipelineAsync: descriptor => allocate('createRenderPipelineAsync', descriptor),
+    };
+    for (const method of ['createBuffer', 'createTexture', 'createBindGroup', 'createSampler']) {
+        factories[method] = descriptor => allocate(method, descriptor);
     }
     for (const method of ['createBindGroupLayout', 'createPipelineLayout', 'createShaderModule',
         'createRenderPipelineAsync', 'createComputePipelineAsync']) {
         const objects = new Map();
         factories[method] = descriptor => {
             const key = descriptor.label;
-            if (!key) return device[method](descriptor);
-            if (!objects.has(key)) objects.set(key, device[method](descriptor));
+            if (!key) return allocate(method, descriptor);
+            if (!objects.has(key)) objects.set(key, allocate(method, descriptor));
             return objects.get(key);
         };
     }
@@ -522,6 +553,7 @@ export class GpuWorldRendererWebGPU {
         this._rebuildPromise = null;
         // An unrecoverable failure (`_fail`): `{ stage, message, summary, atMs }`.
         this.failure = null;
+        this.lastFrameHeld = false;
         this.inFlightSubmits = 0;
         this._skippedPresentMs = 0;
         this._scopeFramesRemaining = 0;
@@ -623,7 +655,10 @@ export class GpuWorldRendererWebGPU {
     // A device (fresh or rebuilt) becomes this renderer's: configure the
     // canvas, watch for loss, build every resident resource.
     _adoptDevice(device, adapter, pipelines) {
+        this._gpuTimerRing = null;
+        this.gpuMsP25 = null;
         this.device = device;
+        this.lastFrameHeld = false;
         this.inFlightSubmits = 0;
         this._skippedPresentMs = 0;
         this._lastRenderAtMs = null;
@@ -826,6 +861,7 @@ export class GpuWorldRendererWebGPU {
     // caller may still `_rebuildDevice()` a standalone world.
     _onDeviceLost(device, info) {
         if (this.disposed || !device || device !== this.device) return;
+        this.lastFrameHeld = false;
         this.inFlightSubmits = 0;
         this._skippedPresentMs = 0;
         this._lastRenderAtMs = null;
@@ -838,10 +874,11 @@ export class GpuWorldRendererWebGPU {
             this._fail('device', 'destroyed');
             return;
         }
-        setTimeout(() => {
+        this._rebuildTimer = setTimeout(() => {
+            this._rebuildTimer = null;
             if (this.disposed || this.contextHealthy || device !== this.device || this.failure) return;
             this._rebuildDevice().then((rebuilt) => {
-                if (!rebuilt && !this.contextHealthy && (!this.device || device === this.device)) this._fail('device', `lost; rebuild failed: ${this.deviceRebuildError || 'unknown'}`);
+                if (!this.disposed && !rebuilt && !this.contextHealthy && (!this.device || device === this.device)) this._fail('device', `lost; rebuild failed: ${this.deviceRebuildError || 'unknown'}`);
             });
         }, 250);
     }
@@ -961,6 +998,8 @@ export class GpuWorldRendererWebGPU {
     }
 
     _abandonGpuResources() {
+        this._gpuTimerRing = null;
+        this.gpuMsP25 = null;
         this._releaseFrontier();
         if (!this.contextHealthy || this.disposed) this._frontierPrograms = null;
         this._frameDescriptor = null;
@@ -1030,7 +1069,12 @@ export class GpuWorldRendererWebGPU {
             ? u.RENDER_ATTACHMENT | u.TRANSIENT_ATTACHMENT
             : u.RENDER_ATTACHMENT | (transient ? 0 : u.TEXTURE_BINDING | u.COPY_SRC);
         const texture = this.device.createTexture({ label, size: [width, height], format, usage });
-        return { texture, view: texture.createView() };
+        try {
+            return { texture, view: texture.createView() };
+        } catch (error) {
+            texture.destroy();
+            throw error;
+        }
     }
 
     _ensureTargets(needsEmission = this._targetNeedsEmission, needsBloom = this._targetNeedsBloom) {
@@ -1237,6 +1281,7 @@ export class GpuWorldRendererWebGPU {
         this._frontierPolicy = null;
         this._frontierWindow = 0;
         this.gpuMsP95 = null;
+        this._updateTextureBytes();
     }
 
     _prepareFrontier(terrain, feed, tier = this.qualityLadder.getLevel()) {
@@ -1268,26 +1313,23 @@ export class GpuWorldRendererWebGPU {
             const entry = { pass, ready: false, error: null };
             this._frontierPasses.set(name, entry);
             const cached = programs[name];
-            const passDevice = !pass || name === 'mirror' ? device : cached?.passDevice || frontierPassDevice(device);
+            // A resume can interrupt a previous resume while validation is
+            // pending. Keep the two preparations' scope results independent.
+            const passDevice = cached && !cached.passDevice.preparing ? cached.passDevice : frontierPassDevice(device);
             const prepare = async () => {
                 if (pass) {
                     await pass.prepare(passDevice, { emissionFormat: format });
                     if (this._frontierPasses.get(name) !== entry) return;
-                    if (name === 'wind') entry.embers = cached?.embers || await prepareEmberPipelines(device, layouts, roles);
+                    if (name === 'wind') entry.embers = cached?.embers || await prepareEmberPipelines(passDevice.programs, layouts, roles);
                     if (name === 'mirror') {
                         if (cached) Object.assign(pass, cached.bed);
-                        else await prepareWorldWaterBed(device, pass, layouts, roles);
+                        else await prepareWorldWaterBed(passDevice.programs, pass, layouts, roles);
                     }
                 } else {
-                    entry.pipelines = cached?.pipelines || await prepareSurfacePipelines(device, layouts, roles);
+                    entry.pipelines = cached?.pipelines || await prepareSurfacePipelines(passDevice.programs, layouts, roles);
                 }
             };
-            // The synchronous GPU allocations belong to this optional pass's validation scope.
-            device.pushErrorScope('validation');
-            const preparation = prepare();
-            const validation = device.popErrorScope();
-            Promise.all([preparation, validation]).then(([, error]) => {
-                if (error) throw error;
+            passDevice.validate(prepare).then(() => {
                 if (this._frontierPasses.get(name) !== entry) {
                     pass?.release();
                     return;
@@ -1336,7 +1378,9 @@ export class GpuWorldRendererWebGPU {
                 if (!this._frontierShed) this._frontierCalmNeeded = Math.min(FRONTIER_CALM_WINDOWS.max, this._frontierCalmNeeded * 2 || FRONTIER_CALM_WINDOWS.first);
                 this._frontierShed = true;
                 this._frontierCalm = 0;
-            } else if (this._frontierShed && this.gpuMsP25 < frameCeilingMs * FRONTIER_CALM_SHARE && ++this._frontierCalm >= this._frontierCalmNeeded) {
+            } else if (!Number.isFinite(this.gpuMsP25) || this.gpuMsP25 >= frameCeilingMs * FRONTIER_CALM_SHARE) {
+                this._frontierCalm = 0;
+            } else if (this._frontierShed && ++this._frontierCalm >= this._frontierCalmNeeded) {
                 // The load has passed: start again from the requested flags.
                 this._frontierShed = false;
                 this._frontierPolicyKey = null;
@@ -1485,13 +1529,8 @@ export class GpuWorldRendererWebGPU {
             const sharedBacking = Boolean(entry.backing && entry.backing.refCount > 1);
             const backingUsedThisFrame = cache.isBackingUsedInFrame(entry, currentFrame);
             const started = performance.now();
-            // Accumulated patches can span skipped frames if their base is still resident.
-            const hasBaseRevision = hasUpdates && updates.some(update => update?.baseRevision !== undefined);
-            const continuous = hasBaseRevision
-                ? updates.every(update => update?.baseRevision != null && update.baseRevision === entry.revision)
-                : (entry.lastUsedFrame === this.frames || entry.lastUsedFrame === currentFrame);
-            const canPatch = !storageChanged && hasUpdates && continuous
-                && updates.every(update => validTexturePatch(update, width, height));
+            const canPatch = !storageChanged && hasUpdates
+                && updates.every(update => validTexturePatch(update, width, height, entry.revision));
             let uploadedBytes = 0;
             let targetTexture = entry.texture;
             let targetView = entry.view;
@@ -2120,13 +2159,13 @@ export class GpuWorldRendererWebGPU {
         this._frameUploadMs += performance.now() - started;
     }
 
-    _ensureBuffer(name, bytesName, byteLength, usage, label) {
+    _ensureBuffer(name, bytesName, byteLength, usage, label, { clearBatchGroups = true } = {}) {
         if (this[name] && this[bytesName] >= byteLength) return false;
         this[name]?.destroy?.();
         const size = Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, byteLength))));
         this[name] = this.device.createBuffer({ size, usage, label });
         this[bytesName] = size;
-        this._clearBatchBindGroups();
+        if (clearBatchGroups) this._clearBatchBindGroups();
         return true;
     }
 
@@ -2523,7 +2562,7 @@ export class GpuWorldRendererWebGPU {
         const { byteLength, admittedCount, captureMirror, mirrorBatches } = stagedMirror || this._stageMirror(records, feed);
         if (byteLength) {
             const usage = globalThis.GPUBufferUsage;
-            this._ensureBuffer('_mirrorBuffer', '_mirrorBufferBytes', byteLength, usage.VERTEX | usage.COPY_DST, 'harbor-mirror-quads');
+            this._ensureBuffer('_mirrorBuffer', '_mirrorBufferBytes', byteLength, usage.VERTEX | usage.COPY_DST, 'harbor-mirror-quads', { clearBatchGroups: false });
             this.device.queue.writeBuffer(this._mirrorBuffer, 0, this._mirrorStaging.buffer, 0, byteLength);
             for (const batch of mirrorBatches) batch.instanceBuffer = this._mirrorBuffer;
         }
@@ -2626,11 +2665,13 @@ export class GpuWorldRendererWebGPU {
         // FP-2 — true only after a frame the byte gate reused: its staged
         // inputs equal the presented frame's (IsometricRenderer._canSkipIdleFrame).
         this.lastFrameReused = false;
+        this.lastFrameHeld = false;
         if (!this.isActive() || !camera || !records.length) return false;
-        if (!repeatOutput && this.inFlightSubmits >= MAX_IN_FLIGHT_SUBMITS) {
+        if (!repeatOutput && !forceFreshOutput && this.inFlightSubmits >= MAX_IN_FLIGHT_SUBMITS) {
             // Hold the canvas without claiming byte reuse or fresh output,
             // while accumulating the skipped display interval so PostFxLadder
             // sees the true effective frame cadence on the next submitted frame.
+            this.lastFrameHeld = true;
             const heldNow = performance.now();
             const heldGapMs = this._lastRenderAtMs == null ? 0 : heldNow - this._lastRenderAtMs;
             this._lastRenderAtMs = heldNow;
@@ -2833,13 +2874,14 @@ export class GpuWorldRendererWebGPU {
             // A timed empty pass marks the first command even on a zero-step frame.
             if (computeTime) encoder.beginComputePass({ timestampWrites: computeTime }).end();
             const density = this._frontierPolicy?.frontierFlags.windRippleDensity === false ? 0.5 : 1;
+            const dtSeconds = density * (frameGapMs + skippedPresentMs) / 1000;
             const shafts = shaftScene ? this._frontierPasses.get('shafts').pass.buildShaftInstances(shaftScene) : null;
             const wind = mask & 8 ? this._frontierPasses.get('wind').pass.encode(encoder, { ...motion,
-                dtSeconds: density * frameGapMs / 1000, forcing: { weather: feed.weather || feed.atmosphere?.weather,
+                dtSeconds, forcing: { weather: feed.weather || feed.atmosphere?.weather,
                     emitters: windEmitters, timeSec: feed.timeMs / 1000 },
                 fieldNeeded: windEmitters.length > 0 || Boolean(shafts?.length),
                 embers: 'auto', documentHidden: globalThis.document?.hidden }) : null;
-            const ripple = mask & 2 ? this._encodeRipples(encoder, records, feed, motion, density * frameGapMs / 1000, basinVisible) : null;
+            const ripple = mask & 2 ? this._encodeRipples(encoder, records, feed, motion, dtSeconds, basinVisible) : null;
             this._frontierVisibilityReset = false;
             const revision = ripple?.revision ?? wind?.revision ?? this._frontierRevision ?? 0;
             if (mask && revision !== this._frameState.frontier[2]) {
@@ -3212,12 +3254,17 @@ export class GpuWorldRendererWebGPU {
      * §4.3 — resolves when the GPU has finished every submitted frame (capped
      * at DRAIN_TIMEOUT_MS); gpu-burst's stand-in for WebGL's 1-px readPixels.
      */
-    drain() {
-        if (!this.device) return Promise.resolve(false);
-        return Promise.race([
-            this.device.queue.onSubmittedWorkDone().then(() => true, () => false),
-            new Promise(resolve => setTimeout(() => resolve(false), DRAIN_TIMEOUT_MS)),
-        ]);
+    async drain() {
+        if (!this.device) return false;
+        let timeout;
+        try {
+            return await Promise.race([
+                this.device.queue.onSubmittedWorkDone().then(() => true, () => false),
+                new Promise(resolve => { timeout = setTimeout(() => resolve(false), DRAIN_TIMEOUT_MS); }),
+            ]);
+        } finally {
+            clearTimeout(timeout);
+        }
     }
 
     /**
@@ -3243,7 +3290,7 @@ export class GpuWorldRendererWebGPU {
         }
     }
 
-    _captureAttribution(encoder) {
+    _captureAttribution(encoder, resources) {
         const device = this.device;
         if (!this._attributionPipelines) {
             const module = device.createShaderModule({
@@ -3266,6 +3313,7 @@ export class GpuWorldRendererWebGPU {
         const markWords = captureRecordWords(marks || [], this._markNormalized, overlays, records.length, true);
         const buffer = device.createBuffer({ size: (sceneWords.length + markWords.length) * 4,
             usage: GPUBufferUsage.VERTEX, mappedAtCreation: true, label: 'world-capture-words' });
+        resources.push(buffer);
         const words = new Uint32Array(buffer.getMappedRange());
         words.set(sceneWords);
         words.set(markWords, sceneWords.length);
@@ -3275,6 +3323,7 @@ export class GpuWorldRendererWebGPU {
         for (const [i, batch] of batches.entries()) this._writeBatchSlot(i, batch, { mark: i >= scene.length });
         device.queue.writeBuffer(this._batchBuffer, 0, this._batchViews.buffer, 0, batches.length * BATCH_UNIFORM_STRIDE);
         const target = this._createTarget(this.width, this.height, 'r32uint', { label: 'world-attribution' });
+        resources.push(target.texture);
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.view, loadOp: 'clear',
             clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' }] });
         pass.setBindGroup(0, this._frameBindGroup);
@@ -3306,65 +3355,68 @@ export class GpuWorldRendererWebGPU {
             if (emission?.texture) sources.push(['emission', emission.texture, emissionFormat, true]);
         }
         if (this._lastCanvasTexture) sources.push(['composite', this._lastCanvasTexture, this.presentFormat, false]);
-        device.pushErrorScope('validation');
-        const encoder = device.createCommandEncoder({ label: 'world-capture' });
+        const resources = [];
+        const reads = [];
         let attribution;
+        let error;
         try {
-            attribution = includeAttribution ? this._captureAttribution(encoder) : null;
-        } catch (error) {
-            await device.popErrorScope();
-            throw error;
-        }
-        if (attribution) sources.push(['attribution', attribution.texture, 'r32uint', true]);
-        const reads = sources.map(([name, texture, format, glRows]) => {
-            const texelBytes = format === 'rgba16float' ? 8 : 4;
-            const pitch = Math.ceil(width * texelBytes / 256) * 256;
-            const buffer = device.createBuffer({ size: pitch * height, usage: u.MAP_READ | u.COPY_DST });
-            encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: pitch, rowsPerImage: height }, [width, height]);
-            return { name, buffer, format, texelBytes, pitch, glRows };
-        });
-        device.queue.submit([encoder.finish()]);
-        attribution?.texture.destroy();
-        attribution?.buffer.destroy();
-        if (attribution) this._trimTextureCache(this.frames);
-        const error = await device.popErrorScope();
-        for (const read of reads) {
+            device.pushErrorScope('validation');
             try {
-                if (error) throw error;
-                await read.buffer.mapAsync(globalThis.GPUMapMode.READ);
-                const mapped = new Uint8Array(read.buffer.getMappedRange());
-                const rowBytes = width * read.texelBytes;
-                const tight = new Uint8Array(width * height * read.texelBytes);
-                for (let y = 0; y < height; y++) {
-                    const row = read.glRows ? height - 1 - y : y;
-                    tight.set(mapped.subarray(row * read.pitch, row * read.pitch + rowBytes), y * rowBytes);
+                const encoder = device.createCommandEncoder({ label: 'world-capture' });
+                attribution = includeAttribution ? this._captureAttribution(encoder, resources) : null;
+                if (attribution) sources.push(['attribution', attribution.texture, 'r32uint', true]);
+                for (const [name, texture, format, glRows] of sources) {
+                    const texelBytes = format === 'rgba16float' ? 8 : 4;
+                    const pitch = Math.ceil(width * texelBytes / 256) * 256;
+                    const buffer = device.createBuffer({ size: pitch * height, usage: u.MAP_READ | u.COPY_DST });
+                    resources.push(buffer);
+                    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: pitch, rowsPerImage: height }, [width, height]);
+                    reads.push({ name, buffer, format, texelBytes, pitch, glRows });
                 }
-                if (read.format === 'r32uint') {
-                    out.attribution = new Uint32Array(tight.buffer);
-                    out.attributionFormat = read.format;
-                } else if (read.format === 'rgba16float') {
-                    out[read.name] = halfFloatsToFloat32(new Uint16Array(tight.buffer));
-                } else {
-                    if (read.format === 'bgra8unorm') {
-                        for (let index = 0; index < tight.length; index += 4) {
-                            const b = tight[index];
-                            tight[index] = tight[index + 2];
-                            tight[index + 2] = b;
-                        }
-                    }
-                    out[read.name] = tight;
-                }
-                out.formats[read.name] = read.format;
-                read.buffer.unmap();
-            } catch {
-                out[read.name] = null;
+                device.queue.submit([encoder.finish()]);
+            } finally {
+                error = await device.popErrorScope();
             }
-            read.buffer.destroy();
+            for (const read of reads) {
+                try {
+                    if (error) throw error;
+                    await read.buffer.mapAsync(globalThis.GPUMapMode.READ);
+                    const mapped = new Uint8Array(read.buffer.getMappedRange());
+                    const rowBytes = width * read.texelBytes;
+                    const tight = new Uint8Array(width * height * read.texelBytes);
+                    for (let y = 0; y < height; y++) {
+                        const row = read.glRows ? height - 1 - y : y;
+                        tight.set(mapped.subarray(row * read.pitch, row * read.pitch + rowBytes), y * rowBytes);
+                    }
+                    if (read.format === 'r32uint') {
+                        out.attribution = new Uint32Array(tight.buffer);
+                        out.attributionFormat = read.format;
+                    } else if (read.format === 'rgba16float') {
+                        out[read.name] = halfFloatsToFloat32(new Uint16Array(tight.buffer));
+                    } else {
+                        if (read.format === 'bgra8unorm') {
+                            for (let index = 0; index < tight.length; index += 4) {
+                                const b = tight[index];
+                                tight[index] = tight[index + 2];
+                                tight[index + 2] = b;
+                            }
+                        }
+                        out[read.name] = tight;
+                    }
+                    out.formats[read.name] = read.format;
+                    read.buffer.unmap();
+                } catch {
+                    out[read.name] = null;
+                }
+            }
+            if (includeAttribution && !out.attribution) {
+                throw new Error('Attribution capture failed: ' + (error?.message || 'unable to map the r32uint target'));
+            }
+            return out;
+        } finally {
+            for (const resource of resources) resource.destroy();
+            if (attribution) this._trimTextureCache(this.frames);
         }
-        if (includeAttribution && !out.attribution) {
-            throw new Error('Attribution capture failed: ' + (error?.message || 'unable to map the r32uint target'));
-        }
-        return out;
     }
 
     setDebugLoad(config = null) {
@@ -3418,6 +3470,7 @@ export class GpuWorldRendererWebGPU {
             failure: this.failure,
             deviceRebuilds: this.deviceRebuilds,
             inFlightSubmits: this.inFlightSubmits,
+            lastFrameHeld: this.lastFrameHeld,
             deviceRebuildError: this.deviceRebuildError,
             initError: this.initError,
             timestamps: {
@@ -3503,6 +3556,8 @@ export class GpuWorldRendererWebGPU {
     dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        clearTimeout(this._rebuildTimer);
+        this._cancelDeviceRebuild?.();
         this.inFlightSubmits = 0;
         globalThis.document?.removeEventListener?.('visibilitychange', this._onVisibilityChange);
         this.setDebugLoad(null);

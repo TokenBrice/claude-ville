@@ -507,7 +507,11 @@ export class App {
             // Stage B — the default WebGPU world (adapter, device, pipelines)
             // resolves beside the asset fetch; `_loadRenderer` takes it over.
             rendererModulePromise
-                .then(module => module.IsometricRenderer?.prewarmBackend?.(window.location.search))
+                .then(({ IsometricRenderer }) => {
+                    if (this._destroyed || signal?.aborted) return;
+                    IsometricRenderer?.prewarmBackend?.(window.location.search);
+                    signal?.addEventListener('abort', () => IsometricRenderer?.releasePrewarmedBackend?.(), { once: true });
+                })
                 .catch(() => {});
             if (!this.stripProfile) {
                 this._startDashboardObservers();
@@ -533,6 +537,16 @@ export class App {
                         : null;
                     if (this._destroyed || signal?.aborted) return false;
                     const ready = this.assets.load({ signal, characterIds, materialAssets: materialWorldRequested });
+                    // load() starts the decode generation. Overlap seasonal art
+                    // with base decode and terrain prefetch without gating boot.
+                    void import('./character-mode/SeasonalAmbience.js').then(({ seasonTokenForMonth }) => {
+                        if (this._destroyed || signal?.aborted) return;
+                        const date = new Date(this.agentSimulator?.replayClock?.now ?? Date.now());
+                        const season = seasonTokenForMonth(date.getMonth());
+                        if (season === 'autumn' || season === 'winter') {
+                            return this.assets.requestSeasonalAssets?.(season, { signal });
+                        }
+                    }).catch(() => {});
                     // From this point onward the manager has either a known
                     // narrowed set or the legacy all-character policy.
                     this._bindCharacterAssetRequests();
@@ -2278,7 +2292,8 @@ export class App {
             // never waits: one still compiling mounts WebGL2 and switches.
             await candidate.resolveBackend?.(window.location.search);
             if (this._destroyed) {
-                candidate.releaseResolvedBackend?.();
+                candidate.hide?.();
+                module.IsometricRenderer.releasePrewarmedBackend?.();
                 return;
             }
             if (candidate.show(canvas) === false) {
@@ -2441,7 +2456,7 @@ export class App {
         this._agentFollowBound = true;
         // Follow the camera when an agent is selected
         this._eventUnsubscribers.push(eventBus.on('agent:selected', (agent) => {
-            if (agent && this.renderer) {
+            if (agent && this.renderer && this.renderer.selectedAgent?.id !== agent.id) {
                 this.renderer.selectAgentById(agent.id);
             }
         }));

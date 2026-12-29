@@ -448,85 +448,90 @@ export class Compositor {
             tint: !COSMETIC_SET.has(name),
             fillBack: ACCESSORY_BACK_FILL.has(name),
         });
-        const cropFrac = ACCESSORY_BACK_CROP[name] ?? DEFAULT_BACK_CROP;
+        try {
+            const cropFrac = ACCESSORY_BACK_CROP[name] ?? DEFAULT_BACK_CROP;
 
-        // Single composite-time read of the palette-swapped, accessory-free
-        // sheet: locates each cell's head apex (D1) and paints the contact
-        // shadow (D4) before the overlay is stamped on top.
-        const sheet = ctx.getImageData(0, 0, dims.w, dims.h);
-        const sdata = sheet.data;
-        const width = dims.w;
-        const stamps = [];
-        const apexColumns = HEAD_APEX_COLUMNS[baseId] || null;
-        const keepWhole = STRIP_HEAD_MATCHED.has(baseId);
-        const headTemplates = grid && STRIP_HEAD_MATCHED.has(baseId)
-            ? this._headTemplates(this._baseSheetAlpha(baseId), cellSize, apexColumns)
-            : null;
+            // Single composite-time read of the palette-swapped, accessory-free
+            // sheet: locates each cell's head apex (D1) and paints the contact
+            // shadow (D4) before the overlay is stamped on top.
+            const sheet = ctx.getImageData(0, 0, dims.w, dims.h);
+            const sdata = sheet.data;
+            const width = dims.w;
+            const stamps = [];
+            const apexColumns = HEAD_APEX_COLUMNS[baseId] || null;
+            const keepWhole = STRIP_HEAD_MATCHED.has(baseId);
+            const headTemplates = grid && STRIP_HEAD_MATCHED.has(baseId)
+                ? this._headTemplates(this._baseSheetAlpha(baseId), cellSize, apexColumns)
+                : null;
 
-        for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-                const cellX = c * cellSize;
-                const cellY = r * cellSize;
-                const isBack = BACK_DIRECTIONS.has(DIRECTIONS[c]);
-                const template = headTemplates?.[c];
-                const apex = template
-                    ? this._matchHead(sdata, width, cellX, cellY, cellSize, template)
-                    : this._cellHeadApex(sdata, width, cellX, cellY, cellSize, apexColumns);
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const cellX = c * cellSize;
+                    const cellY = r * cellSize;
+                    const isBack = BACK_DIRECTIONS.has(DIRECTIONS[c]);
+                    const template = headTemplates?.[c];
+                    const apex = template
+                        ? this._matchHead(sdata, width, cellX, cellY, cellSize, template)
+                        : this._cellHeadApex(sdata, width, cellX, cellY, cellSize, apexColumns);
 
-                const anchorX = apex.found ? apex.centroidX : cellX + Math.floor(cellSize / 2);
-                const anchorY = apex.found ? apex.topY + ACCESSORY_TOP_INSET : cellY + Math.floor(cellSize * 0.22);
-                let stampX = Math.round(anchorX - ax);
-                let stampY = Math.round(anchorY - ay);
-                // A head near the cell top (Astra B's plume, a raised pose)
-                // would lose the crest's top to the cell clip: keep it whole,
-                // nudged down onto the head, and inside the cell's sides.
-                if (keepWhole && opaque) {
-                    stampY = Math.max(stampY, cellY - opaque.top);
-                    stampX = Math.min(Math.max(stampX, cellX - opaque.left), cellX + cellSize - 1 - opaque.right);
-                }
-                const cropH = isBack ? Math.max(1, Math.round(overlayDims.h * cropFrac)) : overlayDims.h;
-                stamps.push({ cellX, cellY, stampX, stampY, isBack, cropH });
+                    const anchorX = apex.found ? apex.centroidX : cellX + Math.floor(cellSize / 2);
+                    const anchorY = apex.found ? apex.topY + ACCESSORY_TOP_INSET : cellY + Math.floor(cellSize * 0.22);
+                    let stampX = Math.round(anchorX - ax);
+                    let stampY = Math.round(anchorY - ay);
+                    // A head near the cell top (Astra B's plume, a raised pose)
+                    // would lose the crest's top to the cell clip: keep it whole,
+                    // nudged down onto the head, and inside the cell's sides.
+                    if (keepWhole && opaque) {
+                        stampY = Math.max(stampY, cellY - opaque.top);
+                        stampX = Math.min(Math.max(stampX, cellX - opaque.left), cellX + cellSize - 1 - opaque.right);
+                    }
+                    const cropH = isBack ? Math.max(1, Math.round(overlayDims.h * cropFrac)) : overlayDims.h;
+                    stamps.push({ cellX, cellY, stampX, stampY, isBack, cropH });
 
-                // Contact shadow: multiply the ~2 body pixels beneath the
-                // overlay's opaque bottom edge (per column) so the hat reads as
-                // seated on the crown, not a floating sticker.
-                const shadowShift = isBack ? 1 : 0;
-                for (let ox = 0; ox < overlayDims.w; ox++) {
-                    let bottom = colBottom[ox];
-                    if (bottom < 0) continue;
-                    if (isBack) bottom = Math.min(bottom, cropH - 1);
-                    const px = stampX + ox;
-                    if (px < cellX || px >= cellX + cellSize) continue;
-                    const edgeY = stampY + bottom + shadowShift;
-                    for (let k = 1; k <= 2; k++) {
-                        const py = edgeY + k;
-                        if (py < cellY || py >= cellY + cellSize) continue;
-                        const idx = (py * width + px) * 4;
-                        if (sdata[idx + 3] < 16) continue;
-                        sdata[idx] = Math.round(sdata[idx] * 0.78);
-                        sdata[idx + 1] = Math.round(sdata[idx + 1] * 0.78);
-                        sdata[idx + 2] = Math.round(sdata[idx + 2] * 0.78);
+                    // Contact shadow: multiply the ~2 body pixels beneath the
+                    // overlay's opaque bottom edge (per column) so the hat reads as
+                    // seated on the crown, not a floating sticker.
+                    const shadowShift = isBack ? 1 : 0;
+                    for (let ox = 0; ox < overlayDims.w; ox++) {
+                        let bottom = colBottom[ox];
+                        if (bottom < 0) continue;
+                        if (isBack) bottom = Math.min(bottom, cropH - 1);
+                        const px = stampX + ox;
+                        if (px < cellX || px >= cellX + cellSize) continue;
+                        const edgeY = stampY + bottom + shadowShift;
+                        for (let k = 1; k <= 2; k++) {
+                            const py = edgeY + k;
+                            if (py < cellY || py >= cellY + cellSize) continue;
+                            const idx = (py * width + px) * 4;
+                            if (sdata[idx + 3] < 16) continue;
+                            sdata[idx] = Math.round(sdata[idx] * 0.78);
+                            sdata[idx + 1] = Math.round(sdata[idx + 1] * 0.78);
+                            sdata[idx + 2] = Math.round(sdata[idx + 2] * 0.78);
+                        }
                     }
                 }
             }
-        }
-        ctx.putImageData(sheet, 0, 0);
+            ctx.putImageData(sheet, 0, 0);
 
-        for (const s of stamps) {
-            // Accessories may extend above their owner's cell. Clip each stamp
-            // so those pixels cannot become the preceding frame's false feet.
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(s.cellX, s.cellY, cellSize, cellSize);
-            ctx.clip();
-            if (s.isBack) {
-                // Back of the head: top slice only, nudged +1px down and using
-                // the darkened overlay so face-side detail stops showing (D5).
-                ctx.drawImage(back, 0, 0, overlayDims.w, s.cropH, s.stampX, s.stampY + 1, overlayDims.w, s.cropH);
-            } else {
-                ctx.drawImage(front, s.stampX, s.stampY, overlayDims.w, overlayDims.h);
+            for (const s of stamps) {
+                // Accessories may extend above their owner's cell. Clip each stamp
+                // so those pixels cannot become the preceding frame's false feet.
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(s.cellX, s.cellY, cellSize, cellSize);
+                ctx.clip();
+                if (s.isBack) {
+                    // Back of the head: top slice only, nudged +1px down and using
+                    // the darkened overlay so face-side detail stops showing (D5).
+                    ctx.drawImage(back, 0, 0, overlayDims.w, s.cropH, s.stampX, s.stampY + 1, overlayDims.w, s.cropH);
+                } else {
+                    ctx.drawImage(front, s.stampX, s.stampY, overlayDims.w, overlayDims.h);
+                }
+                ctx.restore();
             }
-            ctx.restore();
+        } finally {
+            releaseCanvasBackingStore(front);
+            releaseCanvasBackingStore(back);
         }
     }
 

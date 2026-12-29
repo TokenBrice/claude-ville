@@ -1,3 +1,4 @@
+import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
@@ -361,4 +362,23 @@ test('the loop sleeps between frames, wakes for input, and a stop cancels the sl
     t.mock.timers.tick(100);
     assert.equal(renderer.frameId, null);
     assert.equal(rafs, before);
+});
+
+test('a stationary village tour dwell does not block idle skipping', () => {
+    const renderer = staticSceneFixture(1000000);
+    renderer.camera._villageTour = { dwellUntil: 1005000 };
+    assert.equal(renderer._canSkipIdleFrame(1000000), true);
+    renderer.camera._directorGlide = { owner: 'village-tour' };
+    assert.equal(renderer._canSkipIdleFrame(1000000), false);
+});
+
+test('the same outstanding incident keeps its scene ID between updates', () => {
+    const director = Object.assign(Object.create(VillageDirector.prototype), { scenes: [], _buildingFor: () => null });
+    for (const field of ['lastSessionActivity', 'lastActive', 'awaitingSince']) {
+        const agent = { id: 'sam', status: AgentStatus.WAITING_ON_USER, [field]: 123 };
+        const agents = director._agentSnapshots({ agentSprites: new Map([[agent.id, { agent }]]) });
+        const [first] = director._incidentScenes(agents, 500);
+        assert.equal(first.startedAt, 123);
+        assert.equal(director._incidentScenes(agents, 1000)[0].id, first.id);
+    }
 });

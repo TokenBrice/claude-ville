@@ -532,3 +532,17 @@ test('a pending first request frames its destination and leaves the mobile openi
         else delete globalThis.document;
     }
 });
+
+test('tour dwell is stationary and reduced motion retires the empty village tour', () => {
+    const camera = new Camera(canvasOf(2300, 1352));
+    camera._villageEmpty = true;
+    camera._villageEmptySince = 1;
+    camera._villageTour = { index: 0, dwellUntil: 200000 };
+    assert.deepEqual(camera.motionState(), { moving: false, settled: true });
+    camera._directorGlide = { owner: 'village-tour' };
+    assert.deepEqual(camera.motionState(), { moving: true, settled: false });
+    camera.setReducedMotion(true);
+    camera._updateVillageTour(16, 500000);
+    assert.equal(camera._villageTour, null);
+    assert.equal(camera.motionState().settled, true);
+});

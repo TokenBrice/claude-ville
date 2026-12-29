@@ -85,7 +85,9 @@ export class ShelfPacker {
     }
 }
 
-export function validTexturePatch(update, width, height) {
+export function validTexturePatch(update, width, height, residentRevision) {
+    // A held frame can skip a revision without advancing the submission counter.
+    if (update?.baseRevision == null || update.baseRevision !== residentRevision) return false;
     const updateWidth = Math.floor(update?.width || update?.source?.width || 0);
     const updateHeight = Math.floor(update?.height || update?.source?.height || 0);
     const updateX = Math.floor(update?.x || 0);
@@ -232,11 +234,6 @@ export class GpuAlbedoPage {
             slots.add(entry);
             this.entries.set(key, entry);
         }
-        // A patch list holds only this revision's changes, so it applies only
-        // to a slot that saw every earlier revision: one used last frame (or
-        // already this frame). A source back from frames on its 2D texture
-        // uploads whole.
-        const continuous = entry.lastUsedFrame === this.frame || entry.lastUsedFrame === this.frame - 1;
         if (entry.lastUsedFrame !== this.frame) {
             entry.lastUsedFrame = this.frame;
             this.liveArea += width * height;
@@ -247,17 +244,17 @@ export class GpuAlbedoPage {
         if (entry.source !== source || entry.revision !== revision) {
             // Same rules as the 2D cache: a new source uploads whole; a new
             // revision of the same source takes its sub-rect updates.
-            const whole = entry.source !== source || !continuous;
+            const whole = entry.source !== source;
             if (entry.pending || entry.lastUploadFrame === this.frame) {
                 this.sameFrameReuploads++;
                 this._frameSameFrameReuploads++;
             }
             entry.source = source;
-            entry.revision = revision;
             const updates = !whole && Array.isArray(record.textureUpdates) && record.textureUpdates.length > 0
-                && record.textureUpdates.every((update) => validTexturePatch(update, width, height))
+                && record.textureUpdates.every((update) => validTexturePatch(update, width, height, entry.revision))
                 ? record.textureUpdates
                 : null;
+            entry.revision = revision;
             if (entry.pending) entry.updates = null;
             else {
                 entry.pending = true;

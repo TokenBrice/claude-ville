@@ -1014,3 +1014,28 @@ test('fractional wake slopes dither symmetrically and never move the contact row
         assert.equal(total, 16 * slopeX);
     }
 });
+
+for (const createPass of [createWaterRippleCompute, createPlanarWaterPass]) {
+    test(createPass.name + ' releases failed allocations and ignores late preparations', async () => {
+        const pass = createPass();
+        const { device } = createMockWebGpuDevice();
+        const createBuffer = device.createBuffer;
+        let destroyed = 0;
+        device.createBuffer = () => { throw new Error('allocation failed'); };
+        const createTexture = device.createTexture.bind(device);
+        device.createTexture = descriptor => {
+            const texture = createTexture(descriptor);
+            texture.destroy = () => { destroyed++; };
+            return texture;
+        };
+        await assert.rejects(pass.prepare(device), /allocation failed/);
+        assert.ok(destroyed >= 2);
+        assert.equal(pass.device, null);
+        device.createBuffer = createBuffer;
+        const pending = pass.prepare(device);
+        pass.release();
+        await pending;
+        assert.equal(pass.ready, false);
+        assert.equal(pass.getDiagnostics().allocatedBytes, 0);
+    });
+}

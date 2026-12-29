@@ -465,3 +465,60 @@ test('permanent strip channel failures settle independently and publish survivin
     }
     assert.equal(manager.materialDebugSnapshot().optionalMisses.length, 2);
 });
+
+test('one aborted caller cannot cancel a shared character load', async t => {
+    const manager = managerFor(t);
+    const id = 'agent.join';
+    manager.manifest = {};
+    manager._entryById.set(id, { id });
+    let finish, signal;
+    manager._loadCharacterEntry = (_, options) => new Promise(resolve => {
+        signal = options.signal;
+        finish = resolve;
+    });
+    const caller = new AbortController();
+    const first = manager.requestCharacterAssets(id, { signal: caller.signal });
+    const second = manager.requestCharacterAssets(id);
+    caller.abort();
+    assert.equal(await first, false);
+    assert.equal(signal.aborted, false);
+    finish(true);
+    assert.equal(await second, true);
+    assert.equal(manager._buildAlphaMask({ width: 0, height: 0 }).length, 0);
+});
+
+test('a sheet arriving after companion enumeration still receives its material', async t => {
+    const manager = managerFor(t);
+    const id = 'agent.late';
+    manager.manifest = { atlases: [{}] };
+    manager._entryById.set(id, { id, materialSidecar: true });
+    let finish;
+    manager._loadAtlas = () => new Promise(resolve => { finish = resolve; });
+    manager._loadOptionalImage = async () => ({ ok: true, img: { width: 1, height: 1 } });
+    const loading = manager._decodeMaterialAssets({ generation: manager._loadGeneration });
+    manager.bitmaps.set(id, { width: 1, height: 1 });
+    finish();
+    assert.equal(await loading, true);
+    assert.ok(manager.companions.get('material').has(id));
+});
+
+test('seasonal requests cancel on suspend and retry missing art', async t => {
+    const manager = managerFor(t);
+    const id = 'prop.tree.winter';
+    manager._entriesCache = [{ id, seasonalOverlay: true }];
+    let signal, finish;
+    manager._loadEntry = (_, options) => new Promise(resolve => {
+        signal = options.signal;
+        finish = resolve;
+    });
+    const pending = manager.requestSeasonalAssets('winter');
+    manager.suspend();
+    assert.equal(signal.aborted, true);
+    finish();
+    assert.equal(await pending, false);
+    manager._suspended = false;
+    manager._loadEntry = async () => { manager.missing.add(id); };
+    assert.equal(await manager.requestSeasonalAssets('winter'), false);
+    manager._loadEntry = async () => { manager.missing.delete(id); };
+    assert.equal(await manager.requestSeasonalAssets('winter'), true);
+});

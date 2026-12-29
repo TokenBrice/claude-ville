@@ -273,7 +273,7 @@ void main() {
 
     vec3 albedo = scene.rgb;
     scene.rgb = applyGrade(scene.rgb);
-    scene.rgb = applyPools(scene.rgb, albedo);
+    if (u_lightCount > 0) scene.rgb = applyPools(scene.rgb, albedo);
     scene.rgb = applyGodRays(scene.rgb, sceneUv);
 
     // Static phase under reduced motion; otherwise the grain term advances only
@@ -436,6 +436,7 @@ class PostFxInstance {
         this.ladder = createPostFxLadder();
         this._onVisibilityChange = () => {
             this._lastRenderEndMs = null;
+            this._pendingPresentIntervalMs = null;
             this.ladder.clearPacing();
         };
         this.sourceTexture = null;
@@ -484,8 +485,6 @@ class PostFxInstance {
         };
 
         if (!canvas || typeof canvas.getContext !== 'function') return;
-        canvas.addEventListener?.('webglcontextlost', this._onContextLost, false);
-        canvas.addEventListener?.('webglcontextrestored', this._onContextRestored, false);
         try {
             this.gl = canvas.getContext('webgl2', {
                 alpha: true,
@@ -495,23 +494,22 @@ class PostFxInstance {
                 stencil: false,
                 preserveDrawingBuffer: false,
             });
-            if (!this.gl) {
-                canvas.removeEventListener?.('webglcontextlost', this._onContextLost, false);
-                canvas.removeEventListener?.('webglcontextrestored', this._onContextRestored, false);
-                return;
-            }
-            globalThis.document?.addEventListener?.('visibilitychange', this._onVisibilityChange);
-            this.supported = true;
+            if (!this.gl) return;
             this.contextHealthy = true;
             this._initResources();
             this.resize(this.width, this.height);
+            if (!this.contextHealthy) {
+                this._releaseGpuResources();
+                return;
+            }
+            canvas.addEventListener?.('webglcontextlost', this._onContextLost, false);
+            canvas.addEventListener?.('webglcontextrestored', this._onContextRestored, false);
+            globalThis.document?.addEventListener?.('visibilitychange', this._onVisibilityChange);
+            this.supported = true;
         } catch (error) {
             console.warn('[PostFx] init failed, staying on Canvas 2D grade:', error);
             this.contextHealthy = false;
-            if (!this.supported) {
-                canvas.removeEventListener?.('webglcontextlost', this._onContextLost, false);
-                canvas.removeEventListener?.('webglcontextrestored', this._onContextRestored, false);
-            }
+            this.dispose();
         }
     }
 
@@ -748,10 +746,15 @@ class PostFxInstance {
         }
         if (!this.gl || !this.contextHealthy || this.suspended) return;
         const gl = this.gl;
-        gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        gl.bindTexture(gl.TEXTURE_2D, null);
-        this._ensureTargets(this.ladder.getLevel());
+        try {
+            gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            this._ensureTargets(this.ladder.getLevel());
+        } catch (error) {
+            this.contextHealthy = false;
+            console.warn('[PostFx] resize failed:', error);
+        }
     }
 
     isActive() {
@@ -782,12 +785,13 @@ class PostFxInstance {
         try {
             this.suspended = false;
             this._lastRenderEndMs = null;
+            this._pendingPresentIntervalMs = null;
             this.gpuMs = null;
             this.ladder.resume();
             this._initResources();
             this.contextHealthy = true;
             this.resize(this.width, this.height);
-            return true;
+            return this.contextHealthy;
         } catch (error) {
             this.suspended = true;
             this.contextHealthy = false;
@@ -1153,7 +1157,7 @@ class PostFxInstance {
         this.lightValues.fill(0);
         this.lightColors.fill(0);
         this.lightGeo.fill(0);
-        const lights = Array.isArray(feed?.lights) ? feed.lights : [];
+        const lights = effectRich && Array.isArray(feed?.lights) ? feed.lights : [];
         let lightCount = 0;
         let attentionCount = 0;
         // 1.2 parity with the resident pools: night-only prop lights spend
@@ -1199,6 +1203,10 @@ class PostFxInstance {
         gl.uniform4fv(uniforms['u_lights[0]'], this.lightValues);
         gl.uniform4fv(uniforms['u_lightGeo[0]'], this.lightGeo);
         gl.uniform4fv(uniforms['u_lightColors[0]'], this.lightColors);
+    }
+
+    notePresentInterval(intervalMs) {
+        this._pendingPresentIntervalMs = intervalMs;
     }
 
     render(sourceCanvas, feed = {}) {
@@ -1305,7 +1313,14 @@ class PostFxInstance {
             const frameGapMs = this._lastRenderEndMs != null ? frameEnd - this._lastRenderEndMs : 0;
             this.frameGapMs = frameGapMs;
             this._lastRenderEndMs = frameEnd;
+            const dpr = feed.viewport?.dpr ?? globalThis.devicePixelRatio ?? 1;
+            const changed = this._displayDpr != null && this._displayDpr !== dpr;
+            this._displayDpr = dpr;
+            if (changed) this.ladder.relatch();
+            const intervalMs = changed ? null : this._pendingPresentIntervalMs;
+            this._pendingPresentIntervalMs = null;
             this.ladder.update({
+                intervalMs,
                 uploadMs: this.uploadMs || 0,
                 auxUploadMs: this.maskUploadMs || 0,
                 setupCpuMs: this.setupCpuMs || 0,
