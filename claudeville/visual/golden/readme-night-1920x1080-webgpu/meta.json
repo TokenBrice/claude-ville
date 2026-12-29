@@ -18,7 +18,7 @@
     }
   },
   "caseId": "readme-night-1920x1080-webgpu",
-  "capturedAt": "2026-12-29T17:14:14.512Z",
+  "capturedAt": "2026-12-29T18:40:33.655Z",
   "scenario": "readme-showcase",
   "hour": 22,
   "weather": "clear",
@@ -73,9 +73,9 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 5086,
+    "elapsedMs": 4191,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e2:0:723:9:136:24:332|s0,coast-reflections:1:9:9:5:10,|retry:0|props:0",
-    "presentGeneration": 8,
+    "presentGeneration": 7,
     "centerRgb": [
       89,
       102,
@@ -181,14 +181,14 @@
     "veg.standingStone.mossy"
   ],
   "telemetryBudgets": {
-    "derivedCpuBytes": 71797728,
+    "derivedCpuBytes": 70815904,
     "derivedCpuCap": 100663296,
-    "totalDerivedCpuBytes": 127471584,
-    "unifiedBytes": 915040910,
+    "totalDerivedCpuBytes": 126489760,
+    "unifiedBytes": 911722830,
     "cpuDecodedEstimateBytes": 533936116,
-    "gpuOwnedBytes": 239510458,
+    "gpuOwnedBytes": 237174202,
     "gpuOwnedCap": 268435456,
-    "cachedSourceBytes": 204134778,
+    "cachedSourceBytes": 201798522,
     "cachedSourceCap": 267878400
   },
   "telemetry": {

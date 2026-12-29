@@ -18,7 +18,7 @@
     }
   },
   "caseId": "readme-showcase-h15-snow-z1-1920x1080-webgpu-frontier",
-  "capturedAt": "2026-12-29T17:14:55.250Z",
+  "capturedAt": "2026-12-29T18:41:07.487Z",
   "scenario": "readme-showcase",
   "hour": 15,
   "weather": "snow",
@@ -77,7 +77,7 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 6332,
+    "elapsedMs": 6246,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:winter|stage:winter|scenery:0|passes:ground-splat:sheets|village-three-waters-2w4f0w,coast-field:e2:0:723:9:136:24:332|s4|bed1,coast-reflections:1:9:9:5:10,|retry:0|props:w4s",
     "presentGeneration": 40,
     "centerRgb": [
@@ -167,11 +167,11 @@
     "derivedCpuBytes": 77162796,
     "derivedCpuCap": 100663296,
     "totalDerivedCpuBytes": 156243652,
-    "unifiedBytes": 966342494,
+    "unifiedBytes": 963192006,
     "cpuDecodedEstimateBytes": 538098372,
-    "gpuOwnedBytes": 257877718,
+    "gpuOwnedBytes": 254727230,
     "gpuOwnedCap": 268435456,
-    "cachedSourceBytes": 211627166,
+    "cachedSourceBytes": 208738822,
     "cachedSourceCap": 267878400
   },
   "telemetry": {

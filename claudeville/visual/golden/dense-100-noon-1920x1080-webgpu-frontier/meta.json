@@ -18,7 +18,7 @@
     }
   },
   "caseId": "dense-100-noon-1920x1080-webgpu-frontier",
-  "capturedAt": "2026-12-29T17:14:45.280Z",
+  "capturedAt": "2026-12-29T18:40:57.733Z",
   "scenario": "dense-100-agents",
   "hour": 12,
   "weather": "clear",
@@ -73,9 +73,9 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 4502,
+    "elapsedMs": 4233,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e2:0:723:9:136:24:332|s0|bed1,coast-reflections:1:9:9:5:10,|retry:0|props:0",
-    "presentGeneration": 38,
+    "presentGeneration": 40,
     "centerRgb": [
       63,
       97,
