@@ -171,8 +171,15 @@ export class BridgeLanterns {
     }
 
     update(pendingRepoSummaries = [], now = Date.now()) {
-        const signature = this.renderer?._harborPendingReposSignature?.(pendingRepoSummaries)
+        const baseSignature = this.renderer?._harborPendingReposSignature?.(pendingRepoSummaries)
             ?? JSON.stringify(pendingRepoSummaries);
+        const ageTiers = Array.isArray(pendingRepoSummaries)
+            ? pendingRepoSummaries.map((row) => {
+                const oldest = Number(row?.oldestCommitTime) || 0;
+                return oldest > 0 ? brightnessTier(Math.max(0, Number(now) - oldest)) : 0;
+            }).join(',')
+            : '';
+        const signature = `${baseSignature}|${ageTiers}`;
         if (signature === this._signature) return false;
         this._signature = signature;
         this.plan = deriveLanternPlan(pendingRepoSummaries, this.renderer?.bridgeTiles, now)

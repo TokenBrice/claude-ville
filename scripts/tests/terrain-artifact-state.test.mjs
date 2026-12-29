@@ -472,3 +472,52 @@ test('a winter preview presents once with a distinct cache key while the current
     assert.deepEqual(reads, [key, preview]);
     assert.equal(f.diagnostics().bakes, 0);
 });
+
+test('09-01: ordinary idle restage error cancels job, releases canvas and invalidates idle frame', t => {
+    const f = terrainFrameFixture(t, { presented: true });
+    const r = f.renderer;
+    let invalidated = 0;
+    r._invalidateIdleFrame = () => { invalidated++; };
+    const stagedCanvas = { width: 128, height: 64 };
+    const job = {
+        key: r._terrainBakeKey(f.artifact.bounds, 1, 'summer'),
+        bounds: f.artifact.bounds,
+        dpr: 1,
+        season: 'summer',
+        cold: false,
+        prepare: [],
+        steps: [() => { throw new Error('restage boom'); }],
+        canvas: stagedCanvas,
+        fields: {},
+    };
+    r._terrainRestage = job;
+    assert.doesNotThrow(() => r._stepTerrainRestage(job));
+    assert.equal(r._terrainRestage, null);
+    assert.equal(stagedCanvas.width, 0);
+    assert.equal(stagedCanvas.height, 0);
+    assert.equal(invalidated, 1);
+});
+
+test('09-01: wait eligibility persists per lookup so cold baking continues after a known miss', t => {
+    const f = terrainFrameFixture(t, { matchingCandidate: false });
+    const r = f.renderer;
+    assert.equal(r._terrainArtifactReadAllowsBake(true), true);
+    assert.equal(r._terrainArtifactRead?.waitEligible, false);
+    assert.equal(r._terrainArtifactReadAllowsBake(true), true, 'frame 2 continues cold baking without holding');
+    assert.equal(r._terrainArtifactWaitDeadline, undefined);
+});
+
+test('09-01: memory cache hit discards superseded ready and prefetched artifacts', t => {
+    const f = terrainFrameFixture(t);
+    const r = f.renderer;
+    const key = r._terrainBakeKey(f.artifact.bounds, 1, 'summer');
+    const readyCanvas = { width: 32, height: 32 };
+    r.terrainCache = { width: 2, height: 2 };
+    r.terrainCacheKey = key;
+    r._terrainArtifactRead = { key: 'stale', ready: { key: 'stale', canvas: readyCanvas }, settled: true };
+    r._terrainArtifactPrefetch = { key: 'stale', entry: {} };
+    assert.equal(r._getTerrainCache().canvas, r.terrainCache);
+    assert.equal(readyCanvas.width, 0);
+    assert.equal(r._terrainArtifactRead, null);
+    assert.equal(r._terrainArtifactPrefetch, null);
+});

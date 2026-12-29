@@ -225,8 +225,6 @@ const exceptions = {
     'ctx.arc(point.x, point.y - 4, 6, 0, Math.PI * 2);',
     'ctx.arc(x, y, radius, 0, Math.PI * 2);',
     'ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);',
-  ],
-  'BuildingSprite.js': [
     'ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);',
   ],
   // Semantic extent instrumentation forwards a caller's path to its context.

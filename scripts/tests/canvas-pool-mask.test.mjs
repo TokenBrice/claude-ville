@@ -548,3 +548,57 @@ test('CanvasPoolMask keeps static revision stable across FountainWaterSprite fra
         assert.equal(poolReceiverMaskPixels(renderer), 0);
     });
 });
+
+test('09-04: moving harbor hulls cut dynamically without static rebuilds and restore pixels behind old poses', () => {
+    withSoftwareDocument((doc) => {
+        const cols = 64;
+        const rows = 64;
+        const coastField = new Uint8Array(cols * rows * 2);
+        const fields = { cols, rows, x: 0, y: 0, coastField, revision: 1 };
+        const hullImg = doc.makeSprite(16, 12, (data, w, h) => {
+            for (let i = 0; i < w * h * 4; i += 4) {
+                data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 255;
+            }
+        });
+        let hullX = 40;
+        const hullItem = {
+            payload: { id: 'hull-1' },
+            pose: {
+                strip: { image: hullImg, frameWidth: 16, frameHeight: 12, anchorX: 0, anchorY: 11 },
+                frame: 0,
+                x: hullX,
+                y: 51,
+            },
+        };
+        const renderer = {
+            _coastBake: { waterFields: fields },
+            terrainCacheKey: 'hull-dyn',
+            assets: { assetVersion: '1', get: () => null, getEntry: () => null, getCompanion: () => null, getAnchor: () => [0, 0] },
+            buildingRenderer: { enumerateDrawables: () => [] },
+            _staticPropSprites: [],
+            agentSprites: new Map(),
+            harborTraffic: {
+                enumerateHullDrawables: () => {
+                    hullItem.pose.x = hullX;
+                    return [hullItem];
+                },
+            },
+        };
+        const worldRect = { x0: 0, y0: 0, x1: 128, y1: 128 };
+        const alphaAt = (canvas, x, y) => canvas._data[(y * canvas.width + x) * 4 + 3];
+
+        const m0 = poolReceiverMask(renderer, worldRect);
+        const rebuilds0 = poolMaskDiagnostics().staticRebuilds;
+        assert.equal(alphaAt(m0.canvas, 44, 44), 0, 'hull cuts out its initial footprint');
+        assert.equal(alphaAt(m0.canvas, 84, 44), 255, 'destination is still lit ground');
+
+        hullX = 80;
+        const m1 = poolReceiverMask(renderer, worldRect);
+        assert.equal(m1.fullRefresh, false, 'moving hull updates dynamically without a static rebuild');
+        assert.equal(poolMaskDiagnostics().staticRebuilds, rebuilds0);
+        assert.equal(alphaAt(m1.canvas, 44, 44), 255, 'old hull position is restored to clean static ground');
+        assert.equal(alphaAt(m1.canvas, 84, 44), 0, 'new hull position is cut out');
+
+        releasePoolReceiverMask(renderer);
+    });
+});

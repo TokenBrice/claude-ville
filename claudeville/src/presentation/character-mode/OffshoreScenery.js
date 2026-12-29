@@ -37,6 +37,7 @@
 // Static art only: no clock, no motion, no agent state (V3).
 
 import { OFFSHORE_SCENERY } from '../../config/scenery.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { tileToWorld } from './Projection.js';
 import { paintSeaArch } from './LimestoneShore.js';
@@ -105,6 +106,7 @@ function seaArchSprite(bucket = 0) {
     }, bucket);
     ctx.putImageData(pixels, 0, 0);
     image.__cvImmutable = true;
+    releaseCanvasBackingStore(archSprite?.image);
     archBucket = bucket;
     archSprite = { image, x: arch.worldX - w / 2, y: arch.worldY - h, w, h };
     return archSprite;
@@ -300,6 +302,7 @@ function imageAlphaMask(image) {
             for (let i = 0, p = 3; i < bits.length; i++, p += 4) if (data[p] > 0) bits[i] = 1;
             mask = { w, h, mask: bits };
         }
+        releaseCanvasBackingStore(canvas);
     }
     imageMasks.set(image, mask);
     return mask;

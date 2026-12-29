@@ -1495,12 +1495,16 @@ function schedule(state, renderer) {
         if (renderer._shadeFieldState !== state || !state.want) return;
         if (renderer._visibilityPaused || renderer._worldModeActive === false) {
             state.want = null;
+            state.job = null;
+            state.image = null;
             return;
         }
         const room = deadline && !deadline.didTimeout ? Math.min(IDLE_SLICE_MS, Math.max(1, deadline.timeRemaining() - 1)) : IDLE_SLICE_MS;
         planJob(state, renderer);
+        const hadJob = Boolean(state.job);
         runJob(state, room);
         if (state.job) schedule(state, renderer);
+        else if (hadJob) renderer._invalidateIdleFrame?.();
     });
 }
 
@@ -1534,6 +1538,8 @@ export function shadeFieldFor(renderer, shade, { water = null, atomic = false, r
         const idleState = renderer._shadeFieldState;
         if (idleState) {
             idleState.want = null;
+            idleState.job = null;
+            idleState.image = null;
             if (idleState.unwantedAt == null) idleState.unwantedAt = now;
             else if (now - idleState.unwantedAt >= RELEASE_AFTER_MS) releaseShadeField(renderer);
         }

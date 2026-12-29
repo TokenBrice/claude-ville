@@ -14,6 +14,7 @@ import {
     harborCanonicalRepoRoot,
     hullAlphaMask,
     normalizeHarborPullRequestEvent,
+    reduceHarborTrafficState,
 } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { hullGeometry } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
 import { HARBOR_OPEN_SEA_CORRIDORS, harborHullClearance, harborWaterField, toTile, toWorld } from '../../claudeville/src/presentation/character-mode/HarborLayout.js';
@@ -992,4 +993,77 @@ test('3.3 fix: hover agrees with click — a ship in front of a building takes t
     assert.equal(hovered.at(-1), null, 'the building is not hovered');
     shipHit = null;
     assert.equal(renderer._worldHoverInfo(5, 5).key, 'building:harbor', 'a miss falls through to the building');
+});
+
+test('09-02: harbor ingest prefers settled commits, _shipPrNumber checks prNumber first, inbound ships skip commit index, overflow reconciles, and _shipDrawable never mutates ships', () => {
+    const T = SIM_T0;
+    const harbor = new HarborTraffic({});
+
+    // 1. Settled commit beats pending copy with same normalized id even when pending appeared first.
+    harbor.reconcile([
+        { id: 'a1', project: '/w/settled', gitEvents: [{ id: 'c-same', type: 'commit', project: '/w/settled', timestamp: T }] },
+        { id: 'a2', project: '/w/settled', gitEvents: [{ id: 'c-same', type: 'commit', project: '/w/settled', sha: 'abc1234', success: true, timestamp: T + 10 }] },
+    ], T + 20);
+    const settledShip = [...harbor.state.ships.values()].find(s => s.project === '/w/settled');
+    assert.equal(settledShip?.sha, 'abc1234');
+
+    // 2. _shipPrNumber reads ship.prNumber first and ignores free-text `#N` in titles.
+    assert.equal(harbor._shipPrNumber({ prNumber: 17, label: 'PR fixes #99' }), 17);
+    assert.equal(harbor._shipPrNumber({ prNumber: null, label: 'PR fixes #99' }), null);
+    assert.equal(harbor._shipPrNumber({ label: 'PR #42' }), 42);
+
+    // 3. Inbound pull/fetch ships never swallow a commit sharing the same project/label.
+    let state = reduceHarborTrafficState(null, [
+        { id: 'pull-1', type: 'pull', project: '/w/inb', branch: 'main', sha: 'feedface1234', success: true, timestamp: T },
+        { id: 'commit-1', type: 'commit', project: '/w/inb', branch: 'main', sha: 'feedface1234', success: true, timestamp: T + 100 },
+    ], { now: T + 200 });
+    const inbShips = [...state.ships.values()].filter(s => s.project === '/w/inb');
+    assert.equal(inbShips.filter(s => s.isInbound).length, 1);
+    assert.equal(inbShips.filter(s => !s.isInbound && s.gitKind === 'commit').length, 1);
+
+    // 4. Overflow counts (including aggregate and containment-only pushes) clear on complete snapshots & containment pushes.
+    state.overflowDockCounts.set('/w/ov\x1fmain\x1fharbor', {
+        project: '/w/ov', branch: 'main', waitingZone: 'harbor', quayIndex: 0,
+        count: 3, failedCount: 0, earliestEventTime: T, latestEventTime: T + 50, aggregate: false,
+    });
+    state.overflowDockCounts.set('\x00other-repositories', {
+        project: 'Additional repositories', branch: '', waitingZone: 'harbor', quayIndex: 0,
+        count: 2, failedCount: 0, earliestEventTime: T, latestEventTime: T + 50, aggregate: true,
+    });
+    const afterContainment = reduceHarborTrafficState(state, [
+        { id: 'push-ov', type: 'push', project: '/w/ov', status: 'success', landedShas: ['aaaa1111'], timestamp: T + 100, completedAt: T + 100 },
+    ], { now: T + 200 });
+    assert.equal(afterContainment.overflowDockCounts.has('/w/ov\x1fmain\x1fharbor'), false);
+    const afterCompleteEmpty = reduceHarborTrafficState(afterContainment, [], { now: T + 300, complete: true });
+    assert.equal(afterCompleteEmpty.overflowDockCounts.size, 0);
+
+    // 5. Partial-pack return split reassigns visualPackLeadId so the split ship renders visibly.
+    let packState = reduceHarborTrafficState(null, [
+        { id: 'p-c1', type: 'commit', project: '/w/pack', branch: 'main', sha: '1111aaaa', success: true, timestamp: T },
+        { id: 'p-c2', type: 'commit', project: '/w/pack', branch: 'main', sha: '2222bbbb', success: true, timestamp: T + 10 },
+        { id: 'p-fail', type: 'push', project: '/w/pack', branch: 'main', status: 'rejected', timestamp: T + 20 },
+    ], { now: T + 30 });
+    const packShips = [...packState.ships.values()];
+    assert.equal(packShips.length, 2);
+    packShips[0].visualPackLeadId = packShips[0].id;
+    packShips[0].visualPackSize = 2;
+    packShips[1].visualPackLeadId = packShips[0].id;
+    packShips[1].visualPackSize = 1;
+    packState = reduceHarborTrafficState(packState, [
+        { id: 'p-retry', type: 'push', project: '/w/pack', branch: 'main', status: 'success', landedShas: ['2222bbbb'], timestamp: T + 100, completedAt: T + 100 },
+    ], { now: T + 120 });
+    const splitFollower = packState.ships.get(packShips[1].id);
+    assert.equal(splitFollower.status, 'departing');
+    assert.equal(splitFollower.visualPackLeadId, splitFollower.id, 'split returning member becomes its own visible leader');
+
+    // 6. _shipDrawable never mutates tailX, tailY or phase onto reducer-owned state.ships.
+    harbor.state = packState;
+    harbor.invalidateStateCache(T + 150);
+    const beforeTailX = splitFollower.tailX;
+    const beforePhase = splitFollower.phase;
+    const drawable = harbor._shipDrawable(splitFollower, T + 150);
+    assert.ok(Number.isFinite(drawable.payload.tailX));
+    assert.equal(splitFollower.tailX, beforeTailX, 'reducer ship.tailX is untouched');
+    assert.equal(splitFollower.phase, beforePhase, 'reducer ship.phase is untouched');
+    harbor.dispose();
 });

@@ -5,6 +5,7 @@ import { AgentSprite } from './AgentSprite.js';
 import { ambientDebugSnapshot } from './AmbientEvents.js';
 import { momentTally } from './MomentTally.js';
 import { getFramePressureSnapshot, shedSetForLevel } from './MarkGovernor.js';
+import { traceFootprint } from './FoundationMaterials.js';
 
 export class DebugOverlay {
     constructor() {
@@ -17,6 +18,63 @@ export class DebugOverlay {
         this._behaviorRowsSource = null;
         this._ambientRowsAt = 0;
         this._ambientRowsCache = null;
+    }
+
+    _drawGroundingDebug(ctx, buildingRenderer) {
+        const items = buildingRenderer?.groundingDiagnostics?.();
+        if (!items?.length) return;
+        ctx.save();
+        ctx.font = WORLD_BODY_FONT_11;
+        ctx.textBaseline = 'bottom';
+        for (const item of items) {
+            const { center, footprint, entrance, sprite, contact } = item;
+            ctx.globalAlpha = 0.94;
+            ctx.strokeStyle = '#00e5ff';
+            ctx.lineWidth = 1.4;
+            traceFootprint(ctx, footprint);
+            ctx.stroke();
+
+            if (sprite) {
+                ctx.globalAlpha = 0.72;
+                ctx.strokeStyle = '#ec6cff';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(sprite.left + 0.5, sprite.top + 0.5, sprite.width - 1, sprite.height - 1);
+            }
+            if (Number.isFinite(item.horizonY) && sprite) {
+                ctx.strokeStyle = '#ffe066';
+                ctx.beginPath();
+                ctx.moveTo(sprite.left, item.horizonY + 0.5);
+                ctx.lineTo(sprite.left + sprite.width, item.horizonY + 0.5);
+                ctx.stroke();
+            }
+            if (contact?.width > 0 && contact?.depth > 0) {
+                ctx.strokeStyle = '#ff6e5f';
+                ctx.beginPath();
+                ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(Math.round(center.x) - 3, Math.round(center.y), 7, 1);
+            ctx.fillRect(Math.round(center.x), Math.round(center.y) - 3, 1, 7);
+            if (entrance) {
+                ctx.fillStyle = '#7cff6b';
+                ctx.fillRect(Math.round(entrance.x) - 3, Math.round(entrance.y) - 3, 6, 6);
+                ctx.strokeStyle = 'rgba(124, 255, 107, 0.72)';
+                ctx.beginPath();
+                ctx.moveTo(entrance.x, entrance.y);
+                ctx.lineTo(center.x, center.y);
+                ctx.stroke();
+            }
+            const labelX = sprite?.left ?? center.x;
+            const labelY = sprite?.top ?? center.y;
+            const label = `${item.type} · ${item.mode || 'missing'}`;
+            const width = ctx.measureText(label).width + 6;
+            ctx.fillStyle = 'rgba(18, 22, 29, 0.88)';
+            ctx.fillRect(labelX, labelY - 14, width, 13);
+            ctx.fillStyle = '#d8f7ff';
+            ctx.fillText(label, labelX + 3, labelY - 3);
+        }
+        ctx.restore();
     }
 
     toggle() {
@@ -85,7 +143,7 @@ export class DebugOverlay {
         }
         ctx.restore();
 
-        buildingRenderer?.drawGroundingDebug?.(ctx);
+        this._drawGroundingDebug(ctx, buildingRenderer);
 
         // Tall prop anchors.
         ctx.save();

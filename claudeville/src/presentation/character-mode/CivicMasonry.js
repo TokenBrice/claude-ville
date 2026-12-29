@@ -2,6 +2,7 @@
 // Paint from the back to the front, once per terrain build. Ground coordinates
 // use the same 2:1 lattice as the walk surface. No screen-space paths.
 import { grain, ramp, stamp } from './WorldPixelStamp.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { hangingGarden } from './CoastalGardens.js';
 import { E2_SCULPTED_SITES, VILLAGE_TERRAIN_REVISION } from './SurfaceProjection.js';
 
@@ -359,6 +360,7 @@ export function civicGardenImages(registry, season = 'summer', bucket = 0) {
     if (!hasCivicMasonry(registry) || typeof document === 'undefined') return [];
     const key = season + bucket;
     if (gardenSet?.key !== key) {
+        for (const item of gardenSet?.images || []) releaseCanvasBackingStore(item?.image);
         gardenSet = { key, images: GARDENS.map(([x, y, w, d]) => {
             const layer = stamp(x - w - 6, y - w - 6, 2 * w + 14, 2 * w + d + 14);
             hangingGarden(layer, x, y, w, d, season, bucket);
@@ -576,6 +578,7 @@ export function civicSpanImage(source, season = 'summer', bucket = season === 'w
     crossing(layer, season, bucket);
     layer.draw(ctx);
     openVault(canvas, ctx);
+    releaseCanvasBackingStore(entry?.canvas);
     spanCache.set(source, { season, bucket, canvas });
     return canvas;
 }

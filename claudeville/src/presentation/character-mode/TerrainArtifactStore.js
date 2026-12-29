@@ -284,9 +284,13 @@ export function captureTerrainArtifactFields(renderer) {
     const ground = captureGroundArtifact(renderer);
     const coast = captureCoastArtifact(renderer);
     if (!ground || !coast) return null;
-    // v3 — the memoized coast texture (coastFieldTexels) is never persisted:
-    // it is rebuilt from coastField / mirrorStops at upload.
-    if (coast.bake?.coast) delete coast.bake.coast.contactFoot;
+    // v3 — the memoized coast texture (coastFieldTexels) and consumed bake-time
+    // scratch maps (`contactFoot`, `cliffFoot`, `eddies`) are never persisted.
+    if (coast.bake?.coast) {
+        delete coast.bake.coast.contactFoot;
+        delete coast.bake.coast.cliffFoot;
+        delete coast.bake.coast.eddies;
+    }
     const water = coast.bake?.waterFields;
     if (water?.texels !== undefined) {
         const { texels, ...rest } = water;
@@ -399,6 +403,16 @@ export function manifestMatchesKey(key, artifact) {
 
 function artifactBytes(value) {
     if (ArrayBuffer.isView(value)) return value.byteLength;
+    if (value instanceof Map) {
+        let sum = 0;
+        for (const [k, v] of value) sum += artifactBytes(k) + artifactBytes(v);
+        return sum;
+    }
+    if (value instanceof Set) {
+        let sum = 0;
+        for (const item of value) sum += artifactBytes(item);
+        return sum;
+    }
     if (value && typeof value === 'object') return Object.values(value).reduce((sum, item) => sum + artifactBytes(item), 0);
     return typeof value === 'string' ? value.length * 2 : 8;
 }
@@ -437,6 +451,7 @@ export class TerrainArtifactStore {
         this._now = now;
         this._opening = null;
         this._writeBlockedUntil = 0;
+        this.lastWriteRefusal = null;
     }
 
     _open() {
@@ -562,26 +577,31 @@ export class TerrainArtifactStore {
     // costs the last usable entry. A quota failure or abort keeps the frame's
     // in-memory terrain and holds writes off for WRITE_BACKOFF_MS.
     async put(key, artifact, canWrite = () => true) {
-        if (!key || !canWrite() || this._now() < this._writeBlockedUntil) return false;
+        const refuse = reason => { this.lastWriteRefusal = reason; return false; };
+        if (!key) return refuse('missing-key');
+        if (!canWrite()) return refuse('cancelled');
+        if (this._now() < this._writeBlockedUntil) return refuse('backoff');
+        let cancelled = false;
         try {
             const db = await this._open();
-            if (!db || !canWrite()) return false;
+            if (!db) return refuse('unavailable');
+            if (!canWrite()) return refuse('cancelled');
             if (!validTerrainArtifact(artifact) || !weatherMatchesKey(key, artifact) || !manifestMatchesKey(key, artifact)) {
-                return false;
+                return refuse('invalid-artifact');
             }
             const bytes = artifactBytes(artifact);
-            if (bytes > this.entryBytes || bytes > this.aggregateBytes) return false;
-            if (!await this._quotaAllows(bytes)) return false;
+            if (bytes > this.entryBytes || bytes > this.aggregateBytes) return refuse('oversized');
+            if (!await this._quotaAllows(bytes)) return refuse('quota-preflight');
             const checksum = await checksumEntry({ artifact }, false);
             const writeId = globalThis.crypto.randomUUID();
-            if (!canWrite()) return false;
+            if (!canWrite()) return refuse('cancelled');
             const tx = db.transaction(['artifacts', 'lru'], 'readwrite');
             const done = committed(tx);
             const records = tx.objectStore('artifacts');
             const lru = tx.objectStore('lru');
             let written = false;
             lru.getAll().onsuccess = event => {
-                if (!canWrite()) { tx.abort(); return; }
+                if (!canWrite()) { cancelled = true; tx.abort(); return; }
                 const rows = event.target.result;
                 const used = Math.max(this._now(), ...rows.map(row => row.used).filter(Number.isFinite)) + 1;
                 records.put({ artifact, bytes, checksum, writeId, schema: SCHEMA }, key);
@@ -609,10 +629,15 @@ export class TerrainArtifactStore {
                 written = true;
             };
             await done;
-            return written;
-        } catch {
+            if (written) {
+                this.lastWriteRefusal = null;
+                return true;
+            }
+            return refuse('incomplete-transaction');
+        } catch (error) {
+            if (cancelled) return refuse('cancelled');
             this._writeBlockedUntil = this._now() + WRITE_BACKOFF_MS;
-            return false;
+            return refuse(error?.name || 'write-error');
         }
     }
 

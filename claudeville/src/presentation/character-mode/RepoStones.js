@@ -15,6 +15,7 @@
 import { lifetimeTierFor, repoStoneSpriteFor } from '../../application/MonumentRules.js';
 import { REPO_STONE_ANCHORS } from '../../config/townPlan.js';
 import { repoAccent } from '../shared/RepoColor.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { fillPixelEllipse } from './PixelShapes.js';
 import { tileToWorld } from './Projection.js';
 
@@ -76,9 +77,12 @@ export class RepoStones {
         this._refreshAt = -Infinity;
         this._pending = null;
         this._baked = new Map();
+        this._generation = 0;
+        this._disposed = false;
     }
 
     async refresh(harbor, store, now = Date.now()) {
+        if (this._disposed) return null;
         if (this._pending || now - this._refreshAt < REFRESH_MS) return this._pending;
         const anchorages = harbor?.state?.repoAnchorages;
         if (!anchorages?.size || typeof store?.getLifetimeCommitCount !== 'function') {
@@ -86,18 +90,22 @@ export class RepoStones {
             this.stones = [];
             return null;
         }
+        const generation = this._generation;
         const entries = [...anchorages.entries()];
         this._pending = Promise.all(entries.map(([project]) => store.getLifetimeCommitCount(project)
             .then(count => [project, Number(count) || 0], () => [project, 0])))
             .then((pairs) => {
+                if (this._disposed || generation !== this._generation) return;
                 this.stones = repoStoneLayout(entries, new Map(pairs)).map((stone) => {
                     const world = tileToWorld(stone.tileX, stone.tileY);
                     return { ...stone, worldX: world.x, worldY: world.y, get accent() { return repoAccent(this.project); } };
                 });
             })
             .finally(() => {
-                this._refreshAt = now;
-                this._pending = null;
+                if (generation === this._generation) {
+                    this._refreshAt = now;
+                    this._pending = null;
+                }
             });
         return this._pending;
     }
@@ -184,7 +192,11 @@ export class RepoStones {
     }
 
     dispose() {
+        this._disposed = true;
+        this._generation++;
+        this._pending = null;
         this.stones = [];
+        for (const baked of this._baked.values()) releaseCanvasBackingStore(baked?.canvas);
         this._baked.clear();
         this.assets = null;
     }

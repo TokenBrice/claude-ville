@@ -73,7 +73,6 @@ import {
     QUAY_GROUPS,
     MAX_HARBOR_SHIP_PACK_SIZE,
     buildDockLayoutFresh,
-    buildDockSquadLayout,
     clamp,
     composeStorageTransferTiles,
     composeWaterPath,
@@ -113,6 +112,7 @@ import {
     SCREEN_SUMMARY_MS,
     SCUTTLE_MS,
     assignedQuayIndex,
+    buildProjectedDockTargets,
     cachedCleanCommitSubject,
     cleanCommitLabelCacheSize,
     cloneState,
@@ -123,23 +123,22 @@ import {
     easedSailProgress,
     gitEventStatusLabel,
     harborBerthReleaseAt,
+    harborCanonicalRepoRoot,
     harborOverflowDockCount,
     harborStateHasTimedLifecycle,
     inboundExitRouteTiles,
     nextLifecycleTransitionAt,
     inboundExitTimeline,
     isForcePush,
+    pullRequestIdentity,
     pullRequestShipLabel,
     reduceHarborTrafficState,
     sampleDepartureFraction,
     shipReturnReachTiles,
 } from './HarborState.js';
-// The reducer's shared helpers this renderer adopts when present (P1-Fix:
-// `buildProjectedDockTargets`), read off the namespace so a build without
-// one still loads (the renderer keeps its own fallback).
-import * as HarborStateHelpers from './HarborState.js';
+export { harborCanonicalRepoRoot };
 import { postcardFrame } from './Postcard.js';
-import { christeningText } from './ChronicleMonuments.js';
+import { CHRISTENED_REPOS_META_KEY, christeningText } from './ChronicleMonuments.js';
 
 export { normalizeGitEvent } from '../shared/GitEventIdentity.js';
 export { CAST_OFF_MS, reduceHarborTrafficState, snapshotHarborTrafficState } from './HarborState.js';
@@ -299,9 +298,8 @@ const MAX_MAIDEN_VOYAGE_BATCHES = 64;
 // The getMeta fallback that tells a never-written history (first deploy)
 // from a written, empty one.
 const MAIDEN_VOYAGES_UNWRITTEN = Symbol('harborMaidenVoyages.unwritten');
-// ChronicleMonuments' persisted christening roster (every repo ever given a
-// Home Waters anchorage): first-deploy evidence of repos already known.
-const HARBOR_CHRISTENED_REPOS_META_KEY = 'harbor.christenedRepos';
+// ChronicleMonuments' persisted christening roster (CHRISTENED_REPOS_META_KEY)
+// is imported directly so both modules share one key.
 // `_claimPlate({ above: true })`: only the lifts above the masthead.
 // Orphan checks slots kept on the jetties at once (each expires on
 // CHECKS_PENNANT_HOLD_MS anyway).
@@ -1319,22 +1317,18 @@ function preferCanonicalRawGitEvent(previous, candidate) {
         } else if (previousTime === candidateTime) return before === 'success';
     }
     if (type === 'commit') {
+        const completion = rawGitEventCompletionScore(candidate.event) - rawGitEventCompletionScore(previous.event);
+        if (completion !== 0) return completion > 0;
+        const candidateSha = Boolean(String(candidate.event.sha || candidate.event.commit || candidate.event.hash || candidate.event.commitSha || candidate.event.revision || '').trim());
+        const previousSha = Boolean(String(previous.event.sha || previous.event.commit || previous.event.hash || previous.event.commitSha || previous.event.revision || '').trim());
+        if (candidateSha !== previousSha) return candidateSha;
         if (!previousTime) return candidateTime > 0;
         return candidateTime > 0 && candidateTime < previousTime;
     }
+    const completion = rawGitEventCompletionScore(candidate.event) - rawGitEventCompletionScore(previous.event);
+    if (completion !== 0) return completion > 0;
     if (candidateTime !== previousTime) return candidateTime > previousTime;
-    return rawGitEventCompletionScore(candidate.event) > rawGitEventCompletionScore(previous.event);
-}
-
-// Phase 3.3 — an event's canonical repo (wire contract v1), as the shared
-// git normalizer resolves it for commits: the event's own `repoRoot`, else
-// the session's when the event came from the session's own checkout. ''
-// when neither is known (the checkout path then keys the repo).
-export function harborCanonicalRepoRoot(event = {}, agent = {}) {
-    const project = String(event?.project || event?.projectPath || event?.repository || event?.repo
-        || agent?.projectPath || agent?.project || '');
-    const sameProjectAsSession = !!agent?.projectPath && project === String(agent.projectPath);
-    return String(event?.repoRoot || (sameProjectAsSession ? agent?.repoRoot : '') || '');
+    return false;
 }
 
 // Whether two checks entries carry the same verdict (no card refresh).
@@ -1404,7 +1398,7 @@ function withAdoptedBranch(kept, dropped) {
 function collectHarborGitEvents(agents, options = {}, stats = null) {
     const candidates = [];
     const canonicalCandidates = new Map();
-    const normalizedKeys = new Set();
+    const normalizedByKey = new Map();
     const seenSourceArrays = new Set();
     let rawCount = 0;
     for (const agent of agents || []) {
@@ -1443,8 +1437,33 @@ function collectHarborGitEvents(agents, options = {}, stats = null) {
             || normalizeHarborPullRequestEvent(candidate.event, candidate.agent, candidate.index);
         if (!normalized || (options.type && normalized.type !== options.type)) continue;
         const normalizedKey = `${normalized.type}\x1f${normalized.project}\x1f${normalized.id}`;
-        if (normalizedKeys.has(normalizedKey)) continue;
-        normalizedKeys.add(normalizedKey);
+        const existing = normalizedByKey.get(normalizedKey);
+        if (existing) {
+            if (preferCanonicalRawGitEvent(existing.candidate, candidate)) {
+                const keptEvent = rawGitEventScanOrder(existing.candidate.event, candidate.event) >= 0
+                    ? withAdoptedBranch(candidate.event, existing.candidate.event)
+                    : candidate.event;
+                const keptNormalized = keptEvent === candidate.event
+                    ? normalized
+                    : (normalizeGitEvent(keptEvent, candidate.agent, candidate.index, options)
+                        || normalizeHarborPullRequestEvent(keptEvent, candidate.agent, candidate.index)
+                        || normalized);
+                events[existing.index] = keptNormalized;
+                existing.candidate = { ...candidate, event: keptEvent };
+            } else if (rawGitEventScanOrder(candidate.event, existing.candidate.event) >= 0) {
+                const adopted = withAdoptedBranch(existing.candidate.event, candidate.event);
+                if (adopted !== existing.candidate.event) {
+                    const updated = normalizeGitEvent(adopted, existing.candidate.agent, existing.candidate.index, options)
+                        || normalizeHarborPullRequestEvent(adopted, existing.candidate.agent, existing.candidate.index);
+                    if (updated) {
+                        events[existing.index] = updated;
+                        existing.candidate = { ...existing.candidate, event: adopted };
+                    }
+                }
+            }
+            continue;
+        }
+        normalizedByKey.set(normalizedKey, { index: events.length, candidate });
         events.push(normalized);
     }
     events.sort((a, b) => (a.timestamp - b.timestamp) || a.id.localeCompare(b.id));
@@ -1817,6 +1836,7 @@ export class HarborTraffic {
         this._dockTargets = new Map();
         this._motionPrimed = false;
         this._previousDockPositions = new Map();
+        this._shipRenderPose = new Map();
         this._markerFades = new Map();
         // 3.6 — hover lore: per-frame ship positions for hit testing + hovered ship id.
         this.hoveredShipId = null;
@@ -1897,7 +1917,7 @@ export class HarborTraffic {
         this._renderWindowVersion = -1;
         this._renderWindowState = null;
         this._renderWindowShips = -1;
-        this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayout = buildDockLayoutFresh(this.state);
         // The state `_dockLayout` (and every cache built beside it) was
         // built for: a replaced `harbor.state` rebuilds them all.
         this._dockLayoutState = this.state;
@@ -1979,7 +1999,7 @@ export class HarborTraffic {
     // when it differs from the baked one, every fleet is re-laid on it.
     setWaterMask(waterTiles, bridgeTiles = null) {
         if (!setHarborWaterMask(waterTiles, bridgeTiles)) return false;
-        this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayout = buildDockLayoutFresh(this.state);
         this._dockLayoutState = this.state;
         this._repoDockSummaryCache = this._repoDockSummaries(this._dockLayout);
         this._observeDockTargets();
@@ -2241,7 +2261,7 @@ export class HarborTraffic {
             this._cacheTransitionGate();
             this._stateVersion++;
             this._stateReductions++;
-            this._dockLayout = buildDockSquadLayout(this.state);
+            this._dockLayout = buildDockLayoutFresh(this.state);
             this._dockLayoutState = this.state;
             this._repoDockSummaryCache = this._repoDockSummaries(this._dockLayout);
             this._pendingRepoSummaries = pendingRepoSummariesFromDockSummaries(this._repoDockSummaryCache, this.state.pushEvents.values());
@@ -2278,7 +2298,7 @@ export class HarborTraffic {
     invalidateStateCache(now = Date.now()) {
         if (this._disposed) return;
         this._dropStateCaches();
-        this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayout = buildDockLayoutFresh(this.state);
         this._dockLayoutState = this.state;
         this._repoDockSummaryCache = this._repoDockSummaries(this._dockLayout);
         this._pendingRepoSummaries = pendingRepoSummariesFromDockSummaries(this._repoDockSummaryCache, this.state.pushEvents.values());
@@ -2347,7 +2367,7 @@ export class HarborTraffic {
     reset() {
         if (this._disposed) return;
         this._clearTraffic();
-        this._dockLayout = buildDockSquadLayout(this.state);
+        this._dockLayout = buildDockLayoutFresh(this.state);
         this._dockLayoutState = this.state;
         this._stateVersion++;
     }
@@ -2713,9 +2733,19 @@ export class HarborTraffic {
             if (releaseAt > now && releaseAt < nextRelease) nextRelease = releaseAt;
         }
         this._nextDockTargetsAt = nextRelease;
-        // Astra 4 — the reducer's projected dock targets when it shares
-        // them (one helper for both sides), else this renderer's own.
-        if (!this._observeSharedDockTargets(now)) this._observeLocalDockTargets(now);
+        const targets = buildProjectedDockTargets(this.state, now);
+        if (targets) {
+            const entries = targets instanceof Map
+                ? targets
+                : targets.byShipId instanceof Map ? targets.byShipId : Object.entries(targets);
+            for (const [id, meta] of entries) {
+                const tileX = Number(meta?.tileX);
+                const tileY = Number(meta?.tileY);
+                if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
+                const world = Number.isFinite(meta.x) && Number.isFinite(meta.y) ? meta : toWorld(tileX, tileY);
+                this._dockTargets.set(id, { tileX, tileY, x: world.x, y: world.y });
+            }
+        }
         // An arrival whose mooring the reducer already resolved sails to
         // exactly that tile (its duration was planned on that route).
         for (const [id, ship] of this.state.ships) {
@@ -2726,47 +2756,6 @@ export class HarborTraffic {
             const world = toWorld(tileX, tileY);
             this._dockTargets.set(id, { tileX, tileY, x: world.x, y: world.y });
         }
-    }
-
-    _observeSharedDockTargets(now) {
-        const shared = HarborStateHelpers.buildProjectedDockTargets;
-        if (typeof shared !== 'function') return false;
-        let targets = null;
-        try {
-            targets = shared(this.state, now);
-        } catch {
-            return false;
-        }
-        if (!targets) return false;
-        const entries = targets instanceof Map
-            ? targets
-            : targets.byShipId instanceof Map ? targets.byShipId : Object.entries(targets);
-        for (const [id, meta] of entries) {
-            const tileX = Number(meta?.tileX);
-            const tileY = Number(meta?.tileY);
-            if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
-            const world = Number.isFinite(meta.x) && Number.isFinite(meta.y) ? meta : toWorld(tileX, tileY);
-            this._dockTargets.set(id, { tileX, tileY, x: world.x, y: world.y });
-        }
-        return true;
-    }
-
-    _observeLocalDockTargets(now) {
-        let ships = null;
-        for (const [id, ship] of this.state.ships) {
-            const pull = ship.status === 'arriving' && !['fetch', 'pr', 'pr-merge'].includes(ship.arrivingKind);
-            const clearing = ship.status === 'departing' && now < harborBerthReleaseAt(ship);
-            if (!pull && !clearing && ship.status !== 'rejecting' && ship.status !== 'cancelling') continue;
-            ships ||= new Map(this.state.ships);
-            ships.set(id, {
-                ...ship,
-                status: 'docked',
-                pushStatus: ship.status === 'rejecting' ? 'rejected' : ship.status === 'cancelling' ? 'cancelled' : ship.pushStatus,
-            });
-        }
-        if (!ships) return;
-        const layout = buildDockLayoutFresh({ ...this.state, ships });
-        for (const [id, meta] of layout.byShipId) this._dockTargets.set(id, { tileX: meta.tileX, tileY: meta.tileY, x: meta.x, y: meta.y });
     }
 
     // Phase 3.1 — the render position: the drawable's target (its layout
@@ -3076,6 +3065,10 @@ export class HarborTraffic {
         const step = this.motionScale > 0 ? (now - entry.at) / MARKER_FADE_MS : 1;
         entry.value = present ? Math.min(1, entry.value + step) : Math.max(0, entry.value - step);
         entry.at = now;
+        if (!present && entry.value <= 0) {
+            this._markerFades.delete(key);
+            return 0;
+        }
         this._markerFades.set(key, entry);
         return Math.round(entry.value * 4) / 4;
     }
@@ -3129,7 +3122,7 @@ export class HarborTraffic {
     _refreshRenderWindow(now = Date.now()) {
         // Never a layout built for a state since replaced.
         if (this._dockLayoutState !== this.state) this.invalidateStateCache(now);
-        const dockLayout = this._dockLayout || buildDockSquadLayout(this.state);
+        const dockLayout = this._dockLayout || buildDockLayoutFresh(this.state);
         const visualPackByShipId = dockLayout.visualPackByShipId || new Map();
         const untetheredProjects = this._computeUntetheredProjects(now);
         this._renderWindowVersion = this._stateVersion;
@@ -3273,10 +3266,11 @@ export class HarborTraffic {
             const { drawable, meta, ship } = entry;
             const payload = drawable.payload;
             const held = this._dockTargets.get(ship.id) || meta;
+            const pose = this._shipRenderPose.get(ship.id);
             payload.x = held.x;
             payload.y = held.y;
-            payload.tailX = ship.tailX;
-            payload.tailY = ship.tailY;
+            payload.tailX = pose?.tailX ?? ship.tailX;
+            payload.tailY = pose?.tailY ?? ship.tailY;
             payload.storageTransferProgress = null;
             payload.storageTransfer = false;
             const transfer = this._storageTransferPosition(ship.id, meta, now);
@@ -3299,6 +3293,15 @@ export class HarborTraffic {
         this._observePackGhosts(visible, now);
         for (const [id, motion] of this._motion) {
             if (now - motion.at > MOTION_FORGET_MS) this._motion.delete(id);
+        }
+        for (const id of this._shipRenderPose.keys()) {
+            if (!this.state.ships.has(id)) this._shipRenderPose.delete(id);
+        }
+        if (this._markerFades.size > 64) {
+            const fadeNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            for (const [key, entry] of this._markerFades) {
+                if (fadeNow - entry.at > MARKER_FADE_MS * 4 && entry.value <= 0) this._markerFades.delete(key);
+            }
         }
         this._motionPrimed = true;
 
@@ -3694,7 +3697,7 @@ export class HarborTraffic {
 
     _repoDockSummaries(dockLayout = null) {
         if (!dockLayout && this._repoDockSummaryCache) return this._repoDockSummaryCache;
-        const layout = dockLayout || buildDockSquadLayout(this.state);
+        const layout = dockLayout || buildDockLayoutFresh(this.state);
         const projects = new Set();
         for (const ship of this.state.ships.values()) projects.add(ship.project);
         for (const overflow of this.state.overflowDockCounts.values()) projects.add(overflow.project);
@@ -3933,7 +3936,7 @@ export class HarborTraffic {
                 // First deploy: the history was never written. Every repo
                 // the harbor already knows is presumed to have sailed.
                 return Promise.resolve()
-                    .then(() => metaStore.getMeta(HARBOR_CHRISTENED_REPOS_META_KEY, []))
+                    .then(() => metaStore.getMeta(CHRISTENED_REPOS_META_KEY, []))
                     .catch(() => [])
                     .then(christened => ({ saved: [], christened: Array.isArray(christened) ? christened : [] }));
             })
@@ -4139,13 +4142,13 @@ export class HarborTraffic {
 
     // Records a departing hull's dissolve: its live position and heading
     // while it dissolves, and when its last texel goes (`endAt`).
-    _noteFarewell(ship, x, y, endAt) {
+    _noteFarewell(ship, x, y, endAt, tailX = ship?.tailX, tailY = ship?.tailY) {
         if (!ship?.id || !(this.motionScale > 0) || !Number.isFinite(endAt)) return;
         const farewell = this._farewells.get(ship.id) || {};
         farewell.x = x;
         farewell.y = y;
-        farewell.hx = x - (Number.isFinite(ship.tailX) ? ship.tailX : x);
-        farewell.hy = y - (Number.isFinite(ship.tailY) ? ship.tailY : y);
+        farewell.hx = x - (Number.isFinite(tailX) ? tailX : x);
+        farewell.hy = y - (Number.isFinite(tailY) ? tailY : y);
         farewell.endAt = endAt;
         farewell.batchId = ship.batchId || null;
         farewell.project = ship.project || '';
@@ -5421,6 +5424,10 @@ export class HarborTraffic {
         let inboundProgress = 0;
         let horizonProgress = 0;
         let extra = null;
+        const priorPose = this._shipRenderPose.get(ship.id);
+        let tailX = priorPose?.tailX ?? ship.tailX;
+        let tailY = priorPose?.tailY ?? ship.tailY;
+        let phase = priorPose?.phase ?? ship.phase;
         // The hull at `distance` along `path`, its tail a little astern (on
         // the first leg, the first leg's constant vector astern: sailTail).
         const place = (path, distance) => {
@@ -5428,8 +5435,8 @@ export class HarborTraffic {
             const tail = sailTail(path, distance, pos);
             x = pos.x;
             y = pos.y;
-            ship.tailX = tail.x;
-            ship.tailY = tail.y;
+            tailX = tail.x;
+            tailY = tail.y;
             return pos;
         };
 
@@ -5454,11 +5461,11 @@ export class HarborTraffic {
                 // Cast-off: the mooring lines come in; the hull holds on its
                 // mooring, bow already on its first leg.
                 castingOff = true;
-                ship.phase = 'casting-off';
+                phase = 'casting-off';
                 castOff = elapsed / CAST_OFF_MS;
                 place(path, 0);
             } else {
-                if (ship.phase === 'casting-off') ship.phase = 'departing';
+                if (phase === 'casting-off') phase = 'departing';
                 // A hull turned from its return is already under way: no cast-off.
                 const sailElapsed = Math.max(0, now - timeline.castOffEndAt);
                 progress = this.motionScale === 0 ? 1 : Math.max(0, Math.min(1, sailElapsed / Math.max(1, timeline.sailMs)));
@@ -5489,7 +5496,7 @@ export class HarborTraffic {
                     // displacement (echelon + weave) is validated once more
                     // at the final hull position; the weave scales down
                     // where it alone would carry the hull ashore.
-                    const lateral = convoyLateralOffset(pos, { x: ship.tailX, y: ship.tailY }, {
+                    const lateral = convoyLateralOffset(pos, { x: tailX, y: tailY }, {
                         sway,
                         side,
                         ramp: Math.min(1, distance / 3),
@@ -5500,12 +5507,12 @@ export class HarborTraffic {
                     const lateralY = lateral.dy;
                     x += lateralX;
                     y += lateralY;
-                    ship.tailX += lateralX;
-                    ship.tailY += lateralY;
+                    tailX += lateralX;
+                    tailY += lateralY;
                 }
                 if (progress >= 1 && this.motionScale === 0) return null;
                 // Phase 1.5 — where its last texel goes, the quiet farewell.
-                if (horizonProgress > 0) this._noteFarewell(ship, x, y, timeline.visualEndAt);
+                if (horizonProgress > 0) this._noteFarewell(ship, x, y, timeline.visualEndAt, tailX, tailY);
             }
         } else if (ship.status === 'exiting') {
             // Phase 1.6 — an inbound cutter whose dwell ran out weighs anchor
@@ -5521,10 +5528,10 @@ export class HarborTraffic {
                 if (this.motionScale === 0 || now > timeline.visualEndAt) return null;
                 const path = sailPath(route);
                 if (now <= timeline.weighEndAt) {
-                    ship.phase = 'weighing';
+                    phase = 'weighing';
                     place(path, 0);
                 } else {
-                    ship.phase = 'exiting';
+                    phase = 'exiting';
                     const sailElapsed = now - timeline.weighEndAt;
                     progress = clamp(sailElapsed / Math.max(1, timeline.voyage.sailMs), 0, 1);
                     const distance = sampleDepartureFraction(timeline.voyage, sailElapsed) * path.length;
@@ -5622,6 +5629,8 @@ export class HarborTraffic {
             if (this._shipSeaEntry(ship)) horizonProgress = clamp(1 - distance / HORIZON_DISSOLVE_TILES, 0, 1);
         }
 
+        if (ship.id) this._shipRenderPose.set(ship.id, { tailX, tailY, phase });
+
         return {
             kind: 'harbor-traffic',
             sortY: y,
@@ -5630,8 +5639,9 @@ export class HarborTraffic {
                 type: 'ship',
                 x,
                 y,
-                tailX: ship.tailX,
-                tailY: ship.tailY,
+                tailX,
+                tailY,
+                ...(phase !== undefined ? { phase } : null),
                 progress,
                 castingOff,
                 castOffProgress: castOff,
@@ -6716,10 +6726,12 @@ export class HarborTraffic {
     }
 
     _shipPrNumber(ship) {
-        if (Number.isInteger(ship?.pr) && ship.pr > 0) return ship.pr;
-        const urlMatch = String(ship?.prUrl || ship?.url || '').match(/\/pull\/(\d+)(?:[/?#]|$)/i);
-        if (urlMatch) return Number(urlMatch[1]);
-        const labelMatch = String(ship?.label || '').match(/#(\d+)\b/);
+        if (!ship) return null;
+        const identityNumber = pullRequestIdentity(ship).number;
+        if (identityNumber != null) return identityNumber;
+        if (Number.isInteger(ship.pr) && ship.pr > 0) return ship.pr;
+        // Only accept canonical `PR #N` labels; never scrape free-text `#N` tokens.
+        const labelMatch = String(ship.label || '').match(/^PR #(\d+)$/);
         return labelMatch ? Number(labelMatch[1]) : null;
     }
 

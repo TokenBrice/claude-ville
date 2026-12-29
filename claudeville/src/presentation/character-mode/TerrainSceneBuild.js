@@ -864,9 +864,11 @@ export const terrainSceneBuild = {
         // shown stage) never outlives the return to it.
         if (this._terrainRestage && this._terrainRestage.key !== key) this._cancelTerrainRestage();
         if (this.terrainCache && this.terrainCacheKey === key) {
+            if (this._terrainArtifactRead || this._terrainArtifactPrefetch) this._discardTerrainArtifactRead();
             return { canvas: this.terrainCache, bounds };
         }
         if (allowResident && this._terrainResident?.key === key) {
+            if (this._terrainArtifactRead || this._terrainArtifactPrefetch) this._discardTerrainArtifactRead();
             return { canvas: this._terrainResident, bounds, resident: true };
         }
         // A forced frame (a resize) keeps showing the old terrain while its
@@ -885,7 +887,8 @@ export const terrainSceneBuild = {
             this.terrainCacheBounds = bounds;
             this.terrainCacheKey = ready.preview ? key + '|winter-preview' : key;
             this.terrainCacheBaseKey = this._terrainBakeKey(bounds, dpr, season, false);
-            this._terrainArtifactRead = ready.preview ? { key: ready.key, settled: true } : null;
+            this._terrainArtifactRead = ready.preview ? { key: ready.key, settled: true, waitEligible: false } : null;
+            this._terrainArtifactPrefetch = null;
             this._bakedSceneryRevision = this._terrainSceneryRevision || 0;
             this._terrainArtifactStats.hits++;
             this._terrainArtifactStats.state = ready.preview ? 'winter-preview' : 'hit';
@@ -1068,6 +1071,12 @@ export const terrainSceneBuild = {
                 } else if (step.advance(job.ctx)) job.steps.shift();
                 else if (step.advance?.freshSlice) job.freshSlice = true;
             }
+        } catch (error) {
+            if (privateOnly) throw error;
+            this._cancelTerrainRestage();
+            this._invalidateIdleFrame?.();
+            if (job.cold) throw error;
+            return;
         } finally {
             this.motionScale = previousMotionScale;
             for (const field of TERRAIN_STAGED_FIELDS) {
@@ -1166,7 +1175,7 @@ export const terrainSceneBuild = {
         const ground = this._groundState ?? groundStateForAtmosphere(atmosphere);
         return { assetVersion: this.assets?.assetVersion, bounds, dpr, season,
             elevationRevision: this.surfaceRegistry?.revision,
-            sceneryRevision: this._terrainSceneryRevision || 0,
+            sceneryRevision: 0,
             substrateRevision: terrainSubstrateRevision(this),
             snowBucket: snowBucketOf(ground?.snowCover), frost: frostQuarterOf(ground),
             frostRising: frostRisingOf(ground),
@@ -1189,6 +1198,7 @@ export const terrainSceneBuild = {
             .then(() => terrainContentHash(terrainArtifactConfiguration(this), true)).catch(() => null);
         const boot = this._terrainArtifactBoot;
         this._terrainArtifactBoot = null;
+        this._terrainArtifactPrefetch = undefined;
         this._terrainArtifactPreparationPending = true;
         this._terrainArtifactStats.state = 'prefetching';
         const candidate = Promise.resolve(boot).then(early => {
@@ -1214,10 +1224,12 @@ export const terrainSceneBuild = {
 
     _readTerrainArtifact(key, bounds) {
         if (!this._terrainArtifactStore || this._terrainArtifactRead?.key === key) return;
-        this._discardTerrainArtifactRead();
-        const read = this._terrainArtifactRead = { key, ready: null, settled: false };
         const prefetched = this._terrainArtifactPrefetch;
-        this._terrainArtifactPrefetch = undefined;
+        const hadRead = Boolean(this._terrainArtifactRead);
+        this._discardTerrainArtifactRead();
+        const waitEligible = !hadRead && prefetched !== null
+            && (prefetched === undefined || prefetched.key === key || winterPreviewMatches(key, prefetched.key));
+        const read = this._terrainArtifactRead = { key, ready: null, settled: false, waitEligible };
         this._terrainArtifactStats.reads++;
         this._terrainArtifactStats.state = 'reading';
         this._terrainArtifactReadPromise = this._terrainArtifactStore.get(key, prefetched).then(async artifact => {
@@ -1277,19 +1289,24 @@ export const terrainSceneBuild = {
         const bakeKey = this._terrainBakeKey(bounds, 1, season);
         // The terrain on hand answers almost every frame: test it before the
         // walk over every manifest entry.
-        if ((this.terrainCache && this.terrainCacheKey === bakeKey) || this._terrainResident?.key === bakeKey) return true;
+        if ((this.terrainCache && this.terrainCacheKey === bakeKey) || this._terrainResident?.key === bakeKey) {
+            if (this._terrainArtifactRead || this._terrainArtifactPrefetch) this._discardTerrainArtifactRead();
+            return true;
+        }
         if (!terrainArtifactInputsSettled(this)) return true;
         if (this._terrainArtifactNeedsRead) this._prepareTerrainArtifactRead();
         const key = this._persistedTerrainKey(bounds, 1, season);
+        const existingRead = this._terrainArtifactRead;
         const candidate = this._terrainArtifactPrefetch;
+        const lookupEligible = existingRead
+            ? (existingRead.key === key && existingRead.waitEligible !== false)
+            : (candidate !== null && (!key || candidate === undefined || candidate.key === key || winterPreviewMatches(key, candidate.key)));
         // A known empty/mismatching early lookup never postpones a frame.
-        const canWait = allowWait && !this._worldFramePresented
-            && candidate !== null && (!key || candidate === undefined || candidate.key === key || winterPreviewMatches(key, candidate.key))
-            && (!this._terrainArtifactRead || this._terrainArtifactRead.key === key);
+        const canWait = allowWait && !this._worldFramePresented && lookupEligible;
         if (key && !this._terrainArtifactPreparationPending) this._readTerrainArtifact(key, bounds);
         const read = this._terrainArtifactRead;
         if (read?.ready || read?.settled || (!read && !this._terrainArtifactPreparationPending)
-            || (!key && !this._terrainArtifactPreparationPending) || !canWait) return true;
+            || (!key && !this._terrainArtifactPreparationPending) || !canWait || read?.waitEligible === false) return true;
         const now = performance.now();
         // Lifetime deadline: changing inputs or restarting a lookup cannot
         // extend the first-frame hold. A timeout bakes in this same frame.
@@ -1358,7 +1375,14 @@ export const terrainSceneBuild = {
             const saved = key && await this._terrainArtifactStore.put(key, write.artifact,
                 () => this._canPersistTerrainArtifact(write));
             if (!this._canPersistTerrainArtifact(write)) return false;
-            if (saved) this._terrainArtifactStats.writes++;
+            if (saved) {
+                this._terrainArtifactStats.writes++;
+                this._terrainArtifactStats.lastWriteRefusal = null;
+            } else {
+                this._terrainArtifactStats.lastWriteRefusal = key
+                    ? (this._terrainArtifactStore.lastWriteRefusal || 'refused')
+                    : 'missing-key';
+            }
             this._discardTerrainArtifactWrite();
             return Boolean(saved);
         } catch {
@@ -1371,6 +1395,7 @@ export const terrainSceneBuild = {
         releaseCanvasBackingStore(this._terrainArtifactRead?.ready?.canvas);
         this._terrainArtifactRead = null;
         this._terrainArtifactReadPromise = null;
+        this._terrainArtifactPrefetch = null;
     },
 
     _discardTerrainArtifactWrite() {
@@ -1386,6 +1411,11 @@ export const terrainSceneBuild = {
 
     _releaseTerrainArtifactWork() {
         this._terrainArtifactGeneration = (this._terrainArtifactGeneration || 0) + 1;
+        clearTimeout(this._terrainBakeRetryTimer);
+        this._terrainBakeRetryTimer = null;
+        releaseCanvasBackingStore(this._perspectiveTile);
+        this._perspectiveTile = null;
+        for (const sprite of this._staticPropSprites || []) sprite?.release?.();
         this._discardTerrainArtifactRead();
         this._discardTerrainArtifactWrite();
         this._terrainArtifactPrefetch = undefined;

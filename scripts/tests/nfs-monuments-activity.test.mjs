@@ -243,3 +243,33 @@ test('a saturated window skips the roster until an agent needs attention or beco
     }
     assert.equal(stream.emitInitialToolEvents(), 150, 'below the active threshold the remaining tools resume immediately');
 });
+
+test('09-02: commit milestones skip failed, dry-run, pending and unresolved commits and qualify identity by canonical repoRoot', async t => {
+    const recorded = [];
+    const monuments = new ChronicleMonuments({
+        eventTarget: null,
+        chronicleStore: {
+            async recordCommitEvents(batch) {
+                recorded.push(...batch);
+                return batch.map(() => ({ recorded: true, count: 1 }));
+            },
+        },
+    });
+    t.after(() => monuments.dispose());
+    await monuments._processCommitMilestones([
+        { type: 'commit', project: '/repo-a', sha: 'deadbeef', success: false, timestamp: 10 },
+        { type: 'commit', project: '/repo-a', sha: 'deadbeef2', dryRun: true, success: true, timestamp: 11 },
+        { type: 'commit', project: '/repo-a', sha: 'deadbeef3', unresolved: true, success: true, timestamp: 12 },
+        { type: 'commit', project: '/repo-a', id: 'pending-1', sha: '', success: null, exitCode: null, timestamp: 13 },
+        { type: 'commit', project: '/repo-a', id: 'pending-2', status: 'pending', timestamp: 14 },
+        { type: 'commit', project: '/repo-a/worktrees/wt1', repoRoot: '/repo-a', sha: 'shared-sha', success: true, timestamp: 15 },
+        { type: 'commit', project: '/repo-b', repoRoot: '/repo-b', sha: 'shared-sha', success: true, timestamp: 16 },
+    ], 1000);
+    assert.deepEqual(
+        recorded.map(({ projectId, commitId }) => ({ projectId, commitId })),
+        [
+            { projectId: '/repo-a', commitId: 'shared-sha' },
+            { projectId: '/repo-b', commitId: 'shared-sha' },
+        ],
+    );
+});

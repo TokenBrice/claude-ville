@@ -165,5 +165,11 @@ export function buildCentralBridgeParapetSprite({
     if (typeof bridgeLightsLit === 'function') {
         sprite.emitterGate = () => (bridgeLightsLit(span) ? 1 : 0);
     }
+    sprite.release = () => {
+        for (const channel of Object.keys(layers)) {
+            releaseCanvasBackingStore(layers[channel]?.canvas);
+            delete layers[channel];
+        }
+    };
     return sprite;
 }

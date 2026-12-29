@@ -111,6 +111,10 @@ export const HARBOR_SQUAD_ANCHORAGES = Object.freeze([
     { name: 'South Roadstead', zone: 'outer-roadstead', tileX: 38.90, tileY: 21.20, columns: 2, columnDx: 1.04, columnDy: 0.08, rowDx: 0.85, rowDy: -0.70 },
     { name: 'Outer Fairway', zone: 'outer-roadstead', tileX: 38.25, tileY: 24.05, columns: 2, columnDx: 1.06, columnDy: 0.20, rowDx: -0.42, rowDy: 1.12 },
 ]);
+export const INNER_QUAY_BASIN_TILE = Object.freeze({
+    tileX: HARBOR_SQUAD_ANCHORAGES[1].tileX,
+    tileY: HARBOR_SQUAD_ANCHORAGES[1].tileY,
+});
 
 export const COMMIT_LAGOON_SQUAD_ANCHORAGES = Object.freeze([
     { name: 'Commit Lagoon West', zone: 'commit-lagoon', tileX: 7.75, tileY: 8.55, columns: 2, columnDx: 0.96, columnDy: -0.22, rowDx: 0.36, rowDy: 0.82 },
@@ -1022,13 +1026,9 @@ function findBerth(entry, placed, field, cursors) {
     return { x: world.x, y: world.y, tileX: tile.tileX, tileY: tile.tileY, overflow };
 }
 
-// S-M1 — a dock layout is a pure function of one state. It is assembled for
-// each caller, so two harbors never share one and a layout never holds ship
-// objects from an older state; the costly part, finding berths, is cached by
-// the fleet's structure (relaxDockShipLayout).
-export function buildDockSquadLayout(state) {
-    return buildDockLayoutFresh(state);
-}
+// S-M1 — a dock layout is a pure function of one state. Kept as an alias of
+// `buildDockLayoutFresh` for external perf harness/test imports.
+export const buildDockSquadLayout = buildDockLayoutFresh;
 
 // Titan packing. `ships` is one repo/branch fleet in dock order. Fleets under
 // HARBOR_TITAN_MIN_COMMITS keep one ship per commit; larger fleets collapse
@@ -3191,9 +3191,9 @@ export function roadsteadMooringTile(occupied = [], hulls = []) {
 // on the hull (`boomerangReachTiles` / `cancelReachTiles`) and the renderer
 // samples the same apex.
 export const HARBOR_BOOMERANG_MIN_REACH_TILES = 3.5;
-export const HARBOR_BOOMERANG_MAX_REACH_TILES = 6;
+const HARBOR_BOOMERANG_MAX_REACH_TILES = 6;
 export const HARBOR_CANCEL_MIN_REACH_TILES = 2.0;
-export const HARBOR_CANCEL_MAX_REACH_TILES = 2.6;
+const HARBOR_CANCEL_MAX_REACH_TILES = 2.6;
 const RETURN_REACH_SAMPLE_TILES = 0.1;
 const RETURN_REACH_BACKOFF_TILES = 0.25;
 // The first and last stretch of a leg (tiles) its mooring may sit tighter

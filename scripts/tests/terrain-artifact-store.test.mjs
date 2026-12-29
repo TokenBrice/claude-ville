@@ -493,3 +493,42 @@ test('a matching winter entry survives a newer unrelated LRU row', async () => {
     assert.equal(candidate.key, preview);
     assert.deepEqual(await store.get(preview, candidate), artifact);
 });
+
+test('09-01: intentional canWrite() abort skips write backoff and records refusal reason', async () => {
+    let now = 1_000;
+    const { store } = fixture({}, { now: () => now });
+    const db = await store._open();
+    const originalTx = db.transaction;
+    db.transaction = (ids, mode) => {
+        const tx = originalTx(ids, mode);
+        tx.abort = () => { tx.error = new Error('AbortError'); tx.onabort?.(); };
+        return tx;
+    };
+    let checks = 0;
+    // Allow preflight checks, then cancel inside lru.getAll().onsuccess.
+    const canWrite = () => ++checks <= 3;
+    assert.equal(await store.put('cancelled', artifactFixture(1), canWrite), false);
+    assert.equal(store.lastWriteRefusal, 'cancelled');
+    assert.equal(await store.put('next', artifactFixture(2), () => true), true, 'immediate next write is not backed off');
+    assert.equal(store.lastWriteRefusal, null);
+});
+
+test('09-01: captureTerrainArtifactFields drops cliffFoot and eddies scratch maps, and Map values count toward bytes', async () => {
+    const { source } = coastArtifactFixture(1);
+    source._coastBake.coast.cliffFoot = new Map([[10, 20]]);
+    source._coastBake.coast.eddies = new Map([[1, 0b1010]]);
+    const ground = artifactFixture().ground;
+    const renderer = { ...source, groundField: { ...ground.field, bounds: ground.field.bounds }, groundPuddleMask: ground.puddleMask };
+    const fields = captureTerrainArtifactFields(renderer);
+    assert.equal(fields.coast.bake.coast.cliffFoot, undefined);
+    assert.equal(fields.coast.bake.coast.eddies, undefined);
+    // Verify artifactBytes traverses Map entries (non-zero byte delta).
+    const { store } = fixture();
+    const a1 = artifactFixture(1);
+    const a2 = artifactFixture(2);
+    a2.extraMap = new Map([['buf', new Uint8Array(4096)]]);
+    assert.equal(await store.put('plain', a1), true);
+    assert.equal(await store.put('with-map', a2), true);
+    const rows = Object.fromEntries((await store.rows()).map(r => [r.key, r.bytes]));
+    assert.ok(rows['with-map'] >= rows.plain + 4096, `expected Map bytes to be counted: ${rows['with-map']} vs ${rows.plain}`);
+});

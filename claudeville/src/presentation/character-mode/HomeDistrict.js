@@ -94,7 +94,7 @@ export function homeDistrictFor(agent, {
 } = {}) {
     const id = sessionKeyFor(agent);
     const cached = homeBySession.get(id);
-    if (cached && now - cached.selectedAt < HOME_DISTRICT_HOLD_MS) return cached.building;
+    if (cached && now >= cached.selectedAt && now - cached.selectedAt < HOME_DISTRICT_HOLD_MS) return cached.building;
     let selected = WORK_DISTRICTS[0];
     let best = Infinity;
     const readWeight = (source, type) => Number(source?.get?.(type) ?? source?.[type]) || 0;

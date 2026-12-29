@@ -19,6 +19,7 @@
 
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { buildingCenterToWorld, tileToWorld, worldToTile } from './Projection.js';
 import { lineOcclusionColumns, StaticPropSprite } from './StaticPropDrawables.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
@@ -551,14 +552,17 @@ export function buildOpenFrontSprites({ buildingId, building, assets, profile = 
 
     const layers = {};
     const paint = (channel) => (ctx, x, y) => {
-        if (!layers[channel]) {
-            const image = channel === 'albedo'
-                ? assets.get(resolvedProfile.spriteId)
-                : assets.getCompanion?.(resolvedProfile.spriteId, channel);
-            layers[channel] = maskedCanvas(image, runs);
+        const image = channel === 'albedo'
+            ? assets.get(resolvedProfile.spriteId)
+            : assets.getCompanion?.(resolvedProfile.spriteId, channel);
+        if (!image) return;
+        const cached = layers[channel];
+        if (!cached || cached.source !== image) {
+            if (cached?.canvas) releaseCanvasBackingStore(cached.canvas);
+            layers[channel] = { source: image, canvas: maskedCanvas(image, runs) };
         }
-        if (layers[channel]) {
-            ctx.drawImage(layers[channel], Math.round(x) + left, Math.round(y) + top);
+        if (layers[channel]?.canvas) {
+            ctx.drawImage(layers[channel].canvas, Math.round(x) + left, Math.round(y) + top);
         }
     };
 
@@ -576,7 +580,7 @@ export function buildOpenFrontSprites({ buildingId, building, assets, profile = 
         return { ...column, sx, sw: Math.max(0, Math.min(columnPx, maxX - sx)) };
     });
 
-    return [new StaticPropSprite({
+    const sprite = new StaticPropSprite({
         tileX,
         tileY,
         id: resolvedProfile.propId,
@@ -585,5 +589,12 @@ export function buildOpenFrontSprites({ buildingId, building, assets, profile = 
         materialClass: assets.getEntry?.(resolvedProfile.spriteId)?.materialClass || null,
         drawFn: paint('albedo'),
         channels: { occluder: paint('occluder') },
-    })];
+    });
+    sprite.release = () => {
+        for (const channel of Object.keys(layers)) {
+            releaseCanvasBackingStore(layers[channel]?.canvas);
+            delete layers[channel];
+        }
+    };
+    return [sprite];
 }

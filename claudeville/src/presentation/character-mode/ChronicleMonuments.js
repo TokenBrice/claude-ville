@@ -2,7 +2,9 @@ import { canvasDpr } from './CanvasBudget.js';
 import { MonumentPlanter, MonumentRules, milestoneTitle } from '../../application/MonumentRules.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { RepoStones } from './RepoStones.js';
-import { collectCommitEvents } from './ChronicleEvents.js';
+import { collectCommitEvents, verifiedOutcomeFromGitEvent } from './ChronicleEvents.js';
+import { INNER_QUAY_BASIN_TILE } from './HarborLayout.js';
+import { harborCanonicalRepoRoot } from './HarborState.js';
 import { tileToWorld } from './Projection.js';
 import {
     ALPHA_QUANTA,
@@ -81,15 +83,11 @@ const CROWN_ACCENT_LATE_MS = 17;
 const CROWN_INK = LABEL_INK.plateOutline;
 // M16 — the day pennant's answer is re-derived at most this often.
 const DAY_PENNANT_REFRESH_MS = 500;
-// Mirrored from HarborTraffic.js HARBOR_SQUAD_ANCHORAGES[1] "Inner Quay Basin"
-// — kept here so this module stays self-contained without exporting harbor
-// internals.
-const INNER_QUAY_BASIN_TILE = { tileX: 35.15, tileY: 22.55 };
-
 const MAX_PLANTER_SEEN = 4096;
 const MAX_COMMIT_SEEN = 4096;
+const MAX_COMMIT_WATERMARKS = 512;
 const MAX_CHRISTENED_REPOS = 512;
-const CHRISTENED_REPOS_META_KEY = 'harbor.christenedRepos';
+export const CHRISTENED_REPOS_META_KEY = 'harbor.christenedRepos';
 
 // Story-beat banner tiers. `homeWaters` is the one-time christening of a
 // repo's first coastal anchorage; `maiden` is its lifetime commit #1 (the
@@ -135,14 +133,51 @@ function projectName(project) {
     return parts.at(-1) || 'unknown';
 }
 
+const UNVERIFIED_COMMIT_STATUSES = new Set([
+    'failed', 'failure', 'fail', 'error', 'errored',
+    'cancelled', 'canceled', 'timed_out', 'timeout', 'rejected',
+    'pending', 'running', 'queued', 'in_progress', 'unknown',
+]);
+
+function isVerifiedCommitEvent(event) {
+    if (!event || event.type !== 'commit') return false;
+    if (event.dryRun === true || event.unresolved === true || event.inferredFailure === true) return false;
+    if (event.success === false) return false;
+    const exitCode = event.exitCode ?? event.exit_code ?? event.code ?? event.returnCode ?? event.return_code;
+    if (exitCode != null && exitCode !== '' && Number.isFinite(Number(exitCode)) && Number(exitCode) !== 0) return false;
+    const rawStatus = String(
+        event.status ?? event.outcome ?? event.conclusion ?? event.result ?? event.state ?? ''
+    ).toLowerCase();
+    if (rawStatus && UNVERIFIED_COMMIT_STATUSES.has(rawStatus)) return false;
+    if (verifiedOutcomeFromGitEvent(event)) return true;
+    if (String(event.sha || '').trim()) return true;
+    if (event.attribution === 'scanned') return true;
+    if (event.scanSeq != null && event.scanSeq !== '' && Number.isFinite(Number(event.scanSeq))) return true;
+    // Normalized or outcome-annotated events without verified success/SHA are
+    // pending or unresolved and must not increment commit milestones.
+    const hasOutcomeMetadata = 'success' in event || 'exitCode' in event || 'exit_code' in event
+        || 'status' in event || 'outcome' in event || 'conclusion' in event
+        || 'result' in event || 'state' in event || 'inferred' in event
+        || 'observed' in event || 'completedAt' in event;
+    return !hasOutcomeMetadata;
+}
+
+function commitProjectId(event) {
+    return harborCanonicalRepoRoot(event) || event?.project || 'unknown';
+}
+
 function commitIdentity(event) {
     return String(
         event?.sha
         || event?.sourceId
         || event?.commandHash
         || event?.id
-        || `${event?.project || 'unknown'}:${event?.timestamp || event?.ts || ''}`,
+        || `${commitProjectId(event)}:${event?.timestamp || event?.ts || ''}`,
     );
+}
+
+function commitDedupKey(projectId, commitId) {
+    return `${projectId}\x1f${commitId}`;
 }
 
 function commitTimestamp(event, fallback) {
@@ -210,7 +245,6 @@ export class ChronicleMonuments {
         // 6.4 — the one release crown (queued, playing, or holding its residue).
         this._crown = null;
         this._activeBanners = [];
-        this._pendingMilestones = [];
         // #18 — christening: HarborTraffic fires `harbor:repo-christened` the
         // first time a repo earns a Home-Waters anchorage. Raise a homeWaters
         // banner over its buoy. Christened repos persist in the Chronicle store (S-L2),
@@ -329,11 +363,11 @@ export class ChronicleMonuments {
         this._crown = null;
         this.harbor = null;
         this._activeBanners.length = 0;
-        this._pendingMilestones.length = 0;
         this.store = null;
         this.chronicleStore = null;
         this.auroraGate = null;
         this.assets = null;
+        this._gpuRecords.clear();
         this.repoStones?.dispose();
     }
 
@@ -676,23 +710,26 @@ export class ChronicleMonuments {
         const batch = [];
         let complete = true;
         for (const event of gitEvents || []) {
-            if (event?.type !== 'commit') continue;
+            if (!isVerifiedCommitEvent(event)) continue;
+            const projectId = commitProjectId(event);
             const commitId = commitIdentity(event);
-            if (this._seenCommitIds.has(commitId)) continue;
+            const dedupKey = commitDedupKey(projectId, commitId);
+            if (this._seenCommitIds.has(dedupKey)) continue;
             const entry = {
-                projectId: event.project,
+                projectId,
                 commitId,
+                dedupKey,
                 orderAt: commitTimestamp(event, 0),
                 observedAt: commitTimestamp(event, now),
             };
             const watermark = this._commitWatermarks.get(entry.projectId);
             if (watermarkCoversCommit(watermark, entry)) continue;
-            if (this._pendingCommitIds.has(commitId)) {
+            if (this._pendingCommitIds.has(dedupKey)) {
                 // A concurrent poll may still fail. Leave this source retryable.
-                if (this._pendingCommitIds.get(commitId) !== batch) complete = false;
+                if (this._pendingCommitIds.get(dedupKey) !== batch) complete = false;
                 continue;
             }
-            this._pendingCommitIds.set(commitId, batch);
+            this._pendingCommitIds.set(dedupKey, batch);
             fresh.push(event);
             batch.push(entry);
         }
@@ -718,14 +755,14 @@ export class ChronicleMonuments {
                     }
                     if (this._disposed || generation !== this._lifecycleGeneration) return false;
                 }
-                this._seenCommitIds.set(entry.commitId, entry);
+                this._seenCommitIds.set(entry.dedupKey, entry);
                 if (!result?.recorded) continue;
                 const tier = this.rules?.classifyMilestone?.(result.count) ?? null;
                 if (tier) this._spawnMilestone(tier, fresh[index], result.count, now);
             }
             return complete;
         } finally {
-            for (const entry of batch) this._pendingCommitIds.delete(entry.commitId);
+            for (const entry of batch) this._pendingCommitIds.delete(entry.dedupKey);
             this._pruneCommitIds();
         }
     }
@@ -739,9 +776,10 @@ export class ChronicleMonuments {
         const oldest = [...this._seenCommitIds.values()].sort(compareCommitOrder);
         for (let i = 0; i < excess; i++) {
             const entry = oldest[i];
-            this._seenCommitIds.delete(entry.commitId);
+            this._seenCommitIds.delete(entry.dedupKey);
             const previous = this._commitWatermarks.get(entry.projectId);
             if (!previous || entry.orderAt > previous.at) {
+                this._commitWatermarks.delete(entry.projectId);
                 this._commitWatermarks.set(entry.projectId, {
                     at: entry.orderAt,
                     seenAtBoundary: new Set([entry.commitId]),
@@ -749,6 +787,10 @@ export class ChronicleMonuments {
             } else if (entry.orderAt === previous.at && previous.seenAtBoundary.size < MAX_COMMIT_SEEN) {
                 previous.seenAtBoundary.add(entry.commitId);
             }
+        }
+        while (this._commitWatermarks.size > MAX_COMMIT_WATERMARKS) {
+            const oldestProject = this._commitWatermarks.keys().next().value;
+            this._commitWatermarks.delete(oldestProject);
         }
     }
 

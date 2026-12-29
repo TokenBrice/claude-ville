@@ -2500,18 +2500,8 @@ const CROWN_RADIUS = Object.freeze({
 const DROP_DRIFT = 0.2;
 const CROWN_REACH = 1.5;
 
-// Per texel: distance to the nearest crown's drop zone in crown radii
-// (`dist` byte = round(64 · radii), 255 when none within CROWN_REACH) and
-// that tree's index (`owner`; 255 / −1 none).
-function buildCrownField(r, opts) {
-    const gen = crownFieldSlices(r, opts);
-    let step = gen.next();
-    while (!step.done) step = gen.next();
-    return step.value;
-}
-
-// The same field in slices: a yield after the planes and between rows of a
-// crown once `due()` (the World Ash's crown alone spans ~360 rows).
+// The crown distance field in slices: a yield after the planes and between
+// rows of a crown once `due()` (the World Ash's crown alone spans ~360 rows).
 function* crownFieldSlices(r, { cols, rows, x0, y0, texelW = COLOR_TEXEL_W, due = () => false }) {
     const trees = r.scenery?.getTreeProps?.() || [];
     const dist = new Uint8Array(cols * rows).fill(255);
@@ -3654,16 +3644,38 @@ function* winterGroundBands(r, base, snowBucket, frost, frostPatches = 0, rising
     const turfRoot = (grid.turf?.primary.grass || GRASS)[0];
     const w = cols * texelW;
     const image = base.canvas.getContext('2d').getImageData(0, 0, w, rows);
+    yield;
     const D = image.data;
     const cover = Math.max(0, Math.min(4, snowBucket)) / 4;
-    const crowns = cover > 0 ? buildCrownField(r, { cols, rows, x0, y0, texelW }) : null;
+    let sliceStart = performance.now();
+    const due = () => performance.now() - sliceStart >= GROUND_SLICE_MS;
+    let crowns = null;
+    if (cover > 0) {
+        const crownGen = crownFieldSlices(r, { cols, rows, x0, y0, texelW, due });
+        let step = crownGen.next();
+        while (!step.done) {
+            yield;
+            sliceStart = performance.now();
+            step = crownGen.next();
+        }
+        crowns = step.value;
+        yield;
+    }
     // EY-3 — the eaves thin the snow by each occluder's shelter share, read
     // only where the contact AO is non-zero.
-    const occluders = cover > 0 ? buildOccluders(r) : null;
+    let occluders = null;
+    if (cover > 0) {
+        occluders = buildOccluders(r);
+        yield;
+    }
     const rime = frostQuarterOf({ frost });
     const rise = rising && rime > 0 && rime < 4;
     const night = rime >= 4 || rise;
-    const shade = rime > 0 && rime < 4 && !rise ? frostShadeField(r, { cols, rows, x0, y0, texelW, aoBuf }) : null;
+    let shade = null;
+    if (rime > 0 && rime < 4 && !rise) {
+        shade = frostShadeField(r, { cols, rows, x0, y0, texelW, aoBuf });
+        yield;
+    }
     const write = texelW === 1
         ? (o, c) => { D[o] = c[0]; D[o + 1] = c[1]; D[o + 2] = c[2]; }
         : (o, c) => { D[o] = c[0]; D[o + 1] = c[1]; D[o + 2] = c[2]; D[o + 4] = c[0]; D[o + 5] = c[1]; D[o + 6] = c[2]; };
@@ -3838,7 +3850,7 @@ export function installGroundBake(renderer) {
         return `${sheetsReady ? 'sheets' : `sheets:${loaded}${ashLoaded ? '+ash' : ''}`}|${revision}`;
     };
     // The base bake's key: what `bakeGround` reads.
-    const baseKeyOf = (withWeather) => `${getCoastField(renderer).key}|${sheetsKey()}|${renderer._terrainSeason || 'summer'}|${renderer._terrainPhenology?.ground ?? ''}|${renderer._terrainSceneryRevision || 0}${withWeather ? '|weather' : ''}`;
+    const baseKeyOf = (withWeather) => `${getCoastField(renderer).key}|${sheetsKey()}|${renderer._terrainSeason || 'summer'}|${renderer._terrainPhenology?.ground ?? ''}|0${withWeather ? '|weather' : ''}`;
     const adopt = (key, baked) => {
         const mask = {
             data: baked.puddleMask,
@@ -3881,6 +3893,7 @@ export function installGroundBake(renderer) {
         // weather, dew and puddle fields in place for the live scene.
         release() {
             generation++;
+            sheetsReady = false;
             releaseWinter();
             releaseCanvasBackingStore(cached?.canvas);
             cached = null;
@@ -3902,24 +3915,36 @@ export function installGroundBake(renderer) {
             const preparedGeneration = generation;
             const withWeather = groundWeatherWanted(renderer);
             const key = baseKeyOf(withWeather);
+            const initialWinterKey = winterKeyOf(renderer);
+            if (cached?.key === key && (!initialWinterKey || winter?.key === `${key}|${initialWinterKey}`)) return null;
             const steps = [];
             if (!cached || cached.key !== key) {
-                steps.push(stepper(groundBands(renderer, withWeather), (baked) => adopt(key, baked)));
+                steps.push(stepper(groundBands(renderer, withWeather), (baked) => {
+                    if (preparedGeneration !== generation) {
+                        releaseCanvasBackingStore(baked?.canvas);
+                        return;
+                    }
+                    adopt(key, baked);
+                }));
             }
             steps.push(() => {
+                if (preparedGeneration !== generation) return true;
                 const winterKey = winterKeyOf(renderer);
                 if (!winterKey || winter?.key === `${key}|${winterKey}`) return true;
                 const ground = renderer._groundState;
                 const frost = frostQuarterOf(ground);
                 steps.push(stepper(winterGroundBands(renderer, cached, snowBucketOf(ground?.snowCover), frost,
                     frost ? frostPatchStrength() : 0, frostRisingOf(ground)), (canvas, ms) => {
+                    if (preparedGeneration !== generation) {
+                        releaseCanvasBackingStore(canvas);
+                        return;
+                    }
                     releaseWinter();
                     winter = { key: `${key}|${winterKey}`, canvas };
                     renderer.groundWinterBakeMs = Math.round(ms);
                 }));
                 return true;
             });
-            if (cached?.key === key && winter?.key === `${key}|${winterKeyOf(renderer)}`) return null;
             return () => {
                 if (preparedGeneration !== generation) return true;
                 if (steps[0]()) steps.shift();

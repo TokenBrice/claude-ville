@@ -2292,7 +2292,8 @@ function buildPalette(atmosphere, postFx, storm) {
 // The frame's water state (the resident GpuFrameState `resolveWaterFx` for this canvas).
 
 function resolveFx(renderer, atmosphere) {
-    const level = renderer.postFx?.isActive?.() === true ? (renderer.postFx?.ladder?.effectiveLevel ?? 0) : 0;
+    const level = renderer?.gpuWorld?._compositeQualityLevel
+        ?? (renderer?.postFx?.isActive?.() === true ? renderer.postFx.ladder.getLevel() : 0);
     const motion = Math.max(0, Math.min(2, Number(renderer.motionScale ?? 1) || 0));
     const clock = effectBudgetMode('waterCrests', level) === 'on' ? motion : 0;
     const t = (((Number(renderer.motionTimeMs) || 0) % 1000000) + 1000000) % 1000000;
@@ -2511,7 +2512,7 @@ const OVERLAY_REASON_NAMES = Object.freeze([
     'glint', 'glint', 'base', 'palette', 'rect', 'rect', 'rect', 'rect', 'clock',
     'collar', 'eddy', 'starlight', 'deep', 'near', 'ring', 'swash', 'ripple',
     'still', 'still', 'surfGlow', 'caustics', 'shade', 'rain', 'swash', 'grass',
-    'horizon', 'pending', 'sun', 'gust', 'sea', 'drift',
+    'horizon', 'pending', 'sun', 'gust', 'sea', 'drift', 'ripple',
 ]);
 
 // Update a cap chunk's gust-lit paw and grass lists for `gust`, returning
@@ -4742,6 +4743,14 @@ export function drawCanvasWaterColumns(overlayCtx, renderer) {
 
 // Plan dirty chunk/row rectangles for a warm overlay rebuild, keeping the
 // resulting pixels identical to a full rebuild while skipping untouched areas.
+function starlightBoundsFor(fx, glint, view, y1) {
+    if (!(fx.starlight > 0) || glint?.kind !== 3) return null;
+    const gx = view.x0 + (glint.body?.xFrac ?? 0.5) * (view.x1 - view.x0);
+    const grow = 0.12 * (glint.growScale ?? 1);
+    const maxHalf = 0.95 * (5 + (y1 + 0.5 - view.y0) * grow);
+    return { x0: Math.floor(gx - maxHalf) - 3, y0: fx.horizonTop, x1: Math.ceil(gx + maxHalf) + 3, y1 };
+}
+
 function planOverlayDirty(state, base, fx, rect, view, glint, sun, gust, tokens, newDeepChunks, newCapChunks, capsSwapped) {
     const prev = state.overlayTokens;
     const { x0, y0, w, h } = rect;
@@ -4750,6 +4759,7 @@ function planOverlayDirty(state, base, fx, rect, view, glint, sun, gust, tokens,
     const reasons = [];
     const changed = new Set();
     if (!prev || !state.overlayValid) {
+        state.prevStarlightBounds = starlightBoundsFor(fx, glint, view, y1);
         return { full: true, dirtyRects: [{ x0, y0, x1, y1 }], reasons: ['init'], updateGlow: true, maskChangedBounds: { x0, y0, x1, y1 } };
     }
     for (let idx = 0; idx < tokens.length; idx++) {
@@ -4772,6 +4782,7 @@ function planOverlayDirty(state, base, fx, rect, view, glint, sun, gust, tokens,
     // Structural / global changes force a clean full-overlay rebuild.
     if (changed.has('base') || changed.has('palette') || changed.has('rect')
         || changed.has('clock') || changed.has('sea') || changed.has('horizon') || changed.has('sun')) {
+        state.prevStarlightBounds = starlightBoundsFor(fx, glint, view, y1);
         return { full: true, dirtyRects: [{ x0, y0, x1, y1 }], reasons, updateGlow: true, maskChangedBounds: { x0, y0, x1, y1 } };
     }
 
@@ -4827,26 +4838,15 @@ function planOverlayDirty(state, base, fx, rect, view, glint, sun, gust, tokens,
             }
         }
         markBounds(base.threadsBounds);
-        if (fx.starlight > 0 && glint?.kind === 3) {
-            const gx = view.x0 + (glint.body?.xFrac ?? 0.5) * (view.x1 - view.x0);
-            const grow = 0.12 * (glint.growScale ?? 1);
-            const maxHalf = 0.95 * (5 + (y1 + 0.5 - view.y0) * grow);
-            markBounds({ x0: Math.floor(gx - maxHalf) - 3, y0: fx.horizonTop, x1: Math.ceil(gx + maxHalf) + 3, y1 });
-        }
+        const curStar = starlightBoundsFor(fx, glint, view, y1);
+        if (curStar) markBounds(curStar);
     }
     if (changed.has('starlight') || changed.has('glint')) {
         const prevStar = state.prevStarlightBounds;
         if (prevStar) markBounds(prevStar);
-        if (fx.starlight > 0 && glint?.kind === 3) {
-            const gx = view.x0 + (glint.body?.xFrac ?? 0.5) * (view.x1 - view.x0);
-            const grow = 0.12 * (glint.growScale ?? 1);
-            const maxHalf = 0.95 * (5 + (y1 + 0.5 - view.y0) * grow);
-            const cur = { x0: Math.floor(gx - maxHalf) - 3, y0: fx.horizonTop, x1: Math.ceil(gx + maxHalf) + 3, y1 };
-            markBounds(cur);
-            state.prevStarlightBounds = cur;
-        } else {
-            state.prevStarlightBounds = null;
-        }
+        const cur = starlightBoundsFor(fx, glint, view, y1);
+        if (cur) markBounds(cur);
+        state.prevStarlightBounds = cur;
     }
     if (changed.has('near')) markBounds(base.nearBounds);
     if (changed.has('rain')) markBounds(base.threadsBounds);
@@ -5366,7 +5366,7 @@ export function drawCanvasWaterState(ctx, renderer, atmosphere, options) {
     const starlightOn = fx.starlight > 0 && glint?.kind === 3;
     const overlayTokens = [
         starlightOn ? glint.kind : 0,
-        starlightOn ? `${glint.body?.xFrac ?? 0.5}:${glint.growScale ?? 1}` : '',
+        starlightOn ? `${glint.body?.xFrac ?? 0.5}:${glint.growScale ?? 1}:${view.x0},${view.y0},${view.x1}` : '',
         base.key, paletteKey, rect.x0, rect.y0, rect.w, rect.h, fx.clock > 0 ? 1 : 0,
         Math.floor(fx.t * fx.clock / 300) % 3,
         Math.floor(fx.t * 0.003 * fx.clock) % 2,
@@ -5390,6 +5390,7 @@ export function drawCanvasWaterState(ctx, renderer, atmosphere, options) {
         gust?.key ?? '',
         seaKey,
         state.capsDrift,
+        Math.round(fx.mirrorDrop * 16),
     ];
 
     // 3.4 — the sunlit course, under every mark. Depends only on caps, never on deep chunks.

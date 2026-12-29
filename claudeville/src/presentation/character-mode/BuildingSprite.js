@@ -43,6 +43,7 @@ import {
     taskboardBoardLayout,
 } from './TaskboardBoardModel.js';
 import { ROOM_APERTURE_GATE_MIN } from './NightOccupancyGate.js';
+import { buildingFootprintCorners, drawGroundFoundations as paintGroundFoundations, traceFootprint } from './FoundationMaterials.js';
 import {
     BUILDING_EMITTER_FALLBACKS,
     getBuildingEffectAnchor,
@@ -251,23 +252,6 @@ const BUILDING_DRAWABLE_SORT_BAND = Object.freeze({
     'building-front': 90,
     'building-column': 90,
     building: 95,
-});
-const FOUNDATION_MATERIALS = Object.freeze({
-    'civic-cobble': Object.freeze({
-        base: '#727064', stone: '#aaa58f', dark: '#514f47', wear: '#b8a57d', accent: '#6c7650',
-    }),
-    'knowledge-terrace': Object.freeze({
-        base: '#64656a', stone: '#929397', dark: '#494a51', wear: '#aca17e', accent: '#667154',
-    }),
-    'workshop-yard': Object.freeze({
-        base: '#655b50', stone: '#8c8172', dark: '#413d39', wear: '#8b674a', accent: '#403a36',
-    }),
-    'mine-yard': Object.freeze({
-        base: '#5c554b', stone: '#77756f', dark: '#393c3f', wear: '#7e6a50', accent: '#405c61',
-    }),
-    'arcane-court': Object.freeze({
-        base: '#4d485a', stone: '#757080', dark: '#35313e', wear: '#8b7d72', accent: '#76619a',
-    }),
 });
 
 
@@ -960,110 +944,7 @@ export class BuildingSprite {
     // Static site materials are baked with terrain. They deliberately retain
     // the underlying tile texture and never draw a complete perimeter or lip.
     drawGroundFoundations(ctx) {
-        for (const building of this.buildings) {
-            const grounding = getBuildingVisual(building.type)?.grounding;
-            if (!grounding?.foundation?.enabled) continue;
-            const material = FOUNDATION_MATERIALS[grounding.material];
-            if (!material) continue;
-            this._drawGroundFoundation(ctx, building, grounding, material);
-        }
-    }
-
-    _drawGroundFoundation(ctx, building, grounding, material) {
-        const corners = this._buildingFootprintCorners(building);
-        const foundation = grounding.foundation;
-        const seed = hashText(`foundation:${building.type}:${building.position.tileX}:${building.position.tileY}`);
-        const minX = Math.floor(Math.min(corners.nw.x, corners.ne.x, corners.se.x, corners.sw.x));
-        const maxX = Math.ceil(Math.max(corners.nw.x, corners.ne.x, corners.se.x, corners.sw.x));
-        const minY = Math.floor(Math.min(corners.nw.y, corners.ne.y, corners.se.y, corners.sw.y));
-        const maxY = Math.ceil(Math.max(corners.nw.y, corners.ne.y, corners.se.y, corners.sw.y));
-        const opacity = clamp01(foundation.opacity ?? 0.5);
-        const density = clamp01(foundation.density ?? 0.45);
-
-        ctx.save();
-        this._traceFootprint(ctx, corners);
-        ctx.clip();
-        ctx.globalAlpha = opacity * 0.1;
-        ctx.fillStyle = material.base;
-        ctx.fillRect(minX, minY, maxX - minX, maxY - minY);
-
-        for (let y = minY + 2; y < maxY; y += 5) {
-            for (let x = minX + ((y + seed) % 7); x < maxX; x += 7) {
-                const noise = this._groundingNoise(x, y, seed);
-                if (noise > density) continue;
-                const variant = this._groundingNoise(y, x, seed ^ 0x45d9f3b);
-                ctx.globalAlpha = opacity * (0.3 + variant * 0.42);
-                ctx.fillStyle = variant > 0.76
-                    ? material.accent
-                    : variant > 0.42 ? material.stone : material.dark;
-                const width = variant > 0.7 ? 5 : variant > 0.35 ? 3 : 2;
-                ctx.fillRect(Math.round(x), Math.round(y), width, variant > 0.62 ? 2 : 1);
-            }
-        }
-        this._drawFoundationThreshold(ctx, building, grounding, material, opacity);
-        ctx.restore();
-    }
-
-    _drawFoundationThreshold(ctx, building, grounding, material, opacity) {
-        const entrance = building.entrance;
-        if (!Number.isFinite(entrance?.tileX) || !Number.isFinite(entrance?.tileY)) return;
-        const from = this._tileToScreen(entrance.tileX, entrance.tileY);
-        const center = this._buildingScreenCenter(building);
-        const reach = clamp01(grounding.foundation?.thresholdReach ?? 0.55);
-        const to = {
-            x: from.x + (center.x - from.x) * reach,
-            y: from.y + (center.y - from.y) * reach,
-        };
-        const dx = to.x - from.x;
-        const dy = to.y - from.y;
-        const length = Math.max(1, Math.hypot(dx, dy));
-        const steps = Math.max(4, Math.round(length / 9));
-        const ux = dx / length;
-        const uy = dy / length;
-
-        if (grounding.material === 'mine-yard') {
-            const nx = -uy * 5;
-            const ny = ux * 5;
-            ctx.globalAlpha = opacity * 0.88;
-            ctx.strokeStyle = material.dark;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(from.x + nx, from.y + ny);
-            ctx.lineTo(to.x + nx, to.y + ny);
-            ctx.moveTo(from.x - nx, from.y - ny);
-            ctx.lineTo(to.x - nx, to.y - ny);
-            ctx.stroke();
-            ctx.fillStyle = material.wear;
-            for (let i = 0; i <= steps; i++) {
-                const t = i / steps;
-                const x = Math.round(from.x + dx * t);
-                const y = Math.round(from.y + dy * t);
-                ctx.fillRect(x - 7, y - 1, 14, 2);
-            }
-            return;
-        }
-
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const x = Math.round(from.x + dx * t);
-            const y = Math.round(from.y + dy * t);
-            ctx.globalAlpha = opacity * (0.48 + (i % 3) * 0.12);
-            ctx.fillStyle = i % 4 === 0 ? material.wear : material.stone;
-            ctx.beginPath();
-            ctx.moveTo(x, y - 3);
-            ctx.lineTo(x + 7, y);
-            ctx.lineTo(x, y + 3);
-            ctx.lineTo(x - 7, y);
-            ctx.closePath();
-            ctx.fill();
-        }
-    }
-
-    _groundingNoise(x, y, seed) {
-        let value = Math.imul((Math.round(x) ^ seed) >>> 0, 0x45d9f3b);
-        value = Math.imul((value ^ (value >>> 16) ^ Math.round(y)) >>> 0, 0x45d9f3b);
-        value ^= value >>> 16;
-        return (value >>> 0) / 4294967295;
+        paintGroundFoundations(ctx, this.buildings);
     }
 
     // Physical shadows follow declared structural contact, never sprite canvas
@@ -1264,7 +1145,7 @@ export class BuildingSprite {
     _watchtowerActiveCount() {
         const wiredCount = this.harborStatus?.activeWorkingCount;
         if (Number.isFinite(wiredCount)) return Math.max(0, wiredCount);
-        return this.agentSprites.filter(sprite => sprite?.agent?.status === 'WORKING').length;
+        return this.agentSprites.filter(sprite => sprite?.agent?.status === 'working').length;
     }
 
     _lighthouseWatched() {
@@ -2726,9 +2607,9 @@ export class BuildingSprite {
         const cached = this._forgeWorkloadCache;
         if (cached && cached.key === key) return cached;
 
-        const canvas = cached?.canvas && cached.w === w && cached.h === h
-            ? cached.canvas
-            : createRasterCanvas(w, h);
+        const reuseCanvas = cached?.canvas && cached.w === w && cached.h === h;
+        if (cached?.canvas && !reuseCanvas) releaseCanvasBackingStore(cached.canvas);
+        const canvas = reuseCanvas ? cached.canvas : createRasterCanvas(w, h);
         if (!canvas) return null;
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
@@ -3546,12 +3427,6 @@ export class BuildingSprite {
         return this.roomGlass.roomCount(type);
     }
 
-    // 6.3 — `{ rooms, assignment: Map<agentId, roomIndex>, overflow, working,
-    // waiting }` for `type`, or null before the first update.
-    roomOccupancy(type) {
-        return this._roomSlotsByType.get(type) || null;
-    }
-
     // 6.3 — lit share of a glass group: k ≥ 1 is room k - 1. Group 0 (glass
     // under a window/glass rect that no room mask claims; since B3-01 no
     // Command or Archive pane is one) is never lit: only a room a worker holds
@@ -4170,19 +4045,6 @@ export class BuildingSprite {
         };
     }
 
-    _drawActivityDiamond(ctx, x, y, radius, fillStyle, strokeStyle = null) {
-        ctx.fillStyle = fillStyle;
-        if (strokeStyle) ctx.strokeStyle = strokeStyle;
-        ctx.beginPath();
-        ctx.moveTo(x, y - radius);
-        ctx.lineTo(x + radius, y);
-        ctx.lineTo(x, y + radius);
-        ctx.lineTo(x - radius, y);
-        ctx.closePath();
-        ctx.fill();
-        if (strokeStyle) ctx.stroke();
-    }
-
     groundingDiagnostics() {
         return this.buildings.map((building) => {
             const id = `building.${building.type}`;
@@ -4212,81 +4074,12 @@ export class BuildingSprite {
         });
     }
 
-    drawGroundingDebug(ctx) {
-        ctx.save();
-        ctx.font = WORLD_BODY_FONT_11;
-        ctx.textBaseline = 'bottom';
-        for (const item of this.groundingDiagnostics()) {
-            const { center, footprint, entrance, sprite, contact } = item;
-            ctx.globalAlpha = 0.94;
-            ctx.strokeStyle = '#00e5ff';
-            ctx.lineWidth = 1.4;
-            this._traceFootprint(ctx, footprint);
-            ctx.stroke();
-
-            if (sprite) {
-                ctx.globalAlpha = 0.72;
-                ctx.strokeStyle = '#ec6cff';
-                ctx.lineWidth = 1;
-                ctx.strokeRect(sprite.left + 0.5, sprite.top + 0.5, sprite.width - 1, sprite.height - 1);
-            }
-            if (Number.isFinite(item.horizonY) && sprite) {
-                ctx.strokeStyle = '#ffe066';
-                ctx.beginPath();
-                ctx.moveTo(sprite.left, item.horizonY + 0.5);
-                ctx.lineTo(sprite.left + sprite.width, item.horizonY + 0.5);
-                ctx.stroke();
-            }
-            if (contact?.width > 0 && contact?.depth > 0) {
-                ctx.strokeStyle = '#ff6e5f';
-                ctx.beginPath();
-                ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);
-                ctx.stroke();
-            }
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(Math.round(center.x) - 3, Math.round(center.y), 7, 1);
-            ctx.fillRect(Math.round(center.x), Math.round(center.y) - 3, 1, 7);
-            if (entrance) {
-                ctx.fillStyle = '#7cff6b';
-                ctx.fillRect(Math.round(entrance.x) - 3, Math.round(entrance.y) - 3, 6, 6);
-                ctx.strokeStyle = 'rgba(124, 255, 107, 0.72)';
-                ctx.beginPath();
-                ctx.moveTo(entrance.x, entrance.y);
-                ctx.lineTo(center.x, center.y);
-                ctx.stroke();
-            }
-            const labelX = sprite?.left ?? center.x;
-            const labelY = sprite?.top ?? center.y;
-            const label = `${item.type} · ${item.mode || 'missing'}`;
-            const width = ctx.measureText(label).width + 6;
-            ctx.fillStyle = 'rgba(18, 22, 29, 0.88)';
-            ctx.fillRect(labelX, labelY - 14, width, 13);
-            ctx.fillStyle = '#d8f7ff';
-            ctx.fillText(label, labelX + 3, labelY - 3);
-        }
-        ctx.restore();
-    }
-
     _buildingFootprintCorners(building) {
-        const x0 = building.position.tileX;
-        const y0 = building.position.tileY;
-        const x1 = x0 + building.width;
-        const y1 = y0 + building.height;
-        return {
-            nw: this._tileToScreen(x0, y0),
-            ne: this._tileToScreen(x1, y0),
-            se: this._tileToScreen(x1, y1),
-            sw: this._tileToScreen(x0, y1),
-        };
+        return buildingFootprintCorners(building);
     }
 
     _traceFootprint(ctx, corners) {
-        ctx.beginPath();
-        ctx.moveTo(corners.nw.x, corners.nw.y);
-        ctx.lineTo(corners.ne.x, corners.ne.y);
-        ctx.lineTo(corners.se.x, corners.se.y);
-        ctx.lineTo(corners.sw.x, corners.sw.y);
-        ctx.closePath();
+        traceFootprint(ctx, corners);
     }
 
     _buildingFrontSortY(building, fallbackY) {

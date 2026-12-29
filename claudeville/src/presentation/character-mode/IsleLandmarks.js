@@ -739,10 +739,6 @@ export class IsleLandmarks {
         if (anyChanged) this.host._invalidateIdleFrame?.();
     }
 
-    getQuotaPillars() {
-        return this._terrace.pillars;
-    }
-
     getQuotaPillar(provider) {
         return this._terrace.pillarsByProvider.get(provider) || null;
     }

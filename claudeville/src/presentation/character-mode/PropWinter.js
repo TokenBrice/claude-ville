@@ -2,7 +2,7 @@ import { ART_RAMPS } from '../../config/artPalette.js';
 import { QUOTA_TERRACE_SLOTS } from '../../config/scenery.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { snowBucketOf } from './GroundState.js';
-import { roofSnowPixels } from './RoofWeather.js';
+import { roofSnowPixels } from './RoofSnowBake.js';
 
 // Winter states for district flora props (5.2): planters, flower beds, wild
 // flower clumps, the lily pads (the pond's clump under Command's steps and the
@@ -653,9 +653,15 @@ export class PropWinter {
             if (!this._requestedSeasonal.has(next)) {
                 this._requestedSeasonal.add(next);
                 assets.requestSeasonalAssets(next).then((loaded) => {
-                    if (!loaded) return;
+                    if (!loaded) {
+                        this._requestedSeasonal?.delete(next);
+                        return;
+                    }
                     (this._overlaySeasons ||= new Set()).add(next);
                     this._seasonalOverlayArrived = true;
+                    this.host?._invalidateIdleFrame?.();
+                }, () => {
+                    this._requestedSeasonal?.delete(next);
                 });
             }
         }
@@ -796,6 +802,10 @@ export class PropWinter {
                     loading.onload = () => {
                         this._surfaces.set(id, loading);
                         this._surfaceArrived = true;
+                        this.host?._invalidateIdleFrame?.();
+                    };
+                    loading.onerror = () => {
+                        if (this._surfaces.get(id) === null) this._surfaces.delete(id);
                     };
                     loading.src = src.replace(/\.png(?=([?#]|$))/, '.occluder.png');
                 }
@@ -818,6 +828,7 @@ export class PropWinter {
         for (const canvas of this._images.values()) releaseCanvasBackingStore(canvas);
         this._images.clear();
         this._overlays.clear();
+        this._surfaces.clear();
         // The next derivations ask again for whatever is still decoding.
         this._pendingOverlays.clear();
     }

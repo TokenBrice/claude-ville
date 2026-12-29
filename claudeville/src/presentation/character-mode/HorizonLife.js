@@ -30,6 +30,7 @@
 // and the quiet gate.
 
 import { ART_RAMPS } from '../../config/artPalette.js';
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { OCEAN_HORIZON_WORLD_Y } from './CoastBake.js';
 import { applyGradeToRgb } from './GradeEvaluator.js';
 import { tileToWorld } from './Projection.js';
@@ -442,6 +443,7 @@ function syncGradeCache(grade) {
     if (gradedFor !== grade) {
         gradedFor = grade;
         graded.clear();
+        for (const hit of gradedSprites.values()) releaseCanvasBackingStore(hit?.canvas);
         gradedSprites.clear();
     }
 }

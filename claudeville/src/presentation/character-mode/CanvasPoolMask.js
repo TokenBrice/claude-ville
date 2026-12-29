@@ -205,7 +205,7 @@ function buildLandmarkMask(albedo, occluder) {
     };
 }
 
-function landmarkMaskFor(assets, id) {
+function landmarkMaskFor(assets, id, renderer = null) {
     const albedo = assets.get?.(id);
     if (!albedo) return null;
     const entry = assets.getEntry?.(id);
@@ -238,6 +238,7 @@ function landmarkMaskFor(assets, id) {
             releaseLandmarkMask(prevMask);
             record.sidecarLoaded = true;
             maskRevision++;
+            renderer?._invalidateIdleFrame?.();
         };
         image.src = src.replace(/\.png(?=([?#]|$))/, '.occluder.png');
     }
@@ -367,7 +368,7 @@ function rebuildStatic(renderer, assets) {
             }
             continue;
         }
-        const mask = landmarkMaskFor(assets, id);
+        const mask = landmarkMaskFor(assets, id, renderer);
         const anchor = assets.getAnchor?.(id);
         if (!mask || !anchor) continue;
         const x = Math.round(drawable.wx - anchor[0]);
@@ -405,16 +406,6 @@ function rebuildStatic(renderer, assets) {
         };
         if (!hasCache || !inRect(cached.x, cached.y, cached.canvas.width, cached.canvas.height)) continue;
         pushOp(sprite.sortY ?? sprite.y, 'cut', cached.canvas, cached.x, cached.y, 0, 0, cached.canvas.width, cached.canvas.height);
-    }
-    // 3.8 — harbour hulls float on the water and take no ground pool on the
-    // resident path (water takes none), so their drawn frame cuts like a prop.
-    for (const item of renderer.harborTraffic?.enumerateHullDrawables?.() || []) {
-        const pose = item?.pose;
-        const strip = pose?.strip;
-        if (!strip?.image) continue;
-        const geometry = hullGeometry(pose);
-        if (!inRect(geometry.x, geometry.y, geometry.width, geometry.height)) continue;
-        pushOp(geometry.y + geometry.height, 'hull', strip.image, geometry.x, geometry.y, geometry.sx, 0, geometry.width, geometry.height);
     }
     ops.sort((a, b) => a.sortY - b.sortY);
     // An authored fixed-frame overlay (FountainWaterSprite) whose texels are
@@ -507,6 +498,31 @@ function staticSourcesChanged(renderer, assets) {
 
 function collectVisibleBodies(renderer) {
     const out = [];
+    // 3.8 — harbour hulls move across water and take no ground pool, so their
+    // drawn frames cut dynamically before villager bodies add on top.
+    for (const item of renderer.harborTraffic?.enumerateHullDrawables?.() || []) {
+        const pose = item?.pose;
+        const strip = pose?.strip;
+        const image = strip?.image;
+        if (!image) continue;
+        const geometry = hullGeometry(pose);
+        if (!inRect(geometry.x, geometry.y, geometry.width, geometry.height)) continue;
+        out.push({
+            sprite: item.payload?.id ?? item,
+            op: 'cut',
+            image,
+            imgW: image.naturalWidth || image.width || 0,
+            imgH: image.naturalHeight || image.height || 0,
+            imgSrc: typeof image.src === 'string' ? image.src : '',
+            imgRev: image._revision ?? image.revision ?? 0,
+            sx: geometry.sx,
+            sy: 0,
+            w: geometry.width,
+            h: geometry.height,
+            x: geometry.x,
+            y: geometry.y,
+        });
+    }
     const agents = renderer.agentSprites instanceof Map ? renderer.agentSprites.values() : renderer.agentSprites || [];
     for (const sprite of agents) {
         if (!sprite?._bodyBox || !Number.isFinite(sprite.x)) continue;
@@ -515,6 +531,7 @@ function collectVisibleBodies(renderer) {
         const image = body.image;
         out.push({
             sprite,
+            op: 'add',
             image,
             imgW: image.naturalWidth || image.width || 0,
             imgH: image.naturalHeight || image.height || 0,
@@ -532,7 +549,8 @@ function collectVisibleBodies(renderer) {
 }
 
 function sameBody(a, b) {
-    return a.image === b.image
+    return a.op === b.op
+        && a.image === b.image
         && a.imgW === b.imgW
         && a.imgH === b.imgH
         && a.imgSrc === b.imgSrc
@@ -659,13 +677,19 @@ function unionDirtyRects(rects) {
 function drawBodyList(ctx, bodies, x0, y0) {
     if (!bodies.length) return;
     ctx.setTransform(1, 0, 0, 1, -x0, -y0);
-    ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.imageSmoothingEnabled = false;
+    let mode = '';
     for (let i = 0; i < bodies.length; i++) {
         const body = bodies[i];
+        const nextMode = body.op === 'cut' ? 'destination-out' : 'source-over';
+        if (nextMode !== mode) {
+            ctx.globalCompositeOperation = nextMode;
+            mode = nextMode;
+        }
         ctx.drawImage(body.image, body.sx, body.sy, body.w, body.h, body.x, body.y, body.w, body.h);
     }
+    ctx.globalCompositeOperation = 'source-over';
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 
