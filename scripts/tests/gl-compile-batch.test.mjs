@@ -163,7 +163,7 @@ test('a later shader failure still marks construction unhealthy and stops locati
     const renderer = rendererFor(gl);
     assert.equal(renderer.contextHealthy, false);
     assert.equal(warn.mock.calls[0].arguments[1].message, 'particle shader failure');
-    assert.equal(programs[0].deleted, undefined, 'the previously validated scene program stays owned by the renderer');
+    assert.equal(programs[0].deleted, true, 'partial initialization rollback releases previously validated programs');
     assert.ok(programs.slice(1).every(program => program.deleted));
     assert.equal(events.some(({ name }) => name === 'getUniformLocation'), false);
 });
@@ -173,7 +173,7 @@ for (const [programLog, expected] of [['driver link failure', 'driver link failu
         const warn = t.mock.method(console, 'warn', () => {});
         const { gl, programs } = fakeGl({ linkFailure: () => true, programLog });
         const renderer = rendererFor(gl);
-        assert.equal(renderer.supported, true);
+        assert.equal(renderer.supported, false);
         assert.equal(renderer.contextHealthy, false);
         assert.equal(warn.mock.calls[0].arguments[0], '[GpuWorldRenderer] initialization failed:');
         assert.equal(warn.mock.calls[0].arguments[1].message, expected);

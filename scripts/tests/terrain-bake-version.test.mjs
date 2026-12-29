@@ -13,7 +13,7 @@ import { tokenizeJavaScript } from '../smoke/support/js-tokens.mjs';
 // Saved terrain is keyed on config, assets and TERRAIN_BAKE_ALGORITHM_VERSION,
 // never on the bake's own code. This is the code the recorded version stands
 // for: the failure message below prints the line to put here.
-const RECORDED = { version: 'visual-terrain-v3.8', digest: '83ce6137ee46407d' };
+const RECORDED = { version: 'visual-terrain-v3.8', digest: 'c4d014ab6e46255b' };
 
 // Config modules are left out: their values are already in the key.
 const BAKE_MODULES = [

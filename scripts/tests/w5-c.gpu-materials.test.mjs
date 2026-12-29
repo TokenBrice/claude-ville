@@ -216,6 +216,7 @@ test('GPU textures use slot uploads after allocating atlas storage', () => {
         width: 8,
         height: 8,
         source: slot,
+        baseRevision: 1,
     }]);
     renderer.frames++;
     renderer._textureFor('agent-frame-atlas', atlas, 3, [{
@@ -224,6 +225,7 @@ test('GPU textures use slot uploads after allocating atlas storage', () => {
         width: 8,
         height: 8,
         source: slot,
+        baseRevision: 2,
     }]);
 
     assert.deepEqual(calls, { full: 2, sub: 1 });

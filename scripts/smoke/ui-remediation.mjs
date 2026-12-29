@@ -89,7 +89,11 @@ try {
         const app = window.__claudeVilleApp;
         const opener = document.getElementById('sidebarToggle');
         opener.focus();
-        app.modal.open('Keyboard probe', '<button id="modalProbeAction" type="button">Action</button>');
+        const probeBtn = document.createElement('button');
+        probeBtn.id = 'modalProbeAction';
+        probeBtn.type = 'button';
+        probeBtn.textContent = 'Action';
+        app.modal.open('Keyboard probe', probeBtn);
         return {
             focus: document.activeElement?.id,
             backgroundInert: [...document.body.children]

@@ -780,10 +780,10 @@ function buildOpenCodeSessionRecord(row, parts) {
 
 function presentOpenCodeSession(record, now = Date.now()) {
   const dialogue = pickDialogue(record.dialogueCandidates, { now });
-  return {
+  return sessionFromFiles({
     ...record.session,
     dialogue: dialogue ? { ...dialogue } : null,
-  };
+  }, OPENCODE_DB);
 }
 
 function buildOpenCodeSession(row, parts, now = Date.now()) {

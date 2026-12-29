@@ -2024,5 +2024,4 @@ module.exports = {
   cleanUserPrompt,
   parseAntigravityModel,
   reduceAntigravityTranscript,
-  readTranscriptUsage,
 };

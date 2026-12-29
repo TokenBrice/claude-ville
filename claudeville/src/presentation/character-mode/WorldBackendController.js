@@ -811,6 +811,7 @@ export const worldBackendController = {
         if (this.skyRenderer?.dispose) this.skyRenderer.dispose();
         else this.skyRenderer?.releaseCache?.();
         this.propWinter?.release?.();
+        this.buildingRenderer?.roofWeather?.release?.();
         (this.coastBake ?? this._coastBake)?.release?.();
         this.wildlifeRenderer?.releaseCache?.();
         this.trailRenderer?.pause?.();

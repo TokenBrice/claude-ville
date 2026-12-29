@@ -43,9 +43,7 @@ const WORLD_TEXT_SITES = {
         'BuildingSprite.js#_drawAttentionBannerBoard': 1,
         'BuildingSprite.js#_paintTaskboardChalk': 1,
         'BuildingSprite.js#_drawTaskboardPlanTabs': 2,
-        [typeof BuildingSprite.prototype.drawGroundingDebug === 'function'
-            ? 'BuildingSprite.js#drawGroundingDebug'
-            : 'DebugOverlay.js#drawGroundingDebug']: 1,
+        'DebugOverlay.js#_drawGroundingDebug': 1,
         'ChronicleMonuments.js#_drawBanner': 1,
         'CouncilRing.js#drawGatherRollCall': 1,
         'CrowdClusterOverlay.js#drawCrowdClusterBadges': 2,

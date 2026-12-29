@@ -334,6 +334,7 @@ async function checkMonumentRecordRetention() {
     gitEvents: [gitEvent('projection-new', now + 2, {
       project: '/repo/projection',
       message: 'feat: new retained monument',
+      success: true,
     })],
   }], {}, now + 2);
   assert.equal(planted.length, 1);

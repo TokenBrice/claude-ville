@@ -309,7 +309,8 @@ test('Rule 1 checks Canvas calls, including expressions, but skips literal text 
   module(world + 'sky/Sky', source);
   const call = 'ctx.arc(x, y, radius, 0, Math.PI * 2);';
   module(world + 'DebugOverlay', call + call
-    + 'ctx.arc(point.x, point.y - 4, 6, 0, Math.PI * 2);ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);');
+    + 'ctx.arc(point.x, point.y - 4, 6, 0, Math.PI * 2);ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);'
+    + 'ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);');
   check(
     ...['5 arc', '6 ellipse', '7 createRadialGradient', '8 arc'].map(entry => {
       const [line, method] = entry.split(' ');
@@ -390,11 +391,14 @@ test('adapter registration resolves the local CommonJS constructor alias', t => 
 
 test('unused Canvas, fixed position and adapter allowances fail', t => {
   const { root, module, write, check } = fixture(t);
-  module('presentation/character-mode/BuildingSprite', '');
+  module('presentation/character-mode/DebugOverlay', '');
   fs.unlinkSync(path.join(root, 'claudeville/adapters/shared.js'));
   write('claudeville/css/layout.css', '.toast-container { content: "position: fixed" }');
   check(
-    'presentation/character-mode/BuildingSprite.js unused Rule 1 exception: ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);',
+    'presentation/character-mode/DebugOverlay.js unused Rule 1 exception: ctx.arc(x, y, radius, 0, Math.PI * 2);',
+    'presentation/character-mode/DebugOverlay.js unused Rule 1 exception: ctx.arc(point.x, point.y - 4, 6, 0, Math.PI * 2);',
+    'presentation/character-mode/DebugOverlay.js unused Rule 1 exception: ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);',
+    'presentation/character-mode/DebugOverlay.js unused Rule 1 exception: ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);',
     'unused adapter helper: shared.js',
     'unused position: fixed allowance: layout.css .toast-container',
   );

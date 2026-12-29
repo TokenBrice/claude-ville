@@ -68,7 +68,7 @@ test('replacing a lit agent with one that omits emissive clears the reused atlas
         assert.equal(page.alphaAt(z.sx, z.sy), 255, `neighbor ${channel} stays opaque`);
         assert.equal(a[`${channel}Revision`], b[`${channel}Revision`] + 1);
         assert.deepEqual(a[`${channel}TextureUpdates`], [
-            { x: a.sx, y: a.sy, sx: a.sx, sy: a.sy, width: 8, height: 8, source: page },
+            { x: a.sx, y: a.sy, sx: a.sx, sy: a.sy, width: 8, height: 8, source: page, baseRevision: 1 },
         ], 'only the replacement cell is patched');
     }
 });
@@ -191,7 +191,7 @@ test('a reassigned padded slot patches its old and new channel bounds, including
     assert.equal(page.alphaAt(1, 1), 255);
     assert.equal(page.alphaAt(6, 5), 0);
     assert.deepEqual(after.materialTextureUpdates, [
-        { x: 1, y: 1, sx: 1, sy: 1, width: 6, height: 5, source: page },
+        { x: 1, y: 1, sx: 1, sy: 1, width: 6, height: 5, source: page, baseRevision: 1 },
     ]);
 });
 
@@ -204,7 +204,7 @@ test('a clipped half-resolution pose uploads every touched texel', t => {
     const [frame] = packGpuAgentFrameAtlas(renderer, [pose(8)]);
     assert.equal(frame.sh, 5.5);
     assert.deepEqual(frame.textureUpdates, [
-        { x: frame.sx, y: frame.sy, sx: frame.sx, sy: frame.sy, width: 8, height: 6, source: frame.source },
+        { x: frame.sx, y: frame.sy, sx: frame.sx, sy: frame.sy, width: 8, height: 6, source: frame.source, baseRevision: 1 },
     ]);
 });
 

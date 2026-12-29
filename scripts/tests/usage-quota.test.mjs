@@ -427,7 +427,7 @@ function codexQuotaProjection({ mtimeAgoMs = 0, newerStubAgoMs = null, firstRead
         };
       }))}.map(({ file, content }) => {
         fs.writeFileSync(file, content);
-        adapter.invalidateCaches();
+        adapter.invalidateCachesForDirty({ path: file, kind: 'transcript' });
         adapter.getActiveSessions(2 * 60 * 1000, { force: true });
         return usageQuota.fetchUsage().codex;
       });

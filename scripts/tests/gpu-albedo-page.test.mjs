@@ -112,7 +112,7 @@ test('a continuous revision with sub-rect updates patches only the changed texel
 
   calls.length = 0;
   page.beginFrame(1);
-  const patch = { x: 4, y: 2, sx: 4, sy: 2, width: 8, height: 4, source };
+  const patch = { x: 4, y: 2, sx: 4, sy: 2, width: 8, height: 4, source, baseRevision: 1 };
   assert.ok(page.place(sheetRecord('agent-sheet:P', source, 2, [patch])));
   bytes = page.flushUploads();
   // The update path is chosen: a scratch sized to the patch, one sub-image
