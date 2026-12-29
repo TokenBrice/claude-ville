@@ -32,7 +32,6 @@ import { RelationshipAffinityService } from '../application/RelationshipAffinity
 import { TopBar } from './shared/TopBar.js';
 import { DashboardObservers } from './dashboard-mode/DashboardObservers.js';
 import { isStripProfile } from './shared/ProfileMode.js';
-import { EVENTS } from '../domain/events/eventNames.js';
 import { Sidebar } from './shared/Sidebar.js';
 import { Toast } from './shared/Toast.js';
 import { Modal } from './shared/Modal.js';
@@ -69,9 +68,6 @@ import {
     initWorldReveal,
     installPerfDebugHelpers,
 } from './WorldCanvasHost.js';
-
-// Preserved re-exports for existing tests importing cast helpers from App.js.
-export { buildTapestryCast, resolveTapestryCastBusts } from './TapestryExport.js';
 
 export function chronicleSkyCode(snap) {
     const wx = snap?.weather;

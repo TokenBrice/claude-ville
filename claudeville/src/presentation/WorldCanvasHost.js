@@ -252,88 +252,101 @@ export function bindWorldCanvasHost({
         renderer?.renderNow?.();
     };
 
-    // Use ResizeObserver to detect container size changes (including footer open/close)
-    const resizeObserver = new ResizeObserver(() => resize());
-    resizeObserver.observe(container);
-
-    const onWindowResize = () => resize();
-    window.addEventListener('resize', onWindowResize);
-
-    // A DPR change without a layout change never fires `resize` — dragging
-    // the window from a Retina laptop panel to a 1x external display is the
-    // common case. Without this the backing store keeps the old ratio and
-    // the browser rescales it by a fraction, which shreds pixel text.
-    const onDevicePixelRatioChange = () => {
-        watchDevicePixelRatio();
-        resize();
-    };
-    const watchDevicePixelRatio = () => {
-        dprQuery?.removeEventListener?.('change', onDevicePixelRatioChange);
-        dprQuery = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`) || null;
-        dprQuery?.addEventListener?.('change', onDevicePixelRatioChange);
-    };
-    watchDevicePixelRatio();
-
-    // A real 2D context loss (a GPU-process crash) blanks every
-    // accelerated canvas in the page, including the module-level sprite,
-    // bake and avatar caches no World path rebuilds; the state is
-    // server-driven, so the complete recovery is a reload. A second crash
-    // within GPU_CRASH_RELOAD_WINDOW_MS does not reload again (no reload
-    // loop): the World rebuilds in place on the Canvas world and the
-    // Shift-D backend row says so. A synthetic or GPU-world-only loss
-    // keeps the in-place resume. Never cancel the 2D `contextlost`: for a
-    // 2D canvas that tells the browser NOT to restore the context.
-    let canvasFallback = false;
-    const onWorldContextLost = () => {
-        canvasFallback = false;
-        const renderer = getRenderer?.();
-        if (renderer?.ctx?.isContextLost?.() === true) {
-            if (claimGpuCrashReload()) {
-                window.location.reload();
-                return;
-            }
-            canvasFallback = true;
+    const disposers = new DisposerRegistry('WorldCanvasHost');
+    disposers.add(() => {
+        if (resizeHandle) {
+            cancelAnimationFrame(resizeHandle);
+            resizeHandle = null;
         }
-        renderer?.handleContextLost?.();
-    };
-    const onWorldContextRestored = () => {
-        resize({ force: true });
-        getRenderer?.()?.handleContextRestored?.({ canvasFallback });
-        canvasFallback = false;
-    };
-    canvas.addEventListener('contextlost', onWorldContextLost, false);
-    canvas.addEventListener('contextrestored', onWorldContextRestored, false);
-
-    const onVisibilityChange = () => {
-        const renderer = getRenderer?.();
-        if (document.visibilityState === 'hidden') {
-            renderer?.pauseForVisibility?.();
-            return;
-        }
-        resize({ force: false });
-        const worldVisible = getModeManager?.()?.getCurrentMode?.() !== 'dashboard';
-        renderer?.resumeFromVisibility?.({ active: worldVisible });
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    resize();
+    });
 
     const dispose = () => {
-        const removeDocumentListener = typeof document !== 'undefined' && typeof document.removeEventListener === 'function'
-            ? document.removeEventListener.bind(document) : null;
-        const win = typeof window !== 'undefined' ? window : null;
-        new DisposerRegistry('WorldCanvasHost').add(
-            () => { if (resizeHandle) cancelAnimationFrame(resizeHandle); },
-            () => win?.removeEventListener?.('resize', onWindowResize),
-            () => dprQuery?.removeEventListener?.('change', onDevicePixelRatioChange),
-            () => resizeObserver?.disconnect?.(),
-            () => canvas.removeEventListener?.('contextlost', onWorldContextLost),
-            () => canvas.removeEventListener?.('contextrestored', onWorldContextRestored),
-            () => removeDocumentListener?.('visibilitychange', onVisibilityChange),
-        ).dispose();
+        disposers.dispose();
         resizeHandle = null;
         dprQuery = null;
     };
+
+    try {
+        // Use ResizeObserver to detect container size changes (including footer open/close)
+        const resizeObserver = new ResizeObserver(() => resize());
+        disposers.add(() => resizeObserver.disconnect?.());
+        resizeObserver.observe(container);
+
+        const onWindowResize = () => resize();
+        const win = window;
+        win.addEventListener('resize', onWindowResize);
+        disposers.add(() => win?.removeEventListener?.('resize', onWindowResize));
+
+        // A DPR change without a layout change never fires `resize` — dragging
+        // the window from a Retina laptop panel to a 1x external display is the
+        // common case. Without this the backing store keeps the old ratio and
+        // the browser rescales it by a fraction, which shreds pixel text.
+        const onDevicePixelRatioChange = () => {
+            watchDevicePixelRatio();
+            resize();
+        };
+        const watchDevicePixelRatio = () => {
+            dprQuery?.removeEventListener?.('change', onDevicePixelRatioChange);
+            dprQuery = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`) || null;
+            dprQuery?.addEventListener?.('change', onDevicePixelRatioChange);
+        };
+        disposers.add(() => {
+            dprQuery?.removeEventListener?.('change', onDevicePixelRatioChange);
+            dprQuery = null;
+        });
+        watchDevicePixelRatio();
+
+        // A real 2D context loss (a GPU-process crash) blanks every
+        // accelerated canvas in the page, including the module-level sprite,
+        // bake and avatar caches no World path rebuilds; the state is
+        // server-driven, so the complete recovery is a reload. A second crash
+        // within GPU_CRASH_RELOAD_WINDOW_MS does not reload again (no reload
+        // loop): the World rebuilds in place on the Canvas world and the
+        // Shift-D backend row says so. A synthetic or GPU-world-only loss
+        // keeps the in-place resume. Never cancel the 2D `contextlost`: for a
+        // 2D canvas that tells the browser NOT to restore the context.
+        let canvasFallback = false;
+        const onWorldContextLost = () => {
+            canvasFallback = false;
+            const renderer = getRenderer?.();
+            if (renderer?.ctx?.isContextLost?.() === true) {
+                if (claimGpuCrashReload()) {
+                    window.location.reload();
+                    return;
+                }
+                canvasFallback = true;
+            }
+            renderer?.handleContextLost?.();
+        };
+        const onWorldContextRestored = () => {
+            resize({ force: true });
+            getRenderer?.()?.handleContextRestored?.({ canvasFallback });
+            canvasFallback = false;
+        };
+        canvas.addEventListener('contextlost', onWorldContextLost, false);
+        disposers.add(() => canvas.removeEventListener?.('contextlost', onWorldContextLost, false));
+        canvas.addEventListener('contextrestored', onWorldContextRestored, false);
+        disposers.add(() => canvas.removeEventListener?.('contextrestored', onWorldContextRestored, false));
+
+        const onVisibilityChange = () => {
+            const renderer = getRenderer?.();
+            if (document.visibilityState === 'hidden') {
+                renderer?.pauseForVisibility?.();
+                return;
+            }
+            resize({ force: false });
+            const worldVisible = getModeManager?.()?.getCurrentMode?.() !== 'dashboard';
+            renderer?.resumeFromVisibility?.({ active: worldVisible });
+        };
+        const doc = document;
+        doc.addEventListener('visibilitychange', onVisibilityChange);
+        disposers.add(() => doc?.removeEventListener?.('visibilitychange', onVisibilityChange));
+
+        resize();
+    } catch (error) {
+        dispose();
+        throw error;
+    }
 
     return {
         resize,

@@ -458,6 +458,8 @@ export function createVillageBootSurfaces({
             () => doc?.getElementById?.('firstRunHintDismiss')?.removeEventListener?.('click', onFirstRunHintDismiss),
             () => unpublishFirstRunHint?.(),
             () => bootActionEl?.removeEventListener?.('click', onBootRetry),
+            () => bootFailureEl?.remove?.(),
+            () => bootActionEl?.remove?.(),
             () => bootStatusWrap?.remove?.(),
             () => bootAnnouncementEl?.remove?.(),
         ).dispose();

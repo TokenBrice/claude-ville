@@ -349,7 +349,7 @@ test('W4-Fix-C (P1): Historical Tapestry never attributes today live villagers t
         }),
         document: Object.assign(new EventTarget(), { getElementById: () => null }),
     });
-    const { buildTapestryCast } = await import('../../claudeville/src/presentation/App.js');
+    const { buildTapestryCast } = await import('../../claudeville/src/presentation/TapestryExport.js');
 
     const liveSprites = new Map(
         Array.from({ length: 37 }, (_, i) => [

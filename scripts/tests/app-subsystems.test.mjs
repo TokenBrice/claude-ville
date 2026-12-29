@@ -4,7 +4,7 @@ import test from 'node:test';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { VillagePhase, initialVillageState } from '../../claudeville/src/application/VillageState.js';
 import { HARBOR_FOCUS_FLEET_EVENT } from '../../claudeville/src/presentation/shared/HarborLedger.js';
-import { buildTapestryCast, resolveTapestryCastBusts } from '../../claudeville/src/presentation/TapestryExport.js';
+import { buildTapestryCast, exportTapestry, resolveTapestryCastBusts } from '../../claudeville/src/presentation/TapestryExport.js';
 import { bootFailureCode, createVillageBootSurfaces } from '../../claudeville/src/presentation/VillageBootSurfaces.js';
 import {
     bindGlobalKeyboardNavigation,
@@ -374,6 +374,320 @@ test('TapestryExport isolates historical cast and tolerates explicit null bust r
     assert.equal(unchanged, cast);
 });
 
+test('VillageBootSurfaces removes reparented failure and retry nodes on failed-state teardown', t => {
+    for (const [mode, cardId] of [['character', 'worldEmpty'], ['dashboard', 'dashboardEmpty']]) {
+        const body = new MiniNode('body');
+        const worldEmpty = new MiniNode('div');
+        worldEmpty.id = 'worldEmpty';
+        worldEmpty.append(
+            Object.assign(new MiniNode('h2'), { className: 'world-empty__title' }),
+            Object.assign(new MiniNode('p'), { className: 'world-empty__copy' }),
+        );
+        const dashboardEmpty = new MiniNode('div');
+        dashboardEmpty.id = 'dashboardEmpty';
+        dashboardEmpty.append(
+            Object.assign(new MiniNode('div'), { className: 'dashboard__empty-text' }),
+            Object.assign(new MiniNode('div'), { className: 'dashboard__empty-sub' }),
+        );
+        body.append(worldEmpty, dashboardEmpty);
+
+        const doc = Object.assign(new EventTarget(), {
+            body,
+            createElement: (tag) => new MiniNode(tag),
+            getElementById: (id) => body.querySelector(`#${id}`),
+            querySelector: () => null,
+            documentElement: { dataset: {} },
+        });
+        const location = new URL('http://localhost/');
+        install(t, 'document', doc);
+        install(t, 'location', location);
+        install(t, 'window', Object.assign(new EventTarget(), { location }));
+
+        const state = { ...initialVillageState(), phase: VillagePhase.FAILED, failureCode: 'server-error' };
+        let retries = 0;
+        const surfaces = createVillageBootSurfaces({
+            getState: () => state,
+            getWorld: () => ({ agents: new Map() }),
+            getMode: () => mode,
+            switchMode: () => {},
+            getSimulator: () => null,
+            isStripProfile: () => false,
+            isDestroyed: () => false,
+            isRetrying: () => false,
+            onRetry: () => { retries++; },
+            onDispatchSnapshot: () => {},
+            onScheduleRender: () => {},
+            onRenderRequested: () => surfaces.render(),
+        });
+        t.after(() => surfaces.dispose());
+
+        surfaces.ensureBootStatus();
+        surfaces.render();
+
+        const hostCard = doc.getElementById(cardId);
+        const failureEl = doc.getElementById('bootFailureCopy');
+        const actionEl = doc.getElementById('bootAction');
+        assert.ok(failureEl, `${mode}: bootFailureCopy exists`);
+        assert.ok(actionEl, `${mode}: bootAction exists`);
+        assert.equal(failureEl.parentElement, hostCard, `${mode}: bootFailureCopy reparented into #${cardId}`);
+        assert.equal(actionEl.parentElement, hostCard, `${mode}: bootAction reparented into #${cardId}`);
+
+        surfaces.dispose();
+
+        assert.equal(failureEl.parentElement, null, `${mode}: bootFailureCopy detached on failed-state dispose`);
+        assert.equal(actionEl.parentElement, null, `${mode}: bootAction detached on failed-state dispose`);
+        assert.equal(hostCard.querySelector('#bootFailureCopy'), null, `${mode}: #${cardId} has no orphan #bootFailureCopy`);
+        assert.equal(hostCard.querySelector('#bootAction'), null, `${mode}: #${cardId} has no orphan #bootAction`);
+        assert.equal(doc.getElementById('bootFailureCopy'), null);
+        assert.equal(doc.getElementById('bootAction'), null);
+        actionEl.dispatchEvent(new Event('click'));
+        assert.equal(retries, 0, `${mode}: detached retry button does not fire after dispose`);
+    }
+});
+
+test('WorldCanvasHost cleans up observers and listeners if init throws, then retries and disposes cleanly', t => {
+    const trackListeners = (target) => {
+        let active = 0;
+        const origAdd = target.addEventListener.bind(target);
+        const origRemove = target.removeEventListener.bind(target);
+        target.addEventListener = (...args) => {
+            active++;
+            return origAdd(...args);
+        };
+        target.removeEventListener = (...args) => {
+            active--;
+            return origRemove(...args);
+        };
+        return () => active;
+    };
+
+    const canvas = Object.assign(new MiniNode('canvas'), { id: 'worldCanvas' });
+    let shouldFail = true;
+    canvas.getContext = () => {
+        if (shouldFail) throw new Error('canvas init boom');
+        return {};
+    };
+    const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        querySelector: () => null,
+    };
+    canvas.parentElement = container;
+
+    const doc = Object.assign(new EventTarget(), {
+        visibilityState: 'visible',
+        getElementById: (id) => (id === 'worldCanvas' ? canvas : null),
+    });
+    const dprQueries = [];
+    const win = Object.assign(new EventTarget(), {
+        devicePixelRatio: 1,
+        matchMedia: () => {
+            const mq = new EventTarget();
+            mq._active = trackListeners(mq);
+            dprQueries.push(mq);
+            return mq;
+        },
+    });
+    const winListeners = trackListeners(win);
+    const docListeners = trackListeners(doc);
+    const canvasListeners = trackListeners(canvas);
+
+    let activeObservers = 0;
+    install(t, 'document', doc);
+    install(t, 'window', win);
+    install(t, 'ResizeObserver', class {
+        constructor() {
+            this._connected = false;
+        }
+        observe() {
+            if (!this._connected) {
+                this._connected = true;
+                activeObservers++;
+            }
+        }
+        disconnect() {
+            if (this._connected) {
+                this._connected = false;
+                activeObservers--;
+            }
+        }
+    });
+
+    const totalDprListeners = () => dprQueries.reduce((sum, mq) => sum + mq._active(), 0);
+    const opts = {
+        getRenderer: () => null,
+        getModeManager: () => ({ getCurrentMode: () => 'character' }),
+        isDestroyed: () => false,
+        consumeReturnPose: () => null,
+    };
+
+    assert.throws(() => bindWorldCanvasHost(opts), /canvas init boom/);
+    assert.equal(activeObservers, 0, 'failed bind disconnects ResizeObserver');
+    assert.equal(winListeners(), 0, 'failed bind removes window resize listener');
+    assert.equal(docListeners(), 0, 'failed bind removes visibilitychange listener');
+    assert.equal(canvasListeners(), 0, 'failed bind removes canvas context listeners');
+    assert.equal(totalDprListeners(), 0, 'failed bind removes DPR matchMedia listener');
+
+    shouldFail = false;
+    const host = bindWorldCanvasHost(opts);
+    assert.equal(activeObservers, 1);
+    assert.equal(winListeners(), 1);
+    assert.equal(docListeners(), 1);
+    assert.equal(canvasListeners(), 2);
+    assert.equal(totalDprListeners(), 1);
+
+    host.dispose();
+    assert.equal(activeObservers, 0, 'dispose disconnects ResizeObserver');
+    assert.equal(winListeners(), 0, 'dispose removes window resize listener');
+    assert.equal(docListeners(), 0, 'dispose removes visibilitychange listener');
+    assert.equal(canvasListeners(), 0, 'dispose removes canvas context listeners');
+    assert.equal(totalDprListeners(), 0, 'dispose removes DPR matchMedia listener');
+});
+
+test('TapestryExport cancels obsolete exports cleanly across resume, strikePostcard, and pre-download disposal races', async t => {
+    const downloads = [];
+    const revoked = [];
+    const stubCtx = () => new Proxy({}, {
+        get(_target, prop) {
+            if (prop === 'measureText') return () => ({ width: 20 });
+            if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+                return () => ({ addColorStop() {} });
+            }
+            return () => {};
+        },
+    });
+    let onToBlob = null;
+    const doc = {
+        createElement(tag) {
+            if (tag === 'canvas') {
+                return {
+                    width: 0,
+                    height: 0,
+                    getContext: () => stubCtx(),
+                    toBlob(cb) {
+                        if (onToBlob) onToBlob(cb);
+                        else cb(new Blob(['png'], { type: 'image/png' }));
+                    },
+                };
+            }
+            return {
+                download: '',
+                href: '',
+                click() {
+                    downloads.push({ download: this.download, href: this.href });
+                },
+            };
+        },
+    };
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = () => 'blob:tapestry-test';
+    URL.revokeObjectURL = (url) => revoked.push(url);
+    t.after(() => {
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+    });
+    install(t, 'document', doc);
+    install(t, 'window', new EventTarget());
+    install(t, 'Image', class {
+        set src(_value) {
+            queueMicrotask(() => this.onerror?.(new Error('offline')));
+        }
+    });
+
+    // 1. Disposed/swapped renderer while awaiting Dashboard resume: skips resize and strikePostcard cleanly.
+    let releaseResume;
+    let resolveEnteredCharacter;
+    const enteredCharacter = new Promise(resolve => { resolveEnteredCharacter = resolve; });
+    const modeSwitches = [];
+    let currentRenderer = {
+        _disposed: false,
+        _worldResumePromise: new Promise(resolve => { releaseResume = resolve; }),
+        strikePostcard: t.mock.fn(async () => ({ ok: true, canvas: { width: 160, height: 90 } })),
+        agentSprites: new Map(),
+    };
+    const resizeWorldCanvas = t.mock.fn();
+    const modeManager = {
+        getCurrentMode: () => 'dashboard',
+        switchMode: (mode) => {
+            modeSwitches.push(mode);
+            if (mode === 'character') resolveEnteredCharacter();
+        },
+    };
+    const task1 = exportTapestry({ events: [] }, {
+        isDestroyed: () => false,
+        getModeManager: () => modeManager,
+        getRenderer: () => currentRenderer,
+        resizeWorldCanvas,
+        getLiveMiniatureResolver: () => null,
+        getLoomMiniatureResolver: () => () => null,
+    });
+    await enteredCharacter;
+    currentRenderer._disposed = true;
+    const disposedRenderer = currentRenderer;
+    currentRenderer = { _disposed: false, agentSprites: new Map() };
+    releaseResume(false);
+    await assert.doesNotReject(task1);
+    assert.equal(resizeWorldCanvas.mock.callCount(), 0, 'skips resize on disposed renderer');
+    assert.equal(disposedRenderer.strikePostcard.mock.callCount(), 0, 'skips strikePostcard on disposed renderer');
+    assert.deepEqual(modeSwitches, ['character', 'dashboard'], 'restores dashboard mode cleanly');
+    assert.equal(downloads.length, 0);
+
+    // 2. Renderer disposed during strikePostcard (even returning ok:false): cancels cleanly without throwing.
+    let releasePostcard;
+    let resolveStrikeStarted;
+    const strikeStarted = new Promise(resolve => { resolveStrikeStarted = resolve; });
+    const renderer2 = {
+        _disposed: false,
+        strikePostcard: t.mock.fn(() => {
+            resolveStrikeStarted();
+            return new Promise(resolve => { releasePostcard = resolve; });
+        }),
+        agentSprites: new Map(),
+    };
+    currentRenderer = renderer2;
+    const task2 = exportTapestry({ events: [] }, {
+        isDestroyed: () => false,
+        getModeManager: () => ({ getCurrentMode: () => 'character', switchMode: () => {} }),
+        getRenderer: () => currentRenderer,
+        resizeWorldCanvas: () => {},
+        getLiveMiniatureResolver: () => null,
+        getLoomMiniatureResolver: () => () => null,
+    });
+    await strikeStarted;
+    renderer2._disposed = true;
+    currentRenderer = null;
+    releasePostcard({ ok: false, reason: 'not-drawn' });
+    await assert.doesNotReject(task2);
+    assert.equal(downloads.length, 0);
+
+    // 3. Renderer swapped / app destroyed while encoding PNG right before download: cancels without downloading.
+    let destroyed = false;
+    const renderer3 = {
+        _disposed: false,
+        strikePostcard: async () => ({ ok: true, canvas: { width: 160, height: 90 } }),
+        agentSprites: new Map(),
+    };
+    currentRenderer = renderer3;
+    onToBlob = (cb) => {
+        queueMicrotask(() => {
+            destroyed = true;
+            cb(new Blob(['png'], { type: 'image/png' }));
+        });
+    };
+    const task3 = exportTapestry({ events: [] }, {
+        isDestroyed: () => destroyed,
+        getModeManager: () => ({ getCurrentMode: () => 'character', switchMode: () => {} }),
+        getRenderer: () => currentRenderer,
+        resizeWorldCanvas: () => {},
+        getLiveMiniatureResolver: () => null,
+        getLoomMiniatureResolver: () => () => null,
+    });
+    await assert.doesNotReject(task3);
+    assert.equal(downloads.length, 0, 'obsolete export before download triggers no download');
+    assert.equal(revoked.length, 0);
+});
+
 test('App._cleanupOwnedOnce cancels pending locate frame and clears extracted subsystem state', async t => {
     const cancelled = [];
     const location = new URL('http://localhost/');
@@ -382,8 +696,10 @@ test('App._cleanupOwnedOnce cancels pending locate frame and clears extracted su
     install(t, 'document', Object.assign(new EventTarget(), { getElementById: () => null }));
     install(t, 'cancelAnimationFrame', (id) => cancelled.push(id));
 
-    const { App } = await import('../../claudeville/src/presentation/App.js');
-    const app = new App();
+    const appMod = await import('../../claudeville/src/presentation/App.js');
+    assert.equal('buildTapestryCast' in appMod, false, 'App.js does not eagerly re-export TapestryExport helpers');
+    assert.equal('resolveTapestryCastBusts' in appMod, false, 'App.js does not eagerly re-export TapestryExport helpers');
+    const app = new appMod.App();
     app._locateFrame = 99;
     app._stripAttentionId = 'agent-7';
     await app._cleanupOwned();

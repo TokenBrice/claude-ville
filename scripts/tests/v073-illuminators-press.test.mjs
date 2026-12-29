@@ -226,7 +226,7 @@ test('Tapestry resolves deterministic 64x64 busts for historical days while stay
         }),
         document: Object.assign(new EventTarget(), { getElementById: () => null }),
     });
-    const { buildTapestryCast, resolveTapestryCastBusts } = await import('../../claudeville/src/presentation/App.js');
+    const { buildTapestryCast, resolveTapestryCastBusts } = await import('../../claudeville/src/presentation/TapestryExport.js');
     const pastEvents = [
         { kind: 'commit', ts: new Date(2026, 10, 19, 10, 0).getTime(), agentId: 'hist-1', agentName: 'Ada', provider: 'claude', model: 'claude-opus-5-5' },
         { kind: 'push', ts: new Date(2026, 10, 19, 11, 0).getTime(), agentId: 'hist-2', agentName: 'Bram', provider: 'codex', model: 'gpt-5.5', effort: 'high' },
