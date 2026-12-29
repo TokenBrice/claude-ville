@@ -31,17 +31,15 @@ const fs = require('fs');
 const { cachedStateQuery, resolveSourceDbPaths, stateDbWatchPaths } = require('./lib/t3StateDb');
 const { normalizedIdsKey } = require('./lib/t3Lineage');
 const { createClaudeMcpRecordApplier, createMcpJournal, groupStartedJobs } = require('./lib/mcpJournal');
-const { readTranscriptUsage } = require('./lib/fileCursor');
 const { t3ProviderAliases } = require('./lib/providerIdentity');
 const path = require('path');
 const os = require('os');
 const { claudeTranscript } = require('./claude');
-const { deriveTurnState, selectPendingTool, toEpochMs } = require('./turnState');
+const { deriveTurnState } = require('./turnState');
 const { pickDialogue } = require('./dialogue');
-const { normalizeProjectPath } = require('./gitEvents');
-const { createGlmTranscript, summarizeGlmCommand } = require('./lib/glmTranscript');
+const { createGlmTranscriptReader } = require('./lib/glmTranscript');
+const { reduceStandaloneAcpJson } = require('./lib/glmProjection');
 const {
-  cleanT3UserPrompt,
   readT3AcpGlmSessionDetail,
   readT3AcpGlmSessions,
   readT3ActiveDelegates,
@@ -57,17 +55,12 @@ const {
   TORN_JSON,
   sessionFileReadFailed,
   sessionFromFiles,
-  readHeadText,
   statCacheKey,
   sameStateVersion,
-  fileSignature,
-  summarizeToolInput,
   trimCache,
   mtimeOf,
-  safeJsonParse,
   stripSessionIdPrefix,
 } = require('./shared');
-const { contextWindowForModel } = require('../src/config/models.generated.js');
 
 const STATE_DIR = process.env.CLAUDEVILLE_GLM_STATE_DIR
   || process.env.GLM_CC_STATE_DIR
@@ -78,148 +71,18 @@ const THREADS_DIR = path.join(STATE_DIR, 'threads');
 // What Hobotnica calls the GLM agent whose session files are read below.
 const HOBOTNICA_GLM_PROVIDERS = t3ProviderAliases('zai');
 const ACP_JSON_MAX_BYTES = 16 * 1024 * 1024;
-const ACP_EXIT_CODE_RE = /(?:^|\n)Exit code:\s*(\d+)\b/i;
 
 function acpGlmSessionDir() {
   return process.env.CLAUDEVILLE_GLM_ACP_SESSION_DIR
     || path.join(os.homedir(), '.local', 'state', 'glm-acp-agent', 'sessions');
 }
 
-
 // Ids the server mints (`<prefix>_<base36 ms>_<8 hex>`); anything else in the
 // journal never becomes a path.
 const JOB_ID = /^glm_[a-z0-9]+_[0-9a-f]{8}$/;
 const THREAD_ID = /^glmth_[a-z0-9]+_[0-9a-f]{8}$/;
-const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const MISSION_HEAD_BYTES = 4096;
-// A thread file names a session id and a cwd — a few hundred bytes. 64 KiB is
-// two orders of headroom, and anything larger is rejected unread instead of
-// stalling the scan.
-const METADATA_MAX_BYTES = 64 * 1024;
 const CACHE_MAX = 256;
 const FAILED_STATUSES = new Set(['failed', 'timeout', 'crashed']);
-
-const _threadFiles = new Map();
-const _missions = new Map();
-const _byModelUsageCache = new Map();
-const BY_MODEL_USAGE_ID_WINDOW = 64;
-
-function readNumericUsageField(obj, keys) {
-  if (!obj || typeof obj !== 'object') return null;
-  for (const key of keys) {
-    const val = obj[key];
-    if (val != null && val !== '' && typeof val !== 'boolean') {
-      const n = Number(val);
-      if (Number.isFinite(n) && n >= 0) return n;
-    }
-  }
-  return null;
-}
-
-function isModelStub(model) {
-  if (typeof model !== 'string') return false;
-  const trimmed = model.trim().toLowerCase();
-  return !trimmed || trimmed === '<synthetic>' || trimmed === 'synthetic';
-}
-
-function cloneByModelState(sum) {
-  const byModel = Object.create(null);
-  for (const [name, bucket] of Object.entries(sum.byModel)) {
-    byModel[name] = { ...bucket };
-  }
-  return {
-    byModel,
-    usageById: new Map([...sum.usageById.entries()].map(([id, entry]) => [id, { ...entry }])),
-    lastModel: sum.lastModel,
-  };
-}
-
-function addGlmByModelLine(sum, line) {
-  const entry = safeJsonParse(line);
-  const msg = entry?.message;
-  if (!msg?.usage || entry.isVirtual || isModelStub(msg.model || entry.model)) return;
-  const usage = msg.usage;
-  const input = readNumericUsageField(usage, ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens']);
-  const output = readNumericUsageField(usage, ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens']);
-  const cacheRead = readNumericUsageField(usage, ['cache_read_input_tokens', 'cacheReadInputTokens', 'cache_read', 'cached_input_tokens']);
-  const cacheCreate = readNumericUsageField(usage, ['cache_creation_input_tokens', 'cacheCreationInputTokens', 'cache_create_tokens', 'cache_write']);
-  const id = typeof msg.id === 'string' && msg.id ? msg.id : null;
-  const previous = id ? sum.usageById.get(id) ?? null : null;
-  const longWrites = readNumericUsageField(usage.cache_creation, ['ephemeral_1h_input_tokens']) ?? (previous?.cacheCreate1h ?? 0);
-  const shortWrites = readNumericUsageField(usage.cache_creation, ['ephemeral_5m_input_tokens'])
-    ?? ((previous?.cacheCreate ?? 0) - (previous?.cacheCreate1h ?? 0));
-  const writes = cacheCreate ?? (shortWrites + longWrites);
-  const model = (typeof msg.model === 'string' && msg.model.trim())
-    || (typeof entry.model === 'string' && entry.model.trim())
-    || previous?.model
-    || sum.lastModel
-    || null;
-  if (model) sum.lastModel = model;
-  const contribution = {
-    model,
-    input: input ?? previous?.input ?? 0,
-    output: output ?? previous?.output ?? 0,
-    cacheRead: cacheRead ?? previous?.cacheRead ?? 0,
-    cacheCreate: writes,
-    cacheCreate1h: Math.max(0, Math.min(longWrites, writes)),
-  };
-  if (id) {
-    sum.usageById.delete(id);
-    sum.usageById.set(id, contribution);
-    while (sum.usageById.size > BY_MODEL_USAGE_ID_WINDOW) {
-      sum.usageById.delete(sum.usageById.keys().next().value);
-    }
-  }
-  adjustGlmBucket(sum.byModel, previous, -1);
-  adjustGlmBucket(sum.byModel, contribution, 1);
-}
-
-function adjustGlmBucket(byModel, contribution, sign) {
-  const model = contribution?.model;
-  if (!model || model.length > 128) return;
-  if (!Object.hasOwn(byModel, model)) {
-    if (sign < 0 || Object.keys(byModel).length >= 64) return;
-    byModel[model] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, cacheCreate1h: 0 };
-  }
-  const bucket = byModel[model];
-  for (const field of Object.keys(bucket)) bucket[field] += sign * contribution[field];
-  if (sign < 0 && !Object.values(bucket).some(Boolean)) delete byModel[model];
-}
-
-function readGlmByModel(filePath) {
-  let stat;
-  try {
-    stat = fs.lstatSync(filePath);
-    if (!stat.isFile()) return null;
-  } catch {
-    return null;
-  }
-  const { usage } = readTranscriptUsage(
-    _byModelUsageCache,
-    filePath,
-    stat,
-    () => ({ byModel: Object.create(null), usageById: new Map(), lastModel: null }),
-    addGlmByModelLine,
-    CACHE_MAX,
-    { clone: cloneByModelState },
-  );
-  if (!usage?.byModel) return null;
-  const entries = Object.entries(usage.byModel).filter(([, part]) =>
-    part.input >= 0 && part.output >= 0 && part.cacheRead >= 0 && part.cacheCreate >= 0
-    && (part.input || part.output || part.cacheRead || part.cacheCreate));
-  return entries.length ? Object.fromEntries(entries.map(([name, part]) => [name, { ...part }])) : null;
-}
-
-function readGlmTokenUsage(target, model) {
-  if (!target) return null;
-  return readTranscript(target, (f) => {
-    const tokenUsage = claudeTranscript.tokenUsage(f, model, 'zai');
-    if (!f || !tokenUsage || tokenUsage.byModel || tokenUsage.availability === 'unavailable') return tokenUsage;
-    const byModel = readGlmByModel(f);
-    return byModel ? { ...tokenUsage, byModel } : tokenUsage;
-  });
-}
 
 // ─── Journal ────────────────────────────────────────────
 
@@ -236,166 +99,13 @@ const journal = createMcpJournal(JOURNAL_FILE, {
   }),
 });
 
-// ─── Thread transcript ──────────────────────────────────
-
-// The state root as the kernel resolves it. Everything below it is written by
-// the GLM server; the only jail-writable part of it is a thread's home.
-let _stateRoot = null;
-function stateRoot() {
-  if (!_stateRoot) {
-    try {
-      _stateRoot = fs.realpathSync(STATE_DIR);
-    } catch {
-      return STATE_DIR;
-    }
-  }
-  return _stateRoot;
-}
-
-// The thread file names Claude Code's session and the cwd it runs in (a
-// worktree when the job asked for one), which together place the transcript.
-// It is server-written, but it is still read defensively: a link or a device
-// planted where it belongs is never opened, a regular file only, and never
-// more than METADATA_MAX_BYTES — an oversized file is rejected unread and a
-// type swap between lstat and open cannot block (O_NONBLOCK).
-function readThreadMetadata(threadFile, lstat) {
-  if (!lstat.isFile() || lstat.size > METADATA_MAX_BYTES) return null;
-  let fd;
-  try {
-    fd = fs.openSync(threadFile, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || !sameStateVersion(lstat, stat)) return null;
-    const length = Math.min(stat.size, METADATA_MAX_BYTES);
-    const buffer = Buffer.allocUnsafe(length);
-    const bytesRead = fs.readSync(fd, buffer, 0, length, 0);
-    return JSON.parse(buffer.toString('utf8', 0, bytesRead));
-  } catch (error) {
-    noteReadFailure(error, threadFile);
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
-  }
-}
-
-// ─── Transcript validation ──────────────────────────────
-
-// The file must be, right now, exactly the expected regular file: `lstat`
-// must report a regular inode where the transcript belongs (a link or a
-// device planted there is never read), and the fully resolved path must
-// equal the expected path, so no symlink sits anywhere on the chain — the
-// thread home is jail-writable, so any link below the state root is planted.
-function transcriptIdentityAt(file) {
-  try {
-    const lstat = fs.lstatSync(file);
-    if (!lstat.isFile()) return null;
-    if (fs.realpathSync(file) !== file) return null;
-    return { dev: lstat.dev, ino: lstat.ino };
-  } catch (error) {
-    noteReadFailure(error, file);
-    return null;
-  }
-}
-
-// A transcript becomes a validated target: the exact expected path under the
-// resolved state root, checked on every use. Nothing about the target is
-// cached across uses, so a transcript created or replaced since the last scan
-// is discovered (or rejected) on the next one.
-function transcriptTarget(threadId, thread) {
-  const file = path.join(
-    stateRoot(), 'threads', threadId, 'home', 'projects',
-    claudeTranscript.encodeProjectDir(thread.cwd),
-    `${thread.claude_session}.jsonl`,
-  );
-  const identity = transcriptIdentityAt(file);
-  if (!identity) {
-    // Rejection here never reaches readTranscript's brackets, so the purge
-    // both of those branches perform happens now: a link or non-regular file
-    // planted where the transcript belongs must not keep the cached data and
-    // pending scans of the pathname it displaced.
-    claudeTranscript.invalidate(file);
-    _byModelUsageCache.delete(file);
-    return { file, target: null };
-  }
-  return { file, target: { file, dev: identity.dev, ino: identity.ino } };
-}
-
-// Only the parsed thread metadata is cached; the transcript it names is
-// validated on every use, so a file created or replaced since the last scan
-// is discovered (or rejected) on the next one.
-function transcriptLookup(threadId) {
-  const threadFile = path.join(THREADS_DIR, `${threadId}.json`);
-  let lstat;
-  let key;
-  try {
-    lstat = fs.lstatSync(threadFile);
-    key = statCacheKey(threadFile, lstat);
-  } catch (error) {
-    noteReadFailure(error, threadFile);
-    return {};
-  }
-  const cached = _threadFiles.get(threadId);
-  let thread = cached?.key === key ? cached.thread : undefined;
-  if (thread === undefined) {
-    thread = readThreadMetadata(threadFile, lstat);
-    if (thread === undefined) return {};
-    _threadFiles.delete(threadId);
-    _threadFiles.set(threadId, { key, thread });
-    trimCache(_threadFiles, CACHE_MAX);
-  }
-  if (!(SESSION_UUID.test(thread?.claude_session) && typeof thread.cwd === 'string' && thread.cwd)) return {};
-  return transcriptTarget(threadId, thread);
-}
-
-// The readers take the transcript's pathname, and every single read is
-// bracketed: the file's dev/ino must equal the validated identity immediately
-// before and after the reader runs. A mismatch means the path was swapped
-// around the read, so the read never happened — its result is dropped, every
-// Claude cache entry keyed by the path is purged synchronously (a pending
-// async scan for it can no longer publish), and the caller sees the readers'
-// own no-file behaviour. Residual risk, known and accepted: an attacker who
-// swaps the transcript aside and restores the real file inside the reader's
-// own open wins that one race — the outside content is displayed, and until
-// the transcript next changes it may keep being served from the shared cache
-// it entered. It is display-only, local (the jailed agent has no network and
-// cannot read the browser), and it must beat both checks of a single bracket;
-// every read the bracket rejects is purged and never published.
-function readTranscript(target, read) {
-  if (!target) return read(null);
-  const file = target.file;
-  const intact = (identity) => identity && identity.dev === target.dev && identity.ino === target.ino;
-  if (!intact(transcriptIdentityAt(file))) {
-    claudeTranscript.invalidate(file);
-    _byModelUsageCache.delete(file);
-    return read(null);
-  }
-  let result;
-  try {
-    result = read(file);
-  } catch {
-    return read(null);
-  }
-  if (!intact(transcriptIdentityAt(file))) {
-    claudeTranscript.invalidate(file);
-    _byModelUsageCache.delete(file);
-    return read(null);
-  }
-  return result;
-}
-
-function readMission(jobId) {
-  const file = path.join(JOBS_DIR, jobId, 'mission.txt');
-  const key = fileSignature(file);
-  const cached = _missions.get(jobId);
-  if (cached?.key === key) return cached.mission;
-  const text = readHeadText(file, MISSION_HEAD_BYTES).trim();
-  if (sessionFileReadFailed(file)) return null;
-  const mission = text ? text.slice(0, 200) : null;
-  _missions.set(jobId, { key, mission });
-  trimCache(_missions, CACHE_MAX);
-  return mission;
-}
+const { transcriptLookup, readTranscript, readMission, readGlmTokenUsage } = createGlmTranscriptReader({
+  stateDir: STATE_DIR,
+  threadsDir: THREADS_DIR,
+  jobsDir: JOBS_DIR,
+  cacheMax: CACHE_MAX,
+  claudeTranscript,
+});
 
 // ─── Session assembly ───────────────────────────────────
 
@@ -476,16 +186,6 @@ function buildSession(threadId, jobs, { now, activeThresholdMs }) {
 
 const _acpJsonCache = new Map();
 
-function parseAcpToolArgs(rawArgs) {
-  if (!rawArgs) return {};
-  if (typeof rawArgs === 'object') return rawArgs;
-  if (typeof rawArgs === 'string') {
-    const parsed = safeJsonParse(rawArgs);
-    return parsed && typeof parsed === 'object' ? parsed : { raw: rawArgs };
-  }
-  return {};
-}
-
 function readStandaloneAcpJsonFile(filePath, lstat, detail = false) {
   if (!lstat?.isFile() || lstat.size > ACP_JSON_MAX_BYTES) return null;
   const key = statCacheKey(filePath, lstat);
@@ -530,213 +230,6 @@ function readStandaloneAcpJsonFile(filePath, lstat, detail = false) {
   _acpJsonCache.set(filePath, { key, stat: lstat, parsed });
   trimCache(_acpJsonCache, CACHE_MAX);
   return parsed;
-}
-
-function reduceStandaloneAcpJson(filePath, data, mtimeMs, previous, detail) {
-  if (!data || typeof data !== 'object' || !Array.isArray(data.messages)) return null;
-  // Filter out empty ~4.9 KB T3 capability probe files that contain only
-  // system messages and no user/assistant conversation turns.
-  const hasConversation = data.messages.some(m => m && (m.role === 'user' || m.role === 'assistant'));
-  if (!hasConversation) return null;
-
-  const fallbackId = path.basename(filePath, '.json');
-  const rawNativeId = typeof data.sessionId === 'string' && data.sessionId.trim()
-    ? data.sessionId.trim()
-    : fallbackId;
-  if (!rawNativeId || rawNativeId.includes('/') || rawNativeId.includes('\\') || rawNativeId.includes('\0')) return null;
-
-  const nativeId = rawNativeId;
-  const sessionId = `zai-${nativeId}`;
-  const model = (typeof data.model === 'string' && data.model.trim()) || 'glm';
-  const rawThought = typeof data.thoughtLevel === 'string' ? data.thoughtLevel.trim().toLowerCase() : '';
-  const reasoningEffort = rawThought || null;
-  const rawCwd = typeof data.cwd === 'string' && data.cwd.trim() ? data.cwd.trim() : null;
-  const project = rawCwd ? (normalizeProjectPath(rawCwd) || rawCwd) : null;
-  const agentName = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, 128) : null;
-  const lastActivity = Math.max(toEpochMs(data.updatedAt) || 0, Number(mtimeMs) || 0);
-  const previousTimes = previous?.nativeId === nativeId ? previous.callTimes : null;
-  const callTimes = new Map();
-
-  const transcript = createGlmTranscript({ sessionId, project, alternatePathField: 'Path' });
-  const detailMessages = detail ? [] : null;
-  const callsById = new Map();
-  const pendingCalls = new Map();
-
-  let lastPrompt = null;
-  let lastNonSystemRole = null;
-  let lastAssistantHadTools = false;
-  let msgSeq = 0;
-  let lastCommandAt = 0;
-
-  for (const msg of data.messages) {
-    if (!msg || typeof msg !== 'object') continue;
-    const role = msg.role;
-    const messageTs = toEpochMs(msg.timestamp) || toEpochMs(msg.createdAt);
-    if (role === 'system') continue;
-    lastNonSystemRole = role;
-    const ts = messageTs || lastActivity;
-    msgSeq += 1;
-
-    if (role === 'user') {
-      const content = typeof msg.content === 'string'
-        ? msg.content
-        : (Array.isArray(msg.content)
-          ? msg.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n')
-          : '');
-      const cleaned = cleanT3UserPrompt(content);
-      if (cleaned) {
-        lastPrompt = cleaned;
-        detailMessages?.push({ role: 'user', text: cleaned.slice(0, 1200), ts });
-      }
-      pendingCalls.clear();
-      continue;
-    }
-
-    if (role === 'assistant') {
-      transcript.addDialogue('thinking', msg.reasoning_content, ts, `msg-${msgSeq}-think`);
-      if (typeof msg.content === 'string' && msg.content.trim()) {
-        detailMessages?.push({ role: 'assistant', text: msg.content.trim().slice(0, 1600), ts });
-        transcript.addDialogue('assistant', msg.content, ts, `msg-${msgSeq}-text`);
-      }
-
-      const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-      lastAssistantHadTools = toolCalls.length > 0;
-      for (let i = 0; i < toolCalls.length; i++) {
-        const tc = toolCalls[i];
-        const toolName = String(tc?.function?.name || tc?.name || '').trim();
-        if (!toolName) continue;
-        const lowerTool = toolName.toLowerCase();
-        const args = parseAcpToolArgs(tc?.function?.arguments ?? tc?.arguments ?? tc?.input);
-        const callId = typeof tc.id === 'string' && tc.id ? tc.id : `call-${msgSeq}-${i}`;
-        let summary;
-        let command = '';
-
-        if (lowerTool === 'todowrite' && Array.isArray(args.todos)) {
-          summary = transcript.addTodos(args.todos, ts, callId);
-        } else if (lowerTool === 'run_command' || lowerTool === 'bash') {
-          command = typeof args.command === 'string'
-            ? args.command
-            : (typeof args.CommandLine === 'string' ? args.CommandLine : (typeof args.cmd === 'string' ? args.cmd : ''));
-          summary = command ? summarizeGlmCommand(command) : '';
-          if (command) {
-            const previousTime = previousTimes?.get(callId);
-            const startedAt = messageTs || previousTime?.startedAt
-              || Math.max(lastActivity, lastCommandAt + 1);
-            callTimes.set(callId, { startedAt });
-            lastCommandAt = Math.max(lastCommandAt, startedAt);
-          }
-        } else {
-          transcript.addToolPath(lowerTool, args, ts);
-          summary = summarizeToolInput(args, { maxLength: 160 }) || '';
-        }
-
-        transcript.addTool(toolName, summary, ts);
-        callsById.set(callId, { toolName, command, summary, messageTs });
-        pendingCalls.set(callId, { toolName, ts });
-      }
-      continue;
-    }
-
-    if (role === 'tool') {
-      const callId = typeof msg.tool_call_id === 'string' ? msg.tool_call_id : null;
-      if (callId) pendingCalls.delete(callId);
-      const call = callId ? callsById.get(callId) : null;
-      const content = typeof msg.content === 'string' ? msg.content : '';
-      if (call && ['run_command', 'bash'].includes(call.toolName.toLowerCase())) {
-        const exitMatch = content.match(ACP_EXIT_CODE_RE);
-        const exitCode = exitMatch ? Number(exitMatch[1]) : null;
-        const timing = callTimes.get(callId);
-        const previousTime = previousTimes?.get(callId);
-        const completedAt = messageTs || timing?.completedAt || previousTime?.completedAt
-          || Math.max(timing?.startedAt || 0, lastActivity);
-        if (timing) {
-          timing.completedAt = completedAt;
-          lastCommandAt = Math.max(lastCommandAt, completedAt);
-        }
-        transcript.completeCommand({
-          tool: call.toolName,
-          summary: call.summary,
-          command: call.command,
-          callId,
-          startedAt: timing?.startedAt,
-          completedAt,
-          // Session activity can move on unrelated appends.
-          identityTs: call.messageTs || messageTs || 0,
-          exitCode,
-          exitCodeSource: 'exit',
-          noOutput: !content.replace(ACP_EXIT_CODE_RE, '').replace(/^(?:STDOUT|STDERR):\s*/gim, '').trim(),
-          output: content,
-        });
-      }
-    }
-  }
-
-  const {
-    dialogueCandidates, workingSet, lastResults, gitEvents, toolHistory, todos, lastTool, lastToolInput, lastMessage,
-  } = transcript.finish();
-
-  let turn;
-  const selectedPending = selectPendingTool(
-    [...pendingCalls.values()].map(call => ({ tool: call.toolName, ts: call.ts })),
-    'zai',
-  );
-  if (selectedPending) {
-    turn = deriveTurnState({ pendingTool: selectedPending.tool, pendingSince: selectedPending.ts, provider: 'zai' });
-  } else if (lastNonSystemRole === 'assistant' && !lastAssistantHadTools) {
-    turn = deriveTurnState({ turnEnded: true, turnEndedAt: lastActivity });
-  } else {
-    turn = deriveTurnState({ turnEnded: false });
-  }
-
-  return {
-    nativeId,
-    callTimes,
-    filePath,
-    lastActivity,
-    dialogueCandidates,
-    session: {
-      sessionId,
-      provider: 'zai',
-      agentId: nativeId,
-      agentType: 'main',
-      agentName,
-      userNamed: Boolean(agentName && (data.titleRenamed === true || data.userNamed === true)),
-      headless: false,
-      model,
-      reasoningEffort,
-      status: 'active',
-      lastActivity,
-      project,
-      ...turn,
-      turnStartedAt: null,
-      lastTurnDurationMs: null,
-      apiError: null,
-      lastTool,
-      lastToolInput,
-      lastMessage,
-      lastPrompt,
-      dialogue: null,
-      workingSet,
-      lastResults,
-      gitEvents,
-      todos,
-      tokenUsage: null,
-      contextWindowMax: contextWindowForModel(model, 'zai') || 1_000_000,
-      parentSessionId: null,
-      subagentKind: null,
-      signalSource: 'transcript',
-    },
-    detail: detail ? createDetailResponse({
-      provider: 'zai',
-      sessionId,
-      project: project || '',
-      agentName,
-      toolHistory,
-      messages: detailMessages.slice(-50),
-      tokenUsage: null,
-      gitEvents,
-    }) : null,
-  };
 }
 
 function readStandaloneAcpGlmSessions(activeThresholdMs, { now = Date.now(), excludeNativeIds = new Set() } = {}) {
