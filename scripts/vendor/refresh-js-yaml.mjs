@@ -26,5 +26,12 @@ if (sourcePackage.version !== lockedVersion) {
     throw new Error(`node_modules/js-yaml version ${sourcePackage.version} does not match package-lock version ${lockedVersion}`);
 }
 
-copyFileSync(sourcePath, vendorPath);
-console.log(`refreshed claudeville/vendor/js-yaml.min.js from js-yaml ${lockedVersion}`);
+if (process.argv.includes('--check')) {
+    if (!existsSync(vendorPath) || !readFileSync(sourcePath).equals(readFileSync(vendorPath))) {
+        throw new Error('Vendored js-yaml differs from the locked package. Run npm run vendor:refresh-js-yaml.');
+    }
+    console.log(`vendored js-yaml matches js-yaml ${lockedVersion}`);
+} else {
+    copyFileSync(sourcePath, vendorPath);
+    console.log(`refreshed claudeville/vendor/js-yaml.min.js from js-yaml ${lockedVersion}`);
+}
