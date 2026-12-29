@@ -1110,3 +1110,26 @@ test('Antigravity avoids warm stats for cold conversations and reuses lock inode
   adapter.invalidateCachesForDirty({ kind: 'reconcile' });
   assert.equal(adapter.getActiveSessions(60000).length, 2);
 });
+
+test('planner corrections recover evicted steps on append and cold replay with a bounded map', () => {
+  const rootDir = path.join(home, 'historical-correction');
+  const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
+  const file = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript.jsonl');
+  const row = (index, input) => JSON.stringify({
+    type: 'PLANNER_RESPONSE', step_index: index, input_tokens: input, output_tokens: 1, content: 'é',
+  });
+  writeFile(file, Array.from({ length: 1000 }, (_, i) => row(i, 2)).join('\n') + '\n');
+  const totals = () => {
+    const usage = adapter.getActiveSessions(60_000)[0].tokenUsage;
+    assert.equal(adapter._usageTotals.get(file).sum.steps.size, 512);
+    return [usage.turnCount, usage.input, usage.contextWindow];
+  };
+  assert.deepEqual(totals(), [1000, 2000, 2]);
+  fs.appendFileSync(file, row(0, 10));
+  assert.deepEqual(totals(), [1000, 2008, 2]);
+  fs.appendFileSync(file, '\n' + row(0, 12) + '\n');
+  assert.deepEqual(totals(), [1000, 2010, 2]);
+  adapter.invalidateCaches();
+  assert.equal(adapter._usageTotals.size, 0);
+  assert.deepEqual(totals(), [1000, 2010, 2]);
+});

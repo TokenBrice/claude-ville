@@ -516,3 +516,26 @@ test('standalone ACP prioritizes blocked question tools over parallel running to
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('GLM fallback moves repeated messages and long cache writes between bounded model buckets', t => {
+    const { claudeTranscript } = require('../../claudeville/adapters/claude.js');
+    t.mock.method(claudeTranscript, 'tokenUsage', () => ({ availability: 'observed' }));
+    const session = byName('lane-a');
+    const file = path.join(STATE, 'threads', session.agentId, 'home', 'projects', slug(PROJECT),
+        '11111111-1111-4111-8111-111111111111.jsonl');
+    const original = fs.readFileSync(file);
+    t.after(() => fs.writeFileSync(file, original));
+    const row = (model, id, usage) => JSON.stringify({ type: 'assistant', message: { id, model, usage } });
+    fs.writeFileSync(file, [
+        row('old', 'move', { input_tokens: 12, cache_creation: { ephemeral_1h_input_tokens: 7, ephemeral_5m_input_tokens: 3 } }),
+        row('toString', 'keep', { input_tokens: 4 }),
+        row('__proto__', 'move', { output_tokens: 5 }),
+        ...Array.from({ length: 70 }, (_, i) => row('m' + i, 'id' + i, { input_tokens: 1 })),
+    ].join('\n'));
+    const { byModel } = adapter.getSessionDetail(session.sessionId, PROJECT).tokenUsage;
+    assert.equal(Object.keys(byModel).length, 64);
+    assert.equal(Object.hasOwn(byModel, 'old'), false);
+    assert.deepEqual(byModel.__proto__, { input: 12, output: 5, cacheRead: 0, cacheCreate: 10, cacheCreate1h: 7 });
+    assert.equal(byModel.toString.input, 4);
+    assert.equal(Object.hasOwn(Object.prototype, 'input'), false);
+});

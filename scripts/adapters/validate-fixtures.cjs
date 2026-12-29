@@ -7,6 +7,7 @@ const CHECKS = [
   'normalization',
   'claude',
   'codex',
+  'gemini',
   'kimi',
   'opencode',
   'omp',

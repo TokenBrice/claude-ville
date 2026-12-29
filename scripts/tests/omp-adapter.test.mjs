@@ -907,3 +907,42 @@ test('OMP merges overlapping ID-less rows, pairs git outcomes and accumulates us
   assert.equal(list().tokenUsage.totalInput, 5013 * 4);
   assert.deepEqual(detail().tokenUsage, list().tokenUsage);
 });
+
+test('OMP includes the full usage of a middle record larger than the 8 MiB scan window', t => {
+  const root = makeTempDir('cv-omp-large-record-');
+  const file = path.join(root, 'project', 'session.jsonl');
+  const adapter = new OmpAdapter({ rootDir: root });
+  t.after(() => {
+    adapter.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const now = Date.now();
+  writeJsonl(file, [
+    { type: 'session', id: 'large', cwd: root },
+    assistantMessage('large-row', now, 'x'.repeat(8 * 1024 * 1024), { input: 500, output: 500 }),
+    assistantMessage('last', now, 'Done', { input: 30, output: 30 }),
+  ]);
+  const scan = () => adapter.getActiveSessions(120000)[0].tokenUsage;
+  scan();
+  const usage = scan();
+  assert.deepEqual([usage.input, usage.output, usage.turnCount], [530, 530, 2]);
+  assert.deepEqual(scan(), usage);
+});
+
+test('OMP bounds model buckets while preserving totals and prototype-named models', () => {
+  const now = Date.now();
+  const models = ['__proto__', 'toString', ...Array.from({ length: 70 }, (_, i) => 'model-' + i), '__proto__'];
+  const { session } = parseOmpTranscript([
+    { type: 'session', id: 'limits', cwd: '/workspace/proj' },
+    ...models.map((model, i) => ({
+      type: 'message', id: 'm' + i, timestamp: now,
+      message: { role: 'assistant', model, content: [], usage: { input: 1, output: 1 } },
+    })),
+  ], { filePath: '/nonexistent/limits.jsonl', now, fileMtimeMs: now });
+  const { input, byModel } = session.tokenUsage;
+  assert.equal(input, models.length);
+  assert.equal(Object.keys(byModel).length, 64);
+  assert.equal(byModel.__proto__.input, 2);
+  assert.equal(byModel.toString.output, 1);
+  assert.equal(Object.hasOwn(Object.prototype, 'input'), false);
+});

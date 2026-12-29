@@ -692,6 +692,7 @@ class HobotnicaPushStore {
           return { instance: null, reset: false, revived: false, declined: true, evictedWait: false };
         }
         if (oldestWaits) evictedWait = true;
+        this._invalidateInstanceIndexes(oldestId);
         this._instances.delete(oldestId);
       }
       instance = {
@@ -714,6 +715,7 @@ class HobotnicaPushStore {
     const revived = now - instance.lastSeenAt >= PUSH_STALE_TTL_MS;
     let reset = false;
     if (instance.bootId !== bootId) {
+      this._invalidateInstanceIndexes(instanceId);
       reset = instance.entries.size > 0;
       instance.retiredBootIds.add(instance.bootId);
       if (instance.retiredBootIds.size > MAX_RETIRED_BOOTS_PER_INSTANCE) {
@@ -1074,6 +1076,7 @@ class HobotnicaPushStore {
     let removed = false;
     for (const [instanceId, instance] of this._instances) {
       if (now - instance.lastSeenAt >= PUSH_DROP_TTL_MS) {
+        this._invalidateInstanceIndexes(instanceId);
         this._instances.delete(instanceId);
         removed = true;
       } else {

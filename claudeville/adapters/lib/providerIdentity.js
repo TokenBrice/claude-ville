@@ -155,8 +155,8 @@ function prefixSessionId(provider, nativeId) {
   if (typeof provider !== 'string' || typeof nativeId !== 'string') return null;
   const trimmed = nativeId.trim();
   if (!trimmed) return null;
+  if (!Object.hasOwn(PROVIDER_IDENTITY, provider)) return null;
   const meta = PROVIDER_IDENTITY[provider];
-  if (!meta) return null;
   if (meta.diskNativeRe && !meta.diskNativeRe.test(trimmed)) return null;
   if (!meta.prefix) return trimmed;
   return trimmed.startsWith(meta.prefix) ? trimmed : `${meta.prefix}${trimmed}`;

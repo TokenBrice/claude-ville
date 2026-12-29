@@ -374,6 +374,10 @@ function createGitWorker(repo, parser, wire) {
   function cloneStagedState(state) {
     return {
       ...state,
+      commits: state.commits?.map(commit => ({
+        ...commit,
+        ...(Array.isArray(commit.branches) ? { branches: [...commit.branches] } : {}),
+      })),
       recent: new Map(state.recent),
       reflogSeen: new Set(state.reflogSeen),
       containment: new Map(state.containment),

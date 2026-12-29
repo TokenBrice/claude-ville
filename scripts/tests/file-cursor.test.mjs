@@ -194,3 +194,42 @@ test('scanReverseLines preserves multi-byte UTF-8 across tiny chunks, skips trai
   assert.equal(capRes.truncated, true);
   assert.equal(capRes.complete, false);
 });
+
+test('usage scanning carries split UTF-8 and commits a provisional row only once', t => {
+  const file = path.join(makeOwnedTempDir(t, 'cv-split-line-'), 'transcript.jsonl');
+  const cache = new Map();
+  const scan = () => {
+    let result;
+    for (let pass = 0; pass < 20; pass++) {
+      result = readTranscriptUsage(cache, file, fs.statSync(file), () => ({ text: '' }),
+        (sum, line) => { sum.text += JSON.parse(line); }, 1, { scanBytes: 3 });
+      if (result.complete) return result.usage.text;
+    }
+    assert.fail('usage cursor did not reach EOF');
+  };
+  fs.writeFileSync(file, '"a🍃b"');
+  assert.equal(scan(), 'a🍃b');
+  fs.appendFileSync(file, '\n"é"\n');
+  assert.equal(scan(), 'a🍃bé');
+});
+
+test('an over-cap line is skipped through its newline and remains incomplete even on cache hits', t => {
+  const file = path.join(makeOwnedTempDir(t, 'cv-over-cap-'), 'transcript.jsonl');
+  fs.writeFileSync(file, '1\n');
+  for (let i = 0; i < 4; i++) fs.appendFileSync(file, Buffer.alloc(DEFAULT_USAGE_SCAN_BYTES, 32));
+  fs.appendFileSync(file, '100');
+  const cache = new Map();
+  const scan = () => readTranscriptUsage(cache, file, fs.statSync(file), () => ({ tokens: 0 }),
+    (sum, line) => { sum.tokens += Number(line); }, 1);
+  for (let i = 0; i < 5; i++) assert.equal(scan().complete, false);
+  assert.equal(cache.get(file).incomplete, true);
+  fs.appendFileSync(file, '0\n2\n');
+  for (const result of [scan(), scan()]) {
+    assert.equal(result.complete, false);
+    assert.equal(result.incomplete, true);
+    assert.equal(result.usage.tokens, 3);
+  }
+  fs.writeFileSync(file, '4\n');
+  assert.equal(scan().complete, true);
+  assert.equal(scan().usage.tokens, 4);
+});

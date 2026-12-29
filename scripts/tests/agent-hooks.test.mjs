@@ -641,3 +641,30 @@ test('Claude child approvals and completions share a session-local reference wit
     assert.equal(JSON.stringify(mapped).includes('private child'), false);
   }
 });
+
+test('credential scrubbing bounds long inputs without exposing partial tokens or quoted values', () => {
+  const { redactSecrets, scrubCredentials } = require('../../claudeville/adapters/lib/hookRedaction.js');
+  const sha = 'abcdef12'.repeat(5);
+  const command = `git ${sha} https://me:pw@host Authorization: Bearer abc --token def DB_API_KEY='a b' ghp_${'x'.repeat(36)}`;
+  assert.equal(scrubCredentials(command),
+    `git ${sha} https://[redacted]@host Authorization: Bearer [redacted] --token [redacted] DB_API_KEY=[redacted] [redacted]`);
+  assert.equal(redactSecrets(command),
+    'git [REDACTED] https://[REDACTED]@host Authorization: Bearer [REDACTED] --token [REDACTED] DB_API_KEY=[REDACTED] [REDACTED]');
+  for (const scrub of [scrubCredentials, redactSecrets]) {
+    assert.doesNotMatch(scrub('A'.repeat(70) + '_TOKEN_SUFFIX=private'), /private/);
+    assert.doesNotMatch(scrub('SECRET_' + 'X'.repeat(70) + '=private'), /private/);
+    for (const tail of ['https://alice:pw@host', 'ghp_' + 'x'.repeat(36), 'TOKEN="pw a long secret"', '--token "pw a long secret"']) {
+      assert.doesNotMatch(scrub('ok '.repeat(1361) + tail), /alice|ghp_|pw/);
+    }
+    for (const blob of ['token-'.repeat(1366), 'abcdef'.repeat(10240), 'token-'.repeat(680) + ' end']) {
+      const times = Array.from({ length: 5 }, () => {
+        const start = performance.now();
+        const result = scrub(blob);
+        const elapsed = performance.now() - start;
+        assert.ok(result.length <= 4096);
+        return elapsed;
+      });
+      assert.ok(times.sort((a, b) => a - b)[2] < 10, `median redaction time: ${times[2]} ms`);
+    }
+  }
+});

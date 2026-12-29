@@ -193,12 +193,12 @@ function emptyUsage() {
     hasOutput: false,
     hasAnyToken: false,
     currentModel: null,
-    byModel: {},
+    byModel: Object.create(null),
   };
 }
 
 function cloneOmpUsage(sum) {
-  const byModel = {};
+  const byModel = Object.create(null);
   if (sum.byModel) {
     for (const [name, bucket] of Object.entries(sum.byModel)) {
       byModel[name] = { ...bucket };
@@ -243,9 +243,12 @@ function readUsage(rawUsage, total, model = null) {
   total.reasoningTokens += reasoning;
   total.turnCount += 1;
   const modelKey = typeof model === 'string' && model.trim() ? model.trim() : null;
-  if (modelKey) {
-    const bucket = total.byModel[modelKey]
-      || (total.byModel[modelKey] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, reasoningTokens: 0 });
+  if (modelKey && modelKey.length <= 128) {
+    if (!Object.hasOwn(total.byModel, modelKey)) {
+      if (Object.keys(total.byModel).length >= 64) return true;
+      total.byModel[modelKey] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, reasoningTokens: 0 };
+    }
+    const bucket = total.byModel[modelKey];
     bucket.input += input;
     bucket.output += output;
     bucket.cacheRead += cacheRead;
@@ -572,7 +575,7 @@ function reduceOmpTranscript(records, {
   const resolvedModel = model || 'omp';
   const resolvedProvider = underlyingProvider || modelProvider(resolvedModel);
   const contextWindowMax = contextWindowForModel(resolvedModel, 'omp') || 0;
-  const usageAvailability = usage.hasInput && usage.hasOutput
+  const usageAvailability = !usage.incomplete && usage.hasInput && usage.hasOutput
     ? 'observed'
     : (usage.hasAnyToken ? 'partial' : 'unavailable');
   const byModelEntries = usage.byModel
@@ -946,7 +949,7 @@ class OmpAdapter {
           childAgentName: childName(filePath, this.sessionsDir),
           detail,
           fileMtimeMs: fileStat.mtimeMs,
-          transcriptUsage: totals?.usage,
+          transcriptUsage: totals?.incomplete && totals.usage ? { ...totals.usage, incomplete: true } : totals?.usage,
         });
         if (sessionFileReadFailed(filePath)) return null;
         try {

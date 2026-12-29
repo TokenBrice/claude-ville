@@ -124,7 +124,7 @@ function isModelStub(model) {
 }
 
 function cloneByModelState(sum) {
-  const byModel = {};
+  const byModel = Object.create(null);
   for (const [name, bucket] of Object.entries(sum.byModel)) {
     byModel[name] = { ...bucket };
   }
@@ -164,12 +164,6 @@ function addGlmByModelLine(sum, line) {
     cacheCreate: writes,
     cacheCreate1h: Math.max(0, Math.min(longWrites, writes)),
   };
-  const delta = {
-    input: contribution.input - (previous?.input ?? 0),
-    output: contribution.output - (previous?.output ?? 0),
-    cacheRead: contribution.cacheRead - (previous?.cacheRead ?? 0),
-    cacheCreate: contribution.cacheCreate - (previous?.cacheCreate ?? 0),
-  };
   if (id) {
     sum.usageById.delete(id);
     sum.usageById.set(id, contribution);
@@ -177,12 +171,20 @@ function addGlmByModelLine(sum, line) {
       sum.usageById.delete(sum.usageById.keys().next().value);
     }
   }
-  if (!model) return;
-  const bucket = sum.byModel[model] || (sum.byModel[model] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 });
-  bucket.input += delta.input;
-  bucket.output += delta.output;
-  bucket.cacheRead += delta.cacheRead;
-  bucket.cacheCreate += delta.cacheCreate;
+  adjustGlmBucket(sum.byModel, previous, -1);
+  adjustGlmBucket(sum.byModel, contribution, 1);
+}
+
+function adjustGlmBucket(byModel, contribution, sign) {
+  const model = contribution?.model;
+  if (!model || model.length > 128) return;
+  if (!Object.hasOwn(byModel, model)) {
+    if (sign < 0 || Object.keys(byModel).length >= 64) return;
+    byModel[model] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, cacheCreate1h: 0 };
+  }
+  const bucket = byModel[model];
+  for (const field of Object.keys(bucket)) bucket[field] += sign * contribution[field];
+  if (sign < 0 && !Object.values(bucket).some(Boolean)) delete byModel[model];
 }
 
 function readGlmByModel(filePath) {
@@ -197,7 +199,7 @@ function readGlmByModel(filePath) {
     _byModelUsageCache,
     filePath,
     stat,
-    () => ({ byModel: {}, usageById: new Map(), lastModel: null }),
+    () => ({ byModel: Object.create(null), usageById: new Map(), lastModel: null }),
     addGlmByModelLine,
     CACHE_MAX,
     { clone: cloneByModelState },

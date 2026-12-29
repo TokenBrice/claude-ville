@@ -850,7 +850,7 @@ function emptyUsageBucket() {
 }
 
 function cloneKimiUsage(sum) {
-  const byModel = {};
+  const byModel = Object.create(null);
   if (sum.byModel) {
     for (const [name, bucket] of Object.entries(sum.byModel)) {
       byModel[name] = { ...bucket };
@@ -904,8 +904,12 @@ function addCodeUsage(total, line) {
   total.turnCount++;
   total.contextWindow = input + cacheRead + cacheCreate;
   const modelName = typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : null;
-  if (modelName) {
-    const bucket = total.byModel[modelName] || (total.byModel[modelName] = emptyUsageBucket());
+  if (modelName && modelName.length <= 128) {
+    if (!Object.hasOwn(total.byModel, modelName)) {
+      if (Object.keys(total.byModel).length >= 64) return;
+      total.byModel[modelName] = emptyUsageBucket();
+    }
+    const bucket = total.byModel[modelName];
     bucket.input += input;
     bucket.output += output;
     bucket.cacheRead += cacheRead;
@@ -1471,7 +1475,7 @@ function emptyKimiCodeUsage(contextWindowMax = 0) {
     hasInput: false,
     hasOutput: false,
     hasAnyToken: false,
-    byModel: {},
+    byModel: Object.create(null),
   };
 }
 

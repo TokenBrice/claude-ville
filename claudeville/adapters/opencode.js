@@ -64,6 +64,11 @@ const SESSION_FIELDS = `s.id, s.parent_id, s.directory, s.title, s.version, s.ag
 // Rank on clocks alone. A streaming part can promote a session from outside
 // the visible set even when its parent session has not been touched.
 const ACTIVE_SESSION_CANDIDATE_SQL = `
+  WITH candidates AS (
+    SELECT s.id FROM session s WHERE s.time_archived IS NULL AND s.time_updated >= :cutoff
+    UNION
+    SELECT session_id FROM part WHERE time_updated >= :cutoff
+  )
   SELECT ${SESSION_FIELDS},
          COUNT(candidate_part.rowid) AS partCount, MAX(candidate_part.rowid) AS lastPart,
          MAX(candidate_part.time_updated) AS partUpdated,
@@ -72,14 +77,7 @@ const ACTIVE_SESSION_CANDIDATE_SQL = `
   FROM session s
   LEFT JOIN project p ON p.id = s.project_id
   LEFT JOIN part candidate_part ON candidate_part.session_id = s.id
-  WHERE s.time_archived IS NULL
-    AND (
-      s.time_updated >= :cutoff
-      OR EXISTS (
-        SELECT 1 FROM part recent_part
-        WHERE recent_part.session_id = s.id AND recent_part.time_updated >= :cutoff
-      )
-    )
+  WHERE s.time_archived IS NULL AND s.id IN (SELECT id FROM candidates)
   GROUP BY s.id
   ORDER BY latestActivity DESC, s.id
   LIMIT :limit
@@ -454,7 +452,15 @@ function getOpenCodeTurnState(parts) {
   let lastFinish = null;
   let lastAssistantText = null;
   for (const part of currentTurn) {
-    if (part?.type === 'step-finish') lastFinish = part;
+    // Message completion can close an individual tool step, not the turn.
+    if (part?.type === 'step-start' || part?.type === 'tool') {
+      lastFinish = null;
+      lastAssistantText = null;
+    }
+    if (part?.type === 'step-finish') {
+      lastFinish = part;
+      lastAssistantText = null;
+    }
     if (part?.type === 'text' && modelAuthoredRole(part.role) && compactText(part.data?.text)) {
       lastAssistantText = part;
     }

@@ -14,6 +14,7 @@ const {
 } = require('../shared');
 
 const DEFAULT_USAGE_SCAN_BYTES = 8 * 1024 * 1024;
+const MAX_LINE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_GUARD_BYTES = 256;
 const DEFAULT_REVERSE_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_REVERSE_MAX_BYTES = 256 * 1024;
@@ -136,7 +137,10 @@ function readTranscriptUsage(cache, transcriptPath, stat, initial, addLine, limi
   scanBytes = DEFAULT_USAGE_SCAN_BYTES,
   clone = sum => ({ ...sum }),
 } = {}) {
-  const fresh = () => ({ dev: stat.dev, ino: stat.ino, offset: 0, guard: Buffer.alloc(0), sum: initial(), usage: null });
+  const fresh = () => ({
+    dev: stat.dev, ino: stat.ino, offset: 0, guard: Buffer.alloc(0), sum: initial(), usage: null,
+    lineStart: 0, carry: [], incomplete: false,
+  });
   let bytesRead = 0;
   const read = ({ offset, guard }) => {
     const { buffer } = readByteRangeText(
@@ -149,38 +153,57 @@ function readTranscriptUsage(cache, transcriptPath, stat, initial, addLine, limi
   };
   let state = cache.get(transcriptPath);
   const key = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
-  if (state?.key === key) return { usage: state.usage, complete: true, bytesRead };
+  const result = () => ({
+    usage: state.usage, complete: state.key === key && !state.incomplete, incomplete: state.incomplete, bytesRead,
+  });
+  if (state?.key === key) return result();
   if (state?.dev !== stat.dev || state.ino !== stat.ino || stat.size < state.offset
     || (state.key && stat.size <= state.size)) state = fresh();
-  let complete = false;
   try {
     let bytes = read(state);
     if (!guardMatches(bytes, state.guard)) {
       state = fresh();
       bytes = read(state);
     }
-    const from = state.guard.length;
-    complete = state.offset + bytes.length - from >= stat.size;
-    // Without a newline in the whole window, skip it: no step is that long.
-    const newline = bytes.lastIndexOf(10) + 1;
-    const end = newline > from ? newline : complete ? from : bytes.length;
-    for (const line of bytes.toString('utf8', from, end).split('\n')) addLine(state.sum, line);
-    state.offset += end - from;
-    state.guard = tailGuard(bytes.subarray(0, end));
-    if (complete) {
+    const base = state.offset - state.guard.length;
+    let start = state.guard.length;
+    // Keep split UTF-8 bytes intact. Count even discarded bytes until the
+    // delimiter so the suffix of an oversized record cannot become a new row.
+    for (let nl; (nl = bytes.indexOf(10, start)) !== -1; start = nl + 1) {
+      if (base + nl - state.lineStart > MAX_LINE_BYTES) {
+        state.incomplete = true;
+      } else {
+        const line = state.carry.length
+          ? Buffer.concat([...state.carry, bytes.subarray(start, nl)]).toString('utf8')
+          : bytes.toString('utf8', start, nl);
+        addLine(state.sum, line, state.lineStart);
+      }
+      state.carry.length = 0;
+      state.lineStart = base + nl + 1;
+    }
+    state.offset = base + bytes.length;
+    state.guard = tailGuard(bytes);
+    if (state.offset - state.lineStart > MAX_LINE_BYTES) {
+      state.incomplete = true;
+      state.carry.length = 0;
+    } else if (start < bytes.length) {
+      state.carry.push(Buffer.from(bytes.subarray(start)));
+    }
+    if (state.offset >= stat.size) {
+      state.usage = clone(state.sum);
+      // An unterminated row is provisional until a newline commits it.
+      if (state.carry.length) addLine(state.usage, Buffer.concat(state.carry).toString('utf8'), state.lineStart);
       state.key = key;
       state.size = stat.size;
-      state.usage = clone(state.sum);
-      // A last line still without its newline counts in the view, but is read again next poll.
-      addLine(state.usage, bytes.toString('utf8', end));
     }
   } catch (error) {
     noteReadFailure(error, transcriptPath);
+    state = fresh();
   }
   cache.delete(transcriptPath);
   cache.set(transcriptPath, state);
   trimCache(cache, limit);
-  return { usage: state.usage, complete, bytesRead };
+  return result();
 }
 
 function joinReversedCarryLine(headSlice, carryParts) {

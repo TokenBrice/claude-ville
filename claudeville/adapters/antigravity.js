@@ -41,7 +41,7 @@ const {
 } = require('./shared');
 const { boundFinalText, finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
-const { readTranscriptUsage } = require('./lib/fileCursor');
+const { readTranscriptUsage, scanReverseLines } = require('./lib/fileCursor');
 const { deriveTurnState, selectPendingTool } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const {
@@ -74,6 +74,7 @@ const DETAIL_TAIL_LINES = 4000;
 const GIT_OUTPUT_CHARS = 64 * 1024;
 const HISTORY_TAIL_LINES = 1500;
 const MAX_BRAIN_CONVERSATIONS = 2048;
+const MAX_STEP_CORRECTIONS = 512;
 const PARSED_CACHE_MAX = 1024;
 const REPO_ROOT_CACHE_MAX = 512;
 const ANNOTATION_MAX_BYTES = 4 * 1024;
@@ -391,27 +392,57 @@ function tokenNumber(value) {
   return Number.isFinite(+value) && +value >= 0 ? +value : null;
 }
 
-function addUsageLine(usage, line) {
-  if (!line.includes('PLANNER_RESPONSE')) return;
-  const step = safeJsonParse(line);
-  if (step?.type !== 'PLANNER_RESPONSE') return;
+function plannerContribution(step) {
   const input = tokenNumber(step.input_tokens);
   const output = tokenNumber(step.output_tokens);
   const cacheRead = tokenNumber(step.cache_read_tokens);
   const cacheCreate = tokenNumber(step.cache_creation_tokens) ?? tokenNumber(step.cache_write_tokens);
   const observed = [input, output, cacheRead, cacheCreate].some(value => value !== null);
-  const part = {
+  return {
     input: input ?? 0, output: output ?? 0, cacheRead: cacheRead ?? 0, cacheCreate: cacheCreate ?? 0,
     turnCount: Number(observed), incomplete: Number(input === null || output === null),
   };
-  // RUNNING and DONE can describe the same step. Apply just the correction.
-  const indexed = Number.isInteger(step.step_index);
-  const prior = indexed && usage.steps.get(step.step_index);
+}
+
+// For a late correction outside the window, recover only the last contribution
+// to that step. Stop before the current row, even during a cold replay.
+function priorPlannerContribution(file, endOffset, index) {
+  let prior = null;
+  const scan = scanReverseLines(file, { endOffset, maxBytes: endOffset }, line => {
+    if (!line.includes('PLANNER_RESPONSE')) return false;
+    const step = safeJsonParse(line.toString('utf8'));
+    if (step?.type !== 'PLANNER_RESPONSE' || step.step_index !== index) return false;
+    prior = plannerContribution(step);
+    return true;
+  });
+  if (!scan.complete) throw new Error('Could not replay planner step');
+  return prior;
+}
+
+function addUsageLine(usage, line, byteStart, file) {
+  if (!line.includes('PLANNER_RESPONSE')) return;
+  const step = safeJsonParse(line);
+  if (step?.type !== 'PLANNER_RESPONSE') return;
+  const part = plannerContribution(step);
+  const index = step.step_index;
+  const indexed = Number.isInteger(index);
+  let prior = indexed && usage.steps.get(index);
+  if (indexed && !prior && index <= usage.evictedThrough) {
+    prior = priorPlannerContribution(file, byteStart, index);
+  }
   for (const field of Object.keys(part)) usage[field] += part[field] - (prior?.[field] ?? 0);
-  if (indexed && !usage.view) usage.steps.set(step.step_index, part);
-  if (observed && (!indexed || step.step_index >= (usage.latestIndex ?? -1))) {
+  if (indexed && !usage.view) {
+    usage.steps.delete(index);
+    usage.steps.set(index, part);
+    if (usage.steps.size > MAX_STEP_CORRECTIONS) {
+      const oldest = usage.steps.keys().next().value;
+      usage.steps.delete(oldest);
+      usage.evictedThrough = Math.max(usage.evictedThrough ?? oldest, oldest);
+    }
+  }
+  if (part.turnCount && (!indexed || index >= (usage.latestIndex ?? -1))) {
     usage.latestContextTokens = part.input + part.cacheRead + part.cacheCreate;
-    usage.latestIndex = step.step_index;
+    usage.latestIndex = index;
   }
 }
 
@@ -1445,7 +1476,8 @@ class AntigravityAdapter {
       project: projectTranscriptStep,
       projectionKey: 'antigravity-steps-v1',
     });
-    const { usage, complete } = readTranscriptUsage(this._usageTotals, transcriptPath, stat, emptyUsage, addUsageLine, MAX_BRAIN_CONVERSATIONS, {
+    const addLine = (sum, line, start) => addUsageLine(sum, line, start, transcriptPath);
+    const { usage, complete, incomplete } = readTranscriptUsage(this._usageTotals, transcriptPath, stat, emptyUsage, addLine, MAX_BRAIN_CONVERSATIONS, {
       // The optional final line can adjust totals, never the committed step map.
       clone: sum => ({ ...sum, view: true }),
     });
@@ -1462,7 +1494,7 @@ class AntigravityAdapter {
       exitedAt: meta?.exitedAt || 0,
       fileMtimeMs: Math.max(stat.mtimeMs, meta?.metaModifiedMs || 0),
       geminiRoot: this._geminiRoot,
-      usage,
+      usage: incomplete && usage ? { ...usage, incomplete: true } : usage,
     });
 
     if (complete) {
@@ -1978,6 +2010,7 @@ class AntigravityAdapter {
     this._lockFiles.clear();
     this._coldConversations.clear();
     this._parsedCache.clear();
+    this._usageTotals.clear();
     this._metadataCache.clear();
     this._transcriptPaths.clear();
   }

@@ -2645,3 +2645,46 @@ test('W2A-04-05: chunked snapshots require snapshotId, key reuse clears stale de
   assert.equal(stale.freshness.state, 'stale');
   assert.equal(stale.freshness.ageMs, PUSH_STALE_TTL_MS + 1000);
 });
+
+test('boot delta reusing a slot never exposes the new thread through old fold indexes', () => {
+  const store = new HobotnicaPushStore({ now: () => 1_750_000_000_000 });
+  const agent = thread => makeAgent({
+    key: 'slot', provider: 'zai', owningThreadId: thread, nativeSessionId: thread + '-native',
+    recentMessages: [{ role: 'assistant', content: thread }],
+  });
+  store.ingest(makeSnapshot([agent('old')]));
+  const [before] = store.fold([]);
+  assert.equal(store.getDetail('zai', before.sessionId).messages[0].content, 'old');
+  store.ingest(makeSnapshot([], { type: 'delta', bootId: 'boot-2', upserts: [agent('new')] }));
+  assert.equal(store.getDetail('zai', before.sessionId), null);
+  assert.equal(store.resolveCanonicalEntry({ threadId: 'old' }), null);
+  assert.equal(store.resolveCanonicalEntry({ provider: 'zai', nativeSessionId: 'old-native' }), null);
+  assert.equal(store.getDetail('zai', 'zai-hbt-new').messages[0].content, 'new');
+});
+
+test('eviction and partial expiry retire only the affected instance aliases before the next fold', () => {
+  let now = 1_750_000_000_000;
+  const store = new HobotnicaPushStore({ now: () => now });
+  const add = id => {
+    const agent = makeAgent({ key: id, provider: 'zai', owningThreadId: id, nativeSessionId: id + '-native' });
+    store.ingest(makeSnapshot([agent], { instanceId: id }));
+    now++;
+  };
+  for (let i = 0; i < 8; i++) add('inst-' + i);
+  store.fold([]);
+  const resolve = threadId => store.resolveCanonicalEntry({ threadId });
+  assert.ok(resolve('inst-0')?.entry);
+  add('inst-8');
+  assert.equal(resolve('inst-0'), null);
+  assert.ok(resolve('inst-1')?.entry);
+  now = 1_750_000_000_001 + PUSH_DROP_TTL_MS;
+  assert.equal(store.prune(), true);
+  assert.equal(resolve('inst-1'), null);
+  assert.equal(store.resolveCanonicalEntry({ provider: 'zai', nativeSessionId: 'inst-1-native' }), null);
+  assert.ok(resolve('inst-2')?.entry);
+});
+
+test('native ID prefixing accepts only registered providers', () => {
+  const { prefixSessionId } = require('../../claudeville/adapters/lib/providerIdentity.js');
+  for (const name of ['constructor', 'toString', '__proto__']) assert.equal(prefixSessionId(name, 'id'), null);
+});

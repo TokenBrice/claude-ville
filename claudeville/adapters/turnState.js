@@ -14,22 +14,13 @@
 // descriptor from their own format and hand it here. Kept CommonJS to match
 // the rest of `adapters/`.
 
-const { TurnState } = require('../src/domain/services/StatusResolver.js');
+const { ASK_TOOLS, TurnState } = require('../src/domain/services/StatusResolver.js');
 
 const WaitReason = Object.freeze({
   QUESTION: 'question',
   APPROVAL: 'approval',
   PLAN_REVIEW: 'plan_review',
 });
-
-// Tools that are a request to the user by definition — pending at all means
-// waiting, with no dwell time needed.
-const ASK_TOOLS = new Set([
-  'AskUserQuestion',
-  'ask_question',
-  'request_user_input',
-  'functions.request_user_input',
-]);
 
 const PLAN_TOOLS = new Set([
   'ExitPlanMode',
