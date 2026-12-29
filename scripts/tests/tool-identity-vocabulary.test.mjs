@@ -10,6 +10,7 @@ import { AgentManager } from '../../claudeville/src/application/AgentManager.js'
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import {
     classifyTool,
+    isCommandToolName,
     placedBuildingForTool,
     toolActionLabel,
     toolCategory,
@@ -245,4 +246,13 @@ test('FK-9: the action pose uses tool categories and observed blocking', () => {
 
 test('FK-9: searchTools has a read pose without changing its shared category', () => {
     assert.equal(toolCategory('searchTools'), 'other');
+});
+
+test('watch-only batches have finite confidence and Command tools follow metadata', () => {
+    const watch = classifyTool('multi_tool_use', { tool_uses: [{ tool: 'Monitor', input: {} }] });
+    assert.equal(watch.building, 'watchtower');
+    assert.ok(Number.isFinite(watch.confidence));
+    assert.ok(isCommandToolName('Agent'));
+    assert.ok(isCommandToolName('functions.wait_agent'));
+    assert.equal(isCommandToolName('other_team_file'), false);
 });

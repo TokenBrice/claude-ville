@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { ChronicleLog } from '../../claudeville/src/application/ChronicleLog.js';
+import { AuroraGate } from '../../claudeville/src/application/AuroraGate.js';
+import { ChronicleDressingLedger } from '../../claudeville/src/application/MonumentRules.js';
+import { AgentBiographyService } from '../../claudeville/src/application/AgentBiographyService.js';
+import { RelationshipAffinityService } from '../../claudeville/src/application/RelationshipAffinityService.js';
 import { SpendLedger } from '../../claudeville/src/application/SpendLedger.js';
 import {
     BIOGRAPHY_RETENTION_MAX_ROWS,
@@ -21,7 +25,7 @@ import {
 
 const DAY = 24 * 60 * 60 * 1000;
 const KEY_PATHS = {
-    manifests: 'id', monuments: 'id', trailSamples: 'id', affinities: 'pairKey',
+    auroraLog: 'localDate', manifests: 'id', monuments: 'id', trailSamples: 'id', affinities: 'pairKey',
     biographies: 'identityKey', events: 'id', meta: 'key',
 };
 
@@ -285,7 +289,7 @@ test('prune takes one store at a time and at most one chunk of keys per transact
 
     assert.ok(beforeFinish > 1, 'the live write lands before the prune ends');
     assert.deepEqual(deleted, {
-        manifests: 2, monuments: 1, trailSamples: 1234, affinities: PRUNE_CHUNK_KEYS, biographies: 603, events: 702,
+        meta: 0, monuments: 1, trailSamples: 1234, affinities: PRUNE_CHUNK_KEYS, biographies: 603, events: 702,
     });
     for (const tx of db.writes()) {
         assert.equal(tx.names.length, 1);
@@ -405,4 +409,62 @@ test('a crowd caps failure overlays but keeps every agent waiting on the operato
     assert.equal(drawn(60, 10), 60);
     assert.equal(drawn(200, 0), 24);
     assert.equal(drawn(200, 40), 64);
+});
+
+test('founding, aurora claims and dressing each use one transaction and preserve prior claims', async t => {
+    const { store, db } = openStore(t);
+    const first = { identityKey: 'first' };
+    await store.recordFounding(first);
+    assert.deepEqual(await store.recordFounding({ identityKey: 'late' }), first);
+    for (const result of ['fire', 'skip']) {
+        assert.equal(await new AuroraGate({ store }).evaluate(1_800_000_000_000, { release: true }), result);
+    }
+    const commit = { type: 'commit', success: true };
+    const a = new ChronicleDressingLedger();
+    const b = new ChronicleDressingLedger();
+    assert.ok(await a.note(store, { id: 'a' }, commit));
+    assert.ok(await b.note(store, { id: 'b' }, commit));
+    assert.equal(await a.note(store, { id: 'b' }, commit), false);
+    assert.equal(a.counts.commits, 2);
+    assert.deepEqual(db.log.map(tx => [tx.mode, tx.puts]), [1, 0, 1, 0, 1, 1, 0].map(n => ['readwrite', n]));
+});
+
+test('runtime quota failures degrade once, prune once and recover on a later write', async t => {
+    const { store, db } = openStore(t);
+    const quota = new DOMException('full', 'QuotaExceededError');
+    const prune = t.mock.method(store, 'prune', async () => {});
+    const transaction = t.mock.method(db, 'transaction', () => { throw quota; });
+    await assert.rejects(store.writeEvents([{ id: 'a' }]), { name: quota.name });
+    await assert.rejects(store.put('meta', { key: 'key' }), { name: quota.name });
+    assert.equal(store.degradedReason, 'quota-exceeded');
+    assert.equal(prune.mock.callCount(), 1);
+    transaction.mock.restore();
+    store.channel.postMessage = () => { throw new Error('closed'); };
+    await store.putBiographies([{ identityKey: 'a' }]);
+    await store.putAffinities([{ pairKey: 'a|b' }]);
+    assert.equal(store.status, 'ready');
+});
+
+test('queued biography and affinity writes recheck their lease after loading', async t => {
+    const { store, db } = openStore(t);
+    const bio = new AgentBiographyService({ store });
+    const affinity = new RelationshipAffinityService({ store });
+    const row = { toRecord: () => ({ identityKey: 'a', pairKey: 'a|b' }) };
+    bio._dirty.add('a');
+    bio._biographies.set('a', Promise.resolve(row));
+    affinity._dirty.add('a|b');
+    affinity._affinities.set('a|b', row);
+    bio._holdsWriteLease = affinity._holdsWriteLease = () => false;
+    await Promise.all([bio.flush(), affinity.flush()]);
+    assert.equal(db.writes().length, 0);
+});
+
+test('biography baselines ignore missing and regressive token totals', t => {
+    const { store } = openStore(t);
+    const bio = new AgentBiographyService({ store });
+    bio._accepting = true;
+    bio._holdsWriteLease = () => true;
+    bio._ensureFounding = bio._mutate = () => {};
+    for (const input of [100, 0, 10, 90]) bio._handleAgentSeen({ ...resident, tokens: { input } });
+    assert.equal(bio._sessions.get(resident.id).tokenBaseline, 100);
 });

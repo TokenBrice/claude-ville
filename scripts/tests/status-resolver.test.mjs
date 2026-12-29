@@ -181,3 +181,10 @@ test('a Claude API 429 closing the turn remains a rate limit and clears on retry
     assert.equal(at({ ...failed, rateLimit: null }), AgentStatus.RATE_LIMITED);
     assert.equal(at({ ...failed, rateLimit: null, turnState: 'working' }), AgentStatus.WORKING);
 });
+
+test('provider quota kinds without HTTP status and question tools retain their meaning', () => {
+    for (const kind of ['rate_limit', 'rate_limited']) {
+        assert.equal(at({ ...fresh, turnState: 'awaiting_input', apiError: { kind } }), AgentStatus.RATE_LIMITED);
+    }
+    assert.equal(at({ ...fresh, lastTool: 'ask_question' }), AgentStatus.WAITING_ON_USER);
+});

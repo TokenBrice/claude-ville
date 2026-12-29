@@ -10,7 +10,7 @@ import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
 test('literal eventBus names are registered in EVENTS', () => {
   const root = fileURLToPath(new URL('../../claudeville/src/', import.meta.url));
   const names = new Set(Object.values(EVENTS));
-  const calls = /\beventBus\s*\??\.\s*(?:on|off|emit|once)\s*\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*[,)]/g;
+  const calls = /\beventBus\s*(?:\?\.|\.)\s*(?:on|off|emit|once)\s*(?:\?\.\s*)?\(\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*[,)]/g;
   for (const file of fs.readdirSync(root, { recursive: true })) {
     if (!/\.[cm]?js$/.test(file)) continue;
     const source = fs.readFileSync(path.join(root, file), 'utf8');

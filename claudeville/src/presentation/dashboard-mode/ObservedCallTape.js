@@ -21,6 +21,7 @@
 // - 9.11 — the selected detail draws the same cells at exactly 3x, with the
 //   fetched transcript's calls as 1 px ticks on the same time axis.
 
+import { verifiedOutcomeFromGitEvent } from '../../domain/services/VerifiedOutcome.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { bucketForStatus } from '../../domain/services/SignalLedger.js';
 import { STATUS_VISUALS } from '../../config/theme.js';
@@ -455,7 +456,9 @@ function isVerifiedGitEvent(event) {
     if (event.inferred === true) return false;
     const status = String(event.status || '').toLowerCase();
     if (status === 'failed' || status === 'rejected' || status === 'cancelled' || status === 'canceled') return false;
-    return event.type === 'commit' || event.type === 'push';
+    const exit = event.exitCode ?? event.exit_code ?? event.code ?? event.returnCode ?? event.return_code;
+    if (Number.isFinite(Number(exit)) && Number(exit) !== 0) return false;
+    return (event.type === 'commit' || event.type === 'push') && Boolean(verifiedOutcomeFromGitEvent(event));
 }
 
 export class ProjectHoursLedger {
@@ -578,7 +581,11 @@ export class ProjectHoursLedger {
     recordOutcome(projectKey, kind, at = this._now(), outcomeId = null, agentId = null) {
         const ts = Number(at);
         if (!Number.isFinite(ts) || (kind !== 'commit' && kind !== 'push')) return false;
-        const hour = this.cover(ts);
+        this.cover(this._now());
+        if (ts < this._dayStart || ts >= this._dayEnd) return false;
+        this._clock.setTime(ts);
+        const hour = this._clock.getHours();
+        if (!this._covered[hour]) return false;
         const key = String(projectKey || '_unknown');
         if (outcomeId != null) {
             const dedupeId = `${key}|${kind}|${outcomeId}`;

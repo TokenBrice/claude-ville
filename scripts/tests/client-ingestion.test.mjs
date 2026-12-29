@@ -358,7 +358,7 @@ test('shared git-wire changes refresh referenced events and outcomes for every s
     Date.now = () => now;
     Math.random = () => 0.5;
     const world = new World();
-    const manager = new AgentManager(world, null, { clock: () => START });
+    const manager = new AgentManager(world, null, { clock: () => now });
     const outcomes = [];
     const off = eventBus.on(VERIFIED_OUTCOME_EVENT, outcome => outcomes.push(outcome));
     try {

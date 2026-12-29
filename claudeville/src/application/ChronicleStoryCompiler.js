@@ -80,7 +80,7 @@ export const ILLUMINATOR_COUNT_KEYS = Object.freeze([
     'agents',
 ]);
 
-export const SPRITE_ID_RE = /^agent\.[a-z0-9]+\.[a-z0-9]+(\.[a-z0-9]+)?$/;
+export const SPRITE_ID_RE = /^agent\.[a-z0-9]+\.[a-z0-9]+(\.[a-z0-9]+){0,2}$/;
 export const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const ALLOWED_SYMBOLIC_KEYS = Object.freeze(new Set([
@@ -509,7 +509,7 @@ function formatCalendarDate(dateKey) {
 function archetypeForSpriteId(spriteId) {
     if (ARCHETYPE_BY_SPRITE_BASE[spriteId]) return ARCHETYPE_BY_SPRITE_BASE[spriteId];
     const parts = spriteId.split('.');
-    if (parts.length === 4) {
+    if (parts.length >= 4) {
         const base = parts.slice(0, 3).join('.');
         if (ARCHETYPE_BY_SPRITE_BASE[base]) return ARCHETYPE_BY_SPRITE_BASE[base];
     }

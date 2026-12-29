@@ -19,6 +19,7 @@ async function shell(t) {
     let app;
     t.after(() => {
         app?.dashboardRenderer?.destroy();
+        app?._stopDashboardObservers();
         for (const off of app?._eventUnsubscribers || []) off();
     });
     const location = new URL('http://localhost:4000/');
@@ -213,4 +214,64 @@ test('an early module import boots once at DOM readiness without waiting for win
     assert.equal(boot.mock.callCount(), 1);
     window.dispatchEvent(new Event('load'));
     assert.equal(boot.mock.callCount(), 1);
+});
+
+test('a retry joins asset readiness and overlapping renderer loads share one mount', async t => {
+    const app = await shell(t);
+    const assets = Promise.withResolvers();
+    const mount = Promise.withResolvers();
+    app._bootState = 'booting';
+    app._syncVillageSources = t.mock.fn();
+    app._loadRendererOnce = t.mock.fn(() => mount.promise);
+    app._bootPromise = assets.promise.then(() => app._loadRenderer());
+    const retry = app._retryVillage();
+    await nextTurn();
+    assert.equal(app._loadRendererOnce.mock.callCount(), 0);
+    assets.resolve();
+    await nextTurn();
+    const joined = app._loadRenderer();
+    assert.equal(app._loadRendererOnce.mock.callCount(), 1);
+    mount.resolve();
+    await joined;
+    assert.equal(await retry, app);
+    assert.equal(app._syncVillageSources.mock.callCount(), 1);
+});
+
+test('World cancels a deferred Dashboard switch even when already in World', async t => {
+    const app = await shell(t);
+    const buttons = new Map(['btnModeDashboard', 'btnModeCharacter'].map(id => [id, Object.assign(new EventTarget(), {
+        isConnected: true, setAttribute() {}, removeAttribute() {},
+    })]));
+    document.getElementById = id => buttons.get(id);
+    app.modeManager = { switchMode: t.mock.fn() };
+    const pending = Promise.withResolvers();
+    app._loadDashboard = () => pending.promise;
+    app._bindDeferredDashboard();
+    buttons.get('btnModeDashboard').dispatchEvent(new Event('click'));
+    buttons.get('btnModeCharacter').dispatchEvent(new Event('click'));
+    pending.resolve(true);
+    await nextTurn();
+    assert.equal(app.modeManager.switchMode.mock.callCount(), 0);
+    assert.equal(buttons.get('btnModeDashboard').disabled, false);
+});
+
+test('failed Dashboard construction preserves pre-visit worktree activity and observers', async t => {
+    const app = await shell(t);
+    const lead = { id: 'lead', projectPath: '/repo/sub', repoRoot: '/repo' };
+    const child = { id: 'child', rootSessionId: lead.id, parentSessionId: 'absent', projectPath: '/worktree', currentTool: 'Read' };
+    app.world = { agents: new Map([[lead.id, lead], [child.id, child]]) };
+    app._startDashboardObservers();
+    const { hours } = app._dashboardObservers;
+    app._preloadDashboard = async () => ({ DashboardRenderer: class { constructor() { throw new Error('test'); } } });
+    assert.equal(await app._loadDashboard(), false);
+    eventBus.emit('agent:updated', { ...child, currentTool: 'Edit' });
+    const hour = hours.hoursFor('/repo')[new Date().getHours()];
+    assert.deepEqual([hour.look, hour.act], [1, 1]);
+    assert.equal(hours.hoursFor('/worktree')[hour.hour].act, 0);
+});
+
+test('REST rejects a malformed roster instead of clearing sessions', async t => {
+    const { ClaudeDataSource } = await import('../../claudeville/src/infrastructure/ClaudeDataSource.js');
+    t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ sessions: {} }) }));
+    await assert.rejects(new ClaudeDataSource().getSessions(), /Invalid sessions/);
 });

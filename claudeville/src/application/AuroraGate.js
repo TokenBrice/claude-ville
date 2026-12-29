@@ -64,7 +64,6 @@ export class AuroraGate {
     async evaluate(now = Date.now(), signals = {}) {
         const localDate = localDateKey(now);
         const force = Boolean(signals.force);
-        if (!force && await this._hasFired(localDate)) return 'skip';
         this._trimMilestones(now);
 
         const release = this.recentMilestones.some(item => item.kind === 'release');
@@ -74,6 +73,12 @@ export class AuroraGate {
         const shouldFire = force || Boolean(signals.release || signals.quotaRollover || signals.majorVerified || release || majorVerified);
         if (!shouldFire) return 'skip';
 
+        if (this.store?.claimAurora) {
+            try {
+                return await this.store.claimAurora({ localDate, ts: now, signals }) ? 'fire' : 'skip';
+            } catch { return 'fire'; } // Storage unavailable: visual only.
+        }
+        if (!force && await this._hasFired(localDate)) return 'skip';
         await this._markFired(localDate, now, signals);
         return 'fire';
     }

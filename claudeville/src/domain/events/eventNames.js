@@ -54,6 +54,7 @@ export const EVENTS = Object.freeze({
     FPS_UPDATED: 'fps:updated',
     HARBOR_FOCUS_FLEET: 'harbor:focus-fleet',
     HARBOR_RELEASE_BURST: 'harbor:release-burst',
+    HARBOR_REPO_CHRISTENED: 'harbor:repo-christened',
     HARBOR_UPDATED: 'harbor:updated',
     REPOSITORY_GIT_UPDATED: 'repository:git-updated',
     MODE_CHANGED: 'mode:changed',

@@ -105,6 +105,7 @@ test('daily project and provider totals survive a ledger reload', async () => {
     };
     const firstAgent = session('a', '/work/persisted', 'opencode', 100, 1);
     const first = new SpendLedger(worldOf(firstAgent), { store });
+    await first._load(now);
     first.sample(now);
     firstAgent.tokens.input += 400;
     firstAgent.cost += 0.25;

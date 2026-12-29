@@ -233,25 +233,45 @@ export class ChronicleDressingLedger {
     // Counts a freshly planted record once, if its source event is verified;
     // `hold` withholds a release from the bunting until `reveal`.
     async note(store, record, event, { hold = false } = {}) {
-        if (!record?.id || this._idSet.has(record.id) || !verifiedOutcomeFromGitEvent(event)) return false;
-        this._remember(record.id);
-        this.counts.records += 1;
-        if (record.kind === 'release') {
-            this.counts.release += 1;
-            if (hold) this._held.add(String(record.id));
-        } else if (String(event?.type || '').toLowerCase() === 'commit') {
-            this.counts.commits += 1;
-            if (isFeatFixCommit(event)) this.counts.featFix += 1;
-        }
-        if (typeof store?.setMeta === 'function') {
-            await store.setMeta(CHRONICLE_DRESSING_META_KEY, { ...this.counts, ids: [...this._ids] });
-        }
-        return true;
+        if (!record?.id || this._idSet.has(String(record.id))
+            || gitEventFailed(event) || !verifiedOutcomeFromGitEvent(event)) return false;
+        const id = String(record.id);
+        let added = false;
+        const update = current => {
+            const ids = Array.isArray(current?.ids) ? current.ids : this._ids;
+            if (ids.includes(id)) return current;
+            const counts = {};
+            for (const key of Object.keys(this.counts)) {
+                const value = Math.floor(Number(current?.[key]));
+                counts[key] = Number.isFinite(value) ? Math.max(this.counts[key], value) : this.counts[key];
+            }
+            counts.records++;
+            if (record.kind === 'release') counts.release++;
+            else if (String(event.type).toLowerCase() === 'commit') {
+                counts.commits++;
+                if (isFeatFixCommit(event)) counts.featFix++;
+            }
+            added = true;
+            return { ...counts, ids: [...ids, id].slice(-DRESSING_ID_LIMIT) };
+        };
+        const saved = store?.updateMeta
+            ? await store.updateMeta(CHRONICLE_DRESSING_META_KEY, update)
+            : update(null);
+        if (!saved) return false;
+        for (const key of Object.keys(this.counts)) this.counts[key] = Number(saved[key]) || 0;
+        for (const key of saved.ids) this._remember(key);
+        if (added && hold && record.kind === 'release') this._held.add(id);
+        if (!store?.updateMeta) await store?.setMeta?.(CHRONICLE_DRESSING_META_KEY, saved);
+        return added;
     }
 }
 
 function textOf(value) {
     return String(value || '').trim();
+}
+
+function monumentProject(event, fallback) {
+    return textOf(event.repoRoot || event.project || event.repository || event.repo || fallback || 'unknown');
 }
 
 function subjectKeyOf(label) {
@@ -378,8 +398,9 @@ function gitEventFailed(event) {
 // absence of a result is never success, so it plants nothing.
 function mergeLanded(event) {
     if (!event || event.dryRun === true || gitEventFailed(event)) return false;
-    if (event.success === true) return true;
     const rawExit = event.exitCode ?? event.exit_code;
+    if (typeof rawExit === 'string' && !rawExit.trim()) return false;
+    if (event.success === true) return true;
     if (rawExit !== null && rawExit !== undefined && Number.isFinite(Number(rawExit))) return Number(rawExit) === 0;
     return /^(success|succeeded|completed|landed|merged|verified)$/i.test(textOf(event.status));
 }
@@ -418,6 +439,7 @@ export class MonumentRules {
                 : null;
         }
         if (type === 'commit') {
+            if (gitEventFailed(event) || !verifiedOutcomeFromGitEvent(event)) return null;
             return this._featureStone(event);
         }
         if (type === 'pr-merge') {
@@ -428,7 +450,7 @@ export class MonumentRules {
 
     _releaseStone(event) {
         const ref = targetReleaseRef(event);
-        const project = textOf(event.project || event.repository || event.repo || 'unknown');
+        const project = monumentProject(event);
         return {
             kind: 'release',
             district: 'harbor',
@@ -442,7 +464,7 @@ export class MonumentRules {
         const parsed = conventionalType(
             event.subject || event.message || event.label || commitMessageFromCommand(event.command) || event.command
         );
-        const project = textOf(event.project || event.repository || event.repo || 'unknown');
+        const project = monumentProject(event);
         if (!parsed || !DISTRICT_BY_TYPE[parsed.type]) {
             return parsed && UNPLANTED_TYPES.has(parsed.type) ? null : this._untypedCommitStone(event, project);
         }
@@ -458,7 +480,6 @@ export class MonumentRules {
     // D3 — only a verified commit: an untyped subject carries no claim of its
     // own, so the commit's observed success is the whole of its evidence.
     _untypedCommitStone(event, project) {
-        if (!verifiedOutcomeFromGitEvent(event)) return null;
         const label = textOf(event.subject || event.message) || commitSubject(event) || 'a commit';
         return {
             kind: 'commit',
@@ -472,7 +493,7 @@ export class MonumentRules {
     // W7.9 — a merged pull request stands in its title type's district when
     // the title is conventional, else at the Harbor quay it sailed in to.
     _pullRequestStone(event) {
-        const project = textOf(event.project || event.repository || event.repo || 'unknown');
+        const project = monumentProject(event);
         const parsed = conventionalType(event.subject || event.title || event.label);
         const typed = parsed && DISTRICT_BY_TYPE[parsed.type] ? parsed : null;
         return {
@@ -500,7 +521,7 @@ export class MonumentRules {
         const result = this.classify(event);
         if (!result) return null;
         const now = Number(context.now || Date.now());
-        const project = textOf(event.project || event.repository || event.repo || context.project || 'unknown');
+        const project = monumentProject(event, context.project);
         const id = stableHash(result.dedupKey);
         if (seen?.has(id)) return null;
         const placement = chooseMonumentPlacement(result.district, {

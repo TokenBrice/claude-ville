@@ -16,7 +16,7 @@ const rules = new MonumentRules();
 const T0 = 1_800_000_000_000;
 
 function commit(message, sha = message) {
-    return { type: 'commit', subject: message, sha, project: '/repos/claude-ville', ts: T0 };
+    return { type: 'commit', success: true, subject: message, sha, project: '/repos/claude-ville', ts: T0 };
 }
 
 test('W7.9: docs, test and upkeep commits plant in their districts', () => {

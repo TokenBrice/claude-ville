@@ -1,5 +1,5 @@
 import { i18n } from '../../config/i18n.js';
-import { isWaitingOnCrew, isWatchingOnPoll } from './StatusResolver.js';
+import { ASK_TOOLS, isWaitingOnCrew, isWatchingOnPoll } from './StatusResolver.js';
 
 const SCRIPT_WRAPPER = Object.freeze({ category: 'exec', verb: 'run a script' });
 
@@ -361,6 +361,7 @@ const TOOL_NAME_ALIASES = Object.freeze({
     web_search: 'WebSearch',
     search_web: 'WebSearch',
     ask_question: 'AskUserQuestion',
+    request_user_input: 'functions.request_user_input',
     schedule: 'ScheduleWakeup',
 });
 
@@ -405,7 +406,7 @@ export const SHELL_TOOL_NAMES = new Set([
     'command_execution',
 ]);
 
-const MULTI_TOOL_PRIORITY = ['harbor', 'taskboard', 'command', 'forge', 'archive', 'portal', 'mine'];
+const MULTI_TOOL_PRIORITY = ['harbor', 'taskboard', 'command', 'forge', 'archive', 'portal', 'mine', 'watchtower'];
 
 const NORMALIZED_INPUT_FIELDS = Object.freeze([
     'cmd',
@@ -483,7 +484,11 @@ const FILE_MUTATION_TOOL_NAME_PATTERN = /apply_patch|edit|write|update_file|crea
 const TEAM_TOOL_NAME_PATTERN = /team|parallel/;
 const TASK_TOOL_NAME_PATTERN = /task|todo|plan/;
 const READ_TOOL_NAME_PATTERN = /read|grep|glob|find|search/;
-const COMMAND_TOOL_NAME_PATTERN = /spawn_agent|send_input|resume_agent|close_agent|team|parallel/;
+const COMMAND_TOOL_NAMES = new Set([
+    ...COMMAND_AGENT_TOOLS,
+    ...toolNamesWhere(metadata => metadata.classification?.building === 'command'),
+    ...MULTI_TOOL_NAMES,
+].map(name => name.toLowerCase().replace(/^functions\./, '')));
 
 // WL-4 — an MCP tool (`mcp__<server>__<tool>`) places by its tool verb when
 // the building is unambiguous: research verbs to the Archive, edit, write
@@ -947,6 +952,7 @@ const TOOL_ACTION_CATEGORIES = Object.freeze({
 
 export function toolActionCategory(tool) {
     const name = String(tool || '').trim();
+    if (ASK_TOOLS.has(name)) return 'think';
     return TOOL_ACTION_CATEGORIES[name.toLowerCase().replace(/^functions\./, '')]
         || MCP_TOOL_VERB_CLASSIFICATIONS[mcpToolVerb(name)]?.category
         || toolCategory(name);
@@ -1066,8 +1072,6 @@ export function isTaskCommandInput(input) {
 }
 
 export function isCommandToolName(toolName) {
-    const tool = String(toolName || '').toLowerCase();
-    return COMMAND_TOOL_NAME_PATTERN.test(tool) ||
-        tool === 'task' ||
-        tool === 'multi_tool_use';
+    const name = String(toolName || '').toLowerCase().replace(/^functions\./, '');
+    return COMMAND_TOOL_NAMES.has(name);
 }

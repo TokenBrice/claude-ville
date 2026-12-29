@@ -103,8 +103,6 @@ export function normalizeDaySky(value) {
 }
 
 const RETENTION_MS = {
-    manifests: 24 * 60 * 60 * 1000,
-    pinnedManifest: 7 * 24 * 60 * 60 * 1000,
     monuments: 30 * 24 * 60 * 60 * 1000,
     affinities: 30 * 24 * 60 * 60 * 1000,
     // EN-2 — a villager nobody has seen for half a year leaves the book of
@@ -129,7 +127,7 @@ function requestToPromise(request) {
 function txDone(tx) {
     return new Promise((resolve, reject) => {
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = event => reject(event?.target?.error || tx.error);
         tx.onabort = () => reject(tx.error);
     });
 }
@@ -285,7 +283,7 @@ function readTrailIntervals(store, lower, upper) {
 
 // A replay has no live writer, lease, broadcast channel or schema upgrade.
 // Opening a missing database raises upgradeneeded; aborting leaves it absent.
-export async function readRecordedDay({ lower, upper }) {
+export async function readRecordedDay({ lower, upper, openTimeoutMs = CHRONICLE_OPEN_TIMEOUT_MS }) {
     const open = indexedDB.open(DB_NAME);
     let absent = false;
     open.onupgradeneeded = () => {
@@ -294,7 +292,25 @@ export async function readRecordedDay({ lower, upper }) {
     };
     let db;
     try {
-        db = await requestToPromise(open);
+        db = await new Promise((resolve, reject) => {
+            let expired = false;
+            const fail = message => {
+                expired = true;
+                clearTimeout(timer);
+                reject(new Error(message));
+            };
+            const timer = setTimeout(() => fail('Recorded day open timed out'), openTimeoutMs);
+            open.onblocked = () => fail('Recorded day open blocked');
+            open.onerror = () => {
+                clearTimeout(timer);
+                reject(open.error);
+            };
+            open.onsuccess = () => {
+                clearTimeout(timer);
+                if (expired) open.result.close();
+                else resolve(open.result);
+            };
+        });
     } catch (error) {
         if (absent) return { events: [], samples: [] };
         throw error;
@@ -334,6 +350,7 @@ export class ChronicleStore {
         this.isDegraded = false;
         this.degradedReason = null;
         this.degradedError = null;
+        this._retryOpenAt = Infinity;
         this._statusListener = typeof onStatusChange === 'function' ? onStatusChange : null;
         this.channel = typeof BroadcastChannel !== 'undefined'
             ? new BroadcastChannel(DB_NAME + this.storageNamespace)
@@ -359,7 +376,8 @@ export class ChronicleStore {
         if (this._closed) return Promise.reject(new Error('ChronicleStore is closed'));
         if (this.db) return Promise.resolve(this);
         if (this._openPromise) return this._openPromise;
-        if (this.degradedError) return Promise.reject(this.degradedError);
+        if (this.degradedError && nowMs() < this._retryOpenAt) return Promise.reject(this.degradedError);
+        this._retryOpenAt = Infinity;
         if (typeof indexedDB === 'undefined') {
             const error = new Error('IndexedDB is not available in this browser context');
             this._setStatus('degraded', { reason: 'indexeddb-unavailable', error });
@@ -419,6 +437,7 @@ export class ChronicleStore {
                     this._setStatus('idle');
                 };
                 this.db = db;
+                this._openFailures = 0;
                 this._setStatus('ready');
                 resolve(this);
             };
@@ -457,6 +476,8 @@ export class ChronicleStore {
                     `ChronicleStore open timed out after ${this.openTimeoutMs}ms`,
                 );
                 error.code = 'CHRONICLE_STORE_OPEN_TIMEOUT';
+                this._retryOpenAt = nowMs() + Math.min(60_000, this.openTimeoutMs * 2 ** (this._openFailures || 0));
+                this._openFailures = (this._openFailures || 0) + 1;
                 fail(error, reason);
             }, this.openTimeoutMs);
             timeoutId?.unref?.();
@@ -498,7 +519,7 @@ export class ChronicleStore {
                 status: this.status,
                 isDegraded: this.isDegraded,
                 reason: this.degradedReason,
-                error: this.degradedError,
+                error: error ?? this.degradedError,
             });
         } catch { /* status reporting must never break storage */ }
         eventBus.emit(EVENTS.CHRONICLE_STATUS, {
@@ -507,57 +528,93 @@ export class ChronicleStore {
         });
     }
 
-    async put(storeName, record) {
+    // Issue all requests synchronously, including follow-ups in IDB success
+    // handlers. A clone/key error must abort the entire batch.
+    async _write(storeName, issue) {
         await this.open();
-        const tx = this.db.transaction(storeName, 'readwrite');
-        tx.objectStore(storeName).put(record);
-        await txDone(tx);
+        let tx;
+        let done;
+        try {
+            tx = this.db.transaction(storeName, 'readwrite');
+            done = txDone(tx);
+            issue(tx.objectStore(storeName));
+            await done;
+            if (this.isDegraded && !this._pruningForQuota) {
+                this._setStatus('ready');
+                this._quotaPruned = false;
+            }
+        } catch (error) {
+            try { tx?.abort(); } catch { /* already aborted */ }
+            await done?.catch(() => {});
+            const quota = error?.name === 'QuotaExceededError';
+            const reason = quota ? 'quota-exceeded' : 'transaction-failed';
+            if (this.degradedReason !== reason) this._setStatus('degraded', { reason, error, terminal: false });
+            if (quota && !this._quotaPruned) {
+                this._quotaPruned = true;
+                this._pruningForQuota = true;
+                try { await this.prune(); } catch { /* preserve the original error */ }
+                finally { this._pruningForQuota = false; }
+            }
+            throw error;
+        }
+    }
+
+    _broadcast(message) {
+        try { this.channel?.postMessage?.(message); } catch { /* committed before channel closure */ }
+    }
+
+    async put(storeName, record) {
+        await this._write(storeName, store => store.put(record));
         return record;
     }
 
     async updateCommitIdentity(id, identity) {
-        await this.open();
-        const tx = this.db.transaction('events', 'readwrite');
-        const done = txDone(tx);
-        enrichCommit(tx.objectStore('events'), id, identity);
-        await done;
+        await this._write('events', store => enrichCommit(store, id, identity));
     }
 
-    /** New events and `[id, identity]` commit enrichments, in one transaction. */
+    /** New events and [id, identity] commit enrichments, in one transaction. */
     async writeEvents(records = [], identities = []) {
         if (!records.length && !identities.length) return;
-        await this.open();
-        const tx = this.db.transaction('events', 'readwrite');
-        const done = txDone(tx);
-        try {
-            const events = tx.objectStore('events');
+        await this._write('events', events => {
             for (const record of records) events.put(record);
             for (const [id, identity] of identities) enrichCommit(events, id, identity);
-        } catch (error) {
-            // As in bulkPut: a synchronous error must not commit half a batch.
-            try { tx.abort(); } catch { /* transaction may already be aborted */ }
-            await done.catch(() => {});
-            throw error;
-        }
-        await done;
+        });
     }
 
     async bulkPut(storeName, records = []) {
         if (!records.length) return 0;
-        await this.open();
-        const tx = this.db.transaction(storeName, 'readwrite');
-        const done = txDone(tx);
-        try {
-            const store = tx.objectStore(storeName);
+        await this._write(storeName, store => {
             for (const record of records) store.put(record);
-        } catch (error) {
-            // A synchronous clone/key error must not commit a partial batch.
-            try { tx.abort(); } catch { /* transaction may already be aborted */ }
-            await done.catch(() => {});
-            throw error;
-        }
-        await done;
+        });
         return records.length;
+    }
+
+    // Returning the current row leaves it untouched. The callback must be
+    // synchronous so another tab cannot interleave its own read and write.
+    async _updateRow(storeName, key, update) {
+        let result;
+        await this._write(storeName, store => {
+            const request = store.get(key);
+            request.onsuccess = () => {
+                result = update(request.result);
+                if (result !== request.result) store.put(result);
+            };
+        });
+        return result;
+    }
+
+    async updateMeta(key, update) {
+        const row = await this._updateRow('meta', key, current => {
+            const value = update(current?.value);
+            return current && value === current.value ? current : { key, value, ts: nowMs() };
+        });
+        return row.value;
+    }
+
+    async claimAurora(record) {
+        const row = await this._updateRow('auroraLog', record.localDate, current =>
+            record.signals?.force ? record : current || record);
+        return row === record;
     }
 
     async get(storeName, key) {
@@ -651,8 +708,6 @@ export class ChronicleStore {
     }
 
     async prune(now = nowMs()) {
-        const manifestCutoff = now - RETENTION_MS.manifests;
-        const pinnedCutoff = now - RETENTION_MS.pinnedManifest;
         const expire = (name, index, upper) => this._pruneStore(name, (store, onDone) => {
             deleteOldest(store, index, this._range(null, upper), PRUNE_CHUNK_KEYS, onDone);
         });
@@ -660,9 +715,20 @@ export class ChronicleStore {
         // transaction over all of them held up every write for its whole run.
         // Each step finishes on its own, so an interrupted prune is resumed by
         // the next one.
-        const manifests = await this._pruneStore('manifests', (store, onDone) => {
+        // Spend history outlives the server journal. Coverage and sky follow
+        // the event window. Never expire lifetime counters or writer leases.
+        const dayKey = days => {
+            const date = new Date(eventRetentionCutoff(now, days));
+            return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+        };
+        const eventDay = dayKey(this.eventRetentionDays);
+        const spendDay = dayKey(180);
+        const meta = await this._pruneStore('meta', (store, onDone) => {
             deleteByCursor(store, null, {
-                shouldDelete: record => Number(record.ts || 0) < (record.pinned ? pinnedCutoff : manifestCutoff),
+                shouldDelete: ({ key }) => {
+                    const match = /^(usageLedger|coverage|sky):(\d{4}-\d{2}-\d{2})$/.exec(key);
+                    return match && match[2] < (match[1] === 'usageLedger' ? spendDay : eventDay);
+                },
                 limit: PRUNE_CHUNK_KEYS,
             }, onDone);
         });
@@ -684,7 +750,7 @@ export class ChronicleStore {
             overflowOf(store, EVENT_RETENTION_MAX_ROWS, onDone, count => deleteOldest(store, 'ts', null, count, onDone));
         });
         await this.put('meta', { key: 'lastPruneAt', value: now });
-        return { manifests, monuments, trailSamples, affinities, biographies, events };
+        return { meta, monuments, trailSamples, affinities, biographies, events };
     }
 
     async getMeta(key, fallback = null) {
@@ -789,9 +855,7 @@ export class ChronicleStore {
             this._recentCommitIds = null;
             throw error;
         }
-        try {
-            this.channel?.postMessage?.({ type: 'lifetime-counts-updated' });
-        } catch { /* the counts are already durable */ }
+        this._broadcast({ type: 'lifetime-counts-updated' });
     }
 
     async recordCommit(projectId, now = nowMs()) {
@@ -1150,7 +1214,7 @@ export class ChronicleStore {
     async putBiographies(records = []) {
         await this.bulkPut('biographies', records);
         for (const record of records) {
-            this.channel?.postMessage?.({
+            this._broadcast({
                 type: 'biography-updated',
                 identityKey: record.identityKey,
                 schemaVersion: record.schemaVersion,
@@ -1169,10 +1233,7 @@ export class ChronicleStore {
      * return the original record unchanged.
      */
     async recordFounding(record) {
-        const existing = await this.getFounding();
-        if (existing) return existing;
-        await this.setMeta(FOUNDING_META_KEY, record);
-        return record;
+        return this.updateMeta(FOUNDING_META_KEY, existing => existing || record);
     }
 
     async getAffinity(pairKey) {
@@ -1212,7 +1273,7 @@ export class ChronicleStore {
     async putAffinities(records = []) {
         await this.bulkPut('affinities', records);
         for (const record of records) {
-            this.channel?.postMessage?.({
+            this._broadcast({
                 type: 'affinity-updated',
                 pairKey: record.pairKey,
                 schemaVersion: record.schemaVersion,
@@ -1223,37 +1284,32 @@ export class ChronicleStore {
 
     // Claim the writer and update the sample in one transaction, even when tabs wake together.
     async _writeMetaSample(key, update) {
-        await this.open();
-        const tx = this.db.transaction('meta', 'readwrite');
-        const done = txDone(tx);
-        const meta = tx.objectStore('meta');
-        const lease = meta.get(META_LEASE_KEY);
         let value = null;
-        lease.onsuccess = () => {
-            const current = lease.result;
-            const ts = nowMs();
-            if (current?.token !== this._metaLeaseToken && current?.expiresAt > ts) return;
-            const row = meta.get(key);
-            row.onsuccess = () => {
-                value = update(row.result?.value);
-                meta.put({ key, value, ts });
-                meta.put({ key: META_LEASE_KEY, token: this._metaLeaseToken, expiresAt: ts + COVERAGE_WRITE_INTERVAL_MS + DEFAULT_LEASE_TTL_MS });
+        await this._write('meta', meta => {
+            const lease = meta.get(META_LEASE_KEY);
+            lease.onsuccess = () => {
+                const current = lease.result;
+                const ts = nowMs();
+                if (current?.token !== this._metaLeaseToken && current?.expiresAt > ts) return;
+                const row = meta.get(key);
+                row.onsuccess = () => {
+                    value = update(row.result?.value);
+                    meta.put({ key, value, ts });
+                    meta.put({ key: META_LEASE_KEY, token: this._metaLeaseToken, expiresAt: ts + COVERAGE_WRITE_INTERVAL_MS + DEFAULT_LEASE_TTL_MS });
+                };
             };
-        };
-        await done;
+        });
         return value;
     }
 
     async releaseMetaLease() {
         if (!this.db) return;
-        const tx = this.db.transaction('meta', 'readwrite');
-        const done = txDone(tx);
-        const meta = tx.objectStore('meta');
-        const lease = meta.get(META_LEASE_KEY);
-        lease.onsuccess = () => {
-            if (lease.result?.token === this._metaLeaseToken) meta.delete(META_LEASE_KEY);
-        };
-        await done;
+        await this._write('meta', meta => {
+            const lease = meta.get(META_LEASE_KEY);
+            lease.onsuccess = () => {
+                if (lease.result?.token === this._metaLeaseToken) meta.delete(META_LEASE_KEY);
+            };
+        });
     }
 
     acquireCaptureLease({ ttlMs = DEFAULT_LEASE_TTL_MS } = {}) {

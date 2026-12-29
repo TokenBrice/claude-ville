@@ -510,7 +510,7 @@ export class RelationshipAffinityService {
             if (missing.length) await this._mergeMissingPairs(missing);
             const records = keys.map(key => this._affinities.get(key))
                 .filter(Boolean).map(affinity => affinity.toRecord());
-            if (records.length) await this.store.putAffinities(records);
+            if (records.length && this._holdsWriteLease()) await this.store.putAffinities(records);
         } catch (err) {
             for (const pairKey of keys) this._dirty.add(pairKey);
             console.warn('[RelationshipAffinityService] flush failed:', err?.message || err);
@@ -1023,6 +1023,7 @@ export class RelationshipAffinityService {
             this._flushTimer = null;
             this.flush().catch(() => {});
         }, FLUSH_DEBOUNCE_MS);
+        this._flushTimer.unref?.();
     }
 
     _touchAffinity(pairKey, affinity = this._affinities.get(pairKey)) {

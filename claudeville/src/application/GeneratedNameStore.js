@@ -334,6 +334,9 @@ export class GeneratedNameStore {
                 agentName: teamInfo?.name || session.name || session.agentName || null,
                 projectPath: session.project || null,
                 agentType: session.agentType || null,
+                teamName: teamInfo?.teamName || session.teamName || null,
+                subagentKind: typeof session.subagentKind === 'string' ? session.subagentKind.trim().slice(0, 128) : null,
+                userNamed: session.userNamed === true,
                 parentSessionId: session.parentSessionId || null,
             });
             if (identityKey) keys.add(identityKey);

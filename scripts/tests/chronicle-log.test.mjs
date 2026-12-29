@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ChronicleLog, commitSubject, summarizeDay, ChronicleEventKind } from '../../claudeville/src/application/ChronicleLog.js';
+import { ChronicleLog, pushOutcome, commitSubject, summarizeDay, ChronicleEventKind } from '../../claudeville/src/application/ChronicleLog.js';
 import { AgentManager } from '../../claudeville/src/application/AgentManager.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
@@ -491,6 +491,7 @@ test('subject matching uses complete normalized text, nearby timestamps and one 
 test('a paired commit remains claimed after reload with only one side of the pair present', async () => {
     const { ChronicleStore } = await import('../../claudeville/src/infrastructure/ChronicleStore.js');
     const store = fakeStore();
+    store._write = ChronicleStore.prototype._write;
     store.updateCommitIdentity = ChronicleStore.prototype.updateCommitIdentity;
     store.open = async () => {};
     store.db = {
@@ -522,4 +523,18 @@ test('a paired commit remains claimed after reload with only one side of the pai
     assert.equal(store.rows[0].sha, scan.sha.padEnd(40, '0'));
     await poll({ ...scan, id: 'other', sha: 'abc1235', ts: ts + 1 });
     assert.equal(store.rows.length, 2);
+});
+
+test('unreadable days propagate and transient transaction failures retry once', async () => {
+    const store = fakeStore();
+    store.queryRange = async () => { throw new Error('unreadable'); };
+    let attempts = 0;
+    store.writeEvents = async () => { if (++attempts === 1) throw new Error('temporary'); };
+    const log = new ChronicleLog({ store });
+    await assert.rejects(log.readDay(), /unreadable/);
+    await assert.rejects(log.readDayPage(), /unreadable/);
+    await log._writeEvents([{ id: 'a' }], []);
+    assert.equal(attempts, 2);
+    assert.equal(pushOutcome({ exit_code: 1 }), 'failed');
+    assert.equal(pushOutcome({ exit_code: '' }), null);
 });

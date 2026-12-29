@@ -619,25 +619,41 @@ export class ChronicleLog {
             this._pendingRecords.clear();
             this._pendingIdentities.clear();
             return this._writeEvents(records, identities);
-        }).catch(() => { /* the day book is best effort; never break the app */ });
+        }).catch(error => console.warn('[ChronicleLog] Write retries exhausted', error));
         return this._writeTail;
     }
 
     async _writeEvents(records, identities) {
         if (typeof this.store.writeEvents === 'function') {
-            try {
-                await this.store.writeEvents(records, identities);
-                return;
-            } catch {
-                // Retry row-by-row so one bad record never drops the rest of the batch.
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    await this.store.writeEvents(records, identities);
+                    return;
+                } catch (error) {
+                    // Do not turn an unavailable database into thousands of failed writes.
+                    if (attempt && this.store.isDegraded && error?.name !== 'DataCloneError'
+                        && error?.name !== 'DataError') throw error;
+                }
             }
         }
-        for (const record of records) {
-            try { await this.store.put('events', record); } catch { /* keep the other rows */ }
-        }
-        for (const [id, identity] of identities) {
-            try { await this.store.updateCommitIdentity(id, identity); } catch { /* keep the original entry */ }
-        }
+        // Isolate malformed rows, but stop if the entire store is failing.
+        let failures = 0;
+        let lastError;
+        const write = async operation => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    await operation();
+                    return;
+                } catch (error) {
+                    if (!attempt) continue;
+                    lastError = error;
+                    if (++failures >= 8) throw error;
+                }
+            }
+        };
+        for (const record of records) await write(() => this.store.put('events', record));
+        for (const [id, identity] of identities) await write(() => this.store.updateCommitIdentity(id, identity));
+        if (failures) throw lastError;
     }
 
     // D2 — `outcome:mended` (World mode's event stream): `label` is the
@@ -935,16 +951,8 @@ export class ChronicleLog {
     async readDay(date = new Date()) {
         if (!this.store) return [];
         const { lower, upper } = dayBounds(date);
-        try {
-            await this._drainWrites();
-            return await this.store.queryRange('events', {
-                index: 'ts',
-                lower,
-                upper,
-            });
-        } catch {
-            return [];
-        }
+        await this._drainWrites();
+        return this.store.queryRange('events', { index: 'ts', lower, upper });
     }
 
     /**
@@ -961,30 +969,26 @@ export class ChronicleLog {
             summary: createDaySummary(),
             events: [],
         };
-        try {
-            if (typeof this.store.reduceRange === 'function') {
-                await this._drainWrites();
-                const folded = await this._foldDay(state, (result, event) => {
-                    accumulateDaySummary(result.summary, event);
-                    if (result.events.length < pageLimit) result.events.push(event);
-                    return result;
-                }, date, 'prev');
-                const summary = finalizeDaySummary(folded.summary);
-                return {
-                    events: folded.events,
-                    summary,
-                    totalCount: summary.totalEvents,
-                };
-            }
-            const all = await this.readDay(date);
+        if (typeof this.store.reduceRange === 'function') {
+            await this._drainWrites();
+            const folded = await this._foldDay(state, (result, event) => {
+                accumulateDaySummary(result.summary, event);
+                if (result.events.length < pageLimit) result.events.push(event);
+                return result;
+            }, date, 'prev');
+            const summary = finalizeDaySummary(folded.summary);
             return {
-                events: all.slice(-pageLimit).reverse(),
-                summary: summarizeDay(all),
-                totalCount: all.length,
+                events: folded.events,
+                summary,
+                totalCount: summary.totalEvents,
             };
-        } catch {
-            return { events: [], summary: summarizeDay([]), totalCount: 0 };
         }
+        const all = await this.readDay(date);
+        return {
+            events: all.slice(-pageLimit).reverse(),
+            summary: summarizeDay(all),
+            totalCount: all.length,
+        };
     }
 
     /**
@@ -1306,13 +1310,15 @@ export function pushOutcome(event = {}) {
     if (status === 'cancelled' || status === 'canceled') return 'cancelled';
     if (event.success === false) return 'failed';
     const exitCode = Number(event.exitCode ?? event.exit_code);
-    if (event.exitCode != null && Number.isFinite(exitCode) && exitCode !== 0) return 'failed';
+    if (Number.isFinite(exitCode) && exitCode !== 0) return 'failed';
     return null;
 }
 
 function pushLanded(event = {}) {
     const status = String(event.status || '').toLowerCase();
-    return status === 'success' || event.success === true || (event.exitCode != null && Number(event.exitCode) === 0);
+    const exit = event.exitCode ?? event.exit_code;
+    if (pushOutcome(event) || (typeof exit === 'string' && !exit.trim())) return false;
+    return status === 'success' || event.success === true || (exit != null && Number(exit) === 0);
 }
 
 function pushOccurrenceKey(event = {}) {

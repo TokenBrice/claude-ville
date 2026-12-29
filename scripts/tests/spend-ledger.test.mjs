@@ -151,6 +151,7 @@ test('a job holds its lead and whole crew, and a lead total that repeats the cre
     const store = countingStore();
     const world = worldOf(all);
     const ledger = new SpendLedger(world, { store });
+    await ledger._load(T);
     ledger.sample(T);
     for (const one of all) { one.tokens.input += 100; one.cost = 1; }
     ledger.sample(T + 1000);
@@ -795,6 +796,7 @@ test('growth without a known cost stays unpriced, never free, and never backfill
     const cacheOnly = { id: 'c', tokens: { input: 0, output: 0, cacheRead: 500, cacheCreate: 0 }, cost: { usd: null } };
     const store = countingStore();
     const ledger = new SpendLedger(worldOf([priced, unpriced, cacheOnly]), { store });
+    await ledger._load(T);
     ledger.sample(T);
     assert.equal(ledger.today.costState, 'known', 'an empty day is known');
 
@@ -926,6 +928,7 @@ test('the 51st job retains its unpaid crew balance across reload and settlement'
     const world = worldOf([lead, child, ...others]);
     const store = countingStore();
     const ledger = new SpendLedger(world, { store });
+    await ledger._load(T);
     ledger.sample(T);
     lead.cost.usd += 1;
     ledger.sample(T + 1);
@@ -1028,4 +1031,26 @@ test('clock corrections beyond the previous calendar day start a clean day', () 
     ledger.sample(new Date(2026, 11, 30, 23, 59).getTime());
     assert.equal(ledger.date, '2026-12-30');
     assert.equal(ledger.today.tokens, 5);
+});
+
+test('an unread local ledger waits for server adoption and rechecks ownership at write time', async t => {
+    const store = countingStore();
+    store.get = async () => { throw new Error('unreadable'); };
+    const ledger = new SpendLedger(worldOf([]), { store });
+    t.after(() => ledger.stop());
+    ledger._writeLease.acquire = () => ({ acquired: true });
+    ledger._persist();
+    await ledger.start();
+    ledger._persist();
+    await ledger.flush();
+    assert.equal(store.records.length, 0);
+    ledger._readServerDay = async date => ({ date: date || ledger.date, day: { tokens: 100 } });
+    assert.equal((await ledger.readDay('2020-01-01')).tokens, 100);
+    await ledger._adoptServerDay();
+    await ledger.flush();
+    assert.equal(store.records.at(-1).value.tokens, 100);
+    ledger._persist();
+    ledger._writeLease.acquire = () => ({ acquired: false });
+    await ledger.flush();
+    assert.equal(store.records.length, 1);
 });

@@ -443,8 +443,8 @@ test('Dashboard Locate in World requests one frame of the chosen agent after res
     try {
         assert.equal(await app._loadDashboard(), true);
         app.dashboardRenderer._locateInWorld(actor);
-        assert.equal(pending.size, 1, 'the event and callback coalesce into one camera frame');
-        assert.deepEqual(calls.splice(0), ['character', 'character']);
+        assert.equal(pending.size, 1, 'the callback schedules one camera frame');
+        assert.deepEqual(calls.splice(0), ['character']);
         const result = [...pending.values()][0]();
         assert.deepEqual(calls, []);
         resume();
@@ -452,11 +452,11 @@ test('Dashboard Locate in World requests one frame of the chosen agent after res
         assert.deepEqual(calls.splice(0), [actor.id]);
         pending.clear();
         eventBus.emit(DASHBOARD_LOCATE_IN_WORLD_EVENT, { agentId: actor.id });
-        assert.equal(pending.size, 1, 'the bus event alone reaches the same action');
-        await [...pending.values()][0]();
-        assert.deepEqual(calls, ['character', actor.id]);
+        assert.equal(pending.size, 0, 'the notification must not repeat the callback');
+        assert.deepEqual(calls, []);
     } finally {
         app.dashboardRenderer?.destroy();
+        app._stopDashboardObservers();
         for (const off of app._eventUnsubscribers) off();
     }
 });

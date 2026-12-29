@@ -33,7 +33,8 @@ import { MoodService } from '../application/MoodService.js';
 import { RelationshipAffinityService } from '../application/RelationshipAffinityService.js';
 
 import { TopBar, villageDoorHref } from './shared/TopBar.js';
-import { ObservedCallTapeStore, ProjectHoursLedger } from './dashboard-mode/ObservedCallTape.js';
+import { DashboardObservers } from './dashboard-mode/DashboardObservers.js';
+import { isMobileProfile, isStripProfile } from './shared/ProfileMode.js';
 import { EVENTS } from '../domain/events/eventNames.js';
 import { Sidebar } from './shared/Sidebar.js';
 import { Toast } from './shared/Toast.js';
@@ -327,14 +328,13 @@ export class App {
         this.spendLedger = null;
         this.topBar = null;
         this.sidebar = null;
-        this.stripProfile = globalThis.document?.documentElement?.dataset?.cvProfile === 'strip';
+        this.stripProfile = isStripProfile();
         this.toast = null;
         this.modal = null;
         this.renderer = null;
         this.dashboardRenderer = null;
-        this._dashboardTapes = null;
-        this._dashboardHours = null;
-        this._dashboardObserverUnsubs = [];
+        this._dashboardObservers = null;
+        this._modeIntent = 0;
         this.activityPanel = null;
         this.assets = null;
         this.chronicleStore = null;
@@ -406,6 +406,7 @@ export class App {
         this._onBootRetry = null;
         this._retryPromise = null;
         this._firstRunHintRevealed = false;
+        this._rendererLoadPromise = null;
         this._rendererModulePromise = null;
         this._yamlParserPromise = null;
         this._dashboardModulePromise = null;
@@ -442,6 +443,9 @@ export class App {
 
             // 0. Stamp --cv-status-* from STATUS_VISUALS so CSS and canvas can
             // never fork (plan 1.1); reset.css holds identical fallbacks.
+            if (this.stripProfile) {
+                document.querySelector?.('meta[name="theme-color"]')?.setAttribute('content', '#140e0a');
+            }
             this._stampStatusCssVars();
             this._ensureBootStatus();
             this._renderVillageSurfaces();
@@ -505,13 +509,11 @@ export class App {
             rendererModulePromise
                 .then(module => module.IsometricRenderer?.prewarmBackend?.(window.location.search))
                 .catch(() => {});
-            // Start lightweight O(1) tape/hours observation at boot so transient
-            // calls, waits and tab-open markers are never lost before first
-            // Dashboard entry, while keeping Dashboard DOM deferred.
-            this._startDashboardObservers();
-            // Warm the first switch without constructing a hidden Dashboard
-            // or making World wait for its stylesheet. A click can retry.
-            void this._preloadDashboard().catch(() => {});
+            if (!this.stripProfile) {
+                this._startDashboardObservers();
+                // The first switch can retry a failed preload.
+                void this._preloadDashboard().catch(() => {});
+            }
             const renderParams = new URLSearchParams(location.search);
             const materialWorldRequested = renderParams.get('renderer') !== 'canvas'
                 && renderParams.get('postfx') !== '0';
@@ -747,11 +749,13 @@ export class App {
         }
         if (!this.stripProfile && !this.sidebar) this.sidebar = new Sidebar(this.world);
         this._bindGlobalKeyboardNavigation();
-        this._bindWorldEmptyState();
-        this._initFirstRunHint();
-        this._initReadControl();
-        this._initCameraModeControl();
-        this._initWorldDock();
+        if (!this.stripProfile) {
+            this._bindWorldEmptyState();
+            if (!isMobileProfile()) this._initFirstRunHint();
+            this._initReadControl();
+            this._initCameraModeControl();
+            this._initWorldDock();
+        }
         this._initWorldReveal();
         this._initWorldFrameRecovery();
 
@@ -764,7 +768,7 @@ export class App {
         if (!this.modeManager) this.modeManager = new ModeManager();
         if (!this.notificationService) this.notificationService = new NotificationService(this.toast);
         if (!this.moodService) this.moodService = new MoodService().start();
-        this._bindDeferredDashboard();
+        if (!this.stripProfile) this._bindDeferredDashboard();
         this._bindDeferredActivityPanel();
         this._bindDeferredModalCss();
         this._bindChronicleSignals();
@@ -1103,8 +1107,12 @@ export class App {
                 this._bootState = 'idle';
                 return await this.boot();
             }
+            // Provider errors can expose Retry before the assets are ready.
+            // Only boot owns the initial renderer mount.
+            if (this._bootState === 'booting') await this._bootPromise;
+            if (this._destroyed || this._bootState === 'failed') return null;
             await this._syncVillageSources({ signal: this._bootController?.signal });
-            if (!this.renderer) await this._loadRenderer();
+            if (this._rendererLoadPromise) await this._rendererLoadPromise;
             this._renderVillageSurfaces();
             return this;
         } catch (err) {
@@ -1685,6 +1693,7 @@ export class App {
     }
 
     _syncFirstRunHint() {
+        if (this.stripProfile || isMobileProfile()) return;
         const hint = document.getElementById('firstRunHint');
         if (!hint || this._firstRunHintRevealed) return;
         if (this.modeManager?.getCurrentMode() === 'dashboard') return;
@@ -1745,6 +1754,9 @@ export class App {
                     throw new Error('js-yaml did not expose its parser');
                 }
                 return globalThis.jsyaml;
+            }).catch(error => {
+                this._yamlParserPromise = null;
+                throw error;
             });
         }
         return this._yamlParserPromise;
@@ -1794,7 +1806,10 @@ export class App {
 
     _getRendererModule() {
         if (!this._rendererModulePromise) {
-            this._rendererModulePromise = import('./character-mode/IsometricRenderer.js');
+            this._rendererModulePromise = import('./character-mode/IsometricRenderer.js').catch(error => {
+                this._rendererModulePromise = null;
+                throw error;
+            });
         }
         return this._rendererModulePromise;
     }
@@ -1841,21 +1856,26 @@ export class App {
     }
 
     _bindDeferredDashboard() {
-        if (this._onDashboardIntent) return;
+        if (this.stripProfile || this._onDashboardIntent) return;
         // Programmatic mode switches do not go through the button.
         this._eventUnsubscribers.push(eventBus.on('mode:changed', mode => {
             if (mode === 'dashboard' && !this.dashboardRenderer) void this._loadDashboard();
         }));
         const button = document.getElementById('btnModeDashboard');
         if (!button) return;
+        const worldButton = document.getElementById('btnModeCharacter');
+        const onWorldIntent = () => { this._modeIntent++; };
+        worldButton?.addEventListener('click', onWorldIntent, true);
+        this._eventUnsubscribers.push(() => worldButton?.removeEventListener('click', onWorldIntent, true));
         this._onDashboardIntent = (event) => {
             if (this.dashboardRenderer || this._destroyed) return;
             event.preventDefault();
             event.stopImmediatePropagation();
             button.disabled = true;
             button.setAttribute('aria-busy', 'true');
+            const intent = ++this._modeIntent;
             void this._loadDashboard().then((loaded) => {
-                if (loaded && !this._destroyed) this.modeManager?.switchMode('dashboard');
+                if (loaded && !this._destroyed && intent === this._modeIntent) this.modeManager?.switchMode('dashboard');
             }).finally(() => {
                 if (!button.isConnected) return;
                 button.disabled = false;
@@ -1919,6 +1939,15 @@ export class App {
         document.addEventListener('click', this._onDeferredInteractionClick, true);
         document.addEventListener('keydown', this._onDeferredInteractionKeydown, true);
 
+        const deferred = [];
+        this._detachDeferredActivity = () => {
+            document.removeEventListener('click', this._onDeferredInteractionClick, true);
+            document.removeEventListener('keydown', this._onDeferredInteractionKeydown, true);
+            for (const off of deferred.splice(0)) off();
+            this._onDeferredInteractionClick = this._onDeferredInteractionKeydown = null;
+            this._detachDeferredActivity = null;
+        };
+
         const queueSelection = (target, kind) => {
             if (!target) return;
             const selection = { target, kind, intent: this._deferredSelectionIntent };
@@ -1933,20 +1962,20 @@ export class App {
                 else panel.showBuilding(target);
             });
         };
-        this._eventUnsubscribers.push(eventBus.on('agent:selected', agent => queueSelection(agent, 'agent')));
-        this._eventUnsubscribers.push(eventBus.on(BUILDING_EVENTS.SELECTED, building => queueSelection(building, 'building')));
-        this._eventUnsubscribers.push(eventBus.on('agent:deselected', () => {
+        deferred.push(eventBus.on('agent:selected', agent => queueSelection(agent, 'agent')));
+        deferred.push(eventBus.on(BUILDING_EVENTS.SELECTED, building => queueSelection(building, 'building')));
+        deferred.push(eventBus.on('agent:deselected', () => {
             if (this._pendingActivitySelection?.kind === 'agent') this._pendingActivitySelection = null;
         }));
-        this._eventUnsubscribers.push(eventBus.on('agent:removed', (agent) => {
+        deferred.push(eventBus.on('agent:removed', (agent) => {
             const pending = this._pendingActivitySelection;
             if (pending?.kind === 'agent' && pending.target.id === agent?.id) this._pendingActivitySelection = null;
         }));
-        this._eventUnsubscribers.push(eventBus.on(BUILDING_EVENTS.DESELECTED, () => {
+        deferred.push(eventBus.on(BUILDING_EVENTS.DESELECTED, () => {
             if (this._pendingActivitySelection?.kind === 'building') this._pendingActivitySelection = null;
         }));
         // A building panel never opens over the Dashboard once the import settles.
-        this._eventUnsubscribers.push(eventBus.on('mode:changed', (mode) => {
+        deferred.push(eventBus.on('mode:changed', (mode) => {
             if (mode === 'dashboard' && this._pendingActivitySelection?.kind === 'building') this._pendingActivitySelection = null;
         }));
     }
@@ -1970,6 +1999,7 @@ export class App {
                 toast: this.toast,
                 onFocusExternal: (agent) => this._focusExternalAgent(agent),
             });
+            this._detachDeferredActivity?.();
             return this.activityPanel;
         }).catch((error) => {
             console.warn('[App] ActivityPanel failed to load:', error.message);
@@ -2198,7 +2228,14 @@ export class App {
         eventBus.emit('harbor:updated', []);
     }
 
-    async _loadRenderer(rendererModule = null) {
+    _loadRenderer(rendererModule = null) {
+        this._rendererLoadPromise ??= this._loadRendererOnce(rendererModule).finally(() => {
+            this._rendererLoadPromise = null;
+        });
+        return this._rendererLoadPromise;
+    }
+
+    async _loadRendererOnce(rendererModule) {
         let candidate = null;
         try {
             if (this._destroyed) return;
@@ -2319,55 +2356,13 @@ export class App {
     }
 
     _startDashboardObservers() {
-        if (this._dashboardTapes || this._destroyed) return;
-        const tapes = new ObservedCallTapeStore();
-        const hours = new ProjectHoursLedger();
-        this._dashboardTapes = tapes;
-        this._dashboardHours = hours;
-        const projectKeyFor = (agent) => {
-            const leadId = agent?.parentSessionId || agent?.parentAgentId || null;
-            const lead = leadId ? this.world?.agents?.get?.(leadId) : null;
-            return lead?.projectPath || agent?.projectPath || 'unknown';
-        };
-        for (const agent of this.world?.agents?.values?.() || []) {
-            tapes.observe(agent);
-            hours.observeAgent(projectKeyFor(agent), agent);
-        }
-        const onAgent = (agent) => {
-            if (!agent) return;
-            tapes.observe(agent);
-            hours.observeAgent(projectKeyFor(agent), agent);
-        };
-        const onRemoved = (agent) => {
-            if (!agent?.id) return;
-            tapes.forget(agent.id);
-            hours.forget(agent.id);
-        };
-        const onOutcome = (outcome) => {
-            if (!outcome || (outcome.kind !== 'commit' && outcome.kind !== 'push')) return;
-            const agent = outcome.agentId ? this.world?.agents?.get?.(outcome.agentId) : null;
-            const project = agent && (!outcome.project || outcome.project === agent.projectPath)
-                ? projectKeyFor(agent) : outcome.project;
-            if (!project) return;
-            hours.recordOutcome(
-                project,
-                outcome.kind,
-                Number(outcome.at || outcome.ts) || Date.now(),
-                outcome.id || outcome.eventId || null,
-                outcome.agentId,
-            );
-        };
-        this._dashboardObserverUnsubs = [
-            eventBus.on(EVENTS.AGENT_ADDED, onAgent),
-            eventBus.on(EVENTS.AGENT_UPDATED, onAgent),
-            eventBus.on(EVENTS.AGENT_REMOVED, onRemoved),
-            eventBus.on(EVENTS.OUTCOME_VERIFIED, onOutcome),
-        ];
+        if (this.stripProfile || this._destroyed) return;
+        this._dashboardObservers ??= new DashboardObservers(this.world);
     }
 
     _stopDashboardObservers() {
-        for (const off of this._dashboardObserverUnsubs || []) off?.();
-        this._dashboardObserverUnsubs = [];
+        this._dashboardObservers?.destroy();
+        this._dashboardObservers = null;
     }
 
     _preloadDashboard() {
@@ -2382,9 +2377,12 @@ export class App {
     }
 
     async _loadDashboard() {
+        if (this.stripProfile) return false;
         if (this.dashboardRenderer) return true;
         if (this._dashboardLoadPromise) return this._dashboardLoadPromise;
-        this._dashboardLoadPromise = this._loadDashboardOnce();
+        this._dashboardLoadPromise = this._loadDashboardOnce().finally(() => {
+            this._dashboardLoadPromise = null;
+        });
         return this._dashboardLoadPromise;
     }
 
@@ -2407,24 +2405,19 @@ export class App {
                         if (!this._destroyed && renderer?._worldModeActive) renderer.frameWorldAgent(agent.id);
                     });
                 };
-                this._stopDashboardObservers();
+                this._startDashboardObservers();
                 candidate = new module.DashboardRenderer(this.world, {
                     toast: this.toast,
                     initialUsage: this.latestUsage,
-                    tapes: this._dashboardTapes,
-                    hours: this._dashboardHours,
+                    observers: this._dashboardObservers,
                     onLocateInWorld: locate,
                     onFocusExternal: (agent) => this._focusExternalAgent(agent),
                 });
-                this._dashboardTapes = null;
-                this._dashboardHours = null;
                 // Seed state published before the first visit without replaying
                 // selection or Harbor events to the rest of the application.
                 if (this._selectedAgentId) candidate.selection._setSelectedId(this._selectedAgentId);
                 if (this.sidebar?.harborRepos) candidate._onHarborUpdated(this.sidebar.harborRepos);
                 if (this.modeManager?.getCurrentMode?.() === 'dashboard') candidate._onModeChanged('dashboard');
-                this._eventUnsubscribers.push(eventBus.on(module.DASHBOARD_LOCATE_IN_WORLD_EVENT,
-                    ({ agentId }) => locate(this.world.agents.get(agentId))));
                 if (this._destroyed) {
                     candidate.destroy?.();
                     return;
@@ -2437,7 +2430,6 @@ export class App {
         } catch (err) {
             candidate?.destroy?.();
             if (this.dashboardRenderer === candidate) this.dashboardRenderer = null;
-            this._dashboardLoadPromise = null;
             console.warn('[App] DashboardRenderer failed to load:', err.message);
             return false;
         }
@@ -2687,9 +2679,11 @@ export class App {
             // every frame, so an opaque backing store lets the compositor
             // skip per-frame alpha blending of the whole canvas layer.
             const ctx = canvas.getContext('2d', { alpha: false });
-            ctx.imageSmoothingEnabled = false;
-            ctx.mozImageSmoothingEnabled = false;
-            ctx.webkitImageSmoothingEnabled = false;
+            if (ctx) {
+                ctx.imageSmoothingEnabled = false;
+                ctx.mozImageSmoothingEnabled = false;
+                ctx.webkitImageSmoothingEnabled = false;
+            }
             // 10.3 — display-p3 on a P3 screen; the renderer passes the same.
             const overlayCanvas = surfaces.find(surface => surface.id === 'worldOverlayCanvas');
             const overlayCtx = overlayCanvas?.getContext?.('2d', overlayContextAttributes());
@@ -2892,8 +2886,7 @@ export class App {
             () => document.getElementById('btnModeDashboard')?.removeEventListener?.('click', this._onDashboardIntent, true),
             () => removeDocumentListener?.('click', this._onDeferredModalIntent, true),
             () => removeDocumentListener?.('keydown', this._onDeferredModalIntent, true),
-            () => removeDocumentListener?.('click', this._onDeferredInteractionClick, true),
-            () => removeDocumentListener?.('keydown', this._onDeferredInteractionKeydown, true),
+            () => this._detachDeferredActivity?.(),
         );
         this._onGlobalKeydown = null;
         this._onDashboardIntent = null;
@@ -3059,9 +3052,8 @@ export class App {
 
         this.renderer = null;
         this.dashboardRenderer = null;
-        this._dashboardTapes = null;
-        this._dashboardHours = null;
-        this._dashboardObserverUnsubs = [];
+        this._dashboardObservers = null;
+        this._modeIntent = 0;
         this.activityPanel = null;
         this.assets = null;
         this.sessionWatcher = null;

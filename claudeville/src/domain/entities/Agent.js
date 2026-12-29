@@ -87,6 +87,9 @@ export class Agent {
         teamName,
         agentColor,
         projectPath,
+        agentPath,
+        taskProgress,
+        tasks,
         currentTool,
         currentToolInput,
         lastTool,
@@ -150,6 +153,9 @@ export class Agent {
         this.name = name || this.generateName();
         this.agentId = agentId || null;
         this.agentName = agentName || name || null;
+        this.agentPath = agentPath || null;
+        this.taskProgress = taskProgress || null;
+        this.tasks = Array.isArray(tasks) ? tasks : [];
         this.agentType = agentType || null;
         this.subagentKind = subagentKind || null;
         this.parentSessionId = parentSessionId || null;
@@ -168,20 +174,7 @@ export class Agent {
         this.waveId = waveId || null;
         this.hobotnica = hobotnica && typeof hobotnica === 'object' ? { ...hobotnica } : null;
         this.supersedes = supersedes || null;
-        this.compactions = Array.isArray(compactions)
-            ? compactions.slice(-4).map(item => ({
-                at: Number(item?.at) || 0,
-                trigger: item?.trigger === 'manual' || item?.trigger === 'auto' ? item.trigger : 'unknown',
-                preTokens: Number.isInteger(item?.preTokens) ? item.preTokens : 0,
-                postTokens: Number.isInteger(item?.postTokens) ? item.postTokens : null,
-                durationMs: Number.isInteger(item?.durationMs) ? item.durationMs : null,
-            }))
-            : null;
-        this.compactionCount = this.compactions !== null
-            ? (Number.isInteger(compactionCount) && compactionCount >= this.compactions.length
-                ? compactionCount
-                : this.compactions.length)
-            : null;
+        this._setCompactions(compactions, compactionCount);
         // isAdvisor (below) keys off the raw '__advisor' agentName; the
         // display name is remapped once here so every surface (world tags,
         // sidebar, inspector, toasts) reads it as a villager, not a slug.
@@ -398,11 +391,33 @@ export class Agent {
         return out + '…';
     }
 
+    _setCompactions(compactions, compactionCount) {
+        this.compactions = Array.isArray(compactions)
+            ? compactions.slice(-4).map(item => ({
+                at: Number(item?.at) || 0,
+                trigger: item?.trigger === 'manual' || item?.trigger === 'auto' ? item.trigger : 'unknown',
+                preTokens: Number.isInteger(item?.preTokens) ? item.preTokens : 0,
+                postTokens: Number.isInteger(item?.postTokens) ? item.postTokens : null,
+                durationMs: Number.isInteger(item?.durationMs) ? item.durationMs : null,
+            }))
+            : null;
+        this.compactionCount = this.compactions !== null
+            ? (Number.isInteger(compactionCount) && compactionCount >= this.compactions.length
+                ? compactionCount
+                : this.compactions.length)
+            : null;
+    }
+
     update(data) {
         const updates = { ...(data || {}) };
         if (Object.prototype.hasOwnProperty.call(updates, 'lastMessage')) {
             updates._lastMessage = updates.lastMessage || null;
             delete updates.lastMessage;
+        }
+        if (Object.hasOwn(updates, 'compactions')) {
+            this._setCompactions(updates.compactions, updates.compactionCount);
+            delete updates.compactions;
+            delete updates.compactionCount;
         }
         if (Object.prototype.hasOwnProperty.call(updates, 'tokens')) {
             updates.tokens = TokenUsage.normalize(updates.tokens);

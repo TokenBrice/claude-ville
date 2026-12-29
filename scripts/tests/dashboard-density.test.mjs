@@ -583,8 +583,8 @@ test('hidden calls and project outcomes are observed but all three canvases wait
     dash._updateCard(card, agent);
     eventBus.emit(EVENTS.AGENT_SELECTED, agent);
     agent.currentTool = 'Read';
-    dash._onAgentUpdated(agent);
-    dash._onOutcomeVerified({ kind: 'commit', agentId: agent.id, at: Date.now() });
+    eventBus.emit(EVENTS.AGENT_UPDATED, agent);
+    eventBus.emit(EVENTS.OUTCOME_VERIFIED, { kind: 'commit', agentId: agent.id, at: Date.now() });
     await Promise.resolve();
     const paints = () => [tapeCanvas, stripCanvas, hoursCanvas].map(c => c.getContext.mock.callCount());
     assert.deepEqual(paints(), [0, 0, 0]);
@@ -615,4 +615,42 @@ test('hidden dashboard pauses tape paints and arrows leave open sound controls a
     panel.hidden = true;
     dash._handleDashboardKeyboardCommand({ code: 'ArrowRight' });
     assert.equal(focus.mock.callCount(), 1);
+});
+
+test('a failed refresh after cache eviction keeps the local detail visibly stale', async t => {
+    const agent = { id: 'lead', status: 'working' };
+    const dash = dashboard(t, [agent]);
+    const card = dash._createCard(agent);
+    dash.cards.set(agent.id, card);
+    for (const key of ['staleBadge', 'tools', 'toolList']) card._elements[key] = new Element();
+    eventBus.emit(EVENTS.AGENT_SELECTED, agent);
+    document.hidden = false;
+    let available = true;
+    t.mock.method(sessionDetailsService, 'detailCacheState', () => available
+        ? { entry: { at: Date.now() - 60_000 }, hasEntry: true, isFresh: true } : { hasEntry: false });
+    t.mock.method(sessionDetailsService, 'fetchSessionDetailsBatch', async () => {
+        if (!available) throw new Error('offline');
+        return new Map([[agent.id, { toolHistory: [] }]]);
+    });
+    await dash._fetchAllDetails();
+    assert.equal(card._elements.staleBadge.textContent, '');
+    available = false;
+    await dash._fetchAllDetails();
+    assert.match(card._elements.staleBadge.textContent, /Cached/);
+});
+
+test('Dashboard Escape respects handled keys and connection details, ignoring manual tooltips', t => {
+    const dash = dashboard(t, []);
+    const button = new Element('button');
+    dash.gridEl.appendChild(button);
+    button.focus();
+    const preventDefault = t.mock.fn();
+    const key = { key: 'Escape', preventDefault };
+    dash._handleDashboardKeyboardCommand({ ...key, defaultPrevented: true });
+    document.querySelector = selector => selector === '[data-popover-open="true"]' ? button : null;
+    dash._handleDashboardKeyboardCommand(key);
+    assert.equal(preventDefault.mock.callCount(), 0);
+    document.querySelector = selector => selector.includes(':popover-open') && !selector.includes('manual') ? button : null;
+    dash._handleDashboardKeyboardCommand(key);
+    assert.equal(preventDefault.mock.callCount(), 1);
 });

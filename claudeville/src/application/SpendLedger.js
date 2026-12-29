@@ -1,3 +1,4 @@
+import { TabWriteLease } from './TabWriteLease.js';
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { EVENTS } from '../domain/events/eventNames.js';
 import { normalizeCostSource, TokenUsage } from '../domain/value-objects/TokenUsage.js';
@@ -256,6 +257,14 @@ export class SpendLedger {
         this._cohortScheduled = false;
         this._cohortGeneration = 0;
         this._loaded = false;
+        this._loadSucceeded = false;
+        this._writeLease = new TabWriteLease({
+            key: 'claudeville.spend.writeLease' + (store?.storageNamespace || ''),
+            ttlMs: 7000,
+            getStorage: () => globalThis.localStorage,
+            // The server's in-memory journal has no browser storage.
+            failOpen: typeof window === 'undefined',
+        });
         this._writeTail = Promise.resolve();
         this._persistTimer = null;
         this._onPageExit = () => { void this.flush(); };
@@ -293,6 +302,7 @@ export class SpendLedger {
         this.sample();
         if (this._readServerDay) {
             this._serverTimer = setInterval(() => void this._adoptServerDay(), SERVER_READ_INTERVAL_MS);
+            this._serverTimer.unref?.();
             await this._adoptServerDay();
         }
         return this;
@@ -310,7 +320,7 @@ export class SpendLedger {
             globalThis.removeEventListener?.('pagehide', this._onPageExit);
             globalThis.removeEventListener?.('beforeunload', this._onPageExit);
         }
-        this._stopPromise = this.flush();
+        this._stopPromise = this.flush().finally(() => this._writeLease.release());
         return this._stopPromise;
     }
 
@@ -772,7 +782,10 @@ export class SpendLedger {
         let fromServer = this.fromServer;
         if (dateKey !== this.date) {
             await this._writeTail;
-            const [stored, served] = await Promise.all([this._readStoredDay(dateKey), this._serverDay(dateKey)]);
+            const [local, remote] = await Promise.allSettled([this._readStoredDay(dateKey), this._serverDay(dateKey)]);
+            const stored = local.value;
+            const served = remote.value;
+            if (!served && local.status === 'rejected') throw local.reason;
             // Both only ever miss spend, so the larger account is the better one.
             total = served && !(stored?.tokens > served.tokens) ? served : stored;
             if (!total) return null;
@@ -843,7 +856,8 @@ export class SpendLedger {
                 this._restoreDay(value);
                 since = this.coverageSince;
             }
-        } catch { /* a missing ledger just starts the day at zero */ }
+            this._loadSucceeded = true;
+        } catch { /* Observe in memory until a server snapshot can replace the unread day. */ }
         this.coverageSince = since;
     }
 
@@ -907,6 +921,7 @@ export class SpendLedger {
         // Only the browser knows the names the village gave to unnamed sessions.
         const names = [this._todayBySession, this._todayByJob];
         this._restoreDay(day);
+        this._loadSucceeded = true;
         for (const [index, rows] of [this._todayBySession, this._todayByJob].entries()) {
             for (const [key, row] of rows) {
                 row.name ||= names[index].get(key)?.name || this.world?.agents?.get?.(key)?.displayName || null;
@@ -919,7 +934,7 @@ export class SpendLedger {
     }
 
     _persist() {
-        if (!this.store) return;
+        if (!this.store || !this._loadSucceeded) return;
         const key = `${LEDGER_KEY_PREFIX}${this.date}`;
         const serialize = (totals) => [...totals].map(([key, value]) => ({ key, ...value }));
         const jobs = serialize(this._todayByJob).sort(bySpend);
@@ -941,7 +956,9 @@ export class SpendLedger {
             ...(this._helpers.size ? { helpers: [...this._helpers] } : {}),
         };
         this._writeTail = this._writeTail
-            .then(() => this.store.put('meta', { key, value }))
+            .then(() => {
+                if (this._writeLease.acquire().acquired) return this.store.put('meta', { key, value });
+            })
             .catch(() => { /* the ledger is best effort */ });
     }
 

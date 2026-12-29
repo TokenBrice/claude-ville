@@ -222,6 +222,7 @@ export class AttentionService {
         chronicleLog = null,
         window: windowRef = null,
         sessionStorage: sessionStore = undefined,
+        localStorage: localStore = undefined,
         now = () => Date.now(),
         unattendedDigestThresholdMs = UNATTENDED_DIGEST_THRESHOLD_MS,
     } = {}) {
@@ -237,6 +238,8 @@ export class AttentionService {
         this.chronicleLog = chronicleLog || getActiveChronicleLog?.() || null;
         this.NotificationClass = NotificationClass
             || (typeof Notification !== 'undefined' ? Notification : null);
+        try { this._local = localStore === undefined ? this.window?.localStorage ?? globalThis.localStorage : localStore; }
+        catch { this._local = null; }
         this.desktopAlerts = this._readDesktopAlertsPref();
 
         this._known = new Set();       // agent ids currently needing a person
@@ -336,7 +339,14 @@ export class AttentionService {
         if (this._destroyed) return;
         const agents = this.list();
         const ids = new Set(agents.map(agent => agent.id));
-        const summary = attentionSummary(agents);
+        const summary = attentionSummary(agents, nowFrom(this._clock));
+        for (const id of this._known) {
+            if (!ids.has(id)) {
+                this._desktopBurst?.ids.delete(id);
+                this._closeNotification(id);
+                this._dropFromDesktopSummary(id);
+            }
+        }
 
         const waiting = new Map(agents
             .filter(agent => attentionEventKind(agent) === 'waiting')
@@ -363,12 +373,6 @@ export class AttentionService {
             this._rememberAnnounced(agent);
         }
         this._flushDesktopSummary();
-        for (const id of this._known) {
-            if (!ids.has(id)) {
-                this._closeNotification(id);
-                this._dropFromDesktopSummary(id);
-            }
-        }
         this._known = ids;
         this._waiting = waiting;
 
@@ -376,7 +380,7 @@ export class AttentionService {
         this._setFavicon(agents.length > 0);
     }
 
-    _raise(agent, { waitingCount, oldestWaitMs } = attentionSummary([agent]), { desktop = true } = {}) {
+    _raise(agent, { waitingCount, oldestWaitMs } = attentionSummary([agent], nowFrom(this._clock)), { desktop = true } = {}) {
         const label = attentionLabel(agent);
         eventBus.emit(EVENTS.ATTENTION_RAISED, {
             agentId: agent.id,
@@ -587,11 +591,9 @@ export class AttentionService {
         const collapse = burst.collapsed
             || this._raiseBatch > 1
             || burst.ids.size + 1 > DESKTOP_BURST_MAX;
-        const shown = collapse
-            ? this._foldIntoDesktopSummary(burst, agent)
-            : this._showDesktopNotification(agent, label);
-        if (!shown) return false;
-        if (!collapse) burst.ids.add(agent.id);
+        if (collapse) return this._foldIntoDesktopSummary(burst, agent);
+        if (!this._showDesktopNotification(agent, label)) return false;
+        burst.ids.add(agent.id);
         this._rememberDesktopNotification(agent);
         this._rememberAnnounced(agent);
         return true;
@@ -614,15 +616,15 @@ export class AttentionService {
     // replacement (same tag, so the OS swaps it in place) never undercounts.
     // Inside a refresh pass the summary is shown once, at the pass's end.
     _foldIntoDesktopSummary(burst, agent) {
-        const summary = this._desktopSummary || { note: null, agentIds: new Set(), dirty: false };
+        const summary = this._desktopSummary || { note: null, agentIds: new Set(), pending: new Set(), dirty: false };
         if (!burst.collapsed) {
             for (const id of burst.ids) {
-                this._closeNotification(id);
                 summary.agentIds.add(id);
             }
             burst.collapsed = true;
         }
         summary.agentIds.add(agent.id);
+        summary.pending.add(agent.id);
         summary.dirty = true;
         this._desktopSummary = summary;
         return this._raiseBatch > 1 ? true : this._flushDesktopSummary();
@@ -631,17 +633,13 @@ export class AttentionService {
     _flushDesktopSummary() {
         const summary = this._desktopSummary;
         if (!summary?.dirty) return true;
-        summary.dirty = false;
+        if (this.doc?.visibilityState === 'visible') return false;
         const members = [...summary.agentIds]
             .map(id => this.world?.agents?.get?.(id))
             .filter(Boolean);
         const { oldestWaitMs } = attentionSummary(members, nowFrom(this._clock));
         const minutes = oldestWaitMs > 0 ? Math.max(1, Math.round(oldestWaitMs / 60_000)) : 0;
         const previous = summary.note;
-        if (previous) {
-            previous.onclick = null;
-            previous.onclose = null;
-        }
         try {
             const note = new this.NotificationClass(`${summary.agentIds.size} agents need you`, {
                 body: minutes ? `oldest ${minutes} min` : 'ClaudeVille',
@@ -649,12 +647,25 @@ export class AttentionService {
                 icon: FAVICON_ALERT,
                 silent: this._villageRings,
             });
+            if (previous) {
+                previous.onclick = null;
+                previous.onclose = null;
+            }
             summary.note = note;
+            summary.dirty = false;
+            for (const member of members) {
+                this._closeNotification(member.id);
+                if (summary.pending.has(member.id)) {
+                    this._rememberDesktopNotification(member);
+                    this._rememberAnnounced(member);
+                }
+            }
+            summary.pending.clear();
             note.onclose = () => {
                 if (this._desktopSummary?.note === note) this._desktopSummary = null;
             };
             note.onclick = () => {
-                try { window.focus(); } catch { /* no-op */ }
+                try { this.window?.focus?.(); } catch { /* no-op */ }
                 this._selectAgent(this.list()[0]);
                 this._closeDesktopSummary();
             };
@@ -667,6 +678,7 @@ export class AttentionService {
     // partial clear never re-issues the summary (that would alert again).
     _dropFromDesktopSummary(agentId) {
         const summary = this._desktopSummary;
+        summary?.pending.delete(agentId);
         if (!summary?.agentIds.delete(agentId) || summary.agentIds.size > 0) return;
         this._closeDesktopSummary();
     }
@@ -698,7 +710,7 @@ export class AttentionService {
                 }
             };
             note.onclick = () => {
-                try { window.focus(); } catch { /* no-op */ }
+                try { this.window?.focus?.(); } catch { /* no-op */ }
                 this._selectAgent(agentId);
                 this._closeNotification(agentId);
             };
@@ -764,11 +776,11 @@ export class AttentionService {
     }
 
     _readDesktopAlertsPref() {
-        try { return localStorage.getItem(DESKTOP_ALERTS_KEY) === '1'; } catch { return false; }
+        try { return this._local?.getItem(DESKTOP_ALERTS_KEY) === '1'; } catch { return false; }
     }
 
     _writeDesktopAlertsPref(value) {
-        try { localStorage.setItem(DESKTOP_ALERTS_KEY, value ? '1' : '0'); } catch { /* no-op */ }
+        try { this._local?.setItem(DESKTOP_ALERTS_KEY, value ? '1' : '0'); } catch { /* no-op */ }
     }
 
     // ─── Tab marks ───────────────────────────────────────────────────────

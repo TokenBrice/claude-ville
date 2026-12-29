@@ -11,11 +11,9 @@ import {
     ghostTicksForTape,
     HOURS_STRIP_HEIGHT,
     HOURS_STRIP_WIDTH,
-    ObservedCallTapeStore,
     paintHoursStripCanvas,
     paintSessionStrip,
     paintTape,
-    ProjectHoursLedger,
     STRIP_HEIGHT,
     STRIP_WIDTH,
     TAPE_BUCKET_MS,
@@ -54,12 +52,14 @@ import {
     workingSetForAgent,
 } from '../shared/Formatters.js';
 import { AgentSelectionMirror, emitAgentDeselected, emitAgentSelected } from '../shared/AgentSelection.js';
+import { DashboardObservers, dashboardProjectKeyFor, leadIdFor } from './DashboardObservers.js';
+export { leadIdFor };
 import { isMobileProfile } from '../shared/ProfileMode.js';
-import { shortcutBlocked } from '../shared/ShortcutGuard.js';
+import { shortcutBlocked, overlayOpen, isEditTarget } from '../shared/ShortcutGuard.js';
 import { HARBOR_FOCUS_FLEET_EVENT, harborLedger, ledgerFailureText, middleTruncate } from '../shared/HarborLedger.js';
 import { normalizeRepoBranch } from '../shared/GitEventIdentity.js';
 import { getTeamColor, shortTeamName } from '../shared/TeamColor.js';
-import { attentionAgentIds, isKeyboardEditTarget, nextCardId, recoveryCardId } from './DashboardKeyboardNavigation.js';
+import { attentionAgentIds, nextCardId, recoveryCardId } from './DashboardKeyboardNavigation.js';
 import {
     agentStatusWord,
     pixelIcon,
@@ -504,16 +504,6 @@ export function sectionHealthCounts(agents) {
     };
 }
 
-/**
- * UI-16 (Q5) — the lead a subagent folds under: its root session when the
- * adapter names one (`rootSessionId`, feature-detected), else its parent.
- * '' for a lead itself.
- */
-export function leadIdFor(agent) {
-    const lead = String(agent?.rootSessionId || agent?.parentSessionId || '');
-    return lead && lead !== String(agent?.id || '') ? lead : '';
-}
-
 function ownCost(agent, usage) {
     const cost = sessionCost(agent, usage);
     const source = normalizeCostSource(cost.source);
@@ -714,31 +704,8 @@ function healthDescription(bucket, count) {
     return descriptions[bucket];
 }
 
-function hasOpenSurface(documentRef = globalThis.document) {
-    const modal = documentRef?.getElementById?.('modalOverlay');
-    if (modal?.getAttribute?.('aria-hidden') === 'false') return true;
-
-    for (const id of ['soundPanel', 'spendBreakdownPanel']) {
-        const panel = documentRef?.getElementById?.(id);
-        if (panel && !panel.hidden && panel.style?.display !== 'none') return true;
-    }
-
-    const popovers = documentRef?.querySelectorAll?.('[popover]') || [];
-    return [...popovers].some(popover => {
-        if (typeof popover.matches === 'function') {
-            try {
-                return popover.matches(':popover-open') === true;
-            } catch {
-                // Older engines do not know :popover-open; use the fallback
-                // state below for test doubles and older native implementations.
-            }
-        }
-        return popover.hasAttribute?.('open') === true || popover.open === true;
-    });
-}
-
 export class DashboardRenderer {
-    constructor(world, { toast = null, onLocateInWorld = null, onFocusExternal = null, frameAttention = null, initialUsage = null, tapes = null, hours = null } = {}) {
+    constructor(world, { toast = null, onLocateInWorld = null, onFocusExternal = null, frameAttention = null, initialUsage = null, observers = null, tapes, hours } = {}) {
         this.world = world;
         this.toast = toast;
         this._onLocateInWorld = typeof onLocateInWorld === 'function' ? onLocateInWorld : null;
@@ -751,6 +718,7 @@ export class DashboardRenderer {
         this.cards = new Map();
         this.toolHistories = new Map();
         this.detailUsage = new Map();
+        this._detailObservations = new Map();
         this.toolHistoryRenderSignatures = new Map();
         this._cardRenderSignatures = new Map();
         this._selectedAgentId = null;
@@ -785,15 +753,10 @@ export class DashboardRenderer {
         this._gridHasWork = false;
         this._gridHasKids = false;
         this._kidsColumnEligible = false;
-        // 7.12 + W4.4 — observation starts when the Dashboard module loads;
-        // every earlier bucket stays blank (or shows cached ghost ticks) left
-        // of the 1 px brass openedAt rule. Fed in every mode, O(1) per update.
-        this._tapes = tapes || new ObservedCallTapeStore();
-        this._hours = hours || new ProjectHoursLedger();
-        for (const agent of world?.agents?.values?.() || []) {
-            this._tapes.observe(agent);
-            this._hours.observeAgent(this._projectKeyFor(agent), agent);
-        }
+        this._ownedObservers = observers ? null : new DashboardObservers(world, { tapes, hours });
+        const observation = observers || this._ownedObservers;
+        this._tapes = observation.tapes;
+        this._hours = observation.hours;
         this._tapeTimer = null;
         this._bellEl = null;
         this._featuredCardEl = null;
@@ -839,16 +802,9 @@ export class DashboardRenderer {
         });
 
         this._onAgentAdded = (agent) => {
-            this._tapes?.observe(agent);
-            this._hours?.observeAgent(this._projectKeyFor(agent), agent);
             if (this.active) this._queueFlush({ render: true, urgent: isActionableStatus(agent.status) });
         };
         this._onAgentUpdated = (agent) => {
-            this._tapes?.observe(agent);
-            const project = this._projectKeyFor(agent);
-            if (this._hours?.observeAgent(project, agent) && this.active) {
-                this._dirtyHoursProjects.add(project);
-            }
             if (this.active) {
                 const selfId = String(agent?.id || '');
                 const parentId = String(agent?.parentSessionId || '');
@@ -873,28 +829,8 @@ export class DashboardRenderer {
         this._onAgentRemoved = (agent) => {
             if (agent.id === this._attentionRevealId) this._attentionRevealId = null;
             this._parentKeys.delete(String(agent.id));
-            this._tapes?.forget(agent.id);
-            this._hours?.forget(agent.id);
             sessionDetailsService.deleteForAgent(agent);
             if (this.active) this._queueFlush({ render: true, urgent: this._actionableIds.has(agent.id) || isActionableStatus(agent.status) });
-        };
-        this._onOutcomeVerified = (outcome) => {
-            if (!outcome || (outcome.kind !== 'commit' && outcome.kind !== 'push')) return;
-            const agent = outcome.agentId ? this.world?.agents?.get?.(outcome.agentId) : null;
-            const project = agent && (!outcome.project || outcome.project === agent.projectPath)
-                ? this._projectKeyFor(agent) : outcome.project;
-            if (!project) return;
-            const changed = this._hours?.recordOutcome(
-                project,
-                outcome.kind,
-                Number(outcome.at || outcome.ts) || Date.now(),
-                outcome.id || outcome.eventId || null,
-                outcome.agentId,
-            );
-            if (changed && this.active) {
-                const sectionEl = this._sectionEls.get(project);
-                if (sectionEl) this._paintSectionHours(sectionEl, project);
-            }
         };
         this._onModeChanged = (mode) => {
             this._cancelFlush();
@@ -958,7 +894,11 @@ export class DashboardRenderer {
         eventBus.on(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
         eventBus.on(EVENTS.MOOD_CHANGED, this._onMoodChanged);
         eventBus.on(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
-        eventBus.on(EVENTS.OUTCOME_VERIFIED, this._onOutcomeVerified);
+        this._offHours = observation.onHoursChanged(project => {
+            if (!this.active) return;
+            this._dirtyHoursProjects.add(project);
+            this._queueFlush();
+        });
         eventBus.on(EVENTS.MODE_CHANGED, this._onModeChanged);
         eventBus.on(EVENTS.DASHBOARD_FILTER_CHANGED, this._onSharedFilterChanged);
         // U-P8 — each project lane states its harbor cargo (`3 unpushed ·
@@ -1176,9 +1116,7 @@ export class DashboardRenderer {
     // Group folded subagents with their live lead's project so Dashboard header
     // counts match Sidebar even when a child works in another directory.
     _projectKeyFor(agent) {
-        const leadId = leadIdFor(agent);
-        const lead = leadId ? this.world?.agents?.get?.(leadId) : null;
-        return projectKeyForAgent(lead && !lead.isDeparted ? lead : agent);
+        return dashboardProjectKeyFor(this.world, agent);
     }
 
     _groupAgentsByProject(agents) {
@@ -3134,6 +3072,9 @@ export class DashboardRenderer {
             agent.script?.description || '',
             agent.lastMessage || '',
             agent.projectPath || '',
+            agent.repoRoot || '',
+            JSON.stringify(agent.cost ?? null),
+            agent.estimatedCost ?? '',
             agent.hobotnica?.threadId || '',
             JSON.stringify(agent.tokens || null),
             i18n.lang || '',
@@ -3163,7 +3104,9 @@ export class DashboardRenderer {
             // slice in its status hue instead of the row's status spine.
             const frame = inLane ? ` cv-frame ${CALL_FRAME_BY_STATUS[status] || 'cv-frame--attn'} cv-frame--ornate` : '';
             const departed = agent.isDeparted ? ' dash-card--departed' : '';
-            const nextClass = `dash-card dash-card--${status}${isYourMove(agent) ? ' dash-card--your-move' : ''}${departed}${inLane ? ' dash-card--call' : ''}${frame}${selected ? ' dash-card--selected' : ''}`;
+            const transient = ['dash-card--flying', 'dash-card--parent-flash']
+                .filter(name => cardEl.classList.contains(name)).map(name => ' ' + name).join('');
+            const nextClass = `dash-card dash-card--${status}${isYourMove(agent) ? ' dash-card--your-move' : ''}${departed}${inLane ? ' dash-card--call' : ''}${frame}${selected ? ' dash-card--selected' : ''}${transient}`;
             if (cardEl.className !== nextClass) cardEl.className = nextClass;
             const now = rowNow(agent);
             const exception = outsideFilters ? 'Selected outside filters. ' : '';
@@ -3492,6 +3435,7 @@ export class DashboardRenderer {
         const signature = JSON.stringify(children.map(child => [
             child.id, child.name, mcpJobLabel(child) || child.role, child.agentType, normalizeStatus(child.status), child.isDeparted === true,
             child.currentTool || '', child.currentToolInput || '', child.script?.description || '', child.projectPath || '',
+            child.lastMessage, child.waitReason, child.pendingTool, child.turnState,
             ownCost(child).short, portraitExpressionForAgent(child), child.agentColor,
         ]).concat([[agent.projectPath || '', this._crewSize(String(agent.id)), this._expandedLeads.has(String(agent.id))]]));
         if (strip._kidSignature === signature) return;
@@ -3575,7 +3519,13 @@ export class DashboardRenderer {
             });
             rows.push(toggle);
         }
+        const focused = strip.contains?.(document.activeElement) ? document.activeElement : null;
         replaceChildren(strip, rows);
+        if (focused) {
+            const id = focused.dataset?.childId;
+            const target = rows.find(row => row.dataset?.childId === id) || rows.at(-1);
+            target?.focus?.({ preventScroll: true });
+        }
     }
 
     _updateParentChip(cardEl, agent) {
@@ -3715,7 +3665,7 @@ export class DashboardRenderer {
     _handleDashboardKeyboardCommand(event) {
         if (!event || !this.active || this._destroyed) return;
         if (event.ctrlKey || event.metaKey || event.altKey) return;
-        if (isKeyboardEditTarget(document.activeElement)) return;
+        if (isEditTarget(document.activeElement) || isEditTarget(event.target)) return;
         if (document.getElementById('modalOverlay')?.getAttribute('aria-hidden') === 'false') return;
 
         if (event.key ? event.key.toLowerCase() === 'a' : event.code === 'KeyA') {
@@ -3738,12 +3688,13 @@ export class DashboardRenderer {
             return;
         }
 
-        if (event.code === 'Escape') {
+        if (event.defaultPrevented || overlayOpen()) return;
+        if (event.key === 'Escape' || event.code === 'Escape') {
             // Dashboard owns Escape only while a dashboard card has focus. A
             // topbar popover, modal, or native popover gets the first chance to
             // close itself; it must not also clear the selected agent.
             const active = document.activeElement;
-            if (!this.gridEl?.contains?.(active) || hasOpenSurface()) return;
+            if (!this.gridEl?.contains?.(active)) return;
             const kidStripOwnerId = active?.closest?.('.dash-card--call .dash-card__kids')
                 ? active.closest('.dash-card--call')?.dataset?.agentId
                 : null;
@@ -3756,7 +3707,7 @@ export class DashboardRenderer {
         const direction = event.code === 'ArrowLeft' || event.code === 'ArrowUp'
             ? -1
             : (event.code === 'ArrowRight' || event.code === 'ArrowDown' ? 1 : 0);
-        if (!direction || event.defaultPrevented || hasOpenSurface()) return;
+        if (!direction) return;
         const ids = this._cardIdsInVisualOrder();
         const activeCardId = document.activeElement?.closest?.('.dash-card')?.dataset?.agentId;
         const targetId = nextCardId(ids, activeCardId || this._focusedAgentId, direction);
@@ -3879,7 +3830,11 @@ export class DashboardRenderer {
         const badge = cardEl._elements?.staleBadge;
         if (!badge) return;
         const hasDetail = this.toolHistories.has(agent.id) || this.detailUsage.has(agent.id);
-        const cacheState = hasDetail ? sessionDetailsService.detailCacheState(agent) : null;
+        let cacheState = hasDetail ? sessionDetailsService.detailCacheState(agent) : null;
+        const observed = this._detailObservations.get(agent.id);
+        if (hasDetail && observed && (!cacheState?.hasEntry || observed.failed || observed.stamp !== sessionDetailsService.detailStamp(agent))) {
+            cacheState = { hasEntry: true, isFresh: false, entry: observed, value: { freshness: observed.freshness } };
+        }
         const label = detailFreshnessLabel(agent, cacheState);
         this._setText(badge, label);
         this._setStyle(badge, 'display', label ? '' : 'none');
@@ -3969,7 +3924,12 @@ export class DashboardRenderer {
             const candidates = this._detailCandidates(agents);
             if (!candidates.length) return;
             const stamps = new Map(candidates.map(agent => [agent.id, sessionDetailsService.detailStamp(agent)]));
-            const detailsByAgentId = await sessionDetailsService.fetchSessionDetailsBatch(candidates);
+            let detailsByAgentId;
+            try {
+                detailsByAgentId = await sessionDetailsService.fetchSessionDetailsBatch(candidates);
+            } catch {
+                detailsByAgentId = new Map();
+            }
             if (!this.active || generation !== this._detailFetchGeneration) return;
             for (const { id } of candidates) {
                 const agent = this.world.agents.get(id);
@@ -3977,6 +3937,8 @@ export class DashboardRenderer {
                 const data = detailsByAgentId.get(agent.id);
                 const cardEl = this.cards.get(agent.id);
                 if (!data) {
+                    const observed = this._detailObservations.get(id);
+                    if (observed) observed.failed = true;
                     // Fetch failed (or detail unavailable) with nothing cached:
                     // show an explicit error instead of an eternal spinner.
                     if (cardEl && !this.toolHistories.has(agent.id)) this._renderDetailError(cardEl, agent.id);
@@ -3985,6 +3947,11 @@ export class DashboardRenderer {
                 }
                 const cache = sessionDetailsService.detailCacheState(agent);
                 const stamp = cache?.entry?.stamp ?? stamps.get(id);
+                this._detailObservations.set(id, {
+                    at: cache?.entry?.at ?? Date.now(),
+                    freshness: data.freshness,
+                    stamp,
+                });
                 const usage = data.tokenUsage || data.tokens || data.usage || null;
                 this.detailUsage.set(id, { stamp, usage });
                 if (cardEl) this._renderUsageFooter(cardEl, this._currentUsageFooter(agent));
@@ -4007,6 +3974,7 @@ export class DashboardRenderer {
         for (const id of this.cards.keys()) this._removeCard(id, { removeEmptySection: false });
         this._focusedAgentId = null;
         this.toolHistories.clear();
+        this._detailObservations.clear();
         this.detailUsage.clear();
         this.toolHistoryRenderSignatures.clear();
         this._cardRenderSignatures.clear();
@@ -4036,6 +4004,7 @@ export class DashboardRenderer {
             ? this._cardIdsInVisualOrder()
             : null;
         if (cardEl) {
+            this._stopFlip(cardEl);
             if (cardEl === this._featuredCardEl) {
                 delete cardEl.dataset.featured;
                 this._featuredCardEl = null;
@@ -4063,6 +4032,7 @@ export class DashboardRenderer {
             if (focusWasInCard && this._focusedAgentId) this._focusCard(this._focusedAgentId);
         }
         this.toolHistories.delete(agentId);
+        this._detailObservations.delete(agentId);
         this.detailUsage.delete(agentId);
         this.toolHistoryRenderSignatures.delete(agentId);
         this._cardRenderSignatures.delete(agentId);
@@ -4161,13 +4131,20 @@ export class DashboardRenderer {
         window.removeEventListener('keydown', this._onDashboardKeyDown);
         this._viewObserver?.disconnect();
         this._attentionObserver?.disconnect();
+        this._bellEl?.remove?.();
+        this._filteredEmptyEl?.remove?.();
+        this.quotaRailEl?.remove?.();
+        this._bellEl = this._filteredEmptyEl = this.quotaRailEl = null;
+        this.attentionEl?.replaceChildren?.();
+        this._attentionRefs = null;
         this.gridEl?.removeEventListener('focusin', this._onDashboardFocusIn);
         document.removeEventListener('visibilitychange', this._onVisibilityChange);
         eventBus.off(EVENTS.AGENT_ADDED, this._onAgentAdded);
         eventBus.off(EVENTS.AGENT_UPDATED, this._onAgentUpdated);
         eventBus.off(EVENTS.MOOD_CHANGED, this._onMoodChanged);
         eventBus.off(EVENTS.AGENT_REMOVED, this._onAgentRemoved);
-        eventBus.off(EVENTS.OUTCOME_VERIFIED, this._onOutcomeVerified);
+        this._offHours?.();
+        this._ownedObservers?.destroy();
         eventBus.off(EVENTS.MODE_CHANGED, this._onModeChanged);
         eventBus.off(EVENTS.DASHBOARD_FILTER_CHANGED, this._onSharedFilterChanged);
         eventBus.off(EVENTS.HARBOR_UPDATED, this._onHarborUpdated);

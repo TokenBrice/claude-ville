@@ -101,14 +101,13 @@ test('desktop notification click focuses and selects the current agent', () => {
     };
     const current = { ...waiting, name: 'Current Click' };
     const world = { agents: new Map([[waiting.id, current]]) };
+    let focusCalls = 0;
     const service = new AttentionService(world, {
+        window: { focus: () => { focusCalls++; } },
         document: hiddenDocument(),
         NotificationClass: FakeNotification,
     });
     service.desktopAlerts = true;
-    const previousWindow = globalThis.window;
-    let focusCalls = 0;
-    globalThis.window = { focus: () => { focusCalls++; } };
     let selected = null;
     const onSelected = agent => { selected = agent; };
     eventBus.on('agent:selected', onSelected);
@@ -120,10 +119,35 @@ test('desktop notification click focuses and selects the current agent', () => {
     } finally {
         eventBus.off('agent:selected', onSelected);
         service.destroy();
-        if (previousWindow === undefined) delete globalThis.window;
-        else globalThis.window = previousWindow;
     }
 
     assert.equal(focusCalls, 1);
     assert.strictEqual(selected, current);
+});
+
+test('a summary drops resolved waits and only records a successful desktop delivery', t => {
+    const waiting = id => ({ id, status: 'waiting_on_user', awaitingSince: 60_000, waitReason: 'approval' });
+    const world = { agents: new Map([['gone', waiting('gone')]]) };
+    let fail = false;
+    class Notification extends FakeNotification {
+        constructor(...args) {
+            if (fail) throw new Error('unavailable');
+            super(...args);
+        }
+    }
+    const service = new AttentionService(world, {
+        now: () => 180_000, document: hiddenDocument(), NotificationClass: Notification,
+        localStorage: { getItem: () => '1' },
+    });
+    t.after(() => service.destroy());
+    service.refresh();
+    world.agents = new Map(['b', 'c'].map(id => [id, waiting(id)]));
+    fail = true;
+    service.refresh();
+    assert.equal(service._announcedBefore(world.agents.get('b')), false);
+    fail = false;
+    service.refresh();
+    assert.equal(service._announcedBefore(world.agents.get('b')), true);
+    assert.equal(service._desktopSummary.note.title, '2 agents need you');
+    assert.equal(service._desktopSummary.note.options.body, 'oldest 2 min');
 });

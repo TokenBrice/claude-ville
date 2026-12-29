@@ -113,7 +113,7 @@ test('pruning applies retention cutoffs and the event row ceiling', async (t) =>
             { identityKey: 'found:recently', lastSeenAt: now - 30 * day },
         ],
         events: [...retained, ...expired],
-        meta: [],
+        meta: ['usageLedger:2025-01-01', 'usageLedger:2026-07-01', 'sky:2026-01-01', 'coverage:2026-01-01', 'founding'].map(key => ({ key })),
     };
     const store = Object.assign(Object.create(ChronicleStore.prototype), {
         eventRetentionDays: EVENT_RETENTION_DAYS,
@@ -123,15 +123,16 @@ test('pruning applies retention cutoffs and the event row ceiling', async (t) =>
 
     const deleted = await store.prune(now);
 
-    assert.deepEqual(deleted, { manifests: 1, monuments: 1, trailSamples: 1, affinities: 1, biographies: 1, events: 5 });
+    assert.deepEqual(deleted, { meta: 3, monuments: 1, trailSamples: 1, affinities: 1, biographies: 1, events: 5 });
     assert.deepEqual(tables.trailSamples.map(row => row.id), ['yesterday', 'trail-new']);
-    assert.deepEqual(tables.manifests.map(row => row.id), ['pinned', 'fresh']);
+    assert.deepEqual(tables.manifests.map(row => row.id), ['stale', 'pinned', 'fresh']);
+    assert.ok(tables.meta.some(row => row.key === 'usageLedger:2026-07-01'));
     assert.deepEqual(tables.biographies.map(row => row.identityKey), ['found:recently']);
     assert.equal(tables.events.length, EVENT_RETENTION_MAX_ROWS);
     // The ceiling trims the oldest survivors; the calendar cutoff day itself
     // is otherwise retained.
     assert.equal(Math.min(...tables.events.map(row => row.ts)), cutoff + 2);
-    assert.deepEqual(tables.meta, [{ key: 'lastPruneAt', value: now }]);
+    assert.deepEqual(tables.meta, [{ key: 'usageLedger:2026-07-01' }, { key: 'founding' }, { key: 'lastPruneAt', value: now }]);
 });
 
 test('schema 7 migration preserves existing events, adds identity indexes, and is idempotent', async () => {

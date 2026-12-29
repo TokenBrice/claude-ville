@@ -24,7 +24,12 @@ function isRepositorySession(session) {
 
 export function countAgentSessions(sessions) {
     let count = 0;
-    for (const session of sessions) if (!isRepositorySession(session)) count++;
+    for (const session of sessions) {
+        if (!session || isRepositorySession(session)) continue;
+        const endedAt = Number(session.sessionEndedAt);
+        if (Number.isFinite(endedAt) && endedAt > 0) continue;
+        count++;
+    }
     return count;
 }
 
@@ -41,80 +46,8 @@ const DEPARTED_SWEEP_INTERVAL_MS = 15 * 1000;
 // fits comfortably while pathological churn evicts the oldest departures.
 export const MAX_DEPARTED_AGENTS = 100;
 
-const AGENT_SIGNATURE_FIELDS = Object.freeze([
-    'id',
-    'agentId',
-    'agentName',
-    'agentType',
-    'agentPath',
-    'subagentKind',
-    'parentSessionId',
-    'rootSessionId',
-    'workflowId',
-    'workflowName',
-    'workflowPhase',
-    'crewProgress',
-    'crewCost',
-    'waveId',
-    'hobotnica',
-    'supersedes',
-    'compactions',
-    'compactionCount',
-    'model',
-    'effort',
-    'status',
-    'statusInputs',
-    'role',
-    'teamName',
-    'agentColor',
-    'tokens',
-    'estimatedCost',
-    'taskProgress',
-    'tasks',
-    'todos',
-    'cost',
-    'currentTool',
-    'currentToolInput',
-    'lastTool',
-    'lastToolInput',
-    'lastPrompt',
-    'gitBranch',
-    'repoRoot',
-    'worktree',
-    'gitEvents',
-    'permissionMode',
-    'turnState',
-    'backgroundPending',
-    'pendingTool',
-    'pendingSince',
-    'script',
-    'waitReason',
-    'awaitingSince',
-    'turnStartedAt',
-    'sessionEndedAt',
-    'headless',
-    'settledAt',
-    'lastTurnDurationMs',
-    'signalSource',
-    'promptDetail',
-    'signalCertainty',
-    'signalObservedAt',
-    'signalStale',
-    'freshness',
-    'workingSet',
-    'lastResults',
-    'collisions',
-    'resident',
-    'sendMessages',
-    'lastSessionActivity',
-    '_lastMessage',
-    'dialogue',
-    'name',
-    '_customName',
-    'userNamed',
-    'projectPath',
-    'provider',
-]);
+// activityAgeMs has its own minute bucket. _lastMessage carries lastMessage.
+const SIGNATURE_EXCLUDED = new Set(['activityAgeMs', 'lastMessage']);
 const SIGNATURE_STRING_SAMPLE = 512;
 const SIGNATURE_ARRAY_ITEMS = 64;
 const SIGNATURE_OBJECT_FIELDS = 32;
@@ -128,7 +61,11 @@ const SIGNATURE_COLLECTION_FIELDS = new Set(['sendMessages', 'workingSet', 'coll
 // outcome settles, a PR URL attaches, a rescan or a landed-sha patch restamps
 // a row). Every row mixes a compact key of its identity and those fields
 // instead of a sampled head and tail, bounded per row and per list.
-const SIGNATURE_KEYED_FIELDS = new Set(['gitEvents', 'lastResults']);
+const RESULT_FIELDS = ['id', 'status', 'success', 'exitCode', 'ts', 'completedAt', 'label',
+    'noOutput', 'detail', 'exitCodeSource', 'tool', 'durationMs', 'source'];
+const GIT_FIELDS = ['id', 'status', 'success', 'exitCode', 'exit_code', 'sha', 'url', 'number', 'prNumber', 'pr',
+    'title', 'type', 'ts', 'completedAt', 'sessionId', 'label', 'scanSeq', 'upToDate', 'deleted', 'dryRun', 'inferred'];
+const LANDED_SHA_LIMIT = 200; // adapters/lib/gitWireCodec.js GIT_LANDED_SHAS_MAX
 const SIGNATURE_KEYED_ROW_LIMIT = 2048;
 const SIGNATURE_KEY_PART_CHARACTERS = 160;
 // Outcomes stay live for 10 s. Remembering a key well past that means it can
@@ -311,7 +248,7 @@ function freshnessDigestValue(freshness) {
 
 // One `id:status:sha:url` key per row (outcome, label, scan and landed set
 // included), so an edit at any index changes the digest.
-function mixDigestKeyedRows(state, rows) {
+function mixDigestKeyedRows(state, rows, fields) {
     if (!Array.isArray(rows)) {
         mixDigestKeyPart(state, rows === null ? 'null' : typeof rows);
         return 0;
@@ -324,22 +261,13 @@ function mixDigestKeyedRows(state, rows) {
             mixDigestKeyPart(state, row);
             continue;
         }
-        const landed = Array.isArray(row.landedShas) ? row.landedShas : null;
-        mixDigestKeyPart(state, row.id);
-        mixDigestKeyPart(state, row.status);
-        mixDigestKeyPart(state, row.success);
-        mixDigestKeyPart(state, row.exitCode);
-        mixDigestKeyPart(state, row.sha);
-        mixDigestKeyPart(state, row.url);
-        mixDigestKeyPart(state, row.number ?? row.prNumber ?? row.pr);
-        mixDigestKeyPart(state, row.title);
-        mixDigestKeyPart(state, row.type);
-        mixDigestKeyPart(state, row.ts);
-        mixDigestKeyPart(state, row.completedAt);
-        mixDigestKeyPart(state, row.sessionId);
-        mixDigestKeyPart(state, row.label);
-        mixDigestKeyPart(state, row.scanSeq);
-        mixDigestKeyPart(state, landed ? `${landed.length}:${landed[landed.length - 1] ?? ''}` : undefined);
+        for (const field of fields) mixDigestKeyPart(state, row[field]);
+        if (fields === GIT_FIELDS) {
+            const landed = Array.isArray(row.landedShas) ? row.landedShas : null;
+            mixDigestKeyPart(state, landed?.length);
+            const size = Math.min(landed?.length || 0, LANDED_SHA_LIMIT);
+            for (let i = 0; i < size; i++) mixDigestKeyPart(state, landed[i]);
+        }
     }
     return count;
 }
@@ -363,10 +291,11 @@ export function digestAgentPayload(payload, diagnostics = null) {
         values: 0,
     };
     let keyedRows = 0;
-    for (const field of AGENT_SIGNATURE_FIELDS) {
+    for (const field of Object.keys(payload || {})) {
+        if (SIGNATURE_EXCLUDED.has(field)) continue;
         mixDigestString(state, field);
-        if (SIGNATURE_KEYED_FIELDS.has(field)) {
-            keyedRows += mixDigestKeyedRows(state, payload?.[field]);
+        if (field === 'gitEvents' || field === 'lastResults') {
+            keyedRows += mixDigestKeyedRows(state, payload[field], field === 'gitEvents' ? GIT_FIELDS : RESULT_FIELDS);
             continue;
         }
         const collection = SIGNATURE_COLLECTION_FIELDS.has(field);
@@ -740,6 +669,12 @@ export class AgentManager {
                     sessionEndedAt: payload.sessionEndedAt,
                     gitEvents: payload.gitEvents,
                     lastResults: payload.lastResults,
+                    tokens: payload.tokens ?? existing.tokens,
+                    estimatedCost: payload.estimatedCost ?? existing.estimatedCost,
+                    cost: payload.cost ?? existing.cost,
+                    crewCost: payload.crewCost ?? existing.crewCost,
+                    compactions: payload.compactions ?? existing.compactions,
+                    compactionCount: payload.compactionCount ?? existing.compactionCount,
                 });
             }
             return { id, parentSessionId: payload.parentSessionId || existing?.parentSessionId, status: payload.status };
@@ -759,18 +694,14 @@ export class AgentManager {
         } else {
             this._agentSignatures.set(id, signature);
             const agent = new Agent(payload);
-            agent.agentPath = payload.agentPath;
-            agent.taskProgress = payload.taskProgress;
-            agent.tasks = payload.tasks;
             this._generatedNameStore.assign(agent);
-            agent.refreshIdentityAppearance();
             this.world.addAgent(agent);
         }
     }
 
     _refreshUnchangedAgent(agent, activityAgeMs) {
         agent.activityAgeMs = activityAgeMs;
-        agent.lastActive = Date.now();
+        agent.lastActive = this._now();
     }
 
     _agentSignature(payload) {
@@ -778,7 +709,7 @@ export class AgentManager {
     }
 
     _sessionTiming(session, gitEvents) {
-        const now = Date.now();
+        const now = this._now();
         const needsGitEvents = gitEvents !== session.gitEvents
             && (gitEvents.length > 0 || Array.isArray(session.gitEvents));
         const status = resolveAgentStatus(needsGitEvents ? { ...session, gitEvents } : session, { now });
@@ -920,15 +851,7 @@ export class AgentManager {
                 && typeof session.hobotnica.threadId === 'string' && session.hobotnica.threadId.trim()
                 ? { ...session.hobotnica }
                 : null,
-            compactions: Array.isArray(session.compactions)
-                ? session.compactions.slice(-4).map(item => ({
-                    at: Number(item?.at) || 0,
-                    trigger: item?.trigger === 'manual' || item?.trigger === 'auto' ? item.trigger : 'unknown',
-                    preTokens: Number.isInteger(item?.preTokens) ? item.preTokens : 0,
-                    postTokens: Number.isInteger(item?.postTokens) ? item.postTokens : null,
-                    durationMs: Number.isInteger(item?.durationMs) ? item.durationMs : null,
-                }))
-                : null,
+            compactions: Array.isArray(session.compactions) ? session.compactions.slice(-4) : null,
             compactionCount: Array.isArray(session.compactions)
                 ? (Number.isInteger(session.compactionCount) && session.compactionCount >= session.compactions.length
                     ? session.compactionCount
@@ -939,8 +862,8 @@ export class AgentManager {
             status,
             statusInputs: {
                 status: session.status,
-                apiError: Number.isInteger(session.apiError?.status)
-                    ? { status: session.apiError.status }
+                apiError: Number.isInteger(session.apiError?.status) || session.apiError?.kind
+                    ? { status: session.apiError.status, kind: session.apiError.kind }
                     : Boolean(session.apiError),
                 openQuestion: Boolean(session.openQuestion),
                 rateLimit: session.rateLimit?.enforced === true ? { enforced: true } : null,

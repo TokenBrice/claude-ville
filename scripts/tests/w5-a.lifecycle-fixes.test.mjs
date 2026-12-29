@@ -14,6 +14,7 @@ import { RelationshipAffinityService } from '../../claudeville/src/application/R
 import {
     ChronicleStore,
     CHRONICLE_OPEN_TIMEOUT_MS,
+    readRecordedDay,
 } from '../../claudeville/src/infrastructure/ChronicleStore.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import { AgentBiography } from '../../claudeville/src/domain/value-objects/AgentBiography.js';
@@ -299,4 +300,36 @@ test('unattended digest urgency is based on net unresolved state', () => {
     } finally {
         service.destroy();
     }
+});
+
+test('a timed-out Chronicle open backs off, closes late results and retries', async t => {
+    let now = 100;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const requests = [];
+    const db = { close: t.mock.fn() };
+    await withIndexedDb({ open() { const request = { result: db }; requests.push(request); return request; } }, async () => {
+        const store = new ChronicleStore({ openTimeoutMs: 20 });
+        t.after(() => store.close());
+        const opening = store.open();
+        t.mock.timers.tick(20);
+        await assert.rejects(opening, /timed out/);
+        await assert.rejects(store.open(), /timed out/);
+        assert.equal(requests.length, 1);
+        requests[0].onsuccess();
+        assert.equal(db.close.mock.callCount(), 1);
+        now += 100;
+        const next = store.open();
+        requests[1].onsuccess();
+        await next;
+        assert.equal(store.status, 'ready');
+        const recorded = readRecordedDay({ openTimeoutMs: 20 });
+        requests[2].onblocked();
+        await assert.rejects(recorded, /blocked/);
+        const stalled = readRecordedDay({ openTimeoutMs: 20 });
+        t.mock.timers.tick(20);
+        await assert.rejects(stalled, /timed out/);
+        requests[3].onsuccess();
+        assert.equal(db.close.mock.callCount(), 2);
+    });
 });

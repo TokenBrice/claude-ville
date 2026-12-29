@@ -3,14 +3,18 @@
 // input, a textarea, a select or an editable element), under the modal or
 // an open auto popover (they own the keyboard), or on a held key's repeats.
 
-function isEditTarget(target) {
+export function isEditTarget(target) {
     const tag = String(target?.tagName || '').toUpperCase();
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
 }
 
 // The shared Modal (Settings, Chronicle, changelog) marks its overlay
 // `aria-hidden="false"` while open; the World controls are an auto popover.
-function overlayOpen(doc) {
+export function overlayOpen(doc = globalThis.document) {
+    for (const id of ['soundPanel', 'spendBreakdownPanel']) {
+        const panel = doc?.getElementById?.(id);
+        if (panel && !panel.hidden && panel.style?.display !== 'none') return true;
+    }
     if (doc?.getElementById?.('modalOverlay')?.getAttribute?.('aria-hidden') === 'false') return true;
     if (doc?.querySelector?.('[data-popover-open="true"]')) return true;
     try {

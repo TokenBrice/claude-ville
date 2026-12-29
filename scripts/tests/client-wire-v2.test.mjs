@@ -263,3 +263,14 @@ test('invalid full-roster ids preserve full delivery but cannot become a delta b
     }
     assert.deepEqual(resyncs, [{ type: 'resync' }, { type: 'resync' }, { type: 'resync' }]);
 });
+
+test('a missing roster cannot replace a snapshot or settle a pending resync', t => {
+    const { client, updates } = harness(t);
+    client._handleMessage({ type: 'init', seq: 1, sessions: [{ sessionId: 'keep' }] });
+    const previous = client._state;
+    const watchdog = client._resyncTimer = setTimeout(() => {}, 5000);
+    for (const type of ['init', 'update']) client._handleMessage({ type, seq: 2 });
+    assert.strictEqual(client._state, previous);
+    assert.strictEqual(client._resyncTimer, watchdog);
+    assert.equal(updates.length, 0);
+});

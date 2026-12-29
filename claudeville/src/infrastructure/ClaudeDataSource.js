@@ -1,4 +1,3 @@
-const BASE_URL = window.location.origin;
 const PROVIDER_HEALTH = new Set(['unavailable', 'empty', 'healthy', 'degraded']);
 
 function normalizeProvider(provider) {
@@ -60,7 +59,8 @@ export class ClaudeDataSource {
             [],
             'sessions',
             (data) => {
-                const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+                if (!Array.isArray(data?.sessions)) throw new Error('Invalid sessions snapshot');
+                const sessions = data.sessions;
                 for (const field of [
                     'gitEventFields',
                     'gitEventStringTables',
@@ -97,7 +97,7 @@ export class ClaudeDataSource {
     async _getJson(path, fallback, label, select, { signal, rejectOnError = false } = {}) {
         try {
             const deadline = AbortSignal.timeout(8000);
-            const res = await fetch(`${BASE_URL}${path}`, {
+            const res = await fetch(`${globalThis.window?.location?.origin || ''}${path}`, {
                 signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
             });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);

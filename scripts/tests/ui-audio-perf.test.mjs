@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { AttentionService } from '../../claudeville/src/application/AttentionService.js';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
+import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { Sidebar } from '../../claudeville/src/presentation/shared/Sidebar.js';
 import { TopBar } from '../../claudeville/src/presentation/shared/TopBar.js';
@@ -194,8 +196,8 @@ test('World mode records transient calls and waits but only builds the tape when
         assert.equal(dash._hours.hoursFor(project)[12].act, 1);
     });
     dash._startDetailFetching = () => {};
-    dash._onAgentUpdated({ ...agent, currentTool: 'Edit', status: 'errored' });
-    dash._onAgentUpdated(agent);
+    eventBus.emit(EVENTS.AGENT_UPDATED, { ...agent, currentTool: 'Edit', status: 'errored' });
+    eventBus.emit(EVENTS.AGENT_UPDATED, agent);
     assert.equal(render.mock.callCount(), 0);
     assert.equal(cells.mock.callCount(), 0);
     assert.equal(hours.mock.callCount(), 0);
@@ -209,9 +211,9 @@ test('unchanged tape inputs skip work, including cloned outcomes and in-place se
     const ledger = new ProjectHoursLedger({ now: () => start });
     const tape = new ObservedCallTapeStore({ now: () => start });
     const agent = { id: 'a', status: 'working', currentTool: 'Edit', gitEvents: [
-        { type: 'commit', sha: 'one', ts: start },
+        { type: 'commit', sha: 'one', success: true, ts: start },
         { type: 'push', id: 'two', ts: start, status: 'failed' },
-        { type: 'commit', id: 'three', ts: start + hour },
+        { type: 'commit', id: 'three', success: true, ts: start + hour },
     ] };
     assert.ok(tape.observe(agent));
     assert.ok(ledger.observeAgent('p', agent));
@@ -227,7 +229,7 @@ test('unchanged tape inputs skip work, including cloned outcomes and in-place se
     assert.equal(dates.mock.callCount(), 0);
     assert.equal(seen.mock.callCount(), 0);
     dates.mock.restore();
-    agent.gitEvents[1].status = 'verified';
+    agent.gitEvents[1].status = 'success';
     assert.ok(ledger.observeAgent('p', agent));
     assert.equal(ledger.recordOutcome('p', 'push', start, 'two'), false);
     assert.deepEqual(ledger.hoursFor('p')[22], { hour: 22, covered: true, act: 1, look: 0, commits: 1, pushes: 1 });

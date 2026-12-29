@@ -272,7 +272,7 @@ export class AgentBiographyService {
         try {
             const biographies = await Promise.all(keys.map(key => this._biographies.get(key)));
             const records = biographies.filter(Boolean).map(biography => biography.toRecord());
-            if (records.length) await this.store.putBiographies(records);
+            if (records.length && this._holdsWriteLease()) await this.store.putBiographies(records);
             this._writeFailed = false;
         } catch (err) {
             // Retry in mutation order so the cap evicts the oldest snapshot
@@ -335,7 +335,7 @@ export class AgentBiographyService {
 
         const total = tokenTotal(agent);
         const tokenDelta = total - session.tokenBaseline;
-        session.tokenBaseline = total;
+        if (tokenDelta > 0) session.tokenBaseline = total;
 
         const observedPushes = [];
         for (const event of agent.gitEvents || []) {
@@ -587,6 +587,7 @@ export class AgentBiographyService {
             this._flushTimer = null;
             this.flush().catch(() => {});
         }, FLUSH_DEBOUNCE_MS);
+        this._flushTimer.unref?.();
     }
 
     _holdsWriteLease() {

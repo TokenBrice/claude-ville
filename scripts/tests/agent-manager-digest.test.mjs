@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { AgentManager, digestAgentPayload } from '../../claudeville/src/application/AgentManager.js';
+import { AgentManager, countAgentSessions, digestAgentPayload } from '../../claudeville/src/application/AgentManager.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
@@ -220,4 +220,32 @@ test('status ticks preserve the HTTP error code and the original verdict for a c
         assert.equal(agent.statusInputs.apiError.status, session.apiError.status);
         assert.equal(agent.status, initial[i]);
     }
+});
+
+test('digest sees outcome evidence, non-final landed SHAs and newly retained payload fields', () => {
+    const digest = (result = {}, landedShas = ['a', 'b'], extra = {}) =>
+        digestAgentPayload({ gitEvents: [{ landedShas }], lastResults: [result], ...extra });
+    for (const field of ['noOutput', 'detail', 'exitCodeSource', 'tool']) {
+        assert.notEqual(digest({ [field]: true }), digest(), field);
+    }
+    assert.notEqual(digest({}, ['z', 'b']), digest());
+    assert.notEqual(digest({}, undefined, { futureField: 'value' }), digest());
+    assert.equal(digest({}, undefined, { lastMessage: 'alias' }), digest());
+});
+
+test('a terminal row publishes final usage before removal and leaves no live count', t => {
+    const world = new World();
+    const manager = new AgentManager(world, null, { clock: () => T });
+    t.after(() => manager.stop());
+    const start = { sessionId: 'done', project: REPO, tokenUsage: { input: 10 }, lastActivity: T };
+    manager.handleWebSocketMessage({ sessions: [start] });
+    const terminal = { ...start, sessionEndedAt: T, tokenUsage: { input: 70 },
+        cost: { usd: 3 }, estimatedCost: 2, compactions: [{ at: T }] };
+    let removed;
+    t.after(eventBus.on('agent:removed', agent => { removed = agent; }));
+    manager.handleWebSocketMessage({ sessions: [terminal] });
+    assert.equal(countAgentSessions([terminal, start]), 1);
+    assert.equal(removed.tokens.input, 70);
+    assert.equal(removed.cost.usd, 3);
+    assert.equal(removed.compactions[0].at, T);
 });

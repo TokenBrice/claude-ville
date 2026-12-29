@@ -10,8 +10,9 @@ export const TurnState = Object.freeze({
 
 // Tools that are a request to the user by name. Retained as a fallback for
 // providers whose adapters do not derive a turn state.
-const WAITING_ON_USER_TOOLS = new Set([
+export const ASK_TOOLS = new Set([
     'AskUserQuestion',
+    'ask_question',
     'request_user_input',
     'functions.request_user_input',
 ]);
@@ -91,7 +92,7 @@ export function normalizeSignalSource(source) {
 // guess. Weak, but better than reporting nothing for Gemini/Grok/Kimi.
 function looksLikeAskWithoutTurnState(session, baseStatus) {
     const tool = session.lastTool || null;
-    if (tool && WAITING_ON_USER_TOOLS.has(tool)) return true;
+    if (tool && ASK_TOOLS.has(tool)) return true;
     // A question that keeps waiting is still a question: quiet past the
     // 2-minute WAITING window is no evidence it was answered.
     if (baseStatus === AgentStatus.WAITING || baseStatus === AgentStatus.IDLE) {
@@ -133,10 +134,12 @@ export function resolveAgentStatus(session = {}, { now = Date.now() } = {}) {
     // PV-6 — a Codex question asked without blocking (`openQuestion`) while
     // the agent keeps working is still waiting on you until answered.
     if (session.openQuestion && turnState !== TurnState.AWAITING_INPUT) return AgentStatus.WAITING_ON_USER;
-    // Claude can close a turn with HTTP 429. The limit remains the reason
+    // Providers report a quota error by HTTP status or kind. The limit remains the reason
     // for the failure even though the caller is no longer busy.
+    const { status, kind } = session.apiError || {};
+    const quotaError = status === 429 || kind === 'rate_limit' || kind === 'rate_limited';
     if ((busy && isRateLimited(session))
-        || (turnState === TurnState.AWAITING_INPUT && session.apiError?.status === 429)) {
+        || (turnState === TurnState.AWAITING_INPUT && quotaError)) {
         return AgentStatus.RATE_LIMITED;
     }
     if (isErrored(session, now)) return AgentStatus.ERRORED;

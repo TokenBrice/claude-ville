@@ -157,3 +157,25 @@ test('Project Hours counts a live outcome and its git row once in either arrival
         assert.equal(commits(), 2, 'different git ids survive identical timestamps');
     }
 });
+
+test('late commits cannot roll hours back or establish coverage for an unwatched hour', () => {
+    let now = new Date(2026, 3, 5, 23, 59, 55).getTime();
+    const yesterday = now;
+    const ledger = new ProjectHoursLedger({ now: () => now });
+    now += 7000;
+    assert.ok(ledger.recordOutcome('repo', 'commit', now));
+    assert.equal(ledger.recordOutcome('repo', 'push', yesterday), false);
+    assert.equal(ledger.recordOutcome('repo', 'push', now + 3600000), false);
+    const hours = ledger.hoursFor('repo');
+    assert.equal(hours[0].commits, 1);
+    assert.equal(hours[1].covered, false);
+});
+
+test('only witnessed, successful Git events earn an hours mark', () => {
+    const ledger = new ProjectHoursLedger({ now: () => T0 });
+    const gitEvents = [{}, { inferred: true }, { upToDate: true }, { deleted: true }, { dryRun: true },
+        { success: false }, { exit_code: 1 }, { exitCode: '' }, { success: undefined }]
+        .map((overrides, i) => ({ id: String(i), type: 'push', ts: T0, success: true, ...overrides }));
+    ledger.observeAgent('repo', { id: 'a', gitEvents });
+    assert.equal(ledger.hoursFor('repo')[new Date(T0).getHours()].pushes, 1);
+});

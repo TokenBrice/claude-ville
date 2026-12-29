@@ -136,6 +136,7 @@ export class WebSocketClient {
         this._retryWhenVisible = () => {
             if (!this.reconnectTimer || document.visibilityState !== 'visible') return;
             this._clearReconnect();
+            this.reconnectAttempts = 0;
             this._publishState({ attempts: 0, nextRetryAt: null });
             this.connect();
         };
@@ -273,6 +274,10 @@ export class WebSocketClient {
     }
 
     _handleMessage(data, messagePerf = null, receivedAt = Date.now()) {
+        if (!data || ((data.type === 'init' || data.type === 'update') && !Array.isArray(data?.sessions))) {
+            if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
+            return;
+        }
         switch (data.type) {
             case 'init':
                 if (messagePerf) this.performanceMetrics.cancelMessage?.(messagePerf);
@@ -319,10 +324,11 @@ export class WebSocketClient {
     }
 
     _rememberSnapshot(data) {
+        if (!Array.isArray(data?.sessions)) return;
         const sessionsById = Object.create(null);
         const sessionOrder = [];
         let valid = true;
-        for (const session of Array.isArray(data.sessions) ? data.sessions : []) {
+        for (const session of data.sessions) {
             const id = String(session?.sessionId ?? '');
             if (!id || Object.prototype.hasOwnProperty.call(sessionsById, id)) {
                 valid = false;
@@ -619,6 +625,7 @@ export class WebSocketClient {
             }
             this.connect();
         }, delay);
+        this.reconnectTimer.unref?.();
     }
 
     _clearReconnect() {
