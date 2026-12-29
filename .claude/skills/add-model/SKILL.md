@@ -29,14 +29,13 @@ Use this skill for a model on an already supported provider. Read [references/ch
 7. Run `node scripts/models/resolve.mjs <provider> <model>` for every alias; each must exit zero and resolve to the intended row.
 8. If `scripts/adapters/fixtures/<provider>/` exists, add the smallest fixture record proving the observed model string.
 9. Add or adjust focused tests only when the registry completeness checks cannot express the new behavior. Run `node --check claudeville/adapters/<provider>.js` if the adapter changed.
-10. Run `npm run test:unit` and `npm run validate:quick`. Run the sprite verification from `references/sprites.md` when applicable.
+10. Run `npm run validate:quick` (which includes `models:check` and `test:unit`). Run the sprite verification from `references/sprites.md` when applicable.
 11. For a shipped change, describe identity, pricing source and revision, context window, aliases, reused/new sprite, and fallback behavior in `CHANGELOG.md`. Update version files only while preparing a push.
 
 ## Verification
 
 - `npm run models:check`
 - `node scripts/models/resolve.mjs <provider> <model>` for every alias
-- `npm run test:unit`
 - `npm run validate:quick`
 - `git diff --check`
 

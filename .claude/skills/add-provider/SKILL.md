@@ -30,7 +30,6 @@ Use for a new CLI/session source. The authoritative procedure is [Track A in the
 - `npm run models:check`
 - `node scripts/smoke/adapters.mjs`
 - `npm run check:adapter-fixtures`
-- `npm run test:unit`
 - `npm run validate:quick`
 
 ## Never

@@ -1748,6 +1748,10 @@ function runCli(argv = process.argv.slice(2)) {
         return 0;
     }
 
+    if (!opts.dryRun && !opts.outPath && !(opts.mode === 'overlay' && opts.compositePath)) {
+        throw new Error('--out=<path.png> is required unless --dry-run is set (pass --help for usage)');
+    }
+
     if (opts.prepareCanvas) {
         let src;
         if (opts.character && opts.prepareCanvas === 'quad-sheet') {

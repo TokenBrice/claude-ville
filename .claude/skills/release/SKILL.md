@@ -30,13 +30,13 @@ with `--tag`, a local Git tag.
 2. Choose the tier and prepend the matching `CHANGELOG.md` entry.
 3. Validate and preview: `npm run release:check -- <version>`.
 4. Apply the version edits and write release notes: `npm run release:prepare -- <version> --write`.
-5. Run `npm run gate:release` for `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI's remaining gates.
+5. Run `npm run gate:release` (plus `npm run sprites:check-bakers`, `npm run art:gate`, and `npm run visual:gate` alongside it if not already included in `gate:release`) so every browser-free CI gate passes.
    - CI runs `visual:gate` in browser-free golden-integrity mode. For a checkout pixel comparison on a real WebGPU host, run `npm run visual:capture -- --out=<dir>` followed by `npm run visual:gate -- --candidate-dir <dir>`.
    - On the release machine, also run `npm run verify:browser` (browser checks), `npm run truth:check` (adapters against real logs) and `npm run smoke:cold-load` (needs a hardware GPU; exit 2 means n/a, not a pass).
    - When the release touches rendering, also run the manual render pins on a WebGPU-capable host: `npm run smoke:webgpu-parity -- --case=git-harbor:12:clear:1` and `npm run smoke:v3-truth -- --renderers=webgl --timelines=partly-noon`. An exit 2 from `smoke:webgpu-parity` means n/a (no WebGPU adapter), not a pass. These stay manual; `gate:release` is browser-free, and CI only boots the app on Canvas.
 6. Review status and commit only the intended release files.
-7. If publication was requested, push the release commit to `main`.
-8. From the clean committed tree, create the local tag: `npm run release:prepare -- <version> --tag`.
+7. If publication was requested, push the release commit to `main` and **wait for `main` CI to turn green before creating or pushing the tag**.
+8. From the clean committed tree (and green `main` CI when publishing), create the local tag: `npm run release:prepare -- <version> --tag`.
 9. If publication was requested, push `v<version>`, then run the exact `gh release create` command printed by the script, adding `-R <owner>/<repo>` for the `origin` remote when `gh` resolves a different default repo (this checkout also has an `upstream` remote). Add `--latest=false` when backfilling an older release.
 10. Verify the GitHub tag/release and finish with `git status --short`.
 
@@ -51,4 +51,5 @@ with `--tag`, a local Git tag.
 - Never hand-edit `package.json`, `package-lock.json`, or `.topbar__version`.
 - Never start or stop the maintained server or touch port 4000.
 - Never push, invoke `gh`, or create a release unless the operator asked to publish (see Inputs); once they have, do not stop to ask again.
+- Never push a release tag or create a GitHub release before `main` CI is green on the release commit.
 - Never rewrite an existing tag; the script creates only a local annotated tag at HEAD.

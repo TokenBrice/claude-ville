@@ -45,7 +45,7 @@ Browser checks such as `verify:browser` and `audio:probe` also need Playwright's
 npx playwright install chromium
 ```
 
-The [CI matrix](.github/workflows/ci.yml) tests the exact minimum Node version (`22.13.0`) alongside `22.x`, `24.x` and `26.x`. Each job runs `npm ci --ignore-scripts`, `npm run validate:full`, `npm run art:gate` and `npm run visual:gate` in order. The visual gate checks the integrity of the tracked golden images without a browser. A separate `browser-boot` job runs `npm run verify:render -- --boot` on Node 22: World, Dashboard and panel on Canvas, failing on console errors.
+The [CI matrix](.github/workflows/ci.yml) tests the exact minimum Node version (`22.13.0`) alongside `22.x`, `24.x` and `26.x`. Each job runs `npm ci --ignore-scripts`, `npm run validate:full`, `npm run sprites:check-bakers`, `npm run art:gate` and `npm run visual:gate` in order. The visual gate checks the integrity of the tracked golden images without a browser. A separate `browser-boot` job runs `npm run verify:render -- --boot` on Node 22: World, Dashboard and panel on Canvas, failing on console errors.
 
 ## Validation
 
@@ -93,12 +93,12 @@ npm run truth:check
 npm run smoke:cold-load
 ```
 
-`gate:release` runs `release:verify` and `validate:full`. Run `npm run art:gate` and `npm run visual:gate` separately to cover CI's remaining gates. The last three commands are local checks on the release machine; an exit 2 from `smoke:cold-load` means no GPU, so nothing was measured.
+`gate:release` runs `release:verify` and `validate:full`; also run `npm run sprites:check-bakers`, `npm run art:gate`, and `npm run visual:gate` alongside it (every browser-free CI gate; unified into `gate:release`). The last three commands are local checks on the release machine; an exit 2 from `smoke:cold-load` means no GPU, so nothing was measured.
 
 When publication is explicitly requested:
 
-1. Commit the release files and push `main`.
-2. From a clean tree at the release commit, create the annotated tag with `npm run release:prepare -- <version> --tag`. Push `v<version>` to `origin` first so the GitHub release uses that exact tag.
+1. Commit the release files, push `main`, and wait for `main` CI to turn green before creating or pushing the tag.
+2. From the clean tree at the green release commit, create the annotated tag with `npm run release:prepare -- <version> --tag`. Push `v<version>` to `origin` first so the GitHub release uses that exact tag.
 3. Run the exact `gh release create` command printed by the helper, adding `-R TokenBrice/claude-ville` if `gh` resolves a different default repository. Its notes file contains the top `CHANGELOG.md` section verbatim.
 4. When backfilling an older version, add `--latest=false` so the newest release remains marked Latest.
 5. Verify the remote tag and GitHub release. Every pushed version must have both; no gaps (v0.20.0 was once pushed without one).
