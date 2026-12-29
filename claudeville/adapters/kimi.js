@@ -1,24 +1,8 @@
-/**
- * Kimi CLI adapter
- * Data sources: ~/.kimi/ (legacy) and ~/.kimi-code/ (Kimi Code, 2026 migration).
- * Both layouts are scanned; see the "Kimi Code" parsing section below for the new format.
- *
- * Session format:
- *   ~/.kimi/sessions/<project_hash_md5>/<session_uuid>/wire.jsonl
- *   ~/.kimi/sessions/<project_hash_md5>/<session_uuid>/state.json
- *
- * wire.jsonl events:
- *   {"timestamp": <unix_ts>, "message": {"type": "TurnBegin", ...}}
- *   {"timestamp": <unix_ts>, "message": {"type": "ToolCall", "payload": {"function": {"name": "Shell", "arguments": "..."}}}}
- *   {"timestamp": <unix_ts>, "message": {"type": "ToolResult", "payload": {"return_value": {"output": "..."}}}}
- *   {"timestamp": <unix_ts>, "message": {"type": "ContentPart", "payload": {"type": "text", "text": "..."}}}
- *   {"timestamp": <unix_ts>, "message": {"type": "StatusUpdate", "payload": {"token_usage": {"input_other": N, "output": N, "input_cache_read": N, "input_cache_creation": N}, "context_tokens": N, "max_context_tokens": N}}}
- */
+/** Kimi CLI adapter for Kimi Code sessions. */
 const fs = require('fs');
 const { readTranscriptUsage } = require('./lib/fileCursor');
 const path = require('path');
 const os = require('os');
-const crypto = require('crypto');
 const { frozenGitEventFields, dedupeGitEvents, extractGitEventsFromCommandSource, stableHash } = require('./gitEvents');
 const { makeDialogue, pickDialogue } = require('./dialogue');
 const { contextWindowForModel } = require('../src/config/models.generated.js');
@@ -43,12 +27,7 @@ const {
   stripSessionIdPrefix,
 } = require('./shared');
 
-const KIMI_DIR = path.join(os.homedir(), '.kimi');
-const SESSIONS_DIR = path.join(KIMI_DIR, 'sessions');
-const KIMI_JSON = path.join(KIMI_DIR, 'kimi.json');
-const CONFIG_TOML = path.join(KIMI_DIR, 'config.toml');
-
-// Kimi Code (2026 migration of the Kimi CLI) uses a new home dir and layout:
+// Kimi Code storage layout
 //   ~/.kimi-code/session_index.jsonl  → {sessionId, sessionDir, workDir} per line
 //   ~/.kimi-code/sessions/<workspace>/<session_uuid>/state.json
 //   ~/.kimi-code/sessions/<workspace>/<session_uuid>/agents/<agent>/wire.jsonl
@@ -62,21 +41,6 @@ const TAIL_CHUNK_BYTES = 64 * 1024;
 const MAX_TAIL_BYTES = 8 * 1024 * 1024;
 const MAX_HEAD_BYTES = 512 * 1024;
 const KIMI_CODE_INDEX_MAX_LINES = 4096;
-const KIMI_CODE_INDEX_SCAN_CHUNK_BYTES = 64 * 1024;
-const KIMI_CODE_INDEX_MAX_LINE_BYTES = KIMI_CODE_INDEX_SCAN_CHUNK_BYTES - 1;
-const KIMI_CODE_INDEX_FALLBACK_MAX_BYTES = Math.max(
-  KIMI_CODE_INDEX_SCAN_CHUNK_BYTES,
-  Number(process.env.CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_BYTES || 2 * 1024 * 1024)
-    || 2 * 1024 * 1024,
-);
-const KIMI_CODE_INDEX_FALLBACK_MAX_LINES = Math.max(
-  1,
-  Number(process.env.CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_LINES || 8192) || 8192,
-);
-const KIMI_CODE_INDEX_FALLBACK_MAX_MS = Math.max(
-  1,
-  Number(process.env.CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_MS || 20) || 20,
-);
 const DISCOVERY_CACHE_MS = 5000;
 // A wire may need several polls to finish its bounded usage scan. Keep its
 // append cursor across passes, including while the fold is still incomplete.
@@ -96,50 +60,24 @@ const KIMI_TOOL_INPUT_FIELDS = Object.freeze([
   'skill',
   'id',
 ]);
-const KIMI_LEGACY_CACHE_FIELD_MAP = Object.freeze({
-  cacheRead: ['input_cache_read'],
-  cacheCreate: ['input_cache_creation'],
-});
 const KIMI_CODE_CACHE_FIELD_MAP = Object.freeze({
-  // Kimi Code skips null/empty aliases before trying the legacy spelling.
+  // Kimi Code skips null/empty aliases before trying the snake_case spelling.
   cacheRead: [usage => kimiCodeUsageNumber(usage, 'inputCacheRead', 'input_cache_read')],
   cacheCreate: [usage => kimiCodeUsageNumber(usage, 'inputCacheCreation', 'input_cache_creation')],
 });
 
-const _configCache = { at: 0, value: null };
-const _kimiJsonCache = { at: 0, value: null };
 const _codeConfigCache = { at: 0, value: null };
-const _codeIndexCache = {
-  signature: null,
-  value: null,
-  fallbackMisses: new Set(),
-  fallbackOffset: 0,
-  fallbackDiscarding: false,
-  fallbackTargetSignature: '',
-};
-const _projectPathMapCache = { at: 0, value: null };
-const _legacyWirePathCache = { at: 0, value: null };
+const _codeIndexCache = { signature: null, value: null };
 const _codeWirePathCache = { at: 0, value: null };
 const _perf = {
   codeIndexHits: 0,
   codeIndexMisses: 0,
-  codeIndexFallbackScans: 0,
-  codeIndexFallbackBytes: 0,
-  codeIndexFallbackMaxScanBytes: 0,
-  codeIndexFallbackLines: 0,
-  codeIndexFallbackMatches: 0,
-  codeIndexFallbackBudgetStops: 0,
-  codeIndexOversizedLines: 0,
   usageScanBytes: 0,
   parsedActiveAgentWires: 0,
   skippedInactiveAgentWires: 0,
 };
 
 // ─── Utilities ─────────────────────────────────────────────
-
-function md5(str) {
-  return crypto.createHash('md5').update(str).digest('hex');
-}
 
 function safeExistingDirectory(candidatePath, rootPath) {
   try {
@@ -169,10 +107,8 @@ const _wireFolds = new Map();
 const _stateFiles = new Map();
 
 function wireStat(record, cutoff) {
-  // Directory discovery also indexes old wires. Only restat the active
-  // frontier between reconciliations, including quiet parents of live agents
-  // and legacy single-agent wires (which carry no agentName).
-  if (record.stat.mtimeMs < cutoff && record.agentName && record.agentName !== 'main') return record.stat;
+  // Keep quiet parents of active children up to date between reconciliations.
+  if (record.stat.mtimeMs < cutoff && record.agentName !== 'main') return record.stat;
   try {
     const stat = fs.statSync(record.wirePath);
     if (!stat.isFile()) return null;
@@ -184,12 +120,12 @@ function wireStat(record, cutoff) {
   }
 }
 
-function sessionState(statePath, read) {
+function sessionState(statePath) {
   const key = fileSignature(statePath);
   const cached = _stateFiles.get(statePath);
   if (cached?.key === key) return cached.value;
   const failures = readFailures.count;
-  const value = read(statePath);
+  const value = readKimiCodeState(statePath);
   if (failures === readFailures.count && key !== 'missing' && !sessionFileReadFailed(statePath) && key === fileSignature(statePath)) {
     _stateFiles.set(statePath, { key, value });
     trimCache(_stateFiles, 256);
@@ -199,27 +135,27 @@ function sessionState(statePath, read) {
 
 // The shared reader guards and parses appends. Cache the derived values
 // separately so an unchanged wire never needs another 5,000-entry walk.
-function activeWire(filePath, stat, projectHint, sessionId, code) {
+function activeWire(filePath, stat, projectHint, sessionId) {
   const key = statCacheKey(filePath, stat);
   const cached = _wireFolds.get(filePath);
   if (cached?.key === key && cached.projectHint === projectHint && cached.sessionId === sessionId
     && cached.frozen?.every(([id, ref]) => frozenGitEventFields(id) === ref)) return cached;
   const entries = readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
-  const detail = (code ? parseWireDetailV2 : parseWireDetail)(filePath, projectHint, entries);
+  const detail = parseWireDetail(filePath, projectHint, entries);
   const projectForResults = projectHint || detail.project || null;
   return {
     // A sibling wire may supply the project. Keep entries only for this pass.
-    key, detail, sessionId, projectHint, code, entries,
-    ...wireUsage(filePath, code, stat),
-    turn: code ? deriveKimiCodeTurnState(entries) : null,
-    results: code ? kimiCodeToolResults(entries, sessionId, projectForResults) : null,
+    key, detail, sessionId, projectHint, entries,
+    ...wireUsage(filePath, stat),
+    turn: deriveKimiCodeTurnState(entries),
+    results: kimiCodeToolResults(entries, sessionId, projectForResults),
   };
 }
 
 function wireGitEvents(filePath, fold, project) {
   if (!fold.entries && fold.project === project) return fold.events.slice();
   const context = { provider: 'kimi', sessionId: fold.sessionId, project };
-  const events = (fold.code ? getGitEventsV2 : getGitEvents)(filePath, context, fold.entries);
+  const events = getGitEvents(filePath, context, fold.entries);
   const { entries, ...summary } = fold;
   if (fold.complete && !sessionFileReadFailed(filePath) && fold.key === fileSignature(filePath) && !events.some(event => event.unresolved)) {
     _wireFolds.set(filePath, {
@@ -230,22 +166,9 @@ function wireGitEvents(filePath, fold, project) {
   return events.slice();
 }
 
-function readKimiJson() {
-  const now = Date.now();
-  if (_kimiJsonCache.value && (now - _kimiJsonCache.at) < 5000) return _kimiJsonCache.value;
-  try {
-    const content = fs.readFileSync(KIMI_JSON, 'utf-8');
-    const data = JSON.parse(content);
-    _kimiJsonCache.value = data;
-    _kimiJsonCache.at = now;
-    return data;
-  } catch (error) {
-    noteReadFailure(error, KIMI_JSON);
-    return { work_dirs: [] };
-  }
-}
-
-function readConfigToml(filePath = CONFIG_TOML, cache = _configCache) {
+function readConfigToml() {
+  const filePath = KIMI_CODE_CONFIG_TOML;
+  const cache = _codeConfigCache;
   const now = Date.now();
   if (cache.value && (now - cache.at) < 5000) return cache.value;
   try {
@@ -300,7 +223,7 @@ function addKimiCodeIndexEntry(map, key, entry) {
   if (normalized && !map.has(normalized)) map.set(normalized, entry);
 }
 
-// Kimi Code session index: sessionId, sessionDir, and basename(sessionDir) → { sessionDir, workDir }
+// Only consult the index tail. Older sessions still have state and wire metadata.
 function readKimiCodeIndex() {
   const signature = fileSignature(KIMI_CODE_INDEX);
   if (_codeIndexCache.value && _codeIndexCache.signature === signature) {
@@ -328,306 +251,7 @@ function readKimiCodeIndex() {
   } catch { /* ignore */ }
   _codeIndexCache.value = map;
   _codeIndexCache.signature = signature;
-  _codeIndexCache.fallbackMisses.clear();
-  _codeIndexCache.fallbackOffset = 0;
-  _codeIndexCache.fallbackDiscarding = false;
-  _codeIndexCache.fallbackTargetSignature = '';
   return map;
-}
-
-function kimiCodeIndexTargetKeys(record) {
-  return [...new Set([
-    record.sessionRealPath,
-    record.sessionPath,
-    record.sessionDirName,
-  ].filter(Boolean))];
-}
-
-function hydrateKimiCodeIndexForSessions(index, sessionRecords) {
-  if (!sessionRecords.length || !fs.existsSync(KIMI_CODE_INDEX)) return;
-
-  const targetsByKey = new Map();
-  const unresolved = new Set();
-  for (const record of sessionRecords) {
-    const keys = kimiCodeIndexTargetKeys(record);
-    if (keys.some(key => index.has(key))) continue;
-    const missKey = record.sessionRealPath || record.sessionPath;
-    if (_codeIndexCache.fallbackMisses.has(missKey)) continue;
-
-    const target = {
-      keys,
-      missKey,
-      sessionRealPath: record.sessionRealPath,
-      sessionPath: record.sessionPath,
-      sessionDirName: record.sessionDirName,
-    };
-    unresolved.add(target);
-    for (const key of keys) {
-      const targets = targetsByKey.get(key) || new Set();
-      targets.add(target);
-      targetsByKey.set(key, targets);
-    }
-  }
-  if (!unresolved.size) return;
-  const targetSignature = [...unresolved]
-    .map(target => target.missKey)
-    .sort()
-    .join('\0');
-  if (_codeIndexCache.fallbackTargetSignature !== targetSignature) {
-    _codeIndexCache.fallbackTargetSignature = targetSignature;
-    _codeIndexCache.fallbackOffset = 0;
-    _codeIndexCache.fallbackDiscarding = false;
-  }
-
-  const removeTarget = (target) => {
-    unresolved.delete(target);
-    for (const key of target.keys) {
-      const targets = targetsByKey.get(key);
-      if (!targets) continue;
-      targets.delete(target);
-      if (!targets.size) targetsByKey.delete(key);
-    }
-  };
-
-  const processLine = (lineBuffer) => {
-    _perf.codeIndexFallbackLines++;
-    if (!lineBuffer.length || lineBuffer.length > KIMI_CODE_INDEX_MAX_LINE_BYTES) {
-      if (lineBuffer.length > KIMI_CODE_INDEX_MAX_LINE_BYTES) _perf.codeIndexOversizedLines++;
-      return;
-    }
-
-    let entry;
-    try {
-      entry = JSON.parse(lineBuffer.toString('utf8'));
-    } catch {
-      return;
-    }
-    if (!entry?.sessionId || typeof entry.sessionDir !== 'string') return;
-
-    const rawSessionDir = entry.sessionDir;
-    const rawBasename = path.basename(rawSessionDir);
-    const possibleTargets = targetsByKey.get(rawSessionDir)
-      || targetsByKey.get(entry.sessionId)
-      || targetsByKey.get(rawBasename);
-    if (!possibleTargets?.size) return;
-
-    const sessionDir = safeExistingDirectory(rawSessionDir, KIMI_CODE_SESSIONS_DIR);
-    if (!sessionDir) return;
-    const exactTargets = targetsByKey.get(sessionDir) || targetsByKey.get(rawSessionDir);
-    const matchedTargets = exactTargets
-      || (possibleTargets.size === 1 ? possibleTargets : null);
-    if (!matchedTargets?.size) return;
-
-    const indexed = { sessionDir, workDir: entry.workDir || null };
-    addKimiCodeIndexEntry(index, entry.sessionId, indexed);
-    addKimiCodeIndexEntry(index, sessionDir, indexed);
-    addKimiCodeIndexEntry(index, path.basename(sessionDir), indexed);
-    for (const target of [...matchedTargets]) {
-      if (
-        target.sessionRealPath !== sessionDir
-        && target.sessionPath !== rawSessionDir
-        && target.sessionDirName !== entry.sessionId
-        && target.sessionDirName !== rawBasename
-      ) {
-        continue;
-      }
-      for (const key of target.keys) addKimiCodeIndexEntry(index, key, indexed);
-      _perf.codeIndexFallbackMatches++;
-      removeTarget(target);
-    }
-  };
-
-  _perf.codeIndexFallbackScans++;
-  let fd;
-  try {
-    fd = fs.openSync(KIMI_CODE_INDEX, 'r');
-    const fileSize = fs.fstatSync(fd).size;
-    if (_codeIndexCache.fallbackOffset >= fileSize) {
-      _codeIndexCache.fallbackOffset = 0;
-      _codeIndexCache.fallbackDiscarding = false;
-    }
-    const chunk = Buffer.allocUnsafe(KIMI_CODE_INDEX_SCAN_CHUNK_BYTES);
-    let pending = Buffer.alloc(0);
-    let discardingOversizedLine = _codeIndexCache.fallbackDiscarding;
-    let position = _codeIndexCache.fallbackOffset;
-    let nextOffset = position;
-    let bytesScanned = 0;
-    let linesScanned = 0;
-    let reachedEof = false;
-    let budgetStopped = false;
-    let stopScan = false;
-    const startedAt = Date.now();
-
-    while (!stopScan && unresolved.size) {
-      if (
-        bytesScanned >= KIMI_CODE_INDEX_FALLBACK_MAX_BYTES
-        || linesScanned >= KIMI_CODE_INDEX_FALLBACK_MAX_LINES
-        || Date.now() - startedAt >= KIMI_CODE_INDEX_FALLBACK_MAX_MS
-      ) {
-        budgetStopped = true;
-        break;
-      }
-      const readLength = Math.min(
-        chunk.length,
-        KIMI_CODE_INDEX_FALLBACK_MAX_BYTES - bytesScanned,
-      );
-      const readStart = position;
-      const bytesRead = fs.readSync(fd, chunk, 0, readLength, position);
-      if (!bytesRead) {
-        reachedEof = true;
-        break;
-      }
-      position += bytesRead;
-      bytesScanned += bytesRead;
-      const incoming = chunk.subarray(0, bytesRead);
-      const buffer = pending.length ? Buffer.concat([pending, incoming]) : incoming;
-      const bufferStart = readStart - pending.length;
-      let lineStart = 0;
-      for (let index = 0; index < buffer.length; index++) {
-        if (buffer[index] !== 0x0a) continue;
-        const lineEndOffset = bufferStart + index + 1;
-        if (discardingOversizedLine) {
-          discardingOversizedLine = false;
-        } else {
-          if (
-            linesScanned >= KIMI_CODE_INDEX_FALLBACK_MAX_LINES
-            || Date.now() - startedAt >= KIMI_CODE_INDEX_FALLBACK_MAX_MS
-          ) {
-            budgetStopped = true;
-            stopScan = true;
-            break;
-          }
-          processLine(buffer.subarray(lineStart, index));
-          linesScanned++;
-        }
-        nextOffset = lineEndOffset;
-        lineStart = index + 1;
-        if (!unresolved.size) {
-          stopScan = true;
-          break;
-        }
-      }
-      if (stopScan) break;
-
-      const remainder = buffer.subarray(lineStart);
-      if (discardingOversizedLine) {
-        pending = Buffer.alloc(0);
-        nextOffset = position;
-      } else if (remainder.length > KIMI_CODE_INDEX_MAX_LINE_BYTES) {
-        _perf.codeIndexOversizedLines++;
-        pending = Buffer.alloc(0);
-        discardingOversizedLine = true;
-        nextOffset = position;
-      } else {
-        pending = Buffer.from(remainder);
-      }
-
-      if (position >= fileSize) {
-        reachedEof = true;
-        break;
-      }
-    }
-    if (reachedEof && unresolved.size && !discardingOversizedLine && pending.length) {
-      if (
-        linesScanned < KIMI_CODE_INDEX_FALLBACK_MAX_LINES
-        && Date.now() - startedAt < KIMI_CODE_INDEX_FALLBACK_MAX_MS
-      ) {
-        processLine(pending);
-        linesScanned++;
-        nextOffset = position;
-      } else {
-        // Retry the unterminated final record from the last complete line on
-        // the next bounded pass instead of memoizing an authoritative miss.
-        reachedEof = false;
-        budgetStopped = true;
-      }
-    }
-
-    _perf.codeIndexFallbackBytes += bytesScanned;
-    _perf.codeIndexFallbackMaxScanBytes = Math.max(
-      _perf.codeIndexFallbackMaxScanBytes,
-      bytesScanned,
-    );
-    if (reachedEof) {
-      _codeIndexCache.fallbackOffset = 0;
-      _codeIndexCache.fallbackDiscarding = false;
-    } else {
-      _codeIndexCache.fallbackOffset = nextOffset;
-      _codeIndexCache.fallbackDiscarding = discardingOversizedLine;
-      if (unresolved.size && budgetStopped) _perf.codeIndexFallbackBudgetStops++;
-    }
-
-    if (reachedEof) {
-      for (const target of unresolved) {
-        _codeIndexCache.fallbackMisses.add(target.missKey);
-      }
-    }
-    _codeIndexCache.fallbackTargetSignature = [...unresolved]
-      .map(target => target.missKey)
-      .sort()
-      .join('\0');
-  } catch {
-    // Ignore an index that disappears or changes while being scanned.
-  } finally {
-    try { if (fd !== undefined) fs.closeSync(fd); } catch { /* ignore */ }
-  }
-}
-
-function buildProjectPathMap() {
-  const now = Date.now();
-  if (_projectPathMapCache.value && now - _projectPathMapCache.at < DISCOVERY_CACHE_MS) {
-    return _projectPathMapCache.value;
-  }
-  const failuresBefore = readFailures.count;
-  const map = new Map();
-  const kimiJson = readKimiJson();
-  if (Array.isArray(kimiJson.work_dirs)) {
-    for (const entry of kimiJson.work_dirs) {
-      if (entry.path) {
-        map.set(md5(entry.path), entry.path);
-      }
-    }
-  }
-  // Also try common directories
-  const home = os.homedir();
-  const commonDirs = ['Desktop', 'Documents', 'Projects', 'Developer', 'dev', 'src', 'code', 'repos', 'workspace', 'work'];
-  for (const dir of commonDirs) {
-    const fullPath = path.join(home, dir);
-    map.set(md5(fullPath), fullPath);
-    try {
-      const subdirs = fs.readdirSync(fullPath, { withFileTypes: true })
-        .filter(d => d.isDirectory() && !d.name.startsWith('.'))
-        .slice(0, 50);
-      for (const sub of subdirs) {
-        const subPath = path.join(fullPath, sub.name);
-        map.set(md5(subPath), subPath);
-      }
-    } catch (error) { noteReadFailure(error, fullPath); }
-  }
-  if (readFailures.count === failuresBefore) {
-    _projectPathMapCache.at = now;
-    _projectPathMapCache.value = map;
-  }
-  return map;
-}
-
-function resolveProjectPath(projectHash) {
-  const map = buildProjectPathMap();
-  return map.get(projectHash) || null;
-}
-
-function getSessionTitle(statePath) {
-  try {
-    const content = fs.readFileSync(statePath, 'utf-8');
-    const state = JSON.parse(content);
-    if (state.custom_title && typeof state.custom_title === 'string') {
-      return state.custom_title.trim();
-    }
-    return null;
-  } catch (error) {
-    noteReadFailure(error, statePath);
-    return null;
-  }
 }
 
 function summarizeToolInput(argsStr, { maxLength = 60, basenameFile = true } = {}) {
@@ -687,135 +311,6 @@ function readKimiToolIntent(args) {
   return null;
 }
 
-function parseWireDetail(filePath, project = null, wireEntries = null) {
-  const detail = {
-    model: null,
-    lastTool: null,
-    lastToolInput: null,
-    lastMessage: null,
-    dialogueCandidates: [],
-  };
-  const candidateCounts = { intent: 0, assistant: 0 };
-  let collectDialogue = true;
-  const addDialogueCandidate = ({ text, kind, source, observedAt, actionId = null }) => {
-    if (typeof text !== 'string' || !text.trim()) return;
-    if (!collectDialogue || candidateCounts[kind] >= DIALOGUE_CANDIDATE_LIMIT) return;
-    const candidate = makeDialogue({
-      text,
-      kind,
-      source,
-      observedAt,
-      actionId,
-      project,
-    });
-    if (!candidate) return;
-    detail.dialogueCandidates.push(candidate);
-    candidateCounts[kind]++;
-    if (
-      candidateCounts.intent >= DIALOGUE_CANDIDATE_LIMIT
-      && candidateCounts.assistant >= DIALOGUE_CANDIDATE_LIMIT
-    ) {
-      collectDialogue = false;
-    }
-  };
-
-  const entries = wireEntries
-    ? tailEntries(wireEntries, 100)
-    : readJsonLines(filePath, { from: 'end', count: 100 });
-
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    const msg = entry.message;
-    if (!msg) continue;
-
-    const payload = msg.payload;
-    if (!payload) continue;
-
-    // ToolCall
-    if (!detail.lastTool && msg.type === 'ToolCall' && payload.function) {
-      detail.lastTool = payload.function.name || null;
-      detail.lastToolInput = summarizeToolInput(payload.function.arguments, { maxLength: 60, basenameFile: true });
-    }
-    if (msg.type === 'ToolCall' && payload.function) {
-      const intent = readKimiToolIntent(payload.function.arguments);
-      if (intent) {
-        addDialogueCandidate({
-          text: intent.text,
-          kind: 'intent',
-          source: `kimi.tool.${intent.field}`,
-          observedAt: parseEpochMsScalingSeconds(entry.timestamp),
-          actionId: payload.function.id || payload.id || msg.id || entry.id || null,
-        });
-      }
-    }
-
-    // ContentPart text
-    if (!detail.lastMessage && msg.type === 'ContentPart' && payload.type === 'text' && payload.text) {
-      const text = payload.text.trim();
-      if (text.length > 0) detail.lastMessage = text.substring(0, 80);
-    }
-    if (msg.type === 'ContentPart' && payload.type === 'text' && typeof payload.text === 'string') {
-      const text = payload.text.trim();
-      if (text.length > 0) {
-        addDialogueCandidate({
-          text: payload.text,
-          kind: 'assistant',
-          source: 'kimi.message',
-          observedAt: parseEpochMsScalingSeconds(entry.timestamp),
-          actionId: msg.id || payload.id || entry.id || null,
-        });
-      }
-    }
-  }
-
-  return detail;
-}
-
-function getToolHistory(filePath, maxItems = 15) {
-  const tools = [];
-  try {
-    const entries = readJsonLines(filePath, { from: 'end', count: 200 });
-    for (const entry of entries) {
-      const msg = entry.message;
-      if (!msg || msg.type !== 'ToolCall') continue;
-      const payload = msg.payload;
-      if (!payload || !payload.function) continue;
-      const func = payload.function;
-      let detail = '';
-      if (func.arguments) {
-        detail = summarizeToolInput(func.arguments, { maxLength: 80, basenameFile: false }) || '';
-      }
-      tools.push({
-        tool: func.name || 'unknown',
-        detail,
-        ts: entry.timestamp ? new Date(entry.timestamp * 1000).getTime() : 0,
-      });
-    }
-  } catch { /* ignore */ }
-  return tools.slice(-maxItems);
-}
-
-function getRecentMessages(filePath, maxItems = 5) {
-  const messages = [];
-  try {
-    const entries = readJsonLines(filePath, { from: 'end', count: 100 });
-    for (const entry of entries) {
-      const msg = entry.message;
-      if (!msg || msg.type !== 'ContentPart') continue;
-      const payload = msg.payload;
-      if (!payload || payload.type !== 'text' || !payload.text) continue;
-      const text = payload.text.trim();
-      if (text.length === 0) continue;
-      messages.push({
-        role: 'assistant',
-        text: text.substring(0, 200),
-        ts: entry.timestamp ? new Date(entry.timestamp * 1000).getTime() : 0,
-      });
-    }
-  } catch { /* ignore */ }
-  return messages.slice(-maxItems);
-}
-
 const usageTotals = new Map();
 const pendingUsage = new Map();
 let usagePass = 0;
@@ -859,30 +354,6 @@ function cloneKimiUsage(sum) {
   return { ...sum, byModel };
 }
 
-function addWireUsage(total, line) {
-  if (!line.includes('StatusUpdate')) return;
-  const message = safeJsonParse(line)?.message;
-  if (message?.type !== 'StatusUpdate' || !message.payload) return;
-  const { token_usage: usage, context_tokens: context, max_context_tokens: max } = message.payload;
-  if (usage && typeof usage === 'object') {
-    const input = kimiUsageField(usage, 'input_other');
-    const output = kimiUsageField(usage, 'output');
-    const cacheReadRaw = kimiUsageField(usage, 'input_cache_read');
-    const cacheCreateRaw = kimiUsageField(usage, 'input_cache_creation');
-    const cache = normalizeCacheTokens(usage, KIMI_LEGACY_CACHE_FIELD_MAP);
-    if (input != null) { total.hasInput = true; total.hasAnyToken = true; }
-    if (output != null) { total.hasOutput = true; total.hasAnyToken = true; }
-    if (cacheReadRaw != null || cacheCreateRaw != null) total.hasAnyToken = true;
-    total.input += input ?? 0;
-    total.output += output ?? 0;
-    total.cacheRead += cache.cacheRead;
-    total.cacheCreate += cache.cacheCreate;
-    total.turnCount++;
-  }
-  if (Number.isFinite(context)) total.contextWindow = context;
-  if (Number.isFinite(max)) total.contextWindowMax = max;
-}
-
 function addCodeUsage(total, line) {
   if (!line.includes('usage.record')) return;
   const entry = safeJsonParse(line);
@@ -917,14 +388,14 @@ function addCodeUsage(total, line) {
   }
 }
 
-function wireUsage(file, code, stat = fs.statSync(file), contextWindowMax = 0) {
+function wireUsage(file, stat = fs.statSync(file), contextWindowMax = 0) {
   const { usage, complete, bytesRead } = reserveUsageCursor(file)
     ? readTranscriptUsage(
       usageTotals,
       file,
       stat,
       emptyKimiCodeUsage,
-      code ? addCodeUsage : addWireUsage,
+      addCodeUsage,
       USAGE_CURSOR_LIMIT,
       { clone: cloneKimiUsage },
     )
@@ -958,36 +429,9 @@ function wireUsage(file, code, stat = fs.statSync(file), contextWindowMax = 0) {
   };
 }
 
-function getGitEvents(filePath, context, wireEntries = null) {
-  const events = [];
-  try {
-    const entries = wireEntries || readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
-
-    entries.forEach((entry, entryIndex) => {
-      const msg = entry.message;
-      if (!msg || msg.type !== 'ToolCall' || !msg.payload || !msg.payload.function) return;
-      const func = msg.payload.function;
-      if (func.name !== 'Shell' || !func.arguments) return;
-
-      let args = null;
-      try { args = JSON.parse(func.arguments); } catch { return; }
-      if (!args || !args.command) return;
-
-      const command = args.command;
-      events.push(...extractGitEventsFromCommandSource(command, {
-        ...context,
-        ts: entry.timestamp ? new Date(entry.timestamp * 1000).getTime() : 0,
-        sourceId: func.id || msg.payload.id || `${stableHash(JSON.stringify(entry))}:0`,
-      }));
-    });
-  } catch { /* ignore */ }
-  return dedupeGitEvents(events);
-}
-
 // ─── Kimi Code (~/.kimi-code) parsing ─────────────────────
 //
-// New wire.jsonl events use a top-level `type` and `time` (ms), unlike the
-// legacy `{timestamp(s), message:{type, payload}}` shape parsed above.
+// Wire events use a top-level `type` and `time` (ms).
 //   {"type":"context.append_loop_event","event":{"type":"tool.call","name":"Bash","args":{...},"time":...}}
 //   {"type":"context.append_loop_event","event":{"type":"content.part","part":{"type":"text","text":"..."}}}
 //   {"type":"usage.record","model":"kimi-code/kimi-for-coding","usage":{"inputOther":N,"output":N,"inputCacheRead":N,"inputCacheCreation":N}}
@@ -1056,7 +500,7 @@ function readKimiCodeState(statePath) {
       ? state.workDir.trim()
       : null;
     // Only surface user-set titles; auto-derived titles (the first prompt) make
-    // noisy villager names, so leave them null for procedural naming (matches legacy).
+    // noisy villager names, so leave them null for procedural naming.
     if (state.isCustomTitle && state.title && typeof state.title === 'string') {
       return { title: state.title.trim().substring(0, 80) || null, agents, workDir };
     }
@@ -1107,7 +551,7 @@ function kimiCodeSessionModelKey(detailsByAgentName, agentRecords, now, activeTh
   return null;
 }
 
-function parseWireDetailV2(filePath, project = null, wireEntries = null) {
+function parseWireDetail(filePath, project = null, wireEntries = null) {
   const detail = {
     model: null,
     project: null,
@@ -1313,7 +757,7 @@ function deriveKimiCodeTurnState(wireEntries) {
   };
 }
 
-function getToolHistoryV2(filePath, maxItems = 15) {
+function getToolHistory(filePath, maxItems = 15) {
   const tools = [];
   try {
     const entries = readJsonLines(filePath, { from: 'end', count: 200 });
@@ -1431,7 +875,7 @@ function kimiCodeToolResults(wireEntries, sessionId, project = null) {
   return results;
 }
 
-function getRecentMessagesV2(filePath, maxItems = 5) {
+function getRecentMessages(filePath, maxItems = 5) {
   const messages = [];
   try {
     const entries = readJsonLines(filePath, { from: 'end', count: 100 });
@@ -1484,8 +928,8 @@ function kimiCodeSessionDirFromWire(wirePath) {
 }
 
 function getKimiCodeWireContext(wirePath, fallbackProject = null) {
-  const detail = parseWireDetailV2(wirePath);
-  const config = readConfigToml(KIMI_CODE_CONFIG_TOML, _codeConfigCache);
+  const detail = parseWireDetail(wirePath);
+  const config = readConfigToml();
   const resolved = resolveKimiModel(detail.model, config);
   const sessionDir = kimiCodeSessionDirFromWire(wirePath);
   const index = readKimiCodeIndex();
@@ -1500,7 +944,7 @@ function getKimiCodeWireContext(wirePath, fallbackProject = null) {
   };
 }
 
-function getGitEventsV2(filePath, context, wireEntries = null) {
+function getGitEvents(filePath, context, wireEntries = null) {
   const events = [];
   try {
     const entries = wireEntries || readJsonLines(filePath, { from: 'end', count: GIT_EVENT_SCAN_LINES });
@@ -1590,14 +1034,13 @@ function discoverKimiCodeWires() {
   return records;
 }
 
-function getActiveSessionsV2(activeThresholdMs, now) {
+function getActiveKimiCodeSessions(activeThresholdMs, now) {
   const discoveredWires = discoverKimiCodeWires();
   if (!discoveredWires.length) return [];
 
   const index = readKimiCodeIndex();
-  const config = readConfigToml(KIMI_CODE_CONFIG_TOML, _codeConfigCache);
+  const config = readConfigToml();
   const sessions = [];
-  const sessionRecords = [];
 
   for (const discovered of discoveredWires) {
     const { sessionDirName, sessionPath, sessionRealPath } = discovered;
@@ -1613,30 +1056,11 @@ function getActiveSessionsV2(activeThresholdMs, now) {
     }
     if (!agentRecords.length || now - latestAgentActivity > activeThresholdMs) continue;
 
-    sessionRecords.push({
-      sessionDirName,
-      sessionPath,
-      sessionRealPath,
-      agentRecords,
-      latestAgentActivity,
-    });
-  }
-
-  hydrateKimiCodeIndexForSessions(index, sessionRecords);
-
-  for (const record of sessionRecords) {
-    const {
-      sessionDirName,
-      sessionPath,
-      sessionRealPath,
-      agentRecords,
-      latestAgentActivity,
-    } = record;
     const indexEntry = (sessionRealPath ? index.get(sessionRealPath) : null)
       || index.get(sessionPath)
       || index.get(sessionDirName);
     const statePath = path.join(sessionPath, 'state.json');
-    const stateMeta = sessionState(statePath, readKimiCodeState);
+    const stateMeta = sessionState(statePath);
     const title = stateMeta.title;
     const activeAgentNames = new Set(agentRecords
       .filter(record => record.agentName === 'main' || now - record.stat.mtimeMs <= activeThresholdMs)
@@ -1653,7 +1077,7 @@ function getActiveSessionsV2(activeThresholdMs, now) {
       }
       _perf.parsedActiveAgentWires++;
       const sessionId = record.agentName === 'main' ? `kimi-${sessionDirName}` : `kimi-${sessionDirName}::${record.agentName}`;
-      const fold = activeWire(record.wirePath, record.stat, projectHint, sessionId, true);
+      const fold = activeWire(record.wirePath, record.stat, projectHint, sessionId);
       const { detail } = fold;
       folds.set(record.agentName, fold);
       detailsByAgentName.set(record.agentName, detail);
@@ -1821,172 +1245,37 @@ function findNewestKimiCodeChildWire(dirName, indexedSessionDir = null) {
 
 // ─── Adapter class ────────────────────────────────────
 
-function discoverLegacyKimiWires() {
-  const now = Date.now();
-  if (_legacyWirePathCache.value && now - _legacyWirePathCache.at < DISCOVERY_CACHE_MS) {
-    return _legacyWirePathCache.value;
-  }
-  const failuresBefore = readFailures.count;
-  const records = [];
-  let projectDirs;
-  try {
-    projectDirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true })
-      .filter(d => d.isDirectory());
-  } catch (error) {
-    noteReadFailure(error, SESSIONS_DIR);
-    return records;
-  }
-
-  for (const projDir of projectDirs) {
-    const projectHash = projDir.name;
-    const projPath = path.join(SESSIONS_DIR, projectHash);
-    let sessionDirs;
-    try {
-      sessionDirs = fs.readdirSync(projPath, { withFileTypes: true })
-        .filter(d => d.isDirectory());
-    } catch (error) { noteReadFailure(error, projPath); continue; }
-
-    for (const sessionDir of sessionDirs) {
-      const sessionId = sessionDir.name;
-      const sessionPath = path.join(projPath, sessionId);
-      const wirePath = path.join(sessionPath, 'wire.jsonl');
-      let stat;
-      try { stat = fs.statSync(wirePath); } catch (error) { noteReadFailure(error, wirePath); continue; }
-      records.push({
-        projectHash,
-        sessionId,
-        wirePath,
-        stat,
-        statePath: path.join(sessionPath, 'state.json'),
-      });
-    }
-  }
-
-  if (readFailures.count === failuresBefore) {
-    _legacyWirePathCache.at = now;
-    _legacyWirePathCache.value = records;
-  }
-  return records;
-}
-
 class KimiAdapter {
   get name() { return 'Kimi CLI'; }
   get provider() { return 'kimi'; }
-  get homeDir() { return fs.existsSync(KIMI_CODE_DIR) ? KIMI_CODE_DIR : KIMI_DIR; }
+  get homeDir() { return KIMI_CODE_DIR; }
 
   isAvailable() {
-    return fs.existsSync(KIMI_DIR) || fs.existsSync(KIMI_CODE_DIR);
+    return fs.existsSync(KIMI_CODE_DIR);
   }
 
   getActiveSessions(activeThresholdMs) {
     usagePass++;
-    const now = Date.now();
-    const sessions = [];
-
-    const legacyWires = discoverLegacyKimiWires();
-    if (legacyWires.length) {
-      const config = readConfigToml();
-
-      try {
-        for (const record of legacyWires) {
-          const { projectHash, sessionId, wirePath, statePath } = record;
-          const stat = wireStat(record, now - activeThresholdMs);
-          if (!stat || now - stat.mtimeMs > activeThresholdMs) continue;
-          const project = resolveProjectPath(projectHash);
-
-          const title = sessionState(statePath, getSessionTitle);
-          const fold = activeWire(wirePath, stat, project, `kimi-${sessionId}`, false);
-          const { detail } = fold;
-          const resolvedModel = resolveKimiModel(detail.model, config);
-
-          sessions.push(sessionFromFiles({
-            sessionId: `kimi-${sessionId}`,
-            provider: 'kimi',
-            agentId: sessionId,
-            name: title,
-            agentName: title,
-            userNamed: Boolean(title),
-            agentType: 'main',
-            model: resolvedModel.model,
-            ...(resolvedModel.displayModel ? { displayModel: resolvedModel.displayModel } : {}),
-            status: 'active',
-            lastActivity: stat.mtimeMs,
-            project,
-            lastMessage: detail.lastMessage,
-            lastTool: detail.lastTool,
-            lastToolInput: detail.lastToolInput,
-            dialogue: pickDialogue(detail.dialogueCandidates, { now: Date.now() }),
-            tokenUsage: { ...fold.tokenUsage, contextWindowMax: fold.tokenUsage.contextWindowMax || resolvedModel.maxContext },
-            gitEvents: wireGitEvents(wirePath, fold, project),
-            parentSessionId: null,
-          }, wirePath, statePath));
-        }
-      } catch (error) { noteReadFailure(error); /* ignore */ }
-    }
-
-    sessions.push(...getActiveSessionsV2(activeThresholdMs, now));
-
+    const sessions = getActiveKimiCodeSessions(activeThresholdMs, Date.now());
     return sessions.sort((a, b) => b.lastActivity - a.lastActivity);
   }
 
   getSessionDetail(sessionId, project) {
     const cleanId = stripSessionIdPrefix(sessionId, 'kimi');
-
-    // Kimi Code (~/.kimi-code) layout takes priority
-    const codeWire = findKimiCodeWire(cleanId);
-    if (codeWire) {
-      const codeContext = getKimiCodeWireContext(codeWire, project);
-      return createDetailResponse({
-        project: codeContext.project,
-        toolHistory: getToolHistoryV2(codeWire),
-        messages: getRecentMessagesV2(codeWire),
-        tokenUsage: wireUsage(codeWire, true, undefined, codeContext.contextWindowMax).tokenUsage,
-        sessionId,
-      });
-    }
-
-    // Legacy ~/.kimi layout: find the wire file across all project directories
-    if (!fs.existsSync(SESSIONS_DIR)) {
-      return createDetailResponse({ sessionId });
-    }
-
-    try {
-      const projectDirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true })
-        .filter(d => d.isDirectory());
-
-      for (const projDir of projectDirs) {
-        const wirePath = safeExistingFile(
-          path.join(SESSIONS_DIR, projDir.name, cleanId, 'wire.jsonl'),
-          SESSIONS_DIR,
-        );
-        if (wirePath) {
-          return createDetailResponse({
-            toolHistory: getToolHistory(wirePath),
-            messages: getRecentMessages(wirePath),
-            tokenUsage: wireUsage(wirePath, false).tokenUsage,
-            sessionId,
-          });
-        }
-      }
-    } catch (error) { noteReadFailure(error); /* ignore */ }
-
-    return createDetailResponse({ sessionId });
+    const wire = findKimiCodeWire(cleanId);
+    if (!wire) return createDetailResponse({ sessionId });
+    const context = getKimiCodeWireContext(wire, project);
+    return createDetailResponse({
+      project: context.project,
+      toolHistory: getToolHistory(wire),
+      messages: getRecentMessages(wire),
+      tokenUsage: wireUsage(wire, undefined, context.contextWindowMax).tokenUsage,
+      sessionId,
+    });
   }
 
   getWatchPaths({ sessions = [] } = {}) {
     const paths = [];
-    if (fs.existsSync(KIMI_DIR)) {
-      paths.push({ type: 'directory', path: KIMI_DIR, filters: ['sessions', 'kimi.json', 'config.toml'], scope: 'discovery' });
-    }
-    if (fs.existsSync(SESSIONS_DIR)) {
-      paths.push({ type: 'directory', path: SESSIONS_DIR, scope: 'discovery' });
-    }
-    if (fs.existsSync(KIMI_JSON)) {
-      paths.push({ type: 'file', path: KIMI_JSON, scope: 'discovery', probe: true });
-    }
-    if (fs.existsSync(CONFIG_TOML)) {
-      paths.push({ type: 'file', path: CONFIG_TOML, scope: 'discovery', probe: true });
-    }
     if (fs.existsSync(KIMI_CODE_DIR)) {
       paths.push({ type: 'directory', path: KIMI_CODE_DIR, filters: ['sessions', 'session_index.jsonl', 'config.toml'], scope: 'discovery' });
     }
@@ -2002,35 +1291,16 @@ class KimiAdapter {
 
     for (const session of sessions) {
       const cleanId = stripSessionIdPrefix(session.sessionId, 'kimi');
-      const baseId = cleanId.split('::', 1)[0];
-      let sourcePath = null;
-
-      if (session.project && !cleanId.includes('::')) {
-        const legacySessionDir = path.join(SESSIONS_DIR, md5(session.project), baseId);
-        const legacyWire = path.join(legacySessionDir, 'wire.jsonl');
-        if (fs.existsSync(legacyWire)) {
-          sourcePath = legacyWire;
-          paths.push({ type: 'directory', path: path.dirname(legacySessionDir), scope: 'recent', activity: session.lastActivity });
-          paths.push({ type: 'directory', path: legacySessionDir, filters: ['.jsonl', '.json'], scope: 'active', probe: true, activity: session.lastActivity });
-        }
-      }
-
-      if (!sourcePath) {
-        sourcePath = findKimiCodeWire(cleanId);
-        if (sourcePath) {
-          const agentDir = path.dirname(sourcePath);
-          const agentsDir = path.dirname(agentDir);
-          const sessionDir = path.dirname(agentsDir);
-          paths.push({ type: 'directory', path: path.dirname(sessionDir), scope: 'recent', activity: session.lastActivity });
-          paths.push({ type: 'directory', path: sessionDir, filters: ['.json'], scope: 'active', probe: true, activity: session.lastActivity });
-          paths.push({ type: 'directory', path: agentsDir, scope: 'active', probe: true, activity: session.lastActivity });
-          paths.push({ type: 'directory', path: agentDir, filters: ['.jsonl'], scope: 'active', probe: true, activity: session.lastActivity });
-        }
-      }
-
-      if (sourcePath && fs.existsSync(sourcePath)) {
-        paths.push({ type: 'file', path: sourcePath, scope: 'active', probe: true, activity: session.lastActivity });
-      }
+      const sourcePath = findKimiCodeWire(cleanId);
+      if (!sourcePath) continue;
+      const agentDir = path.dirname(sourcePath);
+      const agentsDir = path.dirname(agentDir);
+      const sessionDir = path.dirname(agentsDir);
+      paths.push({ type: 'directory', path: path.dirname(sessionDir), scope: 'recent', activity: session.lastActivity });
+      paths.push({ type: 'directory', path: sessionDir, filters: ['.json'], scope: 'active', probe: true, activity: session.lastActivity });
+      paths.push({ type: 'directory', path: agentsDir, scope: 'active', probe: true, activity: session.lastActivity });
+      paths.push({ type: 'directory', path: agentDir, filters: ['.jsonl'], scope: 'active', probe: true, activity: session.lastActivity });
+      paths.push({ type: 'file', path: sourcePath, scope: 'active', probe: true, activity: session.lastActivity });
     }
     return paths;
   }
@@ -2049,22 +1319,10 @@ class KimiAdapter {
       _stateFiles.delete(file);
     }
     if (kind === 'transcript' || kind === 'git' || kind === 'teams') return;
-    _configCache.at = 0;
-    _configCache.value = null;
-    _kimiJsonCache.at = 0;
-    _kimiJsonCache.value = null;
     _codeConfigCache.at = 0;
     _codeConfigCache.value = null;
     _codeIndexCache.signature = null;
     _codeIndexCache.value = null;
-    _codeIndexCache.fallbackMisses.clear();
-    _codeIndexCache.fallbackOffset = 0;
-    _codeIndexCache.fallbackDiscarding = false;
-    _codeIndexCache.fallbackTargetSignature = '';
-    _projectPathMapCache.value = null;
-    _projectPathMapCache.at = 0;
-    _legacyWirePathCache.value = null;
-    _legacyWirePathCache.at = 0;
     _codeWirePathCache.value = null;
     _codeWirePathCache.at = 0;
   }
@@ -2075,10 +1333,6 @@ class KimiAdapter {
       usageCursors: usageTotals.size,
       codeIndexEntries: _codeIndexCache.value?.size || 0,
       codeIndexMaxLines: KIMI_CODE_INDEX_MAX_LINES,
-      codeIndexFallbackOffset: _codeIndexCache.fallbackOffset,
-      codeIndexFallbackMaxBytes: KIMI_CODE_INDEX_FALLBACK_MAX_BYTES,
-      codeIndexFallbackMaxLines: KIMI_CODE_INDEX_FALLBACK_MAX_LINES,
-      codeIndexFallbackMaxMs: KIMI_CODE_INDEX_FALLBACK_MAX_MS,
     };
   }
 }

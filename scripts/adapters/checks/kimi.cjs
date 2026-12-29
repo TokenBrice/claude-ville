@@ -57,7 +57,10 @@ function buildKimiCodeFixture(root) {
     ].join('\n'),
   );
 
+  // The first row is just outside the 4,096-entry tail. Its stale project
+  // must never override the active session's state, even on later polls.
   const indexEntries = [
+    { sessionId: 'expired_alias', sessionDir: stateWorkdirSessionDir, workDir: '/tmp/stale-project' },
     { sessionId: 'session_fixture', sessionDir, workDir: '/tmp/claude-ville' },
     { sessionId: 'session_child_fresh', sessionDir: childFreshSessionDir, workDir: '/tmp/claude-ville' },
     { sessionId: 'session_child_only', sessionDir: childOnlySessionDir, workDir: '/tmp/claude-ville' },
@@ -66,14 +69,8 @@ function buildKimiCodeFixture(root) {
     { sessionId: 'persisted_alias_id', sessionDir: aliasSessionDir, workDir: '/tmp/claude-ville-alias' },
     { sessionId: 'session_escape_index', sessionDir: escapedIndexDir, workDir: '/tmp/claude-ville' },
   ];
-  const aliasIndexEntry = indexEntries.splice(5, 1)[0];
-  for (let index = 0; index < 400; index++) {
-    indexEntries.push({ sessionId: `pre-alias-padding-${index}`, padding: 'x'.repeat(256) });
-  }
-  indexEntries.push({ sessionId: 'oversized-index-padding', padding: 'x'.repeat(70 * 1024) });
-  indexEntries.push(aliasIndexEntry);
-  for (let index = 0; index < 4096; index++) {
-    indexEntries.push({ sessionId: `index-padding-${index}` });
+  while (indexEntries.length < 4097) {
+    indexEntries.push({ sessionId: `index-padding-${indexEntries.length}` });
   }
   writeTextFile(
     path.join(kimiDir, 'session_index.jsonl'),
@@ -403,7 +400,6 @@ function buildKimiCodeFixture(root) {
 function run() {
   withTempDir('cv-kimi-code-fixture-', (root) => {
     process.env.HOME = root;
-    process.env.CLAUDEVILLE_KIMI_INDEX_FALLBACK_MAX_BYTES = String(64 * 1024);
     delete process.env.USERPROFILE;
     const { kimiDir } = buildKimiCodeFixture(root);
 
@@ -414,15 +410,8 @@ function run() {
     assert.equal(adapter.isAvailable(), true);
     assert.equal(adapter.homeDir, kimiDir);
 
-    let sessions = adapter.getActiveSessions(10 * 60 * 1000);
+    const sessions = adapter.getActiveSessions(10 * 60 * 1000);
     const firstPerf = adapter.getPerfStats();
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const alias = sessions.find((session) => session.sessionId === 'kimi-session_alias_dir');
-      const perf = adapter.getPerfStats();
-      if (alias?.project === '/tmp/claude-ville-alias' && perf.codeIndexFallbackOffset === 0) break;
-      sessions = adapter.getActiveSessions(10 * 60 * 1000);
-    }
-    const settledPerf = adapter.getPerfStats();
     const cachedSessions = adapter.getActiveSessions(10 * 60 * 1000);
     const warmPerf = adapter.getPerfStats();
     const main = sessions.find((session) => session.sessionId === 'kimi-session_fixture');
@@ -441,19 +430,8 @@ function run() {
     assert.deepEqual(cachedSessions, sessions);
     assert.ok(firstPerf.skippedInactiveAgentWires >= 1);
     assert.ok(warmPerf.codeIndexHits > firstPerf.codeIndexHits);
-    assert.ok(firstPerf.codeIndexFallbackScans >= 1);
-    assert.ok(firstPerf.codeIndexFallbackMatches >= 1);
-    assert.ok(firstPerf.codeIndexFallbackBudgetStops >= 1);
-    assert.ok(warmPerf.codeIndexOversizedLines >= 1);
-    assert.ok(
-      firstPerf.codeIndexFallbackMaxScanBytes <= firstPerf.codeIndexFallbackMaxBytes,
-      'each Kimi fallback pass must respect its byte budget',
-    );
-    assert.equal(
-      warmPerf.codeIndexFallbackScans,
-      settledPerf.codeIndexFallbackScans,
-      'an unchanged Kimi index must not restart a completed fallback scan',
-    );
+    assert.equal(firstPerf.codeIndexMaxLines, 4096);
+    assert.equal(warmPerf.codeIndexMisses, firstPerf.codeIndexMisses);
 
     assert.ok(main);
     assert.equal(main.provider, 'kimi');
@@ -529,11 +507,11 @@ function run() {
     assert.ok(childOnlyParent.lastActivity >= childOnlyChild.lastActivity);
 
     assert.ok(aliasMain);
-    assert.equal(
-      aliasMain.project,
-      '/tmp/claude-ville-alias',
-      'an active Kimi session older than the 4,096-line index tail must retain its indexed project',
-    );
+    assert.equal(aliasMain.project, '/tmp/claude-ville-alias');
+    const aliasDetail = adapter.getSessionDetail('kimi-persisted_alias_id');
+    assert.equal(aliasDetail.project, aliasMain.project);
+    assert.equal(aliasDetail.toolHistory[0].tool, 'Bash');
+    assert.deepEqual(adapter.getSessionDetail('kimi-expired_alias').toolHistory, []);
     assert.equal(aliasMain.agentName, 'Aliased Kimi');
     assert.equal(aliasMain.lastTool, 'Bash');
 
@@ -639,7 +617,9 @@ function run() {
     assert.deepEqual(escapedIndexDetail.toolHistory, []);
     assert.deepEqual(escapedIndexDetail.messages, []);
 
-    const watchPaths = adapter.getWatchPaths();
+    const watchPaths = adapter.getWatchPaths({ sessions });
+    assert.ok(watchPaths.some(({ path: file, probe }) => probe && file.endsWith('session_fixture/agents/main/wire.jsonl')));
+    assert.ok(watchPaths.some(({ path: file, probe }) => probe && file.endsWith('session_fixture/agents/agent-1/wire.jsonl')));
     assert.ok(watchPaths.some((watchPath) => watchPath.type === 'file' && watchPath.path.endsWith('.kimi-code/session_index.jsonl')));
     assert.ok(watchPaths.some((watchPath) => watchPath.type === 'file' && watchPath.path.endsWith('.kimi-code/config.toml')));
   });

@@ -125,9 +125,9 @@ function createFixtures(root) {
     { timestamp: now, params: { _meta: { totalTokens: 150 }, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Fixture complete.' } } } },
   ]);
 
-  const kimiHash = crypto.createHash('md5').update(project).digest('hex');
-  writeJson(path.join(root, '.kimi', 'kimi.json'), { work_dirs: [{ path: project }] });
-  writeText(path.join(root, '.kimi', 'config.toml'), [
+  const kimiDir = path.join(root, '.kimi-code');
+  const kimiSession = path.join(kimiDir, 'sessions', 'workspace', 'kimi-r2-02');
+  writeText(path.join(kimiDir, 'config.toml'), [
     'default_model = "kimi-code/kimi-for-coding"',
     '[models."kimi-code/kimi-for-coding"]',
     'model = "kimi-code/kimi-for-coding"',
@@ -135,12 +135,13 @@ function createFixtures(root) {
     'provider = "kimi"',
     '',
   ].join('\n'));
-  writeJsonLines(path.join(root, '.kimi', 'sessions', kimiHash, 'kimi-r2-02', 'wire.jsonl'), [
-    { timestamp: Math.floor((now - 100) / 1000), message: { type: 'ToolCall', payload: { function: { name: 'Shell', arguments: JSON.stringify({ command: 'git status' }) } } } },
-    { timestamp: Math.floor(now / 1000), message: { type: 'ContentPart', payload: { type: 'text', text: 'Fixture complete.' } } },
-    { timestamp: Math.floor(now / 1000), message: { type: 'StatusUpdate', payload: { token_usage: { input_other: 100, output: 20, input_cache_read: 30, input_cache_creation: 4 }, context_tokens: 150, max_context_tokens: 262144 } } },
+  writeJsonLines(path.join(kimiSession, 'agents', 'main', 'wire.jsonl'), [
+    { type: 'context.append_loop_event', time: now - 100, event: { type: 'tool.call', toolCallId: 'kimi-call', name: 'Shell', args: { command: 'git status' } } },
+    { type: 'context.append_loop_event', time: now - 50, event: { type: 'tool.result', toolCallId: 'kimi-call', result: { output: 'ok' } } },
+    { type: 'context.append_loop_event', time: now, event: { type: 'content.part', part: { type: 'text', text: 'Fixture complete.' } } },
+    { type: 'usage.record', time: now, model: 'kimi-code/kimi-for-coding', usage: { inputOther: 100, output: 20, inputCacheRead: 30, inputCacheCreation: 4 } },
   ]);
-  writeJson(path.join(root, '.kimi', 'sessions', kimiHash, 'kimi-r2-02', 'state.json'), { custom_title: 'Kimi Fixture' });
+  writeJson(path.join(kimiSession, 'state.json'), { workDir: project, isCustomTitle: true, title: 'Kimi Fixture' });
 
   const ompSession = path.join(root, '.omp', 'agent', 'sessions', 'r2-02-fixture');
   writeJsonLines(path.join(ompSession, 'omp-r2-02.jsonl'), [

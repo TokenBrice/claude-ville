@@ -7,15 +7,56 @@ import { makeOwnedTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 
-test('Kimi counts all usage and bounds prototype-safe model buckets including a provisional row', t => {
-  const root = makeOwnedTempDir(t, 'cv-kimi-models-');
-  const home = process.env.HOME;
-  process.env.HOME = root;
+function isolatedAdapter(t) {
+  const root = makeOwnedTempDir(t, 'cv-kimi-');
+  const modulePath = require.resolve('../../claudeville/adapters/kimi.js');
+  const previous = require.cache[modulePath];
+  delete require.cache[modulePath];
   t.after(() => {
-    if (home === undefined) delete process.env.HOME;
-    else process.env.HOME = home;
+    if (previous) require.cache[modulePath] = previous;
+    else delete require.cache[modulePath];
   });
-  const { KimiAdapter } = require('../../claudeville/adapters/kimi.js');
+  for (const key of ['HOME', 'USERPROFILE']) {
+    const original = process.env[key];
+    process.env[key] = root;
+    t.after(() => {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    });
+  }
+  const { KimiAdapter } = require(modulePath);
+  return { root, adapter: new KimiAdapter() };
+}
+
+test('legacy Kimi storage does not enable discovery, detail or watches', t => {
+  const { root, adapter } = isolatedAdapter(t);
+  const legacy = path.join(root, '.kimi', 'sessions', 'workspace', 'old');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'wire.jsonl'), JSON.stringify({
+    timestamp: Date.now() / 1000,
+    message: { type: 'ContentPart', payload: { type: 'text', text: 'Legacy text' } },
+  }) + '\n');
+  assert.equal(adapter.homeDir, path.join(root, '.kimi-code'));
+  assert.equal(adapter.isAvailable(), false);
+  assert.deepEqual(adapter.getActiveSessions(60_000), []);
+  assert.deepEqual(adapter.getSessionDetail('kimi-old').messages, []);
+  assert.deepEqual(adapter.getWatchPaths(), []);
+
+  const main = path.join(adapter.homeDir, 'sessions', 'workspace', 'current', 'agents', 'main');
+  fs.mkdirSync(main, { recursive: true });
+  fs.writeFileSync(path.join(main, 'wire.jsonl'), '{}\n');
+  adapter.invalidateCaches();
+  assert.equal(adapter.isAvailable(), true);
+  const sessions = adapter.getActiveSessions(60_000);
+  assert.deepEqual(sessions.map(row => row.sessionId), ['kimi-current']);
+  assert.deepEqual(adapter.getSessionDetail('kimi-old').messages, []);
+  const paths = adapter.getWatchPaths({ sessions });
+  assert.ok(paths.some(row => row.path === path.join(main, 'wire.jsonl')));
+  assert.ok(paths.every(row => !row.path.split(path.sep).includes('.kimi')));
+});
+
+test('Kimi counts all usage and bounds prototype-safe model buckets including a provisional row', t => {
+  const { root, adapter } = isolatedAdapter(t);
   const session = path.join(root, '.kimi-code', 'sessions', 'workspace', 'models');
   const main = path.join(session, 'agents', 'main');
   fs.mkdirSync(main, { recursive: true });
@@ -24,7 +65,7 @@ test('Kimi counts all usage and bounds prototype-safe model buckets including a 
   fs.writeFileSync(path.join(main, 'wire.jsonl'), models.map(model => JSON.stringify({
     type: 'usage.record', time: Date.now(), model, usage: { inputOther: 1, output: 1 },
   })).join('\n'));
-  const { input, byModel } = new KimiAdapter().getActiveSessions(60_000)[0].tokenUsage;
+  const { input, byModel } = adapter.getActiveSessions(60_000)[0].tokenUsage;
   assert.equal(input, models.length);
   assert.equal(Object.keys(byModel).length, 64);
   assert.equal(byModel.__proto__.input, 2);
