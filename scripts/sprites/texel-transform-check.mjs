@@ -9,12 +9,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MODE_DIR = 'claudeville/src/presentation/character-mode';
+const EQUIPMENT_RENDERER = 'CodexEquipmentRenderer.js';
 // Whole files that only draw ships, hulls or weapon frames.
 const WHOLE_FILES = [
     'HarborTraffic.js',
     'HarborHulls.js',
     'WeaponFrames.js',
-    'CodexEquipmentRenderer.js',
+    EQUIPMENT_RENDERER,
     'CodexWeaponPose.js',
     'AstraWeaponPose.js',
 ];
@@ -58,7 +59,7 @@ export function transformViolations(source, { lineOffset = 0 } = {}) {
     return violations;
 }
 
-// Class methods of AgentSprite whose names mark them as weapon drawing, as
+// Sprite and equipment methods whose names mark them as weapon drawing, as
 // { name, body, line } (body = the method's source through its closing
 // brace, found by brace matching on the comment-stripped code).
 function weaponMethods(source) {
@@ -86,11 +87,14 @@ export function validateTexelTransforms({ root, manifestEntries = [] } = {}) {
     };
     for (const file of WHOLE_FILES) {
         const rel = join(MODE_DIR, file);
-        for (const v of transformViolations(readFileSync(join(root, rel), 'utf8'))) report(`${rel}:${v.line}`, v.text);
+        const source = readFileSync(join(root, rel), 'utf8');
+        if (file === EQUIPMENT_RENDERER && !weaponMethods(source).some(m => m.name === '_drawWeaponAt')) {
+            report(rel, 'weapon drawing method _drawWeaponAt not found; update WEAPON_METHOD');
+        }
+        for (const v of transformViolations(source)) report(`${rel}:${v.line}`, v.text);
     }
     const spriteRel = join(MODE_DIR, AGENT_SPRITE);
     const methods = weaponMethods(readFileSync(join(root, spriteRel), 'utf8'));
-    if (!methods.some(m => m.name === '_drawWeaponAt')) report(spriteRel, 'weapon drawing method _drawWeaponAt not found; update WEAPON_METHOD');
     for (const method of methods) {
         for (const v of transformViolations(method.body, { lineOffset: method.line })) report(`${spriteRel}:${v.line} ${method.name}`, v.text);
     }

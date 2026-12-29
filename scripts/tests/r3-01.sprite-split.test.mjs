@@ -213,7 +213,7 @@ test('split preserves model-tier behaviour and Agent.speech as the sole copy aut
 });
 
 test('installDelegateMethods installs non-enumerable motion and equipment methods while preserving overrides and super calls', () => {
-    const ownOverrides = new Set(['_restPlaceForState', '_waitsForPint', '_sustainedWorkStripGroup', '_drawWeaponAt']);
+    const ownOverrides = new Set(['_restPlaceForState', '_waitsForPint', '_sustainedWorkStripGroup']);
     for (const delegate of [AgentMotionController, CodexEquipmentRenderer]) {
         for (const [key, fn] of Object.entries(delegate)) {
             if (typeof fn !== 'function') continue;

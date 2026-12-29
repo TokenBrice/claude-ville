@@ -2428,15 +2428,6 @@ export class AgentSprite {
         return id;
     }
 
-    // `paint(ctx)` draws the piece unrotated with its grip at the origin;
-    // `sourceKey` names that painting for the shared frame cache.
-    _drawWeaponAt(ctx, pose, drawScale, sourceKey, paint) {
-        const frame = this._bakedWeaponFrame(sourceKey, paint, pose, drawScale);
-        if (!frame) return;
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(frame.canvas, Math.round(pose.x) + frame.offsetX, Math.round(pose.y) + frame.offsetY);
-    }
-
     // --- Variant and accessory helpers (used by draw to select sprite) ---
 
     /**

@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
+import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { SHADE_MASSING_REVISION } from '../../claudeville/src/presentation/character-mode/ShadeField.js';
 import { TERRAIN_BAKE_ALGORITHM_VERSION } from '../../claudeville/src/presentation/character-mode/TerrainArtifactStore.js';
-import { terrainSceneBuild } from '../../claudeville/src/presentation/character-mode/TerrainSceneBuild.js';
 import { tokenizeJavaScript } from '../smoke/support/js-tokens.mjs';
 
 // Saved terrain is keyed on config, assets and TERRAIN_BAKE_ALGORITHM_VERSION,
 // never on the bake's own code. This is the code the recorded version stands
 // for: the failure message below prints the line to put here.
-const RECORDED = { version: 'visual-terrain-v3.8', digest: 'a16449eb3d1fdd5f' };
+const RECORDED = { version: 'visual-terrain-v3.8', digest: '2735eb342aa39e20' };
 
 // Config modules are left out: their values are already in the key.
 const BAKE_MODULES = [
@@ -144,7 +144,8 @@ function bakeDigest(overrides = {}) {
         hash.update(name);
         hash.update(bakeClosure(overrides[name] ?? moduleSource(name), roots));
     }
-    hash.update(methodCode(terrainSceneBuild, '_terrainSurfaceSteps'));
+    // Follow installed delegates and renderer-owned helpers on the same prototype.
+    hash.update(methodCode(overrides.IsometricRenderer ?? IsometricRenderer.prototype, '_terrainSurfaceSteps'));
     hash.update(methodCode(BuildingSprite.prototype, 'drawGroundFoundations'));
     return hash.digest('hex').slice(0, 16);
 }
@@ -199,6 +200,12 @@ test('bake closure follows generators, classes and cyclic references without pul
     assert.match(closure, /let depth = 3/);
     assert.match(closure, /class Layer/);
     assert.doesNotMatch(closure, /const unused/);
+});
+
+test('bake digest follows _parseTileKey from the installed terrain surface methods', () => {
+    const renderer = Object.create(IsometricRenderer.prototype);
+    renderer._parseTileKey = function _parseTileKey() { return null; };
+    assert.notEqual(bakeDigest({ IsometricRenderer: renderer }), bakeDigest());
 });
 
 test('bake digest follows local helpers and constants while excluding runtime-only edits', () => {
