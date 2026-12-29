@@ -2,7 +2,6 @@ import { World } from '../domain/entities/World.js';
 import { Building } from '../domain/entities/Building.js';
 import { BUILDING_DEFS } from '../config/buildings.js';
 import { BUILDING_EVENTS, createUsagePublisher, eventBus } from '../domain/events/DomainEvent.js';
-import { attentionQueue } from '../domain/services/SignalLedger.js';
 import { QUOTA_THROTTLE_RATIO } from '../config/constants.js';
 import { i18n } from '../config/i18n.js';
 import { STATUS_VISUALS, STATUS_CSS_VARS } from '../config/theme.js';
@@ -17,43 +16,34 @@ import {
     ProviderHealth,
     initialVillageState,
     reduceVillageState,
-    bootStatusText,
-    isRetryable,
 } from '../application/VillageState.js';
 import { AgentManager, countAgentSessions } from '../application/AgentManager.js';
 import { ModeManager } from '../application/ModeManager.js';
 import { SessionWatcher } from '../application/SessionWatcher.js';
 import { NotificationService } from '../application/NotificationService.js';
 import { AttentionService } from '../application/AttentionService.js';
-import { ChronicleLog, chronicleDateKey } from '../application/ChronicleLog.js';
+import { ChronicleLog } from '../application/ChronicleLog.js';
 import { SpendLedger } from '../application/SpendLedger.js';
 import { AuroraGate } from '../application/AuroraGate.js';
 import { AgentBiographyService } from '../application/AgentBiographyService.js';
 import { MoodService } from '../application/MoodService.js';
 import { RelationshipAffinityService } from '../application/RelationshipAffinityService.js';
 
-import { TopBar, villageDoorHref } from './shared/TopBar.js';
+import { TopBar } from './shared/TopBar.js';
 import { DashboardObservers } from './dashboard-mode/DashboardObservers.js';
-import { isMobileProfile, isStripProfile } from './shared/ProfileMode.js';
+import { isStripProfile } from './shared/ProfileMode.js';
 import { EVENTS } from '../domain/events/eventNames.js';
 import { Sidebar } from './shared/Sidebar.js';
 import { Toast } from './shared/Toast.js';
 import { Modal } from './shared/Modal.js';
-import { shortcutBlocked } from './shared/ShortcutGuard.js';
-import { el } from './shared/DomSafe.js';
 import { DisposerRegistry } from './shared/DisposerRegistry.js';
 import { emitAgentSelected, emitAgentDeselected, resetAgentSelection } from './shared/AgentSelection.js';
 import { installRepoColors, uninstallRepoColors } from './shared/RepoColor.js';
 import { installVerifiedOutcomeMemory, uninstallVerifiedOutcomeMemory } from './character-mode/ActionVocabulary.js';
-import { HARBOR_FOCUS_FLEET_EVENT } from './shared/HarborLedger.js';
 import { sessionDetailsService } from './shared/SessionDetailsService.js';
 import { ClientPerfMetrics } from './shared/ClientPerfMetrics.js';
-import { resolvePortraitBustCanvas } from './shared/AvatarCanvas.js';
 import { getModelVisualIdentity } from './shared/ModelVisualIdentity.js';
-import { installChromeTooltip } from './shared/ChromeTooltip.js';
-import { publishReservedBox, publishReservedRect } from './shared/ReservedRects.js';
-import { browserStorage, overlayContextAttributes } from './shared/DisplaySettings.js';
-import { isKeyboardEditTarget } from './dashboard-mode/DashboardKeyboardNavigation.js';
+import { browserStorage } from './shared/DisplaySettings.js';
 
 import { AssetManager } from './character-mode/AssetManager.js';
 import { Compositor } from './character-mode/Compositor.js';
@@ -61,141 +51,27 @@ import { precipitationIsFrozen } from './character-mode/GroundState.js';
 import { setRestSeatVisualBeat } from './character-mode/RestSeats.js';
 import { createLiveAtmosphereSnapshot } from './character-mode/AtmosphereState.js';
 import { solarDayFor } from '../domain/services/SolarClock.js';
-import { effectiveCanvasDpr } from './character-mode/CanvasBudget.js';
-import { paintRevealBands } from './character-mode/RevealBands.js';
 
-function tapestryCastIdentity(entry, agent = null) {
-    const model = entry?.model || agent?.model || null;
-    const effort = entry?.effort || agent?.effort || null;
-    const provider = entry?.provider || agent?.provider || '';
-    const id = entry?.id || (agent?.id != null ? String(agent.id).trim() : '');
-    const visual = (model || provider)
-        ? getModelVisualIdentity(model, effort, provider, id || null)
-        : null;
-    const trim = Array.isArray(visual?.trim) ? visual.trim[0] : visual?.trim;
-    const accent = Array.isArray(visual?.accent) ? visual.accent[0] : visual?.accent;
-    const trimColor = trim || accent || visual?.minimapColor || null;
-    return {
-        ...(id ? { id } : {}),
-        ...(provider ? { provider } : {}),
-        ...(model ? { model } : {}),
-        ...(effort ? { effort } : {}),
-        ...(agent?.agentColor ? { agentColor: agent.agentColor } : {}),
-        ...(agent?.teamName ? { teamName: agent.teamName } : {}),
-        ...(visual?.spriteId ? { spriteId: visual.spriteId } : {}),
-        ...(visual?.paletteKey ? { paletteKey: visual.paletteKey } : {}),
-        ...(trimColor ? { trimColor } : {}),
-    };
-}
+import { bootFailureCode, createVillageBootSurfaces } from './VillageBootSurfaces.js';
+import {
+    bindGlobalKeyboardNavigation,
+    frameAttention,
+    initCameraModeControl,
+    initReadControl,
+    initWorldDock,
+    mountWorldTools,
+    openWorld,
+    resetRetoldHarbor,
+} from './WorldShellControls.js';
+import {
+    bindWorldCanvasHost,
+    initWorldFrameRecovery,
+    initWorldReveal,
+    installPerfDebugHelpers,
+} from './WorldCanvasHost.js';
 
-/**
- * Resolve deterministic PaletteSwap-recolored 64x64 NB3 `portrait.png` busts
- * for every Tapestry cast entry (today and historical days alike).
- */
-export async function resolveTapestryCastBusts(cast = [], {
-    resolveBust = resolvePortraitBustCanvas,
-} = {}) {
-    if (!Array.isArray(cast) || cast.length === 0 || typeof resolveBust !== 'function') {
-        return Array.isArray(cast) ? cast : [];
-    }
-    return Promise.all(cast.slice(0, 12).map(async (entry) => {
-        if (!entry || typeof entry !== 'object') return entry;
-        if (entry.bust) return entry;
-        if (!entry.model && !entry.provider && !entry.spriteId) return entry;
-        try {
-            const bust = await resolveBust({
-                model: entry.model || null,
-                effort: entry.effort || null,
-                provider: entry.provider || '',
-                id: entry.id || null,
-                agentColor: entry.agentColor || null,
-                teamName: entry.teamName || null,
-            });
-            return bust ? { ...entry, bust } : entry;
-        } catch {
-            return entry;
-        }
-    }));
-}
-
-/**
- * Build the Tapestry cast list strictly from the selected Chronicle day's
- * recorded agents so today's live villagers never leak into a past day.
- */
-export function buildTapestryCast({
-    dateKey = null,
-    todayKey = chronicleDateKey(),
-    events = [],
-    summary = null,
-    agentSprites = null,
-} = {}) {
-    const isToday = !dateKey || dateKey === todayKey;
-    const spriteList = isToday && agentSprites
-        ? (typeof agentSprites.values === 'function' ? [...agentSprites.values()] : [...agentSprites])
-        : [];
-    const spriteById = new Map();
-    const spriteByName = new Map();
-    for (const sprite of spriteList) {
-        const cell = sprite?._poseCell;
-        if (!cell?.canvas) continue;
-        const id = sprite?.agent?.id != null ? String(sprite.agent.id).trim() : '';
-        const name = sprite?.agent?.name != null ? String(sprite.agent.name).trim() : '';
-        const record = { cell, agent: sprite?.agent || null };
-        if (id && !spriteById.has(id)) spriteById.set(id, record);
-        if (name && !spriteByName.has(name)) spriteByName.set(name, record);
-    }
-
-    const recorded = [];
-    const seenKeys = new Set();
-    const seenNames = new Set();
-    for (const ev of Array.isArray(events) ? events : []) {
-        if (!ev || typeof ev !== 'object') continue;
-        const id = ev.agentId != null ? String(ev.agentId).trim() : '';
-        const name = ev.agentName != null ? String(ev.agentName).trim() : '';
-        if (!id && !name) continue;
-        const key = id ? `id:${id}` : `name:${name}`;
-        if (seenKeys.has(key) || (!id && seenNames.has(name))) continue;
-        seenKeys.add(key);
-        if (name) seenNames.add(name);
-        recorded.push({
-            id,
-            name,
-            provider: ev.provider || '',
-            model: ev.model || null,
-            effort: ev.effort || null,
-        });
-    }
-    if (Array.isArray(summary?.agents)) {
-        for (const rawName of summary.agents) {
-            const name = typeof rawName === 'string' ? rawName.trim() : '';
-            if (!name || seenNames.has(name)) continue;
-            seenNames.add(name);
-            recorded.push({ id: '', name, provider: '', model: null, effort: null });
-        }
-    }
-
-    if (recorded.length > 0) {
-        return recorded.map((entry) => {
-            const matched = (entry.id && spriteById.get(entry.id))
-                || (entry.name ? spriteByName.get(entry.name) : null)
-                || null;
-            const identityMeta = tapestryCastIdentity(entry, matched?.agent || null);
-            if (matched?.cell) {
-                return { ...matched.cell, ...identityMeta };
-            }
-            return identityMeta;
-        });
-    }
-
-    if (!isToday) return [];
-    if (summary?.villagers === 0 || summary?.agentCount === 0) return [];
-    return spriteList
-        .filter(sprite => sprite?._poseCell?.canvas)
-        .map(sprite => ({
-            ...sprite._poseCell,
-            ...tapestryCastIdentity(null, sprite?.agent || null),
-        }));
-}
+// Preserved re-exports for existing tests importing cast helpers from App.js.
+export { buildTapestryCast, resolveTapestryCastBusts } from './TapestryExport.js';
 
 export function chronicleSkyCode(snap) {
     const wx = snap?.weather;
@@ -212,106 +88,11 @@ const LIFECYCLE_DRAIN_TIMEOUT_MS = 2000;
 const INITIAL_WEBSOCKET_TIMEOUT_MS = 2500;
 // Matches AssetManager's shortest character retry backoff.
 const CHARACTER_REQUEST_RETRY_MS = 5_000;
-const FIRST_RUN_HINT_STORAGE_KEY = 'claudeville.firstRunHint.worldControls.v1';
-// FREE | AUTO | AMBIENT (9.1 / 4.4): the Auto-camera preference (shared with
-// SET and the renderer) and Ambient's standing choice.
-const AUTO_CAMERA_STORAGE_KEY = 'cv-auto-camera';
-const AMBIENT_STANDING_STORAGE_KEY = 'cv-ambient-standing';
 const FEATURE_STYLES = Object.freeze({
     activity: 'css/activity-panel.css',
     dashboard: 'css/dashboard.css',
     modal: 'css/modal.css',
 });
-
-const USABLE_VILLAGE_PHASES = new Set([
-    VillagePhase.READY_LIVE,
-    VillagePhase.READY_EMPTY,
-    VillagePhase.READY_NO_PROVIDERS,
-    VillagePhase.DEGRADED,
-]);
-
-const EMPTY_SURFACE_COPY = Object.freeze({
-    [VillagePhase.STARTING]: Object.freeze({
-        title: 'OPENING THE VILLAGE',
-        copy: 'Preparing the local watchtowers.',
-        next: 'The first snapshot has not arrived yet.',
-    }),
-    [VillagePhase.SYNCING]: Object.freeze({
-        title: 'LISTENING FOR LOCAL SESSIONS',
-        copy: 'Still syncing with this machine.',
-        next: 'Wait here — agents appear when a session is read.',
-    }),
-    [VillagePhase.READY_NO_PROVIDERS]: Object.freeze({
-        title: 'NO PROVIDERS FOUND',
-        copy: 'No supported coding CLI is installed on this machine.',
-        next: 'Install Claude, Codex, Antigravity, Gemini, OpenCode, or Kimi, then try again.',
-    }),
-    [VillagePhase.READY_EMPTY]: Object.freeze({
-        title: 'PROVIDERS FOUND / NOTHING ACTIVE',
-        copy: 'A watchtower is ready, but no coding session is running.',
-        next: 'Start a coding CLI session to see agents here.',
-        legend: Object.freeze([
-            Object.freeze({ label: 'Forge', value: 'Code work' }),
-            Object.freeze({ label: 'Archive', value: 'Reading and search' }),
-            Object.freeze({ label: 'Harbor', value: 'Commit ships' }),
-            Object.freeze({ label: 'Mine', value: 'Token usage' }),
-        ]),
-    }),
-    [VillagePhase.NO_RECORDED_SAMPLES]: Object.freeze({
-        title: 'NO RECORDED TRAIL SAMPLES',
-        copy: 'The village kept no trails for this day, so there is nothing to retell.',
-        next: 'Trails are kept for 24 hours, and only while ClaudeVille is open.',
-    }),
-    [VillagePhase.DEGRADED]: Object.freeze({
-        title: 'A WATCHTOWER IS UNREADABLE',
-        copy: 'The village cannot read one or more local session sources.',
-        next: 'Try again to re-read local sessions.',
-    }),
-    [VillagePhase.FAILED]: Object.freeze({
-        title: 'THE VILLAGE DID NOT OPEN',
-        copy: 'The village shell is still here. A step failed while opening.',
-        next: 'Try again to re-run the failed step.',
-    }),
-});
-
-// XP-6 — the door each empty card offers: a newcomer with no provider can
-// visit the simulated village; a recorded day with no trails goes back home.
-const EMPTY_SURFACE_DOORS = Object.freeze({
-    [VillagePhase.READY_NO_PROVIDERS]: Object.freeze({ text: 'VISIT A SIMULATED VILLAGE', simulated: true }),
-    [VillagePhase.NO_RECORDED_SAMPLES]: Object.freeze({ text: 'RETURN TO YOUR VILLAGE', simulated: false }),
-});
-
-const BOOT_FAILURE_COPY = Object.freeze({
-    'network-failed': 'Could not reach the local village server.',
-    'server-error': 'The village server returned an error.',
-    'request-failed': 'The village server refused a request.',
-    'session-read-failed': 'Could not read local sessions.',
-    'providers-failed': 'Could not read installed providers.',
-    'assets-failed': 'Village art failed to load.',
-    'retold-date-invalid': 'Choose a valid Chronicle date in YYYY-MM-DD format.',
-    'retold-read-failed': 'The recorded village history could not be read.',
-    'renderer-failed': 'The world renderer failed to open.',
-    'aborted': 'Opening the village was interrupted.',
-    'boot-failed': 'The village did not finish opening.',
-});
-
-// GPU-process crash recovery (`_bindGraphicsRecovery`): the last crash reload,
-// per tab; a second crash inside the window rebuilds in place instead.
-const GPU_CRASH_RELOAD_STORAGE_KEY = 'cv-gpu-crash-reload-at';
-const GPU_CRASH_RELOAD_WINDOW_MS = 2 * 60 * 1000;
-
-// Whether this crash may reload the page (and records it when it may).
-function claimGpuCrashReload(now = Date.now()) {
-    try {
-        const last = Number(window.sessionStorage.getItem(GPU_CRASH_RELOAD_STORAGE_KEY));
-        if (Number.isFinite(last) && last > 0 && now - last < GPU_CRASH_RELOAD_WINDOW_MS) return false;
-        window.sessionStorage.setItem(GPU_CRASH_RELOAD_STORAGE_KEY, String(now));
-        return true;
-    } catch {
-        // No session storage: never risk a reload loop.
-        return false;
-    }
-}
 
 export class App {
     constructor() {
@@ -350,36 +131,23 @@ export class App {
         this._chroniclePruneState = { promise: null };
         this._chronicleTasks = new Set();
         this._loomMiniatureResolver = null;
+        this._worldCanvasHost = null;
         this._resizeWorldCanvas = null;
-        this._resizeObserver = null;
-        this._resizeHandle = null;
         this._loadRendererRetryHandle = null;
         this._loadRendererRetryScheduled = false;
         this._centerCameraHandle = null;
-        this._worldRevealRoot = null;
-        this._worldReturnPose = null;
-        this._revealHoldPainted = false;
-        this._worldFrameRecoveryBound = false;
-        this._worldFrameFailureNotified = false;
-        this._worldFrameFailureToast = null;
-        this._onWindowResize = null;
-        this._watchDevicePixelRatio = null;
-        this._onDevicePixelRatioChange = null;
-        this._dprQuery = null;
-        this._perfDebugCanvasBudget = null;
-        this._perfDebugStartProfile = null;
-        this._perfDebugStopProfile = null;
-        this._perfDebugFrameProfile = null;
-        this._perfDebugBehavior = null;
-        this._perfDebugAmbient = null;
-        this._cameraSetHelper = null;
-        this._onWorldContextLost = null;
-        this._onWorldContextRestored = null;
-        this._onVisibilityChange = null;
-        this._worldCanvas = null;
+        this._locateFrame = null;
+        this._stripAttentionId = null;
+        this._worldReveal = null;
+        this._worldFrameRecoveryDispose = null;
+        this._perfDebugDispose = null;
+        this._bootSurfaces = null;
+        this._readControlCleanup = null;
+        this._cameraModeCleanup = null;
+        this._worldDockCleanup = null;
+        this._globalKeydownDispose = null;
         this._eventUnsubscribers = [];
         this._onPageHide = null;
-        this._onFirstRunHintDismiss = null;
         this._bootPromise = null;
         this._bootController = null;
         this._providerController = null;
@@ -394,18 +162,9 @@ export class App {
         this._villageBound = false;
         this._wsSnapshotGeneration = 0;
         this._foundationReady = false;
-        this._surfacesBound = false;
         this._surfaceRenderQueued = false;
-        this._lastSurfaceKey = null;
         this._usageRequested = false;
-        this._bootStatusWrap = null;
-        this._bootStatusEl = null;
-        this._bootAnnouncementEl = null;
-        this._bootFailureEl = null;
-        this._bootActionEl = null;
-        this._onBootRetry = null;
         this._retryPromise = null;
-        this._firstRunHintRevealed = false;
         this._rendererLoadPromise = null;
         this._rendererModulePromise = null;
         this._yamlParserPromise = null;
@@ -765,7 +524,7 @@ export class App {
         this._bindGlobalKeyboardNavigation();
         if (!this.stripProfile) {
             this._bindWorldEmptyState();
-            if (!isMobileProfile()) this._initFirstRunHint();
+            this._initFirstRunHint();
             this._initReadControl();
             this._initCameraModeControl();
             this._initWorldDock();
@@ -1078,20 +837,7 @@ export class App {
     }
 
     _failureCode(err, fallback = 'boot-failed') {
-        if (!err) return fallback;
-        if (Object.hasOwn(BOOT_FAILURE_COPY, err.code)) return err.code;
-        if (err.name === 'AbortError') return 'aborted';
-        const message = String(err.message || '');
-        if (/failed to fetch|networkerror|net::/i.test(message)) return 'network-failed';
-        if (/HTTP 5\d\d/.test(message)) return 'server-error';
-        if (/HTTP 4\d\d/.test(message)) return 'request-failed';
-        if (/asset|sprite|yaml/i.test(message)) return 'assets-failed';
-        if (/renderer/i.test(message)) return 'renderer-failed';
-        return fallback;
-    }
-
-    _failureCopy(code) {
-        return BOOT_FAILURE_COPY[code] || BOOT_FAILURE_COPY['boot-failed'];
+        return bootFailureCode(err, fallback);
     }
 
     _handleBootFailure(err) {
@@ -1114,7 +860,7 @@ export class App {
     async _retryVillageOnce() {
         const failed = this.villageState?.phase === VillagePhase.FAILED || this._bootState === 'failed';
         this._dispatchVillage({ type: 'retry' });
-        if (this._bootActionEl) this._bootActionEl.disabled = true;
+        this._bootSurfaces?.setRetryDisabled(true);
         try {
             if (failed) {
                 this._bootPromise = null;
@@ -1133,609 +879,120 @@ export class App {
             this._handleBootFailure(err);
             return null;
         } finally {
-            if (this._bootActionEl) this._bootActionEl.disabled = false;
+            this._bootSurfaces?.setRetryDisabled(false);
         }
     }
 
+    _getBootSurfaces() {
+        if (!this._bootSurfaces) {
+            this._bootSurfaces = createVillageBootSurfaces({
+                getState: () => this.villageState,
+                getWorld: () => this.world,
+                getMode: () => this.modeManager?.getCurrentMode() || 'character',
+                switchMode: (mode) => this.modeManager?.switchMode(mode),
+                getSimulator: () => this.agentSimulator,
+                isStripProfile: () => this.stripProfile,
+                isDestroyed: () => this._destroyed,
+                isRetrying: () => Boolean(this._retryPromise),
+                onRetry: () => { void this._retryVillage(); },
+                onDispatchSnapshot: (agentCount, opts) => this._dispatchVillage({ type: 'snapshot', agentCount }, opts),
+                onScheduleRender: () => this._scheduleVillageSurfaceRender(),
+                onRenderRequested: () => this._renderVillageSurfaces(),
+            });
+            this._eventUnsubscribers?.push(() => {
+                this._bootSurfaces?.dispose();
+                this._bootSurfaces = null;
+            });
+        }
+        return this._bootSurfaces;
+    }
+
     _ensureBootStatus() {
-        if (this._bootStatusEl?.isConnected) return;
-        // The banner speaks only while no empty-state card does, and it is
-        // centred on the world area (the content column), not the viewport.
-        const host = document.querySelector('.main__body > .content');
-        const wrap = el('div', {
-            className: 'boot-status-wrap',
-            style: {
-                position: host ? 'absolute' : 'fixed',
-                top: host ? '16px' : '64px',
-                left: '50%',
-                transform: 'translateX(-50%)',
-                zIndex: '90',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '8px',
-                pointerEvents: 'none',
-                maxWidth: '520px',
-                textAlign: 'center',
-            },
-        });
-        wrap.id = 'bootStatusWrap';
-
-        const status = el('div', {
-            className: 'boot-status',
-            text: bootStatusText(this.villageState),
-        });
-        status.id = 'bootStatus';
-        status.setAttribute('aria-hidden', 'true');
-
-        const announcement = el('div', {
-            className: 'visually-hidden',
-            text: bootStatusText(this.villageState),
-        });
-        announcement.id = 'bootStatusAnnouncement';
-        announcement.setAttribute('role', 'status');
-        announcement.setAttribute('aria-live', 'polite');
-        announcement.setAttribute('aria-atomic', 'true');
-
-        const failure = el('div', {
-            className: 'boot-failure',
-        });
-        failure.id = 'bootFailureCopy';
-
-        const action = document.createElement('button');
-        action.id = 'bootAction';
-        action.type = 'button';
-        action.className = 'boot-action';
-        action.textContent = 'TRY AGAIN';
-        action.setAttribute('aria-label', 'Try again');
-        Object.assign(action.style, {
-            pointerEvents: 'auto',
-            cursor: 'pointer',
-            display: 'none',
-        });
-        this._onBootRetry = () => { void this._retryVillage(); };
-        action.addEventListener('click', this._onBootRetry);
-
-        wrap.append(status, failure, action);
-        (host || document.body).append(wrap);
-        document.body.append(announcement);
-        // The visible card depends on the mode, so the failure detail and the
-        // retry button follow a mode switch.
-        this._eventUnsubscribers.push(eventBus.on('mode:changed', () => this._renderVillageSurfaces()));
-        // U-P3 — a Harbor ledger row shows its fleet in the World.
-        this._eventUnsubscribers.push(eventBus.on(HARBOR_FOCUS_FLEET_EVENT, () => this.modeManager?.switchMode('character')));
-        this._bootStatusWrap = wrap;
-        this._bootStatusEl = status;
-        this._bootAnnouncementEl = announcement;
-        this._bootFailureEl = failure;
-        this._bootActionEl = action;
-        this._lastSurfaceKey = null;
+        this._getBootSurfaces().ensureBootStatus();
     }
 
     _renderVillageSurfaces() {
         if (this._destroyed) return;
         this._ensureBootStatus();
-        const state = this.villageState || initialVillageState();
-        const phase = state.phase;
-        let status = bootStatusText(state);
-        if (state.storage?.chronicle === 'degraded') {
-            status = `${status} · CHRONICLE HISTORY UNAVAILABLE`;
-        }
-
-        const retryable = isRetryable(state);
-        const failureCode = state.failureCode || (phase === VillagePhase.DEGRADED ? state.link?.lastErrorCode : null);
-        const copy = EMPTY_SURFACE_COPY[phase] || EMPTY_SURFACE_COPY[VillagePhase.SYNCING];
-        const occupied = (state.agentCount || 0) > 0 || (this.world?.agents?.size || 0) > 0;
-        const playingDay = state.retold && phase === VillagePhase.READY_EMPTY;
-        const showEmpty = !playingDay && phase !== VillagePhase.READY_LIVE && !occupied;
-        const settled = phase === VillagePhase.READY_LIVE
-            || phase === VillagePhase.READY_EMPTY
-            || phase === VillagePhase.READY_NO_PROVIDERS;
-        const mode = this.modeManager?.getCurrentMode() || 'character';
-        const surfaceKey = [
-            phase,
-            status,
-            retryable ? '1' : '0',
-            failureCode || '',
-            this._retryPromise ? '1' : '0',
-            showEmpty ? '1' : '0',
-            settled ? '1' : '0',
-            state.storage?.chronicle || '',
-            mode,
-            this._firstRunHintRevealed ? '1' : '0',
-        ].join('|');
-        if (surfaceKey === this._lastSurfaceKey) return;
-        this._lastSurfaceKey = surfaceKey;
-
-        this._setTextIfChanged(this._bootStatusEl, status);
-        this._setTextIfChanged(this._bootAnnouncementEl, status);
-
-        if (this._bootFailureEl) {
-            if (phase === VillagePhase.FAILED) {
-                this._setTextIfChanged(this._bootFailureEl, this._failureCopy(failureCode));
-                this._bootFailureEl.style.display = '';
-            } else {
-                this._bootFailureEl.style.display = 'none';
-            }
-        }
-        if (this._bootActionEl) {
-            this._bootActionEl.style.display = retryable ? '' : 'none';
-            this._bootActionEl.disabled = Boolean(this._retryPromise);
-        }
-
-        // One voice: while an empty-state card is up it carries the words, the
-        // failure detail and the retry button; the banner only speaks when no
-        // card does (a degraded source behind a populated village, or a
-        // degraded chronicle). The live region announces either way.
-        const card = showEmpty
-            ? document.getElementById(mode === 'dashboard' ? 'dashboardEmpty' : 'worldEmpty')
-            : null;
-        const tailHost = card || this._bootStatusWrap;
-        if (tailHost) {
-            for (const node of [this._bootFailureEl, this._bootActionEl]) {
-                if (node && node.parentElement !== tailHost) tailHost.append(node);
-            }
-        }
-        if (this._bootStatusWrap) {
-            const hideWrap = Boolean(card) || (settled && state.storage?.chronicle !== 'degraded');
-            if (this._bootStatusWrap.hidden !== hideWrap) this._bootStatusWrap.hidden = hideWrap;
-        }
-        this._paintEmptySurface(document.getElementById('worldEmpty'), {
-            titleSel: '.world-empty__title',
-            copySel: '.world-empty__copy',
-            nextClass: 'world-empty__next',
-            legendSel: '.world-empty__legend',
-            copy,
-            show: showEmpty,
-            useHidden: true,
-        });
-        this._paintEmptySurface(document.getElementById('dashboardEmpty'), {
-            titleSel: '.dashboard__empty-text',
-            copySel: '.dashboard__empty-sub',
-            nextClass: 'dashboard__empty-next',
-            copy,
-            show: showEmpty,
-            visibleClass: 'dashboard__empty--visible',
-        });
-
-        this._syncFirstRunHint();
+        this._getBootSurfaces().render();
     }
 
-    _paintEmptySurface(root, { titleSel, copySel, nextClass, legendSel, copy, show, useHidden, visibleClass }) {
-        if (!root) return;
-        if (!show) {
-            if (useHidden && !root.hidden) root.hidden = true;
-            if (visibleClass && root.classList.contains(visibleClass)) root.classList.remove(visibleClass);
-            return;
-        }
-        const phase = this.villageState?.phase || VillagePhase.SYNCING;
-        if (root.dataset.phase !== phase) root.dataset.phase = phase;
-        const quietWorld = root.id === 'worldEmpty' && copy === EMPTY_SURFACE_COPY[VillagePhase.READY_EMPTY];
-        const title = root.querySelector(titleSel);
-        const body = root.querySelector(copySel);
-        let next = root.querySelector(`.${nextClass}`);
-        if (!next) {
-            next = el('span', {
-                className: nextClass,
-            });
-            root.appendChild(next);
-        }
-        this._setTextIfChanged(title, quietWorld ? 'VILLAGE READY' : copy.title);
-        this._setTextIfChanged(body, quietWorld ? 'Start a coding CLI session to see agents here.' : copy.copy);
-        this._setTextIfChanged(next, copy.next);
-        const legend = legendSel ? root.querySelector(legendSel) : null;
-        if (legend) {
-            const rows = copy.legend || [];
-            if (legend._renderedCopy !== copy) {
-                legend._renderedCopy = copy;
-                legend.replaceChildren(...rows.flatMap(({ label, value }) => {
-                    const term = document.createElement('dt');
-                    const description = document.createElement('dd');
-                    term.textContent = label;
-                    description.textContent = value;
-                    return [term, description];
-                }));
-            }
-            const hideLegend = rows.length === 0;
-            if (legend.hidden !== hideLegend) legend.hidden = hideLegend;
-        }
-        if (useHidden && root.hidden) root.hidden = false;
-        if (visibleClass && !root.classList.contains(visibleClass)) root.classList.add(visibleClass);
-        const hints = root.querySelector('.dashboard__empty-hints');
-        if (hints) {
-            const hideHints = copy !== EMPTY_SURFACE_COPY[VillagePhase.READY_EMPTY];
-            if (hints.hidden !== hideHints) hints.hidden = hideHints;
-        }
-        const doorSpec = EMPTY_SURFACE_DOORS[this.villageState?.phase] || null;
-        let door = root.querySelector('.empty-door');
-        if (!door && doorSpec) {
-            door = el('a', { className: 'empty-door' });
-            root.appendChild(door);
-        }
-        if (door) {
-            if (doorSpec) {
-                this._setTextIfChanged(door, doorSpec.text);
-                const href = villageDoorHref(location.pathname, { simulated: doorSpec.simulated });
-                if (door.getAttribute('href') !== href) door.setAttribute('href', href);
-                // After TRY AGAIN, which the card adopts once it shows.
-                if (root.lastElementChild !== door) root.appendChild(door);
-            }
-            const hideDoor = !doorSpec;
-            if (door.hidden !== hideDoor) door.hidden = hideDoor;
-        }
-    }
-
-    _setTextIfChanged(node, text) {
-        if (!node) return;
-        const next = text == null ? '' : String(text);
-        if (node.textContent !== next) node.textContent = next;
-    }
-
-    // `A` in the World: urgent agents first, then the leads whose next move is
-    // yours, oldest first. Several urgent ones are framed together; the next
-    // presses, like the first one otherwise, select one at a time.
     _frameAttention() {
-        if (this.modeManager?.getCurrentMode() === 'dashboard') return false;
-        const queue = attentionQueue(this.world);
-        const renderer = this.renderer;
-        if (!renderer || !queue.length) return false;
-        if (renderer.stripProfile) {
-            // Framing on the strip does not select an agent or open a panel.
-            const previous = queue.findIndex(agent => agent.id === this._stripAttentionId);
-            const next = queue[(previous + 1) % queue.length];
-            if (!renderer.frameWorldAgent(next.id)) return false;
-            this._stripAttentionId = next.id;
-            return true;
-        }
-        if (renderer.theatreMode) return renderer.frameWorldAgent(queue[0].id);
-        const at = queue.findIndex(agent => agent.id === renderer.selectedAgent?.id);
-        const director = renderer.cameraDirector;
-        if (this.attentionService.list().length > 1 && at < 0 && !director?.attentionFrame
-            && director?.frameAttention(renderer.agentSprites)) return true;
-        emitAgentSelected(queue[(at + 1) % queue.length]);
-        return true;
+        return frameAttention({
+            world: this.world,
+            modeManager: this.modeManager,
+            attentionService: this.attentionService,
+            renderer: this.renderer,
+            getStripAttentionId: () => this._stripAttentionId,
+            setStripAttentionId: (id) => { this._stripAttentionId = id; },
+        });
     }
 
     _bindWorldEmptyState() {
-        if (this._surfacesBound) return;
-        this._surfacesBound = true;
-        const sync = ({ coalesce = false } = {}) => {
-            if (this.agentSimulator?.recorded && this.villageState.source === 'simulator') {
-                this._dispatchVillage({ type: 'snapshot', agentCount: this.world.agents.size }, { coalesce });
-            } else if (coalesce) {
-                this._scheduleVillageSurfaceRender();
-            } else {
-                this._renderVillageSurfaces();
-            }
-        };
-        const onRosterChange = () => sync({ coalesce: true });
-        this._eventUnsubscribers.push(eventBus.on('agent:added', onRosterChange));
-        this._eventUnsubscribers.push(eventBus.on('agent:removed', onRosterChange));
-        sync();
-        this._eventUnsubscribers.push(eventBus.on('mode:changed', mode => {
-            if (mode !== 'dashboard') return;
-            const hint = document.getElementById('firstRunHint');
-            if (hint && !hint.hidden) this._onFirstRunHintDismiss?.();
-        }));
+        this._getBootSurfaces().bindWorldEmptyState();
     }
 
     _initReadControl() {
-        const button = document.getElementById('worldRead');
-        if (!button || this._readControlCleanup) return;
-        let pressed = false;
-        const set = on => {
-            if (pressed === on) return;
-            pressed = on;
-            this.renderer?.setReadMode(on);
-            button.setAttribute('aria-pressed', String(on));
-        };
-        const down = event => {
-            if (event.type === 'keydown' && ![' ', 'Enter'].includes(event.key)) return;
-            if (event.type === 'pointerdown' && event.button !== 0) return;
-            event.preventDefault();
-            set(true);
-        };
-        const up = () => set(false);
-        const bindings = [
-            [button, 'pointerdown', down], [button, 'keydown', down],
-            [button, 'keyup', up], [button, 'pointerup', up],
-            [button, 'pointerleave', up], [button, 'pointercancel', up],
-            [button, 'blur', up], [window, 'pointerup', up], [window, 'blur', up],
-        ];
-        for (const [target, name, handler] of bindings) target.addEventListener(name, handler);
-        this._eventUnsubscribers.push(eventBus.on('mode:changed', up));
+        if (this._readControlCleanup) return;
+        const dispose = initReadControl({ getRenderer: () => this.renderer });
+        if (!dispose) return;
         this._readControlCleanup = () => {
-            up();
-            for (const [target, name, handler] of bindings) target.removeEventListener(name, handler);
+            dispose();
             this._readControlCleanup = null;
         };
     }
 
-    // 9.1 / 4.4 (M14, M8) — FREE | AUTO | AMBIENT: one segmented control for
-    // who moves the World camera, exactly one segment pressed. FREE and AUTO
-    // are the persisted Auto-camera preference (`cv-auto-camera`, also in
-    // SET); AMBIENT is the explicit broadcast claim (C6), the only way into
-    // Ambient. Choosing it is a standing choice (`cv-ambient-standing`): it is
-    // reclaimed once the boot opening glide has settled and on every return
-    // from Dashboard, and only picking FREE or AUTO clears it. A genuine input
-    // still revokes the claim at once; AMBIENT then wears the resume pip and
-    // waits to be asked again (a reload or a Dashboard trip asks again for the
-    // operator, because the choice stands). Nothing here runs on a timer.
     _initCameraModeControl() {
-        const group = document.querySelector('.world-dock__camera');
-        const ambientButton = document.getElementById('worldAmbient');
-        if (!group || !ambientButton || this._cameraModeCleanup) return;
-        const segments = [...group.querySelectorAll('[data-camera-mode]')];
-        const ambientTip = ambientButton.dataset.tip;
-        const storage = () => { try { return window.localStorage || null; } catch { return null; } };
-        const readAuto = () => storage()?.getItem(AUTO_CAMERA_STORAGE_KEY) !== '0';
-        const standing = () => storage()?.getItem(AMBIENT_STANDING_STORAGE_KEY) === '1';
-        const setStanding = on => {
-            try { storage()?.setItem(AMBIENT_STANDING_STORAGE_KEY, on ? '1' : '0'); } catch { /* persistence is optional */ }
-        };
-        const state = { auto: readAuto(), ambient: false, resume: false };
-        let settleHandle = null;
-        const render = () => {
-            const mode = state.ambient ? 'ambient' : state.auto ? 'auto' : 'free';
-            for (const segment of segments) {
-                segment.setAttribute('aria-pressed', String(segment.dataset.cameraMode === mode));
-            }
-            ambientButton.dataset.state = state.ambient ? 'on' : state.resume ? 'resume' : 'off';
-            if (state.resume) {
-                ambientButton.setAttribute('aria-label', 'Resume Ambient camera');
-                ambientButton.dataset.tip = 'Ambient handed the frame back to you · click to resume the broadcast';
-            } else {
-                ambientButton.removeAttribute('aria-label');
-                ambientButton.dataset.tip = ambientTip;
-            }
-        };
-        const claim = () => {
-            const director = this.renderer?.cameraDirector;
-            if (!director?.setAmbient) return false;
-            // `camera:owner` renders the claim; a refused claim changes nothing.
-            return director.setAmbient(true);
-        };
-        const cancelSettle = () => {
-            if (settleHandle !== null) cancelAnimationFrame(settleHandle);
-            settleHandle = null;
-        };
-        // Boot: the opening glide is the establishing shot, never cut short.
-        // Once it has settled the standing choice claims the frame, unless
-        // the operator already took the camera, which is a revocation.
-        const claimAfterOpening = () => {
-            cancelSettle();
-            const camera = this.renderer?.camera;
-            const epoch = camera?.inputEpoch;
-            const poll = () => {
-                settleHandle = null;
-                if (this.renderer?.camera !== camera || !standing() || state.ambient) return;
-                if (camera?.isDirectorGliding?.()) {
-                    settleHandle = requestAnimationFrame(poll);
-                    return;
-                }
-                if (camera?.inputEpoch !== epoch) {
-                    state.resume = true;
-                    render();
-                    return;
-                }
-                claim();
-            };
-            settleHandle = requestAnimationFrame(poll);
-        };
-        const onClick = event => {
-            const mode = event.target.closest('[data-camera-mode]')?.dataset.cameraMode;
-            if (!mode) return;
-            if (mode === 'ambient') {
-                if (!state.ambient && claim()) setStanding(true);
-                return;
-            }
-            // FREE or AUTO is the operator saying "not Ambient": it ends a
-            // broadcast and clears the standing choice and its resume pip.
-            cancelSettle();
-            setStanding(false);
-            state.resume = false;
-            if (state.ambient) this.renderer?.cameraDirector?.setAmbient?.(false);
-            const auto = mode === 'auto';
-            if (auto !== state.auto) {
-                try { storage()?.setItem(AUTO_CAMERA_STORAGE_KEY, auto ? '1' : '0'); } catch { /* persistence is optional */ }
-                eventBus.emit('camera:auto-camera', { enabled: auto });
-            }
-            render();
-        };
-        group.addEventListener('click', onClick);
-        const unsubscribers = [
-            eventBus.on('camera:owner', payload => {
-                if (payload?.owner === 'ambient') {
-                    state.ambient = true;
-                    state.resume = false;
-                } else if (payload?.previous === 'ambient') {
-                    state.ambient = false;
-                    state.resume = payload.reason !== 'release';
-                } else {
-                    return;
-                }
-                render();
-            }),
-            eventBus.on('camera:auto-camera', payload => {
-                state.auto = payload?.enabled !== false;
-                render();
-            }),
-            eventBus.on('mode:changed', mode => {
-                if (mode !== 'dashboard') return;
-                // The World stops while Dashboard is up; a broadcast cannot run
-                // behind a hidden canvas, so the claim is dropped, not parked.
-                // The standing choice survives and reclaims on the way back.
-                cancelSettle();
-                this.renderer?.cameraDirector?.setAmbient?.(false);
-                state.ambient = false;
-                state.resume = false;
-                render();
-            }),
-            eventBus.on('world:first-frame', (payload = {}) => {
-                if (!standing() || state.ambient) return;
-                if (payload.reason === 'return') claim();
-                else if (payload.reason === 'boot') claimAfterOpening();
-            }),
-        ];
-        this._eventUnsubscribers.push(...unsubscribers);
+        if (this._cameraModeCleanup) return;
+        const dispose = initCameraModeControl({ getRenderer: () => this.renderer });
+        if (!dispose) return;
         this._cameraModeCleanup = () => {
-            cancelSettle();
-            group.removeEventListener('click', onClick);
+            dispose();
             this._cameraModeCleanup = null;
         };
-        render();
     }
 
-    // 9.1 / 9.4 — the World dock publishes its screen rect for plates,
-    // moments and director framing (V8), and the chrome's `[data-tip]`
-    // controls share the one pixel tooltip.
     _initWorldDock() {
         if (this._worldDockCleanup) return;
-        const dock = document.getElementById('worldDock');
-        const unpublish = dock
-            ? publishReservedRect('world-dock', dock, { frame: document.getElementById('characterMode') })
-            : () => {};
-        const uninstallTooltip = installChromeTooltip(document);
+        const dispose = initWorldDock();
         this._worldDockCleanup = () => {
-            unpublish();
-            uninstallTooltip();
+            dispose();
             this._worldDockCleanup = null;
         };
     }
 
-    // 0.5/0.3 — the World surface never shows a black, stale-pose or pale
-    // frame. The world canvases stay transparent over `#characterMode` until
-    // the renderer reports a presented frame (`world:first-frame`), then fade
-    // in with a compositor-only CSS transition: 360 ms on boot, 220 ms on the
-    // way back from Dashboard (none under reduced motion). The container
-    // underneath holds the frame's own colour: before any renderer, the
-    // opening frame as index.html predicts it (local-clock sky down to the
-    // opening's horizon, its sea and the island's grass core; character.css);
-    // from the boot frame on, four stepped bands of that frame's materials,
-    // seamed on the sea horizon; across a Dashboard trip, eight bands of the
-    // last World frame (RevealBands). A
-    // Dashboard trip keeps the camera pose it left with.
     _initWorldReveal() {
-        const root = document.getElementById('characterMode');
-        if (!root || this._worldRevealRoot) return;
-        this._worldRevealRoot = root;
-        this._worldRevealActive = true;
-        this._eventUnsubscribers.push(eventBus.on('world:first-frame', (payload = {}) => {
-            // The bounded readback can finish after a Dashboard trip. Never
-            // re-open hidden World canvases with that obsolete activation.
-            if (!this._worldRevealActive) return;
-            this._worldReturnPose = null;
-            // A Dashboard hold is this frame's own colour already; anything
-            // else (the boot sky, a trip the World never drew for) repaints.
-            if (!this._revealHoldPainted) this._paintRevealBands(payload);
-            this._revealHoldPainted = false;
-            root.dataset.worldReady = payload.reason === 'return' ? 'return' : 'boot';
-        }));
-        this._eventUnsubscribers.push(eventBus.on('mode:changed', mode => {
-            const renderer = this.renderer;
-            this._worldRevealActive = mode !== 'dashboard';
-            if (mode === 'dashboard') {
-                this._worldReturnPose = renderer?.camera?.capturePose?.() || null;
-                // Measured before the renderer suspends its surfaces (its own
-                // listener registers after this one). If it cannot draw, the
-                // container keeps the bands it already shows.
-                const hold = renderer?.captureFrameBands?.(8) || null;
-                renderer?.camera?.setPresented?.(false);
-                delete root.dataset.worldReady;
-                if (hold) this._revealHoldPainted = this._paintRevealBands(hold);
-                return;
-            }
-            if (!renderer) return;
-            renderer.setVisualBeat?.(this.topBar?.audio?.getVisualBeat?.() ?? null);
-            renderer.armFirstFrameSignal?.('return');
-        }));
+        if (this._worldReveal) return;
+        const reveal = initWorldReveal({
+            getRenderer: () => this.renderer,
+            getTopBar: () => this.topBar,
+            getWorldCanvas: () => this._worldCanvasHost?.getCanvas?.() || null,
+            paintBands: (payload) => this._paintRevealBands(payload),
+        });
+        if (!reveal) return;
+        this._worldReveal = reveal;
+        this._eventUnsubscribers?.push(() => {
+            reveal.dispose();
+            if (this._worldReveal === reveal) this._worldReveal = null;
+        });
     }
 
     _initWorldFrameRecovery() {
-        if (this._worldFrameRecoveryBound) return;
-        this._worldFrameRecoveryBound = true;
-        this._eventUnsubscribers.push(eventBus.on('world:frame-error', (detail = {}) => {
-            if (!detail.paused || !detail.retrying || this._worldFrameFailureNotified) return;
-            this._worldFrameFailureNotified = true;
-            this._worldFrameFailureToast = this.toast?.show(
-                `World ${detail.stage || 'render'} failed: ${detail.message || 'unknown error'}. Retrying automatically.`,
-                'warning',
-                { dismissMs: null },
-            ) || null;
-        }));
-        this._eventUnsubscribers.push(eventBus.on('world:frame-recovered', () => {
-            this._worldFrameFailureNotified = false;
-            if (this._worldFrameFailureToast) this.toast?._remove?.(this._worldFrameFailureToast);
-            this._worldFrameFailureToast = null;
-        }));
+        if (this._worldFrameRecoveryDispose) return;
+        const dispose = initWorldFrameRecovery({ getToast: () => this.toast });
+        this._worldFrameRecoveryDispose = () => {
+            dispose();
+            this._worldFrameRecoveryDispose = null;
+        };
+        this._eventUnsubscribers?.push(this._worldFrameRecoveryDispose);
     }
 
-    _paintRevealBands({ bands = null, cell = 1 } = {}) {
-        const root = this._worldRevealRoot;
-        return paintRevealBands(root, bands, {
-            heightPx: this._worldCanvas?._claudeVilleCssHeight || root?.clientHeight || 0,
-            cell,
-        });
+    _paintRevealBands(payload = {}) {
+        return this._worldReveal?.paintBands(payload) ?? false;
     }
 
     _initFirstRunHint() {
-        const hint = document.getElementById('firstRunHint');
-        const dismiss = document.getElementById('firstRunHintDismiss');
-        if (!hint || !dismiss) return;
-        if (this._onFirstRunHintDismiss) return;
-
-        this._onFirstRunHintDismiss = () => {
-            hint.hidden = true;
-            this._unpublishFirstRunHint?.();
-            this._unpublishFirstRunHint = null;
-            dismiss.removeEventListener('click', this._onFirstRunHintDismiss);
-            this._onFirstRunHintDismiss = null;
-            this._markFirstRunHintSeen();
-        };
-        dismiss.addEventListener('click', this._onFirstRunHintDismiss);
-        // Opening the compass is what the hint asks for: once the controls are
-        // open it has done its job. (While a modal, the controls or an agent
-        // panel is open, character.css keeps it folded away.)
-        const grammar = document.getElementById('worldGrammar');
-        if (grammar) {
-            const onGrammarToggle = (event) => {
-                if (event.newState === 'open' && !hint.hidden) this._onFirstRunHintDismiss?.();
-            };
-            grammar.addEventListener('toggle', onGrammarToggle);
-            this._eventUnsubscribers.push(() => grammar.removeEventListener('toggle', onGrammarToggle));
-        }
-    }
-
-    _syncFirstRunHint() {
-        if (this.stripProfile || isMobileProfile()) return;
-        const hint = document.getElementById('firstRunHint');
-        if (!hint || this._firstRunHintRevealed) return;
-        if (this.modeManager?.getCurrentMode() === 'dashboard') return;
-        if (!USABLE_VILLAGE_PHASES.has(this.villageState?.phase)) return;
-        if (this._hasFirstRunHintBeenSeen()) return;
-        hint.hidden = false;
-        this._firstRunHintRevealed = true;
-        this._markFirstRunHintSeen();
-        this._unpublishFirstRunHint?.();
-        this._unpublishFirstRunHint = publishReservedRect('first-run-hint', hint, {
-            frame: document.getElementById('characterMode'),
-        });
-    }
-
-    _hasFirstRunHintBeenSeen() {
-        try {
-            return window.localStorage?.getItem(FIRST_RUN_HINT_STORAGE_KEY) === '1';
-        } catch {
-            return false;
-        }
-    }
-
-    _markFirstRunHintSeen() {
-        try {
-            window.localStorage?.setItem(FIRST_RUN_HINT_STORAGE_KEY, '1');
-        } catch {
-            // Storage may be disabled; the hint remains dismissible for this page.
-        }
+        this._getBootSurfaces().initFirstRunHint();
     }
 
     _bindPageExit() {
@@ -1901,38 +1158,19 @@ export class App {
 
     _bindGlobalKeyboardNavigation() {
         if (this._onGlobalKeydown) return;
-        this._onGlobalKeydown = (event) => {
-            if (event.defaultPrevented) return;
-            if (event.key === 'Escape') {
-                if (this.modal?.isOpen()) return;
-                const dismissed = this.topBar?.dismissOpenPanel();
-                if (!dismissed && shortcutBlocked(event)) return;
-                if (dismissed || this.sidebar?.clearFilter()) {
-                    event.preventDefault();
-                    event.stopImmediatePropagation();
-                    return;
-                }
-            }
-            if (isKeyboardEditTarget(event.target)) return;
-            const searchShortcut = (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey)
-                || (event.key.toLowerCase() === 'k'
-                    && (event.ctrlKey || event.metaKey)
-                    && !event.altKey);
-            if (searchShortcut && this.sidebar && !this.stripProfile) {
-                // UI-11: never behind the modal or a popover (focusing search
-                // would un-collapse the sidebar under it), never on a repeat.
-                if (shortcutBlocked(event)) return;
-                event.preventDefault();
-                this.sidebar?.focusSearch();
-                return;
-            }
-            const renderer = this.renderer;
-            if (event.key === 'Escape' && (renderer?.postcardStudio?.isOpen() || renderer?.focusedSquadIds || renderer?._readLocked)) {
-                renderer._handleWorldKeyboardCommand(event);
-                if (event.defaultPrevented) event.stopImmediatePropagation();
-            }
+        const { handler, dispose } = bindGlobalKeyboardNavigation({
+            getModal: () => this.modal,
+            getTopBar: () => this.topBar,
+            getSidebar: () => this.sidebar,
+            getRenderer: () => this.renderer,
+            isStripProfile: () => this.stripProfile,
+        });
+        this._onGlobalKeydown = handler;
+        this._globalKeydownDispose = () => {
+            dispose();
+            this._onGlobalKeydown = null;
+            this._globalKeydownDispose = null;
         };
-        window.addEventListener('keydown', this._onGlobalKeydown, true);
     }
 
     _bindDeferredActivityPanel() {
@@ -2091,155 +1329,34 @@ export class App {
     }
 
     async _exportTapestry(inputData) {
-        const isToday = !inputData?.dateKey || inputData.dateKey === chronicleDateKey();
-        const data = {
-            ...inputData,
-            resolveMiniature: inputData?.resolveMiniature,
-            ...(isToday ? { loomOptions: { ...(inputData?.loomOptions || {}), endTs: Date.now() } } : {}),
-        };
-        const [{ loadTapestryFrameAssets, renderChronicleTapestry, tapestryFileName }, { createLoomMiniatureResolver }] = await Promise.all([
-            import('./shared/ChronicleTapestry.js'),
-            import('./character-mode/ChronicleMiniatures.js'),
-        ]);
+        const { exportTapestry } = await import('./TapestryExport.js');
         if (this._destroyed || !this.modeManager) return;
-        // The panel's live resolver can fill missing identity fields from a
-        // present-day agent with the same ID. Past exports use recorded data.
-        if (!data.resolveMiniature || (!isToday && data.resolveMiniature === this._loomMiniatureResolver)) {
-            data.resolveMiniature = this._getLoomMiniatureResolver(createLoomMiniatureResolver, isToday);
-        }
-        const customDiorama = inputData?.dioramaImage || null;
-        let diorama = null;
-        let cast;
-        if (customDiorama || !isToday) {
-            cast = buildTapestryCast({
-                dateKey: data?.dateKey,
-                events: data?.events,
-                summary: data?.summary,
-                ...(isToday ? { agentSprites: this.renderer?.agentSprites } : {}),
-            });
-        } else {
-            const fromDashboard = this.modeManager.getCurrentMode() === 'dashboard';
-            if (fromDashboard) this.modeManager.switchMode('character');
-            try {
-                if (fromDashboard) {
-                    await this.renderer?._worldResumePromise;
-                    this._resizeWorldCanvas?.();
-                }
-                const card = await this.renderer?.strikePostcard({ save: false, crop: '16:9' });
-                if (!card?.ok) throw new Error('The World could not draw the tapestry diorama');
-                // The postcard's caption is outside the cropped scene.
-                diorama = document.createElement('canvas');
-                diorama.width = card.canvas.width;
-                diorama.height = Math.round(diorama.width * 9 / 16);
-                diorama.getContext('2d').drawImage(card.canvas, 0, 0);
-                cast = buildTapestryCast({
-                    dateKey: data?.dateKey,
-                    events: data?.events,
-                    summary: data?.summary,
-                    agentSprites: this.renderer?.agentSprites,
-                });
-            } finally {
-                if (fromDashboard && !this._destroyed) this.modeManager.switchMode('dashboard');
-            }
-        }
-        const [resolvedCast, frameAssets] = await Promise.all([
-            resolveTapestryCastBusts(cast),
-            loadTapestryFrameAssets(),
-        ]);
-        const { canvas } = renderChronicleTapestry({
-            ...data,
-            diorama,
-            ...(customDiorama ? { dioramaImage: customDiorama } : {}),
-            cast: resolvedCast,
-            frameAssets,
-        });
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-        if (!blob) throw new Error('Tapestry PNG encoding failed');
-        const url = URL.createObjectURL(blob);
-        try {
-            const link = document.createElement('a');
-            link.download = tapestryFileName(data.dateKey);
-            link.href = url;
-            link.click();
-        } finally {
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-        }
-    }
-
-    async _mountWorldTools(renderer) {
-        const frame = document.getElementById('characterMode');
-        let studioLoad;
-        renderer.togglePostcardStudio = () => {
-            if (renderer.postcardStudio) return renderer.postcardStudio.toggle();
-            studioLoad ??= Promise.all([import('./shared/PostcardStudio.js'), this._ensureStylesheet('modal')])
-                .then(([{ PostcardStudio }]) => {
-                    if (this.renderer !== renderer || !renderer._worldModeActive || this._destroyed) return;
-                    renderer.postcardStudio = new PostcardStudio({
-                        container: frame, getRenderer: () => renderer,
-                        hasActionNeeded: () => Boolean(this.world.getStats().attention),
-                    });
-                    renderer.postcardStudio.open();
-                }).catch(() => this.toast?.show('Postcard Studio could not open.', 'error'))
-                .finally(() => { studioLoad = null; });
-            return studioLoad;
-        };
-        if (renderer._worldModeActive && new URLSearchParams(location.search).get('theatre') === '1') {
-            renderer.setTheatreMode(true);
-        }
-        const day = this.retoldDay;
-        if (!day) return;
-        const [{ RetoldScrubber }, { RETOLD_SCRUBBER_RESERVED_NAME }, { HarborTraffic }] = await Promise.all([
-            import('./shared/RetoldScrubber.js'), import('./character-mode/CouncilRibbon.js'),
-            import('./character-mode/HarborTraffic.js'), this._ensureStylesheet('modal'),
-        ]);
-        if (this.renderer !== renderer || this._destroyed) return;
-        const replay = this.agentSimulator;
-        const clock = replay.replayClock;
-        const worldFocus = node => node === document.body || node === renderer.canvas
-            || node === renderer.retoldScrubber?._handleEl;
-        renderer.retoldScrubber = new RetoldScrubber({
-            container: frame, dateKey: day.dateKey, lower: day.lower, upper: day.upper,
-            chapters: day.chapters, pins: day.pins, theatreMode: renderer.theatreMode,
-            isShortcutBlocked: event => event.defaultPrevented || shortcutBlocked(event)
-                || !renderer._worldModeActive || this.modal?.isOpen()
-                || !worldFocus(document.activeElement) || !worldFocus(event.target || document.activeElement),
-            onSeek: ({ progress }) => {
-                const elapsed = progress * clock.duration;
-                if (elapsed < clock.elapsed) {
-                    replay.stop();
-                    this._resetRetoldHarbor(renderer, HarborTraffic);
-                    replay.start();
-                }
-                replay.advanceReplay(elapsed - clock.elapsed, false);
-                renderer._invalidateIdleFrame();
-            },
-            onReserveRect: rect => publishReservedBox(RETOLD_SCRUBBER_RESERVED_NAME, rect),
+        return exportTapestry(inputData, {
+            isDestroyed: () => this._destroyed,
+            getModeManager: () => this.modeManager,
+            getRenderer: () => this.renderer,
+            resizeWorldCanvas: () => this._resizeWorldCanvas?.(),
+            getLiveMiniatureResolver: () => this._loomMiniatureResolver,
+            getLoomMiniatureResolver: (factory, live) => this._getLoomMiniatureResolver(factory, live),
         });
     }
 
-    // Recorded git batches are incremental. A rewind must forget even the
-    // departure tombstones and replay floors before the first batch replays.
+    _mountWorldTools(renderer) {
+        return mountWorldTools(renderer, {
+            getRenderer: () => this.renderer,
+            getWorld: () => this.world,
+            getModal: () => this.modal,
+            getToast: () => this.toast,
+            getRetoldDay: () => this.retoldDay,
+            getAgentSimulator: () => this.agentSimulator,
+            isDestroyed: () => this._destroyed,
+            ensureStylesheet: (feature) => this._ensureStylesheet(feature),
+            onResetRetoldHarbor: (targetRenderer, HarborTraffic) => this._resetRetoldHarbor(targetRenderer, HarborTraffic),
+        });
+    }
+
     _resetRetoldHarbor(renderer, HarborTraffic) {
-        const previous = renderer.harborTraffic;
-        if (!previous) return;
-        // The simulator resets the current Harbor in its rewind callback.
-        // Only a renderer without in-place reset needs a replacement here.
-        if (typeof previous.reset !== 'function') {
-            previous.dispose();
-            const harbor = new HarborTraffic({ sprites: renderer.sprites });
-            renderer.harborTraffic = harbor;
-            harbor.setMotionScale(previous.motionScale);
-            harbor.setTheatreMode(renderer.theatreMode);
-            harbor.setWaterMask(renderer.waterTiles, renderer.bridgeTiles);
-            harbor.setMetaStore(renderer.chronicleStore);
-            harbor.setActiveBannerProbe(() => renderer.chronicleMonuments?._activeBanners || null);
-            if (renderer.chronicleMonuments) renderer.chronicleMonuments.harbor = harbor;
-        }
-        renderer._harborPendingSignature = '';
-        renderer._harborFailedPushState = null;
-        renderer.villageDirector?.setHarborState?.(null);
-        renderer.buildingRenderer?.setHarborStatus?.({ failedPushActive: false, activeWorkingCount: 0 });
-        eventBus.emit('harbor:updated', []);
+        resetRetoldHarbor(renderer, HarborTraffic);
     }
 
     _loadRenderer(rendererModule = null) {
@@ -2349,25 +1466,8 @@ export class App {
         }
     }
 
-    // 8.3 — the opening shot. A scenario that authors a camera pose opens on
-    // the island and settles on that pose (metadata `camera.opening: false`
-    // keeps a deterministic first frame); otherwise it settles on live work.
-    // 0.3 — only then may a presented frame report `world:first-frame`.
     _openWorld(renderer, scenarioMetadata = null) {
-        if (renderer.stripProfile) {
-            renderer.cameraDirector.setAmbient(true);
-            return;
-        }
-        const cameraMeta = scenarioMetadata?.camera || null;
-        if (cameraMeta) {
-            if (cameraMeta.opening !== false) {
-                renderer.playOpeningShot?.({ targetPose: renderer.camera.capturePose() });
-            }
-        } else if (typeof renderer.frameContent === 'function') {
-            renderer.frameContent();
-        } else {
-            renderer.camera.centerOnMap();
-        }
+        openWorld(renderer, scenarioMetadata);
     }
 
     _startDashboardObservers() {
@@ -2624,214 +1724,22 @@ export class App {
     }
 
     _bindResize() {
-        const canvas = document.getElementById('worldCanvas');
-        const container = canvas?.parentElement;
-        if (!canvas || !container) return;
-        // Resolved on every resize: the renderer replaces #worldFxCanvas (the
-        // live WebGL2→WebGPU switch, a WebGPU start failure, a GPU-failure
-        // fallback), and a surface captured once would leave the new one at
-        // its old CSS box while its backing follows the viewport.
-        const canvasSurfaces = () => [
-            canvas,
-            container.querySelector('#worldFxCanvas'),
-            container.querySelector('#worldOverlayCanvas'),
-        ].filter(Boolean);
-        this._worldCanvas = canvas;
-        if (this._resizeHandle) {
-            cancelAnimationFrame(this._resizeHandle);
-            this._resizeHandle = null;
-        }
-
-        const resize = ({ force = false } = {}) => {
-            const w = container.clientWidth;
-            const h = container.clientHeight;
-
-            if (w === 0 || h === 0) {
-                if (!this._resizeHandle && this.modeManager?.getCurrentMode() !== 'dashboard') {
-                    this._resizeHandle = requestAnimationFrame(() => {
-                        this._resizeHandle = null;
-                        if (this._destroyed) return;
-                        resize();
-                    });
-                }
-                return;
-            }
-
-            this._resizeHandle = null;
-
-            const cssWidth = Math.round(w);
-            const cssHeight = Math.round(h);
-            const dpr = effectiveCanvasDpr(cssWidth, cssHeight, window.devicePixelRatio || 1);
-            const newW = Math.round(cssWidth * dpr);
-            const newH = Math.round(cssHeight * dpr);
-            const surfaces = canvasSurfaces();
-            if (
-                !force &&
-                surfaces.every(surface => (
-                    surface.width === newW &&
-                    surface.height === newH &&
-                    surface._claudeVilleDpr === dpr &&
-                    surface._claudeVilleCssWidth === cssWidth &&
-                    surface._claudeVilleCssHeight === cssHeight
-                ))
-            ) return;
-            // 0.3 — the screen-centre world point before the canvases change
-            // (the camera still reads the old viewport here). Opening or
-            // closing the activity panel must not jump the world sideways.
-            const heldCenter = this.renderer?.camera && canvas._claudeVilleCssWidth > 0
-                ? this.renderer.camera.currentCenterWorld()
-                : null;
-            for (const surface of surfaces) {
-                surface.width = newW;
-                surface.height = newH;
-                surface._claudeVilleDpr = dpr;
-                surface._claudeVilleCssWidth = cssWidth;
-                surface._claudeVilleCssHeight = cssHeight;
-                surface.style.width = `${cssWidth}px`;
-                surface.style.height = `${cssHeight}px`;
-            }
-            // alpha:false — the sky pass paints the full viewport opaquely
-            // every frame, so an opaque backing store lets the compositor
-            // skip per-frame alpha blending of the whole canvas layer.
-            const ctx = canvas.getContext('2d', { alpha: false });
-            if (ctx) {
-                ctx.imageSmoothingEnabled = false;
-                ctx.mozImageSmoothingEnabled = false;
-                ctx.webkitImageSmoothingEnabled = false;
-            }
-            // 10.3 — display-p3 on a P3 screen; the renderer passes the same.
-            const overlayCanvas = surfaces.find(surface => surface.id === 'worldOverlayCanvas');
-            const overlayCtx = overlayCanvas?.getContext?.('2d', overlayContextAttributes());
-            if (overlayCtx) {
-                overlayCtx.imageSmoothingEnabled = false;
-                overlayCtx.mozImageSmoothingEnabled = false;
-                overlayCtx.webkitImageSmoothingEnabled = false;
-            }
-            this.renderer?.postFx?.resize?.(newW, newH);
-            this.renderer?.gpuWorld?.resize?.(newW, newH);
-            if (this.renderer?.invalidateViewportCaches) {
-                this.renderer.invalidateViewportCaches();
-            }
-            if (this.renderer && this.renderer.camera) {
-                const cam = this.renderer.camera;
-                cam.onViewportResize();
-                if (heldCenter) cam.holdCenter(heldCenter);
-                // 0.5 — the relayout a Dashboard→World switch causes restores
-                // the pose the World was left in; it is not a reason to re-frame.
-                const returnPose = this._worldReturnPose;
-                this._worldReturnPose = null;
-                if (returnPose) {
-                    cam.resumeViewPose(returnPose);
-                } else if (!cam._userAdjusted && !cam.followTarget && typeof this.renderer.frameContent === 'function') {
-                    // Re-frame to the live village on relayout, unless the user has
-                    // taken manual control of the camera or is following an agent.
-                    this.renderer.frameContent();
-                }
-            }
-            // 0.3 — reallocating the canvases cleared them. Draw the frame now,
-            // inside the ResizeObserver callback (after layout, before paint), so
-            // a cleared backing store never reaches the screen. A World that is
-            // suspended, hidden or not yet drawn skips this.
-            this.renderer?.renderNow?.();
-        };
-
-        // Use ResizeObserver to detect container size changes (including footer open/close)
-        this._resizeObserver = new ResizeObserver(() => resize());
-        this._resizeObserver.observe(container);
-
-        this._onWindowResize = () => resize();
-        window.addEventListener('resize', this._onWindowResize);
-
-        // A DPR change without a layout change never fires `resize` — dragging
-        // the window from a Retina laptop panel to a 1x external display is the
-        // common case. Without this the backing store keeps the old ratio and
-        // the browser rescales it by a fraction, which shreds pixel text.
-        this._watchDevicePixelRatio = () => {
-            this._dprQuery?.removeEventListener?.('change', this._onDevicePixelRatioChange);
-            this._dprQuery = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`) || null;
-            this._dprQuery?.addEventListener?.('change', this._onDevicePixelRatioChange);
-        };
-        this._onDevicePixelRatioChange = () => {
-            this._watchDevicePixelRatio();
-            resize();
-        };
-        this._watchDevicePixelRatio();
-        this._resizeWorldCanvas = resize;
-        this._bindGraphicsRecovery(canvas, resize);
-        resize();
-    }
-
-    _bindGraphicsRecovery(canvas, resize) {
-        if (this._onWorldContextLost) {
-            canvas.removeEventListener('contextlost', this._onWorldContextLost);
-            canvas.removeEventListener('contextrestored', this._onWorldContextRestored);
-        }
-        // A real 2D context loss (a GPU-process crash) blanks every
-        // accelerated canvas in the page, including the module-level sprite,
-        // bake and avatar caches no World path rebuilds; the state is
-        // server-driven, so the complete recovery is a reload. A second crash
-        // within GPU_CRASH_RELOAD_WINDOW_MS does not reload again (no reload
-        // loop): the World rebuilds in place on the Canvas world and the
-        // Shift-D backend row says so. A synthetic or GPU-world-only loss
-        // keeps the in-place resume. Never cancel the 2D `contextlost`: for a
-        // 2D canvas that tells the browser NOT to restore the context.
-        let canvasFallback = false;
-        this._onWorldContextLost = () => {
-            canvasFallback = false;
-            if (this.renderer?.ctx?.isContextLost?.() === true) {
-                if (claimGpuCrashReload()) {
-                    window.location.reload();
-                    return;
-                }
-                canvasFallback = true;
-            }
-            this.renderer?.handleContextLost?.();
-        };
-        this._onWorldContextRestored = () => {
-            resize({ force: true });
-            this.renderer?.handleContextRestored?.({ canvasFallback });
-            canvasFallback = false;
-        };
-        canvas.addEventListener('contextlost', this._onWorldContextLost, false);
-        canvas.addEventListener('contextrestored', this._onWorldContextRestored, false);
-
-        if (this._onVisibilityChange) {
-            document.removeEventListener('visibilitychange', this._onVisibilityChange);
-        }
-        this._onVisibilityChange = () => {
-            if (document.visibilityState === 'hidden') {
-                this.renderer?.pauseForVisibility?.();
-                return;
-            }
-            resize({ force: false });
-            const worldVisible = this.modeManager?.getCurrentMode?.() !== 'dashboard';
-            this.renderer?.resumeFromVisibility?.({ active: worldVisible });
-        };
-        document.addEventListener('visibilitychange', this._onVisibilityChange);
+        this._worldCanvasHost?.dispose();
+        this._worldCanvasHost = bindWorldCanvasHost({
+            getRenderer: () => this.renderer,
+            getModeManager: () => this.modeManager,
+            isDestroyed: () => this._destroyed,
+            consumeReturnPose: () => this._worldReveal?.consumeReturnPose?.() || null,
+        });
+        this._resizeWorldCanvas = this._worldCanvasHost?.resize || null;
     }
 
     _installPerfDebugHelper() {
-        if (typeof window === 'undefined') return;
-        const existing = window.__claudeVillePerf || {};
-        this._perfDebugCanvasBudget = () => this.renderer?.getCanvasBudget?.() || null;
-        this._perfDebugStartProfile = () => this.renderer?.startPerformanceProfile?.() || false;
-        this._perfDebugStopProfile = () => this.renderer?.stopPerformanceProfile?.() || null;
-        this._perfDebugFrameProfile = () => this.renderer?.getPerformanceProfile?.() || null;
-        this._perfDebugBehavior = () => this.renderer?.behaviorTelemetry?.metrics || null;
-        this._perfDebugAmbient = () => this.renderer?.ambientDiagnostics?.() || null;
-        this._cameraSetHelper = (pose = {}) => this.renderer?.setCameraPose?.(pose) || false;
-        this._clientPerfHelpers = this.clientPerfMetrics?.getDebugHelpers?.() || {};
-        window.__claudeVillePerf = {
-            ...existing,
-            ...this._clientPerfHelpers,
-            canvasBudget: this._perfDebugCanvasBudget,
-            startFrameProfile: this._perfDebugStartProfile,
-            stopFrameProfile: this._perfDebugStopProfile,
-            frameProfile: this._perfDebugFrameProfile,
-            behavior: this._perfDebugBehavior,
-            ambient: this._perfDebugAmbient,
-        };
-        window.cameraSet = this._cameraSetHelper;
+        this._perfDebugDispose?.();
+        this._perfDebugDispose = installPerfDebugHelpers({
+            getRenderer: () => this.renderer,
+            getClientPerfMetrics: () => this.clientPerfMetrics,
+        });
     }
 
     _applyI18n() {
@@ -2844,14 +1752,13 @@ export class App {
         });
     }
 
-    _showBootError(err) {
-        this._handleBootFailure(err);
-    }
-
     destroy() {
         if (this._destroyPromise) return this._destroyPromise;
         this._destroyed = true;
-        if (this._locateFrame != null) cancelAnimationFrame(this._locateFrame);
+        if (this._locateFrame != null) {
+            cancelAnimationFrame(this._locateFrame);
+            this._locateFrame = null;
+        }
         this._destroyPromise = (async () => {
             await this._cleanupOwned();
             if (this._bootState !== 'failed') this._bootState = 'destroyed';
@@ -2868,7 +1775,7 @@ export class App {
     async _cleanupOwnedOnce() {
         const renderer = this.renderer;
         const store = this.chronicleStore;
-        const worldCanvas = this._worldCanvas || document.getElementById('worldCanvas');
+        const worldCanvas = this._worldCanvasHost?.getCanvas?.() || document.getElementById('worldCanvas');
         const worldFxCanvas = document.getElementById('worldFxCanvas');
         const worldOverlayCanvas = document.getElementById('worldOverlayCanvas');
         const removeDocumentListener = typeof document.removeEventListener === 'function'
@@ -2885,25 +1792,27 @@ export class App {
         this._chroniclePruneInterval = null;
         dispose(
             () => this._loomMiniatureResolver?.clearCache?.(),
-            () => { if (this._resizeHandle) cancelAnimationFrame(this._resizeHandle); },
+            () => { if (this._locateFrame != null) cancelAnimationFrame(this._locateFrame); },
             () => { if (this._loadRendererRetryHandle) cancelAnimationFrame(this._loadRendererRetryHandle); },
             () => { if (this._centerCameraHandle) cancelAnimationFrame(this._centerCameraHandle); },
         );
         this._loomMiniatureResolver = null;
-        this._resizeHandle = null;
+        this._locateFrame = null;
+        this._stripAttentionId = null;
         this._loadRendererRetryHandle = null;
         this._loadRendererRetryScheduled = false;
         this._centerCameraHandle = null;
 
         dispose(...this._eventUnsubscribers.splice(0));
         dispose(
-            () => window.removeEventListener?.('keydown', this._onGlobalKeydown, true),
+            () => this._globalKeydownDispose?.(),
             () => document.getElementById('btnModeDashboard')?.removeEventListener?.('click', this._onDashboardIntent, true),
             () => removeDocumentListener?.('click', this._onDeferredModalIntent, true),
             () => removeDocumentListener?.('keydown', this._onDeferredModalIntent, true),
             () => this._detachDeferredActivity?.(),
         );
         this._onGlobalKeydown = null;
+        this._globalKeydownDispose = null;
         this._onDashboardIntent = null;
         this._onDeferredModalIntent = null;
         this._onDeferredInteractionClick = null;
@@ -2914,31 +1823,21 @@ export class App {
             () => this._readControlCleanup?.(),
             () => this._cameraModeCleanup?.(),
             () => this._worldDockCleanup?.(),
-            () => document.getElementById('firstRunHintDismiss')?.removeEventListener?.('click', this._onFirstRunHintDismiss),
-            () => this._bootActionEl?.removeEventListener?.('click', this._onBootRetry),
-            () => this._bootStatusWrap?.remove?.(),
-            () => this._bootAnnouncementEl?.remove?.(),
+            () => this._bootSurfaces?.dispose(),
+            () => this._worldReveal?.dispose(),
+            () => this._worldFrameRecoveryDispose?.(),
         );
-        this._onFirstRunHintDismiss = null;
-        this._bootStatusWrap = null;
-        this._bootStatusEl = null;
-        this._bootAnnouncementEl = null;
-        this._bootFailureEl = null;
-        this._bootActionEl = null;
-        this._onBootRetry = null;
+        this._bootSurfaces = null;
+        this._worldReveal = null;
+        this._worldFrameRecoveryDispose = null;
         this._villageBound = false;
         this._foundationReady = false;
-        this._surfacesBound = false;
-        this._worldFrameRecoveryBound = false;
-        this._worldFrameFailureNotified = false;
-        this._worldFrameFailureToast = null;
         this._deferredActivityBound = false;
         this._characterAssetsBound = false;
         this._chronicleSignalsBound = false;
         this._agentFollowBound = false;
         this._deepLinkBound = false;
         this._usageRequested = false;
-        this._firstRunHintRevealed = false;
         this.villageState = initialVillageState();
         dispose(resetAgentSelection);
         // The module registries belong to the app that booted them.
@@ -2948,24 +1847,11 @@ export class App {
         }
 
         dispose(
-            () => window.removeEventListener?.('resize', this._onWindowResize),
-            () => this._dprQuery?.removeEventListener?.('change', this._onDevicePixelRatioChange),
-            () => this._resizeObserver?.disconnect?.(),
-            () => this._worldCanvas?.removeEventListener?.('contextlost', this._onWorldContextLost),
-            () => this._worldCanvas?.removeEventListener?.('contextrestored', this._onWorldContextRestored),
-            () => removeDocumentListener?.('visibilitychange', this._onVisibilityChange),
+            () => this._worldCanvasHost?.dispose(),
             () => window.removeEventListener?.('pagehide', this._onPageHide),
             () => window.removeEventListener?.('hashchange', this._onHashChange),
         );
-        this._onWindowResize = null;
-        this._dprQuery = null;
-        this._onDevicePixelRatioChange = null;
-        this._watchDevicePixelRatio = null;
-        this._resizeObserver = null;
-        this._onWorldContextLost = null;
-        this._onWorldContextRestored = null;
-        this._worldCanvas = null;
-        this._onVisibilityChange = null;
+        this._worldCanvasHost = null;
         this._onPageHide = null;
         this._onHashChange = null;
         this._pendingFocusAgent = null;
@@ -2993,11 +1879,7 @@ export class App {
             () => this.sidebar?.destroy?.(),
         );
         const topBarStop = dispose(() => this.topBar?.destroy?.());
-        dispose(
-            () => this.modal?.destroy?.(),
-            () => this._unpublishFirstRunHint?.(),
-        );
-        this._unpublishFirstRunHint = null;
+        dispose(() => this.modal?.destroy?.());
         dispose(
             () => this.toast?.destroy?.(),
             () => this.moodService?.stop?.(),
@@ -3038,31 +1920,11 @@ export class App {
         if (typeof window !== 'undefined') {
             if (window.__chronicle === store) delete window.__chronicle;
             if (window.__claudeVilleApp === this) delete window.__claudeVilleApp;
-            if (window.cameraSet === this._cameraSetHelper) delete window.cameraSet;
             // Stop before unpublishing: the collector owns a PerformanceObserver and
             // a pending-delta ring that must not outlive the app instance.
             dispose(() => this.clientPerfMetrics?.stop?.());
-            for (const [name, fn] of Object.entries(this._clientPerfHelpers || {})) {
-                if (window.__claudeVillePerf?.[name] === fn) delete window.__claudeVillePerf[name];
-            }
-            if (window.__claudeVillePerf?.canvasBudget === this._perfDebugCanvasBudget) {
-                delete window.__claudeVillePerf.canvasBudget;
-            }
-            if (window.__claudeVillePerf?.startFrameProfile === this._perfDebugStartProfile) {
-                delete window.__claudeVillePerf.startFrameProfile;
-            }
-            if (window.__claudeVillePerf?.stopFrameProfile === this._perfDebugStopProfile) {
-                delete window.__claudeVillePerf.stopFrameProfile;
-            }
-            if (window.__claudeVillePerf?.frameProfile === this._perfDebugFrameProfile) {
-                delete window.__claudeVillePerf.frameProfile;
-            }
-            if (window.__claudeVillePerf?.behavior === this._perfDebugBehavior) {
-                delete window.__claudeVillePerf.behavior;
-            }
-            if (window.__claudeVillePerf?.ambient === this._perfDebugAmbient) {
-                delete window.__claudeVillePerf.ambient;
-            }
+            dispose(() => this._perfDebugDispose?.());
+            this._perfDebugDispose = null;
         }
 
         this.renderer = null;
@@ -3095,13 +1957,6 @@ export class App {
         this.latestUsage = null;
         this._chroniclePruneState.promise = null;
         this._chronicleTasks.clear();
-        this._perfDebugCanvasBudget = null;
-        this._perfDebugStartProfile = null;
-        this._perfDebugStopProfile = null;
-        this._perfDebugFrameProfile = null;
-        this._perfDebugBehavior = null;
-        this._perfDebugAmbient = null;
-        this._cameraSetHelper = null;
         this._resizeWorldCanvas = null;
         this._bootController = null;
         this._providerController = null;
