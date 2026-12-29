@@ -42,6 +42,7 @@ const {
 const { boundFinalText, finalMessage, makeDialogue, pickDialogue } = require('./dialogue');
 const { resumeCommand } = require('./lib/resumeCommand');
 const { readTranscriptUsage, scanReverseLines } = require('./lib/fileCursor');
+const { truncatePromptDetail } = require('./lib/hookRedaction');
 const { deriveTurnState, selectPendingTool } = require('./turnState');
 const { normalizeToolResults, toolResultId, toolResultLocation } = require('./toolResults');
 const {
@@ -286,8 +287,9 @@ function summarizeAntigravityTool(toolName, args) {
   if (toolName === 'run_command' && typeof args.CommandLine === 'string') {
     return stripShellLocationPrefix(args.CommandLine).slice(0, 200);
   }
-  if (toolName === 'ask_question' && Array.isArray(args.questions) && args.questions[0]?.question) {
-    return String(args.questions[0].question).replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (toolName === 'ask_question') {
+    const question = Array.isArray(args.questions) ? args.questions[0]?.question : null;
+    return typeof question === 'string' ? truncatePromptDetail(question) || '' : '';
   }
   if (toolName === 'update_steps' && Array.isArray(args.steps)) {
     const projected = projectAntigravityTodos(args.steps) || [];
@@ -538,7 +540,6 @@ function reduceAntigravityTranscript(steps, {
   let lastMessage = null;
   let lastTool = null;
   let lastToolInput = null;
-  let promptDetail = null;
   let teamName = null;
   let todos = [];
   let latestActivity = Number(fileMtimeMs) || 0;
@@ -589,7 +590,6 @@ function reduceAntigravityTranscript(steps, {
       turnEndedAt = null;
       turnText = null;
       apiError = null;
-      promptDetail = null;
       pendingQueue = [];
       continue;
     }
@@ -643,7 +643,6 @@ function reduceAntigravityTranscript(steps, {
       }
 
       pendingQueue = [];
-      promptDetail = null;
       const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
       if (calls.length > 0) {
         turnEnded = false;
@@ -689,8 +688,6 @@ function reduceAntigravityTranscript(steps, {
               at: stepTs || null,
               readSelector: false,
             });
-          } else if (tc.name === 'ask_question') {
-            promptDetail = summary || null;
           } else if (tc.name === 'update_steps') {
             const projected = projectAntigravityTodos(args.steps);
             if (projected) {
@@ -877,9 +874,6 @@ function reduceAntigravityTranscript(steps, {
           });
         }
       }
-      if (pendingQueue.length === 0 && promptDetail) {
-        promptDetail = null;
-      }
       continue;
     }
 
@@ -1014,7 +1008,7 @@ function reduceAntigravityTranscript(steps, {
       lastToolInput,
       lastMessage,
       lastPrompt,
-      promptDetail: pending?.name === 'ask_question' ? promptDetail : null,
+      promptDetail: pending?.name === 'ask_question' ? pending.summary || null : null,
       dialogue: null,
       tokenUsage,
       parentSessionId: null,

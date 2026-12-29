@@ -25,6 +25,7 @@ const { T3_THREAD_PROVIDERS } = require('./lib/providerIdentity');
 const { normalizedIdsKey, parseTs, readT3RootThreadStates } = require('./lib/t3Lineage');
 const { pollStateDbChanges, resetT3ColdBusyBackoff, T3_WAL_REQUERY_MS } = require('./lib/t3StateDb');
 const { normalizeToolResults } = require('./toolResults');
+const { classifyPendingTool, TurnState, WaitReason } = require('./turnState');
 const {
   getGitEnrichmentPerfStats,
   invalidateGitStatusCaches,
@@ -387,6 +388,13 @@ function normalizeCompactions(session, provider) {
 function normalizeSession(rawSession, context = {}) {
   const session = withoutLauncherWait(rawSession);
   const provider = normalizeProviderId(session?.provider, context.provider || 'unknown');
+  // Check the explicit source before unknown sources default to transcript.
+  const transcriptQuestion = session?.signalSource === 'transcript'
+    && session.signalCertainty === 'observed'
+    && !session.sessionEndedAt
+    && session.turnState === TurnState.TOOL_PENDING
+    && session.waitReason === WaitReason.QUESTION
+    && classifyPendingTool({ tool: session.pendingTool, provider }).reason === WaitReason.QUESTION;
   const { compactions, compactionCount } = normalizeCompactions(session, provider);
   const workingSet = Array.isArray(session?.workingSet)
     ? session.workingSet.slice(0, 16).flatMap((item) => {
@@ -455,7 +463,8 @@ function normalizeSession(rawSession, context = {}) {
     signalObservedAt: session?.signalObservedAt ?? session?.pendingSince ?? session?.awaitingSince ?? session?.lastActivity ?? null,
     signalCertainty: session?.signalCertainty || (session?.turnState && session.turnState !== 'unknown' ? 'observed' : 'unavailable'),
     signalSource: ['hook', 'registry', 'push'].includes(session?.signalSource) ? session.signalSource : 'transcript',
-    promptDetail: (session?.signalSource === 'hook' || session?.signalSource === 'push') && typeof session?.promptDetail === 'string'
+    promptDetail: (session?.signalSource === 'hook' || session?.signalSource === 'push' || transcriptQuestion)
+      && typeof session?.promptDetail === 'string'
       ? session.promptDetail.slice(0, 200)
       : undefined,
     workingSet,

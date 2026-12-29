@@ -283,6 +283,7 @@ test('AntigravityAdapter parses transcripts, compact args, tokens, workingSet, g
     assert.equal(child.turnState, 'tool_pending');
     assert.equal(child.pendingTool, 'ask_question');
     assert.equal(child.waitReason, null, 'normalizeSession clears question wait on subagent');
+    assert.equal(child.promptDetail, undefined);
     assert.match(child.lastToolInput || '', /Include Hydrogen and Argon/);
 
     // Detail & watch descriptors
@@ -1020,19 +1021,57 @@ test('a T3 Code thread the operator renamed names its Antigravity villager, like
   }
 });
 
+test('Antigravity exposes only the selected pending question to the operator', t => {
+  const rootDir = makeTempDir('cv-antigravity-question-');
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  const file = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript.jsonl');
+  const ask = question => ({ name: 'ask_question', args: { questions: [{ question }] } });
+  const rows = [
+    { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [
+      ask('  Use\n token=example for this run? '), ask('Proceed?'), { name: 'run_command', args: { CommandLine: 'npm test' } },
+    ] },
+  ];
+  const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
+  const read = () => {
+    writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    return normalizeSession(adapter.getActiveSessions(60_000)[0]);
+  };
+  assert.equal(read().promptDetail, 'Use token=[REDACTED] for this run?');
+  rows.push({ step_index: 1, type: 'GENERIC', status: 'DONE' });
+  assert.equal(read().promptDetail, 'Proceed?');
+  rows.push({ step_index: 2, type: 'GENERIC', status: 'DONE' });
+  assert.equal(read().promptDetail, undefined);
+});
+
+test('transcript prompt detail requires an observed operator question from a recognized tool', () => {
+  const question = {
+    provider: 'claude', signalSource: 'transcript', signalCertainty: 'observed',
+    turnState: 'tool_pending', waitReason: 'question', pendingTool: 'AskUserQuestion', promptDetail: 'Proceed?',
+  };
+  assert.equal(normalizeSession(question).promptDetail, 'Proceed?');
+  for (const override of [
+    { signalSource: undefined }, { signalSource: 'unknown' }, { signalSource: 'registry' },
+    { signalCertainty: 'inferred' }, { sessionEndedAt: 1000 }, { turnState: 'working' }, { waitReason: 'approval' },
+    { pendingTool: 'Bash' }, { pendingTool: null }, { headless: true }, { promptDetail: {} },
+  ]) {
+    assert.equal(Object.hasOwn(normalizeSession({ ...question, ...override }), 'promptDetail'), false, JSON.stringify(override));
+  }
+});
+
 test('Antigravity keeps foreground progress pending and reuses the shared tail on append', t => {
   const rootDir = makeTempDir('cv-antigravity-running-');
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
   const file = path.join(rootDir, 'brain', PARENT_ID, '.system_generated', 'logs', 'transcript_full.jsonl');
   const adapter = new AntigravityAdapter({ rootDir, readLocks: () => '' });
   const rows = [
-    { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'ask_question', args: {} }] },
+    { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'ask_question', args: { description: 'Unverified prose' } }] },
     { step_index: 1, type: 'GENERIC', status: 'RUNNING' },
   ];
   writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
   const read = () => adapter.getActiveSessions(60000)[0];
   assert.equal(read().pendingTool, 'ask_question');
   assert.equal(read().waitReason, 'question');
+  assert.equal(read().promptDetail, null);
   const spy = t.mock.method(fs, 'readdirSync');
   const { getTailCacheDiagnostics } = require('../../claudeville/adapters/shared');
   const reused = getTailCacheDiagnostics().parsed.reusedLines;
