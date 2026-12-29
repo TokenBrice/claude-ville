@@ -214,8 +214,6 @@ const CUE_MAX_PULL_MS = 80;
 // 560 ms after its last fact, at most 1.5 s after its first) plus CueKit's lead
 // less the comet's own 650 ms run-up.
 const CUE_MAX_HOLD_MS = 1500;
-const CUE_LOG_MAX = 32;
-const cueLog = [];
 
 function monotonicNow() {
     return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -237,7 +235,6 @@ export function createCueGate(kind, key = null) {
         noteFixed: false,
         peakOpen: false,
         residueOpen: false,
-        logged: false,
     };
 }
 
@@ -276,7 +273,7 @@ export function cueGatedAge(gate, age, peakAt, residueAt = null, { reduced = fal
         if (t >= peakAt) {
             const note = carryingNote(gate, t, pullFrom, now);
             if (gate.held >= CUE_MAX_HOLD_MS || cueNoteDue(gate.kind, gate.key, note, now)) {
-                openPeak(gate, now);
+                gate.peakOpen = true;
             } else {
                 gate.held = t - (peakAt - 1) + gate.held;
                 gate.shift = raw - (peakAt - 1);
@@ -289,7 +286,7 @@ export function cueGatedAge(gate, age, peakAt, residueAt = null, { reduced = fal
             if (noteAt != null && noteAt <= now && cueNoteDue(gate.kind, gate.key, note, now)) {
                 gate.shift = raw - peakAt;
                 t = peakAt;
-                openPeak(gate, now);
+                gate.peakOpen = true;
             }
         } else {
             carryingNote(gate, t, pullFrom, now);
@@ -306,19 +303,6 @@ export function cueGatedAge(gate, age, peakAt, residueAt = null, { reduced = fal
         }
     }
     return t;
-}
-
-function openPeak(gate, now) {
-    gate.peakOpen = true;
-    if (gate.logged) return;
-    gate.logged = true;
-    cueLog.push({ kind: gate.kind, key: gate.key, note: gate.note, peakAt: now, noteAt: cueNoteTime(gate.kind, gate.key, gate.note, now) });
-    if (cueLog.length > CUE_LOG_MAX) cueLog.shift();
-}
-
-// Peak frames against their notes (monotonic ms; `noteAt` null = no score).
-function recentCuePeaks() {
-    return cueLog.slice();
 }
 
 // ---------------------------------------------------------------------------
@@ -338,7 +322,6 @@ const MOMENT_SAFE_MARGIN = 8;
 const COLUMN_HEADROOM = 48;
 // World texels an actor-only moment may rise above the feet to clear a roof.
 const ACTOR_COLUMN_LIFT = 112;
-const PEAK_LOG_MAX = 96;
 const DEFAULT_EXTENT = Object.freeze({ left: -12, top: -40, right: 12, bottom: 8 });
 const EMPTY = Object.freeze([]);
 
@@ -352,9 +335,7 @@ const stage = {
     plaques: EMPTY,
     actors: null,
     plates: [],
-    frame: 0,
 };
-const peakLog = [];
 let occluderSource = null;
 let occluderList = EMPTY;
 let rowScratch = new Uint8Array(512);
@@ -374,7 +355,6 @@ export function setMomentStage({ camera = null, viewport = null, reserved = null
     stage.plaques = Array.isArray(buildings?.plaqueWorldRects) ? buildings.plaqueWorldRects : EMPTY;
     stage.actors = actors || null;
     stage.plates.length = 0;
-    stage.frame++;
 }
 
 export function clearMomentStage() {
@@ -518,8 +498,7 @@ function occupiedRows(occ, x0, x1, y0, y1, rows, base) {
  * place whose screen column the moment may slide along; `actorId` names the
  * agent (a column above its feet when there is no building, and the far end
  * of the residue thread). `depthY` is the moment's depth (default: the
- * building's front sort, else the point). `id`/`kind`/`tier`/`phase` feed the
- * peak log (`recentMomentPeaks`).
+ * building's front sort, else the point).
  *
  * Returns `{ x, y, dy, mode, side, rect, screen }`: draw at (x, y) in `place`
  * or `column` mode; in `edge` mode draw nothing in the world and queue an
@@ -560,7 +539,6 @@ export function resolveMomentAnchor(worldPoint, {
             anchor.side = edgeSide(anchor.screen);
         }
     }
-    if (phase === 'peak' && anchor.mode !== 'edge') logPeak(anchor, anchor.screen);
     return anchor;
 }
 
@@ -654,31 +632,6 @@ function edgeSide(screen) {
         right: viewport.width - cx,
     };
     return Object.keys(near).reduce((a, b) => (near[b] < near[a] ? b : a));
-}
-
-function logPeak(anchor, rect) {
-    const last = peakLog[peakLog.length - 1];
-    if (last && last.frame === stage.frame && last.id === anchor.id) return;
-    peakLog.push({
-        id: anchor.id,
-        kind: anchor.kind,
-        tier: anchor.tier,
-        mode: anchor.mode,
-        side: anchor.side,
-        rect: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null,
-        world: anchor.rect ? { ...anchor.rect } : null,
-        depthY: anchor.depthY ?? null,
-        viewport: { width: stage.viewport.width, height: stage.viewport.height },
-        zoom: stage.camera.zoom,
-        at: monotonicNow(),
-        frame: stage.frame,
-    });
-    if (peakLog.length > PEAK_LOG_MAX) peakLog.shift();
-}
-
-// Every peak frame staged recently (screen rects in CSS px), for QA probes.
-function recentMomentPeaks() {
-    return peakLog.slice();
 }
 
 // ---------------------------------------------------------------------------
@@ -777,7 +730,6 @@ export function queueMomentEdgePlate(anchor, { word = '', color = PEAK, peak = f
     const rect = edgePlateRect(anchor.side, anchor.screen, width);
     const plate = { id: anchor.id, side: anchor.side, word: String(word), color, peak: Boolean(peak), peakMark: Boolean(peak && peakMark), rect };
     stage.plates.push(plate);
-    if (peak) logPeak(anchor, rect);
     return plate;
 }
 
@@ -1294,16 +1246,6 @@ export function chips(ctx, x, y, t, {
         ctx.fillStyle = tones[i % tones.length];
         rect(ctx, px, py, s, i % 2 ? 1 : s);
     }
-}
-
-// A short vertical streak (rocket anticipation): `length` texels, lighter head.
-function streak(ctx, x, y, { length = 4, color = GOLD_RAMP[1], head = GOLD_RAMP[2] } = {}) {
-    const sx = snap(x);
-    const sy = snap(y);
-    ctx.fillStyle = color;
-    rect(ctx, sx, sy + 1, 1, Math.max(1, length - 1));
-    ctx.fillStyle = head;
-    rect(ctx, sx, sy, 1, 1);
 }
 
 // A tiny ground rune: the static residue of an arrival — a 5-texel diamond on

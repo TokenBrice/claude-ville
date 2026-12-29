@@ -808,10 +808,6 @@ export class CouncilRibbon {
         return Boolean(this._lead);
     }
 
-    getLayout() {
-        return this._layout;
-    }
-
     setSquad({ lead = null, children = [], selectedId = null } = {}) {
         this._lead = lead || null;
         this._children = Array.isArray(children) ? children.filter(Boolean) : [];

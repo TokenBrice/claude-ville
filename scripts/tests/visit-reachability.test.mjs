@@ -425,3 +425,63 @@ test('a messenger starting on a partner walks to an unoccupied shoulder before t
     assert.equal(sender.chatting, true);
     assert.equal(partner.chatting, true);
 });
+
+test('departure outranks line advances, fresh intents and ordinary arrivals', () => {
+    for (const line of [false, true]) for (const intent of [null, { id: 'new', building: 'forge' }]) {
+        const agent = { id: 'leaving', status: 'working', currentTool: 'Edit', position: { ...gate } };
+        const sprite = new AgentSprite(agent, { deferInitialTarget: true, getIntentForAgent: () => intent });
+        sprite.setTilePosition(10, 10);
+        sprite.leaving = true;
+        sprite.walkToTile(11, 10);
+        sprite._lastBuildingType = 'archive';
+        if (line) sprite._lineAdvance = { buildingType: 'archive' };
+        sprite._pickTarget = () => assert.fail('departure was rerouted');
+        sprite.onArrive = () => assert.fail('an exit cannot trigger a work arrival');
+        sprite.motionScale = 0;
+        sprite.update(null);
+        sprite.update(null);
+        assert.equal(sprite.moving, false);
+        assert.equal(sprite.x, tileToWorld(11, 10).x);
+    }
+});
+
+test('a departed tableau frees its reservation once and a blocked gate has a deadline', () => {
+    const agent = { id: 'done', status: 'working', position: { ...gate }, isDeparted: true };
+    const released = [];
+    const sprite = new AgentSprite(agent, {
+        deferInitialTarget: true, releaseVisitReservation: id => released.push(id),
+    });
+    sprite._lastReservationId = 'reserved';
+    sprite.update(null);
+    sprite.update(null);
+    assert.deepEqual(released, ['done']);
+    assert.equal(sprite._lastReservationId, null);
+
+    let settled = 0;
+    const pending = { isArrivalPending: () => true, settleAtDestination: () => settled++ };
+    const host = Object.assign(Object.create(IsometricRenderer.prototype), {
+        _gateEntryQueue: [{ agent, sprite: pending, queuedAt: Date.now() - 5000 }],
+        agentSprites: new Map([[agent.id, pending]]), gateTransits: new Map(),
+        _gateLaneClear: () => false, _markSpritesDirty() {},
+    });
+    host._releaseGateEntries();
+    assert.equal(settled, 1);
+    assert.equal(host._gateEntryQueue.length, 0);
+});
+
+test('blocked steps throttle failed searches, then repick or complete the departure', t => {
+    let now = 1000;
+    t.mock.method(Date, 'now', () => now);
+    for (const leaving of [false, true]) {
+        let searches = 0, picks = 0, blocked = 0;
+        const sprite = Object.assign(Object.create(AgentSprite.prototype), {
+            pathfinder: { findPath: () => { searches++; return []; } },
+            leaving, x: 0, y: 0, targetX: 32, targetY: 16, moving: true,
+            _pathOptions: () => null, _pickTarget: () => picks++, _releaseVisitReservation() {},
+            behavior: { recordBlocked: () => blocked++ },
+        });
+        for (let frame = 0; frame < 60 && sprite.moving; frame++, now += 16) sprite._rerouteAroundBlockedStep();
+        assert.deepEqual([searches, blocked, picks], [3, 1, leaving ? 0 : 1]);
+        assert.equal(sprite.hasReachedTarget(), true);
+    }
+});

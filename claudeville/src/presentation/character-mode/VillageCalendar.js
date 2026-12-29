@@ -311,6 +311,7 @@ export class VillageCalendar {
         this._dayStartMs = Infinity;
         this._nextMidnightMs = -Infinity;
         this._lampsLit = false;
+        this._unlitFires = new Set();
         this._sprites = new Map();
         this.revision = 0;
     }
@@ -365,11 +366,20 @@ export class VillageCalendar {
     }
 
     /** Lit dressing fires: `lamps` fixtures, never occupancy. */
-    lightFixtures() {
+    lightFixtures(lampRoundLit = null) {
         if (!this._lampsLit) return [];
         const out = [];
         for (const row of this.dressings) {
             if (!row.light || !this._active.has(row.id)) continue;
+            if (lampRoundLit) {
+                const caught = lampRoundLit(row.tileX, row.tileY);
+                if (caught === this._unlitFires.has(row.id)) {
+                    if (caught) this._unlitFires.delete(row.id);
+                    else this._unlitFires.add(row.id);
+                    this._sprites.get(row.id)?.invalidateCache();
+                }
+            }
+            if (this._unlitFires.has(row.id)) continue;
             out.push({
                 id: `calendar.${row.id}`,
                 tileX: row.tileX,
@@ -411,7 +421,7 @@ export class VillageCalendar {
                 materialClass: garland ? 'timber' : (sprites?.materialClass?.(row.sprite) || 'timber'),
                 drawFn: (ctx, x, y) => {
                     if (!this._active.has(row.id)) return;
-                    const lit = burns && this._lampsLit;
+                    const lit = burns && this._lampsLit && !this._unlitFires.has(row.id);
                     if (garland) {
                         paintGateGarland(ctx, row.variant, { lit });
                         return;
@@ -421,7 +431,7 @@ export class VillageCalendar {
                 },
                 channels: burns ? {
                     emissive: (ctx, x, y) => {
-                        if (!this._active.has(row.id) || !this._lampsLit) return;
+                        if (!this._active.has(row.id) || !this._lampsLit || this._unlitFires.has(row.id)) return;
                         if (garland) paintGateGarland(ctx, row.variant, { lit: true, emissive: true });
                         else paintBonfireFlame(ctx, x, y);
                     },

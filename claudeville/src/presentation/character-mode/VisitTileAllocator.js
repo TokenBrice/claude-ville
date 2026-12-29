@@ -507,6 +507,7 @@ export class VisitTileAllocator {
         this._seatWalks = null;
         this._crowdClusters = [];
         this._sinkSync = new Map();
+        this._restIndex = null;
         this._queueRanking = null;
         this._checked = null;
         this._waitingAgents = [];
@@ -536,6 +537,8 @@ export class VisitTileAllocator {
         this._rebuildOccupancyIndex();
         this._syncPathfinderSinks();
         updateHomeDistrictContext(this.agentSprites);
+        if (this._queueRanking) this._queueRanking.refreshTick = null;
+        this._restIndex = null;
         this.cleanup(Date.now());
         this._releaseStaleAgentReservations();
         return this;
@@ -795,6 +798,7 @@ export class VisitTileAllocator {
         routineCap = null,
         dayHour = null,
         restAt = null,
+        refreshTick = null,
     } = {}, now = Date.now(), shared = null) {
         if (this._disposed) return null;
         this.cleanup(now);
@@ -808,7 +812,7 @@ export class VisitTileAllocator {
         // 7.1 / 7.2 — rest seats and the Command queue are places, not
         // buildings: their slot is chosen by distance or by wait rank.
         if (building?.restSeats) return this._allocateRestSeat({ agentId, agent, sprite, now, dayHour, restAt });
-        if (building?.commandQueue) return this._allocateQueuePlace({ agentId, now });
+        if (building?.commandQueue) return this._allocateQueuePlace({ agentId, now, refreshTick });
 
         if (role === 'shelter') {
             // The nearest cover fills first. Do not substitute open work
@@ -902,6 +906,10 @@ export class VisitTileAllocator {
             best = { ...best, ...linePlace, facingPoint: linePlace.facingPoint || best.facingPoint || linePlace.doorPoint };
         }
 
+        return this._commitReservation(agentId, best, intent, now, routine);
+    }
+
+    _commitReservation(agentId, best, intent, now, routine = null, details = null) {
         const previousReservationId = this.agentReservationIds.get(agentId);
         if (previousReservationId) this.reservations.delete(previousReservationId, best);
 
@@ -944,6 +952,7 @@ export class VisitTileAllocator {
             line: !!best.line,
             queuedAt: best.line ? best.queuedAt : null,
             queueSeq: best.line ? best.queueSeq : null,
+            ...details,
         };
         this.reservations.set(reservationId, reservation);
         this.agentReservationIds.set(agentId, reservationId);
@@ -955,6 +964,11 @@ export class VisitTileAllocator {
         if (reservation.queueOverflow) this.metrics.overCapacityAllocations++;
         if (reservation.clusterPressure > 0) this.metrics.clusterPressureAllocations++;
 
+        return this._allocationView(reservation);
+    }
+
+    _allocationView(reservation) {
+        const { id: reservationId, expiresAt } = reservation;
         return {
             tileX: reservation.tileX,
             tileY: reservation.tileY,
@@ -984,6 +998,10 @@ export class VisitTileAllocator {
             relatedDistance: reservation.relatedDistance,
             facingPoint: reservation.facingPoint,
             line: reservation.line,
+            ...(reservation.solver && {
+                solver: reservation.solver, hysteresisHeld: reservation.hysteresisHeld,
+                pose: reservation.pose, facing: reservation.facing,
+            }),
         };
     }
 
@@ -1153,7 +1171,7 @@ export class VisitTileAllocator {
             const waiting = [];
             if (APPROACH_FILES[group.buildingType]) {
                 let vacancies = this._buildingCapacity(group.building, group.buildingType,
-                    group.building?.visitTiles?.length || 1, group.items[0].intent);
+                    group.building?.visitTiles?.length || 1);
                 for (const other of this.reservations.atBuilding(group.buildingType)) {
                     if (other.expiresAt <= now) continue;
                     if (other.line) {
@@ -1165,8 +1183,8 @@ export class VisitTileAllocator {
                 group.items = group.items.filter(item => {
                     const own = this._reservationForAgent(item.agentId);
                     if (own?.buildingType === group.buildingType && !own.line) return true;
-                    if (vacancies-- > 0 || (!item.intent && item.agent?.status !== AgentStatus.WORKING)
-                        || String(item.intent?.source).toLowerCase() === 'ambient') return true;
+                    if (item.agent?.status !== AgentStatus.WORKING
+                        || String(item.intent?.source).toLowerCase() === 'ambient' || vacancies-- > 0) return true;
                     waiting.push(item);
                     return false;
                 });
@@ -1521,7 +1539,7 @@ export class VisitTileAllocator {
         if (usedAuction) this.metrics.auctionSolves++;
         else this.metrics.hungarianSolves++;
 
-        const buildingCapacity = this._buildingCapacity(building, buildingType, slots.length, items[0].intent);
+        const buildingCapacity = this._buildingCapacity(building, buildingType, slots.length);
         const buildingOccupancy = this._buildingOccupancy(building, buildingType, null);
         let committedInside = outsideInsideCount;
         const overflowIndices = [];
@@ -1584,98 +1602,20 @@ export class VisitTileAllocator {
             );
             const clustered = relatedDistance <= RELATED_CLUSTER_RADIUS;
 
-            const previousReservationId = this.agentReservationIds.get(it.agentId);
-            if (previousReservationId) this.reservations.delete(previousReservationId, slot);
-
-            const reservationId = this._nextReservationId(it.agentId);
-            const expiresAt = now + this._reservationTtl(it.intent);
-            const reservation = {
-                id: reservationId,
-                agentId: it.agentId,
-                buildingType,
-                tileX: slot.tileX,
-                tileY: slot.tileY,
-                slotId: slot.slotId,
+            out[i] = this._commitReservation(it.agentId, {
+                ...slot, buildingType, score,
                 slotIndex: Number.isInteger(slot.slotIndex) ? slot.slotIndex : slotIdx,
-                intentId: it.intent?.id || null,
-                createdAt: now,
-                expiresAt,
-                score,
                 walkable: this._isStandable(slot.tileX, slot.tileY),
-                scenic: !!slot.scenic,
-                overflow: !!slot.overflow,
-                queueGroup,
-                queueIndex,
-                queueDepth,
-                queueOverflow,
-                buildingCapacity,
-                tileCapacity: capacityLimit,
-                buildingOccupancy,
-                tileOccupancy,
-                projectedBuildingUse,
-                projectedTileUse,
-                overBuildingCapacity,
-                overTileCapacity,
-                clusterPressure,
-                relatedCluster: clustered,
-                relatedDistance: Number.isFinite(relatedDistance) ? relatedDistance : null,
-                facingPoint: slot.facingPoint
-                    ? { x: slot.facingPoint.x, y: slot.facingPoint.y }
-                    : null,
-                routine: null,
-                line: false,
-                queuedAt: null,
-                queueSeq: null,
+                scenic: !!slot.scenic, overflow: !!slot.overflow,
+                queueGroup, queueIndex, queueDepth, queueOverflow,
+                buildingCapacity, tileCapacity: capacityLimit, buildingOccupancy, tileOccupancy,
+                projectedBuildingUse, projectedTileUse, overBuildingCapacity, overTileCapacity,
+                clusterPressure, clustered, relatedDistance,
+            }, it.intent, now, null, {
                 solver: usedAuction ? 'auction' : 'hungarian',
-                hysteresisHeld,
-                pose: slot.pose || null,
-                facing: slot.facing || null,
-            };
-            this.reservations.set(reservationId, reservation);
-            this.agentReservationIds.set(it.agentId, reservationId);
+                hysteresisHeld, pose: slot.pose || null, facing: slot.facing || null,
+            });
             committedInside++;
-            this.metrics.allocations++;
-            if (reservation.scenic) this.metrics.scenicAllocations++;
-            if (reservation.overflow) this.metrics.overflowAllocations++;
-            if (clustered) this.metrics.clusteredAllocations++;
-            if (reservation.queueIndex > 0) this.metrics.queuedAllocations++;
-            if (reservation.queueOverflow) this.metrics.overCapacityAllocations++;
-            if (reservation.clusterPressure > 0) this.metrics.clusterPressureAllocations++;
-
-            out[i] = {
-                tileX: reservation.tileX,
-                tileY: reservation.tileY,
-                slotId: reservation.slotId,
-                slotIndex: reservation.slotIndex,
-                reservationId,
-                buildingType: reservation.buildingType,
-                expiresAt,
-                score: reservation.score,
-                walkable: reservation.walkable,
-                scenic: reservation.scenic,
-                overflow: reservation.overflow,
-                queueGroup: reservation.queueGroup,
-                queueIndex: reservation.queueIndex,
-                queueDepth: reservation.queueDepth,
-                queueOverflow: reservation.queueOverflow,
-                buildingCapacity: reservation.buildingCapacity,
-                tileCapacity: reservation.tileCapacity,
-                buildingOccupancy: reservation.buildingOccupancy,
-                tileOccupancy: reservation.tileOccupancy,
-                projectedBuildingUse: reservation.projectedBuildingUse,
-                projectedTileUse: reservation.projectedTileUse,
-                overBuildingCapacity: reservation.overBuildingCapacity,
-                overTileCapacity: reservation.overTileCapacity,
-                clusterPressure: reservation.clusterPressure,
-                relatedCluster: reservation.relatedCluster,
-                relatedDistance: reservation.relatedDistance,
-                facingPoint: reservation.facingPoint,
-                line: reservation.line,
-                solver: reservation.solver,
-                hysteresisHeld: reservation.hysteresisHeld,
-                pose: reservation.pose,
-                facing: reservation.facing,
-            };
         }
 
         // Route excess agents past slot/building capacity through single-agent
@@ -1802,40 +1742,51 @@ export class VisitTileAllocator {
         return Infinity;
     }
 
+    _indexRestingSprites() {
+        const taken = new Map();
+        // Guard against double-booking a seat or standing tile occupied by a
+        // live resting sprite even if its reservation expired (e.g. hidden tab).
+        const standing = new Map();
+        for (const other of this.agentSprites) {
+            if (!other || other.visitRole !== 'rest') continue;
+            const otherId = this._agentId(other.agent, other, null);
+            if (!otherId) continue;
+            if (other.leaving || other._archiveAnim || other.agent?.isDeparted === true || other.isArrivalPending?.()) continue;
+            const otherSeat = other._restSeat || other._seatedSeat?.() || null;
+            if (otherSeat?.id) {
+                taken.set(otherSeat.id, otherId);
+                standing.set(slotKey(otherSeat), otherId);
+            } else {
+                const tile = other._lastTargetTile || this._spriteTile(other) || this._agentTile(other.agent);
+                if (tile && Number.isFinite(Number(tile.tileX)) && Number.isFinite(Number(tile.tileY))) {
+                    standing.set(slotKey({ tileX: Math.round(Number(tile.tileX)), tileY: Math.round(Number(tile.tileY)) }), otherId);
+                }
+            }
+        }
+        return { taken, standing };
+    }
+
     // 7.1 — the free seat the villager reaches soonest on foot (a seat across
     // the water is far however close it looks); its own seat while it still
     // holds one. With every seat taken it stands beside the nearest seat.
     // AG-2 — `restAt` names the building a patron must rest at (a lead
     // waiting on its subagents, a Tavern wind-down): only that building's
     // seats, then its authored standing room (townPlan `REST_STANDS`, the bar
-    // first), then the stand ring beside its seats, so the crowd grows in one
-    // place and never borrows Command's steps or the pier. An idle villager
-    // whose nearest seat is that building's stands there too.
+    // first), then the stand ring beside its seats. When that fills, expand
+    // outwards over the same finite spill ground used by the queues.
     _allocateRestSeat({ agentId, agent, sprite, now, dayHour = null, restAt = null }) {
         const own = this._reservationForAgent(agentId);
-        const taken = new Set();
-        // Guard against double-booking a seat or standing tile occupied by a
-        // live resting sprite even if its reservation expired (e.g. hidden tab).
-        const standing = new Set();
-        for (const other of this.agentSprites) {
-            if (!other || other.visitRole !== 'rest') continue;
-            const otherId = this._agentId(other.agent, other, null);
-            if (!otherId || otherId === agentId) continue;
-            if (other.leaving || other._archiveAnim || other.agent?.isDeparted === true || other.isArrivalPending?.()) continue;
-            const otherSeat = other._restSeat || other._seatedSeat?.() || null;
-            if (otherSeat?.id) {
-                taken.add(otherSeat.id);
-                standing.add(slotKey(otherSeat));
-            } else {
-                const tile = other._lastTargetTile || this._spriteTile(other) || this._agentTile(other.agent);
-                if (tile && Number.isFinite(Number(tile.tileX)) && Number.isFinite(Number(tile.tileY))) {
-                    standing.add(slotKey({ tileX: Math.round(Number(tile.tileX)), tileY: Math.round(Number(tile.tileY)) }));
-                }
-            }
+        // Share a snapshot only within the current allocation pass. New
+        // reservations below remain visible through the live tile index.
+        const pass = this._checked || this;
+        if (!pass._restIndex) {
+            pass._restIndex = this._indexRestingSprites();
+            if (!this._checked) queueMicrotask(() => { this._restIndex = null; });
         }
-        const isTaken = seat => taken.has(seat.id) || this.reservations.slotHeldByOther(`seat:${seat.id}`, agentId);
+        const { taken, standing } = pass._restIndex;
+        const isTaken = seat => (taken.has(seat.id) && taken.get(seat.id) !== agentId) || this.reservations.slotHeldByOther(`seat:${seat.id}`, agentId);
         const isStoodOn = (tile) => {
-            if (standing.has(slotKey(tile))) return true;
+            if (standing.has(slotKey(tile)) && standing.get(slotKey(tile)) !== agentId) return true;
             for (const other of this.reservations.tiles.get(tileKey(tile.tileX, tile.tileY)) || EMPTY) {
                 if (other.agentId !== agentId && other.buildingType === REST_SEAT_BUILDING_TYPE) return true;
             }
@@ -1928,6 +1879,19 @@ export class VisitTileAllocator {
                     role: 'rest',
                     overflow: true,
                     facingPoint: { x: seat.tileX, y: seat.tileY },
+                }, now));
+            }
+        }
+        const origin = restAt ? seats[0] : bySource[0]?.seat;
+        if (origin) {
+            for (const tile of this._freeOverflowTiles(origin, agentId)) {
+                const key = tileKey(tile.tileX, tile.tileY);
+                if (REST_SEAT_TILES.has(key) || isStoodOn(tile)) continue;
+                return this._placeAllocation(this._storePlace(agentId, {
+                    ...tile, buildingType: REST_SEAT_BUILDING_TYPE,
+                    slotId: `seat-stand:${key}`, seat: null, restBuilding: standAt,
+                    role: 'rest', overflow: true,
+                    facingPoint: { x: origin.tileX, y: origin.tileY },
                 }, now));
             }
         }
@@ -2062,8 +2026,13 @@ export class VisitTileAllocator {
     }
 
     // 7.2 — the petitioner's place in the Command queue: slot = its wait rank.
-    _allocateQueuePlace({ agentId, now }) {
-        const rank = this.queueRank(agentId);
+    _allocateQueuePlace({ agentId, now, refreshTick }) {
+        // Petitioners already in line refresh together. A new arrival or
+        // context update still checks membership immediately.
+        const rank = refreshTick != null && this._queueRanking?.refreshTick === refreshTick
+            ? this._queueRanking.rankById.get(String(agentId)) ?? -1
+            : this.queueRank(agentId);
+        this._queueRanking.refreshTick = refreshTick;
         if (rank < 0) {
             this.metrics.rejected++;
             return null;
@@ -2202,6 +2171,7 @@ export class VisitTileAllocator {
         const reservationId = this.agentReservationIds.get(id);
         if (!reservationId) return false;
         this.agentReservationIds.delete(id);
+        if (this.reservations.get(reservationId)?.buildingType === REST_SEAT_BUILDING_TYPE) this._restIndex = null;
         const released = this.reservations.delete(reservationId);
         if (released) this.metrics.releases++;
         return released;
@@ -2212,6 +2182,7 @@ export class VisitTileAllocator {
         if (!id) return false;
         const reservation = this.reservations.get(id);
         if (!reservation) return false;
+        if (reservation.buildingType === REST_SEAT_BUILDING_TYPE) this._restIndex = null;
         this.reservations.delete(id);
         if (this.agentReservationIds.get(reservation.agentId) === id) {
             this.agentReservationIds.delete(reservation.agentId);
@@ -2246,6 +2217,7 @@ export class VisitTileAllocator {
                 nextExpiry = Math.min(nextExpiry, reservation.expiresAt);
                 continue;
             }
+            if (reservation.buildingType === REST_SEAT_BUILDING_TYPE) this._restIndex = null;
             this.reservations.delete(id);
             if (this.agentReservationIds.get(reservation.agentId) === id) {
                 this.agentReservationIds.delete(reservation.agentId);
@@ -2519,6 +2491,7 @@ export class VisitTileAllocator {
         this._buildingOccupants = new WeakMap();
         this._spillGround = null;
         this._seatWalks = null;
+        this._restIndex = null;
         this._queueRanking = null;
         this._crowdClusters = [];
         this._congestionSnapshot = null;

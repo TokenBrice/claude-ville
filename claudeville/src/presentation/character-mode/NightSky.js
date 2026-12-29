@@ -381,6 +381,7 @@ export class NightSky {
     release() {
         for (const c of this.canvases()) releaseCanvasBackingStore(c);
         this.air = this.curtain = this.echo = this.far = this.near = this.reach = null;
+        this.sparks = [];
         this.cols = 0;
         this.reachOrigin = null;
         this.strength = 0;
@@ -388,8 +389,12 @@ export class NightSky {
 
     prepare(canvas, horizon, atmosphere, aurora, compensate = false, palette = NIGHT_AIR) {
         const cover = clamp(atmosphere?.weather?.cloudCover ?? 0);
-        this.strength = horizon > 0 ? clamp(((atmosphere?.sky?.starsAlpha ?? 0) - 0.09) / 0.81)
-            * clamp(1.18 - cover * 1.43) : 0;
+        const strength = clamp(((atmosphere?.sky?.starsAlpha ?? 0) - 0.09) / 0.81)
+            * clamp(1.18 - cover * 1.43);
+        // Panning the horizon out of view only hides a live night sky.
+        // Daybreak and a closed sky retire the sheets.
+        this.strength = horizon > 0 ? strength : 0;
+        if (!strength && this.cols) this.release();
         if (!this.strength || !(canvas.width > 0) || typeof document === 'undefined') return;
         const w = Math.ceil(canvas.width);
         const cols = w + 2 * Math.ceil(w * BLEED);

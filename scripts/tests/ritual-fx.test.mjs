@@ -600,3 +600,14 @@ test('Forge warmth follows the body contact clock, governor and body alpha with 
     assert.deepEqual(render(460), { fx: undefined, fills: [] });
     assert.equal(admissions, 4);
 });
+
+test('unknown shell rituals follow the home district used by tool placement', async t => {
+    const { AgentEventStream } = await import('../../claudeville/src/presentation/character-mode/AgentEventStream.js');
+    const { homeDistrictFor } = await import('../../claudeville/src/presentation/character-mode/HomeDistrict.js');
+    const agent = { id: 'shell-ritual', provider: 'claude', status: 'working' };
+    const stream = new AgentEventStream({});
+    t.after(() => stream.dispose());
+    const event = stream._toolEvent(agent, { tool: 'Bash', input: { command: 'echo xyz' } });
+    assert.equal(event.reason, 'run-shell');
+    assert.equal(event.building, homeDistrictFor(agent));
+});

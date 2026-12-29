@@ -161,17 +161,13 @@ test('every livestock actor walks and shows lively idle beats when active, and f
         let samples = 0;
         for (let clockMs = 0; clockMs < 60000; clockMs += 150) {
             samples++;
-            livestockPose(route, clockMs, { still: false }, pose);
+            livestockPose(route, clockMs, { still: false, authoredStates: true }, pose);
             if (pose.walking) walked++;
-            else if (pose.frame !== 0 || pose.tailDx || pose.tailDy || pose.headDx || pose.headDy) idleBeats++;
+            else if (pose.frame !== 0) idleBeats++;
 
             livestockPose(route, clockMs, { still: true }, pose);
             assert.equal(pose.walking, false);
             assert.equal(pose.frame, 0);
-            assert.equal(pose.tailDx, 0);
-            assert.equal(pose.tailDy, 0);
-            assert.equal(pose.headDx, 0);
-            assert.equal(pose.headDy, 0);
         }
         assert.ok(walked / samples >= 0.15, `${route.id} walks regularly (got ${(walked / samples * 100).toFixed(1)}%)`);
         assert.ok(idleBeats > 0, `${route.id} animates while paused`);

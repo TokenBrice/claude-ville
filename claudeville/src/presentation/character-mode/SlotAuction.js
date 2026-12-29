@@ -573,15 +573,6 @@ export class OverlayOccupancyGrid {
         return false;
     }
 
-    overlapsRect(rect, pad = 0) {
-        if (!rect) return false;
-        const left = rect.left !== undefined ? rect.left : rect.x;
-        const top = rect.top !== undefined ? rect.top : rect.y;
-        const right = rect.right !== undefined ? rect.right : (left + rect.w);
-        const bottom = rect.bottom !== undefined ? rect.bottom : (top + rect.h);
-        return this.overlaps(left, top, right, bottom, pad);
-    }
-
     /**
      * Zero-allocation layer-filtered overlap query: returns true iff `rect`
      * overlaps any reserved box whose layer is `<= maxLayer` (e.g., Layer 1
@@ -733,16 +724,6 @@ export class OverlayOccupancyGrid {
         }
         return area;
     }
-
-    getRect(index, out) {
-        out.left = this._rectLeft[index];
-        out.top = this._rectTop[index];
-        out.right = this._rectRight[index];
-        out.bottom = this._rectBottom[index];
-        out.layer = this._rectLayer[index];
-        out.tag = this._rectTag[index];
-        return out;
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -890,7 +871,13 @@ export function clusterAttentionBeacons(
 
     const rSq = radius * radius;
 
-    // Sweep-line by X with early break when dx > radius.
+    // Wide plates can overlap even when their anchors are outside the radius.
+    let maxPlateWidth = 0;
+    for (let i = 0; i < n; i++) {
+        const box = beacons[i].natural;
+        if (box) maxPlateWidth = Math.max(maxPlateWidth, box.right - box.left + 2);
+    }
+    const sweepWidth = Math.max(radius, maxPlateWidth);
     for (let a = 0; a < n; a++) {
         const i = order[a];
         const bi = beacons[i];
@@ -902,7 +889,7 @@ export function clusterAttentionBeacons(
             const j = order[b];
             const bj = beacons[j];
             const dx = bj.x - xi;
-            if (dx > radius) break;
+            if (dx > sweepWidth) break;
             if (kindI !== bj.kind) continue;
             const dy = bj.y - yi;
             if (dx * dx + dy * dy <= rSq) {
@@ -1060,6 +1047,7 @@ const labelScratch = {
     candEligible: new Uint8Array(LABEL_TOTAL_CANDS),
     candCount: new Int32Array(LABEL_MAX_SPEAKERS),
     speakerOrder: new Int32Array(LABEL_MAX_SPEAKERS),
+    selected: new Int32Array(LABEL_MAX_SPEAKERS),
     speakerPriority: new Float64Array(LABEL_MAX_SPEAKERS),
     assignedCand: new Int32Array(LABEL_MAX_SPEAKERS),
     assignedPrice: new Float64Array(LABEL_MAX_SPEAKERS),
@@ -1167,34 +1155,36 @@ export function solveLabelAuction(grid, speakers, outAssignmentsOrOptions = null
     const assignedPrice = labelScratch.assignedPrice;
     const evictList = labelScratch.evictList;
 
-    // 1. Deterministic speaker ordering (priority desc, then stable id / index asc).
-    for (let i = 0; i < count; i++) {
-        speakerOrder[i] = i;
-        speakerPriority[i] = Number(speakers[i]?.priority) || 0;
-        assignedCand[i] = -1;
-        assignedPrice[i] = 0;
-    }
-    for (let i = 1; i < count; i++) {
-        const key = speakerOrder[i];
-        const sk = speakers[key];
-        const pk = Number(sk?.priority) || 0;
-        const idK = sk?.id !== undefined ? sk.id : key;
-        let j = i - 1;
-        while (j >= 0) {
-            const idx = speakerOrder[j];
-            const sj = speakers[idx];
-            const pj = Number(sj?.priority) || 0;
-            const idJ = sj?.id !== undefined ? sj.id : idx;
-            if (pj > pk || (pj === pk && idJ <= idK)) break;
-            speakerOrder[j + 1] = idx;
+    // Keep only the highest-priority speakers in the fixed scratch space.
+    // Matrix rows stay in input order for uncapped batches.
+    const selected = labelScratch.selected;
+    const capped = totalInput > count;
+    if (capped && outRects) outRects.fill(NaN, 0, totalInput * 4);
+    for (let i = 0; i < totalInput; i++) {
+        const priority = Number(speakers[i]?.priority) || 0;
+        const id = speakers[i]?.id ?? i;
+        let j = Math.min(i, count);
+        while (j > 0) {
+            const index = speakerOrder[j - 1];
+            const previous = speakers[index];
+            const other = Number(previous?.priority) || 0;
+            if (other > priority || (other === priority && (previous?.id ?? index) <= id)) break;
+            if (j < count) speakerOrder[j] = index;
             j--;
         }
-        speakerOrder[j + 1] = key;
+        if (j < count) speakerOrder[j] = i;
+    }
+    for (let i = 0; i < count; i++) {
+        selected[i] = capped ? speakerOrder[i] : i;
+        if (capped) speakerOrder[i] = i;
+        speakerPriority[i] = Number(speakers[selected[i]]?.priority) || 0;
+        assignedCand[i] = -1;
+        assignedPrice[i] = 0;
     }
 
     // 2. Materialize candidate boxes & base costs into flat typed arrays.
     for (let i = 0; i < count; i++) {
-        const sp = speakers[i];
+        const sp = speakers[selected[i]];
         const base = i * LABEL_MAX_CANDIDATES;
         if (!sp) {
             candCount[i] = 0;
@@ -1452,10 +1442,11 @@ export function solveLabelAuction(grid, speakers, outAssignmentsOrOptions = null
     let placed = 0;
     for (let i = 0; i < count; i++) {
         const c = assignedCand[i];
-        out[i] = c;
+        const original = selected[i];
+        out[original] = c;
         if (c === -1) {
             if (outRects) {
-                const off = i * 4;
+                const off = original * 4;
                 outRects[off] = NaN;
                 outRects[off + 1] = NaN;
                 outRects[off + 2] = NaN;
@@ -1473,7 +1464,7 @@ export function solveLabelAuction(grid, speakers, outAssignmentsOrOptions = null
             grid.reserve(l, t, r, b, OVERLAY_LAYER_THOUGHT, Math.round(speakerPriority[i]));
         }
         if (outRects) {
-            const off = i * 4;
+            const off = original * 4;
             outRects[off] = l;
             outRects[off + 1] = t;
             outRects[off + 2] = r;
@@ -1484,7 +1475,7 @@ export function solveLabelAuction(grid, speakers, outAssignmentsOrOptions = null
     if (outStats) {
         outStats.iterations = iterations;
         outStats.placed = placed;
-        outStats.filtered = count - placed;
+        outStats.filtered = totalInput - placed;
     }
     return placed;
 }

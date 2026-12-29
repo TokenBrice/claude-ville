@@ -18,6 +18,7 @@
 // Lighthouse (its own breathing halo and beam) take none, so the bell stays
 // the brightest thing in a foggy night frame. Resident GPU paths only (the
 // mist runs there); Canvas keeps today's frame (declared lower tier).
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { BAYER4, finiteClamp01 as clamp01 } from '../../domain/utils/ColorMath.js';
 import { mistTopAt } from './gpu/GpuFrameState.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
@@ -152,7 +153,11 @@ function haloStamp(radius, color) {
         }
     }
     stamp = { canvas, radius };
-    if (_stamps.size > 96) _stamps.clear();
+    if (_stamps.size >= 96) {
+        const oldest = _stamps.keys().next().value;
+        releaseCanvasBackingStore(_stamps.get(oldest).canvas);
+        _stamps.delete(oldest);
+    }
     _stamps.set(key, stamp);
     return stamp;
 }

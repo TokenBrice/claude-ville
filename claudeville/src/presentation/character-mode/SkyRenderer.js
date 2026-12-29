@@ -3,6 +3,8 @@
 // Drawn first thing in IsometricRenderer._render() before the camera
 // transform — viewport-fixed.
 
+import { releaseBackdropGrade } from './BackdropGrade.js';
+import { releaseCloudShadowCourses } from './CloudShadowCourses.js';
 import { BAYER4, clamp, paddedHexToRgb01 as hexToRgb01, sampleSkyLadder } from '../../domain/utils/ColorMath.js';
 import { AtmosphereState } from './AtmosphereState.js';
 import { NIGHT_AIR, NightSky } from './NightSky.js';
@@ -711,8 +713,12 @@ export class SkyRenderer {
         const top = Math.max(0, stripTop);
         const bottom = Math.min(canvas.height, stripBottom);
         if (bottom > top) {
-            const pattern = ctx.createPattern(strip, 'repeat-x');
-            pattern.setTransform?.(new DOMMatrix([1, 0, 0, 1, 0, stripTop]));
+            const pattern = this._platePattern ||= ctx.createPattern(strip, 'repeat-x');
+            if (pattern.setTransform) {
+                const matrix = this._plateMatrix ||= new DOMMatrix();
+                matrix.f = stripTop;
+                pattern.setTransform(matrix);
+            }
             ctx.fillStyle = pattern;
             ctx.fillRect(0, top, canvas.width, bottom - top);
         }
@@ -740,6 +746,7 @@ export class SkyRenderer {
         ];
         const key = `${stops.join(',')}|${graded ? 'g' : `f${this.postFx}:${grade?.cacheKey || ''}`}|${cell}|${aboveCells}|${belowCells}`;
         if (this.cache && this.cacheKey === key) return this.cache;
+        this._platePattern = null;
         releaseCanvasBackingStore(this.cache);
         // Courses are built in final (graded) colour; each is then painted
         // as-is on the resident path, or as its preimage where the frame is
@@ -857,7 +864,7 @@ export class SkyRenderer {
         if (alpha <= 0.01) return false;
         const ceilingY = this._starCeilingY(canvas);
         if (!(ceilingY > 4)) return false;
-        const palette = atmosphere.sky?.palette || {};
+        const palette = skyKeyPalette(atmosphere.sky?.palette, atmosphere.skyKeys) || {};
         const timeOffset = starProgress(atmosphere) * canvas.width;
         let seed = 12345;
         const next = () => {
@@ -2058,6 +2065,9 @@ export class SkyRenderer {
     // viewport/resize cache invalidation paths; ambient meteors in flight
     // survive it.
     releaseCache() {
+        this._platePattern = this._plateMatrix = null;
+        releaseBackdropGrade();
+        releaseCloudShadowCourses();
         for (const canvas of new Set(this._cacheCanvases())) releaseCanvasBackingStore(canvas);
         this.cache = null;
         this.cacheKey = '';

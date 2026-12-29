@@ -97,7 +97,7 @@ import { loadImage, sidecarUrl } from './RoomGlass.js';
 import { getBuildingRoomProfile, windowRectBounds } from './BuildingVisualRegistry.js';
 import { baseWindX } from './Wind.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
-import { releaseCanvasBackingStore } from './CanvasBudget.js';
+import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
 import { liquidPrecipitation, PRECIPITATING, snowBucketOf } from './GroundState.js';
 import { SHADE_CELL_H, SHADE_CELL_W, SHADE_SURFACE, createShadeFieldBuild, createShadeViewBuild, shadeFieldRect, shadeSurfaceAt } from './ShadeField.js';
 
@@ -1452,7 +1452,6 @@ function* mapSteps(type, entry, width, height, albedo, occluder, materialImage, 
         // rows its icicles hang in (the wall's own material and
         // surface code under them, so every backend shades them as
         // the texels they cover); null when it has none.
-        yield;
         map.iceChannels = map.icicles?.length
             ? { material: crop(materialImage, map.iceBox), occluder: crop(occluder, map.iceBox) }
             : null;
@@ -1478,6 +1477,11 @@ function cropChannels(channels, dx, dy, w, h) {
         return out;
     };
     return { material: crop(channels.material), occluder: crop(channels.occluder) };
+}
+
+function releaseChannels(channels) {
+    releaseCanvasBackingStore(channels?.material);
+    releaseCanvasBackingStore(channels?.occluder);
 }
 
 function canvasOf(w, h) {
@@ -1666,7 +1670,7 @@ export class RoofWeather {
         // `shade`: `{ ox, oy, sweep, facets }` (BuildingSprite.roofPatchFor):
         // the sprite's world top-left, the sun's sweep and the massing, for
         // the sun verdict (roofSunVerdict), cached per sweep and position.
-        const litKey = this.glint && shade?.sweep ? `${shade.sweep.key}|${shade.ox},${shade.oy}` : '';
+        let litKey = this.glint && shade?.sweep ? `${shade.sweep.key}|${shade.ox},${shade.oy}` : '';
         // Cache by panes, never by the per-frame shimmer or worker state.
         let warmRooms = 0;
         if (this.bucket && this.glassGate) {
@@ -1681,7 +1685,8 @@ export class RoofWeather {
             let verdict = this._verdicts.get(type);
             if (verdict?.key !== litKey || verdict.side !== glint) {
                 const previousLit = verdict && verdict.side === glint ? (verdict.lit || verdict.previousLit || null) : null;
-                verdict = { key: litKey, side: glint, lit: null, previousLit };
+                const previousLitKey = previousLit ? (verdict.lit ? verdict.key : verdict.previousLitKey) : '';
+                verdict = { key: litKey, side: glint, lit: null, previousLit, previousLitKey };
                 this._verdicts.set(type, verdict);
                 this._enqueue(verdictSteps(map, shade, glint, litKey),
                     () => this._verdicts.get(type) === verdict,
@@ -1689,6 +1694,7 @@ export class RoofWeather {
                     () => this._verdicts.delete(type));
             }
             lit = verdict.lit || verdict.previousLit || null;
+            if (!verdict.lit) litKey = verdict.previousLitKey;
             // Never light an unverified pitch. Keep the previous verified verdict
             // (or wet course) visible until this sweep is ready.
             if (!lit) {
@@ -1696,7 +1702,7 @@ export class RoofWeather {
                 glint = '';
             }
         }
-        const key = `${this.key}|${litKey && !this._verdicts.get(type)?.lit ? 'pending' : litKey}|${warmRooms}`;
+        const key = `${this.key}|${litKey}|${warmRooms}`;
         let entry = this._patches.get(type);
         if (entry?.key === key) return entry.empty ? null : entry;
         // EN-6: a dry, snowless roof patches only the glint run's box (at
@@ -1716,12 +1722,16 @@ export class RoofWeather {
         const ice = !box && this.icicles && map.icicles?.length > 0 && map.iceChannels !== undefined;
         const area = box || (ice ? map.iceBox : { left: map.left, top: map.top, w: map.w, h: map.h });
         if (!entry || entry.left !== area.left || entry.top !== area.top || entry.w !== area.w || entry.h !== area.h) {
-            if (entry) releaseCanvasBackingStore(entry.canvas);
+            if (entry) {
+                releaseCanvasBackingStore(entry.canvas);
+                if (entry.cropped) releaseChannels(entry.channels);
+            }
             entry = {
                 canvas: canvasOf(area.w, area.h),
                 ...area,
                 key: '',
                 revision: entry ? entry.revision : 0,
+                cropped: !!box,
                 channels: box ? cropChannels(map.channels, area.left - map.left, area.top - map.top, area.w, area.h)
                     : ice ? map.iceChannels : map.channels,
                 empty: false,
@@ -1792,11 +1802,27 @@ export class RoofWeather {
         return entry;
     }
 
+    getCanvasBudget() {
+        let volatilePixels = 0;
+        const pixels = channels => canvasPixelCount(channels?.material) + canvasPixelCount(channels?.occluder);
+        for (const map of this._maps.values()) volatilePixels += pixels(map?.channels) + pixels(map?.iceChannels);
+        for (const entry of this._patches.values()) volatilePixels += canvasPixelCount(entry.canvas) + (entry.cropped ? pixels(entry.channels) : 0);
+        for (const entry of this._drips.values()) volatilePixels += canvasPixelCount(entry.canvas);
+        return { volatilePixels };
+    }
+
     release() {
         if (this._frame !== null) globalThis.cancelAnimationFrame?.(this._frame);
         this._frame = null;
         this._jobs.length = 0;
-        for (const entry of this._patches.values()) releaseCanvasBackingStore(entry.canvas);
+        for (const map of this._maps.values()) {
+            releaseChannels(map?.channels);
+            releaseChannels(map?.iceChannels);
+        }
+        for (const entry of this._patches.values()) {
+            releaseCanvasBackingStore(entry.canvas);
+            if (entry.cropped) releaseChannels(entry.channels);
+        }
         for (const entry of this._drips.values()) releaseCanvasBackingStore(entry.canvas);
         this._patches.clear();
         this._drips.clear();

@@ -567,6 +567,7 @@ export const AgentMotionController = {
         const seed = Math.abs(this._hash(`${this.agent.id}:${building.type}:${this._targetCycle++}`));
         const previousSlotId = this._lastVisitSlotId;
         const visitTarget = this._visitTileForBuilding(building, seed, intent);
+        if (!visitTarget) return;
         if (this._routeToVisitTarget(building, intent, visitTarget, { previousSlotId })) return;
         if (this._recoverBlockedTarget({ building, intent, seed, failedTarget: visitTarget })) return;
 
@@ -633,7 +634,7 @@ export const AgentMotionController = {
         if (holdSlot) {
             // Keep the arrival timestamp and held pose; allocating the same
             // work slot is not a new path or a new arrival.
-            if (intent) this._adoptIntentWithoutRetarget(intent);
+            if (intent) this._adoptIntentWithoutRetarget(intent, true);
             else this._rememberRouteIntent(null);
             if (this.behavior.visitStartedAt == null) this.behavior.visitStartedAt = Date.now();
             this.waitTimer = this._waitDurationForState();
@@ -722,7 +723,7 @@ export const AgentMotionController = {
         return routed;
     },
 
-    _placeTarget(place) {
+    _placeTarget(place, refreshTick = null) {
         const building = place.building || place;
         const allocated = this.allocateVisitTile({
             agent: this.agent,
@@ -732,6 +733,7 @@ export const AgentMotionController = {
             routineCap: place.routineCap ?? null,
             dayHour: this._dayHour(),
             restAt: this._restAtFor(place),
+            refreshTick,
         });
         if (!allocated || !Number.isFinite(Number(allocated.tileX)) || !Number.isFinite(Number(allocated.tileY))) return null;
         this._lastReservationId = allocated.reservationId || null;
@@ -862,7 +864,7 @@ export const AgentMotionController = {
         }
         if (this.visitRole !== 'queue' || now < (this._queueRefreshAt || 0)) return;
         this._queueRefreshAt = now + QUEUE_REFRESH_MS;
-        const target = this._placeTarget(QUEUE_PLACE);
+        const target = this._placeTarget(QUEUE_PLACE, Math.floor(now / QUEUE_REFRESH_MS));
         if (!target) return;
         const current = this._lastTargetTile;
         if (current && current.tileX === target.tileX && current.tileY === target.tileY) return;
@@ -1373,6 +1375,7 @@ export const AgentMotionController = {
         const alternateCandidates = this._alternateVisitCandidates(building, failedTarget);
         if (alternateCandidates.length > 0) {
             const alternateTarget = this._visitTileForBuilding(building, seed + 101, intent, alternateCandidates);
+            if (!alternateTarget) return true; // The allocator has scheduled a capacity retry.
             if (this._routeToVisitTarget(building, intent, alternateTarget, {
                 reason: `${baseReason}:alternate-slot`,
                 blockedReason: 'alternate-slot-unreachable',
@@ -1658,6 +1661,22 @@ export const AgentMotionController = {
                 meta: this._lastVisitMeta,
             };
         }
+        if (this.allocateVisitTile) {
+            // The allocator owns capacity. Hold here until the next retry or a new intent.
+            this._releaseVisitReservation();
+            this._lastBuildingType = building.type;
+            this._lastIntentId = intent?.id || null;
+            this._lastTargetTile = null;
+            this._lastPathTileKey = null;
+            this._targetReachable = false;
+            this.moving = false;
+            this.waypoints = [];
+            this.targetX = this.x;
+            this.targetY = this.y;
+            this.waitTimer = 60 + seed % 30;
+            this.behavior.transition('blocked', 'capacity');
+            return null;
+        }
         this._lastReservationId = null;
         this._lastVisitMeta = null;
         const candidates = Array.isArray(candidatesOverride) && candidatesOverride.length
@@ -1755,8 +1774,19 @@ export const AgentMotionController = {
         };
     },
 
-    _adoptIntentWithoutRetarget(intent) {
+    _adoptIntentWithoutRetarget(intent, allocated = false) {
         if (!intent?.id) return;
+        if (!allocated && this.allocateVisitTile && intent.building === this._lastBuildingType) {
+            const building = this._buildingForType(intent.building);
+            if (building) {
+                const target = this._visitTileForBuilding(building, 0, intent);
+                if (!target) return;
+                if (target.tileX !== this._lastTargetTile?.tileX || target.tileY !== this._lastTargetTile?.tileY) {
+                    this._routeToVisitTarget(building, intent, target);
+                    return;
+                }
+            }
+        }
         this._lastIntentId = intent.id;
         this._rememberRouteIntent(intent);
         this.behavior.acceptIntent?.(intent, {
@@ -1846,6 +1876,7 @@ export const AgentMotionController = {
     },
 
     _assignTarget(targetScreenX, targetScreenY, targetTileX, targetTileY, viaWaypoints = null) {
+        this._driftFailures = 0;
         this._targetReachable = true;
         // A new route: any fan place (7.4), chat-approach mark and straight
         // walk belong to the old one.
@@ -2110,7 +2141,7 @@ export const AgentMotionController = {
         const tileY = Math.round(tile.tileY);
         if (this.pathfinder.isWalkable(tileX, tileY)) return false;
 
-        const nearest = this.pathfinder.nearestWalkable(tileX, tileY, maxRadius);
+        const nearest = this.pathfinder.nearestWalkable(tileX, tileY, maxRadius, tile.surfaceId);
         if (!nearest) return false;
 
         const screen = tileToWorld(nearest);
@@ -2479,8 +2510,9 @@ export const AgentMotionController = {
         if (departedTableau(this)) {
             if (!this._departedResting) {
                 this._departedResting = true;
-                this.moving = false;
                 this.chatting = false;
+                this._releaseVisitReservation?.();
+                this.moving = false;
                 this.chatPartner = null;
                 this.chatSinceMs = null;
                 this._chatStartMsgKey = null;
@@ -2578,10 +2610,10 @@ export const AgentMotionController = {
 
         // W4.3 / W4.4 / W4.8 — advance the living-crowd routine first, so a
         // real intent ends an errand before the reroute below reads places.
-        if (!this.chatPartner) this._advanceCrowdRoutine(Date.now());
+        if (!this.leaving && !this.chatPartner) this._advanceCrowdRoutine(Date.now());
         // The slow allocator can advance a file while this sprite is still
         // walking or dwelling. Consume its reservation before the next step.
-        if (this._lineAdvance) {
+        if (!this.leaving && this._lineAdvance) {
             const advance = this._lineAdvance;
             this._lineAdvance = null;
             if (!this.chatPartner && !this._straightWalk && !this._restPlaceForState()
@@ -2595,7 +2627,7 @@ export const AgentMotionController = {
         // building. A status that waits at a place (7.1 seat, 7.2 queue) owns
         // its route through _syncRestPlace instead. A straight gate walk
         // finishes first (walkStraightToTile).
-        if (!this.chatPartner && !this._straightWalk && !this._restPlaceForState()) {
+        if (!this.leaving && !this.chatPartner && !this._straightWalk && !this._restPlaceForState()) {
             const activeIntent = this._activeVisitIntent();
             let curBuilding = resolveUpdateRouteBuilding({
                 agent: this.agent,
@@ -2618,6 +2650,7 @@ export const AgentMotionController = {
                 this._adoptIntentWithoutRetarget(activeIntent);
             }
         }
+        if (this.leaving && !this.moving) return;
         this._syncRestPlace(Date.now());
 
         if (this.waitTimer > 0) {
@@ -2807,14 +2840,34 @@ export const AgentMotionController = {
     _rerouteAroundBlockedStep() {
         if (!this.pathfinder || typeof this.pathfinder.findPath !== 'function') return false;
         const now = Date.now();
-        if (this._lastDriftRerouteAt && now - this._lastDriftRerouteAt < 180) return false;
+        if (this._lastDriftRerouteAt != null && now - this._lastDriftRerouteAt < 180) return false;
         const dest = this.waypoints?.length ? this.waypoints[this.waypoints.length - 1] : { x: this.targetX, y: this.targetY };
         if (!dest || !Number.isFinite(dest.x) || !Number.isFinite(dest.y)) return false;
         const fromTile = this._screenToTile(this.x, this.y);
         const destTile = this._screenToTile(dest.x, dest.y);
-        const tilePath = this.pathfinder.findPath(fromTile, destTile, this.bridgeTiles, this._pathOptions(fromTile, destTile));
-        if (!tilePath?.length) return false;
         this._lastDriftRerouteAt = now;
+        const tilePath = this.pathfinder.findPath(fromTile, destTile, this.bridgeTiles, this._pathOptions(fromTile, destTile));
+        if (!tilePath?.length) {
+            this._driftFailures = (this._driftFailures || 0) + 1;
+            if (this._driftFailures < 3) return false;
+            this._driftFailures = 0;
+            this.behavior.recordBlocked({
+                reason: 'blocked-step', building: this._lastBuildingType,
+                intent: this._lastIntentSnapshot, targetTile: destTile, fromTile,
+            });
+            this.waypoints = [];
+            this.moving = false;
+            this.targetX = this.x;
+            this.targetY = this.y;
+            this._lastPathTileKey = null;
+            if (!this.leaving) {
+                this._deferBlockedIntent(this._lastIntentSnapshot);
+                this._releaseVisitReservation();
+                this._pickTarget();
+            }
+            return false;
+        }
+        this._driftFailures = 0;
         this.waypoints = tilePath.map((t) => ({ ...tileToWorld(t) }));
         if (this._isScreenPointWalkable(dest.x, dest.y)) {
             this.waypoints[this.waypoints.length - 1] = { x: dest.x, y: dest.y };
@@ -2877,7 +2930,7 @@ export const AgentMotionController = {
         if (!this.chatPartner) this._faceBuilding(this._buildingForType(this._lastBuildingType), this._lastVisitFacingPoint);
         this.waitTimer = this.chatPartner ? 10 : this._waitDurationForState();
         this._beginStopBeat();
-        if (!wasStraightWalk && !this.chatPartner && !this.visitRole && this.agent?.status === AgentStatus.WORKING && this.agent?.currentTool) {
+        if (!this.leaving && !wasStraightWalk && !this.chatPartner && !this.visitRole && this.agent?.status === AgentStatus.WORKING && this.agent?.currentTool) {
             this.onArrive?.(this);
         }
     },

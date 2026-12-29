@@ -561,14 +561,12 @@ export class Pathfinder {
         this._topologyVersion = (this._topologyVersion + 1) >>> 0;
     }
 
-    sampleWalkable(rng) {
-        return this.walkableTiles[Math.min(this.walkableTiles.length - 1, Math.floor(rng * this.walkableTiles.length))];
-    }
-
-    nearestWalkable(tileX, tileY, maxRadius = 8) {
+    nearestWalkable(tileX, tileY, maxRadius = 8, surfaceId = null) {
+        const valid = (x, y) => this.isWalkable(x, y)
+            && (surfaceId == null || this._nodeFor(y * MAP_N + x, surfaceId) >= 0);
         const originX = Math.round(tileX);
         const originY = Math.round(tileY);
-        if (this.isWalkable(originX, originY)) return { tileX: originX, tileY: originY };
+        if (valid(originX, originY)) return { tileX: originX, tileY: originY };
 
         let best = null;
         let bestDistance = Infinity;
@@ -579,7 +577,7 @@ export class Pathfinder {
                     if (Math.abs(dx) !== radius && Math.abs(dy) !== radius) continue;
                     const nx = originX + dx;
                     const ny = originY + dy;
-                    if (!this.isWalkable(nx, ny)) continue;
+                    if (!valid(nx, ny)) continue;
                     const distance = dx * dx + dy * dy;
                     if (distance < bestDistance) {
                         best = { tileX: nx, tileY: ny };
@@ -778,7 +776,7 @@ export class Pathfinder {
     // where every route fails. Closes the nodes in place and returns their
     // count.
     keepReachableFrom(from) {
-        const start = from ? this.nearestWalkable(from.tileX, from.tileY, 8) : null;
+        const start = from ? this.nearestWalkable(from.tileX, from.tileY, 8, from.surfaceId) : null;
         if (!start) return 0;
         const reached = this.visited;
         const queue = this.heapIdx;
@@ -856,11 +854,11 @@ export class Pathfinder {
         // 8 cardinal and diagonal neighbors for a walkable foothold and recurse from
         // there. Prevents agents from getting permanently stuck.
         if (!this.isWalkable(fx, fy)) {
-            if (from.surfaceId != null) return [];
-            const nearest = this.nearestWalkable(fx, fy, 8);
+            const nearest = this.nearestWalkable(fx, fy, 8, from.surfaceId);
             if (nearest) {
+                if (from.surfaceId != null) nearest.surfaceId = from.surfaceId;
                 const sub = this.findPath(nearest, to, bridgeTiles, options);
-                if (sub.length > 0) return [this._waypoint(this._nodeFor(nearest.tileY * MAP_N + nearest.tileX)), ...sub];
+                if (sub.length > 0) return [this._waypoint(this._nodeFor(nearest.tileY * MAP_N + nearest.tileX, nearest.surfaceId)), ...sub];
             }
             console.warn('[Pathfinder] stuck: no walkable tile near', fx, fy);
             return [];
@@ -1829,35 +1827,6 @@ export class Pathfinder {
         return root;
     }
 
-    // ---- Legacy string-keyed helpers (tests and route descriptions) --------
-
-    _tileTravelWeight(tileX, tileY, bridgeTiles, pathOptions) {
-        const key = tileKey(tileX, tileY);
-        let weight = 1;
-        const weights = pathOptions.weights || TILE_WEIGHTS;
-        const isBridge = !!(bridgeTiles?.has(key) || pathOptions.bridgeTiles?.has(key));
-        if (isBridge) {
-            const info = bridgeTiles?.get?.(key) || pathOptions.bridgeTiles?.get?.(key);
-            const preference = pathOptions.preferredBridgeId && info?.bridgeId
-                ? (info.bridgeId === pathOptions.preferredBridgeId ? 0.92 : 1.08)
-                : 1;
-            weight = TILE_WEIGHTS.bridge * preference;
-        } else if (pathOptions.dockTiles?.has(key)) weight = TILE_WEIGHTS.dock;
-        else if (pathOptions.plazaTiles?.has(key)) weight = weights.plaza ?? TILE_WEIGHTS.plaza;
-        else if (pathOptions.roadTiles?.has(key) || pathOptions.preferredTiles?.has(key)) weight = weights.road ?? TILE_WEIGHTS.road;
-        if (pathOptions.laneTiles?.has(key) && !pathOptions.plazaTiles?.has(key)) {
-            weight = Math.min(weight, weights.lane ?? TILE_WEIGHTS.lane);
-        }
-        if (pathOptions.avoidTiles?.has(key)) weight += TILE_WEIGHTS.avoid;
-        const congestion = Number(pathOptions.congestionTiles?.get?.(key) || 0);
-        if (congestion > 0) {
-            const step = isBridge ? TILE_WEIGHTS.bridgeCongestionStep : TILE_WEIGHTS.congestionStep;
-            const max = isBridge ? TILE_WEIGHTS.bridgeCongestionMax : TILE_WEIGHTS.congestionMax;
-            weight += Math.min(max, congestion * step);
-        }
-        return weight;
-    }
-
     _normalizePathOptions(options, bridgeTiles) {
         const roadTiles = this._normalizeTileSet(options?.roadTiles);
         const preferredTiles = this._normalizeTileSet(options?.preferredTiles);
@@ -1885,7 +1854,6 @@ export class Pathfinder {
         ) > 0;
         return {
             weighted: !!options?.preferRoads || weighted,
-            cacheKey: options?.cacheKey || '',
             congestionVersion: String(options?.congestionVersion || options?.crowdVersion || ''),
             standingVersion,
             // Revision of the authored route collections (roads, lanes,
@@ -1956,42 +1924,6 @@ export class Pathfinder {
         }
 
         return out.size > 0 ? out : null;
-    }
-
-    _pathOptionsCacheKey(pathOptions) {
-        if (!pathOptions.weighted) return '';
-        const standingSuffix = pathOptions.standingVersion ? `:s${pathOptions.standingVersion}` : '';
-        const policyKey = `:p${pathOptions.personalityBucket}:${pathOptions.preferredBridgeId}:c${pathOptions.congestionVersion}${standingSuffix}`;
-        const weightsKey = pathOptions.weights ? `:${pathOptions.weights.road}:${pathOptions.weights.plaza}:${pathOptions.weights.lane}` : '';
-        if (pathOptions.cacheKey) return `|${pathOptions.cacheKey}${policyKey}${weightsKey}`;
-        return `|weighted:${pathOptions.roadTiles?.size || 0}:${pathOptions.preferredTiles?.size || 0}:${pathOptions.plazaTiles?.size || 0}:${pathOptions.dockTiles?.size || 0}:${pathOptions.laneTiles?.size || 0}:${pathOptions.avoidTiles?.size || 0}:${pathOptions.standingTiles?.size || 0}:${pathOptions.congestionTiles?.size || 0}:${pathOptions.bridgeTiles?.size || 0}${policyKey}${weightsKey}`;
-    }
-
-    describeRoute(tiles, options = null) {
-        const list = Array.isArray(tiles) ? tiles : [];
-        const pathOptions = this._normalizePathOptions(options, options?.bridgeTiles || null);
-        let roadSteps = 0;
-        let bridgeSteps = 0;
-        let laneSteps = 0;
-        let congestion = 0;
-        for (const tile of list) {
-            const tileX = Math.round(Number(tile?.tileX ?? tile?.x));
-            const tileY = Math.round(Number(tile?.tileY ?? tile?.y));
-            if (!Number.isFinite(tileX) || !Number.isFinite(tileY)) continue;
-            const key = tileKey(tileX, tileY);
-            if (pathOptions.roadTiles?.has(key) || pathOptions.preferredTiles?.has(key)) roadSteps++;
-            if (pathOptions.bridgeTiles?.has(key)) bridgeSteps++;
-            if (pathOptions.laneTiles?.has(key)) laneSteps++;
-            congestion += Number(pathOptions.congestionTiles?.get?.(key) || 0);
-        }
-        return {
-            steps: list.length,
-            roadSteps,
-            bridgeSteps,
-            laneSteps,
-            congestion,
-            roadShare: list.length ? roadSteps / list.length : 0,
-        };
     }
 
     _lineWalkable(x0, y0, x1, y1) {

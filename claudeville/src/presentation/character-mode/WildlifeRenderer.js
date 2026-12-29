@@ -21,9 +21,9 @@ import {
 } from '../../config/scenery.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { fireflyGroundTiles } from './AmbientGround.js';
-import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
+import { canvasMapPixelCount, releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
 import { ungradeRgb } from './CanvasGrade.js';
-import { applyGradeToRgb } from './GradeEvaluator.js';
+import { applyGradeToRgb, gradeKeyMinute } from './GradeEvaluator.js';
 import { ornamentPlan, readCalmGateOverride, sampleFramePressure } from './MarkGovernor.js';
 import { DRAGONFLY_POOL_MAX } from './ParticleSystem.js';
 import { buildingCenterToWorld, tileWorldX, tileWorldY, worldTileX, worldTileY } from './Projection.js';
@@ -239,7 +239,6 @@ const GULL_PERCH_FRAME = 'prop.gullPerch';
 // the island's heart at DAWN_WAVE_SPEED tiles a second: far enough to leave
 // even the widest view, so no bird vanishes on screen (they are not culled
 // at the map rim). A beat already open on the first frame flies no wave.
-const DAWN_SUNRISE_KEY_MINUTE = 6 * 60;
 const DAWN_WAVE_STAGGER_MS = 1100;
 const DAWN_WAVE_JITTER_MS = 450;
 const DAWN_WAVE_ALTITUDE = 24;
@@ -302,31 +301,6 @@ const LIVESTOCK_FPS = Object.freeze([4, 10]);
 // A hen double-pecks on a brisk cadence while it stands.
 const HEN_PECK_EVERY_S = 2.2;
 const HEN_PECK_S = 0.34;
-// Pixel-exact non-overlapping tail and head sub-rects on standing (col 0)
-// east/west cells, so idle micro-animations (wagging, swaying, grazing dips)
-// move in integer world texels while legs stay firmly planted on the ground.
-const FAUNA_IDLE_PARTS = Object.freeze({
-    'prop.fauna.dog': Object.freeze({
-        east: Object.freeze({ tail: [0, 14, 8, 8], head: [24, 6, 14, 15] }),
-        west: Object.freeze({ tail: [35, 14, 9, 8], head: [6, 6, 14, 15] }),
-    }),
-    'prop.fauna.cat': Object.freeze({
-        east: Object.freeze({ tail: [2, 12, 7, 7], head: [23, 6, 12, 12] }),
-        west: Object.freeze({ tail: [34, 12, 7, 7], head: [9, 6, 12, 12] }),
-    }),
-    'prop.fauna.cow': Object.freeze({
-        east: Object.freeze({ tail: [5, 29, 5, 11], head: [36, 9, 17, 17] }),
-        west: Object.freeze({ tail: [48, 29, 5, 11], head: [5, 9, 17, 17] }),
-    }),
-    'prop.fauna.sheep': Object.freeze({
-        east: Object.freeze({ tail: [4, 11, 5, 8], head: [29, 7, 17, 17] }),
-        west: Object.freeze({ tail: [41, 11, 5, 8], head: [4, 7, 17, 17] }),
-    }),
-    'prop.fauna.goat': Object.freeze({
-        east: Object.freeze({ tail: [5, 18, 5, 6], head: [24, 7, 14, 16] }),
-        west: Object.freeze({ tail: [34, 18, 5, 6], head: [5, 7, 14, 16] }),
-    }),
-});
 // Farm doves around the dovecote (year-round daytime) and warm-season
 // honeybees around the skeps (Apr-Oct fair days), in world pixel coords.
 const FARM_DOVE_BODY = '#ece8df';
@@ -454,6 +428,15 @@ export class WildlifeRenderer {
         this._faunaCell = { sx: 0, sy: 0, sw: 0, sh: 0, mirror: false };
     }
 
+    getCanvasBudget() {
+        return { volatilePixels: canvasMapPixelCount(this._tintCache) + canvasMapPixelCount(this._faunaNightCache) };
+    }
+
+    releaseCache() {
+        this._prepareTint(null);
+        this._prepareFaunaNight(null, false);
+    }
+
     setVisualBeat(beat) {
         this.visualBeat = beat;
     }
@@ -468,7 +451,7 @@ export class WildlifeRenderer {
         // never enter the graded Canvas pass (WorldFrameRenderer draws them on
         // the overlay after the grade instead).
         const overlay = ctx === this.host.overlayCtx;
-        this._prepareTint(overlay ? this.host._lastAtmosphere?.lightGrade : null);
+        this._prepareTint(this.host._lastAtmosphere?.lightGrade, overlay);
         this._prepareFaunaNight(this.host._lastAtmosphere, overlay);
         this.drawFishSchools(ctx);
         this.drawWaterfowl(ctx);
@@ -1027,10 +1010,6 @@ export class WildlifeRenderer {
                 pose.walking = walks && speed > 0.01 && share < 1;
                 if (pose.walking) pose.dir = approach ? faceToward(pose, cover, route.kind === 'hen', eightWay) : faceToward(cover, pose, route.kind === 'hen', eightWay);
                 pose.frame = pose.walking ? 1 + Math.floor(now / 1000 * walkFps(speed)) % 4 : 0;
-                pose.tailDx = 0;
-                pose.tailDy = 0;
-                pose.headDx = 0;
-                pose.headDy = 0;
                 pose.tileX += dx * share;
                 pose.tileY += dy * share;
             }
@@ -1101,53 +1080,17 @@ export class WildlifeRenderer {
         ctx.fillRect(x - (w >> 1), y, w, 1);
         ctx.fillRect(x - (w >> 1) + 2, y + 1, w - 4, 1);
         const src = this._cellSource(id, img, cell, this._faunaNight);
-        const parts = !entry?.states && !cell.mirror && pose.frame === 0 && (pose.tailDx || pose.tailDy || pose.headDx || pose.headDy)
-            ? FAUNA_IDLE_PARTS[id]?.[pose.dir]
-            : null;
         if (cell.mirror) {
             ctx.save();
             ctx.translate(x, 0);
             ctx.scale(-1, 1);
             ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, -ax, y - ay, cell.sw, cell.sh);
             ctx.restore();
-        } else if (parts) {
-            this._drawFaunaIdleParts(ctx, src, cell, x - ax, y - ay, parts, pose);
         } else {
             ctx.drawImage(src, cell.sx, cell.sy, cell.sw, cell.sh, x - ax, y - ay, cell.sw, cell.sh);
         }
         ctx.globalAlpha = prev;
         return true;
-    }
-
-    // Draws a standing quadruped split into three non-overlapping horizontal
-    // bands (left part, stationary centre body, right part) so tail wag/sway
-    // and head dip/sniff shift in integer texels while the feet stay planted.
-    _drawFaunaIdleParts(ctx, src, cell, dx, dy, parts, pose) {
-        const tailOnLeft = parts.tail[0] < parts.head[0];
-        const left = tailOnLeft ? parts.tail : parts.head;
-        const right = tailOnLeft ? parts.head : parts.tail;
-        const ldx = (tailOnLeft ? pose.tailDx : pose.headDx) || 0;
-        const ldy = (tailOnLeft ? pose.tailDy : pose.headDy) || 0;
-        const rdx = (tailOnLeft ? pose.headDx : pose.tailDx) || 0;
-        const rdy = (tailOnLeft ? pose.headDy : pose.tailDy) || 0;
-        const splitL = left[0] + left[2];
-        const splitR = right[0];
-        const blit = (ux, uy, uw, uh, ox = 0, oy = 0) => {
-            if (uw <= 0 || uh <= 0) return;
-            ctx.drawImage(src, cell.sx + ux, cell.sy + uy, uw, uh, dx + ux + ox, dy + uy + oy, uw, uh);
-        };
-        // Stationary centre body + legs first so shifted head/tail overlap cleanly.
-        blit(splitL, 0, splitR - splitL, cell.sh);
-        // Left column: stationary pixels above/below part, then shifted part.
-        blit(0, 0, splitL, left[1]);
-        blit(0, left[1] + left[3], splitL, cell.sh - (left[1] + left[3]));
-        blit(0, left[1], left[0], left[3]);
-        blit(left[0], left[1], left[2], left[3], ldx, ldy);
-        // Right column: stationary pixels above/below part, then shifted part.
-        blit(splitR, 0, cell.sw - splitR, right[1]);
-        blit(splitR, right[1] + right[3], cell.sw - splitR, cell.sh - (right[1] + right[3]));
-        blit(right[0] + right[2], right[1], cell.sw - (right[0] + right[2]), right[3]);
-        blit(right[0], right[1], right[2], right[3], rdx, rdy);
     }
 
     // Living farm ambient detail: year-round dovecote doves fluttering between
@@ -1345,16 +1288,17 @@ export class WildlifeRenderer {
         const pool = this.host.particleSystem;
         if (!pool?.dragonflies) return;
         const cap = this._dragonflyCap();
+        const motion = this.host.motionScale > 0;
+        if (!motion) pool.releaseDragonflies(0, false);
         const flies = pool.dragonflies;
         let staying = 0;
         for (const fly of flies) if (!fly.leaving) staying++;
         if (staying > cap) {
-            pool.releaseDragonflies(staying - cap);
+            pool.releaseDragonflies(staying - cap, motion);
         } else if (staying < cap) {
             this._topUpDragonflies(pool, cap - staying);
         }
         if (!pool.dragonflies.length) return;
-        const motion = this.host.motionScale > 0;
         ctx.save();
         for (const fly of pool.dragonflies) {
             if (fly.draw(ctx, motion, this._gradedColor(fly.color))) this._drawn.dragonflies++;
@@ -2124,7 +2068,7 @@ export class WildlifeRenderer {
     // W6.8 — the sunrise key the dawn-rise beat opens on: the grade's
     // sunrise with the day's shift (LA-2: the real sunrise).
     _sunriseMinute(atmosphere) {
-        return DAWN_SUNRISE_KEY_MINUTE + (Number(dayShiftFor(atmosphere).sunriseShift) || 0);
+        return gradeKeyMinute('sunrise', dayShiftFor(atmosphere));
     }
 
     // W6.8 — watch the dawn-rise beat on the atmosphere's clock. The frame
@@ -2422,7 +2366,7 @@ export class WildlifeRenderer {
 
     // Select the grade bucket fauna is tinted to this pass (null = draw the
     // authored art). Moving to a new bucket drops the old tinted frames.
-    _prepareTint(lightGrade) {
+    _prepareTint(lightGrade, overlay = true) {
         if (!lightGrade?.gain || !lightGrade?.purkinje) {
             this._tintGrade = null;
             this._tintKey = '';
@@ -2435,7 +2379,7 @@ export class WildlifeRenderer {
             const out = applyGradeToRgb(probe, lightGrade);
             key += `${Math.round(out[0] * 32)},${Math.round(out[1] * 32)},${Math.round(out[2] * 32)};`;
         }
-        this._tintGrade = lightGrade;
+        this._tintGrade = overlay ? lightGrade : null;
         if (key === this._tintKey) return;
         this._tintKey = key;
         releaseCanvasMap(this._tintCache);
@@ -2449,13 +2393,13 @@ export class WildlifeRenderer {
      */
     _prepareFaunaNight(atmosphere, overlay) {
         const grade = atmosphere?.lightGrade;
-        const share = faunaNightShare(atmosphere?.lighting);
+        const share = faunaNightShare(grade);
         if (!grade?.gain || !grade?.purkinje || share <= 0) {
             this._faunaNight = null;
             releaseCanvasMap(this._faunaNightCache);
             return null;
         }
-        const key = `${overlay ? 'o' : 'c'}|${Math.round(share * FAUNA_NIGHT_STEPS)}|${grade.cacheKey ?? this._tintKey}`;
+        const key = `${overlay ? 'o' : 'c'}|${Math.round(share * FAUNA_NIGHT_STEPS)}|${this._tintKey}`;
         if (this._faunaNight?.key === key) return this._faunaNight;
         releaseCanvasMap(this._faunaNightCache);
         const gradedLuma = (hex) => rgbLuma(applyGradeToRgb(hexUnit(hex), grade));
@@ -2705,10 +2649,6 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0, sle
     const n = points?.length || 0;
     out.walking = false;
     out.frame = 0;
-    out.tailDx = 0;
-    out.tailDy = 0;
-    out.headDx = 0;
-    out.headDy = 0;
     if (!n) return out;
     const lee = still && Number(tailWind) ? (tailWind < 0 ? 'west' : 'east') : null;
     const downwind = lee && (!route.tailFaces || route.tailFaces.includes(lee)) ? lee : null;
@@ -2747,37 +2687,6 @@ export function livestockPose(route, clockMs, { still = false, tailWind = 0, sle
                 } else if (authoredStates && FAUNA_IDLE_DIRS.has(dir)) {
                     const beat = fract((t + 0.4 + i * 0.5) / 3.2);
                     if (beat < 0.68) out.frame = 5 + (Math.floor((t + i * 0.7) * 1.4) % 3);
-                } else if (dir === 'east' || dir === 'west') {
-                    const id = route.id;
-                    if (id === 'dog') {
-                        // Happy brisk tail wag in rhythmic bursts + periodic nose sniff.
-                        const burst = fract((t + 0.2) / 2.6);
-                        if (burst < 0.72) {
-                            const wag = Math.floor(t * 7.5) % 4;
-                            out.tailDy = wag === 0 ? -1 : wag === 2 ? 1 : 0;
-                        }
-                        const sniff = fract((t + 0.9) / 3.4) * 3.4;
-                        if (sniff < 0.75) out.headDy = sniff > 0.18 && sniff < 0.56 ? 2 : 1;
-                    } else if (id === 'cat') {
-                        // Lazy feline curled-tail sway + occasional grooming/attentive head nod.
-                        const sway = Math.floor(t * 2.2) % 4;
-                        out.tailDy = sway === 1 ? -1 : sway === 3 ? 1 : 0;
-                        const nod = fract((t + 1.1) / 3.8) * 3.8;
-                        if (nod < 0.85) out.headDy = 1;
-                    } else if (route.kind === 'grazer') {
-                        // Grazing head-dip & chew rhythm + occasional tail swish/flick.
-                        const graze = fract((t + 0.4 + i * 0.5) / 3.4) * 3.4;
-                        if (graze < 1.65) {
-                            out.headDy = graze > 0.2 && graze < 1.45
-                                ? (Math.floor(graze * 4.5) % 2 === 0 ? 2 : 1)
-                                : 1;
-                        }
-                        const swish = fract((t + 0.7) / 2.5) * 2.5;
-                        if (swish < 0.45) {
-                            if (id === 'cow') out.tailDx = dir === 'east' ? -1 : 1;
-                            else out.tailDy = -1;
-                        }
-                    }
                 }
             }
             out.dir = dir;
@@ -3134,12 +3043,9 @@ function hexUnit(hex) {
     return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
-/** The night share (0 day .. 1 night) in 1/8 steps: the lighting's beacon intensity, else 1 - ambient. */
-function faunaNightShare(lighting) {
-    if (!lighting) return 0;
-    const beacon = Number(lighting.beaconIntensity);
-    const ambient = Number(lighting.ambientLight);
-    const raw = Number.isFinite(beacon) ? beacon : Number.isFinite(ambient) ? 1 - ambient : 0;
+/** Daytime storms can light beacons without changing the night grade. */
+function faunaNightShare(grade) {
+    const raw = Number(grade?.night) || 0;
     return Math.round(clamp(raw, 0, 1) * FAUNA_NIGHT_STEPS) / FAUNA_NIGHT_STEPS;
 }
 

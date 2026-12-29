@@ -428,3 +428,22 @@ test('the Mine keeps helper deltas in gaps between usable inclusive observations
     assert.equal(observe(3, 20), 5);
     assert.equal(observe(4, 22), 7);
 });
+
+test('child-first snapshots use the current parent tool and drop departed evidence', t => {
+    const manager = new VisitIntentManager({ now: () => NOW });
+    t.after(() => manager.dispose());
+    const parent = worker({ currentTool: 'Edit', currentToolInput: { file_path: 'main.js' } });
+    const child = worker({ id: 'assistant', parentSessionId: parent.id, isAdvisor: true });
+    manager.reconcile([child, parent], NOW);
+    assert.equal(manager.getIntentForAgent(child.id, NOW).building, 'forge');
+    parent.currentTool = 'Read';
+    manager.reconcile([child, parent], NOW + 1);
+    assert.equal(manager.getIntentForAgent(parent.id, NOW + 1).building, 'archive');
+    assert.equal(manager.getIntentForAgent(child.id, NOW + 1).building, 'archive');
+    assert.equal([...manager.intentsByAgent.get(parent.id).values()].filter(i => i.source === 'tool').length, 1);
+    parent.isDeparted = true;
+    manager.reconcile([parent], NOW + 2);
+    assert.equal(manager.getIntentForAgent(parent.id, NOW + 2), null);
+    assert.equal(manager.tokenSnapshots.has(parent.id), false);
+    assert.equal(manager.lastToolBuildingByAgent.has(parent.id), false);
+});

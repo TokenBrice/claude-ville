@@ -101,7 +101,7 @@ test('the amount of rain is the overlay\'s at every zoom, and the strength split
 
 // Streaks the overlay (WeatherRenderer._drawRain, 1920x1080) draws for this
 // weather and gated intensity at the given GPU share.
-function countOverlayStreaks(zoom, share, { weather = RAIN, intensity = 0.8, embellish = true } = {}) {
+function countOverlayStreaks(zoom, share, { weather = RAIN, intensity = 0.8, embellish = true, width = 1920, height = 1080 } = {}) {
     const renderer = new WeatherRenderer();
     renderer.sceneContext = { camera: { zoom } };
     renderer._allowEmbellishment = embellish;
@@ -112,7 +112,7 @@ function countOverlayStreaks(zoom, share, { weather = RAIN, intensity = 0.8, emb
     let streaks = 0;
     renderer._drawRainStreakLayer = (c, canvas, grid, options) => { streaks += options.count; };
     renderer._drawRainCurtains = () => {};
-    renderer._drawRain(ctx, { width: 1920, height: 1080 }, { ...weather, intensity }, 0, 42, true, 0, share);
+    renderer._drawRain(ctx, { width, height }, { ...weather, intensity }, 0, 42, true, 0, share);
     return streaks;
 }
 
@@ -274,4 +274,65 @@ test('the static rain field shares the overlay\'s pressure latch key under load'
         resetFramePressureState();
         resetLookStrengths();
     }
+});
+
+test('zoom four returns the admitted GPU share and leaves excess streaks to the overlay', t => {
+    t.after(resetLookStrengths);
+    const weather = { ...RAIN, type: 'storm', intensity: 1, precipitation: 1 };
+    for (const strength of [1, 0.5]) {
+        setLookStrength('rn1', strength);
+        for (const dpr of [1.5, 0.5]) {
+            const width = 1920 / dpr, height = 1080 / dpr;
+            const camera = cameraOf(4, width, height);
+            const field = gpuRainField(atmosphereOf(weather), camera, { splashMask: true });
+            const options = { weather, intensity: field.intensity, embellish: field.embellish, width, height };
+            const all = countOverlayStreaks(4, 0, options);
+            const residual = countOverlayStreaks(4, field.share, options);
+            assert.ok(field.share > 0 && field.share < strength);
+            assert.ok(Math.abs(streaksInView(field, camera) + residual - all) <= 3);
+            assert.ok(field.uniforms[12] > 0);
+        }
+    }
+});
+
+test('null rain seeds use the atmosphere and precipitation onset bounds signed clock gaps', t => {
+    setLookStrength('rn1', 1);
+    t.after(resetLookStrengths);
+    const fieldSeed = (seed, cacheKey) => gpuRainField(atmosphereOf({ ...RAIN, seed }, { cacheKey }), cameraOf()).uniforms[3];
+    assert.notEqual(fieldSeed(null, 'winter'), fieldSeed(null, 'spring'));
+    assert.equal(fieldSeed(null, 'winter'), fieldSeed(undefined, 'winter'));
+    assert.equal(fieldSeed(0, 'winter'), 0);
+    const renderer = new WeatherRenderer();
+    const travel = { t: 0, x: 0, y: 0 };
+    renderer._travelAt(travel, 60000, 2);
+    renderer._travelAt(travel, 0, 2);
+    assert.deepEqual(travel, { t: 0, x: 160, y: 80 });
+});
+
+test('a pending roof sweep never caches the last lit verdict under the next key', async () => {
+    const { RoofWeather } = await import('../../claudeville/src/presentation/character-mode/RoofWeather.js');
+    const roofs = new RoofWeather();
+    const map = { albedo: [], width: 1, height: 1, top: 0, left: 0, w: 1, h: 1, cls: [0], trimmed: [0] };
+    roofs.map = () => map;
+    roofs.glint = '1,0';
+    roofs._verdicts.set('forge', { key: 'a|0,0', side: roofs.glint, lit: () => false });
+    const finish = [];
+    roofs._enqueue = (_steps, current, publish) => finish.push(() => { if (current()) publish(() => true); });
+    const patch = key => roofs.patch('forge', { sweep: { key }, ox: 0, oy: 0 });
+    patch('b');
+    patch('c');
+    assert.deepEqual([...map.glintRuns.keys()], ['1,0|a|0,0']);
+    for (const publish of finish) publish();
+    patch('c');
+    assert.ok(map.glintRuns.has('1,0|c|0,0'));
+    roofs.release();
+});
+
+test('the recorded day follows the same sunrise and blue-hour offsets as the live grade', async () => {
+    const { gradeKeyMinute } = await import('../../claudeville/src/presentation/character-mode/GradeEvaluator.js');
+    const { resolveDiurnalBands } = await import('../../claudeville/src/application/ChronicleScenario.js');
+    const solar = { sunriseShift: 15, sunsetShift: -25 };
+    const bands = resolveDiurnalBands({ solar });
+    assert.equal(bands.sunriseMinute, gradeKeyMinute('sunrise', solar));
+    assert.equal(bands.sunsetMinute, gradeKeyMinute('blue-hour', solar) - 50);
 });

@@ -159,6 +159,10 @@ test('NE v0.67.1 L: lanterns rank last (even moving priority 0), moving carriers
     });
     assert.deepEqual(makeRenderer(false)._carriedLanternLightSources({ sourceEnergy: { core: 0.95 } }), []);
     const night = makeRenderer(true)._carriedLanternLightSources({ sourceEnergy: { core: 0.95 } });
+    const hybrid = makeRenderer(true);
+    hybrid.gpuWorld = null;
+    hybrid.postFx = { isActive: () => true, ladder: { getLevel: () => 2 } };
+    assert.deepEqual(hybrid._carriedLanternLightSources(), []);
     const byId = Object.fromEntries(night.map(l => [l.id, l]));
     assert.equal(byId[`${LANTERN_ID_PREFIX}walker`].priority, 0);
     assert.equal(byId[`${LANTERN_ID_PREFIX}stander`].priority, -1);

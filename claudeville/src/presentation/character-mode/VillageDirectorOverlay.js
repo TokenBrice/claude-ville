@@ -1,3 +1,5 @@
+import { hexToRgbTuple } from '../../domain/utils/ColorMath.js';
+import { gradeColor } from './AtmosphereState.js';
 import { drawSealedLetter } from './GuildFurniture.js';
 import { drawEventShape } from '../shared/EventShapes.js';
 import { BUILDING_ACCENTS_RGB, INCIDENT_COLORS_RGB, WORLD_BODY_FONT_11 } from '../../config/theme.js';
@@ -25,35 +27,6 @@ function rgba(rgb, alpha) {
     return `rgba(${rgb}, ${clamp(alpha)})`;
 }
 
-function parseTintRgb(grade) {
-    const match = String(grade?.worldTint || '').match(/rgba?\(([^)]+)\)/i);
-    if (!match) return null;
-    const parts = match[1].split(',').map(part => Number(part.trim()));
-    if (parts.length < 3) return null;
-    return {
-        r: clamp(parts[0] ?? 255, 0, 255),
-        g: clamp(parts[1] ?? 255, 0, 255),
-        b: clamp(parts[2] ?? 255, 0, 255),
-        a: Number.isFinite(parts[3]) ? clamp(parts[3]) : 1,
-    };
-}
-
-// #3 — Grade authority. Lerp an `r, g, b` overlay string toward the active
-// `grade.worldTint` so director halos pick up the time-of-day cast. Pure color
-// transform with no time component — identical under reduced motion.
-function gradeRgbUncached(rgbString, grade) {
-    const tint = parseTintRgb(grade);
-    if (!tint) return rgbString;
-    const parts = String(rgbString || '').split(',').map(part => Number(part.trim()));
-    if (parts.length < 3) return rgbString;
-    const w = clamp(tint.a, 0, 1);
-    if (w <= 0) return rgbString;
-    const r = Math.round(parts[0] + (tint.r - parts[0]) * w);
-    const g = Math.round(parts[1] + (tint.g - parts[1]) * w);
-    const b = Math.round(parts[2] + (tint.b - parts[2]) * w);
-    return `${r}, ${g}, ${b}`;
-}
-
 // 5.8 — gradeRgb runs for nearly every overlay mark each frame while the tint
 // string barely changes, so memoize on (rgb, worldTint). Bounded: cleared when
 // it outgrows the mark-color × distinct-tint working set.
@@ -66,7 +39,8 @@ function gradeRgb(rgbString, grade) {
     const key = `${rgbString}|${tintText}`;
     const cached = _gradeRgbCache.get(key);
     if (cached !== undefined) return cached;
-    const resolved = gradeRgbUncached(rgbString, grade);
+    const hex = '#' + rgbString.split(',').map(c => Number(c).toString(16).padStart(2, '0')).join('');
+    const resolved = hexToRgbTuple(gradeColor(hex, grade)).join(', ');
     if (_gradeRgbCache.size >= GRADE_RGB_CACHE_LIMIT) _gradeRgbCache.clear();
     _gradeRgbCache.set(key, resolved);
     return resolved;

@@ -541,7 +541,7 @@ export class AgentEventStream {
             tool: snap.tool,
             input: snap.input,
             ts: Date.now(),
-            building: classified?.building || agent.targetBuildingType || agent.lastKnownBuildingType || null,
+            building: placedToolBuilding(classified) || homeDistrictFor(agent),
             reason: classified?.reason || null,
             confidence: classified?.confidence ?? null,
             label: classified?.label || null,

@@ -235,12 +235,12 @@ export const worldLightSources = {
     _hearthLightSources(lighting = null) {
         const lampsLit = lampsLitAt(this._lastAtmosphere);
         if (!lampsLit) return [];
+        const lit = this.lampRoundLit();
         const extra = [
-            ...(this.villageCalendar?.lightFixtures?.() || []),
+            ...(this.villageCalendar?.lightFixtures?.(lit) || []),
             ...(this.isleLandmarks?.lightFixtures?.() || []),
         ];
         // D4 — each hearth catches on the round with the lamps.
-        const lit = this.lampRoundLit();
         const caught = row => lit(row.tileX, row.tileY);
         const lights = hearthLightSources({
             lampsLit,
@@ -387,7 +387,7 @@ export const worldLightSources = {
             centre,
         });
         const level = this.gpuWorld?._compositeQualityLevel
-            ?? (this.postFx?.isActive?.() === true ? (this.postFx?.ladder?.effectiveLevel ?? 0) : 0);
+            ?? (this.postFx?.isActive?.() === true ? this.postFx.ladder?.getLevel?.() ?? 0 : 0);
         const pools = effectBudgetMode('carried-lanterns', level);
         const core = sourceEnergyFor(lighting).core;
         const out = [];

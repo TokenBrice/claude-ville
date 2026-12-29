@@ -9,7 +9,7 @@
 // timeline); nothing here reads agent, mood or director state (V3).
 
 import { BAYER4, clampBetween as clamp, paddedHexToRgb01 as hexToRgb01, rgbLuma as lumaOf } from '../../domain/utils/ColorMath.js';
-import { WEATHER_PRESETS, WEATHER_TYPES } from './AtmosphereState.js';
+import { normalizeWeatherType, WEATHER_PRESETS } from './AtmosphereState.js';
 import { MAP_SIZE, TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';
 import { RECEIVER_LUMA_CEILING, WEATHER_SNOW_COLORS } from '../../config/artPalette.js';
 import { ornamentPlan, sampleFramePressure } from './MarkGovernor.js';
@@ -72,7 +72,6 @@ export function weatherPressureLevel(atmosphere, reduced, { zoom = 1, width = 0,
 
 const CLEAR_TYPES = new Set(['clear', 'partly-cloudy']);
 const RAIN_TYPES = new Set(['rain', 'storm']);
-const WEATHER_TYPE_SET = new Set(WEATHER_TYPES);
 
 const MAX_FRAME_DT = 80;
 // 6.7 — rain streak budget at a 1920×1080 view (scaled by area and smoothly by
@@ -90,6 +89,12 @@ const STORM_RECT_LIMIT = STORM_RECT_BUDGETS.reduce((total, budget) => total + bu
 function rainZoomGain(zoom) {
     return clamp(2.0 / Math.pow(Math.max(0.5, Number(zoom) || 1), 1.3), 0.52, 2.2);
 }
+
+function rainStreaksPerArea(storm, intensity, zoom, motion, embellish) {
+    const base = (storm ? STORM_STREAKS : RAIN_STREAKS) * (0.45 + intensity * 0.55) * rainZoomGain(zoom);
+    return base * (motion ? 1 : 0.5) * (embellish ? 1 : 0.62) / RAIN_REFERENCE_AREA;
+}
+
 const SNOW_AREA_DENSITY = 3200;
 const SNOW_MAX_FLAKES = 420;
 const SNOW_MIN_FLAKES = 24;
@@ -741,7 +746,7 @@ export class WeatherRenderer {
     // Integrate once per frame. Changes in wind or intensity affect only the
     // next step, even after hours of continuous precipitation.
     _travelAt(motion, phaseMs, wind, speed = 1) {
-        const dt = phaseMs - motion.t;
+        const dt = clamp(phaseMs - motion.t, 0, MAX_FRAME_DT);
         motion.t = phaseMs;
         motion.x += dt * wind * speed;
         if (motion.y != null) motion.y += dt * speed;
@@ -752,10 +757,8 @@ export class WeatherRenderer {
         const intensity = clamp(weather.intensity, 0, 1);
         const storm = weather.type === 'storm';
         const grid = this._artGrid();
-        const areaScale = (canvas.width * canvas.height) / RAIN_REFERENCE_AREA;
-        let count = Math.round((storm ? STORM_STREAKS : RAIN_STREAKS) * areaScale * (0.45 + intensity * 0.55) * rainZoomGain(grid.zoom));
-        if (!particleEnabled) count = Math.round(count * 0.5);
-        if (!this._allowEmbellishment) count = Math.round(count * 0.62);
+        const demand = rainStreaksPerArea(storm, intensity, grid.zoom, particleEnabled, this._allowEmbellishment);
+        let count = Math.round(demand * canvas.width * canvas.height);
         // RN-1 — the GPU world draws `gpuShare` of the field in the world.
         const overlayShare = gpuShare > 0 ? clamp(1 - gpuShare, 0, 1) : 1;
         if (overlayShare < 1) count = Math.round(count * overlayShare);
@@ -817,7 +820,8 @@ export class WeatherRenderer {
                 particleEnabled,
                 seed,
                 alphaScale,
-                overlayShare,
+                // Splash candidates are independent of the one-streak cell cap.
+                overlayShare: gpuShare > 0 ? 1 - lookStrength('rn1') : 1,
                 frameDt,
                 atmosphere,
             });
@@ -1507,7 +1511,7 @@ export function stormStrikeAt(tMs, atmosphere, motionScale = 1) {
     if (weather?.type !== 'storm') return strike;
     if (!(Number(motionScale) > 0) || atmosphere?.motion?.particleEnabled === false) return strike;
     const t = Math.max(0, Number(tMs) || 0);
-    const seed = Number.isFinite(Number(weather.seed)) ? Number(weather.seed) >>> 0 : 0;
+    const seed = weather?.seed != null && Number.isFinite(Number(weather.seed)) ? Number(weather.seed) >>> 0 : 0;
     const intensity = clamp(Number(weather.intensity) || 0, 0, 1);
     const cycle = Math.floor(t / STRIKE_CYCLE_MS);
     if (random01(seed, cycle + 701) > 0.18 + intensity * 0.10) return strike;
@@ -1630,10 +1634,9 @@ export function gpuRainField(atmosphere, camera, { timeMs = 0, on = true, splash
     const storm = weather.type === 'storm';
     const intensity = clamp(Math.max(precipitation, weather.intensity * (storm ? 0.86 : 0.72)) * weatherLegibilityGate(weather, atmosphere).rain, 0, 1);
     // The overlay's streaks per CSS px², as candidates per ground cell.
-    let perArea = (storm ? STORM_STREAKS : RAIN_STREAKS) * (0.45 + intensity * 0.55) * rainZoomGain(zoom) / RAIN_REFERENCE_AREA;
-    if (!particleEnabled) perArea *= 0.5;
-    if (!embellish) perArea *= 0.62;
-    const density = clamp(perArea * zoom * zoom * RAIN_GROUND_CELL * RAIN_GROUND_CELL, 0, 1) * share;
+    const perArea = rainStreaksPerArea(storm, intensity, zoom, particleEnabled, embellish);
+    const demand = perArea * zoom * zoom * RAIN_GROUND_CELL * RAIN_GROUND_CELL;
+    const density = clamp(demand, 0, 1) * share;
     out.intensity = intensity;
     out.embellish = embellish;
     const rainWeather = { ...weather, intensity };
@@ -1700,7 +1703,7 @@ export function gpuRainField(atmosphere, camera, { timeMs = 0, on = true, splash
     u[14] = clamp((0.35 + driveT * 0.3) * alphaScale, 0, 1);
     u[15] = (particleEnabled ? 0 : RAIN_UNIFORM_FLAGS.static) | (splashMask ? RAIN_UNIFORM_FLAGS.mask : 0);
     out.instances = Math.min(RAIN_MAX_INSTANCES, cols * rows);
-    out.share = share;
+    out.share = demand > 1 ? density / demand : share;
     return out;
 }
 
@@ -2076,7 +2079,7 @@ function normalizeWeather(atmosphere) {
     const rawType = typeof raw === 'string'
         ? raw
         : raw?.type || atmosphere?.weatherType || atmosphere?.type || 'clear';
-    const type = normalizeType(rawType);
+    const type = normalizeWeatherType(rawType);
     const rawIntensity = typeof raw === 'object' && raw
         ? raw.intensity
         : atmosphere?.intensity;
@@ -2098,7 +2101,7 @@ function normalizeWeather(atmosphere) {
     const fog = typeof raw === 'object' && raw && Number.isFinite(Number(raw.fog))
         ? Number(raw.fog)
         : preset.fog;
-    const seed = typeof raw === 'object' && raw ? raw.seed : null;
+    const seed = raw?.seed != null && Number.isFinite(Number(raw.seed)) ? Number(raw.seed) >>> 0 : null;
 
     return {
         type,
@@ -2162,19 +2165,8 @@ function frozenPrecipitation(atmosphere) {
     return precipitationIsFrozen(month - 1, atmosphere?.weather);
 }
 
-function normalizeType(type) {
-    const value = String(type || 'clear').trim().toLowerCase().replace(/[\s_]+/g, '-');
-    if (value === 'cloudy') return 'overcast';
-    if (value === 'stormy' || value === 'thunderstorm') return 'storm';
-    if (value === 'partlycloudy') return 'partly-cloudy';
-    if (WEATHER_TYPE_SET.has(value)) {
-        return value;
-    }
-    return 'clear';
-}
-
 function seedFromAtmosphere(atmosphere, weather) {
-    if (Number.isFinite(Number(weather?.seed))) return Number(weather.seed) >>> 0;
+    if (weather?.seed != null && Number.isFinite(Number(weather.seed))) return Number(weather.seed) >>> 0;
     const key = [
         atmosphere?.cacheKey || '',
         atmosphere?.phase || '',

@@ -3,12 +3,11 @@
 // W6.2 — the island's ambient rhythm. One deterministic schedule of small,
 // non-agent events per local date, seeded from `localDateKey` exactly like
 // `buildWeatherTimeline`, so a day is reproducible, survives a reload and can
-// be pinned for QA. Three tiers, at most one event active in each:
+// be pinned for QA. Two tiers, at most one event active in each:
 //
 //   frequent    a slot every 2–6 min   (a lone cloud pass, a gull fishing run,
 //                                       a far gull wisp, a distant shower)
 //   occasional  a slot every 20–60 min (a heron relocation)
-//   rare        0–3 slots a day        (a whale spout, a dolphin pod)
 //
 // A slot's kind is the first kind in its seeded preference order that the
 // clock, the calendar and the village's own weather allow this minute (V3:
@@ -16,8 +15,8 @@
 // output is identical for any agent roster). Every tier holds at
 // motionScale <= 0, the fauna kinds hold when `ornamentPlan()` sheds fauna
 // cadence under frame pressure, the weather kinds when it sheds weather
-// embellishment, and an operator `calmGate=quiet` holds the occasional and
-// rare set-pieces (the frequent tier is the quietest life there is).
+// embellishment, and an operator `calmGate=quiet` holds the occasional
+// set-pieces (the frequent tier is the quietest life there is).
 //
 // The scheduler never moves the camera, emits a cue, raises attention or
 // claims a C4 Major: consumers only read which event is live and draw it.
@@ -36,7 +35,7 @@ import { songbirdBudget, fireflyBudget, ashMoteBudget, dragonflyBudget, livestoc
 import { CALM_WATER_FAUNA, SHORE_FAUNA } from '../../config/scenery.js';
 import { horizonLifeStats, liveHorizonEvents } from './HorizonLife.js';
 
-export const AMBIENT_TIERS = Object.freeze(['frequent', 'occasional', 'rare']);
+export const AMBIENT_TIERS = Object.freeze(['frequent', 'occasional']);
 const AMBIENT_BUCKET_MS = 10000;
 // Start-to-start gaps (seconds); a slot ends at least SLOT_TAIL_S before the
 // next one starts, so a tier never runs two events at once.
@@ -44,7 +43,6 @@ const TIER_GAPS_S = Object.freeze({
     frequent: Object.freeze([120, 360]),
     occasional: Object.freeze([1200, 3600]),
 });
-const RARE_PER_DAY_MAX = 3;
 const SLOT_TAIL_S = 15;
 // The lowest cloud cover that can honestly cast a lone shadow: below it the
 // sky is cloudless and the island stays in full sun (adjusted with the 0.04
@@ -208,7 +206,7 @@ export function buildAmbientSchedule(date, kinds = AMBIENT_EVENT_KINDS) {
     const random = mulberry32(hashString(`${dateKey}|ambient-events`));
     const tierKinds = tier => kinds.filter(kind => kind.live && kind.tier === tier);
     const schedule = { dateKey, dayStartMs, dayEndMs };
-    for (const tier of ['frequent', 'occasional']) {
+    for (const tier of AMBIENT_TIERS) {
         const live = tierKinds(tier);
         const gaps = TIER_GAPS_S[tier];
         const slots = [];
@@ -221,28 +219,8 @@ export function buildAmbientSchedule(date, kinds = AMBIENT_EVENT_KINDS) {
         }
         schedule[tier] = Object.freeze(slots);
     }
-    const rareLive = tierKinds('rare');
-    const rareCount = Math.min(RARE_PER_DAY_MAX, Math.floor(random() * (RARE_PER_DAY_MAX + 1)));
-    const rareStarts = [];
-    for (let i = 0; i < rareCount; i++) rareStarts.push(Math.round(dayStartMs + random() * (dayEndMs - dayStartMs)));
-    rareStarts.sort((a, b) => a - b);
-    // A kind with `perDayMax` stays in at most that many of the day's rare
-    // slot orders (any slot it could play counts), so the cap holds whatever
-    // the weather lets through.
-    const offered = new Map();
-    schedule.rare = Object.freeze(rareStarts.map((startMs, index) => {
-        const record = slot(
-            'rare',
-            index,
-            startMs,
-            Math.max(startMs, (rareStarts[index + 1] ?? dayEndMs) - SLOT_TAIL_S * 1000),
-            random,
-            rareLive,
-        );
-        const order = record.order.filter(kind => !(kind.perDayMax >= 0) || (offered.get(kind.id) || 0) < kind.perDayMax);
-        for (const kind of order) offered.set(kind.id, (offered.get(kind.id) || 0) + 1);
-        return order.length === record.order.length ? record : Object.freeze({ ...record, order: Object.freeze(order) });
-    }));
+    // Older schedule readers still inspect this empty list.
+    schedule.rare = Object.freeze([]);
     return Object.freeze(schedule);
 }
 
@@ -312,7 +290,7 @@ function holdReason(tier, kind, plan, ctx) {
  * `ctx = { weather, phase, season, motionScale, level, calm }`:
  *
  *   { dateKey, bucketMs,
- *     frequent | occasional | rare: { kind, tier, index, startMs, endMs, seed } | null,
+ *     frequent | occasional: { kind, tier, index, startMs, endMs, seed } | null,
  *     held: { <tier>: null | 'reduced-motion' | 'no-live-kinds' | 'calm' | 'pressure' | 'weather' | 'between' },
  *     next: { <tier>: { kind | null, startMs } | null } }
  */
@@ -560,7 +538,7 @@ export function ambientDebugSnapshot(renderer) {
             livestock: { live: drawn.livestock || 0, cap: livestock.cap, reason: livestock.reason },
             deer: { live: drawn.deer || 0, cap: tiers.occasional.kind === 'deer-at-dawn' ? 1 : 0, reason: !(motionScale > 0) ? 'reduced-motion' : tiers.occasional.kind === 'deer-at-dawn' ? null : 'no-deer-event' },
             'lone cloud': { live: loneActive ? 1 : 0, cap: loneGate ? 0 : 1, reason: loneGate || (loneActive ? null : tiers.frequent.reason || 'other-event') },
-            // W6.7 — the far-sea events (at most one per tier: frequent + rare).
+            // W6.7 — the far-sea events.
             'horizon life': {
                 live: horizonLifeStats.kinds.length,
                 cap: liveHorizonEvents(renderer).length,

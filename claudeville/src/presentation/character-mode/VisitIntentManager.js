@@ -303,7 +303,7 @@ export class VisitIntentManager {
     reconcile(agents = null, now = this.now()) {
         if (this._disposed) return this;
         const currentNow = Number.isFinite(Number(now)) ? Number(now) : this.now();
-        const activeAgents = agentListFrom(agents, this.world);
+        const activeAgents = agentListFrom(agents, this.world).filter(agent => !agent?.isDeparted);
         const activeIds = new Set();
         this._nextSeenGitEventIds = new Set();
         this._gitReplayByAgent = this._collectGitReplayWindow(activeAgents, currentNow);
@@ -312,6 +312,10 @@ export class VisitIntentManager {
             if (!agent?.id) continue;
             activeIds.add(agent.id);
             this._deriveAgentIntents(agent, currentNow);
+        }
+        // Parent placement must be available even for child-first snapshots.
+        for (const agent of activeAgents) {
+            if (agent?.id) this._deriveRelationshipIntents(agent, currentNow);
         }
         this._consumePendingGathers(activeAgents, currentNow);
         this._applyQuotaThrottle(activeAgents, currentNow);
@@ -426,10 +430,10 @@ export class VisitIntentManager {
     }
 
     _deriveAgentIntents(agent, now) {
+        if (agent.isDeparted) return;
         this._deriveToolIntent(agent, now);
         this._deriveTokenIntents(agent, now);
         this._deriveGitIntents(agent, now);
-        this._deriveRelationshipIntents(agent, now);
         this._deriveLongRunningIntents(agent, now);
         this._derivePlanModeIntent(agent, now);
     }
@@ -460,12 +464,22 @@ export class VisitIntentManager {
         }, now);
     }
 
+    _retireOtherTools(agentId, sourceKey) {
+        const intents = this.intentsByAgent.get(agentId);
+        if (!intents) return;
+        const current = `${agentId}:tool:${sourceKey}`;
+        for (const [key, intent] of intents) {
+            if (intent.source === 'tool' && key !== current) intents.delete(key);
+        }
+    }
+
     _deriveToolIntent(agent, now) {
         const tool = agent.currentTool || null;
         const working = String(agent.status || '').toLowerCase() === 'working';
         const scriptBuilding = working && agent.script && !tool && !isWaitingOnCrew(agent)
             ? agent.lastKnownBuildingType : null;
         if (scriptBuilding) {
+            this._retireOtherTools(agent.id, 'script');
             // A long script can outlive the last tool's intent without becoming an errand.
             this._upsertIntent(agent.id, {
                 source: 'tool', sourceKey: 'script', building: scriptBuilding,
@@ -489,6 +503,7 @@ export class VisitIntentManager {
             };
             this._toolInputs.set(agent, call);
         }
+        this._retireOtherTools(agent.id, call.sourceKey);
         const { raw, phase } = call;
         if (!raw?.building) return;
         // An unrecognized shell command is no evidence of a place: the body
@@ -852,10 +867,15 @@ export class VisitIntentManager {
 
     _applyQuotaThrottle(agents, now) {
         const nextActive = new Set();
-        if (this.quotaThrottled && (this.quotaResetsAt === null || now < this.quotaResetsAt)) {
+        const throttled = this.quotaThrottled && (this.quotaResetsAt === null || now < this.quotaResetsAt);
+        if (throttled || this.throttleAgents.size) {
             for (const agent of agents) {
                 if (!agent?.id) continue;
-                if (String(agent.status || '').toLowerCase() !== 'working') continue;
+                const active = throttled && String(agent.status || '').toLowerCase() === 'working';
+                if ((active || this.throttleAgents.has(agent.id)) && agent.behavior && typeof agent.behavior === 'object') {
+                    agent.behavior.quotaThrottle = active;
+                }
+                if (!active) continue;
                 this._upsertIntent(agent.id, {
                     source: 'quota',
                     sourceKey: `throttle:${agent.id}`,
@@ -868,18 +888,10 @@ export class VisitIntentManager {
                     payload: { throttle: true },
                 }, now);
                 nextActive.add(agent.id);
-                if (agent.behavior && typeof agent.behavior === 'object') {
-                    agent.behavior.quotaThrottle = true;
-                }
             }
         }
-        for (const previousId of this.throttleAgents) {
-            if (nextActive.has(previousId)) continue;
-            this.intentsByAgent.get(previousId)?.delete(`${previousId}:quota:throttle:${previousId}`);
-            const agent = agents.find((a) => a?.id === previousId);
-            if (agent?.behavior && typeof agent.behavior === 'object') {
-                agent.behavior.quotaThrottle = false;
-            }
+        for (const id of this.throttleAgents) {
+            if (!nextActive.has(id)) this.intentsByAgent.get(id)?.delete(`${id}:quota:throttle:${id}`);
         }
         this.throttleAgents = nextActive;
     }

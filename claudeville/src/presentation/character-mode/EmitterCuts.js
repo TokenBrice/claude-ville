@@ -273,6 +273,7 @@ function waterMaterialMap(image, key) {
     }
     ctx.putImageData(px, 0, 0);
     const map = water ? canvas : null;
+    if (!map) releaseCanvasBackingStore(canvas);
     waterMaps.set(key, map);
     return map;
 }
@@ -292,6 +293,7 @@ function maskedSource(source, mask, recordKey, textureKey) {
     ctx.drawImage(source, 0, 0);
     ctx.globalCompositeOperation = 'destination-in';
     ctx.drawImage(mask, 0, 0);
+    releaseCanvasBackingStore(cached?.canvas);
     maskedSources.set(recordKey, { textureKey, canvas });
     return canvas;
 }
@@ -400,6 +402,8 @@ function mirroredBridgeFlames(source, sidecar, w, h, key, textureKey) {
     aCtx.globalCompositeOperation = 'destination-in';
     aCtx.drawImage(emissive, 0, 0);
     const entry = { textureKey, albedo, emissive };
+    releaseCanvasBackingStore(cached?.albedo);
+    releaseCanvasBackingStore(cached?.emissive);
     mirroredBridgeCache.set(key, entry);
     return entry;
 }
@@ -458,7 +462,6 @@ function cacheWaterRecords(renderer) {
 // ── Canvas / hybrid PostFx ────────────────────────────────────────────────
 
 const cuts = new Map();
-const cutImages = new Map();
 let cutRevisionCounter = 0;
 
 // Bounded tiered scratch canvas pool so small/medium emitter cuts never share
@@ -588,41 +591,57 @@ function quantisedGradeForStep(step) {
     return step > 0 ? { poolGain: 0.15 + 1.05 * (step / 16) } : null;
 }
 
-function emissiveImageFor(assets, id, albedo, key) {
-    const companion = assets.getCompanion?.(id, 'emissive');
+// Each asset manager owns one request per sprite and channel. Retrying on
+// demand avoids timers surviving a suspended or disposed renderer.
+const sidecars = new Map();
+function sidecarFor(assets, id, channel, albedo = null) {
+    const companion = assets.getCompanion?.(id, channel);
     if (companion) return companion;
-    const cached = cutImages.get(key);
-    if (cached !== undefined) return cached === 'loading' ? null : cached;
-    // Canvas mode does not load material companions; fetch the sidecar beside
-    // the versioned albedo once.
-    const src = typeof albedo?.src === 'string' ? albedo.src : '';
-    if (!src || typeof Image === 'undefined') {
-        cutImages.set(key, null);
-        return null;
+    if (assets.getEntry && !assets.getEntry(id)?.[`${channel}Sidecar`]) return null;
+    let cache = sidecars.get(assets);
+    if (!cache || cache.version !== assets.assetVersion) {
+        cache = { version: assets.assetVersion, entries: new Map() };
+        sidecars.set(assets, cache);
     }
+    const key = `${channel}|${id}`;
+    const previous = cache.entries.get(key);
+    if (previous?.ready) return previous.ready;
+    if (previous?.loading || previous?.retryAt > Date.now()) return null;
+    const src = (albedo || assets.get?.(id))?.src;
+    if (typeof src !== 'string' || !/\.png(?=[?#]|$)/.test(src) || typeof Image === 'undefined') return null;
     const image = new Image();
-    cutImages.set(key, 'loading');
+    const request = { loading: image, delay: Math.min(30000, (previous?.delay || 500) * 2) };
+    cache.entries.set(key, request);
     image.onload = () => {
-        if (cutImages.get(key) !== 'loading') return;
-        cutImages.set(key, image);
+        request.loading = null;
+        request.ready = image;
     };
-    image.onerror = () => cutImages.set(key, null);
-    image.src = src.replace(/\.png(?=([?#]|$))/, '.emissive.png');
+    image.onerror = () => {
+        request.loading = null;
+        request.retryAt = Date.now() + request.delay;
+    };
+    image.src = src.replace(/\.png(?=[?#]|$)/, `.${channel}.png`);
     return null;
 }
 
+export function emissiveSidecarFor(assets, id) {
+    return sidecarFor(assets, id, 'emissive');
+}
+
 function cutFor(assets, id, grade = null, placement = null) {
-    const key = placement?.textureKey || `${assets.assetVersion || ''}|${id}`;
+    const key = placement?.textureKey || id;
+    const revision = assets.assetVersion;
     const carryStep = nightCarryStepFor(grade);
     const cached = cuts.get(key);
-    if (cached && cached.carryStep === carryStep) return cached.cut;
+    if (cached && cached.revision === revision && cached.assets === assets && cached.carryStep === carryStep) return cached.cut;
     const albedo = placement?.source || assets.get?.(id);
     if (!albedo) return null;
-    const emissive = placement?.sidecar || emissiveImageFor(assets, id, albedo, key);
+    const emissive = placement?.sidecar || sidecarFor(assets, id, 'emissive', albedo);
     if (!emissive) return null;
-    const cut = buildEmitterCut(albedo, emissive, quantisedGradeForStep(carryStep));
+    const backing = cached?.backing || {};
+    const cut = buildEmitterCut(albedo, emissive, quantisedGradeForStep(carryStep), backing);
     if (cut) cut._revision = ++cutRevisionCounter;
-    cuts.set(key, { carryStep, cut });
+    cuts.set(key, { assets, revision, carryStep, backing, cut });
     return cut;
 }
 
@@ -631,33 +650,6 @@ function cutFor(assets, id, grade = null, placement = null) {
 // has no channel strip there: its emissive strip is cropped from the
 // building's `.emissive.png` sidecar, fetched once beside the albedo (also
 // CoastBake's 3.7 lit mirror accents, identical on both backends).
-const sidecars = new Map();
-export function emissiveSidecarFor(assets, id) {
-    const companion = assets.getCompanion?.(id, 'emissive');
-    if (companion) return companion;
-    const key = `${assets.assetVersion || ''}|${id}`;
-    const cached = sidecars.get(key);
-    if (cached !== undefined) return cached === 'loading' ? null : cached;
-    const albedo = assets.get?.(id);
-    const src = typeof albedo?.src === 'string' ? albedo.src : '';
-    // A sprite without an authored sidecar (manifest `emissiveSidecar` absent)
-    // must never trigger a request (MaterialRegistry.companionPathFor).
-    if (assets.getEntry && !assets.getEntry(id)?.emissiveSidecar) {
-        sidecars.set(key, null);
-        return null;
-    }
-    if (!src || typeof Image === 'undefined') {
-        sidecars.set(key, null);
-        return null;
-    }
-    const image = new Image();
-    sidecars.set(key, 'loading');
-    image.onload = () => sidecars.set(key, image);
-    image.onerror = () => sidecars.set(key, null);
-    image.src = src.replace(/\.png(?=([?#]|$))/, '.emissive.png');
-    return null;
-}
-
 function overBaseEmissiveStrip(assets, entry, draw) {
     const overBase = draw.layer?.restIsBase === true || Boolean(draw.layer?.cycle && !draw.layer.cycle.art);
     if (!overBase) return null;
@@ -681,14 +673,19 @@ function overBaseEmissiveStrip(assets, entry, draw) {
 export function partCutFor(assets, buildings, entry, draw, grade = null) {
     const channels = buildings.partChannelsFor?.(entry, draw);
     const key = `part|${draw.id || `${entry.id}.${draw.name}`}`;
-    const revision = `${draw.textureRevision ?? draw.textureKey}|${channels?.key || ''}`;
+    const revision = `${assets.assetVersion || ''}|${draw.textureRevision ?? draw.textureKey}|${channels?.key || ''}`;
     const carryStep = nightCarryStepFor(grade);
     const cached = cuts.get(key);
     if (cached?.revision === revision && cached.carryStep === carryStep) return cached.cut;
     const emissive = channels?.emissive || overBaseEmissiveStrip(assets, entry, draw);
     if (!emissive) return null;
     const backing = cached?.backing || {};
-    const cut = buildEmitterCut(draw.image, emissive, quantisedGradeForStep(carryStep), backing);
+    let cut;
+    try {
+        cut = buildEmitterCut(draw.image, emissive, quantisedGradeForStep(carryStep), backing);
+    } finally {
+        if (!channels?.emissive) releaseCanvasBackingStore(emissive);
+    }
     if (cut) cut._revision = ++cutRevisionCounter;
     cuts.set(key, { revision, carryStep, backing, cut });
     return cut;
@@ -1599,32 +1596,8 @@ export function drawCanvasEmitterCuts(ctx, renderer, atmosphere, bloomScale = 0)
 // W2 (spec 02 §4.3/§4.5/§4.7/§4.8) — Canvas fallback overlays: cached golden
 // silhouette rim, Afterglow top-20 % alpenglow, and west-window apricot glint,
 // drawn after the frame grade and right under `drawCanvasEmitterCuts`.
-const overlayAssets = new WeakMap();
+let overlayAssets = new WeakMap();
 const canvasGradeOverlayCache = new CanvasOverlayStampCache();
-
-function occluderSidecarFor(assets, id, occluderSidecars) {
-    const companion = assets.getCompanion?.(id, 'occluder');
-    if (companion) return companion;
-    const key = `${assets.assetVersion || ''}|${id}`;
-    const cached = occluderSidecars.get(key);
-    if (cached !== undefined) return cached === 'loading' ? null : cached;
-    const albedo = assets.get?.(id);
-    const src = typeof albedo?.src === 'string' ? albedo.src : '';
-    if (assets.getEntry && !assets.getEntry(id)?.occluderSidecar) {
-        occluderSidecars.set(key, null);
-        return null;
-    }
-    if (!src || typeof Image === 'undefined') {
-        occluderSidecars.set(key, null);
-        return null;
-    }
-    const image = new Image();
-    occluderSidecars.set(key, 'loading');
-    image.onload = () => occluderSidecars.set(key, image);
-    image.onerror = () => occluderSidecars.set(key, null);
-    image.src = src.replace(/\.png(?=([?#]|$))/, '.occluder.png');
-    return null;
-}
 
 function readImageRgba(image, width, height) {
     if (!image || !width || !height) return null;
@@ -1642,7 +1615,7 @@ function readImageRgba(image, width, height) {
 function gradeOverlayDescriptorFor(assets, id, entry, gate, glass, panes) {
     let cache = overlayAssets.get(assets);
     if (!cache || cache.version !== assets.assetVersion) {
-        cache = { version: assets.assetVersion, occluders: new Map(), descriptors: new Map() };
+        cache = { version: assets.assetVersion, descriptors: new Map() };
         overlayAssets.set(assets, cache);
     }
     const albedoImg = assets.get?.(id);
@@ -1651,7 +1624,7 @@ function gradeOverlayDescriptorFor(assets, id, entry, gate, glass, panes) {
     if (!width || !height) return null;
     const alpenglowRow = Number(entry?.alpenglowRow) || 0;
     const surfaceCoded = entry?.surfaceCode === true;
-    const occluderImg = surfaceCoded ? occluderSidecarFor(assets, id, cache.occluders) : null;
+    const occluderImg = surfaceCoded ? sidecarFor(assets, id, 'occluder') : null;
     const emissiveImg = surfaceCoded && entry?.emissiveSidecar === true ? emissiveSidecarFor(assets, id) : null;
     if (!alpenglowRow && !occluderImg) return null;
     const key = `${assets.assetVersion || ''}|${id}`;
@@ -2146,17 +2119,30 @@ function drawSpriteCut(ctx, renderer, emitter, core, scale, topLeft, bottomRight
     }
 }
 
-/**
- * Lightweight O(1) accounting for persistent volatile canvas backing retained
- * by EmitterCuts (pooled carve scratch canvases + cached hybrid bloom layer).
- * Safe for periodic budget telemetry without enumerating scratch buckets.
- * Pass `renderer` to attribute shared module backing only to its current owner.
- */
+function* cutCanvases() {
+    for (const { backing } of cuts.values()) {
+        yield backing.canvas;
+        yield backing.bloom;
+    }
+    for (const { canvas } of maskedSources.values()) yield canvas;
+    for (const { albedo, emissive } of mirroredBridgeCache.values()) {
+        yield albedo;
+        yield emissive;
+    }
+    yield* waterMaps.values();
+}
+
+// Scratch includes derived cuts and decoded sidecars owned by this module.
+// Borrowed asset-manager companions never enter these caches.
 export function emitterCutsVolatilePixels(renderer = null) {
     if (renderer && backingOwner && backingOwner !== renderer) {
         return { scratch: 0, bloom: 0, total: 0 };
     }
-    const scratch = Math.round(scratchBucketBytes / 4) + canvasPixelCount(scratchOversize);
+    let scratch = Math.round(scratchBucketBytes / 4) + canvasPixelCount(scratchOversize);
+    for (const canvas of cutCanvases()) scratch += canvasPixelCount(canvas);
+    for (const cache of sidecars.values()) {
+        for (const entry of cache.entries.values()) scratch += canvasPixelCount(entry.ready);
+    }
     const bloom = canvasPixelCount(bloomLayer);
     return {
         scratch,
@@ -2179,6 +2165,19 @@ export function releaseEmitterCutsBacking(renderer = null) {
         if (backingOwner && backingOwner !== renderer) return;
     }
     releaseScratchPool();
+    for (const canvas of cutCanvases()) releaseCanvasBackingStore(canvas);
+    cuts.clear();
+    maskedSources.clear();
+    mirroredBridgeCache.clear();
+    waterMaps.clear();
+    for (const cache of sidecars.values()) {
+        for (const { loading } of cache.entries.values()) {
+            if (loading) loading.onload = loading.onerror = null;
+        }
+    }
+    sidecars.clear();
+    overlayAssets = new WeakMap();
+    partScratch = null;
     if (bloomLayer) {
         releaseCanvasBackingStore(bloomLayer);
         bloomLayer = null;

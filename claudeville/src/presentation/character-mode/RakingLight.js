@@ -307,7 +307,7 @@ export function setFrameCastLighting(cast, renderer = null, canvas = false, wate
     if (renderer) {
         // The ladder level, as the frame's other budgeted looks read it.
         const level = renderer.gpuWorld?._compositeQualityLevel
-            ?? (renderer.postFx?.isActive?.() === true ? (renderer.postFx?.ladder?.effectiveLevel ?? 0) : 0);
+            ?? (renderer.postFx?.isActive?.() === true ? renderer.postFx.ladder?.getLevel?.() ?? 0 : 0);
         const tier = effectBudgetMode('sundial-shade', level) === 'on';
         if (tier !== _shadeTier) {
             _shadeTier = tier;
@@ -357,6 +357,13 @@ export function releaseFrameShade(renderer) {
     _sunShadeFeed.texture = null;
     _frameWater = null;
     releaseLitMasks();
+    for (const cache of [_structureCasts, _structureContactCasts, _treeCasts, _treeContactCasts]) {
+        for (const entry of cache.values()) releaseCast(entry);
+        cache.clear();
+    }
+    _silhouettes.clear();
+    _castGrid.clear();
+    _castLights.length = 0;
 }
 
 /**
@@ -515,7 +522,10 @@ export function drawSunLift(ctx) {
         releaseLitMasks();
         return;
     }
-    if (!ctx?.canvas || canvasSunLiftSteps(_frameCast.shade.receivers?.lift) <= 0) return;
+    if (!ctx?.canvas || canvasSunLiftSteps(_frameCast.shade.receivers?.lift) <= 0) {
+        releaseLitMasks();
+        return;
+    }
     const target = ctx.canvas;
     const mask = litMaskFor(layer);
     _liftGrey = liftCanvas(_liftGrey, target);
@@ -697,6 +707,18 @@ function castTrail(cast, reach, rx, ry, count, alphaFrom, alphaTo, shrinkX = 0.6
     return stamps;
 }
 
+function releaseWaterCasts(entry) {
+    for (const canvas of entry.overWater?.values() || []) {
+        if (canvas !== entry.canvas) releaseCanvasBackingStore(canvas);
+    }
+    entry.overWater?.clear();
+}
+
+function releaseCast(entry) {
+    releaseWaterCasts(entry);
+    releaseCanvasBackingStore(entry.canvas);
+}
+
 const _structureCasts = new Map();
 // SD-1 — the contact twins keep caches of their own: the frost bake still
 // reads the sun's stamps (FrostMelt), and one cache would evict the other's.
@@ -777,7 +799,7 @@ export function structureCast(buildingId, grounding, contact, cast) {
     const raster = rasterizeCourses(stamps, cast.color);
     if (!raster) return null;
     const entry = { ...raster, key };
-    if (cached) releaseCanvasBackingStore(cached.canvas);
+    if (cached) releaseCast(cached);
     cache.set(buildingId, entry);
     return entry;
 }
@@ -808,7 +830,7 @@ export function treeCast(width, height, cast) {
     if (hit) return hit;
     for (const [oldKey, entry] of cache) {
         if (oldKey.startsWith(`${cast.key}|`)) continue;
-        releaseCanvasBackingStore(entry.canvas);
+        releaseCast(entry);
         cache.delete(oldKey);
     }
     const stamps = [{ x: 0, y: 0, rx: Math.max(3, w * 0.22), ry: Math.max(2, w * 0.09), alpha: 1 }];
@@ -864,7 +886,8 @@ export const GROUND_CAST_WATER_SHARE = 0.35;
 export function castOverWater(baked, x, y, fields) {
     const canvas = baked?.canvas;
     if (!canvas || !fields?.cols || !fields.coastField) return canvas || null;
-    if (baked.overWaterRevision !== fields.revision) {
+    if (!baked.overWater || baked.overWaterRevision !== fields.revision) {
+        releaseWaterCasts(baked);
         baked.overWater = new Map();
         baked.overWaterRevision = fields.revision;
     }

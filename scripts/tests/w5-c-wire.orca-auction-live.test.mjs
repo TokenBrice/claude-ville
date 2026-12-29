@@ -15,6 +15,7 @@ import {
     ORCA_Y_SCALE,
 } from '../../claudeville/src/presentation/character-mode/CrowdOrca.js';
 import {
+    clusterAttentionBeacons, solveLabelAuction,
     OVERLAY_GRID_CELL,
     OVERLAY_LAYER_ATTENTION,
     OVERLAY_LAYER_PLAQUE,
@@ -1323,4 +1324,20 @@ test('W5-Fix-C P2: x = 0 centerline origX preservation, origX before crab fallba
     const stopB = renderer._fanStopOf({ x: 0, y: 0, targetX: 8, targetY: 0, waypoints: [{ x: 8, y: 0 }] });
     assert.equal(stopA, stopB, '_fanStopOf must reuse its scratch object without per-call heap allocations');
     assert.equal(stopB.reach, 8);
+});
+
+test('wide plates cluster beyond the anchor radius and the highest priority speaker survives the cap', () => {
+    const beacons = [0, 80].map(x => ({
+        x, y: 0, kind: 'waiting', natural: { left: x - 50, right: x + 50, top: 0, bottom: 16 },
+    }));
+    assert.equal(clusterAttentionBeacons(beacons, 2, null, 40), 1);
+    const speakers = Array.from({ length: 25 }, (_, i) => ({
+        id: i, priority: i, candidates: [{ x: i * 32, y: 0, w: 16, h: 16 }],
+    }));
+    const out = new Int32Array(speakers.length);
+    const outRects = new Float32Array(speakers.length * 4);
+    assert.equal(solveLabelAuction(null, speakers, out, { outRects }), 24);
+    assert.equal(out[0], -1);
+    assert.equal(out[24], 0);
+    assert.equal(outRects[24 * 4], 24 * 32);
 });

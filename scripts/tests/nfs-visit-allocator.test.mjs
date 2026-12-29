@@ -7,6 +7,8 @@ import { APPROACH_FILES, COMMAND_QUEUE, REST_SEATS } from '../../claudeville/src
 import { Building } from '../../claudeville/src/domain/entities/Building.js';
 import { bucketAgents } from '../../claudeville/src/domain/services/SignalLedger.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { Pathfinder } from '../../claudeville/src/presentation/character-mode/Pathfinder.js';
 import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
 import { VisitTileAllocator } from '../../claudeville/src/presentation/character-mode/VisitTileAllocator.js';
@@ -182,4 +184,90 @@ test('a memoized git event still follows the session fields it borrows', () => {
     const second = replay(NOW + 1000);
     assert.deepEqual([second.timestamp, second.project], [NOW + 1000, '/repo/b']);
     manager.dispose();
+});
+
+test('a 500-worker renderer dispatch never turns a refusal into a work arrival', () => {
+    for (const motionScale of [0, 1]) {
+        const agents = Array.from({ length: 500 }, (_, i) => ({
+            id: 'forge-' + i, status: 'working', currentTool: 'Edit', position: { tileX: 15, tileY: 15 },
+        }));
+        const { allocator, buildings } = village(agents);
+        const getIntentForAgent = id => ({ id, building: 'forge', source: 'tool', priority: 80 });
+        const host = Object.assign(Object.create(IsometricRenderer.prototype), {
+            agentSprites: new Map(), visitTileAllocator: allocator, visitIntentManager: { getIntentForAgent },
+            _getBuildingByType: type => buildings.get(type),
+        });
+        for (const agent of agents) {
+            const sprite = new AgentSprite(agent, {
+                getIntentForAgent, getBuilding: host._getBuildingByType, deferInitialTarget: true,
+                allocateVisitTile: req => host._allocateVisitTile(req),
+                releaseVisitReservation: id => allocator.release(id),
+            });
+            sprite.motionScale = motionScale;
+            host.agentSprites.set(agent.id, sprite);
+        }
+        host._dispatchVisitSlotBatches(agents, Date.now(), { includePending: true });
+        let refused = 0;
+        for (const sprite of host.agentSprites.values()) {
+            sprite._pickTarget();
+            if (sprite._lastReservationId) continue;
+            refused++;
+            sprite.onArrive = () => assert.fail('refused visitor arrived');
+            for (let i = 0; i < 10; i++) sprite.update(null);
+            assert.equal(sprite.moving, false);
+            assert.equal(sprite._lastTargetTile, null);
+            assert.ok(sprite.waitTimer > 0);
+        }
+        assert.ok(refused > 100 && refused < 500);
+    }
+});
+
+test('a new intent for the same building adopts the replacement reservation and renews it', () => {
+    const agent = { id: 'reader', status: 'working', position: { tileX: 12, tileY: 12 } };
+    const { allocator, buildings } = village([agent]);
+    let intent = { id: 'first', source: 'tool', building: 'archive' };
+    const sprite = new AgentSprite(agent, {
+        deferInitialTarget: true, getIntentForAgent: () => intent, getBuilding: type => buildings.get(type),
+        allocateVisitTile: req => allocator.allocate(req),
+    });
+    sprite._pickTarget();
+    const first = sprite._lastReservationId;
+    intent = { ...intent, id: 'second' };
+    const [next] = allocator.allocateBuildingBatch('archive', [{ agent, sprite, intent }]);
+    sprite.allocateVisitTile = () => next;
+    sprite._adoptIntentWithoutRetarget(intent);
+    assert.notEqual(first, next.reservationId);
+    assert.equal(sprite._lastReservationId, next.reservationId);
+    assert.equal(sprite._lastVisitMeta.slotId, next.slotId);
+    assert.ok(allocator.renew(agent.id, null, sprite._lastReservationId));
+});
+
+test('ambient visitors do not spend work vacancies or set the batch capacity', () => {
+    const agents = ['idle', 'working', 'working'].map((status, id) => ({ id: 'visitor-' + id, status }));
+    const { allocator, buildings } = village(agents);
+    const building = { ...buildings.get('forge'), visitCapacity: null, capacity: { ambient: 1, work: 2 } };
+    const places = allocator.allocateBatch(agents.map((agent, i) => ({
+        agent, building, intent: { source: i ? 'tool' : 'ambient', building: 'forge' },
+    })));
+    assert.ok(places.slice(1).every(place => place && !place.line && place.buildingCapacity === 2));
+});
+
+test('a refresh tick ranks Command once and a rest pass indexes all bodies once', t => {
+    const agents = Array.from({ length: 500 }, (_, i) => ({
+        id: 'visitor-' + i, status: AgentStatus.WAITING_ON_USER, awaitingSince: NOW - i,
+    }));
+    const { allocator, agentSprites } = village(agents, { pathfinder: new Pathfinder(new Uint8Array(1600).fill(1)) });
+    const ranking = t.mock.method(allocator, '_refreshQueueRanking');
+    for (const sprite of agentSprites) {
+        allocator.allocate({ sprite, agent: sprite.agent, building: { commandQueue: true }, refreshTick: 1 }, NOW);
+    }
+    assert.equal(ranking.mock.callCount(), 1);
+    agents.forEach(agent => { agent.status = AgentStatus.IDLE; });
+    const index = t.mock.method(allocator, '_indexRestingSprites');
+    const places = allocator.allocateBatch(agentSprites.map(sprite => ({
+        sprite, agent: sprite.agent, building: { restSeats: true }, restAt: 'tavern',
+    })), { now: NOW + 1 });
+    assert.equal(index.mock.callCount(), 1);
+    assert.ok(places.every(Boolean));
+    assert.equal(new Set(places.map(keyOf)).size, places.length);
 });

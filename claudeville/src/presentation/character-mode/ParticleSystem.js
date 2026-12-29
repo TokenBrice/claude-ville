@@ -262,17 +262,7 @@ class Particle {
             width = upright ? 2 : 3;
             height = upright ? 3 : 2;
         } else {
-            let size = Math.max(1, Math.round(this.size));
-            if (this.shape === 'puff') {
-                const step = Math.min(3, Math.floor((age / this.maxLife) * 4));
-                size = PUFF_STEP_SIZES[step] + (this.size >= 3 ? 1 : 0);
-                alpha = PUFF_STEP_ALPHA[step] * this.alpha;
-                if (step === 0 && this.baseColor) {
-                    // The fire-lit underside is light on the smoke: unlit, no bloom.
-                    color = this.baseColor;
-                    flags = 0;
-                }
-            }
+            const size = Math.max(1, Math.round(this.size));
             if (size >= 3) shape = GPU_PARTICLE_SHAPES.blob;
             left = cx - (size >> 1);
             top = cy - (size >> 1);
@@ -358,24 +348,12 @@ class Particle {
             return;
         }
 
-        // 6.7 — a smoke puff grows 2 -> 3 -> 4 -> 3 art pixels over its life
-        // and thins in four alpha steps instead of a smooth fade; the first
-        // step may wear the fire-lit base tone, which is light and so skips
-        // the scene grade.
-        let size = Math.max(1, Math.round(this.size));
-        let fill = color;
-        let alpha = baseAlpha;
-        if (this.shape === 'puff') {
-            const step = Math.min(3, Math.floor((age / this.maxLife) * 4));
-            size = PUFF_STEP_SIZES[step] + (this.size >= 3 ? 1 : 0);
-            alpha = PUFF_STEP_ALPHA[step] * this.alpha;
-            if (step === 0 && this.baseColor) fill = this.baseColor;
-        }
+        const size = Math.max(1, Math.round(this.size));
         const left = cx - (size >> 1);
         const top = cy - (size >> 1);
 
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = fill;
+        ctx.globalAlpha = baseAlpha;
+        ctx.fillStyle = color;
         if (size >= 3) {
             // A puff, not a tile: the four corner pixels drop out so smoke and
             // dust read as rounded pixel blobs. Three disjoint rects keep the
@@ -389,9 +367,6 @@ class Particle {
         ctx.globalAlpha = 1;
     }
 }
-
-const PUFF_STEP_SIZES = Object.freeze([2, 3, 4, 3]);
-const PUFF_STEP_ALPHA = Object.freeze([0.9, 0.75, 0.5, 0.25]);
 
 // 6.4 — chimney smoke puffs. Radius steps 3 -> 7 art px over life; alpha
 // steps in four quanta by height above the mouth; the column ends at
@@ -456,22 +431,11 @@ function smokePuffRuns(radius) {
 
 const smokeToneCache = new Map();
 
-function parseColor(value) {
-    const text = String(value).trim();
-    if (text.startsWith('#') && text.length === 7) {
-        const n = Number.parseInt(text.slice(1), 16);
-        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    }
-    const match = text.match(/rgba?\(([^)]+)\)/);
-    if (!match) return null;
-    return match[1].split(',').slice(0, 3).map((part) => Number.parseFloat(part));
-}
-
 /** `[body, lit, shade]` CSS colours for a body tone. */
 function smokePuffTones(body) {
     let tones = smokeToneCache.get(body);
     if (tones) return tones;
-    const rgb = parseColor(body);
+    const rgb = particleColor(body)?.slice(0, 3);
     const tone = (gain) => rgb
         ? `rgb(${rgb.map((c, i) => Math.min(255, Math.round(c * gain[i]))).join(', ')})`
         : body;
@@ -802,14 +766,6 @@ export const BUOY_TORCH_COLORS = Object.freeze([...PARTICLE_PRESETS.buoyTorch.co
 export const SMOKE_COOL_COLORS = Object.freeze([...PARTICLE_PRESETS.smoke.colors]);
 export const SMOKE_WARM_COLORS = Object.freeze(['#a8836c']);
 
-function rand(min, max) {
-    return min + Math.random() * (max - min);
-}
-
-function pick(arr) {
-    return arr[Math.floor(Math.random() * arr.length)];
-}
-
 function normalizeRange(value, fallback) {
     if (Array.isArray(value) && value.length >= 2) {
         const a = Number(value[0]);
@@ -931,7 +887,7 @@ class Dragonfly {
     }
 
     alphaFor(motionEnabled) {
-        if (!motionEnabled) return 1;
+        if (!motionEnabled) return this.leaving ? 0 : 1;
         return Math.max(0, Math.min(1, this.age / DRAGONFLY_FADE, this.life / DRAGONFLY_FADE));
     }
 
@@ -979,6 +935,7 @@ export class ParticleSystem {
     setMotionEnabled(enabled) {
         this.motionEnabled = enabled;
         if (!enabled) {
+            this.releaseDragonflies(0);
             this.clear();
         }
     }
@@ -1123,7 +1080,7 @@ export class ParticleSystem {
             // Drawn shapes get a deterministic flap/tumble phase seeded from
             // the spawn rng so animation never calls Math.random in draw.
             if (gradedColors) opts.gradedColor = gradedColors[colorIndex];
-            if (shape === 'butterfly' || shape === 'tumble' || shape === 'puff' || shape === 'smoke') {
+            if (shape === 'butterfly' || shape === 'tumble' || shape === 'smoke') {
                 opts.shape = shape;
                 opts.phase = rng() * Math.PI * 2;
                 opts.animRate = (shape === 'butterfly' ? 0.35 : 0.12) * (0.85 + 0.3 * rng());
@@ -1186,7 +1143,7 @@ export class ParticleSystem {
 
     // Shed the dragonflies: each fades out over DRAGONFLY_FADE frames, or
     // goes at once while motion is off (a held frame has no fade to play).
-    releaseDragonflies(count = Infinity) {
+    releaseDragonflies(count = Infinity, motion = this.motionEnabled) {
         let released = 0;
         for (let i = this.dragonflies.length - 1; i >= 0 && released < count; i--) {
             const dragonfly = this.dragonflies[i];
@@ -1194,7 +1151,11 @@ export class ParticleSystem {
             dragonfly.release();
             released++;
         }
-        if (!this.motionEnabled) this.dragonflies = this.dragonflies.filter(dragonfly => !dragonfly.leaving);
+        if (!motion || !this.motionEnabled) {
+            for (let i = this.dragonflies.length - 1; i >= 0; i--) {
+                if (this.dragonflies[i].leaving) this.dragonflies.splice(i, 1);
+            }
+        }
         return released;
     }
 

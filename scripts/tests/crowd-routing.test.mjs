@@ -187,7 +187,6 @@ test('long trips receive authored lanes, congestion and at most four route perso
         getRoutingContext: () => ({ laneTiles: lanes, congestionTiles: congestion, congestionVersion: 'crowd-1' }),
     });
     const pathfinder = new Pathfinder(fullGrid());
-    const keys = new Set();
     const buckets = new Set();
     const from = { tileX: 1, tileY: 1 };
     const to = { tileX: 12, tileY: 12 };
@@ -199,30 +198,37 @@ test('long trips receive authored lanes, congestion and at most four route perso
         assert.equal(routePersonalityFor(sprite.agent.id), options.personalityBucket);
         assert.equal(options.plazaTiles.has('6,6'), true);
         const normalized = pathfinder._normalizePathOptions(options, bridges);
-        assert.equal(pathfinder._tileTravelWeight(6, 6, null, normalized), options.weights.plaza);
-        keys.add(pathfinder._pathOptionsCacheKey(pathfinder._normalizePathOptions(options, bridges)));
+        const mask = pathfinder._syncStatic(bridges, normalized);
+        const policy = pathfinder._resolvePolicy({}, normalized.weights, normalized.preferredBridgeId);
+        assert.equal(pathfinder._tileWeight(6 * MAP_SIZE + 6, mask, policy), options.weights.plaza);
         buckets.add(options.personalityBucket);
     }
     assert.equal(buckets.size, 4);
-    assert.equal(keys.size, 4);
     assert.equal(sprite._pathOptions(from, { tileX: 4, tileY: 4 }), null);
     assert.equal(ROUTE_PERSONALITIES.length, 4);
     assert.equal(pathfinder.getDiagnostics().cacheLimit, 384);
 });
 
-test('cache versions include personality and congestion even with explicit cacheKey; overrides affect travel costs', () => {
+test('the live weighted search applies personality, congestion revisions and preferred bridge costs', () => {
     const pathfinder = new Pathfinder(fullGrid());
-    const roadTiles = new Set(['2,2']);
-    const base = { roadTiles, cacheKey: 'roads', congestionVersion: 'a' };
-    const first = pathfinder._normalizePathOptions({ ...base, personalityBucket: 0 }, null);
-    const second = pathfinder._normalizePathOptions({ ...base, personalityBucket: 1 }, null);
-    const crowd = pathfinder._normalizePathOptions({ ...base, personalityBucket: 0, congestionVersion: 'b' }, null);
-    assert.notEqual(pathfinder._pathOptionsCacheKey(first), pathfinder._pathOptionsCacheKey(second));
-    assert.notEqual(pathfinder._pathOptionsCacheKey(first), pathfinder._pathOptionsCacheKey(crowd));
-    assert.notEqual(pathfinder._tileTravelWeight(2, 2, null, first), pathfinder._tileTravelWeight(2, 2, null, second));
     const bridges = new Map([['5,5', { bridgeId: 'west' }], ['7,7', { bridgeId: 'east' }]]);
-    const preferred = pathfinder._normalizePathOptions({ ...base, preferredBridgeId: 'west' }, bridges);
-    assert.ok(pathfinder._tileTravelWeight(5, 5, bridges, preferred) < pathfinder._tileTravelWeight(7, 7, bridges, preferred));
+    const congestionTiles = new Map([['3,3', 2]]);
+    const options = { roadTiles: new Set(['2,2']), congestionTiles, congestionVersion: 'a' };
+    const costs = personalityBucket => {
+        const normalized = pathfinder._normalizePathOptions({ ...options, personalityBucket, preferredBridgeId: 'west' }, bridges);
+        const mask = pathfinder._syncStatic(bridges, normalized);
+        pathfinder._syncCrowd(normalized);
+        const policy = pathfinder._resolvePolicy({}, normalized.weights, normalized.preferredBridgeId);
+        return x => pathfinder._tileWeight(x * MAP_SIZE + x, mask, policy);
+    };
+    const first = costs(0);
+    const pressure = pathfinder.congestionCostAt(3, 3);
+    congestionTiles.set('3,3', 8);
+    options.congestionVersion = 'b';
+    const second = costs(1);
+    assert.notEqual(first(2), second(2));
+    assert.ok(second(5) < second(7));
+    assert.ok(pathfinder.congestionCostAt(3, 3) > pressure);
 });
 
 test('pickTarget consumes dwell advancement through all real itinerary stops', () => {
@@ -434,7 +440,6 @@ test('local avoidance separates stacked walkers (< 6 px) instead of freezing the
     renderer._isSpritePositionWalkable = () => true;
     renderer._isPlanted = () => false;
     renderer._fanArrivals = () => {};
-    renderer._steerAroundStanding = () => 0;
 
     const makeWalker = (id, x, y) => {
         const s = {
@@ -459,7 +464,7 @@ test('local avoidance separates stacked walkers (< 6 px) instead of freezing the
     assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 0.5, 'stacked walkers actively separate');
 });
 
-test('_steerAroundStanding bypasses target clamp when an intermediate waypoint sits inside a standing body while keeping V7 stride lock', () => {
+test('_stepOrcaCrowd passes a planted obstacle when an intermediate waypoint sits inside a standing body while keeping V7 stride lock', () => {
     const renderer = Object.create(IsometricRenderer.prototype);
     renderer._localAvoidanceMetrics = { progressClamps: 0 };
     renderer._isSpritePositionWalkable = () => true;
@@ -479,9 +484,9 @@ test('_steerAroundStanding bypasses target clamp when an intermediate waypoint s
         _isScreenSegmentWalkable: () => true,
     };
     renderer.agentSprites = new Map([['stander', blocker], ['walker', walker]]);
-    const headings = new Map([[walker, { x: 1, y: 0 }]]);
-    const steered = renderer._steerAroundStanding([walker], headings, 2.0);
-    assert.equal(steered, 1);
+    renderer._markSpritesDirty = () => {};
+    renderer.gateTransits = new Map();
+    renderer._stepOrcaCrowd([walker], 16);
     assert.ok(Math.abs(walker.y - 200) > 0.4, 'walker sidesteps laterally instead of getting clamped straight into the standing body');
     assert.ok(
         Math.abs(Math.hypot(walker.x - walker._stepStartX, walker.y - walker._stepStartY) - walker._stepLength) < 1e-6,

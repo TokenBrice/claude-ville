@@ -28,7 +28,7 @@
 // debug overlays) that already destructure `atmosphere.clock`.
 
 import { clamp, rgbLuma, sampleSkyLadder } from '../../domain/utils/ColorMath.js';
-import { applyGradeToRgb, evaluateGrade, lampCourseAt } from './GradeEvaluator.js';
+import { applyGradeToRgb, capSaturation, evaluateGrade, gradeKeyMinute, lampCourseAt } from './GradeEvaluator.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import {
     SYNODIC_MONTH_DAYS,
@@ -81,10 +81,10 @@ const PHASES = [
 // further north the real day moves faster than 3 min a day, and summer
 // nights have no blue hour. Each shift stays inside DAY_SHIFT_LIMITS, so the
 // 8 keys keep their order and gaps on every day of the year in every zone.
-const SUNRISE_KEY_MINUTE = 6 * 60;
-const BLUE_HOUR_KEY_MINUTE = 19 * 60 + 45;
-const GOLDEN_HOUR_KEY_MINUTE = 18 * 60;
-const NOON_KEY_MINUTE = 12 * 60 + 30;
+const SUNRISE_KEY_MINUTE = gradeKeyMinute('sunrise');
+const BLUE_HOUR_KEY_MINUTE = gradeKeyMinute('blue-hour');
+const GOLDEN_HOUR_KEY_MINUTE = gradeKeyMinute('golden-hour');
+const NOON_KEY_MINUTE = gradeKeyMinute('noon');
 const GOLDEN_BEFORE_SUNSET_MIN = 20;
 // Golden hour stays at least 40 min before blue hour (the dusk lamp windows
 // need the golden/blue midpoint before blue hour less 15) and an hour after
@@ -861,38 +861,18 @@ function rgb01ToHex(rgb) {
     return rgbToHex({ r: clamp(rgb[0]) * 255, g: clamp(rgb[1]) * 255, b: clamp(rgb[2]) * 255 });
 }
 
-function hsvSaturation(rgb) {
-    const max = Math.max(rgb[0], rgb[1], rgb[2]);
-    return max <= 0 ? 0 : (max - Math.min(rgb[0], rgb[1], rgb[2])) / max;
-}
-
-function capSaturation(rgb, cap = SKY_SATURATION_CAP) {
-    if (hsvSaturation(rgb) <= cap) return rgb;
-    const luma = rgbLuma(rgb);
-    const toward = k => rgb.map(channel => luma + (channel - luma) * k);
-    let lo = 0;
-    let hi = 1;
-    for (let step = 0; step < 10; step++) {
-        const mid = (lo + hi) / 2;
-        if (hsvSaturation(toward(mid)) > cap) hi = mid;
-        else lo = mid;
-    }
-    return toward(lo);
-}
-
 function skyPaletteFor(grade) {
     if (!grade) return null;
     if (grade === _skyPaletteGrade && _skyPalette) return _skyPalette;
-    const top = capSaturation(hexToRgb01(grade.skyTop));
-    const horizon = capSaturation(hexToRgb01(grade.skyHorizon));
-    const haze = capSaturation(hexToRgb01(grade.horizonHaze));
+    const top = capSaturation(hexToRgb01(grade.skyTop), SKY_SATURATION_CAP);
+    const horizon = capSaturation(hexToRgb01(grade.skyHorizon), SKY_SATURATION_CAP);
+    const haze = capSaturation(hexToRgb01(grade.horizonHaze), SKY_SATURATION_CAP);
     let voidNear = hexToRgb01(grade.voidColor);
     const deepLuma = rgbLuma(applyGradeToRgb(DEEP_WATER_ALBEDO, grade));
     const voidLuma = rgbLuma(voidNear);
     if (voidLuma > deepLuma * 0.92) voidNear = voidNear.map(channel => channel * (deepLuma * 0.92) / voidLuma);
     const voidStops = VOID_LUMA_RATIOS.map(ratio => rgb01ToHex(voidNear.map(channel => channel * ratio)));
     const hazeHex = rgb01ToHex(haze);
-    const hazeRgb = hexToRgb(hazeHex);
     _skyPaletteGrade = grade;
     _skyPalette = Object.freeze({
         zenith: rgb01ToHex(top),
@@ -900,7 +880,6 @@ function skyPaletteFor(grade) {
         midBand: rgb01ToHex(sampleSkyLadder([top, horizon], 0.72)),
         horizon: rgb01ToHex(horizon),
         haze: hazeHex,
-        horizonGlow: `${hazeRgb.r}, ${hazeRgb.g}, ${hazeRgb.b}`,
         voidNear: voidStops[0],
         voidMid: voidStops[1],
         voidFar: voidStops[2],
@@ -937,7 +916,7 @@ function preferredMotionScale(fallback) {
     }
 }
 
-function normalizeWeatherType(type) {
+export function normalizeWeatherType(type) {
     const value = String(type || 'clear').trim().toLowerCase().replace(/[\s_]+/g, '-');
     if (value === 'cloudy') return 'overcast';
     if (value === 'stormy' || value === 'thunderstorm') return 'storm';
@@ -1105,7 +1084,6 @@ function starAlpha(lightGrade, weather) {
 function celestialHorizonState(yFrac, horizonFrac) {
     const proximity = smoothstep((yFrac - (horizonFrac - 0.085)) / 0.14);
     return {
-        horizonOcclusion: clamp(proximity * 0.52),
         squashY: clamp(1 - proximity * 0.26, 0.72, 1),
         horizonFade: clamp(1 - proximity * 0.42, 0.58, 1),
     };
@@ -1454,10 +1432,8 @@ function buildGrade(phase, phaseProgress, weather) {
     const worldTint = storm > 0 ? lerpRgbaString(baseTint, STORM_WORLD_TINT, storm) : baseTint;
 
     return {
-        overlayAlpha: clamp(dark * 0.30 + weatherWeight, 0, 0.46),
         vignetteAlpha: clamp(dark * 0.34 + weatherWeight * 0.6, 0.04, 0.52),
         worldTint,
-        horizonWash: clamp((phase === 'day' ? 0.10 : 0.18) + weatherWeight, 0, 0.28),
         buildingGlowScale: clamp(0.55 + dark * 0.85 + weatherWeight, 0.45, 1.5),
     };
 }
@@ -1598,18 +1574,10 @@ function buildLighting(minute, shift, phase, phaseProgress, weather, grade, moon
         sunDirIso: solar.sunDirIso,
         sunWarmth,
         ambientLight: clamp(light - weatherDim * 0.45),
-        ambientTint: phase === 'night'
-            ? '86, 139, 180'
-            : phase === 'dusk'
-                ? '215, 169, 142'
-                : phase === 'dawn'
-                    ? '234, 185, 159'
-                    : '196, 235, 255',
         shadowAngleRad: solar.shadowAngleRad,
         shadowLength,
         shadowAlpha: clamp(0.18 + light * 0.10 + grade.sunBand * 0.08 + sunWarmth * 0.11
             + moonFill * 0.09 - weatherDim * 0.08, 0.12, 0.42),
-        lightWarmth: clamp(0.72 + twilight * 0.32),
         lightBoost: clamp(0.75 + dark * 0.85 + twilight * 0.35 + weatherDim * 0.35, 0.65, 1.8),
         sunBloomScale: clamp(0.85 + sunWarmth * 0.95 - weatherDim * 0.35, 0.65, 1.85),
         beaconIntensity: clamp(dark * 0.9 + twilight * 0.25 + weatherDim * 0.25, 0, 1),
@@ -1624,11 +1592,9 @@ export function normalizeLightingState(state = {}) {
         sunDirIso: state.sunDirIso || { x: -0.96, y: -0.28 },
         sunWarmth: clamp(state.sunWarmth ?? 0),
         ambientLight: clamp(state.ambientLight ?? 1),
-        ambientTint: state.ambientTint || '196, 235, 255',
         shadowAngleRad: Number.isFinite(state.shadowAngleRad) ? state.shadowAngleRad : 0.28,
         shadowLength: Number.isFinite(state.shadowLength) ? state.shadowLength : 1,
         shadowAlpha: clamp(state.shadowAlpha ?? 0.22, 0, 1),
-        lightWarmth: clamp(state.lightWarmth ?? 1, 0, 2),
         lightBoost: clamp(state.lightBoost ?? 1, 0, 2),
         sunBloomScale: clamp(state.sunBloomScale ?? 1, 0, 2),
         beaconIntensity: clamp(state.beaconIntensity ?? 0, 0, 1),
@@ -1662,7 +1628,6 @@ export function smokeWindDrift(atmosphere, worldX = null, worldY = null, tMs = 0
 
 function buildReactions(phase, phaseProgress, weather, lighting) {
     const precipitation = clamp(weather.precipitation ?? 0);
-    const fog = clamp(weather.fog ?? 0);
     const cloudCover = clamp(weather.cloudCover ?? 0);
     const light = phaseLight(phase, phaseProgress);
     const dark = 1 - light;
@@ -1671,24 +1636,13 @@ function buildReactions(phase, phaseProgress, weather, lighting) {
         : phase === 'dusk'
             ? smoothstep(phaseProgress)
             : 0;
-    const storm = weather.type === 'storm' ? clamp(weather.intensity) : 0;
     const overcast = Math.max(0, cloudCover - 0.62) / 0.38;
     return {
         puddleAlpha: clamp(precipitation * 0.38),
         roofGlintAlpha: clamp((precipitation * 0.18 + warmEdge * 0.16) * (lighting.waterGlintScale ?? 1)),
-        waterRippleScale: clamp(0.24 + precipitation * 0.72 + storm * 0.36, 0, 1.35),
         windowWarmth: clamp(dark * 0.82 + warmEdge * 0.22 + overcast * 0.26 + precipitation * 0.22),
-        fogNearWaterAlpha: clamp(fog * 0.34 + precipitation * 0.06),
-        waterFogAlpha: clamp(fog * 0.30),
-        stormRoughness: clamp(storm * 0.9 + precipitation * 0.22),
         warmGlint: clamp(warmEdge * (1 - overcast * 0.52)),
         nightReflection: clamp(dark * 0.58 + (phase === 'night' ? 0.20 : 0)),
-        // B3 — midday sun glitter on open water. `light*light` peaks at solar
-        // noon and falls off through dawn/dusk to 0 at night; cloud cover and
-        // fog dim the sparkle. Mirrors nightReflection so the sea-glitter pass
-        // can cross-fade warm-white daytime specks into pale-blue moonlit ones.
-        dayGlitter: clamp((light * light) * (1 - overcast * 0.55) * (1 - fog * 0.4)),
-        distantContrast: clamp(1 - fog * 0.32 - overcast * 0.12, 0.55, 1),
     };
 }
 

@@ -67,8 +67,6 @@ function undoHeldStride(sprite) {
 }
 
 const LANE_STEERING = Object.freeze({
-    correctionPx: 0.55,
-    denseCorrectionPx: 0.42,
     arrivalDistancePx: 18,
     minimumCorrectionPx: 0.18,
     avenueOffsetPx: 4.4,
@@ -217,6 +215,7 @@ export const GATE_ENTRY_LANES = Object.freeze([
 // waits past PORTAL_QUEUE_MAX_WAIT_MS falls back to settleAtDestination.
 export const PORTAL_COLD_SETTLE_LIMIT = 4;
 const PORTAL_ENTRY_GAP_PX = 16;
+const GATE_QUEUE_MAX_WAIT_MS = 4000;
 const PORTAL_QUEUE_MAX_WAIT_MS = 4000;
 const PORTAL_ENTRY_LANES = Object.freeze([
     Object.freeze({ tileX: 4.55, outsideY: 34.0, insideY: 35.0 }),
@@ -873,7 +872,7 @@ export const crowdStepper = {
         const jitter = this._gateJitter(agent, 'land-side', 1) + 0.5;
         // The child joins its parent's work, so the parent's building wins a
         // tie; any building's visit tile in the band beats open ground.
-        const parentBuilding = parentSprite.getBehaviorDebugSnapshot?.()?.building || null;
+        const parentBuilding = parentSprite._lastBuildingType || null;
         let best = null;
         let bestScore = Infinity;
         for (const building of this.world?.buildings?.values?.() || []) {
@@ -1025,7 +1024,7 @@ export const crowdStepper = {
     // it in at once, otherwise it waits hidden (pending) for its turn.
     _walkInThroughGate(agent, sprite) {
         const queue = this._gateEntryQueue ||= [];
-        if (!queue.some(entry => entry.sprite === sprite)) queue.push({ agent, sprite });
+        if (!queue.some(entry => entry.sprite === sprite)) queue.push({ agent, sprite, queuedAt: Date.now() });
         sprite.setArrivalState?.('pending');
         this._releaseGateEntries();
     },
@@ -1034,7 +1033,7 @@ export const crowdStepper = {
     // whose entry point has no visible body within GATE_ENTRY_GAP_PX (the
     // body just let in blocks its own lane). An entry whose villager left,
     // departs or is shown by someone else drops.
-    _releaseGateEntries() {
+    _releaseGateEntries(now = Date.now()) {
         const queue = this._gateEntryQueue;
         while (queue?.length) {
             const { agent, sprite } = queue[0];
@@ -1042,6 +1041,14 @@ export const crowdStepper = {
             if (live !== sprite || sprite.leaving || sprite._archiveAnim || !sprite.isArrivalPending?.() || this._isGateTransit(sprite, 'departure')) {
                 queue.shift();
                 if (sprite._archiveAnim || live !== sprite) this.gateTransits.delete(agent.id);
+                continue;
+            }
+            queue[0].queuedAt ??= now;
+            if (now - queue[0].queuedAt >= GATE_QUEUE_MAX_WAIT_MS) {
+                queue.shift();
+                this.gateTransits.delete(agent.id);
+                sprite.settleAtDestination?.();
+                this._markSpritesDirty();
                 continue;
             }
             const lane = GATE_ENTRY_LANES.find(entry => this._gateLaneClear(entry));
@@ -1884,7 +1891,6 @@ export const crowdStepper = {
             scratchBlocker: { other: null, distSq: Infinity, sameDirection: false },
             scratchOutVel: new Float64Array(2),
             scratchPrefVel: new Float64Array(2),
-            compatNeighbors: [],
             compatSolveOptions: { dt: 1 / 60, maxSpeed: 60, neighborCount: 0 },
             frameWalkClamps: 0,
             stats: {
@@ -2192,8 +2198,7 @@ export const crowdStepper = {
         desc.yieldHold = false;
         desc.yieldKind = false;
         desc.holdVelocity = null;
-        // Clear pooled bridge fields so compatibility callers (e.g.
-        // `_steerAroundStanding`) never inherit stale bridge metadata.
+        // A pooled descriptor may have belonged to another crossing.
         desc.bridgeSpanId = null;
         desc.bridgeMode = null;
         desc.bridgeDir = 0;
@@ -2608,136 +2613,6 @@ export const crowdStepper = {
 
     getBridgeTrafficDiagnostics() {
         return this._bridgeTraffic ? this._bridgeTraffic.getDiagnostics() : null;
-    },
-
-    // W5-C — thin ORCA-backed compatibility delegate for direct standing-avoidance
-    // callers; live simulation runs all planted + moving bodies inside `_stepOrcaCrowd`.
-    _steerAroundStanding(movingSprites, headings) {
-        if (!movingSprites?.length || !this.agentSprites?.size) return 0;
-        const pools = this._ensureOrcaPools();
-        const neighbors = pools.compatNeighbors;
-        neighbors.length = 0;
-        // This borrows the step's descriptors, so its bins no longer match.
-        pools.binnedRoster = -1;
-        let poolIdx = 0;
-        const dtSec = 1 / 60;
-        for (const sprite of this.agentSprites.values()) {
-            if (!sprite || !this._isPlanted(sprite) || this._isGateTransit(sprite, 'departure')) continue;
-            const desc = this._acquireOrcaDescriptor(pools, poolIdx++);
-            this._fillOrcaDescriptor(desc, sprite, true, dtSec, poolIdx - 1);
-            neighbors.push(desc);
-        }
-        if (!neighbors.length) return 0;
-
-        let steered = 0;
-        const obstructRadius = ORCA_AGENT_RADIUS * 2.0;
-        const obstructRadiusSq = obstructRadius * obstructRadius;
-        const solveOpts = pools.compatSolveOptions;
-        solveOpts.dt = dtSec;
-        solveOpts.neighborCount = neighbors.length;
-
-        for (let i = 0; i < movingSprites.length; i++) {
-            const walker = movingSprites[i];
-            if (!walker || this._isPlanted(walker)) continue;
-            const stop = this._fanStopOf(walker);
-            if (stop.reach <= PERFORMING_FAN.approachPx) continue;
-
-            const desc = this._acquireOrcaDescriptor(pools, poolIdx);
-            this._fillOrcaDescriptor(desc, walker, false, dtSec, poolIdx);
-            const heading = headings?.get?.(walker) || null;
-            const desVx = heading ? heading.x * desc.gaitSpeed : desc.vx;
-            const desVy = heading ? heading.y * desc.gaitSpeed : desc.vy;
-            solveOpts.maxSpeed = desc.gaitSpeed;
-
-            computePreferredVelocity(
-                desc,
-                desVx,
-                desVy,
-                desc.gaitSpeed,
-                neighbors,
-                null,
-                pools.scratchPrefVel,
-                solveOpts,
-            );
-            solveOrcaVelocity(
-                desc,
-                pools.scratchPrefVel[0],
-                pools.scratchPrefVel[1],
-                neighbors,
-                null,
-                pools.scratchOutVel,
-                solveOpts,
-            );
-
-            let outVx = pools.scratchOutVel[0];
-            let outVy = pools.scratchOutVel[1];
-            const hLen = Math.hypot(desVx, desVy);
-            if (hLen > 1e-6) {
-                const hx = desVx / hLen;
-                const hy = desVy / hLen;
-                const along = outVx * hx + outVy * hy;
-                const lateral = -outVx * hy + outVy * hx;
-                // When already inside the planted body's disc dead-on, peel out
-                // along the Context Steering starboard tangent instead of reversing.
-                if (along < 0 && Math.abs(lateral) < desc.gaitSpeed * 0.5) {
-                    const pLat = -pools.scratchPrefVel[0] * hy + pools.scratchPrefVel[1] * hx;
-                    const sideSign = pLat < -1e-6 ? -1 : 1;
-                    outVx = (-hy * sideSign) * desc.gaitSpeed;
-                    outVy = (hx * sideSign) * desc.gaitSpeed;
-                }
-            }
-
-            const proposedX = desc.x + outVx * dtSec;
-            const proposedY = desc.y + outVy * dtSec;
-            pools.scratchSteer.x = proposedX;
-            pools.scratchSteer.y = proposedY;
-            const kept = this._strideKeptSteer(walker, pools.scratchSteer);
-            if (
-                !kept
-                || Math.hypot(kept.x - walker.x, kept.y - walker.y) <= 0.001
-                || !this._isSpritePositionWalkable(walker, kept.x, kept.y)
-            ) continue;
-
-            walker.x = kept.x;
-            walker.y = kept.y;
-            walker._orcaVx = outVx;
-            walker._orcaVy = outVy;
-
-            if (Array.isArray(walker.waypoints) && walker.waypoints.length > 1) {
-                let targetObstructed = false;
-                for (let j = 0; j < neighbors.length; j++) {
-                    const body = neighbors[j];
-                    const dx = walker.targetX - body.x;
-                    const dy = (walker.targetY - body.y) * ORCA_Y_SCALE;
-                    if (dx * dx + dy * dy < obstructRadiusSq) {
-                        targetObstructed = true;
-                        break;
-                    }
-                }
-                if (targetObstructed) {
-                    const nextWp = walker.waypoints[1];
-                    const crossingMap = walker._crossingTiles?.();
-                    let onCrossing = false;
-                    if (crossingMap?.size) {
-                        const halfW = TILE_WIDTH * 0.5;
-                        const halfH = TILE_HEIGHT * 0.5;
-                        const wtx = Math.round((walker.targetX / halfW + walker.targetY / halfH) * 0.5);
-                        const wty = Math.round((walker.targetY / halfH - walker.targetX / halfW) * 0.5);
-                        const crossingInts = this._getCrossingIntSet(crossingMap);
-                        onCrossing = Boolean(crossingInts?.has(((wtx + 1024) << 12) | (wty + 1024)));
-                    }
-                    if (!onCrossing && nextWp && walker._isScreenSegmentWalkable?.(kept.x, kept.y, nextWp.x, nextWp.y)) {
-                        walker.waypoints.shift();
-                        walker.targetX = nextWp.x;
-                        walker.targetY = nextWp.y;
-                    }
-                }
-            }
-            steered++;
-        }
-        for (let i = 0; i <= poolIdx; i++) if (pools.pool[i]) pools.pool[i].sprite = null;
-        neighbors.length = 0;
-        return steered;
     },
 
     // 7.4 — the fan ring's places around an anchor, in visit-slot order: the

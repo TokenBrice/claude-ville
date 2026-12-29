@@ -388,3 +388,30 @@ test('the first drops keep ducks retreating, songbirds sheltered and livestock s
     assert.ok(wildlife._drawn.songbirds > 0);
     assert.equal(wildlife._livestockBudget.walking, true);
 });
+
+test('a daytime storm does not retint livestock and time-only grade keys reuse night cells', async () => {
+    const { evaluateGrade } = await import('../../claudeville/src/presentation/character-mode/GradeEvaluator.js');
+    const wildlife = new WildlifeRenderer({});
+    const grade = evaluateGrade({ minuteOfDay: 120, weather: { type: 'clear' } });
+    wildlife._prepareTint(grade);
+    const night = wildlife._prepareFaunaNight({ lightGrade: grade }, true);
+    assert.ok(night);
+    assert.equal(wildlife._prepareFaunaNight({ lightGrade: { ...grade, cacheKey: 'later' } }, true), night);
+    assert.equal(wildlife._prepareFaunaNight({ lightGrade: { ...grade, night: 0 }, lighting: { beaconIntensity: 1 } }, true), null);
+    const canvas = { width: 32, height: 16 };
+    wildlife._tintCache.set('cell', canvas);
+    assert.equal(wildlife.getCanvasBudget().volatilePixels, 512);
+    wildlife.releaseCache();
+    assert.equal(canvas.width, 0);
+});
+
+test('reduced motion keeps residents and drops dragonflies already fading out', async () => {
+    const { ParticleSystem } = await import('../../claudeville/src/presentation/character-mode/ParticleSystem.js');
+    const pool = new ParticleSystem();
+    const resident = pool.spawnDragonfly(1, 1);
+    const leaving = pool.spawnDragonfly(2, 2);
+    pool.releaseDragonflies(1);
+    assert.equal(leaving.alphaFor(false), 0);
+    pool.setMotionEnabled(false);
+    assert.deepEqual(pool.dragonflies, [resident]);
+});

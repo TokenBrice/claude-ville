@@ -429,7 +429,7 @@ test('the planar mirror meets the actual moored hull lip at low, mean and high t
 
 test('Chronicle trail samples persist the selected floor on an overlapping tile', async () => {
     const agent = { id: 'walker', position: { tileX: 9, tileY: 11, surfaceId: 0 } };
-    const sprite = { ...tileToWorld(9, 11), _surfaceIdAt: () => 2 };
+    const sprite = { ...tileToWorld(9, 11), pathfinder: { surfaceRegistry: pilot }, _surfaceIdAt: () => 2 };
     const writes = [];
     const host = Object.assign(Object.create(IsometricRenderer.prototype), {
         world: { agents: new Map([[agent.id, agent]]) }, agentSprites: new Map([[agent.id, sprite]]),
@@ -442,6 +442,13 @@ test('Chronicle trail samples persist the selected floor on an overlapping tile'
     host.trailRenderer._capturePositions([agent], 1000);
     await host.trailRenderer.flush();
     assert.deepEqual(writes.map(p => [p.tileX, p.tileY, p.surfaceId]), [[9, 11, 2], [9, 11, 0]]);
+
+    const points = host.trailRenderer._worldTrailPoints(writes);
+    assert.equal(points[0].y, tileToWorldElevated(9, 11, 2, pilot).y);
+    assert.equal(points[1].y, tileToWorldElevated(9, 11, 0, pilot).y);
+    assert.notEqual(points[0].y, points[1].y);
+    assert.equal(host.trailRenderer._projectSample({ ...writes[1], bridgeLift: 8 }).y, points[1].y - 8);
+    await host.trailRenderer.dispose();
 
     // Recorded-day ChronicleScenario preserves surfaceId on initial add and floor-only updates.
     const scenario = buildChronicleScenario(
@@ -458,4 +465,15 @@ test('Chronicle trail samples persist the selected floor on an overlapping tile'
     const obsStep = scenario.timeline.find(s => s.event === 'agent:observed');
     assert.equal(addStep?.agent?.position?.surfaceId, 2);
     assert.equal(obsStep?.update?.position?.surfaceId, 0);
+});
+
+test('a blocked foothold is rescued on its own surface only', () => {
+    const grid = new Uint8Array(1600);
+    for (const surface of pilot.surfaces) grid[surface.tile] = 1;
+    const paths = new Pathfinder(grid, { surfaceRegistry: pilot });
+    const goal = { tileX: 9, tileY: 10, surfaceId: 0 };
+    assert.equal(paths.findPath({ tileX: 8, tileY: 11, surfaceId: 0 }, goal)[0].surfaceId, 0);
+    assert.equal(paths.nearestWalkable(8, 11, 8, 999), null);
+    const deck = paths.nearestWalkable(8, 11, 8, 2);
+    assert.ok(pilot.getSurface(deck.tileX, deck.tileY, 2));
 });

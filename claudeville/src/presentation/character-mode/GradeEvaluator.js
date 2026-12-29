@@ -692,7 +692,7 @@ export function capSaturation(rgb, maxS = WATER_MAX_SATURATION) {
 
 // Feeds without an atmosphere have no directional light or surface codes.
 // Keep the clear-noon colours without requesting an occluder texture.
-const noon = evaluateGrade({ minuteOfDay: 12 * 60 + 30 });
+const noon = evaluateGrade({ minuteOfDay: gradeKeyMinute('noon') });
 export const NEUTRAL_GRADE = Object.freeze({ ...noon, faceMix: 0, cacheKey: `${noon.cacheKey}|unfaced` });
 
 /**

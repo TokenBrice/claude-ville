@@ -1,6 +1,7 @@
 // Canvas reads the same authored cumulus lobes and wind drift as the resident
 // shaders. The coast mask keeps both the field and the lone cloud off the sea.
 
+import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { BAYER4 } from '../../domain/utils/ColorMath.js';
 import {
     cloudNoiseIntAt,
@@ -98,6 +99,8 @@ function sample(values, u, v) {
     return top + (bottom - top) * ty;
 }
 
+let _coursePattern = null;
+let _courseMatrix = null;
 let _courseCanvas = null;
 let _courseKey = '';
 
@@ -134,6 +137,7 @@ function stampCanvas(previous, w, h, sample) {
 function courseCanvas(covered) {
     const n = cumulusCount(covered);
     if (_courseCanvas && n === _courseKey) return _courseCanvas;
+    _coursePattern = null;
     _courseCanvas = stampCanvas(_courseCanvas, 1600, 640, (x, y) =>
         stampCourse(x * 2 + 1, y * 2 + 1, n, false, x, y));
     _courseKey = n;
@@ -294,13 +298,16 @@ export function drawCloudShadowCourses(ctx, { atmosphere = null, region = null, 
         return drawn;
     }
     const tile = courseCanvas(covered);
-    const pattern = ctx.createPattern(tile, 'repeat');
+    const pattern = _coursePattern ||= ctx.createPattern(tile, 'repeat');
     if (!pattern) return false;
     const drift = cloudCourseDrift(reducedMotion ? null : timeMs, atmosphere?.weather);
-    pattern.setTransform?.(new DOMMatrix([
-        WORLD_PX_PER_TEXEL, 0, 0, WORLD_PX_PER_TEXEL,
-        Math.round(drift.x), Math.round(drift.y),
-    ]));
+    if (pattern.setTransform) {
+        const matrix = _courseMatrix ||= new DOMMatrix();
+        matrix.a = matrix.d = WORLD_PX_PER_TEXEL;
+        matrix.e = Math.round(drift.x);
+        matrix.f = Math.round(drift.y);
+        pattern.setTransform(matrix);
+    }
     ctx.save();
     ctx.clip(mask);
     ctx.imageSmoothingEnabled = false;
@@ -333,4 +340,9 @@ function drawLoneCloud(ctx, region, lone, strength) {
     ctx.drawImage(tile, Math.round(lone.x - extent / 2), Math.round(lone.y - extentY / 2), extent, extentY);
     ctx.restore();
     return true;
+}
+
+export function releaseCloudShadowCourses() {
+    for (const canvas of [_courseCanvas, _loneCanvas, _sunlit?.canvas]) releaseCanvasBackingStore(canvas);
+    _courseCanvas = _loneCanvas = _sunlit = _coursePattern = _courseMatrix = null;
 }

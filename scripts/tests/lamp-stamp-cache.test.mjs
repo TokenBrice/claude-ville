@@ -527,3 +527,58 @@ test('_beginPoolLayer advances the pool frame clock and resets per-frame uncache
         globalThis.document = original;
     }
 });
+
+test('sidecar requests respect the manifest, share pending work, retry and retire on release', async t => {
+    const { emissiveSidecarFor, releaseEmitterCutsBacking, emitterCutsVolatilePixels } =
+        await import('../../claudeville/src/presentation/character-mode/EmitterCuts.js');
+    const requests = [];
+    const original = globalThis.Image;
+    globalThis.Image = class {
+        constructor() { requests.push(this); }
+        width = 10;
+        height = 20;
+    };
+    t.after(() => {
+        if (original) globalThis.Image = original;
+        else delete globalThis.Image;
+        releaseEmitterCutsBacking();
+    });
+    let now = 1000;
+    t.mock.method(Date, 'now', () => now);
+    const assets = {
+        assetVersion: 'v1', getEntry: id => ({ emissiveSidecar: id === 'lamp' }),
+        get: () => ({ src: 'light.png?v=1' }),
+    };
+    const read = () => emissiveSidecarFor(assets, 'lamp');
+    assert.equal(emissiveSidecarFor(assets, 'plain'), null);
+    assert.equal(read(), null);
+    assert.equal(read(), null);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].src, 'light.emissive.png?v=1');
+    requests[0].onerror();
+    assert.equal(read(), null);
+    assert.equal(requests.length, 1);
+    now += 30000;
+    read();
+    requests[1].onload();
+    assert.equal(read(), requests[1]);
+    assert.ok(emitterCutsVolatilePixels().total >= 200);
+    assets.assetVersion = 'v2';
+    assert.equal(read(), null);
+    assert.equal(requests.length, 3);
+    releaseEmitterCutsBacking();
+    assert.equal(requests[2].onload, null);
+    assert.equal(emitterCutsVolatilePixels().total, 0);
+});
+
+test('the midsummer flame and light fixture catch together on the local lamp round', async () => {
+    const { VillageCalendar } = await import('../../claudeville/src/presentation/character-mode/VillageCalendar.js');
+    const calendar = new VillageCalendar();
+    calendar.update(new Date(2026, 5, 20, 21).getTime(), { lampsLit: true });
+    let invalidations = 0;
+    calendar._sprites.set('midsummer-bonfire', { invalidateCache() { invalidations++; } });
+    assert.equal(calendar.lightFixtures(() => false).length, 0);
+    assert.equal(calendar.lightFixtures(() => false).length, 0);
+    assert.equal(calendar.lightFixtures(() => true).length, 1);
+    assert.equal(invalidations, 2);
+});

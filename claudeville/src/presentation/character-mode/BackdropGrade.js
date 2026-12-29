@@ -28,6 +28,7 @@ const VIGNETTE_SCALE = GRADE_CONSTANTS.VIGNETTE_CELL.value;
 let _vignette = null;
 let _vignetteKey = '';
 let _haze = null;
+let _hazePattern = null;
 let _hazeKey = '';
 
 function bucket(values, steps = 64) {
@@ -53,6 +54,7 @@ function vignetteLayer(width, height, grade) {
 function hazeStrip(height, cell, strength, rgb, start = 0.55) {
     const key = `${height}|${cell}|${Math.round(strength * 256)}|${Math.round(start * 64)}|${bucket(rgb)}`;
     if (_haze && _hazeKey === key) return _haze;
+    _hazePattern = null;
     releaseCanvasBackingStore(_haze);
     const small = buildAerialHazeStrip({ height, cell, strength, rgb, start });
     let strip = small;
@@ -71,7 +73,8 @@ function hazeStrip(height, cell, strength, rgb, start = 0.55) {
 }
 
 function fillHaze(ctx, viewport, strip) {
-    const pattern = ctx.createPattern(strip, 'repeat-x');
+    const pattern = _hazePattern || ctx.createPattern(strip, 'repeat-x');
+    if (pattern?.setTransform) _hazePattern = pattern;
     if (!pattern) return;
     ctx.save();
     ctx.imageSmoothingEnabled = false;
@@ -141,4 +144,10 @@ export function drawCanvasAerialHaze(ctx, { viewport, atmosphere, zoom = 1, qual
     const start = aerialHazeStart(fog, clearDay, clearNight);
     const rgb = canvasFramePreimage(grade.fogColor || [0.6, 0.7, 0.78], grade, { postFx });
     fillHaze(ctx, viewport, hazeStrip(viewport.height, artCell(zoom), strength, rgb, start));
+}
+
+export function releaseBackdropGrade() {
+    releaseCanvasBackingStore(_haze);
+    releaseCanvasBackingStore(_vignette);
+    _haze = _hazePattern = _vignette = null;
 }

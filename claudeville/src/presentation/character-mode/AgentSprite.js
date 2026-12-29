@@ -85,13 +85,15 @@ import { AgentGpuOverlayRenderer, departedTableau } from './AgentGpuOverlayRende
 import { codexPoseGripped } from './CodexWeaponPose.js';
 import { CODEX_WEAPON_ASSETS, CodexEquipmentRenderer, codexEquipmentCache, equipmentRecordBuilder } from './CodexEquipmentRenderer.js';
 import { snapBodyPx } from './MotionClock.js';
+import { releasePennantCaches } from './PixelPennant.js';
 import { gradeTone } from './EffectStamps.js';
 import { atWorkstation, drawRequest } from './GuildGestures.js';
 import { CANDLE_OFFSET, FALLBACK_SEAT_DROP, queueCandleStamp, seatLineOffset, seatStoneStamps, tankardLift, tankardSipStep, tankardStamp } from './RestSeats.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
-import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismApex, neonPrismHoverLift } from './NeonEffortPrism.js';
+import { clearNeonPrismStampCache, NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismApex, neonPrismHoverLift } from './NeonEffortPrism.js';
 import {
+    clearClaudeHaloStampCache,
     CLAUDE_HALO_ID_PREFIX,
     claudeEffortHaloStamp,
     claudeHaloHeadCenterY,
@@ -99,6 +101,7 @@ import {
     isClaudeWizardIdentity,
 } from './ClaudeEffortHalo.js';
 import {
+    clearProviderEffortRegaliaCache,
     PROVIDER_REGALIA_ID_PREFIX,
     effortHeadDelta,
     providerEffortRegaliaFamily,
@@ -1290,6 +1293,10 @@ export class AgentSprite {
         AgentSprite.clearOverlayStampCache();
         releaseGroundMarkCaches();
         clearAgentSignatureCache();
+        clearClaudeHaloStampCache();
+        clearNeonPrismStampCache();
+        releasePennantCaches();
+        clearProviderEffortRegaliaCache();
         clearEventShapeCache();
         processedSpriteCachePixels = 0;
         codexEquipmentCache.pixels = 0;
@@ -1594,8 +1601,6 @@ export class AgentSprite {
         // Accessory hysteresis state (D2). `undefined` means no accessory has
         // been committed yet, so the first one applies immediately.
         this._committedAccessory = undefined;
-        this._accessoryCandidate = null;
-        this._accessoryCandidateSince = 0;
         this._bubbleLayoutCacheKey = '';
         this._bubbleLayoutCache = null;
         this._activityTrail = [];
@@ -1763,8 +1768,8 @@ export class AgentSprite {
         return AgentMotionController._routeToRestPlace.call(this);
     }
 
-    _placeTarget(place) {
-        return AgentMotionController._placeTarget.call(this, place);
+    _placeTarget(place, refreshTick) {
+        return AgentMotionController._placeTarget.call(this, place, refreshTick);
     }
 
     _restAtFor(place) {
@@ -2013,8 +2018,8 @@ export class AgentSprite {
         return AgentMotionController._cloneIntentItinerary.call(this, itinerary);
     }
 
-    _adoptIntentWithoutRetarget(intent) {
-        return AgentMotionController._adoptIntentWithoutRetarget.call(this, intent);
+    _adoptIntentWithoutRetarget(intent, allocated) {
+        return AgentMotionController._adoptIntentWithoutRetarget.call(this, intent, allocated);
     }
 
     _shouldRetargetForIntent(intent, nextBuildingType, nextIntentId) {
@@ -4083,8 +4088,6 @@ export class AgentSprite {
 
     _commitAccessoryImmediate(id) {
         this._committedAccessory = id;
-        this._accessoryCandidate = id;
-        this._accessoryCandidateSince = Date.now();
         return id;
     }
 

@@ -666,9 +666,6 @@ export class RitualConductor {
         return this._overflowCount;
     }
 
-    resetOverflowCount() {
-        this._overflowCount = 0;
-    }
 }
 
 export { RITUAL_GESTURE_PERIOD_MS, SCENIC_POINT_POSTURE };

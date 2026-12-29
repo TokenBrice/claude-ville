@@ -490,3 +490,10 @@ function paintBranchPennon(ctx, x, y, tones, {
     ctx.fillStyle = cssOf(tones.finial);
     ctx.fillRect(px, top - 1, 1, 1);
 }
+
+export function releasePennantCaches() {
+    trimRasters(cache, 0);
+    trimRasters(pennonRasters, 0);
+    if (strip) strip.onload = null;
+    strip = stripPixels = null;
+}

@@ -2,8 +2,8 @@ import { trailSampleId } from '../../infrastructure/ChronicleStore.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
-import { canvasPixelCount, releaseCanvasBackingStore } from './CanvasBudget.js';
-import { tileToWorld, worldToTile } from './Projection.js';
+import { VILLAGE_SURFACES } from './SurfaceProjection.js';
+import { tileToWorld, tileToWorldElevated, worldToTile } from './Projection.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { groundOptionsFor, groundStateAt, liquidPrecipitation, snowBucketOf } from './GroundState.js';
 import { dottedCurve } from './EffectStamps.js';
@@ -18,7 +18,6 @@ const CROWD_AGENTS = 100;
 // In a crowd, errored and rate-limited routes share this many overlays. An
 // agent waiting on the operator always keeps its own.
 const MAX_CROWD_ACTION_OVERLAYS = 24;
-const REPAINT_INTERVAL_MS = 2000;
 const PRUNE_INTERVAL_MS = 60000;
 const RETAIN_MS = 60 * 60 * 1000;
 const MIN_SAMPLE_DISTANCE_TILES = 0.2;
@@ -39,8 +38,8 @@ const CAMERA_MOTION_MODES = Object.freeze([
     'director-glide',
 ]);
 const PHASE_COLORS = {
-    morning: '255, 218, 128',
-    afternoon: '232, 224, 194',
+    dawn: '255, 218, 128',
+    day: '232, 224, 194',
     dusk: '255, 164, 96',
     night: '112, 174, 255',
 };
@@ -103,29 +102,10 @@ export function classifyTrailCameraMotion(camera, previousPose = null) {
     return 'stationary';
 }
 
-export function resolveTrailRenderPolicy({
-    totalSamples = 0,
-    selectedAgentId = null,
-    cameraMotion = 'stationary',
-} = {}) {
-    void totalSamples;
-    void cameraMotion;
-    return Object.freeze({
-        historicalMode: 'none',
-        cacheSpace: 'none',
-        repaintOnCameraMotion: false,
-        historicalVisibility: 'hidden',
-        selectedMode: selectedAgentId ? 'recent-direct-overlay' : 'none',
-        actionNeededMode: 'recent-direct-overlay',
-    });
-}
-
 function createCameraMotionStats() {
     return Object.fromEntries(CAMERA_MOTION_MODES.map(mode => [mode, {
         frames: 0,
         drawTimeMs: 0,
-        repaintCount: 0,
-        repaintTimeMs: 0,
     }]));
 }
 
@@ -198,21 +178,20 @@ export class TrailRenderer {
         this.surfaceWetness = 0;
         this.samplesByAgent = new Map();
         this.pending = [];
-        this._stored = new WeakSet(); // samples with a queued or written row
-        this.cache = null;
-        this.cacheKey = '';
-        this.cacheBounds = null;
+        this._queued = new Set();
+        this._inFlight = new Set();
+        this._stored = new WeakSet();
+        this._retryAt = 0;
+        this._retryDelay = 1000;
         this._lastCameraPose = null;
         this._lastCameraMotion = 'stationary';
         this.lastCaptureAt = 0;
         this.lastFlushAt = 0;
-        this.lastRepaintAt = 0;
         this.lastPruneAt = 0;
         this.selectedAgentId = null;
         this.lease = null;
         this._loaded = false;
         this._paused = false;
-        this._needsRepaint = true;
         this._totalSamples = 0;
         this._flushPromise = null;
         this._drainPromise = null;
@@ -225,20 +204,13 @@ export class TrailRenderer {
             duplicateDrops: 0,
             malformedDrops: 0,
             pendingDrops: 0,
+            writeFailures: 0,
             compactedSamples: 0,
             prunedSamples: 0,
             pruneRuns: 0,
-            repaintCount: 0,
-            repaintTimeMs: 0,
-            directDrawCount: 0,
-            directDrawTimeMs: 0,
-            cacheDrawCount: 0,
-            cacheDrawTimeMs: 0,
             selectedOverlayDraws: 0,
             actionOverlayDraws: 0,
             highWaterSamples: 0,
-            highWaterCachePixels: 0,
-            oversizedCacheFallbacks: 0,
             cameraMotion: createCameraMotionStats(),
         };
         this._unsubscribers = [
@@ -249,7 +221,6 @@ export class TrailRenderer {
 
     setMotionScale(scale) {
         this.motionScale = scale === 0 ? 0 : 1;
-        this._needsRepaint = true;
     }
 
     setSelectedAgent(agentId) {
@@ -279,7 +250,6 @@ export class TrailRenderer {
         } catch { /* empty trail on storage failures */ }
         if (this._disposed || this._paused || generation !== this._lifecycleGeneration) return;
         this._loaded = true;
-        this._needsRepaint = true;
     }
 
     async update(agents, now = Date.now(), atmosphere = null) {
@@ -304,7 +274,7 @@ export class TrailRenderer {
             this._capturePositions(agents, now, atmosphere, false);
         }
         const agentCount = agents?.size ?? agents?.length ?? 0;
-        if (visible && this.lease && now - this.lastFlushAt >= trailPersistIntervalMs(agentCount)) {
+        if (visible && this.lease && (this._retryAt ? now >= this._retryAt : now - this.lastFlushAt >= trailPersistIntervalMs(agentCount))) {
             this._queueLatestSamples();
             await this.flush(now);
             if (this._disposed || this._paused || generation !== this._lifecycleGeneration) return;
@@ -368,6 +338,8 @@ export class TrailRenderer {
                 phase: atmosphere?.phase || this._phaseFromDate(now),
             };
             const sprite = this.sprites?.get?.(agent.id);
+            const lift = sprite?.getBridgeLift?.(tileX, tileY, sprite._surfaceIdAt?.(tileX, tileY) ?? sprite.surfaceId);
+            if (lift > 0) sample.bridgeLift = lift;
             if (this.motionScale && sprite?.moving && sprite._stepLength > 0 && !agent.isDeparted) {
                 const surface = this.surfaceAt?.(sprite.x, sprite.y) ?? sprite.getTileType?.(tileX, tileY);
                 if (surface !== 'shallow' && surface !== 'deep' && surface !== 'water') {
@@ -385,20 +357,35 @@ export class TrailRenderer {
 
     async flush(now = Date.now()) {
         this.lastFlushAt = now;
-        if (this._flushPromise) {
-            await this._flushPromise;
-        }
+        while (this._flushPromise) await this._flushPromise;
         if (!this.pending.length || !this.store) return 0;
-        const batch = this.pending.splice(0, this.pending.length);
+        const batch = this.pending.splice(0);
+        this._inFlight = this._queued;
+        this._queued = new Set();
         const store = this.store;
         const operation = Promise.resolve()
             .then(() => store.bulkPut('trailSamples', batch))
-            .catch(() => 0);
+            .then(count => {
+                for (const sample of batch) this._stored.add(sample);
+                this._retryAt = 0;
+                this._retryDelay = 1000;
+                return count;
+            }, () => {
+                this._stats.writeFailures++;
+                this._retryAt = now + this._retryDelay;
+                this._retryDelay = Math.min(this._retryDelay * 2, PERSIST_INTERVAL_MS);
+                // A newer footprint edit supersedes the failed copy.
+                this.pending = batch.filter(sample => !this._queued.has(sample)).concat(this.pending);
+                this._queued = new Set(this.pending);
+                this._boundPending();
+                return 0;
+            });
         this._flushPromise = operation;
         try {
             return await operation;
         } finally {
-            if (this._flushPromise === operation) this._flushPromise = null;
+            this._inFlight.clear();
+            this._flushPromise = null;
         }
     }
 
@@ -409,6 +396,7 @@ export class TrailRenderer {
             while (this._flushPromise || (this.pending.length && this.store)) {
                 if (this._flushPromise) await this._flushPromise;
                 if (this.pending.length && this.store) flushed += Number(await this.flush(now)) || 0;
+                if (this._retryAt) break; // A failed final write must not spin during teardown.
             }
             return flushed;
         })();
@@ -423,14 +411,8 @@ export class TrailRenderer {
         if (this._disposed || this._paused || !ctx || !camera || !viewport) return;
         const drawStartedAt = timerNow();
         const motionMode = classifyTrailCameraMotion(camera, this._lastCameraPose);
-        const policy = resolveTrailRenderPolicy({
-            totalSamples: this._totalSamples,
-            selectedAgentId: this.selectedAgentId,
-            cameraMotion: motionMode,
-        });
         this._lastCameraMotion = motionMode;
         try {
-            if (this.cache) this.releaseCache();
             // Ambient history is deliberately invisible. Only a short recent
             // route for selection or action-needed state survives, preventing
             // long-lived paths from webbing over the authored village.
@@ -450,7 +432,6 @@ export class TrailRenderer {
         this._disposePromise = this.drain();
         for (const off of this._unsubscribers) off?.();
         this._unsubscribers = [];
-        this.releaseCache();
         return this._disposePromise;
     }
 
@@ -461,14 +442,12 @@ export class TrailRenderer {
             this._lifecycleGeneration++;
         }
         this.releaseLease();
-        this.releaseCache();
     }
 
     resume() {
         if (this._disposed || !this._paused) return;
         this._paused = false;
         this._lifecycleGeneration++;
-        this._needsRepaint = true;
     }
 
     releaseLease() {
@@ -476,24 +455,6 @@ export class TrailRenderer {
         if (this.lease) this._queueLatestSamples();
         this.lease?.release?.();
         this.lease = null;
-    }
-
-    releaseCache() {
-        releaseCanvasBackingStore(this.cache);
-        this.cache = null;
-        this.cacheKey = '';
-        this.cacheBounds = null;
-        this._needsRepaint = true;
-    }
-
-    getCanvasBudget() {
-        return {
-            volatilePixels: canvasPixelCount(this.cache),
-            cacheKey: this.cacheKey,
-            pendingSamples: this.pending.length,
-            flushInFlight: this._flushPromise !== null,
-            ...this.getDiagnostics(),
-        };
     }
 
     getDiagnostics() {
@@ -517,14 +478,8 @@ export class TrailRenderer {
             directRenderLimit: DIRECT_RENDER_SAMPLE_LIMIT,
             actionRenderLimit: MAX_ACTION_RENDER_SAMPLES,
             minimumDistanceTiles: MIN_SAMPLE_DISTANCE_TILES,
-            cacheSpace: this.cache ? 'world' : 'none',
-            cacheBounds: this.cacheBounds ? { ...this.cacheBounds } : null,
             cameraMotionMode: this._lastCameraMotion,
-            renderPolicy: resolveTrailRenderPolicy({
-                totalSamples: this._totalSamples,
-                selectedAgentId: this.selectedAgentId,
-                cameraMotion: this._lastCameraMotion,
-            }),
+            inFlightSamples: this._inFlight.size,
         };
     }
 
@@ -572,7 +527,6 @@ export class TrailRenderer {
         }
         this.samplesByAgent.set(agentId, list);
         this._stats.highWaterSamples = Math.max(this._stats.highWaterSamples, this._totalSamples);
-        this._needsRepaint = true;
         return true;
     }
 
@@ -581,31 +535,43 @@ export class TrailRenderer {
         // rain must not bring it back when another tab restores the hour.
         // A print that never got a row has nothing to erase.
         delete sample.footprint;
-        if (persist && this.store && this._stored.has(sample)) this._queueSample(sample);
+        if (persist && this.store && (this._stored.has(sample) || this._inFlight.has(sample))) this._queueSample(sample);
     }
 
     _queueLatestSamples() {
         if (!this.store) return;
         for (const samples of this.samplesByAgent.values()) {
             const latest = samples.at(-1);
-            if (latest && !this._stored.has(latest)) this._queueSample(latest);
+            if (latest && !this._stored.has(latest) && !this._inFlight.has(latest)) this._queueSample(latest);
         }
     }
 
     _queueSample(sample) {
-        this._stored.add(sample);
+        if (this._queued.has(sample)) return;
+        this._queued.add(sample);
         this.pending.push(sample);
+        this._boundPending();
+    }
+
+    _boundPending() {
         if (this.pending.length > MAX_PENDING_SAMPLES) {
             const excess = this.pending.length - MAX_PENDING_SAMPLES;
-            this.pending.splice(0, excess);
+            for (const sample of this.pending.splice(0, excess)) this._queued.delete(sample);
             this._stats.pendingDrops += excess;
         }
     }
 
-    _shouldRepaint(now) {
-        if (!this.cache) return true;
-        if (this.motionScale === 0) return this._needsRepaint;
-        return this._needsRepaint && now - this.lastRepaintAt >= REPAINT_INTERVAL_MS;
+    _projectSample(sample) {
+        const { tileX, tileY, surfaceId } = sample;
+        const sprite = this.sprites?.get?.(sample.agentId);
+        const registry = sprite?.pathfinder?.surfaceRegistry ?? VILLAGE_SURFACES;
+        const floor = surfaceId ?? registry.resolveLegacySurface(tileX, tileY)?.surfaceId;
+        const projected = tileToWorldElevated(tileX, tileY, floor, registry)
+            ?? tileToWorldElevated(tileX, tileY, undefined, registry) ?? tileToWorld(tileX, tileY);
+        // World sprites return the bridge deck or the floor height, never their sum.
+        const lift = sample.bridgeLift ?? sprite?.getBridgeLift?.(tileX, tileY, floor);
+        if (lift > 0) projected.y = tileToWorld(tileX, tileY).y - lift;
+        return projected;
     }
 
     _drawSemanticTrailOverlays(ctx, camera, now, preserveTransform = false) {
@@ -618,7 +584,7 @@ export class TrailRenderer {
                 const age = 1 - Math.max(0, now - print.ts) / RETAIN_MS;
                 const strength = this._footprintStrength(print);
                 if (age <= 0 || strength <= 0) continue;
-                const at = tileToWorld(print.tileX, print.tileY);
+                const at = this._projectSample(print);
                 ctx.globalAlpha = alpha * 0.45 * footprintAlphaStep(age * strength);
                 ctx.fillStyle = print.footprint === 'snow' ? ART_RAMPS.slate[1] : ART_RAMPS.dirt[0];
                 ctx.fillRect(Math.round(at.x) - 1, Math.round(at.y) - 1, 1, 2);
@@ -658,7 +624,7 @@ export class TrailRenderer {
     _worldTrailPoints(samples) {
         const points = [];
         for (const sample of samples) {
-            const world = tileToWorld(sample.tileX, sample.tileY);
+            const world = this._projectSample(sample);
             points.push({ x: world.x, y: world.y, ts: sample.ts, phase: sample.phase });
         }
         return points;
@@ -677,7 +643,7 @@ export class TrailRenderer {
             baseAlpha: selected ? 0.30 : actionNeeded ? 0.28 : 0,
             dot: 1,
             step: selected ? 2 : 3,
-            rgbForPoint: (point) => PHASE_COLORS[point.phase] || PHASE_COLORS.afternoon,
+            rgbForPoint: (point) => PHASE_COLORS[point.phase] || PHASE_COLORS.day,
         });
     }
 
@@ -686,6 +652,7 @@ export class TrailRenderer {
         this.lastPruneAt = now;
         this._stats.pruneRuns++;
         const cutoff = now - RETAIN_MS;
+        this.footprints = this.footprints.filter(print => print.ts > cutoff);
         for (const [agentId, samples] of this.samplesByAgent) {
             let firstKept = 0;
             while (firstKept < samples.length && samples[firstKept].ts < cutoff) firstKept++;
@@ -694,7 +661,6 @@ export class TrailRenderer {
             this._totalSamples -= firstKept;
             this._stats.prunedSamples += firstKept;
             if (!samples.length) this.samplesByAgent.delete(agentId);
-            this._needsRepaint = true;
         }
     }
 
@@ -753,7 +719,6 @@ export class TrailRenderer {
                 this._recordCompaction(samples.length);
             }
         }
-        this._needsRepaint = true;
     }
 
     _minimumRetainedSamples(agentId) {
@@ -778,8 +743,8 @@ export class TrailRenderer {
     _phaseFromDate(now) {
         const hour = new Date(now).getHours();
         if (hour < 6 || hour >= 21) return 'night';
-        if (hour < 12) return 'morning';
-        if (hour < 18) return 'afternoon';
+        if (hour < 8) return 'dawn';
+        if (hour < 18) return 'day';
         return 'dusk';
     }
 }
