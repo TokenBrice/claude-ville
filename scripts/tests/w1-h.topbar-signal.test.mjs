@@ -99,10 +99,19 @@ test('connection labels require a snapshot and age into stale', () => {
 });
 
 test('every concrete topbar class emitted by TopBar has a stylesheet rule', async () => {
-    const source = await readFile(
-        new URL('../../claudeville/src/presentation/shared/TopBar.js', import.meta.url),
+    const modules = [
+        'TopBar.js',
+        'TopBarAttentionParts.js',
+        'TopBarChangelog.js',
+        'TopBarPopoverController.js',
+        'TopBarSoundPopover.js',
+        'TopBarSpendPopover.js',
+        'TopBarConnectionPopover.js',
+    ];
+    const source = (await Promise.all(modules.map(name => readFile(
+        new URL(`../../claudeville/src/presentation/shared/${name}`, import.meta.url),
         'utf8',
-    );
+    )))).join('\n');
     const css = await readFile(
         new URL('../../claudeville/css/topbar.css', import.meta.url),
         'utf8',
