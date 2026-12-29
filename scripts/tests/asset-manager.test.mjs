@@ -105,6 +105,7 @@ test('metadata is fetched once and atlas loads overlap albedo without racing loo
     const reads = [], images = [];
     const manifest = {
         style: { assetVersion: 'test' },
+        palettes: { claude: { trim: ['#d97757'] } },
         props: [{ id: 'prop.test', materialSidecar: true }],
         characters: [{ id: 'agent.undemanded' }],
         atlases: [{ id: 'page', metadata: 'page.json', channels: { material: 'page.png' } }],
@@ -112,12 +113,11 @@ test('metadata is fetched once and atlas loads overlap albedo without racing loo
     manager._fetchText = async path => {
         reads.push(path);
         if (path.endsWith('manifest.yaml')) return JSON.stringify(manifest);
-        if (path.endsWith('palettes.yaml')) return '{"palette":true}';
         return '{"width":4,"height":4}';
     };
     const parser = Promise.resolve({ load: JSON.parse });
     assert.equal(await manager.prepareMetadata({ parser }), true);
-    assert.equal(manager.palettes.palette, true);
+    assert.deepEqual(manager.palettes, manifest.palettes);
     let finishAlbedo;
     manager._loadImage = () => new Promise(resolve => { finishAlbedo = resolve; });
     manager._loadOptionalImage = async path => {
@@ -130,14 +130,14 @@ test('metadata is fetched once and atlas loads overlap albedo without racing loo
     assert.deepEqual(images, ['page.png']);
     finishAlbedo({ img: { width: 2, height: 2 }, ok: true });
     assert.equal(await ready, true);
-    assert.deepEqual(reads, ['assets/sprites/manifest.yaml', 'assets/sprites/palettes.yaml', 'page.json?v=test']);
+    assert.deepEqual(reads, ['assets/sprites/manifest.yaml', 'page.json?v=test']);
     assert.deepEqual(images, ['page.png', 'assets/sprites/props/prop.test.material.png']);
     assert.equal(manager.getCompanion('prop.test', 'material'), null);
     assert.match(manager.materialDebugSnapshot().optionalMisses[0].reason, /dimension/);
     assert.equal(manager.cacheStats().bitmaps, 1);
 });
 
-test('metadata cancellation and palette parse errors leave the manifest retryable', async t => {
+test('metadata cancellation and manifest parse errors leave the manifest retryable', async t => {
     const manager = managerFor(t);
     const controller = new AbortController();
     manager._fetchText = async () => '{}';
@@ -146,11 +146,13 @@ test('metadata cancellation and palette parse errors leave the manifest retryabl
     controller.abort();
     assert.equal(await pending, false);
     assert.equal(manager.manifest, null);
-    manager._fetchText = async path => path.endsWith('palettes.yaml') ? 'invalid' : '{}';
+    manager._fetchText = async () => 'invalid';
     await assert.rejects(manager.prepareMetadata({ parser }), /failed to parse YAML/);
     assert.equal(manager.manifest, null);
+    assert.equal(manager.palettes, null);
     manager._fetchText = async () => '{}';
     assert.equal(await manager.prepareMetadata({ parser }), true);
+    assert.deepEqual(manager.palettes, {});
 });
 
 test('pressure respects pins, prices strip companions and reloads evicted channels exactly once', async t => {

@@ -6,7 +6,6 @@ import yaml from 'js-yaml';
 export const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 export const spritesRoot = join(repoRoot, 'claudeville', 'assets', 'sprites');
 export const manifestPath = join(spritesRoot, 'manifest.yaml');
-export const palettesPath = join(spritesRoot, 'palettes.yaml');
 
 export const SPRITE_GROUP_KEYS = Object.freeze([
     'characters',

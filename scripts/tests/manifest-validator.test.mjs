@@ -67,6 +67,27 @@ test('manifest validation rejects missing, empty and duplicate sprite IDs before
     }
 });
 
+test('manifest validation enforces manifest.palettes structure and character palette_layer keys', t => {
+    t.mock.method(console, 'warn', () => {});
+    const error = t.mock.method(console, 'error', () => {});
+    t.mock.method(console, 'log', () => {});
+
+    const missing = fixture();
+    delete missing.palettes;
+    assert.equal(validateManifest(missing, otherFiles), 1);
+    assert.match(error.mock.calls.at(-1).arguments[0], /manifest\.palettes must be a non-empty provider mapping/);
+
+    const badTrim = fixture();
+    badTrim.palettes = { ...badTrim.palettes, claude: { trim: ['not-a-hex'] } };
+    assert.equal(validateManifest(badTrim, otherFiles), 1);
+    assert.match(error.mock.calls.at(-1).arguments[0], /manifest\.palettes\.claude\.trim must be a non-empty list/);
+
+    const unknownLayer = fixture();
+    unknownLayer.characters = [{ ...unknownLayer.characters[0], palette_layer: 'unknown-provider' }];
+    assert.equal(validateManifest(unknownLayer, otherFiles), 1);
+    assert.match(error.mock.calls.at(-1).arguments[0], /references unknown palette_layer "unknown-provider"/);
+});
+
 test('ledger updates retain line endings and leave neighbouring entries alone', () => {
     for (const eol of ['\n', '\r\n']) {
         const source = ['characters:', '  - id: agent.test', '    provenance:', '      old: true', '  - id: agent.other', ''].join(eol);

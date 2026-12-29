@@ -6,8 +6,6 @@ import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import yaml from 'js-yaml';
-import { canonicalize } from './atlas-packing.mjs';
 import { readPng } from './lib/png.mjs';
 import {
     PORTRAIT_FIELDS,
@@ -15,7 +13,6 @@ import {
     collectSpriteEntries,
     expectedPathsForEntry,
     loadSpriteManifest,
-    palettesPath,
     pathForEntry,
     portraitPathForEntry,
     portraitPathsForEntry,
@@ -96,8 +93,6 @@ function main() {
 }
 
 export function validateManifest(manifest, orphanAllowlist = new Set()) {
-    const palettes = yaml.load(readFileSync(palettesPath, 'utf8'));
-
     const expected = new Set();
     const ids = new Set();
     const groups = new Map();
@@ -184,14 +179,14 @@ export function validateManifest(manifest, orphanAllowlist = new Set()) {
         },
     });
 
-    const invalidPalettes = validatePaletteParity(manifest, palettes);
+    const invalidPalettes = validateManifestPalettes(manifest);
     const invalidMaterialAssets = materialValidation.errors;
     const invalidTexelTransforms = validateTexelTransforms({ root: repoRoot, manifestEntries });
 
     const unreferencedIds = validateReferencedIds(manifest);
     warnings += materialValidation.warnings;
 
-    console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  unreferenced IDs: ${unreferencedIds}  warnings: ${warnings}`);
+    console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  invalid manifest entries: ${invalidManifest}  invalid palettes: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  unreferenced IDs: ${unreferencedIds}  warnings: ${warnings}`);
     const errors = missing + orphans + duplicatePngs + invalidManifest + invalidPalettes + invalidCharacters
         + invalidEquipment + invalidAtmosphere + invalidMaterialAssets + invalidTexelTransforms + unreferencedIds;
     return errors > 0 || warnings > 0 ? 1 : 0;
@@ -563,16 +558,35 @@ function validateStructureMask(entry, width, height) {
     return errors;
 }
 
-function validatePaletteParity(manifest, palettes) {
-    if (!deepEqualCanonical(manifest.palettes || {}, palettes || {})) {
-        console.error(`INVALID PALETTES: palettes.yaml must exactly mirror the palettes block in manifest.yaml`);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function validateManifestPalettes(manifest) {
+    const palettes = manifest?.palettes;
+    if (!palettes || typeof palettes !== 'object' || Array.isArray(palettes) || Object.keys(palettes).length === 0) {
+        console.error('INVALID PALETTES: manifest.palettes must be a non-empty provider mapping');
         return 1;
     }
-    return 0;
-}
-
-function deepEqualCanonical(left, right) {
-    return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right));
+    let errors = 0;
+    for (const [provider, palette] of Object.entries(palettes)) {
+        if (!provider.trim() || !palette || typeof palette !== 'object' || Array.isArray(palette)) {
+            console.error(`INVALID PALETTES: manifest.palettes.${provider} must be a mapping`);
+            errors++;
+            continue;
+        }
+        const trim = palette.trim;
+        if (!Array.isArray(trim) || trim.length === 0
+            || !trim.every((color) => typeof color === 'string' && HEX_COLOR_RE.test(color))) {
+            console.error(`INVALID PALETTES: manifest.palettes.${provider}.trim must be a non-empty list of #RRGGBB hex colors`);
+            errors++;
+        }
+    }
+    for (const entry of collectSpriteEntries(manifest, ['characters'])) {
+        if (entry?.palette_layer && !Object.hasOwn(palettes, entry.palette_layer)) {
+            console.error(`INVALID PALETTES: ${entry.id} references unknown palette_layer "${entry.palette_layer}"`);
+            errors++;
+        }
+    }
+    return errors;
 }
 
 function validateCharacterSheet(entry, read) {

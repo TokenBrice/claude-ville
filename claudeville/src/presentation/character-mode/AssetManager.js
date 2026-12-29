@@ -548,16 +548,14 @@ export class AssetManager {
         const generation = this._loadGeneration;
         if (!this._canCommitLoad(signal, generation)) return false;
         if (this.manifest) return true;
-        const [yaml, manifestText, palettesText] = await Promise.all([
+        const [yaml, manifestText] = await Promise.all([
             parser,
             this._fetchText(this.manifestPath, { signal }),
-            this._fetchText('assets/sprites/palettes.yaml', { signal }),
         ]);
         if (!this._canCommitLoad(signal, generation)) return false;
-        let manifest, palettes;
+        let manifest;
         try {
             manifest = yaml.load(manifestText);
-            palettes = yaml.load(palettesText);
         } catch (err) {
             throw new Error(`[AssetManager] failed to parse YAML: ${err.message}`);
         }
@@ -565,7 +563,9 @@ export class AssetManager {
         this._entryById = this._indexManifestEntries(entries);
         this._entriesCache = entries;
         this.manifest = manifest;
-        this.palettes = palettes;
+        this.palettes = manifest?.palettes && typeof manifest.palettes === 'object' && !Array.isArray(manifest.palettes)
+            ? manifest.palettes
+            : {};
         this.assetVersion = manifest?.style?.assetVersion || null;
         return true;
     }

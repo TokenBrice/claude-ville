@@ -13,7 +13,7 @@ export {
 
 // Compositor produces per-agent character bitmaps by:
 // 1. selecting a model/provider base sheet,
-// 2. recolouring provider trim from palettes.yaml (plan 2.6: provider hue lives
+// 2. recolouring provider trim from manifest.yaml's `palettes` block (plan 2.6: provider hue lives
 //    in trim) and giving the authored robe the agent's crowd variant: a value
 //    step plus a hue rotation bounded to ±ROBE_HUE_LIMIT_DEG (W2.3),
 // 3. compositing an allowed runtime effort/accessory overlay over the head pixels,
