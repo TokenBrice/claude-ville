@@ -212,7 +212,6 @@ function detachWorldControls(renderer) {
     renderer.postcardStudio?.destroy();
     renderer.retoldScrubber?.destroy();
     renderer._onModeChanged = null;
-    renderer.chronicler?.destroy?.();
 }
 
 function clearWorldSnapshots(renderer) {

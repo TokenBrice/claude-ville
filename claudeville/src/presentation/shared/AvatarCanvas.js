@@ -442,15 +442,20 @@ export class AvatarCanvas {
         // 2.6 — last painted identity signature; repeated draw() calls from the
         // 1 Hz panel refresh repaint nothing while the signature holds.
         this._paintedKey = null;
+        this._unsubscribeSharedCompositor = null;
         loadSpriteMetadata();
+        this.draw();
+        // Register only after the initial draw() succeeds so a broken canvas or
+        // bad draw never leaks an orphaned instance into AVATAR_CANVASES.
         AVATAR_CANVASES.add(this);
         // 1.7 — redraw once the world's shared Compositor registers (avatars
         // can be created before the world renderer boots); the composited
         // path replaces the raw-sheet fallback on the next draw.
-        this._unsubscribeSharedCompositor = Compositor.onSharedAvailable(() => {
-            if (AVATAR_CANVASES.has(this)) this.redraw();
-        });
-        this.draw();
+        if (!Compositor.shared()) {
+            this._unsubscribeSharedCompositor = Compositor.onSharedAvailable(() => {
+                if (AVATAR_CANVASES.has(this)) this.redraw();
+            });
+        }
     }
 
     // Force the next draw to repaint even if the identity signature is
@@ -479,7 +484,12 @@ export class AvatarCanvas {
         const w = this.canvas.width;
         const h = this.canvas.height;
         const app = this.agent?.appearance || {};
-        const identity = getModelVisualIdentity(this.agent.model, this.agent.effort, this.agent.provider, this.agent.id);
+        const identity = getModelVisualIdentity(
+            this.agent?.model,
+            this.agent?.effort,
+            this.agent?.provider,
+            this.agent?.id,
+        );
         const accent = identity.accent?.[0] || app.skin;
 
         const key = this._renderKey(identity, app);
@@ -925,7 +935,11 @@ export class AvatarCanvas {
      * accent, escalating with reasoning effort tier. Falls back to gold.
      */
     auraColor() {
-        const identity = getModelVisualIdentity(this.agent.model, this.agent.effort, this.agent.provider);
+        const identity = getModelVisualIdentity(
+            this.agent?.model,
+            this.agent?.effort,
+            this.agent?.provider,
+        );
         const accent = identity.accent || [];
         const byTier = { minimal: 0, low: 0, medium: 0, high: 1, xhigh: 2, max: 2, ultra: 2 };
         const idx = byTier[identity.effortTier] ?? 0;

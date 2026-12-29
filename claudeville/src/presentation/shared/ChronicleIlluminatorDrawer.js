@@ -7,9 +7,25 @@ import {
 import { EVENTS } from '../../domain/events/eventNames.js';
 import { el, replaceChildren } from './DomSafe.js';
 import { getModelVisualIdentity } from './ModelVisualIdentity.js';
+import { storageGet, storageSet } from './SafeStorage.js';
 
 const ILLUMINATOR_ORIGIN = 'http://claudeville.local';
 const ILLUMINATOR_API_PREFIX = '/api/illuminator/';
+export const ILLUMINATOR_DETAIL_MODE_STORAGE_KEY = 'claudeville.illuminator.mode.v1';
+
+function resolveIlluminatorStorage(storageOverride = null) {
+    if (storageOverride) return storageOverride;
+    try {
+        return globalThis.window?.localStorage ?? null;
+    } catch {
+        return null;
+    }
+}
+
+function readStoredDetailMode(storage) {
+    const saved = storageGet(storage, ILLUMINATOR_DETAIL_MODE_STORAGE_KEY);
+    return saved && Object.hasOwn(ILLUMINATOR_DETAIL_MODES, saved) ? saved : 'personalized';
+}
 
 export const ILLUMINATOR_PERSONALIZED_COPY =
     'In Personalized Day (default), Paint Plate sends Gemini the date, activity counts, peak period, project and villager names, sanitized commit and release themes, milestones, character portraits, and your optional note.';
@@ -81,16 +97,18 @@ export class ChronicleIlluminatorDrawer {
         onExportTapestry = null,
         onReportFailure = null,
         getActiveContext = null,
+        storage = null,
     } = {}) {
         this._fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
         this._onOpenSettings = typeof onOpenSettings === 'function' ? onOpenSettings : null;
         this._onExportTapestry = typeof onExportTapestry === 'function' ? onExportTapestry : null;
         this._onReportFailure = typeof onReportFailure === 'function' ? onReportFailure : null;
         this._getActiveContext = typeof getActiveContext === 'function' ? getActiveContext : null;
+        this._storage = resolveIlluminatorStorage(storage);
 
         this.open = false;
         this.style = 'storybook';
-        this.detailMode = 'personalized';
+        this.detailMode = readStoredDetailMode(this._storage);
         this.dayNote = '';
         this.status = null;
         this.plates = [];
@@ -161,6 +179,14 @@ export class ChronicleIlluminatorDrawer {
         this._onExportTapestry = null;
         this._onReportFailure = null;
         this._getActiveContext = null;
+        this._storage = null;
+    }
+
+    setDetailMode(modeKey) {
+        if (!Object.hasOwn(ILLUMINATOR_DETAIL_MODES, modeKey)) return false;
+        this.detailMode = modeKey;
+        storageSet(this._storage, ILLUMINATOR_DETAIL_MODE_STORAGE_KEY, modeKey);
+        return true;
     }
 
     buildScene({ dateKey, summary, events, sky }) {
@@ -455,7 +481,7 @@ export class ChronicleIlluminatorDrawer {
             btn.setAttribute('aria-pressed', String(active));
             btn.disabled = this.painting;
             btn.addEventListener('click', () => {
-                this.detailMode = modeKey;
+                this.setDetailMode(modeKey);
                 this.refresh();
             });
             return btn;

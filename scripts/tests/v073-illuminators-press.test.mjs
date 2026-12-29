@@ -11,6 +11,10 @@ import {
 } from '../../claudeville/src/presentation/shared/AvatarCanvas.js';
 import { ChroniclePanel, buildChronicleDayMilestones } from '../../claudeville/src/presentation/shared/ChroniclePanel.js';
 import {
+    ChronicleIlluminatorDrawer,
+    ILLUMINATOR_DETAIL_MODE_STORAGE_KEY,
+} from '../../claudeville/src/presentation/shared/ChronicleIlluminatorDrawer.js';
+import {
     TAPESTRY_BANDS,
     renderChronicleTapestry,
 } from '../../claudeville/src/presentation/shared/ChronicleTapestry.js';
@@ -195,6 +199,66 @@ test('Illuminate Day and Release disclose the personalized default and point to 
     drawer.querySelector('[data-illuminator-mode="symbolic"]').click();
     assert.equal(selectedMode(), 'Strict Zero-PII');
     assert.match(privacy(), /Strict Zero-PII.*Gemini.*symbolic scene.*omits.*project and villager names.*themes.*note/);
+});
+
+test('ChronicleIlluminatorDrawer persists Strict Zero-PII mode across reloads via SafeStorage', (t) => {
+    const store = new Map();
+    const fakeStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+    };
+    installFolioGlobals(t, {
+        Node: MiniElement,
+        window: { localStorage: fakeStorage },
+        document: {
+            createElement: tag => new MiniElement(tag),
+            createTextNode: textContent => ({ nodeType: 3, textContent }),
+        },
+    });
+    const dateKey = '2026-11-19';
+    const context = { dateKey, events: [], summary: {} };
+
+    // 1) First run defaults to personalized without writing to storage.
+    const first = new ChronicleIlluminatorDrawer({ fetchImpl: null });
+    assert.equal(first.detailMode, 'personalized');
+    assert.equal(store.has(ILLUMINATOR_DETAIL_MODE_STORAGE_KEY), false);
+
+    const firstEl = first.createDrawer(context);
+    first.toggle(null, dateKey);
+    firstEl.querySelector('[data-illuminator-mode="symbolic"]').click();
+    assert.equal(first.detailMode, 'symbolic');
+    assert.equal(store.get(ILLUMINATOR_DETAIL_MODE_STORAGE_KEY), 'symbolic');
+
+    // 2) Reloading restores Strict Zero-PII mode and omits the personalized note input.
+    const reloaded = new ChronicleIlluminatorDrawer({ fetchImpl: null });
+    assert.equal(reloaded.detailMode, 'symbolic');
+    const reloadedEl = reloaded.createDrawer(context);
+    reloaded.toggle(null, dateKey);
+    assert.equal(reloadedEl.querySelector('.chronicle__illuminator-mode-pill--active').textContent, 'Strict Zero-PII');
+    assert.equal(reloadedEl.querySelector('.chronicle__illuminator-note-input'), null);
+
+    // 3) Switching back to Personalized Day persists across the next reload.
+    reloadedEl.querySelector('[data-illuminator-mode="personalized"]').click();
+    assert.equal(store.get(ILLUMINATOR_DETAIL_MODE_STORAGE_KEY), 'personalized');
+    const third = new ChronicleIlluminatorDrawer({ fetchImpl: null });
+    assert.equal(third.detailMode, 'personalized');
+
+    // 4) Invalid or prototype-named stored values safely fall back to personalized.
+    for (const invalid of ['', 'bogus', 'toString', '__proto__']) {
+        store.set(ILLUMINATOR_DETAIL_MODE_STORAGE_KEY, invalid);
+        const drawer = new ChronicleIlluminatorDrawer({ fetchImpl: null });
+        assert.equal(drawer.detailMode, 'personalized', `invalid value ${JSON.stringify(invalid)} defaults to personalized`);
+    }
+
+    // 5) Throwing storage never crashes construction or mode toggling.
+    const throwingStorage = {
+        getItem() { throw new Error('blocked'); },
+        setItem() { throw new Error('quota'); },
+    };
+    const safe = new ChronicleIlluminatorDrawer({ fetchImpl: null, storage: throwingStorage });
+    assert.equal(safe.detailMode, 'personalized');
+    assert.equal(safe.setDetailMode('symbolic'), true);
+    assert.equal(safe.detailMode, 'symbolic');
 });
 
 test('Postcard supports all 4 mat presets and stamps corner ornaments + wax seal cleanly', () => {

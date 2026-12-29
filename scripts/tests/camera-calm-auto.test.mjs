@@ -677,3 +677,41 @@ test('FREE mode (autoMode === false) suppresses #54 empty-village tour and #50 i
         assert.equal(autoDriftCam.y, basePose.y);
     }
 });
+
+test('setAutoMode(false) cancels an in-flight system glide and settles zoom while leaving user glides alone', () => {
+    const startGlide = (camera, owner) => {
+        camera.fatFlight = true;
+        camera.zoom = 1;
+        camera.x = 840;
+        camera.y = -100;
+        camera.glideToWorld(
+            { minX: -100, maxX: 100, minY: 500, maxY: 700 },
+            { maxZoom: 2, minZoom: 1, owner },
+        );
+        for (let i = 0; i < 40; i++) {
+            camera.update(25);
+            if (camera._directorGlide && Math.abs(camera.zoom - Math.round(camera.zoom)) > 0.15) break;
+        }
+        assert.equal(camera._directorGlide?.owner, owner);
+        assert.ok(Math.abs(camera.zoom - Math.round(camera.zoom)) > 0.15, `expected fractional zoom, got ${camera.zoom}`);
+    };
+
+    // System glide is immediately cancelled when switching to FREE mode.
+    const camSys = new Camera(canvasOf(1680, 1032, 1));
+    startGlide(camSys, 'system');
+    camSys.setAutoMode(false);
+    assert.equal(camSys.isDirectorGliding(), false, 'setAutoMode(false) cancels in-flight system glide');
+    assert.equal(camSys._directorGlide, null);
+    camSys.update(200);
+    assert.ok(camSys.zoomSteps.includes(camSys.zoom), `system glide settled onto crisp rung: ${camSys.zoom}`);
+    const settled = { x: camSys.x, y: camSys.y, zoom: camSys.zoom };
+    camSys.update(1000);
+    assert.deepEqual({ x: camSys.x, y: camSys.y, zoom: camSys.zoom }, settled);
+
+    // Operator-owned glide continues undisturbed when switching to FREE mode.
+    const camUser = new Camera(canvasOf(1680, 1032, 1));
+    startGlide(camUser, 'user');
+    camUser.setAutoMode(false);
+    assert.equal(camUser.isDirectorGliding(), true, 'setAutoMode(false) preserves user-owned glide');
+    assert.equal(camUser._directorGlide?.owner, 'user');
+});

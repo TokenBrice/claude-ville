@@ -6,7 +6,6 @@ import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { MUTUAL_CHAT_MAX_MS, ONE_SIDED_CHAT_GRACE_MS } from './AgentSprite.js';
 import { createTrackedRosterMap } from './CrowdStepper.js';
-import { worldToTile } from './Projection.js';
 import { notifySquadWatchers } from './SquadNotice.js';
 import { supportHeight } from './SurfaceProjection.js';
 import { WorldAgentSprite } from './WorldAgentSprite.js';
@@ -361,10 +360,8 @@ export const agentRosterController = {
     },
 
     /**
-     * 2.4 — affinity-driven proximity: the warmest 'allies' pairs of idle
-     * villagers share a plaza preference (same 30 s TTL mechanism as
-     * parent/child clustering), so long-standing collaborators idle together
-     * while strangers keep their default spread.
+     * 2.4 — affinity-driven proximity: track the warmest 'allies' pairs of
+     * idle villagers so the frame renderer can draw their tethers.
      */
     _applyAffinityProximity(now = Date.now()) {
         this._allyTetherPairs = [];
@@ -390,18 +387,9 @@ export const agentRosterController = {
         }
         if (!pairs.length) return;
         pairs.sort((x, y) => y.score - x.score);
-        const top = pairs.slice(0, MAX_AFFINITY_PROXIMITY_PAIRS);
         // Hold the warmest idle pairs so the frame renderer can draw their
         // tethers; the sprite refs stay live, so endpoints track movement.
-        this._allyTetherPairs = top;
-        for (const { a, b } of top) {
-            const tileA = worldToTile(a.x, a.y);
-            const tileB = worldToTile(b.x, b.y);
-            const midX = (tileA.tileX + tileB.tileX) / 2;
-            const midY = (tileA.tileY + tileB.tileY) / 2;
-            a.setFamilyPlazaPreference?.(midX, midY);
-            b.setFamilyPlazaPreference?.(midX, midY);
-        }
+        this._allyTetherPairs = pairs.slice(0, MAX_AFFINITY_PROXIMITY_PAIRS);
     },
 
     _removeAgentSprite(agentId, { fade = true } = {}) {

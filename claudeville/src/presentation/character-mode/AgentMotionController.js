@@ -2397,11 +2397,6 @@ export const AgentMotionController = {
         this.teamPlazaPreference = !!enabled;
     },
 
-    setFamilyPlazaPreference(tileX, tileY) {
-        // route to AgentBehaviorState (30 s TTL).
-        this.behavior?.setFamilyPlazaPreference?.(tileX, tileY);
-    },
-
     setTilePosition(tileX, tileY) {
         const screen = tileToWorld(tileX, tileY);
         this.x = screen.x;

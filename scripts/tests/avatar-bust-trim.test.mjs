@@ -204,3 +204,66 @@ test('fallback paints a crisp pixel hooded silhouette tinted by provider and tea
     assert.ok(teamColors.size > 0, 'team/harness color change triggers a repaint');
     assert.notDeepEqual(teamColors, soloColors, 'team/harness accent tints the silhouette collar');
 });
+
+test('AvatarCanvas handles null/undefined agents safely and never leaks into AVATAR_CANVASES if initial draw throws', t => {
+    const prevDoc = globalThis.document;
+    const prevImage = globalThis.Image;
+    let returnNullContext = false;
+    const calls = [];
+    globalThis.Image = class {
+        constructor() {
+            this.complete = false;
+            this.naturalWidth = 0;
+        }
+        set src(v) { this._src = v; }
+        get src() { return this._src; }
+    };
+    globalThis.document = {
+        createElement() {
+            return {
+                width: 0,
+                height: 0,
+                style: {},
+                getContext() {
+                    if (returnNullContext) return null;
+                    return {
+                        imageSmoothingEnabled: true,
+                        fillStyle: '',
+                        clearRect(x, y, w, h) { calls.push({ op: 'clearRect', x, y, w, h }); },
+                        fillRect(x, y, w, h) { calls.push({ op: 'fillRect', x, y, w, h, fill: this.fillStyle }); },
+                    };
+                },
+            };
+        },
+    };
+    t.after(() => {
+        if (prevDoc === undefined) delete globalThis.document;
+        else globalThis.document = prevDoc;
+        if (prevImage === undefined) delete globalThis.Image;
+        else globalThis.Image = prevImage;
+    });
+
+    // 1) null and undefined agents construct cleanly, paint fallback silhouette, and compute auraColor().
+    for (const missingAgent of [null, undefined]) {
+        calls.length = 0;
+        const av = new AvatarCanvas(missingAgent, 'hero');
+        t.after(() => av.destroy());
+        assert.ok(calls.some(c => c.op === 'fillRect'), `${String(missingAgent)} paints fallback silhouette`);
+        assert.equal(av.auraColor(), '#d6a951');
+    }
+
+    // 2) If initial draw() throws (e.g. null 2D context), no listener or AVATAR_CANVASES entry leaks.
+    assert.equal(Compositor.shared(), null);
+    const listenersBefore = Compositor._sharedListeners.length;
+    returnNullContext = true;
+    assert.throws(() => new AvatarCanvas(null, 'niche'));
+    returnNullContext = false;
+    assert.equal(
+        Compositor._sharedListeners.length,
+        listenersBefore,
+        'failed AvatarCanvas constructor does not register a shared Compositor listener',
+    );
+    // Registering a shared Compositor afterwards must not invoke redraw() on the failed instance.
+    const compositor = new Compositor({ palettes: manifest.palettes });
+    t.after(() => compositor.dispose());
+});

@@ -1437,7 +1437,7 @@ export class Camera {
             this._endIdleDrift();
             this._endVillageTour({ restore: false });
             const glideOwner = String(this._directorGlide?.owner || '');
-            if (glideOwner === 'idle-auto' || glideOwner.startsWith('cue:')) {
+            if (glideOwner === 'idle-auto' || glideOwner === 'system' || glideOwner.startsWith('cue:')) {
                 this._directorGlide = null;
                 this._settleToRestingZoom();
             }
