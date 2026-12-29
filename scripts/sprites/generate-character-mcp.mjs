@@ -136,7 +136,8 @@ async function main() {
         generationSize,
         generationMode: entry.generationMode || 'standard',
     };
-    const updatedManifest = manifestLedgerUpdate(id, groups, provenance);
+    const updatedManifest = entry.id ? manifestLedgerUpdate(id, groups, provenance) : null;
+    if (entry.id && updatedManifest === null) throw new Error(`Cannot update registered character ${id} in manifest`);
 
     // Commit ledger only after all direction frames have assembled successfully.
     mkdirSync(dirname(outPath), { recursive: true });
@@ -171,7 +172,6 @@ function characterManifestEntry(spriteId) {
 function manifestLedgerUpdate(spriteId, animationGroups, provenance) {
     const metadata = yaml.dump({ animationGroups, provenance }, { lineWidth: -1, noRefs: true })
         .trimEnd().split('\n').map((line) => `    ${line}`);
-    // null for the explicit scratch-only --allow-unmanifested path.
     return rewriteEntryKeys(
         readFileSync(manifestPath, 'utf8'),
         spriteId,

@@ -32,7 +32,8 @@ export function loadSpriteManifest(path = manifestPath) {
 // complete `animationGroups` ledger when it exists, otherwise under `- id:`.
 // Returns null when the entry is absent (scratch/unmanifested assets).
 export function rewriteEntryKeys(source, spriteId, keys, renderedLines) {
-    const lines = source.split('\n');
+    const eol = source.includes('\r\n') ? '\r\n' : '\n';
+    const lines = source.split(/\r?\n/);
     const start = lines.findIndex((line) => line === `  - id: ${spriteId}`);
     if (start < 0) return null;
     let end = start + 1;
@@ -52,7 +53,7 @@ export function rewriteEntryKeys(source, spriteId, keys, renderedLines) {
     }
     block.splice(insert, 0, ...renderedLines);
     lines.splice(start, end - start, ...block);
-    return lines.join('\n');
+    return lines.join(eol);
 }
 
 export function collectSpriteEntries(manifest, groups = SPRITE_GROUP_KEYS) {

@@ -19,14 +19,14 @@
 //
 // Usage:
 //   node scripts/sprites/bake-quota-terrace.mjs            write all PNGs
-//   node scripts/sprites/bake-quota-terrace.mjs --check    verify byte-exact match
+//   node scripts/sprites/bake-quota-terrace.mjs --check    verify pixel-exact match
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import { hexToRgb as hex } from './lib/color.mjs';
-import { encodePng, readPng } from './lib/png.mjs';
+import { readPng, samePixels, writePng } from './lib/png.mjs';
 import { repoRoot } from './manifest-utils.mjs';
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 import { QUOTA_TERRACE_PROVIDERS, QUOTA_TERRACE_SLOTS } from '../../claudeville/src/config/scenery.js';
@@ -1067,19 +1067,18 @@ function main() {
     let mismatched = 0;
     for (const { name, png } of outputs) {
         const dest = join(PROPS_DIR, name);
-        const bytes = encodePng(png);
         if (check) {
-            if (!existsSync(dest) || !readFileSync(dest).equals(bytes)) {
+            if (!existsSync(dest) || !samePixels(readPng(dest), png)) {
                 console.error(`[bake-quota-terrace] stale or missing: ${name}`);
                 mismatched++;
             } else {
                 console.log(`[bake-quota-terrace] ok: ${name} (${png.width}x${png.height})`);
             }
         } else {
-            writeFileSync(dest, bytes);
+            writePng(dest, png);
             console.log(`[bake-quota-terrace] wrote: ${name} (${png.width}x${png.height})`);
         }
-        if (previewDir) writeFileSync(join(previewDir, name), bytes);
+        if (previewDir) writePng(join(previewDir, name), png);
     }
 
     if (mismatched > 0) {

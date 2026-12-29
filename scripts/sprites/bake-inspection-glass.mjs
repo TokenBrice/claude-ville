@@ -21,12 +21,12 @@
 //   node scripts/sprites/bake-inspection-glass.mjs --check    exit 1 if PNG is stale/missing
 //   node scripts/sprites/bake-inspection-glass.mjs --help     show help and exit 0
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import { hexToRgb as hex } from './lib/color.mjs';
-import { encodePng } from './lib/png.mjs';
+import { encodePng, readPng, samePixels } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import {
     GLASS_OUTER_ROW_SPANS,
@@ -70,7 +70,7 @@ function buildDiscMask(size, center, spans, radiusOffset) {
     return mask;
 }
 
-export function bakeInspectionGlassRimPng() {
+function bakeInspectionGlassRim() {
     const size = GLASS_RIM_SIZE; // 228
     const cx = GLASS_RIM_ANCHOR[0]; // 114
     const cy = GLASS_RIM_ANCHOR[1]; // 114
@@ -141,7 +141,11 @@ export function bakeInspectionGlassRimPng() {
         }
     }
 
-    return encodePng(png, { colorType: 6 });
+    return png;
+}
+
+export function bakeInspectionGlassRimPng() {
+    return encodePng(bakeInspectionGlassRim(), { colorType: 6 });
 }
 
 function main(argv) {
@@ -154,9 +158,8 @@ function main(argv) {
         return;
     }
 
-    const bytes = bakeInspectionGlassRimPng();
     if (argv.includes('--check')) {
-        if (!existsSync(INSPECTION_GLASS_RIM_PATH) || !readFileSync(INSPECTION_GLASS_RIM_PATH).equals(bytes)) {
+        if (!existsSync(INSPECTION_GLASS_RIM_PATH) || !samePixels(readPng(INSPECTION_GLASS_RIM_PATH), bakeInspectionGlassRim())) {
             console.error('[bake-inspection-glass] stale or missing: overlay.inspectionGlass.rim.png');
             console.error('[bake-inspection-glass] run: node scripts/sprites/bake-inspection-glass.mjs');
             process.exit(1);
@@ -166,7 +169,7 @@ function main(argv) {
     }
 
     mkdirSync(dirname(INSPECTION_GLASS_RIM_PATH), { recursive: true });
-    writeFileSync(INSPECTION_GLASS_RIM_PATH, bytes);
+    writeFileSync(INSPECTION_GLASS_RIM_PATH, bakeInspectionGlassRimPng());
     console.log(`[bake-inspection-glass] wrote overlay.inspectionGlass.rim.png (${GLASS_RIM_SIZE}x${GLASS_RIM_SIZE}, anchor [${GLASS_RIM_ANCHOR}])`);
 }
 

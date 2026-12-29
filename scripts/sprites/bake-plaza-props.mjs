@@ -31,11 +31,11 @@
 //   node scripts/sprites/bake-plaza-props.mjs            write all PNGs + sidecars
 //   node scripts/sprites/bake-plaza-props.mjs --check    fail if any on-disk PNG differs
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hexToRgb as hex } from './lib/color.mjs';
-import { alphaAt, blankPng, clonePng, encodePng, readPng, setPx } from './lib/png.mjs';
+import { alphaAt, blankPng, clonePng, readPng, samePixels, writePng, setPx } from './lib/png.mjs';
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -775,15 +775,13 @@ function writeOrCheck(outputs) {
     let mismatches = 0;
     for (const { rel, png } of outputs) {
         const abs = join(PROPS_DIR, rel);
-        const buf = encodePng(png, { colorType: 6 });
         if (CHECK) {
             if (!existsSync(abs)) {
                 console.error(`[bake-plaza-props] MISSING: ${rel}`);
                 mismatches++;
                 continue;
             }
-            const cur = readFileSync(abs);
-            if (Buffer.compare(cur, buf) !== 0) {
+            if (!samePixels(readPng(abs), png)) {
                 console.error(`[bake-plaza-props] STALE: ${rel} differs from baker output`);
                 mismatches++;
             } else {
@@ -791,7 +789,7 @@ function writeOrCheck(outputs) {
             }
         } else {
             mkdirSync(dirname(abs), { recursive: true });
-            writeFileSync(abs, buf);
+            writePng(abs, png, { colorType: 6 });
             console.log(`[bake-plaza-props] wrote ${rel} (${png.width}x${png.height})`);
         }
     }

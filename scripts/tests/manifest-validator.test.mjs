@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadSpriteManifest, pathForEntry } from '../sprites/manifest-utils.mjs';
+import { readdirSync } from 'node:fs';
+import { loadSpriteManifest, pathForEntry, rewriteEntryKeys, spritesRoot } from '../sprites/manifest-utils.mjs';
 import {
     validateActionStripDirectionCells,
     validateManifest,
@@ -15,31 +16,64 @@ import {
 import { createAtlasPlan, resolveAtlasDefinition } from '../sprites/atlas-layout.mjs';
 import { packFrames } from '../sprites/atlas-packing.mjs';
 
-test('manifest validation warns only on unexpected cube sprites and fails on an unreferenced ID', (t) => {
-    const manifest = loadSpriteManifest();
+// Keep orphan detection in the full CLI gate. These fixtures only exercise
+// the named entries, using the validator's existing orphan allowlist.
+const otherFiles = new Set(readdirSync(spritesRoot, { recursive: true }));
+function fixture() {
+    const { characters, palettes, props, statusOverlays } = loadSpriteManifest();
+    return {
+        palettes,
+        characters: characters.filter(e => e.id === 'agent.claude.fable'),
+        props: props.filter(e => e.id === 'prop.carvedMotifs'),
+        statusOverlays: statusOverlays.filter(e => e.id === 'overlay.status.effortLow'),
+    };
+}
+
+test('one character passes and a dimension warning alone fails validation', t => {
+    const manifest = fixture();
     const warn = t.mock.method(console, 'warn', () => {});
     const error = t.mock.method(console, 'error', () => {});
     const summary = t.mock.method(console, 'log', () => {});
-    assert.equal(validateManifest(manifest), 0);
-    assert.equal(warn.mock.calls.length, 0);
+    assert.equal(validateManifest(manifest, otherFiles), 0, JSON.stringify(error.mock.calls.map(c => c.arguments)));
     assert.match(summary.mock.calls[0].arguments[0], /unreferenced IDs: 0\s+warnings: 0/);
+    manifest.props[0].width = 145;
+    assert.equal(validateManifest(manifest, otherFiles), 1);
+    assert.equal(error.mock.calls.length, 0);
+    assert.ok(warn.mock.calls.some(c => c.arguments[0].startsWith('WARN DIMENSION: prop.carvedMotifs')));
+});
 
-    const effort = manifest.statusOverlays.find(({ id }) => id === 'overlay.status.effortLow');
-    assert.ok(effort);
-    // One character keeps this second pass short; the dropped ones' files read as orphans.
-    manifest.characters = manifest.characters.slice(0, 1);
+test('manifest validation warns on unexpected cubes and fails unreferenced IDs', t => {
+    const manifest = fixture();
+    const warn = t.mock.method(console, 'warn', () => {});
+    const error = t.mock.method(console, 'error', () => {});
+    t.mock.method(console, 'log', () => {});
+    const [effort] = manifest.statusOverlays;
+    const [carving] = manifest.props;
     manifest.statusOverlays.push({ ...effort, id: 'overlay.unusedTest', assetPath: pathForEntry(effort) });
-    // Reuse the tightly cropped carving atlas under a new, isolated prop ID.
-    const carving = manifest.props.find(entry => entry.id === 'prop.carvedMotifs');
     manifest.props.push({ ...carving, id: 'prop.unexpectedCube', assetPath: pathForEntry(carving) });
-    assert.equal(validateManifest(manifest), 1);
-    assert.ok(warn.mock.calls.some(({ arguments: [message] }) => message.startsWith('WARN CUBE?: prop.unexpectedCube')));
-    const errors = error.mock.calls.map(({ arguments: args }) => args);
-    assert.deepEqual(errors.filter(([message]) => !message.startsWith('ORPHAN: characters/')), [
-        ['UNREFERENCED: prop.unexpectedCube has no code reference'],
-        ['UNREFERENCED: overlay.unusedTest has no code reference'],
+    assert.equal(validateManifest(manifest, otherFiles), 1);
+    assert.ok(warn.mock.calls.some(c => c.arguments[0].startsWith('WARN CUBE?: prop.unexpectedCube')));
+    assert.deepEqual(error.mock.calls.map(c => c.arguments[0]), [
+        'UNREFERENCED: prop.unexpectedCube has no code reference',
+        'UNREFERENCED: overlay.unusedTest has no code reference',
     ]);
-    assert.match(summary.mock.calls[1].arguments[0], /unreferenced IDs: 2\s/);
+});
+
+test('manifest validation rejects missing, empty and duplicate sprite IDs before reading assets', t => {
+    const error = t.mock.method(console, 'error', () => {});
+    for (const id of [undefined, '', '   ', 'prop.fixture']) {
+        assert.equal(validateManifest({ props: [{ id: 'prop.fixture' }], bridges: [{ id }] }), 1);
+        assert.match(error.mock.calls.at(-1).arguments[0], /missing or duplicate sprite id/);
+    }
+});
+
+test('ledger updates retain line endings and leave neighbouring entries alone', () => {
+    for (const eol of ['\n', '\r\n']) {
+        const source = ['characters:', '  - id: agent.test', '    provenance:', '      old: true', '  - id: agent.other', ''].join(eol);
+        assert.equal(rewriteEntryKeys(source, 'agent.test', ['provenance'], ['    provenance: {}']),
+            source.replace(`provenance:${eol}      old: true`, 'provenance: {}'));
+        assert.equal(rewriteEntryKeys(source, 'agent.absent', [], []), null);
+    }
 });
 
 test('atlas packing fails loudly when the power-of-two page exceeds max height', () => {
@@ -88,23 +122,21 @@ test('the pilot trims only the unused power-of-two margins', () => {
 });
 
 test('manifest validation rejects malformed character portrait paths', (t) => {
-    const manifest = loadSpriteManifest();
+    const manifest = fixture();
     t.mock.method(console, 'warn', () => {});
     const error = t.mock.method(console, 'error', () => {});
     t.mock.method(console, 'log', () => {});
     const fable = manifest.characters.find(({ id }) => id === 'agent.claude.fable');
     assert.ok(fable);
-    // The first test validates the whole roster; one character is enough here.
-    manifest.characters = [fable];
     fable.portrait = 'characters/other/portrait.png';
-    assert.equal(validateManifest(manifest), 1);
+    assert.equal(validateManifest(manifest, otherFiles), 1);
     assert.ok(
         error.mock.calls.some(({ arguments: [msg] }) => /INVALID MANIFEST: agent\.claude\.fable portrait must sit under/.test(msg)),
     );
 });
 
 test('manifest validation validates optional portraitAlert and portraitCelebrate paths and dimensions', (t) => {
-    const manifest = loadSpriteManifest();
+    const manifest = fixture();
     t.mock.method(console, 'warn', () => {});
     const error = t.mock.method(console, 'error', () => {});
     t.mock.method(console, 'log', () => {});
@@ -114,14 +146,13 @@ test('manifest validation validates optional portraitAlert and portraitCelebrate
     assert.equal(fable.portraitAlert, 'characters/agent.claude.fable/portrait.alert.png');
     assert.equal(fable.portraitCelebrate, 'characters/agent.claude.fable/portrait.celebrate.png');
     assert.equal(
-        manifest.characters.filter((entry) => entry.portraitAlert && entry.portraitCelebrate).length,
-        manifest.characters.length,
+        loadSpriteManifest().characters.filter(entry => !entry.portraitAlert || !entry.portraitCelebrate).length,
+        0,
     );
 
-    manifest.characters = [fable];
     fable.portraitAlert = 'characters/other/portrait.alert.png';
     fable.portraitCelebrate = 'characters/agent.claude.fable/sheet.png';
-    assert.equal(validateManifest(manifest), 1);
+    assert.equal(validateManifest(manifest, otherFiles), 1);
     const messages = error.mock.calls.map(({ arguments: [msg] }) => msg);
     assert.ok(
         messages.some((msg) => /INVALID MANIFEST: agent\.claude\.fable portraitAlert must sit under/.test(msg)),

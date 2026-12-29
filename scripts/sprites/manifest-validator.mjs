@@ -7,6 +7,7 @@ import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
+import { canonicalize } from './atlas-packing.mjs';
 import { readPng } from './lib/png.mjs';
 import {
     PORTRAIT_FIELDS,
@@ -29,8 +30,6 @@ import {
 } from './channel-validation.mjs';
 import { validateTexelTransforms } from './texel-transform-check.mjs';
 
-const duplicatePngAllowlist = new Set();
-
 // Heuristic thresholds for the "is it a cube?" warnings below. Calibrated
 // 2026-07-17 against the four shipped block-cube defects (banner/watchfire/
 // portalGlow fill ≈ 0.77-0.78) and healthy isolated sprites (≤0.63).
@@ -39,10 +38,6 @@ const CUBE_OPAQUE_CORNERS_WARN = 2;
 const CUBE_CHECK_GROUPS = ['props', 'vegetation', 'accessories', 'statusOverlays', 'equipment'];
 const DIMENSION_CHECK_GROUPS = ['props', 'vegetation', 'accessories', 'statusOverlays', 'bridges'];
 const REFERENCE_CHECK_GROUPS = ['props', 'vegetation', 'bridges', 'atmosphere', 'terrain', 'statusOverlays'];
-// Deliberately unreferenced today (documented keeps); everything else in the
-// reference-checked groups should have a live code path.
-const UNREFERENCED_ALLOWLIST = new Set([
-]);
 // Measured maxima for tightly cropped parts and the packed carving atlas.
 // An exception for opaque corners must not mask a change in silhouette.
 const CUBE_LIMITS = new Map([
@@ -103,13 +98,17 @@ export function validateManifest(manifest, orphanAllowlist = new Set()) {
     const palettes = yaml.load(readFileSync(palettesPath, 'utf8'));
 
     const expected = new Set();
-    const characterEntries = [];
+    const ids = new Set();
     const equipmentEntries = [];
     const manifestEntries = [];
     const expectedSurfaceSidecarPaths = new Set();
     for (const e of collectSpriteEntries(manifest)) {
+        if (typeof e?.id !== 'string' || !e.id.trim() || ids.has(e.id)) {
+            console.error(`INVALID MANIFEST: missing or duplicate sprite id ${e?.id || '(none)'}`);
+            return 1;
+        }
+        ids.add(e.id);
         manifestEntries.push(e);
-        if (e.id?.startsWith('agent.')) characterEntries.push(e);
         if (e.id?.startsWith('equipment.')) equipmentEntries.push(e);
         for (const p of expectedPathsForEntry(e)) expected.add(p);
         const roomMask = roomMaskPathForEntry(e);
@@ -125,11 +124,6 @@ export function validateManifest(manifest, orphanAllowlist = new Set()) {
     const expectedMaterialPngPaths = materialExpectedPngPaths(manifest);
     for (const path of expectedMaterialPngPaths) expected.add(path);
     for (const path of expectedSurfaceSidecarPaths) expectedMaterialPngPaths.add(path);
-
-    let invalidManifest = 0;
-    for (const entry of manifestEntries) {
-        invalidManifest += validateManifestEntry(entry);
-    }
 
     let missing = 0;
     for (const rel of expected) {
@@ -165,12 +159,16 @@ export function validateManifest(manifest, orphanAllowlist = new Set()) {
         }
     }
 
-    const { duplicatePngs, allowlistedDuplicatePngGroups } = validateDuplicatePngs(found, expected, expectedMaterialPngPaths);
+    const duplicatePngs = validateDuplicatePngs(found, expected, expectedMaterialPngPaths);
 
+    let invalidManifest = 0;
     let invalidCharacters = 0;
-    for (const entry of characterEntries) {
-        invalidCharacters += validateCharacterSheet(entry);
-    }
+    const materialValidation = validateMaterialContract(manifest, {
+        visitEntry(entry, read) {
+            invalidManifest += validateManifestEntry(entry, read);
+            if (entry.id.startsWith('agent.')) invalidCharacters += validateCharacterSheet(entry, read);
+        },
+    });
 
     let invalidEquipment = 0;
     for (const entry of equipmentEntries) {
@@ -183,21 +181,16 @@ export function validateManifest(manifest, orphanAllowlist = new Set()) {
     }
 
     const invalidPalettes = validatePaletteParity(manifest, palettes);
-    const materialValidation = validateMaterialContract(manifest);
     const invalidMaterialAssets = materialValidation.errors;
     const invalidTexelTransforms = validateTexelTransforms({ root: repoRoot, manifestEntries });
 
     const unreferencedIds = validateReferencedIds(manifest);
     const warnings = warnOnDimensionDrift(manifest) + warnOnBlockCubes(manifest) + materialValidation.warnings;
 
-    console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  allowlisted duplicate PNG groups: ${allowlistedDuplicatePngGroups}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  unreferenced IDs: ${unreferencedIds}  warnings: ${warnings}`);
+    console.log(`expected: ${expected.size}  missing: ${missing}  orphan PNGs: ${orphans}  allowlisted orphan PNGs: ${allowlistedOrphans}  duplicate PNG groups: ${duplicatePngs}  invalid manifest entries: ${invalidManifest}  invalid palette mirrors: ${invalidPalettes}  invalid character sheets: ${invalidCharacters}  invalid equipment PNGs: ${invalidEquipment}  invalid atmosphere PNGs: ${invalidAtmosphere}  invalid material/atlas assets: ${invalidMaterialAssets}  texel transform violations: ${invalidTexelTransforms}  unreferenced IDs: ${unreferencedIds}  warnings: ${warnings}`);
     const errors = missing + orphans + duplicatePngs + invalidManifest + invalidPalettes + invalidCharacters
         + invalidEquipment + invalidAtmosphere + invalidMaterialAssets + invalidTexelTransforms + unreferencedIds;
-    return errors > 0 ? 1 : 0;
-}
-
-function duplicateGroupKey(paths) {
-    return [...paths].sort().join('|');
+    return errors > 0 || warnings > 0 ? 1 : 0;
 }
 
 function validateDuplicatePngs(files, expected, expectedMaterialPngPaths) {
@@ -223,25 +216,16 @@ function validateDuplicatePngs(files, expected, expectedMaterialPngPaths) {
     }
 
     let duplicates = errors;
-    let allowlisted = 0;
     for (const [hash, paths] of groups) {
         if (paths.length < 2) continue;
-        const key = duplicateGroupKey(paths);
-        if (duplicatePngAllowlist.has(key)) {
-            console.warn(`DUPLICATE PNG ALLOWLISTED: ${paths.join(', ')}`);
-            allowlisted++;
-            continue;
-        }
         console.error(`DUPLICATE PNG: ${paths.join(', ')} share ${hash}`);
         duplicates++;
     }
 
-    return { duplicatePngs: duplicates, allowlistedDuplicatePngGroups: allowlisted };
+    return duplicates;
 }
 
-function validateManifestEntry(entry) {
-    if (!entry?.id) return 0;
-
+function validateManifestEntry(entry, read) {
     let errors = 0;
     if (entry.id.startsWith('agent.')) {
         if (!Number.isInteger(entry.generationSize)
@@ -257,7 +241,7 @@ function validateManifestEntry(entry) {
             errors++;
         }
         errors += validateCharacterLedger(entry);
-        errors += validateActionStrip(entry);
+        errors += validateActionStrip(entry, read);
     }
 
     if (REQUIRED_PRO_CHARACTER_IDS.has(entry.id) && entry.generationMode !== 'pro') {
@@ -375,7 +359,7 @@ function validateCharacterLedger(entry) {
 // C2: the strip is optional, but a declared strip must be servable — 8 direction
 // columns of the engine cell, named groups inside the PNG's real row count, and
 // a hold row inside its own group.
-function validateActionStrip(entry) {
+function validateActionStrip(entry, read) {
     if (entry.actionStrip === undefined) return 0;
     let errors = 0;
     const invalid = (message) => {
@@ -411,7 +395,7 @@ function validateActionStrip(entry) {
     let png = null;
     if (existsSync(abs)) {
         try {
-            png = readPng(abs);
+            png = read(abs);
         } catch (err) {
             invalid(`PNG cannot be decoded (${err.message})`);
         }
@@ -464,6 +448,7 @@ function validateActionStrip(entry) {
             invalid(`groups.${name} contact must map facings to [x, y] cell px`);
         }
     }
+    if (png && !errors) errors += validateActionStripDirectionCells(png, strip, expectedPath);
     return errors;
 }
 
@@ -586,17 +571,7 @@ function deepEqualCanonical(left, right) {
     return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right));
 }
 
-function canonicalize(value) {
-    if (Array.isArray(value)) return value.map(canonicalize);
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(
-        Object.keys(value)
-            .sort()
-            .map((key) => [key, canonicalize(value[key])])
-    );
-}
-
-function validateCharacterSheet(entry) {
+function validateCharacterSheet(entry, read) {
     const rel = pathForEntry(entry);
     if (!rel) return 0;
     const abs = join(spritesRoot, rel);
@@ -607,7 +582,7 @@ function validateCharacterSheet(entry) {
     const expectedHeight = (CHARACTER_WALK_FRAMES + CHARACTER_IDLE_FRAMES) * cell;
     let png;
     try {
-        png = readPng(abs);
+        png = read(abs);
     } catch (err) {
         console.error(`INVALID CHARACTER: ${rel} cannot be decoded (${err.message})`);
         return 1;
@@ -630,7 +605,6 @@ function validateCharacterSheet(entry) {
     }
     errors += validateRequiredEquipment(entry, png, cell, rel);
     errors += validatePortraitPng(entry);
-    errors += validateActionStripPng(entry);
     return errors;
 }
 
@@ -667,22 +641,6 @@ export function validateActionStripDirectionCells(png, strip, rel) {
         }
     }
     return errors;
-}
-
-function validateActionStripPng(entry) {
-    const strip = entry?.actionStrip;
-    if (!strip || typeof strip.path !== 'string' || !strip.path.trim()) return 0;
-    const rel = strip.path.trim().replace(/^\/+/, '').replace(/^assets\/sprites\//, '');
-    const abs = join(spritesRoot, rel);
-    if (!existsSync(abs)) return 0;
-    let png;
-    try {
-        png = readPng(abs);
-    } catch (err) {
-        console.error(`INVALID ACTION STRIP: ${rel} cannot be decoded (${err.message})`);
-        return 1;
-    }
-    return validateActionStripDirectionCells(png, strip, rel);
 }
 
 const PORTRAIT_BUST_SIZE = 64;
@@ -927,7 +885,7 @@ function validateReferencedIds(manifest) {
     for (const group of REFERENCE_CHECK_GROUPS) {
         for (const entry of manifest[group] || []) {
             const id = entry?.id;
-            if (!id || UNREFERENCED_ALLOWLIST.has(id)) continue;
+            if (!id) continue;
             if (internalRefs.has(id) || isReferenced(entry, source)) continue;
             console.error(`UNREFERENCED: ${id} has no code reference`);
             errors++;

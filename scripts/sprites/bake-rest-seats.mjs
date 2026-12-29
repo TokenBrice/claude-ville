@@ -35,10 +35,10 @@
 //   node scripts/sprites/bake-rest-seats.mjs --check    exit 1 if a PNG is stale
 //   node scripts/sprites/bake-rest-seats.mjs --preview <dir>   8x previews
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { encodePng, readPng, resizeNearest } from './lib/png.mjs';
+import { encodePng, readPng, resizeNearest, samePixels, writePng } from './lib/png.mjs';
 import { ART_RAMPS, EFFECT_COLORS } from '../../claudeville/src/config/artPalette.js';
 import {
     TAVERN_DRESSINGS,
@@ -54,7 +54,7 @@ const CANDLE = new Set([...ART_RAMPS.trimGold, ...ART_RAMPS.emissive, ...EFFECT_
 const { width: W, height: H } = TAVERN_TABLE;
 
 function png(data, width = W, height = H) {
-    return encodePng({ data, width, height }, { colorType: 6 });
+    return { data, width, height };
 }
 
 const hexAt = (data, i) => `#${[0, 1, 2].map((c) => data[i + c].toString(16).padStart(2, '0')).join('')}`;
@@ -161,9 +161,9 @@ if (previewAt >= 0) {
     console.log(`[bake-rest-seats] preview written to ${dir}`);
 } else if (check) {
     let stale = 0;
-    for (const [name, bytes] of list) {
+    for (const [name, image] of list) {
         const path = join(PROPS, name);
-        if (!existsSync(path) || !readFileSync(path).equals(bytes)) {
+        if (!existsSync(path) || !samePixels(readPng(path), image)) {
             console.error(`[bake-rest-seats] stale: ${name}`);
             stale++;
         }
@@ -174,6 +174,6 @@ if (previewAt >= 0) {
     }
     console.log(`[bake-rest-seats] ${list.length} PNGs current (${W}x${H}, anchor [${TAVERN_TABLE.anchor}])`);
 } else {
-    for (const [name, bytes] of list) writeFileSync(join(PROPS, name), bytes);
+    for (const [name, image] of list) writePng(join(PROPS, name), image, { colorType: 6 });
     console.log(`[bake-rest-seats] wrote ${list.length} PNGs to ${PROPS} (${W}x${H}, anchor [${TAVERN_TABLE.anchor}])`);
 }

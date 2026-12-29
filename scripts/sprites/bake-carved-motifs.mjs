@@ -16,12 +16,12 @@
 //   node scripts/sprites/bake-carved-motifs.mjs --check    exit 1 if PNG is stale/missing
 //   node scripts/sprites/bake-carved-motifs.mjs --help     show help and exit 0
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import { hexToRgb as hex } from './lib/color.mjs';
-import { alphaAt, encodePng, setPx } from './lib/png.mjs';
+import { alphaAt, encodePng, readPng, samePixels, setPx } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { BUILDING_DEFS } from '../../claudeville/src/config/buildings.js';
 import { EVENT_SHAPES } from '../../claudeville/src/presentation/shared/EventShapes.js';
@@ -132,7 +132,7 @@ function paintCell(cellPng, buildingType) {
     for (const [x, y] of toInk) setPx(cellPng, x, y, INK);
 }
 
-export function bakeCarvedMotifsPng() {
+function bakeCarvedMotifs() {
     const sheet = new PNG({ width: SHEET_WIDTH, height: SHEET_HEIGHT, colorType: 6 });
     sheet.data.fill(0);
     CARVED_MOTIF_ORDER.forEach((buildingType, index) => {
@@ -152,7 +152,11 @@ export function bakeCarvedMotifsPng() {
             }
         }
     });
-    return encodePng(sheet, { colorType: 6 });
+    return sheet;
+}
+
+export function bakeCarvedMotifsPng() {
+    return encodePng(bakeCarvedMotifs(), { colorType: 6 });
 }
 
 function main(argv) {
@@ -168,9 +172,8 @@ Frame order (${CARVED_MOTIF_ORDER.length} x ${CELL_SIZE}x${CELL_SIZE}, anchor [$
         return;
     }
 
-    const bytes = bakeCarvedMotifsPng();
     if (argv.includes('--check')) {
-        if (!existsSync(CARVED_MOTIFS_PATH) || !readFileSync(CARVED_MOTIFS_PATH).equals(bytes)) {
+        if (!existsSync(CARVED_MOTIFS_PATH) || !samePixels(readPng(CARVED_MOTIFS_PATH), bakeCarvedMotifs())) {
             console.error('[bake-carved-motifs] stale or missing: prop.carvedMotifs.png');
             console.error('[bake-carved-motifs] run: node scripts/sprites/bake-carved-motifs.mjs');
             process.exit(1);
@@ -180,7 +183,7 @@ Frame order (${CARVED_MOTIF_ORDER.length} x ${CELL_SIZE}x${CELL_SIZE}, anchor [$
     }
 
     mkdirSync(dirname(CARVED_MOTIFS_PATH), { recursive: true });
-    writeFileSync(CARVED_MOTIFS_PATH, bytes);
+    writeFileSync(CARVED_MOTIFS_PATH, bakeCarvedMotifsPng());
     console.log(`[bake-carved-motifs] wrote prop.carvedMotifs.png (${SHEET_WIDTH}x${SHEET_HEIGHT}, ${CARVED_MOTIF_ORDER.length} frames, anchor [${CARVED_MOTIF_ANCHOR}])`);
 }
 

@@ -20,7 +20,7 @@ import { CODEX_DEFAULT_GRIPS } from '../../claudeville/src/presentation/characte
 import { ASTRA_WRIST_TABLES, ASTRA_POSE_WRIST_TABLES } from '../../claudeville/src/presentation/character-mode/AstraWeaponPose.js';
 import { PNG } from 'pngjs';
 import { hexToRgb, rgbKey } from './lib/color.mjs';
-import { encodePng, readPng } from './lib/png.mjs';
+import { readPng, samePixels, writePng } from './lib/png.mjs';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import {
     actionStripPathsForEntry,
@@ -120,9 +120,12 @@ const PROFILES = Object.freeze({
 
 function main() {
     const check = process.argv.includes('--check');
+    const requested = process.argv.find(arg => arg.startsWith('--id='))?.slice(5);
+    if (requested !== undefined && !Object.hasOwn(PROFILES, requested)) throw new Error(`Unknown roster id: ${requested}`);
+    const ids = requested ? [requested] : Object.keys(PROFILES).sort();
     const entries = new Map(collectSpriteEntries(loadSpriteManifest()).map((entry) => [entry.id, entry]));
     let failures = 0;
-    if (check) {
+    if (check && !requested) {
         const missingProfiles = [...entries.values()]
             .filter((entry) => entry.id?.startsWith('agent.') && requiresSidecarProfile(entry))
             .filter((entry) => !PROFILES[entry.id])
@@ -134,7 +137,7 @@ function main() {
     }
     const palettes = {};
     const anchors = {};
-    for (const id of Object.keys(PROFILES).sort()) {
+    for (const id of ids) {
         const profile = PROFILES[id];
         const entry = entries.get(id);
         if (!entry) throw new Error(`missing manifest entry ${id}`);
@@ -154,13 +157,27 @@ function main() {
         failures += authorSidecars(entry, profile, sheets, { check, codes });
     }
 
-    for (const [name, models] of [['roster-palettes', palettes], ['anchors', anchors]]) {
+    for (const [name, generated] of [['roster-palettes', palettes], ['anchors', anchors]]) {
         const path = join(spritesRoot, 'characters', name + '.json');
+        let models = generated;
+        if (requested) {
+            // A focused run must never replace the roster with a single model.
+            if (!Object.hasOwn(models, requested)) continue;
+            const current = JSON.parse(readFileSync(path, 'utf8')).models;
+            if (check) {
+                if (JSON.stringify(current[requested]) !== JSON.stringify(models[requested])) {
+                    console.error(`[author-roster-channels] STALE ${path}: ${requested}`);
+                    failures++;
+                }
+                continue;
+            }
+            models = { ...current, ...generated };
+        }
         const firelight = name === 'roster-palettes'
             ? ',"firelight":' + JSON.stringify([...readPng(join(spritesRoot, 'luts/light-ramp.command.png')).data])
             : '';
-        const json = '{"version":1' + firelight + ',"models":{\n' + Object.entries(models)
-            .map(([id, model]) => JSON.stringify(id) + ':' + JSON.stringify(model)).join(',\n') + '\n}}\n';
+        const json = '{"version":1' + firelight + ',"models":{\n' + Object.keys(models).sort()
+            .map(id => JSON.stringify(id) + ':' + JSON.stringify(models[id])).join(',\n') + '\n}}\n';
         if (check) {
             if (!existsSync(path) || readFileSync(path, 'utf8') !== json) {
                 console.error('[author-roster-channels] STALE ' + path);
@@ -172,7 +189,7 @@ function main() {
         console.error(`[author-roster-channels] ${failures} stale or missing channel file(s)`);
         process.exit(1);
     }
-    console.log(`[author-roster-channels] ${check ? 'check passed' : 'done'}: ${Object.keys(PROFILES).length} ids`);
+    console.log(`[author-roster-channels] ${check ? 'check passed' : 'done'}: ${ids.length} ids`);
 }
 
 export function authorSidecars(entry, profile, sheets, { root = spritesRoot, check = false, codes } = {}) {
@@ -205,15 +222,11 @@ export function authorSidecars(entry, profile, sheets, { root = spritesRoot, che
                 } else rmSync(outputPath, { force: true });
                 continue;
             }
-            const bytes = encodePng(png, { colorType: 6 });
+            if (existsSync(outputPath) && samePixels(readPng(outputPath), png)) continue;
             if (check) {
-                if (!existsSync(outputPath) || !readFileSync(outputPath).equals(bytes)) {
-                    console.error(`[author-roster-channels] STALE ${sourcePath}:${channel}`);
-                    failures++;
-                }
-            } else {
-                if (!existsSync(outputPath) || !readFileSync(outputPath).equals(bytes)) writeFileSync(outputPath, bytes);
-            }
+                console.error(`[author-roster-channels] STALE ${sourcePath}:${channel}`);
+                failures++;
+            } else writePng(outputPath, png, { colorType: 6 });
         }
         console.log(`[author-roster-channels] ${check ? 'checked' : 'authored'} ${sourcePath}: ${profile.material}, ${emissivePixels} emissive pixels`);
     }

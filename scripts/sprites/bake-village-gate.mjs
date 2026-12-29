@@ -52,17 +52,17 @@
 //
 // Usage:
 //   node scripts/sprites/bake-village-gate.mjs            write the PNGs
-//   node scripts/sprites/bake-village-gate.mjs --check    verify on-disk bytes
+//   node scripts/sprites/bake-village-gate.mjs --check    verify on-disk pixels
 //   node scripts/sprites/bake-village-gate.mjs --preview <dir>   4x previews
 //   --no-master   skip the NB3 master (the procedural base it was painted on)
 // The printed geometry (width, height, anchor, frame size) is what
 // manifest.yaml declares for each id.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hexToRgb as hex } from './lib/color.mjs';
-import { encodePng, readPng, resizeNearest } from './lib/png.mjs';
+import { encodePng, readPng, resizeNearest, samePixels, writePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { VILLAGE_GATE_GEOMETRY, SEA_TOWER_GEOMETRY } from '../../claudeville/src/config/townPlan.js';
 
@@ -1037,7 +1037,7 @@ function applyMaster(result, file, harmony = null) {
 
 // ---------------------------------------------------------------- output
 function png(data, w, h) {
-    return encodePng({ data, width: w, height: h }, { colorType: 6 });
+    return { data, width: w, height: h };
 }
 
 function bakeGate() {
@@ -1119,13 +1119,13 @@ if (previewDir) {
 } else if (check) {
     if (noMaster) throw new Error('--check always composites the NB3 masters');
     let stale = 0;
-    for (const [name, bytes] of files) {
+    for (const [name, image] of files) {
         const path = join(PROPS, name);
-        if (!existsSync(path) || !readFileSync(path).equals(bytes)) { console.error(`stale: ${name}`); stale++; }
+        if (!existsSync(path) || !samePixels(readPng(path), image)) { console.error(`stale: ${name}`); stale++; }
     }
     process.exit(stale ? 1 : 0);
 } else {
     if (noMaster) throw new Error('--no-master only previews (pass --preview <dir>)');
-    for (const [name, bytes] of files) writeFileSync(join(PROPS, name), bytes);
+    for (const [name, image] of files) writePng(join(PROPS, name), image, { colorType: 6 });
     console.log(`wrote ${files.length} files to ${PROPS}`);
 }

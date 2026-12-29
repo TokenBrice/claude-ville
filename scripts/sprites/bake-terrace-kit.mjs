@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
-import { encodePng, readPng } from './lib/png.mjs';
+import { readPng, samePixels, writePng } from './lib/png.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/MaterialRegistry.js';
 import { TERRACE_ANCHORS, wallCourseStop } from '../../claudeville/src/presentation/character-mode/TerraceWallPattern.js';
@@ -19,7 +19,7 @@ export const TERRACE_KIT_SPEC = {
 // grid. The bakers keep their own geometry, stop structure and ink; the
 // master only lends its high-pass detail (chisel tooling, pitting, worn
 // arrises) as a zero-mean +-1 ashlar stop nudge, and its moss as joint
-// colour, so `--check` stays byte-exact from tracked inputs alone.
+// colour, so `--check` stays pixel-exact from tracked inputs alone.
 const SOURCES = new URL('./sources/', import.meta.url);
 const DETAIL_SIGMA = 1.2;
 
@@ -170,11 +170,10 @@ export function writeSpriteChannels(outputs, args) {
         for (const [suffix, image] of [['', png], ['.material', material], ['.occluder', occluder]]) {
             const name = rel.replace(/\.png$/, suffix + '.png');
             const file = new URL('../../claudeville/assets/sprites/props/' + name, import.meta.url);
-            const bytes = encodePng(image);
             if (args.includes('--check')) {
-                if (!existsSync(file) || !readFileSync(file).equals(bytes)) throw Error('Stale or missing ' + name);
+                if (!existsSync(file) || !samePixels(readPng(file), image)) throw Error('Stale or missing ' + name);
                 console.log('ok: ' + name);
-            } else writeFileSync(file, bytes);
+            } else writePng(file, image);
         }
     }
 }

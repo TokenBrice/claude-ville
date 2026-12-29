@@ -5,7 +5,7 @@ import {
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import { readPng } from './lib/png.mjs';
+import { alphaAt, readPng } from './lib/png.mjs';
 import {
     AUTHORED_KEY_LIGHT,
     MATERIAL_CHANNELS,
@@ -67,6 +67,7 @@ export function materialExpectedPngPaths(manifest) {
 export function validateMaterialContract(manifest, {
     root = spritesRoot,
     logger = console,
+    visitEntry,
 } = {}) {
     let errors = 0;
     let warnings = 0;
@@ -93,7 +94,14 @@ export function validateMaterialContract(manifest, {
     }
 
     for (const entry of entries) {
-        const hasEntryMaterial = entry.materialClass || entry.atlasFrame
+        // Keep decoded images local to this entry, including its sheet and action strip.
+        const images = new Map();
+        const read = path => {
+            if (!images.has(path)) images.set(path, readPng(path));
+            return images.get(path);
+        };
+        visitEntry?.(entry, read);
+        const hasEntryMaterial = entry.surfaceCode || entry.materialClass || entry.atlasFrame
             || sidecarFields.some((field) => entry[field]);
         const hasLayerMaterial = Object.values(entry.layers || {}).some((layer) => (
             layer?.materialClass || sidecarFields.some((field) => layer?.[field])
@@ -113,8 +121,8 @@ export function validateMaterialContract(manifest, {
             errors += validateEmissive(entry, logger);
             errors += validateOccluder(entry, logger);
         }
-        errors += validateDeclaredSidecars(entry, root, logger, channels);
-        errors += validateSurfaceChannel(entry, root, logger);
+        errors += validateDeclaredSidecars(entry, root, logger, channels, read);
+        errors += validateSurfaceChannel(entry, root, logger, read);
         for (const [name, layer] of Object.entries(entry.layers || {})) {
             const layerEntry = { ...layer, id: `${entry.id}.${name}` };
             if (layer.materialClass && !isKnownMaterialClass(layer.materialClass)) {
@@ -288,7 +296,7 @@ function validateFramePixels(metadata, channels, logger, channelNames) {
     return errors;
 }
 
-function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANNELS) {
+function validateDeclaredSidecars(entry, root, logger, channels, read) {
     let errors = 0;
     const frames = frameSpecsForEntry(entry, channels);
     const character = entry.id.startsWith('agent.');
@@ -316,8 +324,8 @@ function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANN
                 continue;
             }
             try {
-                const sidecar = readPng(absolute);
-                const albedo = readPng(albedoPath);
+                const sidecar = read(absolute);
+                const albedo = read(albedoPath);
                 if (sidecar.width !== albedo.width || sidecar.height !== albedo.height) {
                     errors += fail(logger, `INVALID SIDECAR: ${entry.id}:${channel} is ${sidecar.width}x${sidecar.height}, albedo is ${albedo.width}x${albedo.height}`);
                     continue;
@@ -348,7 +356,7 @@ function validateDeclaredSidecars(entry, root, logger, channels = MATERIAL_CHANN
 // companion whose R (true height) and B (surface code) are not all zero, read
 // by the GPU through `surfaceCode: true`
 // (scripts/sprites/bake-surface-channel.mjs).
-function validateSurfaceChannel(entry, root, logger) {
+function validateSurfaceChannel(entry, root, logger, read) {
     const landmark = /^building\.[^.]+$/.test(entry.id || '');
     if (!landmark && !entry.surfaceCode) return 0;
     if (entry.surfaceCode && entry.occluderSidecar !== true) {
@@ -357,13 +365,13 @@ function validateSurfaceChannel(entry, root, logger) {
     if (!entry.surfaceCode || entry.occluderSidecar !== true) {
         return fail(logger, `INVALID SURFACE CHANNEL: landmark ${entry.id} needs occluderSidecar + surfaceCode (run bake-surface-channel.mjs)`);
     }
-    const albedoPath = join(root, `buildings/${entry.id}/base.png`);
+    const albedoPath = join(root, pathForEntry(entry));
     const path = companionPathForChannel(entry, 'occluder', albedoPath);
     if (!path || !existsSync(path)) return 0; // validateDeclaredSidecars reports the missing file
     let red = false;
     let blue = false;
     try {
-        const png = readPng(path);
+        const png = read(path);
         for (let index = 0; index < png.width * png.height && !(red && blue); index++) {
             if (!png.data[index * 4 + 3]) continue;
             red ||= png.data[index * 4] > 0;
@@ -461,10 +469,6 @@ function alphaExtends(sidecar, albedo) {
         if (sidecar.data[index * 4 + 3] > albedo.data[index * 4 + 3]) return true;
     }
     return false;
-}
-
-function alphaAt(png, x, y) {
-    return channelAt(png, x, y, 3);
 }
 
 function channelAt(png, x, y, channel) {
