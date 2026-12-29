@@ -92,7 +92,6 @@ import { ArrivalDepartureController } from './ArrivalDeparture.js';
 import { BUILDING_EVENTS } from '../../domain/events/DomainEvent.js';
 import { ChronicleMonuments } from './ChronicleMonuments.js';
 import { TrailRenderer } from './TrailRenderer.js';
-import { Chronicler } from './Chronicler.js';
 import { VillageDirector } from './VillageDirector.js';
 import { VILLAGE_SURFACES, spillContact, supportHeight } from './SurfaceProjection.js';
 import { tileToWorld, buildingCenterToWorld, tileToWorldElevated } from './Projection.js';
@@ -344,7 +343,6 @@ export class IsometricRenderer {
         this.arrivalDeparture = null;
         this.chronicleMonuments = null;
         this.trailRenderer = null;
-        this.chronicler = null;
         this.villageDirector = new VillageDirector(this.world);
         this.pulsePriority = getPulsePriority();
         // #2 — value-hierarchy mark governor. Published as the active singleton
@@ -460,7 +458,6 @@ export class IsometricRenderer {
         this._visualBeat = null;
         this._workflowRibbons = { byAgentId: new Map(), byParentId: new Map() };
         this._compactionsPrimedOnce = false;
-        this.chronicler = new Chronicler({ motionScale: this.motionScale });
         this.particleSystem.setMotionEnabled(this.motionScale > 0);
         this._onMotionPreferenceChange = (event) => this._setMotionScale(event.matches ? 0 : 1);
         this._motionPreferenceBound = false;
@@ -1388,7 +1385,6 @@ export class IsometricRenderer {
         this.ritualConductor?.setMotionScale(scale);
         this.arrivalDeparture?.setMotionScale(scale);
         this.trailRenderer?.setMotionScale(scale);
-        this.chronicler?.setMotionScale(scale);
         this.villageDirector?.setMotionScale(scale);
         this.harborTraffic?.setMotionScale(scale);
         this.landmarkActivity?.setMotionScale(scale);
@@ -2702,7 +2698,6 @@ export class IsometricRenderer {
             this._applyAffinityProximity(chronicleNow);
         }
         this.arrivalDeparture?.update?.(now);
-        this.chronicler?.update?.(dt, chronicleNow);
         if (!periodicWorkRan && chronicleNow >= this._chronicleNextUpdateAt) {
             this._chronicleNextUpdateAt = chronicleNow + 1000;
             periodicWorkRan = true;

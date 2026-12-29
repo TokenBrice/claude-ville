@@ -2,7 +2,8 @@ import { canvasDpr } from './CanvasBudget.js';
 import { MonumentPlanter, MonumentRules, milestoneTitle } from '../../application/MonumentRules.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { RepoStones } from './RepoStones.js';
-import { collectCommitEvents, verifiedOutcomeFromGitEvent } from './ChronicleEvents.js';
+import { collectCommitEvents } from '../shared/GitEventIdentity.js';
+import { verifiedOutcomeFromGitEvent } from '../../domain/services/VerifiedOutcome.js';
 import { INNER_QUAY_BASIN_TILE } from './HarborLayout.js';
 import { harborCanonicalRepoRoot } from './HarborState.js';
 import { tileToWorld } from './Projection.js';
@@ -212,7 +213,6 @@ export class ChronicleMonuments {
         rules = new MonumentRules(),
         eventTarget = eventBus,
         chronicleStore = null,
-        auroraGate = null,
         assets = null,
         harbor = null,
     } = {}) {
@@ -233,11 +233,6 @@ export class ChronicleMonuments {
         // be the same instance as `store`, but kept as a separate slot so tests
         // can inject a stub.
         this.chronicleStore = chronicleStore || store;
-        // AuroraGate is optional. When passed, the 1000th-commit milestone calls
-        // `forceTrigger('milestone-1000')` to bypass the daily cap. When absent
-        // (current IsometricRenderer wiring), the aurora is omitted but the
-        // banner still appears.
-        this.auroraGate = auroraGate;
         this._gitSources = new WeakMap();
         this._seenCommitIds = new Map();
         this._pendingCommitIds = new Map();
@@ -365,7 +360,6 @@ export class ChronicleMonuments {
         this._activeBanners.length = 0;
         this.store = null;
         this.chronicleStore = null;
-        this.auroraGate = null;
         this.assets = null;
         this._gpuRecords.clear();
         this.repoStones?.dispose();
@@ -809,10 +803,6 @@ export class ChronicleMonuments {
             tileY: INNER_QUAY_BASIN_TILE.tileY,
             text: this._milestoneText(tier, repo, count),
         };
-        if (tier === 'aurora') {
-            // 1000th commit: force aurora regardless of daily cap.
-            this.auroraGate?.forceTrigger?.('milestone-1000', now);
-        }
         this._activeBanners.push(banner);
         // Cap banners to keep overdraw bounded.
         if (this._activeBanners.length > 6) {

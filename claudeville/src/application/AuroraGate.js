@@ -83,10 +83,6 @@ export class AuroraGate {
         return 'fire';
     }
 
-    async forceTrigger(reason = 'milestone', now = Date.now()) {
-        return this.evaluate(now, { force: true, reason });
-    }
-
     _trimMilestones(now) {
         const cutoff = now - MILESTONE_WINDOW_MS;
         this.recentMilestones = this.recentMilestones.filter(item => Number(item.ts || 0) >= cutoff);
