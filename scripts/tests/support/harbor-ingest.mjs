@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { makeTempDir } from './tmp.mjs';
+import { makeOwnedTempDir, makeTempDir } from './tmp.mjs';
 
 // The operator's git config (signing, hooks, push.autoSetupRemote) must not
 // change what these fixtures commit or push.
@@ -42,10 +42,15 @@ export function gitOutput(cwd, ...args) {
 }
 
 export function buildRepos(t) {
-  const root = fs.realpathSync(makeTempDir('claudeville-harbor-ingest-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const root = fs.realpathSync(makeOwnedTempDir(t, 'claudeville-harbor-ingest-'));
   // The temp root may itself sit inside a repository: never search above it.
-  process.env.GIT_CEILING_DIRECTORIES = path.dirname(root);
+  // Append so any caller-supplied GIT_CEILING_DIRECTORIES survives.
+  const ceiling = path.dirname(root);
+  const ceilings = String(process.env.GIT_CEILING_DIRECTORIES || '')
+    .split(path.delimiter).filter(Boolean);
+  if (!ceilings.includes(ceiling)) {
+    process.env.GIT_CEILING_DIRECTORIES = [...ceilings, ceiling].join(path.delimiter);
+  }
   const remote = path.join(root, 'remote.git');
   const subRemote = path.join(root, 'subremote.git');
   const seed = path.join(root, 'subseed');

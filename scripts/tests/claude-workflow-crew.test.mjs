@@ -616,7 +616,11 @@ test('quiet workflow trees reuse listings and file stats while new names invalid
   const quiet = helper('lead', 'r', 'quiet', midCall(60 * MIN), { ago: 60 * MIN });
   const adapter = adapterFor();
   scan(adapter);
-  while (adapter.readingHelpers) await new Promise(resolve => setTimeout(resolve, 5));
+  const deadline = Date.now() + 5_000;
+  while (adapter.readingHelpers) {
+    assert.ok(Date.now() < deadline, 'timed out waiting for adapter.readingHelpers to settle');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
   const reads = t.mock.method(fs, 'readdirSync');
   const stats = t.mock.method(fs, 'statSync');
   scan(adapter);

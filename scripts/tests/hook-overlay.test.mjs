@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createRequire } from 'node:module';
-import { makeTempDir } from './support/tmp.mjs';
+import { makeOwnedTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const {
@@ -480,7 +480,7 @@ test('push detail is redacted and bounded when read', () => {
 });
 
 test('the bridge forwards push alert transitions as urgent dirty marks', async (t) => {
-  const tokenFile = path.join(fs.realpathSync(makeTempDir('claudeville-push-urgent-')), 'token');
+  const tokenFile = path.join(fs.realpathSync(makeOwnedTempDir(t, 'claudeville-push-urgent-')), 'token');
   fs.writeFileSync(tokenFile, 'test-token', { mode: 0o600 });
   const previous = process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
   process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE = tokenFile;

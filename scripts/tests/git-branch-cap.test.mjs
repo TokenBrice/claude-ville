@@ -3,15 +3,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { makeTempDir } from './support/tmp.mjs';
+import { makeOwnedTempDir } from './support/tmp.mjs';
 import { commitFile, git, isolateGitConfig, session } from './support/harbor-ingest.mjs';
 
 isolateGitConfig(test);
 const require = createRequire(import.meta.url);
 const GIT_EVENTS = require.resolve('../../claudeville/adapters/gitEvents.js');
 
-function repoWithRemote() {
-  const root = makeTempDir('cv-branch-cap-');
+function repoWithRemote(t) {
+  const root = makeOwnedTempDir(t, 'cv-branch-cap-');
   const main = path.join(root, 'main');
   git(root, 'init', '-q', '--bare', '-b', 'main', 'remote.git');
   git(root, 'clone', '-q', path.join(root, 'remote.git'), 'main');
@@ -35,7 +35,7 @@ function at(t, seconds) {
 }
 
 test('24 newer merged branches do not hide an older unpushed one', (t) => {
-  const main = repoWithRemote();
+  const main = repoWithRemote(t);
   git(main, 'checkout', '-q', '-b', 'forgotten');
   const unpushed = [1, 2, 3].map(n => (at(t, n), commitFile(main, `f${n}.txt`, `forgotten ${n}`)));
   git(main, 'checkout', '-q', 'main');
@@ -55,7 +55,7 @@ test('24 newer merged branches do not hide an older unpushed one', (t) => {
 });
 
 test('unpushed branches past the cap are counted as truncated', (t) => {
-  const main = repoWithRemote();
+  const main = repoWithRemote(t);
   for (let n = 0; n < 26; n += 1) {
     at(t, n);
     git(main, 'checkout', '-q', '-b', `work-${n}`, 'main');

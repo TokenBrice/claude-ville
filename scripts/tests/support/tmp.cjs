@@ -31,4 +31,10 @@ function makeTempDir(prefix) {
   }
 }
 
-module.exports = { makeTempDir, tempRoot };
+function makeOwnedTempDir(t, prefix) {
+  const dir = makeTempDir(prefix);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+module.exports = { makeOwnedTempDir, makeTempDir, tempRoot };

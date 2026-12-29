@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
+import { makeOwnedTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
 const codex = require('../../claudeville/adapters/codex.js');
@@ -54,9 +54,7 @@ function referenceReadTurnTracker(filePath, maxBytes = MAX_METADATA_BACKSCAN_BYT
 }
 
 function makeTempDir(t, prefix = 'cv-p3-codex-') {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    return dir;
+    return makeOwnedTempDir(t, prefix);
 }
 
 function eventLine(iso, type, extra = {}) {

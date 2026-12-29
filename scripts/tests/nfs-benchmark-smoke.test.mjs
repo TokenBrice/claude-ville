@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runBenchmarks } from '../smoke/nfs-benchmark.mjs';
+import { makeOwnedTempDir } from './support/tmp.mjs';
 
 const script = fileURLToPath(new URL('../smoke/nfs-benchmark.mjs', import.meta.url));
 
@@ -41,8 +41,7 @@ test('NFS count probes are repeatable without pinning pre-fix losses', async () 
 });
 
 test('NFS CLI prints Markdown by default and writes the same JSON it prints', t => {
-    const dir = mkdtempSync(join(process.env.CLAUDEVILLE_TEST_TMPDIR || tmpdir(), 'nfs-benchmark-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const dir = makeOwnedTempDir(t, 'nfs-benchmark-');
     const out = join(dir, 'report.json');
     const cli = (...args) => execFileSync(process.execPath, [script, ...args], { encoding: 'utf8' });
     const only = '--only=attention_plates_300,canvas_pool_mask_500';

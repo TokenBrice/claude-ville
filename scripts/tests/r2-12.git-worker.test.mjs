@@ -4,10 +4,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { makeTempDir as makeConfiguredTempDir } from './support/tmp.mjs';
+import { fileURLToPath } from 'node:url';
+import { makeOwnedTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
-const REPO_ROOT = path.resolve(new URL('../..', import.meta.url).pathname);
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const GIT_EVENTS_PATH = path.join(REPO_ROOT, 'claudeville', 'adapters', 'gitEvents.js');
 
 test('the Git events façade and helpers load without circular requires', () => {
@@ -32,8 +33,8 @@ test('the Git events façade and helpers load without circular requires', () => 
   for (const file of files) visit(require.cache[require.resolve(file)]);
 });
 
-function makeTempDir(label) {
-  return makeConfiguredTempDir(`claudeville-${label}-`);
+function makeTempDir(t, label) {
+  return makeOwnedTempDir(t, `claudeville-${label}-`);
 }
 
 function writeFakeGit(directory) {
@@ -68,7 +69,7 @@ if (process.env.FAKE_GIT_MODE === 'hang') {
   return fakeGit;
 }
 
-function runWorkerChild(mode, { fakeGit, projectCount = 1 } = {}) {
+function runWorkerChild(t, mode, { fakeGit, projectCount = 1 } = {}) {
   const childScript = `
 const git = require(${JSON.stringify(GIT_EVENTS_PATH)});
 const mode = process.argv[1];
@@ -106,14 +107,27 @@ if (mode === 'queue') {
   process.env.FAKE_GIT_MODE = mode;
   const session = { project: projects[0], gitEvents: [] };
   git.inferUnpushedGitEventsForSessions([session]);
+  const failOnTimeout = (stage) => {
+    git.shutdownGitEnrichmentWorker();
+    console.error('timed out waiting for ' + stage);
+    process.exit(1);
+  };
+  const pollDeadline = Date.now() + 5000;
   const poll = () => {
-    if (git.getGitWorkerPerfStats().activeJobs) return setTimeout(poll, 10);
+    if (git.getGitWorkerPerfStats().activeJobs) {
+      if (Date.now() >= pollDeadline) return failOnTimeout(mode + ' activeJobs');
+      return setTimeout(poll, 10);
+    }
     const events = git.inferUnpushedGitEventsForSessions([session])[0].gitEvents;
     const stats = git.getGitEnrichmentPerfStats();
     process.env.FAKE_GIT_MODE = 'recovered';
     git.requestGitWorkerRefresh(projects[0], { force: true });
+    const recoveredDeadline = Date.now() + 5000;
     const recovered = () => {
-      if (git.getGitWorkerPerfStats().activeJobs) return setTimeout(recovered, 10);
+      if (git.getGitWorkerPerfStats().activeJobs) {
+        if (Date.now() >= recoveredDeadline) return failOnTimeout(mode + ' recovery');
+        return setTimeout(recovered, 10);
+      }
       const after = git.inferUnpushedGitEventsForSessions([session])[0].gitEvents;
       git.shutdownGitEnrichmentWorker();
       console.log(JSON.stringify({ events, stats, after }));
@@ -125,8 +139,16 @@ if (mode === 'queue') {
   process.env.FAKE_GIT_MODE = 'good';
   const session = { project: projects[0], gitEvents: [] };
   git.inferUnpushedGitEventsForSessions([session]);
+  const refreshDeadline = Date.now() + 5000;
   const waitForRefresh = () => {
-    if (git.getGitWorkerPerfStats().refreshes < 1) return setTimeout(waitForRefresh, 10);
+    if (git.getGitWorkerPerfStats().refreshes < 1) {
+      if (Date.now() >= refreshDeadline) {
+        git.shutdownGitEnrichmentWorker();
+        console.error('timed out waiting for initial refresh');
+        process.exit(1);
+      }
+      return setTimeout(waitForRefresh, 10);
+    }
     const warm = git.inferUnpushedGitEventsForSessions([session]);
     process.env.FAKE_GIT_MODE = 'hang';
     git.invalidateGitStatusCaches({ project: projects[0] });
@@ -143,7 +165,7 @@ if (mode === 'queue') {
 `;
   // Each project is a directory with a minimal git dir so repository
   // identity resolves without a subprocess.
-  const projectRoot = makeTempDir('git-worker-projects');
+  const projectRoot = makeTempDir(t, 'git-worker-projects');
   const projects = Array.from({ length: projectCount }, (_, index) => {
     const project = path.join(projectRoot, `project-${index}`);
     fs.mkdirSync(path.join(project, '.git'), { recursive: true });
@@ -163,22 +185,24 @@ if (mode === 'queue') {
     },
     encoding: 'utf8',
     maxBuffer: 1024 * 1024,
+    timeout: 15_000,
   });
+  assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const lines = result.stdout.trim().split('\n').filter(Boolean);
   return JSON.parse(lines.at(-1));
 }
 
-test('the worker coalesces duplicate repositories and sheds beyond its bounded queue', () => {
-  const fakeDirectory = makeTempDir('git-worker-queue');
+test('the worker coalesces duplicate repositories and sheds beyond its bounded queue', (t) => {
+  const fakeDirectory = makeTempDir(t, 'git-worker-queue');
   const fakeGit = writeFakeGit(fakeDirectory);
-  const coalesced = runWorkerChild('coalesce', { fakeGit });
+  const coalesced = runWorkerChild(t, 'coalesce', { fakeGit });
   assert.equal(coalesced.phase, 'coalesced');
   assert.equal(coalesced.stats.queueDepth, 0);
   assert.equal(coalesced.stats.activeJobs, 1);
   assert.ok(coalesced.stats.coalescedRequests >= 7);
 
-  const queued = runWorkerChild('queue', { fakeGit, projectCount: 20 });
+  const queued = runWorkerChild(t, 'queue', { fakeGit, projectCount: 20 });
   assert.equal(queued.phase, 'settled');
   assert.ok(queued.stats.maxQueueDepthObserved <= queued.stats.maxQueueDepth);
   assert.ok(queued.stats.shedCount > 0);
@@ -186,10 +210,10 @@ test('the worker coalesces duplicate repositories and sheds beyond its bounded q
   assert.equal(queued.stats.activeJobs, 0);
 });
 
-test('a timed-out Git child releases the worker slot and records the timeout', () => {
-  const fakeDirectory = makeTempDir('git-worker-timeout');
+test('a timed-out Git child releases the worker slot and records the timeout', (t) => {
+  const fakeDirectory = makeTempDir(t, 'git-worker-timeout');
   const fakeGit = writeFakeGit(fakeDirectory);
-  const result = runWorkerChild('timeout', { fakeGit });
+  const result = runWorkerChild(t, 'timeout', { fakeGit });
   assert.equal(result.phase, 'timeout');
   assert.equal(result.stats.worker.activeJobs, 0);
   assert.equal(result.stats.worker.activeSubprocesses, 0);
@@ -197,10 +221,10 @@ test('a timed-out Git child releases the worker slot and records the timeout', (
   assert.ok(result.stats.worker.failures >= 1);
 });
 
-test('a failed refresh serves the last-good snapshot without breaking enrichment', () => {
-  const fakeDirectory = makeTempDir('git-worker-stale');
+test('a failed refresh serves the last-good snapshot without breaking enrichment', (t) => {
+  const fakeDirectory = makeTempDir(t, 'git-worker-stale');
   const fakeGit = writeFakeGit(fakeDirectory);
-  const result = runWorkerChild('stale', { fakeGit });
+  const result = runWorkerChild(t, 'stale', { fakeGit });
   assert.equal(result.phase, 'stale');
   assert.equal(result.immediate.warmEvents, 1);
   assert.equal(result.immediate.staleEvents, 1);
@@ -216,10 +240,10 @@ test('the exported worker limits are visible in Git enrichment diagnostics', () 
   assert.equal(worker.timeoutMs, 750);
 });
 
-test('large listings survive an overflowing or timed-out optional landing diff', () => {
-  const fakeGit = writeFakeGit(makeTempDir('git-worker-large'));
+test('large listings survive an overflowing or timed-out optional landing diff', (t) => {
+  const fakeGit = writeFakeGit(makeTempDir(t, 'git-worker-large'));
   for (const mode of ['large', 'slow']) {
-    const { events, stats, after } = runWorkerChild(mode, { fakeGit });
+    const { events, stats, after } = runWorkerChild(t, mode, { fakeGit });
     assert.ok(!after.some(event => event.type === 'commit'), 'the next scan retries unchanged refs and finds the equivalent commit');
     assert.equal(events[0]?.label, 'cached commit');
     assert.equal(stats.worker.failures, 0);

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import net from 'node:net';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { makeTempDir } from './support/tmp.mjs';
+import { makeOwnedTempDir } from './support/tmp.mjs';
+import { startIsolatedServer } from '../smoke/support/isolated-server.mjs';
+import { WsTestClient } from '../smoke/support/ws-test-client.mjs';
 import './support/adapter-fixture-env.cjs';
 import { TokenUsage } from '../../claudeville/src/domain/value-objects/TokenUsage.js';
 import { WebSocketClient } from '../../claudeville/src/infrastructure/WebSocketClient.js';
@@ -28,8 +29,8 @@ test('unknown usage survives server, browser and Agent cost contracts', () => {
   assert.equal(agent.cost.usd, null);
 });
 
-test('provider observations survive failure, recover and expire; Grok activity uses transcript mtime', () => {
-  const home = makeTempDir('astra-observations-');
+test('provider observations survive failure, recover and expire; Grok activity uses transcript mtime', (t) => {
+  const home = makeOwnedTempDir(t, 'astra-observations-');
   const script = `
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
@@ -118,67 +119,57 @@ test('provider observations survive failure, recover and expire; Grok activity u
   execFileSync(process.execPath, ['-e', script], { cwd: root, env: { ...process.env, HOME: home, CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1' }, stdio: 'pipe' });
 });
 
-test('raw Codex/Gemini hook IDs update their actual HTTP and WebSocket sessions', { timeout: 15000 }, async () => {
-  const home = makeTempDir('astra-hook-identity-');
+test('raw Codex/Gemini hook IDs update their actual HTTP and WebSocket sessions', { timeout: 15000 }, async (t) => {
+  let ws = null;
+  let server = null;
+  const previousWindow = globalThis.window;
+  t.after(async () => {
+    globalThis.window = previousWindow;
+    ws?.close();
+    if (server) await server.stop();
+  });
+  const home = makeOwnedTempDir(t, 'astra-hook-identity-');
   const write = (relative, value) => {
     const file = path.join(home, relative); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value);
   };
   const rawId = 'same-source-id';
   write('.codex/sessions/2026/09/05/rollout-2026-09-05T10-00-00-same-source-id.jsonl', JSON.stringify({ type: 'session_meta', payload: { id: rawId, cwd: '/fixture', model: 'gpt-5' } }) + '\n');
   write('.gemini/tmp/project/chats/session-2026-09-05T10-00-00-same-source-id.json', JSON.stringify({ sessionId: rawId, messages: [{ type: 'user', content: 'hello' }] }));
-  const bootstrap = `const http = require('http'); const listen = http.Server.prototype.listen;
-    http.Server.prototype.listen = function (...args) { if (args[0] === 4000) args[0] = 0; return listen.apply(this, args); };
-    const runtime = require(${JSON.stringify(path.join(root, 'claudeville/server.js'))});
-    process.once('SIGTERM', () => runtime.shutdownRuntime({ reason: 'test' }));
-    const server = runtime.startServer(); server.once('listening', () => process.send(server.address()));`;
-  const child = spawn(process.execPath, ['-e', bootstrap], { cwd: home, env: { ...process.env, HOME: home, CLAUDEVILLE_DISABLE_GIT_ENRICHMENT: '1', CLAUDEVILLE_INGEST_TOKEN: 'fixture-token' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-  let socket;
-  const previousWindow = globalThis.window;
-  try {
-    const { port } = await new Promise((resolve, reject) => { child.once('message', resolve); child.once('error', reject); });
-    const base = `http://localhost:${port}`;
-    const sessions = async () => { const body = await (await fetch(`${base}/api/sessions`)).json(); return body.sessions || body; };
-    const initial = await sessions();
-    const codex = initial.find(s => s.provider === 'codex'); const gemini = initial.find(s => s.provider === 'gemini');
-    assert.ok(codex); assert.ok(gemini); assert.notEqual(codex.sessionId, rawId);
-    globalThis.window = { location: { protocol: 'http:', host: `localhost:${port}` } };
-    const client = new WebSocketClient();
-    let pending = Buffer.alloc(0); let upgraded = false;
-    socket = net.createConnection({ port, host: '127.0.0.1' });
-    socket.on('data', chunk => {
-      pending = Buffer.concat([pending, chunk]);
-      if (!upgraded) { const end = pending.indexOf('\r\n\r\n'); if (end < 0) return; pending = pending.subarray(end + 4); upgraded = true; }
-      while (pending.length >= 2) {
-        let length = pending[1] & 127; let start = 2;
-        if (length === 126) { if (pending.length < 4) return; length = pending.readUInt16BE(2); start = 4; }
-        if (length === 127) { if (pending.length < 10) return; length = Number(pending.readBigUInt64BE(2)); start = 10; }
-        if (pending.length < start + length) return;
-        if ((pending[0] & 15) === 1) client._handleMessage(JSON.parse(pending.subarray(start, start + length).toString()));
-        pending = pending.subarray(start + length);
-      }
-    });
-    await new Promise(resolve => socket.once('connect', resolve));
-    socket.write(`GET /ws HTTP/1.1\r\nHost: localhost:${port}\r\nOrigin: ${base}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: YXN0cmEtaWRlbnRpdHktMQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
-    const hook = async (provider, kind) => {
-      const response = await fetch(`${base}/api/ingest/hook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-claudeville-ingest-token': 'fixture-token' }, body: JSON.stringify({ provider, sessionId: rawId, kind, tool: 'Bash' }) });
-      assert.equal(response.status, 202);
-    };
-    await hook('codex', 'PermissionRequest');
-    let live = await sessions();
-    assert.equal(live.find(s => s.sessionId === codex.sessionId).waitReason, 'approval');
-    assert.equal(live.find(s => s.sessionId === gemini.sessionId).waitReason, null);
-    await hook('gemini', 'PermissionRequest');
-    live = await sessions(); assert.equal(live.find(s => s.sessionId === gemini.sessionId).waitReason, 'approval');
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline && ![codex, gemini].every(session => client._state?.sessionsById[session.sessionId]?.waitReason === 'approval')) await new Promise(resolve => setTimeout(resolve, 25));
-    for (const session of [codex, gemini]) assert.equal(client._state.sessionsById[session.sessionId].waitReason, 'approval', 'WebSocket updates the intended public session');
-    await hook('codex', 'PostToolUse');
-    live = await sessions(); assert.equal(live.find(s => s.sessionId === codex.sessionId).waitReason, null);
-    assert.equal(live.find(s => s.sessionId === gemini.sessionId).waitReason, 'approval');
-  } finally {
-    globalThis.window = previousWindow;
-    socket?.destroy(); child.kill('SIGTERM'); await new Promise(resolve => child.once('exit', resolve));
+  server = await startIsolatedServer({
+    home,
+    env: { CLAUDEVILLE_INGEST_TOKEN: 'fixture-token' },
+  });
+  const base = server.baseUrl;
+  const sessions = async () => { const body = await (await fetch(`${base}/api/sessions`)).json(); return body.sessions || body; };
+  const initial = await sessions();
+  const codex = initial.find(s => s.provider === 'codex'); const gemini = initial.find(s => s.provider === 'gemini');
+  assert.ok(codex); assert.ok(gemini); assert.notEqual(codex.sessionId, rawId);
+  globalThis.window = { location: { protocol: 'http:', host: `127.0.0.1:${server.port}` } };
+  const client = new WebSocketClient();
+  ws = new WsTestClient(server.port, 5_000);
+  await ws.connect();
+  const hook = async (provider, kind) => {
+    const response = await fetch(`${base}/api/ingest/hook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-claudeville-ingest-token': 'fixture-token' }, body: JSON.stringify({ provider, sessionId: rawId, kind, tool: 'Bash' }) });
+    assert.equal(response.status, 202);
+  };
+  await hook('codex', 'PermissionRequest');
+  let live = await sessions();
+  assert.equal(live.find(s => s.sessionId === codex.sessionId).waitReason, 'approval');
+  assert.equal(live.find(s => s.sessionId === gemini.sessionId).waitReason, null);
+  await hook('gemini', 'PermissionRequest');
+  live = await sessions(); assert.equal(live.find(s => s.sessionId === gemini.sessionId).waitReason, 'approval');
+  const bothApproved = () => [codex, gemini].every(session => client._state?.sessionsById[session.sessionId]?.waitReason === 'approval');
+  for (const message of ws.messages.splice(0)) client._handleMessage(message);
+  if (!bothApproved()) {
+    await ws.waitForMessage((message) => {
+      client._handleMessage(message);
+      return bothApproved();
+    }, 5_000);
   }
+  for (const session of [codex, gemini]) assert.equal(client._state.sessionsById[session.sessionId].waitReason, 'approval', 'WebSocket updates the intended public session');
+  await hook('codex', 'PostToolUse');
+  live = await sessions(); assert.equal(live.find(s => s.sessionId === codex.sessionId).waitReason, null);
+  assert.equal(live.find(s => s.sessionId === gemini.sessionId).waitReason, 'approval');
 });
 
 test('World and simulator message updates preserve status and publish the updated agent', () => {

@@ -4,6 +4,7 @@
 // of every drawn hull (position, status, view, bow side, alpha, reveal).
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import yaml from 'js-yaml';
 
 import { HarborTraffic } from '../../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { worldToTile } from '../../../claudeville/src/presentation/character-mode/Projection.js';
@@ -11,27 +12,19 @@ import { worldToTile } from '../../../claudeville/src/presentation/character-mod
 const MANIFEST = fileURLToPath(new URL('../../../claudeville/assets/sprites/manifest.yaml', import.meta.url));
 
 export function hullSprites() {
-    const text = fs.readFileSync(MANIFEST, 'utf8');
+    const manifest = yaml.load(fs.readFileSync(MANIFEST, 'utf8'));
     const meta = new Map();
-    for (const match of text.matchAll(/- id: (prop\.harborShip\.\w+)\n([\s\S]*?)(?=\n\s*- id:|\n\S)/g)) {
-        const body = match[2];
-        const num = key => Number((body.match(new RegExp(`\\b${key}: (\\d+)`)) || [])[1]);
-        const pair = key => {
-            const found = body.match(new RegExp(`\\b${key}: \\[(\\d+), (\\d+)\\]`));
-            return found ? [Number(found[1]), Number(found[2])] : null;
-        };
-        meta.set(match[1], {
-            width: num('width'),
-            height: num('height'),
-            frames: num('frames'),
-            anchor: pair('anchor'),
-            masthead: pair('masthead'),
-            bowFacing: (body.match(/\bbowFacing: (\w+)/) || [])[1],
-            ...(body.match(/\bdirections: \[([\w, ]+)\]/) ? { directions: body.match(/\bdirections: \[([\w, ]+)\]/)[1].split(/,\s*/) } : {}),
-            ...(body.match(/\bmastheads: \{ sw: \[(\d+), (\d+)\], nw: \[(\d+), (\d+)\] \}/) ? (() => {
-                const m = body.match(/\bmastheads: \{ sw: \[(\d+), (\d+)\], nw: \[(\d+), (\d+)\] \}/).slice(1).map(Number);
-                return { mastheads: { sw: [m[0], m[1]], nw: [m[2], m[3]] } };
-            })() : {}),
+    for (const entry of manifest?.props || []) {
+        if (!entry || typeof entry.id !== 'string' || !/^prop\.harborShip\.\w+$/.test(entry.id)) continue;
+        meta.set(entry.id, {
+            width: entry.width,
+            height: entry.height,
+            frames: entry.frames,
+            anchor: entry.anchor ?? null,
+            masthead: entry.masthead ?? null,
+            bowFacing: entry.bowFacing,
+            ...(entry.directions ? { directions: entry.directions } : {}),
+            ...(entry.mastheads ? { mastheads: entry.mastheads } : {}),
         });
     }
     const images = new Map();

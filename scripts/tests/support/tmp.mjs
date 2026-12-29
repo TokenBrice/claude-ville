@@ -1,1 +1,1 @@
-export { makeTempDir, tempRoot } from './tmp.cjs';
+export { makeOwnedTempDir, makeTempDir, tempRoot } from './tmp.cjs';

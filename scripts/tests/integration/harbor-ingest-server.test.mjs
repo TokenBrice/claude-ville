@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startIsolatedServer } from '../../smoke/support/isolated-server.mjs';
-import { makeTempDir } from '../support/tmp.mjs';
+import { makeOwnedTempDir } from '../support/tmp.mjs';
 import { buildRepos, commitFile, git, isolateGitConfig } from '../support/harbor-ingest.mjs';
 
 isolateGitConfig(test);
@@ -65,7 +65,9 @@ test('/api/sessions: branch labels beside a detached worktree, and no phantom ca
   const detachedOnly = commitFile(probe, 'd.txt', 'detached only');
 
   const realSha = commitFile(repos.main, 'real.txt', 'real cargo');
-  const home = makeTempDir('claudeville-harbor-server-');
+  let server = null;
+  t.after(async () => { if (server) await server.stop(); });
+  const home = makeOwnedTempDir(t, 'claudeville-harbor-server-');
   seedClaudeSession(home, repos.main, [
     // Harness commands whose directory cannot be known, or that ran in a
     // repository that no longer exists, plus a ghost and one real commit.
@@ -74,7 +76,7 @@ test('/api/sessions: branch labels beside a detached worktree, and no phantom ca
     ['git commit -m det', '[main 0badc0d] det'],
     ['git commit -m "real cargo"', `[main ${realSha.slice(0, 7)}] real cargo`],
   ]);
-  const server = await startIsolatedServer({
+  server = await startIsolatedServer({
     home,
     env: {
       PATH: process.env.PATH,
@@ -82,7 +84,6 @@ test('/api/sessions: branch labels beside a detached worktree, and no phantom ca
       CLAUDEVILLE_REPOSITORY_SCAN_ROOT: repos.root,
     },
   });
-  t.after(() => server.stop());
 
   let payload = null;
   let commits = [];
