@@ -2,6 +2,7 @@ import test from 'node:test';
 import { initializeWorldRenderer } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererShared.js';
 import assert from 'node:assert/strict';
 
+import { createPostFx } from '../../claudeville/src/presentation/character-mode/postfx/PostFx.js';
 import {
     POST_FX_LADDER_REASONS as REASONS,
     POST_FX_LEVELS,
@@ -366,6 +367,44 @@ test('resident GPU quality starts full through sparse presents and still sheds u
     const active = drive(ladder, steady(P60, 1), 3000, idleEnd);
     drive(ladder, sheddable(P60), 5000, active);
     assert.equal(ladder.getLevel(), REDUCED);
+});
+
+test('hybrid rendering holds MINIMAL under sustained pressure and recovers to FULL', t => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const noop = () => {};
+    const gl = new Proxy({
+        createTexture: () => ({}),
+        getShaderParameter: () => true,
+        getProgramParameter: () => true,
+        FRAMEBUFFER_COMPLETE: 1,
+        checkFramebufferStatus: () => 1,
+    }, { get: (target, key) => target[key] ?? noop });
+    const source = { width: 64, height: 64 };
+    const postFx = createPostFx({ canvas: { ...source, getContext: () => gl } });
+    t.after(() => postFx.dispose());
+    function present(intervalMs) {
+        now += intervalMs;
+        postFx.notePresentInterval(intervalMs);
+        assert.equal(postFx.render(source), true);
+    }
+
+    for (let i = 0; i < 60; i++) present(P60);
+    // Each step saves enough time to keep it, but even MINIMAL misses vsync.
+    const gaps = [6 * P60, 4 * P60, 2 * P60];
+    for (let i = 0; i < 180; i++) {
+        present(gaps[postFx.ladder.getLevel()]);
+        assert.equal(postFx.isActive(), true);
+    }
+    assert.equal(postFx.ladder.getState().lastDecisionReason, REASONS.MISSING_AT_FLOOR);
+    assert.equal(worldEffectLevel({ postFx }), MINIMAL);
+
+    for (let i = 0; i < 720; i++) present(P60);
+    assert.equal(postFx.ladder.getLevel(), FULL);
+    assert.equal(postFx.setLevelOverride(DISABLED), DISABLED);
+    assert.equal(postFx.render(source), false);
+    assert.equal(postFx.setLevelOverride(null), FULL);
+    present(P60);
 });
 
 test('CPU effects follow the active resident or hybrid ladder', () => {

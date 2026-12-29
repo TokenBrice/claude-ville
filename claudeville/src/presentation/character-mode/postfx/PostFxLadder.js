@@ -56,10 +56,9 @@ const MAX_WARMUP_MS = 3000;
 const DEFAULT_OPTIONS = Object.freeze({
     // Timer veto budget until a period is latched: half a 60 Hz period (M26).
     budgetMs: 1000 / 60 / 2,
-    // Deepest level pacing may demote to. The resident GPU world passes
-    // MINIMAL (its DISABLED renders MINIMAL's composition, so stepping there
-    // could never help); the hybrid PostFx keeps DISABLED, which turns it off.
-    maxLevel: POST_FX_LEVELS.DISABLED,
+    // Keep pacing active at MINIMAL. A DISABLED override stops hybrid
+    // rendering, so the ladder would receive no samples to recover with.
+    maxLevel: POST_FX_LEVELS.MINIMAL,
     // Warm-up display intervals whose p5 latches the period.
     latchSamples: 60,
     // Half a second at 60 Hz for decisions and probes. A longer window

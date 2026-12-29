@@ -761,7 +761,7 @@ class PostFxInstance {
     isActive() {
         return Boolean(this.enabled && this.supported && this.contextHealthy && !this.disposed
             && !this.suspended
-            && this.ladder.getLevel() < 3);
+            && this.ladder.getLevel() < POST_FX_LEVELS.DISABLED);
     }
 
     suspend() {
