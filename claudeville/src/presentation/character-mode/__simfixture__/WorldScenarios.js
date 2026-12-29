@@ -1957,10 +1957,7 @@ const STALE_CARGO_SCENARIO = {
             gitEvents: STALE_BETA_COMMITS,
         }),
     ],
-    timeline: [
-        { ts: 900, event: 'git:event', agentId: 'sim-stale-alpha', gitEvents: STALE_ALPHA_COMMITS },
-        { ts: 1200, event: 'git:event', agentId: 'sim-stale-beta', gitEvents: STALE_BETA_COMMITS },
-    ],
+    timeline: [],
     metadata: {
         qaTags: ['git', 'stale-cargo', 'harbor-age'],
         expectedOldestBranches: ['feature/leaks', 'main'],
@@ -2197,7 +2194,12 @@ export function getWorldScenario(id = DEFAULT_WORLD_SCENARIO_ID) {
     }
     const overload = OVERLOAD_SCENARIO_BUILDERS.get(id);
     if (overload) return overload();
-    return WORLD_SCENARIO_BY_ID.get(id) || WORLD_SCENARIO_BY_ID.get(DEFAULT_WORLD_SCENARIO_ID);
+    const found = WORLD_SCENARIO_BY_ID.get(id);
+    if (found) return found;
+    if (id !== undefined && id !== null && id !== '') {
+        console.warn(`[WorldScenarios] Unknown scenario "${id}"; falling back to "${DEFAULT_WORLD_SCENARIO_ID}".`);
+    }
+    return WORLD_SCENARIO_BY_ID.get(DEFAULT_WORLD_SCENARIO_ID);
 }
 
 export function listWorldScenarios() {

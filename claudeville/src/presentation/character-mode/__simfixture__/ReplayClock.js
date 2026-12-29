@@ -24,7 +24,8 @@ export class ReplayClock {
     }
 
     advance(dt, reduced) {
-        this.elapsed = Math.min(this.duration, this.elapsed + dt);
+        const safeDt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+        this.elapsed = Math.min(this.duration, this.elapsed + safeDt);
         const next = reduced ? Math.floor(this.elapsed / 3000) * 3000 : this.elapsed;
         this.playhead = Math.max(this.playhead, next);
         this.now = this.start + Math.round((this.end - this.start) * this.playhead / this.duration);

@@ -132,15 +132,15 @@ export async function loadAuthoredScenario(input) {
 }
 
 export default class AgentSimulator {
-    constructor({ world, agentManager = null, eventBus = null, scenario = null, recordedDay = null, timelapse = false, onRewind = null } = {}) {
+    constructor({ world, scenario = null, recordedDay = null, timelapse = false, onRewind = null, onStepError = null } = {}) {
         if (!world || typeof world.addAgent !== 'function') {
             throw new Error('AgentSimulator requires a World with addAgent()');
         }
         this.world = world;
-        this.agentManager = agentManager;
-        this.eventBus = eventBus;
         this.recorded = Boolean(recordedDay);
         this._onRewind = onRewind;
+        this._onStepError = typeof onStepError === 'function' ? onStepError : null;
+        this.stepFailureCount = 0;
         this._rewindPending = false;
         this.replayClock = timelapse || recordedDay ? new ReplayClock(recordedDay) : null;
         this.pendingGit = [];
@@ -180,6 +180,7 @@ export default class AgentSimulator {
             this._rewindPending = false;
         }
         this._active = true;
+        this.stepFailureCount = 0;
         this._scenario = scenario;
         const configuredTimeBase = Number(scenario.timeBase);
         const liveTimeBase = Date.now();
@@ -282,7 +283,9 @@ export default class AgentSimulator {
             }
             if (this.recorded && step.event === 'git:event') {
                 // The harbor consumes this batch even if its session leaves on the same frame.
-                const age = (this.replayClock.now - this.replayClock.start - step.ts) / this._timelineSpan * this.replayClock.duration;
+                const age = this._timelineSpan > 0
+                    ? (this.replayClock.now - this.replayClock.start - step.ts) / this._timelineSpan * this.replayClock.duration
+                    : 0;
                 this.pendingGit.push({ ...step.gitEvent, timestamp: Date.now() - Math.max(0, age) });
                 return;
             }
@@ -292,7 +295,11 @@ export default class AgentSimulator {
             }
             this._applyToolStep(step);
         } catch (err) {
-            debug('step failed', step, err?.message || err);
+            this.stepFailureCount += 1;
+            console.error('[AgentSimulator] step failed', step, err);
+            if (this._onStepError) {
+                this._onStepError(err, step);
+            }
         }
     }
 
@@ -380,11 +387,16 @@ export default class AgentSimulator {
         const agent = this._agentById(id);
         const gitEvents = this._gitEventsFromStep(step, agent);
         if (!gitEvents.length) return;
+        const existing = Array.isArray(agent?.gitEvents) ? agent.gitEvents : [];
+        const seenIds = new Set(existing.map((event) => event?.id).filter(Boolean));
+        const merged = [...existing];
+        for (const event of gitEvents) {
+            if (event.id && seenIds.has(event.id)) continue;
+            if (event.id) seenIds.add(event.id);
+            merged.push(event);
+        }
         const updates = {
-            gitEvents: [
-                ...(Array.isArray(agent?.gitEvents) ? agent.gitEvents : []),
-                ...gitEvents,
-            ],
+            gitEvents: merged,
             lastSessionActivity: this._stepTime(step),
             activityAgeMs: 0,
         };

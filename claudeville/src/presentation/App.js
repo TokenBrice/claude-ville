@@ -474,7 +474,7 @@ export class App {
                 }
                 this.retoldDay = recordedDay;
                 this.agentSimulator = new mod.default({
-                    world: this.world, agentManager: this.agentManager, eventBus,
+                    world: this.world,
                     recordedDay, timelapse: params.get('timelapse') === '1',
                     onRewind: () => this.renderer?.harborTraffic?.reset?.(),
                     // A frozen cast must be seeded before any real-time tool changes.
