@@ -431,6 +431,7 @@ export class Camera {
         this._followSpring = { vx: 0, vy: 0 };
         this._followTrack = null;
         this._zoomAnimation = null;
+        this._autoMode = true;
         this._reducedMotion = false;
         try {
             this._reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false;
@@ -1425,6 +1426,22 @@ export class Camera {
         this._userAdjusted = Boolean(pose.userAdjusted);
         this._clampToBounds();
         return true;
+    }
+
+    // OD-12a — FREE camera mode (autoMode === false) suppresses both #54
+    // empty-village tour and #50 idle drift so the camera never moves
+    // unrequested while the operator owns the frame.
+    setAutoMode(enabled) {
+        this._autoMode = Boolean(enabled);
+        if (!this._autoMode) {
+            this._endIdleDrift();
+            this._endVillageTour({ restore: false });
+            const glideOwner = String(this._directorGlide?.owner || '');
+            if (glideOwner === 'idle-auto' || glideOwner.startsWith('cue:')) {
+                this._directorGlide = null;
+                this._settleToRestingZoom();
+            }
+        }
     }
 
     setReducedMotion(enabled) {
@@ -2565,7 +2582,7 @@ export class Camera {
     // moment anything else (drag, momentum, follow, zoom) wants the camera. The
     // offset rides on top of a captured base position so it is fully reversible.
     _updateIdleDrift(dt, renderNow = performance.now()) {
-        if (this._reducedMotion) { this._endIdleDrift(); return; }
+        if (!this._autoMode || this._reducedMotion) { this._endIdleDrift(); return; }
         // Anything else owning the camera defers the drift and resets the clock.
         // The #54 empty-village tour counts as an owner: it IS the idle motion, and the
         // drift's base-restore would fight its glide sequencing.
@@ -2634,7 +2651,7 @@ export class Camera {
     // `_updateDirectorGlide` owns the move and the rest of update() parks.
     _updateVillageTour(dt, renderNow = performance.now()) {
         const tour = this._villageTour;
-        if (this._reducedMotion || this._frameClaim) { this._endVillageTour({ restore: false }); return; }
+        if (!this._autoMode || this._reducedMotion || this._frameClaim) { this._endVillageTour({ restore: false }); return; }
         if (!tour) {
             if (!this._villageEmpty || !this._villageEmptySince) return;
             if (renderNow - this._villageEmptySince < TOUR_EMPTY_DELAY_MS) return;

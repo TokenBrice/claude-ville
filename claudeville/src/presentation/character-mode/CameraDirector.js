@@ -84,8 +84,9 @@ export class CameraDirector {
     constructor(camera, { motionScale = 1, stripProfile = false } = {}) {
         this.camera = camera;
         this.motionScale = motionScale === 0 ? 0 : 1;
-        this.autoMode = true;
+        this._autoMode = true;
         this.stripProfile = Boolean(stripProfile);
+        this.camera?.setAutoMode?.(true);
 
         this._focus = null;
         this._lastScoreAt = -Infinity;
@@ -110,9 +111,19 @@ export class CameraDirector {
         this.motionScale = scale === 0 ? 0 : 1;
     }
 
+    get autoMode() {
+        return this._autoMode;
+    }
+
+    set autoMode(on) {
+        const next = Boolean(on);
+        this._autoMode = next;
+        this.camera?.setAutoMode?.(next);
+        if (!next) this._focus = null;
+    }
+
     setAutoMode(on) {
-        this.autoMode = Boolean(on);
-        if (!this.autoMode) this._focus = null;
+        this.autoMode = on;
     }
 
     isStripProfile() {

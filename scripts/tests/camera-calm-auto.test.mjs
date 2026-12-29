@@ -14,6 +14,7 @@ import {
 } from '../../claudeville/src/presentation/character-mode/CameraDirector.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 
 // The World canvas in CSS px (a 2540 × 1400 window less the 240 px sidebar and
 // the 48 px top bar) at backing DPR 1.
@@ -545,4 +546,134 @@ test('tour dwell is stationary and reduced motion retires the empty village tour
     camera._updateVillageTour(16, 500000);
     assert.equal(camera._villageTour, null);
     assert.equal(camera.motionState().settled, true);
+});
+
+test('FREE mode (autoMode === false) suppresses #54 empty-village tour and #50 idle drift for 60 s while AUTO keeps both', (t) => {
+    // 1) Empty village at zoom 2 in FREE mode: 60+ s simulated with zero unrequested motion.
+    const freeEmptyCam = new Camera(canvasOf(1680, 1032, 1));
+    freeEmptyCam.fatFlight = true;
+    const freeEmptyDir = new CameraDirector(freeEmptyCam);
+    t.after(() => freeEmptyDir.dispose());
+
+    freeEmptyCam._setCenter(-180, 560, 2);
+    freeEmptyCam._cameraOwner = 'system';
+    freeEmptyCam._userAdjusted = false;
+    const start = 200000;
+    freeEmptyCam._lastInputAt = start - 60000;
+    freeEmptyCam._lastUserInputAt = start - 60000;
+    freeEmptyCam._villageEmpty = true;
+    freeEmptyCam._villageEmptySince = start - 30000;
+    freeEmptyDir.setAutoMode(false);
+
+    const startPose = { x: freeEmptyCam.x, y: freeEmptyCam.y, zoom: freeEmptyCam.zoom };
+    for (let elapsed = 0; elapsed <= 65000; elapsed += 100) {
+        if (elapsed === 15000) {
+            eventBus.emit('village:camera-cue', {
+                kind: 'arrival',
+                box: { minX: 400, maxX: 600, minY: 700, maxY: 900 },
+            });
+        }
+        freeEmptyDir.update({ now: start + elapsed, dt: 100, agentSprites: [] });
+        freeEmptyCam.update(100, start + elapsed);
+        assert.equal(freeEmptyCam._villageTour, null, `FREE mode must not start empty-village tour at ${elapsed} ms`);
+        assert.equal(freeEmptyCam._idleDrift, null, `FREE mode must not start idle drift at ${elapsed} ms`);
+        assert.equal(freeEmptyCam.isDirectorGliding(), false, `FREE mode must not glide at ${elapsed} ms`);
+        assert.equal(freeEmptyCam.x, startPose.x, `FREE mode x stayed fixed at ${elapsed} ms`);
+        assert.equal(freeEmptyCam.y, startPose.y, `FREE mode y stayed fixed at ${elapsed} ms`);
+        assert.equal(freeEmptyCam.zoom, startPose.zoom, `FREE mode zoom stayed fixed at ${elapsed} ms`);
+    }
+
+    // 2) Populated village (off-frame agents) at zoom 2 in FREE mode: 60+ s with zero drift or auto pan.
+    const freePopCam = new Camera(canvasOf(1680, 1032, 1));
+    freePopCam.fatFlight = true;
+    const freePopDir = new CameraDirector(freePopCam);
+    t.after(() => freePopDir.dispose());
+
+    freePopCam._setCenter(-420, 480, 2);
+    freePopCam._cameraOwner = 'system';
+    freePopCam._userAdjusted = false;
+    freePopCam._lastInputAt = start - 60000;
+    freePopCam._lastUserInputAt = start - 60000;
+    freePopCam._villageEmpty = false;
+    freePopDir.autoMode = false;
+
+    const offFrameAgents = [
+        { x: 480, y: 780, moving: false, isArrivalPending: () => false, agent: { id: 'a1', status: AgentStatus.WAITING_ON_USER } },
+        { x: 520, y: 800, moving: false, isArrivalPending: () => false, agent: { id: 'a2', status: AgentStatus.WORKING } },
+    ];
+    const popStart = { x: freePopCam.x, y: freePopCam.y, zoom: freePopCam.zoom };
+    for (let elapsed = 0; elapsed <= 65000; elapsed += 100) {
+        freePopDir.update({ now: start + elapsed, dt: 100, agentSprites: offFrameAgents });
+        freePopCam.update(100, start + elapsed);
+        assert.equal(freePopCam._idleDrift, null, `FREE mode populated village must not drift at ${elapsed} ms`);
+        assert.equal(freePopCam.isDirectorGliding(), false, `FREE mode populated village must not glide at ${elapsed} ms`);
+        assert.equal(freePopCam.x, popStart.x);
+        assert.equal(freePopCam.y, popStart.y);
+        assert.equal(freePopCam.zoom, popStart.zoom);
+    }
+
+    // 3) AUTO mode keeps normal #54 empty-village tour behavior.
+    freeEmptyDir.setAutoMode(true);
+    let tourStarted = false;
+    let tourMoved = false;
+    for (let elapsed = 0; elapsed <= 10000; elapsed += 100) {
+        const now = start + 70000 + elapsed;
+        freeEmptyDir.update({ now, dt: 100, agentSprites: [] });
+        freeEmptyCam.update(100, now);
+        if (freeEmptyCam._villageTour && freeEmptyCam._directorGlide?.owner === 'village-tour') tourStarted = true;
+        if (Math.hypot(freeEmptyCam.x - startPose.x, freeEmptyCam.y - startPose.y) > 1
+            || Math.abs(freeEmptyCam.zoom - startPose.zoom) > 1e-3) {
+            tourMoved = true;
+        }
+    }
+    assert.equal(tourStarted, true, 'AUTO mode engages #54 empty-village tour');
+    assert.equal(tourMoved, true, 'AUTO mode empty-village tour moves the camera');
+
+    // Switching back to FREE mid-tour immediately stops tour and glide and holds still for 60 s.
+    freeEmptyDir.setAutoMode(false);
+    assert.equal(freeEmptyCam._villageTour, null, 'switching to FREE ends active tour');
+    assert.equal(freeEmptyCam.isDirectorGliding(), false, 'switching to FREE cancels active tour glide');
+    // Let any 150 ms resting-zoom settle finish, then verify 60 s of complete stillness.
+    freeEmptyCam.update(200, start + 81000);
+    assert.ok(freeEmptyCam.zoomSteps.includes(freeEmptyCam.zoom), 'zoom settled on a crisp rung');
+    const haltedPose = { x: freeEmptyCam.x, y: freeEmptyCam.y, zoom: freeEmptyCam.zoom };
+    for (let elapsed = 0; elapsed <= 60000; elapsed += 250) {
+        const now = start + 82000 + elapsed;
+        freeEmptyDir.update({ now, dt: 250, agentSprites: [] });
+        freeEmptyCam.update(250, now);
+        assert.equal(freeEmptyCam._villageTour, null);
+        assert.equal(freeEmptyCam._idleDrift, null);
+        assert.equal(freeEmptyCam.x, haltedPose.x);
+        assert.equal(freeEmptyCam.y, haltedPose.y);
+        assert.equal(freeEmptyCam.zoom, haltedPose.zoom);
+    }
+
+    // 4) AUTO mode keeps normal #50 idle drift behavior, and switching to FREE restores the base pose.
+    const autoDriftCam = new Camera(canvasOf(1680, 1032, 1));
+    const autoDriftDir = new CameraDirector(autoDriftCam);
+    t.after(() => autoDriftDir.dispose());
+
+    autoDriftCam._setCenter(0, 624, 2);
+    autoDriftCam._lastInputAt = start - 60000;
+    autoDriftCam._lastUserInputAt = start - 60000;
+    autoDriftCam._villageEmpty = false;
+    const basePose = { x: autoDriftCam.x, y: autoDriftCam.y };
+    const driftedPositions = new Set();
+    for (let elapsed = 0; elapsed <= 15000; elapsed += 500) {
+        autoDriftCam.update(500, start + elapsed);
+        driftedPositions.add(`${autoDriftCam.x.toFixed(3)},${autoDriftCam.y.toFixed(3)}`);
+    }
+    assert.ok(autoDriftCam._idleDrift !== null, 'AUTO mode engages #50 idle drift at zoom 2');
+    assert.ok(driftedPositions.size > 1, 'AUTO mode idle drift moves the camera');
+
+    autoDriftDir.setAutoMode(false);
+    assert.equal(autoDriftCam._idleDrift, null, 'switching to FREE clears active idle drift');
+    assert.equal(autoDriftCam.x, basePose.x, 'switching to FREE restores idle drift baseX');
+    assert.equal(autoDriftCam.y, basePose.y, 'switching to FREE restores idle drift baseY');
+    for (let elapsed = 0; elapsed <= 60000; elapsed += 500) {
+        autoDriftCam.update(500, start + 20000 + elapsed);
+        assert.equal(autoDriftCam._idleDrift, null);
+        assert.equal(autoDriftCam.x, basePose.x);
+        assert.equal(autoDriftCam.y, basePose.y);
+    }
 });
