@@ -97,12 +97,12 @@ export function drawArchiveEnhancement(ctx, localPoint) {
     // doorway archiveMote burst would be invisible. Stamp a small fixed
     // dot cluster so the read signal still reads at the door.
     if (!this.motionScale && (this._archiveReadIntensity || 0) > 0.6) {
-        this._drawArchiveStaticDoorBurst(ctx, doorway);
+        drawArchiveStaticDoorBurst(ctx, doorway);
     }
     this._drawArchiveRitual(ctx, doorway, this._latestRitual('archive'));
 }
 
-export function drawArchiveStaticDoorBurst(ctx, doorway) {
+function drawArchiveStaticDoorBurst(ctx, doorway) {
     const dots = [
         [0, -8], [-7, -2], [7, -2], [-3, 6], [3, 6],
     ];

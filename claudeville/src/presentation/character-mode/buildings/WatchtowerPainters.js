@@ -66,7 +66,7 @@ export function drawPharosLamp(ctx, beacon) {
         ctx.fillStyle = color;
         this._fillPixelCircle(ctx, ox, oy, radius);
     }
-    if (flash >= 1) this._drawPharosFlare(ctx, { x: ox, y: oy }, flash);
+    if (flash >= 1) drawPharosFlare(this, ctx, { x: ox, y: oy }, flash);
     ctx.restore();
 }
 
@@ -74,8 +74,8 @@ export function drawPharosLamp(ctx, beacon) {
 // ordered-dithered out to the tips in four coverage courses, plus a short
 // vertical spike. Strictly horizontal at lamp height (never descends over
 // the masonry below the gallery); fog lengthens it.
-export function drawPharosFlare(ctx, beacon, flash) {
-    const fog = Math.max(0, Math.min(1, Number(this.atmosphereState?.weather?.fog) || 0));
+function drawPharosFlare(sprite, ctx, beacon, flash) {
+    const fog = Math.max(0, Math.min(1, Number(sprite.atmosphereState?.weather?.fog) || 0));
     const reach = Math.round(PHAROS_FLARE_HALF[flash] * (1 + 1.5 * fog));
     const ox = Math.round(beacon.x);
     const oy = Math.round(beacon.y);

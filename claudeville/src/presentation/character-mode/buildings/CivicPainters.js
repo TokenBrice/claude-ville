@@ -245,7 +245,7 @@ export function drawCommandRitual(ctx, localPoint) {
     for (const ritual of rituals) {
         const fade = this._ritualFade(ritual);
         if (ritual.action === 'message') {
-            this._drawCarrierBird(ctx, keep, ritual, fade);
+            drawCarrierBird(this, ctx, keep, ritual, fade);
             continue;
         }
         standardAlpha = Math.max(standardAlpha, fade);
@@ -273,22 +273,22 @@ export function drawCommandRitual(ctx, localPoint) {
     }
 }
 
-export function drawCarrierBird(ctx, source, ritual, fade) {
-    const target = this._chatTargetForRitual(ritual) || { x: source.x + 52, y: source.y + 2 };
-    const progress = ritual.motionEnabled === false ? 1 : clamp01(this._ritualProgress(ritual) / 0.72);
+function drawCarrierBird(sprite, ctx, source, ritual, fade) {
+    const target = sprite._chatTargetForRitual(ritual) || { x: source.x + 52, y: source.y + 2 };
+    const progress = ritual.motionEnabled === false ? 1 : clamp01(sprite._ritualProgress(ritual) / 0.72);
     const control = { x: (source.x + target.x) / 2, y: Math.min(source.y, target.y) - 70 };
     const inv = 1 - progress;
     const x = inv * inv * source.x + 2 * inv * progress * control.x + progress * progress * target.x;
     const y = inv * inv * (source.y - 24) + 2 * inv * progress * control.y + progress * progress * (target.y - 42);
     if (ritual.motionEnabled === false) {
-        this._drawRitualLabel(ctx, source.x, source.y - 54, 'MSG', '#f2d36b', fade, ritual.building || 'command');
+        sprite._drawRitualLabel(ctx, source.x, source.y - 54, 'MSG', '#f2d36b', fade, ritual.building || 'command');
         return;
     }
     // A pixel gull-post: a 5×3 body with a dark rim and two stepped wings
     // that beat between two poses on the slow band.
     const bx = snap(x);
     const by = snap(y);
-    const up = this.motionScale > 0 ? Math.floor(this._partClockMs() / 180) % 2 : 0;
+    const up = sprite.motionScale > 0 ? Math.floor(sprite._partClockMs() / 180) % 2 : 0;
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.fillStyle = '#45311c';

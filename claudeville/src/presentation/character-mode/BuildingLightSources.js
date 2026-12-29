@@ -197,10 +197,10 @@ export function forgeGlowIntensity() {
 // breathe with it as night deepens or a storm rolls in. Slow band, driven by
 // AtmosphereState's time-of-day/weather lighting. Reduced motion holds a
 // static mid value so the village stays lit without per-frame change.
-export function beaconIntensity(lightingState = this.lightingState) {
-    if (!this.motionScale) return 0.5;
+function beaconIntensity(sprite, lightingState = sprite.lightingState) {
+    if (!sprite.motionScale) return 0.5;
     const value = lightingState?.beaconIntensity
-        ?? this.atmosphereState?.lighting?.beaconIntensity;
+        ?? sprite.atmosphereState?.lighting?.beaconIntensity;
     return Number.isFinite(value) ? clamp01(value) : 0.5;
 }
 
@@ -208,7 +208,7 @@ export function beaconIntensity(lightingState = this.lightingState) {
 // per-type base so strong emitters react fully and quiet ones hold back.
 export function beaconScaleFor(buildingType, lightingState = this.lightingState) {
     if (!buildingType) return 1;
-    return this._beaconIntensity(lightingState) * getBuildingBeaconBase(buildingType);
+    return beaconIntensity(this, lightingState) * getBuildingBeaconBase(buildingType);
 }
 
 // True while a working visitor keeps the watch at the Lighthouse (V8).
@@ -403,7 +403,7 @@ export function getLightSources(lightingState = this.lightingState) {
             }
         }
     }
-    for (const source of this._ritualLightSources(energy.core)) out.push(this._withLightFoot(source, 'point'));
+    for (const source of this._ritualLightSources(energy.core)) out.push(withLightFoot(this, source, 'point'));
     for (const source of this._forgeSpillLightSources(energy.core)) out.push(source);
     for (const source of this._archiveSpillLightSources(energy.core)) out.push(source);
     // 2.4 / NE P3.1 — the lit panes and openings of each landmark's
@@ -592,7 +592,7 @@ export function surfaceCodeAt(type, at) {
     }
     let loading = false;
     if (!image) {
-        const sidecar = this._occluderSidecar(id, entry);
+        const sidecar = occluderSidecar(this, id, entry);
         loading = sidecar === undefined;
         image = sidecar || null;
         ox = 0;
@@ -635,7 +635,7 @@ export function surfaceHeights(type) {
         oy = frame?.rect?.y ?? 0;
     }
     if (!image) {
-        image = this._occluderSidecar(id, entry) || null;
+        image = occluderSidecar(this, id, entry) || null;
         ox = 0;
         oy = 0;
     }
@@ -657,12 +657,12 @@ export function surfaceHeights(type) {
 // The `.occluder.png` sidecar of `id` fetched beside its albedo: the
 // image, null (no sidecar, failed or no albedo url) or undefined while
 // it loads.
-export function occluderSidecar(id, entry) {
-    const key = `${this.assets.assetVersion ?? ''}|${id}`;
-    const sidecars = this._occluderSidecars || (this._occluderSidecars = new Map());
+function occluderSidecar(sprite, id, entry) {
+    const key = `${sprite.assets.assetVersion ?? ''}|${id}`;
+    const sidecars = sprite._occluderSidecars || (sprite._occluderSidecars = new Map());
     const cached = sidecars.get(key);
     if (cached !== undefined) return cached === 'loading' ? undefined : cached;
-    const src = typeof this.assets.get?.(id)?.src === 'string' ? this.assets.get(id).src : '';
+    const src = typeof sprite.assets.get?.(id)?.src === 'string' ? sprite.assets.get(id).src : '';
     if (entry?.occluderSidecar !== true || !src || typeof Image === 'undefined') {
         sidecars.set(key, null);
         return null;
@@ -676,9 +676,9 @@ export function occluderSidecar(id, entry) {
 }
 
 // The per-frame building sources (rituals, spills) stand on the same feet.
-export function withLightFoot(source, role) {
+function withLightFoot(sprite, source, role) {
     if (!source?.building || !Number.isFinite(source.x) || !Number.isFinite(source.y)) return source;
-    return Object.assign(source, this._lightFootFor(source.building, source, { role }));
+    return Object.assign(source, sprite._lightFootFor(source.building, source, { role }));
 }
 
 export function staticLightSources() {
@@ -873,14 +873,14 @@ export function apertureSources() {
     return out;
 }
 
-export function drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, splitPass, horizonY, column, hashText) {
-    const reactions = this.atmosphereState?.reactions || {};
+export function drawAtmosphereBuildingReactions(sprite, ctx, building, entry, wx, wy, splitPass, horizonY, column, hashText) {
+    const reactions = sprite.atmosphereState?.reactions || {};
     const windowWarmth = reactions.windowWarmth || 0;
     // EN-6 — the low sun on a roof is RoofWeather's glint run (the shared
     // roof patch, every backend), not a stroke here.
     if (windowWarmth <= 0.035) return;
-    const baseAnchor = this.assets.getAnchor(entry.id);
-    const dims = this.assets.getDims(entry.id);
+    const baseAnchor = sprite.assets.getAnchor(entry.id);
+    const dims = sprite.assets.getDims(entry.id);
     if (!dims) return;
     const localPoint = (lx, ly) => ({ x: Math.round(wx - baseAnchor[0] + lx), y: Math.round(wy - baseAnchor[1] + ly) });
     const shouldDrawLocalY = (localY) => (
@@ -890,29 +890,29 @@ export function drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, sp
         || (splitPass === 'back' ? localY < horizonY : localY >= horizonY)
     );
     const seed = hashText(`${building.type}|${building.position?.tileX ?? 0}|${building.position?.tileY ?? 0}`);
-    const pulse = this.motionScale ? (Math.sin(this.frame * 0.045 + seed * 0.011) + 1) / 2 : 0.56;
+    const pulse = sprite.motionScale ? (Math.sin(sprite.frame * 0.045 + seed * 0.011) + 1) / 2 : 0.56;
 
     ctx.save();
-    this._clipToSplitPass(ctx, entry, wx, wy, splitPass, horizonY, dims, baseAnchor, column);
+    sprite._clipToSplitPass(ctx, entry, wx, wy, splitPass, horizonY, dims, baseAnchor, column);
     ctx.globalCompositeOperation = 'screen';
     if (windowWarmth > 0.035) {
         // Dusk crossfades the work-tier warmth into the live night-shift
         // gate; at night only a physically present working agent (V8)
         // lights it.
-        const occupancy = PRESENCE_TIER_TABLE[this._workTierFor(building)].occupancy;
-        const lit = this._nightShiftLit(building.type);
-        const nightGate = this._nightWindowGate();
+        const occupancy = PRESENCE_TIER_TABLE[sprite._workTierFor(building)].occupancy;
+        const lit = sprite._nightShiftLit(building.type);
+        const nightGate = sprite._nightWindowGate();
         // 4.6 — at canonical rest the work buildings go dark and only the
         // safety architecture (Pharos, harbour lantern) keeps its warmth:
         // an empty village should read as between shifts, not as a lit
         // workplace with nobody in it.
-        const restDark = this._villageAtRest() && !REST_SAFETY_LIGHT_TYPES.has(building.type);
+        const restDark = sprite._villageAtRest() && !REST_SAFETY_LIGHT_TYPES.has(building.type);
         const buildingWarmth = restDark
             ? windowWarmth * 0.12
             : windowWarmth * lerp(0.45 + 0.55 * occupancy, lit, nightGate);
         // Window warmth breathes with the building beacon so lit windows
         // brighten together as night deepens (static floor under reduced motion).
-        const beaconWarm = 0.82 + this._beaconScaleFor(building.type) * 0.4;
+        const beaconWarm = 0.82 + sprite._beaconScaleFor(building.type) * 0.4;
         const warmthAlpha = Math.min(0.3, buildingWarmth * (0.12 + pulse * 0.05) * beaconWarm);
         // 6.2 — buildings with calibrated windowRects get crisp lit windows
         // instead of the generic mid-wall warmth blobs. 4.2 — while the
@@ -926,11 +926,12 @@ export function drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, sp
         // panes with the muntins left dark, so no flat rect is stamped
         // over them here.
         const windowRects = getBuildingWindowRects(building.type);
-        const sidecarLit = this.assets.getEntry?.(entry.id)?.emissiveSidecar === true;
+        const sidecarLit = sprite.assets.getEntry?.(entry.id)?.emissiveSidecar === true;
         if (sidecarLit) {
             // the authored glass carries the window read, room by room
         } else if (windowRects) {
-            this._drawWarmthWindows(
+            drawWarmthWindows(
+                sprite,
                 ctx,
                 windowRects,
                 localPoint,
@@ -941,7 +942,7 @@ export function drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, sp
         } else {
             // Pixel grammar: two stepped scanline courses (outer haze,
             // inner warm core) instead of a radial-gradient AA ellipse.
-            const lightPoints = this._buildingReactionLightPoints(building, entry, dims);
+            const lightPoints = buildingReactionLightPoints(building, entry, dims);
             for (const point of lightPoints) {
                 if (!shouldDrawLocalY(point.y)) continue;
                 const p = localPoint(point.x, point.y);
@@ -953,19 +954,19 @@ export function drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, sp
 
         const doorSpill = getBuildingDoorSpillDescriptor(building.type, {
             occupancy: lerp(occupancy, lit, nightGate),
-            beaconIntensity: this._beaconScaleFor(building.type),
-            weatherWetness: liquidPrecipitation(this.atmosphereState),
+            beaconIntensity: sprite._beaconScaleFor(building.type),
+            weatherWetness: liquidPrecipitation(sprite.atmosphereState),
             atmosphereWarmth: windowWarmth,
         });
         if (doorSpill?.alpha > 0) {
-            this._drawDoorSpill(ctx, doorSpill, localPoint, shouldDrawLocalY);
+            drawDoorSpill(ctx, doorSpill, localPoint, shouldDrawLocalY);
         }
     }
 
     ctx.restore();
 }
 
-export function buildingReactionLightPoints(building, entry, dims) {
+function buildingReactionLightPoints(building, entry, dims) {
     const points = [];
     const push = (at, radius = 18) => {
         if (!Array.isArray(at) || !Number.isFinite(Number(at[0])) || !Number.isFinite(Number(at[1]))) return;
@@ -995,7 +996,7 @@ export function buildingReactionLightPoints(building, entry, dims) {
 // core (rect or scanline ellipse) + a hot center line, so the sprite reads
 // as *lit windows* at zoom 2/3 rather than a mid-wall blob. Caller already
 // set the 'screen' composite; alpha derives from the shared warmthAlpha math.
-export function drawWarmthWindows(ctx, rects, localPoint, shouldDrawLocalY, warmthAlpha, color = null) {
+function drawWarmthWindows(sprite, ctx, rects, localPoint, shouldDrawLocalY, warmthAlpha, color = null) {
     // Crisp cores punch much harder than the legacy blobs: the point is
     // windows that stay visibly lit through the night atmosphere multiply
     // (~50% at deep night), so the core carries an explicit night
@@ -1003,8 +1004,8 @@ export function drawWarmthWindows(ctx, rects, localPoint, shouldDrawLocalY, warm
     // scale by). Only fires when windowWarmth is active (dusk/night), so
     // the strong core never shows in daylight; the occupancy factor in
     // warmthAlpha still keeps empty buildings dim.
-    const night = clamp01(this.lightingState?.beaconIntensity
-        ?? this.atmosphereState?.lighting?.beaconIntensity ?? 0);
+    const night = clamp01(sprite.lightingState?.beaconIntensity
+        ?? sprite.atmosphereState?.lighting?.beaconIntensity ?? 0);
     const coreAlpha = Math.min(0.85, warmthAlpha * 7 * (1 + night * 1.5));
     const glowAlpha = warmthAlpha * 1.6 * (1 + night);
     const coreRgb = color ? hexToRgb(color) : { r: 255, g: 205, b: 112 };
@@ -1042,7 +1043,7 @@ export function drawWarmthWindows(ctx, rects, localPoint, shouldDrawLocalY, warm
     }
 }
 
-export function drawDoorSpill(ctx, descriptor, localPoint, shouldDrawLocalY) {
+function drawDoorSpill(ctx, descriptor, localPoint, shouldDrawLocalY) {
     const [lx, ly] = descriptor.at;
     const { r, g, b } = hexToRgb(descriptor.color);
     ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${descriptor.alpha})`;

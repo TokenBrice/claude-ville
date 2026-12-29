@@ -148,8 +148,8 @@ export function drawLabels(ctx, {
         this._theatreMode = Boolean(theatreMode);
     }
     const district = isDistrictZoom(restZoom);
-    const normalizedOccupiedBoxes = this._normalizeBoxes(occupiedBoxes);
-    const harborLedgerRows = this._harborLedgerRows(harborPendingRepos);
+    const normalizedOccupiedBoxes = normalizeBoxes(occupiedBoxes);
+    const harborLedgerRows = buildHarborLedgerRows(harborPendingRepos);
     const musterRows = this._musterRows(squads);
     const plaqueCounts = this._plaqueCountsByType();
     const view = this._plaqueWorldViewport(ctx, labelScale);
@@ -158,12 +158,12 @@ export function drawLabels(ctx, {
     // over as `identityWorldRects` just before this call. Names never
     // move; a plaque that cannot clear them in any candidate or fallback
     // is not drawn this frame.
-    const nameBoxes = this._normalizeBoxes(this.identityWorldRects || []);
+    const nameBoxes = normalizeBoxes(this.identityWorldRects || []);
     // V8 — chrome over the world (the World dock) is occluded screen: a
     // plaque whose board or post would land under it flips below it (or
     // steps left of it), else that candidate is dropped.
     const chromeBoxes = this._reservedWorldBoxes(ctx, reserved);
-    const foreignMasks = this._signForeignMasks(worldAsh !== undefined ? worldAsh : this._worldAshFromBox(worldAshBox));
+    const foreignMasks = this._signForeignMasks(worldAsh !== undefined ? worldAsh : worldAshFromBox(this, worldAshBox));
     const bannerRaised = Boolean(this.attentionBanner?.count);
     // Give selection and incidents first choice of the clear roof columns.
     // Ties depend on the landmark, never insertion order.
@@ -176,7 +176,7 @@ export function drawLabels(ctx, {
         || a.type.localeCompare(b.type));
 
     for (const b of buildingList) {
-        const rawLabel = this._resolveBuildingLabelText(b);
+        const rawLabel = resolveBuildingLabelText(b);
         if (!rawLabel) continue;
         const center = this._buildingScreenCenter(b);
         const dims = this.assets.getDims(`building.${b.type}`);
@@ -204,10 +204,10 @@ export function drawLabels(ctx, {
             if (theatreMode || mode === 'motifs') continue;
             if (!(count > 0 || patronCount > 0 || failedPushAlert)) continue;
         }
-        const localLabelDensity = this._estimateLocalLabelDensity(occupied, center.x, center.y);
+        const localLabelDensity = estimateLocalLabelDensity(occupied, center.x, center.y);
         const firstOpaque = this.assets.getMask?.(`building.${b.type}`)?.indexOf(1) ?? 0;
         const spriteTop = Math.round(center.y - anchorY) + Math.floor(Math.max(0, firstOpaque) / dims.w);
-        const roofY = sign ? this._signRoofY(b.type, sign, Math.round(center.y - anchorY), dims) ?? spriteTop : null;
+        const roofY = sign ? signRoofY(this, b.type, sign, Math.round(center.y - anchorY), dims) ?? spriteTop : null;
         const fullRows = district || reveal;
         const labelAttempts = this._labelRenderAttempts(b, {
             isHovered: isHovered || isSelected,
@@ -236,14 +236,14 @@ export function drawLabels(ctx, {
                 : [{ level: 'legacy', x: center.x, y: spriteTop - (isHovered || isSelected ? 30 : 24) * labelScale, poleBottom: spriteTop + 2 * labelScale }];
             for (const rung of rungs) {
                 // §2.3 — the rung itself must miss every foreign mask.
-                if (sign && this._chitIsForeign(rung.x, rung.y, tagW, tagH, b.type, foreignMasks, zoom)) continue;
-                const placed = this._placeChit({
+                if (sign && chitIsForeign(rung.x, rung.y, tagW, tagH, b.type, foreignMasks, zoom)) continue;
+                const placed = placeChit(this, {
                     plaque, attempt, rung, tagW, tagH, labelScale,
                     occupied, normalizedOccupiedBoxes, nameBoxes, chromeBoxes, view,
                     localLabelDensity, isLandmark, isHovered: isHovered || isSelected,
                     building: { left: center.x - dims.w / 2, right: center.x + dims.w / 2, top: spriteTop, bottom: center.y },
                     reject: sign
-                        ? (x, y) => this._chitIsForeign(x, y, tagW, tagH, b.type, foreignMasks, zoom)
+                        ? (x, y) => chitIsForeign(x, y, tagW, tagH, b.type, foreignMasks, zoom)
                         : null,
                 });
                 if (placed === 'off-view') {
@@ -309,13 +309,13 @@ export function drawLabels(ctx, {
 // flip and SM-7 name check. Returns `{ plaque, layout, poleBottom }`,
 // null when this rung fails, or 'off-view' when the building is out of
 // the frame (no rung can show it then).
-export function placeChit({
+function placeChit(sprite, {
     plaque, attempt, rung, tagW, tagH, labelScale,
     occupied, normalizedOccupiedBoxes, nameBoxes, chromeBoxes, view,
     localLabelDensity, isLandmark, isHovered, building, reject,
 }) {
-    const layout = this._resolveLabelLayout({
-        candidates: this._labelLayoutCandidates(isLandmark, isHovered).map(({ dx, dy }) => ({ dx: dx * labelScale, dy: dy * labelScale })),
+    const layout = resolveLabelLayout({
+        candidates: sprite._labelLayoutCandidates(isLandmark, isHovered).map(({ dx, dy }) => ({ dx: dx * labelScale, dy: dy * labelScale })),
         occupied,
         occupiedExternal: normalizedOccupiedBoxes,
         hardBoxes: nameBoxes,
@@ -331,15 +331,15 @@ export function placeChit({
         reject,
     });
     if (!layout) return null;
-    const labelOverlap = layout.overlap != null ? layout.overlap : this._boxesOverlapRatio(layout.box, occupied);
+    const labelOverlap = layout.overlap != null ? layout.overlap : boxesOverlapRatio(layout.box, occupied);
     if (labelOverlap > attempt.overlapTolerance) return null;
-    if (attempt.blockAgents && this._boxesOverlapRatio(layout.box, normalizedOccupiedBoxes) > attempt.overlapTolerance) return null;
+    if (attempt.blockAgents && boxesOverlapRatio(layout.box, normalizedOccupiedBoxes) > attempt.overlapTolerance) return null;
     const candidate = { plaque, layout, poleBottom: rung.poleBottom, level: rung.level };
     // S13 — a plaque stays inside the visible world: shifted in whole
     // while its building stands in view, hidden when the building is
     // off-frame (a bare count cell at the edge would be an orphan). The
     // shift must not land it on a name either.
-    if (view && !this._placePlaqueInView(candidate, view, {
+    if (view && !placePlaqueInView(candidate, view, {
         buildingLeft: building.left,
         buildingRight: building.right,
         buildingTop: building.top,
@@ -348,12 +348,12 @@ export function placeChit({
         tagH,
     })) return 'off-view';
     const poleBottom = rung.poleBottom;
-    if (chromeBoxes.length && !this._clearPlaqueOfChrome(layout, {
+    if (chromeBoxes.length && !clearPlaqueOfChrome(layout, {
         tagW, tagH, pad: 2 * labelScale, poleBottom, chromeBoxes, view,
     })) return null;
     // The post counts as much as the board: a walker's name crossing the
     // post reads as a plaque drawn over the name.
-    if (this._plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, 2 * labelScale, nameBoxes, poleBottom, labelScale)) return null;
+    if (plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, 2 * labelScale, nameBoxes, poleBottom, labelScale)) return null;
     // A view clamp or chrome flip may have moved the board: it must still
     // miss every foreign mask.
     if (reject && reject(layout.x, layout.y)) return null;
@@ -362,7 +362,7 @@ export function placeChit({
 
 // §2.3 — foreign(rect) for a board centred on (x, y): >= 12 px² of another
 // landmark's or the World Ash's mask.
-export function chitIsForeign(x, y, tagW, tagH, ownType, foreignMasks, zoom) {
+function chitIsForeign(x, y, tagW, tagH, ownType, foreignMasks, zoom) {
     if (!foreignMasks?.length) return false;
     return isForeignRect({ left: x - tagW / 2, top: y - tagH / 2, right: x + tagW / 2, bottom: y + tagH / 2 }, foreignMasks, ownType, zoom);
 }
@@ -370,10 +370,10 @@ export function chitIsForeign(x, y, tagW, tagH, ownType, foreignMasks, zoom) {
 // §2.3 — roofY: the first opaque row of the building's own mask inside
 // the sign column's ± 16 band, in world rows; cached per mask and column.
 // Null until the mask is resident.
-export function signRoofY(type, sign, spriteTopWorld, dims) {
-    const mask = this.assets.getMask?.(`building.${type}`) || null;
+function signRoofY(sprite, type, sign, spriteTopWorld, dims) {
+    const mask = sprite.assets.getMask?.(`building.${type}`) || null;
     if (!mask || mask.length < dims.w * dims.h) return null;
-    const cache = this._signRoofCache || (this._signRoofCache = new Map());
+    const cache = sprite._signRoofCache || (sprite._signRoofCache = new Map());
     let entry = cache.get(type);
     if (!entry || entry.mask !== mask || entry.x !== sign.at[0]) {
         entry = { mask, x: sign.at[0], row: roofRowFor(mask, dims.w, dims.h, sign.at[0]) };
@@ -388,7 +388,7 @@ export function signRoofY(type, sign, spriteTopWorld, dims) {
 // derives the ash from its resident sheet (`setWorldAshMask` overrides),
 // false leaves it out, or an explicit `{ mask, w, h, left?, top? }`.
 export function signForeignMasks(worldAsh = undefined) {
-    const ash = worldAsh === false ? null : worldAsh || this._resolveWorldAshMask();
+    const ash = worldAsh === false ? null : worldAsh || resolveWorldAshMask(this);
     const buildings = this.buildings || [];
     const types = [];
     const masks = [];
@@ -438,7 +438,7 @@ export function signForeignMasks(worldAsh = undefined) {
 // hand): a world box `{ left, top, right, bottom }` or `{ x, y, w, h }`
 // is taken as solid, a `{ mask, w, h, left, top }` as is. Cached by its
 // coordinates, so a fresh object each frame costs nothing.
-export function worldAshFromBox(box) {
+function worldAshFromBox(sprite, box) {
     if (box === undefined) return undefined;
     if (!box) return false;
     if (box.mask) return box;
@@ -448,25 +448,25 @@ export function worldAshFromBox(box) {
     const h = Math.round(box.h ?? ((box.bottom ?? NaN) - top));
     if (![left, top, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return undefined;
     const key = `${left},${top},${w},${h}`;
-    if (this._worldAshBoxCache?.key !== key) {
-        this._worldAshBoxCache = { key, ash: { mask: new Uint8Array(w * h).fill(1), w, h, left, top } };
+    if (sprite._worldAshBoxCache?.key !== key) {
+        sprite._worldAshBoxCache = { key, ash: { mask: new Uint8Array(w * h).fill(1), w, h, left, top } };
     }
-    return this._worldAshBoxCache.ash;
+    return sprite._worldAshBoxCache.ash;
 }
 
 // The World Ash crown as a foreign mask: an explicit `setWorldAshMask`,
 // else read once from the resident `veg.tree.ash.world` sheet.
-export function resolveWorldAshMask() {
-    if (this._worldAshMask !== undefined) return this._worldAshMask;
-    const image = this.assets?.has?.(WORLD_ASH_ID, { request: false }) ? this.assets.get(WORLD_ASH_ID, { request: false }) : null;
+function resolveWorldAshMask(sprite) {
+    if (sprite._worldAshMask !== undefined) return sprite._worldAshMask;
+    const image = sprite.assets?.has?.(WORLD_ASH_ID, { request: false }) ? sprite.assets.get(WORLD_ASH_ID, { request: false }) : null;
     if (!image) return null;
-    if (this._worldAshSource === image) return this._worldAshDerived || null;
-    this._worldAshSource = image;
+    if (sprite._worldAshSource === image) return sprite._worldAshDerived || null;
+    sprite._worldAshSource = image;
     const mask = alphaMaskFromImage(image);
-    const anchor = this.assets.getAnchor?.(WORLD_ASH_ID);
+    const anchor = sprite.assets.getAnchor?.(WORLD_ASH_ID);
     const origin = worldAshOrigin(Array.isArray(anchor) && (anchor[0] || anchor[1]) ? anchor : undefined);
-    this._worldAshDerived = mask ? { mask, w: image.width, h: image.height, left: origin.left, top: origin.top } : null;
-    return this._worldAshDerived;
+    sprite._worldAshDerived = mask ? { mask, w: image.width, h: image.height, left: origin.left, top: origin.top } : null;
+    return sprite._worldAshDerived;
 }
 
 // Overrides the World Ash mask (`{ mask, w, h, left?, top? }`, null for
@@ -504,7 +504,7 @@ export function drawCarvedMotif(ctx, building, entry, wx, wy, splitPass = 'whole
     if (splitPass !== 'whole' && splitPass !== 'column' && Number.isFinite(horizonY)
         && (splitPass === 'back' ? sign.at[1] >= horizonY : sign.at[1] < horizonY)) return;
     const stage = postcardFrame() || this._theatreMode === true;
-    const tally = stage ? 0 : this._signTally(building.type);
+    const tally = stage ? 0 : signTally(this, building.type);
     const swing = hangingSignSwing(sign.x, sign.y, this.motionScale > 0 && !stage);
     const bounds = carvedBracketBounds(sign.x, sign.y, tally, swing);
     const clip = splitPass === 'column' && column ? column : null;
@@ -521,7 +521,7 @@ export function drawCarvedMotif(ctx, building, entry, wx, wy, splitPass = 'whole
         type: building.type,
         tally,
         grade: this._overlayLightGrade(),
-        image: this._carvedMotifSheet(),
+        image: carvedMotifSheet(this),
         swing,
     });
     ctx.restore();
@@ -530,17 +530,17 @@ export function drawCarvedMotif(ctx, building, entry, wx, wy, splitPass = 'whole
 
 // The live tally a bracket shows: the district's plaque count plus its
 // patrons, from the last label pass (one frame, like plaqueWorldRects).
-export function signTally(type) {
-    const work = this._plaqueCounts?.get(type) || 0;
-    const patrons = this.plaquePatrons?.get(type)?.count || 0;
+function signTally(sprite, type) {
+    const work = sprite._plaqueCounts?.get(type) || 0;
+    const patrons = sprite.plaquePatrons?.get(type)?.count || 0;
     return work + patrons;
 }
 
 // The baked `prop.carvedMotifs` sheet when resident, else null (the
 // bracket then draws the identical pixels itself).
-export function carvedMotifSheet() {
-    if (!this.assets?.has?.(CARVED_MOTIF_SHEET_ID, { request: false })) return null;
-    return this.assets.get(CARVED_MOTIF_SHEET_ID, { request: false }) || null;
+function carvedMotifSheet(sprite) {
+    if (!sprite.assets?.has?.(CARVED_MOTIF_SHEET_ID, { request: false })) return null;
+    return sprite.assets.get(CARVED_MOTIF_SHEET_ID, { request: false }) || null;
 }
 
 // World rect of the visible canvas (inset by a screen margin), read from
@@ -566,7 +566,7 @@ export function plaqueWorldViewport(ctx, labelScale) {
 // gold rim — or, when `poleBottom` is given, its post (3 screen px wide,
 // `px` world px per screen px, from the board's foot down to
 // `poleBottom`) crosses any box.
-export function plaqueHitsBoxes(x, y, tagW, tagH, pad, boxes, poleBottom = null, px = 1) {
+function plaqueHitsBoxes(x, y, tagW, tagH, pad, boxes, poleBottom = null, px = 1) {
     const left = x - tagW / 2 - pad;
     const right = x + tagW / 2 + pad;
     const top = y - tagH / 2 - pad;
@@ -612,9 +612,9 @@ export function reservedWorldBoxes(ctx, reserved) {
 // Keeps a plaque (board and post) off reserved chrome: flipped just below
 // the chrome it touches, else stepped left of it, staying inside `view`.
 // Returns false (layout restored) when neither clears every chrome box.
-export function clearPlaqueOfChrome(layout, { tagW, tagH, pad, poleBottom, chromeBoxes, view }) {
+function clearPlaqueOfChrome(layout, { tagW, tagH, pad, poleBottom, chromeBoxes, view }) {
     const px = pad / 2;
-    const hits = () => this._plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, pad, chromeBoxes, poleBottom, px);
+    const hits = () => plaqueHitsBoxes(layout.x, layout.y, tagW, tagH, pad, chromeBoxes, poleBottom, px);
     if (!hits()) return true;
     const startX = layout.x;
     const startY = layout.y;
@@ -633,7 +633,7 @@ export function clearPlaqueOfChrome(layout, { tagW, tagH, pad, poleBottom, chrom
     const inView = () => !view || (layout.x - tagW / 2 >= view.left && layout.x + tagW / 2 <= view.right
         && layout.y - tagH / 2 >= view.top && layout.y + tagH / 2 <= view.bottom);
     for (const chrome of chromeBoxes) {
-        if (!this._plaqueHitsBoxes(startX, startY, tagW, tagH, pad, [chrome], poleBottom, px)) continue;
+        if (!plaqueHitsBoxes(startX, startY, tagW, tagH, pad, [chrome], poleBottom, px)) continue;
         move(startX, chrome.bottom + pad + tagH / 2);
         if (inView() && !hits()) return true;
         move(chrome.left - pad - tagW / 2, startY);
@@ -645,7 +645,7 @@ export function clearPlaqueOfChrome(layout, { tagW, tagH, pad, poleBottom, chrom
 
 // Moves a chosen plaque layout wholly inside `view`, or returns false when
 // its building is out of view (then the plaque is not drawn at all).
-export function placePlaqueInView(chosen, view, { buildingLeft, buildingRight, buildingTop, buildingBottom, tagW, tagH }) {
+function placePlaqueInView(chosen, view, { buildingLeft, buildingRight, buildingTop, buildingBottom, tagW, tagH }) {
     const { layout } = chosen;
     const left = layout.x - tagW / 2;
     const top = layout.y - tagH / 2;
@@ -839,7 +839,7 @@ export function labelRenderAttempts(building, { isHovered, isLandmark, zoom, com
     return attempts;
 }
 
-export function resolveLabelLayout({
+function resolveLabelLayout({
     candidates,
     occupied,
     occupiedExternal = [],
@@ -864,7 +864,7 @@ export function resolveLabelLayout({
     for (const { dx, dy } of candidates) {
         const labelX = centerX + dx;
         const labelY = centerY + dy;
-        if (hardBoxes.length && this._plaqueHitsBoxes(labelX, labelY, tagW, tagH, hardPad, hardBoxes, poleBottom, labelScale)) continue;
+        if (hardBoxes.length && plaqueHitsBoxes(labelX, labelY, tagW, tagH, hardPad, hardBoxes, poleBottom, labelScale)) continue;
         // §2.3 — a micro-offset never moves a chit onto a foreign mask.
         if (reject && reject(labelX, labelY)) continue;
         const tagLeft = labelX - tagW / 2;
@@ -875,7 +875,7 @@ export function resolveLabelLayout({
             right: tagLeft + tagW + boxPad,
             bottom: tagTop + tagH + bottomPad,
         };
-        const overlap = this._boxesMaxOverlapRatio(box, blocked);
+        const overlap = boxesMaxOverlapRatio(box, blocked);
         if (overlap === 0) {
             return { x: labelX, y: labelY, box };
         }
@@ -888,7 +888,7 @@ export function resolveLabelLayout({
     return best;
 }
 
-export function normalizeBoxes(boxes = []) {
+function normalizeBoxes(boxes = []) {
     return boxes.map((box) => {
         if (box && 'left' in box && 'right' in box && 'top' in box && 'bottom' in box) return box;
         if (!box || !('w' in box) || !('h' in box)) return null;
@@ -915,17 +915,17 @@ export function chitsVisible(type) {
 // S4 — a ledger never prints inside a T1 attention plate's footprint:
 // the plate is the loudest thing there and the ledger steps aside.
 // Returns true when drawn.
-export function drawInstrumentPlate(ctx, x, y, text, { color = '#e8e2d6', align = 'center', type = null, border = null } = {}, fillLine) {
+export function drawInstrumentPlate(sprite, ctx, x, y, text, { color = '#e8e2d6', align = 'center', type = null, border = null } = {}, fillLine) {
     const line = String(text || '');
     // XP-5 — a postcard frame prints no instrument plate.
-    if (!line || postcardFrame() || !this._chitsVisible(type)) return false;
-    const zoom = this._zoom > 0 ? this._zoom : 1;
+    if (!line || postcardFrame() || !sprite._chitsVisible(type)) return false;
+    const zoom = sprite._zoom > 0 ? sprite._zoom : 1;
     ctx.save();
     ctx.font = WORLD_BODY_FONT_11;
     const width = measureLabelText(ctx, line) + 8;
     const left = align === 'center' ? -Math.round(width / 2) : 0;
     const rect = { x: x + (left - 1) / zoom, y: y - 8 / zoom, w: (width + 2) / zoom, h: 16 / zoom };
-    if (this._rectHitsAttention(rect)) {
+    if (rectHitsAttention(sprite, rect)) {
         ctx.restore();
         return false;
     }
@@ -950,8 +950,8 @@ export function drawInstrumentPlate(ctx, x, y, text, { color = '#e8e2d6', align 
 
 // World rects ({x, y, w, h}) of this frame's T1 plates and beacons, handed
 // over by the renderer's label pass.
-export function rectHitsAttention(rect) {
-    for (const other of this.attentionWorldRects || []) {
+function rectHitsAttention(sprite, rect) {
+    for (const other of sprite.attentionWorldRects || []) {
         if (rect.x < other.x + other.w && rect.x + rect.w > other.x
             && rect.y < other.y + other.h && rect.y + rect.h > other.y) return true;
     }
@@ -961,7 +961,7 @@ export function rectHitsAttention(rect) {
 // True when a world rect crosses a T1 plate/beacon, a drawn identity
 // label (T2 plate or T4 name; last label pass) or any drawn body.
 export function rectHitsSignalOrBody(rect) {
-    if (this._rectHitsAttention(rect)) return true;
+    if (rectHitsAttention(this, rect)) return true;
     for (const other of this.identityWorldRects || []) {
         if (rect.x < other.x + other.w && rect.x + rect.w > other.x
             && rect.y < other.y + other.h && rect.y + rect.h > other.y) return true;
@@ -979,7 +979,7 @@ export function rectHitsSignalOrBody(rect) {
 // count, screen-fixed (zoom cancelled, whole pixels) under the tip of the
 // cloth the status part (`status.<bucket>`) hangs. Static: it moves only
 // when the drop steps, and is absent when no one needs action.
-export function drawAttentionBannerBoard(ctx, building, entry, wx, wy, splitPass, horizonY, column, state, fillCount) {
+export function drawAttentionBannerBoard(sprite, ctx, building, entry, wx, wy, splitPass, horizonY, column, state, fillCount) {
     const banner = getBuildingAttentionBanner(building.type);
     if (!banner) return;
     const drop = banner.drops[Math.max(0, Math.min(banner.drops.length - 1, state.tier | 0))];
@@ -992,9 +992,9 @@ export function drawAttentionBannerBoard(ctx, building, entry, wx, wy, splitPass
         && Number.isFinite(horizonY)
         && (splitPass === 'back' ? ly >= horizonY : ly < horizonY)
     ) return;
-    const baseAnchor = this.assets.getAnchor(entry.id);
+    const baseAnchor = sprite.assets.getAnchor(entry.id);
     if (!baseAnchor) return;
-    const zoom = this._zoom > 0 ? this._zoom : 1;
+    const zoom = sprite._zoom > 0 ? sprite._zoom : 1;
     const text = String(state.count);
     ctx.save();
     ctx.translate(Math.round(wx - baseAnchor[0] + lx), Math.round(wy - baseAnchor[1] + ly));
@@ -1067,7 +1067,7 @@ export function drawRoomCount(ctx, localPoint, shouldDrawLocalY, state) {
 // U-P4 — the Harbor plaque's ledger in the shared grammar: one row per
 // repo (`repo · branch N`), failed repos first in the failure ink, then
 // the oldest pending, and an explicit `+N more` row.
-export function harborLedgerRows(repos = []) {
+function buildHarborLedgerRows(repos = []) {
     return ledgerPlaqueRows(repos, { maxRows: 4 }).map((row) => {
         if (row.more) return { label: row.label, color: WALNUT.text };
         return {
@@ -1096,7 +1096,7 @@ export function musterRows(squads = []) {
 }
 
 export function labelTextFor(building, zoom, isHovered) {
-    const label = this._resolveBuildingLabelText(building);
+    const label = resolveBuildingLabelText(building);
     if (zoom >= LABEL_DETAIL_ZOOM) return label;
     const short = LABEL_SHORT_TEXT[building.type];
     if (short) return short;
@@ -1106,7 +1106,7 @@ export function labelTextFor(building, zoom, isHovered) {
     return `${words[0]} ${words[1]}`;
 }
 
-export function resolveBuildingLabelText(building) {
+function resolveBuildingLabelText(building) {
     const explicit = String(building.label || '').trim();
     if (explicit) return explicit.toUpperCase();
     const short = LABEL_SHORT_TEXT[building.type];
@@ -1150,7 +1150,7 @@ export function boxesOverlap(a, b) {
         && a.bottom > b.top;
 }
 
-export function boxesOverlapRatio(box, boxes) {
+function boxesOverlapRatio(box, boxes) {
     if (!boxes || boxes.length === 0) return 0;
     const boxArea = Math.max(0, (box.right - box.left) * (box.bottom - box.top));
     if (boxArea === 0) return 0;
@@ -1170,7 +1170,7 @@ export function boxesOverlapRatio(box, boxes) {
     return Math.min(1, overlapArea / boxArea);
 }
 
-export function boxesMaxOverlapRatio(box, boxes) {
+function boxesMaxOverlapRatio(box, boxes) {
     if (!boxes || boxes.length === 0) return 0;
     const boxArea = Math.max(0, (box.right - box.left) * (box.bottom - box.top));
     if (boxArea === 0) return 0;
@@ -1190,7 +1190,7 @@ export function boxesMaxOverlapRatio(box, boxes) {
     return Math.min(1, maxOverlap);
 }
 
-export function estimateLocalLabelDensity(occupiedBoxes, centerX, centerY) {
+function estimateLocalLabelDensity(occupiedBoxes, centerX, centerY) {
     if (!occupiedBoxes.length) return 0;
     const radius = 95;
     const radiusSq = radius * radius;

@@ -18,16 +18,16 @@ export function drawForgeEnhancement(ctx, localPoint, building = null) {
     const anvil = localPoint(...getBuildingEffectAnchor('forge', 'anvil', [104, 200]));
     const hearth = localPoint(...getBuildingEffectAnchor('forge', 'hearth', [73, 162]));
     const activity = building ? this._buildingActivityInfo(building) : null;
-    this._drawForgeActivityMarks(ctx, anvil, activity, building, hearth);
+    drawForgeActivityMarks(this, ctx, anvil, activity, building, hearth);
 }
 
 // Crisp pixel-stamp anvil & hearth sparks while Forge is actively working,
 // scaled by worker tier (1 / 2–4 / 5+ workers) and silent when banked.
 // Hold the sparks for the smith's actual contact pose.
-export function drawForgeActivityMarks(ctx, anvil, activity, building = null, hearth = null) {
-    if (!this._forgeStrikeContact || (building && this._restMaskShowing(building))) return;
-    const workers = this.partGates?.workingCount?.('forge')
-        ?? (building ? this._workingVisitorCountFor(building) : 0);
+function drawForgeActivityMarks(sprite, ctx, anvil, activity, building = null, hearth = null) {
+    if (!sprite._forgeStrikeContact || (building && sprite._restMaskShowing(building))) return;
+    const workers = sprite.partGates?.workingCount?.('forge')
+        ?? (building ? sprite._workingVisitorCountFor(building) : 0);
     const wTier = workerTier(workers);
     const count = wTier === 3 ? 8 : wTier === 2 ? 6 : 4;
     const rim = activity?.alert ? '#992b1d' : '#b84214';
@@ -105,15 +105,15 @@ export function drawForgeWorkload(ctx, localPoint, selected) {
 // stamped tile — intact for `exit 0`, cracked for a non-zero exit, blank
 // while the exit is unknown — and everything older is coalesced into an
 // exact `xN`. Selecting a tile opens that session's detail record.
-export function drawForgeResultShelf(ctx, localPoint, selected, registerHit) {
+export function drawForgeResultShelf(sprite, ctx, localPoint, selected, registerHit) {
     const profile = getBuildingWorkloadProfile('forge');
-    if (!profile?.shelf || !this._resultShelf.length) return;
+    if (!profile?.shelf || !sprite._resultShelf.length) return;
     const shelf = profile.shelf;
     const max = Math.max(1, Math.round(shelf.max || 4));
     const w = Math.max(5, Math.round(shelf.w || 9));
     const h = Math.max(4, Math.round(shelf.h || 8));
     const step = Math.max(w + 1, Math.round(shelf.step || 11));
-    const shown = this._resultShelf.slice(0, max);
+    const shown = sprite._resultShelf.slice(0, max);
     const now = Date.now();
     const origin = localPoint(shelf.at[0], shelf.at[1]);
     ctx.save();
@@ -121,7 +121,7 @@ export function drawForgeResultShelf(ctx, localPoint, selected, registerHit) {
     // On the GPU path, the plank and result tiles are emitted as a depth-sorted
     // GPU record (forgeWorkloadSpriteFor); keep hit registration and inspection
     // count plates here.
-    if (!this._ungradedOverlay) {
+    if (!sprite._ungradedOverlay) {
         ctx.globalAlpha = 1;
         ctx.fillStyle = 'rgba(38, 32, 30, 0.9)';
         ctx.fillRect(origin.x - 2, origin.y + h, step * shown.length + 2, 2);
@@ -129,12 +129,12 @@ export function drawForgeResultShelf(ctx, localPoint, selected, registerHit) {
     shown.forEach((entry, index) => {
         const x = origin.x + index * step;
         const y = origin.y;
-        if (!this._ungradedOverlay) {
-            const settle = this.motionScale
+        if (!sprite._ungradedOverlay) {
+            const settle = sprite.motionScale
                 ? Math.min(1, Math.max(0, (now - entry.placedAt) / RESULT_TILE_SETTLE_MS))
                 : 1;
             ctx.globalAlpha = 0.25 + settle * 0.75;
-            this._drawResultTile(ctx, x, y, w, h, entry.exitCode);
+            sprite._drawResultTile(ctx, x, y, w, h, entry.exitCode);
         }
         if (registerHit) {
             registerHit({
@@ -148,9 +148,9 @@ export function drawForgeResultShelf(ctx, localPoint, selected, registerHit) {
         }
     });
     ctx.globalAlpha = 1;
-    const coalesced = this._resultShelf.length - shown.length;
+    const coalesced = sprite._resultShelf.length - shown.length;
     if (coalesced > 0 && selected) {
-        this._drawInstrumentPlate(ctx, origin.x + shown.length * step, origin.y + h / 2, `x${coalesced}`, {
+        sprite._drawInstrumentPlate(ctx, origin.x + shown.length * step, origin.y + h / 2, `x${coalesced}`, {
             align: 'left',
         });
     }

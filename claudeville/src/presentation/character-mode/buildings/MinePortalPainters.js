@@ -31,9 +31,9 @@ export function mineCargoMix(cargo) {
     return { ratio, bucket, crystalSlots: Math.round(6 * bucket) };
 }
 
-export function drawMineCargoHeap(ctx, x, y, cargo, alpha = 1) {
-    const mix = this._mineCargoMix(cargo);
-    const lightGrade = this._overlayLightGrade?.();
+function drawMineCargoHeap(sprite, ctx, x, y, cargo, alpha = 1) {
+    const mix = sprite._mineCargoMix(cargo);
+    const lightGrade = sprite._overlayLightGrade?.();
     const tone = (hex) => (lightGrade ? gradeTone(hex, lightGrade) : hex);
     const ink = tone('#060402');
     // Nested on the upper ore bed of prop.oreCart (anchor [24, 36]; top ore
@@ -155,7 +155,7 @@ export function drawMineRitual(ctx, mouth, rail, ritual) {
         ctx.fillRect(cartX - 14, cartY - 9, 28, 12);
     }
     if (ritual.cargo && (ritual.motionEnabled === false || this._zoom >= 1)) {
-        this._drawMineCargoHeap(ctx, cartX, cartY, ritual.cargo, fade);
+        drawMineCargoHeap(this, ctx, cartX, cartY, ritual.cargo, fade);
     }
     ctx.restore();
 
@@ -211,7 +211,7 @@ export function drawMineAssayBench(ctx, localPoint) {
         const w = Math.max(10, Math.round(tray.w || 26));
         const h = Math.max(6, Math.round(tray.h || 10));
         if (this._rectHitsSignalOrBody({ x: at.x, y: at.y, w, h })) continue;
-        this._drawAssayTray(ctx, at, tray, value);
+        drawAssayTray(this, ctx, at, tray, value);
     }
     const rackAt = localPoint(profile.rack.at[0], profile.rack.at[1]);
     const stamps = Array.isArray(assay.cost?.stamps) ? assay.cost.stamps.length : 0;
@@ -234,7 +234,7 @@ export function drawMineAssayBench(ctx, localPoint) {
     }
     const anchor = profile.countAt || profile.costAt;
     if (rows.length && anchor && this._chitsVisible('mine')) {
-        this._drawAssayLedger(ctx, localPoint(anchor[0], anchor[1]), rows);
+        drawAssayLedger(this, ctx, localPoint(anchor[0], anchor[1]), rows);
     }
     ctx.restore();
 }
@@ -242,8 +242,8 @@ export function drawMineAssayBench(ctx, localPoint) {
 // The assay ledger: one centred column of instrument plates, 17 screen px
 // apart (16 px plate + 1 px gap), placed at the first candidate slot that
 // is inside the canvas and clear of T1 plates and bodies.
-export function drawAssayLedger(ctx, at, rows) {
-    const zoom = this._zoom > 0 ? this._zoom : 1;
+function drawAssayLedger(sprite, ctx, at, rows) {
+    const zoom = sprite._zoom > 0 ? sprite._zoom : 1;
     const pitch = 17;
     ctx.save();
     ctx.font = WORLD_BODY_FONT_11;
@@ -251,7 +251,7 @@ export function drawAssayLedger(ctx, at, rows) {
     for (const row of rows) width = Math.max(width, measureLabelText(ctx, String(row.text || '')) + 10);
     ctx.restore();
     const height = rows.length * pitch;
-    const view = this._plaqueWorldViewport(ctx, 1 / zoom);
+    const view = sprite._plaqueWorldViewport(ctx, 1 / zoom);
     const blockAt = (dx, dy) => ({
         x: at.x + (dx - width / 2) / zoom,
         y: at.y + (dy - 8) / zoom,
@@ -264,7 +264,7 @@ export function drawAssayLedger(ctx, at, rows) {
     let chosen = null;
     for (const [dx, dy] of candidates) {
         const rect = blockAt(dx, dy);
-        if (inView(rect) && !this._rectHitsSignalOrBody(rect)) {
+        if (inView(rect) && !sprite._rectHitsSignalOrBody(rect)) {
             chosen = rect;
             break;
         }
@@ -280,7 +280,7 @@ export function drawAssayLedger(ctx, at, rows) {
     }
     const centerX = chosen.x + chosen.w / 2;
     rows.forEach((row, index) => {
-        this._drawInstrumentPlate(ctx, centerX, chosen.y + (8 + index * pitch) / zoom, row.text, {
+        sprite._drawInstrumentPlate(ctx, centerX, chosen.y + (8 + index * pitch) / zoom, row.text, {
             color: row.color,
             type: 'mine',
         });
@@ -290,7 +290,7 @@ export function drawAssayLedger(ctx, at, rows) {
 // Quantized fill only: six nugget slots on a documented log ladder, so a
 // tray reads as more or less at a glance while the exact number stays on
 // the slate. `null` is an explicitly unknown class, not an empty tray.
-export function drawAssayTray(ctx, at, tray, value) {
+function drawAssayTray(sprite, ctx, at, tray, value) {
     const w = Math.max(10, Math.round(tray.w || 26));
     const h = Math.max(6, Math.round(tray.h || 10));
     const left = Math.round(at.x);
@@ -303,7 +303,7 @@ export function drawAssayTray(ctx, at, tray, value) {
     ctx.fillRect(left, top, 1, h);
     ctx.fillRect(left + w - 1, top, 1, h);
     if (value === null || value === undefined) {
-        this._drawInstrumentPlate(ctx, left + w / 2, top + h / 2, 'unknown', { color: '#c6beb2', type: 'mine' });
+        sprite._drawInstrumentPlate(ctx, left + w / 2, top + h / 2, 'unknown', { color: '#c6beb2', type: 'mine' });
         return;
     }
     const nuggets = value <= 0 ? 0 : Math.max(1, Math.min(6, 1 + Math.floor(Math.log2(value / 100))));
@@ -431,7 +431,7 @@ export function drawPortalRitual(ctx, gate, ritual) {
     // Procedural 16x12 floating screen for portal-active. Drawn before the
     // label so the parchment tag sits above it.
     if (reason === 'portal-active') {
-        this._drawPortalActiveScreen(ctx, gate, fade);
+        drawPortalActiveScreen(this, ctx, gate, fade);
     }
     ctx.globalAlpha = fade;
     this._drawInstrumentPlate(ctx, gate.x, gate.y - 46, this._portalRitualLabel(ritual), {
@@ -444,7 +444,7 @@ export function drawPortalRitual(ctx, gate, ritual) {
 
 // Canvas-drawn 16x12 rounded screen hovering above the gate.
 // Scanline drift uses `frame` so it pauses under reduced motion. No PixelLab.
-export function drawPortalActiveScreen(ctx, gate, fade) {
+function drawPortalActiveScreen(sprite, ctx, gate, fade) {
     const w = 16;
     const h = 12;
     const x = Math.round(gate.x - w / 2);
@@ -458,7 +458,7 @@ export function drawPortalActiveScreen(ctx, gate, fade) {
     ctx.fillStyle = '#121c2a';
     ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
     // Faint scanline that drifts top-to-bottom; static at row 5 when motion is off.
-    const drift = this.motionScale ? Math.floor((this.frame * 0.18) % (h - 2)) : 5;
+    const drift = sprite.motionScale ? Math.floor((sprite.frame * 0.18) % (h - 2)) : 5;
     ctx.globalAlpha = fade * 0.45;
     ctx.fillStyle = '#bff2ff';
     ctx.fillRect(x + 1, y + 1 + drift, w - 2, 1);

@@ -75,25 +75,42 @@ import {
     measurePlaque,
     paintPlaque,
 } from './BuildingPlaques.js';
-import * as ForgePainters from './buildings/ForgePainters.js';
-import { RESULT_TILE_SETTLE_MS } from './buildings/ForgePainters.js';
-import * as HarborArchivePainters from './buildings/HarborArchivePainters.js';
-import * as MinePortalPainters from './buildings/MinePortalPainters.js';
-import * as CivicPainters from './buildings/CivicPainters.js';
-import { MAX_TASKBOARD_PAPERS, TASKBOARD_SLATE, taskboardPhaseMarker } from './buildings/CivicPainters.js';
-import * as WatchtowerPainters from './buildings/WatchtowerPainters.js';
-import * as BuildingLabels from './BuildingLabels.js';
-import { PATRON_SEATS_BY_TYPE, wordFitLabel } from './BuildingLabels.js';
-import * as BuildingLightSources from './BuildingLightSources.js';
+import { installDelegateMethods } from './installDelegateMethods.js';
 import {
-    FORGE_GLOW_BASELINE,
-    WATCHTOWER_LANTERN_FIRE,
-    LAMP_COURSE_LAMPLIGHT,
-    lampCourseFor,
-    lampsLitAt,
-    lampCycleCaught,
-    PRESENCE_TIER_TABLE,
-    mixHex,
+    RESULT_TILE_SETTLE_MS, drawForgeResultShelf, drawForgeEnhancement, drawForgeWorkload,
+    drawResultTile,
+} from './buildings/ForgePainters.js';
+import {
+    drawHarborMasterOffice, drawHarborActivityMarkers, drawArchiveEnhancement,
+    drawArchiveRitual,
+} from './buildings/HarborArchivePainters.js';
+import {
+    mineRailSpan, mineCargoMix, drawMineRitual, drawMineAssayBench, drawAssayRack,
+    drawPortalRitual,
+} from './buildings/MinePortalPainters.js';
+import {
+    MAX_TASKBOARD_PAPERS, TASKBOARD_SLATE, taskboardPhaseMarker, paintTaskboardChalk,
+    drawTaskboardBoard, drawTaskboardRitual, drawCommandRitual, drawTaskboardEmptyRack,
+} from './buildings/CivicPainters.js';
+import {
+    clearWatchtowerHaloStamps, checksFlashCourseAt, drawPharosLamp, fillDitheredCircle,
+} from './buildings/WatchtowerPainters.js';
+import {
+    PATRON_SEATS_BY_TYPE, wordFitLabel, labelLayoutCandidates, drawInstrumentPlate,
+    drawAttentionBannerBoard, drawLabels, signForeignMasks, setWorldAshMask, setSignageMode,
+    getSignageMode, drawCarvedMotif, plaqueWorldViewport, reservedWorldBoxes,
+    plaqueCountsByType, labelRenderAttempts, chitsVisible, rectHitsSignalOrBody,
+    portalRitualLabel, drawRitualLabel, buildingCapacityForLabel, drawRoomCount, musterRows,
+    labelTextFor, labelMetrics, boxesOverlap,
+} from './BuildingLabels.js';
+import {
+    FORGE_GLOW_BASELINE, WATCHTOWER_LANTERN_FIRE, LAMP_COURSE_LAMPLIGHT, lampCourseFor,
+    lampsLitAt, lampCycleCaught, PRESENCE_TIER_TABLE, mixHex, drawAtmosphereBuildingReactions,
+    nightShiftLit, buildingNightWindowGate, emissiveGateFor, drawLanternLight,
+    forgeGlowIntensity, beaconScaleFor, lighthouseWatched, lighthouseColumnSource,
+    lighthouseMirrorDrop, getLightSources, archiveSpillLightSources, forgeSpillLightSources,
+    lightFootFor, surfaceCodeAt, surfaceHeights, staticLightSources, apertureSources,
+    ritualLightSources, updateNightLightGates,
 } from './BuildingLightSources.js';
 
 export { LIGHTHOUSE_COLUMN_COLOR, LIGHTHOUSE_COLUMN_FLASH_GAINS, lampsLitAt, SOURCE_HALO_RADIUS_CAP } from './BuildingLightSources.js';
@@ -597,23 +614,11 @@ export class BuildingSprite {
         this._overlayPasses = null;
         this._visitorIndex = null;
         this._roomInputs?.clear?.();
-        WatchtowerPainters.clearWatchtowerHaloStamps();
+        clearWatchtowerHaloStamps();
         this._resultShelf = [];
         this._resultShelfIds.clear();
         this._instrumentHits = [];
         this._litGateByType.clear();
-    }
-
-    _nightShiftLit(type) {
-        return BuildingLightSources.nightShiftLit.call(this, type);
-    }
-
-    _nightWindowGate() {
-        return BuildingLightSources.buildingNightWindowGate.call(this);
-    }
-
-    _emissiveGateFor(building) {
-        return BuildingLightSources.emissiveGateFor.call(this, building);
     }
 
     _buildingAlertFor(building) {
@@ -938,10 +943,6 @@ export class BuildingSprite {
         eventBus.emit('village:population', { count, empty: count === 0 });
     }
 
-    drawLanternLight(ctx) {
-        return BuildingLightSources.drawLanternLight.call(this, ctx);
-    }
-
     // Static site materials are baked with terrain. They deliberately retain
     // the underlying tile texture and never draw a complete perimeter or lip.
     drawGroundFoundations(ctx) {
@@ -984,86 +985,10 @@ export class BuildingSprite {
         ctx.stroke();
     }
 
-    drawLabels(ctx, ...args) {
-        return BuildingLabels.drawLabels.call(this, ctx, ...args);
-    }
-
-    _placeChit(options) {
-        return BuildingLabels.placeChit.call(this, options);
-    }
-
-    _chitIsForeign(x, y, tagW, tagH, ownType, foreignMasks, zoom) {
-        return BuildingLabels.chitIsForeign(x, y, tagW, tagH, ownType, foreignMasks, zoom);
-    }
-
-    _signRoofY(type, sign, spriteTopWorld, dims) {
-        return BuildingLabels.signRoofY.call(this, type, sign, spriteTopWorld, dims);
-    }
-
-    _signForeignMasks(...args) {
-        return BuildingLabels.signForeignMasks.call(this, ...args);
-    }
-
-    _worldAshFromBox(box) {
-        return BuildingLabels.worldAshFromBox.call(this, box);
-    }
-
-    _resolveWorldAshMask() {
-        return BuildingLabels.resolveWorldAshMask.call(this);
-    }
-
-    setWorldAshMask(entry) {
-        return BuildingLabels.setWorldAshMask.call(this, entry);
-    }
-
-    setSignageMode(mode) {
-        return BuildingLabels.setSignageMode.call(this, mode);
-    }
-
-    getSignageMode() {
-        return BuildingLabels.getSignageMode.call(this);
-    }
-
     // §4.5 — Layer 0 (Theatre): the world pass hangs the bracket without its
     // tally. `drawLabels({ theatreMode })` also sets it for the next frame.
     setTheatreMode(flag) {
         this._theatreMode = Boolean(flag);
-    }
-
-    _drawCarvedMotif(ctx, building, entry, wx, wy, ...args) {
-        return BuildingLabels.drawCarvedMotif.call(this, ctx, building, entry, wx, wy, ...args);
-    }
-
-    _signTally(type) {
-        return BuildingLabels.signTally.call(this, type);
-    }
-
-    _carvedMotifSheet() {
-        return BuildingLabels.carvedMotifSheet.call(this);
-    }
-
-    _plaqueWorldViewport(ctx, labelScale) {
-        return BuildingLabels.plaqueWorldViewport(ctx, labelScale);
-    }
-
-    _plaqueHitsBoxes(x, y, tagW, tagH, pad, boxes, ...args) {
-        return BuildingLabels.plaqueHitsBoxes(x, y, tagW, tagH, pad, boxes, ...args);
-    }
-
-    _reservedWorldBoxes(ctx, reserved) {
-        return BuildingLabels.reservedWorldBoxes.call(this, ctx, reserved);
-    }
-
-    _clearPlaqueOfChrome(layout, options) {
-        return BuildingLabels.clearPlaqueOfChrome.call(this, layout, options);
-    }
-
-    _placePlaqueInView(chosen, view, options) {
-        return BuildingLabels.placePlaqueInView(chosen, view, options);
-    }
-
-    _plaqueCountsByType(...args) {
-        return BuildingLabels.plaqueCountsByType.call(this, ...args);
     }
 
     // Plaque geometry in screen pixels (before the 1/zoom counter-scale);
@@ -1110,20 +1035,8 @@ export class BuildingSprite {
 
     _labelLayoutCandidates(isLandmark, isHovered) {
         // placeChit scales a copy for each rung, so these two patterns are immutable.
-        if (isLandmark || isHovered) return this._majorLabelOffsets ||= BuildingLabels.labelLayoutCandidates(true, false);
-        return this._minorLabelOffsets ||= BuildingLabels.labelLayoutCandidates(false, false);
-    }
-
-    _labelRenderAttempts(building, options) {
-        return BuildingLabels.labelRenderAttempts.call(this, building, options);
-    }
-
-    _resolveLabelLayout(options) {
-        return BuildingLabels.resolveLabelLayout.call(this, options);
-    }
-
-    _normalizeBoxes(...args) {
-        return BuildingLabels.normalizeBoxes(...args);
+        if (isLandmark || isHovered) return this._majorLabelOffsets ||= labelLayoutCandidates(true, false);
+        return this._minorLabelOffsets ||= labelLayoutCandidates(false, false);
     }
 
     _spriteTilePosition(sprite) {
@@ -1131,74 +1044,10 @@ export class BuildingSprite {
         return worldToTile(sprite.x, sprite.y);
     }
 
-    _forgeGlowIntensity() {
-        return BuildingLightSources.forgeGlowIntensity.call(this);
-    }
-
-    _beaconIntensity(...args) {
-        return BuildingLightSources.beaconIntensity.call(this, ...args);
-    }
-
-    _beaconScaleFor(buildingType, ...args) {
-        return BuildingLightSources.beaconScaleFor.call(this, buildingType, ...args);
-    }
-
     _watchtowerActiveCount() {
         const wiredCount = this.harborStatus?.activeWorkingCount;
         if (Number.isFinite(wiredCount)) return Math.max(0, wiredCount);
         return this.agentSprites.filter(sprite => sprite?.agent?.status === 'working').length;
-    }
-
-    _lighthouseWatched() {
-        return BuildingLightSources.lighthouseWatched.call(this);
-    }
-
-    lighthouseColumnSource(...args) {
-        return BuildingLightSources.lighthouseColumnSource.call(this, ...args);
-    }
-
-    _lighthouseMirrorDrop() {
-        return BuildingLightSources.lighthouseMirrorDrop.call(this);
-    }
-
-    getLightSources(...args) {
-        return BuildingLightSources.getLightSources.call(this, ...args);
-    }
-
-    _archiveSpillLightSources(...args) {
-        return BuildingLightSources.archiveSpillLightSources.call(this, ...args);
-    }
-
-    _forgeSpillLightSources(...args) {
-        return BuildingLightSources.forgeSpillLightSources.call(this, ...args);
-    }
-
-    _lightFootFor(building, origin, ...args) {
-        return BuildingLightSources.lightFootFor.call(this, building, origin, ...args);
-    }
-
-    _surfaceCodeAt(type, at) {
-        return BuildingLightSources.surfaceCodeAt.call(this, type, at);
-    }
-
-    _surfaceHeights(type) {
-        return BuildingLightSources.surfaceHeights.call(this, type);
-    }
-
-    _occluderSidecar(id, entry) {
-        return BuildingLightSources.occluderSidecar.call(this, id, entry);
-    }
-
-    _withLightFoot(source, role) {
-        return BuildingLightSources.withLightFoot.call(this, source, role);
-    }
-
-    _staticLightSources() {
-        return BuildingLightSources.staticLightSources.call(this);
-    }
-
-    _apertureSources() {
-        return BuildingLightSources.apertureSources.call(this);
     }
 
     // Per-pixel hit test across all buildings (front halves and occlusion columns).
@@ -1257,21 +1106,9 @@ export class BuildingSprite {
         return null;
     }
 
-    _chitsVisible(type) {
-        return BuildingLabels.chitsVisible.call(this, type);
-    }
-
     _drawInstrumentPlate(ctx, x, y, text, options = undefined) {
-        return BuildingLabels.drawInstrumentPlate.call(this, ctx, x, y, text, options,
+        return drawInstrumentPlate(this, ctx, x, y, text, options,
             (line, left, baseline) => ctx.fillText(line, left, baseline));
-    }
-
-    _rectHitsAttention(rect) {
-        return BuildingLabels.rectHitsAttention.call(this, rect);
-    }
-
-    _rectHitsSignalOrBody(rect) {
-        return BuildingLabels.rectHitsSignalOrBody.call(this, rect);
     }
 
     // Returns drawable payloads: vertical occlusion columns driven by each
@@ -1482,7 +1319,7 @@ export class BuildingSprite {
         const state = this.attentionBanner;
         // A postcard and Layer 0 (Theatre Pure Stage) hang the cloth without its count board.
         if (!state?.count || postcardFrame() || this._theatreMode === true) return;
-        return BuildingLabels.drawAttentionBannerBoard.call(this, ctx, building, entry, wx, wy, splitPass, horizonY, column, state,
+        return drawAttentionBannerBoard(this, ctx, building, entry, wx, wy, splitPass, horizonY, column, state,
             (text, left, baseline) => ctx.fillText(text, left, baseline));
     }
 
@@ -1552,19 +1389,7 @@ export class BuildingSprite {
     }
 
     _drawAtmosphereBuildingReactions(ctx, building, entry, wx, wy, splitPass = 'whole', horizonY = null, column = null) {
-        return BuildingLightSources.drawAtmosphereBuildingReactions.call(this, ctx, building, entry, wx, wy, splitPass, horizonY, column, hashText);
-    }
-
-    _buildingReactionLightPoints(building, entry, dims) {
-        return BuildingLightSources.buildingReactionLightPoints(building, entry, dims);
-    }
-
-    _drawWarmthWindows(ctx, rects, localPoint, shouldDrawLocalY, warmthAlpha, ...args) {
-        return BuildingLightSources.drawWarmthWindows.call(this, ctx, rects, localPoint, shouldDrawLocalY, warmthAlpha, ...args);
-    }
-
-    _drawDoorSpill(ctx, descriptor, localPoint, shouldDrawLocalY) {
-        return BuildingLightSources.drawDoorSpill(ctx, descriptor, localPoint, shouldDrawLocalY);
+        return drawAtmosphereBuildingReactions(this, ctx, building, entry, wx, wy, splitPass, horizonY, column, hashText);
     }
 
     _clipToSplitPass(ctx, entry, wx, wy, splitPass = 'whole', horizonY = null, dims = null, baseAnchor = null, column = null) {
@@ -2506,43 +2331,11 @@ export class BuildingSprite {
         }
     }
 
-    _ritualLightSources(...args) {
-        return BuildingLightSources.ritualLightSources.call(this, ...args);
-    }
-
     _fillPixelCircle(ctx, cx, cy, radius) {
         for (let y = -radius; y <= radius; y++) {
             const halfWidth = Math.floor(Math.sqrt(radius * radius - y * y));
             ctx.fillRect(cx - halfWidth, cy + y, halfWidth * 2 + 1, 1);
         }
-    }
-
-    _drawHarborMasterOffice(ctx, localPoint, ...args) {
-        return HarborArchivePainters.drawHarborMasterOffice.call(this, ctx, localPoint, ...args);
-    }
-
-    _drawHarborActivityMarkers(ctx, pier, building, ...args) {
-        return HarborArchivePainters.drawHarborActivityMarkers.call(this, ctx, pier, building, ...args);
-    }
-
-    _drawArchiveEnhancement(ctx, localPoint) {
-        return HarborArchivePainters.drawArchiveEnhancement.call(this, ctx, localPoint);
-    }
-
-    _drawArchiveStaticDoorBurst(ctx, doorway) {
-        return HarborArchivePainters.drawArchiveStaticDoorBurst(ctx, doorway);
-    }
-
-    _drawForgeEnhancement(ctx, localPoint, ...args) {
-        return ForgePainters.drawForgeEnhancement.call(this, ctx, localPoint, ...args);
-    }
-
-    _drawForgeActivityMarks(ctx, anvil, activity, ...args) {
-        return ForgePainters.drawForgeActivityMarks.call(this, ctx, anvil, activity, ...args);
-    }
-
-    _drawForgeWorkload(ctx, localPoint, selected) {
-        return ForgePainters.drawForgeWorkload.call(this, ctx, localPoint, selected);
     }
 
     // Depth-sorted sprite layer for Forge's physical yard objects (anvil
@@ -2683,12 +2476,8 @@ export class BuildingSprite {
     }
 
     _drawForgeResultShelf(ctx, localPoint, selected, registerHits = true) {
-        return ForgePainters.drawForgeResultShelf.call(this, ctx, localPoint, selected,
+        return drawForgeResultShelf(this, ctx, localPoint, selected,
             registerHits ? entry => this._registerInstrumentHit(entry) : null);
-    }
-
-    _drawResultTile(ctx, x, y, w, h, exitCode) {
-        return ForgePainters.drawResultTile(ctx, x, y, w, h, exitCode);
     }
 
     _drawStaticSmokeWisp(ctx, point, { heat = 0, dust = false } = {}) {
@@ -2711,46 +2500,6 @@ export class BuildingSprite {
         ctx.restore();
     }
 
-    _drawArchiveRitual(ctx, doorway, ritual) {
-        return HarborArchivePainters.drawArchiveRitual.call(this, ctx, doorway, ritual);
-    }
-
-    _mineRailSpan(localPoint) {
-        return MinePortalPainters.mineRailSpan(localPoint);
-    }
-
-    _mineCargoMix(cargo) {
-        return MinePortalPainters.mineCargoMix(cargo);
-    }
-
-    _drawMineCargoHeap(ctx, x, y, cargo, ...args) {
-        return MinePortalPainters.drawMineCargoHeap.call(this, ctx, x, y, cargo, ...args);
-    }
-
-    _drawMineRitual(ctx, mouth, rail, ritual) {
-        return MinePortalPainters.drawMineRitual.call(this, ctx, mouth, rail, ritual);
-    }
-
-    _drawMineAssayBench(ctx, localPoint) {
-        return MinePortalPainters.drawMineAssayBench.call(this, ctx, localPoint);
-    }
-
-    _drawAssayLedger(ctx, at, rows) {
-        return MinePortalPainters.drawAssayLedger.call(this, ctx, at, rows);
-    }
-
-    _drawAssayTray(ctx, at, tray, value) {
-        return MinePortalPainters.drawAssayTray.call(this, ctx, at, tray, value);
-    }
-
-    _drawAssayRack(ctx, at, rack, cost) {
-        return MinePortalPainters.drawAssayRack.call(this, ctx, at, rack, cost);
-    }
-
-    _drawPortalRitual(ctx, gate, ritual) {
-        return MinePortalPainters.drawPortalRitual.call(this, ctx, gate, ritual);
-    }
-
     // Re-classify the ritual's source tool/input to recover the
     // browser-preview vs Playwright-active reason. The conductor currently
     // does not forward `event.reason`, so derive it here from the same
@@ -2767,20 +2516,8 @@ export class BuildingSprite {
         return null;
     }
 
-    _drawPortalActiveScreen(ctx, gate, fade) {
-        return MinePortalPainters.drawPortalActiveScreen.call(this, ctx, gate, fade);
-    }
-
-    _portalRitualLabel(ritual) {
-        return BuildingLabels.portalRitualLabel(ritual);
-    }
-
-    _drawTaskboardBoard(ctx, localPoint) {
-        return CivicPainters.drawTaskboardBoard.call(this, ctx, localPoint);
-    }
-
     _paintTaskboardChalk(ctx, slateTopLeft, view, zoom = 1) {
-        return CivicPainters.paintTaskboardChalk(ctx, slateTopLeft, view, zoom, (glyph, x, y) => ctx.fillText(glyph, x, y));
+        return paintTaskboardChalk(ctx, slateTopLeft, view, zoom, (glyph, x, y) => ctx.fillText(glyph, x, y));
     }
 
     // 4.5 — the re-authored slate is a true 2:1 plane descending to the
@@ -2924,22 +2661,6 @@ export class BuildingSprite {
         ctx.restore();
     }
 
-    _drawTaskboardRitual(ctx, localPoint) {
-        return CivicPainters.drawTaskboardRitual.call(this, ctx, localPoint);
-    }
-
-    _drawCommandRitual(ctx, localPoint) {
-        return CivicPainters.drawCommandRitual.call(this, ctx, localPoint);
-    }
-
-    _drawCarrierBird(ctx, source, ritual, fade) {
-        return CivicPainters.drawCarrierBird.call(this, ctx, source, ritual, fade);
-    }
-
-    _drawRitualLabel(ctx, x, y, label, color, ...args) {
-        return BuildingLabels.drawRitualLabel.call(this, ctx, x, y, label, color, ...args);
-    }
-
     _chatTargetForRitual(ritual) {
         const explicitTarget = this._targetSpriteForRitual(ritual);
         if (explicitTarget) return explicitTarget;
@@ -2993,7 +2714,7 @@ export class BuildingSprite {
         if (!this._watchtowerChecksFlash) return;
         const now = this._partClockMs();
         this._checksFlashStart ??= now;
-        const flash = WatchtowerPainters.checksFlashCourseAt(now - this._checksFlashStart);
+        const flash = checksFlashCourseAt(now - this._checksFlashStart);
         if (!flash || (this.motionScale ?? 1) <= 0) {
             this._watchtowerChecksFlash = false;
             return;
@@ -3004,18 +2725,6 @@ export class BuildingSprite {
         ctx.fillStyle = ART_RAMPS.beaconFire[6];
         this._fillPixelCircle(ctx, Math.round(beacon.x), Math.round(beacon.y), 3 + flash);
         ctx.restore();
-    }
-
-    _drawPharosLamp(ctx, beacon) {
-        return WatchtowerPainters.drawPharosLamp.call(this, ctx, beacon);
-    }
-
-    _drawPharosFlare(ctx, beacon, flash) {
-        return WatchtowerPainters.drawPharosFlare.call(this, ctx, beacon, flash);
-    }
-
-    _fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color) {
-        return WatchtowerPainters.fillDitheredCircle(ctx, ox, oy, radius, share, alpha, color);
     }
 
     _spawnEmittersFor(b, dt = 16) {
@@ -3780,10 +3489,6 @@ export class BuildingSprite {
         return this.chronicleDressing?.frameFor(type, name, layer?.frames) ?? null;
     }
 
-    _updateNightLightGates(dt) {
-        return BuildingLightSources.updateNightLightGates.call(this, dt);
-    }
-
     _repoProjectKey(agent) {
         // Same fallback chain AgentSprite's repo tags use.
         return String(agent?.projectPath || agent?.project || agent?.teamName || agent?.provider || '').trim();
@@ -3833,10 +3538,6 @@ export class BuildingSprite {
             entry.tier = this._workTierFor(building);
         }
         return out;
-    }
-
-    _buildingCapacityForLabel(building) {
-        return BuildingLabels.buildingCapacityForLabel(building);
     }
 
     _buildingOccupancyInfo(building, { alert = false } = {}) {
@@ -3958,10 +3659,6 @@ export class BuildingSprite {
         }
     }
 
-    _drawRoomCount(ctx, localPoint, shouldDrawLocalY, state) {
-        return BuildingLabels.drawRoomCount.call(this, ctx, localPoint, shouldDrawLocalY, state);
-    }
-
     // 4.6 — the canonical sleeping town. Only READY_EMPTY earns it, and only
     // while the village really is empty of sprites.
     _villageAtRest() {
@@ -3997,10 +3694,6 @@ export class BuildingSprite {
         }
         if (type === 'portal') return !this.partGates?.isOpen?.('work.portal');
         return false;
-    }
-
-    _drawTaskboardEmptyRack(ctx, localPoint) {
-        return CivicPainters.drawTaskboardEmptyRack.call(this, ctx, localPoint);
     }
 
     _buildingActivityInfo(building, { alert = this._buildingAlertFor(building) } = {}) {
@@ -4131,40 +3824,80 @@ export class BuildingSprite {
     _buildingScreenCenter(b) {
         return buildingCenterToWorld(b);
     }
-
-    _harborLedgerRows(...args) {
-        return BuildingLabels.harborLedgerRows(...args);
-    }
-
-    _musterRows(...args) {
-        return BuildingLabels.musterRows(...args);
-    }
-
-    _labelTextFor(building, zoom, isHovered) {
-        return BuildingLabels.labelTextFor.call(this, building, zoom, isHovered);
-    }
-
-    _resolveBuildingLabelText(building) {
-        return BuildingLabels.resolveBuildingLabelText(building);
-    }
-
-    _labelMetrics(ctx, building, options) {
-        return BuildingLabels.labelMetrics.call(this, ctx, building, options);
-    }
-
-    _boxesOverlap(a, b) {
-        return BuildingLabels.boxesOverlap(a, b);
-    }
-
-    _boxesOverlapRatio(box, boxes) {
-        return BuildingLabels.boxesOverlapRatio(box, boxes);
-    }
-
-    _boxesMaxOverlapRatio(box, boxes) {
-        return BuildingLabels.boxesMaxOverlapRatio(box, boxes);
-    }
-
-    _estimateLocalLabelDensity(occupiedBoxes, centerX, centerY) {
-        return BuildingLabels.estimateLocalLabelDensity(occupiedBoxes, centerX, centerY);
-    }
 }
+
+// Shared painters and overridable hooks keep the same prototype entry points.
+installDelegateMethods(BuildingSprite.prototype, [
+    {
+        _drawForgeEnhancement: drawForgeEnhancement,
+        _drawForgeWorkload: drawForgeWorkload,
+        _drawResultTile: drawResultTile,
+    },
+    {
+        _drawHarborMasterOffice: drawHarborMasterOffice,
+        _drawHarborActivityMarkers: drawHarborActivityMarkers,
+        _drawArchiveEnhancement: drawArchiveEnhancement,
+        _drawArchiveRitual: drawArchiveRitual,
+    },
+    {
+        _mineRailSpan: mineRailSpan,
+        _mineCargoMix: mineCargoMix,
+        _drawMineRitual: drawMineRitual,
+        _drawMineAssayBench: drawMineAssayBench,
+        _drawAssayRack: drawAssayRack,
+        _drawPortalRitual: drawPortalRitual,
+    },
+    {
+        _drawTaskboardBoard: drawTaskboardBoard,
+        _drawTaskboardRitual: drawTaskboardRitual,
+        _drawCommandRitual: drawCommandRitual,
+        _drawTaskboardEmptyRack: drawTaskboardEmptyRack,
+    },
+    {
+        _drawPharosLamp: drawPharosLamp,
+        _fillDitheredCircle: fillDitheredCircle,
+    },
+    {
+        drawLabels,
+        _signForeignMasks: signForeignMasks,
+        setWorldAshMask,
+        setSignageMode,
+        getSignageMode,
+        _drawCarvedMotif: drawCarvedMotif,
+        _plaqueWorldViewport: plaqueWorldViewport,
+        _reservedWorldBoxes: reservedWorldBoxes,
+        _plaqueCountsByType: plaqueCountsByType,
+        _labelRenderAttempts: labelRenderAttempts,
+        _chitsVisible: chitsVisible,
+        _rectHitsSignalOrBody: rectHitsSignalOrBody,
+        _portalRitualLabel: portalRitualLabel,
+        _drawRitualLabel: drawRitualLabel,
+        _buildingCapacityForLabel: buildingCapacityForLabel,
+        _drawRoomCount: drawRoomCount,
+        _musterRows: musterRows,
+        _labelTextFor: labelTextFor,
+        _labelMetrics: labelMetrics,
+        _boxesOverlap: boxesOverlap,
+    },
+    {
+        _nightShiftLit: nightShiftLit,
+        _nightWindowGate: buildingNightWindowGate,
+        _emissiveGateFor: emissiveGateFor,
+        drawLanternLight,
+        _forgeGlowIntensity: forgeGlowIntensity,
+        _beaconScaleFor: beaconScaleFor,
+        _lighthouseWatched: lighthouseWatched,
+        lighthouseColumnSource,
+        _lighthouseMirrorDrop: lighthouseMirrorDrop,
+        getLightSources,
+        _archiveSpillLightSources: archiveSpillLightSources,
+        _forgeSpillLightSources: forgeSpillLightSources,
+        _lightFootFor: lightFootFor,
+        _surfaceCodeAt: surfaceCodeAt,
+        _surfaceHeights: surfaceHeights,
+        _staticLightSources: staticLightSources,
+        _apertureSources: apertureSources,
+        _ritualLightSources: ritualLightSources,
+        _updateNightLightGates: updateNightLightGates,
+    },
+]);
