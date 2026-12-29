@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BUILDING_EVENTS, eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { EVENTS } from '../../claudeville/src/domain/events/eventNames.js';
+import { sessionDetailsService } from '../../claudeville/src/presentation/shared/SessionDetailsService.js';
 import { FolioLayoutElement as MiniElement, installFolioGlobals, raster } from './support/dashboard-folio-dom.mjs';
 
 import {
@@ -12,7 +13,7 @@ import {
     shouldHandleActivityPanelEscape,
 } from '../../claudeville/src/presentation/shared/ActivityPanel.js';
 
-function createActivityPanelFixture(t) {
+function createActivityPanelFixture(t, { renderer, biographyService } = {}) {
     const body = new MiniElement('body');
     const idOf = (el, id) => { el.id = id; return el; };
 
@@ -140,8 +141,8 @@ function createActivityPanelFixture(t) {
         appearance: { pants: '#3b4252', shirt: '#5e81ac', skin: '#e8c4a0', hair: '#4c3a2d' },
     };
     const world = { agents: new Map([[agent.id, agent]]) };
-    panel = new ActivityPanel({ world, toast: { show() {} } });
-    return { panel, agent, doc, triggerBtn, getTriggerFocusCalls: () => triggerFocusCalls };
+    panel = new ActivityPanel({ world, renderer, biographyService, toast: { show() {} } });
+    return { panel, world, agent, doc, triggerBtn, getTriggerFocusCalls: () => triggerFocusCalls };
 }
 
 test('activity panel requests focus only for keyboard-origin selection', () => {
@@ -195,6 +196,81 @@ test('activity panel closes on agent deselection without re-emitting or moving f
     panel.destroy();
     eventBus.emit(EVENTS.AGENT_DESELECTED);
     assert.equal(deselectedCount, 2);
+});
+
+test('agent selection reads journey and execution sections from the current renderer and roster', (t) => {
+    const renderer = { agentSprites: new Map() };
+    const { panel, world, agent } = createActivityPanelFixture(t, { renderer });
+    world.agents.set('child', { id: 'child', name: 'Ash', parentSessionId: agent.id, status: 'working' });
+    renderer.agentSprites.set(agent.id, {
+        getBehaviorDebugSnapshot: () => ({
+            behavior: { building: 'forge', state: 'performing', currentPhase: 'editing' },
+            itinerary: { route: ['forge', 'mine'], currentIndex: 0 },
+        }),
+    });
+    panel.show(agent);
+    assert.equal(panel._journeyWhyEl.textContent, 'Visiting Forge for editing');
+    assert.match(panel._journeyDetailsBodyEl.textContent, /Forge \(now\) > Mine/);
+    assert.match(panel._executionTreeBodyEl.textContent, /Ash/);
+
+    panel.showBuilding({ type: 'forge' });
+    renderer.agentSprites.clear();
+    world.agents.delete('child');
+    panel.show(agent);
+    assert.equal(panel._journeySectionEl.style.display, 'none');
+    assert.equal(panel._executionTreeSectionEl.style.display, 'none');
+});
+
+test('reopening the same agent rejects late detail, pin and biography results from before a building visit', async (t) => {
+    const detail = Promise.withResolvers();
+    const pins = Promise.withResolvers();
+    const biography = Promise.withResolvers();
+    const biographyService = {
+        identityKeyFor: agent => agent.id,
+        getBiography: () => biography.promise,
+    };
+    const { panel, agent, doc } = createActivityPanelFixture(t, { biographyService });
+    t.mock.method(sessionDetailsService, 'fetchSessionDetail', () => detail.promise);
+    t.mock.method(sessionDetailsService, 'fetchSessionDetailsBatch', () => pins.promise);
+    panel._pinned.add(agent.id);
+    panel.show(agent);
+    const pendingDetail = panel._fetchDetail();
+    doc.hidden = false;
+    const pendingPins = panel._fetchPinnedDetails();
+    doc.hidden = true;
+    panel.showBuilding({ type: 'mine' });
+    panel.hide();
+    biographyService.getBiography = async () => null;
+    panel.show(agent);
+
+    detail.resolve({ messages: [{ role: 'assistant', text: 'Old reply' }] });
+    pins.resolve(new Map([[agent.id, { tokens: { input: 100 } }]]));
+    biography.resolve({ nickname: 'Old name', sessionsCompleted: 1, lifetimeTokens: 1, commitsPushed: 0, errorsRecovered: 0 });
+    await Promise.all([pendingDetail, pendingPins]);
+    assert.doesNotMatch(panel.dom.panelMessages.textContent, /Old reply/);
+    assert.equal(panel._pinnedDetails.has(agent.id), false);
+    assert.equal(panel._chronicleSectionEl.style.display, 'none');
+});
+
+test('a late agent exit cannot tear down a building during its own exit', async (t) => {
+    const { panel, agent } = createActivityPanelFixture(t);
+    const agentExit = Promise.withResolvers();
+    const buildingExit = Promise.withResolvers();
+    panel.show(agent);
+    panel.panelEl.getAnimations = () => [{ finished: agentExit.promise }];
+    panel.hide();
+
+    panel.showBuilding({ type: 'mine' });
+    const content = panel._buildingContentEl;
+    assert.ok(content);
+    panel.panelEl.getAnimations = () => [{ finished: buildingExit.promise }];
+    panel.hide();
+    agentExit.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(panel._buildingContentEl, content);
+    buildingExit.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(panel._buildingContentEl, null);
 });
 
 test('dashboard mode switches retain selection but dashboard deselection clears it', (t) => {
