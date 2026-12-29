@@ -19,8 +19,8 @@ import {
   classifyTool,
   toolActionCategory,
   toolCategory,
-  toolIcon,
 } from '../../claudeville/src/domain/services/ToolIdentity.js';
+import { toolIcon } from '../../claudeville/src/domain/services/ToolCatalog.js';
 import { resolveCarriedArtifact } from '../../claudeville/src/presentation/character-mode/CarriedArtifact.js';
 import { RitualConductor } from '../../claudeville/src/presentation/character-mode/RitualConductor.js';
 import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';

@@ -116,6 +116,34 @@ export function writeSpeechDisplay(value, storage = browserStorage()) {
     return mode;
 }
 
+export const GLASS_STORAGE_KEY = 'claudeville.world.glass';
+export const GLASS_DEFAULT_MODE = 'off';
+export const GLASS_EVENT = EVENTS.WORLD_GLASS_SETTING;
+
+export function normalizeGlassSetting(value) {
+    return value === 'on' ? 'on' : GLASS_DEFAULT_MODE;
+}
+
+export function readGlassSetting(storage) {
+    try {
+        if (storage === undefined) storage = globalThis.window?.localStorage;
+        return normalizeGlassSetting(storage?.getItem(GLASS_STORAGE_KEY) ?? null);
+    } catch {
+        return GLASS_DEFAULT_MODE;
+    }
+}
+
+export function writeGlassSetting(value, storage) {
+    const mode = normalizeGlassSetting(value);
+    try {
+        if (storage === undefined) storage = globalThis.window?.localStorage;
+        storage?.setItem(GLASS_STORAGE_KEY, mode);
+    } catch {
+        /* storage is optional */
+    }
+    return mode;
+}
+
 // 10.3 — the World overlay's 2D context attributes. Context attributes are
 // fixed by the first getContext call, so every site that creates it (App's
 // resize and the renderer) passes these: display-p3 on a P3 screen, where

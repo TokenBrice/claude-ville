@@ -13,11 +13,10 @@
 //     select at contact and multi-touch gestures pan/zoom unchanged.
 
 import { ART_RAMPS } from '../../config/artPalette.js';
+import { GLASS_EVENT, readGlassSetting } from '../shared/DisplaySettings.js';
 import { postcardFrame } from './Postcard.js';
 
-export const GLASS_STORAGE_KEY = 'claudeville.world.glass';
-export const GLASS_DEFAULT_MODE = 'off';
-export const GLASS_EVENT = 'world:glass-setting';
+export { GLASS_EVENT, readGlassSetting };
 
 export const GLASS_DIAMETER = 220;
 export const GLASS_RADIUS = 110;
@@ -33,30 +32,6 @@ const RIM_INK = '#060402';
 const RIM_LIT = ART_RAMPS.trimGold[2];
 const RIM_MID = ART_RAMPS.trimGold[1];
 const RIM_SHADE = ART_RAMPS.clothOchre[0];
-
-export function normalizeGlassSetting(value) {
-    return value === 'on' ? 'on' : GLASS_DEFAULT_MODE;
-}
-
-export function readGlassSetting(storage) {
-    try {
-        if (storage === undefined) storage = globalThis.window?.localStorage;
-        return normalizeGlassSetting(storage?.getItem(GLASS_STORAGE_KEY) ?? null);
-    } catch {
-        return GLASS_DEFAULT_MODE;
-    }
-}
-
-export function writeGlassSetting(value, storage) {
-    const mode = normalizeGlassSetting(value);
-    try {
-        if (storage === undefined) storage = globalThis.window?.localStorage;
-        storage?.setItem(GLASS_STORAGE_KEY, mode);
-    } catch {
-        /* storage is optional */
-    }
-    return mode;
-}
 
 /**
  * Compute an exact 4-way symmetric integer row-span table for an even-diameter

@@ -47,8 +47,12 @@ import {
     SIGNAGE_STORAGE_KEY, SIGNAGE_DEFAULT_MODE, SIGNAGE_EVENT, readSignageMode,
     SPEECH_DISPLAY_STORAGE_KEY, DEFAULT_SPEECH_DISPLAY, SPEECH_DISPLAY_EVENT, readSpeechDisplay,
     HDR_HIGHLIGHTS_DEFAULT,
+    GLASS_DEFAULT_MODE,
+    GLASS_EVENT,
+    GLASS_STORAGE_KEY,
     HDR_HIGHLIGHTS_EVENT,
     HDR_HIGHLIGHTS_STORAGE_KEY,
+    readGlassSetting,
     readHdrHighlights,
     writeHdrHighlights,
     SURFACE_RELIEF_DEFAULT,
@@ -56,7 +60,6 @@ import {
     SURFACE_RELIEF_STORAGE_KEY,
     readSurfaceRelief,
 } from './DisplaySettings.js';
-import { GLASS_STORAGE_KEY, GLASS_DEFAULT_MODE, GLASS_EVENT, readGlassSetting } from '../character-mode/InspectionGlass.js';
 import { EVENSONG_EMBLEM_PATH } from './UiAssets.js';
 
 const SETTINGS_MODAL_OWNER = 'topbar-settings';

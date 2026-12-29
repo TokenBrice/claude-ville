@@ -1,4 +1,4 @@
-// claudeville/src/presentation/character-mode/SolarClock.js
+// claudeville/src/domain/services/SolarClock.js
 //
 // LA-2 (D1, the real sun): pure solar arithmetic for one local date at one
 // site. There is no DOM, network or geolocation. The site is the system
@@ -17,7 +17,7 @@
 // sunrise and sunset at mid latitudes. Polar days and nights clamp the hour
 // angle (0 or 180 degrees), so every field stays finite.
 
-import { clampBetween as clamp } from '../../domain/utils/ColorMath.js';
+import { clampBetween as clamp } from '../utils/ColorMath.js';
 import { zoneCoordinates } from '../../config/zoneCoordinates.js';
 
 const RAD = Math.PI / 180;

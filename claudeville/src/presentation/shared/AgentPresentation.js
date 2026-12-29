@@ -1,6 +1,7 @@
 import { i18n } from '../../config/i18n.js';
 import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB, PROVIDER_HUES, STATUS_VISUALS } from '../../config/theme.js';
-import { buildingForTool, placedBuildingForTool, toolActionLabel, toolCategory, toolIcon, shortToolName } from '../../domain/services/ToolIdentity.js';
+import { buildingForTool, placedBuildingForTool, toolCategory } from '../../domain/services/ToolIdentity.js';
+import { shortToolName, toolActionLabel, toolIcon } from '../../domain/services/ToolCatalog.js';
 import { isWaitingOnCrew, isWatchingOnPoll, normalizeSignalSource, TurnState } from '../../domain/services/StatusResolver.js';
 import { formatModelLabel, getModelVisualIdentity } from './ModelVisualIdentity.js';
 import { repoProfile } from './RepoColor.js';

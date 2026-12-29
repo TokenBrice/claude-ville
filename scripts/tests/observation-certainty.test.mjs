@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveObservation } from '../../claudeville/src/presentation/character-mode/ObservationCertainty.js';
+import { resolveObservation } from '../../claudeville/src/domain/services/ObservationCertainty.js';
 
 test('observation recovers independently of execution status', () => {
     const agent = { status: 'working', freshness: { state: 'fresh', observedAt: 1000 } };

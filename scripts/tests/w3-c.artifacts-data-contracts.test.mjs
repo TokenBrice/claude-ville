@@ -36,7 +36,7 @@ import {
     effectBudgetMode,
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { MarkGovernor, MarkTier } from '../../claudeville/src/presentation/character-mode/MarkGovernor.js';
-import { MendLedger } from '../../claudeville/src/presentation/character-mode/OutcomeMends.js';
+import { MendLedger } from '../../claudeville/src/application/OutcomeMends.js';
 import {
     ArrivalDepartureController,
     COMPACTION_RITE_WINDOW_MS,

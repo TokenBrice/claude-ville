@@ -25,7 +25,7 @@ import {
     emitAgentSelected,
     toggleAgentSelection,
 } from './AgentSelection.js';
-import { shortToolName } from '../../domain/services/ToolIdentity.js';
+import { shortToolName } from '../../domain/services/ToolCatalog.js';
 import {
     agentPortraitSignature,
     agentStatusWord,

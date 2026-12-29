@@ -10,7 +10,7 @@ import {
 import {
     TaskboardBoardModel,
     taskboardFleetRollup,
-} from '../../claudeville/src/presentation/character-mode/TaskboardBoardModel.js';
+} from '../../claudeville/src/domain/services/TaskboardBoardModel.js';
 import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
 import { AgentAction, isPlanMode, resolveAgentAction } from '../../claudeville/src/presentation/character-mode/ActionVocabulary.js';
 import { PLAN_MODE_GLYPH, toolGlyphKey } from '../../claudeville/src/presentation/character-mode/ToolGlyphBadge.js';

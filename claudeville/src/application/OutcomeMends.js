@@ -10,8 +10,8 @@
 // adapters strip `cd <dir> &&` from the summary, so the result's `location`
 // fingerprint keeps `cd api && npm test` and `cd web && npm test` apart (RG-10).
 
-import { classifyShellInput } from '../../domain/services/ToolIdentity.js';
-import { flagIsFailure } from '../../application/OutcomeSignals.js';
+import { classifyShellInput } from '../domain/services/ToolIdentity.js';
+import { flagIsFailure } from './OutcomeSignals.js';
 
 // A failure older than this when its command passes is history, not a mend.
 export const MEND_WINDOW_MS = 30 * 60_000;

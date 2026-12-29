@@ -9,7 +9,7 @@ import {
     solarDay,
     standardOffsetMinutes,
     sunElevationAt,
-} from '../../claudeville/src/presentation/character-mode/SolarClock.js';
+} from '../../claudeville/src/domain/services/SolarClock.js';
 import { zoneCoordinates } from '../../claudeville/src/config/zoneCoordinates.js';
 import {
     AUTHORED_DAY_SITE,

@@ -11,7 +11,7 @@ import { AgentSprite } from '../../claudeville/src/presentation/character-mode/A
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { ArrivalDepartureController } from '../../claudeville/src/presentation/character-mode/ArrivalDeparture.js';
 import { GROUND_CLASS } from '../../claudeville/src/presentation/character-mode/GroundBake.js';
-import { MendLedger } from '../../claudeville/src/presentation/character-mode/OutcomeMends.js';
+import { MendLedger } from '../../claudeville/src/application/OutcomeMends.js';
 import { RelationshipState } from '../../claudeville/src/presentation/character-mode/RelationshipState.js';
 import { CAIRN_DOOR_ZONE_CAP, CAIRN_VIEW_CAP } from '../../claudeville/src/presentation/character-mode/CarriedArtifact.js';
 import { DIRECTIONS } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';

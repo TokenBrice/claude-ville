@@ -6,7 +6,7 @@ import {
     TaskboardBoardModel,
     taskboardBoardLayout,
     taskboardBoardRows,
-} from '../../claudeville/src/presentation/character-mode/TaskboardBoardModel.js';
+} from '../../claudeville/src/domain/services/TaskboardBoardModel.js';
 import {
     WORLD_BODY_FONT_11,
     WORLD_BODY_FONT_22,

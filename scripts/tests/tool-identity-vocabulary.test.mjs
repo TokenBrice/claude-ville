@@ -12,10 +12,12 @@ import {
     classifyTool,
     isCommandToolName,
     placedBuildingForTool,
-    toolActionLabel,
     toolCategory,
-    toolVerbLabel,
 } from '../../claudeville/src/domain/services/ToolIdentity.js';
+import {
+    toolActionLabel,
+    toolVerbLabel,
+} from '../../claudeville/src/domain/services/ToolCatalog.js';
 import { AgentAction, resolveAgentAction } from '../../claudeville/src/presentation/character-mode/ActionVocabulary.js';
 import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
 import { currentToolPresentation } from '../../claudeville/src/presentation/shared/AgentPresentation.js';

@@ -60,7 +60,7 @@ import { Compositor } from './character-mode/Compositor.js';
 import { precipitationIsFrozen } from './character-mode/GroundState.js';
 import { setRestSeatVisualBeat } from './character-mode/RestSeats.js';
 import { createLiveAtmosphereSnapshot } from './character-mode/AtmosphereState.js';
-import { solarDayFor } from './character-mode/SolarClock.js';
+import { solarDayFor } from '../domain/services/SolarClock.js';
 import { effectiveCanvasDpr } from './character-mode/CanvasBudget.js';
 import { paintRevealBands } from './character-mode/RevealBands.js';
 

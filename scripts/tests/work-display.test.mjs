@@ -269,6 +269,7 @@ test('all reading and searching tools on code files route to Archive while edits
 
 test('READ_VERBS covers every classifier reason in ToolIdentity.js with no OTHER fallthrough', () => {
     const source = fs.readFileSync(path.join(ROOT, 'claudeville/src/domain/services/ToolIdentity.js'), 'utf8');
+    const catalogSource = fs.readFileSync(path.join(ROOT, 'claudeville/src/domain/services/ToolCatalog.js'), 'utf8');
     const classifierSource = source.slice(0, source.indexOf('const TOOL_ACTION_CATEGORIES'));
     const reasons = new Set([
         ...[...classifierSource.matchAll(/reason:\s*['"]([a-z0-9-]+)['"]/g)].map(m => m[1]),
@@ -276,7 +277,7 @@ test('READ_VERBS covers every classifier reason in ToolIdentity.js with no OTHER
         'multi-tool',
     ]);
     // Extract TOOL_VERBS keys as well to guarantee 100% coverage.
-    const toolVerbsBlock = source.slice(source.indexOf('const TOOL_VERBS = Object.freeze({'), source.indexOf('});', source.indexOf('const TOOL_VERBS = Object.freeze({')));
+    const toolVerbsBlock = catalogSource.slice(catalogSource.indexOf('const TOOL_VERBS = Object.freeze({'), catalogSource.indexOf('});', catalogSource.indexOf('const TOOL_VERBS = Object.freeze({')));
     for (const m of toolVerbsBlock.matchAll(/^\s*['"]?([a-z0-9-]+)['"]?\s*:/gm)) {
         reasons.add(m[1]);
     }

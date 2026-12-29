@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     classifyTool,
-    toolActionLabel,
     toolCategory,
-    toolVerbLabel,
 } from '../../claudeville/src/domain/services/ToolIdentity.js';
+import {
+    toolActionLabel,
+    toolVerbLabel,
+} from '../../claudeville/src/domain/services/ToolCatalog.js';
 
 // Inputs cover both raw calls and the compact string summaries adapters publish.
 const LOWERCASE_CASES = [

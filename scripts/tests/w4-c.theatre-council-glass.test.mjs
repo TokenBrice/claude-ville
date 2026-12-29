@@ -8,7 +8,8 @@ import { TAPESTRY_BANDS, TAPESTRY_HEIGHT, TAPESTRY_WIDTH } from '../../claudevil
 import { installFrameCanvas, recordingCanvas } from './support/world-frame.mjs';
 import { installFolioGlobals, MiniElement } from './support/dashboard-folio-dom.mjs';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
-import { InspectionGlass, writeGlassSetting } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
+import { InspectionGlass } from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
+import { writeGlassSetting } from '../../claudeville/src/presentation/shared/DisplaySettings.js';
 import { CouncilRibbon } from '../../claudeville/src/presentation/character-mode/CouncilRibbon.js';
 import { drawQuillPip, resolveSpeechDisplay, scribeSpeaker, usesScribeLine } from '../../claudeville/src/presentation/character-mode/ThoughtColumn.js';
 import { ambientCaptionLayout, paintSpeechLayer } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
@@ -336,7 +337,7 @@ test('the Chronicle panel exports the cropped postcard and villagers in a dated 
 
 test('Retold passes the presentation solar clock to the recorded-day loader', () => {
     const app = source('src/presentation/App.js');
-    assert.match(app, /import \{ solarDayFor \} from '\.\/character-mode\/SolarClock\.js'/);
+    assert.match(app, /import \{ solarDayFor \} from '\.\.\/domain\/services\/SolarClock\.js'/);
     assert.match(app, /loadChronicleScenario\(params\.get\('retold'\), solarDayFor\)/);
 });
 

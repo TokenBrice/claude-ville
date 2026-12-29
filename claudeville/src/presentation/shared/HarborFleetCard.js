@@ -21,7 +21,7 @@ import {
     CANCEL_RETURN_MS,
     isForcePush,
     pullRequestIdentity,
-} from '../character-mode/HarborState.js';
+} from './HarborIdentity.js';
 import { decorateCloseButton, HARBOR_EMBLEM_CLASSES, harborEmblemPath } from './UiAssets.js';
 
 const FLEET_SHIP_TIERS = Object.freeze([

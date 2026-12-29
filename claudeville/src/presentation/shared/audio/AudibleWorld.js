@@ -4,7 +4,7 @@
 // Pure and DOM-free: time is always passed in.
 
 import { bucketForStatus, compareByWaitAge, isActionableStatus } from '../../../domain/services/SignalLedger.js';
-import { resolveObservation } from '../../character-mode/ObservationCertainty.js';
+import { resolveObservation } from '../../../domain/services/ObservationCertainty.js';
 
 // A feed that stays non-live this long is lost (SIG-9: reconnect flutter
 // shorter than this is not news).

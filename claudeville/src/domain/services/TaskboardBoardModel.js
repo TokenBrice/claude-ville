@@ -1,4 +1,4 @@
-import { Agent } from '../../domain/entities/Agent.js';
+import { Agent } from '../entities/Agent.js';
 
 function agentSpritesList(agentSprites) {
     if (agentSprites instanceof Map) return agentSprites.values();

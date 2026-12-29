@@ -3,7 +3,7 @@ import { eventBus } from '../../domain/events/DomainEvent.js';
 import { classifyTool } from './VisitIntentManager.js';
 import { placedToolBuilding } from './MovementRouting.js';
 import { homeDistrictFor } from './HomeDistrict.js';
-import { MendLedger } from './OutcomeMends.js';
+import { MendLedger } from '../../application/OutcomeMends.js';
 import { createVerifiedOutcome, VERIFIED_OUTCOME_EVENT } from '../../domain/services/VerifiedOutcome.js';
 
 function nowMs() {

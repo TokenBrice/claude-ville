@@ -1,4 +1,5 @@
-import { classifyTool, compactToolLabel as compactLabel, isScriptWrapperTool } from '../../domain/services/ToolIdentity.js';
+import { classifyTool, isScriptWrapperTool } from '../../domain/services/ToolIdentity.js';
+import { compactToolLabel as compactLabel } from '../../domain/services/ToolCatalog.js';
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
 import { parseResetTimestamp } from '../shared/Formatters.js';
 import { normalizeGitEvent, parseEventTime } from '../shared/GitEventIdentity.js';

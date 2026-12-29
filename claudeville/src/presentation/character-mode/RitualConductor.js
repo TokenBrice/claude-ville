@@ -1,4 +1,4 @@
-import { resolveObservation } from './ObservationCertainty.js';
+import { resolveObservation } from '../../domain/services/ObservationCertainty.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { toolCategory } from '../../domain/services/ToolIdentity.js';
 import { TILE_HEIGHT, TILE_WIDTH } from '../../config/constants.js';

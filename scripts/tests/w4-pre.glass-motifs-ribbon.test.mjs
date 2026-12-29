@@ -26,14 +26,16 @@ import {
     GLASS_RIM_ASSET_ID,
     GLASS_RIM_SIZE,
     GLASS_ROW_SPANS,
-    GLASS_STORAGE_KEY,
     GLASS_TOUCH_OFFSET_Y,
     InspectionGlass,
     applyGlassClip,
     inGlass,
+} from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
+import {
+    GLASS_STORAGE_KEY,
     readGlassSetting,
     writeGlassSetting,
-} from '../../claudeville/src/presentation/character-mode/InspectionGlass.js';
+} from '../../claudeville/src/presentation/shared/DisplaySettings.js';
 import {
     CHILD_CELL_W,
     COUNCIL_RIBBON_RESERVED_NAME,

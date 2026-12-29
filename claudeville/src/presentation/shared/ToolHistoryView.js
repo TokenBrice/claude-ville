@@ -1,4 +1,4 @@
-import { MendLedger } from '../character-mode/OutcomeMends.js';
+import { MendLedger } from '../../application/OutcomeMends.js';
 import { el } from './DomSafe.js';
 import { truncateText } from './Formatters.js';
 

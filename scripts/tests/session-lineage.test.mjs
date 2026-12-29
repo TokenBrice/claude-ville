@@ -7,7 +7,7 @@ import test from 'node:test';
 import { makeTempDir } from './support/tmp.mjs';
 import './support/adapter-fixture-env.cjs';
 import { resolveAgentStatus } from '../../claudeville/src/domain/services/StatusResolver.js';
-import { resolveObservation } from '../../claudeville/src/presentation/character-mode/ObservationCertainty.js';
+import { resolveObservation } from '../../claudeville/src/domain/services/ObservationCertainty.js';
 
 const home = makeTempDir('claudeville-lineage-');
 process.env.HOME = home;

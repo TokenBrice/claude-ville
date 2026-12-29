@@ -2,7 +2,7 @@ import {
     agentLayerRecords, bodyWithHead, canvasPoseCell, avatarIdleCell, headLayer, headPose, layerRecord,
     modelLayerSheet, layerCacheStats, clearLayerCaches,
 } from './AgentLayerRecords.js';
-import { resolveObservation } from './ObservationCertainty.js';
+import { resolveObservation } from '../../domain/services/ObservationCertainty.js';
 import { drawEventShape, clearEventShapeCache } from '../shared/EventShapes.js';
 import { isWaitingOnCrew, TurnState } from '../../domain/services/StatusResolver.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';

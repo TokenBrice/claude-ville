@@ -34,8 +34,8 @@ import {
     placedBuilding,
     SHELL_TOOL_NAMES,
     toolCategory,
-    toolVerbLabel,
 } from '../../domain/services/ToolIdentity.js';
+import { toolVerbLabel } from '../../domain/services/ToolCatalog.js';
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
 import { toolResultOutcome } from '../../application/OutcomeSignals.js';
 import { spendCostState } from '../../application/SpendLedger.js';
@@ -44,8 +44,8 @@ import { buildBuildingInstrumentModel } from './BuildingInstrumentModel.js';
 import { harborLedger, ledgerFailureText, ledgerLaneLabel, middleTruncate } from './HarborLedger.js';
 import { harborCommitCargo, normalizeHarborPanelEvent } from './HarborPanelEvents.js';
 import { gitEventSources, normalizeRepoBranch } from './GitEventIdentity.js';
-import { harborRepoKey, normalizeSha } from '../character-mode/HarborState.js';
-import { groupTodosByPhase, taskboardFleetRollup } from '../character-mode/TaskboardBoardModel.js';
+import { harborRepoKey, normalizeSha } from './HarborIdentity.js';
+import { groupTodosByPhase, taskboardFleetRollup } from '../../domain/services/TaskboardBoardModel.js';
 import {
     formatCost,
     formatElapsed,

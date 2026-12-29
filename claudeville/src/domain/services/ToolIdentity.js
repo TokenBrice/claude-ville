@@ -1,28 +1,24 @@
-import { i18n } from '../../config/i18n.js';
-import { ASK_TOOLS, isWaitingOnCrew, isWatchingOnPoll } from './StatusResolver.js';
+// Pure tool classification, building routing, category, and shell/command
+// predicates. Presentation labels/icons/verbs live in ToolCatalog.js.
 
-const SCRIPT_WRAPPER = Object.freeze({ category: 'exec', verb: 'run a script' });
+import { ASK_TOOLS, isWatchingOnPoll } from './StatusResolver.js';
+
+const SCRIPT_WRAPPER = Object.freeze({ category: 'exec' });
 
 const TOOL_METADATA = Object.freeze({
     Read: {
         classification: { building: 'archive', reason: 'read-local', confidence: 0.72 },
-        icon: '📖',
         category: 'read',
-        actionLabel: 'Reading',
         localInspection: true,
     },
     Grep: {
         classification: { building: 'archive', reason: 'search-local', confidence: 0.7 },
-        icon: '🔍',
         category: 'search',
-        actionLabel: 'Searching',
         localInspection: true,
     },
     Glob: {
         classification: { building: 'archive', reason: 'find-local', confidence: 0.68 },
-        icon: '📁',
         category: 'search',
-        actionLabel: 'Finding',
         localInspection: true,
     },
     LS: {
@@ -32,16 +28,12 @@ const TOOL_METADATA = Object.freeze({
 
     WebSearch: {
         classification: { building: 'portal', reason: 'web-search', confidence: 0.95 },
-        icon: '🌐',
         category: 'search',
-        actionLabel: 'Researching',
         hostLabel: true,
     },
     WebFetch: {
         classification: { building: 'portal', reason: 'web-fetch', confidence: 0.95 },
-        icon: '🌐',
         category: 'search',
-        actionLabel: 'Fetching',
         hostLabel: true,
     },
     'web.run': {
@@ -51,100 +43,75 @@ const TOOL_METADATA = Object.freeze({
 
     Edit: {
         classification: { building: 'forge', reason: 'edit-file', confidence: 0.96 },
-        icon: '✏️',
         category: 'write',
-        actionLabel: 'Editing',
         fileMutation: true,
     },
     MultiEdit: {
         classification: { building: 'forge', reason: 'edit-file', confidence: 0.96 },
         category: 'write',
-        actionLabel: 'Editing',
         fileMutation: true,
     },
     Write: {
         classification: { building: 'forge', reason: 'write-file', confidence: 0.96 },
-        icon: '📝',
         category: 'write',
-        actionLabel: 'Writing',
         fileMutation: true,
     },
     apply_patch: {
         classification: { building: 'forge', reason: 'patch-file', confidence: 0.98 },
-        actionLabel: 'Patching',
         fileMutation: true,
     },
     'functions.apply_patch': {
         classification: { building: 'forge', reason: 'patch-file', confidence: 0.98 },
-        actionLabel: 'Patching',
         fileMutation: true,
     },
     NotebookEdit: {
         classification: { building: 'forge', reason: 'edit-notebook', confidence: 0.86 },
-        icon: '📓',
         category: 'write',
-        actionLabel: 'Editing notebook',
     },
     'image_gen.imagegen': {
         classification: { building: 'forge', reason: 'generate-asset', confidence: 0.82 },
     },
 
-    Bash: { icon: '⚡', category: 'exec', actionLabel: 'Running' },
+    Bash: { category: 'exec' },
     REPL: SCRIPT_WRAPPER,
     Poll: SCRIPT_WRAPPER,
 
     Task: {
         classification: { building: 'command', reason: 'delegate-task', confidence: 0.82 },
-        icon: '📋',
         category: 'task',
-        actionLabel: 'Delegating',
     },
     // Claude Code's subagent launcher (formerly `Task`).
     Agent: {
         classification: { building: 'command', reason: 'delegate-task', confidence: 0.82 },
-        icon: '📋',
         category: 'task',
-        actionLabel: 'Delegating',
     },
     // Claude Code waits for a condition (a file, a port, a log line): a
     // lookout's job, so it keeps watch at the Lighthouse.
     Monitor: {
         classification: { building: 'watchtower', reason: 'watch-condition', confidence: 0.8 },
-        icon: '🔭',
         category: 'task',
-        actionLabel: 'Watching',
     },
     // Codex pauses for a span, Claude Code until its next wake-up: both wait
     // on the clock, at the Lighthouse like any other watch.
     sleep: {
         classification: { building: 'watchtower', reason: 'watch-condition', confidence: 0.8 },
-        icon: '🔭',
         category: 'task',
-        actionLabel: 'Watching',
     },
     ScheduleWakeup: {
         classification: { building: 'watchtower', reason: 'watch-condition', confidence: 0.8 },
-        icon: '🔭',
         category: 'task',
-        actionLabel: 'Watching',
     },
     TeamCreate: {
         classification: { building: 'command', reason: 'form-team', confidence: 0.96 },
-        icon: '👥',
         category: 'task',
-        actionLabel: 'Forming team',
     },
     SendMessage: {
         classification: { building: 'command', reason: 'message-agent', confidence: 0.98 },
-        icon: '💬',
         category: 'task',
-        actionLabel: 'Messaging',
     },
     send_message: {
         classification: { building: 'command', reason: 'message-agent', confidence: 0.98 },
-        icon: '💬',
         category: 'task',
-        actionLabel: 'Messaging',
     },
     'functions.spawn_agent': {
         classification: { building: 'command', reason: 'spawn-agent', confidence: 0.98 },
@@ -192,103 +159,74 @@ const TOOL_METADATA = Object.freeze({
     },
     list_agents: {
         classification: { building: 'command', reason: 'list-agents', confidence: 0.9 },
-        icon: '👥',
         category: 'task',
-        actionLabel: 'Coordinating',
     },
     invoke_subagent: {
         classification: { building: 'command', reason: 'spawn-agent', confidence: 0.98 },
-        icon: '📋',
         category: 'task',
-        actionLabel: 'Delegating',
         agentCommand: true,
     },
     define_subagent: {
         classification: { building: 'command', reason: 'define-agent', confidence: 0.9 },
-        icon: '📋',
         category: 'task',
-        actionLabel: 'Configuring agent',
     },
     manage_subagents: {
         classification: { building: 'command', reason: 'list-agents', confidence: 0.9 },
-        icon: '👥',
         category: 'task',
-        actionLabel: 'Coordinating',
         agentCommand: true,
     },
     swarm: {
         classification: { building: 'command', reason: 'form-team', confidence: 0.96 },
-        icon: '👥',
         category: 'task',
-        actionLabel: 'Coordinating',
         agentCommand: true,
     },
     post_message: {
         classification: { building: 'command', reason: 'message-agent', confidence: 0.98 },
-        icon: '💬',
         category: 'task',
-        actionLabel: 'Messaging',
     },
     read_board: {
         classification: { building: 'command', reason: 'read-board', confidence: 0.88 },
-        icon: '📋',
         category: 'read',
-        actionLabel: 'Checking board',
     },
     swarm_wait: {
         classification: { building: 'watchtower', reason: 'watch-condition', confidence: 0.9 },
-        icon: '🔭',
         category: 'task',
-        actionLabel: 'Watching',
         agentCommand: true,
     },
     run_workflow: {
         classification: { building: 'command', reason: 'delegate-task', confidence: 0.94 },
-        icon: '📋',
         category: 'task',
-        actionLabel: 'Orchestrating',
         agentCommand: true,
     },
     manage_task: {
         classification: { building: 'watchtower', reason: 'watch-condition', confidence: 0.84 },
-        icon: '🔭',
         category: 'task',
-        actionLabel: 'Checking tasks',
     },
 
     TaskCreate: {
         classification: { building: 'taskboard', reason: 'plan-task', confidence: 0.92 },
-        icon: '📋',
         category: 'task',
-        actionLabel: 'Planning',
     },
     TaskUpdate: {
         classification: { building: 'taskboard', reason: 'update-task', confidence: 0.92 },
-        icon: '📋',
         category: 'task',
     },
     TaskList: {
         classification: { building: 'taskboard', reason: 'review-tasks', confidence: 0.88 },
-        icon: '📋',
         category: 'task',
-        actionLabel: 'Reviewing tasks',
     },
     TodoWrite: {
         classification: { building: 'taskboard', reason: 'plan-work', confidence: 0.95 },
-        icon: '📋',
         category: 'task',
     },
     EnterPlanMode: {
         classification: { building: 'taskboard', reason: 'plan-mode-enter', confidence: 0.94 },
-        icon: '📐',
     },
     ExitPlanMode: {
         classification: { building: 'taskboard', reason: 'plan-mode-exit', confidence: 0.94 },
-        icon: '📐',
     },
     update_plan: {
         classification: { building: 'taskboard', reason: 'plan-work', confidence: 0.95 },
-        icon: '📋',
         category: 'task',
     },
     'functions.update_plan': {
@@ -305,33 +243,26 @@ const TOOL_METADATA = Object.freeze({
         classification: { building: 'taskboard', reason: 'ask-decision', confidence: 0.86 },
     },
 
-    AskUserQuestion: { icon: '❓' },
-
     ask: {
         classification: { building: 'command', reason: 'ask-decision', confidence: 0.86 },
         category: 'task',
-        actionLabel: 'Asking',
     },
     yield: {
         classification: { building: 'taskboard', reason: 'report-work', confidence: 0.95 },
         category: 'task',
-        actionLabel: 'Reporting',
     },
     browser: {
         classification: { building: 'portal', reason: 'browser-preview', confidence: 0.84 },
         category: 'exec',
-        actionLabel: 'Previewing',
         hostLabel: true,
     },
     github: {
         classification: { building: 'harbor', reason: 'github-flow', confidence: 0.84 },
         category: 'exec',
-        actionLabel: 'Managing GitHub',
     },
     debug: {
         classification: { building: 'command', reason: 'debug-session', confidence: 0.82 },
         category: 'exec',
-        actionLabel: 'Debugging',
     },
 });
 
@@ -365,7 +296,11 @@ const TOOL_NAME_ALIASES = Object.freeze({
     schedule: 'ScheduleWakeup',
 });
 
-function canonicalToolName(tool) {
+function normalizeToolKey(tool) {
+    return String(tool || '').toLowerCase().replace(/^functions\./, '');
+}
+
+export function canonicalToolName(tool) {
     const name = String(tool || '');
     return TOOL_NAME_ALIASES[name] || name;
 }
@@ -389,7 +324,7 @@ const FILE_MUTATION_TOOLS = toolNamesWhere((metadata) => metadata.fileMutation);
 const LOCAL_INSPECTION_TOOLS = toolNamesWhere((metadata) => metadata.localInspection);
 const HOST_LABEL_TOOLS = toolNamesWhere((metadata) => metadata.hostLabel);
 
-const MULTI_TOOL_NAMES = new Set([
+export const MULTI_TOOL_NAMES = new Set([
     'multi_tool_use',
     'multi_tool_use.parallel',
 ]);
@@ -488,7 +423,7 @@ const COMMAND_TOOL_NAMES = new Set([
     ...COMMAND_AGENT_TOOLS,
     ...toolNamesWhere(metadata => metadata.classification?.building === 'command'),
     ...MULTI_TOOL_NAMES,
-].map(name => name.toLowerCase().replace(/^functions\./, '')));
+].map(normalizeToolKey));
 
 // WL-4 — an MCP tool (`mcp__<server>__<tool>`) places by its tool verb when
 // the building is unambiguous: research verbs to the Archive, edit, write
@@ -814,7 +749,10 @@ export function classifyTool(toolName, input, session = null) {
         // verbs catch MCP tools nothing else names, and the rest keep the
         // honest null of the no-evidence fallback.
         const mcp = classifyMcpToolName(tool);
-        if (mcp) return { ...mcp, label: compactToolLabel(shortToolName(tool), mcp.label) };
+        if (mcp) {
+            const shortMcp = tool.replace('mcp__playwright__', 'pw:').replace('mcp__', '');
+            return { ...mcp, label: compactToolLabel(shortMcp, mcp.label) };
+        }
     }
     if (READ_TOOL_NAME_PATTERN.test(lowerTool)) {
         return { building: 'archive', reason: isCodeToolInput(input) ? 'inspect-code' : 'search-local', confidence: 0.68, label: compactToolLabel(input || tool, 'read') };
@@ -844,44 +782,16 @@ export function placedBuildingForTool(toolName, input, session) {
     return placedBuilding(classifyTool(toolName, input, session));
 }
 
-export function toolIcon(tool) {
-    if (!tool) return '❓';
-    const name = String(tool);
-    if (name.startsWith('mcp__playwright__')) return '🎭';
-    if (name.startsWith('mcp__')) return '🔌';
-    return toolMetadata(name)?.icon || '🔧';
-}
-
-// Category aliases for tool names outside TOOL_METADATA: Codex, Gemini CLI,
-// Kimi and other providers name the same actions differently. Keys are
-// lower-case with any `functions.` namespace stripped. Only the category
-// (glyph, call-tape class) is aliased; building classification is unchanged.
+// Category aliases for tool names outside TOOL_METADATA (or without an
+// explicit TOOL_METADATA category): Codex, Gemini CLI, Kimi and other
+// providers name the same actions differently. Keys are lower-case with any
+// `functions.` namespace stripped. Only the category (glyph, call-tape class)
+// is aliased; building classification is unchanged.
 const TOOL_CATEGORY_ALIASES = Object.freeze({
-    read: 'read',
-    grep: 'search',
-    glob: 'search',
-    find: 'search',
-    search: 'search',
-    lsp: 'read',
-    ast_grep: 'search',
-    edit: 'write',
-    write: 'write',
-    ast_edit: 'write',
-    bash: 'exec',
-    eval: 'exec',
-    browser: 'exec',
-    debug: 'exec',
-    github: 'exec',
-    task: 'task',
-    todo: 'task',
-    ask: 'task',
     wait: 'task',
-    yield: 'task',
 
     apply_patch: 'write',
-    write_file: 'write',
     writefile: 'write',
-    edit_file: 'write',
     replace: 'write',
     strreplacefile: 'write',
     str_replace: 'write',
@@ -891,7 +801,6 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     delete_file: 'write',
 
     exec_command: 'exec',
-    run_command: 'exec',
     write_stdin: 'exec',
     shell: 'exec',
     local_shell: 'exec',
@@ -900,14 +809,12 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     command_execution: 'exec',
 
     readfile: 'read',
-    read_file: 'read',
     read_many_files: 'read',
     readmediafile: 'read',
     view_image: 'read',
     list_directory: 'read',
     ls: 'read',
 
-    web_search: 'search',
     google_web_search: 'search',
     searchweb: 'search',
     web_fetch: 'search',
@@ -915,9 +822,6 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     'web.run': 'search',
     search_file_content: 'search',
 
-    update_plan: 'task',
-    update_steps: 'task',
-    todowrite: 'task',
     settodolist: 'task',
     enterplanmode: 'task',
     exitplanmode: 'task',
@@ -926,7 +830,6 @@ const TOOL_CATEGORY_ALIASES = Object.freeze({
     wait_agent: 'task',
     close_agent: 'task',
     resume_agent: 'task',
-    list_agents: 'task',
 });
 
 export function toolCategory(tool) {
@@ -935,7 +838,8 @@ export function toolCategory(tool) {
     if (name.startsWith('mcp__')) return 'exec';
     const category = toolMetadata(name)?.category;
     if (category) return category;
-    return TOOL_CATEGORY_ALIASES[name.toLowerCase().replace(/^functions\./, '')] || 'other';
+    const key = normalizeToolKey(name);
+    return TOOL_CATEGORY_ALIASES[key] || toolMetadata(key)?.category || 'other';
 }
 
 // Poses distinguish planning and messaging from the coarser call-tape and glyph categories.
@@ -953,99 +857,9 @@ const TOOL_ACTION_CATEGORIES = Object.freeze({
 export function toolActionCategory(tool) {
     const name = String(tool || '').trim();
     if (ASK_TOOLS.has(name)) return 'think';
-    return TOOL_ACTION_CATEGORIES[name.toLowerCase().replace(/^functions\./, '')]
+    return TOOL_ACTION_CATEGORIES[normalizeToolKey(name)]
         || MCP_TOOL_VERB_CLASSIFICATIONS[mcpToolVerb(name)]?.category
         || toolCategory(name);
-}
-
-export function shortToolName(name) {
-    if (!name) return '';
-    return String(name).replace('mcp__playwright__', 'pw:').replace('mcp__', '');
-}
-
-export function toolActionLabel(tool, options) {
-    const name = String(tool || '');
-    if (MULTI_TOOL_NAMES.has(name)) {
-        const count = Number(options?.count);
-        return count >= 2 ? `Coordinating ×${count}` : 'Coordinating';
-    }
-    const metadata = toolMetadata(name);
-    if (metadata === SCRIPT_WRAPPER) return options?.translator?.t?.('toolRunningScript') || i18n.t('toolRunningScript');
-    return metadata?.actionLabel || name || '';
-}
-
-// One humanised verb per canonical classifier reason, for world chits and
-// ledgers: short, lower-case, never a raw tool id. Unknown reasons fall back
-// to the tool's last name segment with camelCase and underscores opened up.
-const TOOL_VERBS = Object.freeze({
-    'message-agent': 'message',
-    'send-agent-input': 'reply',
-    'spawn-agent': 'spawn agent',
-    'define-agent': 'define agent',
-    'read-board': 'read board',
-    'wait-agent': 'wait on agent',
-    'close-agent': 'close agent',
-    'resume-agent': 'resume agent',
-    'list-agents': 'list agents',
-    'delegate-task': 'delegate',
-    'form-team': 'form team',
-    'coordinate-team': 'coordinate',
-    'agent-orchestration': 'coordinate',
-    'ask-decision': 'ask',
-    'debug-session': 'debug',
-    'edit-file': 'edit',
-    'write-file': 'write',
-    'patch-file': 'patch',
-    'modify-files': 'edit',
-    'edit-notebook': 'edit notebook',
-    'edit-docs': 'edit docs',
-    'generate-asset': 'generate',
-    'read-local': 'read',
-    'read-docs': 'read',
-    'search-local': 'search',
-    'find-local': 'find',
-    'list-local': 'list',
-    'inspect-code': 'inspect',
-    'inspect-validation': 'check',
-    'web-search': 'search web',
-    'web-fetch': 'fetch',
-    'web-tool': 'browse',
-    'external-research': 'research',
-    'browser-preview': 'preview',
-    'portal-active': 'browse',
-    'portal-preview': 'preview',
-    'plan-task': 'plan',
-    'update-task': 'update tasks',
-    'review-tasks': 'review tasks',
-    'plan-work': 'plan',
-    'report-work': 'report',
-    'plan-mode-enter': 'plan',
-    'plan-mode-exit': 'plan',
-    verify: 'verify',
-    'watch-condition': 'watch',
-    'watch-ci': 'watch checks',
-    'run-shell': 'run',
-    'git-flow': 'git',
-    'github-flow': 'github',
-});
-
-// Live sessions distinguish a crew wait or a watch from a plain Poll.
-// Historical callers without session evidence get the wrapper's script verb.
-export function toolVerbLabel(tool, input = '', session = null) {
-    const name = String(tool || '').trim();
-    if (!name) return '';
-    if (name === session?.pendingTool && isWaitingOnCrew(session)) return 'wait on crew';
-    const reason = classifyTool(name, input, session)?.reason;
-    if (reason && TOOL_VERBS[reason]) return TOOL_VERBS[reason];
-    const verb = toolMetadata(name)?.verb;
-    if (verb) return verb;
-    const segment = name.split(/[.:/]/).filter(Boolean).at(-1) || name;
-    return segment
-        .replace(/^mcp__\w+?__/, '')
-        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-        .replace(/[_-]+/g, ' ')
-        .trim()
-        .toLowerCase();
 }
 
 const AGENT_MESSAGE_REASONS = new Set(['message-agent', 'send-agent-input']);
@@ -1072,6 +886,5 @@ export function isTaskCommandInput(input) {
 }
 
 export function isCommandToolName(toolName) {
-    const name = String(toolName || '').toLowerCase().replace(/^functions\./, '');
-    return COMMAND_TOOL_NAMES.has(name);
+    return COMMAND_TOOL_NAMES.has(normalizeToolKey(toolName));
 }

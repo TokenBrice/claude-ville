@@ -17,7 +17,7 @@ import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
 import { AgentBiography } from '../../domain/value-objects/AgentBiography.js';
 import { Appearance } from '../../domain/value-objects/Appearance.js';
-import { solarDayFor } from '../character-mode/SolarClock.js';
+import { solarDayFor } from '../../domain/services/SolarClock.js';
 import { withPostcardFrame } from '../character-mode/Postcard.js';
 import { AvatarCanvas } from './AvatarCanvas.js';
 import { buildBookOfLivesViewModel } from './BookOfLivesModel.js';

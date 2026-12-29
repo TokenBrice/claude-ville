@@ -27,7 +27,7 @@ import {
     quotaPillarReading,
     quotaProviderLabel,
     quotaProviderWeeklyTitle,
-} from '../character-mode/QuotaTerrace.js';
+} from './QuotaModel.js';
 
 export const QUOTA_LEDGER_SEGMENTS = 12;
 const QUOTA_LEDGER_CARD_SELECTOR = '.quota-ledger-card';

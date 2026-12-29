@@ -19,7 +19,8 @@ import { fillPixelEllipse } from './PixelShapes.js';
 import { Building } from '../../domain/entities/Building.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { BUILDING_EVENTS, eventBus } from '../../domain/events/DomainEvent.js';
-import { classifyTool, isScriptWrapperTool, placedBuilding as placedToolBuilding, toolVerbLabel } from '../../domain/services/ToolIdentity.js';
+import { classifyTool, isScriptWrapperTool, placedBuilding as placedToolBuilding } from '../../domain/services/ToolIdentity.js';
+import { toolVerbLabel } from '../../domain/services/ToolCatalog.js';
 import { isWaitingOnCrew } from '../../domain/services/StatusResolver.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { harborLedger } from '../shared/HarborLedger.js';
@@ -41,7 +42,7 @@ import { lineOcclusionColumns } from './StaticPropDrawables.js';
 import {
     TaskboardBoardModel,
     taskboardBoardLayout,
-} from './TaskboardBoardModel.js';
+} from '../../domain/services/TaskboardBoardModel.js';
 import { ROOM_APERTURE_GATE_MIN } from './NightOccupancyGate.js';
 import { buildingFootprintCorners, drawGroundFoundations as paintGroundFoundations, traceFootprint } from './FoundationMaterials.js';
 import {

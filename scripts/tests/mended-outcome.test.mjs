@@ -16,7 +16,7 @@ import {
     MEND_WINDOW_MS,
     MendLedger,
     commandSignature,
-} from '../../claudeville/src/presentation/character-mode/OutcomeMends.js';
+} from '../../claudeville/src/application/OutcomeMends.js';
 
 const T0 = 1_800_000_000_000;
 

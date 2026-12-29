@@ -6,7 +6,7 @@ import { AgentEventStream } from '../../claudeville/src/presentation/character-m
 import { AgentMotionController } from '../../claudeville/src/presentation/character-mode/AgentMotionController.js';
 import { crowdStepper } from '../../claudeville/src/presentation/character-mode/CrowdStepper.js';
 import { overlaySlotPlanner } from '../../claudeville/src/presentation/character-mode/OverlaySlotPlanner.js';
-import { TaskboardBoardModel } from '../../claudeville/src/presentation/character-mode/TaskboardBoardModel.js';
+import { TaskboardBoardModel } from '../../claudeville/src/domain/services/TaskboardBoardModel.js';
 import { VisitIntentManager } from '../../claudeville/src/presentation/character-mode/VisitIntentManager.js';
 import { VisitTileAllocator } from '../../claudeville/src/presentation/character-mode/VisitTileAllocator.js';
 

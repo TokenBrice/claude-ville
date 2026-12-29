@@ -224,7 +224,7 @@ test('a backward seek rebuilds the recorded cast, effort, positions and harbor b
 });
 
 test('Retold loads the solar curve for the recorded local date via either injection signature', async t => {
-    const { solarDayFor } = await import('../../claudeville/src/presentation/character-mode/SolarClock.js');
+    const { solarDayFor } = await import('../../claudeville/src/domain/services/SolarClock.js');
     const previous = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange };
     t.after(() => Object.assign(globalThis, previous));
     const request = result => {

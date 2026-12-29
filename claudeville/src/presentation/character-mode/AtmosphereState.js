@@ -50,7 +50,7 @@ import {
     solarDayFor,
     standardOffsetMinutes,
     sunElevationAt,
-} from './SolarClock.js';
+} from '../../domain/services/SolarClock.js';
 
 const DAY_MINUTES = 24 * 60;
 const WEATHER_TIMELINE_KNOTS = 6;

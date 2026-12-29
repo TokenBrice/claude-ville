@@ -32,15 +32,17 @@ import {
     SURFACE_RELIEF_EVENT,
     SURFACE_RELIEF_LABELS,
     SURFACE_RELIEF_MODES,
+    GLASS_EVENT,
+    normalizeGlassSetting,
     normalizeHdrHighlights,
     normalizeSurfaceRelief,
     onDisplayStatus,
     readDisplayStatus,
     readSurfaceRelief,
+    writeGlassSetting,
     writeHdrHighlights,
     writeSurfaceRelief,
 } from './DisplaySettings.js';
-import { GLASS_EVENT, normalizeGlassSetting, writeGlassSetting } from '../character-mode/InspectionGlass.js';
 
 const REDUCED_MOTION_OVERRIDE_KEY = 'claudeville.motion.reduce';
 const HOOK_LIVE_WINDOW_MS = 15_000;

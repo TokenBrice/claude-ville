@@ -20,7 +20,7 @@ import {
     harborRepoKey,
     normalizeSha,
     trafficIdentity,
-} from '../character-mode/HarborState.js';
+} from './HarborIdentity.js';
 
 const HARBOR_PANEL_PR_ACTIONS = Object.freeze(['create', 'merge']);
 

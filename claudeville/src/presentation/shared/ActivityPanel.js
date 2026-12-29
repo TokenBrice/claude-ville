@@ -1,5 +1,5 @@
 import { overlayOpen } from './ShortcutGuard.js';
-import { resolveObservation } from '../character-mode/ObservationCertainty.js';
+import { resolveObservation } from '../../domain/services/ObservationCertainty.js';
 import { eventBus } from '../../domain/events/DomainEvent.js';
 import { EVENTS } from '../../domain/events/eventNames.js';
 import { normalizeCostSource, sessionCost, TokenUsage } from '../../domain/value-objects/TokenUsage.js';
@@ -61,8 +61,8 @@ import { AvatarCanvas } from './AvatarCanvas.js';
 import { annotateMendBrackets, buildExecutionTree, childProgressTitle, toolExitChip } from './ToolHistoryView.js';
 import { buildBookOfLivesViewModel } from './BookOfLivesModel.js';
 import { eventShapeSvgPath, eventShapeSvgViewBox } from './EventShapes.js';
-import { narrativeFeedEntries } from '../character-mode/VillageDirector.js';
-import { groupTodosByPhase } from '../character-mode/TaskboardBoardModel.js';
+import { narrativeFeedEntries } from './NarrativeFeed.js';
+import { groupTodosByPhase } from '../../domain/services/TaskboardBoardModel.js';
 import { buildBuildingPanelModel } from './BuildingPanelModel.js';
 import { BuildingPanelRenderer } from './BuildingPanelRenderer.js';
 import { buildCausalWaterfall, causalTimestamp } from './WorkWaterfallModel.js';
