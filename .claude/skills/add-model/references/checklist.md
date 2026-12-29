@@ -30,7 +30,7 @@ All existing-sprite files above, plus:
 - `claudeville/assets/sprites/characters/<spriteId>/sheet.png` — required 736x920 character sheet.
 - `claudeville/assets/sprites/characters/<spriteId>/portrait.png`, `portrait.alert.png`, `portrait.celebrate.png` — reactive 64x64 binary-alpha portrait trio declared as `portrait`, `portraitAlert`, `portraitCelebrate` (v0.76 roster parity; finish with `finish-nb3.mjs --mode=portrait`), plus `portraitCrop` and optional `portraitFace` for avatar framing.
 - `claudeville/assets/sprites/characters/<spriteId>/actions.png` — action strip declared as `actionStrip`; include the 8-direction, 6-frame `run` group (`running-6-frames` template; v0.76 roster parity) and the documented work/expression groups.
-- Optional declared sidecars beside `sheet.png`, `claudeville/assets/sprites/palettes.yaml`, `scripts/sprites/author-roster-channels.mjs`, and atlas outputs/config — only as described in [sprites.md](sprites.md).
+- Optional declared sidecars beside `sheet.png`, `manifest.palettes` in `manifest.yaml`, `claudeville/assets/sprites/characters/anchors.json` (`models[id].wristR` + `CodexWeaponPose.js` for Codex/Astra bodies), `scripts/sprites/author-roster-channels.mjs`, and atlas outputs/config — only as described in [sprites.md](sprites.md).
 
 ## Pricing-only refresh
 

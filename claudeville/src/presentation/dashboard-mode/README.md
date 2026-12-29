@@ -8,7 +8,10 @@ Desktop-first constraint: validate at browser widths of 1280px or wider. Do not 
 
 | File | Responsibility |
 | --- | --- |
-| `DashboardRenderer.js` | Project grouping, the bell lane, row creation/reuse, active-mode detail polling, row click selection, child strips, and tool-history rendering. |
+| `DashboardRenderer.js` | Project grouping, the bell lane, row creation/reuse, row click selection, child strips, and ultrawide/FLIP layout coordination. |
+| `DashboardDetailController.js` | Active-row inline detail rendering, session strip, cost/working-set formatting, and batched `SessionDetailsService` refresh lifecycle. |
+| `DashboardQuotaRail.js` | Claude and Codex account quota cards, 1 Hz reset countdowns, and signature-gated rail updates backed by [`QuotaModel.js`](../shared/QuotaModel.js). |
+| `DashboardDistrictBackdrops.js` | Cached 44×40 static district backdrops (`DISTRICT_BACKDROP_KEYS`) behind row portraits. |
 | [`AvatarCanvas.js`](../shared/AvatarCanvas.js) | Shared canvas portraits for the Dashboard rows and call cards. |
 | `ObservedCallTape.js` | Tracks calls and exception spans observed by this tab in either mode. Each agent has 40 buckets of 15 s each. Up to three stacked 3×3 blocks per bucket show act (write, exec, task) before look (other calls), with a status band below for needs-you, error or quota. Cached transcript ticks never add observed blocks. |
 | `DashboardKeyboardNavigation.js` | Pure keyboard helpers: wrapping card traversal (`nextCardId`), focus recovery when a card disappears (`recoveryCardId`), the longest-waiting attention order (`attentionAgentIds`), and edit-target detection. |

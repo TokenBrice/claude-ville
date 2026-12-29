@@ -11,7 +11,7 @@ Contracts for backend selection, WebGPU/WebGL2 passes, V9 record layout, residen
 - **Prewarm & deferred switch:** `App.boot` calls `prewarmBackend()` alongside asset fetches (skipped if `FP-9` `cv-webgpu-outcome` recorded no adapter on the same UA within 24 h; `?renderer=webgpu` always probes and waits). If cold shader compilation is still running at mount, WebGL2 mounts first and `_queueWebGpuSwitch` / `_beginWorldSwap` renders one off-document WebGPU frame on a cloned `#worldFxCanvas` (`_replaceFxCanvas`), swapping atomically in the same task once drawn while keeping the terrain canvas alive across the swap (`terrainSubstrateRevision = 1`).
 - **WebGPU loss & failure fallback:** `device.lost` (`unknown`) retries `_rebuildDevice()` with backoff (`1 s, 4 s, 12 s`, cap 3 retries / 2 min or 45 s stall). A thrown submit, in-scope validation/OOM error (`_openFrameScope`/`_closeFrameScope`), external `destroy()`, or failed rebuild marks `failure` and triggers `_fallBackFromWebGpu` to WebGL2 (synchronous same-task redraw on throw; idle-sliced `_stepFallbackPrep` holding the last frame on async failure, falling back to Canvas if prep fails or exceeds 5 s). Out-of-scope `device.onuncapturederror` increments diagnostics without failing the backend.
 
-## Resident GPU Passes, Reuse & V9 Layout (`GpuWorldRenderer.js`, `GpuWorldRendererWebGPU.js`, `GpuFrameState.js`, `GpuRecordLayout.js`, `GpuFrameReuse.js`, `GpuSceneBuilder.js`)
+## Resident GPU Passes, Reuse & V9 Layout (`GpuWorldRenderer.js`, `GpuWorldRendererWebGPU.js`, `GpuFrameState.js`, `GpuRecordLayout.js`, `GpuFrameReuse.js`, `GpuSceneBuilder.js`, `GpuEmitterRecords.js`)
 
 | Pass | WebGPU (`GpuWorldRendererWebGPU.render`) | WebGL2 (`GpuWorldRenderer.render`) |
 | --- | --- | --- |

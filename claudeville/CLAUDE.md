@@ -18,6 +18,7 @@ Follow root [`AGENTS.md`](../AGENTS.md) for scope, shared-checkout rules, valida
 | `portraitRoutes.js` | GET/HEAD `/api/portrait` and `/api/portrait/status`. |
 | `illuminatorRoutes.js` | GET `/api/illuminator/{status,plates}`, GET/HEAD `/api/illuminator/plate`, POST `/api/illuminator/{config,generate,delete}`. |
 
+- `services/usageQuota.js` + `services/quota/{channel,claude,codex,glm,antigravity,history}.js`: provider quota polling channels and local history rollups feeding `/api/usage`.
 - `services/villageWeather.js`: hourly Open-Meteo forecast for the timezone city on opt-in only ([weather API](../docs/local-api.md#village-weather)).
 - `services/spendJournal.js`: runs `SpendLedger` over each collection, persists 14 days in `~/.claudeville/spend.json` (`CLAUDEVILLE_SPEND_DIR` overrides), serves `/api/spend` ([daily spend](../docs/local-api.md#daily-spend)).
 - **Residency (`services/sessionResidency.js`):** `collectSessionsForClients()` retains unresolved `tool_pending`/open questions, finished leads until answered or settled in Hobotnica/T3 Code, and leads silent mid-turn for up to 5 min; finished subagents/headless runs get only the browser's 90s grace ([design rationale](../docs/design-decisions.md#a-finished-lead-is-your-move-not-idle)). Explicit `sessionEndedAt` (OMP `session_exit`, Linux Claude registry exit, or opt-in `SessionEnd` hook) bypasses grace immediately; a resumed session clears it.
@@ -31,7 +32,7 @@ Follow root [`AGENTS.md`](../AGENTS.md) for scope, shared-checkout rules, valida
 
 ## Frontend Ownership
 
-`src/presentation/App.js` owns startup: constructs domain (`World`, `BUILDING_DEFS`), infra (data source, `WebSocketClient`, `ChronicleStore`), chrome (`Toast`, `TopBar`, `Sidebar`), and application services (`AgentManager`, `ModeManager`, notifications, mood), then fetches `/api/providers` + initial snapshot concurrently with sprite metadata, terrain artifact candidate, and renderer modules. `ActivityPanel` loads on first selection; `DashboardRenderer` constructs on first Dashboard visit; `TopBar` builds audio in the first idle slot without creating an `AudioContext`. Mode contracts live with their owners:
+`src/presentation/App.js` owns startup: constructs domain (`World`, `BUILDING_DEFS`), infra (data source, `WebSocketClient`, `ChronicleStore`), chrome (`Toast`, `TopBar`, `Sidebar`), and application services (`AgentManager`, `ModeManager`, notifications, mood), then fetches `/api/providers` + initial snapshot concurrently with sprite metadata, terrain artifact candidate, and renderer modules. Extracted presentation helpers keep non-boot subsystems out of `App.js`: `VillageBootSurfaces.js` (boot/error/retry shell states), `WorldCanvasHost.js` (canvas sizing, reveal bands & GPU-crash recovery), `WorldShellControls.js` (world dock, shortcuts & reserved rects), and `TapestryExport.js` (Chronicle Tapestry export). `ActivityPanel` loads on first selection; `DashboardRenderer` constructs on first Dashboard visit; `TopBar` builds audio in the first idle slot without creating an `AudioContext`. Mode contracts live with their owners:
 
 - [World renderer and selection lifecycle](src/presentation/character-mode/README.md) (plus [zoom ladder](../docs/README.md#choosing-your-zoom) and [motion budget](../docs/motion-budget.md))
 - [Dashboard cards, lifecycle, and detail polling](src/presentation/dashboard-mode/README.md)
@@ -39,7 +40,7 @@ Follow root [`AGENTS.md`](../AGENTS.md) for scope, shared-checkout rules, valida
 
 **Client wire invariants (`WebSocketClient`):** Session-only deltas preserve untouched session identity while re-evaluating clock-derived status, age buckets, and verified git outcomes. Invalid v2 baselines/patches request one outstanding resync (retried once after 10 s, then reconnect). Deltas missing `deltaVersion: 2` downgrade via `{ type: 'hello', deltas: false }` without resync.
 
-**Pure derivation rule:** Never re-derive world/panel facts inside UI components. Pure models (`ObservationCertainty`, `BuildingPanelModel`, `BuildingInstrumentModel`, `WorkWaterfallModel`, `AttentionFraming`, `GradeEvaluator`) are the single derivation of each fact. Core World split: `IsometricRenderer` (coordinator), `WorldFrameRenderer`, `WorldBackendController` (WebGPU → WebGL2 → Canvas), `WorldLightSources`, `CrowdStepper`, `BuildingSprite` (+ `buildings/*Painters.js`), `AgentSprite` (+ `AgentMotionController`, `AgentDrawPhases`, `CodexEquipmentRenderer`).
+**Pure derivation rule:** Never re-derive world/panel facts inside UI components. Pure models (`ObservationCertainty`, `BuildingPanelModel`, `BuildingInstrumentModel`, `WorkWaterfallModel`, `AttentionFraming`, `GradeEvaluator`, `QuotaModel`) are the single derivation of each fact. Core World split: `IsometricRenderer` (coordinator), `WorldLifecycle`, `WorldFrameRenderer`, `WorldBackendController` (WebGPU → WebGL2 → Canvas), `AgentRosterController`, `FramingSubjects`, `WorldLightSources`, `CrowdStepper`, `BuildingSprite` (+ `buildings/*Painters.js`), `AgentSprite` (+ `AgentMotionController`, `AgentDrawPhases`, `CodexEquipmentRenderer`).
 
 ## StatusResolver Precedence
 
@@ -55,7 +56,7 @@ Components render the resolved status; never re-derive it.
 
 ## Sprites
 
-`assets/sprites/manifest.yaml` is the sprite source of truth: every runtime PNG lives at its manifest-implied path, `generationSize` is distinct from the 92 px engine cell, palette mirrors stay identical, and `style.assetVersion` bumps only on PNG byte changes. Follow [`scripts/sprites/generate.md`](../scripts/sprites/generate.md).
+`assets/sprites/manifest.yaml` is the sprite source of truth: every runtime PNG lives at its manifest-implied path, `generationSize` is distinct from the 92 px engine cell, palettes live in `manifest.palettes`, hand-authored wrist/wait anchors live in `assets/sprites/characters/anchors.json`, and `style.assetVersion` bumps only on PNG byte changes. Follow [`scripts/sprites/generate.md`](../scripts/sprites/generate.md).
 
 ## Event Bus
 

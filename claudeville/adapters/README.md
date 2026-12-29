@@ -35,10 +35,14 @@ Implementation helpers (`claudeville/adapters/lib/`):
 
 | Helper | Responsibility |
 | --- | --- |
+| [`codexDiscovery.js`](lib/codexDiscovery.js) | Codex rollout day-directory warm/reconcile discovery store and MCP thread linking |
+| [`codexRollout.js`](lib/codexRollout.js) | Pure Codex rollout parsing, metadata/tail projection, turn-state folding, and git-event helpers |
+| [`codexUsage.js`](lib/codexUsage.js) | Pure Codex token usage folding, model cost calculation, and rate-limit / credit balance helpers |
 | [`gitRepoIdentity.js`](lib/gitRepoIdentity.js) | Filesystem-only `repoRoot`/checkout/worktree resolution (no subprocesses), cached by `.git` stamp |
 | [`gitShellParser.js`](lib/gitShellParser.js) | Shell script & argv command parser for git and `gh` forge/check events |
 | [`gitWireCodec.js`](lib/gitWireCodec.js) | Git event normalization, scrubbing, dedupe, hashing, and compact positional wire codec |
 | [`gitWorker.js`](lib/gitWorker.js) / [`gitWorkerState.js`](lib/gitWorkerState.js) | Queued, bounded git enrichment subprocesses, repo probes, and shared counters |
+| [`glmProjection.js`](lib/glmProjection.js) | Standalone ACP GLM snapshot projection (tool timing, turn state, context window) sharing `glmTranscript.js` |
 | [`glmTranscript.js`](lib/glmTranscript.js) | Standalone ACP GLM and T3 GLM transcript & todo accumulation |
 | [`hookRedaction.js`](lib/hookRedaction.js) | Zero-dep credential redaction shared by server overlay and shell hook client |
 | [`mcpJournal.js`](lib/mcpJournal.js) | Bounded journal tail + guarded append cursors for GLM, DeepSeek, and Codex MCP |

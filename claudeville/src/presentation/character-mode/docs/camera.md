@@ -1,6 +1,6 @@
 # World Mode — Camera, Zoom Ladder & Director Policy
 
-Authoritative contract for the zoom ladder, shot scales, land-weighted composition, glides, flight frames, touch input, and camera ownership (`Camera.js`, `CameraCurves.js`, `CameraDirector.js`, `AttentionFraming.js`). Back to [World Mode Router](../README.md).
+Authoritative contract for the zoom ladder, shot scales, land-weighted composition, glides, flight frames, touch input, and camera ownership (`Camera.js`, `CameraCurves.js`, `CameraDirector.js`, `CameraTourPlanner.js`, `PromenadeRail.js`, `AttentionFraming.js`, `FramingSubjects.js`). Back to [World Mode Router](../README.md).
 
 ## Zoom Ladder & DPR Scaling (`Camera.js`)
 

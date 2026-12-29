@@ -372,7 +372,7 @@ If installing dependencies is out of scope, fall back to:
 - Use `file` on touched PNGs to confirm dimensions and file type.
 - Check for checkerboard placeholders in the browser, which indicate a missing/invalid sprite path.
 
-`AssetManager` also loads `claudeville/assets/sprites/palettes.yaml`; keep it aligned with the `palettes` block in `manifest.yaml`. Bump `style.assetVersion` only when PNG bytes change. Manifest-only edits keep the existing version.
+`AssetManager` reads canonical palettes directly from `manifest.palettes` in `claudeville/assets/sprites/manifest.yaml`. Bump `style.assetVersion` only when PNG bytes change. Manifest-only edits keep the existing version.
 
 ## Harbor ships stay docked, leave unexpectedly, or say "seen by"
 

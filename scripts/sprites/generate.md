@@ -10,8 +10,8 @@ Run `npm run sprites:check-bakers` to verify the reviewed set of deterministic b
 
 | File | Purpose |
 | --- | --- |
-| `claudeville/assets/sprites/manifest.yaml` | Canonical sprite IDs, prompts, tool names, sizes, anchors, building overlay layers, provenance, style anchor, asset version, and palette block. |
-| `claudeville/assets/sprites/palettes.yaml` | Standalone palette mirror for tooling. Keep it in sync with the `palettes` block in `manifest.yaml`. |
+| `claudeville/assets/sprites/manifest.yaml` | Canonical sprite IDs, prompts, tool names, sizes, anchors, building overlay layers, provenance, style anchor, asset version, and `manifest.palettes`. |
+| `claudeville/assets/sprites/characters/anchors.json` | Hand-authored per-character `models[id].wristR` (Codex/Astra held weapons) and `waitGrip` anchors read by `CodexWeaponPose.js` and `GuildFurniture.js`. |
 | `claudeville/src/presentation/character-mode/AssetManager.js` | Runtime path mapping, manifest flattening, building layer loading, cache busting, and placeholder fallback. |
 | `claudeville/src/presentation/character-mode/SpriteSheet.js` | Character sheet layout contract. Current sheets are 8 columns by 10 rows of 92px cells. |
 | `scripts/sprites/manifest-validator.mjs` | Manifest-to-PNG validation and character-sheet motion checks. |
@@ -63,7 +63,7 @@ If the runtime cannot load an image, `AssetManager` falls back to `assets/sprite
 4. Use the entry's `tool`, `size` or `width`/`height`, `n_directions`, `animations`, `layers`, and `anchor` fields. Buildings are single-image (`create_map_object`/`create-image-pixflux`); `create_map_object` downloads are flattened on grey, so run `node scripts/sprites/key-out-bg.mjs <base.png>` after saving. Manifest `tool` names are short repo labels; map them to the actual PixelLab surface before calling tools (`create_character`, `isometric_tile`, `create_topdown_tileset`, `create_map_object`, or REST `create-image-pixflux` for large hero assets). Character generation uses `generationSize` and optional `generationMode`; character `size: 92` remains the engine cell.
 5. Save output to the path contract above.
 6. Bump `style.assetVersion` only when PNGs on disk actually change; manifest-only edits (prompts, comments, anchors) must not bump it.
-7. If editing palette keys or colors, keep `manifest.yaml` and `palettes.yaml` synchronized.
+7. Edit palette keys or colors only in `manifest.palettes` inside `manifest.yaml`.
 
 Use `curl --fail` when downloading direct Pixellab URLs. Pixellab may return non-PNG JSON while a job is still pending; `--fail` prevents accidentally saving that response as an image.
 
@@ -80,7 +80,7 @@ This is the canonical character procedure. PixelLab parameter definitions and li
 5. Call `mcp__pixellab__get_character` with `character_id` every 60 seconds (or block on `mcp__pixellab__wait_for_jobs` between checks) until both animations report 100%. Download the completed ZIP URL to `output/character-mcp-cache/<sprite-id>.zip` with `curl --fail`.
 6. Assemble the runtime sheet with explicit animation IDs, never frame-count inference: `node scripts/sprites/generate-character-mcp.mjs --id=<sprite-id> --zip=<path> --character-id=<id> --walk=<animation-id> --breathingIdle=<animation-id>`. To replace only a named base-sheet group, use `--group=breathingIdle --animation-group-id=<id>` instead of the two group flags. Assembly requires eight directions, centres each frame in the 92px cell (cropping padded exports), and writes the 736x920 sheet plus ledger metadata only after all frames assemble. Supply `--generation-size=<verified-size>` when the entry has an inherited default.
 7. Confirm the artifact: `file claudeville/assets/sprites/characters/<sprite-id>/sheet.png`. The result must be a 736x920 PNG.
-8. Select or add `palette_layer`. Change both palette mirrors only for a shared palette change. Add reviewed material/emissive/occluder metadata and a `PROFILES` entry in `author-roster-channels.mjs` whenever required by sidecar declarations; never infer emission from brightness. Then run `node scripts/sprites/author-roster-channels.mjs` (Command's, Tavern's, Harbor's, and Watchtower's material sidecars — plus Forge and Mine timber upgrades — come from `scripts/sprites/paint-facade-materials.mjs` instead).
+8. Select or add `palette_layer`. Edit `manifest.palettes` in `manifest.yaml` only for a shared palette change. Add reviewed material/emissive/occluder metadata and a `PROFILES` entry in `author-roster-channels.mjs` whenever required by sidecar declarations; never infer emission from brightness. Then run `node scripts/sprites/author-roster-channels.mjs` (Command's, Tavern's, Harbor's, and Watchtower's material sidecars — plus Forge and Mine timber upgrades — come from `scripts/sprites/paint-facade-materials.mjs` instead).
 9. Run `npm run sprites:audit-refresh`. This must cover ID, manifest/PNG/palette, roster-profile, and channel validation before the character is accepted.
 10. Create and inspect character evidence with `node scripts/sprites/contact-sheet.mjs --groups=characters`. Run `npm run verify:render` and review every direction and representative walk/idle frames in World mode. On a hardware WebGPU host, capture frozen frames with `npm run visual:capture -- --out=<dir>` and compare them with `npm run visual:gate -- --candidate-dir <dir>`.
 11. Bump `style.assetVersion` only after PNG bytes change, then rerun `NODE_NO_WARNINGS=1 node scripts/sprites/manifest-validator.mjs`. Do not bump it for manifest-only metadata or comment changes.
@@ -228,16 +228,19 @@ the PixelLab rig in its original colours. Lift only those stages, with
 `paletteSource` and the emissive `PROFILES` colours. The three DeepSeek
 Flash rungs ship lifted at k = 1.6 (2026-10-15).
 
-A regenerated or new Codex body needs its `CodexCelestialGrips.js` wrists:
+A regenerated or new Codex or Astra body needs its `models[id].wristR` tables
+in `claudeville/assets/sprites/characters/anchors.json` (read by
+`CodexWeaponPose.js`):
 `node scripts/sprites/measure-wrists.mjs --id=<id> --overlay=<png>` (base
 sheet) or `--strip-group=run` proposes them from one PixelLab skeleton
 estimate per cell (≈0.1 generation each, cached by cell hash). Review the
-overlay before pasting; fix outliers by hand.
+overlay before pasting into `anchors.json`; fix outliers by hand.
 
 ### Run gait strips (plan 7.5)
 
 All 46 characters ship a six-frame `run` group in eight directions. Codex
-wrist anchors live in `Codex*Grips.js`. Follow these steps to add a cycle.
+and Astra wrist anchors live in `claudeville/assets/sprites/characters/anchors.json`
+(`models[id].wristR`, read by `CodexWeaponPose.js`). Follow these steps to add a cycle.
 
 1. `node scripts/sprites/generate-pose-strip.mjs --id=<id> --groups=run-skel
    --directions=south,south-east,east,north-east,north,north-west,west,south-west
@@ -479,7 +482,7 @@ the reviewed list in `scripts/sprites/check-bakers.mjs`. `art:gate` enforces
 the ratcheted `art-budget.json` budget.
 
 `npm run sprites:validate` (included in `sprites:audit-refresh`) checks expected
-paths, orphan PNGs, duplicate PNGs, palette mirror parity, character-sheet
+paths, orphan PNGs, duplicate PNGs, `manifest.palettes` integrity, character-sheet
 shape/motion, equipment PNG dimensions, atmosphere PNG dimensions, and
 unreferenced IDs in runtime inventory groups. Unreferenced IDs outside the
 allowlist and incorrect character sheet, portrait, building base or equipment
