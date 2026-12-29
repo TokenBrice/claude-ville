@@ -53,7 +53,7 @@ const DEVICE_REBUILD_TIMEOUT_MS = 45000;
 // `?renderer=webgpu` waits for it instead.
 let earlyWebGpu = null;
 
-// Keep GLSL off the ready WebGPU path. The ordinary WebGL mount still
+// Keep GLSL off the ready WebGPU boot path. The ordinary WebGL mount still
 // constructs synchronously after resolveBackend has loaded its factory.
 let createGpuWorldRenderer = null;
 async function loadWebglRenderer() {
@@ -62,12 +62,34 @@ async function loadWebglRenderer() {
     return createGpuWorldRenderer;
 }
 
-// Only a WebGPU startup failure (or a direct show without resolveBackend)
-// can reach the synchronous mount before the fallback factory is loaded.
+// Warm the fallback once per page, after WebGPU can present without it.
+let webglPreloadScheduled = false;
+function preloadWebglRenderer() {
+    webglPreloadScheduled = true;
+    const load = () => loadWebglRenderer().catch(() => {});
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(load, { timeout: 1000 });
+    else setTimeout(load, 0);
+}
+
+function canMountWorld(renderer, current, generation) {
+    const { _worldModeActive: active = true } = renderer;
+    return current && renderer.fxCanvas === current
+        && renderer._worldResourceGeneration === generation
+        && !renderer._disposed && renderer.running && active
+        && !renderer._worldResourcesSuspended && !renderer._contextLost;
+}
+
+function replaceWorldSwap(renderer, swap) {
+    renderer._worldSwap?.gpuWorld?.dispose?.();
+    renderer._worldSwap = swap;
+}
+
+// A failed WebGPU startup, slow import or direct show may mount Canvas first.
 function queueWebglMount(renderer, note) {
     const current = renderer.fxCanvas;
+    const generation = renderer._worldResourceGeneration;
     loadWebglRenderer().then(create => {
-        if (renderer._disposed || renderer.fxCanvas !== current || renderer.gpuWorld
+        if (!canMountWorld(renderer, current, generation) || renderer.gpuWorld
             || renderer._worldSwap || renderer._backendSessionNote) return;
         const canvas = current.cloneNode(false);
         const next = create({ canvas, enabled: true });
@@ -75,7 +97,7 @@ function queueWebglMount(renderer, note) {
             next?.dispose?.();
             return;
         }
-        renderer._worldSwap = { gpuWorld: next, canvas, previous: null, note };
+        replaceWorldSwap(renderer, { gpuWorld: next, canvas, previous: null, note });
         renderer._invalidateIdleFrame();
     }).catch(error => console.warn('[IsometricRenderer] WebGL2 mount failed:', error));
 }
@@ -326,8 +348,7 @@ export const worldBackendController = {
         this.worldBackendNotes = null;
         this.releaseResolvedBackend();
         this._cancelFallbackPrep();
-        this._worldSwap?.gpuWorld?.dispose?.();
-        this._worldSwap = null;
+        replaceWorldSwap(this, null);
         this.postFxFeed?.dispose?.();
         this.postFxFeed = null;
         this._setPostFxCanvasVisible(false);
@@ -382,7 +403,22 @@ export const worldBackendController = {
         if (!createGpuWorldRenderer && params.get('postfx') !== '0' && !entry?.value?.available) {
             const raster = forced ? { webgl2: true } : probeWebgl2Raster();
             if (resolveGpuWorldRendererMode(params, { ...raster, webgpuSoftware: entry?.value?.isFallbackAdapter }) === 'webgl') {
-                await loadWebglRenderer();
+                // A stalled fallback must not hold a ready WebGPU world or
+                // prevent Canvas from mounting while both imports are pending.
+                let timer;
+                try {
+                    const loading = loadWebglRenderer();
+                    const candidates = [
+                        loading,
+                        new Promise(resolve => { timer = setTimeout(resolve, WORLD_FALLBACK_STALL_MS); }),
+                    ];
+                    if (entry) candidates.push(entry.promise.then(value => value.available ? value : loading));
+                    await Promise.race(candidates);
+                } catch (error) {
+                    console.warn('[IsometricRenderer] WebGL2 import failed:', error);
+                } finally {
+                    clearTimeout(timer);
+                }
             }
         }
         if (!entry) return null;
@@ -422,26 +458,28 @@ export const worldBackendController = {
     // Until then WebGL2 bakes the substrate that world will read
     // (`terrainSubstrateRevision`), so the switch keeps the terrain.
     _queueWebGpuSwitch(entry) {
-        entry.substrateRevision = defaultFrontier(this.fxCanvas) ? 1 : 0;
+        const current = this.fxCanvas;
+        const generation = this._worldResourceGeneration;
+        entry.substrateRevision = defaultFrontier(current) ? 1 : 0;
         this._pendingWebGpu = entry;
         return entry.promise.then((prepared) => {
             if (this._pendingWebGpu !== entry) return;
             this._pendingWebGpu = null;
             const canPromote = this.worldRendererMode === 'webgl'
                 || (this.worldRendererMode === 'canvas' && !this._backendSessionNote);
-            if (!prepared?.available || !this.running || this._disposed || !canPromote || !this.fxCanvas) {
+            if (!prepared?.available || !canMountWorld(this, current, generation) || !canPromote) {
                 prepared?.device?.destroy?.();
                 if (this.running && this.worldRendererMode === 'webgl') this._noteWorldBackend(`unavailable: ${prepared?.reason || 'renderer changed'}`);
                 return;
             }
-            const canvas = this.fxCanvas.cloneNode(false);
+            const canvas = current.cloneNode(false);
             const next = createPreparedWebGpuWorld(this, prepared, canvas);
             if (this._disposed || !next?.isActive?.()) {
                 next?.dispose?.();
                 if (!this._disposed) this._noteWorldBackend('failed to start');
                 return;
             }
-            this._worldSwap = { gpuWorld: next, canvas, previous: null };
+            replaceWorldSwap(this, { gpuWorld: next, canvas, previous: null });
             this._invalidateIdleFrame();
         });
     },
@@ -529,7 +567,7 @@ export const worldBackendController = {
             this._applyDisplayColor();
         }
         if (next.isActive?.() && this.running && this.gpuWorld === swap.previous) {
-            this._worldSwap = { gpuWorld: next, canvas: swap.canvas, previous: null, fallback: swap.fallback, note: swap.note };
+            replaceWorldSwap(this, { gpuWorld: next, canvas: swap.canvas, previous: null, fallback: swap.fallback, note: swap.note });
             return;
         }
         next.dispose?.();
@@ -647,7 +685,7 @@ export const worldBackendController = {
                 return;
             }
             if (prep.next?.isActive?.()) {
-                this._worldSwap = { gpuWorld: prep.next, canvas: prep.canvas, previous: null, fallback: prep.note };
+                replaceWorldSwap(this, { gpuWorld: prep.next, canvas: prep.canvas, previous: null, fallback: prep.note });
                 this._fallbackPrep = null;
             } else {
                 this._cancelFallbackPrep();
@@ -851,6 +889,8 @@ export const worldBackendController = {
     // resources rebuild, never a black 0x0 opaque canvas.
     _suspendWorldModeResources({ keepSurfaces = false, deferShade = false } = {}) {
         this._cancelFrameFailureRecovery();
+        this._cancelFallbackPrep();
+        replaceWorldSwap(this, null);
         // Always forward suspension so an in-flight decoded-asset reload is
         // aborted even when the renderer already released its own surfaces.
         this.assets?.suspend?.();
@@ -1173,7 +1213,13 @@ export const worldBackendController = {
                 painted = this._render(0, false, { forceCanvas: true });
             }
         }
-        if (painted !== false) this._surfacesPainted = true;
+        if (painted !== false) {
+            this._surfacesPainted = true;
+            if (!webglPreloadScheduled && !createGpuWorldRenderer && this.worldRendererMode === 'webgpu'
+                && this.gpuWorld?.frames > 0 && !this.gpuWorld.lastFrameHeld && !this.gpuWorld.failure) {
+                preloadWebglRenderer();
+            }
+        }
         return painted;
     },
 };
