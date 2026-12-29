@@ -46,6 +46,7 @@
     "check:adapter-fixtures": "node scripts/adapters/validate-fixtures.cjs",
     "truth:check": "node scripts/adapters/truth-check.mjs",
     "check:theme-tokens": "node scripts/smoke/theme-tokens.mjs",
+    "test:focused": "node scripts/tests/run-unit.mjs --changed",
     "test:unit": "node scripts/tests/run-unit.mjs",
     "test:integration": "node --test \"scripts/tests/integration/*.test.mjs\"",
     "test:e2e:replay": "node scripts/smoke/r1-18.e2e-replay.mjs",

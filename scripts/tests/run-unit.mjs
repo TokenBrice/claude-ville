@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readdirSync, realpathSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
@@ -64,14 +64,35 @@ async function runUnit() {
   let concurrency = Math.min(8, Math.max(4, availableParallelism() - 1));
   let reporter = import.meta.url;
   const selected = new Set();
-  for (const arg of process.argv.slice(2)) {
-    if (arg === '--verbose') {
+  const args = process.argv.slice(2);
+  const options = {};
+  let focused = false;
+  let dryRun = false;
+  for (const arg of args) {
+    if (arg === '--changed') {
+      focused = true;
+    } else if (arg === '--for') {
+      options.paths = [];
+      focused = true;
+    } else if (arg.startsWith('--since=')) {
+      options.since = arg.slice('--since='.length);
+      assert.ok(options.since, 'Expected --since=<ref>');
+      focused = true;
+    } else if (arg === '--deep') {
+      options.deep = true;
+    } else if (arg.startsWith('--hub-cap=')) {
+      options.hubCap = Number(arg.slice('--hub-cap='.length));
+    } else if (arg === '--list' || arg === '--route') {
+      dryRun = true;
+    } else if (arg === '--verbose') {
       reporter = 'spec';
     } else if (arg === '--strict-timing') {
       process.env.CLAUDEVILLE_STRICT_TIMING = '1';
     } else if (arg.startsWith('--test-concurrency=')) {
       concurrency = Number(arg.slice('--test-concurrency='.length));
       assert.ok(Number.isSafeInteger(concurrency) && concurrency > 0, 'Expected --test-concurrency=<positive integer>');
+    } else if (options.paths && !arg.startsWith('--')) {
+      options.paths.push(arg);
     } else {
       const path = resolve(arg);
       let file = files.find(name => name === arg || resolve(directory, name) === path);
@@ -86,10 +107,35 @@ async function runUnit() {
     }
   }
 
+  if (focused) {
+    assert.equal(selected.size, 0, 'Use --for before paths in focused mode');
+    const { changedPaths, selectTests } = await import('./support/select-tests.mjs');
+    const root = resolve(directory, '../..');
+    const plan = selectTests(root, changedPaths(root, options), options);
+    for (const warning of plan.warnings) console.warn(warning);
+    for (const name of [...plan.reasons.keys()].sort()) {
+      assert.ok(files.includes(name), `Focused suite is missing: ${name}`);
+      selected.add(name);
+      if (dryRun) console.log(`${name} — ${[...plan.reasons.get(name)].join(', ')}`);
+    }
+    for (const command of plan.advice) console.log(`Recommended: ${command}`);
+    const run = (command, args) => {
+      if (dryRun) console.log(`Would run: ${[command, ...args].join(' ')}`);
+      else execFileSync(command, args, { cwd: root, stdio: 'inherit' });
+    };
+    if (plan.syntax.length) run(process.execPath, ['scripts/check-syntax.cjs', ...plan.syntax]);
+    for (const script of plan.guards) run('npm', ['run', script]);
+    if (dryRun) return;
+  }
   const lanes = { parallel: [], serial: [] };
   for (const file of files) {
     if (selected.size > 0 && !selected.has(file)) continue;
     lanes[SERIAL_TESTS.has(file) ? 'serial' : 'parallel'].push(resolve(directory, file));
+  }
+
+  if (dryRun) {
+    for (const [lane, tests] of Object.entries(lanes)) for (const file of tests) console.log(`${lane} ${file}`);
+    return;
   }
 
   let activeChild;
