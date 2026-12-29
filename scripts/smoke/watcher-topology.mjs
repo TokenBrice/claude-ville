@@ -56,11 +56,14 @@ writeJson(path.join(tmpRoot, '.grok', 'sessions', 'fixture-project', 'fixture', 
 });
 touch(path.join(tmpRoot, '.grok', 'sessions', 'fixture-project', 'fixture', 'updates.jsonl'));
 
-writeJson(path.join(tmpRoot, '.kimi', 'kimi.json'), { work_dirs: [{ path: project }] });
-const kimiProjectHash = crypto.createHash('md5').update(project).digest('hex');
+const kimiSessionDir = path.join(tmpRoot, '.kimi-code', 'sessions', 'fixture-project', 'fixture');
 touch(
-  path.join(tmpRoot, '.kimi', 'sessions', kimiProjectHash, 'fixture', 'wire.jsonl'),
-  `${JSON.stringify({ timestamp: now / 1000, message: { type: 'ContentPart', payload: { type: 'text', text: 'fixture' } } })}\n`,
+  path.join(tmpRoot, '.kimi-code', 'session_index.jsonl'),
+  `${JSON.stringify({ sessionId: 'fixture', sessionDir: kimiSessionDir, workDir: project })}\n`,
+);
+touch(
+  path.join(kimiSessionDir, 'agents', 'main', 'wire.jsonl'),
+  `${JSON.stringify({ type: 'context.append_loop_event', time: now, event: { type: 'content.part', part: { type: 'text', text: 'fixture' } } })}\n`,
 );
 touch(path.join(tmpRoot, '.local', 'share', 'opencode', 'opencode.db'));
 fs.mkdirSync(path.join(tmpRoot, '.config', 'opencode', 'agents'), { recursive: true });

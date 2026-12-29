@@ -50,7 +50,7 @@ If this changes, update: `server/httpStatic.js` MIME/compression handling, stati
 
 ## Read-only adapter contract
 
-Provider session files (`~/.claude/`, `~/.codex/sessions/`, `~/.gemini/antigravity-cli/`, `~/.gemini/tmp/`, `~/.grok/sessions/`, `~/.kimi/`, `~/.local/share/opencode/opencode.db`, `~/.omp/agent/sessions/`, `~/.local/state/deepseek-cc-mcp/`, `~/.local/state/glm-cc-mcp/`, `~/.local/state/glm-acp-agent/sessions/`) are owned by upstream CLIs. Adapters open them strictly read-only (`node:sqlite` read-only for OpenCode, T3 Code, and Hobotnica) so ClaudeVille is never a second writer racing with concurrent CLI appends.
+Provider session files (`~/.claude/`, `~/.codex/sessions/`, `~/.gemini/antigravity-cli/`, `~/.gemini/tmp/`, `~/.grok/sessions/`, `~/.kimi-code/`, `~/.local/share/opencode/opencode.db`, `~/.omp/agent/sessions/`, `~/.local/state/deepseek-cc-mcp/`, `~/.local/state/glm-cc-mcp/`, `~/.local/state/glm-acp-agent/sessions/`) are owned by upstream CLIs. Adapters open them strictly read-only (`node:sqlite` read-only for OpenCode, T3 Code, and Hobotnica) so ClaudeVille is never a second writer racing with concurrent CLI appends.
 
 If you change this, update: every adapter under `claudeville/adapters/`, `claudeville/CLAUDE.md`, and add a clear ownership story in README.
 

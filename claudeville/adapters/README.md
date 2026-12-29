@@ -13,7 +13,7 @@ For per-provider storage internals, liveness/lineage nuances, security models, a
 | `gemini.js` | `'gemini'` | `gemini-` | `~/.gemini/tmp/<project_hash>/chats/session-*.jsonl` and legacy `.json` | [Gemini](docs/providers.md#gemini) |
 | `antigravity.js` | `'antigravity'` | `antigravity-` | `~/.gemini/antigravity-cli/`, T3/Hobotnica `antigravity-acp/` roots (`CLAUDEVILLE_ANTIGRAVITY_DIR`) | [Antigravity](docs/providers.md#antigravity) |
 | `grok.js` | `'grok'` | `grok-` | `~/.grok/sessions/<url-encoded-cwd>/<id>/`, optional `active_sessions.json` | [Grok](docs/providers.md#grok) |
-| `kimi.js` | `'kimi'` | `kimi-` | Legacy `~/.kimi/` and Kimi Code `~/.kimi-code/` | [Kimi](docs/providers.md#kimi) |
+| `kimi.js` | `'kimi'` | `kimi-` | Kimi Code `~/.kimi-code/` | [Kimi](docs/providers.md#kimi) |
 | `opencode.js` | `'opencode'` | `opencode-` | Read-only `~/.local/share/opencode/opencode.db` (`node:sqlite`) | [OpenCode](docs/providers.md#opencode) |
 | `omp.js` | `'omp'` | `omp-` | `~/.omp/agent/sessions/` parent & nested-agent JSONL | [OMP](docs/providers.md#omp) |
 | `deepseek.js` | `'deepseek'` | `deepseek-` | `~/.local/state/deepseek-cc-mcp/` (`DEEPSEEK_CC_STATE_DIR` / `CLAUDEVILLE_DEEPSEEK_STATE_DIR`) | [DeepSeek MCP](docs/providers.md#deepseek-mcp) |

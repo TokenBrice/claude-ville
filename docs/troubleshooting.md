@@ -6,7 +6,7 @@ The dashboard observes local AI CLI session files. It writes nothing back to tho
 
 ## "No providers detected" / `/api/providers` has an empty provider list
 
-Start with Node `>=22.13.0`. Check the server user's readable sources. Most adapters detect a provider home (`~/.claude/`, `~/.codex/`, `~/.gemini/`, `~/.gemini/antigravity-cli/`, `~/.grok/`, `~/.kimi/` or `~/.kimi-code/`). OpenCode needs `~/.local/share/opencode/opencode.db` and OMP needs `~/.omp/agent/sessions/`. DeepSeek and GLM MCP use `~/.local/state/deepseek-cc-mcp/` and `~/.local/state/glm-cc-mcp/` by default.
+Start with Node `>=22.13.0`. Check the server user's readable sources. Most adapters detect a provider home (`~/.claude/`, `~/.codex/`, `~/.gemini/`, `~/.gemini/antigravity-cli/`, `~/.grok/`, `~/.kimi-code/`). OpenCode needs `~/.local/share/opencode/opencode.db` and OMP needs `~/.omp/agent/sessions/`. DeepSeek and GLM MCP use `~/.local/state/deepseek-cc-mcp/` and `~/.local/state/glm-cc-mcp/` by default.
 
 The GLM adapter (`zai`) also activates for a standalone GLM ACP session directory or a T3 Code or Hobotnica state database. These orchestration sources enrich existing providers. Check the paths below even if no MCP journal exists.
 
@@ -31,7 +31,7 @@ Provider scan windows also matter:
 - For Hobotnica Antigravity, check both `$HOBOTNICA_HOME/userdata/providers/antigravity/<instance>/antigravity-acp/` and `$HOBOTNICA_HOME/providers/antigravity/<instance>/antigravity-acp/`. The default root is `~/.local/share/hobotnica`.
 - T3 Code and Hobotnica expose lineage and GLM ACP sessions through read-only `~/.t3/userdata/statev2.sqlite` and `$HOBOTNICA_HOME/userdata/statev2.sqlite`. A database layout the adapter does not know shows as a degraded provider with `UNRECOGNIZED_SCHEMA`. Check the [Hobotnica bridge](local-api.md#hobotnica-bridge) separately for push-only z.AI or DeepSeek rows. A silent instance goes stale at 30 seconds and drops at 60 seconds.
 - Grok reads session summaries and chat history under `~/.grok/sessions/<url-encoded-cwd>/<session-id>/`.
-- Kimi reads recent legacy `~/.kimi/sessions/<project_hash>/<session_uuid>/wire.jsonl` data and resolves project hashes from Kimi config and common local work directories. Kimi Code sessions are read from `~/.kimi-code/sessions/<workspace>/<session_uuid>/agents/<agent>/wire.jsonl` and mapped back to projects through `~/.kimi-code/session_index.jsonl`.
+- Kimi Code sessions are read from `~/.kimi-code/sessions/<workspace>/<session_uuid>/agents/<agent>/wire.jsonl` and mapped back to projects through `~/.kimi-code/session_index.jsonl`.
 - OpenCode reads recent rows from `~/.local/share/opencode/opencode.db` in read-only mode.
 - OMP reads JSONL sessions and nested agent transcripts under `~/.omp/agent/sessions/`.
 - DeepSeek MCP (`deepseek-cc-mcp`) reads thread state under `~/.local/state/deepseek-cc-mcp/` (or `DEEPSEEK_CC_STATE_DIR`).
