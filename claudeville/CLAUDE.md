@@ -10,7 +10,7 @@ Follow root [`AGENTS.md`](../AGENTS.md) for scope, shared-checkout rules, valida
 | --- | --- |
 | `server.js` | GET `/api/sessions`, `/api/session-detail`, `/api/teams`, `/api/tasks`, `/api/usage`, `/api/spend`, `/api/weather`; POST `/api/session-details`. The UI leaves `/api/tasks` to external clients. |
 | `httpStatic.js` | GET `/api/changelog`, static allowlists, compression, HTTP helpers. Public roots: shell, manifests, icons, `src/`, `css/`, `assets/`, `vendor/`. Keep server sources and agent docs private. |
-| `watchManager.js` | GET `/api/providers` at boot, adapter watch paths, scan scheduling, client snapshots, broadcast sequencing. |
+| `watchManager.js`, `watchTopology.js` | GET `/api/providers` at boot, adapter watch paths & filesystem/git watch topology (`watchTopology.js`), scan scheduling, client snapshots, broadcast sequencing. |
 | `broadcastState.js` | Full frames, keyed v2 state, JSON Patch, delta size limits. |
 | `wsTransport.js` | `/ws` upgrades, framing, 30s heartbeat, backpressure recovery. |
 | `perfRoutes.js` | GET `/api/perf` diagnostics and runtime sampling. |

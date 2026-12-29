@@ -24,7 +24,7 @@ Contracts for the unified terrain/coast bake, living water, sculpted terraces, l
 
 ## Living Water, SEA-1..SEA-3 & Parity (`CanvasWaterState.js`, `WaterReflections.js`)
 
-- **Palette-cycled water (3.1/3.2/3.6/3.9/3.10, V4):** Every water motion in `SCENE_FRAGMENT` / `wgsl/water.js` cycles named stops matched strictly against `COAST_PALETTE.stops` (never multiply/crossfade) on one clock (`u_waterFx.x`, 4 Hz ticks; frozen to static dashes/specks/20 % rain rings under reduced motion and MINIMAL). Exposed wet-sand stops take land lighting after swash.
+- **Palette-cycled water (3.1/3.2/3.6/3.9/3.10, V4):** Every water motion in `gpu/glsl/{scene,water}.js` / `gpu/wgsl/water.js` cycles named stops matched strictly against `COAST_PALETTE.stops` (never multiply/crossfade) on one clock (`u_waterFx.x`, 4 Hz ticks; frozen to static dashes/specks/20 % rain rings under reduced motion and MINIMAL). Exposed wet-sand stops take land lighting after swash.
 - **SEA-1 / SEA-2 / SEA-3 & V6 saturation caps:**
   - **SEA-1 (`sea1`, default `0.5`):** Sunlit open water rises up to `2 × sea1` whole palette stops by day (`SEA_SUN_LIFT_STOPS`, never lighter than `SEA_SUN_LIFT_FLOOR`) outside cloud shade; the cloud field lies on `CLOUD_PLANE` (`2.5:1` wind-stretched), casting one firm course + rim on land while water sits one stop lower in cloud shade without cloud multiply.
   - **SEA-2 (`sea2`):** Lit swell slopes and static caps take sky hue at their own value (`SEA_SKY_WEIGHT = 0.3 × sea2 × (1 - night)`), warm horizon only inside the open-sea sun road, cool sky elsewhere.
