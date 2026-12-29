@@ -10,8 +10,6 @@
 import {
     existsSync,
     mkdirSync,
-    readFileSync,
-    writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
@@ -80,6 +78,7 @@ function applyPaint(png, paint) {
             throw new Error(`paint coordinate ${x},${y} is outside ${png.width}x${png.height}`);
         }
         const index = (png.width * y + x) * 4;
+        if (albedo.data[index + 3] === 0) throw new Error(`Cannot paint transparent albedo at ${x},${y}`);
         png.data[index] = paint.color[0];
         png.data[index + 1] = paint.color[1];
         png.data[index + 2] = paint.color[2];

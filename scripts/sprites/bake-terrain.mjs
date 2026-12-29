@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Terrain Wang tileset rebake driver (visual-quality plan 2.5).
 //
-// Regenerates the six `tool: tileset` terrain sheets via the PixelLab v2 REST
+// Regenerates the eight Wang terrain sheets via the PixelLab v2 REST
 // endpoint POST /create-tileset (async; polled via GET /tilesets/{id}). Each
 // generation returns 16 corner-labelled Wang tiles (wang_0..wang_15, corner
 // bits SE=1 SW=2 NE=4 NW=8) which are stitched into the app's 128x128 sheet:
@@ -17,7 +17,7 @@
 // fringe on the neighbouring lower tiles).
 //
 // Usage:
-//   node scripts/sprites/bake-terrain.mjs                 # bake all six (cache-aware)
+//   node scripts/sprites/bake-terrain.mjs                 # bake all eight (cache-aware)
 //   node scripts/sprites/bake-terrain.mjs --ids=terrain.grass-dirt
 //   node scripts/sprites/bake-terrain.mjs --force         # ignore raw cache, regenerate
 //   node scripts/sprites/bake-terrain.mjs --dry-run       # print plan, no API calls
@@ -30,6 +30,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseArgs } from 'node:util';
 import { PNG } from 'pngjs';
 import {
     createTopdownTileset,
@@ -136,12 +137,19 @@ const REFERENCE_IMAGES = {
 // sets bake with the helper defaults).
 const SETTINGS_OVERRIDES = {};
 
-const args = process.argv.slice(2);
-const argValue = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
-const IDS = argValue('ids')?.split(',').map((s) => s.trim()).filter(Boolean) || null;
-const FORCE = args.includes('--force');
-const DRY_RUN = args.includes('--dry-run');
-const SEED_OFFSET = Number(argValue('seed-offset') || 0);
+const { values } = parseArgs({
+    options: {
+        ids: { type: 'string', multiple: true },
+        force: { type: 'boolean' },
+        'dry-run': { type: 'boolean' },
+        'seed-offset': { type: 'string' },
+    },
+});
+const IDS = values.ids?.flatMap(value => value.split(',').map(id => id.trim()));
+const FORCE = values.force;
+const DRY_RUN = values['dry-run'];
+const SEED_OFFSET = Number(values['seed-offset'] || 0);
+if (!Number.isSafeInteger(SEED_OFFSET)) throw new Error('--seed-offset requires an integer');
 
 // Corner bits in PixelLab's wang_N packing.
 const CORNER_BITS = { SE: 1, SW: 2, NE: 4, NW: 8 };
@@ -237,7 +245,6 @@ async function bakeEntry(entry, token) {
             return { id, dryRun: true };
         }
     } else {
-        const manifest = loadSpriteManifest();
         const anchor = manifest?.style?.anchor;
         if (!anchor) throw new Error('manifest style.anchor missing');
         const suffix = PROMPT_SUFFIXES[id] || {};
@@ -254,8 +261,6 @@ async function bakeEntry(entry, token) {
             seed: hashSeed(id) + SEED_OFFSET,
             ...(SETTINGS_OVERRIDES[id] || {}),
         };
-        if (references.lower) request.lowerReferenceImage = readReference(references.lower);
-        if (references.upper) request.upperReferenceImage = readReference(references.upper);
         if (DRY_RUN) {
             console.log(`[${id}] DRY RUN — would POST /create-tileset`);
             console.log(`  lower: ${request.lowerDescription}`);
@@ -263,6 +268,8 @@ async function bakeEntry(entry, token) {
             console.log(`  seed: ${request.seed}`);
             return { id, dryRun: true };
         }
+        if (references.lower) request.lowerReferenceImage = readReference(references.lower);
+        if (references.upper) request.upperReferenceImage = readReference(references.upper);
         console.log(`[${id}] generating (1 generation, seed ${request.seed})...`);
         const result = await createTopdownTileset(token, { ...request, label: id });
         payload = { createdAt: new Date().toISOString(), request, ...result };
@@ -351,14 +358,35 @@ async function bakeEntry(entry, token) {
 }
 
 const manifest = loadSpriteManifest();
-const entries = (manifest.terrain || []).filter((e) => e.tool === 'tileset' && (!IDS || IDS.includes(e.id)));
+// Only the six colour families and two luminance sheets use Wang packing.
+// The terrain.grain.* NB3 plates also declare tool: tileset.
+const wangIds = new Set([...Object.keys(FAMILY_REFS), 'terrain.sand-alt', 'terrain.marsh-reed']);
+const entries = manifest.terrain.filter(e => e.tool === 'tileset' && wangIds.has(e.id) && (!IDS || IDS.includes(e.id)));
+const unsupported = (IDS || []).filter(id => !entries.some(entry => entry.id === id));
+if (unsupported.length) {
+    console.error(`Not a Wang sheet: ${unsupported.join(', ')}. terrain.grain.* plates require NB3.`);
+    process.exit(1);
+}
 if (!entries.length) {
     console.error('no matching terrain tileset entries' + (IDS ? ` for --ids=${IDS.join(',')}` : ''));
     process.exit(1);
 }
 console.log(`bake-terrain: ${entries.length} sheet(s)${FORCE ? ' [force]' : ''}${DRY_RUN ? ' [dry-run]' : ''}${SEED_OFFSET ? ` [seed-offset ${SEED_OFFSET}]` : ''}`);
 
-const token = DRY_RUN ? null : readPixellabToken();
+// Preflight the entire batch before requesting credentials or spending a generation.
+let missingRefs = 0;
+for (const { id } of entries) {
+    if (!FORCE && existsSync(join(CACHE_DIR, `${id}.json`))) continue;
+    for (const rel of Object.values(REFERENCE_IMAGES[id] || {})) {
+        const path = join(CACHE_DIR, rel);
+        if (existsSync(path)) continue;
+        console.error(`[${id}] missing reference: ${path}`);
+        missingRefs++;
+    }
+}
+if (missingRefs && !DRY_RUN) process.exit(1);
+const token = DRY_RUN || entries.every(({ id }) => !FORCE && existsSync(join(CACHE_DIR, `${id}.json`)))
+    ? null : readPixellabToken();
 const results = [];
 for (const entry of entries) {
     results.push(await bakeEntry(entry, token));

@@ -10,9 +10,6 @@
 // scales. Every frame carries a 1-px waterline lip on the hull's contact row.
 //
 // Usage:
-//   node scripts/sprites/bake-harbor-hulls.mjs legacy <key|all>
-//       Free route: resample the legacy (pre-3.8) hull art to its display
-//       size, quantize onto the hull palette, bake the lip and the roll strip.
 //   node scripts/sprites/bake-harbor-hulls.mjs generate <key> [--seed N] [--strength S]
 //       PixelLab REST pixflux at the display size, init image = the legacy
 //       art at display size, colour image = the hull palette. Guarded spend
@@ -61,13 +58,11 @@
 //       the named views (a `live` SW keeps its shipped texels).
 //   node scripts/sprites/bake-harbor-hulls.mjs sheet [out.png]
 //       Contact sheet of every strip at 2x (review evidence).
-//   node scripts/sprites/bake-harbor-hulls.mjs flowercart
-//       prop.flowerCart re-authored at its 32 px display size (1x).
 //
 // The strip geometry (frame width, waterline, anchor) is printed for
 // manifest.yaml: `width`, `height`, `frames`, `anchor` (frame-local).
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
@@ -96,19 +91,19 @@ export const HULL_VIEWS = Object.freeze(['sw', 'nw']);
 // operator already saw), rounded. stack20 had borrowed stack30's art at 0.76;
 // it gets its own 128 px hull so the tier ladder keeps its step.
 export const HULLS = Object.freeze([
-    { key: 'skiff', size: 52, legacy: 'skiff', legacySize: 64, legacyAnchor: [32, 50], prompt: 'tiny fantasy harbor skiff, one cream triangular sail, dark oak hull' },
-    { key: 'cutter', size: 63, legacy: 'cutter', legacySize: 72, legacyAnchor: [36, 56], prompt: 'small fantasy cutter sailboat, single mast, cream sail, dark oak hull' },
-    { key: 'sloop', size: 67, legacy: 'sloop', legacySize: 84, legacyAnchor: [42, 66], prompt: 'fantasy sailing sloop, two cream sails, oak hull with ochre trim' },
-    { key: 'brigantine', size: 72, legacy: 'brigantine', legacySize: 96, legacyAnchor: [48, 74], prompt: 'fantasy merchant brigantine, two masts of cream square sails, stern cabin, oak hull' },
-    { key: 'galleon', size: 77, legacy: 'galleon', legacySize: 112, legacyAnchor: [56, 86], prompt: 'fantasy galleon, three masts of cream sails, ornate oak hull with gold trim, stern lanterns' },
-    { key: 'dreadnought', size: 84, legacy: 'dreadnought', legacySize: 128, legacyAnchor: [64, 98], prompt: 'fantasy dreadnought warship, dark oak hull, four masts of cream sails, crimson pennants' },
-    { key: 'flagship', size: 92, legacy: 'flagship', legacySize: 144, legacyAnchor: [72, 110], prompt: 'mythic fantasy flagship galleon, five masts of cream sails, ornate gilded prow, stern lanterns' },
-    { key: 'stack5', size: 83, legacy: 'stack5', legacySize: 104, legacyAnchor: [52, 80], prompt: 'compact flotilla of five small fantasy cargo boats lashed together, oak hulls, cream sails' },
-    { key: 'stack10', size: 106, legacy: 'stack10', legacySize: 132, legacyAnchor: [66, 102], prompt: 'flotilla of ten fantasy cargo boats around a galleon, oak hulls, cream sails' },
-    { key: 'stack20', size: 128, legacy: 'stack30', legacySize: 168, legacyAnchor: [84, 130], prompt: 'fleet of twenty fantasy cargo boats around a flagship galleon, oak hulls, cream sails' },
-    { key: 'stack30', size: 144, legacy: 'stack30', legacySize: 168, legacyAnchor: [84, 130], prompt: 'fleet of thirty fantasy cargo boats around a flagship galleon, oak hulls, cream sails' },
-    { key: 'stack40', size: 162, legacy: 'stack40', legacySize: 184, legacyAnchor: [92, 142], prompt: 'titan treasure galleon with tall cream sails and a ring of small cargo boats' },
-    { key: 'stack50', size: 180, legacy: 'stack50', legacySize: 200, legacyAnchor: [100, 156], prompt: 'mythic leviathan ark with five masts of cream sails and a ring of small cargo boats' },
+    { key: 'skiff', size: 52, legacy: 'skiff', prompt: 'tiny fantasy harbor skiff, one cream triangular sail, dark oak hull' },
+    { key: 'cutter', size: 63, legacy: 'cutter', prompt: 'small fantasy cutter sailboat, single mast, cream sail, dark oak hull' },
+    { key: 'sloop', size: 67, legacy: 'sloop', prompt: 'fantasy sailing sloop, two cream sails, oak hull with ochre trim' },
+    { key: 'brigantine', size: 72, legacy: 'brigantine', prompt: 'fantasy merchant brigantine, two masts of cream square sails, stern cabin, oak hull' },
+    { key: 'galleon', size: 77, legacy: 'galleon', prompt: 'fantasy galleon, three masts of cream sails, ornate oak hull with gold trim, stern lanterns' },
+    { key: 'dreadnought', size: 84, legacy: 'dreadnought', prompt: 'fantasy dreadnought warship, dark oak hull, four masts of cream sails, crimson pennants' },
+    { key: 'flagship', size: 92, legacy: 'flagship', prompt: 'mythic fantasy flagship galleon, five masts of cream sails, ornate gilded prow, stern lanterns' },
+    { key: 'stack5', size: 83, legacy: 'stack5', prompt: 'compact flotilla of five small fantasy cargo boats lashed together, oak hulls, cream sails' },
+    { key: 'stack10', size: 106, legacy: 'stack10', prompt: 'flotilla of ten fantasy cargo boats around a galleon, oak hulls, cream sails' },
+    { key: 'stack20', size: 128, legacy: 'stack30', prompt: 'fleet of twenty fantasy cargo boats around a flagship galleon, oak hulls, cream sails' },
+    { key: 'stack30', size: 144, legacy: 'stack30', prompt: 'fleet of thirty fantasy cargo boats around a flagship galleon, oak hulls, cream sails' },
+    { key: 'stack40', size: 162, legacy: 'stack40', prompt: 'titan treasure galleon with tall cream sails and a ring of small cargo boats' },
+    { key: 'stack50', size: 180, legacy: 'stack50', prompt: 'mythic leviathan ark with five masts of cream sails and a ring of small cargo boats' },
 ]);
 
 // ≤ 24 colours on the C1 ramps: timber for hulls, the cloth ramps and the
@@ -198,7 +193,7 @@ function colourCount(png) {
 // Area-majority resample of legacy art to its display size: each output texel
 // takes the most frequent opaque source colour under its footprint (never an
 // average), so outlines and sail seams stay palette-true.
-function majorityResample(src, w, h, { outlineBias = 0.6 } = {}) {
+function majorityResample(src, w, h) {
     const out = blank(w, h);
     const sx = src.width / w; const sy = src.height / h;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -211,7 +206,7 @@ function majorityResample(src, w, h, { outlineBias = 0.6 } = {}) {
                 // Dark outline texels win ties so 1-px contours survive the shrink.
                 const lum = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
                 const key = `${c[0]},${c[1]},${c[2]}`;
-                tally.set(key, (tally.get(key) || 0) + 1 + (lum < 60 ? outlineBias : 0));
+                tally.set(key, (tally.get(key) || 0) + 1 + (lum < 60 ? 0.6 : 0));
             }
         }
         if (opaque * 2 < total) continue;
@@ -363,15 +358,8 @@ function legacyPng(hull) {
     return readPng(cached);
 }
 
-// Display-size frame of the legacy art plus its waterline anchor, both at the
-// old on-screen scale (legacy anchor × display/legacy size).
 function legacyAtDisplay(hull) {
-    const src = legacyPng(hull);
-    const scale = hull.size / hull.legacySize;
-    return {
-        png: majorityResample(src, hull.size, hull.size),
-        anchorX: Math.round(hull.legacyAnchor[0] * scale),
-    };
+    return majorityResample(legacyPng(hull), hull.size, hull.size);
 }
 
 // The waterline sits at the lowest opaque row of the hull's middle third.
@@ -459,9 +447,9 @@ function bakeView(source, anchorX = null) {
 // `sources`: the SW view, then (optionally) the NW view. A source is a PNG
 // to bake, or `LIVE_SW` to keep the shipped SW roll strip as it is.
 // `anchors[v]` pins view v's waterline pivot x (source coordinates).
-function author(hull, sources, { anchorX = null, anchors = [], emissive = null } = {}) {
+function author(hull, sources, { anchors = [], emissive = null } = {}) {
     const list = Array.isArray(sources) ? sources : [sources];
-    const views = list.map((source, v) => (source === LIVE_SW ? liveSwView(hull) : bakeView(source, anchors[v] ?? anchorX)));
+    const views = list.map((source, v) => (source === LIVE_SW ? liveSwView(hull) : bakeView(source, anchors[v])));
     const baked = views.length > 1 ? joinViews(views) : { ...views[0], offsets: [[0, 0]] };
     if (views[0].live) assertLiveSwIntact(hull, views[0], baked);
     const sidecar = emissive ? bakeLampSidecar(hull, views, baked, emissive) : null;
@@ -778,7 +766,7 @@ async function generate(hull, { seed, strength }) {
     // pixflux wants even canvas sides; an odd display size generates one
     // texel larger and the author step keeps the content, not the canvas.
     const side = hull.size + (hull.size % 2);
-    const legacy = legacyAtDisplay(hull).png;
+    const legacy = legacyAtDisplay(hull);
     const init = blank(side, side);
     legacy.data.copy(init.data, 0, 0, 0);
     for (let y = 0; y < legacy.height; y++) for (let x = 0; x < legacy.width; x++) {
@@ -920,30 +908,6 @@ function sheet(outPath) {
     console.log(`sheet → ${outPath}`);
 }
 
-// ─── Flower cart at 1x ───────────────────────────────────────────────────────
-
-function flowerCart() {
-    const path = join(PROPS, 'prop.flowerCart.png');
-    const legacyCopy = join(LEGACY, 'prop.flowerCart.png');
-    if (!existsSync(legacyCopy)) writePng(legacyCopy, readPng(path));
-    const src = readPng(legacyCopy);
-    // Onto a small C1 set (timber planks, foliage, ochre/crimson blooms) so the noisy 64 px source reads as a cart at 1x.
-    const pool = [
-        ...ART_RAMPS.timber, ART_RAMPS.dirt[2],
-        ...ART_RAMPS.foliage.slice(1),
-        ...ART_RAMPS.clothOchre, ...ART_RAMPS.clothCrimson,
-        ART_RAMPS.dirt[4], ART_RAMPS.sand[4],
-    ].map(hexToRgb);
-    const resampled = majorityResample(src, 32, 32, { outlineBias: 0 });
-    const out = blank(32, 32);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-        const c = px(resampled, x, y);
-        if (c[3]) put(out, x, y, [...nearest(c, pool), 255]);
-    }
-    writePng(path, out);
-    console.log(`prop.flowerCart: ${src.width} → 32 px, colours ${colourCount(out)}`);
-}
-
 // ─── CLI ─────────────────────────────────────────────────────────────────────
 
 function argValue(args, name, fallback) {
@@ -968,12 +932,7 @@ async function main() {
     const [cmd, target, extra, ...rest] = process.argv.slice(2);
     const args = process.argv.slice(2);
     const targets = () => (target === 'all' || !target ? HULLS : [hullByKey(target)]);
-    if (cmd === 'legacy') {
-        for (const hull of targets()) {
-            const { png, anchorX } = legacyAtDisplay(hull);
-            author(hull, png, { anchorX });
-        }
-    } else if (cmd === 'generate') {
+    if (cmd === 'generate') {
         await generate(hullByKey(target), { seed: argValue(args, '--seed', 1), strength: argValue(args, '--strength', 350) });
     } else if (cmd === 'author') {
         if (!extra) throw new Error('author <key> <source.png|live>');
@@ -1001,13 +960,10 @@ async function main() {
         for (const hull of targets()) normalize(hull, argValue(args, '--target', HARBOR_TIMBER_LUMA), viewCount(hull, args), only);
     } else if (cmd === 'sheet') {
         sheet(target || join(repoRoot, 'output/waking-isle/Ships/hull-contact-2x.png'));
-    } else if (cmd === 'flowercart') {
-        flowerCart();
     } else if (cmd === 'spent') {
         console.log(`${AGENT} lane: ${laneSpent()} of ${LANE_CAP} generations`);
     } else {
-        console.log('usage: legacy|generate|rotate|author|rebake|normalize|sheet|flowercart|spent (see header)');
-        void rest; void readdirSync;
+        console.log('usage: generate|rotate|author|composite|rebake|normalize|sheet|spent (see header)');
     }
 }
 

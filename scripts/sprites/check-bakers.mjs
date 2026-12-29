@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const bakers = [
     'atlas-bake.mjs',
     'author-roster-channels.mjs',
+    'bake-app-icons.mjs',
     'bake-carved-motifs.mjs',
     'bake-depth-channels.mjs',
     'bake-forge-openfront.mjs',
@@ -21,6 +22,7 @@ const bakers = [
     'bake-terrace-kit.mjs',
     'bake-thresholds.mjs',
     'bake-village-gate.mjs',
+    'bake-windmill-sails.mjs',
     'emissive-sidecars.mjs',
     'harmonize-roofs.mjs',
     'outline-landmarks.mjs',

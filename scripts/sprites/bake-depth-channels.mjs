@@ -713,7 +713,7 @@ function printHelp() {
         '  --help, -h           Show this help message',
         '  --id=<buildingId>    Building ID (e.g. building.forge or forge); default all',
         '  --check              Bake in memory, validate surface-v1 contract, and compare',
-        '                       against any existing base.surface.png on disk (no writes)',
+        '                       against disk. Declared surface files must exist. No writes.',
         '  --out=<dir>          Write baked PNGs to <dir> instead of assets/sprites',
     ].join('\n'));
 }

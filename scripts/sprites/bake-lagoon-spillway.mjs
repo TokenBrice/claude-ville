@@ -68,8 +68,6 @@ function spillway() {
     return art;
 }
 
-export const bakeLagoonSpillwayPng = () => spillway().png;
-
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
     writeSpriteChannels([{ rel: 'prop.lagoonSpillway.png', ...spillway() }], process.argv.slice(2));
 }

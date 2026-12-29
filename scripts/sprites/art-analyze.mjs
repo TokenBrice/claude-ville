@@ -30,7 +30,7 @@
 //
 // Usage:
 //   node scripts/sprites/art-analyze.mjs [--json] [--ids <id,prefix.*,...>] [--flagged]
-//   node scripts/sprites/art-analyze.mjs --gate [--budget <path>] [--season <spring|summer|autumn|winter>] [--no-feet-audit]
+//   node scripts/sprites/art-analyze.mjs --gate [--budget <path>] [--no-feet-audit]
 //   node scripts/sprites/art-analyze.mjs --update-budget [--allow-loosen] [--budget <path>] [--no-feet-audit]
 
 import { spawnSync } from 'node:child_process';
@@ -137,7 +137,6 @@ function parseArgs(argv) {
         updateBudget: false,
         allowLoosen: false,
         budgetPath: DEFAULT_BUDGET_PATH,
-        season: 'summer',
         withFeetAudit: false,
         noFeetAudit: false,
     };
@@ -154,12 +153,10 @@ function parseArgs(argv) {
         else if (arg === '--ids' || arg.startsWith('--ids=')) {
             const value = arg === '--ids' ? argv[++i] : arg.slice('--ids='.length);
             opts.ids = String(value || '').split(',').map((s) => s.trim()).filter(Boolean);
+            if (!opts.ids.length) throw new Error('--ids requires at least one sprite id');
         } else if (arg === '--budget' || arg.startsWith('--budget=')) {
             const value = arg === '--budget' ? argv[++i] : arg.slice('--budget='.length);
             opts.budgetPath = resolve(process.cwd(), String(value || ''));
-        } else if (arg === '--season' || arg.startsWith('--season=')) {
-            const value = arg === '--season' ? argv[++i] : arg.slice('--season='.length);
-            opts.season = String(value || 'summer').toLowerCase();
         } else {
             console.error(`[art-analyze] ignoring unknown argument: ${arg}`);
         }
@@ -861,7 +858,7 @@ function bakedGroundMetrics(season) {
     return { season, turfSaturation: histMedian(turf), holes, paving };
 }
 
-function summarize(results, { season = 'summer', tavernGrainDensity = null } = {}) {
+function summarize(results, { season = 'summer', tavernGrainDensity, fullTerrain }) {
     const classes = {};
     for (const r of results) {
         const c = (classes[r.class] ||= { assets: 0, flagged: 0, colours: [], semi: [], sat: [], tierA: [] });
@@ -885,7 +882,9 @@ function summarize(results, { season = 'summer', tavernGrainDensity = null } = {
         };
     }
 
-    // Pooled ground: every land pixel of every terrain sheet in the run, plus
+    if (!fullTerrain) return { classes: out, ground: null, tavernGrainDensity };
+
+    // Pooled ground: every land pixel of every terrain sheet, plus
     // the same pixels binned by nearest ramp next to that ramp's own S.
     const pooled = new Uint32Array(SAT_BINS);
     const perRamp = {};
@@ -1074,11 +1073,27 @@ function roundDown(value, decimals = 4) {
     return Math.floor(value * scale + 1e-12) / scale;
 }
 
+const GLOBAL_RULES = new Set([
+    'maxColoursNewAsset', 'maxSemiAlphaOutsideAtmosphere', 'maxTierAOutsideExempt',
+    'terrainMinOnRampShare', 'terrainMinEdgeContinuity', 'mediumContractGrainRatioBand',
+    'feetAuditRequired',
+]);
+
+function globalRules(budget) {
+    const rules = budget?.globalRules;
+    if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw new Error('Expected globalRules in art budget');
+    const unknown = Object.keys(rules).filter(key => !GLOBAL_RULES.has(key));
+    if (unknown.length) throw new Error(`Unknown globalRules: ${unknown.join(', ')}`);
+    return rules;
+}
+
 export function loadArtBudget(budgetPath = DEFAULT_BUDGET_PATH) {
     if (!existsSync(budgetPath)) {
         throw new Error(`art-budget.json not found at ${budgetPath}`);
     }
-    return JSON.parse(readFileSync(budgetPath, 'utf8'));
+    const budget = JSON.parse(readFileSync(budgetPath, 'utf8'));
+    globalRules(budget);
+    return budget;
 }
 
 /**
@@ -1086,7 +1101,7 @@ export function loadArtBudget(budgetPath = DEFAULT_BUDGET_PATH) {
  * Pure function so unit tests can inject synthetic regressions cleanly.
  */
 export function evaluateGate(results, summary, budget, { season = 'summer' } = {}) {
-    const rules = budget?.globalRules || {};
+    const rules = globalRules(budget);
     const allowlist = budget?.legacyAllowlist || {};
     const violations = [];
     const maxColoursByClass = rules.maxColoursNewAsset || {};
@@ -1310,7 +1325,7 @@ export function evaluateGate(results, summary, budget, { season = 'summer' } = {
  */
 export function updateBudgetMonotonic(currentBudget, results, summary, { allowLoosen = false, season = 'summer' } = {}) {
     const next = JSON.parse(JSON.stringify(currentBudget));
-    const rules = next.globalRules;
+    const rules = globalRules(next);
     const maxColoursByClass = rules.maxColoursNewAsset || {};
     const defaultSemiAlpha = rules.maxSemiAlphaOutsideAtmosphere ?? 0.002;
     const defaultTierA = rules.maxTierAOutsideExempt ?? 0.05;
@@ -1754,7 +1769,8 @@ export function runArtAnalysis(opts = {}) {
         }
     }
     // Source sheets never change with the season. Check every seasonal bake.
-    const summary = summarize(results, { tavernGrainDensity });
+    const fullTerrain = manifest.terrain.every(entry => matches(entry.id));
+    const summary = summarize(results, { tavernGrainDensity, fullTerrain });
     if (results.some(r => r.class === 'terrain')) {
         summary.bakedGround = Object.keys(GROUND_SATURATION_BY_SEASON).map(bakedGroundMetrics);
     }
@@ -1770,13 +1786,15 @@ export function runArtAnalysis(opts = {}) {
 function main() {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
-        console.log('Usage: node scripts/sprites/art-analyze.mjs [--json] [--ids <id,prefix.*,...>] [--flagged] [--gate] [--budget <path>] [--season <spring|summer|autumn|winter>] [--update-budget [--allow-loosen]] [--with-feet-audit|--no-feet-audit]');
+        console.log('Usage: node scripts/sprites/art-analyze.mjs [--json] [--ids <id,prefix.*,...>] [--flagged] [--gate] [--budget <path>] [--update-budget [--allow-loosen]] [--with-feet-audit|--no-feet-audit]');
         return;
     }
 
     const { results, summary } = runArtAnalysis(opts);
     if (opts.ids && results.length === 0) {
         console.error(`[art-analyze] no manifest ids match: ${opts.ids.join(', ')}`);
+        if (opts.gate || opts.updateBudget) process.exitCode = 1;
+        return;
     }
 
     const selectedCharacterIds = opts.ids
@@ -1784,44 +1802,15 @@ function main() {
         : null;
 
     if (opts.updateBudget) {
-        const currentBudget = existsSync(opts.budgetPath)
-            ? loadArtBudget(opts.budgetPath)
-            : {
-                schemaVersion: 1,
-                globalRules: {
-                    maxColoursNewAsset: {
-                        characters: 64,
-                        portraits: 64,
-                        equipment: 48,
-                        accessories: 48,
-                        statusOverlays: 48,
-                        buildings: 96,
-                        props: 48,
-                        vegetation: 32,
-                        terrain: 64,
-                        bridges: 64,
-                        atmosphere: 64,
-                    },
-                    maxSemiAlphaOutsideAtmosphere: 0.002,
-                    maxTierAOutsideExempt: 0.05,
-                    terrainMinOnRampShare: 0.97,
-                    terrainMaxEdgeDeltaE: 0.03,
-                    terrainMinEdgeContinuity: 0.99,
-                    mediumContractGrainRatioBand: [0.70, 1.30],
-                    styleDistanceSigmaCap: 2.0,
-                    feetAuditRequired: true,
-                    feetAuditInvocation: 'node scripts/sprites/feet-audit.mjs --ids=<id> --directions=s,se,e,ne,n,nw,w,sw',
-                },
-                groundSaturationBySeason: Object.fromEntries(
-                    Object.entries(GROUND_SATURATION_BY_SEASON).map(([k, v]) => [k, [v.min, v.max]]),
-                ),
-                legacyAllowlist: {},
-            };
+        const currentBudget = loadArtBudget(opts.budgetPath);
         const shouldRunFeet = opts.withFeetAudit || (currentBudget.globalRules?.feetAuditRequired === true && !opts.noFeetAudit);
         if (shouldRunFeet) {
             summary.feetAudit = runFeetAuditCheck(selectedCharacterIds);
         }
-        const { budget: nextBudget, tightened } = updateBudgetMonotonic(currentBudget, results, summary, {
+        // A focused update can ratchet individual entries only. Preserve the
+        // pooled ground band and Tavern benchmark until a full pass.
+        const measurements = opts.ids ? { feetAudit: summary.feetAudit } : summary;
+        const { budget: nextBudget, tightened } = updateBudgetMonotonic(currentBudget, results, measurements, {
             allowLoosen: opts.allowLoosen,
             season: summary.ground?.season,
         });

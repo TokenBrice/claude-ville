@@ -17,15 +17,12 @@
     "maxSemiAlphaOutsideAtmosphere": 0.002,
     "maxTierAOutsideExempt": 0.05,
     "terrainMinOnRampShare": 0.97,
-    "terrainMaxEdgeDeltaE": 0.03,
     "terrainMinEdgeContinuity": 0.99,
     "mediumContractGrainRatioBand": [
       0.7,
       1.3
     ],
-    "styleDistanceSigmaCap": 2,
-    "feetAuditRequired": true,
-    "feetAuditInvocation": "node scripts/sprites/feet-audit.mjs --ids=<id> --directions=s,se,e,ne,n,nw,w,sw"
+    "feetAuditRequired": true
   },
   "groundSaturationBySeason": {
     "spring": [

@@ -127,8 +127,8 @@ function lift(png) {
 if (inPath) {
     const png = readPng(inPath);
     const { colors, pixels } = lift(png);
-    writePng(outPath, png);
-    console.log(`[value-lift] ${inPath} -> ${outPath}: ${colors} colours, ${pixels} px lifted (k=${k})`);
+    if (!flag('dry-run')) writePng(outPath, png);
+    console.log(`[value-lift] ${inPath} -> ${outPath}: ${colors} colours, ${pixels} px ${flag('dry-run') ? 'would change' : 'lifted'} (k=${k})`);
     process.exit(0);
 }
 

@@ -1033,10 +1033,6 @@ export function bakeStrip(providers = QUOTA_TERRACE_PROVIDERS) {
     return bakeStripWithEmissive(providers).strip;
 }
 
-export function bakeStripEmissive(providers = QUOTA_TERRACE_PROVIDERS) {
-    return bakeStripWithEmissive(providers).emissive;
-}
-
 export function buildAllQuotaTerracePngs() {
     const apron = bakeApron();
     const pillar = bakePillar();

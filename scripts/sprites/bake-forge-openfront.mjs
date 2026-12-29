@@ -1180,14 +1180,6 @@ function readBlock(source) {
     return { start, end: end + BLOCK_CLOSE.length, text: source.slice(start, end + BLOCK_CLOSE.length) };
 }
 
-export function forgeFingerprints(dir = FORGE_DIR) {
-    return {
-        base: rasterSha12(readPng(join(dir, 'base.png'))),
-        hearth: rasterSha12(readPng(join(dir, 'hearth.png'))),
-        banked: rasterSha12(readPng(join(dir, 'banked.png'))),
-    };
-}
-
 function printHelp() {
     console.log([
         'Usage: node scripts/sprites/bake-forge-openfront.mjs [--check] [--help]',

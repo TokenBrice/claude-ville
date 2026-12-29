@@ -14,12 +14,6 @@
 //      family's `ashlar` ramp by luminance (the Command/Archive masonry).
 //   3. Mirror: the candidates were keyed from the upper right; the family's
 //      key light is upper-left.
-// The sails (prop.windmillSails, 8 frames of 112 x 112, hub at the frame
-// centre) are rasterised texel by texel on the sail plane, which faces the
-// lower-left like the windshaft: u = (0.8, 0.4) per plane unit (the iso
-// ground axis), v = straight up. Frame k is the cross turned 11.25 deg * k, so
-// the 8-frame loop is one 90-degree period of the four-fold sail cross (MB-7;
-// the even frames are the old 4-frame strip's).
 //
 // Afterwards: harmonize-roofs.mjs (the roofs onto roofSlate), then
 // outline-landmarks.mjs (MB-2: the 1px ink line).
@@ -28,18 +22,21 @@
 // `--id=<id>[,<id>…]` finishes only those props (no sails).
 //
 // Usage: node scripts/sprites/finish-isle-landmarks.mjs [--sails | --id=<ids>] [--preview=<dir>]
+//        node scripts/sprites/finish-isle-landmarks.mjs --check  (sails only)
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { hexToRgb as hex } from './lib/color.mjs';
 import { inPolygon, readPng, writePng } from './lib/png.mjs';
+import { bakeSails, checkSails } from './bake-windmill-sails.mjs';
 import { repoRoot } from './manifest-utils.mjs';
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 
 const args = process.argv.slice(2);
 const previewArg = args.find((arg) => arg.startsWith('--preview='));
 const previewDir = previewArg ? previewArg.slice('--preview='.length) : null;
+if (args.includes('--preview') || previewDir === '') throw new Error('Use --preview=<dir>');
 const sailsOnly = args.includes('--sails');
 const onlyIds = args.find((arg) => arg.startsWith('--id='))?.slice('--id='.length).split(',').filter(Boolean) || null;
 const RAW = join(repoRoot, 'output', 'landmarks');
@@ -47,9 +44,6 @@ const PROPS = join(repoRoot, 'claudeville', 'assets', 'sprites', 'props');
 
 const luma = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b;
 const ASHLAR = ART_RAMPS.ashlar.slice(3).map(hex);
-const TIMBER = ART_RAMPS.timber.map(hex);
-const GOLD = ART_RAMPS.trimGold.map(hex);
-const INK = hex('#060402');
 
 function hsl(r, g, b) {
     r /= 255; g /= 255; b /= 255;
@@ -152,85 +146,22 @@ function finish(asset) {
     for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) data.copy(mirrored.data, at(w - 1 - x, y), at(x, y), at(x, y) + 4);
     }
-    writePng(join(PROPS, `${asset.id}.png`), mirrored);
     return mirrored;
 }
 
-// --- sails -----------------------------------------------------------------
-const FRAME = 112;
-const FRAMES = 8;
-const HUB = FRAME / 2;
-const U = [0.8, 0.4];
-const SPAR_R = 51;
-const SAIL_IN = 13;
-const SAIL_OUT = 49;
-const SAIL_W = 11;
-
-// One texel of the sail plane at (a, b) plane units: 0 empty, else a colour.
-function sailTexel(a, b, theta) {
-    const r = Math.hypot(a, b);
-    if (r <= 4.6) return r <= 1.8 ? GOLD[2] : r <= 2.9 ? GOLD[1] : TIMBER[1];
-    for (let k = 0; k < 4; k++) {
-        const t = theta + (k * Math.PI) / 2;
-        const along = a * Math.cos(t) + b * Math.sin(t);
-        const across = -a * Math.sin(t) + b * Math.cos(t);
-        if (along < 0 || along > SPAR_R) continue;
-        if (Math.abs(across) <= 1.05) return across < 0 ? TIMBER[3] : TIMBER[2];
-        if (along < SAIL_IN || along > SAIL_OUT || across < 1.05 || across > SAIL_W) continue;
-        const edge = across > SAIL_W - 1.25 || along > SAIL_OUT - 1.25 || along < SAIL_IN + 1.1;
-        const bar = ((along - SAIL_IN) % 6) < 1.15;
-        if (edge || bar) return TIMBER[2];
-        return across < 3.2 ? hex(ART_RAMPS.ashlar[5]) : hex(ART_RAMPS.ashlar[8]);
-    }
-    return null;
+if (args.includes('--check')) {
+    if (onlyIds || previewDir) throw new Error('--check only verifies sails and cannot be combined with --id or --preview');
+    checkSails();
+    process.exit(0);
 }
-
-function bakeSails() {
-    const png = new PNG({ width: FRAME * FRAMES, height: FRAME });
-    for (let f = 0; f < FRAMES; f++) {
-        const theta = Math.PI / 4 + (f * Math.PI) / (2 * FRAMES);
-        const cell = new Array(FRAME * FRAME).fill(null);
-        for (let y = 0; y < FRAME; y++) {
-            for (let x = 0; x < FRAME; x++) {
-                const sx = x + 0.5 - HUB;
-                const sy = y + 0.5 - HUB;
-                const a = sx / U[0];
-                const b = -(sy - a * U[1]);
-                cell[y * FRAME + x] = sailTexel(a, b, theta);
-            }
-        }
-        for (let y = 0; y < FRAME; y++) {
-            for (let x = 0; x < FRAME; x++) {
-                let rgb = cell[y * FRAME + x];
-                if (!rgb) {
-                    const touches = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => {
-                        const nx = x + dx;
-                        const ny = y + dy;
-                        return nx >= 0 && ny >= 0 && nx < FRAME && ny < FRAME && cell[ny * FRAME + nx];
-                    });
-                    if (!touches) continue;
-                    rgb = INK;
-                }
-                const p = (y * FRAME * FRAMES + f * FRAME + x) * 4;
-                png.data[p] = rgb[0];
-                png.data[p + 1] = rgb[1];
-                png.data[p + 2] = rgb[2];
-                png.data[p + 3] = 255;
-            }
-        }
-    }
-    writePng(join(PROPS, 'prop.windmillSails.png'), png);
-    return png;
-}
-
-mkdirSync(PROPS, { recursive: true });
 const props = ASSETS.map((asset) => [asset.id, () => finish(asset)]);
 const unknown = (onlyIds || []).filter((id) => !props.some(([pid]) => pid === id));
 if (unknown.length) throw new Error(`[finish-isle-landmarks] unknown --id: ${unknown.join(', ')}`);
 const outputs = sailsOnly ? [] : props.filter(([id]) => !onlyIds || onlyIds.includes(id)).map(([id, run]) => [id, run()]);
 if (!onlyIds) outputs.push(['prop.windmillSails', bakeSails()]);
-for (const [id, png] of outputs) console.log(`${id}: ${png.width}x${png.height}`);
-if (previewDir) {
-    mkdirSync(previewDir, { recursive: true });
-    for (const [id, png] of outputs) writePng(join(previewDir, `${id}.png`), png);
+const destination = previewDir || PROPS;
+mkdirSync(destination, { recursive: true });
+for (const [id, png] of outputs) {
+    writePng(join(destination, `${id}.png`), png);
+    console.log(`${id}: ${png.width}x${png.height}`);
 }

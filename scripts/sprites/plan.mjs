@@ -23,11 +23,14 @@ if (!group || !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(group) || !Number.isInteger(frames
     console.error('Use --group <name> --frames <integer 4–16> for a v3 production plan');
     process.exit(1);
 }
-const idsArg = args.find((arg) => arg.startsWith('--ids='));
+const inspect = args.find(arg => arg === '--inspect' || arg.startsWith('--inspect='));
+const inspectIds = option('inspect');
+const ids = option('ids');
+const selection = inspect && inspectIds && !inspectIds.startsWith('--') ? inspectIds : ids;
 const manifest = loadSpriteManifest(manifestPath);
 const entries = collectSpriteEntries(manifest);
-const selectedIds = idsArg
-    ? idsArg.slice('--ids='.length).split(',').map((id) => id.trim()).filter(Boolean)
+const selectedIds = selection !== undefined
+    ? selection.split(',').map((id) => id.trim()).filter(Boolean)
     : entries.map((entry) => entry.id);
 const entriesById = new Map(entries.map((entry) => [entry.id, entry]));
 const missing = selectedIds.filter((id) => !entriesById.has(id));
@@ -47,6 +50,15 @@ let generationCost = 0;
 if (missing.length) {
     console.error(`unknown manifest sprite IDs: ${missing.join(', ')}`);
     process.exit(1);
+}
+
+if (inspect) {
+    if (!selection || !selectedIds.length || selectedIds.length > 10) {
+        console.error('Use --inspect=<id>[,<id>…] or --inspect --ids=<ids> for 1–10 sprites');
+        process.exit(1);
+    }
+    console.log(JSON.stringify(selectedIds.map(id => entriesById.get(id)), null, 2));
+    process.exit(0);
 }
 
 console.log(`Sprite plan: ${selectedIds.length} manifest-backed ID(s)`);
@@ -90,6 +102,8 @@ for (const id of selectedIds) {
 
 if (directionJobs) {
     console.log(`\nProduction total: ${directionJobs} direction jobs; ${generationCost} v3 generations; ${directionJobs} template generations`);
+}
+if (args.includes('--balance')) {
     try {
         const response = await fetch(`${API_BASE}/balance`, {
             headers: { Authorization: `Bearer ${readPixellabToken()}` },

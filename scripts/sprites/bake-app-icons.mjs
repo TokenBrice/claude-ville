@@ -2,9 +2,10 @@
 // ClaudeVille's app icon: Fable's 64 x 64 RPG bust portrait, scaled only by
 // whole numbers, so every block is a sprite pixel.
 //
-//   node scripts/sprites/bake-app-icons.mjs
+//   node scripts/sprites/bake-app-icons.mjs [--check]
 //
-// Rerun after Fable's portrait is regenerated. Outputs:
+// Branding uses the original Fable bust from 27f69bbc. The in-game
+// portrait was remastered independently in 6c8c6914. Outputs:
 //   claudeville/favicon.svg        browser tab (64 x 64 pixel grid)
 //   claudeville/favicon-alert.svg  the same with the attention dot
 //                                  (AttentionService swaps the two)
@@ -16,11 +17,12 @@
 // manifests' "any maskable" purpose holds.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
-import { encodePng, readPng } from './lib/png.mjs';
+import { applyIndexedArt } from './lib/indexed-art.mjs';
+import { readPng, samePixels, writePng } from './lib/png.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
-const PORTRAIT = 'claudeville/assets/sprites/characters/agent.claude.fable/portrait.png';
 const BG = [0x1b, 0x12, 0x0d];
 const ALERT = { cx: 50, cy: 14, ring: 11, dot: 9, color: [0xe0, 0x55, 0x3c] };
 const PNG_SIZES = [{ file: 'icon-192.png', scale: 2, pad: 32 }, { file: 'icon-512.png', scale: 7, pad: 32 }];
@@ -28,10 +30,7 @@ const PNG_SIZES = [{ file: 'icon-192.png', scale: 2, pad: 32 }, { file: 'icon-51
 const hex = (rgb) => '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
 
 function readPortrait() {
-    const portrait = readPng(path.join(ROOT, PORTRAIT));
-    if (portrait.width !== 64 || portrait.height !== 64) {
-        throw new Error(`Expected 64x64 portrait at ${PORTRAIT}, got ${portrait.width}x${portrait.height}`);
-    }
+    const portrait = applyIndexedArt(new PNG({ width: 64, height: 64 }), 'fable-brand');
     const n = portrait.width;
     const grid = [];
     for (let y = 0; y < n; y++) {
@@ -94,17 +93,34 @@ function toPng(grid, scale, pad) {
             png.data[i] = rgb[0]; png.data[i + 1] = rgb[1]; png.data[i + 2] = rgb[2]; png.data[i + 3] = 255;
         }
     }
-    return encodePng(png, { colorType: 2 });
+    return png;
 }
 
-const portrait = readPortrait();
-const outputs = {
-    'claudeville/favicon.svg': toSvg(portrait),
-    'claudeville/favicon-alert.svg': toSvg(withAlertDot(portrait)),
-    'favicon.svg': toSvg(portrait),
-};
-for (const { file, scale, pad } of PNG_SIZES) outputs[`claudeville/${file}`] = toPng(portrait, scale, pad);
-for (const [file, data] of Object.entries(outputs)) {
-    fs.writeFileSync(path.join(ROOT, file), data);
-    console.log(`wrote ${file} (${data.length} bytes)`);
+function main(check) {
+    const portrait = readPortrait();
+    const outputs = {
+        'claudeville/favicon.svg': toSvg(portrait),
+        'claudeville/favicon-alert.svg': toSvg(withAlertDot(portrait)),
+        'favicon.svg': toSvg(portrait),
+    };
+    for (const { file, scale, pad } of PNG_SIZES) outputs[`claudeville/${file}`] = toPng(portrait, scale, pad);
+    for (const [file, data] of Object.entries(outputs)) {
+        const target = path.join(ROOT, file);
+        const svg = typeof data === 'string';
+        if (check) {
+            const current = fs.existsSync(target) && (svg
+                ? fs.readFileSync(target, 'utf8') === data
+                : samePixels(readPng(target), data));
+            if (!current) {
+                console.error(`[bake-app-icons] stale or missing: ${file}`);
+                process.exitCode = 1;
+            }
+        } else {
+            if (svg) fs.writeFileSync(target, data);
+            else writePng(target, data, { colorType: 2 });
+            console.log(`wrote ${file}`);
+        }
+    }
 }
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main(process.argv.includes('--check'));
