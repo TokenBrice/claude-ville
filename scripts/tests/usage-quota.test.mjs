@@ -1304,3 +1304,62 @@ test('Claude Retry-After survives expiry, invalid credentials, rotation, and swi
   assert.equal(usageQuota.fetchUsage().quotaError, null);
   assert.deepEqual(calls, ['Bearer first', 'Bearer other', 'Bearer returned']);
 });
+
+test('quota JSON decodes UTF-8 characters split between chunks', () => {
+  const response = new FakeResponse(200);
+  let parsed;
+  consumeQuotaResponse(response, value => { parsed = value; });
+  for (const byte of Buffer.from('{"name":"月🌿"}')) response.emit('data', Buffer.from([byte]));
+  response.emit('end');
+  assert.deepEqual(parsed, { name: '月🌿' });
+});
+
+test('a delayed completion for the same GLM account cannot overwrite a later attempt', t => {
+  quotaFixture(t);
+  const callbacks = [];
+  setHooks({ glmApiKey: 'fixture', glmRequest: (_, callback) => {
+    callbacks.push(callback);
+    return new FakeHttpRequest();
+  } });
+  tryFetchGlmQuota(NOW);
+  tryFetchGlmQuota(NOW + QUOTA_API_TTL);
+  sendQuotaResponse(callbacks[1], 200, { data: {
+    level: 'new', limits: [{ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 22 }],
+  } });
+  sendQuotaResponse(callbacks[0], 401);
+  assert.equal(readGlmQuota(NOW + QUOTA_API_TTL).plan, 'new');
+});
+
+test('response errors and shutdown retire quota attempts before late replies', t => {
+  quotaFixture(t);
+  const callbacks = [];
+  let changes = 0;
+  setHooks({ onChange: () => changes++, glmApiKey: 'fixture', glmRequest: (_, callback) => {
+    callbacks.push(callback);
+    return new FakeHttpRequest();
+  } });
+  tryFetchGlmQuota(NOW);
+  const response = new FakeResponse(200);
+  callbacks[0](response);
+  response.emit('error', new Error('aborted'));
+  response.emit('data', '{"code":401}');
+  response.emit('end');
+  tryFetchGlmQuota(NOW + QUOTA_API_TTL);
+  usageQuota.shutdown();
+  sendQuotaResponse(callbacks[1], 403);
+  assert.equal(changes, 0);
+});
+
+test('init discards credentials cached under the previous GLM environment', t => {
+  const homeDir = quotaFixture(t);
+  setHooks({ env: { ZAI_API_KEY: 'old' } });
+  assert.equal(usageQuota._test.readGlmApiKey(), 'old');
+  const keys = [];
+  usageQuota.init({ homeDir, env: { ZAI_API_KEY: 'new' }, pollAntigravity: false,
+    glmRequest: options => {
+      keys.push(options.headers.Authorization);
+      return new FakeHttpRequest();
+    },
+  });
+  assert.deepEqual(keys, ['new']);
+});

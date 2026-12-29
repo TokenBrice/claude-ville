@@ -399,7 +399,7 @@ test('after global invalidation all backoff readers use the registry fold on the
     watch.getLiveSessionsForPortrait()]) {
     assert.deepEqual(rows, [{ ...observed, waitReason: 'approval' }]);
   }
-  assert.deepEqual(folds, Array(3).fill({ rows: [observed], now: state.now, threshold: 120_000 }));
+  assert.deepEqual(folds, [{ rows: [observed], now: state.now, threshold: 120_000 }]);
   assert.equal(state.scans, 1);
   assert.equal(watch.getSessionScanStatus().scanning, true);
 });
@@ -525,4 +525,77 @@ test('ENOSPC retries scale with failed paths, retain backoff, and stop on retire
   assert.equal(watch.watcherTopologySnapshot().installed, 1);
   assert.equal(watch.watcherTopologySnapshot().fallbacks, 0);
   assert.equal(watch.getWatchPerf().cacheSizes.watchRetries.entries, 0);
+});
+
+for (const first of ['REST', 'portrait']) {
+  test(`${first} before WebSocket preserves SessionEnd during scan backoff`, t => {
+    const { state, watch } = fixture(t);
+    const { hookOverlay } = require('../../claudeville/adapters/hooks');
+    const id = `end-${first}`;
+    state.clients = 1;
+    state.live = [{ ...finishedLead(), sessionId: `codex-${id}` }];
+    watch.sendUpgradeSnapshot({}, true);
+    state.now += 130_000;
+    state.live = [];
+    watch.markProviderDataDirty({ kind: 'reconcile' });
+    watch.broadcastUpdate();
+    state.now += 10;
+    hookOverlay.ingest({ provider: 'codex', sessionId: id, kind: 'SessionEnd' });
+    watch.markProviderDataDirty({ kind: 'transcript' });
+    watch.markProviderDataDirty({ kind: 'overlay', urgent: true });
+    const rest = () => watch.collectSessionsForClients({ allowStale: true }).sessions;
+    const rows = first === 'REST' ? rest() : watch.getLiveSessionsForPortrait();
+    assert.equal(rows[0].sessionEndedAt, state.now);
+    assert.equal(rest(), rows);
+    assert.equal(watch.getLiveSessionsForPortrait(), rows);
+    if (first === 'portrait') watch.markProviderDataDirty({ kind: 'overlay', urgent: true });
+    t.mock.timers.tick(0);
+    assert.equal(state.broadcasts.at(-1).sessions[0].sessionEndedAt, state.now);
+    assert.equal(watch.getWatchPerf().sessionResidency.residents, 0);
+    state.now += 300;
+    watch.broadcastUpdate();
+    assert.deepEqual(state.broadcasts.at(-1).sessions, []);
+  });
+}
+
+test('idle reconciliation retries at the scan deadline', t => {
+  const { state, watch, wait } = fixture(t);
+  watch.startFileWatcher([]);
+  wait(28_000);
+  state.now += 1_950;
+  watch.collectSessionsForClients();
+  state.now += 50;
+  t.mock.timers.tick(2_000);
+  assert.equal(state.scans, 1);
+  state.now += 250;
+  t.mock.timers.tick(250);
+  assert.equal(state.scans, 2);
+});
+
+test('ENOSPC fallback gives each oversized directory a full scan without spurious changes', t => {
+  const { watch, wait, invalidate } = fixture(t);
+  const root = makeTempDir('watch-oversize-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = ['small', 'one', 'two'].map(name => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    return { type: 'directory', path: dir };
+  });
+  t.mock.method(fs, 'watch', () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); });
+  const entries = Array.from({ length: 2001 }, (_, i) => ({
+    name: String(i), isDirectory: () => false, isFile: () => true,
+  }));
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, options) => dir.startsWith(root)
+    ? entries.slice(0, dir === paths[0].path ? 1 : entries.length) : readdir(dir, options));
+  const stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (file, ...args) => file.startsWith(root) && path.dirname(file) !== root && file !== root
+    ? { size: 1, mtimeMs: START } : stat(file, ...args));
+  watch.startFileWatcher(paths);
+  wait(6_000);
+  const details = watch.getWatchPerf().recursiveWatchFallbackDetails;
+  assert.equal(details.length, 3);
+  assert.ok(details.every(row => row.lastScanAt >= START));
+  assert.deepEqual(details.map(row => row.entriesScanned), [1, 2000, 2000]);
+  assert.equal(invalidate.mock.callCount(), 0);
 });

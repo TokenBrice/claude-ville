@@ -3,6 +3,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
+const { isContainedPath } = require('../server/httpStatic');
 const {
   DATE_KEY_RE,
   SceneValidationError,
@@ -40,10 +41,6 @@ class IlluminatorError extends Error {
     this.name = 'IlluminatorError';
     this.statusCode = statusCode;
   }
-}
-
-function isContainedPath(root, candidate) {
-  return candidate === root || candidate.startsWith(root + path.sep);
 }
 
 function detectImageFormat(buffer) {
@@ -179,17 +176,22 @@ function createIlluminatorService({
 
   function readLocalKeyFile() {
     const { keyFilePath } = getStoragePaths();
+    let fd;
     try {
-      const st = fs.lstatSync(keyFilePath);
-      if (!st.isFile() || st.isSymbolicLink()) return null;
-      // Refuse group- or world-readable key files on POSIX hosts.
-      if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) return null;
-      const raw = fs.readFileSync(keyFilePath, 'utf8');
+      const entry = fs.lstatSync(keyFilePath);
+      if (!entry.isFile()) return null;
+      fd = fs.openSync(keyFilePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino) return null;
+      if (process.platform !== 'win32' && ((st.mode & 0o077) !== 0 || st.uid !== process.getuid())) return null;
+      const raw = fs.readFileSync(fd, 'utf8');
       const parsed = JSON.parse(raw);
       const candidate = typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
       return API_KEY_RE.test(candidate) ? candidate : null;
     } catch {
       return null;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   }
 

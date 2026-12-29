@@ -126,6 +126,7 @@ const ws = createWsTransport({
   sendInitialData: watch.sendInitialData,
   handleWsFocusExternal: bridge.handleWsFocusExternal,
   buildRecoveryFrame: watch.buildRecoveryFrame,
+  onRecoveryPublished: watch.onRecoveryPublished,
   recordSkippedWrite: perf.recordSkippedWrite,
 });
 
@@ -314,23 +315,7 @@ const API_ROUTES = {
   ]),
 };
 
-const POST_ONLY_API_ROUTES = new Set([
-  '/api/ingest/hook',
-  '/api/ingest/hobotnica',
-  '/api/focus',
-  '/api/illuminator/config',
-  '/api/illuminator/generate',
-  '/api/illuminator/delete',
-]);
-
-const GET_ONLY_API_ROUTES = new Set([
-  '/api/spend',
-  '/api/portrait',
-  '/api/portrait/status',
-  '/api/illuminator/status',
-  '/api/illuminator/plates',
-  '/api/illuminator/plate',
-]);
+const ALL_API_PATHS = new Set(Object.values(API_ROUTES).flatMap(routes => [...routes.keys()]));
 
 const server = http.createServer((req, res) => {
   const localRequest = validateLocalRequest(req);
@@ -351,7 +336,7 @@ const server = http.createServer((req, res) => {
   const pathname = parsedUrl.pathname;
 
   const apiHandler = API_ROUTES[req.method]?.get(pathname);
-  if (!apiHandler && (POST_ONLY_API_ROUTES.has(pathname) || GET_ONLY_API_ROUTES.has(pathname))) {
+  if (!apiHandler && ALL_API_PATHS.has(pathname)) {
     return sendError(res, 405, 'Method Not Allowed');
   }
 
@@ -444,6 +429,7 @@ function startServer() {
 // ─── Error handling ────────────────────────────────────────
 
 server.on('error', (err) => {
+  process.exitCode = 1;
   if (err.code === 'EADDRINUSE') {
     console.error(`Port ${PORT} is already in use.`);
   } else {

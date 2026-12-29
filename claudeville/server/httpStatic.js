@@ -32,9 +32,9 @@ function normalizedHeader(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
-function acceptsGzip(req) {
+function acceptsEncoding(req, encoding) {
   const header = normalizedHeader(req?.headers?.['accept-encoding']);
-  if (!header) return false;
+  if (!header) return encoding === 'identity';
   let wildcardQuality = null;
   for (const entry of header.split(',')) {
     const [name, ...parameters] = entry.split(';').map(part => part.trim());
@@ -43,27 +43,10 @@ function acceptsGzip(req) {
       const match = parameter.match(/^q\s*=\s*(0(?:\.\d*)?|1(?:\.0*)?)$/);
       if (match) quality = Number(match[1]);
     }
-    if (name === 'gzip') return quality > 0;
+    if (name === encoding) return quality > 0;
     if (name === '*') wildcardQuality = quality;
   }
-  return wildcardQuality !== null && wildcardQuality > 0;
-}
-
-function acceptsIdentity(req) {
-  const header = normalizedHeader(req?.headers?.['accept-encoding']);
-  if (!header) return true;
-  let wildcardQuality = null;
-  for (const entry of header.split(',')) {
-    const [name, ...parameters] = entry.split(';').map(part => part.trim());
-    let quality = 1;
-    for (const parameter of parameters) {
-      const match = parameter.match(/^q\s*=\s*(0(?:\.\d*)?|1(?:\.0*)?)$/);
-      if (match) quality = Number(match[1]);
-    }
-    if (name === 'identity') return quality > 0;
-    if (name === '*') wildcardQuality = quality;
-  }
-  return wildcardQuality === null || wildcardQuality > 0;
+  return wildcardQuality === null ? encoding === 'identity' : wildcardQuality > 0;
 }
 
 function gzipResponse(req, res, statusCode, body, headers = {}) {
@@ -71,7 +54,7 @@ function gzipResponse(req, res, statusCode, body, headers = {}) {
   const responseHeaders = { ...headers, Vary: 'Accept-Encoding' };
   const isHead = req?.method === 'HEAD';
 
-  if ((source.length < MIN_GZIP_BYTES && acceptsIdentity(req)) || !acceptsGzip(req)) {
+  if ((source.length < MIN_GZIP_BYTES && acceptsEncoding(req, 'identity')) || !acceptsEncoding(req, 'gzip')) {
     responseHeaders['Content-Length'] = source.length;
     res.writeHead(statusCode, responseHeaders);
     res.end(isHead ? undefined : source);
@@ -96,6 +79,7 @@ function gzipResponse(req, res, statusCode, body, headers = {}) {
 function sendJson(res, statusCode, data) {
   gzipResponse(res.req, res, statusCode, JSON.stringify(data), {
     'Content-Type': 'application/json; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
   });
 }
 
@@ -288,9 +272,13 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
       return sendError(res, 404, 'Changelog not found');
     }
 
-    const headers = { 'Content-Type': 'text/plain; charset=utf-8', Vary: 'Accept-Encoding' };
+    const headers = {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      Vary: 'Accept-Encoding',
+    };
     let body = changelogCache.content;
-    if (acceptsGzip(req)) {
+    if (acceptsEncoding(req, 'gzip')) {
       changelogCache.gzip ??= zlib.gzipSync(body);
       body = changelogCache.gzip;
       headers['Content-Encoding'] = 'gzip';
@@ -310,6 +298,7 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
   }
 
   function serveContainedFile(req, res, parsedUrl, { root, realRoot, label = 'Static', allow = null }) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendError(res, 405, 'Method Not Allowed');
     if (process.env.DEBUG_STATIC) {
       console.log(`[${label}] request`, req.url);
     }
@@ -367,7 +356,7 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
       const ext = path.extname(filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] || 'application/octet-stream';
       const canGzip = ['.css', '.js', '.mjs', '.json', '.html', '.yaml', '.yml', '.svg', '.webmanifest'].includes(ext);
-      const useGzip = canGzip && acceptsGzip(req);
+      const useGzip = canGzip && acceptsEncoding(req, 'gzip');
       const cache = ext === '.js' || ext === '.mjs' ? modules : assets;
 
       async function serve(entry) {
@@ -384,8 +373,7 @@ function createHttpStatic(STATIC_ROOT, CHANGELOG_PATH) {
         };
         if (canGzip) headers.Vary = 'Accept-Encoding';
         if (useGzip) headers['Content-Encoding'] = 'gzip';
-        if ((req.method === 'GET' || req.method === 'HEAD')
-          && ifNoneMatchMatches(req.headers['if-none-match'], headers.ETag)) {
+        if (ifNoneMatchMatches(req.headers['if-none-match'], headers.ETag)) {
           res.writeHead(304, headers);
           return res.end();
         }

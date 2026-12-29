@@ -8,6 +8,7 @@ const WS_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
 // write has not drained within the stall timeout (checked by the heartbeat).
 const WS_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const WS_DRAIN_STALL_MS = 30_000;
+const WS_CLOSE_GRACE_MS = 1_000;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 const WS_STALE_AFTER_MS = 90_000;
 const WS_MAX_PAYLOAD_BYTES = 256 * 1024;
@@ -19,7 +20,7 @@ const RESYNC_FRESH_WINDOW_MS = 5_000;
 
 function createWsTransport({
   validateLocalRequest, onFirstWebSocketClient, onLastWebSocketClient, sendUpgradeSnapshot, sendInitialData,
-  handleWsFocusExternal, buildRecoveryFrame, recordSkippedWrite,
+  handleWsFocusExternal, buildRecoveryFrame, onRecoveryPublished, recordSkippedWrite,
 }) {
   const wsClients = new Set();
   let heartbeatTimer = null;
@@ -118,7 +119,7 @@ function createWsTransport({
     }
 
     socket.write(responseStr, (err) => {
-      if (socket.destroyed || !socket.writable) return;
+      if (socket._cvClosed || socket.destroyed || !socket.writable) return;
       if (err) {
         socket.destroy();
         return;
@@ -135,7 +136,7 @@ function createWsTransport({
   }
 
   function processWebSocketData(socket, buffer) {
-    if (!Buffer.isBuffer(buffer) || buffer.length === 0) return;
+    if (socket._cvClosed || !Buffer.isBuffer(buffer) || buffer.length === 0) return;
     socket._cvFrameBuffer = socket._cvFrameBuffer && socket._cvFrameBuffer.length > 0
       ? Buffer.concat([socket._cvFrameBuffer, buffer])
       : buffer;
@@ -147,7 +148,7 @@ function createWsTransport({
 
     while (!socket.destroyed && socket._cvFrameBuffer.length > 0) {
       const consumed = handleWebSocketFrame(socket, socket._cvFrameBuffer);
-      if (consumed === 0) break;
+      if (socket._cvClosed || consumed === 0) break;
       if (consumed < 0) {
         closeWebSocket(socket, Math.abs(consumed));
         return;
@@ -225,17 +226,23 @@ function createWsTransport({
   }
 
   function closeWebSocket(socket, code = 1000, { sendFrame = true } = {}) {
-    if (!socket) return;
+    if (!socket || socket._cvClosed) return;
+    socket._cvClosed = true;
+    socket._cvFrameBuffer = null;
     const removed = wsClients.delete(socket);
-    if (socket._cvInitialTimer) {
-      clearTimeout(socket._cvInitialTimer);
-      socket._cvInitialTimer = null;
-    }
     socket._cvPendingControls = null;
     socket._cvNeedsFullUpdate = false;
     socket._cvDraining = false;
     if (removed && wsClients.size === 0) onLastWebSocketClient();
-    if (!sendFrame || socket.destroyed || !socket.writable) return;
+    if (socket.destroyed) return;
+    if (!sendFrame || !socket.writable) {
+      socket.destroy();
+      return;
+    }
+    // A half-closed peer can keep writing after our close frame.
+    const grace = setTimeout(() => socket.destroy(), WS_CLOSE_GRACE_MS);
+    grace.unref?.();
+    socket.once('close', () => clearTimeout(grace));
 
     const frame = code == null
       ? createWebSocketFrame('', 0x8)
@@ -270,8 +277,8 @@ function createWsTransport({
         // a full init, so the client rebuilds its baseline and its watchdog
         // clears; a watchdog retry (10 s) lands past the window and republishes.
         const fresh = Date.now() - lastResyncFreshAt >= RESYNC_FRESH_WINDOW_MS;
-        if (fresh) lastResyncFreshAt = Date.now();
-        sendInitialData(socket, fresh ? { forceFresh: true } : {});
+        const published = sendInitialData(socket, fresh ? { forceFresh: true } : {});
+        if (fresh && published) lastResyncFreshAt = Date.now();
       } else if (data.type === 'focus-external') {
         handleWsFocusExternal(socket, data);
       }
@@ -307,9 +314,10 @@ function createWsTransport({
     try {
       // A later init supersedes a snapshot error, and vice versa.
       const control = data.type === 'snapshot-error' ? 'init' : data.type;
-      writeWebSocketFrame(socket, createWebSocketFrame(JSON.stringify(data)), control);
+      return writeWebSocketFrame(socket, createWebSocketFrame(JSON.stringify(data)), control);
     } catch {
       closeWebSocket(socket, null, { sendFrame: false });
+      return false;
     }
   }
 
@@ -318,6 +326,7 @@ function createWsTransport({
     // serializing the full payload, and vice versa.
     let fullFrame = null;
     let deltaFrame = null;
+    let published = false;
     for (const socket of wsClients) {
       if (socket === except) continue;
       if (socket._cvDraining) {
@@ -326,16 +335,17 @@ function createWsTransport({
       }
       if (serializedDelta && socket._cvDeltaVersion === 2) {
         if (!deltaFrame) deltaFrame = createWebSocketFrame(serializedDelta);
-        writeWebSocketFrame(socket, deltaFrame, 'update');
+        if (writeWebSocketFrame(socket, deltaFrame, 'update')) published = true;
       } else {
         if (!fullFrame) fullFrame = createWebSocketFrame(JSON.stringify(fullMessage));
-        writeWebSocketFrame(socket, fullFrame, 'update');
+        if (writeWebSocketFrame(socket, fullFrame, 'update')) published = true;
       }
     }
+    return published;
   }
 
   function writeWebSocketFrame(socket, frame, kind = null) {
-    if (!socket || socket.destroyed || !socket.writable) {
+    if (!socket || socket._cvClosed || socket.destroyed || !socket.writable) {
       closeWebSocket(socket, null, { sendFrame: false });
       return false;
     }
@@ -361,9 +371,9 @@ function createWsTransport({
       return false;
     }
     try {
-      const ok = socket.write(frame);
-      if (!ok) beginDraining(socket);
-      return ok;
+      // A false write result still accepts this frame. Only later writes wait.
+      if (!socket.write(frame)) beginDraining(socket);
+      return true;
     } catch {
       closeWebSocket(socket, null, { sendFrame: false });
       return false;
@@ -389,11 +399,13 @@ function createWsTransport({
     if (socket._cvNeedsFullUpdate) socket._cvPendingControls?.delete('init');
     for (const [kind, frame] of socket._cvPendingControls || []) {
       socket._cvPendingControls.delete(kind);
-      if (!writeWebSocketFrame(socket, frame)) return;
+      if (!writeWebSocketFrame(socket, frame, kind)) return;
+      if (kind === 'init') onRecoveryPublished();
+      if (socket._cvDraining) return;
     }
     if (socket._cvNeedsFullUpdate) {
       socket._cvNeedsFullUpdate = false;
-      wsSend(socket, buildRecoveryFrame());
+      if (wsSend(socket, buildRecoveryFrame())) onRecoveryPublished();
     }
   }
 

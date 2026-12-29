@@ -397,7 +397,7 @@ function consumeQuotaResponse(res, onJson, { maxBytes = QUOTA_RESPONSE_MAX_BYTES
     return;
   }
 
-  let body = '';
+  const chunks = [];
   let bodyBytes = 0;
   let overflowed = false;
   res.on('data', chunk => {
@@ -405,16 +405,16 @@ function consumeQuotaResponse(res, onJson, { maxBytes = QUOTA_RESPONSE_MAX_BYTES
     bodyBytes += Buffer.byteLength(chunk);
     if (bodyBytes > maxBytes) {
       overflowed = true;
-      body = '';
+      chunks.length = 0;
       res.destroy();
       return;
     }
-    body += chunk;
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   });
   res.on('end', () => {
     if (overflowed) return;
     try {
-      onJson(JSON.parse(body));
+      onJson(JSON.parse(Buffer.concat(chunks, bodyBytes).toString('utf8')));
     } catch { /* parse failed; retry on the next cycle */ }
   });
 }
@@ -442,6 +442,7 @@ function createQuotaChannel({
     return { data: null, nextAttemptAt, lastSuccessTs: 0, error: null, fingerprint, backingOff: false };
   }
   let state = emptyState();
+  let attemptId = 0;
   // Retry-After belongs to the account, even while its credentials are
   // expired, unreadable, or temporarily replaced by another account's.
   const throttles = new Map();
@@ -521,18 +522,21 @@ function createQuotaChannel({
     const endpoint = url();
     if (!endpoint) return;
 
+    const attempt = ++attemptId;
     const requestState = state;
     requestState.nextAttemptAt = now + QUOTA_API_TTL;
     requestState.backingOff = false;
     const isCurrent = () => {
-      if (state !== requestState) return false;
+      if (attempt !== attemptId || state !== requestState) return false;
       if (!responseCredentialTime) return true;
       const checkedAt = responseCredentialTime(now);
       const current = readCredential(checkedAt);
       return fingerprint(current) === account && secret(current) === token && !credentialError?.(current, checkedAt);
     };
     const backOff = () => {
-      if (state === requestState) requestState.backingOff = true;
+      if (!isCurrent()) return;
+      attemptId++;
+      requestState.backingOff = true;
     };
     const options = {
       hostname: endpoint.hostname,
@@ -544,6 +548,7 @@ function createQuotaChannel({
     const requester = quotaHooks[requestHook] || https.request;
     try {
       const req = requester(options, res => {
+        res.on('error', backOff);
         consumeQuotaResponse(res, data => {
           if (isCurrent()) recordSuccess(data);
         }, {
@@ -560,12 +565,13 @@ function createQuotaChannel({
       if (body === undefined) req.end();
       else req.end(body);
     } catch {
-      if (state === requestState) recordFailure('invalid-credential', {}, now);
+      if (isCurrent()) recordFailure('invalid-credential', {}, now);
     }
   }
 
   return {
     poll,
+    retire() { attemptId++; },
     recordSuccess,
     recordFailure,
     get data() { return state.data; },
@@ -1373,6 +1379,7 @@ function init({
   quotaHooks.env = env;
   quotaHooks.homeDir = homeDir;
   antigravityCredentials.reset();
+  glmCredentials.reset();
   // Initial quota attempts
   claudeQuota.poll();
   glmQuota.poll();
@@ -1382,6 +1389,9 @@ function init({
 
 function shutdown() {
   stopAntigravityCachePoller();
+  claudeQuota.retire();
+  glmQuota.retire();
+  antigravityOauthQuota.retire();
 }
 
 module.exports = {

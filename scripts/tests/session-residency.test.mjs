@@ -215,8 +215,23 @@ test('hook approvals and resolutions fold over absent rows without resurrecting 
     assert.equal(send('Stop').turnState, 'awaiting_input');
     now += HOOK_EXPIRY_MS;
     assert.equal(read().turnState, 'awaiting_input');
-    assert.equal(send('SessionEnd').sessionEndedAt, now);
+    const ended = send('SessionEnd');
+    assert.equal(ended.sessionEndedAt, now);
+    assert.equal(read().sessionEndedAt, now);
+    residency.acknowledgePublished([{ ...ended, sessionEndedAt: now - 1 }]);
+    assert.equal(read().sessionEndedAt, now);
+    residency.acknowledgePublished([ended]);
     assert.equal(read(), undefined);
+    assert.equal(residency.size, 0);
+});
+
+test('an unpublished terminal push expires without another live observation', () => {
+    const residency = new SessionResidency({ ttlMs: 100 });
+    residency.merge([session('pending', 'tool_pending')], T);
+    const [absent] = residency.merge([], T + 10);
+    residency.commitResidentResolutions([{ ...absent, signalSource: 'push', signalObservedAt: T + 11, sessionEndedAt: T + 11 }]);
+    assert.equal(residency.merge([], T + 100)[0].sessionEndedAt, T + 11);
+    assert.deepEqual(residency.merge([], T + 111), []);
     assert.equal(residency.size, 0);
 });
 

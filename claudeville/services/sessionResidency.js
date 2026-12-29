@@ -81,6 +81,10 @@ class SessionResidency {
       const id = session?.sessionId;
       if (!id) continue;
       const previous = this._residents.get(id);
+      if (previous && session.sessionEndedAt) {
+        previous.session = session;
+        continue;
+      }
       // Only a session we were actually serving from residency counts as
       // resumed; refreshing a still-live retained session is not a resumption.
       if (previous?.absent) this._stats.resumed++;
@@ -114,8 +118,13 @@ class SessionResidency {
     for (const [id, record] of this._residents) {
       if (liveIds.has(id)) continue;
       if (record.session.sessionEndedAt) {
-        this._residents.delete(id);
-        live.push(record.session);
+        if (now - record.session.sessionEndedAt >= this.ttlMs) {
+          this._residents.delete(id);
+          this._stats.expired++;
+        } else {
+          record.absent = true;
+          live.push(record.session);
+        }
         continue;
       }
       const hookExpired = record.session.signalSource === 'hook' && record.session.waitReason
@@ -133,6 +142,48 @@ class SessionResidency {
     }
     this._enforceCap(retained);
     return live.concat(retained.filter(session => this._residents.has(session.sessionId)));
+  }
+
+  commitResidentResolutions(rows) {
+    // A second merge would count a resumption and renew lastLiveAt. Only
+    // replace the lifecycle of an absent record, never its disk observation.
+    for (const row of rows) {
+      if (row.signalSource !== 'hook' && row.signalSource !== 'push') continue;
+      const record = this._residents.get(row.sessionId);
+      if (!record?.absent) continue;
+      const prior = record.session;
+      const priorAt = prior.signalObservedAt ?? prior.pendingSince ?? prior.awaitingSince ?? prior.lastActivity ?? 0;
+      if (!(row.signalObservedAt > priorAt)) continue;
+      if (row.sessionEndedAt) {
+        record.session = row;
+      } else if (!row.waitReason && (prior.turnState !== row.turnState || prior.openQuestion || prior.waitReason)) {
+        record.session = {
+          ...prior,
+          turnState: row.turnState,
+          pendingTool: row.pendingTool,
+          pendingSince: row.pendingSince,
+          awaitingSince: row.awaitingSince,
+          waitReason: null,
+          waitAudience: row.waitAudience,
+          openQuestion: null,
+          promptDetail: row.promptDetail,
+          signalSource: row.signalSource,
+          signalObservedAt: row.signalObservedAt,
+          signalStale: true,
+        };
+      }
+    }
+    return rows;
+  }
+
+  // REST and portrait reads can precede the broadcast by several generations.
+  // Only release the exact terminal observation published to WebSocket clients.
+  acknowledgePublished(rows) {
+    for (const row of rows) {
+      if (row.sessionEndedAt && this._residents.get(row.sessionId)?.session.sessionEndedAt === row.sessionEndedAt) {
+        this._residents.delete(row.sessionId);
+      }
+    }
   }
 
   // Ask once per merge for every finished lead, live or retained. A state

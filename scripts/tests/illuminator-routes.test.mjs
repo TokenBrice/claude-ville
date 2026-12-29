@@ -486,3 +486,21 @@ test('server.js registers all 6 illuminator routes with strict GET/POST method g
     assert.equal((await httpRequest(port, '/api/illuminator/generate', { method: 'GET' })).status, 405);
     assert.equal((await httpRequest(port, '/api/illuminator/delete', { method: 'GET' })).status, 405);
 });
+
+test('local key checks ownership on the opened file and refuses links', { skip: process.platform === 'win32' }, t => {
+    const baseDir = makeTempDir('claudeville-key-owner-');
+    t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+    const file = path.join(baseDir, 'illuminator-key.json');
+    const target = path.join(baseDir, 'target');
+    fs.writeFileSync(target, JSON.stringify({ apiKey: 'test-local-key' }), { mode: 0o600 });
+    fs.symlinkSync(target, file);
+    const service = createIlluminatorService({ baseDir, env: {} });
+    assert.equal(service.getStatus().configured, false);
+    fs.unlinkSync(file);
+    fs.renameSync(target, file);
+    const fstat = fs.fstatSync;
+    const check = t.mock.method(fs, 'fstatSync', fd => Object.assign(fstat(fd), { uid: process.getuid() + 1 }));
+    assert.equal(service.getStatus().configured, false);
+    assert.equal(check.mock.callCount(), 1);
+    assert.throws(() => fstat(check.mock.calls[0].arguments[0]), { code: 'EBADF' });
+});

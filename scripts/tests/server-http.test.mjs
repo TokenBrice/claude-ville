@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { makeTempDir } from './support/tmp.mjs';
 import './support/adapter-fixture-env.cjs';
+import { normalizeReasoningEffort } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
+import { oklabToSrgb, srgbToOklab } from '../../claudeville/src/domain/utils/PaletteSwap.js';
 
 const require = createRequire(import.meta.url);
 const changelogPath = fileURLToPath(new URL('../../CHANGELOG.md', import.meta.url));
@@ -99,6 +101,7 @@ test('local HTTP route contracts', async (t) => {
   await t.test('daily spend is read-only, dated, and as local as the other routes', async () => {
     const today = await get(port, '/api/spend');
     assert.equal(today.status, 200);
+    assert.equal(today.headers['x-content-type-options'], 'nosniff');
     const { date, day } = JSON.parse(today.body);
     assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
     assert.deepEqual([day.tokens, day.cost, day.jobs], [0, 0, []]);
@@ -108,6 +111,15 @@ test('local HTTP route contracts', async (t) => {
     assert.equal((await get(port, '/api/spend', { Host: 'example.test' })).status, 421);
     assert.equal((await get(port, '/api/spend', { Origin: 'http://example.test' })).status, 403);
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/spend`, { method: 'POST' })).status, 405);
+  });
+
+  await t.test('every registered API path rejects unsupported methods', async () => {
+    for (const [method, route] of [['POST', 'sessions'], ['GET', 'session-details'], ['HEAD', 'teams'], ['PUT', 'usage']]) {
+      const response = await fetch(`http://127.0.0.1:${port}/api/${route}`, { method });
+      assert.equal(response.status, 405, `${method} ${route}`);
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      await response.arrayBuffer();
+    }
   });
 
   await t.test('changelog negotiates gzip and caches the source by mtime and size', async (tt) => {
@@ -125,6 +137,7 @@ test('local HTTP route contracts', async (t) => {
       return Buffer.from(content);
     });
     const identity = await get(port, '/api/changelog');
+    assert.equal(identity.headers['x-content-type-options'], 'nosniff');
     assert.equal(identity.status, 200);
     assert.equal(identity.headers['content-type'], 'text/plain; charset=utf-8');
     assert.equal(identity.headers.vary, 'Accept-Encoding');
@@ -271,4 +284,53 @@ test('local HTTP route contracts', async (t) => {
     assert.equal(recovered.status, 200);
     assert.equal((await recovered.json()).sessionId, 'focus-fixture-session');
   });
+});
+
+test('focus relay rejects unsafe tokens and replies once on request failure or premature close', t => {
+  const { createHobotnicaBridge } = require('../../claudeville/server/hobotnicaBridge');
+  const home = makeTempDir('claudeville-focus-');
+  const original = process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
+  const file = path.join(home, 'token');
+  process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE = file;
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    if (original === undefined) delete process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE;
+    else process.env.CLAUDEVILLE_HOBOTNICA_TOKEN_FILE = original;
+  });
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+  const replies = [];
+  const bridge = createHobotnicaBridge({ loopbackHost: '127.0.0.1', wsSend: (_, data) => replies.push(data) });
+  const socket = { writable: true };
+  const relay = () => bridge.handleWsFocusExternal(socket, { threadId: 'fixture' });
+  const request = t.mock.method(http, 'request', () => { throw new Error('fixture failure'); });
+  for (const token of ['first\nsecond', 'bad\ttoken', 'non-ascii-ø']) {
+    fs.writeFileSync(file, token, { mode: 0o600 });
+    relay();
+    assert.equal(replies.pop().reason, 'unconfigured');
+  }
+  assert.equal(request.mock.callCount(), 0);
+  fs.writeFileSync(file, 'fixture-token\n');
+  relay();
+  assert.equal(replies.pop().reason, 'unreachable');
+  assert.equal(socket._cvFocusExternalInFlight, false);
+
+  const pending = [];
+  request.mock.mockImplementation(() => {
+    const req = Object.assign(new EventEmitter(), { setTimeout() {}, end() {} });
+    pending.push(req);
+    return req;
+  });
+  now += 501;
+  relay();
+  pending[0].emit('close');
+  assert.equal(replies.pop().reason, 'unreachable');
+  now += 501;
+  relay();
+  pending[0].emit('error', new Error('late'));
+  assert.equal(socket._cvFocusExternalInFlight, true);
+  pending[1].emit('error', new Error('unreachable'));
+  pending[1].emit('close');
+  assert.equal(socket._cvFocusExternalInFlight, false);
+  assert.deepEqual(replies.map(reply => reply.reason), ['unreachable']);
 });

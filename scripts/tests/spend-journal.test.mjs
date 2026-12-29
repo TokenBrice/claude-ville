@@ -486,3 +486,47 @@ test('server counters reconcile separately and a caught-up server can correct a 
   page.sample();
   assert.equal(page.today.tokens, 100, 'even an unchanged day can advance a baseline');
 });
+
+test('saving keeps all 1,001 live counters and bounds only historical counters', async t => {
+  const { boot, observe, file } = await journalFixture(t);
+  const journal = await boot();
+  const rows = Array.from({ length: 1001 }, (_, i) => session(`active-${i}`, 20, 1, {
+    tokenUsage: { output: 20, turnCount: 1 },
+  }));
+  await observe(journal, rows);
+  rows.at(-1).tokenUsage.output++;
+  await observe(journal, rows, 60_000);
+  await observe(journal, rows, 60_000);
+  assert.equal(journal.read().day.tokens, 1);
+  assert.equal(journal.read().baselines.length, rows.length);
+  assert.equal(JSON.parse(fs.readFileSync(file)).baselines.length, rows.length);
+  await observe(journal, [session('new', 5, 1)]);
+  await journal.stop();
+  const saved = JSON.parse(fs.readFileSync(file));
+  assert.equal(saved.baselines.filter(([id]) => id.startsWith('active-')).length, 1000);
+});
+
+test('removing a corrupt file before the first save allows recovery', async t => {
+  const { boot, file, observe } = await journalFixture(t);
+  t.mock.method(console, 'warn', () => {});
+  fs.writeFileSync(file, '{');
+  const journal = await boot();
+  fs.unlinkSync(file);
+  await observe(journal, [session('lead', 10, 1)]);
+  await observe(journal, [session('lead', 15, 2)]);
+  await journal.stop();
+  assert.equal(JSON.parse(fs.readFileSync(file)).days['2026-12-24'].tokens, 5);
+});
+
+test('reads use the local date during startup and stop waits for the ledger', async t => {
+  const { dir, file } = await journalFixture(t, new Date(2026, 11, 24, 0, 5).getTime());
+  const journal = createSpendJournal({ dir });
+  assert.equal(journal.read().date, '2026-12-24');
+  const starting = journal.start();
+  assert.deepEqual(journal.read(), { date: '2026-12-24', day: null, dates: [] });
+  assert.equal(journal.read('2026-12-22').date, '2026-12-22');
+  await journal.stop();
+  await starting;
+  assert.equal(JSON.parse(fs.readFileSync(file)).date, '2026-12-24');
+  assert.equal(journal.read().day, null);
+});

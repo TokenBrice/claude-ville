@@ -169,7 +169,6 @@ try {
     type: 'directory',
     path: fallbackRoot,
     filters: ['.jsonl'],
-    recursive: true,
   }, 5);
   assert.equal(fallback.entriesScanned, 5, 'fallback must account for traversed entries');
   assert.equal(fallback.truncated, true, 'fallback must report an exhausted shared budget');

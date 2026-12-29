@@ -61,7 +61,7 @@ function createHobotnicaBridge({
     });
   }
 
-  let _bridgeTokenCache = { key: null, token: null };
+  let bridgeTokenCache = null;
   const BRIDGE_TOKEN_MAX_BYTES = 4096;
 
   function bridgeTokenFilePath() {
@@ -83,79 +83,36 @@ function createHobotnicaBridge({
   // Fail-closed 0600 bridge token reader: symlinks (file or parent dir),
   // non-owner UIDs, missing/empty files, and group/world-accessible modes on
   // POSIX are rejected.
+  function validTokenStat(stat) {
+    return stat.isFile() && stat.size > 0 && stat.size <= BRIDGE_TOKEN_MAX_BYTES
+      && (process.platform === 'win32' || ((stat.mode & 0o077) === 0 && stat.uid === process.getuid()));
+  }
+
   function readBridgeTokenFile() {
     const filePath = bridgeTokenFilePath();
-    const parentDir = path.dirname(filePath);
-    let parentStat;
-    let lstat;
-    try {
-      parentStat = fs.lstatSync(parentDir);
-      lstat = fs.lstatSync(filePath);
-    } catch {
-      _bridgeTokenCache = { key: null, token: null };
-      return null;
-    }
-    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
-      _bridgeTokenCache = { key: null, token: null };
-      return null;
-    }
-    if (!lstat.isFile() || lstat.isSymbolicLink()) {
-      _bridgeTokenCache = { key: null, token: null };
-      return null;
-    }
-    const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
-    if (process.platform !== 'win32') {
-      if ((lstat.mode & 0o077) !== 0) {
-        _bridgeTokenCache = { key: null, token: null };
-        return null;
-      }
-      if (currentUid !== null && lstat.uid !== currentUid) {
-        _bridgeTokenCache = { key: null, token: null };
-        return null;
-      }
-    }
-    if (lstat.size <= 0 || lstat.size > BRIDGE_TOKEN_MAX_BYTES) {
-      _bridgeTokenCache = { key: null, token: null };
-      return null;
-    }
-    const cacheKey = `${filePath}|${parentStat.dev}:${parentStat.ino}|${lstat.dev}:${lstat.ino}:${lstat.size}:${lstat.mtimeMs}:${lstat.mode}:${lstat.uid}`;
-    if (_bridgeTokenCache.key === cacheKey && _bridgeTokenCache.token) {
-      return _bridgeTokenCache.token;
-    }
+    const cached = bridgeTokenCache;
+    bridgeTokenCache = null;
     let fd;
     try {
-      const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-      fd = fs.openSync(filePath, flags);
+      const parent = fs.lstatSync(path.dirname(filePath));
+      const entry = fs.lstatSync(filePath);
+      if (!parent.isDirectory() || !validTokenStat(entry)) return null;
+      const key = `${filePath}|${parent.dev}:${parent.ino}|${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeMs}:${entry.ctimeMs}`;
+      if (cached?.key === key) {
+        bridgeTokenCache = cached;
+        return cached.token;
+      }
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
       const opened = fs.fstatSync(fd);
-      if (!opened.isFile()) {
-        _bridgeTokenCache = { key: null, token: null };
-        return null;
-      }
-      if (process.platform !== 'win32') {
-        if ((opened.mode & 0o077) !== 0) {
-          _bridgeTokenCache = { key: null, token: null };
-          return null;
-        }
-        if (currentUid !== null && opened.uid !== currentUid) {
-          _bridgeTokenCache = { key: null, token: null };
-          return null;
-        }
-      }
-      if (opened.size <= 0 || opened.size > BRIDGE_TOKEN_MAX_BYTES) {
-        _bridgeTokenCache = { key: null, token: null };
-        return null;
-      }
+      if (!validTokenStat(opened) || opened.dev !== entry.dev || opened.ino !== entry.ino) return null;
       const buffer = Buffer.allocUnsafe(opened.size);
-      const bytesRead = fs.readSync(fd, buffer, 0, opened.size, 0);
-      const token = buffer.toString('utf8', 0, bytesRead).trim();
-      if (!token) {
-        _bridgeTokenCache = { key: null, token: null };
-        return null;
-      }
-      _bridgeTokenCache = { key: cacheKey, token };
-      return token;
+      if (fs.readSync(fd, buffer, 0, opened.size, 0) !== opened.size) return null;
+      // Allow the file's final line ending, but never forward control characters.
+      const token = buffer.toString('utf8').replace(/\r?\n$/, '');
+      if (!/^[\x20-\x7e]+$/.test(token) || !token.trim()) return null;
+      bridgeTokenCache = { key, token: token.trim() };
+      return bridgeTokenCache.token;
     } catch {
-      _bridgeTokenCache = { key: null, token: null };
       return null;
     } finally {
       if (fd !== undefined) {
@@ -335,19 +292,8 @@ function createHobotnicaBridge({
       }
     };
 
-    // Fixed loopback target only: never trust or forward any URL from client or push payloads.
-    const req = http.request({
-      hostname: loopbackHost,
-      port,
-      method: 'POST',
-      path: '/api/cockpit/focus',
-      headers: {
-        Host: `${loopbackHost}:${port}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(bodyStr),
-        Authorization: `Bearer ${token}`,
-      },
-    }, (res) => {
+    const unreachable = () => reply({ ok: false, reason: 'unreachable' });
+    function onResponse(res) {
       const statusCode = Number(res.statusCode) || 0;
       const chunks = [];
       let totalBytes = 0;
@@ -382,29 +328,41 @@ function createHobotnicaBridge({
         }
         reply({ ok: false, statusCode });
       });
-      res.on('error', () => {
-        reply({ ok: false, reason: 'unreachable' });
+      res.on('error', unreachable);
+      res.on('close', unreachable);
+    }
+
+    try {
+      // Fixed loopback target only: never trust or forward any URL from client or push payloads.
+      const req = http.request({
+        hostname: loopbackHost,
+        port,
+        method: 'POST',
+        path: '/api/cockpit/focus',
+        headers: {
+          Host: `${loopbackHost}:${port}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+          Authorization: `Bearer ${token}`,
+        },
+      }, onResponse);
+      req.on('error', unreachable);
+      req.on('close', unreachable);
+      req.setTimeout(2000, () => {
+        reply({ ok: false, reason: 'timeout' });
+        req.destroy();
       });
-    });
-    req.setTimeout(2000, () => {
-      req.destroy(new Error('timeout'));
-    });
-    req.on('error', (err) => {
-      reply({
-        ok: false,
-        reason: err?.message === 'timeout' ? 'timeout' : 'unreachable',
-      });
-    });
-    req.on('close', () => {
-      socket._cvFocusExternalInFlight = false;
-    });
-    req.end(bodyStr);
+      req.end(bodyStr);
+    } catch {
+      unreachable();
+    }
   }
 
   function scheduleHookOverlayExpiry() {
     const now = Date.now();
     const { nextMergeAt, nextExpiryAt } = hookOverlay.maintain(now);
-    const expiresAt = nextMergeAt === null ? nextExpiryAt : Math.min(nextMergeAt, nextExpiryAt);
+    const expiresAt = nextMergeAt === null || nextExpiryAt === null
+      ? nextMergeAt ?? nextExpiryAt : Math.min(nextMergeAt, nextExpiryAt);
     if (hookOverlayExpiryTimer && expiresAt === hookOverlayExpiresAt) return;
     if (hookOverlayExpiryTimer) clearTimeout(hookOverlayExpiryTimer);
     hookOverlayExpiresAt = expiresAt;

@@ -7,13 +7,14 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
+const { isContainedPath } = require('../server/httpStatic');
 const {
-  agentBodySpriteId, getModelVisualIdentity, normalizeReasoningEffort, providerPaletteKey,
+  getModelVisualIdentity, providerPaletteKey,
 } = require('../src/presentation/shared/ModelVisualIdentity.js');
 const { agentTrimAccent, harnessAccent } = require('../src/presentation/shared/TeamColor.js');
 const {
-  agentPaletteVariant, applyPaletteSwap, nearPaletteColor, oklabToSrgb, parseTrimColor, robeHueTurn, robeShifts, robeVariant,
-  ROBE_VARIANT_COUNT, shiftRobeColor, shiftTrimColor, srgbToOklab, trimIndex, variantIndex,
+  agentPaletteVariant, applyPaletteSwap, nearPaletteColor, parseTrimColor, robeHueTurn, robeShifts, robeVariant,
+  shiftRobeColor, shiftTrimColor, trimIndex, variantIndex,
 } = require('../src/domain/utils/PaletteSwap.js');
 const { resolveBustFaceWindow, restoreBustTrimSource, portraitExpressionForAgent } = require('../src/presentation/shared/AvatarCanvas.js');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
@@ -513,10 +514,6 @@ function parseSpriteManifest(yamlText) {
 }
 
 // ─── Cell Operations + AvatarCanvas Framing Parity ──────────────────────────
-
-function isContainedPath(root, candidate) {
-  return candidate === root || candidate.startsWith(root + path.sep);
-}
 
 function bakeCellOutlineInPlace(data, cellSize) {
   const solid = new Uint8Array(cellSize * cellSize);

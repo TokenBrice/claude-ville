@@ -71,6 +71,7 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
   let file = null;
   let ledger = null;
   let ready = false;
+  let startPromise = null;
   let dirty = false;
   let writtenAt = 0;
   let observedAt = 0;
@@ -111,8 +112,13 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
       }
       days.set(date, day);
     }
-    const isLive = ([id]) => Number(world.agents.has(id));
-    const baselines = ledger.baselines.sort((a, b) => isLive(a) - isLive(b)).slice(-MAX_BASELINES);
+    // Dropping a live counter would count the whole session again on the next fold.
+    const live = [];
+    const historical = [];
+    for (const row of ledger.baselines) {
+      (world.agents.has(row[0]) ? live : historical).push(row);
+    }
+    const baselines = historical.slice(-MAX_BASELINES).concat(live);
     const temp = `${file}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -120,8 +126,11 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
         version: FILE_VERSION, date: ledger.date, days: Object.fromEntries(days), baselineVersion: BASELINE_VERSION, baselines,
       }), { mode: 0o600 });
       // What could not be read may still hold days worth recovering.
-      if (unreadable) fs.renameSync(file, `${file}.unreadable-${now}`);
-      unreadable = false;
+      if (unreadable) {
+        try { fs.renameSync(file, `${file}.unreadable-${now}`); }
+        catch (err) { if (err.code !== 'ENOENT') throw err; }
+        unreadable = false;
+      }
       fs.renameSync(temp, file);
       ledger.baselines = baselines;
       dirty = false;
@@ -132,7 +141,12 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
     }
   }
 
-  async function start() {
+  function start() {
+    startPromise ??= load();
+    return startPromise;
+  }
+
+  async function load() {
     file = path.join(dir || process.env.CLAUDEVILLE_SPEND_DIR || path.join(os.homedir(), '.claudeville'), FILE_NAME);
     const saved = readFile();
     for (const [date, day] of Object.entries(saved.days || {})) {
@@ -219,7 +233,11 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
 
   /** One day's record, today without a date. `day` is null when none was kept. */
   function read(date = null) {
-    if (!ready) return { date, day: null, dates: [] };
+    if (!ready) {
+      const now = new Date(Date.now());
+      const today = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+      return { date: date || today, day: null, dates: [] };
+    }
     ledger.current();
     const key = date || ledger.date;
     const day = days.get(key) || (key !== ledger.date ? null : {
@@ -233,10 +251,12 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
   }
 
   async function stop() {
+    await startPromise;
     if (!ready) return;
     ready = false;
     await ledger.stop();
     save();
+    startPromise = null;
   }
 
   return { observe, read, start, stop };

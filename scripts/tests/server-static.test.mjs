@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,6 +12,17 @@ import { waitForExit } from '../smoke/support/isolated-server.mjs';
 import { makeTempDir } from './support/tmp.mjs';
 
 const require = createRequire(import.meta.url);
+
+test('a failed listen exits with status 1', () => {
+  const result = spawnSync(process.execPath, ['-e', `
+    require('node:http').Server.prototype.listen = function () {
+      this.emit('error', Object.assign(new Error('fixture'), { code: 'EADDRINUSE' }));
+    };
+    require('./claudeville/server.js').startServer();
+  `], { cwd: fileURLToPath(new URL('../..', import.meta.url)), encoding: 'utf8', timeout: 5_000 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /already in use/);
+});
 
 test('server CLI starts and shuts down with no module type warnings', async t => {
   const home = makeTempDir('claudeville-server-boot-');
@@ -102,6 +113,10 @@ test('text MIME and gzip variants preserve exact bodies, HEAD and strong validat
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
     assert.notEqual(port, 4000);
+    fs.writeFileSync(path.join(root, 'index.html'), 'fixture');
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      assert.equal((await request(port, '/', { method })).status, 405);
+    }
     for (const [extension, mime, body] of [
       ['html', 'text/html; charset=utf-8', '<html><body>fixture</body></html>'],
       ['yaml', 'text/yaml; charset=utf-8', 'name: fixture\nvalue: 1\n'],

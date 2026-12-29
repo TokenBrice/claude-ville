@@ -641,8 +641,10 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(reply.scanning, true, 'the reply says it may be stale');
       assert.deepEqual(reply.server, wire.SERVER_IDENTITY);
       assert.equal(peer.messages.length, peerFrames, 'peers keep their baseline');
-      previous = reply;
-      keyed = wire.keyedBroadcastState(coreState(reply));
+      wire.handleTextMessage(modern, JSON.stringify({ type: 'resync' }));
+      previous = modern.messages.at(-1);
+      assert.ok(previous.seq > reply.seq, 'the failed attempt did not consume the fresh window');
+      keyed = wire.keyedBroadcastState(coreState(previous));
       const next = update(rows.map(row => ({ ...row, lastMessage: 'after a failed resync' })));
       assert.equal(next.type, 'update-delta');
       assert.equal(next.scanning, false);
@@ -803,7 +805,7 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       assert.equal(slow.messages.length, 1, 'closing discards the pending controls');
     });
 
-    await t.test('upgrade errors are contained and early split hello survives the write callback', () => {
+    await t.test('upgrade errors are contained and early split hello survives the write callback', tt => {
       const host = 'localhost:4000';
       const request = {
         method: 'GET',
@@ -875,6 +877,19 @@ test('v2 keyed updates reconstruct the full roster and survive fresh resync base
       finishUpgrade(new Error('upgrade write failed'));
       assert.equal(socket.destroyed, true);
       assert.equal(wire.wsClients.has(socket), false);
+
+      tt.mock.timers.enable({ apis: ['setTimeout'] });
+      const halfClosed = new Socket();
+      halfClosed.write = socket.write;
+      wire.handleWebSocketUpgrade(request, halfClosed, Buffer.from([0x88, 0x80, 0, 0, 0, 0]));
+      finishUpgrade();
+      assert.equal(wire.wsClients.has(halfClosed), false);
+      assert.equal(halfClosed._cvFrameBuffer, null);
+      halfClosed.emit('data', Buffer.alloc(512 * 1024));
+      assert.equal(halfClosed._cvFrameBuffer, null);
+      assert.equal(halfClosed.destroyed, false);
+      tt.mock.timers.tick(2_000);
+      assert.equal(halfClosed.destroyed, true);
 
       const closed = new Socket();
       closed.write = socket.write;
