@@ -18,7 +18,7 @@
     }
   },
   "caseId": "harbor-blue-1920x1080-webgpu-frontier",
-  "capturedAt": "2026-12-26T17:16:26.739Z",
+  "capturedAt": "2026-12-29T17:14:36.915Z",
   "scenario": "git-harbor",
   "hour": 19.75,
   "weather": "clear",
@@ -73,9 +73,9 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 535,
+    "elapsedMs": 2617,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:summer|stage:summer|scenery:0|passes:ground-splat:sheets|village-three-waters-2w,coast-field:e2:0:723:9:136:24:332|s0|bed1,coast-reflections:1:9:9:5:10,|retry:0|props:0",
-    "presentGeneration": 65,
+    "presentGeneration": 76,
     "centerRgb": [
       49,
       60,
@@ -136,17 +136,13 @@
   "telemetryBudgets": {
     "derivedCpuBytes": 8497856,
     "derivedCpuCap": 100663296,
-    "totalDerivedCpuBytes": 34812256,
-    "unifiedBytes": 344923272,
+    "totalDerivedCpuBytes": 46975056,
+    "unifiedBytes": 357206392,
     "cpuDecodedEstimateBytes": 150686196,
-    "gpuEquippedMaxComposeMs": 0,
-    "gpuEquippedCapMs": 16,
-    "pathLookupAvgMs": 0,
-    "pathLookupCapMs": 0.15,
-    "gpuOwnedBytes": 145302068,
+    "gpuOwnedBytes": 145422388,
     "gpuOwnedCap": 268435456,
-    "cachedSourceBytes": 103706620,
-    "cachedSourceCap": 268075008
+    "cachedSourceBytes": 103826940,
+    "cachedSourceCap": 267878400
   },
   "telemetry": {
     "cacheStats": {

@@ -8,7 +8,7 @@
     "bodyOverlapPairs": 0,
     "hiddenHeads": 0,
     "intentional": {
-      "depthOverlapPairs": 13,
+      "depthOverlapPairs": 15,
       "xrayHeads": 0
     },
     "examples": {
@@ -18,7 +18,7 @@
     }
   },
   "caseId": "readme-showcase-h15-snow-z1-1920x1080-webgpu-frontier",
-  "capturedAt": "2026-12-26T17:16:43.075Z",
+  "capturedAt": "2026-12-29T17:14:55.250Z",
   "scenario": "readme-showcase",
   "hour": 15,
   "weather": "snow",
@@ -77,9 +77,9 @@
     "canvasSea": null
   },
   "fence": {
-    "elapsedMs": 5412,
+    "elapsedMs": 6332,
     "terrainKey": "-1640,-376,3280,2000@1|assets|season:winter|stage:winter|scenery:0|passes:ground-splat:sheets|village-three-waters-2w4f0w,coast-field:e2:0:723:9:136:24:332|s4|bed1,coast-reflections:1:9:9:5:10,|retry:0|props:w4s",
-    "presentGeneration": 9,
+    "presentGeneration": 40,
     "centerRgb": [
       93,
       117,
@@ -89,7 +89,7 @@
     "distinctInteriorColors": 142
   },
   "attributionFormat": "r32uint",
-  "recordsCount": 1490,
+  "recordsCount": 1491,
   "marksCount": 16,
   "spriteIds": [
     "agent.claude.fable.c",
@@ -164,19 +164,15 @@
     "veg.reedClump"
   ],
   "telemetryBudgets": {
-    "derivedCpuBytes": 77750268,
+    "derivedCpuBytes": 77162796,
     "derivedCpuCap": 100663296,
-    "totalDerivedCpuBytes": 151308376,
-    "unifiedBytes": 982336534,
-    "cpuDecodedEstimateBytes": 552995012,
-    "gpuEquippedMaxComposeMs": 0,
-    "gpuEquippedCapMs": 16,
-    "pathLookupAvgMs": 0,
-    "pathLookupCapMs": 0.15,
-    "gpuOwnedBytes": 263910394,
+    "totalDerivedCpuBytes": 156243652,
+    "unifiedBytes": 966342494,
+    "cpuDecodedEstimateBytes": 538098372,
+    "gpuOwnedBytes": 257877718,
     "gpuOwnedCap": 268435456,
-    "cachedSourceBytes": 217659842,
-    "cachedSourceCap": 268075008
+    "cachedSourceBytes": 211627166,
+    "cachedSourceCap": 267878400
   },
   "telemetry": {
     "cacheStats": {
