@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const AUDIO_DIR = path.resolve(HERE, '..');
-export const REPO_ROOT = path.resolve(AUDIO_DIR, '../..');
+const REPO_ROOT = path.resolve(AUDIO_DIR, '../..');
 const APP_DIR = path.join(REPO_ROOT, 'claudeville');
 const PAGE_DIR = path.join(AUDIO_DIR, 'page');
 

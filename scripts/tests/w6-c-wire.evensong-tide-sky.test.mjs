@@ -41,7 +41,6 @@ import { Sequencer } from '../../claudeville/src/presentation/shared/audio/music
 import { TOWN_BAND_TRIM, EVENSONG_BREATH_SEC } from '../../claudeville/src/presentation/shared/audio/music/BandLayer.js';
 import {
     BandEngine,
-    EVENSONG_SEAT_OFFSET_DB,
     EVENSONG_TRIM,
     compileEvensongEvents,
 } from '../../claudeville/src/presentation/shared/audio/bgm/BandEngine.js';
@@ -92,8 +91,6 @@ import {
     skyKeyPalette,
     skyKeyToken,
 } from '../../claudeville/src/presentation/character-mode/SkyRenderer.js';
-
-const HARNESS_SOURCE = new URL('../audio/evensong-harness.mjs', import.meta.url);
 
 // ─── a node-less audio graph (scripts/audio/lib/music-sim.mjs) ──────────────
 
@@ -476,7 +473,7 @@ test('Evensong sounds lead, bass and comp only, 3 dB under the Town band, with n
     }
 });
 
-test('the compiled score holds only the three seats and the harness calibration is the live one', () => {
+test('the compiled score holds only the three seats', () => {
     const score = composeEvensong([
         { minuteOfDay: 9 * 60, kind: 'commit', repoSlot: 0 },
         { minuteOfDay: 12 * 60, kind: 'push', repoSlot: 2 },
@@ -489,15 +486,6 @@ test('the compiled score holds only the three seats and the harness calibration 
     assert.ok(events.every(ev => EVENSONG_VOICES.includes(ev.seat)));
     assert.ok(events.every((ev, i) => i === 0 || events[i - 1].t <= ev.t));
     assert.ok(totalSec >= 16 * 4 * 60 / 72 - 1e-9, '16 bars at 72 bpm (plus the close ritard)');
-    // The harness renders its pre-gate with these per-seat offsets: one
-    // calibration for the listening gate and the village.
-    const source = readFileSync(HARNESS_SOURCE, 'utf8');
-    const match = /seatOffsetDb = payload\.family === 'night'\s*\?\s*(\{[^}]+\})\s*:\s*(\{[^}]+\})/.exec(source);
-    assert.ok(match, 'the harness keeps its seat offsets');
-    const parse = text => Object.fromEntries([...text.matchAll(/(\w+):\s*(-?[\d.]+)/g)].map(([, k, v]) => [k, Number(v)]));
-    assert.deepEqual(parse(match[1]), { ...EVENSONG_SEAT_OFFSET_DB.night });
-    assert.deepEqual(parse(match[2]), { ...EVENSONG_SEAT_OFFSET_DB.day });
-    assert.match(source, /0\.536 \* 0\.9 \* dbToGain\(payload\.gainDb\)/, 'the harness trim is the band trim × band level × −3 dB');
 });
 
 test('a day without verified work stays completely silent', () => {

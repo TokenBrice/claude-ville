@@ -58,7 +58,7 @@ Run sequentially after virtual renders on `startIsolatedServer()` at `/?sim=1` w
 
 | Check | What it asserts |
 | --- | --- |
-| `lint` | HAR-4 envelope lint on offline live cue gallery and realtime `bgm-night-to-signals`: ≥ 1 source started, 0 envelope hazards. |
+| `lint` | HAR-4 envelope lint on virtual-clock live cue gallery and `bgm-night-to-signals`: ≥ 1 source started, 0 envelope hazards. |
 | `routing` | Must-never 2: errored agent emits only `distress`, rate-limited only `limit`, never `summons` (both `attention:raised`-first, `distress:watchtower`-first, and live sim producers). |
 | `away` | Must-never 4: after real TopBar click (`--autoplay-policy=user-gesture-required`), needs-you 5 s into absence sounds (≥ +10 LU over 3 s bed when hidden/background=signals; ≥ −60 dBFS on cue bus with running context on plain blur per D3). |
 | `resume` | Must-never 5 (runs with `away`): `contextState === 'running'` within 1 s after blur→focus and hide→show. |
@@ -92,7 +92,7 @@ Pure Node modules operating on Float32 stereo channels (`lib/dsp.mjs` supplies s
 | `metrics/musl-measure.mjs` | `musicMeasure`: LUFS, laptop Δ, 2–5 kHz share, holes/min, momentary spread |
 | `fixtures/scn-plans.mjs` | Signals and Town band session fixtures (`PLANS`) |
 
-## Capture methods (`audio-capture.mjs`)
+## Capture methods (`tools/audio-capture.mjs`)
 
 | Method | Used for | Mechanism |
 | --- | --- | --- |

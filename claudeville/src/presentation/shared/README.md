@@ -55,7 +55,7 @@ Always use `sessionDetailsService.fetchSessionDetail(agent)` or `fetchSessionDet
 
 ## Evensong (Wave 6)
 
-At 21:00 (once/day, Town band active, verified work present), `BgmDirector` runs `composeEvensong(dayEvents, phaseKey)` (`audio/bgm/Evensong.js`, `BandEngine.js`): 16 bars 4/4 at 72 bpm, lead/bass/comp at −3 dB (no percussion), cancelled if no breath arrives within 4 min. Bars 1–14 trace commits/pushes/releases (pentatonic, ≤ 4 notes/bar, ≤ 2-step leaps); bars 15–16 end on the plagal tag or held degree-2 suspension if an error stays open. Checked by `scripts/audio/lib/evensong-grammar.mjs`; manual 10-day check: `node scripts/audio/evensong-harness.mjs --synthetic --days 10 --out-dir <dir>`.
+At 21:00 (once/day, Town band active, verified work present), `BgmDirector` runs `composeEvensong(dayEvents, phaseKey)` (`audio/bgm/Evensong.js`, `BandEngine.js`): 16 bars 4/4 at 72 bpm, lead/bass/comp at −3 dB (no percussion), cancelled if no breath arrives within 4 min. Bars 1–14 trace commits/pushes/releases (pentatonic, ≤ 4 notes/bar, ≤ 2-step leaps); bars 15–16 end on the plagal tag or held degree-2 suspension if an error stays open. Checked by `scripts/audio/lib/evensong-grammar.mjs` (`scripts/tests/evensong.test.mjs` and `npm run audio:probe:fast`).
 
 ## Validation
 

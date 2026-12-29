@@ -1,7 +1,5 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import zlib from 'node:zlib';
-import { readFileSync } from 'node:fs';
 
 import {
     ALLOWED_KEYS,
@@ -33,12 +31,6 @@ import {
 } from '../../claudeville/src/presentation/shared/ChronicleLoom.js';
 import { EVENSONG_RELEASE_HARMONY_VEL, compileEvensongEvents } from '../../claudeville/src/presentation/shared/audio/bgm/BandEngine.js';
 import { quickPairs, range, timeline, totalBeats } from '../audio/score-analyzer.mjs';
-import {
-    buildScorecardMarkdown,
-    generateSyntheticDays,
-    parseChronicleCsv,
-    renderPianoRollPng,
-} from '../audio/evensong-harness.mjs';
 
 const mod12 = n => ((n % 12) + 12) % 12;
 const pcOfSemi = semi => mod12(9 + semi);
@@ -430,92 +422,6 @@ describe('Evensong pure score composer', () => {
     });
 });
 
-describe('Evensong listening harness CSV privacy & artifacts', () => {
-    it('redacts all repo names, agent names, and commit subjects from parsed events, score, PNG, and scorecard', () => {
-        const secretRepoA = 'UltraSecretBankingLedger';
-        const secretRepoB = 'ClassifiedPayrollVault';
-        const secretAgent = 'AgentConfidentialZero';
-        const secretSubject = 'rotate-production-master-keys';
-
-        const csv = [
-            'row_type,date,time,glyph,event,kind,agent,provider,project,reason,tool,waited_ms,metric,value',
-            'summary,2026-05-15,,,,,,,,,,,Commits,3',
-            `event,2026-05-15,09:15,◆,"${secretAgent} committed ${secretSubject} · ${secretRepoA}",commit,${secretAgent},claude,${secretRepoA},,,,,`,
-            `event,2026-05-15,11:30,◆,"${secretAgent} committed update schema · ${secretRepoB}",commit,${secretAgent},claude,${secretRepoB},,,,,`,
-            `event,2026-05-15,14:00,▲,"${secretAgent}'s push was rejected (origin main) · ${secretRepoA}",push,${secretAgent},claude,${secretRepoA},,,,,`,
-            `event,2026-05-15,16:45,▲,"${secretAgent} pushed origin main · ${secretRepoB}",push,${secretAgent},claude,${secretRepoB},,,,,`,
-        ].join('\r\n');
-
-        const parsed = parseChronicleCsv(csv);
-        assert.equal(parsed.repoCount, 2);
-        assert.equal(parsed.events.length, 4);
-        // Rejected push must be marked failed so it is excluded from verified pushes.
-        assert.equal(parsed.events[2].outcome, 'failed');
-        assert.equal(parsed.events[3].outcome, undefined);
-        // Distinct repos got anonymous integer slots 0 and 1.
-        assert.equal(parsed.events[0].repoSlot, 0);
-        assert.equal(parsed.events[1].repoSlot, 1);
-
-        const score = composeEvensong(parsed.events, { tonic: 'A', mode: 'minor' });
-        assert.ok(score);
-        assert.deepEqual(validateEvensongGrammar(score), { ok: true, errors: [] });
-        assert.equal(score.meta.pushCount, 1, 'only the landed push counts as verified');
-
-        const png = renderPianoRollPng(score, { dayLabel: 'DAY 01', lufsI: -34.0 });
-        // Valid PNG signature + IHDR dimensions 960x360.
-        assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
-        assert.equal(png.readUInt32BE(16), 960);
-        assert.equal(png.readUInt32BE(20), 360);
-
-        const scorecard = buildScorecardMarkdown([{
-            day: 'day-01',
-            events: score.meta.verifiedEvents,
-            notes: score.meta.noteCount,
-            key: `${score.key.tonic} ${score.key.mode}`,
-            close: score.close.kind,
-            grammarOk: true,
-            lufsI: -34.0,
-            silent: false,
-            status: 'PASS',
-        }]);
-
-        // Extract inflated PNG IDAT bytes as well as raw strings.
-        let idatText = '';
-        let off = 8;
-        while (off + 8 <= png.length) {
-            const len = png.readUInt32BE(off);
-            const type = png.toString('ascii', off + 4, off + 8);
-            if (type === 'IDAT') idatText = zlib.inflateSync(png.subarray(off + 8, off + 8 + len)).toString('latin1');
-            off += 12 + len;
-        }
-
-        const serialized = [
-            JSON.stringify(parsed),
-            JSON.stringify(score),
-            scorecard,
-            png.toString('latin1'),
-            idatText,
-        ].join('\n');
-
-        for (const secret of [secretRepoA, secretRepoB, secretAgent, secretSubject]) {
-            assert.equal(serialized.includes(secret), false, `privacy leak detected: "${secret}"`);
-        }
-
-        // Scorecard has expected blank evaluation row.
-        assert.match(scorecard, /\|\s*day-01\s*\|\s*3\s*\|\s*\d+\s*\|\s*\|\s*\|/);
-    });
-
-    it('generates 10 deterministic synthetic days that all pass Evensong grammar validation', () => {
-        const days = generateSyntheticDays(10, 0x5eed);
-        assert.equal(days.length, 10);
-        for (const day of days) {
-            const score = composeEvensong(day.events, { tonic: 'A', mode: 'minor' });
-            assert.ok(score, `${day.id} must compose`);
-            assert.deepEqual(validateEvensongGrammar(score), { ok: true, errors: [] }, `${day.id} grammar`);
-        }
-    });
-});
-
 describe('Evensong council fixes (W6 lane C)', () => {
     const timelineOf = notes => {
         const out = [];
@@ -652,12 +558,6 @@ describe('Evensong council fixes (W6 lane C)', () => {
         const broken = validateEvensongGrammar({ ...score, melody });
         assert.equal(broken.ok, false);
         assert.ok(broken.errors.some(e => /from bar 14 into the close/.test(e)), broken.errors.join('; '));
-    });
-
-    it('the listening harness renders the live engine compiler, not a copy', () => {
-        const harness = readFileSync(new URL('../audio/evensong-harness.mjs', import.meta.url), 'utf8');
-        assert.doesNotMatch(harness, /function compileEvensongEvents/);
-        assert.match(harness, /import \{ compileEvensongEvents \} from '..\/..\/claudeville\/src\/presentation\/shared\/audio\/bgm\/BandEngine\.js'/);
     });
 
     it('holds the minor suspension on degree 2 as its one non-pentatonic note', () => {

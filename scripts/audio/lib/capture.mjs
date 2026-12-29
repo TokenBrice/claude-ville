@@ -1,4 +1,4 @@
-// Capture plumbing shared by the listening harness CLI (audio-capture.mjs)
+// Capture plumbing shared by the listening harness CLI (tools/audio-capture.mjs)
 // and the Wave-0 probe (probe.mjs): page setup with the tap init script, PCM
 // transfer out of the page, and the underrun-splice mapping from audio-clock
 // time to sample index.

@@ -39,7 +39,7 @@ Each line prints `PASS`, `FAIL`, `INFO`, or `WARN`. Targets come from `Loudness.
 ## Listening harness
 
 ```sh
-T=scripts/audio/audio-capture.mjs
+T=scripts/audio/tools/audio-capture.mjs
 
 node $T list                                   # every target: category, method, name
 node $T all --jobs 4                           # full baseline → <renders>/baseline/<category>/ + <renders>/INDEX.md
@@ -52,7 +52,7 @@ node $T index                                  # rebuild <renders>/INDEX.md from
 node $T replot [--out dir]                     # re-analyse every WAV under a root and redraw PNG/JSON (after a metric/plot upgrade)
 
 # prototype a new recipe and render it through the identical analysis (one command):
-node $T snippet --snippet scripts/audio/snippets/example-glass-bell.js --seconds 5 --offline
+node $T snippet --snippet scripts/audio/tools/snippets/example-glass-bell.js --seconds 5 --offline
 # A/B a code change against a catalog target: patch prototypes in a snippet's `before(api)`, render the same target
 node $T bgm-willowbrook-steady --snippet my-change.js --name bgm-willowbrook-steady-changed
 ```
@@ -80,16 +80,15 @@ A snippet is an ES module served to the harness page (`await import('/src/…')`
 | Path | Role |
 | --- | --- |
 | `probe.mjs` | Local audio gate CLI (`npm run audio:probe`), pool, verdicts, baseline comparison |
-| `audio-capture.mjs` | Listening harness CLI, capture orchestration, `INDEX.md` writer (`--help` prints `## Listening harness`) |
+| `tools/audio-capture.mjs` | Manual listening harness CLI, capture orchestration, `INDEX.md` writer (`--help` prints `## Listening harness`) |
 | `score-analyzer.mjs` | Songbook composition gate (`node scripts/audio/score-analyzer.mjs`, exits 1 on failure) and MUS-18 analyzer |
-| `evensong-harness.mjs` | Manual 10-day Evensong harness (`--synthetic` or `--input-dir`), anonymizing CSV inputs and gating −34 ± 1 LUFS-I |
 | `lib/units-*.mjs` | Probe checks grouped by transport, signals, music and listening options |
 | `lib/probe-*.mjs`, `lib/soak.mjs` | Probe runners: virtual scenes (`probe-virtual`), live app (`probe-app`), transport/air (`probe-transport-air`), gallery/ladder/captions (`probe-gallery`), music stems/percussion (`probe-music`), Wave-7 options (`probe-listening-options`), and 20-min soak (`soak`) |
 | `lib/checks.mjs` | Pure judges unit-tested in `scripts/tests/audio-probe-*.test.mjs` |
 | `lib/scenes.mjs`, `lib/virtual.mjs`, `lib/music-sim.mjs` | Named probe scenes, virtual-clock runner, and headless Node `Sequencer` simulator |
 | `lib/targets.mjs`, `lib/capture.mjs`, `lib/timeline.mjs`, `lib/analyze.mjs`, `lib/plot.mjs`, `lib/server.mjs` | Harness target catalog, PCM transfer/splice, wall-clock alignment, BS.1770/spectral analyzer, Chromium PNG plotter, loopback static server |
-| `lib/evensong-grammar.mjs`, `lib/png.mjs`, `lib/dsp.mjs`, `lib/format.mjs` | Evensong invariants, zero-dep RGB PNG encoder, shared FFT/biquads/Welch PSD, report formatting |
+| `lib/evensong-grammar.mjs`, `lib/dsp.mjs`, `lib/format.mjs` | Evensong invariants, shared FFT/biquads/Welch PSD, report formatting |
 | `page/` | Browser harness pages: `init.js` (seed, tap, HAR-4 lint), `harness.html`, `runtime.js`, `scene.js`, `virtual-clock.js`, `virtual.html`, `virtual.js`, `music.js`, `probe-app.js` |
 | `metrics/`, `fixtures/` | Pure Node metric libraries (`discrim`, `cuebands`, `levelmap`, `session-metrics`, `amb-metrics`, `musl-measure`) and `scn-plans.mjs` |
-| `baselines/` | Committed `scenes.json` (`--update`); optional `soak.json` (`--soak --update`) |
-| `snippets/` | Example snippet (`example-glass-bell.js`) |
+| `baselines/` | Committed `scenes.json` (`--update`); opt-in `soak.json` (`--soak --update`, not committed) |
+| `tools/snippets/` | Example snippet (`example-glass-bell.js`) |

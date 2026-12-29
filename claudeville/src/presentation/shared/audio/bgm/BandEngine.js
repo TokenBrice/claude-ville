@@ -6,13 +6,11 @@
 // (`engine`), no counter, no descant, no percussion — 3 dB under the band.
 // The band's next visit opens a breath after the last bar.
 //
-// The level is the listening harness's (scripts/audio/evensong-harness.mjs):
-// the Town band preset trim × the director's band level × −3 dB, routed into
-// the music group like the band, with the same per-seat offsets that put a
-// three-voice Evensong at the band's −31 LUFS-I target less 3 dB, so the
-// harness's loudness pre-gate measures exactly what plays. Notes are placed
-// per Transport window (S4), never by timers; a note whose time has passed
-// is dropped, never moved.
+// The level is the Town band preset trim × the director's band level × −3 dB,
+// routed into the music group like the band, with per-seat offsets that put a
+// three-voice Evensong at the band's −31 LUFS-I target less 3 dB. Notes are
+// placed per Transport window (S4), never by timers; a note whose time has
+// passed is dropped, never moved.
 //
 import { chordPitchClasses, musicKey } from './ScoreKit.js';
 import { dbToGain } from '../DuckScheduler.js';
@@ -27,16 +25,16 @@ import { EVENSONG_BPM, EVENSONG_DAY_BARS, EVENSONG_GAIN_DB, EVENSONG_VOICES } fr
 const EPS = 1e-6;
 // The Evensong layer's trim: the band's, 3 dB down (EVENSONG_GAIN_DB).
 export const EVENSONG_TRIM = TOWN_BAND_TRIM * dbToGain(EVENSONG_GAIN_DB);
-// The three-voice balance the harness calibrated against the shipped engine
-// and the Isle Band players (no counter, descant or percussion seats): dB on
-// top of each seat's voicing gain, per score family.
-export const EVENSONG_SEAT_OFFSET_DB = Object.freeze({
+// The three-voice balance calibrated against the shipped engine and the
+// Isle Band players (no counter, descant or percussion seats): dB on top of
+// each seat's voicing gain, per score family.
+const EVENSONG_SEAT_OFFSET_DB = Object.freeze({
     night: Object.freeze({ lead: 4.35, bass: 11.85, engine: 12.35 }),
     day: Object.freeze({ lead: -1.5, bass: 11.7, engine: 11.7 }),
 });
 // Written length share per seat (the Sequencer's LENGTH for these seats).
 const EVENSONG_LENGTH_SHARE = Object.freeze({ lead: 0.92, bass: 0.98, engine: 0.9 });
-// The band a voicing is read at: the harness's steady band.
+// The band a voicing is read at: the steady band.
 const EVENSONG_VOICING_BAND = 2;
 // After the last written beat, the players ring out this long before the
 // engine counts itself finished.
@@ -50,9 +48,7 @@ export const EVENSONG_RELEASE_HARMONY_VEL = 0.7;
  * totalSec }`, seconds from the first beat: the lead and bass lines, the
  * comp voiced by nearest inversion on every chord span (the Sequencer's own
  * `nearestVoicing` and `engineFigure`) plus each release bar's held
- * `releaseHarmony` tone, the close's two bars at the score's ritard. The
- * listening harness imports this very function for its pre-gate, so what
- * it measures is what plays. Pure.
+ * `releaseHarmony` tone, the close's two bars at the score's ritard. Pure.
  */
 export function compileEvensongEvents(score) {
     if (!score) return { events: [], totalSec: 0 };

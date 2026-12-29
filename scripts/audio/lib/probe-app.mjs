@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AUDIO_DIR } from './server.mjs';
 import { loudness, writeWavFloat } from './analyze.mjs';
-import { buildTargets } from './targets.mjs';
-import { newHarnessPage, openHarness, pullPcm, readHazards } from './capture.mjs';
+import { newHarnessPage, pullPcm, readHazards } from './capture.mjs';
+import { GALLERY_VOICES, galleryScene } from './scenes.mjs';
+import { renderVirtual } from './virtual.mjs';
 import { marginAt, wallTimeline } from './timeline.mjs';
 import { fmt, shortSite, signed } from './format.mjs';
 import { AUDIBILITY_WINDOWS } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
@@ -35,60 +36,49 @@ const ENABLE_HOVER_MS = 300;
 
 // ---------------------------------------------------------------- lint ----
 // HAR-4's runtime half: a source that starts while the GainNode it feeds
-// still sits at its default gain of 1 (init.js). A unit that did not
-// exercise its subject proves nothing, so it fails too: no source started,
-// or a preset switch that did not happen.
+// still sits at its default gain of 1 (init.js). Runs on the virtual-clock
+// page (decoupled from the manual listening harness.html). A unit that did
+// not exercise its subject proves nothing, so it fails too: no source
+// started, or a preset switch that did not happen.
+const LINT_BGM_NIGHT_TO_SIGNALS = {
+    mode: 'bgm',
+    atmosphere: { phase: 'night', progress: 0.5, weather: { type: 'clear' } },
+    world: { counts: { working: 5, idle: 2 } },
+    bgm: { piece: 'moonwell' },
+    warmup: 2,
+    seconds: 26,
+    actions: [{ at: 16, mode: 'signals' }],
+};
+
 export async function lintUnits(browser, server, { seed, verdict, info }) {
-    const catalog = buildTargets();
-    const byName = name => {
-        const t = catalog.find(x => x.name === name);
-        if (!t) throw new Error(`catalog target ${name} missing`);
-        return t;
-    };
-    const offline = [byName('cue-gallery')];
-    // The Town band, then its switch to Signals (bgm-night-to-signals).
-    const realtime = [byName('bgm-night-to-signals')];
-    const kinds = [...new Set(offline.flatMap(t => t.cues.map(c => c.kind)))];
-    const units = [{
-        name: `lint offline cues (${kinds.join(', ')})`,
-        run: async () => {
-            const h = await openHarness(browser, server.baseUrl, seed);
-            try {
-                const rows = [];
-                for (const t of offline) {
-                    await h.page.evaluate(s => window.__har.runOfflineCues(s), t);
-                    const voices = await h.page.evaluate(() => window.__harVoiceLog.length);
-                    rows.push({ name: t.name, voices, hazards: await readHazards(h.page, { clear: true }) });
-                }
-                return { rows, errors: h.errors };
-            } finally {
-                await h.context.close();
-            }
-        },
-    }];
-    for (const t of realtime) {
-        units.push({
-            name: `lint ${t.name}`,
+    const liveVoices = GALLERY_VOICES.filter(v => !v.semis);
+    const kinds = [...new Set(liveVoices.map(v => v.kind))];
+    const cueSpec = { ...galleryScene(liveVoices), stems: [], captions: [], collect: [] };
+    const units = [
+        {
+            name: `lint live cues (${kinds.join(', ')})`,
             run: async () => {
-                const h = await openHarness(browser, server.baseUrl, seed);
-                try {
-                    const res = await h.page.evaluate(s => window.__har.runRealtime(s), t);
-                    const voices = await h.page.evaluate(() => window.__harVoiceLog.length);
-                    const snap = res.finalSnapshot || {};
-                    const covered = [];
-                    let exercised = true;
-                    const switchTo = (t.actions || []).filter(a => a.mode).at(-1)?.mode;
-                    if (switchTo) {
-                        exercised &&= snap.mode === switchTo;
-                        covered.push(`final mode ${snap.mode ?? '—'} (switched to ${switchTo})`);
-                    }
-                    return { rows: [{ name: t.name, voices, exercised, covered: covered.join(', '), hazards: await readHazards(h.page) }], errors: h.errors };
-                } finally {
-                    await h.context.close();
-                }
+                const r = await renderVirtual(browser, server.baseUrl, cueSpec, { seed, program: false });
+                return {
+                    rows: [{ name: 'cue-gallery', voices: r.meta.startCount, hazards: r.hazards }],
+                    errors: r.errors,
+                };
             },
-        });
-    }
+        },
+        {
+            name: 'lint bgm-night-to-signals',
+            run: async () => {
+                const r = await renderVirtual(browser, server.baseUrl, LINT_BGM_NIGHT_TO_SIGNALS, { seed, program: false });
+                const snap = r.meta.finalSnapshot || {};
+                const exercised = snap.mode === 'signals';
+                const covered = `final mode ${snap.mode ?? '—'} (switched to signals)`;
+                return {
+                    rows: [{ name: 'bgm-night-to-signals', voices: r.meta.startCount, exercised, covered, hazards: r.hazards }],
+                    errors: r.errors,
+                };
+            },
+        },
+    ];
     return units.map(u => ({
         name: u.name,
         async run() {

@@ -1,23 +1,23 @@
 #!/usr/bin/env node
 // ClaudeVille listening harness CLI. See scripts/audio/README.md.
 //
-//   node scripts/audio/audio-capture.mjs list
-//   node scripts/audio/audio-capture.mjs <target|category|all> [--seconds N] [--out dir] [--jobs N] [--seed N] [--snippet file.js]
-//   node scripts/audio/audio-capture.mjs snippet --snippet file.js [--seconds N] [--offline] [--volume-step 0-10] [--name id] [--out dir]
-//   node scripts/audio/audio-capture.mjs analyze file.wav [--markers markers.json] [--out dir]
-//   node scripts/audio/audio-capture.mjs index [--out dir]
+//   node scripts/audio/tools/audio-capture.mjs list
+//   node scripts/audio/tools/audio-capture.mjs <target|category|all> [--seconds N] [--out dir] [--jobs N] [--seed N] [--snippet file.js]
+//   node scripts/audio/tools/audio-capture.mjs snippet --snippet file.js [--seconds N] [--offline] [--volume-step 0-10] [--name id] [--out dir]
+//   node scripts/audio/tools/audio-capture.mjs analyze file.wav [--markers markers.json] [--out dir]
+//   node scripts/audio/tools/audio-capture.mjs index [--out dir]
 import fs from 'node:fs';
 import path from 'node:path';
-import { launchChromium } from '../smoke/support/chromium.mjs';
-import { startStaticServer, AUDIO_DIR } from './lib/server.mjs';
-import { analyze, readWav, writeWavFloat } from './lib/analyze.mjs';
-import { openPlotter } from './lib/plot.mjs';
-import { buildTargets } from './lib/targets.mjs';
-import { STANDARD_VOLUME_STEP } from '../../claudeville/src/presentation/shared/audio/Loudness.js';
+import { launchChromium } from '../../smoke/support/chromium.mjs';
+import { startStaticServer, AUDIO_DIR } from '../lib/server.mjs';
+import { analyze, readWav, writeWavFloat } from '../lib/analyze.mjs';
+import { openPlotter } from '../lib/plot.mjs';
+import { buildTargets } from '../lib/targets.mjs';
+import { STANDARD_VOLUME_STEP } from '../../../claudeville/src/presentation/shared/audio/Loudness.js';
 import {
     DEFAULT_SEED, HARNESS_CHROME_ARGS, RENDERS,
     cutWindow, newHarnessPage, openHarness, pullPcm, readHazards, readVoiceLog,
-} from './lib/capture.mjs';
+} from '../lib/capture.mjs';
 
 function parseArgs(argv) {
     const out = { _: [] };
@@ -89,7 +89,7 @@ async function captureOffline(page, target) {
 }
 
 async function captureApp(browser, target) {
-    const { startIsolatedServer } = await import('../smoke/support/isolated-server.mjs');
+    const { startIsolatedServer } = await import('../../smoke/support/isolated-server.mjs');
     const server = await startIsolatedServer();
     const h = await newHarnessPage(browser, null, { width: 1440, height: 900 });
     try {
@@ -265,7 +265,7 @@ function writeIndex(outRoot) {
     const lines = [
         '# ClaudeVille listening harness — render index',
         '',
-        `Generated ${new Date().toISOString()} by \`node scripts/audio/audio-capture.mjs index\`. ${rows.length} renders.`,
+        `Generated ${new Date().toISOString()} by \`node scripts/audio/tools/audio-capture.mjs index\`. ${rows.length} renders.`,
         `All renders at the standard volume step ${STANDARD_VOLUME_STEP} unless the name says \`vol100\` (step 10, unity). Levels are measured at the`,
         'engine output (after the limiter and the volume), i.e. what the speaker receives. LUFS = BS.1770-4 integrated (gated); TP = 4x-oversampled',
         'true peak; crest = sample peak / RMS; centroid = mean±sd over active frames (> -70 dBFS). PNG/WAV/JSON share the base name.',
@@ -325,7 +325,7 @@ async function main() {
             const next = readme.indexOf('\n## ', start + marker.length);
             console.log((next >= 0 ? readme.slice(start, next) : readme.slice(start)).trimEnd());
         } else {
-            console.log('Usage: node scripts/audio/audio-capture.mjs <list|all|target|category|analyze|index|replot|snippet> [--seconds N] [--out dir] [--jobs N] [--seed N] [--name id] [--offline]');
+            console.log('Usage: node scripts/audio/tools/audio-capture.mjs <list|all|target|category|analyze|index|replot|snippet> [--seconds N] [--out dir] [--jobs N] [--seed N] [--name id] [--offline]');
         }
         return;
     }

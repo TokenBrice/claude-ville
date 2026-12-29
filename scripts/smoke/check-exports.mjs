@@ -16,10 +16,9 @@ const ROOTS = [
 ];
 const EXCLUDED = new Set([
   // CLI entrypoints and the snippet loaded by URL from the capture CLI.
-  'scripts/audio/snippets/example-glass-bell.js',
-  'scripts/audio/audio-capture.mjs',
+  'scripts/audio/tools/snippets/example-glass-bell.js',
+  'scripts/audio/tools/audio-capture.mjs',
   'scripts/audio/probe.mjs',
-  'scripts/audio/evensong-harness.mjs',
   // Boot entrypoints and public adapter façades.
   'claudeville/src/presentation/App.js',
   'claudeville/adapters/index.js',

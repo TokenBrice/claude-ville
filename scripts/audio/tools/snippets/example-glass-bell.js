@@ -3,8 +3,8 @@
 // limiter → volume → fade → destination) so its numbers compare 1:1 with the
 // baseline cue renders.
 //
-//   node scripts/audio/audio-capture.mjs snippet \
-//     --snippet scripts/audio/snippets/example-glass-bell.js --seconds 5 --offline
+//   node scripts/audio/tools/audio-capture.mjs snippet \
+//     --snippet scripts/audio/tools/snippets/example-glass-bell.js --seconds 5 --offline
 //
 // API: default export receives
 //   { context, destination, engine, modules, mark, seconds, offline }
