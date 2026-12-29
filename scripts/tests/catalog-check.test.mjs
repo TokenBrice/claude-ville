@@ -49,7 +49,6 @@ const legacyNames = Object.freeze([
     'nfs-asset-pins-and-visit-memo.test.mjs',
     'nfs-attention-plates.test.mjs',
     'nfs-audio-caps.test.mjs',
-    'nfs-benchmark-smoke.test.mjs',
     'nfs-boot-visibility.test.mjs',
     'nfs-camera-solver.test.mjs',
     'nfs-canvas-pool-mask.test.mjs',

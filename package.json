@@ -87,7 +87,6 @@
     "world:validate-buildings": "node scripts/world/validate-buildings.mjs",
     "world:validate-terrain": "node scripts/world/validate-terrain.mjs",
     "world:validate-ambient": "node scripts/world/validate-ambient.mjs",
-    "world:capture-render-baselines": "node scripts/world/capture-render-baselines.mjs",
     "world:benchmark-trails": "node scripts/smoke/trail-camera-benchmark.mjs",
     "world:benchmark-fps": "node scripts/smoke/world-fps-benchmark.mjs",
     "world:gpu-burst": "node scripts/world/gpu-burst.mjs",

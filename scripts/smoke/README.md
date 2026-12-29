@@ -16,7 +16,6 @@ Tiers: **`CI`** (split across GitHub Actions `static-and-assets` on Node `22.13.
 | `claude-transcript-aggregate.mjs` | `CI` | Incremental Claude transcript aggregation and bounded rereads | Temp dir | <1 s | `validate:full` |
 | `codex-warm-discovery.mjs` | `CI` | Warm Codex discovery caches while detecting file changes | Temp dir | <1 s | `validate:full` |
 | `harbor-traffic-bounds.mjs` | `CI` | Harbor ingest, dedupe, bounded state, pier-before-coast allocation (sibling `scripts/harbor/git-event-scenario.mjs`) | No server | <1 s | `test:unit` (`harbor-scripts.test.mjs`) |
-| `nfs-benchmark.mjs` | `CI` | Deterministic Node N=300–500 perf baseline across server, client-state, and World sim (`--json`, `--out`, `--only`) | No server | ~4 s | `test:unit` (`nfs-benchmark-smoke.test.mjs`) |
 | `overlay-layout.mjs` | `CI` | Randomized overlay placement and dense folding | No server | <1 s | `validate:full` |
 | `relationship.mjs` | `CI` | Relationship maps and clean cache reference reuse | No server | <1 s | `validate:full` |
 | `tail-cache.mjs` | `CI` | Tail reuse, appends, rotation, truncation, and byte bounds | Temp dir | <1 s | `validate:full` |
@@ -47,7 +46,6 @@ Tiers: **`CI`** (split across GitHub Actions `static-and-assets` on Node `22.13.
 | `watcher-footprint.mjs` | `manual/hardware` | Direct/API watcher and FD budgets against running server (port 4000 default) | Linux `/proc`; server | Seconds | Direct Node |
 | `webgpu-parity.mjs` | `manual/hardware` | 10.1 WebGL2 vs WebGPU frozen-frame parity (54 cases, composite share(`d ≤ 1`) ≥ 99.9 %, device/context loss, `--burst`) | Playwright; real GPU | ~14 min (~15 s/case) | `smoke:webgpu-parity` |
 | `world-fps-benchmark.mjs` | `manual/hardware` | FPS & ladder benchmark (`matrix`, `soak`, `inject`, `dashboard`, `kslope`, `unlocked`, `idle`, `live-parity`, `incident`) | Playwright; GPU (`--disable-gpu` opt) | Minutes | `world:benchmark-fps` |
-| `world-visit-paths.mjs` | `manual/hardware` | Live renderer visit-slot uniqueness and gate reachability (Node twin: `visit-reachability.test.mjs`) | Playwright; isolated | Seconds | Direct Node |
 
 ### Support modules & sibling verifiers
 
@@ -70,7 +68,7 @@ Tiers: **`CI`** (split across GitHub Actions `static-and-assets` on Node `22.13.
 | `art:analyze`, `art:gate` | `manual/hardware` / `CI` | Inspect sprite art metrics (`art:analyze`) or ratchet `scripts/sprites/art-budget.json` (`art:gate`, CI) |
 | `visual:capture`, `visual:gate`, `visual:board` | `manual/hardware` / `CI` | Capture hardware WebGPU candidate frames, verify golden integrity / OKLab ΔE+SSIM (`visual:gate`, CI), or build visual comparison contact board (`visual:board`) |
 | `sprites:check-bakers`, `sprites:validate`, `sprites:audit-ids`, `sprites:audit-refresh`, `sprites:harmonize-roofs` | `CI` / author | Verify all deterministic sprite bakers, manifest/sidecars, ID audit, and roof palette harmonization (`harmonize-roofs.mjs` check runs in `sprites:check-bakers`, not `world:validate-buildings`) |
-| `world:validate-buildings`, `world:validate-terrain`, `world:validate-ambient`, `world:capture-render-baselines` | `CI` / `manual/hardware` | Validate building/roof/landmark/terrain/ambient contracts (`validate:full`); `world:capture-render-baselines` captures local render baselines on a GPU host |
+| `world:validate-buildings`, `world:validate-terrain`, `world:validate-ambient` | `CI` | Validate building/roof/landmark/terrain/ambient contracts (`validate:full`) |
 | `vendor:refresh-js-yaml` | `manual/hardware` | Re-vendor `claudeville/vendor/js-yaml` from the installed dev dependency |
 
 ## Paired incident & live-swarm benchmarks

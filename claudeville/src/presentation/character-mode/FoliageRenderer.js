@@ -71,10 +71,8 @@ import { postcardFrame } from './Postcard.js';
 // (`tree:${sprite}|${variant}|${season}|${frame}` textures), so trunks never
 // slide and nothing is cached per tree.
 
-// The PNGs are plinth-free since the foliage pass
-// (`scripts/sprites/foliage-pass.mjs`); `height` is the trunk-base row + 1, so
-// the crop drops the empty rows below the roots and the anchor sits on the
-// lowest root pixel.
+// The PNGs are plinth-free. `height` is the trunk-base row + 1, so the crop
+// drops the empty rows below the roots and the anchor sits on the lowest root pixel.
 export const TREE_SPRITES = Object.freeze({
     'oak.large': Object.freeze({ id: 'veg.tree.oak.large', width: 64, height: 51, lean: 1, planted: 0.3, bare: 'oak.large.bare' }),
     'oak.small': Object.freeze({ id: 'veg.tree.oak.small', width: 32, height: 28, lean: 1, planted: 0.3, bare: 'oak.small.bare' }),
