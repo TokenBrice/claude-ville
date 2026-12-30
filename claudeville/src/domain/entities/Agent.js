@@ -71,6 +71,20 @@ function toolBuilding(agent, key, tool, input) {
     return building;
 }
 
+function normalizeAgentHost(value) {
+    if (!value || typeof value !== 'object') return null;
+    const id = typeof value.id === 'string' ? value.id.trim().slice(0, 32) : '';
+    if (!id) return null;
+    const label = typeof value.label === 'string' && value.label.trim()
+        ? value.label.trim().slice(0, 48)
+        : id;
+    return {
+        id,
+        label,
+        remote: value.remote === true,
+    };
+}
+
 export class Agent {
     constructor({
         id,
@@ -147,6 +161,7 @@ export class Agent {
         userNamed,
         departedAt,
         dialogue,
+        host,
     }) {
         this.id = id;
         this._customName = !!name; // Whether the name was assigned by a team
@@ -263,6 +278,7 @@ export class Agent {
         // redacted. Null means the agent said nothing we can attribute, and the
         // villager stays silent rather than reciting filler.
         this.dialogue = dialogue || null;
+        this.host = normalizeAgentHost(host);
         this.refreshIdentityAppearance();
         this.position = new Position(20 + Math.random() * 10, 20 + Math.random() * 10);
         this.targetPosition = null;
@@ -284,6 +300,10 @@ export class Agent {
 
     get isDeparted() {
         return Number.isFinite(this.departedAt);
+    }
+
+    get isRemote() {
+        return this.host?.remote === true;
     }
 
     get statusSince() {
@@ -427,6 +447,9 @@ export class Agent {
         }
         if (Object.prototype.hasOwnProperty.call(updates, 'status')) {
             updates.status = normalizeAgentStatus(updates.status, this.status || AgentStatus.IDLE);
+        }
+        if (Object.prototype.hasOwnProperty.call(updates, 'host')) {
+            updates.host = normalizeAgentHost(updates.host);
         }
         if (Object.prototype.hasOwnProperty.call(updates, 'name') && !updates.name) {
             // Keep the name already assigned (possibly a collision-probed one)

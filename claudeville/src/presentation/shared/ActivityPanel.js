@@ -352,6 +352,9 @@ export class ActivityPanel {
         this._workingDirectoryRowEl = null;
         this._workingDirectoryValueEl = null;
         this._workingDirectoryCopyBtn = null;
+        this._hostRowEl = null;
+        this._hostValueEl = null;
+        this._resumeLabelEl = null;
         this._finalMessage = null;
         this._finalMessageStamp = null;
         this._detailTurns = new WeakMap();
@@ -364,6 +367,7 @@ export class ActivityPanel {
         ensurePinCompare(this);
         this._ensureOpenExternalAction();
         this._ensureWorkingDirectoryAction();
+        this._ensureHostRow();
         this._ensureResumeAction();
         this._ensureTabFolio();
         this._ensureCostLedgerDisclosure();
@@ -411,7 +415,7 @@ export class ActivityPanel {
     _bind() {
         this._onCloseClick = () => this.hide();
         this._onOpenHobotnicaClick = () => {
-            if (this._mode === 'agent' && this.currentAgent?.hobotnica?.threadId) {
+            if (this._mode === 'agent' && !this.currentAgent?.isRemote && this.currentAgent?.hobotnica?.threadId) {
                 this._onFocusExternal?.(this.currentAgent);
             }
         };
@@ -943,7 +947,7 @@ export class ActivityPanel {
 
     _updateOpenExternalBtn(agent) {
         if (!this._openHobotnicaBtn) return;
-        const visible = this._mode === 'agent' && Boolean(agent?.hobotnica?.threadId);
+        const visible = this._mode === 'agent' && !agent?.isRemote && Boolean(agent?.hobotnica?.threadId);
         this._openHobotnicaBtn.style.display = visible ? '' : 'none';
     }
 
@@ -1048,10 +1052,48 @@ export class ActivityPanel {
         }
     }
 
+    _ensureHostRow() {
+        if (this._hostRowEl) return;
+        const meta = this.panelEl?.querySelector('.activity-panel__meta');
+        if (!meta) return;
+        const value = el('span', { className: 'activity-panel__value' });
+        const row = el('div', {
+            className: 'activity-panel__meta-row',
+            style: { display: 'none' },
+        }, [
+            el('span', { className: 'activity-panel__label', text: 'Host' }),
+            value,
+        ]);
+        if (this._workingDirectoryRowEl?.parentNode === meta) {
+            meta.insertBefore(row, this._workingDirectoryRowEl);
+        } else {
+            const eyebrow = meta.querySelector('.activity-panel__section-title');
+            meta.insertBefore(row, eyebrow ? eyebrow.nextSibling : meta.firstChild);
+        }
+        this._hostRowEl = row;
+        this._hostValueEl = value;
+    }
+
+    _updateHost(agent) {
+        if (!this._hostRowEl || !this._hostValueEl) return;
+        if (!agent?.isRemote) {
+            this._hostRowEl.style.display = 'none';
+            this._hostValueEl.textContent = '';
+            this._hostValueEl.removeAttribute('title');
+            return;
+        }
+        const label = agent.host?.label || agent.host?.id || 'Remote';
+        const suffix = agent.host?.id && agent.host.id !== label ? ` (${agent.host.id})` : '';
+        this._hostRowEl.style.display = '';
+        this._hostValueEl.textContent = label;
+        this._hostValueEl.title = `Remote host: ${label}${suffix}`;
+    }
+
     // The provider's own way back into this session, under Workdir. The detail
     // carries it; a session no CLI can resume shows no row.
     _ensureResumeAction() {
         if (this._resumeRowEl || !this._workingDirectoryRowEl) return;
+        const label = el('span', { className: 'activity-panel__label', text: 'Resume' });
         const value = el('span', { className: 'activity-panel__value' });
         const button = el('button', {
             className: ['activity-panel__icon-btn', 'activity-panel__copy-btn'],
@@ -1063,12 +1105,13 @@ export class ActivityPanel {
             className: 'activity-panel__meta-row',
             style: { display: 'none' },
         }, [
-            el('span', { className: 'activity-panel__label', text: 'Resume' }),
+            label,
             value,
             button,
         ]);
         this._workingDirectoryRowEl.after?.(row);
         this._resumeRowEl = row;
+        this._resumeLabelEl = label;
         this._resumeValueEl = value;
         this._resumeCopyBtn = button;
     }
@@ -1114,9 +1157,22 @@ export class ActivityPanel {
     _renderClosedTurn(agent) {
         const command = agent ? this._resumeCommand : null;
         if (this._resumeRowEl) {
+            const remoteLabel = agent?.isRemote ? (agent.host?.label || agent.host?.id || 'remote') : null;
+            if (this._resumeLabelEl) {
+                this._resumeLabelEl.textContent = remoteLabel ? `Resume (${remoteLabel})` : 'Resume';
+            }
+            if (this._resumeCopyBtn) {
+                const copyTitle = remoteLabel
+                    ? `Copy resume command (run on ${remoteLabel})`
+                    : 'Copy resume command';
+                this._resumeCopyBtn.title = copyTitle;
+                this._resumeCopyBtn.setAttribute('aria-label', copyTitle);
+            }
             this._resumeRowEl.style.display = command ? '' : 'none';
             this._resumeValueEl.textContent = command || '';
-            this._resumeValueEl.title = command || '';
+            this._resumeValueEl.title = command
+                ? (remoteLabel ? `Run on ${remoteLabel}: ${command}` : command)
+                : '';
         }
         const section = this._finalMessageSectionEl;
         if (!section) return;
@@ -1229,6 +1285,7 @@ export class ActivityPanel {
         this._hideAgentSections();
         this._updatePinToggle(null);
         this._updateOpenExternalBtn(null);
+        this._updateHost(null);
         this._updateWorkingDirectory(null);
         this._renderClosedTurn(null);
         this._refreshPinCompare({ fetch: this._pinCompareDirty });
@@ -1275,6 +1332,7 @@ export class ActivityPanel {
             this._updateCallCard(null);
             this._updatePinToggle(retainedAgent);
             this._updateOpenExternalBtn(retainedAgent);
+            this._updateHost(retainedAgent);
             this._updateWorkingDirectory(retainedAgent);
             if (wasBuilding) teardownBuildingView(this);
             if (this._mode === null && this.panelEl?.dataset) delete this.panelEl.dataset.mode;
@@ -1371,6 +1429,7 @@ export class ActivityPanel {
                 model.label || agent.model || '',
                 agent.provider || 'claude',
                 mcpJobLabel(agent) || agent.role || 'general',
+                agent.isRemote ? (agent.host?.label || agent.host?.id || 'Remote') : '',
             ].filter(Boolean).join(' · ');
             this.dom.panelProvenance.title = model.title;
         }
@@ -1388,6 +1447,7 @@ export class ActivityPanel {
         const lastActive = this._formatLastActive(agent);
         this.dom.panelLastActive.textContent = lastActive;
         this._setMetaRowVisible(this.dom.panelLastActiveRow, Boolean(lastActive) && lastActive !== '-');
+        this._updateHost(agent);
         this._updateWorkingDirectory(agent);
         this._renderClosedTurn(agent);
         const modeLabel = this._formatPermissionMode(agent.permissionMode);

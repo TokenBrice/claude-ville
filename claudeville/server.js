@@ -14,6 +14,7 @@ const {
 const usageQuota = require('./services/usageQuota');
 const villageWeather = require('./services/villageWeather');
 const { createSpendJournal, DATE_KEY } = require('./services/spendJournal');
+const { createPeerSync } = require('./services/peerSync');
 const {
   createHttpStatic, isClientStaticPath, normalizedHeader, readJsonBody, sendApiPayload, sendError, sendJson,
 } = require('./server/httpStatic');
@@ -82,9 +83,17 @@ const isShuttingDown = () => shutdownStarted;
 const getClientCount = () => ws.wsClients.size;
 
 const staticFiles = createHttpStatic(path.resolve(__dirname), path.join(__dirname, '..', 'CHANGELOG.md'));
+const peerSync = createPeerSync({
+  localBootId: SERVER_IDENTITY.bootId,
+  onChange: ({ peerId, reason }) => {
+    if (shutdownStarted) return;
+    watch.markProviderDataDirty({ kind: 'peer', reason: reason || `peer:${peerId}` }, null, { coalesce: false });
+  },
+});
 const perf = createPerfRoutes({
   getClientCount,
   getWatchPerf: () => watch.getWatchPerf(),
+  getPeerPerf: () => peerSync.getDiagnostics(),
   WATCH_DYNAMIC_CAP,
   WATCH_ACTIVE_PROBE_CAP,
 });
@@ -101,6 +110,7 @@ const watch = createWatchManager({
   recordWatchFailureDetail: perf.recordWatchFailureDetail,
   sampleLinuxWatcherCount: perf.sampleLinuxWatcherCount,
   onSessionsCollected: sessions => spend.observe(sessions),
+  peerSync,
 });
 const portraits = createPortraitRoutes({
   bootId: SERVER_IDENTITY.bootId,
@@ -200,7 +210,7 @@ function handleGetTasks(req, res) {
  * GET /api/session-detail?sessionId=xxx&project=xxx&provider=claude
  * Return tool history and recent messages for one session
  */
-function handleGetSessionDetail(req, res, parsedUrl) {
+async function handleGetSessionDetail(req, res, parsedUrl) {
   try {
     const sessionId = parsedUrl.searchParams.get('sessionId');
     const project = parsedUrl.searchParams.get('project') || '';
@@ -209,11 +219,14 @@ function handleGetSessionDetail(req, res, parsedUrl) {
     if (!sessionId) return sendError(res, 400, 'sessionId is required');
     if (!isKnownSessionDetailProvider(provider)) return sendError(res, 400, 'invalid provider');
 
-    const result = getSessionDetailByProvider(provider, sessionId, project);
+    const result = peerSync.routeForSession(sessionId)
+      ? await peerSync.fetchRemoteDetail(provider, sessionId, project)
+      : getSessionDetailByProvider(provider, sessionId, project);
+    if (res.destroyed) return;
     sendJson(res, 200, result);
   } catch (err) {
     console.error('Failed to fetch session details:', err.message);
-    sendError(res, 500, 'Unable to load session details.');
+    if (!res.destroyed) sendError(res, 500, 'Unable to load session details.');
   }
 }
 
@@ -222,27 +235,33 @@ function handleGetSessionDetail(req, res, parsedUrl) {
  * Batch-fetch details for visible/selected sessions.
  */
 function handlePostSessionDetails(req, res) {
-  return readJsonBody(req, res, (body = {}) => {
+  return readJsonBody(req, res, async (body = {}) => {
     if (body === null) return sendError(res, 400, 'invalid JSON body');
     const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
-    const valid = [];
+    const localItems = [];
+    const remoteItems = [];
     for (const item of items) {
       const provider = String(item?.provider || 'claude').toLowerCase();
       const sessionId = String(item?.sessionId || '');
       if (!sessionId || !isKnownSessionDetailProvider(provider)) continue;
-      valid.push({
+      const entry = {
         key: item.key,
         provider,
         sessionId,
         project: String(item?.project || ''),
-      });
+      };
+      if (peerSync.routeForSession(sessionId)) remoteItems.push(entry);
+      else localItems.push(entry);
     }
     try {
-      const details = getSessionDetailsBatch(valid);
+      const localDetails = localItems.length ? getSessionDetailsBatch(localItems) : {};
+      const remoteDetails = remoteItems.length ? await peerSync.fetchRemoteDetailsBatch(remoteItems) : {};
+      if (res.destroyed) return;
+      const details = { ...localDetails, ...remoteDetails };
       sendJson(res, 200, { details, count: Object.keys(details).length, timestamp: Date.now() });
     } catch (fetchErr) {
       console.error('Failed to fetch batch session details:', fetchErr.message);
-      sendError(res, 500, 'Unable to load session details.');
+      if (!res.destroyed) sendError(res, 500, 'Unable to load session details.');
     }
   });
 }
@@ -486,6 +505,17 @@ function startServer() {
     }
     console.log('');
 
+    const configuredPeers = peerSync.getConfiguredPeers();
+    if (configuredPeers.length > 0) {
+      console.log('  Remote peers:');
+      for (const peer of configuredPeers) {
+        const localPort = Number(new URL(peer.url).port);
+        const portNote = peer.remotePort !== localPort ? ` -> remote :${peer.remotePort}` : '';
+        console.log(`    - ${peer.label} (${peer.id}: ${peer.url}${portNote})`);
+      }
+      console.log('');
+    }
+
     perf.startRuntimePerfSampling();
     startupTimer = setTimeout(() => {
       startupTimer = null;
@@ -498,6 +528,7 @@ function startServer() {
       });
       void spend.start();
       watch.startFileWatcher(watchPaths);
+      peerSync.start();
       ws.startWebSocketHeartbeat();
     }, STARTUP_BOOTSTRAP_DELAY_MS);
   });
@@ -521,6 +552,7 @@ async function shutdownRuntime({ reason = 'shutdown', exitCode = 0, exitProcess 
   console.log(`\nShutting down server (${reason})...`);
 
   if (startupTimer) clearTimeout(startupTimer);
+  peerSync.stop();
   watch.stopWatchTimers();
   bridge.stopBridgeTimers();
   ws.stopWebSocketHeartbeat();

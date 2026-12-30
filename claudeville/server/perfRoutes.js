@@ -17,7 +17,9 @@ function estimateJsonBytes(value) {
   }
 }
 
-function createPerfRoutes({ getClientCount, getWatchPerf, WATCH_DYNAMIC_CAP, WATCH_ACTIVE_PROBE_CAP }) {
+function createPerfRoutes({
+  getClientCount, getWatchPerf, getPeerPerf = () => [], WATCH_DYNAMIC_CAP, WATCH_ACTIVE_PROBE_CAP,
+}) {
   let perfSampleTimer = null;
   const eventLoopDelayMonitor = monitorEventLoopDelay({ resolution: 20 });
   let lastEventLoopUtilization = performance.eventLoopUtilization();
@@ -97,6 +99,7 @@ function createPerfRoutes({ getClientCount, getWatchPerf, WATCH_DYNAMIC_CAP, WAT
         recursiveWatchFallbacks: serverPerf.recursiveWatchFallbacks,
         recursiveWatchFallbackDetails: watch.recursiveWatchFallbackDetails,
         providers: getAdapterPerfStats(),
+        peers: getPeerPerf(),
         gitEnrichment,
         gitRate: perfDiagnostics.gitRate,
         tailRate: perfDiagnostics.tailRate,

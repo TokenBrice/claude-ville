@@ -1650,6 +1650,7 @@ export class App {
     }
 
     _focusExternalAgent(agent) {
+        if (agent?.isRemote) return;
         const meta = agent?.hobotnica;
         if (!meta?.threadId || !this.wsClient) return;
         this.wsClient.send({

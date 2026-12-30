@@ -65,7 +65,24 @@ Success returns `200` with `{ ok: true, claudevilleBootId, wsClients, portraitAp
 
 ## Runtime diagnostics
 
-On `GET /api/perf`, compare `runtime.eventLoop.processUtilization` (process CPU delta) with `runtime.eventLoop.utilization`, which a sampling profiler can inflate. `runtime.eventLoop.delayMs` includes p50, p95 and p99. `skippedWrites` counts writes skipped under socket pressure. `dirty.coalesced` counts merged dirty marks. Inspect `lastBroadcast` and `recentBroadcasts` (up to 25) for `reason`, `elapsed`, `stages`, `sessions`, `clients`, `mode`, `deltaOps` and `ts`. A delta-capable broadcast can still send full frames to legacy tabs.
+On `GET /api/perf`, compare `runtime.eventLoop.processUtilization` (process CPU delta) with `runtime.eventLoop.utilization`, which a sampling profiler can inflate. `runtime.eventLoop.delayMs` includes p50, p95 and p99. `skippedWrites` counts writes skipped under socket pressure. `dirty.coalesced` counts merged dirty marks. `peers` reports safe health entries (`id`, `label`, `state`, `transport`, `sessions`, `lastSuccessAt`, `rttMs`, `errorCode`) for any configured remote peers. Inspect `lastBroadcast` and `recentBroadcasts` (up to 25) for `reason`, `elapsed`, `stages`, `sessions`, `clients`, `mode`, `deltaOps` and `ts`. A delta-capable broadcast can still send full frames to legacy tabs.
+
+## Remote peers
+
+Peer sync is opt-in (zero network traffic when unconfigured). Configure up to 8 loopback peers in `~/.claudeville/peers.json` (`CLAUDEVILLE_PEERS_FILE` overrides the path; `CLAUDEVILLE_PEERS` overrides with JSON, comma-separated `id[:label]=http://127.0.0.1:port[|remotePort]`, or an empty/`off`/`none` value to disable):
+
+```json
+{
+  "peers": [
+    { "id": "mac", "label": "Mac", "url": "http://127.0.0.1:4001", "remotePort": 4000 }
+  ]
+}
+```
+
+- **Loopback-only transport:** Only `http://127.0.0.1:<port>` and `http://localhost:<port>` URLs (with no credentials, path, query, or fragment) are accepted. Reach remote machines through an external SSH local port forward (e.g., `ssh -N -L 127.0.0.1:4001:127.0.0.1:4000 <host>`); the peer client sends `Host: 127.0.0.1:<remotePort>` and `Origin: http://127.0.0.1:<remotePort>` so the remote server's local-host guard accepts the tunneled requests without changing its bind address.
+- **Active vs. idle cadence:** While a browser tab is connected, the peer client connects to the peer's `/ws` endpoint (falling back to 2 s HTTP polling of `/api/sessions` and 10 s `/api/teams` if `/ws` is unavailable) so the remote server keeps its own live watchers active without an open browser there. With zero local tabs connected, peer `/ws` closes and idle HTTP polling runs every 30 s so daily spend stays current.
+- **Wire contract & provenance:** Imported sessions drop synthetic `provider === 'git'` repository placeholders and already-remote rows (preventing peer loops), rehydrate compacted `gitEvents` before re-compacting the combined roster, and carry `host: { id, label, remote: true }` (local sessions omit `host`). Colliding IDs are defensively namespaced as `peer:<id>:<sessionId>`. On peer disconnect, cached sessions remain visible briefly, mark `freshness.state = 'stale'` and `signalStale = true` after 15 s, and clear after 45 s.
+- **Detail proxying:** `GET /api/session-detail` and `POST /api/session-details` proxy remote session IDs to their owning peer with a 5 s cache and stale/unavailable fallback, while local sessions resolve synchronously as before.
 
 ## Usage and quota
 

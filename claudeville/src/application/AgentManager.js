@@ -147,6 +147,20 @@ function normalizeCrewCost(value) {
     return { usd, agents, availability: value.availability === 'observed' ? 'observed' : 'partial' };
 }
 
+function normalizeHost(value) {
+    if (!value || typeof value !== 'object') return null;
+    const id = typeof value.id === 'string' ? value.id.trim().slice(0, 32) : '';
+    if (!id) return null;
+    const label = typeof value.label === 'string' && value.label.trim()
+        ? value.label.trim().slice(0, 48)
+        : id;
+    return {
+        id,
+        label,
+        remote: value.remote === true,
+    };
+}
+
 function mixDigestCode(state, code) {
     state.a = Math.imul(state.a ^ code, 16777619);
     state.b = Math.imul(state.b ^ code, 2246822519);
@@ -976,6 +990,7 @@ export class AgentManager {
             userNamed: session.userNamed === true,
             projectPath: session.project || null,
             provider: session.provider || 'claude',
+            host: normalizeHost(session.host),
         };
     }
 

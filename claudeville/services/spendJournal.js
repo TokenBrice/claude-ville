@@ -173,6 +173,7 @@ function createSpendJournal({ dir = null, adapters = [] } = {}) {
 
   // The file a session writes, as its adapter names it for the watcher.
   function transcriptOf(session) {
+    if (session?.host?.remote) return null;
     try {
       // A nested helper's file lies under its root session.
       const placed = { ...session, parentSessionId: session.rootSessionId || session.parentSessionId };

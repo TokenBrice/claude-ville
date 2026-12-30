@@ -144,7 +144,7 @@ function createCollisionCache() {
 function createWatchManager({
   SERVER_IDENTITY, claudeAdapter, getClientCount, isShuttingDown, wsBroadcast, wsSend,
   serverPerf, recordBroadcast, recordWatchFailureDetail, sampleLinuxWatcherCount,
-  onSessionsCollected = () => {},
+  onSessionsCollected = () => {}, peerSync = null,
 }) {
   const ACTIVE_THRESHOLD_MS = 2 * 60 * 1000; // 2 minutes
   // Sessions with unresolved tool calls are held past the active window so slow
@@ -168,6 +168,8 @@ function createWatchManager({
   let lastBroadcastStamp = -1;
   let providerDataDirty = true;
   let providerSessionsDirty = true;
+  let localOverlayDirty = true;
+  let peerDataDirty = false;
   let teamsDirty = true;
   let lastReconciliationAt = 0;
   // Delta broadcasting: canonical {sessions, teams, usage} state matching the
@@ -281,11 +283,19 @@ function createWatchManager({
       return false;
     }
 
-    if (sessionSnapshotStaleAt === null) sessionSnapshotStaleAt = now;
+    const isPeerDirty = dirty.kind === 'peer';
+    if (!isPeerDirty && sessionSnapshotStaleAt === null) sessionSnapshotStaleAt = now;
     sessionDirtyGeneration++;
     backoffSnapshot = null;
     providerDataDirty = true;
-    if (dirty.kind !== 'overlay') providerSessionsDirty = true;
+    if (isPeerDirty) {
+      peerDataDirty = true;
+    } else if (dirty.kind === 'overlay') {
+      localOverlayDirty = true;
+    } else {
+      providerSessionsDirty = true;
+      localOverlayDirty = true;
+    }
     if (dirty.kind === 'teams'
       || (dirty.provider === 'claude' && ['discovery', 'metadata', 'reconcile'].includes(dirty.kind))
       || (!dirty.provider && dirty.kind === 'reconcile')) {
@@ -301,8 +311,18 @@ function createWatchManager({
     }
     serverPerf.dirtyMarks++;
     serverPerf.lastDirty = { ...dirty, at: now };
-    if (dirty.kind !== 'overlay') invalidateSessionCaches({ provider: dirty.provider, dirty });
-    else scheduleHookOverlayBroadcast(dirty.reason, dirty.urgent);
+    if (isPeerDirty) {
+      if (getClientCount() > 0) {
+        scheduleHookOverlayBroadcast(dirty.reason, false);
+      } else if (sessionCollectionSnapshot && !sessionScanRunning && !providerSessionsDirty && !localOverlayDirty) {
+        // Keep idle spend and REST reads current without scanning local disk.
+        collectSessionSnapshot({ reason: dirty.reason || 'peer' });
+      }
+    } else if (dirty.kind !== 'overlay') {
+      invalidateSessionCaches({ provider: dirty.provider, dirty });
+    } else {
+      scheduleHookOverlayBroadcast(dirty.reason, dirty.urgent);
+    }
     if (process.env.DEBUG_WATCH) {
       const scope = dirty.provider ? ` provider=${dirty.provider}` : ' provider=all';
       console.log(`[Watch] dirty: ${dirty.reason} kind=${dirty.kind}${scope}`);
@@ -407,13 +427,20 @@ function createWatchManager({
     return adapters.foldSessionOverlays(disk, Date.now(), ACTIVE_THRESHOLD_MS);
   }
 
+  function combineWithPeers(localSessions, localCollisions) {
+    if (!peerSync) return { sessions: localSessions, collisions: localCollisions };
+    return peerSync.mergeWithLocal(localSessions, localCollisions);
+  }
+
   function snapshotDuringBackoff() {
     if (backoffSnapshot?.generation === sessionDirtyGeneration) return backoffSnapshot;
     const generation = sessionDirtyGeneration;
     const cached = cachedLiveWithOverlays();
     if (!cached) return null;
-    const sessions = mergeResidents(cached);
-    backoffSnapshot = { generation, sessions, collisions: collisionsFor(sessions) };
+    const localSessions = mergeResidents(cached);
+    const localCollisions = collisionsFor(localSessions);
+    const { sessions, collisions } = combineWithPeers(localSessions, localCollisions);
+    backoffSnapshot = { generation, sessions, collisions };
     return backoffSnapshot;
   }
 
@@ -435,6 +462,26 @@ function createWatchManager({
       scheduleCoordinatedSessionWork({ broadcastReason: getClientCount() > 0 ? reason : null });
       return null;
     }
+    const peerOnly = !force && !providerSessionsDirty && !localOverlayDirty && Boolean(sessionCollectionSnapshot);
+    if (peerOnly) {
+      const generation = sessionDirtyGeneration;
+      const { sessions, collisions } = combineWithPeers(
+        sessionCollectionSnapshot.localSessions,
+        sessionCollectionSnapshot.localCollisions,
+      );
+      if (peerDataDirty) onSessionsCollected(sessions);
+      backoffSnapshot = null;
+      sessionCollectionSnapshot = {
+        ...sessionCollectionSnapshot,
+        generation,
+        sessions,
+        collisions,
+        reason,
+      };
+      if (generation === sessionDirtyGeneration) peerDataDirty = false;
+      return sessionCollectionSnapshot;
+    }
+
     const overlayOnly = !force && !providerSessionsDirty;
     if (!force && !overlayOnly && Date.now() < nextSessionScanAt) return null;
 
@@ -444,17 +491,22 @@ function createWatchManager({
     try {
       const live = getAllSessions(ACTIVE_THRESHOLD_MS, { force, overlayOnly });
       topology.updateCanonicalActiveProjects(live);
-      const sessions = mergeResidents(live);
-      const collisions = collisionsFor(sessions);
+      const localSessions = mergeResidents(live);
+      const localCollisions = collisionsFor(localSessions);
+      const { sessions, collisions } = combineWithPeers(localSessions, localCollisions);
       const elapsed = Date.now() - startedAt;
       if (!overlayOnly) {
         lastSessionScanDurationMs = elapsed;
+        onSessionsCollected(sessions);
+      } else if (peerDataDirty) {
         onSessionsCollected(sessions);
       }
       backoffSnapshot = null;
       sessionCollectionSnapshot = {
         generation,
         live,
+        localSessions,
+        localCollisions,
         sessions,
         collisions,
         // Folding a hook does not renew the underlying provider observations.
@@ -466,6 +518,8 @@ function createWatchManager({
       if (generation === sessionDirtyGeneration) {
         sessionSnapshotStaleAt = null;
         providerSessionsDirty = false;
+        localOverlayDirty = false;
+        peerDataDirty = false;
       }
     } finally {
       sessionScanRunning = false;
@@ -509,17 +563,20 @@ function createWatchManager({
   }
 
   function getTeamsCached({ force = false } = {}) {
-    if (!claudeAdapter) return [];
-    const now = Date.now();
-    if (!force && !teamsDirty && now - teamsCache.at < TEAMS_CACHE_TTL_MS) {
-      return teamsCache.teams;
+    let localTeams = [];
+    if (claudeAdapter) {
+      const now = Date.now();
+      if (!force && !teamsDirty && now - teamsCache.at < TEAMS_CACHE_TTL_MS) {
+        localTeams = teamsCache.teams;
+      } else {
+        localTeams = claudeAdapter.getTeams();
+        teamsCache.at = now;
+        teamsCache.teams = localTeams;
+        if (teamsDirty) cacheStampCounter++;
+        teamsDirty = false;
+      }
     }
-    const teams = claudeAdapter.getTeams();
-    teamsCache.at = now;
-    teamsCache.teams = teams;
-    if (teamsDirty) cacheStampCounter++;
-    teamsDirty = false;
-    return teams;
+    return peerSync ? peerSync.mergeTeams(localTeams) : localTeams;
   }
 
   function getLiveSessionsForPortrait() {
@@ -840,6 +897,7 @@ function createWatchManager({
 
   function onFirstWebSocketClient() {
     topology.enableDynamicWatchers();
+    peerSync?.setActive(true);
     if (sessionCollectionSnapshot) {
       refreshWatchPaths(null, { sessions: sessionCollectionSnapshot.live });
       // Retained state is older than the watchers by design and its scan is
@@ -849,6 +907,11 @@ function createWatchManager({
     } else {
       topology.applyWatchPaths();
     }
+  }
+
+  function onLastWebSocketClient() {
+    topology.onLastWebSocketClient();
+    peerSync?.setActive(false);
   }
 
   function reconcileWatchTopology() {
@@ -897,7 +960,7 @@ function createWatchManager({
       lastBroadcastStamp,
       dynamicWatchersEnabled: topology.dynamicWatchersEnabled,
       lastReconciliationAt,
-      cachedTeams: teamsCache.teams,
+      cachedTeams: peerSync ? peerSync.mergeTeams(teamsCache.teams) : teamsCache.teams,
       broadcastSessions: lastBroadcastState?.sessions,
       cacheSizes,
       dirty: {
@@ -943,7 +1006,7 @@ function createWatchManager({
     collectSessionsForClients,
     debouncedBroadcast,
     dirtyDescriptorForWatch: topology.dirtyDescriptorForWatch,
-    getCachedTeams: () => teamsCache.teams,
+    getCachedTeams: () => (peerSync ? peerSync.mergeTeams(teamsCache.teams) : teamsCache.teams),
     getLiveSessionsForPortrait,
     getSessionScanStatus,
     getTeamsCached,
@@ -951,7 +1014,7 @@ function createWatchManager({
     getWatchPerf,
     markProviderDataDirty,
     onFirstWebSocketClient,
-    onLastWebSocketClient: topology.onLastWebSocketClient,
+    onLastWebSocketClient,
     onRecoveryPublished() {
       if (lastBroadcastState) sessionResidency.acknowledgePublished(lastBroadcastState.sessions);
     },
