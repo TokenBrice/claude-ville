@@ -2,6 +2,24 @@
 
 ---
 
+## v0.85.0 — *The Minstrel's Revel* · Dec 30, 2026
+
+Expands the Town Band's procedural soundtrack from 19 to 40 standalone pieces across Day and Night and introduces 5-tier activity-reactive musical scaling that grows smoothly from calm all-day melodies into driving medieval tavern-revel and midnight-bardcore anthems as the village scales toward 70–100+ active agents—alongside a Git shell-parser reconciliation fix and a refreshed server startup village banner.
+
+- **40-piece adaptive Town Band songbook & bardcore instrumentation.**
+  - Expands `BgmSongbook` from 19 to 40 pieces (`21` Day / `19` Night) with 100% unique `(lead, counter, engine)` trios across both families, adding 10 Day pieces (`sunlitMeadow`, `bellwetherFair`, `copperForge`, `harborHornpipe`, `hearthstoneStomp`, `crownAndTankard`, `blacksmithsGallop`, `ironBanner`, `guildhallRevel`, `anvilReel`) and 11 Night pieces (`candlemasWaltz`, `nightwatchMarch`, `moonlitJig`, `shadowspireReel`, `frostfireDance`, `witchingHour`, `lanternGallop`, `obsidianTavern`, `starboundVigil`, `emberStomp`, `watchfireRevel`).
+  - Enriches all 19 existing pieces with `energy` windows and 95 authored `bass` and `counterNotes` variant pairs without altering canonical melodies, ensuring zero identical renditions return within an hour across full 8-hour workday sessions.
+  - Adds 6 procedural Web Audio instruments (`hurdyGurdy`, `shawm`, `cittern`, `bodhran`, `stomp`, and >6 kHz `tambourine`) within the 10 MiB `SampleBank` music budget, 4 rhythmic comp engines (`strum`, `chug`, `gallop`, `dronePulse`), multi-voice `tavernStomp` and `midnightPulse` grooves, and high-energy minor Day keys (`keyAllowed`) while preserving urgent-bell loudness, spectral presence margins, and limiter gain-reduction budgets.
+- **5-tier activity intensity scaling & Settings control.**
+  - Scales both Day and Night playlists across 5 activity tiers (`T0..T4`, entering at `0/3/10/30/70` and exiting at `0/2/8/24/56` audible working agents) with asymmetric hysteresis (`10 s` up, `4 s` with a 4-bar chunk cut on ≥2-tier surges, `60 s` down, `30 s` into `T0`), continuous tier-filtered shuffle-bag rotation, and storm percussion retention at `tier >= 3`.
+  - Removes the `actionable > 0 → light` band clamp so a single waiting agent never collapses high-energy music (keeping deceptive cadences, −2 dB `ATTENTION_DB`, and urgent bells intact) and centers `BGM_LEVEL` at `0.84` (−31.6 LUFS-I busy Town Band).
+  - Adds **Band energy** (`Follows the village` / `Always calm`, `claudeville.sound.energy`) under Settings → *More sound options* with no additional top-bar chrome, plus `--pieces` and `--shard i/n` stem-matrix filters in `scripts/audio/probe.mjs`.
+- **Git reconciliation fix & server CLI polish.**
+  - Fixes a `ReferenceError` (`commandWordIndex is not defined`) in `claudeville/adapters/lib/gitShellParser.js` (`commitSubjectFromCommand`) by using `parseCommandPrefix(tokens).start` and heredoc-aware command length limits, resolving WebSocket snapshot and session-refresh failures during unpushed commit reconciliation.
+  - Replaces the server startup banner in `claudeville/server.js` with a 66-column medieval village skyline, single-line pixel-block `CLAUDE VILLE` wordmark, live version, `by TokenBrice` credit, and TTY/NO_COLOR-aware ANSI 256-color styling.
+
+---
+
 ## v0.84.0 — *The Mason's Plumbline* · Dec 29, 2026
 
 An end-to-end architecture, correctness, tooling, and streamlining campaign across the server, all ten provider adapters, World and Dashboard renderers, audio, CI, and documentation—cutting more than 44,500 net lines across 779 files while preserving zero runtime dependencies, zero build steps, and full visual and behavioral parity.
