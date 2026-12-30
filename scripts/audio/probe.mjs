@@ -120,6 +120,13 @@ if (!/^[1-9]\d*$/.test(args.jobs ?? '2') || !Number.isSafeInteger(JOBS)) throw n
 const SEED = args.seed != null ? Number(args.seed) : DEFAULT_SEED;
 const NO_WORKLETS = Boolean(args['no-worklets']);
 const UPDATE = Boolean(args.update);
+const PIECE_FILTER = args.pieces ? String(args.pieces).split(',').map(s => s.trim()).filter(Boolean) : null;
+let SHARD = null;
+if (args.shard) {
+    const m = /^([1-9]\d*)\/([1-9]\d*)$/.exec(String(args.shard));
+    if (!m || Number(m[1]) > Number(m[2])) throw new Error('--shard requires i/n (1-based)');
+    SHARD = { index: Number(m[1]) - 1, total: Number(m[2]) };
+}
 const VIRTUAL_CHECKS = ['scenes', 'margins', 'limiter', 'switch', 'ducks', 'avsync', 'determinism', 'baseline', 'transport', 'pause', 'air', 'bank', 'discrim', 'ladder', 'cluster', 'outcomes', 'captions', 'honesty', 'quietmix', 'musicstems', 'isleband', 'nightmusic', 'score', 'townband', 'percussion', 'signals', 'awaken', 'listening'];
 const APP_CHECKS = ['lint', 'routing', 'away', 'ceremony', 'continuity', 'fps', 'awakening', 'captionprobe'];
 const ALL_CHECKS = [...VIRTUAL_CHECKS, ...APP_CHECKS];
@@ -337,7 +344,7 @@ function virtualUnits(render, browser, baseUrl, bank, clusters) {
             },
         });
     }
-    const options = { ...reporter, has, render, renderOnce, browser, baseUrl, scene, marginBed, bank, clusters };
+    const options = { ...reporter, has, render, renderOnce, browser, baseUrl, scene, marginBed, bank, clusters, pieceFilter: PIECE_FILTER, shard: SHARD };
     units.push(...transportUnits(options));
     units.push(...signalUnits(options));
     units.push(...quietMixUnits(options));

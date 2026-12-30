@@ -80,7 +80,7 @@ function drive(seq, ctx, { seconds, step = 0.25, horizon = 1.5, onTick = null, u
     }
 }
 
-function startSequencer(preset, { piece = null, phase = 'day', band = null, keyframe = 'noon' } = {}) {
+function startSequencer(preset, { piece = null, phase = 'day', band = null, keyframe = 'noon', tier = null } = {}) {
     setRngSeed('music-test');
     const { engine, ctx } = makeEngine();
     const seq = new Sequencer(engine, { preset });
@@ -88,6 +88,7 @@ function startSequencer(preset, { piece = null, phase = 'day', band = null, keyf
     seq.observe(mark => marks.push(mark));
     if (piece || band != null) assert.equal(seq.pin({ piece, band }), true);
     seq.setPhase(phase);
+    if (tier != null) seq.setTier(tier);
     seq.setArrangement({ weather: 'clear', season: 'summer', keyframe });
     seq.start();
     seq.setLevel(1, 0.1);
@@ -256,7 +257,9 @@ test('the waiting cadence turns phrase ends deceptive while someone waits and la
 
 test('no identical rendition of a piece comes back within an hour of the Town band; the rotation is a shuffle bag', () => {
     const { seq, ctx, marks } = startSequencer('townBand');
-    drive(seq, ctx, { seconds: 3600, step: 1 });
+    // Drive two hours so the 21-piece day playlist completes at least three
+    // full shuffle-bag rounds while still verifying the 1-hour non-repeat floor.
+    drive(seq, ctx, { seconds: 7200, step: 1 });
     const seen = new Map();
     for (const m of marks.filter(x => x.kind === 'rendition')) {
         assert.ok(!seen.has(m.key) || m.t - seen.get(m.key) >= 3600, `${m.key} again after ${m.t - seen.get(m.key)} s`);
@@ -420,4 +423,54 @@ test('unbaked kit strikes emit no percussion marks and a vacated bow lane stops'
     drive(seq, ctx, { seconds: 15 });
     assert.equal(marks.some(m => m.kind === 'perc'), false);
     seq.stop();
+});
+
+test('new bardcore comp engines (strum, chug, gallop, dronePulse) generate valid chord-tone figures', () => {
+    const voicing = [-12, -9, -5];
+    for (const pattern of ['strum', 'chug', 'gallop', 'dronePulse']) {
+        const events = engineFigure(pattern, voicing, 0, 4, 4, 0, { held: pattern === 'dronePulse' });
+        assert.ok(events.length >= 4, `${pattern} emits events`);
+        for (const ev of events) {
+            assert.ok(voicing.includes(ev.semi), `${pattern} pitch ${ev.semi}`);
+            assert.ok(ev.beat >= 0 && ev.beat < 4, `${pattern} beat ${ev.beat}`);
+            assert.ok(ev.beats > 0, `${pattern} dur ${ev.beats}`);
+        }
+    }
+});
+
+test('a >=2-tier surge cuts cleanly at the next 4-bar boundary when the active piece leaves the tier', () => {
+    const byName = new Map(PIECES.map(p => [p.name, p]));
+    const { seq, ctx, marks } = startSequencer('townBand', { band: 2, tier: 0 });
+    drive(seq, ctx, { seconds: 10 });
+    const startPiece = seq.nowPlaying?.piece;
+    assert.ok(startPiece, 'started a T0 piece');
+    assert.ok(byName.get(startPiece).energy[0] <= 0 && byName.get(startPiece).energy[1] >= 0, `${startPiece} belongs to T0`);
+    seq.setTier(4);
+    drive(seq, ctx, { seconds: 45 });
+    assert.equal(seq.tier, 4);
+    const surge = marks.find(m => m.kind === 'tierSurge');
+    assert.ok(surge, 'tierSurge mark emitted on T0 -> T4 jump');
+    const afterSurge = marks.find(m => m.kind === 'start' && m.what === 'piece' && m.t >= surge.t);
+    assert.ok(afterSurge, 'started a new piece after surge');
+    const nextMeta = byName.get(afterSurge.piece);
+    assert.ok(nextMeta.energy[0] <= 4 && nextMeta.energy[1] >= 4, `${afterSurge.piece} belongs to T4`);
+    seq.stop();
+});
+
+test('Day and Night playlists filter cleanly to the active tier across T0..T4', () => {
+    const byName = new Map(PIECES.map(p => [p.name, p]));
+    for (const phase of ['day', 'night']) {
+        for (const tier of [0, 1, 2, 3, 4]) {
+            const { seq, ctx, marks } = startSequencer('townBand', { phase, band: 2, tier });
+            drive(seq, ctx, { seconds: 600, step: 1 });
+            const started = marks.filter(m => m.kind === 'start' && m.what === 'piece').map(m => m.piece);
+            assert.ok(started.length >= 4, `${phase} T${tier} played at least 4 pieces`);
+            for (const name of started) {
+                const p = byName.get(name);
+                assert.ok(p.phases.includes(phase), `${name} belongs to ${phase}`);
+                assert.ok(p.energy[0] <= tier && p.energy[1] >= tier, `${name} energy ${p.energy} matches T${tier}`);
+            }
+            seq.stop();
+        }
+    }
 });

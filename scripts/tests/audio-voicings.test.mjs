@@ -226,3 +226,16 @@ test('atmosphere weather maps onto the arrangement weathers', () => {
     assert.equal(arrangementWeatherFor({ type: 'fog' }), 'fog');
     assert.equal(voicingFor({ weather: 'overcast' }).weather, 'clear');
 });
+
+test('high-tier storms (T3+) keep percussion and groove while calm storms drop to a drone', () => {
+    const calmStorm = voicingFor({ weather: 'storm', band: 3, tier: 1 });
+    assert.equal(calmStorm.band, 1);
+    assert.ok(!calmStorm.admitted.includes('percussion'));
+    assert.equal(calmStorm.seats.bass.figure, 'drone');
+
+    const revelStorm = voicingFor({ weather: 'storm', band: 3, tier: 4 });
+    assert.equal(revelStorm.band, 3);
+    assert.ok(revelStorm.admitted.includes('percussion'));
+    assert.ok(revelStorm.admitted.includes('groove'));
+    assert.equal(revelStorm.seats.bass.figure, 'written');
+});

@@ -8,6 +8,7 @@ import { DECEPTIVE, TAG, piece } from '../ScoreKit.js';
 export default piece({
     name: 'lanternway', title: 'Lanternway', family: 'night', bpm: 56, beatsPerBar: 4, engine: 'arpQ',
     key: { tonic: 'A', mode: 'minor' }, phases: ['night'], feel: 'lilt',
+    energy: [0, 1],
     arrangement: {
         lead: ['concertina', 0, { bright: 0.6 }], counter: ['harp', 0, { bright: 0.5 }],
         engine: ['lute', 0, { bright: 0.6 }], descant: ['whistle', 0, { bright: 0.6 }],
@@ -69,20 +70,36 @@ export default piece({
     grammar: ['a1', 'a2', 'a1', 'a2', 'b1', 'b2', 'b1', 'b2'],
     variations: {
         a1: [
-            { kind: 'passing', melody: [[0, 2], [-2, 0.5], [-4, 0.5], [-5, 1], [-7, 1], [-5, 0.5], [-7, 0.5], [-9, 2]] },
+            {
+                kind: 'passing', melody: [[0, 2], [-2, 0.5], [-4, 0.5], [-5, 1], [-7, 1], [-5, 0.5], [-7, 0.5], [-9, 2]],
+                bass: [[-24, 2], [-17, 1], [-24, 1], [-21, 2], [-24, 2]],
+                counterNotes: [[-5, 2], [-9, 2], [-12, 2], [-17, 2]],
+            },
             { kind: 'anticipate', melody: [[0, 1.5], [-2, 1.5], [-5, 1], [-7, 1], [-5, 1], [-9, 2]] },
         ],
         a2: [
-            { kind: 'passing', melody: [[-12, 0.5], [-10, 0.5], [-9, 1], [-7, 1], [-5, 1], [-5, 3], [null, 1]] },
+            {
+                kind: 'passing', melody: [[-12, 0.5], [-10, 0.5], [-9, 1], [-7, 1], [-5, 1], [-5, 3], [null, 1]],
+                bass: [[-21, 1], [-26, 1], [-21, 2], [-29, 1], [-26, 1], [-22, 2]],
+                counterNotes: [[-17, 2], [-14, 3], [-10, 3]],
+            },
             { kind: 'dotted', melody: [[-12, 1.5], [-9, 0.5], [-7, 1], [-5, 1], [-5, 3], [null, 1]] },
         ],
         b1: [
-            { kind: 'dotted', melody: [[3, 2], [0, 1.5], [-2, 0.5], [-2, 1], [-5, 0.5], [-7, 0.5], [-2, 2]] },
+            {
+                kind: 'dotted', melody: [[3, 2], [0, 1.5], [-2, 0.5], [-2, 1], [-5, 0.5], [-7, 0.5], [-2, 2]],
+                bass: [[-28, 1], [-24, 1], [-21, 2], [-22, 2], [-26, 1], [-22, 1]],
+                counterNotes: [[-9, 2], [-4, 2], [-10, 2], [-7, 2]],
+            },
             { kind: 'passing', melody: [[3, 1.5], [2, 0.5], [0, 1], [-2, 1], [-2, 0.5], [-4, 0.5], [-5, 0.5], [-7, 0.5], [-2, 2]] },
         ],
         b2: [
             { kind: 'passing', melody: [[0, 1], [-2, 0.5], [-5, 0.5], [-7, 1], [-9, 0.5], [-10, 0.5], [-12, 4]] },
-            { kind: 'dotted', melody: [[0, 1], [-2, 0.5], [-5, 0.5], [-7, 1.5], [-9, 0.5], [-12, 4]] },
+            {
+                kind: 'dotted', melody: [[0, 1], [-2, 0.5], [-5, 0.5], [-7, 1.5], [-9, 0.5], [-12, 4]],
+                bass: [[-24, 1], [-29, 1], [-21, 2], [-24, 3], [-29, 1]],
+                counterNotes: [[-9, 2], [-12, 2], [-17, 4]],
+            },
         ],
     },
     phraseEnds: [{ bar: 10, ...DECEPTIVE.night }, { bar: 14, ...DECEPTIVE.night }],

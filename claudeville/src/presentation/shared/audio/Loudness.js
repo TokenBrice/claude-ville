@@ -157,11 +157,17 @@ export const VOICE_REGISTRY = Object.freeze({
     'music.fiddle': Object.freeze({ nominalLufsM: -36.2, plr: 0.8 }),
     'music.concertina': Object.freeze({ nominalLufsM: -35.4, plr: 3.1 }),
     'music.dulcimer': Object.freeze({ nominalLufsM: -36.5, plr: 13.2 }),
+    'music.hurdyGurdy': Object.freeze({ nominalLufsM: -34.6, plr: 2.0 }),
+    'music.shawm': Object.freeze({ nominalLufsM: -36.7, plr: 2.0 }),
+    'music.cittern': Object.freeze({ nominalLufsM: -36.9, plr: 12.5 }),
     'music.brushes': Object.freeze({ nominalLufsM: -32.2, plr: 6.2 }),
     'music.brush': Object.freeze({ nominalLufsM: -36.8, plr: 20.2 }),
     'music.shaker': Object.freeze({ nominalLufsM: -35.1, plr: 15.4 }),
     'music.lowTom': Object.freeze({ nominalLufsM: -34.7, plr: 13.8 }),
     'music.rim': Object.freeze({ nominalLufsM: -36.6, plr: 20.8 }),
+    'music.bodhran': Object.freeze({ nominalLufsM: -38.2, plr: 14.0 }),
+    'music.stomp': Object.freeze({ nominalLufsM: -35.6, plr: 16.0 }),
+    'music.tambourine': Object.freeze({ nominalLufsM: -35.1, plr: 16.5 }),
 });
 
 // Memory table (S8): resident AudioBuffer bytes per SampleBank client

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+    SOUND_ENERGIES,
     SOUND_MODES,
     SOUND_PRESETS,
     SOUND_PRESET_LABELS,
@@ -16,6 +17,7 @@ import {
     readPresetVolumeStep,
     readQuietHours,
     readSoundChipSeen,
+    readSoundEnergy,
     readSoundInvited,
     readSoundOutput,
     readSoundSettings,
@@ -27,6 +29,7 @@ import {
     writePresetVolumeStep,
     writeQuietHours,
     writeSoundChipSeen,
+    writeSoundEnergy,
     writeSoundInvited,
     writeSoundOutput,
     writeSoundSoften,
@@ -118,6 +121,7 @@ test('output, soften, hush, quiet hours, invited and first click read their defa
     const fresh = new MemoryStorage();
     assert.equal(readSoundOutput(fresh), 'speakers');
     assert.equal(readSoundSoften(fresh), 'auto');
+    assert.equal(readSoundEnergy(fresh), 'follow');
     assert.equal(readHushUntil(fresh), 0);
     assert.equal(readQuietHours(fresh), 'off');
     assert.equal(readSoundInvited(fresh), false);
@@ -126,6 +130,7 @@ test('output, soften, hush, quiet hours, invited and first click read their defa
     const junk = new MemoryStorage({
         'claudeville.sound.output': 'surround',
         'claudeville.sound.soften': 'yes',
+        'claudeville.sound.energy': 'hyper',
         'claudeville.sound.hushUntil': '-5',
         'claudeville.sound.quietHours': '21-06',
         'claudeville.sound.invited': 'true',
@@ -133,6 +138,11 @@ test('output, soften, hush, quiet hours, invited and first click read their defa
     });
     assert.equal(readSoundOutput(junk), 'speakers');
     assert.equal(readSoundSoften(junk), 'auto');
+    assert.equal(readSoundEnergy(junk), 'follow');
+    assert.deepEqual([...SOUND_ENERGIES], ['follow', 'calm']);
+    assert.equal(writeSoundEnergy('calm', fresh), 'calm');
+    assert.equal(readSoundSettings(fresh).soundEnergy, 'calm');
+    assert.equal(SOUND_SETTING_DEFAULTS['claudeville.sound.energy'], 'follow');
     assert.equal(readHushUntil(junk), 0);
     assert.equal(readQuietHours(junk), 'off');
     assert.equal(readSoundInvited(junk), false);

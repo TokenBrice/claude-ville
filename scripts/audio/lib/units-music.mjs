@@ -93,12 +93,14 @@ function stemRow(r, { piece, phase, voice, has }) {
     };
 }
 
-export function musicUnits({ renderOnce, scene, marginBed, has, verdict, info, seed: SEED }) {
+export function musicUnits({ renderOnce, scene, marginBed, has, verdict, info, seed: SEED, pieceFilter = null, shard = null }) {
     const units = [];
     const L = MUSIC_LIMITS;
     const stemChecks = ['musicstems', 'isleband', 'nightmusic', 'score'];
     if (stemChecks.some(has)) {
-        for (const piece of PIECES) {
+        let pieces = pieceFilter?.length ? PIECES.filter(p => pieceFilter.includes(p.name)) : PIECES;
+        if (shard) pieces = pieces.filter((_, i) => i % shard.total === shard.index);
+        for (const piece of pieces) {
             units.push({
                 name: `musicstems (6.1–6.3, 6.5: ${piece.name}, day and night, Isle)`,
                 async run() {

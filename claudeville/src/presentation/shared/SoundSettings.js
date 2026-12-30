@@ -88,6 +88,13 @@ const SOUND_SOFTEN_KEY = 'claudeville.sound.soften';
 const SOUND_SOFTEN_SETTINGS = Object.freeze(['auto', 'on', 'off']);
 const DEFAULT_SOUND_SOFTEN = 'auto';
 
+// Band energy (adaptive soundtrack): `follow` scales track choice and groove
+// from calm (T0) through Bardcore revel (T4) as working agents grow; `calm`
+// caps selection at T1.
+const SOUND_ENERGY_KEY = 'claudeville.sound.energy';
+export const SOUND_ENERGIES = Object.freeze(['follow', 'calm']);
+const DEFAULT_SOUND_ENERGY = 'follow';
+
 // Hush and quiet hours (7.7, UX-11): drop Town band to Signals (or pause
 // Town band only). Hush is a timestamp (ms since the epoch, 0 = none) and
 // survives a reload; quiet hours are fixed local-clock windows.
@@ -113,6 +120,7 @@ export const SOUND_SETTING_DEFAULTS = Object.freeze({
     [SOUND_BACKGROUND_KEY]: DEFAULT_SOUND_BACKGROUND,
     [SOUND_OUTPUT_KEY]: DEFAULT_SOUND_OUTPUT,
     [SOUND_SOFTEN_KEY]: DEFAULT_SOUND_SOFTEN,
+    [SOUND_ENERGY_KEY]: DEFAULT_SOUND_ENERGY,
     [SOUND_HUSH_UNTIL_KEY]: '0',
     [SOUND_QUIET_HOURS_KEY]: DEFAULT_QUIET_HOURS,
     [SOUND_REMINDERS_KEY]: DEFAULT_SOUND_REMINDERS,
@@ -281,6 +289,14 @@ export function writeSoundSoften(value, storage = defaultStorage()) {
     return writeChoice(storage, SOUND_SOFTEN_KEY, SOUND_SOFTEN_SETTINGS, value, DEFAULT_SOUND_SOFTEN);
 }
 
+export function readSoundEnergy(storage = defaultStorage()) {
+    return storedChoice(storage, SOUND_ENERGY_KEY, SOUND_ENERGIES, DEFAULT_SOUND_ENERGY);
+}
+
+export function writeSoundEnergy(value, storage = defaultStorage()) {
+    return writeChoice(storage, SOUND_ENERGY_KEY, SOUND_ENERGIES, value, DEFAULT_SOUND_ENERGY);
+}
+
 /** Whether sudden sounds are softened: `auto` follows Reduce motion. */
 export function softenActive(setting, reducedMotion) {
     if (setting === 'on') return true;
@@ -387,6 +403,7 @@ export function readSoundSettings(storage = defaultStorage()) {
         captions: readCaptionSetting(storage),
         soundOutput: readSoundOutput(storage),
         soundSoften: readSoundSoften(storage),
+        soundEnergy: readSoundEnergy(storage),
         soundHushUntil: readHushUntil(storage),
         soundQuietHours: readQuietHours(storage),
         soundInvited: readSoundInvited(storage),

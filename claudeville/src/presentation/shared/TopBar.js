@@ -659,6 +659,7 @@ export class TopBar {
             onSoundBackground: (value) => sound(audio => audio.setBackground(value), settings => settings.soundBackground),
             onSoundOutput: (value) => sound(audio => audio.setOutput(value), settings => settings.soundOutput),
             onSoundSoften: (value) => sound(audio => audio.setSoften(value), settings => settings.soundSoften),
+            onSoundEnergy: (value) => sound(audio => audio.setEnergy(value), settings => settings.soundEnergy),
             onSoundQuietHours: (value) => sound(audio => audio.setQuietHours(value), settings => settings.soundQuietHours),
             // SND-7: SET's three call previews, at the current volume.
             onSoundTestCall: (kind) => this._withAudio(audio => audio.testCall(kind)),
@@ -693,6 +694,7 @@ export class TopBar {
             audio.setBackground(defaults.soundBackground);
             audio.setOutput(defaults.soundOutput);
             audio.setSoften(defaults.soundSoften);
+            audio.setEnergy?.(defaults.soundEnergy);
             audio.setQuietHours(defaults.soundQuietHours);
         } else {
             this._applySoundView(storedSoundView());

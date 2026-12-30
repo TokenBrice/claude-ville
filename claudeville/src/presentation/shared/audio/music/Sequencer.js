@@ -346,6 +346,71 @@ export function engineFigure(pattern, voicing, b0, b1, bpb, barBeat, { held = fa
             // A roll up the chord, 35 ms apart (in beats at the caller's tempo), held for the span.
             voicing.forEach((semi, k) => out.push({ beat: b0, semi, beats: b1 - b0, rollIndex: k }));
             break;
+        case 'strum': {
+            // Driving medieval down/up chord strums with a tight 10 ms spread.
+            const slots = bpb === 6 ? [0, 2, 3, 5] : bpb === 3 ? [0, 1, 2, 2.5] : [0, 1, 1.5, 2, 3, 3.5];
+            const velBase = strike(0.86, voicing.length, 0.55);
+            for (let bar = barBeat; bar < b1 - EPS; bar += bpb) {
+                for (const offset of slots) {
+                    const g = bar + offset;
+                    if (g < b0 - EPS || g >= b1 - EPS) continue;
+                    const up = offset % 1 !== 0;
+                    const dur = up ? 0.36 : 0.6;
+                    const vel = velBase * (offset === 0 ? 1.0 : up ? 0.72 : 0.85);
+                    const ordered = up ? [...voicing].reverse() : voicing;
+                    ordered.forEach((semi, k) => out.push({ beat: g, semi, beats: dur, vel, strumIndex: k }));
+                }
+            }
+            break;
+        }
+        case 'chug': {
+            // Tight eighth-note muted tavern power-chug: open fifth on accents,
+            // single root on weak eighths so high-BPM passages stay crisp.
+            const fifth = [voicing[0], voicing[voicing.length - 1]];
+            const vels = [1.0, 0.52, 0.76, 0.84, 0.94, 0.52, 0.78, 0.82];
+            const vDyad = strike(ENGINE_VEL, fifth.length, 0.36);
+            grid(0.5, (g, k) => {
+                const idx = k % vels.length;
+                const accent = idx === 0 || idx === 3 || idx === 4 || idx === 6;
+                const notes = accent ? fifth : [voicing[0]];
+                const vel = (accent ? vDyad : ENGINE_VEL * 0.85) * vels[idx];
+                for (const semi of notes) out.push({ beat: g, semi, beats: 0.36, vel });
+            });
+            break;
+        }
+        case 'gallop': {
+            // Medieval dance gallop: driving dotted/eighth propulsion.
+            const slots = bpb === 6 ? [[0, 0.9, 1], [2, 0.8, 0.72], [3, 0.9, 0.92], [5, 0.8, 0.74]]
+                : [[0, 0.55, 1], [1, 0.4, 0.78], [1.5, 0.4, 0.84], [2, 0.55, 0.95], [3, 0.4, 0.78], [3.5, 0.4, 0.86]];
+            const dyad = [voicing[0], voicing[voicing.length - 1]];
+            const velBase = strike(ENGINE_VEL, dyad.length, 0.45);
+            for (let bar = barBeat; bar < b1 - EPS; bar += bpb) {
+                for (const [offset, dur, weight] of slots) {
+                    const g = bar + offset;
+                    if (g < b0 - EPS || g >= b1 - EPS) continue;
+                    const notes = offset === 0 || offset === 2 || offset === 3 ? dyad : [voicing[1] ?? voicing[0]];
+                    const vel = velBase * weight;
+                    for (const semi of notes) out.push({ beat: g, semi, beats: dur, vel });
+                }
+            }
+            break;
+        }
+        case 'dronePulse': {
+            // Hurdy-gurdy / bagpipe rhythmic bourdon: held root+fifth on strong
+            // beats with a rhythmic trompette push on weak offbeats.
+            const dyad = [voicing[0], voicing[voicing.length - 1]];
+            const slots = bpb === 6 ? [[0, 2.7, 0.95], [3, 2.7, 0.85]] : [[0, 1.85, 0.95], [2, 1.35, 0.85], [3.5, 0.45, 0.92]];
+            for (let bar = barBeat; bar < b1 - EPS; bar += bpb) {
+                for (const [offset, dur, weight] of slots) {
+                    const g = bar + offset;
+                    if (g < b0 - EPS || g >= b1 - EPS) continue;
+                    const clipped = Math.min(dur, b1 - g);
+                    const vel = strike(ENGINE_VEL * weight, dyad.length, clipped);
+                    for (const semi of dyad) out.push({ beat: g, semi, beats: clipped, vel });
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -367,6 +432,7 @@ export class Sequencer extends BandLayer {
         this.phase = 'day';
         this.voice = DEFAULT_VOICE;
         this.band = 2;
+        this.tier = null;
         this.arrangement = { weather: 'clear', season: 'summer', keyframe: 'noon' };
         this._pendingBand = null;
         this._pendingArrangement = null;
@@ -375,6 +441,7 @@ export class Sequencer extends BandLayer {
         this._waiting = false;
         this._homeOwed = false;
         this._nightfallPending = false;
+        this._tierSurgePending = false;
         this._choice = this.rng;
         this.onVisitHandover = onVisitHandover;
         this._perform = rngStream(`music.${preset}.perform`);
@@ -417,6 +484,25 @@ export class Sequencer extends BandLayer {
         return this._pendingBand != null;
     }
 
+    // Activity intensity tier 0..4 (null = unrestricted phase playlist).
+    // A +1 tier shift wraps the active piece cleanly at loop end; a ≥2-tier
+    // surge upward triggers a 4-bar chunk cut into the closing tag when the
+    // current piece falls outside the new tier's playlist.
+    setTier(tier) {
+        const next = tier == null ? null : Math.max(0, Math.min(4, Math.round(Number(tier))));
+        if (tier != null && !Number.isFinite(next)) return false;
+        const prev = this.tier;
+        if (next === prev) return false;
+        this.tier = next;
+        if (this.running && prev != null && next != null && next - prev >= 2 && !this._pinned?.piece) {
+            this._tierSurgePending = true;
+        }
+        if (this.arrangement.weather === 'storm' && ((prev >= 3) !== (next >= 3))) {
+            this._pendingArrangement = { ...(this._pendingArrangement ?? this.arrangement) };
+        }
+        return true;
+    }
+
     // Weather, season and grade keyframe (MUS-16, MUSL-8); a changed
     // arrangement lands at the next chunk boundary.
     setArrangement({ weather, season, keyframe } = {}) {
@@ -456,18 +542,26 @@ export class Sequencer extends BandLayer {
         this.engine.musicClock?.setPhase(phase);
     }
 
-    // Probe and QA: `{ piece, band }`. `piece` makes that piece the
-    // only candidate from the next start on; `band` holds the working band
-    // against setBand; `null` releases every pin.
+    // Probe and QA: `{ piece, band }`. `piece` may be a songbook piece name
+    // or a standalone prototype piece object (`ScoreKit.piece(...)`); `band`
+    // holds the working band against setBand; `null` releases every pin.
     pin(spec) {
         if (spec == null) {
             this._pinned = null;
             return true;
         }
-        const name = spec.piece ?? null;
-        if (name !== null && !PIECES.some(p => p.name === name)) return false;
+        const raw = spec.piece ?? null;
+        let pieceObj = null;
+        let name = null;
+        if (raw && typeof raw === 'object' && typeof raw.name === 'string' && Array.isArray(raw.chords)) {
+            pieceObj = raw;
+            name = raw.name;
+        } else {
+            name = raw;
+            if (name !== null && !PIECES.some(p => p.name === name)) return false;
+        }
         const band = spec.band == null ? null : Math.max(0, Math.min(3, Math.round(Number(spec.band))));
-        this._pinned = { piece: name, band };
+        this._pinned = { piece: name, pieceObj, band };
         if (band != null) this._pendingBand = band === this.band ? null : band;
         return true;
     }
@@ -519,6 +613,7 @@ export class Sequencer extends BandLayer {
             bar: playing?.bar ?? null,
             bars: playing?.bars ?? null,
             band: this.band,
+            tier: this.tier,
             reason: playing?.reason ?? null,
             arrangement: { ...this.arrangement },
             waiting: this._waiting,
@@ -710,9 +805,22 @@ export class Sequencer extends BandLayer {
     }
 
     _playlist() {
+        if (this._pinned?.pieceObj) return [this._pinned.pieceObj];
         if (this._pinned?.piece) return PIECES.filter(p => p.name === this._pinned.piece);
         const names = PLAYLISTS[this.phase] || PLAYLISTS.day;
-        return PIECES.filter(p => names.includes(p.name));
+        const phasePieces = PIECES.filter(p => names.includes(p.name));
+        if (this.tier == null || !phasePieces.length) return phasePieces;
+        const matching = phasePieces.filter((p) => {
+            const [lo = 0, hi = 4] = p.energy || [0, 4];
+            return this.tier >= lo && this.tier <= hi;
+        });
+        if (matching.length) return matching;
+        const dist = (p) => {
+            const [lo = 0, hi = 4] = p.energy || [0, 4];
+            return this.tier < lo ? lo - this.tier : this.tier > hi ? this.tier - hi : 0;
+        };
+        const best = Math.min(...phasePieces.map(dist));
+        return phasePieces.filter(p => dist(p) === best);
     }
 
     // The next Town band visit, first note at `t`.
@@ -737,7 +845,7 @@ export class Sequencer extends BandLayer {
             if (this._round.phase !== this.phase) this._round = { phase: this.phase, played: new Set() };
             let unplayed = list.filter(p => !this._round.played.has(p.name));
             if (!unplayed.length) {
-                this._round.played.clear();
+                for (const p of list) this._round.played.delete(p.name);
                 unplayed = list;
             }
             const gap = list.length >= SMALL_SET ? NO_RETURN_SEC : NO_RETURN_SMALL_SET_SEC;
@@ -760,7 +868,7 @@ export class Sequencer extends BandLayer {
         }
         const beatSec = 60 / (piece.bpm * (this._voicingNow().tempoScale || 1));
         // Its players exist before the pickup (C4: the piece's own seats).
-        this._preparePlayers(voicingFor({ ...this._voicingArgs(), piece: piece.name }));
+        this._preparePlayers(voicingFor({ ...this._voicingArgs(), piece: this._pinned?.pieceObj === piece ? piece : piece.name }));
         const builders = [];
         if (piece.pickup?.length) builders.push(start => this._pickupSegment(piece, beatSec, start));
         for (let loop = 1; loop <= LOOPS_PER_VISIT; loop++) {
@@ -907,7 +1015,7 @@ export class Sequencer extends BandLayer {
         // current segment or queue if no known boundary can meet the request.
         const latest = seg ? seg.t0 + seg.toBar * seg.barSec : this._nextAt;
         if (earliest > latest) return { ok: false, why: 'beyondSegment' };
-        const written = RELEASE_FANFARE[piece.family];
+        const written = RELEASE_FANFARE[piece.key?.mode === 'minor' ? 'night' : 'day'];
         const tonality = musicKey(piece.key);
         const shift = pcOf(tonality.tonicPc - A4_PC + 6) - 6;
         const move = line => line.map(([semi, beats]) => [semi == null ? null : semi + shift, beats]);
@@ -943,13 +1051,17 @@ export class Sequencer extends BandLayer {
 
     _voicingNow() {
         const arrangement = this._pendingArrangement ?? this.arrangement;
+        const arranged = this._pinned?.pieceObj && this._arrangedPiece === this._pinned.pieceObj.name
+            ? this._pinned.pieceObj
+            : this._arrangedPiece;
         return voicingFor({
             voice: DEFAULT_VOICE,
             keyframe: arrangement.keyframe,
             weather: arrangement.weather,
             season: arrangement.season,
             band: this._pinned?.band ?? this._pendingBand ?? this.band,
-            piece: this._arrangedPiece,
+            piece: arranged,
+            tier: this.tier,
         });
     }
 
@@ -998,6 +1110,11 @@ export class Sequencer extends BandLayer {
             if (!spec) continue;
             if (name === 'percussion') {
                 for (const voice of new Set(Object.values(PERCUSSION_VOICE || {}))) this._player(name, spec.kit?.[voice] ?? voice);
+            } else if (name === 'groove') {
+                if (spec.instrument) this._player(name, spec.instrument);
+                for (const rows of Object.values(spec.steps || {})) {
+                    for (const step of rows || []) if (step[3]) this._player(name, step[3]);
+                }
             } else if (spec.instrument) {
                 this._player(name, spec.instrument);
             }
@@ -1043,6 +1160,31 @@ export class Sequencer extends BandLayer {
             })];
             this._mark({ kind: 'nightfall', t, piece: seg.piece?.name });
             return;
+        }
+
+        // Tier surge (≥2 tiers upward): when the active piece no longer belongs
+        // to the higher tier's playlist, cut cleanly at this 4-bar boundary into
+        // its closing tag (or a deceptive ending if waiting) so the band steps
+        // up within ~15–25 s without abruptly clipping mid-bar.
+        if (this._tierSurgePending && seg.kind === 'pass' && seg.what === 'piece' && fromBar > 0) {
+            this._tierSurgePending = false;
+            const pieceNow = seg.piece;
+            if (pieceNow && !this._playlist().some(p => p.name === pieceNow.name)) {
+                seg.toBar = fromBar;
+                seg.chunkEnd = fromBar;
+                seg.last = true;
+                this._queue = [];
+                if (pieceNow.tag && !this._waiting) {
+                    const tag = pieceNow.tag;
+                    const beatSec = seg.beatSec * (tag.ritard || 1);
+                    this._queue.push(start => this._cellSegment(`${pieceNow.name}:tag`, { beatsPerBar: seg.bpb, ...tag }, beatSec, start, {
+                        kind: 'tag', voices: null, family: pieceNow.family, engine: seg.score.engine, piece: pieceNow.name, barOffset: fromBar,
+                        tonality: seg.score.musicKey,
+                    }));
+                }
+                this._mark({ kind: 'tierSurge', t, piece: pieceNow.name, tier: this.tier });
+                return;
+            }
         }
 
         let toBar = Math.min(fromBar + CHUNK_BARS, seg.toBar);
@@ -1216,11 +1358,19 @@ export class Sequencer extends BandLayer {
             : (score.engine || (score.family === 'night' ? 'arpQ' : 'arp8'));
         const compPlays = seats.has('engine') && figure !== 'drone';
         const held = HELD_KINDS.has(INSTRUMENTS[this._voicing.seats?.engine?.instrument]?.kind);
+        const leadLine = score.lead;
+        const findSoundingLead = (beat) => {
+            for (let k = leadLine.length - 1; k >= 0; k--) {
+                const n = leadLine[k];
+                if (n.beat <= beat + EPS && n.beat + n.beats > beat + EPS) return n;
+            }
+            return null;
+        };
         for (let i = 0; i < timeline.length; i++) {
             const span = timeline[i];
             const b1 = Math.min(timeline[i + 1]?.beat ?? beatTo, beatTo);
             if (b1 <= span.beat + EPS) continue;
-            const melodyNote = [...score.lead].reverse().find(n => n.beat <= span.beat + EPS && n.beat + n.beats > span.beat + EPS);
+            const melodyNote = findSoundingLead(span.beat);
             const voiced = nearestVoicing(span.name, this._comp, {
                 avoidTopPc: melodyNote ? pcOf(melodyNote.semi) : null,
             });
@@ -1230,7 +1380,7 @@ export class Sequencer extends BandLayer {
             if (!compPlays) continue;
             const barBeat = barOf(span.beat) * bpb;
             for (const ev of engineFigure(pattern, voiced.semis, span.beat, b1, bpb, barBeat, { held })) {
-                const jitter = ev.rollIndex ? ev.rollIndex * 0.035 : 0;
+                const jitter = ev.rollIndex ? ev.rollIndex * 0.035 : ev.strumIndex ? ev.strumIndex * 0.01 : 0;
                 events.push({ ...ev, seat: 'engine', vel: ev.vel ?? ENGINE_VEL, jitter });
             }
         }
@@ -1261,17 +1411,17 @@ export class Sequencer extends BandLayer {
             }
         }
 
-        // The band's own groove seat (MUSL-3's full row: brushes) on the song
-        // grid wherever the voicing admits it; the workshop kit above stays
-        // density-driven.
+        // The band's own groove seat (MUSL-3's full row: brushes, or a piece's
+        // multi-voice tavern groove) on the song grid wherever the voicing
+        // admits it; the workshop kit above stays density-driven.
         const groove = this._voicing.seats?.groove;
         const grooveSteps = groove?.steps?.[bpb];
         if (groove?.instrument && grooveSteps && band > 0 && seats.has('groove')) {
             for (let bar = fromBar; bar < toBar; bar++) {
-                for (const [step, beats, vel] of grooveSteps) {
+                for (const [step, beats, vel, stepVoice, stepSemi] of grooveSteps) {
                     events.push({
-                        beat: bar * bpb + step / 4, seat: 'groove', semi: 0, beats, vel: vel ?? 0.7,
-                        instrument: groove.instrument, exactLength: true, groove: true,
+                        beat: bar * bpb + step / 4, seat: 'groove', semi: stepSemi ?? null, beats, vel: vel ?? 0.7,
+                        instrument: stepVoice || groove.instrument, exactLength: true, groove: true,
                         jitter: rand(this._percRng, -LEAD_JITTER_SEC, LEAD_JITTER_SEC),
                     });
                 }
@@ -1349,9 +1499,12 @@ export class Sequencer extends BandLayer {
     }
 
     _voicingArgs() {
+        const arranged = this._pinned?.pieceObj && this._arrangedPiece === this._pinned.pieceObj.name
+            ? this._pinned.pieceObj
+            : this._arrangedPiece;
         return {
             voice: this.voice, keyframe: this.arrangement.keyframe, weather: this.arrangement.weather,
-            season: this.arrangement.season, band: this.band, piece: this._arrangedPiece,
+            season: this.arrangement.season, band: this.band, piece: arranged, tier: this.tier,
         };
     }
 
@@ -1360,7 +1513,10 @@ export class Sequencer extends BandLayer {
         const out = [];
         for (const note of lead) {
             if (note.beats < DESCANT_MIN_BEATS) continue;
-            const chord = [...timeline].reverse().find(c => c.beat <= note.beat + EPS) || timeline[0];
+            let chord = timeline[0];
+            for (let k = timeline.length - 1; k >= 0; k--) {
+                if (timeline[k].beat <= note.beat + EPS) { chord = timeline[k]; break; }
+            }
             const pcs = chord ? chordPitchClasses(chord.name)?.pcs : null;
             if (!pcs) continue;
             let semi = note.semi + DESCANT_INTERVAL;
@@ -1391,6 +1547,9 @@ export class Sequencer extends BandLayer {
             semi = withinRange(ev.semi + (spec.octaveShift || 0), INSTRUMENTS[instrument]?.range);
             if (semi == null) return;
             hz = noteHz(semi);
+        } else if (ev.semi != null && INSTRUMENTS[instrument]?.range) {
+            semi = withinRange(ev.semi, INSTRUMENTS[instrument].range);
+            if (semi != null) hz = noteHz(semi);
         }
         const dur = ev.beats * seg.beatSec * (ev.exactLength ? 1 : (LENGTH[ev.seat] ?? 1));
         const end = player.note(t, hz, dur, ev.vel ?? 1, { bright: spec.bright, soft: spec.soft });

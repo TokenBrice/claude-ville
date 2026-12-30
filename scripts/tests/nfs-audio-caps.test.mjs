@@ -194,6 +194,9 @@ test('after any gap the band plays on at once and nothing lands in the past', ()
             const heard = after.filter(isNote);
             assert.ok(heard.every(mark => mark.t >= resumedAt), `${label}: a note in the past`);
             assert.ok(Math.min(...heard.map(mark => mark.t)) - resumedAt < 4, `${label}: silent on return`);
+            // If the 12 s window lands inside the 1–2 s breath between two visits,
+            // advance past the breath so the next piece opens.
+            if (!seq.nowPlaying) play(3);
             assert.ok(seq.nowPlaying, `${label}: nothing is playing`);
             seq.stop();
         }

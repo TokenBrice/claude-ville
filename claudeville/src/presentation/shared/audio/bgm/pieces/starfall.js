@@ -7,6 +7,7 @@ import { DECEPTIVE, TAG, piece } from '../ScoreKit.js';
 export default piece({
     name: 'starfall', title: 'Starfall', family: 'night', bpm: 64, beatsPerBar: 4, engine: 'arpQ',
     key: { tonic: 'A', mode: 'minor' }, phases: ['night'], feel: 'straight',
+    energy: [0, 1],
     arrangement: {
         lead: ['harp', 0, { bright: 0.6 }], counter: ['concertina', 0, { bright: 0.6 }],
         engine: ['lute', 0, { bright: 0.6 }], descant: ['whistle', 0, { bright: 0.6 }],
@@ -68,7 +69,11 @@ export default piece({
     grammar: ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'],
     variations: {
         s1: [
-            { kind: 'passing', melody: [[12, 1.5], [10, 0.5], [7, 2], [8, 1], [7, 0.5], [5, 0.5], [3, 2]] },
+            {
+                kind: 'passing', melody: [[12, 1.5], [10, 0.5], [7, 2], [8, 1], [7, 0.5], [5, 0.5], [3, 2]],
+                bass: [[-24, 2], [-21, 2], [-28, 2], [-24, 2]],
+                counterNotes: [[-5, 2], [0, 2], [-4, 4]],
+            },
             { kind: 'anticipate', melody: [[12, 1.5], [10, 0.5], [7, 1.5], [8, 1.5], [7, 1], [3, 2]] },
         ],
         s2: [
@@ -76,7 +81,11 @@ export default piece({
             { kind: 'dotted', melody: [[7, 1.5], [5, 0.5], [3, 1.5], [2, 0.5], [2, 1], [5, 0.5], [2, 0.5], [-2, 2]] },
         ],
         s3: [
-            { kind: 'dotted', melody: [[0, 1.5], [3, 0.5], [7, 1.5], [5, 0.5], [3, 1], [0, 1], [8, 2]] },
+            {
+                kind: 'dotted', melody: [[0, 1.5], [3, 0.5], [7, 1.5], [5, 0.5], [3, 1], [0, 1], [8, 2]],
+                bass: [[-24, 3], [-21, 1], [-28, 2], [-21, 2]],
+                counterNotes: [[-9, 2], [-5, 2], [-4, 4]],
+            },
             { kind: 'passing', melody: [[0, 0.5], [2, 0.5], [3, 0.5], [5, 0.5], [7, 1.5], [5, 0.5], [3, 1], [0, 1], [8, 2]] },
         ],
         s4: [
@@ -85,10 +94,18 @@ export default piece({
         ],
         s5: [
             { kind: 'dotted', melody: [[8, 2], [7, 1.5], [5, 0.5], [5, 1], [2, 1], [10, 1.5], [7, 0.5]] },
-            { kind: 'anticipate', melody: [[8, 1.5], [7, 1.5], [5, 1], [5, 1], [2, 1], [10, 1.5], [7, 0.5]] },
+            {
+                kind: 'anticipate', melody: [[8, 1.5], [7, 1.5], [5, 1], [5, 1], [2, 1], [10, 1.5], [7, 0.5]],
+                bass: [[-28, 3], [-21, 1], [-26, 2], [-22, 2]],
+                counterNotes: [[-9, 3], [0, 1], [-2, 2], [-7, 2]],
+            },
         ],
         s6: [
-            { kind: 'passing', melody: [[12, 1.5], [10, 0.5], [7, 0.5], [5, 0.5], [3, 1], [2, 1.5], [0, 0.5], [-2, 2]] },
+            {
+                kind: 'passing', melody: [[12, 1.5], [10, 0.5], [7, 0.5], [5, 0.5], [3, 1], [2, 1.5], [0, 0.5], [-2, 2]],
+                bass: [[-24, 2], [-21, 2], [-26, 2], [-29, 2]],
+                counterNotes: [[-5, 2], [-9, 2], [-10, 2], [-5, 2]],
+            },
             { kind: 'anticipate', melody: [[12, 1.5], [10, 0.5], [7, 1], [3, 1], [2, 1.5], [-2, 2.5]] },
         ],
         s7: [
@@ -97,7 +114,11 @@ export default piece({
         ],
         s8: [
             { kind: 'anticipate', melody: [[5, 1], [2, 0.5], [0, 0.5], [-2, 1.5], [0, 4.5]] },
-            { kind: 'passing', melody: [[5, 0.5], [3, 0.5], [2, 0.5], [0, 0.5], [-2, 2], [0, 4]] },
+            {
+                kind: 'passing', melody: [[5, 0.5], [3, 0.5], [2, 0.5], [0, 0.5], [-2, 2], [0, 4]],
+                bass: [[-26, 2], [-22, 2], [-24, 2], [-21, 1], [-17, 1]],
+                counterNotes: [[-10, 2], [-7, 2], [-9, 4]],
+            },
         ],
     },
     phraseEnds: [{ bar: 7, ...DECEPTIVE.night }, { bar: 15, ...DECEPTIVE.night }],

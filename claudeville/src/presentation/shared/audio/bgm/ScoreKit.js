@@ -6,12 +6,18 @@
 // A piece is voicing-agnostic score data (MUS-17, MUSL-6):
 //   name, title   the id and the display title (the Now line)
 //   family        'day' | 'night'
-//   key           `{ tonic, mode }`, one of `ALLOWED_KEYS[family]`; the
-//                 sequencer publishes it to the MusicClock. The notes stay
-//                 absolute (semitones from A4) whatever the key
+//   key           `{ tonic, mode }`, one of `ALLOWED_KEYS[family]` (A, D or
+//                 E minor is also allowed for high-energy day pieces with
+//                 `energy[0] >= 3` via `keyAllowed`); the sequencer publishes
+//                 it to the MusicClock. The notes stay absolute (semitones
+//                 from A4) whatever the key
 //   phases        the Town band playlists the piece is in (`dawn`, `day`,
 //                 `dusk`, `night`); a day piece is in `day`, a night piece
 //                 in `night`
+//   energy        optional `[minTier, maxTier]` activity-tier window (`0..4`)
+//                 used by the Town band playlist filter; overlapping windows
+//                 keep tier transitions smooth while scaling from calm (`0`)
+//                 up to bardcore (`4`)
 //   bpm, beatsPerBar
 //                 4/4, 3/4 or 6/8 (`beatsPerBar: 6`: the beat is the eighth
 //                 note, so `bpm` counts eighths)
@@ -24,8 +30,14 @@
 //   engine        the comp's figure (`ENGINES`): `arp8` eighth arpeggios,
 //                 `arpQ` quarter arpeggios, `waltz` (3/4), `block2` block
 //                 chords twice a bar (on the dotted quarters in 6/8), `jig`
-//                 (6/8) a rolling arpeggio in threes; the sequencer voices
-//                 each chord by nearest inversion (MUS-12)
+//                 (6/8) a rolling arpeggio in threes, `strum` crisp eighth
+//                 chord strums, `chug` muted driving eighths, `gallop`
+//                 driving triplet/sixth pulse (6/8 or 4/4), `dronePulse`
+//                 sustained root-fifth drone with rhythmic pulse; the
+//                 sequencer voices each chord by nearest inversion (MUS-12)
+//   groove        optional named percussion pattern key from `Voicings.js`
+//                 (`tavernStomp` by day, `midnightPulse` at night) played by
+//                 the Town band's `groove` seat in `steady`/`full` bands
 //   feel          `FEELS`: `straight` plays the melody as written, `lilt`
 //                 swings each on-beat pair of eighths 2:1, `dotted` 3:1
 //                 (pitch-preserving, the lead of every pass; `applyFeel`)
@@ -38,7 +50,8 @@
 //                 the piece as 2-bar slots (MUS-6); `cells[slot][0]` is the
 //                 canonical cut of the piece (a repeated slot name repeats
 //                 the same bars), the rest are authored variants of the
-//                 melody over the same chords, bass and counter (MUS-14)
+//                 melody (and optionally its own `bass` and/or `counterNotes`)
+//                 over the same chords (MUS-14)
 //   phraseEnds    per cadence bar (0-based, the tonic arrival): the
 //                 deceptive chord and bass the waiting cadence plays while
 //                 someone waits (MUS-9; the melody is a tone of that chord),
@@ -150,7 +163,7 @@ export const PERCUSSION_VOICE = Object.freeze({
 
 // Beats per bar: 4/4, 3/4 and 6/8 (the eighth is the beat).
 export const METERS = Object.freeze([4, 3, 6]);
-export const ENGINES = Object.freeze(['arp8', 'arpQ', 'waltz', 'block2', 'jig']);
+export const ENGINES = Object.freeze(['arp8', 'arpQ', 'waltz', 'block2', 'jig', 'strum', 'chug', 'gallop', 'dronePulse']);
 export const FEELS = Object.freeze(['straight', 'lilt', 'dotted']);
 const FEEL_LONG = Object.freeze({ lilt: 2 / 3, dotted: 0.75 });
 const EPS = 1e-6;
@@ -239,8 +252,15 @@ export const ALLOWED_KEYS = Object.freeze(Object.fromEntries(Object.entries(KEY_
     Object.freeze(keys.filter(key => SIGNAL_PITCH_CLASSES.every(pc => scalePitchClasses(key).includes(pc)))),
 ])));
 
-export function keyAllowed(family, key) {
-    return (ALLOWED_KEYS[family] || []).some(k => k.tonic === key?.tonic && k.mode === key?.mode);
+export function keyAllowed(family, key, opts = null) {
+    const allowed = ALLOWED_KEYS[family] || [];
+    if (allowed.some(k => k.tonic === key?.tonic && k.mode === key?.mode)) return true;
+    // High-energy day pieces (T3–T4 Bardcore/tavern dance) may use the allowed
+    // minor keys (A/D/E minor still hold every signal pitch class A & E).
+    if (family === 'day' && (opts?.energy?.[0] ?? 0) >= 3) {
+        return (ALLOWED_KEYS.night || []).some(k => k.tonic === key?.tonic && k.mode === key?.mode);
+    }
+    return false;
 }
 
 // ── cadences (in A) ──

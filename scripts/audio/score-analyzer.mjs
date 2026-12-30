@@ -421,13 +421,14 @@ function analyzePiece(piece, { fail, book = SONGBOOK }) {
         seconds: round(piece.chords.length * bpb * 60 / piece.bpm, 1),
         range: base.range, onsetsPerBar: round(base.onsetsPerBar, 2),
     };
-    if (base.onsetsPerBar < MELODY_DENSITY.min || base.onsetsPerBar > MELODY_DENSITY.max) fail(`${piece.name}: melody density ${report.onsetsPerBar}/bar`);
+    const maxDensity = (piece.energy?.[0] ?? 0) >= 3 ? 8 : MELODY_DENSITY.max;
+    if (base.onsetsPerBar < MELODY_DENSITY.min || base.onsetsPerBar > maxDensity) fail(`${piece.name}: melody density ${report.onsetsPerBar}/bar`);
     // Identity (C3): a title, a key whose scale holds the signal cues'
     // pitches, its playlists, a meter, a comp that fits it, a feel and the
     // Isle Band's players.
     report.key = piece.key ? `${piece.key.tonic} ${piece.key.mode}` : '?';
     if (typeof piece.title !== 'string' || !piece.title.trim()) fail(`${piece.name}: no title`);
-    if (!book.keyAllowed(piece.family, piece.key)) fail(`${piece.name}: key ${JSON.stringify(piece.key)} is not allowed for ${piece.family}`);
+    if (!book.keyAllowed(piece.family, piece.key, piece)) fail(`${piece.name}: key ${JSON.stringify(piece.key)} is not allowed for ${piece.family}`);
     if (!Array.isArray(piece.phases) || !piece.phases.includes(night ? 'night' : 'day') || piece.phases.some(p => !PHASES.includes(p))) {
         fail(`${piece.name}: phases ${JSON.stringify(piece.phases)} must include ${night ? 'night' : 'day'}`);
     }

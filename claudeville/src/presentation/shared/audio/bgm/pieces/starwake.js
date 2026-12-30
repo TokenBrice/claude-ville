@@ -7,6 +7,7 @@ import { DECEPTIVE, TAG, piece } from '../ScoreKit.js';
 export default piece({
     name: 'starwake', title: 'Starwake', family: 'night', bpm: 60, beatsPerBar: 4, engine: 'arpQ',
     key: { tonic: 'A', mode: 'minor' }, phases: ['night'], feel: 'straight',
+    energy: [0, 1],
     arrangement: {
         lead: ['fiddle', 0, { bright: 0.6 }], counter: ['harp', 0, { bright: 0.5 }],
         engine: ['marimba', 0, { bright: 0.6 }], descant: ['harp', 0, { bright: 0.5 }],
@@ -66,17 +67,33 @@ export default piece({
     grammar: ['a1', 'a2', 'a1', 'a2', 'b1', 'b2', 'a1', 'a2'],
     variations: {
         a1: [
-            { kind: 'anticipate', melody: [[-5, 1.5], [-2, 0.5], [0, 1.5], [-2, 1.5], [-5, 1], [-9, 2]] },
+            {
+                kind: 'anticipate', melody: [[-5, 1.5], [-2, 0.5], [0, 1.5], [-2, 1.5], [-5, 1], [-9, 2]],
+                bass: [[-24, 2], [-21, 1], [-24, 1], [-29, 2], [-21, 2]],
+                counterNotes: [[-9, 2], [-5, 1], [-9, 1], [-14, 2], [-17, 2]],
+            },
             { kind: 'dotted', melody: [[-5, 1.5], [-2, 0.5], [0, 2], [-2, 1.5], [-5, 0.5], [-9, 2]] },
         ],
         a2: [
-            { kind: 'anticipate', melody: [[-7, 1], [-5, 0.5], [-2, 0.5], [-7, 1.5], [-12, 3.5], [null, 1]] },
+            {
+                kind: 'anticipate', melody: [[-7, 1], [-5, 0.5], [-2, 0.5], [-7, 1.5], [-12, 3.5], [null, 1]],
+                bass: [[-26, 1], [-31, 1], [-22, 2], [-24, 2], [-21, 2]],
+                counterNotes: [[-10, 2], [-14, 2], [-17, 4]],
+            },
         ],
         b1: [
-            { kind: 'anticipate', melody: [[3, 1.5], [0, 2.5], [-2, 1.5], [-5, 0.5], [-2, 2]] },
+            {
+                kind: 'anticipate', melody: [[3, 1.5], [0, 2.5], [-2, 1.5], [-5, 0.5], [-2, 2]],
+                bass: [[-28, 2], [-24, 2], [-21, 1], [-26, 1], [-29, 2]],
+                counterNotes: [[-12, 2], [-4, 2], [-9, 2], [-14, 2]],
+            },
         ],
         b2: [
-            { kind: 'passing', melody: [[-7, 1], [-2, 0.5], [-4, 0.5], [-5, 2], [-12, 4]] },
+            {
+                kind: 'passing', melody: [[-7, 1], [-2, 0.5], [-4, 0.5], [-5, 2], [-12, 4]],
+                bass: [[-22, 1], [-26, 1], [-31, 2], [-24, 2], [-21, 2]],
+                counterNotes: [[-10, 3], [-14, 1], [-17, 4]],
+            },
             { kind: 'anticipate', melody: [[-7, 1], [-2, 1], [-5, 1.5], [-12, 4.5]] },
         ],
     },

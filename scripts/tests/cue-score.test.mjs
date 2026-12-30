@@ -11,7 +11,12 @@ import {
     scheduleAccent,
 } from '../../claudeville/src/presentation/shared/audio/CueScore.js';
 import {
+    ACTIVITY_TIERS,
+    CALM_ENERGY_MAX_TIER,
+    initialTierForWorking,
     sectionForCounts,
+    tierForWorking,
+    updateActivityTier,
     updateWorkingSection,
 } from '../../claudeville/src/presentation/shared/audio/BgmDirector.js';
 import { CueGovernor } from '../../claudeville/src/presentation/shared/audio/CueGovernor.js';
@@ -169,9 +174,54 @@ test('the working count picks the arrangement band', () => {
     assert.equal(sectionForCounts({ working: 12 }), 'full');
 });
 
-test('a real wait never hides behind a busy section', () => {
-    assert.equal(sectionForCounts({ working: 24, actionable: 1 }), 'light');
+test('an actionable wait does not collapse a busy working band (deceptive cadence and -2 dB dip signal the wait)', () => {
+    assert.equal(sectionForCounts({ working: 24, actionable: 1 }), 'full');
+    assert.equal(sectionForCounts({ working: 70, actionable: 3 }), 'full');
     assert.equal(sectionForCounts({ working: 2, actionable: 1 }), 'light');
+});
+
+test('activity tiers scale across 0 → 100+ working agents with Schmitt-trigger hysteresis and calm cap', () => {
+    assert.equal(ACTIVITY_TIERS.length, 5);
+    assert.equal(initialTierForWorking(0), 0);
+    assert.equal(initialTierForWorking(3), 1);
+    assert.equal(initialTierForWorking(10), 2);
+    assert.equal(initialTierForWorking(30), 3);
+    assert.equal(initialTierForWorking(70), 4);
+    assert.equal(initialTierForWorking(100, { energyMode: 'calm' }), CALM_ENERGY_MAX_TIER);
+
+    // Schmitt-trigger deadbands avoid oscillation around tier boundaries
+    assert.equal(tierForWorking(9, 2), 2);
+    assert.equal(tierForWorking(8, 2), 2);
+    assert.equal(tierForWorking(7, 2), 1);
+    assert.equal(tierForWorking(60, 4), 4);
+    assert.equal(tierForWorking(55, 4), 3);
+
+    // 1-tier step up holds 10 s; ≥2-tier surge holds 4 s; step down holds 60 s
+    let st = { applied: 0, pending: null, pendingSince: 0 };
+    st = updateActivityTier(st, { working: 4, now: 0 });
+    assert.deepEqual([st.applied, st.pending], [0, 1]);
+    st = updateActivityTier(st, { working: 4, now: 9_999 });
+    assert.equal(st.applied, 0);
+    st = updateActivityTier(st, { working: 4, now: 10_000 });
+    assert.equal(st.applied, 1);
+
+    // Surge from T1 → T4 (75 agents) completes in 4 s
+    st = updateActivityTier(st, { working: 75, now: 20_000 });
+    assert.deepEqual([st.applied, st.pending], [1, 4]);
+    st = updateActivityTier(st, { working: 75, now: 24_000 });
+    assert.equal(st.applied, 4);
+
+    // Cool-down from T4 → T2 holds 60 s
+    st = updateActivityTier(st, { working: 12, now: 30_000 });
+    assert.deepEqual([st.applied, st.pending], [4, 2]);
+    st = updateActivityTier(st, { working: 12, now: 89_000 });
+    assert.equal(st.applied, 4);
+    st = updateActivityTier(st, { working: 12, now: 90_000 });
+    assert.equal(st.applied, 2);
+
+    // Switching to Always calm caps immediately to T1
+    st = updateActivityTier(st, { working: 80, now: 91_000, energyMode: 'calm' });
+    assert.equal(st.applied, CALM_ENERGY_MAX_TIER);
 });
 
 test('resting takes the long quiet hold and resuming takes the short one', () => {

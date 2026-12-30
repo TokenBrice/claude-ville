@@ -16,6 +16,8 @@ A **local maintainer gate**, separate from `validate:full` and CI. Exits non-zer
 npm run audio:probe:fast                              # quick regression checks
 npm run audio:probe                                   # all virtual-clock + live-app checks
 node scripts/audio/probe.mjs --only scenes            # subset (e.g. calibrate PROGRAM_TRIM_DB)
+node scripts/audio/probe.mjs --only musicstems,isleband,nightmusic --pieces anvilReel,watchfireRevel --jobs 2  # filter specific pieces
+node scripts/audio/probe.mjs --only musicstems,isleband,nightmusic --shard 1/4 --jobs 2  # shard the 40-piece stem matrix
 node scripts/audio/probe.mjs --only scenes,margins --no-worklets  # native limiter/meter fallbacks
 node scripts/audio/probe.mjs --update                 # re-measure and rewrite baselines/scenes.json
 node scripts/audio/probe.mjs --jobs 3 --seed 7        # parallel virtual renders, custom seed

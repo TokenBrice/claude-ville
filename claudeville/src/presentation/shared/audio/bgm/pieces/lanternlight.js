@@ -7,6 +7,7 @@ import { DECEPTIVE, TAG, piece } from '../ScoreKit.js';
 export default piece({
     name: 'lanternlight', title: 'Lanternlight', family: 'night', bpm: 69, beatsPerBar: 3, engine: 'waltz',
     key: { tonic: 'A', mode: 'minor' }, phases: ['night'], feel: 'straight',
+    energy: [0, 1],
     arrangement: {
         lead: ['musicBox'], counter: ['harp', 0, { bright: 0.5 }],
         engine: ['harp', 0, { bright: 0.5 }], descant: ['harp', 0, { bright: 0.5 }],
@@ -67,7 +68,11 @@ export default piece({
     grammar: ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'],
     variations: {
         s1: [
-            { kind: 'lower', melody: [[0, 2], [2, 1], [3, 2.5], [2, 0.5]] },
+            {
+                kind: 'lower', melody: [[0, 2], [2, 1], [3, 2.5], [2, 0.5]],
+                bass: [[-24, 2], [-17, 1], [-21, 2], [-24, 1]],
+                counterNotes: [[-9, 2], [-5, 3], [-9, 1]],
+            },
             { kind: 'anticipate', melody: [[0, 1.5], [2, 1.5], [3, 3]] },
         ],
         s2: [
@@ -76,27 +81,47 @@ export default piece({
         ],
         s3: [
             { kind: 'anticipate', melody: [[3, 1.5], [0, 1.5], [2, 1], [3, 1], [5, 1]] },
-            { kind: 'passing', melody: [[3, 1.5], [2, 0.5], [0, 1], [2, 1], [3, 1], [5, 1]] },
+            {
+                kind: 'passing', melody: [[3, 1.5], [2, 0.5], [0, 1], [2, 1], [3, 1], [5, 1]],
+                bass: [[-24, 2], [-21, 1], [-19, 2], [-28, 1]],
+                counterNotes: [[-9, 2], [-5, 1], [-12, 2], [-7, 1]],
+            },
         ],
         s4: [
             { kind: 'anticipate', melody: [[2, 1.5], [-1, 1.5], [-5, 2], [-1, 1]] },
             { kind: 'passing', melody: [[2, 1.5], [0, 0.5], [-1, 0.5], [-2, 0.5], [-5, 2], [-1, 1]] },
         ],
         s5: [
-            { kind: 'dotted', melody: [[0, 1.5], [3, 0.5], [8, 1], [7, 2], [3, 1]] },
+            {
+                kind: 'dotted', melody: [[0, 1.5], [3, 0.5], [8, 1], [7, 2], [3, 1]],
+                bass: [[-28, 2], [-24, 1], [-21, 2], [-17, 1]],
+                counterNotes: [[-12, 1], [-9, 2], [-14, 2], [-9, 1]],
+            },
             { kind: 'passing', melody: [[0, 0.5], [2, 0.5], [3, 1], [8, 1], [7, 1.5], [5, 0.5], [3, 1]] },
         ],
         s6: [
-            { kind: 'passing', melody: [[5, 0.5], [7, 0.5], [8, 0.5], [10, 0.5], [12, 1], [11, 2], [7, 1]] },
+            {
+                kind: 'passing', melody: [[5, 0.5], [7, 0.5], [8, 0.5], [10, 0.5], [12, 1], [11, 2], [7, 1]],
+                bass: [[-16, 2], [-19, 1], [-25, 2], [-22, 1]],
+                counterNotes: [[-12, 1], [-7, 1], [-4, 1], [-5, 2], [-1, 1]],
+            },
             { kind: 'anticipate', melody: [[5, 1], [8, 1], [12, 1], [11, 1.5], [7, 1.5]] },
         ],
         s7: [
             { kind: 'passing', melody: [[12, 2], [7, 1], [8, 0.5], [7, 0.5], [5, 1], [3, 1]] },
-            { kind: 'anticipate', melody: [[12, 1.5], [7, 1.5], [8, 1], [5, 1], [3, 1]] },
+            {
+                kind: 'anticipate', melody: [[12, 1.5], [7, 1.5], [8, 1], [5, 1], [3, 1]],
+                bass: [[-24, 2], [-21, 1], [-28, 2], [-19, 1]],
+                counterNotes: [[-9, 2], [0, 1], [-4, 3]],
+            },
         ],
         s8: [
             { kind: 'anticipate', melody: [[2, 1.5], [-1, 1.5], [0, 2], [-5, 1]] },
-            { kind: 'passing', melody: [[2, 1.5], [0, 0.5], [-1, 1], [0, 2], [-5, 1]] },
+            {
+                kind: 'passing', melody: [[2, 1.5], [0, 0.5], [-1, 1], [0, 2], [-5, 1]],
+                bass: [[-25, 2], [-29, 1], [-24, 2], [-21, 1]],
+                counterNotes: [[-13, 2], [-10, 1], [-9, 3]],
+            },
         ],
     },
     phraseEnds: [{ bar: 12, ...DECEPTIVE.waltz }, { bar: 15, ...DECEPTIVE.waltz }],

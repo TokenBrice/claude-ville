@@ -11,7 +11,7 @@
 import { Sequencer } from '../../../claudeville/src/presentation/shared/audio/music/Sequencer.js';
 import { MusicClock } from '../../../claudeville/src/presentation/shared/audio/MusicClock.js';
 import { setRngSeed } from '../../../claudeville/src/presentation/shared/audio/Rng.js';
-import { bandForWorking } from '../../../claudeville/src/presentation/shared/audio/BgmDirector.js';
+import { bandForWorking, initialTierForWorking } from '../../../claudeville/src/presentation/shared/audio/BgmDirector.js';
 
 class FakeParam {
     constructor(value = 1) { this.value = value; this.defaultValue = value; }
@@ -68,7 +68,7 @@ function makeSimEngine() {
 
 // The Town band's sequencer started as its director starts it; every mark
 // collected.
-function startSim({ seed = 24301, voice = 'isle', phase = 'day', keyframe = 'noon', weather = 'clear', season = 'summer', band = 2 } = {}) {
+function startSim({ seed = 24301, voice = 'isle', phase = 'day', keyframe = 'noon', weather = 'clear', season = 'summer', band = 2, tier = null } = {}) {
     setRngSeed(seed);
     const { engine, ctx } = makeSimEngine();
     const preset = 'townBand';
@@ -81,6 +81,7 @@ function startSim({ seed = 24301, voice = 'isle', phase = 'day', keyframe = 'noo
     seq.setPhase(phase);
     seq.setArrangement({ weather, season, keyframe });
     seq.setBand(band);
+    if (tier != null) seq.setTier(tier);
     seq.start();
     seq.setLevel(1, 0.1);
     return { seq, ctx, engine, marks, frames };
@@ -104,32 +105,40 @@ function lcg(seed) {
     return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296;
 }
 
-// 6.5 / 6.7: `hours` of the Town band by day. Every 2–6 min the working
-// count and each building's percussion density move (a seeded walk), and a
-// wait opens now and then (the waiting cadence) and is answered 2–8 min
-// later, as a working day does. → { marks, frames, seconds }
-export function townBandHours({ hours = 8, seed = 24301, voice = 'isle' } = {}) {
-    const sim = startSim({ seed, voice, band: 2 });
+// 6.5 / 6.7: `hours` of the Town band across an adaptive 0 → 100 → 0 working
+// load curve (or pinned to a single tier / phase via `tier` and `phase`).
+export function townBandHours({ hours = 8, seed = 24301, voice = 'isle', phase = 'day', tier = null } = {}) {
+    const keyframe = phase === 'night' ? 'night' : 'noon';
+    const sim = startSim({ seed, voice, phase, keyframe, band: tier != null && tier >= 2 ? 3 : 2, tier });
     const r = lcg(seed ^ 0x5eed);
     const buildings = ['forge', 'archive', 'harbor', 'taskboard', 'portal', 'command', 'mine'];
+    const totalSec = hours * 3600;
     let nextChange = 0;
     let waitUntil = -1;
     let nextWait = 600 + 1200 * r();
+    // Smooth workday activity profile sweeping 0 → 100 → 0 working agents.
+    const profileWorking = (now) => {
+        const frac = (now % totalSec) / totalSec;
+        const wave = Math.sin(frac * Math.PI);
+        const peak = Math.round(105 * wave * wave);
+        return Math.max(0, Math.round(peak * (0.75 + 0.4 * r())));
+    };
     drive(sim.seq, sim.ctx, {
-        seconds: hours * 3600,
+        seconds: totalSec,
         onTick(now) {
             if (now >= nextChange) {
-                const working = Math.floor(16 * r());
+                const working = tier != null ? [0, 5, 16, 45, 85][tier] : profileWorking(now);
                 sim.seq.setBand(bandForWorking(working));
+                if (tier == null) sim.seq.setTier(initialTierForWorking(working));
                 const dens = {};
                 for (const b of buildings) if (r() < Math.min(1, working / 6)) dens[b] = 0.3 + 0.7 * r();
                 sim.seq.setWorkshopDensity(dens);
-                nextChange = now + 120 + 240 * r();
+                nextChange = now + 180 + 240 * r();
             }
             if (waitUntil < 0 && now >= nextWait) { sim.seq.setWaiting(true); waitUntil = now + 120 + 360 * r(); }
             if (waitUntil >= 0 && now >= waitUntil) { sim.seq.setWaiting(false); waitUntil = -1; nextWait = now + 900 + 1800 * r(); }
         },
     });
     sim.seq.stop();
-    return { marks: sim.marks, frames: sim.frames, seconds: hours * 3600 };
+    return { marks: sim.marks, frames: sim.frames, seconds: totalSec };
 }

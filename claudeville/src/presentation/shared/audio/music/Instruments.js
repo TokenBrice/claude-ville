@@ -138,6 +138,15 @@ const STRINGS = {
         t60: f0 => clamp(4.2 * (262 / f0) ** 0.45, 2, 4.8),
         eq: [['highpass', 110, 0.7], ['peaking', 2800, 0.8, 4], ['lowpass', 6500, 0.5]],
     },
+    // Chop cittern: double-course steel strings damped quickly over the comp
+    // register so driving chug/strum/gallop patterns stay punchy and crisp
+    // while using minimal SampleBank memory (~0.18 MiB).
+    cittern: {
+        pick: 0.11, bright: 0.58, damp: 0.22, tri: 0.3,
+        course: [[-3.5, 0.85], [3.5, 0.85]],
+        t60: () => 0.65,
+        eq: [['highpass', 140, 0.7], ['peaking', 1650, 0.9, 2.5], ['lowpass', 4800, 0.5]],
+    },
 };
 // The upright's ring from the note: 1.6 s for a half note, up to 3.2 s for a whole.
 const UPRIGHT_T60 = dur => clamp(1.1 * dur + 0.1, 1.6, 3.2);
@@ -178,9 +187,27 @@ const MODAL = {
         attack: 0.0004, click: { amp: 0.3, sec: 0.0008, coef: 0.95 },
         eq: [['highpass', 400, 0.7]],
     },
+    // Goatskin frame drum (bodhrán): tight circular membrane with crisp
+    // tipper tap, 10 % pitch bend over 28 ms, HPF at 70 Hz for small speakers.
+    bodhran: {
+        t1: () => 0.28,
+        modes: T => [[1, 1, T], [1.59, 0.48, 0.52 * T], [2.14, 0.28, 0.34 * T], [2.65, 0.16, 0.22 * T], [3.15, 0.08, 0.14 * T]],
+        attack: 0.0009, click: { amp: 0.2, sec: 0.0035, coef: 0.5 }, glide: 0.1, glideSec: 0.028,
+        eq: [['highpass', 70, 0.7], ['peaking', 210, 1.0, 2.5], ['lowpass', 3200, 0.5]],
+    },
+    // Heavy hollow tavern-floor foot stomp: warm wood-plank modes with fast
+    // downward thump glide and crisp heel scuff, HPF at 85 Hz.
+    stomp: {
+        t1: () => 0.16,
+        modes: T => [[1, 1, T], [1.62, 0.55, 0.6 * T], [2.45, 0.35, 0.38 * T], [3.8, 0.15, 0.2 * T]],
+        attack: 0.0008, click: { amp: 0.22, sec: 0.005, coef: 0.4 }, glide: 0.14, glideSec: 0.025,
+        eq: [['highpass', 85, 0.7], ['peaking', 175, 1.1, 3], ['lowpass', 2400, 0.5]],
+    },
 };
 const RIM_HZ = 1180;
 const RIM_VARIANTS = 2;
+const STOMP_HZ = 135;
+const STOMP_VARIANTS = 2;
 
 // Noise takes: filter chain, envelope ([attackSec, decayTau, seconds]) or a
 // loop (flat, crossfaded seam) the note shapes.
@@ -188,8 +215,11 @@ const NOISE_TAKES = {
     brushTap: { filters: [['bandpass', 3200, 0.9]], env: [0.002, 0.012, 0.09], variants: 4 },
     swish: { filters: [['bandpass', 5000, 0.5]], loop: 1.0, variants: 2 },
     shaker: { filters: [['bandpass', 6500, 1.2]], env: [0.01, 0.022, 0.14], variants: 4 },
+    // Unpitched high-band tambourine jingle strictly above 6 kHz: zero bell
+    // pitch (S1) and zero 0.5–4 kHz cue masking.
+    tambourine: { filters: [['highpass', 6200, 0.8], ['bandpass', 8200, 0.9]], env: [0.001, 0.024, 0.2], variants: 4 },
 };
-const takeVariants = take => (take === 'rim' ? RIM_VARIANTS : NOISE_TAKES[take].variants);
+const takeVariants = take => (take === 'rim' ? RIM_VARIANTS : take === 'stomp' ? STOMP_VARIANTS : NOISE_TAKES[take].variants);
 const SWISH_MIN_SEC = 0.4;
 const SWISH_RISE_SEC = 0.1;
 
@@ -255,6 +285,28 @@ const CONCERTINA = {
     scale: 0.96, attack: 0.07, softAttack: 0.14, swell: 0.8, swellTau: 0.2, releaseTau: 0.04,
 };
 
+// Hurdy-gurdy (0-byte live wave): wheel-bowed sawtooth shaped by woody
+// lute-box formants with a rolled top (≤ 3.4 kHz, leaving 0.5–4 kHz room
+// for urgent bells); two closely detuned strings (±4.5 ct), brisk 22 ms bite.
+const HURDY_GURDY = {
+    wave: 'saw',
+    lp: f0 => [Math.min(3400, 8 * f0), 0.5],
+    body: { floor: 0.25, peaks: [[220, 2.2, 0.8], [540, 2.0, 0.65], [1350, 1.8, 0.45], [2400, 1.6, 0.25]] },
+    detuneCents: 4.5,
+    scale: 0.98, attack: 0.022, softAttack: 0.06, settle: 0.9, settleTau: 0.14, releaseTau: 0.045,
+};
+
+// Medieval shawm / chanter (0-byte live double-reed wave): nasal conical-bore
+// formants (520/1150 Hz) rolling smoothly above 3.2 kHz, brisk 18 ms bite,
+// brief chanter scoop (−15 ct over 25 ms), and late vibrato on held notes.
+const SHAWM = {
+    wave: 'reed',
+    lp: f0 => [Math.min(3200, 8 * f0), 0.5],
+    body: { floor: 0.22, peaks: [[520, 2.0, 0.6], [1150, 2.2, 0.95], [2200, 1.4, 0.3]] },
+    scale: 0.94, scoopCents: -15, scoopSec: 0.025, attack: 0.018, softAttack: 0.05, settle: 0.86, settleTau: 0.12, releaseTau: 0.032,
+    vibrato: { minSec: 0.32, rate: 5.8, cents: 10, from: 0.12, to: 0.32 },
+};
+
 // ------------------------------------------------------------------ the table
 
 // kind: pluck | modal | wind | bowed | reed | perc. range: the
@@ -272,11 +324,17 @@ const ROWS = {
     fiddle: { kind: 'bowed', range: [-14, 24], nodesPerNote: 4, level: 0.02758 },
     concertina: { kind: 'reed', range: [-17, 17], nodesPerNote: 3, level: 0.02838 },
     dulcimer: { kind: 'pluck', range: [-17, 19], bakeRate: 16000, nodesPerNote: 3, level: 0.1067 },
+    hurdyGurdy: { kind: 'bowed', range: [-24, 12], nodesPerNote: 3, level: 0.01671 },
+    shawm: { kind: 'reed', range: [-12, 19], nodesPerNote: 4, level: 0.0297 },
+    cittern: { kind: 'pluck', range: [-19, -3], bakeRate: 12000, nodesPerNote: 3, level: 0.0814 },
     brushes: { kind: 'perc', takes: ['brushTap', 'swish'], bakeRate: 24000, nodesPerNote: 4, pannable: true, level: 0.07982 },
     brush: { kind: 'perc', takes: ['brushTap'], bakeRate: 24000, nodesPerNote: 4, pannable: true, level: 0.2095 },
     shaker: { kind: 'perc', takes: ['shaker'], bakeRate: 24000, nodesPerNote: 4, pannable: true, level: 0.1471 },
     lowTom: { kind: 'perc', range: [-31, -19], bakeRate: 12000, nodesPerNote: 4, pannable: true, level: 0.1283 },
     rim: { kind: 'perc', takes: ['rim'], bakeRate: 16000, nodesPerNote: 4, pannable: true, level: 0.2293 },
+    bodhran: { kind: 'perc', range: [-31, -19], bakeRate: 12000, nodesPerNote: 4, pannable: true, level: 0.07244 },
+    stomp: { kind: 'perc', takes: ['stomp'], bakeRate: 12000, nodesPerNote: 4, pannable: true, level: 0.1132 },
+    tambourine: { kind: 'perc', takes: ['tambourine'], bakeRate: 24000, nodesPerNote: 4, pannable: true, level: 0.1313 },
 };
 
 // Roots cover [lo, hi] in ROOT_STEP-semitone cells, each root central to its cell.
@@ -310,11 +368,17 @@ export const INSTRUMENT_LABELS = Object.freeze({
     fiddle: 'fiddle',
     concertina: 'concertina',
     dulcimer: 'dulcimer',
+    hurdyGurdy: 'hurdy gurdy',
+    shawm: 'shawm',
+    cittern: 'cittern',
     brushes: 'brushes',
     brush: 'brush',
     shaker: 'shaker',
     lowTom: 'low tom',
     rim: 'rim',
+    bodhran: 'bodhran',
+    stomp: 'stomp',
+    tambourine: 'tambourine',
 });
 
 function rowOf(name) {
@@ -562,6 +626,7 @@ export function renderBake(spec) {
     const rng = rngStream(`music.take:${spec.key}`);
     const sr = spec.sampleRate;
     if (spec.take === 'rim') return finishTake(applyEq(renderModal(sr, RIM_HZ, MODAL.rim, rng), sr, MODAL.rim.eq), sr);
+    if (spec.take === 'stomp') return finishTake(applyEq(renderModal(sr, STOMP_HZ, MODAL.stomp, rng), sr, MODAL.stomp.eq), sr);
     if (spec.take) return renderNoiseTake(sr, spec.take, rng);
     const f0 = hzOf(spec.root);
     const string = STRINGS[spec.name];
@@ -738,6 +803,8 @@ class Instrument {
         const bank = this.engine.bank;
         const s = bank ? stateOf(bank) : null;
         const kind = this.row.kind;
+        if (this.name === 'hurdyGurdy') return this._hurdyGurdy(ctx, t, hz, dur, vel, opts);
+        if (this.name === 'shawm') return this._shawm(ctx, t, hz, dur, vel, opts);
         if (kind === 'wind') return this._whistle(ctx, t, hz, dur, vel, opts);
         if (kind === 'bowed') return this._fiddle(ctx, t, hz, dur, vel, opts);
         if (kind === 'reed') return this._concertina(ctx, t, hz, dur, vel, opts);
@@ -870,6 +937,7 @@ class Instrument {
     _articulation(t, dur) {
         const finite = Number.isFinite(dur) && dur > 0;
         if (this.name === 'lute') return finite ? { releaseAt: t + dur + 0.15, tau: 0.12 } : {};
+        if (this.name === 'cittern') return finite ? { releaseAt: t + dur + 0.05, tau: 0.05 } : {};
         if (this.name === 'harp') return finite ? { releaseAt: t + dur, tau: 0.25 } : {};
         if (this.name === 'dulcimer') return finite ? { releaseAt: t + dur + DULCIMER_RING_SEC, tau: 0.3 } : {};
         if (this.name === 'upright') {
@@ -1048,6 +1116,70 @@ class Instrument {
         });
         env.connect(this.dest);
         this._own(sources, env, [env]);
+        return stopAt;
+    }
+
+    // Hurdy-gurdy: two closely detuned woody wheel-bowed oscillators into one
+    // envelope (3 nodes total, 0 SampleBank bytes).
+    _hurdyGurdy(ctx, t, hz, dur, vel, opts) {
+        const H = HURDY_GURDY;
+        const { soft, bright } = effective(opts);
+        const attack = H.attack + soft * H.softAttack;
+        const sec = Math.max(attack + 0.02, heldSec(dur) * H.scale);
+        const level = this.row.level * vel;
+        const wave = waveFor(ctx, H.wave, hz, { lp: H.lp, body: H.body, bright, tag: this.name });
+        const env = ctx.createGain();
+        const g = env.gain;
+        const end = t + sec;
+        g.setValueAtTime(0, t);
+        g.linearRampToValueAtTime(level, t + attack);
+        g.setTargetAtTime(H.settle * level, t + attack, H.settleTau);
+        g.setTargetAtTime(0, end, H.releaseTau);
+        const stopAt = end + H.releaseTau * TAIL_TAUS;
+        const sources = [-1, 1].map((side) => {
+            const osc = ctx.createOscillator();
+            if (wave && typeof osc.setPeriodicWave === 'function') osc.setPeriodicWave(wave);
+            osc.frequency.value = hz;
+            osc.detune.value = side * H.detuneCents;
+            osc.connect(env);
+            osc.start(t);
+            osc.stop(stopAt);
+            return osc;
+        });
+        env.connect(this.dest);
+        this._own(sources, env, [env]);
+        return stopAt;
+    }
+
+    // Medieval shawm / chanter: double-reed formant wave with brief chanter
+    // scoop and late vibrato (≤ 4 nodes total, 0 SampleBank bytes).
+    _shawm(ctx, t, hz, dur, vel, opts) {
+        const S = SHAWM;
+        const { soft, bright } = effective(opts);
+        const attack = S.attack + soft * S.softAttack;
+        const sec = Math.max(attack + 0.02, heldSec(dur) * S.scale);
+        const level = this.row.level * vel;
+        const osc = ctx.createOscillator();
+        const wave = waveFor(ctx, S.wave, hz, { lp: S.lp, body: S.body, bright, tag: this.name });
+        if (wave && typeof osc.setPeriodicWave === 'function') osc.setPeriodicWave(wave);
+        osc.frequency.value = hz;
+        osc.detune.setValueAtTime(S.scoopCents, t);
+        osc.detune.linearRampToValueAtTime(0, t + S.scoopSec);
+        const env = ctx.createGain();
+        const g = env.gain;
+        const end = t + sec;
+        g.setValueAtTime(0, t);
+        g.linearRampToValueAtTime(level, t + attack);
+        g.setTargetAtTime(S.settle * level, t + attack, S.settleTau);
+        g.setTargetAtTime(0, end, S.releaseTau);
+        const stopAt = end + S.releaseTau * TAIL_TAUS;
+        const sources = [osc];
+        const nodes = [env];
+        if (sec >= S.vibrato.minSec) this._delayedVibrato(ctx, osc, t, stopAt, S.vibrato, sources, nodes);
+        osc.connect(env).connect(this.dest);
+        osc.start(t);
+        osc.stop(stopAt);
+        this._own(sources, env, nodes);
         return stopAt;
     }
 

@@ -69,6 +69,22 @@ const SECTION_BANDS = Object.freeze([
     Object.freeze({ section: 'full', maxWorking: Infinity }),
 ]);
 const SECTION_NAMES = Object.freeze(SECTION_BANDS.map(entry => entry.section));
+
+// Five activity intensity tiers (0..4): orthogonal to the 4 layering bands,
+// scaling track selection and groove across 0 → 100+ active agents (both day
+// and night) with Schmitt-trigger enter/exit thresholds and asymmetric holds.
+export const ACTIVITY_TIERS = Object.freeze([
+    Object.freeze({ tier: 0, name: 'calm', enter: 0, exit: 0 }),
+    Object.freeze({ tier: 1, name: 'steady', enter: 3, exit: 2 }),
+    Object.freeze({ tier: 2, name: 'lively', enter: 10, exit: 8 }),
+    Object.freeze({ tier: 3, name: 'driving', enter: 30, exit: 24 }),
+    Object.freeze({ tier: 4, name: 'revel', enter: 70, exit: 56 }),
+]);
+export const CALM_ENERGY_MAX_TIER = 1;
+const TIER_UP_MS = 10_000;
+const TIER_SURGE_MS = 4_000;
+const TIER_DOWN_MS = 60_000;
+const TIER_REST_MS = 30_000;
 // A building's percussion density (6.9): a working building plays a sparse
 // floor, and its tool-start accent rate fills the groove up to 1.
 const PERCUSSION_FLOOR = 0.3;
@@ -76,7 +92,10 @@ const PERCUSSION_FLOOR = 0.3;
 // takes 4s, so a poll-to-poll flutter can never rewrite the arrangement.
 const SECTION_ENTER_REST_MS = 30000;
 const SECTION_CHANGE_MS = 4000;
-const BGM_LEVEL = 0.9;
+// Band level scaled −0.6 dB from 0.9 to keep the busy Town band centred at
+// −31 LUFS-I and urgent-bell limiter GR ≤ 3 dB now that actionable waits no
+// longer drop the band to `light`.
+const BGM_LEVEL = 0.84;
 // The engine's music attention stage while a person has to act (S3): the band
 // leans back and stays there, composing with the per-cue ducks. Shallow
 // enough that a wait-heavy stretch and an ordinary hour both sit in S2's
@@ -143,11 +162,48 @@ function percussionDensities(state) {
     return out;
 }
 
-export function sectionForCounts({ working = 0, actionable = 0 } = {}) {
-    const band = SECTION_NAMES[bandForWorking(working)];
-    // A real wait never hides behind a triumphant busy section.
-    if (actionable > 0 && (band === 'steady' || band === 'full')) return 'light';
-    return band;
+export function sectionForCounts({ working = 0 } = {}) {
+    return SECTION_NAMES[bandForWorking(working)];
+}
+
+/** Initial activity tier (0..4) for an audible working count (no hysteresis). */
+export function initialTierForWorking(working = 0, { energyMode = 'follow' } = {}) {
+    const n = Math.max(0, Number(working) || 0);
+    let tier = 0;
+    for (let i = ACTIVITY_TIERS.length - 1; i >= 0; i--) {
+        if (n >= ACTIVITY_TIERS[i].enter) { tier = i; break; }
+    }
+    return energyMode === 'calm' ? Math.min(tier, CALM_ENERGY_MAX_TIER) : tier;
+}
+
+/** Schmitt-trigger target tier (0..4) from current tier and working count. */
+export function tierForWorking(working = 0, current = 0, { energyMode = 'follow' } = {}) {
+    const n = Math.max(0, Number(working) || 0);
+    const maxTier = energyMode === 'calm' ? CALM_ENERGY_MAX_TIER : ACTIVITY_TIERS.length - 1;
+    let tier = Math.max(0, Math.min(maxTier, Math.round(Number(current) || 0)));
+    while (tier < maxTier && n >= ACTIVITY_TIERS[tier + 1].enter) tier++;
+    while (tier > 0 && n < ACTIVITY_TIERS[tier].exit) tier--;
+    return tier;
+}
+
+/**
+ * Pure activity-tier hysteresis: fast ramp-up on a ≥2-tier surge (4 s),
+ * steady ramp-up on 1 tier (10 s), and slow cool-down (60 s; 30 s into T0)
+ * so brief dips between agent turns never cause musical whiplash.
+ */
+export function updateActivityTier(state = {}, { working = 0, now = 0, energyMode = 'follow' } = {}) {
+    const maxTier = energyMode === 'calm' ? CALM_ENERGY_MAX_TIER : ACTIVITY_TIERS.length - 1;
+    const rawApplied = Math.max(0, Math.min(ACTIVITY_TIERS.length - 1, Math.round(Number(state.applied) || 0)));
+    if (rawApplied > maxTier) return { applied: maxTier, pending: null, pendingSince: 0 };
+    const applied = rawApplied;
+    const wanted = tierForWorking(working, applied, { energyMode });
+    if (wanted === applied) return { applied, pending: null, pendingSince: 0 };
+    const pendingSince = state.pending === wanted ? (state.pendingSince ?? now) : now;
+    const holdMs = wanted > applied
+        ? (wanted - applied >= 2 ? TIER_SURGE_MS : TIER_UP_MS)
+        : (wanted === 0 ? TIER_REST_MS : TIER_DOWN_MS);
+    if (now - pendingSince >= holdMs) return { applied: wanted, pending: null, pendingSince: 0 };
+    return { applied, pending: wanted, pendingSince };
 }
 
 /**
@@ -172,6 +228,8 @@ export class BgmDirector extends SignalRoute {
         this.player = null;
         this._lastBellHour = null;
         this._section = { applied: 'steady', pending: null, pendingSince: 0 };
+        this._energyMode = options?.energyMode === 'calm' ? 'calm' : 'follow';
+        this._tier = { applied: 0, pending: null, pendingSince: 0 };
         this._counts = workingSectionCounts(null);
         this._attentionDb = 0;
         this._workshopMemory = createWorkshopMemory();
@@ -248,6 +306,12 @@ export class BgmDirector extends SignalRoute {
         const counts = workingSectionCounts(this._linkOk() ? audibleAgents(this.world, Date.now()) : []);
         const sectionCounts = this._cuesEnabled ? counts : { ...counts, actionable: 0 };
         this._section = { applied: sectionForCounts(sectionCounts), pending: null, pendingSince: 0 };
+        this._tier = {
+            applied: this._linkOk() ? initialTierForWorking(counts.working, { energyMode: this._energyMode }) : 0,
+            pending: null,
+            pendingSince: 0,
+        };
+        this.player.setTier?.(this._tier.applied);
         this._applyWorkingSection();
         this.player.start();
         this.player.setLevel(BGM_LEVEL, 0.5);
@@ -319,6 +383,14 @@ export class BgmDirector extends SignalRoute {
         const next = Boolean(enabled);
         if (next === this._cuesEnabled) return;
         this._cuesEnabled = next;
+        if (this.running) this._applyWorkingSection();
+    }
+
+    /** Band energy mode: `'follow'` (scales T0..T4 with village activity) or `'calm'` (caps at T1). */
+    setEnergyMode(mode) {
+        const next = mode === 'calm' ? 'calm' : 'follow';
+        if (next === this._energyMode) return;
+        this._energyMode = next;
         if (this.running) this._applyWorkingSection();
     }
 
@@ -540,7 +612,11 @@ export class BgmDirector extends SignalRoute {
         const sectionCounts = this._cuesEnabled ? this._counts : { ...this._counts, actionable: 0 };
         this._section = linkOk ? updateWorkingSection(this._section, { counts: sectionCounts, now })
             : { applied: 'rest', pending: null, pendingSince: 0 };
+        this._tier = linkOk
+            ? updateActivityTier(this._tier, { working: this._counts.working, now, energyMode: this._energyMode })
+            : { applied: 0, pending: null, pendingSince: 0 };
         this.player?.setBand(SECTION_NAMES.indexOf(this._section.applied));
+        this.player?.setTier?.(this._tier.applied);
         this.player?.setWaiting(this._cuesEnabled && this._counts.actionable > 0);
         this._densities = percussionDensities(buildWorkshopState({
             agents: this.world?.agents ?? [],
@@ -614,6 +690,13 @@ export class BgmDirector extends SignalRoute {
                 requested: this._section.applied,
                 pending: this.player?.pendingBand != null ? SECTION_NAMES[this.player.pendingBand] : this._section.pending,
                 counts: { ...this._counts },
+            },
+            tier: {
+                applied: this.player?.tier ?? this._tier.applied,
+                name: ACTIVITY_TIERS[this.player?.tier ?? this._tier.applied]?.name ?? 'calm',
+                requested: this._tier.applied,
+                pending: this._tier.pending,
+                mode: this._energyMode,
             },
         };
     }

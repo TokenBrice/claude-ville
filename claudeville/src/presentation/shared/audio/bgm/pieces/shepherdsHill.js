@@ -14,6 +14,7 @@ const { tag, deceptive } = cadenceKit(KEY, 4);
 export default piece({
     name: 'shepherdsHill', title: "Shepherd's Hill", family: 'day', bpm: 76, beatsPerBar: 4, engine: 'block2',
     key: KEY, phases: ['dawn', 'day'], feel: 'dotted',
+    energy: [0, 1],
     arrangement: { lead: ['whistle'], counter: ['concertina'], engine: ['harp'], descant: ['fiddle'] },
     pickup: [[-10, 1]],
     chords: [
@@ -71,24 +72,44 @@ export default piece({
     grammar: ['a', 'b', 'c', 'd', 'a', 'b', 'e', 'd'],
     variations: {
         a: [
-            { kind: 'dotted', melody: [[-5, 1], [4, 2], [2, 0.5], [4, 0.5], [-1, 3], [-3, 1]] },
+            {
+                kind: 'dotted', melody: [[-5, 1], [4, 2], [2, 0.5], [4, 0.5], [-1, 3], [-3, 1]],
+                bass: [[-29, 1], [-25, 1], [-22, 2], [-20, 2], [-17, 1], [-20, 1]],
+                counterNotes: [[-13, 1], [-10, 1], [-5, 2], [-8, 4]],
+            },
             { kind: 'passing', melody: [[-5, 1], [4, 2], [2, 1], [-1, 2], [2, 0.5], [-1, 0.5], [-3, 1]] },
         ],
         b: [
-            { kind: 'dotted', melody: [[-5, 1], [-3, 0.5], [0, 0.5], [4, 1], [2, 0.5], [4, 0.5], [2, 4]] },
+            {
+                kind: 'dotted', melody: [[-5, 1], [-3, 0.5], [0, 0.5], [4, 1], [2, 0.5], [4, 0.5], [2, 4]],
+                bass: [[-20, 2], [-24, 2], [-22, 3], [-27, 1]],
+                counterNotes: [[-8, 2], [-5, 2], [-6, 2], [-10, 2]],
+            },
             { kind: 'anticipate', melody: [[-5, 1.5], [-3, 0.5], [0, 1], [4, 1], [2, 3], [6, 1]] },
         ],
         c: [
-            { kind: 'dotted', melody: [[4, 1], [2, 0.5], [4, 0.5], [7, 2], [9, 1], [11, 1], [7, 1], [4, 1]] },
+            {
+                kind: 'dotted', melody: [[4, 1], [2, 0.5], [4, 0.5], [7, 2], [9, 1], [11, 1], [7, 1], [4, 1]],
+                bass: [[-29, 2], [-32, 1], [-25, 1], [-27, 2], [-24, 1], [-20, 1]],
+                counterNotes: [[-13, 1], [-8, 1], [-5, 2], [0, 1], [-3, 3]],
+            },
             { kind: 'anticipate', melody: [[4, 1.5], [2, 0.5], [7, 2], [9, 3], [4, 1]] },
         ],
         d: [
             { kind: 'lower', melody: [[7, 2], [6, 1], [9, 1], [7, 2], [-1, 1], [null, 1]] },
-            { kind: 'dotted', melody: [[7, 2], [6, 0.5], [9, 0.5], [11, 1], [7, 3], [null, 1]] },
+            {
+                kind: 'dotted', melody: [[7, 2], [6, 0.5], [9, 0.5], [11, 1], [7, 3], [null, 1]],
+                bass: [[-24, 1], [-20, 1], [-18, 1], [-22, 1], [-29, 2], [-25, 1], [-22, 1]],
+                counterNotes: [[-5, 1], [0, 1], [-3, 1], [-6, 1], [-1, 2], [-5, 2]],
+            },
         ],
         e: [
             { kind: 'dotted', melody: [[-1, 1], [7, 2], [4, 0.5], [7, 0.5], [11, 2], [9, 1], [6, 1]] },
-            { kind: 'passing', melody: [[-1, 1.5], [2, 0.5], [7, 2], [11, 3], [9, 1]] },
+            {
+                kind: 'passing', melody: [[-1, 1.5], [2, 0.5], [7, 2], [11, 3], [9, 1]],
+                bass: [[-20, 2], [-17, 1], [-20, 1], [-22, 2], [-25, 2]],
+                counterNotes: [[-5, 2], [-1, 2], [-6, 2], [-10, 2]],
+            },
         ],
     },
     phraseEnds: [{ bar: 7, ...deceptive }, { bar: 15, ...deceptive }],

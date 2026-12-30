@@ -14,6 +14,7 @@ const { tag, deceptive } = cadenceKit(KEY, 3);
 export default piece({
     name: 'maypole', title: 'Maypole', family: 'day', bpm: 138, beatsPerBar: 3, engine: 'waltz',
     key: KEY, phases: ['dawn', 'day'], feel: 'straight',
+    energy: [2, 3],
     arrangement: { lead: ['dulcimer'], counter: ['fiddle'], engine: ['harp'], descant: ['whistle'] },
     pickup: [[0, 1]],
     chords: [
@@ -71,24 +72,44 @@ export default piece({
     grammar: ['a', 'b', 'a', 'c', 'd', 'e', 'a', 'c'],
     variations: {
         a: [
-            { kind: 'upper', melody: [[5, 1], [7, 0.5], [9, 0.5], [7, 0.5], [5, 0.5], [7, 2], [4, 1]] },
+            {
+                kind: 'upper', melody: [[5, 1], [7, 0.5], [9, 0.5], [7, 0.5], [5, 0.5], [7, 2], [4, 1]],
+                bass: [[-19, 1], [-15, 1], [-12, 1], [-20, 2], [-24, 1]],
+                counterNotes: [[-3, 1], [-7, 1], [-3, 1], [-8, 2], [-5, 1]],
+            },
             { kind: 'turn', melody: [[5, 1.5], [7, 0.5], [5, 0.5], [4, 0.5], [7, 1], [9, 0.5], [7, 0.5], [4, 1]] },
         ],
         b: [
-            { kind: 'passing', melody: [[2, 1], [5, 0.5], [4, 0.5], [2, 1], [0, 2], [4, 1]] },
+            {
+                kind: 'passing', melody: [[2, 1], [5, 0.5], [4, 0.5], [2, 1], [0, 2], [4, 1]],
+                bass: [[-26, 1], [-22, 1], [-26, 1], [-19, 2], [-24, 1]],
+                counterNotes: [[-2, 2], [-7, 1], [-3, 2], [0, 1]],
+            },
             { kind: 'turn', melody: [[2, 1.5], [4, 0.5], [2, 1], [0, 1], [2, 0.5], [0, 0.5], [4, 1]] },
         ],
         c: [
-            { kind: 'hemiola', melody: [[10, 1.5], [7, 1.5], [5, 2], [0, 1]] },
+            {
+                kind: 'hemiola', melody: [[10, 1.5], [7, 1.5], [5, 2], [0, 1]],
+                bass: [[-26, 1.5], [-24, 1.5], [-19, 1], [-24, 1], [-19, 1]],
+                counterNotes: [[-2, 1.5], [-8, 1.5], [-7, 2], [-3, 1]],
+            },
             { kind: 'upper', melody: [[10, 1], [12, 0.5], [9, 1], [7, 0.5], [5, 2], [0, 1]] },
         ],
         d: [
-            { kind: 'anticipate', melody: [[-2, 1.5], [0, 0.5], [2, 1], [0, 1.5], [2, 0.5], [4, 1]] },
+            {
+                kind: 'anticipate', melody: [[-2, 1.5], [0, 0.5], [2, 1], [0, 1.5], [2, 0.5], [4, 1]],
+                bass: [[-29, 2], [-26, 1], [-27, 2], [-24, 1]],
+                counterNotes: [[-10, 2], [-5, 1], [-8, 2], [-3, 1]],
+            },
             { kind: 'turn', melody: [[-2, 1], [2, 0.5], [0, 0.5], [-2, 0.5], [2, 0.5], [0, 1], [4, 0.5], [2, 0.5], [0, 0.5], [4, 0.5]] },
         ],
         e: [
             { kind: 'anticipate', melody: [[2, 1.5], [4, 0.5], [5, 1], [4, 1.5], [5, 0.5], [7, 1]] },
-            { kind: 'climb', melody: [[2, 1], [4, 0.5], [5, 0.5], [7, 1], [9, 2], [7, 1]] },
+            {
+                kind: 'climb', melody: [[2, 1], [4, 0.5], [5, 0.5], [7, 1], [9, 2], [7, 1]],
+                bass: [[-26, 1], [-22, 1], [-14, 1], [-20, 1], [-17, 1], [-24, 1]],
+                counterNotes: [[-10, 2], [-7, 1], [-5, 2], [-8, 1]],
+            },
         ],
     },
     phraseEnds: [{ bar: 7, ...deceptive }, { bar: 15, ...deceptive }],

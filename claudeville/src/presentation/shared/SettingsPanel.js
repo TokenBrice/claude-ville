@@ -18,6 +18,7 @@ import {
     writeQuietHours,
     writeReminderSetting,
     writeSoundBackground,
+    writeSoundEnergy,
     writeSoundOutput,
     writeSoundSoften,
     writeStoredSoundEnabled,
@@ -69,6 +70,10 @@ const SOFTEN_CHOICES = Object.freeze([
     ['auto', 'Follow Reduce motion'],
     ['on', 'On'],
     ['off', 'Off'],
+]);
+const ENERGY_CHOICES = Object.freeze([
+    ['follow', 'Follows the village'],
+    ['calm', 'Always calm'],
 ]);
 // Captions (3.8): Automatic shows urgent signals only; events and all opt in.
 const CAPTION_CHOICES = Object.freeze([
@@ -306,6 +311,7 @@ export class SettingsPanel {
         onSoundBackground,
         onSoundOutput,
         onSoundSoften,
+        onSoundEnergy,
         onSoundQuietHours,
         onSoundReminders,
         onSoundTestCall,
@@ -338,6 +344,7 @@ export class SettingsPanel {
         this.onSoundBackground = onSoundBackground || (value => writeSoundBackground(value, storage));
         this.onSoundOutput = onSoundOutput || (value => writeSoundOutput(value, storage));
         this.onSoundSoften = onSoundSoften || (value => writeSoundSoften(value, storage));
+        this.onSoundEnergy = onSoundEnergy || (value => writeSoundEnergy(value, storage));
         this.onSoundQuietHours = onSoundQuietHours || (value => writeQuietHours(value, storage));
         // Preferences no audio object needs to apply: SET persists them and
         // their readers take them on use.
@@ -470,6 +477,8 @@ export class SettingsPanel {
                     QUIET_HOURS_CHOICES, settings.soundQuietHours, this.onSoundQuietHours),
                 this._select('soundSoften', 'Soften sudden sounds', 'Gentler bells. Follows Reduce motion unless set.',
                     SOFTEN_CHOICES, settings.soundSoften, this.onSoundSoften),
+                this._select('soundEnergy', 'Band energy', 'Match music tempo and groove to how busy the village is.',
+                    ENERGY_CHOICES, settings.soundEnergy || 'follow', this.onSoundEnergy),
             ]),
         ]);
         this._renderPreset(settings);
@@ -1155,6 +1164,7 @@ export class SettingsPanel {
             soundQuietHours: settings.soundQuietHours || 'off',
             captions: settings.captions || 'auto',
             soundSoften: settings.soundSoften || 'auto',
+            soundEnergy: settings.soundEnergy || 'follow',
             soundReminders: settings.soundReminders || 'standard',
         };
         for (const [key, value] of Object.entries(selects)) {

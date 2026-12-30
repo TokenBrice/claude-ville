@@ -38,6 +38,7 @@ import {
     DEFAULT_SOUND_MODE,
     HUSH_DURATION_MS,
     SOUND_BACKGROUNDS,
+    SOUND_ENERGIES,
     SOUND_PRESETS,
     SOUND_SETTING_DEFAULTS,
     SOUND_PRESET_LABELS,
@@ -56,6 +57,7 @@ import {
     readQuietHours,
     readReminderSetting,
     readSoundBackground,
+    readSoundEnergy,
     readSoundOutput,
     readSoundSoften,
     readStoredSoundEnabled,
@@ -67,6 +69,7 @@ import {
     writePresetVolumeStep,
     writeQuietHours,
     writeSoundBackground,
+    writeSoundEnergy,
     writeSoundOutput,
     writeSoundSoften,
     writeStoredSoundEnabled,
@@ -209,6 +212,7 @@ export class AmbientAudioController {
         this.background = readSoundBackground();
         this.output = readSoundOutput();
         this.soften = readSoundSoften();
+        this.energy = readSoundEnergy();
         this.quietHours = readQuietHours();
         this.hushedUntil = readHushUntil();
         this._gestureSeen = false;
@@ -280,6 +284,7 @@ export class AmbientAudioController {
             }),
             bgm: new BgmDirector({
                 engine: this.engine, world: this.world, cues: this.cues,
+                energyMode: this.energy,
                 linkOk: () => !this.directors.signals.linkLost,
                 ownsSignals: () => isTownBandMode(this._playingMode) && !this._otherSpeaker,
             }),
@@ -576,6 +581,14 @@ export class AmbientAudioController {
         this._applySoften();
         this._publishView();
         return this.soften;
+    }
+
+    setEnergy(setting) {
+        if (this._destroyed || !SOUND_ENERGIES.includes(setting)) return this.energy;
+        this.energy = writeSoundEnergy(setting);
+        this.directors.bgm?.setEnergyMode?.(this.energy);
+        this._publishView();
+        return this.energy;
     }
 
     /** Reduce motion changed: `auto` soften follows it. */
@@ -990,12 +1003,14 @@ export class AmbientAudioController {
         this.background = readSoundBackground();
         this.output = readSoundOutput();
         this.soften = readSoundSoften();
+        this.energy = readSoundEnergy();
         this.hushedUntil = readHushUntil();
         this.quietHours = readQuietHours();
         this._reminders = null;
         this._quietActive = this._quietHoursNow();
         this.engine.setCueTrim(this._quietActive ? QUIET_HOURS_CUE_DB : 0);
         this.engine.setOutput(this.output);
+        this.directors.bgm?.setEnergyMode?.(this.energy);
         this._applySoften();
         this._applyVolume();
         if (enabled !== this.enabled) {
@@ -1534,6 +1549,7 @@ export class AmbientAudioController {
             background: this.background,
             output: this.output,
             soften: this.soften,
+            energy: this.energy,
             recalibrated: this._recalibrated,
         };
     }
@@ -1589,6 +1605,7 @@ export class AmbientAudioController {
             quietActive: view.quietActive,
             output: this.output,
             soften: this.soften,
+            energy: this.energy,
             softened: this.engine.softened ?? null,
             outputStage: this.engine.outputSnapshot?.() ?? null,
             awakening: { ...this._awakening },
@@ -1617,6 +1634,7 @@ export class AmbientAudioController {
             setBackground: (b) => this.setBackground(b),
             setOutput: (o) => this.setOutput(o),
             setSoften: (s) => this.setSoften(s),
+            setEnergy: (e) => this.setEnergy(e),
             setQuietHours: (q) => this.setQuietHours(q),
             hush: (ms) => this.hush(ms),
             resumeFromHush: () => this.resumeFromHush(),

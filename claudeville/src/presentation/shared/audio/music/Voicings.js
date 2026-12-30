@@ -80,6 +80,7 @@ const NIGHT_KEYS = new Set(['deep-night', 'pre-dawn', 'blue-hour', 'night']);
 
 // C4: each piece's own Isle Band players, by piece name.
 const PIECE_ARRANGEMENTS = new Map(PIECES.filter(p => p.arrangement).map(p => [p.name, p.arrangement]));
+const PIECE_GROOVES = new Map(PIECES.filter(p => p.groove).map(p => [p.name, p.groove]));
 
 // Calibration: seat fader = stem target + trim. Keys `day:|night:` +
 // `seat:instrument` first, then `seat:instrument`, then `instrument`.
@@ -126,11 +127,23 @@ const TRIM_DB = Object.freeze({
         // The full band's brushes over the workshop kit (MUSL-3: heard
         // entering at the full band).
         'groove:brushes': 1.5,
+        'groove:bodhran': -1.3,
+        'night:groove:bodhran': 0.5,
+        'day:lead:shawm': 2.4,
+        'night:lead:shawm': 3.4,
+        'counter:hurdyGurdy': 2.4,
+        'night:counter:hurdyGurdy': 2.6,
+        'day:counter:shawm': 4.0,
+        'night:counter:shawm': 6.5,
+        'day:engine:cittern': -0.8,
+        'night:engine:cittern': 1.2,
+        'descant:shawm': 1.0,
+        'night:descant:shawm': 2.5,
     }),
 });
 
 // MUSL-1/5 chairs. Pitched seats pan at the seat (zero per-note panners).
-const SEAT_PAN = Object.freeze({ lead: 0.1, counter: -0.35, bass: 0, engine: 0.38, percussion: 0.22, descant: -0.18 });
+const SEAT_PAN = Object.freeze({ lead: 0.1, counter: -0.35, bass: 0, engine: 0.38, percussion: 0.22, descant: -0.18, groove: 0.22 });
 // The reed and the bow lead a little further off centre, and the descant's
 // whistle and harp sit wide of the counter: the darkened night band
 // narrows (the probe's isleband gate measured S/M under −16 dB at night).
@@ -138,18 +151,25 @@ const PAN_OVERRIDE = Object.freeze({
     'lead:musicBox': 0.15,
     'lead:concertina': 0.15,
     'lead:fiddle': 0.15,
+    'lead:shawm': 0.16,
     'counter:harp': -0.32,
+    'counter:hurdyGurdy': -0.4,
     'engine:harp': 0.32,
+    'engine:cittern': 0.42,
     'descant:harp': -0.28,
+    'descant:dulcimer': -0.3,
     'descant:whistle': -0.4,
     'descant:fiddle': -0.32,
+    'descant:shawm': -0.34,
 });
 // Island Air sends per instrument (MUSL-1 seat sends on the ENG-6 scale:
 // bass nearly dry, the music box wettest).
 const AIR = Object.freeze({
     whistle: 0.18, lute: 0.2, harp: 0.28, upright: 0.05, marimba: 0.18, musicBox: 0.32,
     fiddle: 0.16, concertina: 0.14, dulcimer: 0.22,
+    hurdyGurdy: 0.15, shawm: 0.16, cittern: 0.14,
     brushes: 0.14, brush: 0.14, shaker: 0.14, lowTom: 0.08, rim: 0.1,
+    bodhran: 0.09, stomp: 0.08, tambourine: 0.14,
 });
 
 const KIT_CLEAR = Object.freeze({ brush: 'brush', shaker: 'shaker', lowTom: 'lowTom', rim: 'rim' });
@@ -174,6 +194,67 @@ const GROOVE_STEPS = Object.freeze({
         4: Object.freeze([[0, 1.6, 0.8], [4, 0.25, 1], [8, 1.6, 0.8], [12, 0.25, 1]].map(Object.freeze)),
         3: Object.freeze([[0, 1.6, 1], [4, 0.25, 1], [8, 0.25, 0.9]].map(Object.freeze)),
         6: Object.freeze([[0, 2.4, 1], [12, 0.5, 1], [20, 0.5, 0.9]].map(Object.freeze)),
+    }),
+});
+
+// Named multi-voice tavern groove presets for high-energy (T3–T4) pieces.
+// Step format: [quarter-beat step, beats, vel, instrument, semi?].
+const GROOVE_PATTERNS = Object.freeze({
+    tavernStomp: Object.freeze({
+        instrument: 'bodhran',
+        stemLu: -11,
+        bright: 1,
+        nightAllowed: false,
+        steps: Object.freeze({
+            4: Object.freeze([
+                [0, 0.25, 1.0, 'stomp'],
+                [0, 0.25, 0.85, 'bodhran', -28],
+                [2, 0.25, 0.45, 'bodhran', -22],
+                [4, 0.25, 0.92, 'tambourine'],
+                [6, 0.25, 0.68, 'bodhran', -28],
+                [8, 0.25, 0.95, 'stomp'],
+                [8, 0.25, 0.8, 'bodhran', -28],
+                [10, 0.25, 0.55, 'bodhran', -22],
+                [12, 0.25, 0.95, 'tambourine'],
+                [14, 0.25, 0.68, 'bodhran', -22],
+            ].map(Object.freeze)),
+            6: Object.freeze([
+                [0, 0.5, 1.0, 'stomp'],
+                [0, 0.5, 0.85, 'bodhran', -28],
+                [8, 0.5, 0.55, 'bodhran', -22],
+                [12, 0.5, 0.92, 'tambourine'],
+                [12, 0.5, 0.78, 'bodhran', -28],
+                [20, 0.5, 0.65, 'bodhran', -22],
+            ].map(Object.freeze)),
+        }),
+    }),
+    midnightPulse: Object.freeze({
+        instrument: 'bodhran',
+        stemLu: -11,
+        bright: 0.45,
+        nightAllowed: true,
+        steps: Object.freeze({
+            4: Object.freeze([
+                [0, 0.25, 0.92, 'bodhran', -29],
+                [0, 0.25, 0.75, 'stomp'],
+                [3, 0.25, 0.42, 'bodhran', -23],
+                [4, 0.25, 0.55, 'shaker'],
+                [6, 0.25, 0.68, 'bodhran', -29],
+                [8, 0.25, 0.88, 'bodhran', -29],
+                [8, 0.25, 0.7, 'stomp'],
+                [10, 0.25, 0.48, 'bodhran', -23],
+                [12, 0.25, 0.62, 'shaker'],
+                [14, 0.25, 0.6, 'bodhran', -23],
+            ].map(Object.freeze)),
+            6: Object.freeze([
+                [0, 0.5, 0.92, 'bodhran', -29],
+                [0, 0.5, 0.72, 'stomp'],
+                [8, 0.5, 0.5, 'bodhran', -23],
+                [12, 0.5, 0.82, 'bodhran', -29],
+                [12, 0.5, 0.58, 'shaker'],
+                [20, 0.5, 0.58, 'bodhran', -23],
+            ].map(Object.freeze)),
+        }),
     }),
 });
 
@@ -248,12 +329,12 @@ function trimFor(voice, night, seat, instrument) {
     return table[`${night ? 'night' : 'day'}:${seat}:${instrument}`] ?? table[`${seat}:${instrument}`] ?? table[instrument] ?? 0;
 }
 
-function makeSeat(voice, night, seat, instrument, { octaveShift = 0, bright = 1, soft = 0, figure, kit, steps, stemLu } = {}) {
+function makeSeat(voice, night, seat, instrument, { octaveShift = 0, bright = 1, soft = 0, figure, kit, steps, stemLu, trimDb = 0 } = {}) {
     const lu = stemLu ?? STEM_OVERRIDE[`${seat}:${instrument}`] ?? STEM_TARGETS[seat].lu;
     const out = {
         instrument,
         octaveShift,
-        gainDb: Math.round((lu + trimFor(voice, night, seat, instrument)) * 100) / 100,
+        gainDb: Math.round((lu + trimFor(voice, night, seat, instrument) + trimDb) * 100) / 100,
         stemLu: lu,
         pan: PAN_OVERRIDE[`${seat}:${instrument}`] ?? SEAT_PAN[seat],
         air: AIR[instrument] ?? 0,
@@ -266,17 +347,19 @@ function makeSeat(voice, night, seat, instrument, { octaveShift = 0, bright = 1,
     return out;
 }
 
-function compile(voice, keyframe, weather, season, pieceName) {
+function compile(voice, keyframe, weather, season, pieceName, customPiece = null, tier = null) {
     const row = ROWS[voice][keyframe];
     const night = NIGHT_KEYS.has(keyframe);
     const rowBright = row.bright ?? 1;
     // C4: the piece's own players take the Isle Band's seats; the row's
     // global brightness still darkens them.
-    const own = pieceName ? PIECE_ARRANGEMENTS.get(pieceName) : null;
+    const own = customPiece?.arrangement ?? (pieceName ? PIECE_ARRANGEMENTS.get(pieceName) : null);
+    const pieceGrooveName = customPiece?.groove ?? (pieceName ? PIECE_GROOVES.get(pieceName) : null);
+    const pieceGroove = pieceGrooveName ? GROOVE_PATTERNS[pieceGrooveName] ?? null : null;
     const specs = {};
     for (const seat of ['lead', 'counter', 'engine', 'descant']) {
         const [instrument, octaveShift = 0, over = {}] = own?.[seat] ?? row[seat];
-        specs[seat] = { instrument, octaveShift, bright: rowBright * (over.bright ?? 1), soft: 0, figure: seat === 'engine' ? 'written' : undefined };
+        specs[seat] = { instrument, octaveShift, bright: rowBright * (over.bright ?? 1), soft: 0, figure: seat === 'engine' ? 'written' : undefined, trimDb: over.trimDb || 0 };
     }
     specs.bass = { instrument: 'upright', octaveShift: 0, bright: 1, soft: 0, figure: 'written' };
     specs.percussion = {
@@ -289,7 +372,16 @@ function compile(voice, keyframe, weather, season, pieceName) {
         kit: night ? KIT_NIGHT : KIT_CLEAR,
         stemLu: night ? -15 : undefined,
     };
-    if (!night) {
+    if (pieceGroove && (!night || pieceGroove.nightAllowed)) {
+        specs.groove = {
+            instrument: pieceGroove.instrument,
+            octaveShift: 0,
+            bright: night ? Math.min(pieceGroove.bright, 0.45) : pieceGroove.bright,
+            soft: night ? 0.15 : 0,
+            stemLu: pieceGroove.stemLu,
+            steps: pieceGroove.steps,
+        };
+    } else if (!night) {
         specs.groove = {
             instrument: 'brushes',
             octaveShift: 0,
@@ -324,11 +416,13 @@ function compile(voice, keyframe, weather, season, pieceName) {
         soften(weather === 'storm' ? 0.7 : 0.5, weather === 'storm' ? 0.7 : 0.85);
         airAdd = 0.08;
         if (weather === 'storm') {
-            // Storm: the tune over a bass drone and the counter, no drums.
-            specs.bass.figure = 'drone';
-            maxBand = Math.min(maxBand, 1);
-            delete specs.percussion;
-            delete specs.groove;
+            if (!(Number(tier) >= 3)) {
+                // Storm at calm/steady activity: the tune over a bass drone and the counter, no drums.
+                specs.bass.figure = 'drone';
+                maxBand = Math.min(maxBand, 1);
+                delete specs.percussion;
+                delete specs.groove;
+            }
         }
     } else if (weather === 'snow') {
         // Snow: the music box by day at its written octave, a quiet
@@ -422,16 +516,24 @@ const cache = new Map();
  * by the arrangement (a storm's). Unknown inputs fall back to the default
  * (isle, noon, clear, summer, steady, no piece).
  */
-export function voicingFor({ voice = DEFAULT_VOICE, keyframe = 'noon', weather = 'clear', season = 'summer', band = 2, piece = null } = {}) {
+export function voicingFor({ voice = DEFAULT_VOICE, keyframe = 'noon', weather = 'clear', season = 'summer', band = 2, piece = null, tier = null } = {}) {
     const v = pick(voice, VOICES, DEFAULT_VOICE);
     const k = pick(keyframe, KEYFRAMES, 'noon');
     const s = pick(season, SEASONS, 'summer');
     const w = WEATHERS.includes(weather) ? weather : arrangementWeatherFor(weather, s);
-    const p = v === 'isle' && PIECE_ARRANGEMENTS.has(piece) ? piece : null;
-    const id = `${v}|${k}|${w}|${s}|${p ?? ''}`;
+    const stormDrive = w === 'storm' && Number(tier) >= 3;
+    const isCustom = v === 'isle' && piece && typeof piece === 'object' && piece.arrangement;
+    const p = isCustom ? (piece.name || 'custom') : (v === 'isle' && PIECE_ARRANGEMENTS.has(piece) ? piece : null);
+    if (isCustom) {
+        const arrangement = compile(v, k, w, s, p, piece, tier);
+        const b = Math.min(bandIndex(band), arrangement.maxBand);
+        const { admittedByBand, ...rest } = arrangement;
+        return Object.freeze({ ...rest, band: b, admitted: admittedByBand[b] });
+    }
+    const id = `${v}|${k}|${w}|${s}|${p ?? ''}${stormDrive ? '|s3' : ''}`;
     let arrangement = cache.get(id);
     if (!arrangement) {
-        arrangement = compile(v, k, w, s, p);
+        arrangement = compile(v, k, w, s, p, null, stormDrive ? 3 : null);
         cache.set(id, arrangement);
     }
     const b = Math.min(bandIndex(band), arrangement.maxBand);

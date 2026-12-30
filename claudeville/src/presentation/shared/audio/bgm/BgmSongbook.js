@@ -3,8 +3,9 @@
 // playlists derived from each piece's `phases`, and the island's two
 // stingers. The sequencer plays it through `music/Voicings.js`.
 //
-// A piece is written in one of `ALLOWED_KEYS` (A, D or E; major by day,
-// minor at night), the keys whose scale holds the signal cues' fixed
+// A piece is written in one of `ALLOWED_KEYS` (A, D or E; major by day — with
+// A, D and E minor also allowed for high-energy day pieces — and minor at
+// night), the keys whose scale holds the signal cues' fixed
 // pitches; the sequencer publishes the piece's key and its sounding chord to
 // the MusicClock, so routine cues sing its chord tones (MusicalScale roles)
 // instead of trusting the key. The motif source (Willowbrook) and the
@@ -23,6 +24,16 @@ import maypole from './pieces/maypole.js';
 import shepherdsHill from './pieces/shepherdsHill.js';
 import tinkersMarch from './pieces/tinkersMarch.js';
 import greenwoodReel from './pieces/greenwoodReel.js';
+import sunlitMeadow from './pieces/sunlitMeadow.js';
+import bellwetherFair from './pieces/bellwetherFair.js';
+import copperForge from './pieces/copperForge.js';
+import harborHornpipe from './pieces/harborHornpipe.js';
+import hearthstoneStomp from './pieces/hearthstoneStomp.js';
+import crownAndTankard from './pieces/crownAndTankard.js';
+import blacksmithsGallop from './pieces/blacksmithsGallop.js';
+import ironBanner from './pieces/ironBanner.js';
+import guildhallRevel from './pieces/guildhallRevel.js';
+import anvilReel from './pieces/anvilReel.js';
 import starfall from './pieces/starfall.js';
 import moonwell from './pieces/moonwell.js';
 import lanternlight from './pieces/lanternlight.js';
@@ -31,6 +42,17 @@ import starwake from './pieces/starwake.js';
 import emberwatch from './pieces/emberwatch.js';
 import mistHarbor from './pieces/mistHarbor.js';
 import owlLullaby from './pieces/owlLullaby.js';
+import candlemasWaltz from './pieces/candlemasWaltz.js';
+import nightwatchMarch from './pieces/nightwatchMarch.js';
+import moonlitJig from './pieces/moonlitJig.js';
+import shadowspireReel from './pieces/shadowspireReel.js';
+import frostfireDance from './pieces/frostfireDance.js';
+import witchingHour from './pieces/witchingHour.js';
+import lanternGallop from './pieces/lanternGallop.js';
+import obsidianTavern from './pieces/obsidianTavern.js';
+import starboundVigil from './pieces/starboundVigil.js';
+import emberStomp from './pieces/emberStomp.js';
+import watchfireRevel from './pieces/watchfireRevel.js';
 
 export * from './ScoreKit.js';
 
@@ -47,6 +69,16 @@ export const PIECES = Object.freeze([
     shepherdsHill,
     tinkersMarch,
     greenwoodReel,
+    sunlitMeadow,
+    bellwetherFair,
+    copperForge,
+    harborHornpipe,
+    hearthstoneStomp,
+    crownAndTankard,
+    blacksmithsGallop,
+    ironBanner,
+    guildhallRevel,
+    anvilReel,
     starfall,
     moonwell,
     lanternlight,
@@ -55,6 +87,17 @@ export const PIECES = Object.freeze([
     emberwatch,
     mistHarbor,
     owlLullaby,
+    candlemasWaltz,
+    nightwatchMarch,
+    moonlitJig,
+    shadowspireReel,
+    frostfireDance,
+    witchingHour,
+    lanternGallop,
+    obsidianTavern,
+    starboundVigil,
+    emberStomp,
+    watchfireRevel,
 ]);
 
 // Which pieces the Town band plays at which time of day: each piece's
