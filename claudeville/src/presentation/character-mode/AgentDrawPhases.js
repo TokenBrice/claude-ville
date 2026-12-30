@@ -112,6 +112,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     this._artifactMark = null;
     this._ribbonMark = null;
     this._cairnMark = null;
+    this._envoyPennonMark = null;
 
     // A pending body (materialize beat, dispatch comet, gate entry queue)
     // is hidden on both backends: no stale GPU record stands in for it.
@@ -627,6 +628,7 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     this._layoutArtifactMark(frameGeometry);
     this._layoutRibbonMark(frameGeometry);
     this._layoutCairnMark(frameGeometry);
+    this._layoutEnvoyPennonMark(frameGeometry);
     const recordArgs = this._gpuRecordArgs || (this._gpuRecordArgs = {});
     recordArgs.cell = pose ? cell : bodyCell;
     recordArgs.dx = dx;
@@ -667,6 +669,9 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
     if (canvasBody) {
         // 7.1 — a stone seat's top face under the sitter, before the body.
         if (seatStones) ctx.drawImage(seatStones.back.canvas, this._placeX + seatStones.back.x, this._placeY + seatStones.back.y);
+        if (this._envoyPennonMark) {
+            drawEffortMark(ctx, this._envoyPennonMark, this.canvasBodyNight);
+        }
         if (!sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'back');
         if (this._claudeHaloMark) {
             drawEffortMark(ctx, this._claudeHaloMark, this.canvasBodyNight);

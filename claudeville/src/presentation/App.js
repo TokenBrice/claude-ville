@@ -514,6 +514,7 @@ export class App {
                     });
                 },
                 frameAttention: () => this._frameAttention(),
+                frameRemote: () => this._frameRemoteAgent(),
             });
         }
         if (!this.stripProfile && !this.sidebar) this.sidebar = new Sidebar(this.world);
@@ -922,6 +923,16 @@ export class App {
             getStripAttentionId: () => this._stripAttentionId,
             setStripAttentionId: (id) => { this._stripAttentionId = id; },
         });
+    }
+
+    _frameRemoteAgent() {
+        const remotes = [...(this.world?.agents?.values?.() || [])]
+            .filter(agent => agent && !agent.isDeparted && agent.isRemote)
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+        if (!remotes.length) return false;
+        const index = (this._remoteFrameIndex ?? 0) % remotes.length;
+        this._remoteFrameIndex = (index + 1) % remotes.length;
+        return this._focusAgentById(remotes[index].id);
     }
 
     _bindWorldEmptyState() {

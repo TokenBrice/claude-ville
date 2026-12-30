@@ -896,7 +896,7 @@ export class IsometricRenderer {
         this._deferPortalRelease = true;
         for (const agent of this.world.agents.values()) {
             this._addAgentSprite(agent);
-            if (agent?.parentSessionId) {
+            if (agent?.parentSessionId || agent?.isRemote) {
                 const sprite = this.agentSprites.get(agent.id);
                 if (sprite) initialSubagents.push(sprite);
             }

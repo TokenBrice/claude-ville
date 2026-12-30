@@ -668,6 +668,29 @@ button.topbar__spend-session:hover {
 .topbar__seg--idle .topbar__kpi-num { color: var(--cv-status-idle); }
 .topbar__seg--waiting .topbar__kpi-num { color: var(--cv-status-waiting); }
 
+/* Remote peer macro count chip: hidden when only local agents are running. */
+.topbar__seg--remote {
+    padding: 0 6px;
+    color: var(--cv-blue-soft);
+    background: color-mix(in srgb, var(--cv-blue-soft) 12%, var(--bg-1));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cv-blue-soft) 45%, var(--line-2));
+    cursor: pointer;
+}
+
+.topbar__seg--remote .topbar__kpi-num { color: var(--cv-blue-soft); }
+.topbar__seg--remote .topbar__kpi-cap { color: var(--ink-2); }
+
+.topbar__seg--remote:hover,
+.topbar__seg--remote:focus-visible {
+    background: color-mix(in srgb, var(--cv-blue-soft) 20%, var(--bg-2));
+    box-shadow: inset 0 0 0 1px var(--cv-blue-soft);
+}
+
+.topbar__seg--remote:hover .topbar__kpi-cap,
+.topbar__seg--remote:focus-visible .topbar__kpi-cap {
+    color: var(--ink-1);
+}
+
 /* Zero and not-yet-known counts recede to the quietest ink (0.6). */
 .topbar__seg--zero .topbar__kpi-num,
 .topbar__seg--zero .topbar__kpi-cap,

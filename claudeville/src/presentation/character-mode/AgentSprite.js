@@ -86,6 +86,12 @@ import { atWorkstation, drawRequest } from './GuildGestures.js';
 import { CANDLE_OFFSET, FALLBACK_SEAT_DROP, queueCandleStamp, seatLineOffset, seatStoneStamps, tankardLift, tankardSipStep, tankardStamp } from './RestSeats.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
+import {
+    ENVOY_PENNON_COLORS,
+    envoyPennonFrame,
+    envoyPennonPlacement,
+    envoyPennonStamp,
+} from './EnvoyPennon.js';
 import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismApex, neonPrismHoverLift } from './NeonEffortPrism.js';
 import {
     CLAUDE_HALO_ID_PREFIX,
@@ -820,6 +826,7 @@ export class AgentSprite {
         this._claudeHaloGpuRecord = null;
         this._providerRegaliaMark = null;
         this._providerRegaliaGpuRecord = null;
+        this._envoyPennonMark = null;
         this._ritualDownbeatGpuOwned = false;
         this._ritualDownbeatGpuRecord = null;
         this._forgeContact = null;
@@ -1673,6 +1680,47 @@ export class AgentSprite {
         return this._markStampRecord(this._ribbonMark, 'ribbon', markRecordId(this, 'ribbon', 'workflow-ribbon:'));
     }
 
+    // Heraldic Envoy Pennon for remote peer villagers: rises behind the
+    // trailing shoulder in Layer 1 (`weaponBack`) on both Canvas and GPU so
+    // remote agents are immediately distinguishable at every zoom without
+    // colliding with robes, effort halos, attention bells, or ground rings.
+    _layoutEnvoyPennonMark(frameGeometry) {
+        if (!this.agent?.isRemote || departedTableau(this)) {
+            this._envoyPennonMark = null;
+            return;
+        }
+        const { dx, dy, bounds } = frameGeometry || {};
+        if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) {
+            this._envoyPennonMark = null;
+            return;
+        }
+        const west = /w$/.test(DIRECTIONS[this.direction] || '');
+        const frame = envoyPennonFrame(this._motionNowMs(), this.agent?.id, this.motionScale);
+        const stamp = envoyPennonStamp(west ? 'west' : 'east', frame);
+        if (!stamp) {
+            this._envoyPennonMark = null;
+            return;
+        }
+        const pos = envoyPennonPlacement({ dx, dy, bounds, west, width: stamp.width });
+        if (!pos) {
+            this._envoyPennonMark = null;
+            return;
+        }
+        const mark = this._envoyPennonMarkState || (this._envoyPennonMarkState = {
+            kind: 'envoy-pennon', stamp: null, x: 0, y: 0,
+        });
+        mark.stamp = stamp;
+        mark.x = pos.x;
+        mark.y = pos.y;
+        this._envoyPennonMark = mark;
+    }
+
+    _envoyPennonRecord() {
+        const record = this._markStampRecord(this._envoyPennonMark, 'envoyPennon', markRecordId(this, 'envoyPennon', 'envoy-pennon:'));
+        if (record && this._gpuFrameRecord) record.alpha = this._gpuFrameRecord.alpha ?? 1;
+        return record;
+    }
+
     // Spec 04 §2.2 / §2.4 — this lead's Report Cairn (`_cairnSpec`, the
     // renderer's admitted cairn: units or bundle, and the side it won), one
     // cached stamp painted in this body's own depth slot right after it on
@@ -1915,7 +1963,12 @@ export class AgentSprite {
         const weapon = layer && !layer.sheathed && geometry
             ? equipmentRecordBuilder.call(this, body, layer, geometry) : null;
         const stones = this._seatStoneStamps();
-        const weaponBack = layerPair(weapon && weapon('back'), this._claudeHaloRecord() || this._providerRegaliaRecord());
+        const backMarks = [
+            this._envoyPennonRecord(),
+            weapon && weapon('back'),
+            this._claudeHaloRecord() || this._providerRegaliaRecord(),
+        ].filter(Boolean);
+        const weaponBack = backMarks.length > 1 ? backMarks : (backMarks[0] || null);
         const hat = layerPair(layer?.hat && layerRecord(body, layer.hat, 'head', geometry), this._neonPrismRecord());
         const frontWeapon = weapon && weapon('front');
         const guild = geometry?.guild;
@@ -4028,7 +4081,7 @@ export class AgentSprite {
     // provider diamond with a 1 px dark outline, the agent signature, and the
     // status cell on the apex as the topmost mark. fillRect only — no arcs,
     // no strokes, nothing anti-aliased.
-    _paintImpostorStamp(ctx, { provider, statusColor, signature, accent }) {
+    _paintImpostorStamp(ctx, { provider, statusColor, signature, accent, remote = false }) {
         fillPixelEllipse(ctx, 0, 3, 7, 2, 'rgba(7, 10, 12, 0.5)');
         ctx.fillStyle = IMPOSTOR_OUTLINE;
         ctx.fillRect(-1, IMPOSTOR_TOP - 1, 2, 1);
@@ -4041,6 +4094,16 @@ export class AgentSprite {
             ctx.fillRect(-half, IMPOSTOR_TOP + index, half * 2, 1);
         });
         drawAgentSignature(ctx, signature, { x: 0, y: -7, pixel: 1, accent });
+        if (remote) {
+            // Crisp silver-blue envoy crest beside the overview diamond so
+            // remote vs local counts stay legible even at survey/crowd zoom.
+            ctx.fillStyle = IMPOSTOR_OUTLINE;
+            ctx.fillRect(-8, IMPOSTOR_TOP - 2, 5, 5);
+            ctx.fillStyle = ENVOY_PENNON_COLORS.h;
+            ctx.fillRect(-7, IMPOSTOR_TOP - 1, 3, 1);
+            ctx.fillStyle = ENVOY_PENNON_COLORS.m;
+            ctx.fillRect(-7, IMPOSTOR_TOP, 3, 2);
+        }
         ctx.fillStyle = IMPOSTOR_OUTLINE;
         ctx.fillRect(-3, IMPOSTOR_TOP - 5, 6, 6);
         ctx.fillStyle = statusColor;
@@ -4056,6 +4119,7 @@ export class AgentSprite {
             statusColor: visual?.color || trim,
             signature: this.signature(),
             accent: this.signatureAccent(),
+            remote: this.agent?.isRemote === true,
         };
     }
 
@@ -4071,7 +4135,7 @@ export class AgentSprite {
         snapScreenOrigin(ctx);
         const paint = (target) => this._paintImpostorStamp(target, args);
         if (this.gpuWorldEnabled) {
-            const key = `impostor-low-zoom|${args.provider}|${args.trim}|${args.signature.key}|${args.accent}|${args.statusColor}`;
+            const key = `impostor-low-zoom|${args.provider}|${args.trim}|${args.signature.key}|${args.accent}|${args.statusColor}|${args.remote ? 1 : 0}`;
             this._drawOverlayStamp(ctx, key, IMPOSTOR_BOX.left, IMPOSTOR_BOX.top, IMPOSTOR_BOX.width, IMPOSTOR_BOX.height, paint);
         } else {
             paint(ctx);
@@ -4087,7 +4151,7 @@ export class AgentSprite {
         ctx.translate(this._placeX, this._placeY);
         const paint = (target) => this._paintImpostorStamp(target, args);
         if (this.gpuWorldEnabled) {
-            const key = `impostor-budget|${args.provider}|${args.trim}|${args.signature.key}|${args.accent}|${args.statusColor}`;
+            const key = `impostor-budget|${args.provider}|${args.trim}|${args.signature.key}|${args.accent}|${args.statusColor}|${args.remote ? 1 : 0}`;
             this._drawOverlayStamp(ctx, key, IMPOSTOR_BOX.left, IMPOSTOR_BOX.top, IMPOSTOR_BOX.width, IMPOSTOR_BOX.height, paint);
         } else {
             paint(ctx);

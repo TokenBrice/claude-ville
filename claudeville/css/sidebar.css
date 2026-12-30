@@ -494,6 +494,35 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .sidebar:not(.sidebar--coll
     flex-shrink: 0;
 }
 
+/* Remote peer host badge (cool silver-blue, matching the World envoy pennon).
+   Local Linux sessions remain unmarked so remote origin scans at a glance. */
+.sidebar__host-pill {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 14px;
+    padding: 0 3px;
+    border: 1px solid color-mix(in srgb, var(--cv-blue-soft) 45%, var(--line-2));
+    background: color-mix(in srgb, var(--cv-blue-soft) 14%, var(--bg-2));
+    color: var(--cv-blue-soft);
+    font: var(--fs-label)/1 var(--font-display);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.sidebar__host-pill[hidden] {
+    display: none;
+}
+
+.sidebar__host-pill--row {
+    display: inline-block;
+    height: auto;
+    margin-right: 4px;
+    padding: 2px 3px 1px;
+    vertical-align: 1px;
+}
+
 /* Workflow mark (a different fact from team): one PS2P glyph on a violet
    plate, sized to the 8px glyph grid. */
 .sidebar__workflow-icon {

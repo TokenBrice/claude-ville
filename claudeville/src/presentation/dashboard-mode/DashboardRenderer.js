@@ -350,6 +350,16 @@ function healthDescription(bucket, count) {
     return descriptions[bucket];
 }
 
+function remoteHostIdFor(agent) {
+    if (!agent?.isRemote) return '';
+    return String(agent.host?.id || 'remote').trim().toLowerCase() || 'remote';
+}
+
+function remoteHostLabelFor(agent) {
+    if (!agent?.isRemote) return '';
+    return String(agent.host?.label || agent.host?.id || 'Remote').trim();
+}
+
 export class DashboardRenderer {
     constructor(world, { toast = null, onLocateInWorld = null, onFocusExternal = null, frameAttention = null, initialUsage = null, observers = null, tapes, hours } = {}) {
         this.world = world;
@@ -373,6 +383,7 @@ export class DashboardRenderer {
         this._dirtyHoursProjects = new Set();
         this._statusFilters = new Set();
         this._providerFilters = new Set();
+        this._hostFilters = new Set();
         this._searchQuery = '';
         this._searchMatches = null;
         this._searchContexts = new Map();
@@ -1093,9 +1104,11 @@ export class DashboardRenderer {
     }
 
     _matchesFilters(agent) {
+        const hostKey = agent?.isRemote ? `remote:${remoteHostIdFor(agent)}` : 'local';
         return (!this._searchMatches || this._searchMatches.has(String(agent.id)))
             && (!this._statusFilters.size || this._statusFilters.has(bucketForAgent(agent)))
-            && (!this._providerFilters.size || this._providerFilters.has(String(agent.provider || 'claude').toLowerCase()));
+            && (!this._providerFilters.size || this._providerFilters.has(String(agent.provider || 'claude').toLowerCase()))
+            && (!this._hostFilters.size || this._hostFilters.has(hostKey));
     }
 
     _filteredAgents(agents) {
@@ -1174,7 +1187,7 @@ export class DashboardRenderer {
     _showsFullRow(agent) {
         return childRowVisible(agent, {
             selectedId: this._selectedAgentId,
-            filtered: Boolean(this._searchMatches || this._statusFilters.size || this._providerFilters.size),
+            filtered: Boolean(this._searchMatches || this._statusFilters.size || this._providerFilters.size || this._hostFilters.size),
             expandedLeads: this._expandedLeads,
             liveIds: this.world.agents,
         });
@@ -1349,6 +1362,7 @@ export class DashboardRenderer {
             <div class="dashboard__section-header">
                 <span class="dashboard__pennant" aria-hidden="true"></span>
                 <span class="dashboard__section-name"></span>
+                <span class="dashboard__host-pill" hidden></span>
                 <span class="dashboard__section-path"></span>
                 <canvas class="dashboard__hours-strip" width="${HOURS_STRIP_WIDTH}" height="${HOURS_STRIP_HEIGHT}" aria-hidden="true"></canvas>
                 <span class="dashboard__section-health" aria-label="Project health"></span>
@@ -1382,6 +1396,7 @@ export class DashboardRenderer {
         const health = section.querySelector('.dashboard__section-health');
         section._sectionRefs = {
             name: section.querySelector('.dashboard__section-name'),
+            hostPill: section.querySelector('.dashboard__host-pill'),
             path: section.querySelector('.dashboard__section-path'),
             hoursCanvas: section.querySelector('.dashboard__hours-strip'),
             tapeCol: section.querySelector('.dashboard__col--tape'),
@@ -1436,13 +1451,24 @@ export class DashboardRenderer {
         const shortPath = projectPath === '_unknown' ? '' : shortenHomePath(projectPath);
         refs.path.textContent = shortPath;
 
+        const allSectionAgents = [...agents, ...laneAgents];
+        const remoteHostLabels = new Set(allSectionAgents.map(agent => remoteHostLabelFor(agent)));
+        const remoteHostLabel = remoteHostLabels.size === 1 && !remoteHostLabels.has('')
+            ? [...remoteHostLabels][0]
+            : null;
+        if (refs.hostPill) {
+            refs.hostPill.hidden = !remoteHostLabel;
+            this._setText(refs.hostPill, remoteHostLabel ? remoteHostLabel.toUpperCase().slice(0, 8) : '');
+            refs.hostPill.title = remoteHostLabel ? `Remote host: ${remoteHostLabel}` : '';
+        }
+
         const lifted = laneAgents.length;
         refs.lift.hidden = lifted === 0;
         this._setText(refs.lift, lifted ? `+${lifted} in Need Action ↑` : '');
         refs.lift.title = lifted ? laneAgents.map(agent => agent.name || agent.id).join(', ') : '';
 
-        this._updateSectionHealth(sectionEl, refs, [...agents, ...laneAgents]);
-        sectionEl._harborAgents = [...agents, ...laneAgents];
+        this._updateSectionHealth(sectionEl, refs, allSectionAgents);
+        sectionEl._harborAgents = allSectionAgents;
         this._updateSectionHarbor(sectionEl, projectPath, sectionEl._harborAgents);
         this._paintSectionHours(sectionEl, projectPath);
     }
@@ -1582,6 +1608,7 @@ export class DashboardRenderer {
                 <span class="dash-card__identity">
                     <span class="dash-card__name"></span>
                     <span class="dash-card__meta-line">
+                        <span class="dash-card__host-pill" hidden></span>
                         <span class="dash-card__provider-badge"></span>
                         <span class="dash-card__model"></span>
                         <span class="dash-card__branch"></span>
@@ -1692,7 +1719,7 @@ export class DashboardRenderer {
         openExternalBtn.addEventListener('click', (event) => {
             event.stopPropagation();
             const current = this.world.agents.get(card.dataset.agentId);
-            if (current?.hobotnica?.threadId) this._onFocusExternal?.(current);
+            if (current?.hobotnica?.threadId && !current.isRemote) this._onFocusExternal?.(current);
         });
 
         const parentChip = card.querySelector('.dash-card__parent-chip');
@@ -1729,6 +1756,7 @@ export class DashboardRenderer {
             teamBadge: card.querySelector('.dash-card__team-badge'),
             role: card.querySelector('.dash-card__role'),
             activityAge: card.querySelector('.dash-card__activity-age'),
+            hostPill: card.querySelector('.dash-card__host-pill'),
             providerBadge: card.querySelector('.dash-card__provider-badge'),
             detailStatus: card.querySelector('.dash-card__detail-status'),
             signalSource: card.querySelector('.dash-card__signal-source'),
@@ -1925,7 +1953,7 @@ export class DashboardRenderer {
         callOpenExternalBtn.addEventListener('click', (event) => {
             event.stopPropagation();
             const current = this.world?.agents?.get?.(cardEl.dataset.agentId);
-            if (current?.hobotnica?.threadId) this._onFocusExternal?.(current);
+            if (current?.hobotnica?.threadId && !current.isRemote) this._onFocusExternal?.(current);
         });
         footer.appendChild(callOpenExternalBtn);
         const locateBtn = document.createElement('button');
@@ -2003,12 +2031,22 @@ export class DashboardRenderer {
         providerPip.setAttribute('aria-hidden', 'true');
         providerPip.style.background = provider.badge.color;
         providerEl.append(providerPip, provider.badge.label);
-        refs.meta.replaceChildren(
+        const hostLabel = remoteHostLabelFor(agent);
+        const metaParts = [];
+        if (hostLabel) {
+            const hostPill = document.createElement('span');
+            hostPill.className = 'dash-card__host-pill dash-card__host-pill--call';
+            hostPill.textContent = hostLabel.toUpperCase().slice(0, 8);
+            hostPill.title = `Remote host: ${hostLabel}`;
+            metaParts.push(hostPill);
+        }
+        metaParts.push(
             providerEl,
             document.createTextNode([model.label === provider.badge.label ? '' : model.label, mcpJobLabel(agent) || agent.role || '', project]
                 .filter(Boolean).map(text => ` · ${text}`).join('')),
         );
-        refs.meta.title = `${provider.badge.label} · ${model.title || agent.model || ''} · ${agent.projectPath || ''}`;
+        refs.meta.replaceChildren(...metaParts);
+        refs.meta.title = [hostLabel, provider.badge.label, model.title || agent.model || '', agent.projectPath || ''].filter(Boolean).join(' · ');
 
         const status = normalizeStatus(agent.status);
         this._setText(refs.blocker, `${BELL_STATUS_WORD[status] || agentStatusWord(agent)} — ${blockerText(agent)}`);
@@ -2039,7 +2077,7 @@ export class DashboardRenderer {
         this._setText(refs.prov, signalProvenance(agent).toUpperCase());
         refs.prov.title = signalProvenance(agent);
         if (refs.openExternal) {
-            refs.openExternal.style.display = agent?.hobotnica?.threadId ? '' : 'none';
+            refs.openExternal.style.display = agent?.hobotnica?.threadId && !agent.isRemote ? '' : 'none';
         }
         if (refs.locate) {
             refs.locate.setAttribute('aria-label', `Locate ${agent.name || agent.id} in World`);
@@ -2071,18 +2109,41 @@ export class DashboardRenderer {
         if (!this.attentionEl) return;
         const counts = bucketCounts(agents);
         const providerCounts = Object.create(null);
+        let localCount = 0;
+        const remoteHostMap = new Map();
         this._actionableIds.clear();
         for (const agent of agents) {
             if (isActionableStatus(agent.status)) this._actionableIds.add(agent.id);
             const key = String(agent.provider || 'claude').toLowerCase();
             providerCounts[key] = (providerCounts[key] || 0) + 1;
+            if (agent.isRemote) {
+                const hostId = remoteHostIdFor(agent);
+                const existing = remoteHostMap.get(hostId);
+                if (existing) existing.count += 1;
+                else remoteHostMap.set(hostId, { id: hostId, label: remoteHostLabelFor(agent), count: 1 });
+            } else {
+                localCount += 1;
+            }
+        }
+        for (const filterKey of this._hostFilters) {
+            if (filterKey.startsWith('remote:')) {
+                const hostId = filterKey.slice('remote:'.length);
+                if (!remoteHostMap.has(hostId)) {
+                    remoteHostMap.set(hostId, { id: hostId, label: hostId.toUpperCase(), count: 0 });
+                }
+            }
         }
         const providers = Object.keys(providerCounts).sort((a, b) => a.localeCompare(b));
+        const remoteHosts = [...remoteHostMap.values()].sort((a, b) => a.label.localeCompare(b.label));
+        const showHostFilters = remoteHosts.length > 0 || this._hostFilters.size > 0;
         const signature = JSON.stringify({
             counts: ROW_STATUS_FILTERS.map(({ key }) => counts[key] || 0),
             providerCounts,
+            localCount,
+            remoteHosts,
             status: [...this._statusFilters].sort(),
             provider: [...this._providerFilters].sort(),
+            host: [...this._hostFilters].sort(),
             search: this._searchQuery,
             matches: this._searchMatches?.size ?? agents.length,
         });
@@ -2130,9 +2191,9 @@ export class DashboardRenderer {
 
         let providerLabel = null;
         let providerGroup = null;
-        const hasFilters = Boolean(this._statusFilters.size || this._providerFilters.size);
-        if (providers.length || hasFilters || this._searchQuery) {
-            if (providers.length) {
+        const hasFilters = Boolean(this._statusFilters.size || this._providerFilters.size || this._hostFilters.size);
+        if (providers.length || showHostFilters || hasFilters || this._searchQuery) {
+            if (providers.length || showHostFilters) {
                 providerLabel = document.createElement('span');
                 providerLabel.className = 'dashboard-attention__provider-label';
                 providerLabel.textContent = 'Provider';
@@ -2165,6 +2226,47 @@ export class DashboardRenderer {
                 button.append(pip, document.createTextNode(`${info.badge.label} `), countEl);
                 providerGroup.appendChild(button);
             }
+            if (showHostFilters) {
+                if (providers.length) {
+                    const hostSep = document.createElement('span');
+                    hostSep.className = 'dashboard-attention__host-sep';
+                    hostSep.setAttribute('role', 'separator');
+                    providerGroup.appendChild(hostSep);
+                }
+                const hostChoices = [
+                    { key: 'local', label: 'Local', count: localCount, remote: false },
+                    ...remoteHosts.map(host => ({
+                        key: `remote:${host.id}`,
+                        label: host.label,
+                        count: host.count,
+                        remote: true,
+                    })),
+                ];
+                for (const host of hostChoices) {
+                    const button = this._filterButton({
+                        key: `host:${host.key}`,
+                        label: '',
+                        pressed: this._hostFilters.has(host.key),
+                        onClick: () => {
+                            if (this._hostFilters.has(host.key)) this._hostFilters.delete(host.key);
+                            else this._hostFilters.add(host.key);
+                            this._controlsSignature = '';
+                            this._queueFlush({ render: true });
+                        },
+                    });
+                    button.classList.add('dashboard-attention__item--host');
+                    if (host.remote) button.classList.add('dashboard-attention__item--host-remote');
+                    button.classList.toggle('dashboard-attention__item--zero', host.count === 0);
+                    button.title = `${host.count} on ${host.label} · click to filter`;
+                    const pip = document.createElement('i');
+                    pip.className = `dashboard-attention__host-pip ${host.remote ? 'dashboard-attention__host-pip--remote' : 'dashboard-attention__host-pip--local'}`;
+                    pip.setAttribute('aria-hidden', 'true');
+                    const countEl = document.createElement('b');
+                    countEl.textContent = String(host.count);
+                    button.append(pip, document.createTextNode(`${host.label} `), countEl);
+                    providerGroup.appendChild(button);
+                }
+            }
             if (hasFilters) {
                 providerGroup.appendChild(this._filterButton({
                     key: 'clear',
@@ -2173,6 +2275,7 @@ export class DashboardRenderer {
                     onClick: () => {
                         this._statusFilters.clear();
                         this._providerFilters.clear();
+                        this._hostFilters.clear();
                         this._controlsSignature = '';
                         this._queueFlush({ render: true });
                     },
@@ -2297,6 +2400,9 @@ export class DashboardRenderer {
             agent.model || '',
             agent.effort || '',
             agent.provider || '',
+            agent.isRemote ? 1 : 0,
+            agent.host?.id || '',
+            agent.host?.label || '',
             mcpJobLabel(agent) || agent.role || '',
             agent.workflowName || '',
             agent.parentSessionId || '',
@@ -2389,6 +2495,12 @@ export class DashboardRenderer {
             }
 
             // Provider identity is text in its trim hue, not a filled pill.
+            const hostLabel = remoteHostLabelFor(agent);
+            if (refs.hostPill) {
+                refs.hostPill.hidden = !hostLabel;
+                this._setText(refs.hostPill, hostLabel ? hostLabel.toUpperCase().slice(0, 8) : '');
+                refs.hostPill.title = hostLabel ? `Remote host: ${hostLabel}` : '';
+            }
             const badge = provider.badge;
             this._setText(refs.providerBadge, badge.label);
             this._setStyle(refs.providerBadge, 'color', badge.color);
@@ -2398,7 +2510,7 @@ export class DashboardRenderer {
             this._setStyle(refs.signalSource, 'display', inLane ? 'none' : '');
             refs.signalSource.title = 'Signal source and certainty';
             if (refs.openExternal) {
-                this._setStyle(refs.openExternal, 'display', agent?.hobotnica?.threadId ? '' : 'none');
+                this._setStyle(refs.openExternal, 'display', agent?.hobotnica?.threadId && !agent.isRemote ? '' : 'none');
             }
 
             const reason = waitReasonLabel(agent);

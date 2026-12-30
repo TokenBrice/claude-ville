@@ -59,12 +59,14 @@ function isStripProfile(root = globalThis.document?.documentElement) {
 }
 
 // A villager's line, from fields the sidebar and panel already show:
-// `name · building · tool · age`. Never speech. Absent fields drop out.
+// `name · [host · ]building · tool · age`. Never speech. Absent fields drop out.
 export function villagerHoverLine(agent, { buildingType = null, now = Date.now() } = {}) {
     if (!agent) return '';
     const since = Number(agent.statusSince);
+    const hostLabel = agent.isRemote ? (agent.host?.label || agent.host?.id || 'Remote') : '';
     const parts = [
         agent.name || '',
+        hostLabel,
         BUILDING_NAMES.get(buildingType) || '',
         currentToolPresentation(agent)?.name || '',
         Number.isFinite(since) && since > 0 ? formatElapsed(Math.max(0, now - since)) : '',

@@ -200,12 +200,13 @@ function countsPending(state) {
 }
 
 export class TopBar {
-    constructor(world, { modal, attention, chronicle, spendLedger, frameAttention, readDashboardAtmosphere, refreshAtmosphere, simulation, onAudioReady, onVisualBeatChange } = {}) {
+    constructor(world, { modal, attention, chronicle, spendLedger, frameAttention, frameRemote, readDashboardAtmosphere, refreshAtmosphere, simulation, onAudioReady, onVisualBeatChange } = {}) {
         this._motionOverride = installReducedMotionOverride();
         this.world = world;
         this.modal = modal || null;
         this.attention = attention || null;
         this.frameAttention = frameAttention;
+        this.frameRemote = typeof frameRemote === 'function' ? frameRemote : null;
         this.chronicle = chronicle || null;
         this.spendLedger = spendLedger || null;
         this.readDashboardAtmosphere = readDashboardAtmosphere;
@@ -280,6 +281,21 @@ export class TopBar {
         this.els.attention.id = 'badgeAttention';
         this.els.attention.hidden = true;
         this.els.waiting?.parentElement?.parentElement?.prepend(this.els.attention);
+        const remoteNum = el('span', { className: 'topbar__kpi-num', text: '0' });
+        const remoteCap = el('span', { className: 'topbar__kpi-cap', text: 'MAC' });
+        const remoteBtn = el('button', {
+            className: 'topbar__seg topbar__seg--remote',
+            ariaLabel: 'Remote agents',
+        }, [remoteNum, remoteCap]);
+        remoteBtn.id = 'badgeRemoteHost';
+        remoteBtn.type = 'button';
+        remoteBtn.hidden = true;
+        this.els.remoteHost = remoteBtn;
+        this.els.remoteHostNum = remoteNum;
+        this.els.remoteHostCap = remoteCap;
+        this._onRemoteHostClick = () => this.frameRemote?.();
+        remoteBtn.addEventListener?.('click', this._onRemoteHostClick);
+        this.els.waiting?.parentElement?.parentElement?.append(remoteBtn);
         // The tips carry minute-grain ages, so a hover reads them fresh.
         this.els.attention.setAttribute('data-tip', 'Needs action');
         this.els.yourMove?.parentElement?.setAttribute('data-tip', 'Your move');
@@ -980,6 +996,7 @@ export class TopBar {
         this._renderCount(this.els.working, stats.working, pending);
         this._renderCount(this.els.idle, stats.idle, pending);
         this._renderCount(this.els.waiting, stats.waiting, pending);
+        this._renderRemoteHost(pending);
         this._renderAttention(stats, pending);
         // Only an open tip needs its agent list rebuilt between pointer entries.
         if (this.els.center?.matches?.(':hover, :focus-within')) this._renderCountTips();
@@ -1014,6 +1031,42 @@ export class TopBar {
         frame.dataset.tipKey = 'A';
     }
 
+    _liveHostSplit() {
+        const remote = [];
+        let localCount = 0;
+        const byHost = new Map();
+        for (const agent of this.world?.agents?.values?.() || []) {
+            if (!agent || agent.isDeparted) continue;
+            if (agent.isRemote) {
+                remote.push(agent);
+                const label = agent.host?.label || agent.host?.id || 'Remote';
+                byHost.set(label, (byHost.get(label) || 0) + 1);
+            } else {
+                localCount++;
+            }
+        }
+        return { remote, localCount, byHost };
+    }
+
+    _renderRemoteHost(pending) {
+        const btn = this.els.remoteHost;
+        if (!btn) return;
+        const { remote, localCount, byHost } = pending
+            ? { remote: [], localCount: 0, byHost: new Map() }
+            : this._liveHostSplit();
+        btn.hidden = remote.length === 0;
+        if (btn.hidden) return;
+        const hostLabels = [...byHost.keys()];
+        const singleLabel = hostLabels.length === 1 ? hostLabels[0] : null;
+        const cap = (singleLabel || 'REMOTE').toUpperCase().slice(0, 8);
+        setText(this.els.remoteHostNum, String(remote.length));
+        setText(this.els.remoteHostCap, cap);
+        const summary = singleLabel
+            ? `${remote.length} on ${singleLabel}, ${localCount} local`
+            : `${remote.length} remote, ${localCount} local`;
+        setAttr(btn, 'aria-label', `${summary}. Click to frame`);
+    }
+
     // Who the lit slot and the Your-move count hold, longest-waiting first.
     // The counts are exact; the lines say which session to open and why.
     _renderCountTips() {
@@ -1029,6 +1082,15 @@ export class TopBar {
                     .join(' · ')}`,
                 ...agentTipLines(urgent, attentionReason),
                 'Frame them',
+            ].join('\n');
+        }
+        if (this.els.remoteHost?.dataset && !this.els.remoteHost.hidden) {
+            const { remote, localCount, byHost } = this._liveHostSplit();
+            const breakdown = [...byHost.entries()].map(([label, n]) => `${n} on ${label}`).join(' · ');
+            this.els.remoteHost.dataset.tip = [
+                `${breakdown} · ${localCount} local`,
+                ...agentTipLines(remote, agent => shortProjectName(agent.repoRoot || agent.projectPath, '')),
+                'Click to frame',
             ].join('\n');
         }
         const segment = this.els.yourMove?.parentElement;
@@ -1157,6 +1219,12 @@ export class TopBar {
             () => eventBus.off(EVENTS.ATMOSPHERE_UPDATED, this._onAtmosphere),
             () => this._unpublishReservedRect?.(),
             () => this.els.attention?.remove(),
+            () => {
+                if (this.els.remoteHost && this._onRemoteHostClick) {
+                    this.els.remoteHost.removeEventListener?.('click', this._onRemoteHostClick);
+                }
+                this.els.remoteHost?.remove();
+            },
             () => this._unsubscribeOldestWait?.(),
             () => { this._unsubscribeOldestWait = null; },
             () => eventBus.off(EVENTS.WS_SERVER_CHANGED, this._onServerChanged),

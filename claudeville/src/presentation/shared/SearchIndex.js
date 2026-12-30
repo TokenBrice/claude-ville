@@ -81,7 +81,11 @@ function liveFields(agent, modelLabel) {
     addField(fields, 'model', modelLabel);
     addField(fields, 'model', agent?.model);
     addField(fields, 'status', agent?.status);
-    for (const value of [agent?.provider, agent?.projectPath, agent?.teamName, agent?.workflowName, agent?.id, agent?.agentId, agent?.sessionId]) {
+    for (const value of [
+        agent?.provider, agent?.projectPath, agent?.teamName, agent?.workflowName,
+        agent?.id, agent?.agentId, agent?.sessionId,
+        agent?.host?.label, agent?.host?.id, agent?.isRemote ? 'remote' : '',
+    ]) {
         addField(fields, 'identity', value);
     }
 

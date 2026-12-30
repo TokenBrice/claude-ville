@@ -232,6 +232,28 @@
     width: 2px;
     height: 6px;
 }
+.dashboard-attention__host-pip {
+    display: inline-block;
+    flex: none;
+    width: 2px;
+    height: 6px;
+}
+.dashboard-attention__host-sep {
+    flex: none;
+    width: 1px;
+    height: 14px;
+    margin: 0 6px;
+    background: var(--line-2);
+}
+.dashboard-attention__host-pip--local { background: var(--ink-3); }
+.dashboard-attention__host-pip--remote { background: var(--cv-blue-soft); }
+.dashboard-attention__item--host-remote:not(.dashboard-attention__item--zero):not([aria-pressed='true']) {
+    border-color: color-mix(in srgb, var(--cv-blue-soft) 40%, transparent);
+    color: var(--cv-blue-soft);
+}
+.dashboard-attention__item--host-remote:not(.dashboard-attention__item--zero):not([aria-pressed='true']) b {
+    color: var(--cv-blue-soft);
+}
 .dashboard-attention__search {
     flex: none;
     margin-left: 12px;
@@ -290,6 +312,22 @@
     flex: none;
     color: var(--pennant-ink, var(--ink-1));
     font: var(--fs-label)/var(--lh-label) var(--font-display);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+/* Remote peer host badge (cool silver-blue, matching the World envoy pennon). */
+.dashboard__host-pill,
+.dash-card__host-pill {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 2px 4px 1px;
+    border: 1px solid color-mix(in srgb, var(--cv-blue-soft) 45%, var(--line-2));
+    background: color-mix(in srgb, var(--cv-blue-soft) 14%, var(--bg-2));
+    color: var(--cv-blue-soft);
+    font: var(--fs-label)/1 var(--font-display);
     letter-spacing: 1px;
     text-transform: uppercase;
     white-space: nowrap;
@@ -668,6 +706,16 @@
     white-space: nowrap;
 }
 .dash-card__meta-line > * + *:not(:empty)::before { content: ' · '; color: var(--ink-4); }
+.dash-card__meta-line > .dash-card__host-pill + .dash-card__provider-badge::before { content: none; }
+.dash-card__host-pill {
+    display: inline-block;
+    margin-right: 5px;
+    vertical-align: 1px;
+}
+.dash-card__host-pill--call {
+    background: color-mix(in srgb, var(--cv-blue-soft) 18%, var(--bg-0));
+    margin-right: 6px;
+}
 .dash-card__model { color: var(--ink-2); }
 .dash-card__branch { color: var(--ink-2); }
 .dash-card__workflow-badge { color: var(--ink-2); }

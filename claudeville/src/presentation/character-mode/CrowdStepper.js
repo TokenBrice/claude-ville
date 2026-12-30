@@ -960,12 +960,12 @@ export const crowdStepper = {
             return;
         }
 
-        // Subagents emerge from the Portal Gate through a two-lane release
-        // queue (matching the village gate queue) so simultaneous arrivals
-        // never stack on PORTAL_SPAWN_TILE; with motion, mid-session dispatch
-        // comets (6.3) relocate them beside the parent instead.
+        // Subagents and remote peer envoys emerge from the Portal Gate through
+        // a two-lane release queue (matching the village gate queue) so
+        // simultaneous arrivals never stack on PORTAL_SPAWN_TILE; with motion,
+        // mid-session dispatch comets (6.3) relocate subagents beside the parent.
         const parentRef = agent?.parentSessionId;
-        if (parentRef) {
+        if (parentRef || agent?.isRemote) {
             if (this.motionScale <= 0) {
                 sprite.setTilePosition?.(
                     PORTAL_SPAWN_TILE.tileX + gateJitter(agent, 'portal-x', 0.32),

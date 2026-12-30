@@ -91,6 +91,9 @@ export function sidebarListRowKey(agent, extras = {}) {
         agent.model,
         agent.effort,
         agent.provider,
+        agent.isRemote ? 1 : 0,
+        agent.host?.id,
+        agent.host?.label,
         agent.projectPath,
         agent.repoRoot,
         worktreeLabel(agent),
@@ -113,6 +116,11 @@ export function sidebarListRowKey(agent, extras = {}) {
 
 function hasDeparted(agent) {
     return Boolean(agent?.isDeparted) || Number.isFinite(agent?.departedAt);
+}
+
+function remoteHostLabelFor(agent) {
+    if (!agent?.isRemote) return '';
+    return String(agent.host?.label || agent.host?.id || 'Remote').trim();
 }
 
 // FK-4 — each child's lead, by id: its recorded root (PV-15 `rootSessionId`)
@@ -1175,7 +1183,11 @@ export class Sidebar {
             }
             // FK-3 — an implicit `session-` team is its parent's squad: no swatch.
             const teamNames = [...new Set(visible.map(agent => agent.teamName).filter(team => teams.has(team)))];
-            this._patchProjectGroup(groupEl, projectName, visible.length, profile, teamNames);
+            const remoteHosts = new Set(visible.map(agent => remoteHostLabelFor(agent)));
+            const remoteHostLabel = remoteHosts.size === 1 && !remoteHosts.has('')
+                ? [...remoteHosts][0]
+                : null;
+            this._patchProjectGroup(groupEl, projectName, visible.length, profile, teamNames, remoteHostLabel);
             const groupNodes = [groupEl._sidebarRefs.header];
 
             const workflowNode = (workflowId, members, nested) => {
@@ -1489,27 +1501,36 @@ export class Sidebar {
         });
         dot.setAttribute('aria-hidden', 'true');
         const name = el('span', { className: 'sidebar__project-name' });
+        const host = el('span', { className: 'sidebar__host-pill' });
+        host.hidden = true;
         const teams = el('span', { className: 'sidebar__project-teams' });
         const count = el('span', { className: 'sidebar__project-count' });
         const header = el('div', { className: 'sidebar__project-header' }, [
             dot,
             name,
+            host,
             teams,
             count,
         ]);
         const group = el('div', { className: 'sidebar__project-group' }, [header]);
-        group._sidebarRefs = { header, dot, name, teams, count };
+        group._sidebarRefs = { header, dot, name, host, teams, count };
         return group;
     }
 
     // 7.5 — the header is a quiet eyebrow: an 8x8 repo swatch, the name, one
     // 8x8 swatch per team present in the group (team identity left the rows),
     // and the count. Repo colour never lands on text.
-    _patchProjectGroup(group, projectName, count, profile, teamNames = []) {
+    _patchProjectGroup(group, projectName, count, profile, teamNames = [], remoteHostLabel = null) {
         const refs = group._sidebarRefs;
         this._setStyle(refs.dot, 'background', profile.accent);
         this._setText(refs.name, projectName);
         this._setAttribute(refs.name, 'data-tip', projectName);
+        const hasRemoteHost = Boolean(remoteHostLabel);
+        if (refs.host.hidden !== !hasRemoteHost) refs.host.hidden = !hasRemoteHost;
+        if (hasRemoteHost) {
+            this._setText(refs.host, remoteHostLabel.toUpperCase().slice(0, 8));
+            this._setAttribute(refs.host, 'data-tip', `Remote host: ${remoteHostLabel}`);
+        }
         this._setText(refs.count, count);
         const teamKey = teamNames.join('\u0001');
         if (refs.teams._sidebarTeamKey !== teamKey) {
@@ -1617,6 +1638,9 @@ export class Sidebar {
             agent.model,
             agent.effort,
             agent.provider,
+            agent.isRemote ? 1 : 0,
+            agent.host?.id,
+            agent.host?.label,
             agent.teamName,
             agent.agentColor,
             agent.workflowName,
@@ -1644,6 +1668,7 @@ export class Sidebar {
     _createAgentRow(agentId) {
         const nameText = document.createTextNode('');
         const workflow = el('span', { className: 'sidebar__workflow-icon', text: 'W' });
+        const host = el('span', { className: ['sidebar__host-pill', 'sidebar__host-pill--row'] });
         const name = el('span', { className: 'sidebar__agent-name' }, [nameText]);
         const modelText = document.createTextNode('');
         const state = el('span', { className: 'sidebar__agent-state' });
@@ -1674,7 +1699,7 @@ export class Sidebar {
             dataset: { agentId },
         }, [select]);
         row._sidebarRefs = {
-            nameText, workflow, name, modelText, state, silent, age, model,
+            nameText, workflow, host, name, modelText, state, silent, age, model,
             match, info, dot, bust, select, parent,
             avatar: null, bustAgent: null, bustKey: '', bustObserved: false,
         };
@@ -1747,6 +1772,12 @@ export class Sidebar {
             this._setAttribute(refs.workflow, 'data-tip', workflowLabel);
             this._setAttribute(refs.workflow, 'aria-label', workflowLabel);
         }
+        const hostLabel = remoteHostLabelFor(agent);
+        this._toggleOptional(refs.name, refs.host, Boolean(hostLabel), refs.nameText);
+        if (hostLabel) {
+            this._setText(refs.host, hostLabel.toUpperCase().slice(0, 8));
+            this._setAttribute(refs.host, 'data-tip', `Remote host: ${hostLabel}`);
+        }
 
         // Sub-line: `state · Model` (`· wt <name>` for an agent in a linked
         // worktree, D1: it sits in its repo's group). The adapter's wait
@@ -1792,6 +1823,7 @@ export class Sidebar {
         this._syncBust(row, agent);
         refs.tip = [
             agent.name || agent.id,
+            hostLabel ? `Host ${hostLabel}` : '',
             [provider.badge.label, model.label].filter(Boolean).join(' '),
             stateText !== statusLabel || !formatStatusElapsed(agent) ? stateText : '',
             worktree, extras.searchContext, teamLabel, workflowLabel, jobLabel,
@@ -1802,6 +1834,7 @@ export class Sidebar {
             'aria-label',
             [
                 `Select ${agent.name || agent.id}`,
+                hostLabel ? `on ${hostLabel}` : '',
                 statusLabel, stateText !== statusLabel ? stateText : '',
                 jobLabel, model.label, worktree, extras.searchContext,
             ].filter(Boolean).join(', '),
