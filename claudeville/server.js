@@ -355,26 +355,104 @@ server.on('upgrade', ws.handleWebSocketUpgrade);
 
 // ─── Start server ──────────────────────────────────────────
 
-const ASCII_LOGO = `
-╔══════════════════════════════════════════════════════╗
-║                                                      ║
-║    ██████╗██╗      █████╗ ██╗   ██╗██████╗ ███████╗  ║
-║   ██╔════╝██║     ██╔══██╗██║   ██║██╔══██╗██╔════╝  ║
-║   ██║     ██║     ███████║██║   ██║██║  ██║█████╗    ║
-║   ██║     ██║     ██╔══██║██║   ██║██║  ██║██╔══╝    ║
-║   ╚██████╗███████╗██║  ██║╚██████╔╝██████╔╝███████╗  ║
-║    ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚══════╝  ║
-║          ██╗   ██╗██╗██╗     ██╗     ███████╗        ║
-║          ██║   ██║██║██║     ██║     ██╔════╝        ║
-║          ╚██╗ ██╔╝██║██║     ██║     █████╗          ║
-║           ╚████╔╝ ██║██║     ██║     ██╔══╝          ║
-║            ╚██╔╝  ██║███████╗███████╗███████╗        ║
-║             ╚═╝   ╚═╝╚══════╝╚══════╝╚══════╝        ║
-║                                                      ║
-║     AI Coding Agent Visualization Dashboard          ║
-║                    by honorstudio                    ║
-╚══════════════════════════════════════════════════════╝
-`;
+const BANNER_INNER_WIDTH = 64;
+
+const BANNER_SKYLINE = Object.freeze([
+  '    ·       *          .         .        *          .    ▄▀    ',
+  '                   (            /\\              .         ▀▄    ',
+  '        |>          )          /  \\                         ·   ',
+  '       _|_         (          / __ \\                   |>       ',
+  '      |_|_|   /\\   _|_       / |(o)|\\       /\\        /|\\       ',
+  '   /\\ | # |  /  \\ |   |  ___/__|___|__\\___ /  \\      / | \\      ',
+  '  /  \\|   | /____\\| # | /  _    ___    _  \\____\\    /__|__\\     ',
+  ' /____\\___|_|_[#]_||_o_|| [#]  |   |  [#] || [] |  \\_______/~~~ ',
+  ' ───────────────────────┴─────────────────┴┴────┴~~~~~~~~~~~~~~~',
+]);
+
+const BANNER_WORDMARK = Object.freeze([
+  '▄███ █    ▄██▄ █  █ ███▄ ████   █   █ ███ █    █    ████',
+  '█    █    █▄▄█ █  █ █  █ █▄▄    █   █  █  █    █    █▄▄ ',
+  '█    █    █  █ █  █ █  █ █      ▀▄ ▄▀  █  █    █    █   ',
+  '▀███ ████ █  █ ▀██▀ ███▀ ████     ▀   ███ ████ ████ ████',
+]);
+
+function paintBannerLine(line, spans, enabled) {
+  if (!enabled) return line;
+  const reset = '\x1b[0m';
+  const styled = Array.from(line);
+  let out = '';
+  let active = '';
+  for (let i = 0; i < styled.length; i++) {
+    let code = '';
+    for (const [from, to, ansi] of spans) {
+      if (i >= from && i < to) code = ansi;
+    }
+    if (code !== active) {
+      if (active) out += reset;
+      if (code) out += code;
+      active = code;
+    }
+    out += styled[i];
+  }
+  if (active) out += reset;
+  return out;
+}
+
+function buildStartupBanner({ version = SERVER_IDENTITY.version, color = Boolean(process.stdout.isTTY && !process.env.NO_COLOR) } = {}) {
+  const c = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
+  const frame = (text) => c('38;5;179', text);
+  const star = '\x1b[38;5;153m';
+  const moon = '\x1b[38;5;222m';
+  const smoke = '\x1b[38;5;244m';
+  const banner = '\x1b[38;5;167m';
+  const pine = '\x1b[38;5;71m';
+  const stone = '\x1b[38;5;250m';
+  const warm = '\x1b[38;5;214m';
+  const sail = '\x1b[38;5;255m';
+  const hull = '\x1b[38;5;137m';
+  const water = '\x1b[38;5;67m';
+  const ground = '\x1b[38;5;243m';
+  const wordmarkColors = ['1;38;5;229', '1;38;5;221', '1;38;5;214', '1;38;5;178'];
+
+  const skylineSpans = [
+    [[0, 56, star], [56, 62, moon]],
+    [[18, 22, smoke], [31, 35, stone], [46, 52, star], [56, 62, moon]],
+    [[7, 11, banner], [19, 22, smoke], [30, 36, stone], [58, 62, star]],
+    [[6, 11, stone], [18, 21, smoke], [29, 37, stone], [54, 58, banner]],
+    [[5, 12, stone], [13, 17, stone], [18, 23, stone], [28, 38, stone], [31, 36, warm], [43, 47, stone], [53, 58, sail]],
+    [[2, 6, pine], [6, 11, stone], [8, 9, warm], [12, 18, stone], [18, 23, stone], [25, 42, stone], [42, 48, stone], [52, 59, sail]],
+    [[1, 6, pine], [6, 11, stone], [11, 18, stone], [18, 23, stone], [20, 21, warm], [24, 42, stone], [42, 48, stone], [51, 60, sail]],
+    [[1, 6, pine], [6, 11, stone], [11, 18, stone], [13, 16, warm], [18, 23, stone], [20, 21, warm], [24, 42, stone], [26, 29, warm], [38, 41, warm], [42, 49, stone], [45, 47, warm], [51, 60, hull], [60, 64, water]],
+    [[0, 49, ground], [49, 64, water]],
+  ];
+
+  const center = (plain, styled = plain) => {
+    const left = Math.floor((BANNER_INNER_WIDTH - plain.length) / 2);
+    const right = BANNER_INNER_WIDTH - plain.length - left;
+    return `${frame('║')}${' '.repeat(left)}${styled}${' '.repeat(right)}${frame('║')}`;
+  };
+
+  const tagline = 'Isometric Pixel Village for AI Coding Agents';
+  const credit = version ? `v${version}  ·  by TokenBrice` : 'by TokenBrice';
+  const styledCredit = version
+    ? `${c('38;5;180', `v${version}`)}${c('38;5;244', '  ·  by ')}${c('1;38;5;222', 'TokenBrice')}`
+    : `${c('38;5;244', 'by ')}${c('1;38;5;222', 'TokenBrice')}`;
+
+  return [
+    '',
+    frame(`╔${'═'.repeat(BANNER_INNER_WIDTH)}╗`),
+    ...BANNER_SKYLINE.map((line, i) => `${frame('║')}${paintBannerLine(line, skylineSpans[i], color)}${frame('║')}`),
+    frame(`╠${'═'.repeat(BANNER_INNER_WIDTH)}╣`),
+    center(''),
+    ...BANNER_WORDMARK.map((line, i) => center(line, c(wordmarkColors[i], line))),
+    center(''),
+    center(tagline, c('38;5;252', tagline)),
+    center(credit, styledCredit),
+    center(''),
+    frame(`╚${'═'.repeat(BANNER_INNER_WIDTH)}╝`),
+    '',
+  ].join('\n');
+}
 
 function startServer() {
   if (server.listening) return server;
@@ -392,7 +470,7 @@ function startServer() {
     },
   });
   server.listen(PORT, LOOPBACK_HOST, () => {
-    console.log(ASCII_LOGO);
+    console.log(buildStartupBanner());
     console.log(`  Server running: http://localhost:${PORT}`);
     console.log('');
 
