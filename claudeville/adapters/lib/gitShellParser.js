@@ -2205,12 +2205,12 @@ function createGitShellParser(repo, wire) {
   }
 
   function commitSubjectFromCommand(command) {
-    if (typeof command !== 'string' || command.length > GIT_COMMAND_MAX_CHARS) return '';
+    if (typeof command !== 'string' || command.length > maxCommandChars(command)) return '';
     const { text, bodies } = stripHeredocs(command.trimStart());
     for (const item of splitShellItems(text)) {
       if (item.kind !== 'command') continue;
       const tokens = tokenizeShellSegment(item.text);
-      const git = parseGitInvocation(tokens, commandWordIndex(tokens), null);
+      const git = parseGitInvocation(tokens, parseCommandPrefix(tokens).start, null);
       if (!git || git.subcommand !== 'commit') continue;
       const subject = commitMessageSubject(scanSubcommandArgs(tokens, git.subcommandIndex, COMMIT_ARG_SPEC), bodies);
       if (subject) return subject;

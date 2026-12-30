@@ -290,3 +290,50 @@ test('W2A-04-10: shell parser heredocs, here-strings, attached redirections, neg
     assert.equal(bigEvents.length, 1);
     assert.equal(bigEvents[0].type, 'push');
 });
+
+test('commitSubjectFromCommand and mergeUnpushedGitEvents extract commit subjects without ReferenceError', () => {
+    const { createGitRepoIdentity } = require('../../claudeville/adapters/lib/gitRepoIdentity.js');
+    const { createGitWireCodec } = require('../../claudeville/adapters/lib/gitWireCodec.js');
+    const { createGitShellParser } = require('../../claudeville/adapters/lib/gitShellParser.js');
+    const parser = createGitShellParser(createGitRepoIdentity(), createGitWireCodec());
+
+    assert.equal(
+        parser.commitSubjectFromCommand('git add a.js && git commit -m "feat(audio): expand songbook"'),
+        'feat(audio): expand songbook',
+    );
+    assert.equal(
+        parser.commitSubjectFromCommand('FOO=1 env -C /w/repo git commit -m "wrapped commit"'),
+        'wrapped commit',
+    );
+    assert.equal(
+        parser.commitSubjectFromCommand("git commit -m \"$(cat <<'EOF'\nheredoc subject\n\nbody line\nEOF\n)\""),
+        'heredoc subject',
+    );
+    assert.equal(parser.commitSubjectFromCommand('git status --short'), '');
+
+    // Exercise the live gitWorker reconciliation path (`sameCommitEvent` → `commitText` → `commitSubjectFromCommand`)
+    // when a parsed commit event has `command` but no `label`/`subject`/`message`.
+    const sessionEvent = {
+        id: 'obs-1',
+        type: 'commit',
+        timestamp: T,
+        repoRoot: '/w/repo',
+        project: '/w/repo',
+        branch: 'main',
+        command: 'git add a.js && git commit -m "feat(audio): expand songbook to 40 pieces"',
+    };
+    const inferredEvent = {
+        id: 'inf-1',
+        type: 'commit',
+        timestamp: T + 1000,
+        repoRoot: '/w/repo',
+        project: '/w/repo',
+        branch: 'main',
+        sha: '936afabe',
+        subject: 'feat(audio): expand songbook to 40 pieces',
+        inferred: true,
+    };
+    const merged = ge.mergeUnpushedGitEvents([sessionEvent], [inferredEvent]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].sha, '936afabe');
+});
