@@ -110,7 +110,7 @@ test('getWorldScenario warns on unknown scenario IDs while preserving the mixed-
 
 test('all listed WorldScenarios replay cleanly with zero step failures and no duplicate gitEvent IDs', () => {
     const listed = listWorldScenarios();
-    assert.equal(listed.length, 43, `expected 43 listed scenarios, found ${listed.length}`);
+    assert.equal(listed.length, 44, `expected 44 listed scenarios, found ${listed.length}`);
 
     for (const { id } of listed) {
         const scenario = getWorldScenario(id);

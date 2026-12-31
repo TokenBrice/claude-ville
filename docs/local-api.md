@@ -10,7 +10,7 @@ The server is hardcoded to port `4000` and the IPv4 loopback interface. Requests
 | `POST /api/ingest/hook` | Opt-in lifecycle events from local CLI hooks (loopback, in memory, expiring). Set `CLAUDEVILLE_INGEST_TOKEN` to require a matching `X-ClaudeVille-Ingest-Token` header. Hook stanzas: [docs/troubleshooting.md](troubleshooting.md#permission-prompts-are-inferred-or-arrive-late). |
 | `POST /api/ingest/hobotnica` | Authenticated [Hobotnica telemetry](#hobotnica-bridge) for one instance and boot. |
 | `POST /api/focus` | Send a [focus request](#hobotnica-bridge) to open ClaudeVille tabs using the bridge token. |
-| `GET /api/portrait` or `HEAD /api/portrait` | Render a PNG with `size=32` or `size=64`. Supply identity hints (`agentId`, `sessionId`, `nativeSessionId`, `threadId`, `subagentId`) or appearance hints (`model`, `provider`, `effort`, `teamName`, `agentColor`). Optional `mood` accepts `working`, `reviewing`, `blocked`, `paused` or `done`. |
+| `GET /api/portrait` or `HEAD /api/portrait` | Render a PNG with `size=32` or `size=64`. Supply identity hints (`agentId`, `sessionId`, `nativeSessionId`, `threadId`, `subagentId`) or appearance hints (`model`, `provider`, `effort`, `teamName`, `agentColor`, `chiefOfStaffScope` / `cosScope`). Optional `mood` accepts `working`, `reviewing`, `blocked`, `paused` or `done`. |
 | `GET /api/portrait/status` or `HEAD /api/portrait/status` | Uncached renderer status. GET returns `{ ok, portraitApi, assetVersion, spriteCount, claudevilleBootId }`. |
 | `GET /api/teams` | Claude Code team metadata from `~/.claude/teams/`. |
 | `GET /api/tasks` | Claude Code task groups from `~/.claude/tasks/`. Diagnostic; the UI does not fetch it. |
