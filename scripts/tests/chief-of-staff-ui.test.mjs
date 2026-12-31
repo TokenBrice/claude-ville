@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 
+import { PNG } from 'pngjs';
+
 import './support/adapter-fixture-env.cjs';
+import { withPixelDocument } from './support/canvas-pixel-fixture.mjs';
 import { FolioLayoutElement, installFolioGlobals, raster } from './support/dashboard-folio-dom.mjs';
 import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
@@ -21,6 +25,14 @@ import { ActivityPanel } from '../../claudeville/src/presentation/shared/Activit
 import { AgentSearchIndex } from '../../claudeville/src/presentation/shared/SearchIndex.js';
 import { Sidebar, sidebarListRowKey } from '../../claudeville/src/presentation/shared/Sidebar.js';
 import { villagerHoverLine } from '../../claudeville/src/presentation/shared/WorldHoverPlate.js';
+import {
+    agentPaletteVariant, applyPaletteSwap, applySovereignEmissive, applySovereignLivery, shiftSovereignEmissiveRgb, shiftSovereignLiveryRgb, srgbToOklab,
+} from '../../claudeville/src/domain/utils/PaletteSwap.js';
+import {
+    canvasPoseCell, clearLayerCaches, modelLayerSheet, paletteIdentity, recolorCellBytes, writePaletteRow,
+} from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
+import { Compositor } from '../../claudeville/src/presentation/character-mode/Compositor.js';
+import { packGeometryPixels } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
 import { DashboardRenderer } from '../../claudeville/src/presentation/dashboard-mode/DashboardRenderer.js';
 
 const require = createRequire(import.meta.url);
@@ -203,8 +215,10 @@ test('the portrait accent is whole opaque pixels inside the box, crowned only fo
                 assert.match(color, /^#[0-9a-f]{6}$/);
             }
             assert.ok(pixels.some(([, , color]) => color === '#060402'), 'ink keyline');
-            assert.ok(pixels.some(([, , color]) => color === '#54deff'), 'electric cyan');
-            assert.equal(pixels.some(([, , color]) => color === '#ebb754'), scope === 'global', 'gilt is the global rank');
+            const colors = new Set(pixels.map(([, , color]) => color));
+            for (const cyan of ['#54deff', '#208ab8']) assert.equal(colors.has(cyan), scope === 'project', `cyan is the project rank: ${cyan}`);
+            for (const gilt of ['#ebb754', '#fae174']) assert.equal(colors.has(gilt), scope === 'global', `gilt is the global rank: ${gilt}`);
+            if (scope === 'global') assert.equal([...colors].filter(color => isCyan(hexRgb(color))).length, 0, 'no cool gem left in the crown');
             centred[scope] = pixels.some(([x]) => Math.abs(x - width / 2) <= 2);
         }
         assert.deepEqual(centred, { project: false, global: true });
@@ -213,6 +227,25 @@ test('the portrait accent is whole opaque pixels inside the box, crowned only fo
         assert.deepEqual(chiefOfStaffPortraitAccent(scope, 64, 64), []);
     }
 });
+
+const hexRgb = hex => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
+
+// Prism glass: OKLab hue 150-262 with visible chroma. Royal azure starts past it.
+function isCyan([r, g, b]) {
+    const [, A, B] = srgbToOklab(r, g, b);
+    const hue = (Math.atan2(B, A) * 180 / Math.PI + 360) % 360;
+    return Math.hypot(A, B) >= 0.035 && hue >= 150 && hue <= 262;
+}
+
+function countCyan(data) {
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i + 3] && isCyan([data[i], data[i + 1], data[i + 2]])) count++;
+    return count;
+}
+
+const neonPng = name => PNG.sync.read(fs.readFileSync(
+    new URL(`../../claudeville/assets/sprites/characters/${NEON}/${name}.png`, import.meta.url),
+));
 
 test('avatars repaint on a rank change and draw the shared accent', t => {
     installDom(t, {}, () => avatar?.destroy());
@@ -278,7 +311,8 @@ test('server portraits pin the Neon body and carry the avatar accent, one cache 
         assert.equal(render(' GLOBAL '), global, 'the cache key holds the normalized scope');
         assert.equal(render('chief'), plain);
 
-        // Same body, same id: only the accent tells the ranks apart.
+        // Same body, same id: a project chief adds only the accent, the global
+        // one also wears the livery.
         const base = portraitRenderer.decodePng(portraitRenderer.renderSpritePortrait({
             spriteId: NEON, paletteKey: 'gemini', variant: project.variant, size,
         }).png);
@@ -293,10 +327,21 @@ test('server portraits pin the Neon body and carry the avatar accent, one cache 
             }
             const image = portraitRenderer.decodePng(result.png);
             const accent = new Set(chiefOfStaffPortraitAccent(scope, size, size).map(([x, y]) => `${x},${y}`));
+            let changed = 0;
             for (let y = 0; y < size; y++) {
                 for (let x = 0; x < size; x++) {
-                    if (!accent.has(`${x},${y}`)) assert.deepEqual(pixelAt(image, x, y), pixelAt(base, x, y));
+                    if (accent.has(`${x},${y}`)) continue;
+                    const [pixel, plainPixel] = [pixelAt(image, x, y), pixelAt(base, x, y)];
+                    assert.equal(pixel[3], plainPixel[3]);
+                    if (pixel.join() !== plainPixel.join()) changed++;
                 }
+            }
+            if (scope === 'project') {
+                assert.equal(changed, 0, 'the project body is the authored one');
+                assert.ok(countCyan(image.data) > size / 4);
+            } else {
+                assert.ok(changed > size * size / 6, `the livery re-dresses the bust (${changed} pixels)`);
+                assert.equal(countCyan(image.data), 0, 'no cyan is left on the global bust');
             }
         }
     }
@@ -306,6 +351,218 @@ test('server portraits pin the Neon body and carry the avatar accent, one cache 
     });
     assert.equal(opus('global').spriteId, opus(null).spriteId);
     assert.notEqual(opus('global').etag, opus(null).etag);
+});
+
+test('Sovereign Livery dresses the Neon sheet in ivory and gold, and keeps its ink, skin, hair and eyes', () => {
+    for (const kept of ['#060402', '#010105', '#05060e', '#653331', '#715c5a', '#867576', '#ae7069', '#c78e84', '#e2aea0', '#f7cfc2',
+        '#9ea5b5', '#bdc3d0', '#d3d9e0', '#d0dbdd']) {
+        assert.deepEqual(shiftSovereignLiveryRgb(hexRgb(kept)), hexRgb(kept), kept);
+    }
+    const lab = hex => srgbToOklab(...shiftSovereignLiveryRgb(hexRgb(hex)));
+    for (const coat of ['#262b38', '#2d313e', '#323847', '#383f4c', '#3e4652', '#475460']) {
+        const [L, A, B] = lab(coat);
+        assert.ok(L > 0.8 && B > 0.005 && Math.hypot(A, B) < 0.05, `${coat} is warm ivory`);
+    }
+    assert.ok(lab('#0c0f19')[0] < 0.35, 'the deepest folds stay dark');
+    for (const metal of ['#686f7e', '#838b9c', '#9299a9', '#12556a', '#4883c5', '#2aaecf', '#47d7dc', '#c5f3f6']) {
+        const [, A, B] = lab(metal);
+        const hue = Math.atan2(B, A) * 180 / Math.PI;
+        assert.ok(hue > 55 && hue < 105, `${metal} is gold (hue ${hue})`);
+    }
+
+    for (const name of ['sheet', 'actions', 'portrait', 'portrait.alert', 'portrait.celebrate']) {
+        const { width, data } = neonPng(name);
+        const flat = new Uint8Array(data);
+        const dressed = new Uint8Array(data);
+        assert.ok(countCyan(data) > 100, name);
+        applySovereignLivery(flat);
+        applySovereignLivery(dressed, width);
+        assert.equal(countCyan(flat), 0, name);
+        assert.equal(countCyan(dressed), 0, name);
+        assert.ok(data.every((value, i) => i % 4 !== 3 || value === dressed[i]), 'alpha is untouched');
+        if (name !== 'portrait') continue;
+        // The iris and the hair's shading share swatches with the coat and the
+        // trim: only a pass that knows the row width can tell them apart.
+        const at = (pixels, x, y) => [...pixels.slice((y * 64 + x) * 4, (y * 64 + x) * 4 + 3)];
+        for (const [x, y] of [[23, 30], [25, 31], [33, 30], [34, 30], [24, 19], [23, 20]]) {
+            assert.deepEqual(at(dressed, x, y), at(data, x, y), `${x},${y} stays authored`);
+            assert.notDeepEqual(at(flat, x, y), at(data, x, y));
+        }
+    }
+
+    for (const name of ['sheet.emissive', 'actions.emissive']) {
+        const { data } = neonPng(name);
+        const lit = new Uint8Array(data);
+        applySovereignEmissive(lit);
+        const again = new Uint8Array(lit);
+        applySovereignEmissive(again);
+        assert.deepEqual(again, lit, 'a re-lit sidecar stays put');
+        assert.equal(countCyan(lit), 0, name);
+        for (let i = 0; i < lit.length; i += 4) {
+            assert.equal(lit[i + 3], data[i + 3]);
+            if (lit[i + 3]) assert.ok(lit[i] > lit[i + 2] && lit[i] > 200, `${name} glows warm`);
+        }
+    }
+    assert.deepEqual(shiftSovereignEmissiveRgb(hexRgb('#ebb754')), hexRgb('#ebb754'));
+
+    // Sovereign wins over envoy, and an explicit team sash over both.
+    const colors = { trim: [[180, 90, 60]], targetTrim: [60, 200, 110] };
+    const texels = new Uint8Array([...hexRgb('#3e4652'), 255, 180, 90, 60, 255, 9, 9, 9, 0]);
+    applyPaletteSwap(texels, 3, colors, { envoy: true, sovereign: true });
+    assert.deepEqual([...texels], [...shiftSovereignLiveryRgb(hexRgb('#3e4652')), 255, 60, 200, 110, 255, 9, 9, 9, 0]);
+});
+
+test('world bodies wear the Sovereign Livery alike on the GPU and Canvas paths, with a warm sidecar of their own', t => {
+    const plain = paletteIdentity(NEON, 4, null, ['#d4984e']);
+    const envoy = paletteIdentity(NEON, 4, null, ['#d4984e'], { envoy: true });
+    const identity = paletteIdentity(NEON, 4, null, ['#d4984e'], { envoy: true, sovereign: true });
+    assert.equal(plain.sovereign, false);
+    assert.equal(identity.sovereign, true);
+    assert.match(identity.key, /\|sovereign$/);
+    assert.equal(new Set([plain.key, envoy.key, identity.key]).size, 3);
+    const row = new Uint8Array(256);
+    writePaletteRow(row, identity);
+    assert.deepEqual([...row.slice(8, 12)], [...shiftSovereignLiveryRgb(hexRgb('#3e4652')), 254]);
+
+    const previous = globalThis.ImageData;
+    globalThis.ImageData = class {
+        constructor(data, width, height) { Object.assign(this, { data, width, height }); }
+    };
+    clearLayerCaches();
+    t.after(() => {
+        clearLayerCaches();
+        if (previous) globalThis.ImageData = previous;
+        else delete globalThis.ImageData;
+    });
+    withPixelDocument((doc) => {
+        const sprite = (name) => {
+            const { width, height, data } = neonPng(name);
+            return doc.makeSprite(width, height, target => target.set(data));
+        };
+        const pixels = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        const channels = { material: sprite('sheet.material'), occluder: sprite('sheet.occluder'), emissive: sprite('sheet.emissive') };
+        const source = sprite('sheet');
+        const assets = { get: () => source, getSidecar: (_id, name) => channels[name] };
+        const authored = { sheet: pixels(source), emissive: pixels(channels.emissive) };
+        const layer = (options, strip = null, group = null, lod = false) => modelLayerSheet(
+            assets, NEON, strip, group, null, packGeometryPixels, null, lod, options,
+        );
+
+        // The whole base sheet is not cropped, and still gets its own sidecar.
+        const project = layer({});
+        const global = layer({ sovereign: true, envoy: true });
+        assert.match(global.key, /\|sovereign$/);
+        assert.equal(layer({ sovereign: true }), global);
+        assert.equal(project.emission, channels.emissive);
+        assert.notEqual(global.emission, channels.emissive);
+        assert.equal(global.emission.__cvImmutable, true);
+        assert.equal(countCyan(pixels(global.source)), 0);
+        assert.equal(countCyan(pixels(global.emission)), 0);
+        assert.ok(countCyan(pixels(project.source)) > 1000);
+        assert.deepEqual(pixels(source), authored.sheet);
+        assert.deepEqual(pixels(channels.emissive), authored.emissive);
+        const crowd = layer({ sovereign: true }, null, null, true);
+        assert.equal(crowd.emission, null);
+        assert.equal(countCyan(pixels(crowd.source)), 0);
+
+        // The LUT row over the GPU sheet lands on the Canvas cell, eyes included.
+        for (let dir = 0; dir < 8; dir++) {
+            const cell = { sx: dir * 92, sy: 6 * 92, sw: 92, sh: 92 };
+            const read = canvas => canvas.getContext('2d').getImageData(cell.sx, cell.sy, 92, 92).data;
+            const gpu = read(global.source);
+            recolorCellBytes(gpu, read(global.geometry), row, true);
+            assert.deepEqual(gpu, pixels(canvasPoseCell(assets, identity, source, cell)), `direction ${dir}`);
+        }
+
+        // A cropped action group, whose sidecar is the strip's.
+        const strip = {
+            image: sprite('actions'),
+            channels: { material: sprite('actions.material'), emissive: sprite('actions.emissive') },
+            meta: { groups: { celebrate: { rows: [31, 33] } } },
+        };
+        const pose = layer({ sovereign: true }, strip, 'celebrate');
+        assert.equal(pose.emission.height, 3 * 92);
+        assert.ok(pixels(pose.emission).some(Boolean));
+        assert.equal(countCyan(pixels(pose.emission)), 0);
+        assert.equal(countCyan(pixels(pose.source)), 0);
+
+        const compositor = new Compositor({
+            get: () => source, getDims: () => ({ w: source.width, h: source.height }),
+            getEntry: () => ({ paletteSource: { robe: ['#3e4652', '#262b38'] } }), palettes: {},
+        });
+        try {
+            const body = sovereign => compositor.spriteFor(NEON, 'gemini', 0, null, null, { sovereign });
+            assert.notEqual(body(true), body(false));
+            assert.equal(countCyan(pixels(body(true))), 0);
+            assert.deepEqual(pixels(body(false)), authored.sheet);
+            const gesture = sovereign => compositor.stripFor('neon', source, { baseSpriteId: NEON, paletteVariant: 0, sovereign });
+            assert.deepEqual(pixels(gesture(true)), pixels(body(true)));
+            assert.deepEqual(pixels(gesture(false)), authored.sheet);
+        } finally {
+            compositor.dispose();
+        }
+    });
+});
+
+test('avatar busts and the server portrait agree: livery for a global Neon chief only', t => {
+    const render = (chiefOfStaffScope, extra) => portraitRenderer.decodePng(portraitRenderer.renderAgentPortrait({
+        model: 'gemini-4-neon', provider: 'antigravity', effort: 'xhigh', agentId: HASHED_ID, chiefOfStaffScope, ...extra,
+    }).png);
+    withPixelDocument((doc) => {
+        for (const [name, status] of [['portrait'], ['portrait.alert', 'waiting_on_user'], ['portrait.celebrate', 'completed']]) {
+            const { width, height, data } = neonPng(name);
+            const bust = doc.makeSprite(width, height, target => target.set(data));
+            const recolor = (scope, overrides) => {
+                const agent = makeAgent(scope, overrides);
+                const { identity } = modelPresentation(agent);
+                const canvas = AvatarCanvas.prototype._recoloredBust.call(
+                    { agent }, bust, `${NEON}/${name}.png`, identity, NEON, { robe: ['#3e4652', '#262b38'] },
+                );
+                return { canvas, data: canvas.getContext('2d').getImageData(0, 0, 64, 64).data };
+            };
+            const drawn = Object.fromEntries(SCOPES.map(scope => [scope, recolor(scope)]));
+            assert.deepEqual(drawn.project.data, drawn.null.data);
+            assert.ok(countCyan(drawn.project.data) > 100);
+            assert.notEqual(drawn.global.canvas, drawn.project.canvas);
+            assert.equal(countCyan(drawn.global.data), 0);
+            assert.deepEqual(recolor('global', { model: 'claude-opus-5-5', provider: 'claude' }).data,
+                recolor(null, { model: 'claude-opus-5-5', provider: 'claude' }).data, 'the livery is the Neon body\'s');
+            for (const scope of ['project', 'global']) {
+                const accent = new Set(chiefOfStaffPortraitAccent(scope, 64, 64).map(([x, y]) => `${x},${y}`));
+                const image = render(scope, { expression: name.split('.')[1] || 'default', status });
+                for (let y = 0; y < 64; y++) {
+                    for (let x = 0; x < 64; x++) {
+                        if (accent.has(`${x},${y}`)) continue;
+                        assert.deepEqual(pixelAt(image, x, y), pixelAt({ data: drawn[scope].data, width: 64 }, x, y), `${name} ${scope} ${x},${y}`);
+                    }
+                }
+            }
+        }
+    });
+
+    // Without its bust a portrait is cropped from the sheet's idle cell.
+    const readFileSync = fs.readFileSync;
+    portraitRenderer.clearPortraitCache();
+    const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+        if (/portrait[^/]*\.png$/.test(String(file))) throw new Error('no bust');
+        return readFileSync(file, ...args);
+    });
+    try {
+        const [project, global] = [render('project'), render('global')];
+        assert.ok(countCyan(project.data) > 100);
+        assert.equal(countCyan(global.data), 0);
+        const plain = portraitRenderer.decodePng(portraitRenderer.renderSpritePortrait({
+            spriteId: NEON, paletteKey: 'gemini', variant: agentPaletteVariant(HASHED_ID, 'gemini-4-neon', 'gemini'),
+        }).png);
+        const accent = new Set(chiefOfStaffPortraitAccent('project', 64, 64).map(([x, y]) => `${x},${y}`));
+        for (let i = 0; i < 64 * 64; i++) {
+            const [x, y] = [i % 64, Math.floor(i / 64)];
+            if (!accent.has(`${x},${y}`)) assert.deepEqual(pixelAt(project, x, y), pixelAt(plain, x, y));
+        }
+    } finally {
+        mock.mock.restore();
+        portraitRenderer.clearPortraitCache();
+    }
 });
 
 test('the portrait route takes the rank from the query, the live session or the push entry', t => {

@@ -18,6 +18,14 @@ const RECOLORED_BUST_CACHE = new Map();
 // 512 distinct 64 × 64 RGBA portraits use up to 8 MiB of pixel data.
 const RECOLORED_BUST_CACHE_LIMIT = 512;
 
+/**
+ * The Global Chief of Staff's Neon body wears the Sovereign Alabaster-Gold
+ * Livery (`PaletteSwap.js`). Every other rank, scope and model keeps its own.
+ */
+function wearsSovereignLivery(chiefOfStaffScope, identity) {
+    return normalizeChiefOfStaffScope(chiefOfStaffScope) === 'global' && identity?.modelClass === 'neon';
+}
+
 /** Resolve the reactive portrait expression for an agent (`'alert' | 'celebrate' | 'default'`). */
 export function portraitExpressionForAgent(agent, now = Date.now()) {
     if (!agent || typeof agent !== 'object') return 'default';
@@ -66,6 +74,8 @@ const COS_ACCENT_COLORS = Object.freeze({
     B: ART_RAMPS.trimGold[0],
     G: ART_RAMPS.trimGold[2],
     H: ART_RAMPS.trimGold[3],
+    A: ART_RAMPS.trimGold[1],
+    I: '#fff6d8',
 });
 const COS_ACCENT_STAMPS = Object.freeze({
     project: Object.freeze({
@@ -90,34 +100,34 @@ const COS_ACCENT_STAMPS = Object.freeze({
     }),
     global: Object.freeze({
         corner: Object.freeze([
-            'WHHHGGBo',
+            'IHHHGGBo',
             'HoHoGoo.',
             'GoGoBo..',
             'GoGoBo..',
-            'CoCoo...',
-            'CoDo....',
-            'Doo.....',
+            'IoHoo...',
+            'HoAo....',
+            'Aoo.....',
             'o.......',
         ]),
         cornerCompact: Object.freeze([
-            'WHHGo',
+            'IHHGo',
             'HoGo.',
             'GoBo.',
-            'Coo..',
-            'Do...',
+            'Ioo..',
+            'Ao...',
             'o....',
         ]),
         crown: Object.freeze([
             '.o...o...o.',
-            'oCo.oWo.oCo',
-            'oGGoHCHoGGo',
+            'oHo.oIo.oHo',
+            'oGGoHIHoGGo',
             'oHGGGHGGGBo',
-            'oBGWGCGWGBo',
+            'oBGIGAGIGBo',
             '.ooooooooo.',
         ]),
         crownCompact: Object.freeze([
             '.o.o.o.',
-            'oCoWoCo',
+            'oHoIoHo',
             'oHGHGBo',
             '.ooooo.',
         ]),
@@ -311,7 +321,9 @@ function recolorPortraitBustImage(bustImage, bustPath, {
     const paletteKey = identity?.paletteKey || providerKey;
     const sheetSource = compositor?.assets?.getEntry?.(spriteId)?.paletteSource || manifestSource || null;
     const envoy = Boolean(agent?.isRemote);
-    if (!sheetSource && !envoy) return bustImage;
+    const sovereign = wearsSovereignLivery(agent?.chiefOfStaffScope, identity);
+    const livery = envoy || sovereign;
+    if (!sheetSource && !livery) return bustImage;
     const trimRamp = compositor?.assets?.palettes?.[paletteKey]?.trim
         || MANIFEST_PALETTES?.[paletteKey]?.trim
         || null;
@@ -322,10 +334,10 @@ function recolorPortraitBustImage(bustImage, bustPath, {
         ? sheetSource
         : { trim: sheetSource?.trim };
     const explicitTrim = parseTrimColor(teamTrim);
-    const colors = paletteSwapColors(activeSource, envoy ? null : trimRamp, index, explicitTrim ? teamTrim : null);
-    if (!envoy && !colors.robe.length && !colors.trim.length) return bustImage;
+    const colors = paletteSwapColors(activeSource, livery ? null : trimRamp, index, explicitTrim ? teamTrim : null);
+    if (!livery && !colors.robe.length && !colors.trim.length) return bustImage;
 
-    const key = `${bustPath}|${SPRITE_ASSET_VERSION}|${spriteId}|${paletteKey}|${index}|${teamTrim || ''}${envoy ? '|envoy' : ''}`;
+    const key = `${bustPath}|${SPRITE_ASSET_VERSION}|${spriteId}|${paletteKey}|${index}|${teamTrim || ''}${sovereign ? '|sovereign' : envoy ? '|envoy' : ''}`;
     const cached = RECOLORED_BUST_CACHE.get(key);
     if (cached) {
         RECOLORED_BUST_CACHE.delete(key);
@@ -347,7 +359,7 @@ function recolorPortraitBustImage(bustImage, bustPath, {
         // Restore the source only on a cache miss. PaletteSwap still owns
         // provider ramp selection and the harness/team override.
         if (w === 64 && h === 64) restoreBustTrimSource(img.data, spriteId, colors.trim[0]);
-        applyPaletteSwap(img.data, index, colors, { envoy });
+        applyPaletteSwap(img.data, index, colors, { envoy, sovereign, width: w });
         octx.putImageData(img, 0, 0);
     } catch {
         return bustImage;
@@ -391,7 +403,7 @@ export async function resolvePortraitBustCanvas({
     const img = record?.loaded || (record?.image?.complete && record.image.naturalWidth) ? record.image : null;
     if (!img) return null;
     return recolorPortraitBustImage(img, preferredPath, {
-        agent: { id, model, effort, provider, agentColor, teamName, isRemote },
+        agent: { id, model, effort, provider, agentColor, teamName, isRemote, chiefOfStaffScope },
         identity,
         spriteId,
         manifestSource: entry?.paletteSource || null,
@@ -870,7 +882,10 @@ export class AvatarCanvas {
                 })
                 : null;
             const cell = avatarIdleCell(compositor, spriteId, paletteKey, this._paletteVariant(providerKey),
-                accessory, this._teamTrimAccent(), { envoy: Boolean(this.agent?.isRemote) });
+                accessory, this._teamTrimAccent(), {
+                    envoy: Boolean(this.agent?.isRemote),
+                    sovereign: wearsSovereignLivery(this.agent?.chiefOfStaffScope, identity),
+                });
             if (cell) return { image: cell, cellSize: cell.width, row: 0 };
         }
         if (!this._ensureSpriteImage(spriteId)) return null;
@@ -939,7 +954,7 @@ export class AvatarCanvas {
             identity.chiefOfStaffScope || '',
             this._paletteVariant(providerPaletteKey(this.agent)),
             this._teamTrimAccent() || '',
-            this.agent?.isRemote ? 'envoy' : '',
+            wearsSovereignLivery(this.agent?.chiefOfStaffScope, identity) ? 'sovereign' : this.agent?.isRemote ? 'envoy' : '',
             Compositor.shared() ? 'composited' : 'sheet',
             this.spriteFailed ? 'failed' : '',
             expression,

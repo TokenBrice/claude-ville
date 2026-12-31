@@ -1,7 +1,8 @@
 import palettes from '../../../assets/sprites/characters/roster-palettes.json' with { type: 'json' };
 import anchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
 import {
-    applyEnvoyLivery, parseTrimColor, robeShifts, robeTurn, shiftEnvoyLiveryRgb, shiftRobeColor, shiftTrimColor, trimIndex,
+    applyEnvoyLivery, applySovereignEmissive, applySovereignLivery, parseTrimColor, robeShifts, robeTurn,
+    shiftEnvoyLiveryRgb, shiftRobeColor, shiftSovereignLiveryRgb, shiftTrimColor, trimIndex,
 } from '../../domain/utils/PaletteSwap.js';
 import {
     bakeSpriteOutline, DAY_RIM_ALPHA, downsampleMajorityWithChannels, LOD_OUTLINE_ALPHA, OUTLINE_ALPHA,
@@ -14,30 +15,33 @@ import { wristAnchor } from './CodexWeaponPose.js';
 export const PALETTE_LUT_WIDTH = 64;
 // Rows 0-2 hold the firelight ramp and row 3 is spare: 1,020 identity rows.
 export const PALETTE_LUT_HEIGHT = 1024;
-export function paletteIdentity(model, variant, teamTrim, ramp = [], { envoy = false } = {}) {
+// A livery re-dresses the whole body: `sovereign` (Global Chief of Staff) wins
+// over `envoy` (remote peer). Neither takes the provider's own trim ramp.
+export function paletteIdentity(model, variant, teamTrim, ramp = [], { envoy = false, sovereign = false } = {}) {
+    const isSovereign = Boolean(sovereign);
     const isEnvoy = Boolean(envoy);
+    const livery = isSovereign ? 'sovereign' : isEnvoy ? 'envoy' : null;
     const trim = palettes.models[model]?.trimAnchors.length
-        ? parseTrimColor(teamTrim) || (isEnvoy ? null : parseTrimColor(ramp[trimIndex(variant, ramp.length)]))
+        ? parseTrimColor(teamTrim) || (livery ? null : parseTrimColor(ramp[trimIndex(variant, ramp.length)]))
         : null;
-    const key = isEnvoy
-        ? [model, variant, trim, 'envoy'].join('|')
-        : [model, variant, trim].join('|');
-    return { model, variant, trim, envoy: isEnvoy, key };
+    const key = (livery ? [model, variant, trim, livery] : [model, variant, trim]).join('|');
+    return { model, variant, trim, envoy: isEnvoy, sovereign: isSovereign, key };
 }
 
-export function writePaletteRow(row, { model, variant, trim, envoy = false }) {
+export function writePaletteRow(row, { model, variant, trim, envoy = false, sovereign = false }) {
     const palette = palettes.models[model];
     row.fill(0);
     if (!palette) return;
-    // Alpha 254 marks a slot an authored turn (or Northern Envoy Livery)
-    // moved: the shaders then light an emissive texel of it in the turned
-    // colour, not the authored sidecar's.
+    const shiftLivery = sovereign ? shiftSovereignLiveryRgb : envoy ? shiftEnvoyLiveryRgb : null;
+    // Alpha 254 marks a slot an authored turn (or a livery) moved: the shaders
+    // then light an emissive texel of it in the turned colour, not the
+    // authored sidecar's.
     const turn = robeTurn(variant, palette.robeTurns);
-    const alpha = envoy || (turn && (turn[0] !== 0 || turn[1] !== 1)) ? 254 : 255;
+    const alpha = shiftLivery || (turn && (turn[0] !== 0 || turn[1] !== 1)) ? 254 : 255;
     palette.robeColors.forEach(([r, g, b, robeAnchor, trimAnchor], i) => {
         let rgb = [r, g, b];
-        if (envoy) {
-            rgb = shiftEnvoyLiveryRgb(rgb);
+        if (shiftLivery) {
+            rgb = shiftLivery(rgb);
         } else if (robeShifts(variant, palette.robeTurns)) {
             rgb = shiftRobeColor(rgb, variant, palette.robeAnchors[robeAnchor], palette.robeTurns);
         } else if (trimAnchor >= 0 && trim) {
@@ -46,7 +50,7 @@ export function writePaletteRow(row, { model, variant, trim, envoy = false }) {
         row.set([...rgb, alpha], 4 * (1 + i));
     });
     palette.trimAnchors.forEach((rgb, i) => {
-        const anchor = envoy ? shiftEnvoyLiveryRgb(rgb) : rgb;
+        const anchor = shiftLivery ? shiftLivery(rgb) : rgb;
         row.set([...anchor, 255], 4 * (32 + i));
     });
     if (trim) row.set([...trim, 255], 35 * 4);
@@ -267,10 +271,11 @@ function colorCode(model, r, g, b) {
     return code;
 }
 
-export function modelLayerSheet(assets, model, strip, group, scrub, pack, activeCell = null, lod = false, { envoy = false } = {}) {
+export function modelLayerSheet(assets, model, strip, group, scrub, pack, activeCell = null, lod = false, { envoy = false, sovereign = false } = {}) {
     const image = strip?.image || assets.get(model);
     if (!image?.width) return null;
-    const isEnvoy = Boolean(envoy);
+    const isSovereign = Boolean(sovereign);
+    const isEnvoy = Boolean(envoy) && !isSovereign;
     const croppedGroup = strip && assets.actionGroupChannels?.(model, strip, group);
     const channelY = croppedGroup?.y || 0;
     const channel = name => strip ? (croppedGroup?.channels || strip.channels)?.[name] : assets.getSidecar?.(model, name);
@@ -280,8 +285,10 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
     let x = 0, y = first * cell, width = image.width, height = (last - first + 1) * cell;
     let cache = lod ? MODEL_LOD_CACHE : strip ? MODEL_GROUP_STRIP_CACHE : MODEL_BASE_CACHE;
     let key = [model, group, !!scrub, ...[image, material, occluder, emission].map(sourceGeneration), lod].join('|');
-    if (isEnvoy) key += '|envoy';
-    const planes = lod ? 0.5 : (emission && strip ? 3 : 2);
+    if (isSovereign) key += '|sovereign';
+    else if (isEnvoy) key += '|envoy';
+    // The sovereign's re-lit sidecar is a canvas of its own, cropped or not.
+    const planes = lod ? 0.5 : (emission && (strip || isSovereign) ? 3 : 2);
     // Only a trim of this specific texture can demote a resident sheet.
     // Until a cold LOD sheet gets its turn, vote just the visible pose at
     // the same half scale. Standalone requests without a pose stay synchronous.
@@ -300,7 +307,7 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
         lastLodBakeEpoch = frameEpoch;
     }
     const cropped = width !== image.width || height !== image.height;
-    const pixels = width * height * (lod ? 0.5 : cropped && emission ? 3 : 2);
+    const pixels = width * height * (lod ? 0.5 : emission && (cropped || isSovereign) ? 3 : 2);
     return cache.get(key, pixels, () => {
         const ctx = slice(image, y, width, height, x);
         if (scrub) scrub(ctx, width, height, x, y, cell);
@@ -317,13 +324,12 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
                 packed[i + 3] = 255;
             }
         }
-        // Apply Northern Envoy Livery after material/fallback code tagging so
-        // LUT codes still reference authored robes, and before outline baking
-        // or LOD voting so the warm-black rim and 0.5x crowd sheet stay native.
-        if (isEnvoy) {
-            applyEnvoyLivery(body);
-            if (!lod) ctx.putImageData(bodyImage, 0, 0);
-        }
+        // Apply a livery after material/fallback code tagging so LUT codes
+        // still reference authored robes, and before outline baking or LOD
+        // voting so the warm-black rim and 0.5x crowd sheet stay native.
+        if (isSovereign) applySovereignBody(body, width, packed);
+        else if (isEnvoy) applyEnvoyLivery(body);
+        if ((isSovereign || isEnvoy) && !lod) ctx.putImageData(bodyImage, 0, 0);
         if (lod) {
             const half = surface(width / 2, height / 2), geo = surface(width / 2, height / 2);
             const color = half.createImageData(width / 2, height / 2), codes = geo.createImageData(width / 2, height / 2);
@@ -336,9 +342,31 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
         const geo = surface(width, height);
         geo.putImageData(new ImageData(packed, width, height), 0, 0);
         bakeSpriteOutline(ctx, width, height, cell);
-        return { source: markImmutable(ctx.canvas), geometry: markImmutable(geo.canvas), key, x, y,
-            emission: emission && cropped ? markImmutable(slice(emission, y - channelY, width, height, x).canvas) : emission || null };
+        let light = emission || null;
+        if (emission && (cropped || isSovereign)) {
+            const lit = slice(emission, y - channelY, width, height, x);
+            if (isSovereign) {
+                const image = lit.getImageData(0, 0, width, height);
+                applySovereignEmissive(image.data);
+                lit.putImageData(image, 0, 0);
+            }
+            light = markImmutable(lit.canvas);
+        }
+        return { source: markImmutable(ctx.canvas), geometry: markImmutable(geo.canvas), key, x, y, emission: light };
     });
+}
+
+// The livery leaves an iris or a brow in its authored slate, which is also a
+// robe swatch: drop its LUT code, or the palette row would paint it ivory.
+function applySovereignBody(body, width, packed) {
+    const authored = new Uint8ClampedArray(body);
+    applySovereignLivery(body, width);
+    for (let i = 0; i < body.length; i += 4) {
+        const code = (packed[i + 2] >> 1) & 63;
+        if (code && code < 32 && body[i] === authored[i] && body[i + 1] === authored[i + 1] && body[i + 2] === authored[i + 2]) {
+            packed[i + 2] &= ~126;
+        }
+    }
 }
 
 export function recolorCellBytes(data, packed, row, day, material = null, model = null) {
@@ -390,7 +418,8 @@ export function canvasPoseCell(assets, identity, source, cell, strip = null, scr
         raw.drawImage(source, sx, sy, size, size, 0, 0, size, size);
         if (scrub) scrub(raw, size, size, sx, sy, size);
         let fallbackCodes = null;
-        if (identity.envoy) {
+        const livery = identity.sovereign || identity.envoy;
+        if (livery) {
             const rawImg = raw.getImageData(0, 0, size, size);
             if (!material && identity.trim) {
                 fallbackCodes = new Uint8ClampedArray(sw * sh * 4);
@@ -403,19 +432,20 @@ export function canvasPoseCell(assets, identity, source, cell, strip = null, scr
                     }
                 }
             }
-            applyEnvoyLivery(rawImg.data);
+            if (identity.sovereign) applySovereignLivery(rawImg.data, size);
+            else applyEnvoyLivery(rawImg.data);
             raw.putImageData(rawImg, 0, 0);
         }
         bakeSpriteOutline(raw, size, size, size);
         if (raw !== ctx) ctx.drawImage(raw.canvas, 0, 0);
         let codes = fallbackCodes;
-        if (material && (!identity.envoy || identity.trim)) {
+        if (material && (!livery || identity.trim)) {
             const m = surface(sw,sh);
             m.drawImage(material,sx,sy,sw,sh,0,0,sw,sh);
             codes = m.getImageData(0,0,sw,sh).data;
         }
         const image = ctx.getImageData(0,0,sw,sh);
-        if (identity.envoy && !identity.trim) {
+        if (livery && !identity.trim) {
             const data = image.data;
             for (let i = 0; i < data.length; i += 4) {
                 const alpha = data[i + 3];
@@ -657,11 +687,11 @@ export function clearLayerCaches() {
     }
 }
 
-export function avatarIdleCell(compositor, model, palette, variant, accessory, teamTrim, { envoy = false } = {}) {
+export function avatarIdleCell(compositor, model, palette, variant, accessory, teamTrim, { envoy = false, sovereign = false } = {}) {
     const source = compositor.assets.get(model);
     if (!source?.width) return null;
     const size = source.width / DIRECTIONS.length;
-    const identity = paletteIdentity(model, variant, teamTrim, compositor.assets.palettes?.[palette]?.trim, { envoy });
+    const identity = paletteIdentity(model, variant, teamTrim, compositor.assets.palettes?.[palette]?.trim, { envoy, sovereign });
     const body = canvasPoseCell(compositor.assets, identity, source, { sx: 0, sy: WALK_FRAMES*size, sw: size, sh: size });
     const hat = headLayer(compositor, model, accessory, palette, 'idle', 0, 0, 1, true);
     return bodyWithHead(body, hat);
