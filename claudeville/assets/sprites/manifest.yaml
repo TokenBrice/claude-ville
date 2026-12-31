@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-22-retire-opus-c"
+  assetVersion: "2026-12-31-cos-prism-wings"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -3315,6 +3315,33 @@ statusOverlays:
       strength: 0
       sources:
         - { id: emissive.overlay.ritual.kimi, kind: rune, geometry: sidecar, strength: 0.54 }
+
+  # Chief of Staff Hero Visuals (Option 4 — Unfurled Prism-Wings)
+  - id: overlay.cos.neon.wings.project
+    tool: map_object
+    prompt: "pixel art symmetrical angular silver-framed electric-cyan crystalline Prism-Wings for Project Chief of Staff Neon, hollow central spine gap, crisp 1px dark ink outline, transparent background"
+    width: 60
+    height: 44
+    anchor: [30, 22]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.cos.neon.wings.project, kind: rune, geometry: sidecar, strength: 0.44 }
+
+  - id: overlay.cos.neon.wings.global
+    tool: map_object
+    prompt: "pixel art symmetrical multi-tiered burnished-gold filigree and faceted electric-cyan seraphic stained-glass Prism-Wings for Global Chief of Staff Neon, hollow central spine gap, crisp 1px dark ink outline, transparent background"
+    width: 68
+    height: 50
+    anchor: [34, 25]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.cos.neon.wings.global, kind: rune, geometry: sidecar, strength: 0.52 }
 
   # W4-Pre 4.2 — The Glass 228x228 brass rim stamp (Spec 04 §4.7).
   # Baked deterministically by scripts/sprites/bake-inspection-glass.mjs:
