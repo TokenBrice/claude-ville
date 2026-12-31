@@ -2,6 +2,24 @@
 
 ---
 
+## v0.85.1 — *The Northern Envoy* · Dec 31, 2026
+
+Brings opt-in loopback remote peer sync into ClaudeVille so AI coding sessions running on another machine (such as an offloaded Mac over a local SSH tunnel) stream live into a single village—arriving through the Portal in frost-silver Northern Envoy Livery with night-only moon-silver lanterns, cool moonlight pools, underfoot Portal compass sigils, and dedicated host chrome across the TopBar, Sidebar, Dashboard, and Activity Panel.
+
+- **Opt-in loopback remote peer sync (`~/.claudeville/peers.json`).**
+  - Adds `claudeville/services/peerSync.js` to stream live sessions from configured loopback peer servers (`127.0.0.1` / `::1`) over WebSocket with automatic HTTP polling fallback, reconnect backoff, session ID namespacing (`peer:<peerId>:<sessionId>`), host provenance metadata (`host: { id, label, remote: true }`), and read-only remote transcript/history proxying.
+  - Integrates peer sessions into `watchManager.js` snapshots, WebSocket deltas, `/api/sessions`, `/api/perf`, and `spendJournal.js` daily spend tracking with zero runtime impact when no `peers.json` is configured.
+  - Surfaces remote host provenance in `ActivityPanel.js` while guarding local-only filesystem and external-focus actions on remote agents.
+- **Native World visuals: Northern Envoy Livery & night-only Portal cues.**
+  - Recolors remote peer villagers via an always-on OKLab **Northern Envoy Livery** (`PaletteSwap.js`, `AgentLayerRecords.js`, `Compositor.js`, `AgentSprite.js`, `AgentDrawPhases.js`, `AvatarCanvas.js`), shifting cloaks, hoods, pointed hats, and armor plate into cohesive frost-silver and glacier-blue across WebGPU, WebGL2, 0.5× Crowd LOD, Canvas 2D, action strips, and Sidebar/Dashboard/Activity Panel portraits while preserving dark outlines, warm skin tones, gilded gold/brass accents, and explicit Claude Code team trim sashes.
+  - Adds night-only Portal-forged cues (`CarriedLantern.js`, `WorldLightSources.js`, `AgentGroundMarks.js`): a moon-silver carried lantern (`carriedLanternStamp('moon')`) casting a cool glacier-cyan moonlight pool (`#8ad2ee`) alongside a 1-texel foreshortened 4-point Portal compass sigil hugging the contact shadow at dusk/night and disappearing completely in daylight.
+  - Routes remote peer arrivals through the village Portal (`CrowdStepper.js`, `IsometricRenderer.js`) and adds a silver-blue envoy crest to zoomed-out overview impostors.
+- **Host chrome, macro counts, search, and Dashboard filters.**
+  - Adds a conditional macro remote count chip (`N / MAC`, or `N / REMOTE` with multiple peers) to `TopBar.js` with click-to-frame camera targeting and per-host tooltip breakdown, hidden when no remote agents are present.
+  - Adds host pills to `Sidebar.js` project headers and agent rows, `DashboardRenderer.js` project sections, rows, and Needs Action call cards (with `Local` and per-host filter chips and remote `Open in Hobotnica` suppression), `WorldHoverPlate.js` hover plates, and `SearchIndex.js` host search (`mac`, peer id, `remote`).
+
+---
+
 ## v0.85.0 — *The Minstrel's Revel* · Dec 30, 2026
 
 Expands the Town Band's procedural soundtrack from 19 to 40 standalone pieces across Day and Night and introduces 5-tier activity-reactive musical scaling that grows smoothly from calm all-day melodies into driving medieval tavern-revel and midnight-bardcore anthems as the village scales toward 70–100+ active agents—alongside a Git shell-parser reconciliation fix and a refreshed server startup village banner.
