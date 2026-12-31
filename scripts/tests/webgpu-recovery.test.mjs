@@ -13,7 +13,6 @@ import * as store from '../../claudeville/src/presentation/character-mode/gpu/We
 // "worked on this page" state start over. Both GPU worlds are stand-ins.
 function resolve(specifier, context, next) {
     if (context.parentURL?.includes('/WorldBackendController.js?recovery=')) {
-        const key = new URL(context.parentURL).search;
         let source;
         if (specifier === './gpu/GpuWorldRenderer.js') {
             source = 'export const createGpuWorldRenderer = (...args) => globalThis.gpuBackends.createWebgl(...args)';
@@ -23,15 +22,17 @@ function resolve(specifier, context, next) {
         }
         // Uncached, unlike the real probe, so each page can count its calls.
         if (specifier === './gpu/WebglProbe.js') source = 'export const probeWebgl2Raster = () => globalThis.gpuBackends.raster()';
-        if (source) return { url: 'data:text/javascript,' + encodeURIComponent(source) + '#' + key, shortCircuit: true };
+        if (source) return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
     }
     return next(specifier, context);
 }
-if (Module.registerHooks) Module.registerHooks({ resolve });
+const SYNC_HOOKS = Boolean(Module.registerHooks);
+if (SYNC_HOOKS) Module.registerHooks({ resolve });
 else Module.register('data:text/javascript,' + encodeURIComponent('export ' + resolve.toString())); // Node 22.13
 
 const UA = 'Chrome/153';
 const MINUTE = 60 * 1000;
+const realSetTimeout = globalThis.setTimeout;
 
 function mockGlobal(t, name, value) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -49,6 +50,9 @@ function memoryStorage(entries = {}) {
 }
 
 async function flush() {
+    // Node 22.13 runs Module.register hooks on a worker thread, so dynamic
+    // import() needs a real timer turn beyond setImmediate under CI load.
+    if (!SYNC_HOOKS) await new Promise(resolveTimer => realSetTimeout(resolveTimer, 25));
     for (let i = 0; i < 6; i++) await nextTask();
 }
 
@@ -72,6 +76,7 @@ async function page(t, { search = '', local = {}, session = {}, userAgent = UA, 
     t.mock.method(console, 'warn', () => {});
     t.mock.method(console, 'info', () => {});
     t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
 
     const world = backend => {
         const self = {
@@ -133,7 +138,11 @@ async function page(t, { search = '', local = {}, session = {}, userAgent = UA, 
         resolveBackend: () => renderer.resolveBackend(controller, search),
         mount: () => renderer.initializeWorldBackend(canvas),
         pagehide: () => pageEvents.dispatchEvent(new Event('pagehide')),
-        tick: async ms => { t.mock.timers.tick(ms); await flush(); },
+        tick: async ms => {
+            if (!SYNC_HOOKS) await flush();
+            t.mock.timers.tick(ms);
+            await flush();
+        },
         landTerrain: () => { renderer.terrainCacheKey = renderer._terrainBakeKey(); },
         ready: () => JSON.parse(localStorage.getItem('cv-webgpu-ready')),
         outcome: () => JSON.parse(localStorage.getItem('cv-webgpu-outcome')),
@@ -249,13 +258,13 @@ test('retries stop after three, and timing is overridable', async t => {
     assert.equal(p.backends.prepare.mock.callCount(), 4);
 });
 
-for (const [label, options, calls, stored] of [
-    ['a plain browser stores it at once', {}, 1, true],
-    ['a browser that presented WebGPU retries and stores nothing', { local: READY }, 4, false],
-    ['a recent GPU crash retries and stores nothing', { session: { 'cv-gpu-crash-reload-at': String(Date.now() - MINUTE) } }, 4, false],
+for (const [label, makeOptions, calls, stored] of [
+    ['a plain browser stores it at once', () => ({}), 1, true],
+    ['a browser that presented WebGPU retries and stores nothing', () => ({ local: READY }), 4, false],
+    ['a recent GPU crash retries and stores nothing', () => ({ session: { 'cv-gpu-crash-reload-at': String(Date.now() - MINUTE) } }), 4, false],
 ]) {
     test('no-adapter: ' + label, async t => {
-        const p = await page(t, { search: '?renderer=webgpu', ...options });
+        const p = await page(t, { search: '?renderer=webgpu', ...makeOptions() });
         p.outcomes.push(...Array(4).fill('no-adapter'));
         const resolving = p.resolveBackend();
         for (const ms of [0, 250, 1000, 3000]) await p.tick(ms);
