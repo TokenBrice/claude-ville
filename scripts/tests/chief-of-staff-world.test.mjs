@@ -7,9 +7,10 @@ import anchors from '../../claudeville/assets/sprites/characters/anchors.json' w
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import {
-    COS_CROWN_GAP, COS_CROWN_ID_PREFIX, COS_WINGS_ID_PREFIX, COS_WINGS_OVERLAY_IDS,
-    clearChiefOfStaffRegaliaCache, cosCrownStamp, cosEmissiveGateFloor, cosRegaliaHoverLift,
-    cosWingsOrigin, cosWingsOverlayId, cosWingsStamp, normalizeChiefOfStaffScope,
+    COS_CROWN_GAP, COS_CROWN_ID_PREFIX, COS_UPDRAFT_ID_PREFIX, COS_WINGS_ID_PREFIX, COS_WINGS_OVERLAY_IDS,
+    GLOBAL_COS_LEVITATION_BASE_PX, clearChiefOfStaffRegaliaCache, cosCrownStamp, cosEmissiveGateFloor,
+    cosGlobalLevitationLift, cosRegaliaHoverLift, cosUpdraftFrame, cosUpdraftStamp, cosWingsOrigin,
+    cosWingsOverlayId, cosWingsStamp, normalizeChiefOfStaffScope,
 } from '../../claudeville/src/presentation/character-mode/ChiefOfStaffRegalia.js';
 import {
     COS_DAIS_PAD, contactShadowWidth, cosDaisStamp, groundMarkDepth, groundRingPlan,
@@ -67,12 +68,13 @@ test('scope normalization rejects unknown roles and resolves only the two author
     }
 });
 
-function checkArt(canvas, maxAlpha, wings) {
+function checkArt(canvas, maxAlpha, { hollowSpine = false, hollowLowerSpineY = null, forbidCyan = false, forbidPurple = false } = {}) {
     const { width, height } = canvas;
     const art = pixels(canvas);
     const glow = pixels(canvas.__cvEmissive);
     let ink = 0;
     let luminous = 0;
+    let opaque = 0;
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
             const i = 4 * (y * width + x);
@@ -80,7 +82,16 @@ function checkArt(canvas, maxAlpha, wings) {
             assert.equal(rgb(art, i), rgb(art, j));
             assert.equal(art[i + 3], art[j + 3]);
             assert.ok(art[i + 3] === 0 || art[i + 3] === 255);
-            if (wings && Math.abs(x + 0.5 - width / 2) < 3) assert.equal(art[i + 3], 0, 'hollow spine');
+            if (art[i + 3] === 255) {
+                opaque++;
+                const r = art[i], g = art[i + 1], b = art[i + 2];
+                if (forbidCyan) assert.ok(!(b > r + 15 && g >= r), `unexpected cyan pixel #${rgb(art, i).toString(16)} at ${x},${y}`);
+                if (forbidPurple) assert.ok(!(b > g + 15 && r > g + 15), `unexpected purple pixel #${rgb(art, i).toString(16)} at ${x},${y}`);
+            }
+            if (hollowSpine && Math.abs(x + 0.5 - width / 2) < 3) assert.equal(art[i + 3], 0, 'hollow spine');
+            if (hollowLowerSpineY != null && y >= hollowLowerSpineY && Math.abs(x + 0.5 - width / 2) < 3) {
+                assert.equal(art[i + 3], 0, 'hollow lower torso spine');
+            }
             if (rgb(art, i) === 0x060402) ink++;
             if (glow[i + 3]) {
                 luminous++;
@@ -91,26 +102,76 @@ function checkArt(canvas, maxAlpha, wings) {
             }
         }
     }
-    assert.ok(ink > 0 && luminous > 0);
+    assert.ok(opaque > 0 && luminous > 0);
+    return { ink, luminous, opaque };
 }
 
-rasterTest('fallback wings and sovereign crest are symmetric, keyed, cached and emit only on facets', () => {
+rasterTest('fallback wings, sovereign crest and updraft stamps are symmetric, keyed, cached and emit cleanly', () => {
     for (const scope of SCOPES) {
         const wings = cosWingsStamp(scope);
-        assert.deepEqual([wings.width, wings.height], scope === 'project' ? [60, 44] : [68, 50]);
+        assert.deepEqual([wings.width, wings.height], scope === 'project' ? [60, 44] : [76, 58]);
         assert.equal(wings.fromAsset, false);
         assert.equal(wings.source.__cvEmissive, wings.emissive);
         assert.equal(wings.materialName, 'glass-rune');
         assert.equal(cosWingsStamp(scope).source, wings.source);
-        checkArt(wings.source, scope === 'project' ? 0.44 : 0.52, true);
+        const stats = checkArt(wings.source, scope === 'project' ? 0.44 : 0.52, {
+            hollowSpine: scope === 'project',
+            hollowLowerSpineY: scope === 'global' ? 34 : null,
+            forbidCyan: scope === 'global',
+        });
+        assert.ok(stats.ink > 0);
     }
     assert.equal(cosCrownStamp('project'), null);
     const crest = cosCrownStamp('global');
     assert.deepEqual([crest.width, crest.height], [17, 11]);
-    checkArt(crest, 0.52, false);
+    const crestStats = checkArt(crest, 0.52, { forbidCyan: true });
+    assert.ok(crestStats.ink > 0);
     assert.equal(cosCrownStamp('GLOBAL'), crest);
+
+    assert.equal(COS_UPDRAFT_ID_PREFIX, 'cos-updraft:');
+    assert.equal(GLOBAL_COS_LEVITATION_BASE_PX, 7);
+    const updraftFrames = [0, 1, 2].map(frame => cosUpdraftStamp(frame));
+    assert.equal(new Set(updraftFrames).size, 3);
+    for (const stamp of updraftFrames) {
+        assert.equal(cosUpdraftStamp(updraftFrames.indexOf(stamp)), stamp);
+        assert.ok(stamp.__anchorX === (stamp.width >> 1) && stamp.__anchorY === stamp.height - 1);
+        checkArt(stamp, 0.52, { forbidCyan: true, forbidPurple: true });
+    }
     clearChiefOfStaffRegaliaCache();
     assert.notEqual(cosCrownStamp('global'), crest);
+    assert.notEqual(cosUpdraftStamp(0), updraftFrames[0]);
+});
+
+test('authored Global CoS wings + sunburst halo PNG and emissive sidecar are 76x58, symmetric and cyan-free', () => {
+    const art = PNG.sync.read(readFileSync(new URL(
+        '../../claudeville/assets/sprites/overlays/overlay.cos.neon.wings.global.png', import.meta.url)));
+    const glow = PNG.sync.read(readFileSync(new URL(
+        '../../claudeville/assets/sprites/overlays/overlay.cos.neon.wings.global.emissive.png', import.meta.url)));
+    assert.deepEqual([art.width, art.height], [76, 58]);
+    assert.deepEqual([glow.width, glow.height], [76, 58]);
+    let luminous = 0;
+    for (let y = 0; y < art.height; y++) {
+        for (let x = 0; x < art.width; x++) {
+            const i = 4 * (y * art.width + x);
+            const j = 4 * (y * art.width + (art.width - 1 - x));
+            assert.equal(rgb(art.data, i), rgb(art.data, j));
+            assert.equal(art.data[i + 3], art.data[j + 3]);
+            assert.ok(art.data[i + 3] === 0 || art.data[i + 3] === 255);
+            if (art.data[i + 3] === 255) {
+                assert.ok(art.data[i + 2] <= art.data[i] + 10, `no cyan/cool bleed at ${x},${y}`);
+            }
+            if (y >= 34 && Math.abs(x + 0.5 - art.width / 2) < 3) {
+                assert.equal(art.data[i + 3], 0, 'hollow lower torso spine');
+            }
+            if (glow.data[i + 3] > 0) {
+                luminous++;
+                assert.equal(art.data[i + 3], 255);
+                assert.notEqual(rgb(art.data, i), 0x060402);
+                assert.ok(glow.data[i + 3] <= Math.round(255 * 0.52));
+            }
+        }
+    }
+    assert.ok(luminous > 0);
 });
 
 rasterTest('decoded wing assets supersede cached fallbacks and pick up either emissive sidecar API', doc => {
@@ -143,7 +204,7 @@ test('wing sockets follow both axes of every Neon head strip and facing at autho
                 const [x, y] = anchor || idle;
                 for (const scale of [1, 0.5]) {
                     for (const scope of SCOPES) {
-                        const [w, h, shoulder] = scope === 'global' ? [68, 50, 31] : [60, 44, 33];
+                        const [w, h, shoulder] = scope === 'global' ? [76, 58, 31] : [60, 44, 33];
                         const mark = cosWingsOrigin(10, 20, 92 * scale, NEON, w, h, scope, group, dir, frame);
                         assert.equal(mark.x + w / 2, 10 + 46 * scale + Math.round((x - idle[0]) * scale));
                         assert.equal(mark.baseY + h / 2, 20 + Math.round((shoulder + y - idle[1]) * scale));
@@ -154,7 +215,7 @@ test('wing sockets follow both axes of every Neon head strip and facing at autho
     }
 });
 
-test('levitation is seeded, one texel high, periodic and still under reduced motion', () => {
+test('levitation and updraft cycle are seeded, periodic and hold static rest height under reduced motion', () => {
     const cycle = id => Array.from({ length: 52 }, (_, i) => cosRegaliaHoverLift(id, 50 * i));
     const samples = cycle('project-1');
     assert.deepEqual(new Set(samples), new Set([0, -1]));
@@ -163,7 +224,13 @@ test('levitation is seeded, one texel high, periodic and still under reduced mot
         assert.equal(cosRegaliaHoverLift('project-1', 50 * i + 2600), lift);
         assert.equal(cosRegaliaHoverLift('project-1', 50 * i, false), 0);
         assert.equal(cosRegaliaHoverLift('project-1', 50 * i, -1), 0);
+        assert.equal(cosGlobalLevitationLift('project-1', 50 * i), 7 - lift);
+        assert.equal(cosGlobalLevitationLift('project-1', 50 * i, false), 7);
+        assert.equal(cosGlobalLevitationLift('project-1', 50 * i, 0), 7);
     });
+    const updraftCycle = Array.from({ length: 6 }, (_, i) => cosUpdraftFrame('global-2', i * 520));
+    assert.deepEqual(new Set(updraftCycle), new Set([0, 1, 2]));
+    assert.equal(cosUpdraftFrame('global-2', 1040, false), 0);
 });
 
 test('the dais replaces repo ink and yields to portal, routine, attention, hover and selection', () => {
@@ -200,8 +267,15 @@ rasterTest('each dais includes the inked tips inside selection and label clearan
                 assert.equal(art[i + 3], 255);
                 colors.add(rgb(art, i));
             }
-            for (const color of [0x140e0a, 0x54deff, cosScope === 'global' ? 0xfae174 : 0xd0e8f8]) {
-                assert.ok(colors.has(color));
+            const expectedColors = cosScope === 'global'
+                ? [0x140e0a, 0x732a31, 0xa4463f, 0x8a5a28, 0xd4984e, 0xebb754, 0xfae174, 0xfff8e6]
+                : [0x140e0a, 0x54deff, 0xd0e8f8];
+            for (const color of expectedColors) {
+                assert.ok(colors.has(color), `missing #${color.toString(16)} on ${cosScope} dais at width ${contentWidth}`);
+            }
+            if (cosScope === 'global') {
+                assert.equal(colors.has(0x54deff), false, 'zero cyan on Global CoS starburst dais');
+                assert.equal(colors.has(0xa6f4ff), false, 'zero ice-cyan on Global CoS starburst dais');
             }
             const options = { x: 100, y: 80, contentWidth, cosScope, status: AgentStatus.IDLE };
             const marks = resolveGroundMarks(options);
@@ -226,26 +300,41 @@ function neonSprite(doc, t, scope) {
     return sprite;
 }
 
-rasterTest('both resident backends get full-size wings, body and a single crest in depth order', (doc, t) => {
+rasterTest('both resident backends get full-size wings, body, updraft (global) and a single crest in depth order', (doc, t) => {
     const sprite = neonSprite(doc, t, 'project');
     const ctx = doc.makeSprite(160, 160, () => {}).getContext('2d');
     sprite.setGpuWorldEnabled(true);
     let profile = null;
+    let projectBodyY = null;
     for (const scope of SCOPES) {
         sprite.agent.chiefOfStaffScope = scope;
         sprite.draw(ctx, 1, 'budget');
         assert.notEqual(sprite._drawProfile, profile);
         profile = sprite._drawProfile;
         assert.equal(sprite._resolveDrawProfile(), profile);
-        const [back, body, head] = sprite.getGpuWorldRecords();
-        assert.equal(sprite.getGpuWorldRecords().length, 3);
-        assert.deepEqual([back.layer, body.layer, head.layer], [1, 2, 3]);
+        const records = sprite.getGpuWorldRecords();
+        const isGlobal = scope === 'global';
+        assert.equal(records.length, isGlobal ? 4 : 3);
+        const [updraft, back, body, head] = isGlobal ? records : [null, ...records];
+        assert.deepEqual(records.map(r => r.layer), isGlobal ? [0, 1, 2, 3] : [1, 2, 3]);
         assert.equal(body.frameGeometry.lod, false);
         assert.equal(body.width, 92);
+        if (isGlobal) {
+            assert.equal(body.y, projectBodyY - GLOBAL_COS_LEVITATION_BASE_PX, 'Global CoS levitates statically -7px under reduced motion');
+            assert.equal(sprite._placeY, 100, 'ground placement stays anchored on flagstones');
+            assert.equal(updraft.id, 'cos-updraft:cos-regular');
+            assert.equal(updraft.elevation, 0.38);
+            assert.equal(updraft.writesDepth, false);
+            assert.equal(updraft.emissiveSource, updraft.source.__cvEmissive);
+            assert.equal(sprite._poseCell.dy, body.y, 'x-ray pose cell lifts with levitating body');
+        } else {
+            projectBodyY = body.y;
+            assert.equal(sprite._cosUpdraftMark, null);
+        }
         assert.equal(back.id, 'cos-wings:cos-regular');
         assert.equal(back.elevation, 0.50);
         assert.equal(back.writesDepth, false);
-        assert.equal(head.id, scope === 'global' ? 'cos-crown:cos-regular' : 'neon-prism:cos-regular');
+        assert.equal(head.id, isGlobal ? 'cos-crown:cos-regular' : 'neon-prism:cos-regular');
         assert.equal(head.elevation, 0.56);
         assert.equal(head.writesDepth, undefined);
         for (const mark of [back, head]) {
@@ -254,8 +343,8 @@ rasterTest('both resident backends get full-size wings, body and a single crest 
             assert.equal(mark.alpha, body.alpha);
             assert.equal(mark.sourceKind, 'individual');
         }
-        assert.equal(!!sprite._neonPrismMark, scope === 'project');
-        assert.equal(!!sprite._cosCrownMark, scope === 'global');
+        assert.equal(!!sprite._neonPrismMark, !isGlobal);
+        assert.equal(!!sprite._cosCrownMark, isGlobal);
         const [ax, ay] = anchors.models[NEON].headApex.idle.se[0];
         assert.equal(head.x + (head.width >> 1), body.x + ax);
         assert.equal(head.y + head.height + 2, body.y + ay);
@@ -265,15 +354,30 @@ rasterTest('both resident backends get full-size wings, body and a single crest 
         assert.equal(ground[1].source, cosDaisStamp(scope, contactShadowWidth(sprite._stableContentWidth()) + COS_DAIS_PAD[scope]));
         assert.ok(sprite.identityLabelTopPx(2) >= (ground[1].y + ground[1].height - sprite.y) * 2 + 2);
     }
+    // Seated and ground-sit distress drop levitation and updraft cleanly to 0.
+    sprite.agent.chiefOfStaffScope = 'global';
+    sprite._seatedSeat = () => ({ id: 'bench-1', occluder: 'bench' });
+    sprite.draw(ctx, 2);
+    assert.equal(sprite._cosUpdraftMark, null, 'seated Global CoS drops updraft');
+    assert.equal(sprite.getGpuWorldRecords().some(r => r.id === 'cos-updraft:cos-regular'), false);
+    sprite._seatedSeat = () => null;
+    sprite._distressPose = () => 'limited';
+    sprite.draw(ctx, 2);
+    assert.equal(sprite._cosUpdraftMark, null, 'ground-sit distress drops updraft');
+    sprite._distressPose = () => null;
+
+    sprite.agent.chiefOfStaffScope = 'global';
+    assert.equal(sprite.signatureAccent(), '#ebb754', 'solo Global CoS signature clasp uses Imperial Gold, not cyan');
     sprite.agent.chiefOfStaffScope = null;
     sprite.draw(ctx, 2);
+    assert.equal(sprite._cosUpdraftMark, null);
     assert.equal(sprite._cosWingsMark, null);
     assert.equal(sprite._cosCrownMark, null);
     assert.ok(sprite._neonPrismMark);
     assert.deepEqual(sprite._groundMarks.map(m => m.kind), ['shadow']);
 });
 
-rasterTest('Canvas blits the same ground, back, body and head stamps with day and night compensation', (doc, t) => {
+rasterTest('Canvas blits the same ground, updraft (global), back, body and head stamps with day and night compensation', (doc, t) => {
     const sprite = neonSprite(doc, t, 'global');
     const ctx = doc.makeSprite(160, 160, () => {}).getContext('2d');
     const calls = [];
@@ -282,21 +386,31 @@ rasterTest('Canvas blits the same ground, back, body and head stamps with day an
     const night = canvasBodyNight(evaluateGrade({ minuteOfDay: 1320, weather: { type: 'clear' } }), 1);
     for (const scope of SCOPES) {
         sprite.agent.chiefOfStaffScope = scope;
+        const isGlobal = scope === 'global';
         for (const grade of [null, night]) {
             calls.length = 0;
             sprite.canvasBodyNight = grade;
             sprite.draw(ctx, 2, 'budget');
+            const updraft = sprite._cosUpdraftMark;
             const back = sprite._cosWingsMark;
             const head = sprite._cosCrownMark || sprite._neonPrismMark;
             assert.equal(sprite._lowZoomImpostor, false);
-            assert.equal(calls.length, 5);
+            assert.equal(calls.length, isGlobal ? 6 : 5);
             assert.equal(calls[1].source, sprite._groundMarks[1].stamp);
             const paint = source => grade ? nightBodyCell(source, grade) : source;
-            assert.equal(calls[2].source, paint(back.source));
-            assert.deepEqual(calls[2].args, [back.x, back.y]);
-            assert.equal(calls[3].source, grade ? nightBodyCell(sprite.spriteCanvas, grade, sprite.currentPoseCell()) : sprite.spriteCanvas);
-            assert.equal(calls[4].source, paint(head.stamp));
-            assert.deepEqual(calls[4].args, [head.x, head.y]);
+            let idx = 2;
+            if (isGlobal) {
+                assert.equal(calls[idx].source, paint(updraft.stamp));
+                assert.deepEqual(calls[idx].args, [updraft.x, updraft.y]);
+                idx++;
+            }
+            assert.equal(calls[idx].source, paint(back.source));
+            assert.deepEqual(calls[idx].args, [back.x, back.y]);
+            idx++;
+            assert.equal(calls[idx].source, grade ? nightBodyCell(sprite.spriteCanvas, grade, sprite.currentPoseCell()) : sprite.spriteCanvas);
+            idx++;
+            assert.equal(calls[idx].source, paint(head.stamp));
+            assert.deepEqual(calls[idx].args, [head.x, head.y]);
             assert.equal(sprite._headTopY(), Math.min(back.baseY, head.baseY));
         }
     }
@@ -401,7 +515,10 @@ test('V5 command light pools are steady, capped and limited to active chiefs at 
     renderer.motionTimeMs = 8000;
     renderer.motionScale = 1;
     assert.deepEqual(pools(0), dusk);
-    assert.deepEqual(dusk.map(l => [l.ownerId, l.radius, l.intensity]), [['a', 24, 0.22], ['b', 30, 0.30]]);
+    assert.deepEqual(dusk.map(l => [l.ownerId, l.color, l.radius, l.intensity]), [
+        ['a', '#54deff', 24, 0.22],
+        ['b', '#ffcf7a', 32, 0.32],
+    ]);
     for (const light of dusk) {
         assert.deepEqual(light.ground, { x: 3, y: 4 });
         assert.equal(light.height, 0);

@@ -574,7 +574,9 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     const trembleX = seat || distress ? 0 : this._contextStrainTremble();
     const dx = drawX - Math.round(anchor.cx2 / 2) + trembleX;
     // Raise the whole pose, leaving its ground marks and label on the walk plane.
-    const levitationPx = this.agent?.isGlobalChiefOfStaff && !seat && !distress && !departedTableau(this)
+    const isGlobalCos = this.agent?.isGlobalChiefOfStaff === true
+        || normalizeChiefOfStaffScope(this.agent?.chiefOfStaffScope) === 'global';
+    const levitationPx = isGlobalCos && !seat && !distress && !departedTableau(this)
         ? cosGlobalLevitationLift(this.agent.id, this._motionNowMs(), this.motionScale > 0) : 0;
     const dy = seat
         ? this._seatedBodyY(seat, pose, anchor, drawY) + (this._patronWaitTier() >= PATRON_SLUMP_TIER ? PATRON_SLUMP_TEXELS : 0)

@@ -2728,9 +2728,12 @@ export class AgentSprite {
         return identity.spriteId || defaultSpriteIdForProvider(this._providerKey());
     }
 
-    /** Accent tone for the signature clasp: team trim first, then provider trim. */
+    /** Accent tone for the signature clasp: team trim first, sovereign gold for Global CoS, then provider trim. */
     signatureAccent() {
-        return this._teamTrimAccent() || this._providerTrimColor();
+        const team = this._teamTrimAccent();
+        if (team) return team;
+        if (normalizeChiefOfStaffScope(this.agent?.chiefOfStaffScope) === 'global') return ART_RAMPS.trimGold[2];
+        return this._providerTrimColor();
     }
 
     // 2.4 — one stamp for every distance. Screen-fixed cell size (1 px at
