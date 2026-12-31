@@ -36,6 +36,8 @@ export const LANTERN_INTENSITY = 0.72;
 // body under 2 px from a light's foot).
 export const LANTERN_HEIGHT = 14;
 export const LANTERN_COLOR = '#ffc95e';
+// Cool moon-silver / glacier-cyan fixture pool for remote peer villagers at night.
+export const ENVOY_LANTERN_COLOR = '#8ad2ee';
 export const LANTERN_ID_PREFIX = 'carried-lantern:';
 // World px from the standing carrier's foot to the stamp's foot.
 export const LANTERN_SET_DOWN = Object.freeze({ x: 9, y: 2 });
@@ -47,6 +49,8 @@ export const LANTERN_SET_DOWN = Object.freeze({ x: 9, y: 2 });
 // while staying under the NEEDS YOU bell (#e8d44d).
 const GLASS_AMBER = '#e8762b';
 const CORE_AMBER = '#d99a45';
+const GLASS_MOON = '#7eb7d6';
+const CORE_MOON = ART_RAMPS.seaPath[3];
 export const LANTERN_EMISSION_ALPHA = 0.55;
 const FLAME_EMISSION = `rgba(%c, ${LANTERN_EMISSION_ALPHA})`;
 
@@ -60,7 +64,7 @@ const ROWS = Object.freeze([
     '..DD..',
 ]);
 
-let stampCache = null;
+const stampCache = new Map();
 
 function paint(colourFor) {
     const canvas = document.createElement('canvas');
@@ -83,20 +87,25 @@ function hexRgb(hex) {
     return `${n >> 16}, ${(n >> 8) & 255}, ${n & 255}`;
 }
 
-// A 6x7 iron lantern: a ring, a cap, a 2x3 flame-amber core between deeper glass,
-// a base. Returns a canvas whose top-centre is the ring (the hand point) and
-// whose bottom row is the foot, with `__cvEmissive`, its emissive companion
-// (core and glass only). Never animated.
-export function carriedLanternStamp() {
-    if (stampCache) return stampCache;
+// A 6x7 iron lantern: a ring, a cap, a 2x3 lit core between tinted glass,
+// a base. `variant` is `'warm'` (local amber flame) or `'moon'` (remote peer
+// moon-silver lantern). Returns a canvas whose top-centre is the ring (the
+// hand point) and whose bottom row is the foot, with `__cvEmissive`, its
+// emissive companion (core and glass only). Never animated.
+export function carriedLanternStamp(variant = 'warm') {
+    const mode = variant === 'moon' ? 'moon' : 'warm';
+    const cached = stampCache.get(mode);
+    if (cached) return cached;
     if (typeof document === 'undefined') return null;
-    const albedo = { D: ART_RAMPS.stone[0], A: GLASS_AMBER, C: CORE_AMBER };
+    const albedo = mode === 'moon'
+        ? { D: ART_RAMPS.stone[0], A: GLASS_MOON, C: CORE_MOON }
+        : { D: ART_RAMPS.stone[0], A: GLASS_AMBER, C: CORE_AMBER };
     const canvas = paint(code => albedo[code] || null);
     canvas.__cvEmissive = paint(code => (code === 'A' || code === 'C'
         ? FLAME_EMISSION.replace('%c', hexRgb(albedo[code]))
         : null));
-    canvas.__cvGroundKey = 'carried-lantern:7';
-    stampCache = canvas;
+    canvas.__cvGroundKey = mode === 'moon' ? 'carried-lantern:moon:7' : 'carried-lantern:7';
+    stampCache.set(mode, canvas);
     return canvas;
 }
 

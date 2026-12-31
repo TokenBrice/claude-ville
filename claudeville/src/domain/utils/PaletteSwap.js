@@ -210,7 +210,85 @@ export function paletteSwapColors(paletteSource, trimRamp, variant, teamTrim) {
     };
 }
 
-export function applyPaletteSwap(rgba, variant, { robe, turns, trim, targetTrim }) {
+// Northern Envoy Livery (remote peer villagers): projects garment, cloak,
+// hood, and armor plate onto frost-silver and glacier-blue in OKLab while
+// keeping dark outlines, warm skin tones, and gilded brass/gold accents
+// untouched so remote villagers read natively across World and portraits.
+const ENVOY_HUE_RAD = (242 * Math.PI) / 180;
+const ENVOY_COS = Math.cos(ENVOY_HUE_RAD);
+const ENVOY_SIN = Math.sin(ENVOY_HUE_RAD);
+
+export function shiftEnvoyLiveryRgb([r, g, b]) {
+    const [L, a, bb] = srgbToOklab(r, g, b);
+    if (L < 0.21) return [r, g, b];
+    const C = Math.hypot(a, bb);
+    let hueDeg = Math.atan2(bb, a) * (180 / Math.PI);
+    if (hueDeg < 0) hueDeg += 360;
+    // Preserve natural skin/flesh tones.
+    if (hueDeg >= 22 && hueDeg <= 62 && L >= 0.42 && L <= 0.90 && C >= 0.028 && C <= 0.14) {
+        return [r, g, b];
+    }
+    // Preserve gilded gold/brass trim, crowns, and clasps.
+    if (hueDeg >= 62 && hueDeg <= 104 && C >= 0.068 && L >= 0.45) {
+        return [r, g, b];
+    }
+    const isPaleCloth = L >= 0.72 && C < 0.068;
+    let nextL;
+    let targetC;
+    if (isPaleCloth) {
+        nextL = Math.min(0.95, L + 0.04);
+        targetC = 0.022;
+    } else {
+        nextL = Math.min(0.92, Math.max(0.25, 0.16 + L * 0.92));
+        const midWeight = Math.sin(Math.max(0, Math.min(1, (nextL - 0.22) / 0.72)) * Math.PI);
+        targetC = Math.min(0.072, 0.024 + midWeight * 0.048 + Math.min(0.016, C * 0.14));
+    }
+    return oklabToSrgb(nextL, targetC * ENVOY_COS, targetC * ENVOY_SIN).map(Math.round);
+}
+
+export function applyEnvoyLivery(rgba) {
+    const shifted = new Map();
+    for (let i = 0; i < rgba.length; i += 4) {
+        if (rgba[i + 3] < 16) continue;
+        const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        const key = (r << 16) | (g << 8) | b;
+        let out = shifted.get(key);
+        if (!out) {
+            out = shiftEnvoyLiveryRgb([r, g, b]);
+            shifted.set(key, out);
+        }
+        rgba[i] = out[0];
+        rgba[i + 1] = out[1];
+        rgba[i + 2] = out[2];
+    }
+}
+
+export function applyPaletteSwap(rgba, variant, { robe = [], turns = null, trim = [], targetTrim = null } = {}, { envoy = false } = {}) {
+    if (envoy) {
+        const shifted = new Map();
+        for (let i = 0; i < rgba.length; i += 4) {
+            if (rgba[i + 3] < 16) continue;
+            const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+            const trimSource = targetTrim && trim.length
+                ? trim.find(source => nearPaletteColor(r, g, b, source))
+                : null;
+            let out;
+            if (trimSource) {
+                out = shiftTrimColor(r, g, b, trimSource, targetTrim);
+            } else {
+                const key = (r << 16) | (g << 8) | b;
+                out = shifted.get(key);
+                if (!out) {
+                    out = shiftEnvoyLiveryRgb([r, g, b]);
+                    shifted.set(key, out);
+                }
+            }
+            rgba[i] = out[0];
+            rgba[i + 1] = out[1];
+            rgba[i + 2] = out[2];
+        }
+        return;
+    }
     if (!robe.length && !trim.length) return;
     // One OKLab shift per distinct garment colour.
     const shifted = new Map();

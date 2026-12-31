@@ -16,7 +16,7 @@ import { worldToTile } from './Projection.js';
 import { isoFromTile } from './WorldFrameRenderer.js';
 import { lookStrength } from './LookStrengths.js';
 import {
-    LANTERN_COLOR, LANTERN_HEIGHT, LANTERN_ID_PREFIX, lanternCandidate, lanternIntensity, lanternPoolRadius, selectLanternCarriers,
+    ENVOY_LANTERN_COLOR, LANTERN_COLOR, LANTERN_HEIGHT, LANTERN_ID_PREFIX, lanternCandidate, lanternIntensity, lanternPoolRadius, selectLanternCarriers,
 } from './CarriedLantern.js';
 import { GPU_ATTENTION_LIGHT_PRIORITY, effectBudgetMode } from './gpu/GpuWorldPolicy.js';
 import { NEUTRAL_GRADE } from './GradeEvaluator.js';
@@ -413,7 +413,7 @@ export const worldLightSources = {
                 y: foot.y - LANTERN_HEIGHT,
                 ground: foot,
                 height: LANTERN_HEIGHT,
-                color: LANTERN_COLOR,
+                color: carrier.sprite?.agent?.isRemote ? ENVOY_LANTERN_COLOR : LANTERN_COLOR,
                 radius: lanternPoolRadius(strength, carrier.crowded),
                 intensity: lanternIntensity(strength, core),
                 priority: carrier.sprite?.moving === true ? 0 : -1, // NE v0.67.1 L

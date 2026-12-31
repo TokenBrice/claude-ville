@@ -49,9 +49,15 @@ const HOVER_RING_PAD = 8;
 // The repo course sits one texel outside the contact shadow, inside every
 // status, hover and selection ring, at a lighter strength than they do.
 const REPO_RING_PAD = 2;
+const PORTAL_RING_PAD = 2;
 const REPO_RING_ALPHA = 200;
 const REPO_KEYLINE_ALPHA = 96;
 const HOVER_RING_ALPHA = 225;
+const PORTAL_COMPASS_RING = ART_RAMPS.seaPath[2];
+const PORTAL_COMPASS_POINT = ART_RAMPS.seaPath[3];
+const PORTAL_COMPASS_ALPHA = 220;
+const PORTAL_COMPASS_POINT_ALPHA = 245;
+const PORTAL_KEYLINE_ALPHA = 175;
 
 // Tier-A palette gold for selection (outer gleam L=0.74, inner body S=0.68)
 // and quieter parchment cream for 1-texel hover.
@@ -611,13 +617,109 @@ export function statusArcStamp(kind, width, color, alpha = 235) {
     return canvas;
 }
 
+// Underfoot 4-point isometric Portal compass sigil for remote peer villagers
+// at night: a crisp 1-texel glacier-silver ellipse hugging the contact shadow
+// with four foreshortened cardinal compass points (2 px E/W, 1 px N/S) and a
+// #140e0a ink keyline so it holds over stone and under moonlight pools.
+export function portalCompassStamp(width) {
+    const w = Math.max(8, Math.round((Number(width) || 0) / 2) * 2);
+    const key = `portal-compass|${w}`;
+    const cached = STAMP_CACHE.get(key);
+    if (cached) return cached;
+    const h = Math.max(7, Math.round(w * RING_ASPECT) | 1);
+    const ox = 3;
+    const oy = 2;
+    const cw = w + ox * 2;
+    const ch = h + oy * 2;
+    const canvas = makeCanvas(cw, ch);
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const image = ctx.createImageData(cw, ch);
+    const inside = ellipseMask(w, h);
+    const mark = new Uint8Array(cw * ch);
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const index = y * w + x;
+            if (!inside[index]) continue;
+            const edge = x === 0 || x === w - 1 || y === 0 || y === h - 1
+                || !inside[index - 1] || !inside[index + 1]
+                || !inside[index - w] || !inside[index + w];
+            if (edge) mark[(y + oy) * cw + (x + ox)] = 1;
+        }
+    }
+    const setPoint = (px, py) => {
+        if (px >= 0 && px < cw && py >= 0 && py < ch) mark[py * cw + px] = 2;
+    };
+    const mx = cw >> 1;
+    const my = ch >> 1;
+    // West & East cardinal points (2 texels outward on iso X).
+    setPoint(ox - 2, my);
+    setPoint(ox - 1, my);
+    setPoint(ox, my - 1);
+    setPoint(ox, my);
+    setPoint(ox, my + 1);
+    const rightEdge = ox + w - 1;
+    setPoint(rightEdge + 2, my);
+    setPoint(rightEdge + 1, my);
+    setPoint(rightEdge, my - 1);
+    setPoint(rightEdge, my);
+    setPoint(rightEdge, my + 1);
+    // North & South cardinal points (1 texel outward, foreshortened on iso Y).
+    setPoint(mx - 1, oy - 1);
+    setPoint(mx, oy - 1);
+    setPoint(mx - 2, oy);
+    setPoint(mx - 1, oy);
+    setPoint(mx, oy);
+    setPoint(mx + 1, oy);
+    const bottomEdge = oy + h - 1;
+    setPoint(mx - 1, bottomEdge + 1);
+    setPoint(mx, bottomEdge + 1);
+    setPoint(mx - 2, bottomEdge);
+    setPoint(mx - 1, bottomEdge);
+    setPoint(mx, bottomEdge);
+    setPoint(mx + 1, bottomEdge);
+
+    const ringRgb = hexRgb(PORTAL_COMPASS_RING);
+    const pointRgb = hexRgb(PORTAL_COMPASS_POINT);
+    for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+            const idx = y * cw + x;
+            const kind = mark[idx];
+            if (kind === 1) {
+                setPixel(image.data, idx, ringRgb, PORTAL_COMPASS_ALPHA);
+            } else if (kind === 2) {
+                setPixel(image.data, idx, pointRgb, PORTAL_COMPASS_POINT_ALPHA);
+            } else {
+                const ex = x - ox;
+                const ey = y - oy;
+                const inEllipse = ex >= 0 && ex < w && ey >= 0 && ey < h && inside[ey * w + ex] === 1;
+                const belowLit = y > 0 && mark[idx - cw] > 0;
+                const touchesPoint = (x > 0 && mark[idx - 1] === 2)
+                    || (x + 1 < cw && mark[idx + 1] === 2)
+                    || (y > 0 && mark[idx - cw] === 2)
+                    || (y + 1 < ch && mark[idx + cw] === 2);
+                if (!inEllipse && (belowLit || touchesPoint)) {
+                    setPixel(image.data, idx, KEYLINE_RGB, PORTAL_KEYLINE_ALPHA);
+                }
+            }
+        }
+    }
+    ctx.putImageData(image, 0, 0);
+    canvas.__cvGroundKey = key;
+    canvas.__anchorX = mx;
+    canvas.__anchorY = my;
+    STAMP_CACHE.set(key, canvas);
+    return canvas;
+}
+
 // Which rings a body's ground carries, in paint order (pure, so the priority
 // is testable without a canvas). Action-needed rings always win; static
 // WORKING split arcs and WAITING dashed arcs sit below them (when admitted by
 // MarkGovernor WORKING tier), IDLE carries nothing, and the W7.4 repo course
 // stays available for non-idle states without a status mark. A crew colour
 // takes the course's place under every state: who a teammate is does not
-// change with what it does. Selection and hover sit outside all of them.
+// change with what it does. At dusk/night remote peer villagers carry the
+// Portal compass sigil hugging the shadow. Selection and hover sit outside all of them.
 export function groundRingPlan({
     status = null,
     selected = false,
@@ -625,10 +727,12 @@ export function groundRingPlan({
     repo = null,
     crew = null,
     routineStatus = true,
+    portalNight = false,
 } = {}) {
     const plan = [];
     const statusColor = actionNeededRingColor(status);
     const routine = routineStatus ? routineStatusRing(status) : null;
+    if (portalNight) plan.push({ kind: 'portal', pad: PORTAL_RING_PAD });
     if (crew) plan.push({ kind: 'crew', pad: REPO_RING_PAD, color: crew });
     if (statusColor) {
         plan.push({ kind: 'status', pad: STATUS_RING_PAD, color: statusColor });
@@ -662,6 +766,7 @@ export function resolveGroundMarks({
     crew = null,
     routineStatus = true,
     routineAlpha = null,
+    portalNight = false,
     owner = null,
 }) {
     const cx = x;
@@ -681,7 +786,7 @@ export function resolveGroundMarks({
     const previous = owner?._groundMarks;
     if (memo && previous?.length && memo.x === x && memo.y === y && memo.contentWidth === contentWidth
         && memo.status === status && memo.selected === selected && memo.hovered === hovered && memo.repo === repo && memo.crew === crew
-        && memo.routineStatus === routineStatus && memo.arcAlpha === arcAlpha && memo.moving === moving
+        && memo.routineStatus === routineStatus && memo.arcAlpha === arcAlpha && memo.portalNight === portalNight && memo.moving === moving
         && memo.castKey === cast?.key && memo.clipTrail === clipTrail
         && memo.trail === trail && memo.revision === trail?.__cvRevision
         && memo.wake === wake && memo.wakeFrame === wake?.frame
@@ -697,6 +802,7 @@ export function resolveGroundMarks({
         memo.crew = crew;
         memo.routineStatus = routineStatus;
         memo.arcAlpha = arcAlpha;
+        memo.portalNight = portalNight;
         memo.moving = moving;
         memo.castKey = cast?.key;
         memo.clipTrail = clipTrail;
@@ -724,9 +830,11 @@ export function resolveGroundMarks({
         const stamp = bootStamp(wake);
         if (stamp) marks.push({ kind: 'boot', stamp, x: wake.x - (stamp.width >> 1), y: wake.y - (stamp.height >> 1) });
     }
-    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus })) {
+    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus, portalNight })) {
         const width = shadowW + ring.pad;
-        if (ring.kind === 'repo') {
+        if (ring.kind === 'portal') {
+            push(portalCompassStamp(width), 'portal');
+        } else if (ring.kind === 'repo') {
             push(ringStamp('repo', width, ring.color, REPO_RING_ALPHA, REPO_KEYLINE_ALPHA), 'repo');
         } else if (ring.kind === 'status' || ring.kind === 'crew') {
             push(ringStamp(ring.kind, width, ring.color), ring.kind);
@@ -752,14 +860,16 @@ export function groundMarkDepth({
     repo = null,
     crew = null,
     routineStatus = true,
+    portalNight = false,
 } = {}) {
     const shadowW = contactShadowWidth(contentWidth);
     const shadowH = Math.max(5, Math.round(evenWidth(shadowW) * SHADOW_ASPECT) | 1);
     let depth = Math.ceil(shadowH / 2);
-    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus })) {
+    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus, portalNight })) {
         const w = Math.max(8, Math.round((shadowW + ring.pad) / 2) * 2);
         const h = Math.max(7, Math.round(w * RING_ASPECT) | 1);
-        const extra = (ring.kind === 'selected' || ring.kind === 'working' || ring.kind === 'waiting') ? 2 : 1;
+        const extra = ring.kind === 'portal' ? 4
+            : (ring.kind === 'selected' || ring.kind === 'working' || ring.kind === 'waiting') ? 2 : 1;
         depth = Math.max(depth, Math.ceil((h + extra) / 2));
     }
     return GROUND_MARK_FOOT_Y + depth;

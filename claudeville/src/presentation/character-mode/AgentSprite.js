@@ -86,12 +86,6 @@ import { atWorkstation, drawRequest } from './GuildGestures.js';
 import { CANDLE_OFFSET, FALLBACK_SEAT_DROP, queueCandleStamp, seatLineOffset, seatStoneStamps, tankardLift, tankardSipStep, tankardStamp } from './RestSeats.js';
 import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
-import {
-    ENVOY_PENNON_COLORS,
-    envoyPennonFrame,
-    envoyPennonPlacement,
-    envoyPennonStamp,
-} from './EnvoyPennon.js';
 import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismApex, neonPrismHoverLift } from './NeonEffortPrism.js';
 import {
     CLAUDE_HALO_ID_PREFIX,
@@ -826,7 +820,7 @@ export class AgentSprite {
         this._claudeHaloGpuRecord = null;
         this._providerRegaliaMark = null;
         this._providerRegaliaGpuRecord = null;
-        this._envoyPennonMark = null;
+        this._portalNightGroundMark = false;
         this._ritualDownbeatGpuOwned = false;
         this._ritualDownbeatGpuRecord = null;
         this._forgeContact = null;
@@ -1171,11 +1165,13 @@ export class AgentSprite {
 
     _resolveDrawProfile() {
         const { id, model, effort, provider, teamName, agentColor } = this.agent;
+        const envoy = Boolean(this.agent?.isRemote);
         const { assets, compositor } = this;
         const compositorAssets = compositor.assets;
         const cached = this._drawProfile;
         const sameInputs = cached && cached.id === id && cached.model === model && cached.effort === effort
             && cached.provider === provider && cached.teamName === teamName && cached.agentColor === agentColor
+            && cached.envoy === envoy
             && cached.compositor === compositor && cached.assets === assets && cached.compositorAssets === compositorAssets;
         const providerKey = sameInputs ? cached.providerKey : this._providerKey();
         const identity = sameInputs ? cached.identity : getModelVisualIdentity(model, effort, provider, id);
@@ -1193,13 +1189,13 @@ export class AgentSprite {
             ? `clean:${String(identity.modelClass || 'codex').toLowerCase()}`
             : 'raw';
         const teamTrim = this._teamTrimAccent();
-        const profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamTrim || '_'}`;
+        const profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamTrim || '_'}${envoy ? '|envoy' : ''}`;
         const equipmentAssetId = CODEX_WEAPON_ASSETS[equipmentKey]?.id || null;
         const accessoryAssetId = accessory
             ? accessory.startsWith('overlay.') ? accessory : `overlay.accessory.${accessory}`
             : null;
         return (this._drawProfile = {
-            id, model, effort, provider, teamName, agentColor, assets, compositor, compositorAssets, headBare, headCovered,
+            id, model, effort, provider, teamName, agentColor, envoy, assets, compositor, compositorAssets, headBare, headCovered,
             identity, spriteId, providerKey, paletteKey, variant, accessory, equipmentAssetId,
             accessoryAssetId, cleanupKey, teamTrim, profileKey,
         });
@@ -1292,6 +1288,16 @@ export class AgentSprite {
         return stable.width;
     }
 
+    // Dusk/night gate for remote peer villagers' underfoot 4-point Portal
+    // compass sigil: appears alongside carried lanterns or once civil twilight
+    // drops ambientLight <= 0.55 (so indoor/queued remote villagers keep it at
+    // night too), and stays completely absent during daylight.
+    _isNightForPortalCue() {
+        if (this.lanternCarried === true) return true;
+        const ambient = Number(this.lightingState?.ambientLight);
+        return Number.isFinite(ambient) && ambient <= 0.55;
+    }
+
     // Plan 2.3 — the ground mark set all backends paint: one contact shadow,
     // Tier-A rings for action-needed states, static WORKING/WAITING arcs under
     // MarkGovernor WORKING tier (none under IDLE), and the gold selection or
@@ -1304,6 +1310,7 @@ export class AgentSprite {
             ? null
             : this._repoRingAccent();
         this._crewRingColor = departedTableau(this) ? null : harnessAccent(this.agent?.agentColor);
+        this._portalNightGroundMark = Boolean(this.agent?.isRemote && !departedTableau(this) && this._isNightForPortalCue());
         this._groundMarks = resolveGroundMarks({
             x: this._placeX,
             y: this._placeY,
@@ -1316,6 +1323,7 @@ export class AgentSprite {
             routineStatus: this._routineStatusAdmitted,
             routineAlpha: routineGate?.alpha ?? null,
             stillWork: routineGate?.unconditional === true,
+            portalNight: this._portalNightGroundMark,
             memo: this._groundMarkMemo ||= {},
             // 2.8 — the body keeps its lamp choice between frames.
             owner: this,
@@ -1420,7 +1428,9 @@ export class AgentSprite {
     // chip's hand point, on the facing side); standing, it is set down beside
     // the feet. One static stamp for every status that carries one.
     _layoutLanternMark(frameGeometry) {
-        const stamp = this.lanternCarried === true && !departedTableau(this) ? carriedLanternStamp() : null;
+        const stamp = this.lanternCarried === true && !departedTableau(this)
+            ? carriedLanternStamp(this.agent?.isRemote ? 'moon' : 'warm')
+            : null;
         if (!stamp) {
             this._lanternMark = null;
             return;
@@ -1680,47 +1690,6 @@ export class AgentSprite {
         return this._markStampRecord(this._ribbonMark, 'ribbon', markRecordId(this, 'ribbon', 'workflow-ribbon:'));
     }
 
-    // Heraldic Envoy Pennon for remote peer villagers: rises behind the
-    // trailing shoulder in Layer 1 (`weaponBack`) on both Canvas and GPU so
-    // remote agents are immediately distinguishable at every zoom without
-    // colliding with robes, effort halos, attention bells, or ground rings.
-    _layoutEnvoyPennonMark(frameGeometry) {
-        if (!this.agent?.isRemote || departedTableau(this)) {
-            this._envoyPennonMark = null;
-            return;
-        }
-        const { dx, dy, bounds } = frameGeometry || {};
-        if (!bounds || !Number.isFinite(dx) || !Number.isFinite(dy)) {
-            this._envoyPennonMark = null;
-            return;
-        }
-        const west = /w$/.test(DIRECTIONS[this.direction] || '');
-        const frame = envoyPennonFrame(this._motionNowMs(), this.agent?.id, this.motionScale);
-        const stamp = envoyPennonStamp(west ? 'west' : 'east', frame);
-        if (!stamp) {
-            this._envoyPennonMark = null;
-            return;
-        }
-        const pos = envoyPennonPlacement({ dx, dy, bounds, west, width: stamp.width });
-        if (!pos) {
-            this._envoyPennonMark = null;
-            return;
-        }
-        const mark = this._envoyPennonMarkState || (this._envoyPennonMarkState = {
-            kind: 'envoy-pennon', stamp: null, x: 0, y: 0,
-        });
-        mark.stamp = stamp;
-        mark.x = pos.x;
-        mark.y = pos.y;
-        this._envoyPennonMark = mark;
-    }
-
-    _envoyPennonRecord() {
-        const record = this._markStampRecord(this._envoyPennonMark, 'envoyPennon', markRecordId(this, 'envoyPennon', 'envoy-pennon:'));
-        if (record && this._gpuFrameRecord) record.alpha = this._gpuFrameRecord.alpha ?? 1;
-        return record;
-    }
-
     // Spec 04 §2.2 / §2.4 — this lead's Report Cairn (`_cairnSpec`, the
     // renderer's admitted cairn: units or bundle, and the side it won), one
     // cached stamp painted in this body's own depth slot right after it on
@@ -1964,7 +1933,6 @@ export class AgentSprite {
             ? equipmentRecordBuilder.call(this, body, layer, geometry) : null;
         const stones = this._seatStoneStamps();
         const backMarks = [
-            this._envoyPennonRecord(),
             weapon && weapon('back'),
             this._claudeHaloRecord() || this._providerRegaliaRecord(),
         ].filter(Boolean);
@@ -2139,7 +2107,7 @@ export class AgentSprite {
         if (profile) {
             const scrub = this._layerScrub(pose);
             if (this.gpuWorldEnabled) {
-                sheet = modelLayerSheet(this.assets, record.spriteId, pose?.strip, pose?.group, scrub, packGeometryPixels, pose?.cell || record.cell, record.lod);
+                sheet = modelLayerSheet(this.assets, record.spriteId, pose?.strip, pose?.group, scrub, packGeometryPixels, pose?.cell || record.cell, record.lod, { envoy: Boolean(profile.palette?.envoy) });
             } else {
                 const cell = pose?.cell || record.cell;
                 this._layerFrame = {
@@ -2528,6 +2496,7 @@ export class AgentSprite {
             teamTrim: this._teamTrimAccent(),
             cellSize: Number(strip.meta.cell) || DEFAULT_CELL,
             outline: true,
+            envoy: Boolean(this.agent?.isRemote),
         }) || strip.image;
     }
 
@@ -2646,13 +2615,14 @@ export class AgentSprite {
     // until the character sheet is loaded; callers retry.
     captureMiniature(size = 14) {
         const profile = this._layerProfile;
+        const envoy = Boolean(this.agent?.isRemote);
         let portrait = profile && avatarIdleCell(this.compositor, profile.palette.model, profile.paletteKey,
-            profile.palette.variant, profile.accessory, this._teamTrimAccent());
+            profile.palette.variant, profile.accessory, this._teamTrimAccent(), { envoy });
         if (!portrait && !this.spriteCanvas && this.compositor?.accessoryImage) {
             const identity = getModelVisualIdentity(this.agent?.model, this.agent?.effort, this.agent?.provider, this.agent?.id);
             const provider = this._providerKey();
             portrait = avatarIdleCell(this.compositor, identity.spriteId || defaultSpriteIdForProvider(provider), identity.paletteKey || provider,
-                this._hashVariant(), this._runtimeHeadAccessory(identity, this.agent), this._teamTrimAccent());
+                this._hashVariant(), this._runtimeHeadAccessory(identity, this.agent), this._teamTrimAccent(), { envoy });
         }
         const source = portrait || this.spriteCanvas || (!this.compositor?.accessoryImage && this._composeBaseSheet());
         if (!source) return null;
@@ -2689,7 +2659,10 @@ export class AgentSprite {
             this._hashVariant(),
             this._runtimeHeadAccessory(identity, this.agent),
             this._teamTrimAccent(),
-            { outline: !this._shouldScrubBakedCodexWeapon(identity) },
+            {
+                outline: !this._shouldScrubBakedCodexWeapon(identity),
+                envoy: Boolean(this.agent?.isRemote),
+            },
         );
     }
 
@@ -3049,6 +3022,7 @@ export class AgentSprite {
             repo: this._repoRingColor || null,
             crew: this._crewRingColor || null,
             routineStatus: this._routineStatusAdmitted !== false,
+            portalNight: this._portalNightGroundMark === true,
         }));
     }
 
@@ -4099,9 +4073,9 @@ export class AgentSprite {
             // remote vs local counts stay legible even at survey/crowd zoom.
             ctx.fillStyle = IMPOSTOR_OUTLINE;
             ctx.fillRect(-8, IMPOSTOR_TOP - 2, 5, 5);
-            ctx.fillStyle = ENVOY_PENNON_COLORS.h;
+            ctx.fillStyle = ART_RAMPS.seaPath[3];
             ctx.fillRect(-7, IMPOSTOR_TOP - 1, 3, 1);
-            ctx.fillStyle = ENVOY_PENNON_COLORS.m;
+            ctx.fillStyle = ART_RAMPS.wetSlate[3];
             ctx.fillRect(-7, IMPOSTOR_TOP, 3, 2);
         }
         ctx.fillStyle = IMPOSTOR_OUTLINE;

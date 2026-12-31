@@ -1,6 +1,8 @@
 import palettes from '../../../assets/sprites/characters/roster-palettes.json' with { type: 'json' };
 import anchors from '../../../assets/sprites/characters/anchors.json' with { type: 'json' };
-import { parseTrimColor, robeShifts, robeTurn, shiftRobeColor, shiftTrimColor, trimIndex } from '../../domain/utils/PaletteSwap.js';
+import {
+    applyEnvoyLivery, parseTrimColor, robeShifts, robeTurn, shiftEnvoyLiveryRgb, shiftRobeColor, shiftTrimColor, trimIndex,
+} from '../../domain/utils/PaletteSwap.js';
 import {
     bakeSpriteOutline, DAY_RIM_ALPHA, downsampleMajorityWithChannels, LOD_OUTLINE_ALPHA, OUTLINE_ALPHA,
     STRIP_HEAD_MATCHED, overlayOpaqueBounds, sourceGeneration,
@@ -12,31 +14,41 @@ import { wristAnchor } from './CodexWeaponPose.js';
 export const PALETTE_LUT_WIDTH = 64;
 // Rows 0-2 hold the firelight ramp and row 3 is spare: 1,020 identity rows.
 export const PALETTE_LUT_HEIGHT = 1024;
-export function paletteIdentity(model, variant, teamTrim, ramp = []) {
+export function paletteIdentity(model, variant, teamTrim, ramp = [], { envoy = false } = {}) {
+    const isEnvoy = Boolean(envoy);
     const trim = palettes.models[model]?.trimAnchors.length
-        ? parseTrimColor(teamTrim) || parseTrimColor(ramp[trimIndex(variant, ramp.length)])
+        ? parseTrimColor(teamTrim) || (isEnvoy ? null : parseTrimColor(ramp[trimIndex(variant, ramp.length)]))
         : null;
-    return { model, variant, trim, key: [model, variant, trim].join('|') };
+    const key = isEnvoy
+        ? [model, variant, trim, 'envoy'].join('|')
+        : [model, variant, trim].join('|');
+    return { model, variant, trim, envoy: isEnvoy, key };
 }
 
-export function writePaletteRow(row, { model, variant, trim }) {
+export function writePaletteRow(row, { model, variant, trim, envoy = false }) {
     const palette = palettes.models[model];
     row.fill(0);
     if (!palette) return;
-    // Alpha 254 marks a slot an authored turn moved: the shaders then light an
-    // emissive texel of it in the turned colour, not the authored sidecar's.
+    // Alpha 254 marks a slot an authored turn (or Northern Envoy Livery)
+    // moved: the shaders then light an emissive texel of it in the turned
+    // colour, not the authored sidecar's.
     const turn = robeTurn(variant, palette.robeTurns);
-    const alpha = turn && (turn[0] !== 0 || turn[1] !== 1) ? 254 : 255;
+    const alpha = envoy || (turn && (turn[0] !== 0 || turn[1] !== 1)) ? 254 : 255;
     palette.robeColors.forEach(([r, g, b, robeAnchor, trimAnchor], i) => {
         let rgb = [r, g, b];
-        if (robeShifts(variant, palette.robeTurns)) {
+        if (envoy) {
+            rgb = shiftEnvoyLiveryRgb(rgb);
+        } else if (robeShifts(variant, palette.robeTurns)) {
             rgb = shiftRobeColor(rgb, variant, palette.robeAnchors[robeAnchor], palette.robeTurns);
         } else if (trimAnchor >= 0 && trim) {
             rgb = shiftTrimColor(r, g, b, palette.trimAnchors[trimAnchor], trim);
         }
         row.set([...rgb, alpha], 4 * (1 + i));
     });
-    palette.trimAnchors.forEach((rgb, i) => row.set([...rgb, 255], 4 * (32 + i)));
+    palette.trimAnchors.forEach((rgb, i) => {
+        const anchor = envoy ? shiftEnvoyLiveryRgb(rgb) : rgb;
+        row.set([...anchor, 255], 4 * (32 + i));
+    });
     if (trim) row.set([...trim, 255], 35 * 4);
 }
 
@@ -255,9 +267,10 @@ function colorCode(model, r, g, b) {
     return code;
 }
 
-export function modelLayerSheet(assets, model, strip, group, scrub, pack, activeCell = null, lod = false) {
+export function modelLayerSheet(assets, model, strip, group, scrub, pack, activeCell = null, lod = false, { envoy = false } = {}) {
     const image = strip?.image || assets.get(model);
     if (!image?.width) return null;
+    const isEnvoy = Boolean(envoy);
     const croppedGroup = strip && assets.actionGroupChannels?.(model, strip, group);
     const channelY = croppedGroup?.y || 0;
     const channel = name => strip ? (croppedGroup?.channels || strip.channels)?.[name] : assets.getSidecar?.(model, name);
@@ -267,6 +280,7 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
     let x = 0, y = first * cell, width = image.width, height = (last - first + 1) * cell;
     let cache = lod ? MODEL_LOD_CACHE : strip ? MODEL_GROUP_STRIP_CACHE : MODEL_BASE_CACHE;
     let key = [model, group, !!scrub, ...[image, material, occluder, emission].map(sourceGeneration), lod].join('|');
+    if (isEnvoy) key += '|envoy';
     const planes = lod ? 0.5 : (emission && strip ? 3 : 2);
     // Only a trim of this specific texture can demote a resident sheet.
     // Until a cold LOD sheet gets its turn, vote just the visible pose at
@@ -290,7 +304,8 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
     return cache.get(key, pixels, () => {
         const ctx = slice(image, y, width, height, x);
         if (scrub) scrub(ctx, width, height, x, y, cell);
-        const body = ctx.getImageData(0, 0, width, height).data;
+        const bodyImage = ctx.getImageData(0, 0, width, height);
+        const body = bodyImage.data;
         const read = source => source && slice(source, y - channelY, width, height, x).getImageData(0, 0, width, height).data;
         const packed = pack(read(material), read(occluder), width * height, true);
         for (let i = 0; i < body.length; i += 4) {
@@ -301,6 +316,13 @@ export function modelLayerSheet(assets, model, strip, group, scrub, pack, active
                 packed[i + 2] |= colorCode(model, body[i], body[i + 1], body[i + 2]) << 1;
                 packed[i + 3] = 255;
             }
+        }
+        // Apply Northern Envoy Livery after material/fallback code tagging so
+        // LUT codes still reference authored robes, and before outline baking
+        // or LOD voting so the warm-black rim and 0.5x crowd sheet stay native.
+        if (isEnvoy) {
+            applyEnvoyLivery(body);
+            if (!lod) ctx.putImageData(bodyImage, 0, 0);
         }
         if (lod) {
             const half = surface(width / 2, height / 2), geo = surface(width / 2, height / 2);
@@ -367,18 +389,45 @@ export function canvasPoseCell(assets, identity, source, cell, strip = null, scr
         const raw = sh < size ? surface(size, size) : ctx;
         raw.drawImage(source, sx, sy, size, size, 0, 0, size, size);
         if (scrub) scrub(raw, size, size, sx, sy, size);
+        let fallbackCodes = null;
+        if (identity.envoy) {
+            const rawImg = raw.getImageData(0, 0, size, size);
+            if (!material && identity.trim) {
+                fallbackCodes = new Uint8ClampedArray(sw * sh * 4);
+                for (let py = 0; py < sh; py++) {
+                    for (let px = 0; px < sw; px++) {
+                        const p = (py * size + px) * 4;
+                        if (rawImg.data[p + 3] < 16) continue;
+                        const code = colorCode(model, rawImg.data[p], rawImg.data[p + 1], rawImg.data[p + 2]);
+                        if (code >= 32 && code <= 34) fallbackCodes[(py * sw + px) * 4 + 1] = code;
+                    }
+                }
+            }
+            applyEnvoyLivery(rawImg.data);
+            raw.putImageData(rawImg, 0, 0);
+        }
         bakeSpriteOutline(raw, size, size, size);
         if (raw !== ctx) ctx.drawImage(raw.canvas, 0, 0);
-        let codes = null;
-        if (material) {
+        let codes = fallbackCodes;
+        if (material && (!identity.envoy || identity.trim)) {
             const m = surface(sw,sh);
             m.drawImage(material,sx,sy,sw,sh,0,0,sw,sh);
             codes = m.getImageData(0,0,sw,sh).data;
         }
         const image = ctx.getImageData(0,0,sw,sh);
-        const row = new Uint8Array(256);
-        writePaletteRow(row, identity);
-        recolorCellBytes(image.data, null, row, true, codes, model);
+        if (identity.envoy && !identity.trim) {
+            const data = image.data;
+            for (let i = 0; i < data.length; i += 4) {
+                const alpha = data[i + 3];
+                if (alpha > 102 && alpha < 153 && Math.max(data[i], data[i + 1], data[i + 2]) <= 40) {
+                    data[i + 3] = DAY_RIM_ALPHA;
+                }
+            }
+        } else {
+            const row = new Uint8Array(256);
+            writePaletteRow(row, identity);
+            recolorCellBytes(image.data, null, row, true, codes, model);
+        }
         ctx.putImageData(image, 0, 0);
         return markImmutable(ctx.canvas);
     });
@@ -608,11 +657,11 @@ export function clearLayerCaches() {
     }
 }
 
-export function avatarIdleCell(compositor, model, palette, variant, accessory, teamTrim) {
+export function avatarIdleCell(compositor, model, palette, variant, accessory, teamTrim, { envoy = false } = {}) {
     const source = compositor.assets.get(model);
     if (!source?.width) return null;
     const size = source.width / DIRECTIONS.length;
-    const identity = paletteIdentity(model, variant, teamTrim, compositor.assets.palettes?.[palette]?.trim);
+    const identity = paletteIdentity(model, variant, teamTrim, compositor.assets.palettes?.[palette]?.trim, { envoy });
     const body = canvasPoseCell(compositor.assets, identity, source, { sx: 0, sy: WALK_FRAMES*size, sw: size, sh: size });
     const hat = headLayer(compositor, model, accessory, palette, 'idle', 0, 0, 1, true);
     return bodyWithHead(body, hat);

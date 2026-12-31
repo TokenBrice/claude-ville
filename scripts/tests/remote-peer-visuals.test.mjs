@@ -2,20 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { FolioLayoutElement, installFolioGlobals, raster } from './support/dashboard-folio-dom.mjs';
-import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
 import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import {
-    ENVOY_PENNON_COLORS,
-    ENVOY_PENNON_HEIGHT,
-    ENVOY_PENNON_WIDTH,
-    ENVOY_PENNON_WIND_STEP_MS,
-    envoyPennonFrame,
-    envoyPennonPlacement,
-    envoyPennonRows,
-    envoyPennonStamp,
-} from '../../claudeville/src/presentation/character-mode/EnvoyPennon.js';
+    applyEnvoyLivery,
+    applyPaletteSwap,
+    shiftEnvoyLiveryRgb,
+    srgbToOklab,
+} from '../../claudeville/src/domain/utils/PaletteSwap.js';
+import {
+    paletteIdentity,
+    writePaletteRow,
+} from '../../claudeville/src/presentation/character-mode/AgentLayerRecords.js';
+import {
+    ENVOY_LANTERN_COLOR,
+    LANTERN_COLOR,
+    carriedLanternStamp,
+} from '../../claudeville/src/presentation/character-mode/CarriedLantern.js';
+import {
+    groundMarkDepth,
+    groundRingPlan,
+    portalCompassStamp,
+    releaseGroundMarkCaches,
+    resolveGroundMarks,
+} from '../../claudeville/src/presentation/character-mode/AgentGroundMarks.js';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { villagerHoverLine } from '../../claudeville/src/presentation/shared/WorldHoverPlate.js';
 import { AgentSearchIndex } from '../../claudeville/src/presentation/shared/SearchIndex.js';
@@ -87,10 +98,12 @@ function stubCanvasDocument(t) {
     globalThis.document = {
         createElement() {
             const fills = [];
+            let lastImage = null;
             return {
                 width: 0,
                 height: 0,
                 fills,
+                get lastImage() { return lastImage; },
                 getContext() {
                     return {
                         imageSmoothingEnabled: true,
@@ -98,12 +111,19 @@ function stubCanvasDocument(t) {
                         fillRect(x, y, w, h) {
                             fills.push({ x, y, w, h, fillStyle: this.fillStyle });
                         },
+                        createImageData(w, h) {
+                            return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+                        },
+                        putImageData(img) {
+                            lastImage = img;
+                        },
                     };
                 },
             };
         },
     };
     t.after(() => {
+        releaseGroundMarkCaches();
         if (hadDocument) globalThis.document = realDocument;
         else delete globalThis.document;
     });
@@ -131,102 +151,158 @@ function makeRemoteAgent(overrides = {}) {
     });
 }
 
-// ─── 1. World Envoy Pennon geometry, C1 palette, wind & GPU Layer 1 ──────────
+// ─── 1. Northern Envoy Livery (Always) + Night Moon Lantern & Portal Compass ─
 
-test('EnvoyPennon stays strictly on C1 ART_RAMPS, mirrors east/west, and freezes under reduced motion', (t) => {
-    stubCanvasDocument(t);
+test('Northern Envoy Livery shifts robes to frost-silver/glacier-blue while keeping ink, skin, and gold intact', () => {
+    // Dark outline ink stays untouched.
+    assert.deepEqual(shiftEnvoyLiveryRgb([20, 14, 10]), [20, 14, 10]);
+    // Warm natural skin stays untouched.
+    assert.deepEqual(shiftEnvoyLiveryRgb([224, 178, 144]), [224, 178, 144]);
+    // Gilded gold crown/clasp stays untouched.
+    assert.deepEqual(shiftEnvoyLiveryRgb([235, 183, 84]), [235, 183, 84]);
 
-    assert.equal(ENVOY_PENNON_WIDTH, 18);
-    assert.equal(ENVOY_PENNON_HEIGHT, 28);
-    assert.equal(ENVOY_PENNON_WIND_STEP_MS, 900);
+    // Saturated robes (violet Sonnet, crimson Mythos, olive Haiku) shift cool (b > r, blue OKLab b < 0).
+    for (const robe of [[124, 72, 168], [164, 58, 52], [96, 128, 72]]) {
+        const shifted = shiftEnvoyLiveryRgb(robe);
+        assert.ok(shifted[2] > shifted[0], `shifted robe ${robe} -> ${shifted} leans glacier-blue`);
+        const [, , labB] = srgbToOklab(...shifted);
+        assert.ok(labB < -0.015, `shifted robe ${robe} sits in cool blue OKLab quadrant (b=${labB})`);
+    }
 
-    const allowedColors = new Set([
-        '#140e0a',
-        ...Object.values(ART_RAMPS).flat(),
+    // Batch RGBA transform skips transparent pixels and preserves skin/outline.
+    const rgba = new Uint8ClampedArray([
+        0, 0, 0, 0,             // transparent
+        20, 14, 10, 255,        // outline
+        224, 178, 144, 255,     // skin
+        164, 58, 52, 255,       // crimson cloak
     ]);
-    for (const [token, hex] of Object.entries(ENVOY_PENNON_COLORS)) {
-        assert.ok(allowedColors.has(hex), `pennon color ${token}=${hex} must stay on C1 ART_RAMPS`);
-    }
+    applyEnvoyLivery(rgba);
+    assert.deepEqual([...rgba.slice(0, 4)], [0, 0, 0, 0]);
+    assert.deepEqual([...rgba.slice(4, 8)], [20, 14, 10, 255]);
+    assert.deepEqual([...rgba.slice(8, 12)], [224, 178, 144, 255]);
+    assert.ok(rgba[14] > rgba[12], 'crimson cloak shifts to cool glacier-blue');
 
-    for (const side of ['east', 'west']) {
-        for (const frame of [0, 1]) {
-            const rows = envoyPennonRows(side, frame);
-            assert.equal(rows.length, ENVOY_PENNON_HEIGHT);
-            for (const row of rows) assert.equal(row.length, ENVOY_PENNON_WIDTH);
-        }
-    }
+    // applyPaletteSwap with { envoy: true } preserves explicit team trim sashes.
+    const teamRgba = new Uint8ClampedArray([
+        164, 58, 52, 255,   // garment
+        180, 90, 60, 255,   // trim matching trimSource
+    ]);
+    applyPaletteSwap(
+        teamRgba,
+        0,
+        { robe: [], trim: [[180, 90, 60]], targetTrim: [60, 200, 110] },
+        { envoy: true },
+    );
+    assert.ok(teamRgba[2] > teamRgba[0], 'garment receives Northern Envoy Livery');
+    assert.deepEqual([...teamRgba.slice(4, 8)], [60, 200, 110, 255], 'explicit team trim sash survives envoy livery');
 
-    // West frames are exact horizontal mirrors of east frames.
-    for (const frame of [0, 1]) {
-        const east = envoyPennonRows('east', frame);
-        const west = envoyPennonRows('west', frame);
-        assert.deepEqual(
-            west,
-            east.map(row => [...row].reverse().join('')),
-        );
-    }
+    // AgentLayerRecords paletteIdentity & writePaletteRow separate local vs envoy LUT rows.
+    const localId = paletteIdentity('agent.claude.sonnet', 0, null, ['#d4984e']);
+    const envoyId = paletteIdentity('agent.claude.sonnet', 0, null, ['#d4984e'], { envoy: true });
+    assert.equal(localId.envoy, false);
+    assert.equal(envoyId.envoy, true);
+    assert.notEqual(localId.key, envoyId.key);
+    assert.equal(envoyId.trim, null, 'solo envoy keeps natural silver-blue trim instead of provider trim ramp');
 
-    // Wind flips every 900 ms and freezes on frame 0 when motionScale <= 0.
-    const f0 = envoyPennonFrame(100, 'peer:mac:s1', 1);
-    const f1 = envoyPennonFrame(100 + ENVOY_PENNON_WIND_STEP_MS, 'peer:mac:s1', 1);
-    assert.notEqual(f0, f1, 'wind steps to alternate frame after one step interval');
-    assert.equal(envoyPennonFrame(100, 'peer:mac:s1', 0), 0);
-    assert.equal(envoyPennonFrame(100 + ENVOY_PENNON_WIND_STEP_MS, 'peer:mac:s1', 0), 0);
-
-    // Stamp caching and GPU ground-key tagging.
-    const stampEastA = envoyPennonStamp('east', 0);
-    const stampEastB = envoyPennonStamp('east', 0);
-    const stampWest = envoyPennonStamp('west', 1);
-    assert.equal(stampEastA, stampEastB, 'reuses cached stamp canvas');
-    assert.equal(stampEastA.__cvGroundKey, 'envoy-pennon:east:0');
-    assert.equal(stampEastA.__cvImmutable, true);
-    assert.equal(stampWest.__cvGroundKey, 'envoy-pennon:west:1');
-    assert.ok(stampEastA.fills.length > 0);
-
-    // Placement geometry trails behind shoulder on east and west facings.
-    const bounds = { minX: 24, maxX: 60, minY: 18, maxY: 72 };
-    const placeEast = envoyPennonPlacement({ dx: 100, dy: 200, bounds, west: false });
-    const placeWest = envoyPennonPlacement({ dx: 100, dy: 200, bounds, west: true });
-    assert.deepEqual(placeEast, { x: 100 + 24 - (18 - 3), y: 200 + 18 - 10 });
-    assert.deepEqual(placeWest, { x: 100 + 60 - 2, y: 200 + 18 - 10 });
-    assert.equal(envoyPennonPlacement({ dx: 100, dy: 200, bounds: null }), null);
+    const localRow = new Uint8Array(256);
+    const envoyRow = new Uint8Array(256);
+    writePaletteRow(localRow, localId);
+    writePaletteRow(envoyRow, envoyId);
+    assert.equal(envoyRow[7], 254, 'envoy robe LUT slot sets alpha 254 so emissives inherit envoy hue');
+    assert.ok(envoyRow[6] > envoyRow[4], 'envoy LUT robe slot shifts cool blue');
+    assert.notDeepEqual([...envoyRow.slice(4, 7)], [...localRow.slice(4, 7)]);
 });
 
-test('AgentSprite emits Layer 1 Envoy Pennon & impostor crest for remote agents only', (t) => {
+test('Night-only moon-silver lantern and 4-point Portal compass activate for remote agents at night only', (t) => {
     stubCanvasDocument(t);
 
+    assert.notEqual(ENVOY_LANTERN_COLOR, LANTERN_COLOR);
+    const warmLantern = carriedLanternStamp('warm');
+    const moonLantern = carriedLanternStamp('moon');
+    assert.ok(warmLantern && moonLantern);
+    assert.notEqual(warmLantern, moonLantern);
+    assert.equal(warmLantern.__cvGroundKey, 'carried-lantern:7');
+    assert.equal(moonLantern.__cvGroundKey, 'carried-lantern:moon:7');
+    assert.ok(moonLantern.__cvEmissive, 'moon lantern builds matching emissive companion');
+    assert.equal(carriedLanternStamp('moon'), moonLantern, 'caches moon lantern stamp');
+
+    // Portal compass stamp geometry, caching, and ground ring planning.
+    const compassA = portalCompassStamp(28);
+    const compassB = portalCompassStamp(28);
+    assert.equal(compassA, compassB, 'caches portal compass stamp by width');
+    assert.equal(compassA.__cvGroundKey, 'portal-compass|28');
+    assert.equal(compassA.width, 34);
+    assert.ok(compassA.lastImage.data.some((v, idx) => idx % 4 === 3 && v > 0), 'compass paints visible texels');
+
+    assert.equal(
+        groundRingPlan({ status: AgentStatus.IDLE, portalNight: false }).some(r => r.kind === 'portal'),
+        false,
+        'no portal compass during day',
+    );
+    assert.deepEqual(
+        groundRingPlan({ status: AgentStatus.IDLE, portalNight: true }).map(r => r.kind),
+        ['portal'],
+        'idle remote villager carries portal compass at night',
+    );
+    assert.deepEqual(
+        groundRingPlan({ status: AgentStatus.WORKING, portalNight: true }).map(r => r.kind),
+        ['portal', 'working'],
+        'portal compass sits cleanly inside routine status arc at night',
+    );
+    assert.ok(
+        groundMarkDepth({ contentWidth: 28, status: AgentStatus.IDLE, portalNight: true })
+        > groundMarkDepth({ contentWidth: 28, status: AgentStatus.IDLE, portalNight: false }),
+        'groundMarkDepth accounts for underfoot portal compass at night',
+    );
+
+    // Memo invalidates cleanly on day <-> night transitions.
+    const memo = {};
+    const owner = { moving: false };
+    const dayMarks = resolveGroundMarks({ x: 100, y: 200, contentWidth: 28, status: AgentStatus.IDLE, portalNight: false, memo, owner });
+    owner._groundMarks = dayMarks;
+    assert.equal(dayMarks.some(m => m.kind === 'portal'), false);
+    const nightMarks = resolveGroundMarks({ x: 100, y: 200, contentWidth: 28, status: AgentStatus.IDLE, portalNight: true, memo, owner });
+    assert.equal(nightMarks.some(m => m.kind === 'portal'), true);
+
+    // AgentSprite profile, moon lantern selection, night compass gate, and impostor crest.
     const frameGeometry = {
         dx: 100,
         dy: 200,
         bounds: { minX: 24, maxX: 60, minY: 18, maxY: 72 },
     };
-
     const remoteSprite = new AgentSprite(makeRemoteAgent(), { deferInitialTarget: true });
-    remoteSprite.motionScale = 0;
-    remoteSprite._layoutEnvoyPennonMark(frameGeometry);
-    assert.ok(remoteSprite._envoyPennonMark, 'remote agent gets envoy pennon mark');
-    assert.equal(remoteSprite._envoyPennonMark.stamp.__cvGroundKey, 'envoy-pennon:east:0');
+    remoteSprite.compositor = { assets: { getEntry: () => null } };
+    assert.equal(remoteSprite._resolveDrawProfile().envoy, true, 'remote sprite draw profile sets envoy=true');
+    assert.match(remoteSprite._resolveDrawProfile().profileKey, /\|envoy$/);
 
-    remoteSprite._gpuFrameRecord = {
-        id: `agent:${remoteSprite.agent.id}`,
-        stableKey: remoteSprite.agent.id,
-        alpha: 0.9,
-        shadeExempt: false,
-        frameGeometry,
-    };
-    const records = remoteSprite.getGpuWorldRecords();
-    const pennonIndex = records.findIndex(r => r.id === `envoy-pennon:${remoteSprite.agent.id}`);
-    const bodyIndex = records.findIndex(r => r.id === `agent:${remoteSprite.agent.id}`);
-    assert.ok(pennonIndex >= 0, 'GPU world records include envoy pennon');
-    assert.ok(pennonIndex < bodyIndex, 'envoy pennon emits behind body');
-    assert.equal(records[pennonIndex].layer, 1, 'envoy pennon rides Layer 1 (weaponBack)');
-    assert.equal(records[pennonIndex].alpha, 0.9, 'envoy pennon tracks body fade alpha');
+    // Day: no portal compass, no lantern.
+    remoteSprite.setLightingState({ ambientLight: 1.0 });
+    remoteSprite.lanternCarried = false;
+    remoteSprite._layoutGroundMarks(28);
+    assert.equal(remoteSprite._portalNightGroundMark, false, 'daytime remote sprite has no portal compass');
+    assert.equal(remoteSprite._groundMarks.some(m => m.kind === 'portal'), false);
+
+    // Night: moon-silver lantern + underfoot portal compass.
+    remoteSprite.setLightingState({ ambientLight: 0.1 });
+    remoteSprite.lanternCarried = true;
+    remoteSprite._layoutLanternMark(frameGeometry);
+    remoteSprite._layoutGroundMarks(28);
+    assert.equal(remoteSprite._lanternMark?.stamp.__cvGroundKey, 'carried-lantern:moon:7');
+    assert.equal(remoteSprite._portalNightGroundMark, true, 'night remote sprite activates portal compass');
+    assert.equal(remoteSprite._groundMarks.some(m => m.kind === 'portal'), true);
     assert.equal(remoteSprite._impostorStampArgs().remote, true, 'impostor key marks remote agent');
 
+    // Local agent stays warm amber at night with zero envoy livery or portal compass.
     const localSprite = new AgentSprite(makeAgent(), { deferInitialTarget: true });
-    localSprite._layoutEnvoyPennonMark(frameGeometry);
-    assert.equal(localSprite._envoyPennonMark, null, 'local agent gets no envoy pennon');
-    assert.equal(localSprite._envoyPennonRecord(), null);
+    localSprite.compositor = { assets: { getEntry: () => null } };
+    assert.equal(localSprite._resolveDrawProfile().envoy, false);
+    localSprite.setLightingState({ ambientLight: 0.1 });
+    localSprite.lanternCarried = true;
+    localSprite._layoutLanternMark(frameGeometry);
+    localSprite._layoutGroundMarks(28);
+    assert.equal(localSprite._lanternMark?.stamp.__cvGroundKey, 'carried-lantern:7');
+    assert.equal(localSprite._portalNightGroundMark, false);
+    assert.equal(localSprite._groundMarks.some(m => m.kind === 'portal'), false);
     assert.equal(localSprite._impostorStampArgs().remote, false, 'impostor key leaves local agent unmarked');
 });
 

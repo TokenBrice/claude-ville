@@ -4,7 +4,7 @@ import { avatarIdleCell } from '../character-mode/AgentLayerRecords.js';
  */
 import { getModelVisualIdentity, providerPaletteKey } from './ModelVisualIdentity.js';
 import { agentTrimAccent } from './TeamColor.js';
-import { applyPaletteSwap, paletteSwapColors, robeShifts, variantIndex } from '../../domain/utils/PaletteSwap.js';
+import { applyPaletteSwap, paletteSwapColors, parseTrimColor, robeShifts, variantIndex } from '../../domain/utils/PaletteSwap.js';
 import { Compositor, agentPaletteVariant, resolveHeadAccessory } from '../character-mode/Compositor.js';
 
 let SPRITE_METADATA_PROMISE = null;
@@ -206,20 +206,22 @@ function recolorPortraitBustImage(bustImage, bustPath, {
     const providerKey = providerPaletteKey(agent || {});
     const paletteKey = identity?.paletteKey || providerKey;
     const sheetSource = compositor?.assets?.getEntry?.(spriteId)?.paletteSource || manifestSource || null;
-    if (!sheetSource) return bustImage;
+    const envoy = Boolean(agent?.isRemote);
+    if (!sheetSource && !envoy) return bustImage;
     const trimRamp = compositor?.assets?.palettes?.[paletteKey]?.trim
         || MANIFEST_PALETTES?.[paletteKey]?.trim
         || null;
     const variant = agentPaletteVariant(agent?.id, agent?.model, providerKey);
     const index = variantIndex(variant);
     const teamTrim = agentTrimAccent(agent);
-    const activeSource = robeShifts(index, sheetSource.robeTurns)
+    const activeSource = robeShifts(index, sheetSource?.robeTurns)
         ? sheetSource
         : { trim: sheetSource?.trim };
-    const colors = paletteSwapColors(activeSource, trimRamp, index, teamTrim);
-    if (!colors.robe.length && !colors.trim.length) return bustImage;
+    const explicitTrim = parseTrimColor(teamTrim);
+    const colors = paletteSwapColors(activeSource, envoy ? null : trimRamp, index, explicitTrim ? teamTrim : null);
+    if (!envoy && !colors.robe.length && !colors.trim.length) return bustImage;
 
-    const key = `${bustPath}|${SPRITE_ASSET_VERSION}|${spriteId}|${paletteKey}|${index}|${teamTrim || ''}`;
+    const key = `${bustPath}|${SPRITE_ASSET_VERSION}|${spriteId}|${paletteKey}|${index}|${teamTrim || ''}${envoy ? '|envoy' : ''}`;
     const cached = RECOLORED_BUST_CACHE.get(key);
     if (cached) {
         RECOLORED_BUST_CACHE.delete(key);
@@ -241,7 +243,7 @@ function recolorPortraitBustImage(bustImage, bustPath, {
         // Restore the source only on a cache miss. PaletteSwap still owns
         // provider ramp selection and the harness/team override.
         if (w === 64 && h === 64) restoreBustTrimSource(img.data, spriteId, colors.trim[0]);
-        applyPaletteSwap(img.data, index, colors);
+        applyPaletteSwap(img.data, index, colors, { envoy });
         octx.putImageData(img, 0, 0);
     } catch {
         return bustImage;
@@ -266,6 +268,7 @@ export async function resolvePortraitBustCanvas({
     agentColor = null,
     teamName = null,
     expression = 'default',
+    isRemote = false,
 } = {}) {
     if (typeof Image !== 'function' || typeof document === 'undefined') return null;
     const identity = getModelVisualIdentity(model, effort, provider, id || null);
@@ -283,7 +286,7 @@ export async function resolvePortraitBustCanvas({
     const img = record?.loaded || (record?.image?.complete && record.image.naturalWidth) ? record.image : null;
     if (!img) return null;
     return recolorPortraitBustImage(img, preferredPath, {
-        agent: { id, model, effort, provider, agentColor, teamName },
+        agent: { id, model, effort, provider, agentColor, teamName, isRemote },
         identity,
         spriteId,
         manifestSource: entry?.paletteSource || null,
@@ -749,7 +752,7 @@ export class AvatarCanvas {
                 })
                 : null;
             const cell = avatarIdleCell(compositor, spriteId, paletteKey, this._paletteVariant(providerKey),
-                accessory, this._teamTrimAccent());
+                accessory, this._teamTrimAccent(), { envoy: Boolean(this.agent?.isRemote) });
             if (cell) return { image: cell, cellSize: cell.width, row: 0 };
         }
         if (!this._ensureSpriteImage(spriteId)) return null;
@@ -817,6 +820,7 @@ export class AvatarCanvas {
             identity.modelClass || '',
             this._paletteVariant(providerPaletteKey(this.agent)),
             this._teamTrimAccent() || '',
+            this.agent?.isRemote ? 'envoy' : '',
             Compositor.shared() ? 'composited' : 'sheet',
             this.spriteFailed ? 'failed' : '',
             expression,

@@ -112,7 +112,6 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     this._artifactMark = null;
     this._ribbonMark = null;
     this._cairnMark = null;
-    this._envoyPennonMark = null;
 
     // A pending body (materialize beat, dispatch comet, gate entry queue)
     // is hidden on both backends: no stale GPU record stands in for it.
@@ -216,7 +215,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
 function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRefs, renderMode) {
     const profile = this._resolveDrawProfile();
     let { identity, spriteId, profileKey } = profile;
-    const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim } = profile;
+    const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim, envoy } = profile;
     // 2.4 — the signature belongs to (agent id, canonical sprite family).
     this.signature(spriteId);
 
@@ -241,6 +240,7 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
         const baseCanvas = layered ? modelSource : sharedCanvas
             || this.compositor.spriteFor(spriteId, paletteKey, variant, accessory, teamTrim, {
                 outline: cleanupKey === 'raw',
+                envoy,
             });
         const spriteCanvas = layered ? baseCanvas : this._prepareSpriteCanvas(baseCanvas, identity, profileKey);
         if (validSpriteSource(spriteCanvas)) {
@@ -259,7 +259,7 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
             }
             this._gpuBaseSpriteCanvas = baseCanvas;
             this._layerProfile = layered ? {
-                palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim),
+                palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim, { envoy }),
                 paletteKey, accessory, identity, accessorySource,
                 boundsKey: [spriteId, cleanupKey, accessory, sourceGeneration(accessorySource)].join('|'),
             } : null;
@@ -628,7 +628,6 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     this._layoutArtifactMark(frameGeometry);
     this._layoutRibbonMark(frameGeometry);
     this._layoutCairnMark(frameGeometry);
-    this._layoutEnvoyPennonMark(frameGeometry);
     const recordArgs = this._gpuRecordArgs || (this._gpuRecordArgs = {});
     recordArgs.cell = pose ? cell : bodyCell;
     recordArgs.dx = dx;
@@ -669,9 +668,6 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
     if (canvasBody) {
         // 7.1 — a stone seat's top face under the sitter, before the body.
         if (seatStones) ctx.drawImage(seatStones.back.canvas, this._placeX + seatStones.back.x, this._placeY + seatStones.back.y);
-        if (this._envoyPennonMark) {
-            drawEffortMark(ctx, this._envoyPennonMark, this.canvasBodyNight);
-        }
         if (!sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'back');
         if (this._claudeHaloMark) {
             drawEffortMark(ctx, this._claudeHaloMark, this.canvasBodyNight);
