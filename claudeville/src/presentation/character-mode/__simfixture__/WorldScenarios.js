@@ -1769,6 +1769,52 @@ const MODEL_LINEUP_SCENARIO = {
     },
 };
 
+// Follow the open paving into Command Plaza, with a wider gap for the
+// fountain. A horizontal screen row crosses the Command and Tavern roofs.
+const neonReviewBody = { provider: 'antigravity', model: 'gemini-4-neon', effort: 'xhigh', spriteId: 'agent.gemini.neon' };
+function neonReviewAgent(key, name, tileX, chiefOfStaffScope, { tileY = 20.25, ...extra } = {}) {
+    const { provider, model, effort } = neonReviewBody;
+    return agentSpec({
+        id: agentIdForBody(`cos-${key}`, neonReviewBody), name, provider, model, effort, chiefOfStaffScope,
+        position: { tileX, tileY }, ...extra,
+    });
+}
+
+const chiefs = [
+    // Keep the approval plate uphill of the entire cast.
+    neonReviewAgent('global-alert', 'Global Review', 6.625, 'global', {
+        status: AgentStatus.WAITING_ON_USER, waitReason: 'approval', pendingTool: 'Bash',
+        promptDetail: 'Approve the command?', awaitingSince: SCENARIO_TIME_BASE - 60_000,
+    }),
+    neonReviewAgent('regular', 'Regular Neon', 8.625, null),
+    neonReviewAgent('project', 'Project CoS', 10.875, 'project'),
+    neonReviewAgent('global', 'Global CoS', 13.125, 'global'),
+    neonReviewAgent('project-work', 'Project Work', 16.125, 'project', { status: AgentStatus.WORKING, currentTool: 'Read' }),
+    neonReviewAgent('global-work', 'Global Work', 18.25, 'global', {
+        status: AgentStatus.WORKING, currentTool: 'Edit', tileY: 19.625,
+    }),
+];
+
+const CHIEF_OF_STAFF_SCENARIO = {
+    id: 'chief-of-staff',
+    label: 'Chief of Staff',
+    description: 'Neon and both Chiefs of Staff on Command Plaza, at rest, working and awaiting approval.',
+    timeBase: SCENARIO_TIME_BASE,
+    agents: chiefs,
+    // The simulator seeds a fixed subset of Agent fields. Apply the review
+    // pose and scope together through its normal observation update path.
+    timeline: chiefs.map(({ id, position, chiefOfStaffScope }) => ({
+        ts: 0, event: 'agent:observed', agentId: id,
+        update: { chiefOfStaffScope, simLineupPose: { ...position, direction: 1, selected: id === chiefs[0].id } },
+    })),
+    metadata: {
+        qaTags: ['chief-of-staff', 'neon', 'lineup', 'selection', 'attention'],
+        selectedAgentId: chiefs[0].id,
+        motionScale: 0,
+        camera: { centerTile: { tileX: 11.375, tileY: 19.25 }, zoom: 2, opening: false },
+    },
+};
+
 export const CACHE_ORE_SCENARIO = {
     id: 'cache-ore',
     label: 'Cache ore',
@@ -2174,6 +2220,7 @@ const WORLD_SCENARIOS = [
     TAVERN_CROWD_SCENARIO,
     SQUAD_DISTRESS_SCENARIO,
     MODEL_LINEUP_SCENARIO,
+    CHIEF_OF_STAFF_SCENARIO,
     CACHE_ORE_SCENARIO,
     TASKBOARD_LIVE_SCENARIO,
     STALE_CARGO_SCENARIO,
