@@ -33,6 +33,12 @@ const { decorateSessionPresentation } = require('../../claudeville/adapters/sess
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SPRITES_ROOT = path.join(REPO_ROOT, 'claudeville', 'assets', 'sprites');
 const MANIFEST_PATH = path.join(SPRITES_ROOT, 'manifest.yaml');
+const ROSTER_IDS = Object.keys(require('../../claudeville/assets/sprites/characters/roster-palettes.json').models);
+const PROJECT_CHIEFS = [
+  ['pharos-watch', 'agent.gemini.neon.pharos'],
+  ['claude-ville', 'agent.gemini.neon.claudeville'],
+  ['hobotnica', 'agent.gemini.neon.hobotnica'],
+];
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PORTRAIT_MOODS = ['working', 'reviewing', 'blocked', 'paused', 'done'];
 
@@ -100,14 +106,14 @@ function httpRequest(port, {
   });
 }
 
-test('zero-dep manifest parser matches js-yaml across assetVersion, palettes, and all 47 characters', () => {
+test('zero-dep manifest parser matches js-yaml across assetVersion, palettes and the full roster', () => {
   const rawYaml = fs.readFileSync(MANIFEST_PATH, 'utf8');
   const expected = yaml.load(rawYaml);
   const actual = portraitRenderer.parseSpriteManifest(rawYaml);
 
   assert.equal(actual.assetVersion, expected.style.assetVersion);
-  assert.equal(actual.characters.size, 47);
-  assert.equal(expected.characters.length, 47);
+  assert.deepEqual(new Set(actual.characters.keys()), new Set(ROSTER_IDS));
+  assert.equal(expected.characters.length, ROSTER_IDS.length);
 
   for (const [provider, pal] of Object.entries(expected.palettes)) {
     assert.deepEqual(actual.palettes[provider]?.trim, pal.trim, `palette mismatch for ${provider}`);
@@ -129,11 +135,11 @@ test('zero-dep manifest parser matches js-yaml across assetVersion, palettes, an
     ok: true,
     portraitApi: true,
     assetVersion: expected.style.assetVersion,
-    spriteCount: 47,
+    spriteCount: ROSTER_IDS.length,
   });
 });
 
-test('pure-Node PNG decoder matches pngjs across all 47 character sheets and roundtrips filtered PNGs', () => {
+test('pure-Node PNG decoder matches pngjs across all character sheets and roundtrips filtered PNGs', () => {
   const expected = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   for (const entry of expected.characters) {
     const filePath = path.join(SPRITES_ROOT, 'characters', entry.id, 'sheet.png');
@@ -270,10 +276,10 @@ test('agentColor and teamName trim accents match TeamColor + AgentLayerRecords w
   assert.notEqual(Buffer.compare(agentBlue.png, agentSolo.png), 0);
 });
 
-test('all 47 characters render valid 64x64 and 32x32 PNGs with opaque pixels', () => {
+test('all characters render valid 64x64 and 32x32 PNGs with opaque pixels', () => {
   portraitRenderer.clearPortraitCache();
   const expected = yaml.load(fs.readFileSync(MANIFEST_PATH, 'utf8'));
-  assert.equal(expected.characters.length, 47);
+  assert.equal(expected.characters.length, ROSTER_IDS.length);
 
   for (const entry of expected.characters) {
     for (const size of [64, 32]) {
@@ -505,6 +511,43 @@ test('LRU cache returns stable Buffer/ETag on hit and stays bounded at 512 entri
   assert.equal(stats.portraits, portraitRenderer.MAX_PORTRAIT_CACHE_ENTRIES);
 });
 
+test('normalized repo keys separate cached portraits and ETags even when the model shares one raster', () => {
+  portraitRenderer.clearPortraitCache();
+  const opts = { model: 'claude-sonnet-4-6', provider: 'claude', agentId: 'same-id', chiefOfStaffScope: 'project' };
+  const render = fields => portraitRenderer.renderAgentPortrait({ ...opts, ...fields });
+  const base = render({ project: '/work/other' });
+  assert.strictEqual(render({}), base);
+  const global = render({ chiefOfStaffScope: 'global' });
+  const portraits = [base, global];
+  for (const [repo] of PROJECT_CHIEFS) {
+    const image = render({ project: `/work/${repo}` });
+    assert.strictEqual(render({ repoRoot: `/git/${repo.toUpperCase()}.git` }), image);
+    assert.strictEqual(render({ chiefOfStaffScope: 'global', project: repo }), global);
+    assert.deepEqual(image.png, base.png);
+    portraits.push(image);
+  }
+  assert.equal(new Set(portraits.map(image => image.etag)).size, 5);
+  assert.equal(portraitRenderer.getPortraitCacheStats().portraits, 5);
+});
+
+test('Neon Chiefs render five distinct portraits across the Pantheon', {
+  skip: !PROJECT_CHIEFS.some(([, id]) => ROSTER_IDS.includes(id)) && 'repository bodies not in the asset roster',
+}, () => {
+  for (const size of [32, 64]) {
+    const render = (project, chiefOfStaffScope = 'project') => portraitRenderer.renderAgentPortrait({
+      model: 'gemini-4-neon', provider: 'antigravity', agentId: 'lead', chiefOfStaffScope, project, size,
+    });
+    const tags = new Set([render('/other').etag, render('/pharos-watch', 'global').etag]);
+    for (const [repo, spriteId] of PROJECT_CHIEFS) {
+      const portrait = render(`/work/${repo}`);
+      assert.equal(portrait.spriteId, spriteId);
+      assert.strictEqual(render(repo), portrait);
+      tags.add(portrait.etag);
+    }
+    assert.equal(tags.size, 5);
+  }
+});
+
 test('portrait moods use distinct cached images and preserve the default for invalid values', () => {
   portraitRenderer.clearPortraitCache();
   const options = { model: 'claude-opus-5-5', provider: 'claude', agentId: 'mood-test', size: 32 };
@@ -540,7 +583,7 @@ test('live HTTP server endpoints: /api/portrait/status, /api/portrait, 304 ETag,
     const statusJson = JSON.parse(statusRes.text);
     assert.equal(statusJson.ok, true);
     assert.equal(statusJson.portraitApi, true);
-    assert.equal(statusJson.spriteCount, 47);
+    assert.equal(statusJson.spriteCount, ROSTER_IDS.length);
     assert.match(statusJson.claudevilleBootId, /^[0-9a-f]{16}$/);
     assert.ok(statusJson.assetVersion && statusJson.assetVersion !== 'unknown');
 
@@ -569,6 +612,19 @@ test('live HTTP server endpoints: /api/portrait/status, /api/portrait, 304 ETag,
     const hdr32 = readPngHeader(p32.buffer);
     assert.equal(hdr32.width, 32);
     assert.equal(hdr32.height, 32);
+
+    const chief = '/api/portrait?agentId=chief&model=claude-sonnet-4-6&provider=claude&cosScope=project';
+    const tags = new Set();
+    for (const [repo] of PROJECT_CHIEFS) {
+      const response = await httpRequest(server.port, { pathname: `${chief}&project=/git/${repo}` });
+      assert.equal(response.statusCode, 200);
+      tags.add(response.headers.etag);
+      const cached = await httpRequest(server.port, {
+        pathname: `${chief}&repoRoot=${repo}.git`, headers: { 'If-None-Match': response.headers.etag },
+      });
+      assert.equal(cached.statusCode, 304);
+    }
+    assert.equal(tags.size, 3);
 
     // 3. HEAD /api/portrait
     const headRes = await httpRequest(server.port, {

@@ -9,7 +9,7 @@ const zlib = require('zlib');
 
 const { isContainedPath } = require('../server/httpStatic');
 const {
-  getModelVisualIdentity, normalizeChiefOfStaffScope, providerPaletteKey,
+  chiefOfStaffRepoKey, getModelVisualIdentity, normalizeChiefOfStaffScope, providerPaletteKey,
 } = require('../src/presentation/shared/ModelVisualIdentity.js');
 const { agentTrimAccent, harnessAccent } = require('../src/presentation/shared/TeamColor.js');
 const {
@@ -852,6 +852,7 @@ function renderSpritePortrait({
   teamName = null,
   agentColor = null,
   chiefOfStaffScope = null,
+  chiefOfStaffRepo = null,
   mood = null,
   size = 64,
   ...expressionFields
@@ -868,13 +869,14 @@ function renderSpritePortrait({
     : agentTrimAccent({ agentColor, teamName });
   const resolvedMood = normalizePortraitMood(mood);
   const resolvedCosScope = normalizeChiefOfStaffScope(chiefOfStaffScope);
+  const repoKey = resolvedCosScope === 'project' ? chiefOfStaffRepoKey(chiefOfStaffRepo) : null;
   const expression = portraitExpressionForAgent({
     status: resolvedMood === 'blocked' ? 'waiting_on_user' : resolvedMood === 'done' ? 'completed' : null,
     ...expressionFields,
     mood,
   });
 
-  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}|${expression}|${resolvedCosScope || ''}`;
+  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}|${expression}|${resolvedCosScope || ''}|${repoKey || ''}`;
   const cached = portraitLruCache.get(cacheKey);
   if (cached) {
     portraitLruCache.delete(cacheKey);
@@ -976,6 +978,7 @@ function renderSpritePortrait({
     hash.update(resolvedTeamTrim);
   }
   if (resolvedMood) hash.update(`\0mood:${resolvedMood}`);
+  if (repoKey) hash.update(`\0repo:${repoKey}`);
   const digest = hash.digest('base64url');
   const result = {
     png,
@@ -1005,11 +1008,15 @@ function renderAgentPortrait({
   agentColor = null,
   teamTrim = null,
   chiefOfStaffScope = null,
+  project = null,
+  repoRoot = null,
   mood = null,
   size = 64,
   ...expressionFields
 } = {}) {
-  const identity = getModelVisualIdentity(model, effort, provider, agentId, { chiefOfStaffScope });
+  const identity = getModelVisualIdentity(model, effort, provider, agentId, {
+    chiefOfStaffScope, repoRoot, projectPath: project,
+  });
   if (!identity.spriteId) return null;
   const providerKey = providerPaletteKey({ model, provider });
   const paletteKey = identity.paletteKey || (providerKey !== 'default' ? providerKey : null);
@@ -1023,6 +1030,7 @@ function renderAgentPortrait({
     teamName,
     agentColor,
     chiefOfStaffScope: identity.chiefOfStaffScope,
+    chiefOfStaffRepo: identity.chiefOfStaffRepo,
     mood,
     size,
   });

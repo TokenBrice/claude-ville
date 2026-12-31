@@ -543,12 +543,17 @@ const PERF_50_AGENTS_SCENARIO = buildPerformanceScenario(50);
 // boot on any other scenario never pays for it.
 const PERF_MAX_AGENTS = 600;
 const BODY_PROBE_EFFORTS = [null, 'high', 'xhigh'];
-const BODY_PROBE_SCOPES = [null, 'global'];
+const NEON_CHIEF_PROBES = [
+    { chiefOfStaffScope: 'global' },
+    ...['pharos-watch', 'claude-ville', 'hobotnica'].map(repo => ({
+        chiefOfStaffScope: 'project', repoRoot: `/sim/${repo}`,
+    })),
+];
 const BODY_PROBE_IDS = 64;
 let characterBodyCatalog = null;
 
 /**
- * One `{ spriteId, provider, model, effort, chiefOfStaffScope? }` per character
+ * One `{ spriteId, provider, model, effort, chiefOfStaffScope?, repoRoot? }` per character
  * body the model registry can put in the World, in registry order (newest model
  * first). The bodies are read from the production identity resolver, so a new
  * model or body variant joins without an edit here.
@@ -561,15 +566,15 @@ export function characterBodies() {
         // Rows that share a base body also share its variants.
         if (probedBases.has(row.spriteId)) continue;
         probedBases.add(row.spriteId);
-        for (const chiefOfStaffScope of BODY_PROBE_SCOPES) {
+        const probes = row.modelClass === 'neon' ? [null, ...NEON_CHIEF_PROBES] : [null];
+        for (const options of probes) {
             for (const effort of BODY_PROBE_EFFORTS) {
                 for (let probe = 0; probe < BODY_PROBE_IDS; probe++) {
-                    const options = chiefOfStaffScope ? { chiefOfStaffScope } : undefined;
                     const { spriteId } = getModelVisualIdentity(row.sample, effort, row.provider, `body-probe-${probe}`, options);
                     if (!bodies.has(spriteId)) {
                         bodies.set(spriteId, Object.freeze({
                             spriteId, provider: row.provider, model: row.sample, effort,
-                            ...(chiefOfStaffScope ? { chiefOfStaffScope } : {}),
+                            ...options,
                         }));
                     }
                 }
@@ -582,10 +587,9 @@ export function characterBodies() {
 
 /** `baseId` with the first suffix whose hash gives the agent exactly `body`. */
 export function agentIdForBody(baseId, body) {
-    const options = body.chiefOfStaffScope ? { chiefOfStaffScope: body.chiefOfStaffScope } : undefined;
     for (let salt = 0; salt < 256; salt++) {
         const id = `${baseId}-b${salt}`;
-        if (getModelVisualIdentity(body.model, body.effort, body.provider, id, options).spriteId === body.spriteId) return id;
+        if (getModelVisualIdentity(body.model, body.effort, body.provider, id, body).spriteId === body.spriteId) return id;
     }
     throw new Error(`no agent id resolves to ${body.spriteId} for ${body.model}`);
 }
@@ -605,6 +609,7 @@ function buildAllModelsPerformanceScenario(count) {
             return {
                 ...agent, id, agentId: id, provider: body.provider, model: body.model, effort: body.effort,
                 ...(body.chiefOfStaffScope ? { chiefOfStaffScope: body.chiefOfStaffScope } : {}),
+                ...(body.repoRoot ? { repoRoot: body.repoRoot, projectPath: body.repoRoot } : {}),
             };
         }),
         metadata: {
@@ -1783,40 +1788,39 @@ const MODEL_LINEUP_SCENARIO = {
 // Follow the open paving into Command Plaza, with a wider gap for the
 // fountain. A horizontal screen row crosses the Command and Tavern roofs.
 const neonReviewBody = { provider: 'antigravity', model: 'gemini-4-neon', effort: 'xhigh', spriteId: 'agent.gemini.neon' };
-function neonReviewAgent(key, name, tileX, chiefOfStaffScope, { tileY = 20.25, ...extra } = {}) {
+function neonReviewAgent(key, name, tileX, chiefOfStaffScope, { tileY = 20.25, repo = null, ...extra } = {}) {
     const { provider, model, effort } = neonReviewBody;
     return agentSpec({
         id: agentIdForBody(`cos-${key}`, neonReviewBody), name, provider, model, effort, chiefOfStaffScope,
+        ...(repo ? { repoRoot: `/sim/${repo}`, projectPath: `/sim/${repo}` } : {}),
         position: { tileX, tileY }, ...extra,
     });
 }
 
 const chiefs = [
     // Keep the approval plate uphill of the entire cast.
-    neonReviewAgent('global-alert', 'Global Review', 6.625, 'global', {
+    neonReviewAgent('global-alert', 'Celestial Sovereign', 6.375, 'global', {
         status: AgentStatus.WAITING_ON_USER, waitReason: 'approval', pendingTool: 'Bash',
         promptDetail: 'Approve the command?', awaitingSince: SCENARIO_TIME_BASE - 60_000,
     }),
-    neonReviewAgent('regular', 'Regular Neon', 8.625, null),
-    neonReviewAgent('project', 'Project CoS', 10.875, 'project'),
-    neonReviewAgent('global', 'Global CoS', 13.125, 'global'),
-    neonReviewAgent('project-work', 'Project Work', 16.125, 'project', { status: AgentStatus.WORKING, currentTool: 'Read' }),
-    neonReviewAgent('global-work', 'Global Work', 18.25, 'global', {
-        status: AgentStatus.WORKING, currentTool: 'Edit', tileY: 19.625,
+    neonReviewAgent('regular', 'Regular Neon', 8.875, null),
+    neonReviewAgent('pharos', 'Harbor Vigilant', 11.125, 'project', { repo: 'pharos-watch' }),
+    neonReviewAgent('claudeville', 'Bardcore Chronicler', 13.375, 'project', { repo: 'claude-ville' }),
+    neonReviewAgent('hobotnica', 'Kraken-Cloak Weaver', 16.125, 'project', { repo: 'hobotnica' }),
+    neonReviewAgent('project', 'Project CoS', 18.25, 'project', {
+        repo: 'other-repo', status: AgentStatus.WORKING, currentTool: 'Read', tileY: 19.625,
     }),
 ];
 
 const CHIEF_OF_STAFF_SCENARIO = {
     id: 'chief-of-staff',
-    label: 'Chief of Staff',
-    description: 'Neon and both Chiefs of Staff on Command Plaza, at rest, working and awaiting approval.',
+    label: 'Chief of Staff Pantheon',
+    description: 'The Sovereign of the Celestial Scales, four Project Chiefs and an ordinary Neon on Command Plaza.',
     timeBase: SCENARIO_TIME_BASE,
     agents: chiefs,
-    // The simulator seeds a fixed subset of Agent fields. Apply the review
-    // pose and scope together through its normal observation update path.
-    timeline: chiefs.map(({ id, position, chiefOfStaffScope }) => ({
+    timeline: chiefs.map(({ id, position, chiefOfStaffScope, projectPath, repoRoot }) => ({
         ts: 0, event: 'agent:observed', agentId: id,
-        update: { chiefOfStaffScope, simLineupPose: { ...position, direction: 1, selected: id === chiefs[0].id } },
+        update: { chiefOfStaffScope, projectPath, repoRoot, simLineupPose: { ...position, direction: 1, selected: id === chiefs[0].id } },
     })),
     metadata: {
         qaTags: ['chief-of-staff', 'neon', 'lineup', 'selection', 'attention'],

@@ -22,17 +22,23 @@ import { canvasBodyNight } from '../../claudeville/src/presentation/character-mo
 import { evaluateGrade } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
 import { clearNeonPrismStampCache } from '../../claudeville/src/presentation/character-mode/NeonEffortPrism.js';
 import { tileToWorld } from '../../claudeville/src/presentation/character-mode/Projection.js';
+import { identityLabelWidth } from '../../claudeville/src/presentation/character-mode/WorldLabelKit.js';
 import { DIRECTIONS } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
 import { worldLightSources } from '../../claudeville/src/presentation/character-mode/WorldLightSources.js';
 import { SOURCE_ENERGY_BUCKETS } from '../../claudeville/src/presentation/character-mode/AtmosphereState.js';
 import { materialClassId } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import AgentSimulator from '../../claudeville/src/presentation/character-mode/__simfixture__/AgentSimulator.js';
-import { getWorldScenario, listWorldScenarios } from '../../claudeville/src/presentation/character-mode/__simfixture__/WorldScenarios.js';
+import { characterBodies, getWorldScenario, listWorldScenarios } from '../../claudeville/src/presentation/character-mode/__simfixture__/WorldScenarios.js';
 import { getModelVisualIdentity } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
 
 const NEON = 'agent.gemini.neon';
 const SOVEREIGN = 'agent.gemini.neon.sovereign';
 const SCOPES = ['project', 'global'];
+const PROJECTS = [
+    { repo: 'pharos-watch', style: 'pharos', width: 60, pool: '#ffb347', colors: [0x1a3456, 0xffb347] },
+    { repo: 'hobotnica', style: 'hobotnica', width: 64, pool: '#a078ff', colors: [0xa078ff, 0x54deff] },
+    { repo: 'claude-ville', style: 'claudeville', width: 64, pool: '#f2c66d', colors: [0xf2c66d, 0xffb347] },
+];
 const pixels = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
 const rgb = (data, i) => data[i] << 16 | data[i + 1] << 8 | data[i + 2];
 
@@ -48,7 +54,7 @@ function rasterTest(name, run) {
     });
 }
 
-test('scope normalization rejects unknown roles and resolves only the two authored overlays', () => {
+test('scope normalization rejects unknown roles and keeps the two default overlays', () => {
     assert.ok(Object.isFrozen(COS_WINGS_OVERLAY_IDS));
     assert.equal(COS_WINGS_ID_PREFIX, 'cos-wings:');
     for (const value of [undefined, null, '', 'team', 'constructor', {}, ['project']]) {
@@ -177,6 +183,34 @@ test('authored Global CoS Celestial Scales + sunburst arch PNG and emissive side
     assert.ok(panCrystals >= 8, 'balanced multi-faction crystals sit inside both Libra pans');
 });
 
+rasterTest('repo wings have distinct compact fallbacks, unlit ink and separate authored sidecars', doc => {
+    const keys = new Set();
+    for (const { repo, style, width } of PROJECTS) {
+        const id = `overlay.cos.neon.wings.${style}`;
+        assert.equal(cosWingsOverlayId(' Project ', repo), id);
+        assert.equal(cosWingsOverlayId('global', repo), COS_WINGS_OVERLAY_IDS.global);
+        assert.equal(cosWingsStamp('global', null, repo), cosWingsStamp('global'));
+        const wing = cosWingsStamp('project', null, repo);
+        assert.equal(wing, cosWingsStamp('project', null, repo));
+        assert.equal(wing.overlayId, id);
+        assert.deepEqual([wing.width, wing.height], [width, 48]);
+        const { ink, luminous } = checkArt(wing.source, 0.52, { hollowLowerSpineY: 24 });
+        assert.ok(ink > 100 && luminous > 100);
+        const source = doc.makeSprite(width, 48, () => {});
+        const emission = doc.makeSprite(width, 48, () => {});
+        const authored = cosWingsStamp('project', {
+            get: key => key === id && source,
+            getSidecar: (key, type) => key === id && type === 'emissive' && emission,
+        }, repo);
+        assert.equal(authored.source, source);
+        assert.equal(authored.emissive, emission);
+        keys.add(authored.key);
+        keys.add(wing.key);
+    }
+    assert.equal(keys.size, 6);
+    assert.equal(cosWingsStamp('project', null, 'unknown'), cosWingsStamp('project'));
+});
+
 rasterTest('decoded wing assets supersede cached fallbacks and pick up either emissive sidecar API', doc => {
     const source = doc.makeSprite(60, 44, () => {});
     const emissive = doc.makeSprite(60, 44, () => {});
@@ -292,6 +326,41 @@ rasterTest('each dais includes the inked tips inside selection and label clearan
     }
 });
 
+rasterTest('repo daises refresh a stationary memo and clear both selection courses at every width', () => {
+    const owner = {};
+    const memo = {};
+    for (let shadow = 14; shadow <= 40; shadow += 2) {
+        const selected = selectedRingStamp(shadow + 12);
+        const ring = pixels(selected);
+        const stamps = new Set();
+        for (const { repo, colors } of PROJECTS) {
+            const stamp = cosDaisStamp('project', shadow + 4, repo);
+            assert.equal(cosDaisStamp('global', shadow + 6, repo), cosDaisStamp('global', shadow + 6));
+            const opts = { x: 50, y: 50, contentWidth: shadow / 0.84, cosScope: 'project', cosRepo: repo, memo, owner };
+            owner._groundMarks = resolveGroundMarks(opts);
+            assert.equal(owner._groundMarks[1].stamp, stamp);
+            assert.equal(resolveGroundMarks(opts), owner._groundMarks);
+            assert.equal(memo.cosRepo, repo);
+            const art = pixels(stamp);
+            const palette = new Set();
+            for (let y = 0; y < stamp.height; y++) {
+                for (let x = 0; x < stamp.width; x++) {
+                    const i = (y * stamp.width + x) * 4;
+                    if (!art[i + 3]) continue;
+                    assert.equal(art[i + 3], 255);
+                    palette.add(rgb(art, i));
+                    const sx = x + selected.__anchorX - stamp.__anchorX;
+                    const sy = y + selected.__anchorY - stamp.__anchorY;
+                    assert.equal(ring[(sy * selected.width + sx) * 4 + 3], 0, `${repo} width ${shadow} at ${x},${y}`);
+                }
+            }
+            for (const color of [0x140e0a, ...colors]) assert.ok(palette.has(color), repo);
+            stamps.add(stamp);
+        }
+        assert.equal(stamps.size, 3);
+    }
+});
+
 function neonSprite(doc, t, scope) {
     const loadSheet = id => {
         const png = PNG.sync.read(readFileSync(new URL(
@@ -384,6 +453,31 @@ rasterTest('both resident backends get full-size wings, body, updraft (global) a
     assert.equal(sprite._cosWingsMark, null);
     assert.ok(sprite._neonPrismMark);
     assert.deepEqual(sprite._groundMarks.map(m => m.kind), ['shadow']);
+});
+
+rasterTest('all repo Chiefs stand on the same flagstone through repository changes with no updraft', (doc, t) => {
+    const sprite = neonSprite(doc, t, 'project');
+    const ctx = doc.makeSprite(160, 160, () => {}).getContext('2d');
+    sprite.setGpuWorldEnabled(true);
+    sprite.draw(ctx, 2);
+    const foot = () => sprite._gpuFrameRecord.y + sprite._gpuFrameRecord.frameGeometry.bounds.maxY;
+    const ground = foot();
+    for (const { repo, style } of PROJECTS) {
+        const previous = sprite._drawProfile;
+        sprite.agent.repoRoot = `/sim/${repo}`;
+        sprite.agent.projectPath = '/worktrees/opaque-slug';
+        sprite.draw(ctx, 2);
+        assert.notEqual(sprite._drawProfile, previous);
+        assert.equal(sprite._resolveDrawProfile(), sprite._drawProfile);
+        assert.equal(sprite._spriteIdentity.spriteId, `${NEON}.${style}`);
+        assert.equal(sprite._cosWingsMark.overlayId, cosWingsOverlayId('project', repo));
+        assert.equal(sprite._cosUpdraftMark, null);
+        assert.ok(sprite._neonPrismMark);
+        assert.equal(foot(), ground);
+        assert.deepEqual(sprite.getGpuWorldRecords().map(r => r.layer), [1, 2, 3]);
+        assert.equal(sprite.getGpuGroundRecords()[1].source,
+            cosDaisStamp('project', contactShadowWidth(sprite._stableContentWidth()) + 4, repo));
+    }
 });
 
 rasterTest('Canvas blits the same ground, updraft (global), back, body and prism (project) stamps with day and night compensation', (doc, t) => {
@@ -503,6 +597,9 @@ test('V5 command light pools are steady, capped and limited to active chiefs at 
     });
     const agents = [
         sprite('a', 'project'), sprite('b', 'global'), sprite('c', null), sprite('d', 'unknown'),
+        ...PROJECTS.map(({ repo }) => sprite(repo, 'project', {
+            agent: { id: repo, projectPath: `/sim/${repo}`, chiefOfStaffScope: 'project' },
+        })),
         sprite('e', 'global', { isArrivalPending: () => true }),
         sprite('f', 'project', { _archiveAnim: {} }),
         { agent: { id: 'g', chiefOfStaffScope: 'global', isDeparted: true }, x: 1, y: 2 },
@@ -527,6 +624,7 @@ test('V5 command light pools are steady, capped and limited to active chiefs at 
     assert.deepEqual(dusk.map(l => [l.ownerId, l.color, l.radius, l.intensity]), [
         ['a', '#54deff', 24, 0.22],
         ['b', '#ffcf7a', 32, 0.32],
+        ...PROJECTS.map(({ repo, pool }) => [repo, pool, 24, 0.22]),
     ]);
     for (const light of dusk) {
         assert.deepEqual(light.ground, { x: 3, y: 4 });
@@ -536,7 +634,19 @@ test('V5 command light pools are steady, capped and limited to active chiefs at 
     }
 });
 
-test('the simulator places six distinct Neon examples and holds the lineup through gate entry', t => {
+test('all-models performance scenarios populate each repo body from the live identity policy', t => {
+    const scenario = getWorldScenario('perf-100-agents-46models');
+    const world = new World();
+    const simulator = new AgentSimulator({ world, scenario, timelapse: true });
+    t.after(() => simulator.stop());
+    simulator.start();
+    const ids = new Set([...world.agents.values()].map(agent =>
+        getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id, agent).spriteId));
+    assert.deepEqual(ids, new Set(characterBodies().map(body => body.spriteId)));
+    for (const { style } of PROJECTS) assert.ok(ids.has(`${NEON}.${style}`));
+});
+
+test('the Pantheon keeps the six Neon examples and their labels separated through gate entry', t => {
     const scenario = getWorldScenario('chief-of-staff');
     assert.ok(listWorldScenarios().some(s => s.id === scenario.id && s.id === 'chief-of-staff'));
     assert.equal(scenario.agents.length, 6);
@@ -547,17 +657,16 @@ test('the simulator places six distinct Neon examples and holds the lineup throu
     simulator.advanceReplay(0, false);
     assert.equal(simulator.stepFailureCount, 0);
     const cases = new Set();
+    const bodies = new Map();
     let previousX = -Infinity;
+    let previousRight = -Infinity;
     for (const spec of scenario.agents) {
         const agent = world.agents.get(spec.id);
         assert.equal(agent.chiefOfStaffScope, spec.chiefOfStaffScope);
         assert.equal(agent.effort, 'xhigh');
-        assert.equal(
-            getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id, {
-                chiefOfStaffScope: agent.chiefOfStaffScope,
-            }).spriteId,
-            agent.chiefOfStaffScope === 'global' ? SOVEREIGN : NEON,
-        );
+        const identity = getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id, agent);
+        if (agent.chiefOfStaffScope === 'project') assert.equal(agent.repoRoot, agent.projectPath);
+        bodies.set(agent.chiefOfStaffScope === 'project' ? agent.projectPath : agent.chiefOfStaffScope, identity.spriteId);
         cases.add(`${agent.chiefOfStaffScope}:${agent.status}`);
         const sprite = new AgentSprite(agent, { deferInitialTarget: true });
         t.after(() => sprite.releaseRenderResources());
@@ -565,7 +674,11 @@ test('the simulator places six distinct Neon examples and holds the lineup throu
         sprite.setArrivalState('pending');
         for (let i = 0; i < 3; i++) sprite.update(null, 16);
         assert.deepEqual({ x: sprite.x, y: sprite.y }, tileToWorld(spec.position));
-        assert.ok(sprite.x - previousX >= 64);
+        assert.ok(sprite.x - previousX >= 72);
+        const center = sprite.x * scenario.metadata.camera.zoom;
+        const halfWidth = identityLabelWidth(agent.name, { plate: sprite.selected }) / 2;
+        assert.ok(center - halfWidth > previousRight);
+        previousRight = center + halfWidth;
         previousX = sprite.x;
         assert.equal(sprite.isArrivalPending(), false);
         assert.equal(sprite.moving, false);
@@ -575,7 +688,11 @@ test('the simulator places six distinct Neon examples and holds the lineup throu
         assert.equal(sprite.selected, spec.id === scenario.metadata.selectedAgentId, 'camera setup preserves the review ring');
     }
     assert.deepEqual(cases, new Set([
-        'null:idle', 'project:idle', 'project:working', 'global:idle', 'global:working', 'global:waiting_on_user',
+        'null:idle', 'project:idle', 'project:working', 'global:waiting_on_user',
+    ]));
+    assert.deepEqual(bodies, new Map([
+        [null, NEON], ['global', SOVEREIGN], ['/sim/other-repo', NEON],
+        ...PROJECTS.map(({ repo, style }) => [`/sim/${repo}`, `${NEON}.${style}`]),
     ]));
     const selected = world.agents.get(scenario.metadata.selectedAgentId);
     assert.equal(selected.chiefOfStaffScope, 'global');

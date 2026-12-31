@@ -10,7 +10,7 @@ import { modelBehaviorProfile, moodBehaviorMultiplier } from '../../domain/value
 import { THEME, STATUS_VISUALS, PROVIDER_HUES, WORLD_BODY_FONT_11, WORLD_DISPLAY_FONT_8 } from '../../config/theme.js';
 import { ART_RAMPS } from '../../config/artPalette.js';
 import { packGeometryPixels } from './gpu/GpuSceneBuilder.js';
-import { agentSignature, drawAgentSignature, defaultSpriteIdForProvider, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
+import { agentSignature, chiefOfStaffRepoKey, drawAgentSignature, defaultSpriteIdForProvider, getModelVisualIdentity, providerPaletteKey } from '../shared/ModelVisualIdentity.js';
 import { agentTrimAccent, harnessAccent } from '../shared/TeamColor.js';
 import { SpriteSheet, resolveActionFrame, WALK_FRAMES, IDLE_FRAMES, DIRECTIONS, DEFAULT_CELL } from './SpriteSheet.js';
 import { getActiveMarkGovernor, MarkTier, stillWorkState, formatComposingSliver } from './MarkGovernor.js';
@@ -164,10 +164,12 @@ export { QUAY_PLACES } from './AgentMotionController.js';
 export { CODEX_WEAPON_ASSETS };
 export { BODY_MARK_ALPHA_MIN, cellOpaqueRowRuns, bodyMarkPixels };
 
+function projectChiefRepo(agent) {
+    return normalizeChiefOfStaffScope(agent?.chiefOfStaffScope) === 'project' ? chiefOfStaffRepoKey(agent) : null;
+}
+
 function agentVisualIdentity(agent) {
-    return getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, agent?.id, {
-        chiefOfStaffScope: agent?.chiefOfStaffScope,
-    });
+    return getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, agent?.id, agent);
 }
 
 // The simulator's review lineup holds its authored tiles through the gate
@@ -1229,8 +1231,10 @@ export class AgentSprite {
         const { assets, compositor } = this;
         const compositorAssets = compositor.assets;
         const cached = this._drawProfile;
+        const chiefOfStaffRepo = projectChiefRepo(this.agent);
         const sameIdentity = cached && cached.id === id && cached.model === model && cached.effort === effort
-            && cached.provider === provider && cached.chiefOfStaffScope === chiefOfStaffScope;
+            && cached.provider === provider && cached.chiefOfStaffScope === chiefOfStaffScope
+            && cached.chiefOfStaffRepo === chiefOfStaffRepo;
         const identity = sameIdentity ? cached.identity : agentVisualIdentity(this.agent);
         const sameInputs = sameIdentity && cached.teamName === teamName && cached.agentColor === agentColor
             && cached.envoy === envoy
@@ -1250,14 +1254,15 @@ export class AgentSprite {
             ? `clean:${String(identity.modelClass || 'codex').toLowerCase()}`
             : 'raw';
         const teamTrim = this._teamTrimAccent();
-        const profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamTrim || '_'}${envoy ? '|envoy' : ''}`;
+        const repoSuffix = chiefOfStaffRepo ? `|cos:${chiefOfStaffRepo}` : '';
+        const profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamTrim || '_'}${envoy ? '|envoy' : ''}${repoSuffix}`;
         const equipmentAssetId = CODEX_WEAPON_ASSETS[equipmentKey]?.id || null;
         const accessoryAssetId = accessory
             ? accessory.startsWith('overlay.') ? accessory : `overlay.accessory.${accessory}`
             : null;
         return (this._drawProfile = {
             id, model, effort, provider, teamName, agentColor, envoy, assets, compositor, compositorAssets, headBare, headCovered,
-            identity, spriteId, providerKey, paletteKey, variant, accessory, equipmentAssetId, chiefOfStaffScope,
+            identity, spriteId, providerKey, paletteKey, variant, accessory, equipmentAssetId, chiefOfStaffScope, chiefOfStaffRepo,
             accessoryAssetId, cleanupKey, teamTrim, profileKey,
         });
     }
@@ -1392,6 +1397,7 @@ export class AgentSprite {
             stillWork: routineGate?.unconditional === true,
             portalNight: this._portalNightGroundMark,
             cosScope: departedTableau(this) ? null : (this.agent?.chiefOfStaffScope || null),
+            cosRepo: projectChiefRepo(this.agent),
             memo: this._groundMarkMemo ||= {},
             // 2.8 — the body keeps its lamp choice between frames.
             owner: this,
@@ -1604,12 +1610,13 @@ export class AgentSprite {
         this._cosWingsMark = null;
         const scope = normalizeChiefOfStaffScope(this.agent?.chiefOfStaffScope);
         if (!scope || !canLayoutEffortMark(this, dx, dy, bounds)) return;
-        const wings = cosWingsStamp(scope, this.assets);
+        const repoKey = projectChiefRepo(this.agent);
+        const wings = cosWingsStamp(scope, this.assets, repoKey);
         if (!wings) return;
         // The global pose already carries the one-texel hover in dy.
         const hover = scope === 'global' ? 0 : cosRegaliaHoverLift(this.agent.id, this._motionNowMs(), this.motionScale > 0);
         const { x, baseY } = cosWingsOrigin(dx, dy, cellSize, spriteId, wings.width, wings.height,
-            scope, poseGroup, direction, poseFrame);
+            scope, poseGroup, direction, poseFrame, repoKey);
         const back = this._cosWingsMarkState ||= { kind: 'cos-wings' };
         Object.assign(back, wings);
         back.x = x;
@@ -2679,7 +2686,12 @@ export class AgentSprite {
         // Impostor paths draw before the hero path has pinned a family, so the
         // fallback resolves the same canonical sprite family rather than a
         // provider default: one agent keeps one mark through every LOD.
-        const key = family ? String(family) : (this._signatureFamily || this._canonicalSpriteFamily());
+        const scope = this.agent?.chiefOfStaffScope;
+        const repo = scope && projectChiefRepo(this.agent);
+        const sameRank = scope === this._signatureScope && repo === this._signatureRepo;
+        const key = family ? String(family) : (sameRank && this._signatureFamily || this._canonicalSpriteFamily());
+        this._signatureScope = scope;
+        this._signatureRepo = repo;
         if (!this._signature || this._signatureFamily !== key) {
             this._signatureFamily = key;
             this._signature = agentSignature(this.agent?.id, key);
@@ -2834,7 +2846,7 @@ export class AgentSprite {
         const cached = this._drawProfile;
         const paletteKey = cached && cached.id === agent.id && cached.model === agent.model
             && cached.effort === agent.effort && cached.provider === agent.provider
-            && cached.chiefOfStaffScope === agent.chiefOfStaffScope
+            && cached.chiefOfStaffScope === agent.chiefOfStaffScope && cached.chiefOfStaffRepo === projectChiefRepo(agent)
             ? cached.paletteKey
             : (agentVisualIdentity(agent)?.paletteKey || this._providerKey());
         return paletteKey && ritualOverlayIdForProvider(paletteKey) ? paletteKey : agent.provider;
@@ -2939,7 +2951,7 @@ export class AgentSprite {
     // W3.6 — the repo pennant colour (the Harbor ship's and the sidebar's for
     // the same repo), re-read once a second so a re-slotted pennant follows.
     thoughtRepoAccent() {
-        const project = this.agent?.projectPath || '';
+        const project = this.agent?.repoRoot || this.agent?.projectPath || '';
         if (!project) return null;
         const now = Date.now();
         if (this._repoChipProject !== project || !(now < this._repoChipCheckAt)) {

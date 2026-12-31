@@ -161,9 +161,7 @@ export function formatCompactionChit(compaction) {
 // alone, so a return still identifies its child after the sprite is disposed.
 function agentSignatureFor(agent) {
     if (!agent?.id) return null;
-    const identity = getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id, {
-        chiefOfStaffScope: agent.chiefOfStaffScope,
-    });
+    const identity = getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id, agent);
     const family = identity.spriteId || defaultSpriteIdForProvider(providerPaletteKey(agent));
     return agentSignature(agent.id, family);
 }

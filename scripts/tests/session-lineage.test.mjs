@@ -517,8 +517,8 @@ test('a Hobotnica thread the operator renamed names its Claude session like /ren
     assert.deepEqual(named('hbt-renamed'), { name: 'Hobotnica-Custom', userNamed: true }, 'Hobotnica renamed title overrides launch name');
     assert.deepEqual(named('hbt-auto'), { name: 'Auto Generated', userNamed: false }, 'auto Hobotnica title keeps userNamed: false');
     assert.deepEqual(named('hbt-cli-match'), { name: 'fixture-hbt', userNamed: false }, 'only sessions Hobotnica runs read its titles');
-    assert.deepEqual(orchestratedThreadState(find(all, 'hbt-renamed')), { isSubagent: false, settledAt: null });
-    assert.deepEqual(orchestratedThreadState(find(all, 'hbt-auto')), { isSubagent: true, settledAt: Date.parse('2026-12-21T06:31:31.545Z') });
+    assert.deepEqual(orchestratedThreadState(find(all, 'hbt-renamed')), { threadId: 'thread-hbt-renamed', isSubagent: false, settledAt: null });
+    assert.deepEqual(orchestratedThreadState(find(all, 'hbt-auto')), { threadId: 'thread-hbt-auto', isSubagent: true, settledAt: Date.parse('2026-12-21T06:31:31.545Z') });
     assert.equal(orchestratedThreadState({ provider: 'claude', sessionId: 'unknown-thread' }), null);
   } finally {
     if (savedHobotnicaHome === undefined) delete process.env.HOBOTNICA_HOME;

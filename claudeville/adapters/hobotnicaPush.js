@@ -17,6 +17,7 @@ const {
   prefixSessionId,
 } = require('./lib/providerIdentity');
 const { canonicalizeWorkingSetPath, createDetailResponse } = require('./shared');
+const { isGitEnrichmentDisabled, normalizeProjectPath, resolveRepoIdentity } = require('./gitEvents');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
 const PROTOCOL_VERSION = 'hobotnica-telemetry.v1';
@@ -233,6 +234,25 @@ function normalizeWorkingSet(items, fallbackAt, now, project = null) {
   return [...byPath.values()]
     .sort((a, b) => b.at - a.at)
     .slice(0, MAX_WORKING_SET);
+}
+
+// A transcript can infer a project from a file read in a different checkout.
+// A thread's own path supersedes both that guess and any Git fields derived from it.
+function withThreadProject(session, pathHint) {
+  const project = normalizeProjectPath(pathHint);
+  if (!project) return session;
+  const changed = session.project !== project;
+  if (!changed && (!Object.hasOwn(session, 'workdir') || session.workdir === project)) return session;
+  const next = { ...session, project };
+  if (Object.hasOwn(session, 'workdir')) next.workdir = project;
+  if (Object.hasOwn(session, 'projectPath')) next.projectPath = project;
+  if (changed) {
+    const identity = isGitEnrichmentDisabled() ? null : resolveRepoIdentity(project);
+    next.repoRoot = identity?.repoRoot ?? null;
+    next.worktree = identity ? { ...identity.worktree } : null;
+    if (Object.hasOwn(session, 'projectName')) next.projectName = path.basename(next.repoRoot || project);
+  }
+  return next;
 }
 
 function mergeWorkingSets(diskItems, pushItems, project = null) {
@@ -1352,7 +1372,7 @@ class HobotnicaPushStore {
           registerLookup(instanceId, entry, canonicalId);
           if (stale) continue;
 
-          const resolvedProject = disk.project || entry.cwd || null;
+          const resolvedProject = entry.cwd || disk.project || null;
           const pushRenamedTitle = entry.titleRenamed && entry.title ? entry.title : null;
           const resolvedAgentName = disk.userNamed
             ? (pushRenamedTitle || disk.agentName)
@@ -1363,8 +1383,7 @@ class HobotnicaPushStore {
           // A frame that names no tier keeps the one the state database gave.
           const chiefOfStaffScope = entry.chiefOfStaffScope || disk.chiefOfStaffScope || null;
           const overlaid = {
-            ...overlayPushTurn(disk, entry),
-            project: resolvedProject,
+            ...withThreadProject(overlayPushTurn(disk, entry), resolvedProject),
             workingSet: entry.workingSet.length > 0
               ? mergeWorkingSets(disk.workingSet, entry.workingSet, resolvedProject)
               : (Array.isArray(disk.workingSet) ? disk.workingSet : []),
@@ -1728,6 +1747,7 @@ module.exports = {
   HobotnicaPushStore,
   hobotnicaPush,
   foldHobotnicaPush,
+  withThreadProject,
   getHobotnicaDetail,
   normalizeChiefOfStaffScope,
   normalizeProvider,

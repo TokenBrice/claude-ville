@@ -70,15 +70,19 @@ export function defaultSpriteIdForProvider(provider) {
     return PROVIDER_BASE_SPRITES[key] || MODEL_DEFAULTS.claude.spriteId;
 }
 
-// Sprite ids selected by rendering policy rather than by a registry row:
-// the DeepSeek Flash effort-ladder variants and the Global Chief of Staff's
-// bespoke Sovereign of the Celestial Scales body. The registry completeness
-// test accepts these alongside registry rows and provider defaults.
+// Rendering policy selects DeepSeek Flash effort variants and Neon Chiefs of
+// Staff. Registry completeness accepts these alongside the provider defaults.
 const GLOBAL_CHIEF_OF_STAFF_NEON_SPRITE = 'agent.gemini.neon.sovereign';
+const PROJECT_CHIEF_SPRITES = Object.freeze({
+    'pharos-watch': 'agent.gemini.neon.pharos',
+    'claude-ville': 'agent.gemini.neon.claudeville',
+    hobotnica: 'agent.gemini.neon.hobotnica',
+});
 
 export const POLICY_SPRITE_IDS = Object.freeze([
     ...Object.values(DEEPSEEK_FLASH_SPRITES_BY_EFFORT).flat(),
     GLOBAL_CHIEF_OF_STAFF_NEON_SPRITE,
+    ...Object.values(PROJECT_CHIEF_SPRITES),
 ]);
 
 function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = false } = {}) {
@@ -169,14 +173,29 @@ export function normalizeChiefOfStaffScope(value) {
     return scope === 'project' || scope === 'global' ? scope : null;
 }
 
-// A Project Chief of Staff Neon wears the Prism-Arc body (whose wings are
-// fitted to it); a Global Chief of Staff Neon wears its bespoke Sovereign of
-// the Celestial Scales body. In both cases rank outweighs the id hash.
+// Prefer the main checkout. Hobotnica can also supply only a linked worktree.
+export function chiefOfStaffRepoKey(input) {
+    const paths = typeof input === 'string' ? [input]
+        : [input?.repoRoot, input?.projectPath ?? input?.project ?? input?.cwd, input?.projectName];
+    for (const value of paths) {
+        if (typeof value !== 'string') continue;
+        const path = value.trim().replaceAll('\\', '/').toLowerCase()
+            .replace(/\/+$/, '').replace(/\/(?:\.worktrees|\.git)(?:\/.*)?$/, '');
+        const name = path.slice(path.lastIndexOf('/') + 1).replace(/\.git$/, '');
+        if (Object.hasOwn(PROJECT_CHIEF_SPRITES, name)) return name;
+        const parent = /(?:^|\/)worktrees\/([^/]+)\/[^/]+$/.exec(path)?.[1];
+        if (parent && Object.hasOwn(PROJECT_CHIEF_SPRITES, parent)) return parent;
+    }
+    return null;
+}
+
+// Rank outweighs the id hash. Unlisted projects keep the Prism-Arc body.
 const CHIEF_OF_STAFF_NEON_SPRITE = 'agent.gemini.neon';
 
 export function getModelVisualIdentity(model, effort, provider = '', agentId = null, options = null) {
     const { row, isDefault } = selectModelRow(model, provider);
     const chiefOfStaffScope = normalizeChiefOfStaffScope(options?.chiefOfStaffScope);
+    const chiefOfStaffRepo = chiefOfStaffScope === 'project' ? chiefOfStaffRepoKey(options) : null;
     const effortTier = normalizeReasoningEffort(effort);
     const effortAccessory = EFFORT_ACCESSORIES[effortTier] || null;
     const effortFloorRing = EFFORT_FLOOR_RINGS[effortTier] || null;
@@ -207,6 +226,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             accent: null,
             minimapColor: null,
             chiefOfStaffScope,
+            chiefOfStaffRepo,
         };
     }
 
@@ -222,6 +242,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         accent: row.accent,
         minimapColor: row.color,
         chiefOfStaffScope,
+        chiefOfStaffRepo,
     };
 
     if (row.paletteKey !== 'codex') {
@@ -234,7 +255,8 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             : null;
         const isNeon = row.modelClass === 'neon';
         const resolvedSpriteId = isNeon && chiefOfStaffScope
-            ? (chiefOfStaffScope === 'global' ? GLOBAL_CHIEF_OF_STAFF_NEON_SPRITE : CHIEF_OF_STAFF_NEON_SPRITE)
+            ? (chiefOfStaffScope === 'global' ? GLOBAL_CHIEF_OF_STAFF_NEON_SPRITE
+                : PROJECT_CHIEF_SPRITES[chiefOfStaffRepo] || CHIEF_OF_STAFF_NEON_SPRITE)
             : ladderPair
                 ? agentBodySpriteId(ladderPair[0], ladderPair, agentId)
                 : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId);

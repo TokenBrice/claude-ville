@@ -9,6 +9,9 @@ export const GLOBAL_COS_LEVITATION_BASE_PX = 7;
 export const COS_WINGS_OVERLAY_IDS = Object.freeze({
     project: 'overlay.cos.neon.wings.project',
     global: 'overlay.cos.neon.wings.global',
+    pharos: 'overlay.cos.neon.wings.pharos',
+    hobotnica: 'overlay.cos.neon.wings.hobotnica',
+    claudeville: 'overlay.cos.neon.wings.claudeville',
 });
 
 const HOVER_PERIOD_MS = 2600;
@@ -22,8 +25,16 @@ export function normalizeChiefOfStaffScope(value) {
     return scope === 'project' || scope === 'global' ? scope : null;
 }
 
-export function cosWingsOverlayId(scope) {
-    return COS_WINGS_OVERLAY_IDS[normalizeChiefOfStaffScope(scope)] || null;
+function wingStyle(scope, repoKey) {
+    if (scope !== 'project') return scope;
+    if (repoKey === 'pharos-watch') return 'pharos';
+    if (repoKey === 'hobotnica') return 'hobotnica';
+    if (repoKey === 'claude-ville') return 'claudeville';
+    return 'project';
+}
+
+export function cosWingsOverlayId(scope, repoKey = null) {
+    return COS_WINGS_OVERLAY_IDS[wingStyle(normalizeChiefOfStaffScope(scope), repoKey)] || null;
 }
 
 export function cosEmissiveGateFloor(scope) {
@@ -50,8 +61,10 @@ export function cosUpdraftFrame(agentId, motionTimeMs = 0, animated = true) {
 
 // Follow the change from the idle apex of this facing. A missing strip
 // anchor leaves the wings at their calibrated rest position.
-export function cosWingsOrigin(dx, dy, cellSize, spriteId, width, height, scope, poseGroup, direction, poseFrame = 0) {
-    const shoulderY = normalizeChiefOfStaffScope(scope) === 'global' ? 31 : 33;
+export function cosWingsOrigin(dx, dy, cellSize, spriteId, width, height, scope, poseGroup, direction, poseFrame = 0, repoKey = null) {
+    // The taller project stamps share the original Prism-Wing top edge.
+    const style = wingStyle(normalizeChiefOfStaffScope(scope), repoKey);
+    const shoulderY = style === 'global' ? 31 : style === 'project' ? 33 : 35;
     const leanX = effortHeadOffsetX(spriteId, poseGroup, direction, poseFrame, cellSize);
     const leanY = effortHeadDelta(spriteId, poseGroup, direction, poseFrame, 1);
     return {
@@ -66,6 +79,7 @@ const COLORS = {
     S: '#9eb8cc', K: '#d0e8f8', Q: '#eef8ff',
     D: '#1e88b8', C: '#54deff', I: '#bdf6ff', W: '#f2feff',
     e: '#1f8a5c', E: '#52e09b', a: '#d47c24', A: '#ffbe42', p: '#7a44b8', P: '#c07eff',
+    n: '#1a3456', v: '#452573',
 };
 // The ink, silver mounts and shadowed gold stay dark on the sidecar.
 const EMISSION = {
@@ -189,6 +203,167 @@ const GLOBAL_WING = [
     '..........................................',
 ];
 
+// Brass helm, amber lantern and signal rays.
+const PHAROS_WING = [
+    '......................O......O',
+    '.....................OHO....OF',
+    '......................OHO..OAH',
+    '..................OO...O..OABH',
+    '.................OAAOOO..OGFFF',
+    '........OO........OOAAAOOHBGGG',
+    '.......OFHO.........OOOOHHMAVV',
+    '......OFHHGO.......OOHHHGGLAFV',
+    '......OHGGBMO.....OHHHGGnnMAFF',
+    '.......OGBMGHO...OHHGBnnBHGGHH',
+    '........OMOHGBO.OHGGGVMBLLLBBB',
+    '.........OHGBMLOHGGnBLLLLOOOOO',
+    '..........OBMHGHGGnBBLLOO.....',
+    '.....O.....OOOHGGnBLLOO.......',
+    '....OAO.....OHHGnBLLO.........',
+    '...OAVAO....OHGnBBLO..........',
+    '....OAO....OHGnnBLGLO.........',
+    '.....O.....OHBnBLOHGLO........',
+    '..........OHGVMBLOOHGLO.......',
+    '..........OHGLBLO..OHGLO......',
+    '..........OHGnBLO...OHGLO.....',
+    '.........OHGnBBLO....OHGLO....',
+    '..OOOO...OHGnBLO......OHGLO...',
+    '.OHGGMOOOHHGnBLOOOOOOOOOHGO...',
+    'OHFHHGBBGGHGBBLHHHHHHHHHHO....',
+    'OGBMMMGGBBGGVMLBBBBBBBBBBO....',
+    '.OLLLOOOLLHGLBLLLLLLLLLLLO....',
+    '..OOO...OOHGnBLOOOOOOOOOBGO...',
+    '.........OHGnBLO......OBGHO...',
+    '.........OHGnBBLO....OBGHO....',
+    '..........OHGnBLO...OBGHO.....',
+    '..........OHGBBLO..OBGHO......',
+    '..........OHGVMBLOOBGHO.......',
+    '....O......OHLnBLOBGHO........',
+    '...OAO.....OHGnnBLGHO.........',
+    '..OAVAO.....OHGnBBLO..........',
+    '...OAO......OHHGnBLLO.........',
+    '....O......OOOHGGnBLLOO.......',
+    '..........OMHBGHGGnBBLLOO.....',
+    '.........OBHGGHOHGGnBBLLLO....',
+    '........OBGHGHO.OHGGGVMBLLO...',
+    '.......OGBGGHO...OHHGLnnBBO...',
+    '......OHGBMOO.....OHHHGGnnO...',
+    '......OFHBO........OOHHHGGO...',
+    '......OHGO...........OOOHHO...',
+    '.......OO...............OO....',
+    '..............................',
+    '..............................',
+];
+
+// Two tapered coils per shoulder with bright cyan suckers.
+const HOBOTNICA_WING = [
+    '................................',
+    '................................',
+    '..................O.............',
+    '..........O......OCO............',
+    '.......OOOvOOOO...O.............',
+    '......OvvppppvvO................',
+    '.....OpppPPPpppvO.....O.........',
+    '....OvpPPCCCPPppO....OPO........',
+    '....OpPCCDDCCPICvO..OPIPO.......',
+    '...OvpPCOOOODCDPpvO..OPO........',
+    '...OpPCDO...OCCPpvO...O.........',
+    '...OIPCO.OOOODCPppO.............',
+    '...OpPCOOPIvODCPPICO............',
+    '...OpPCDOODPODCPPDvO............',
+    '...OvpICDDCpOOCCPpvO............',
+    '....OvpPPPIvOODCPppO............',
+    '.....OOpvvvO.ODCPppvO...........',
+    '.......OOOO..ODCPPICO...........',
+    '.............ODCPPDvO...........',
+    '...O.........ODCCPppO...........',
+    '..OIO.........OCCPppvO..........',
+    '...O....O.....ODCPPpvO..........',
+    '.......OCO....ODCPPpICOOOO......',
+    '......OCWCO...ODCCPPDvODDDO.....',
+    '.......OCO.....ODCPPpDDCCCDO....',
+    '...O....O......ODCCPDDCCCCpvO...',
+    '..OPO...........OCCDCCCPPppvO...',
+    '...O............ODDCCCPPPppvO...',
+    '.....OOOOO......ODCCPPPpppvO....',
+    '....OvpppvO.....ODCPPPpppvvO....',
+    '...OvpPIPpO....ODCCPPppvvppvO...',
+    '..OvpPCCCPpO..ODCCPPppICPPppO...',
+    '..OpPCDOOCPvO.ODCPPppvDCPPppO...',
+    '..OpPCO.ODPvOODCCPppvODCCCppO...',
+    '..OpICO.ODPvODCCPPppvOODCCCvO...',
+    '.OvpPCDOPIvOODCPPppvO..ODDDO....',
+    '..OpPCDOOOOODCCPPpICO...OOO.....',
+    '..OppPCDOOODCCPPppDO............',
+    '..OvpPPCCDDCCPPppvO.............',
+    '..OvppPPCCCCPPppvO..............',
+    '...OvpICPPPPPppICO..............',
+    '....OODpppppppvDO...O...........',
+    '......OvvvICvOOO...OPO..........',
+    '.......OOODOO.....OPWPO.........',
+    '..........O........OPO..........',
+    '....................O...........',
+    '................................',
+    '................................',
+];
+
+// A fan of illuminated pages, gold notes and candle sparks.
+const CLAUDEVILLE_WING = [
+    '................................',
+    '............O...................',
+    '......OOO..OAO..................',
+    '.....OAHHOOAVAO.................',
+    '.....OGOGO.OAO......O...OO......',
+    '.....OGOO...O...OOOOHOOOHHO.....',
+    '....OOGO......OOHHHHVHHHGBO.....',
+    '...OHFGO.....OHHVVVVVFFFGBO.....',
+    '..OHFGO......OHVVaVVVVFFFGBO....',
+    '...OGO........OHVaVVMMFFFGBO....',
+    '....O.........OHVaVVMVMMFGBO....',
+    '....O.........OHVVVVVMFFFGGBO...',
+    '...OAO........OHVMMMMVVMMFGBO...',
+    '..OAVAO........OHVVVVMMFFFGBO...',
+    '...OAO.........OHVMMMVVFFFGLO...',
+    '....O.OOOOO....OHVVVVVVFFFFLO...',
+    '.....OHHHHHOO..OHHVVVGGGFGLHO...',
+    '.....OHVVVVHHOOOOHGGGBBBGLHHO...',
+    '.....OHVaaVVVHHHHHBBBBOOBOOO....',
+    '.....OHVaVVVVFFFGBOOOO..O.......',
+    '.....OHVaVVVVFFFGBO.............',
+    '....OHVVVVMMFFFGBO..............',
+    '....OHVMMMVVMMFGBO..............',
+    '....OHVVVVMMFFFGBO......OOO.....',
+    '....OHVMMMVVMMFGBO....OOHHGO....',
+    '..O.OHVVVVMMFFFGBO...OHGGGGO....',
+    '.OAOOHVVVVVVFFFGBO...OGOOOGO....',
+    'OAVAOHGGGGVVFFFGLO...OGO.OGO....',
+    '.OAOOHBBBBGGFFFLHO...OGOOFGO....',
+    '..O..OOHHOBGGLLHHO..OFGOHGO.....',
+    '.....OHHHHHBLHHHO..OHGO.OO......',
+    '.....OHVVVHHOOOO....OO..........',
+    '....OHHVaaVVHO..................',
+    '....OHVaVVVVVHOO................',
+    '...OHVVaVVVVFFHHO...............',
+    '...OHVMVVMMVFFFGHO..............',
+    '..OHVVVMMVVFFFFGBO......O.......',
+    '..OHVMMVVMMMMFGBO......OFO......',
+    '.OHVVVMMMVMFFFGBO.......O.......',
+    '.OHGVVVVMMMMFGBO.....O..........',
+    '.OBBGGVVVFFFGGBO....OAO.........',
+    '..OBBBGGVFFFGBO....OAVAO........',
+    '...OOBBBFFFGGBO.....OAO.........',
+    '.....OOBGFFLLO.......O..........',
+    '.....OABLLHLHO..................',
+    '......OOOHHHO...................',
+    '.........OOO....................',
+    '................................',
+];
+
+const WING_ROWS = {
+    project: PROJECT_WING, global: GLOBAL_WING,
+    pharos: PHAROS_WING, hobotnica: HOBOTNICA_WING, claudeville: CLAUDEVILLE_WING,
+};
+
 function paintStamp(rows, mirror = false) {
     const canvas = document.createElement('canvas');
     const emission = document.createElement('canvas');
@@ -242,13 +417,14 @@ export function cosUpdraftStamp(frameIndex = 0) {
     return canvas;
 }
 
-export function cosWingsStamp(scope, assets = null) {
+export function cosWingsStamp(scope, assets = null, repoKey = null) {
     const tier = normalizeChiefOfStaffScope(scope);
     if (!tier) return null;
-    const overlayId = cosWingsOverlayId(tier);
+    const style = wingStyle(tier, repoKey);
+    const overlayId = COS_WINGS_OVERLAY_IDS[style];
     const asset = assets?.get?.(overlayId);
     const fromAsset = asset?.width > 0 && asset?.height > 0 && assets.has?.(overlayId) !== false;
-    const key = `${COS_WINGS_ID_PREFIX}${tier}:${fromAsset ? 'asset' : 'fallback'}`;
+    const key = `${COS_WINGS_ID_PREFIX}${style}:${fromAsset ? 'asset' : 'fallback'}`;
     let source = asset;
     let emissive;
     if (fromAsset) {
@@ -257,7 +433,7 @@ export function cosWingsStamp(scope, assets = null) {
     } else {
         if (stampCache.has(key)) return stampCache.get(key);
         if (typeof document === 'undefined') return null;
-        source = paintStamp(tier === 'global' ? GLOBAL_WING : PROJECT_WING, true);
+        source = paintStamp(WING_ROWS[style], true);
         emissive = source.__cvEmissive;
     }
     const stamp = {

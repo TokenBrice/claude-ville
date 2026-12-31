@@ -3,6 +3,7 @@ import { TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { INCIDENT_COLORS_RGB, THEME } from '../../config/theme.js';
 import { AMBIENT_GROUND_PROPS, DISTRICT_PROPS, SCENIC_POINT_PROPS } from '../../config/scenery.js';
 import { drawFamiliarMotes, familiarMoteLightSources } from './AgentSprite.js';
+import { chiefOfStaffRepoKey } from '../shared/ModelVisualIdentity.js';
 import { normalizeChiefOfStaffScope } from './ChiefOfStaffRegalia.js';
 import { SOURCE_HALO_RADIUS_CAP, lampsLitAt } from './BuildingSprite.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
@@ -66,6 +67,9 @@ const ATTENTION_LIGHT_HEIGHT = 4;
 
 const COS_LIGHT_STYLES = Object.freeze({
     project: Object.freeze({ color: '#54deff', radius: 24, intensity: 0.22 }),
+    'pharos-watch': Object.freeze({ color: '#ffb347', radius: 24, intensity: 0.22 }),
+    hobotnica: Object.freeze({ color: '#a078ff', radius: 24, intensity: 0.22 }),
+    'claude-ville': Object.freeze({ color: '#f2c66d', radius: 24, intensity: 0.22 }),
     global: Object.freeze({ color: '#ffcf7a', radius: 32, intensity: 0.32 }),
 });
 
@@ -385,7 +389,7 @@ export const worldLightSources = {
             sources.push(normalizeLightSource({
                 id: `cos-dais:${agent.id}`, ownerId: agent.id,
                 kind: 'point', role: 'point', x, y, ground: { x, y }, height: 0,
-                ...COS_LIGHT_STYLES[scope],
+                ...COS_LIGHT_STYLES[scope === 'project' ? chiefOfStaffRepoKey(agent) || scope : scope],
             }));
         }
         return sources;

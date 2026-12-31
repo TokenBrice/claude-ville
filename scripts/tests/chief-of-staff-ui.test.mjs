@@ -12,6 +12,7 @@ import { Agent } from '../../claudeville/src/domain/entities/Agent.js';
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import {
+    chiefOfStaffRepoKey,
     getModelVisualIdentity,
     normalizeChiefOfStaffScope,
 } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
@@ -44,6 +45,11 @@ const NEON = 'agent.gemini.neon';
 const SOVEREIGN = 'agent.gemini.neon.sovereign';
 const NEON_BODIES = [NEON, `${NEON}.b`, `${NEON}.c`];
 const SCOPES = [null, 'project', 'global'];
+const REPO_BODIES = [
+    ['pharos-watch', `${NEON}.pharos`],
+    ['claude-ville', `${NEON}.claudeville`],
+    ['hobotnica', `${NEON}.hobotnica`],
+];
 const IDS = Array.from({ length: 64 }, (_, i) => `neon-${i}`);
 const neonBody = (id, ...options) => getModelVisualIdentity('gemini-4-neon', 'xhigh', 'antigravity', id, ...options).spriteId;
 // An id whose plain Neon body is not the base sheet, so pinning is visible.
@@ -145,6 +151,47 @@ test('a Neon Project CoS pins to Prism-Arc Sovereign, Global CoS routes to Celes
             }
         }
     }
+});
+
+test('repo naming recognizes only known checkouts, Git metadata and the two worktree layouts', () => {
+    for (const [input, expected] of [
+        ['  C:\\Work\\PHAROS-WATCH.git\\  ', 'pharos-watch'],
+        ['/git/claude-ville/.git/worktrees/feature/HEAD', 'claude-ville'],
+        ['/git/pharos-watch/.worktrees/hobotnica', 'pharos-watch'],
+        ['/home/u/.local/share/hobotnica/worktrees/claude-ville/hobotnica-1234', 'claude-ville'],
+        [{ repoRoot: '/git/hobotnica', projectPath: '/git/claude-ville' }, 'hobotnica'],
+        [{ project: '/work/Claude-Ville///' }, 'claude-ville'],
+        [{ cwd: '/git/hobotnica/.git' }, 'hobotnica'],
+        [{ projectPath: '/unknown', projectName: ' PHAROS-WATCH ' }, 'pharos-watch'],
+        ['/git/claude-ville/src', null], ['/worktrees/hobotnica/sub/dir', null],
+        ['pharos-watch-old', null], ['constructor', null], [null, null], [{ repoRoot: 4 }, null],
+    ]) assert.equal(chiefOfStaffRepoKey(input), expected, JSON.stringify(input));
+});
+
+test('repo chiefs redraw the same avatar and sidebar row without changing the scope or palette', t => {
+    const agent = makeAgent('project');
+    installDom(t, {}, () => avatar.destroy());
+    const avatar = new AvatarCanvas(agent, 'roster');
+    avatar.spriteId = NEON;
+    avatar.spriteFailed = true;
+    const painted = new Set();
+    const signatures = new Set();
+    const rows = new Set();
+    for (const [repo, expected] of [...REPO_BODIES, ['other-repo', NEON]]) {
+        agent.repoRoot = `/git/${repo}`;
+        const identity = modelPresentation(agent).identity;
+        assert.equal(identity.spriteId, expected);
+        assert.equal(identity.chiefOfStaffRepo, repo === 'other-repo' ? null : repo);
+        assert.equal(neonBody(HASHED_ID, { chiefOfStaffScope: 'global', repoRoot: agent.repoRoot }), SOVEREIGN);
+        assert.equal(neonBody(HASHED_ID, { repoRoot: agent.repoRoot }), neonBody(HASHED_ID));
+        avatar.draw();
+        assert.equal(avatar.spriteFailed, false);
+        assert.equal(avatar._paintedKey, avatar._renderKey(identity, agent.appearance));
+        painted.add(avatar._renderKey({ ...identity, spriteId: NEON }, agent.appearance));
+        signatures.add(agentPortraitSignature(agent));
+        rows.add(sidebarListRowKey(agent));
+    }
+    for (const keys of [painted, signatures, rows]) assert.equal(keys.size, 4);
 });
 
 test('the scope is on every identity branch and changes nothing else', () => {
@@ -566,6 +613,40 @@ test('the portrait route takes the rank from the query, the live session or the 
     assert.equal(get('threadId=thread-1').scope, 'project');
 });
 
+test('the portrait route prefers a bounded project query, live checkout, then push cwd', t => {
+    const session = {
+        sessionId: 'lead', hobotnica: { threadId: 'cold', chiefOfStaffScope: 'project' },
+        provider: 'antigravity', model: 'gemini-4-neon', repoRoot: '/git/hobotnica',
+        project: '/git/claude-ville', projectPath: '/git/pharos-watch',
+    };
+    const routes = createPortraitRoutes({ getLiveSessionsForPortrait: () => [session], getCachedTeams: () => [] });
+    t.mock.method(hobotnicaPush, 'resolveCanonicalEntry', () => ({
+        canonicalId: 'lead', entry: { cwd: '/push/hobotnica' },
+    }));
+    // Exercise the route and production identity resolver without a raster dependency.
+    const render = t.mock.method(portraitRenderer, 'renderAgentPortrait', options => ({
+        spriteId: neonBody(options.agentId, options), png: Buffer.alloc(0), variant: 0,
+    }));
+    const get = query => {
+        let id;
+        routes.handleGetPortrait({ method: 'GET', headers: {} }, {
+            writeHead(status, headers) { id = headers['X-ClaudeVille-Sprite-Id']; }, end() {},
+        }, new URL(`http://fixture/api/portrait?threadId=cold&${query}`));
+        return id;
+    };
+    assert.equal(get('project=/work/pharos-watch&repoRoot=claude-ville'), `${NEON}.pharos`);
+    assert.equal(get('repoRoot=claude-ville'), `${NEON}.claudeville`);
+    assert.equal(get('project=claude-ville&cosScope=global'), SOVEREIGN);
+    assert.equal(get(''), `${NEON}.hobotnica`);
+    delete session.repoRoot;
+    assert.equal(get(''), `${NEON}.claudeville`);
+    delete session.project;
+    assert.equal(get(''), `${NEON}.pharos`);
+    delete session.projectPath;
+    assert.equal(get(`project=${'a'.repeat(512)}/claude-ville`), `${NEON}.hobotnica`);
+    assert.equal(render.mock.calls.at(-1).arguments[0].project, '/push/hobotnica');
+});
+
 // ─── 4. Sidebar, Dashboard and inspector ─────────────────────────────────────
 
 test('a Sidebar row follows live rank changes and leaves other rows unmarked', (t) => {
@@ -648,6 +729,13 @@ test('a Dashboard card follows live rank changes in its row, call card and kid s
         avatarSignatures.add(card._avatarSignature);
     }
     assert.equal(avatarSignatures.size, 3, 'the niche portrait repaints per rank');
+    agent.chiefOfStaffScope = 'project';
+    for (const [repo] of REPO_BODIES) {
+        agent.repoRoot = `/git/${repo}`;
+        dash.render();
+        avatarSignatures.add(card._avatarSignature);
+    }
+    assert.equal(avatarSignatures.size, 6, 'the niche portrait also follows repository changes');
 
     const callBadge = dash.cards.get(asking.id)._elements.call.meta.querySelector('.cv-cos-badge');
     assert.equal(callBadge.textContent, 'GLOBAL CoS');

@@ -331,6 +331,7 @@ function readSchemaInfo(db) {
     'orchestration_v2_projection_turn_items',
     'orchestration_v2_projection_messages',
     'projection_projects',
+    'projects',
     'orchestration_events',
     'orchestration_v2_events',
     'orchestration_v2_projection_metadata',

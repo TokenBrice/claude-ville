@@ -1,7 +1,7 @@
 const portraitRenderer = require('../services/portraitRenderer');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 const { resolveAgentStatus } = require('../src/domain/services/StatusResolver.js');
-const { normalizeChiefOfStaffScope } = require('../src/presentation/shared/ModelVisualIdentity.js');
+const { chiefOfStaffRepoKey, normalizeChiefOfStaffScope } = require('../src/presentation/shared/ModelVisualIdentity.js');
 const { hobotnicaPush, isSyntheticPushProvider, resolveSyntheticModel } = require('../adapters/hobotnicaPush');
 const { gzipResponse, ifNoneMatchMatches, sendError } = require('./httpStatic');
 
@@ -69,6 +69,20 @@ function chiefOfStaffScopeForPortrait(params, liveSession, pushEntry) {
     if (scope) return scope;
   }
   return null;
+}
+
+function projectForPortrait(params, liveSession, pushEntry) {
+  const project = boundedQueryParam(params, 'project', 512);
+  const repoRoot = boundedQueryParam(params, 'repoRoot', 512);
+  if (chiefOfStaffRepoKey(project)) return { project };
+  if (chiefOfStaffRepoKey(repoRoot)) return { project, repoRoot };
+  if (chiefOfStaffRepoKey(liveSession?.repoRoot)) {
+    return { repoRoot: liveSession.repoRoot, project: liveSession.project || liveSession.projectPath };
+  }
+  for (const path of [liveSession?.project, liveSession?.projectPath, pushEntry?.cwd]) {
+    if (chiefOfStaffRepoKey(path)) return { project: path };
+  }
+  return { project, repoRoot };
 }
 
 function getPortraitAck() {
@@ -270,6 +284,7 @@ function createPortraitRoutes({ bootId, getLiveSessionsForPortrait, getCachedTea
         teamName,
         agentColor,
         chiefOfStaffScope: chiefOfStaffScopeForPortrait(params, liveSession, pushMatch?.entry),
+        ...projectForPortrait(params, liveSession, pushMatch?.entry),
         mood,
         // An explicit mood supplies its own expression in the renderer.
         ...(liveSession && !mood && { status: resolveAgentStatus(liveSession) }),

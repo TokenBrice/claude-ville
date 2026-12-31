@@ -2615,6 +2615,7 @@ export class DashboardRenderer {
             agent.effort || '',
             agent.provider || '',
             chief?.scope || '',
+            model.identity.chiefOfStaffRepo || '',
             agent.teamName || '',
             appearance.skin || '',
             appearance.shirt || '',
@@ -2739,7 +2740,7 @@ export class DashboardRenderer {
             child.currentTool || '', child.currentToolInput || '', child.script?.description || '', child.projectPath || '',
             child.lastMessage, child.waitReason, child.pendingTool, child.turnState,
             ownCost(child).short, portraitExpressionForAgent(child), child.agentColor,
-            chiefOfStaffPresentation(child)?.scope,
+            chiefOfStaffPresentation(child)?.scope, child.repoRoot,
         ]).concat([[agent.projectPath || '', this._crewSize(String(agent.id)), this._expandedLeads.has(String(agent.id))]]));
         if (strip._kidSignature === signature) return;
         strip._kidSignature = signature;

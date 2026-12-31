@@ -1644,6 +1644,8 @@ export class Sidebar {
             agent.host?.id,
             agent.host?.label,
             chiefOfStaffPresentation(agent)?.scope,
+            agent.repoRoot,
+            agent.projectPath,
             agent.teamName,
             agent.agentColor,
             agent.workflowName,

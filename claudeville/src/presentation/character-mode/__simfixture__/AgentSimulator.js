@@ -51,6 +51,8 @@ function buildAgent(spec, timeBase, rebase = value => value) {
         provider: spec.provider || 'claude',
         teamName: spec.teamName || null,
         projectPath: spec.projectPath === undefined ? '/sim/project' : spec.projectPath,
+        repoRoot: spec.repoRoot,
+        chiefOfStaffScope: spec.chiefOfStaffScope,
         agentId: spec.agentId || spec.id,
         agentName: spec.name,
         agentType: spec.agentType || 'main',

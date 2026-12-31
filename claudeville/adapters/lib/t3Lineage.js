@@ -473,7 +473,7 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
 // ─── 4. Root thread state & active run native IDs ─────────
 
 /**
- * Return per-nativeId `{ settledAt, archivedAt, deletedAt, isSubagent, activeRun }`
+ * Return per-nativeId thread identity, project path and lifecycle state
  * from `orchestration_v2_projection_threads` + `orchestration_v2_projection_runs`.
  * A Chief of Staff thread also carries `chiefOfStaffScope`.
  */
@@ -511,6 +511,15 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
       const chiefOfStaffExpr = threadCols.has('chief_of_staff_scope')
         ? "COALESCE(t.chief_of_staff_scope, json_extract(t.payload_json, '$.chiefOfStaffScope'))"
         : "json_extract(t.payload_json, '$.chiefOfStaffScope')";
+      const projects = threadCols.has('project_id') && ['projection_projects', 'projects'].find(table => {
+        const cols = schema.columns.get(table);
+        return schema.tables.has(table) && cols?.has('project_id') && cols.has('workspace_root');
+      });
+      const projectPaths = [
+        ...(threadCols.has('worktree_path') ? ["NULLIF(trim(t.worktree_path), '')"] : []),
+        "CASE WHEN json_type(t.payload_json, '$.worktreePath') = 'text' THEN NULLIF(trim(json_extract(t.payload_json, '$.worktreePath')), '') END",
+        projects ? 'p.workspace_root' : 'NULL',
+      ];
       const updatedOrder = threadCols.has('updated_at') ? 'ORDER BY t.updated_at ASC' : '';
       const activeRunExpr = activeRunCte
         ? `EXISTS (
@@ -524,6 +533,7 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
       ${activeRunCte ? `WITH ${activeRunCte}` : ''}
       SELECT DISTINCT lower(json_extract(a.payload_json, '$.nativeThreadId')) AS native,
              t.thread_id AS threadId,
+             COALESCE(${projectPaths.join(', ')}) AS projectPath,
              json_extract(t.payload_json, '$.settledAt') AS settledAt,
              json_extract(t.payload_json, '$.unsettledAt') AS unsettledAt,
              json_extract(t.payload_json, '$.settledOverride') AS settledOverride,
@@ -535,6 +545,7 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
              ${activeRunExpr} AS activeRun
       FROM orchestration_v2_projection_run_attempts a
       JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
+      ${projects ? `LEFT JOIN ${projects} p ON p.project_id = t.project_id` : ''}
       WHERE a.provider IN (SELECT value FROM json_each(?))
         AND lower(json_extract(a.payload_json, '$.nativeThreadId')) IN (SELECT value FROM json_each(?))
       ${updatedOrder}
@@ -555,7 +566,11 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
           relationshipToParent: row.relationshipToParent,
         });
         const chiefOfStaffScope = normalizeChiefOfStaffScope(row.chief_of_staff_scope);
+        const threadId = typeof row.threadId === 'string' && row.threadId.trim();
+        const projectPath = typeof row.projectPath === 'string' && row.projectPath.trim();
         states.set(row.native, {
+          ...(threadId ? { threadId } : {}),
+          ...(projectPath ? { projectPath } : {}),
           settledAt,
           archivedAt,
           deletedAt,

@@ -376,9 +376,11 @@ export async function resolvePortraitBustCanvas({
     expression = 'default',
     isRemote = false,
     chiefOfStaffScope = null,
+    repoRoot = null,
+    projectPath = null,
 } = {}) {
     if (typeof Image !== 'function' || typeof document === 'undefined') return null;
-    const identity = getModelVisualIdentity(model, effort, provider, id || null, { chiefOfStaffScope });
+    const identity = getModelVisualIdentity(model, effort, provider, id || null, { chiefOfStaffScope, repoRoot, projectPath });
     const spriteId = identity?.spriteId;
     if (!spriteId) return null;
     await loadSpriteMetadata();
@@ -393,7 +395,7 @@ export async function resolvePortraitBustCanvas({
     const img = record?.loaded || (record?.image?.complete && record.image.naturalWidth) ? record.image : null;
     if (!img) return null;
     return recolorPortraitBustImage(img, preferredPath, {
-        agent: { id, model, effort, provider, agentColor, teamName, isRemote, chiefOfStaffScope },
+        agent: { id, model, effort, provider, agentColor, teamName, isRemote, chiefOfStaffScope, repoRoot, projectPath },
         identity,
         spriteId,
         manifestSource: entry?.paletteSource || null,
@@ -603,10 +605,12 @@ export class AvatarCanvas {
             this.agent?.effort,
             this.agent?.provider,
             this.agent?.id,
-            { chiefOfStaffScope: this.agent?.chiefOfStaffScope },
+            this.agent,
         );
         const accent = identity.accent?.[0] || app.skin;
 
+        // A failed sheet belongs to one body. A new checkout can select another.
+        if (this.spriteFailed && this.spriteId !== identity.spriteId) this.spriteFailed = false;
         const key = this._renderKey(identity, app);
         if (this._paintedKey !== null && this._paintedKey === key) return;
         this._paintedKey = key;
@@ -941,6 +945,7 @@ export class AvatarCanvas {
             identity.effortAccessory || '',
             identity.modelClass || '',
             identity.chiefOfStaffScope || '',
+            identity.chiefOfStaffRepo || '',
             this._paletteVariant(providerPaletteKey(this.agent)),
             this._teamTrimAccent() || '',
             this.agent?.isRemote ? 'envoy' : '',
@@ -1067,7 +1072,7 @@ export class AvatarCanvas {
             this.agent?.effort,
             this.agent?.provider,
             null,
-            { chiefOfStaffScope: this.agent?.chiefOfStaffScope },
+            this.agent,
         );
         const accent = identity.accent || [];
         const byTier = { minimal: 0, low: 0, medium: 0, high: 1, xhigh: 2, max: 2, ultra: 2 };

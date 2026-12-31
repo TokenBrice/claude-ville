@@ -194,6 +194,7 @@ test('t3code.js reads lineage, active delegates, root states, and invalidates ca
     // Root thread states
     const states = t3code.readT3RootThreadState('antigravity', ['parent-conv-1', 'settled-conv', 'reopened-conv', 'archived-conv', 'fork-conv']);
     assert.deepEqual(states.get('parent-conv-1'), {
+      threadId: 'th-parent',
       settledAt: null, archivedAt: null, deletedAt: null, isSubagent: false, activeRun: false,
     });
     assert.equal(Boolean(states.get('settled-conv').settledAt), true);

@@ -779,13 +779,70 @@ function paintImperialStarburst(w, h, put) {
     }
 }
 
+const PROJECT_DAIS_COLORS = {
+    'pharos-watch': ['#1a3456', '#ffb347', '#ffe19b'],
+    hobotnica: ['#693ca1', '#a078ff', '#54deff'],
+    'claude-ville': ['#915127', '#ffb347', '#f2c66d'],
+};
+
+function paintProjectDais(repo, cx, cy, put, ellipse) {
+    const [shadow, rim, tip] = PROJECT_DAIS_COLORS[repo].map(hexRgb);
+    // Leave room for the ink and both selection courses, even when the two
+    // ellipse heights round to adjacent odd numbers.
+    const selectedWidth = cx * 2 + SELECTED_RING_PAD - COS_DAIS_PAD.project;
+    const ry = Math.min(cy - 1, (Math.round(selectedWidth * RING_ASPECT) >> 1) - 3);
+    const rx = cx - 2;
+    const pair = (x, y, color) => {
+        put(cx - 1 - x, cy + y, color);
+        put(cx + x, cy + y, color);
+    };
+    if (repo === 'hobotnica') {
+        // Two concentric ripples broken by a pair of cyan fork runes.
+        ellipse(2, cy - ry, rim, shadow);
+        ellipse(Math.round(cx * 0.46), cy - Math.floor(ry / 2), tip, rim);
+        for (const side of [-1, 1]) {
+            pair(rx - 2, side, tip);
+            pair(rx - 3, side, shadow);
+            pair(0, side * ry, tip);
+        }
+        pair(rx - 1, 0, tip);
+        pair(rx, 0, rim);
+    } else if (repo === 'pharos-watch') {
+        // A brass compass rose over a navy rim and two stepped wave crests.
+        ellipse(2, cy - ry, shadow, shadow);
+        for (let x = 0; x <= rx; x++) {
+            const y = Math.round(ry * (1 - x / rx) ** 2);
+            pair(x, -y, x === 0 || x === rx ? tip : rim);
+            pair(x, y, x === 0 || x === rx ? tip : rim);
+        }
+        pair(Math.floor(rx / 2), ry - 1, tip);
+    } else {
+        // A gilt open book with a raised centre seam and compass points.
+        const page = Math.round(rx * 0.7);
+        const edge = Math.round(ry * 0.6);
+        for (let x = 0; x <= page; x++) {
+            const rise = Math.round(Math.sin(Math.PI * x / page) * Math.max(1, ry / 4));
+            pair(x, -edge + 1 - rise, tip);
+            pair(x, edge - rise, shadow);
+            pair(x, edge - 1 - rise, rim);
+        }
+        for (let y = 1 - edge; y <= edge; y++) pair(page, y, shadow);
+        pair(0, -ry, rim);
+        pair(0, 1 - ry, tip);
+        pair(0, ry, rim);
+        pair(rx - 1, 0, rim);
+        pair(rx, 0, tip);
+    }
+}
+
 // The nominal ring width includes the crystal tips. Only the ink extends
 // one texel past that box, keeping the entire dais inside the selection.
-export function cosDaisStamp(scope, width) {
+export function cosDaisStamp(scope, width, repoKey = null) {
     const tier = normalizeChiefOfStaffScope(scope);
     if (!tier) return null;
     const w = Math.max(8, Math.round((Number(width) || 0) / 2) * 2);
-    const key = `cos-dais|${tier}|${w}`;
+    const repo = tier === 'project' && Object.hasOwn(PROJECT_DAIS_COLORS, repoKey) ? repoKey : null;
+    const key = `cos-dais|${repo || tier}|${w}`;
     const cached = STAMP_CACHE.get(key);
     if (cached) return cached;
     const h = Math.max(7, Math.round(w * RING_ASPECT) | 1);
@@ -814,7 +871,9 @@ export function cosDaisStamp(scope, width) {
             }
         }
     };
-    if (tier === 'project') {
+    if (repo) {
+        paintProjectDais(repo, cx, cy, put, ellipse);
+    } else if (tier === 'project') {
         // A square and diamond in the same foreshortened ground plane.
         const sx = Math.round(cx * 0.58);
         const sy = Math.round(cy * 0.62);
@@ -907,6 +966,7 @@ export function resolveGroundMarks({
     routineAlpha = null,
     portalNight = false,
     cosScope = null,
+    cosRepo = null,
     owner = null,
 }) {
     const cx = x;
@@ -927,7 +987,7 @@ export function resolveGroundMarks({
     if (memo && previous?.length && memo.x === x && memo.y === y && memo.contentWidth === contentWidth
         && memo.status === status && memo.selected === selected && memo.hovered === hovered && memo.repo === repo && memo.crew === crew
         && memo.routineStatus === routineStatus && memo.arcAlpha === arcAlpha && memo.portalNight === portalNight && memo.moving === moving
-        && memo.cosScope === cosScope && memo.castKey === cast?.key && memo.clipTrail === clipTrail
+        && memo.cosScope === cosScope && memo.cosRepo === cosRepo && memo.castKey === cast?.key && memo.clipTrail === clipTrail
         && memo.trail === trail && memo.revision === trail?.__cvRevision
         && memo.wake === wake && memo.wakeFrame === wake?.frame
         && previous[0].stamp.width && (!clipTrail || previous[1]?.stamp.width)) return previous;
@@ -944,6 +1004,7 @@ export function resolveGroundMarks({
         memo.arcAlpha = arcAlpha;
         memo.portalNight = portalNight;
         memo.cosScope = cosScope;
+        memo.cosRepo = cosRepo;
         memo.moving = moving;
         memo.castKey = cast?.key;
         memo.clipTrail = clipTrail;
@@ -974,7 +1035,7 @@ export function resolveGroundMarks({
     for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus, portalNight, cosScope })) {
         const width = shadowW + ring.pad;
         if (ring.kind === 'cosDais') {
-            push(cosDaisStamp(cosScope, width), ring.kind);
+            push(cosDaisStamp(cosScope, width, cosRepo), ring.kind);
         } else if (ring.kind === 'portal') {
             push(portalCompassStamp(width), 'portal');
         } else if (ring.kind === 'repo') {

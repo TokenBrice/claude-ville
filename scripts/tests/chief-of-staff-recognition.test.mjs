@@ -32,6 +32,7 @@ const { readT3RootThreadStates } = require('../../claudeville/adapters/lib/t3Lin
 const { buildFullFrame, createJsonPatch, keyedBroadcastState, serializeDelta } = require('../../claudeville/server/broadcastState.js');
 const { createPeerSync } = require('../../claudeville/services/peerSync.js');
 const { SessionResidency } = require('../../claudeville/services/sessionResidency.js');
+const { createPortraitRoutes } = require('../../claudeville/server/portraitRoutes.js');
 const { normalizeSession, foldSessionOverlays, getAllSessions, orchestratedThreadState } = registry;
 
 let sqlite = null;
@@ -77,7 +78,7 @@ function diskRow(overrides = {}) {
   });
 }
 
-function writeStateDb(threads, { column = false } = {}) {
+function writeStateDb(threads, { column = false, extraSchema = '' } = {}) {
   clearT3Cache();
   fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -90,12 +91,13 @@ function writeStateDb(threads, { column = false } = {}) {
       attempt_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider TEXT NOT NULL, payload_json TEXT NOT NULL
     );
   `);
-  for (const { id, provider = 'claudeAgent', payload = {}, scope = null } of threads) {
+  for (const { id, threadId = `thread-${id}`, provider = 'claudeAgent', payload = {}, scope = null } of threads) {
     db.prepare(`INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?${column ? ', ?' : ''})`)
-      .run(`thread-${id}`, id, JSON.stringify(payload), ...(column ? [scope] : []));
+      .run(threadId, id, JSON.stringify(payload), ...(column ? [scope] : []));
     db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?)')
-      .run(`attempt-${id}`, `thread-${id}`, provider, JSON.stringify({ nativeThreadId: id }));
+      .run(`attempt-${id}`, threadId, provider, JSON.stringify({ nativeThreadId: id }));
   }
+  if (extraSchema) db.exec(extraSchema);
   db.close();
 }
 
@@ -191,6 +193,37 @@ test('a pushed scope wins over the one on disk, and a frame without one keeps it
   }
 });
 
+test('a live cwd replaces an inferred read directory, its Git checkout and working-set base', () => {
+  const store = new HobotnicaPushStore({ now: () => T0 });
+  const cwd = path.join(home, 'hq');
+  const filename = path.join(cwd, 'notes.md');
+  const inferred = path.join(home, 'claude-ville');
+  const disk = diskRow({
+    project: inferred, repoRoot: inferred, projectName: 'claude-ville', workdir: inferred,
+    worktree: { name: 'claude-ville', path: inferred, isMain: true },
+    workingSet: [{ path: filename, op: 'read', at: T0 - 1, source: 'transcript' }],
+  });
+  store.ingest(frame('snapshot', { agents: [pushAgent({ cwd, workingSet: [{ path: 'notes.md', op: 'write', at: T0 }] })] }));
+  const [withoutGit] = store.fold([disk], T0);
+  assert.equal(withoutGit.project, cwd);
+  assert.equal(withoutGit.workdir, cwd);
+  assert.equal(withoutGit.projectName, 'hq');
+  assert.equal(withoutGit.repoRoot, null);
+  assert.equal(withoutGit.worktree, null);
+  assert.deepEqual(withoutGit.workingSet, [{ path: 'notes.md', op: 'write', at: T0, source: 'push' }]);
+  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  try {
+    delete process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT;
+    const [withGit] = store.fold([disk], T0, { normalizeSession });
+    assert.equal(withGit.repoRoot, fs.realpathSync(cwd));
+    assert.deepEqual(withGit.worktree, { name: 'hq', path: fs.realpathSync(cwd), isMain: true });
+    assert.equal(disk.repoRoot, inferred, 'the provider cache is unchanged');
+  } finally {
+    process.env.CLAUDEVILLE_DISABLE_GIT_ENRICHMENT = '1';
+  }
+});
+
 test('push-only GLM and DeepSeek villagers carry the scope of their frame', () => {
   for (const [provider, driver] of [['zai', 'glm'], ['deepseek', 'deepseek']]) {
     const store = new HobotnicaPushStore({ now: () => T0 });
@@ -253,6 +286,85 @@ test('the state database supplies the scope with and without its own column', ne
   }
 });
 
+test('thread paths prefer the worktree column, JSON, then a compatible project table', needsSqlite, t => {
+  t.after(dropStateDb);
+  const threads = [
+    { id: 'column', threadId: '  Thread-Case  ', payload: { worktreePath: '/json/ignored' } },
+    { id: 'payload', payload: { worktreePath: ' /json/branch ' } },
+    { id: 'workspace', payload: { worktreePath: '' } },
+    { id: 'plain' },
+  ];
+  const read = () => {
+    const { states, unavailable } = readT3RootThreadStates('claudeAgent', threads.map(t => t.id));
+    assert.equal(unavailable, false);
+    assert.equal(states.get('column').threadId, 'Thread-Case');
+    return threads.map(t => states.get(t.id).projectPath ?? null);
+  };
+  const project = "CREATE TABLE projects (project_id TEXT, workspace_root TEXT); INSERT INTO projects VALUES ('p','/fallback');";
+  const projected = "CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT); INSERT INTO projection_projects VALUES ('p','/live');";
+  writeStateDb(threads, { extraSchema: projected });
+  assert.deepEqual(read(), ['/json/ignored', '/json/branch', null, null], 'no project_id on threads');
+  for (const [schema, expected] of [
+    [projected + project, '/live'], [project, '/fallback'],
+    ['CREATE TABLE projection_projects (project_id TEXT);' + project, '/fallback'],
+    ['CREATE TABLE projects (workspace_root TEXT);', null], ['', null],
+  ]) {
+    writeStateDb(threads, { extraSchema: `
+      ALTER TABLE orchestration_v2_projection_threads ADD COLUMN worktree_path TEXT;
+      ALTER TABLE orchestration_v2_projection_threads ADD COLUMN project_id TEXT;
+      UPDATE orchestration_v2_projection_threads SET project_id = 'p',
+        worktree_path = CASE WHEN title = 'column' THEN '/worktree' ELSE ' ' END WHERE title != 'plain';
+      ${schema}
+    ` });
+    assert.deepEqual(read(), ['/worktree', '/json/branch', expected, null]);
+  }
+});
+
+test('idle chiefs and ordinary leads retain their thread portrait and checkout across push folds', needsSqlite, t => {
+  const now = Date.now();
+  const inferred = '/work/claude-ville';
+  stubAdapters(t, () => ['lead', 'plain'].map(id => diskRow({
+    sessionId: id, agentId: id, turnState: 'awaiting_input', awaitingSince: now, lastActivity: now,
+    project: inferred, workdir: inferred, repoRoot: inferred, worktree: { path: inferred },
+  })));
+  writeStateDb([{ id: 'lead', payload: { chiefOfStaffScope: 'project' } }, { id: 'plain' }], {
+    extraSchema: `
+      ALTER TABLE orchestration_v2_projection_threads ADD COLUMN project_id TEXT DEFAULT 'p';
+      CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT);
+      INSERT INTO projection_projects VALUES ('p','/work/hq');
+    `,
+  });
+  const cold = getAllSessions(120_000, { force: true });
+  assert.equal(cold.length, 2);
+  const routes = createPortraitRoutes({ getLiveSessionsForPortrait: () => cold, getCachedTeams: () => [] });
+  for (const row of cold) {
+    assert.equal(row.project, '/work/hq');
+    assert.equal(row.workdir, row.project);
+    assert.equal(row.repoRoot, null);
+    assert.equal(row.worktree, null);
+    assert.equal(row.hobotnica.threadId, `thread-${row.sessionId}`);
+    assert.equal(row.hobotnica.pushOnly, false);
+    assert.deepEqual(normalizeSession(row).hobotnica, row.hobotnica);
+    let matched;
+    routes.handleGetPortrait({ method: 'HEAD', headers: {} }, {
+      writeHead(status, headers) { matched = [status, headers['X-ClaudeVille-Identity']]; }, end() {},
+    }, new URL(`http://fixture/api/portrait?threadId=${row.hobotnica.threadId}`));
+    assert.deepEqual(matched, [200, 'matched']);
+  }
+  hobotnicaPush.ingest(frame('snapshot', { agents: [pushAgent({
+    owningThreadId: 'live-thread', cwd: '/work/pharos-watch', waveId: 'wave', updatedAtMs: now,
+  })] }));
+  const live = getAllSessions(120_000, { overlayOnly: true }).find(row => row.sessionId === 'lead');
+  assert.equal(live.project, '/work/pharos-watch');
+  assert.equal(live.hobotnica.instanceId, 'dev');
+  assert.equal(live.hobotnica.threadId, 'live-thread');
+  assert.equal(live.hobotnica.waveId, 'wave');
+  hobotnicaPush.clear();
+  const [resident] = foldSessionOverlays([live], now);
+  assert.deepEqual(resident.hobotnica, live.hobotnica, 'do not replace richer push metadata');
+  assert.equal(resident.project, '/work/hq');
+});
+
 test('a cold start recognizes every provider\'s lead from the state database, and a push then wins', needsSqlite, (t) => {
   const now = Date.now();
   const row = (sessionId, fields) => ({
@@ -272,8 +384,8 @@ test('a cold start recognizes every provider\'s lead from the state database, an
   ]);
   const read = options => Object.fromEntries(getAllSessions(120_000, options).map(session => [session.sessionId, scope(session)]));
   assert.deepEqual(read({ force: true }), {
-    lead: ['project', undefined], plain: [null, undefined], unknown: [null, undefined], child: [null, undefined],
-    'antigravity-neon': ['global', undefined],
+    lead: ['project', 'project'], plain: [null, undefined], unknown: [null, undefined], child: [null, undefined],
+    'antigravity-neon': ['global', 'global'],
   });
 
   hobotnicaPush.ingest(frame('snapshot', {
@@ -287,7 +399,7 @@ test('a cold start recognizes every provider\'s lead from the state database, an
   assert.deepEqual(live['antigravity-neon'], ['global', 'global'], 'a frame without a scope keeps the recorded one');
 
   hobotnicaPush.clear();
-  assert.deepEqual(read({ overlayOnly: true }).lead, ['project', undefined], 'the recorded scope returns when the push ends');
+  assert.deepEqual(read({ overlayOnly: true }).lead, ['project', 'project'], 'the recorded scope returns when the push ends');
 });
 
 test('a locked state database keeps the last scope and a changed one replaces it', needsSqlite, (t) => {

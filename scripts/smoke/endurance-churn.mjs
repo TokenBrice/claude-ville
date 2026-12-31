@@ -257,7 +257,7 @@ const STATUSES = ['active', 'active', 'active', 'idle', 'completed', 'waiting'];
 function makeSession(template, id, nowMs, index, parent = null, body = null) {
     const session = structuredClone(template);
     const [provider, model] = body ? [body.provider, body.model] : MODELS[index % MODELS.length];
-    const project = `/home/en/p${String(index % 48).padStart(2, '0')}/repo`;
+    const project = body?.repoRoot || `/home/en/p${String(index % 48).padStart(2, '0')}/repo`;
     const serial = index + 1;
     Object.assign(session, {
         sessionId: id, provider, model, displayModel: model,
@@ -269,7 +269,10 @@ function makeSession(template, id, nowMs, index, parent = null, body = null) {
         agentId: parent ? `sub-${serial}` : null,
         resident: false, sessionEndedAt: null, turnStartedAt: nowMs - 5000,
     });
-    if (body) session.reasoningEffort = body.effort;
+    if (body) {
+        session.reasoningEffort = body.effort;
+        session.chiefOfStaffScope = body.chiefOfStaffScope || null;
+    }
     if (session.tokenUsage && typeof session.tokenUsage === 'object') {
         for (const key of Object.keys(session.tokenUsage)) {
             if (typeof session.tokenUsage[key] === 'number') session.tokenUsage[key] = 1000 + serial * 37;

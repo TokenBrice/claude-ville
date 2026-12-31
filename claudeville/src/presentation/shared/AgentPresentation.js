@@ -3,7 +3,7 @@ import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB, PROVIDER_HUES, STATUS_VISUALS }
 import { buildingForTool, placedBuildingForTool, toolCategory } from '../../domain/services/ToolIdentity.js';
 import { shortToolName, toolActionLabel, toolIcon } from '../../domain/services/ToolCatalog.js';
 import { isWaitingOnCrew, isWatchingOnPoll, normalizeSignalSource, TurnState } from '../../domain/services/StatusResolver.js';
-import { formatModelLabel, getModelVisualIdentity, normalizeChiefOfStaffScope } from './ModelVisualIdentity.js';
+import { chiefOfStaffRepoKey, formatModelLabel, getModelVisualIdentity, normalizeChiefOfStaffScope } from './ModelVisualIdentity.js';
 import { repoProfile } from './RepoColor.js';
 import { el } from './DomSafe.js';
 import { formatToolDetail, hashRows, formatRelative, formatElapsed, formatWaitAge, normalizeStatus } from './Formatters.js';
@@ -202,9 +202,7 @@ export function chiefOfStaffPresentation(agent) {
 }
 
 export function modelPresentation(agent) {
-    const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, null, {
-        chiefOfStaffScope: agent?.chiefOfStaffScope,
-    });
+    const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, null, agent);
     return {
         identity,
         label: agent?.model ? formatModelLabel(agent.model, agent.effort, agent.provider) : '',
@@ -331,6 +329,7 @@ export function agentPortraitSignature(agent, { trimAccent = '', expression = ''
         agent?.provider,
         agent?.teamName,
         normalizeChiefOfStaffScope(agent?.chiefOfStaffScope),
+        chiefOfStaffRepoKey(agent) || '',
         trimAccent,
         expression,
     ]
