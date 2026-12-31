@@ -26,7 +26,7 @@ Shared adapter modules (`claudeville/adapters/`):
 - `dialogue.js` — provenance-tagged `dialogue` (model-written text, trimming/redaction disclosed) and detail `finalMessage`.
 - `toolResults.js` — bounded provider-reported `lastResults`.
 - `hooks.js` — transient in-memory overlay fed by `POST /api/ingest/hook` (never writes to disk or replaces discovery).
-- `hobotnicaPush.js` — instance-scoped in-memory fold fed by `POST /api/ingest/hobotnica` (`hobotnica-telemetry.v1`): overlays disk sessions by canonical ID, synthesizes diskless GLM (`zai-hbt-<id>`) and DeepSeek (`deepseek-hbt-<id>`) rows/details, resolves wave `parentSessionId`/`rootSessionId`, handles `supersedes`, sanitizes `teamName` (≤ 64 chars), `lastTurnActivityAtMs`, `mood`, and expires pushed state at 30 s stale / 60 s drop. [Local API](../../docs/local-api.md)
+- `hobotnicaPush.js` — instance-scoped in-memory fold fed by `POST /api/ingest/hobotnica` (`hobotnica-telemetry.v1`): overlays disk sessions by canonical ID, synthesizes diskless GLM (`zai-hbt-<id>`) and DeepSeek (`deepseek-hbt-<id>`) rows/details, resolves wave `parentSessionId`/`rootSessionId`, handles `supersedes`, sanitizes `teamName` (≤ 64 chars), `lastTurnActivityAtMs`, `mood`, `chiefOfStaffScope`, and expires pushed state at 30 s stale / 60 s drop. [Local API](../../docs/local-api.md)
 - `sessionPresentation.js` — server-side model identity, display label, sprite id, token normalization, and cost estimate.
 - `shared.js` — bounded non-blocking (`O_NONBLOCK`) JSONL tail readers, parse diagnostics, read-failure tracking, `stripShellLocationPrefix`, and `mcpJobOwnerAlive` (PID + `/proc` start ticks).
 - `t3code.js` — read-only `node:sqlite` queries against T3 Code (`~/.t3/userdata/statev2.sqlite`) and Hobotnica (`$HOBOTNICA_HOME/userdata/statev2.sqlite`) shared by `antigravity.js`, `claude.js`, `codex.js`, `glm.js`, and `grok.js`.
@@ -48,7 +48,7 @@ Implementation helpers (`claudeville/adapters/lib/`):
 | [`mcpJournal.js`](lib/mcpJournal.js) | Bounded journal tail + guarded append cursors for GLM, DeepSeek, and Codex MCP |
 | [`resumeCommand.js`](lib/resumeCommand.js) | Shell-safe CLI resume commands |
 | [`t3GlmProjection.js`](lib/t3GlmProjection.js) | T3 Code (`default_provider`) and Hobotnica (`provider_instance_id`) ACP GLM projection (`UNRECOGNIZED_SCHEMA` if neither exists) |
-| [`t3Lineage.js`](lib/t3Lineage.js) | T3/Hobotnica thread lineage, active delegates/runs, and `titleRenamed` titles |
+| [`t3Lineage.js`](lib/t3Lineage.js) | T3/Hobotnica thread lineage, active delegates/runs, root thread state (settled, `chiefOfStaffScope`), and `titleRenamed` titles |
 | [`t3StateDb.js`](lib/t3StateDb.js) | Shared read-only `node:sqlite` connection, prepared statements, query cache, and watermarks |
 
 ## Adapter registry behavior
@@ -182,6 +182,7 @@ Consumed by `AgentManager` (`src/application/AgentManager.js`) and gated by `nor
 | `dialogue` | object \| null | `{ text, full, kind, source, authorship, fidelity, redacted, observedAt, actionId }` (`kind`: `intent`/`plan`/`thinking`/`assistant`; text ≤ 80, full ≤ 400; drops lines > 90 s old). |
 | `workingSet` | array | Up to 16 `{ path, op, at, source }` file observations (`read`/`write`; `transcript`/`hook`/`push`), newest first. |
 | `waveId` / `supersedes` / `hobotnica` | string / object \| null | Hobotnica wave id (≤ 128), replaced canonical `sessionId`, and thread focus identity `{ instanceId, threadId, childThreadId, subagentId, parentThreadId, waveId }`. |
+| `chiefOfStaffScope` | string \| null | `"project"` or `"global"` when the session's Hobotnica thread is a Chief of Staff. A live push wins; otherwise `adapters/index.js` reads it from `statev2.sqlite`. Repeated in `hobotnica.chiefOfStaffScope` when set. |
 | `taskProgress` / `tasks` | object \| null / array | Claude-only `{ done, total, source }` (`'exact'` or `'inferred'`) and up to 12 `{ subject, status }` items. |
 | `sendMessages` | array | Claude & Antigravity up to 10 `{ recipient, messageType, summary, ts }` edges (summary ≤ 80 chars). |
 | `gitEvents` | array | Backend-extracted git/forge/checks events (dry-runs omitted; see [Git event extraction](#git-event-extraction)). |

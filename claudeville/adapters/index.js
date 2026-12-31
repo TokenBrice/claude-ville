@@ -20,7 +20,7 @@ const { getJsonlDiagnostics, trimCache, mcpProcessParent, observeReads, sessionR
 const { decorateSessionPresentation } = require('./sessionPresentation');
 const { normalizeDialogue } = require('./dialogue');
 const { hookOverlay, sessionAliases, latestSessionHook, mergeOverlay, withoutLauncherWait, HOOK_MERGE_WINDOW_MS } = require('./hooks');
-const { foldHobotnicaPush, getHobotnicaDetail, PUSH_STALE_TTL_MS } = require('./hobotnicaPush');
+const { foldHobotnicaPush, getHobotnicaDetail, normalizeChiefOfStaffScope, PUSH_STALE_TTL_MS } = require('./hobotnicaPush');
 const { T3_THREAD_PROVIDERS } = require('./lib/providerIdentity');
 const { normalizedIdsKey, parseTs, readT3RootThreadStates } = require('./lib/t3Lineage');
 const { pollStateDbChanges, resetT3ColdBusyBackoff, T3_WAL_REQUERY_MS } = require('./lib/t3StateDb');
@@ -333,6 +333,7 @@ function normalizeHobotnicaMeta(value) {
   const bounded = (raw, max = 256) => (typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, max) : null);
   const threadId = bounded(value.threadId, 256);
   if (!threadId) return null;
+  const chiefOfStaffScope = normalizeChiefOfStaffScope(value.chiefOfStaffScope);
   return {
     instanceId: bounded(value.instanceId, 128),
     threadId,
@@ -341,6 +342,18 @@ function normalizeHobotnicaMeta(value) {
     parentThreadId: bounded(value.parentThreadId, 256),
     waveId: bounded(value.waveId, 128),
     pushOnly: value.pushOnly === true,
+    ...(chiefOfStaffScope ? { chiefOfStaffScope } : {}),
+  };
+}
+
+// The tier has one value per session: the thread identity repeats the row's.
+function withChiefOfStaffScope(session, chiefOfStaffScope) {
+  if (!session.hobotnica) return { ...session, chiefOfStaffScope };
+  const { chiefOfStaffScope: _previous, ...hobotnica } = session.hobotnica;
+  return {
+    ...session,
+    chiefOfStaffScope,
+    hobotnica: chiefOfStaffScope ? { ...hobotnica, chiefOfStaffScope } : hobotnica,
   };
 }
 
@@ -406,7 +419,7 @@ function normalizeSession(rawSession, context = {}) {
       return [{ path: itemPath, op, at, source }];
     })
     : [];
-  const normalized = decorateSessionPresentation({
+  const normalized = decorateSessionPresentation(withChiefOfStaffScope({
     ...session,
     sessionId: String(session?.sessionId || ''),
     provider,
@@ -481,7 +494,7 @@ function normalizeSession(rawSession, context = {}) {
     userNamed: session?.userNamed === true,
     sendMessages: Array.isArray(session?.sendMessages) ? session.sendMessages : [],
     gitEvents: Array.isArray(session?.gitEvents) ? session.gitEvents : [],
-  });
+  }, normalizeChiefOfStaffScope(session?.chiefOfStaffScope ?? session?.hobotnica?.chiefOfStaffScope)));
   // Deltas compare enumerable keys. Match the JSON shape before comparing.
   for (const key of Object.keys(normalized)) {
     if (normalized[key] === undefined) delete normalized[key];
@@ -642,11 +655,12 @@ function linkMcpSession(session) {
 
 const THREAD_PROVIDERS = T3_THREAD_PROVIDERS;
 
-// The Hobotnica or T3 Code thread that runs a session: whether it is a delegate
-// and when the operator settled, archived or deleted it. Null when neither runs
-// it; `unavailable: true` when a state database could not be read and nothing is
-// known. Pass one `batch` object, whose `sessions` lists every session to be
-// asked about, across calls: each provider is then queried once for all of them.
+// The Hobotnica or T3 Code thread that runs a session: whether it is a delegate,
+// when the operator settled, archived or deleted it, and `chiefOfStaffScope` when
+// it is a Chief of Staff. Null when neither runs it; `unavailable: true` when a
+// state database could not be read and nothing is known. Pass one `batch` object,
+// whose `sessions` lists every session to be asked about, across calls: each
+// provider is then queried once for all of them.
 function orchestratedThreadState(session, batch = { sessions: [session] }) {
   const aliases = THREAD_PROVIDERS[session?.provider];
   if (!aliases?.length) return null;
@@ -663,12 +677,46 @@ function orchestratedThreadState(session, batch = { sessions: [session] }) {
   return {
     isSubagent: state.isSubagent,
     settledAt: parseTs(state.settledAt || state.archivedAt || state.deletedAt) || null,
+    ...(state.chiefOfStaffScope ? { chiefOfStaffScope: state.chiefOfStaffScope } : {}),
   };
+}
+
+const _chiefOfStaffScopes = new Map(); // sessionId → last tier read, for a locked database
+
+// The state database names each Chief of Staff before any push frame arrives and
+// again after a restart. A thread it knows answers for the row, so a tier that
+// moved to another thread leaves this one.
+function readChiefOfStaffScopes(sessions, isCandidate) {
+  const batch = { sessions: sessions.filter(isCandidate) };
+  if (batch.sessions.length === 0) return sessions;
+  const candidates = new Set(batch.sessions);
+  return sessions.map((session) => {
+    if (!candidates.has(session)) return session;
+    const thread = orchestratedThreadState(session, batch);
+    const current = session.chiefOfStaffScope ?? null;
+    if (thread?.unavailable) {
+      const scope = _chiefOfStaffScopes.get(session.sessionId) ?? current;
+      return scope === current ? session : withChiefOfStaffScope(session, scope);
+    }
+    const scope = thread ? normalizeChiefOfStaffScope(thread.chiefOfStaffScope) : current;
+    _chiefOfStaffScopes.delete(session.sessionId);
+    if (thread && scope) {
+      _chiefOfStaffScopes.set(session.sessionId, scope);
+      trimCache(_chiefOfStaffScopes, 256);
+    }
+    return scope === current ? session : withChiefOfStaffScope(session, scope);
+  });
+}
+
+function isThreadLead(session) {
+  return !session.parentSessionId && (!session.agentType || session.agentType === 'main');
 }
 
 function foldSessionOverlays(sessions, now = Date.now(), activeThresholdMs = undefined) {
   hookOverlay.prune(now);
-  const hookFolded = sessions.map((normalized) => {
+  // Residents and refolded rows carry the tier of an earlier fold. Read those
+  // few again; the push fold below puts a live one back.
+  const hookFolded = readChiefOfStaffScopes(sessions, session => Boolean(session.chiefOfStaffScope)).map((normalized) => {
     const overlay = latestSessionHook(normalized, now);
     if (normalized.signalSource === 'registry' && overlay?.eventAt < normalized.signalObservedAt) {
       // The registry dates the lifecycle. A hook can still describe the pending call.
@@ -838,12 +886,12 @@ function getAllSessions(activeThresholdMs, { force = false, overlayOnly = false 
     })
     : allSessions;
   const repositoryScanProjects = isGitEnrichmentDisabled() ? [] : getRepositoryScanProjects();
-  const normalizedSessions = inferUnpushedGitEventsForSessions(resolvedSessions, {
+  const normalizedSessions = readChiefOfStaffScopes(inferUnpushedGitEventsForSessions(resolvedSessions, {
     projects: repositoryScanProjects,
   }).map((session) => {
     const linked = linkMcpSession(session);
     return alreadyNormalized.has(linked) ? linked : normalizeSession(linked);
-  });
+  }), isThreadLead);
   const sessions = foldSessionOverlays(normalizedSessions, now, activeThresholdMs);
 
   _sessionListCache.threshold = activeThresholdMs;

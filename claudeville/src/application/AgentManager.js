@@ -1,4 +1,4 @@
-import { Agent, normalizeTodoList } from '../domain/entities/Agent.js';
+import { Agent, normalizeChiefOfStaffScope, normalizeTodoList } from '../domain/entities/Agent.js';
 import { AgentStatus } from '../domain/value-objects/AgentStatus.js';
 import { isWaitingOnCrew, isWatchingOnPoll, normalizeSignalSource, resolveAgentStatus, TurnState } from '../domain/services/StatusResolver.js';
 import { isScriptWrapperTool } from '../domain/services/ToolIdentity.js';
@@ -876,6 +876,9 @@ export class AgentManager {
                 && typeof session.hobotnica.threadId === 'string' && session.hobotnica.threadId.trim()
                 ? { ...session.hobotnica }
                 : null,
+            chiefOfStaffScope: normalizeChiefOfStaffScope(
+                session.chiefOfStaffScope ?? session.hobotnica?.chiefOfStaffScope
+            ),
             compactions: Array.isArray(session.compactions) ? session.compactions.slice(-4) : null,
             compactionCount: Array.isArray(session.compactions)
                 ? (Number.isInteger(session.compactionCount) && session.compactionCount >= session.compactions.length
