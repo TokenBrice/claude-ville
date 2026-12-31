@@ -159,8 +159,19 @@ export function agentBodySpriteId(spriteId, spriteVariants, agentId) {
     return spriteVariants[signatureHash(`${agentId}:body`) % spriteVariants.length];
 }
 
-export function getModelVisualIdentity(model, effort, provider = '', agentId = null) {
+// A session's Chief of Staff scope: 'project', 'global' or null.
+export function normalizeChiefOfStaffScope(value) {
+    const scope = String(value ?? '').trim().toLowerCase();
+    return scope === 'project' || scope === 'global' ? scope : null;
+}
+
+// The one body a Neon Chief of Staff wears: the Prism-Arc Sovereign. Its
+// wings and crown are fitted to this sheet, so rank outweighs the id hash.
+const CHIEF_OF_STAFF_NEON_SPRITE = 'agent.gemini.neon';
+
+export function getModelVisualIdentity(model, effort, provider = '', agentId = null, options = null) {
     const { row, isDefault } = selectModelRow(model, provider);
+    const chiefOfStaffScope = normalizeChiefOfStaffScope(options?.chiefOfStaffScope);
     const effortTier = normalizeReasoningEffort(effort);
     const effortAccessory = EFFORT_ACCESSORIES[effortTier] || null;
     const effortFloorRing = EFFORT_FLOOR_RINGS[effortTier] || null;
@@ -190,6 +201,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             trim: null,
             accent: null,
             minimapColor: null,
+            chiefOfStaffScope,
         };
     }
 
@@ -204,6 +216,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         trim: row.trim,
         accent: row.accent,
         minimapColor: row.color,
+        chiefOfStaffScope,
     };
 
     if (row.paletteKey !== 'codex') {
@@ -214,16 +227,18 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
         const ladderPair = row.spriteId === 'agent.deepseek.flash'
             ? (DEEPSEEK_FLASH_SPRITES_BY_EFFORT[normalizeCodexEffortTier(effortTier)] || DEEPSEEK_FLASH_SPRITES_BY_EFFORT.base)
             : null;
-        const resolvedSpriteId = ladderPair
-            ? agentBodySpriteId(ladderPair[0], ladderPair, agentId)
-            : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId);
+        const isNeon = row.modelClass === 'neon';
+        const resolvedSpriteId = isNeon && chiefOfStaffScope
+            ? CHIEF_OF_STAFF_NEON_SPRITE
+            : ladderPair
+                ? agentBodySpriteId(ladderPair[0], ladderPair, agentId)
+                : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId);
         // Neon expresses effort natively through its prism-arc/lumen-core
         // emissive charge and floating crystal prism pip; Claude wizard models
         // (Mythos, Fable, Opus, Sonnet — excluding Haiku) express apex effort
         // through ClaudeEffortHalo; DeepSeek, Gemini (non-Neon), and Grok
         // (plus Z.ai and Kimi) express apex effort through ProviderEffortRegalia
         // behind the head rather than stamping the generic yellow head effort crown.
-        const isNeon = row.modelClass === 'neon';
         const isClaudeWizard = row.paletteKey === 'claude' && row.modelClass !== 'haiku';
         const hasProviderRegalia = row.paletteKey === 'deepseek'
             || row.paletteKey === 'gemini'

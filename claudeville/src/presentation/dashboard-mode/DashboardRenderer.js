@@ -61,6 +61,7 @@ import {
     projectProfile,
     providerPresentation,
     bucketWord,
+    chiefOfStaffPresentation,
     crewProgressText,
     statusWord,
     waitReasonLabel,
@@ -1607,6 +1608,7 @@ export class DashboardRenderer {
                 <span class="dash-card__niche"></span>
                 <span class="dash-card__identity">
                     <span class="dash-card__name"></span>
+                    <span class="cv-cos-badge dash-card__cos-badge" hidden></span>
                     <span class="dash-card__meta-line">
                         <span class="dash-card__host-pill" hidden></span>
                         <span class="dash-card__provider-badge"></span>
@@ -1756,6 +1758,7 @@ export class DashboardRenderer {
             teamBadge: card.querySelector('.dash-card__team-badge'),
             role: card.querySelector('.dash-card__role'),
             activityAge: card.querySelector('.dash-card__activity-age'),
+            cosBadge: card.querySelector('.dash-card__cos-badge'),
             hostPill: card.querySelector('.dash-card__host-pill'),
             providerBadge: card.querySelector('.dash-card__provider-badge'),
             detailStatus: card.querySelector('.dash-card__detail-status'),
@@ -2032,7 +2035,16 @@ export class DashboardRenderer {
         providerPip.style.background = provider.badge.color;
         providerEl.append(providerPip, provider.badge.label);
         const hostLabel = remoteHostLabelFor(agent);
+        const chief = chiefOfStaffPresentation(agent);
         const metaParts = [];
+        if (chief) {
+            const cosBadge = document.createElement('span');
+            cosBadge.className = 'cv-cos-badge dash-card__cos-badge--call';
+            cosBadge.dataset.cosScope = chief.scope;
+            cosBadge.textContent = chief.badge;
+            cosBadge.title = chief.title;
+            metaParts.push(cosBadge);
+        }
         if (hostLabel) {
             const hostPill = document.createElement('span');
             hostPill.className = 'dash-card__host-pill dash-card__host-pill--call';
@@ -2046,7 +2058,7 @@ export class DashboardRenderer {
                 .filter(Boolean).map(text => ` · ${text}`).join('')),
         );
         refs.meta.replaceChildren(...metaParts);
-        refs.meta.title = [hostLabel, provider.badge.label, model.title || agent.model || '', agent.projectPath || ''].filter(Boolean).join(' · ');
+        refs.meta.title = [chief?.title, hostLabel, provider.badge.label, model.title || agent.model || '', agent.projectPath || ''].filter(Boolean).join(' · ');
 
         const status = normalizeStatus(agent.status);
         this._setText(refs.blocker, `${BELL_STATUS_WORD[status] || agentStatusWord(agent)} — ${blockerText(agent)}`);
@@ -2391,6 +2403,7 @@ export class DashboardRenderer {
         const building = buildingClassForAgent(agent);
         const inLane = Boolean(this._bellEl) && cardEl.parentElement === this._bellEl;
         const outsideFilters = agent.id === this._attentionRevealId;
+        const chief = chiefOfStaffPresentation(agent);
         const signature = [
             building || '',
             districtKeyForAgent(agent) || '',
@@ -2403,6 +2416,7 @@ export class DashboardRenderer {
             agent.isRemote ? 1 : 0,
             agent.host?.id || '',
             agent.host?.label || '',
+            chief?.scope || '',
             mcpJobLabel(agent) || agent.role || '',
             agent.workflowName || '',
             agent.parentSessionId || '',
@@ -2461,7 +2475,7 @@ export class DashboardRenderer {
             if (cardEl.className !== nextClass) cardEl.className = nextClass;
             const now = rowNow(agent);
             const exception = outsideFilters ? 'Selected outside filters. ' : '';
-            refs.select.setAttribute('aria-label', `${exception}Select agent ${agent.name || agent.id}, ${agentStatusWord(agent)}: ${now.lead} ${now.detail}`.trim());
+            refs.select.setAttribute('aria-label', `${exception}Select agent ${agent.name || agent.id}${chief ? `, ${chief.title}` : ''}, ${agentStatusWord(agent)}: ${now.lead} ${now.detail}`.trim());
             refs.select.setAttribute('aria-pressed', String(selected));
             refs.select.setAttribute('aria-expanded', String(selected));
             refs.select.title = signalProvenance(agent);
@@ -2492,6 +2506,14 @@ export class DashboardRenderer {
                 this._setStyle(refs.teamBadge, 'display', '');
             } else {
                 this._setStyle(refs.teamBadge, 'display', 'none');
+            }
+
+            if (chief) cardEl.dataset.cosScope = chief.scope;
+            else delete cardEl.dataset.cosScope;
+            if (refs.cosBadge) {
+                refs.cosBadge.hidden = !chief;
+                this._setText(refs.cosBadge, chief?.badge || '');
+                refs.cosBadge.title = chief?.title || '';
             }
 
             // Provider identity is text in its trim hue, not a filled pill.
@@ -2592,6 +2614,7 @@ export class DashboardRenderer {
             agent.model || '',
             agent.effort || '',
             agent.provider || '',
+            chief?.scope || '',
             agent.teamName || '',
             appearance.skin || '',
             appearance.shirt || '',
@@ -2716,6 +2739,7 @@ export class DashboardRenderer {
             child.currentTool || '', child.currentToolInput || '', child.script?.description || '', child.projectPath || '',
             child.lastMessage, child.waitReason, child.pendingTool, child.turnState,
             ownCost(child).short, portraitExpressionForAgent(child), child.agentColor,
+            chiefOfStaffPresentation(child)?.scope,
         ]).concat([[agent.projectPath || '', this._crewSize(String(agent.id)), this._expandedLeads.has(String(agent.id))]]));
         if (strip._kidSignature === signature) return;
         strip._kidSignature = signature;
@@ -2757,6 +2781,7 @@ export class DashboardRenderer {
             const name = Object.assign(document.createElement('span'), { className: 'dash-card__kid-name', textContent: child.name || id });
             const otherProject = (child.projectPath || '') !== (agent.projectPath || '');
             const facts = [
+                chiefOfStaffPresentation(child)?.tag || '',
                 mcpJobLabel(child) || child.role || child.agentType || '',
                 `${now.lead}${now.detail ? ` ${now.detail}` : ''}`,
                 otherProject ? `in ${shortProjectName(child.projectPath || '_unknown', i18n.t('unknownProject'))}` : '',

@@ -1045,7 +1045,9 @@ export class App {
         if (!agents || typeof agents.values !== 'function') return null;
         const ids = new Set();
         for (const agent of agents.values()) {
-            const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, agent?.id);
+            const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, agent?.id, {
+                chiefOfStaffScope: agent?.chiefOfStaffScope,
+            });
             if (identity?.spriteId?.startsWith('agent.')) ids.add(identity.spriteId);
         }
         return [...ids];
@@ -1058,7 +1060,9 @@ export class App {
         // flight. Updates arrive far more often than sheets load.
         const requestedIds = new Map();
         const request = (agent) => {
-            const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, agent?.id);
+            const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, agent?.id, {
+                chiefOfStaffScope: agent?.chiefOfStaffScope,
+            });
             const id = identity?.spriteId;
             if (!id?.startsWith('agent.')) return;
             if (this.assets?.has?.(id, { request: false })) return;

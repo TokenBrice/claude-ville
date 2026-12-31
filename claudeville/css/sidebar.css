@@ -523,6 +523,72 @@ body:has(#btnModeDashboard.topbar__mode-btn--active) .sidebar:not(.sidebar--coll
     vertical-align: 1px;
 }
 
+/* Chief of Staff rank, one mapping for every surface that carries
+   `data-cos-scope`: gilt for the village's chief, electric cyan for a
+   project's. `--cos-ink` is text, `--cos-line` a trim or a rim. */
+[data-cos-scope="global"] {
+    --cos-ink: var(--gold);
+    --cos-line: var(--brass);
+}
+
+[data-cos-scope="project"] {
+    --cos-ink: #54deff;
+    --cos-line: #208ab8;
+}
+
+/* The rank badge, on Sidebar rows, Dashboard cards and the Activity Panel
+   header: a notched pixel plate, its trim lit along the top. The text keeps
+   its own case (`GLOBAL CoS`). */
+.cv-cos-badge {
+    display: inline-block;
+    flex: none;
+    padding: 2px 4px;
+    border: 1px solid var(--cos-line);
+    border-top-color: var(--cos-ink);
+    background: color-mix(in srgb, var(--cos-line) 18%, var(--bg-0));
+    color: var(--cos-ink);
+    font: var(--fs-label)/var(--lh-label) var(--font-display);
+    white-space: nowrap;
+    clip-path: polygon(1px 0, calc(100% - 1px) 0, calc(100% - 1px) 1px, 100% 1px,
+        100% calc(100% - 1px), calc(100% - 1px) calc(100% - 1px), calc(100% - 1px) 100%, 1px 100%,
+        1px calc(100% - 1px), 0 calc(100% - 1px), 0 1px, 1px 1px);
+}
+
+.cv-cos-badge[hidden] {
+    display: none;
+}
+
+/* A chief's row carries its badge on a third line, so neither the name nor
+   the state is clipped for it; a search context moves down one. */
+.sidebar__agent-cos {
+    grid-column: 2 / -1;
+    grid-row: 3;
+    justify-self: start;
+    margin-top: 2px;
+}
+
+.sidebar__agent[data-cos-scope] .sidebar__agent-match {
+    grid-row: 4;
+}
+
+/* Hero accent: the bust's ring in the rank's trim and a hairline above and
+   below the row. The left rail stays the repo's, and selection keeps its own. */
+.sidebar__agent[data-cos-scope] .sidebar__bust {
+    box-shadow: 0 0 0 1px var(--cos-line);
+}
+
+.sidebar__agent[data-cos-scope]:not(.sidebar__agent--selected) {
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--cos-line) 45%, transparent),
+        inset 0 -1px 0 color-mix(in srgb, var(--cos-line) 45%, transparent);
+}
+
+/* The Activity Panel header's badge sits between the name and the status. */
+.activity-panel__cos-badge {
+    justify-self: start;
+    margin-bottom: 4px;
+}
+
 /* Workflow mark (a different fact from team): one PS2P glyph on a violet
    plate, sized to the 8px glyph grid. */
 .sidebar__workflow-icon {

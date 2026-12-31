@@ -716,6 +716,27 @@
     background: color-mix(in srgb, var(--cv-blue-soft) 18%, var(--bg-0));
     margin-right: 6px;
 }
+/* A Chief of Staff card (`data-cos-scope`, ranks and badge in sidebar.css):
+   the badge takes a line between the name and the meta line, 40px in all so
+   the 46px row keeps its height and whole pixels, and a quiet rim in the
+   rank's trim starts past the status spine. A selected card keeps the one
+   gold rim, a lane card its attn frame. */
+.dash-card__cos-badge { align-self: flex-start; padding-block: 1px; }
+.dash-card[data-cos-scope] .dash-card__identity { gap: 2px; }
+.dash-card[data-cos-scope] .dash-card__niche { box-shadow: inset 0 0 0 1px var(--cos-line); }
+.dash-card[data-cos-scope] .dash-card__call-hero { box-shadow: inset 0 0 0 1px var(--cos-line), inset 0 0 0 2px var(--seam); }
+.dash-card[data-cos-scope]:not(.dash-card--selected, .dash-card--call)::after {
+    content: '';
+    position: absolute;
+    inset: 0 0 0 5px;
+    z-index: 1;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cos-line) 55%, transparent);
+    pointer-events: none;
+}
+.dash-card__cos-badge--call {
+    margin-right: 6px;
+    vertical-align: 1px;
+}
 .dash-card__model { color: var(--ink-2); }
 .dash-card__branch { color: var(--ink-2); }
 .dash-card__workflow-badge { color: var(--ink-2); }

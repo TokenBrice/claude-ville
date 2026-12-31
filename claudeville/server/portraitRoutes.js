@@ -1,6 +1,7 @@
 const portraitRenderer = require('../services/portraitRenderer');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 const { resolveAgentStatus } = require('../src/domain/services/StatusResolver.js');
+const { normalizeChiefOfStaffScope } = require('../src/presentation/shared/ModelVisualIdentity.js');
 const { hobotnicaPush, isSyntheticPushProvider, resolveSyntheticModel } = require('../adapters/hobotnicaPush');
 const { gzipResponse, ifNoneMatchMatches, sendError } = require('./httpStatic');
 
@@ -50,6 +51,22 @@ function findTeamMemberInfoForPortrait(cachedTeams, agentId) {
         };
       }
     }
+  }
+  return null;
+}
+
+// The caller's scope wins; a missing or unknown one falls back to the live
+// session, then to the push entry that matched it.
+function chiefOfStaffScopeForPortrait(params, liveSession, pushEntry) {
+  for (const value of [
+    boundedQueryParam(params, 'chiefOfStaffScope', 32),
+    boundedQueryParam(params, 'cosScope', 32),
+    liveSession?.chiefOfStaffScope,
+    liveSession?.hobotnica?.chiefOfStaffScope,
+    pushEntry?.chiefOfStaffScope,
+  ]) {
+    const scope = normalizeChiefOfStaffScope(value);
+    if (scope) return scope;
   }
   return null;
 }
@@ -252,6 +269,7 @@ function createPortraitRoutes({ bootId, getLiveSessionsForPortrait, getCachedTea
         agentId: canonicalId,
         teamName,
         agentColor,
+        chiefOfStaffScope: chiefOfStaffScopeForPortrait(params, liveSession, pushMatch?.entry),
         mood,
         // An explicit mood supplies its own expression in the renderer.
         ...(liveSession && !mood && { status: resolveAgentStatus(liveSession) }),
