@@ -3,6 +3,7 @@ import { TILE_WIDTH, TILE_HEIGHT } from '../../config/constants.js';
 import { INCIDENT_COLORS_RGB, THEME } from '../../config/theme.js';
 import { AMBIENT_GROUND_PROPS, DISTRICT_PROPS, SCENIC_POINT_PROPS } from '../../config/scenery.js';
 import { drawFamiliarMotes, familiarMoteLightSources } from './AgentSprite.js';
+import { normalizeChiefOfStaffScope } from './ChiefOfStaffRegalia.js';
 import { SOURCE_HALO_RADIUS_CAP, lampsLitAt } from './BuildingSprite.js';
 import { SpriteRenderer } from './SpriteRenderer.js';
 import { sourceEnergyFor } from './AtmosphereState.js';
@@ -62,6 +63,11 @@ const ATTENTION_LIGHT_STYLES = Object.freeze({
 // V5 / 2.5 — the attention light stands on its owner's foot, this many world
 // px up: its courses fill the owner's ground and hem, never a neighbour.
 const ATTENTION_LIGHT_HEIGHT = 4;
+
+const COS_LIGHT_STYLES = Object.freeze({
+    project: Object.freeze({ color: '#54deff', radius: 24, intensity: 0.22 }),
+    global: Object.freeze({ color: '#ffe5a6', radius: 30, intensity: 0.30 }),
+});
 
 // Street fixture pools (world px). The village keeps fewer lamp posts with a
 // wider throw, so the night chain stays continuous without a plinth every
@@ -365,6 +371,26 @@ export const worldLightSources = {
         return sources;
     },
 
+    _cosDaisLightSources(lighting) {
+        const ambient = lighting?.ambientLight;
+        if (!Number.isFinite(ambient) || ambient > 0.55 || !this.agentSprites?.size) return [];
+        const sources = [];
+        for (const sprite of this.agentSprites.values()) {
+            const agent = sprite.agent;
+            const scope = normalizeChiefOfStaffScope(agent?.chiefOfStaffScope);
+            if (!scope || agent.isDeparted || sprite.isArrivalPending?.() || sprite._archiveAnim) continue;
+            const x = Number.isFinite(sprite._placeX) ? sprite._placeX : sprite.x;
+            const y = Number.isFinite(sprite._placeY) ? sprite._placeY : sprite.y;
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            sources.push(normalizeLightSource({
+                id: `cos-dais:${agent.id}`, ownerId: agent.id,
+                kind: 'point', role: 'point', x, y, ground: { x, y }, height: 0,
+                ...COS_LIGHT_STYLES[scope],
+            }));
+        }
+        return sources;
+    },
+
     // NL-4 (look `nl4`, CarriedLantern.js) — marks this frame's lantern
     // carriers (`sprite.lanternCarried`, read by the body's draw: every
     // eligible body, whatever the camera) and returns one small fixture light
@@ -463,6 +489,9 @@ export const worldLightSources = {
             if (reach !== 1 && Number.isFinite(light.radius)) light.radius *= reach;
             if (gain !== 1 && Number.isFinite(light.intensity)) light.intensity *= gain;
         }
+        // Dais pools have fixed world radii and energy, even in deep night.
+        // Add them after fixture scaling so they always yield to attention.
+        ambient.push(...this._cosDaisLightSources(lighting));
         // 3.2 — plan the Canvas-only wet source reflections eagerly on Canvas
         // and hybrid PostFx frames so damp marks step aside on the same frame;
         // defer on resident GPU frames and compute lazily only if a fallback

@@ -2,6 +2,7 @@ import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { nightBodyCell, paletteIdentity } from './AgentLayerRecords.js';
 import { drawGroundMarks } from './AgentGroundMarks.js';
 import { departedTableau } from './AgentGpuOverlayRenderer.js';
+import { normalizeChiefOfStaffScope } from './ChiefOfStaffRegalia.js';
 import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
 import { sourceGeneration } from './Compositor.js';
 import { snapBodyPx } from './MotionClock.js';
@@ -123,6 +124,8 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     this._artifactMark = null;
     this._ribbonMark = null;
     this._cairnMark = null;
+    this._cosWingsMark = null;
+    this._cosCrownMark = null;
 
     // A pending body (materialize beat, dispatch comet, gate entry queue)
     // is hidden on both backends: no stale GPU record stands in for it.
@@ -187,6 +190,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     // still carry the state.
     const urgent = [AgentStatus.WAITING_ON_USER, AgentStatus.ERRORED, AgentStatus.RATE_LIMITED].includes(this.agent?.status);
     const budgetMode = renderMode !== 'full' && !this.selected && !this.hovered
+        && !normalizeChiefOfStaffScope(this.agent?.chiefOfStaffScope)
         && (!urgent || (!this.gpuWorldEnabled && this._urgentBodyFolded === true));
     this._lowZoomImpostor = false;
     this._snowCap = null;
@@ -305,8 +309,8 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
 
     // Plan 2.7 — crowd-pressure GPU bodies sample the baked 0.5x LOD sheet
     // at world scale 1, so they stay on the world's texel grid instead of
-    // a fractional nearest minification. Selected, hovered and
-    // action-needed agents never take this branch and stay 1:1. V7 — the
+    // a fractional nearest minification. Selected, hovered, action-needed
+    // agents and Chiefs of Staff stay 1:1. V7 — the
     // LOD cell stands on the same per-direction foot anchor as the 1:1
     // body; its own bounds only size the body box.
     if (budgetMode) {
@@ -601,11 +605,13 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     this._layoutNeonPrismMark(identity, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame, spriteId, hat);
     this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame);
     this._layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame);
+    this._layoutCosRegaliaMarks(dx, dy, cellSize, spriteId, bounds, hat, headGroup, this.direction, headFrame);
     const bodyTopY = dy + bounds.minY;
     const neonTopY = this._neonPrismMark ? this._neonPrismMark.baseY : bodyTopY;
     const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;
     const regaliaTopY = this._providerRegaliaMark ? this._providerRegaliaMark.baseY : bodyTopY;
-    const contentTopY = Math.min(bodyTopY, neonTopY, haloTopY, regaliaTopY);
+    const contentTopY = Math.min(bodyTopY, neonTopY, haloTopY, regaliaTopY,
+        this._cosWingsMark?.baseY ?? bodyTopY, this._cosCrownMark?.baseY ?? bodyTopY);
     this._setBodyBox(drawX, drawY, dx + bounds.minX, contentTopY, dx + bounds.maxX + 1, dy + bounds.maxY + 1);
     // Plan 2.3 — one contact shadow, plus a ring only when it means
     // something. Painted before the body so the body covers the back arc.
@@ -685,6 +691,9 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
         if (this._providerRegaliaMark) {
             drawEffortMark(ctx, this._providerRegaliaMark, this.canvasBodyNight);
         }
+        if (this._cosWingsMark) {
+            drawEffortMark(ctx, this._cosWingsMark, this.canvasBodyNight);
+        }
         // Plan 2.4 — the rim is baked into the sheet; Canvas lifts the
         // tagged half-alpha rim to match the GPU daytime opaque floor.
         const layer = this._layerFrame;
@@ -700,6 +709,9 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
     }
     if (canvasBody && this._neonPrismMark) {
         drawEffortMark(ctx, this._neonPrismMark, this.canvasBodyNight);
+    }
+    if (canvasBody && this._cosCrownMark) {
+        drawEffortMark(ctx, this._cosCrownMark, this.canvasBodyNight);
     }
     // Frozen/darkened body tint while rate-limited — static overlay, so it
     // reads identically under reduced motion. One owner per backend: this

@@ -7,6 +7,7 @@ import { isAttentionStatus } from './AttentionPlates.js';
 import { DEFAULT_CELL, WALK_FRAMES } from './SpriteSheet.js';
 import { postcardFrame } from './Postcard.js';
 import { neonEmissiveGate } from './NeonEffortPrism.js';
+import { cosEmissiveGateFloor } from './ChiefOfStaffRegalia.js';
 
 // 4.7 — a walking body's strip descriptor (six probe records, one per walk
 // frame of its facing) is rebuilt only when what it samples changes. A strip
@@ -309,7 +310,7 @@ export class AgentGpuOverlayRenderer {
         rec.emissiveGate = departed
             ? 0
             : resolvedIdentity?.modelClass === 'neon'
-                ? neonEmissiveGate(resolvedIdentity.effortTier)
+                ? Math.max(neonEmissiveGate(resolvedIdentity.effortTier), cosEmissiveGateFloor(host.agent?.chiefOfStaffScope))
                 : 1;
         rec.textureRevision = layer?.sheet.key || (pose ? `strip:${profileKey}:${pose.group}` : `${lodSheet ? 'lod:' : ''}${profileKey}`);
         rec.sidecarRevision = layer?.sheet.key || resolved?.revision || host.assets?.assetVersion || null;

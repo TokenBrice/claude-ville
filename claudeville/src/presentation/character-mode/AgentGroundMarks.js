@@ -26,6 +26,7 @@ import {
 import { admitRoutineStatusArc, stillWorkState } from './MarkGovernor.js';
 import { bootWakeFor } from './WetFootsteps.js';
 import { LABEL_INK } from './WorldLabelKit.js';
+import { normalizeChiefOfStaffScope } from './ChiefOfStaffRegalia.js';
 
 // Warm near-black shared with the body rim (plan 2.4).
 const SHADOW_RGB = [26, 20, 16];
@@ -44,6 +45,7 @@ const SHADOW_WIDTH_RATIO = 0.84;
 const SHADOW_ASPECT = 0.38;
 const RING_ASPECT = 0.44;
 const SELECTED_RING_PAD = 12;
+export const COS_DAIS_PAD = Object.freeze({ project: 4, global: 6 });
 const STATUS_RING_PAD = 6;
 const HOVER_RING_PAD = 8;
 // The repo course sits one texel outside the contact shadow, inside every
@@ -712,6 +714,110 @@ export function portalCompassStamp(width) {
     return canvas;
 }
 
+// The nominal ring width includes the crystal tips. Only the ink extends
+// one texel past that box, keeping the entire dais inside the selection.
+export function cosDaisStamp(scope, width) {
+    const tier = normalizeChiefOfStaffScope(scope);
+    if (!tier) return null;
+    const w = Math.max(8, Math.round((Number(width) || 0) / 2) * 2);
+    const key = `cos-dais|${tier}|${w}`;
+    const cached = STAMP_CACHE.get(key);
+    if (cached) return cached;
+    const h = Math.max(7, Math.round(w * RING_ASPECT) | 1);
+    const canvas = makeCanvas(w + 2, h + 2);
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d');
+    const image = makeImageData(ctx, canvas.width, canvas.height);
+    const stride = canvas.width;
+    const cx = w >> 1;
+    const cy = h >> 1;
+    const cyan = hexRgb('#54deff');
+    const ice = hexRgb('#a6f4ff');
+    const silver = hexRgb('#d0e8f8');
+    const white = hexRgb('#f2feff');
+    const [shadow, bronze, gold, gleam] = ART_RAMPS.trimGold.map(hexRgb);
+    const lit = new Array(stride * canvas.height);
+    const put = (x, y, rgb) => {
+        if (x >= 0 && x < w && y >= 0 && y < h) lit[(y + 1) * stride + x + 1] = rgb;
+    };
+    const ellipse = (insetX, insetY, near, far) => {
+        const mask = ellipseMask(w, h, insetX, insetY);
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = y * w + x;
+                if (mask[i] && (!mask[i - 1] || !mask[i + 1] || !mask[i - w] || !mask[i + w])) {
+                    put(x, y, y >= cy ? near : far);
+                }
+            }
+        }
+    };
+    if (tier === 'project') {
+        // A square and diamond in the same foreshortened ground plane.
+        const sx = Math.round(cx * 0.58);
+        const sy = Math.round(cy * 0.62);
+        for (let x = 0; x < w; x++) {
+            const d = Math.abs(x + 0.5 - cx);
+            const dy = Math.round(cy * (1 - (d - 0.5) / (cx - 1)));
+            for (const sign of [-1, 1]) {
+                if (d < sx) put(x, cy + sign * sy, silver);
+                put(x, cy + sign * dy, d < 2 || dy === 0 ? ice : cyan);
+            }
+        }
+        for (let y = cy - sy; y <= cy + sy; y++) {
+            put(cx - sx, y, silver);
+            put(cx + sx - 1, y, silver);
+        }
+        ellipse(cx - sx + 1, cy - sy + 1, ice, cyan);
+    } else {
+        // Two gilt courses with a cool inner lip and four inlaid corner studs.
+        ellipse(2, 1, gold, bronze);
+        ellipse(6, 3, cyan, shadow);
+        for (const sign of [-1, 1]) {
+            const y = cy + sign * Math.round((cy - 1) * Math.SQRT1_2);
+            const dx = Math.round((cx - 2) * Math.SQRT1_2);
+            for (const x of [cx - dx - 1, cx + dx]) {
+                put(x - 1, y, gleam);
+                put(x + 1, y, gold);
+                put(x, y, cyan);
+            }
+        }
+        // Mirror across the half-texel vertical axis. North and south have
+        // two central pixels, east and west a single elongated point.
+        for (const x of [0, w - 1]) {
+            const step = x === 0 ? 1 : -1;
+            for (let i = 0; i <= 4; i++) put(x + i * step, cy, i === 2 ? white : cyan);
+            for (const y of [cy - 1, cy + 1]) {
+                put(x + step, y, gleam);
+                put(x + step * 2, y, cyan);
+                put(x + step * 3, y, bronze);
+            }
+        }
+        for (const y of [0, h - 1]) {
+            const step = y === 0 ? 1 : -1;
+            for (let x = cx - 3; x < cx + 3; x++) {
+                const d = Math.abs(x + 0.5 - cx);
+                put(x, y + step, d < 1 ? white : d < 2 ? cyan : gleam);
+                if (d < 1) {
+                    put(x, y, cyan);
+                    put(x, y + step * 2, cyan);
+                }
+            }
+        }
+    }
+    for (let i = 0; i < lit.length; i++) {
+        if (lit[i]) setPixel(image.data, i, lit[i], 255);
+        else if (lit[i - 1] || lit[i + 1] || lit[i - stride] || lit[i + stride]) {
+            setPixel(image.data, i, KEYLINE_RGB, 255);
+        }
+    }
+    ctx.putImageData(image, 0, 0);
+    canvas.__cvGroundKey = key;
+    canvas.__anchorX = cx + 1;
+    canvas.__anchorY = cy + 1;
+    STAMP_CACHE.set(key, canvas);
+    return canvas;
+}
+
 // Which rings a body's ground carries, in paint order (pure, so the priority
 // is testable without a canvas). Action-needed rings always win; static
 // WORKING split arcs and WAITING dashed arcs sit below them (when admitted by
@@ -728,17 +834,20 @@ export function groundRingPlan({
     crew = null,
     routineStatus = true,
     portalNight = false,
+    cosScope = null,
 } = {}) {
     const plan = [];
+    const scope = normalizeChiefOfStaffScope(cosScope);
     const statusColor = actionNeededRingColor(status);
     const routine = routineStatus ? routineStatusRing(status) : null;
+    if (scope) plan.push({ kind: 'cosDais', pad: COS_DAIS_PAD[scope] });
     if (portalNight) plan.push({ kind: 'portal', pad: PORTAL_RING_PAD });
     if (crew) plan.push({ kind: 'crew', pad: REPO_RING_PAD, color: crew });
     if (statusColor) {
         plan.push({ kind: 'status', pad: STATUS_RING_PAD, color: statusColor });
     } else if (routine) {
         plan.push({ kind: routine.kind, pad: STATUS_RING_PAD, color: routine.color });
-    } else if (repo && !crew && status !== AgentStatus.IDLE) {
+    } else if (repo && !crew && !scope && status !== AgentStatus.IDLE) {
         plan.push({ kind: 'repo', pad: REPO_RING_PAD, color: repo });
     }
     if (selected) plan.push({ kind: 'selected', pad: SELECTED_RING_PAD });
@@ -767,6 +876,7 @@ export function resolveGroundMarks({
     routineStatus = true,
     routineAlpha = null,
     portalNight = false,
+    cosScope = null,
     owner = null,
 }) {
     const cx = x;
@@ -787,7 +897,7 @@ export function resolveGroundMarks({
     if (memo && previous?.length && memo.x === x && memo.y === y && memo.contentWidth === contentWidth
         && memo.status === status && memo.selected === selected && memo.hovered === hovered && memo.repo === repo && memo.crew === crew
         && memo.routineStatus === routineStatus && memo.arcAlpha === arcAlpha && memo.portalNight === portalNight && memo.moving === moving
-        && memo.castKey === cast?.key && memo.clipTrail === clipTrail
+        && memo.cosScope === cosScope && memo.castKey === cast?.key && memo.clipTrail === clipTrail
         && memo.trail === trail && memo.revision === trail?.__cvRevision
         && memo.wake === wake && memo.wakeFrame === wake?.frame
         && previous[0].stamp.width && (!clipTrail || previous[1]?.stamp.width)) return previous;
@@ -803,6 +913,7 @@ export function resolveGroundMarks({
         memo.routineStatus = routineStatus;
         memo.arcAlpha = arcAlpha;
         memo.portalNight = portalNight;
+        memo.cosScope = cosScope;
         memo.moving = moving;
         memo.castKey = cast?.key;
         memo.clipTrail = clipTrail;
@@ -830,9 +941,11 @@ export function resolveGroundMarks({
         const stamp = bootStamp(wake);
         if (stamp) marks.push({ kind: 'boot', stamp, x: wake.x - (stamp.width >> 1), y: wake.y - (stamp.height >> 1) });
     }
-    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus, portalNight })) {
+    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus, portalNight, cosScope })) {
         const width = shadowW + ring.pad;
-        if (ring.kind === 'portal') {
+        if (ring.kind === 'cosDais') {
+            push(cosDaisStamp(cosScope, width), ring.kind);
+        } else if (ring.kind === 'portal') {
             push(portalCompassStamp(width), 'portal');
         } else if (ring.kind === 'repo') {
             push(ringStamp('repo', width, ring.color, REPO_RING_ALPHA, REPO_KEYLINE_ALPHA), 'repo');
@@ -861,15 +974,16 @@ export function groundMarkDepth({
     crew = null,
     routineStatus = true,
     portalNight = false,
+    cosScope = null,
 } = {}) {
     const shadowW = contactShadowWidth(contentWidth);
     const shadowH = Math.max(5, Math.round(evenWidth(shadowW) * SHADOW_ASPECT) | 1);
     let depth = Math.ceil(shadowH / 2);
-    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus, portalNight })) {
+    for (const ring of groundRingPlan({ status, selected, hovered, repo, crew, routineStatus, portalNight, cosScope })) {
         const w = Math.max(8, Math.round((shadowW + ring.pad) / 2) * 2);
         const h = Math.max(7, Math.round(w * RING_ASPECT) | 1);
         const extra = ring.kind === 'portal' ? 4
-            : (ring.kind === 'selected' || ring.kind === 'working' || ring.kind === 'waiting') ? 2 : 1;
+            : (ring.kind === 'cosDais' || ring.kind === 'selected' || ring.kind === 'working' || ring.kind === 'waiting') ? 2 : 1;
         depth = Math.max(depth, Math.ceil((h + extra) / 2));
     }
     return GROUND_MARK_FOOT_Y + depth;
