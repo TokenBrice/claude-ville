@@ -34,9 +34,6 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const EMPTY_BUFFER = Buffer.alloc(0);
 const MAX_PNG_DIMENSION = 2048;
 
-// The Global Chief of Staff's body, which wears the Sovereign Livery.
-const SOVEREIGN_SPRITE_ID = 'agent.gemini.neon';
-
 const DIRECTIONS_COUNT = 8;
 const IDLE_SOUTH_ROW = 6;
 const OUTLINE_RGB = Object.freeze([28, 20, 16]);
@@ -871,14 +868,13 @@ function renderSpritePortrait({
     : agentTrimAccent({ agentColor, teamName });
   const resolvedMood = normalizePortraitMood(mood);
   const resolvedCosScope = normalizeChiefOfStaffScope(chiefOfStaffScope);
-  const sovereign = resolvedCosScope === 'global' && spriteId === SOVEREIGN_SPRITE_ID;
   const expression = portraitExpressionForAgent({
     status: resolvedMood === 'blocked' ? 'waiting_on_user' : resolvedMood === 'done' ? 'completed' : null,
     ...expressionFields,
     mood,
   });
 
-  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}|${expression}|${resolvedCosScope || ''}${sovereign ? '|sovereign' : ''}`;
+  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}|${expression}|${resolvedCosScope || ''}`;
   const cached = portraitLruCache.get(cacheKey);
   if (cached) {
     portraitLruCache.delete(cacheKey);
@@ -888,7 +884,7 @@ function renderSpritePortrait({
 
   const trimRamp = metadata.manifest.palettes?.[resolvedPaletteKey]?.trim || [];
   const trimRgb = parseTrimColor(resolvedTeamTrim)
-    || (trimRamp.length > 0 && !sovereign
+    || (trimRamp.length > 0
       ? parseTrimColor(trimRamp[trimIndex(resolvedVariant, trimRamp.length)])
       : null);
   const modelPalette = metadata.rosterModels[spriteId] || null;
@@ -907,7 +903,7 @@ function renderSpritePortrait({
     const turns = modelPalette?.robeTurns;
     const robe = robeShifts(resolvedVariant, turns) ? modelPalette?.robeAnchors || [] : [];
     if (bust.width === 64 && bust.height === 64) restoreBustTrimSource(bustWork, spriteId, trim[0]);
-    applyPaletteSwap(bustWork, resolvedVariant, { robe, turns, trim, targetTrim: trimRgb }, { sovereign, width: bust.width });
+    applyPaletteSwap(bustWork, resolvedVariant, { robe, turns, trim, targetTrim: trimRgb });
     const { sx, sy, sw, sh } = resolveBustFaceWindow(bust.width, bust.height, targetSize, targetSize);
     blitNearest(bustWork, bust.width, bust.height, sx, sy, sw, sh, output, targetSize, targetSize,
       Math.round((targetSize - sw) / 2), targetSize - sh, 1);
@@ -917,14 +913,8 @@ function renderSpritePortrait({
 
     const { cellSize, data: baseCell } = idleCell;
     const work = new Uint8Array(baseCell);
-    if (sovereign) {
-      applyPaletteSwap(work, resolvedVariant, {
-        trim: trimRgb ? modelPalette?.trimAnchors || [] : [], targetTrim: trimRgb,
-      }, { sovereign, width: cellSize });
-    }
     bakeCellOutlineInPlace(work, cellSize);
-    // The livery has coloured the whole cell: only the rim is left to set.
-    recolorCellInPlace(work, sovereign ? null : modelPalette, robeColorMap, trimRgb, resolvedVariant);
+    recolorCellInPlace(work, modelPalette, robeColorMap, trimRgb, resolvedVariant);
 
     const crop = entry?.portraitCrop || null;
     const face = entry?.portraitFace || null;

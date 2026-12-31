@@ -8,7 +8,9 @@ import {
 import { getModelVisualIdentity } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
 import { parseArgs } from '../smoke/world-fps-benchmark.mjs';
 
-const bodyOf = agent => getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id).spriteId;
+const bodyOf = agent => getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id, {
+    chiefOfStaffScope: agent.chiefOfStaffScope,
+}).spriteId;
 const distinct = values => new Set(values).size;
 
 test('perf-N-agents yields N working agents up to 600', () => {

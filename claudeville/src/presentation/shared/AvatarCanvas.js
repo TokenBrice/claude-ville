@@ -18,14 +18,6 @@ const RECOLORED_BUST_CACHE = new Map();
 // 512 distinct 64 × 64 RGBA portraits use up to 8 MiB of pixel data.
 const RECOLORED_BUST_CACHE_LIMIT = 512;
 
-/**
- * The Global Chief of Staff's Neon body wears the Sovereign Alabaster-Gold
- * Livery (`PaletteSwap.js`). Every other rank, scope and model keeps its own.
- */
-function wearsSovereignLivery(chiefOfStaffScope, identity) {
-    return normalizeChiefOfStaffScope(chiefOfStaffScope) === 'global' && identity?.modelClass === 'neon';
-}
-
 /** Resolve the reactive portrait expression for an agent (`'alert' | 'celebrate' | 'default'`). */
 export function portraitExpressionForAgent(agent, now = Date.now()) {
     if (!agent || typeof agent !== 'object') return 'default';
@@ -321,9 +313,7 @@ function recolorPortraitBustImage(bustImage, bustPath, {
     const paletteKey = identity?.paletteKey || providerKey;
     const sheetSource = compositor?.assets?.getEntry?.(spriteId)?.paletteSource || manifestSource || null;
     const envoy = Boolean(agent?.isRemote);
-    const sovereign = wearsSovereignLivery(agent?.chiefOfStaffScope, identity);
-    const livery = envoy || sovereign;
-    if (!sheetSource && !livery) return bustImage;
+    if (!sheetSource && !envoy) return bustImage;
     const trimRamp = compositor?.assets?.palettes?.[paletteKey]?.trim
         || MANIFEST_PALETTES?.[paletteKey]?.trim
         || null;
@@ -334,10 +324,10 @@ function recolorPortraitBustImage(bustImage, bustPath, {
         ? sheetSource
         : { trim: sheetSource?.trim };
     const explicitTrim = parseTrimColor(teamTrim);
-    const colors = paletteSwapColors(activeSource, livery ? null : trimRamp, index, explicitTrim ? teamTrim : null);
-    if (!livery && !colors.robe.length && !colors.trim.length) return bustImage;
+    const colors = paletteSwapColors(activeSource, envoy ? null : trimRamp, index, explicitTrim ? teamTrim : null);
+    if (!envoy && !colors.robe.length && !colors.trim.length) return bustImage;
 
-    const key = `${bustPath}|${SPRITE_ASSET_VERSION}|${spriteId}|${paletteKey}|${index}|${teamTrim || ''}${sovereign ? '|sovereign' : envoy ? '|envoy' : ''}`;
+    const key = `${bustPath}|${SPRITE_ASSET_VERSION}|${spriteId}|${paletteKey}|${index}|${teamTrim || ''}${envoy ? '|envoy' : ''}`;
     const cached = RECOLORED_BUST_CACHE.get(key);
     if (cached) {
         RECOLORED_BUST_CACHE.delete(key);
@@ -359,7 +349,7 @@ function recolorPortraitBustImage(bustImage, bustPath, {
         // Restore the source only on a cache miss. PaletteSwap still owns
         // provider ramp selection and the harness/team override.
         if (w === 64 && h === 64) restoreBustTrimSource(img.data, spriteId, colors.trim[0]);
-        applyPaletteSwap(img.data, index, colors, { envoy, sovereign, width: w });
+        applyPaletteSwap(img.data, index, colors, { envoy });
         octx.putImageData(img, 0, 0);
     } catch {
         return bustImage;
@@ -884,7 +874,6 @@ export class AvatarCanvas {
             const cell = avatarIdleCell(compositor, spriteId, paletteKey, this._paletteVariant(providerKey),
                 accessory, this._teamTrimAccent(), {
                     envoy: Boolean(this.agent?.isRemote),
-                    sovereign: wearsSovereignLivery(this.agent?.chiefOfStaffScope, identity),
                 });
             if (cell) return { image: cell, cellSize: cell.width, row: 0 };
         }
@@ -954,7 +943,7 @@ export class AvatarCanvas {
             identity.chiefOfStaffScope || '',
             this._paletteVariant(providerPaletteKey(this.agent)),
             this._teamTrimAccent() || '',
-            wearsSovereignLivery(this.agent?.chiefOfStaffScope, identity) ? 'sovereign' : this.agent?.isRemote ? 'envoy' : '',
+            this.agent?.isRemote ? 'envoy' : '',
             Compositor.shared() ? 'composited' : 'sheet',
             this.spriteFailed ? 'failed' : '',
             expression,

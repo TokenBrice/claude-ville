@@ -38,7 +38,7 @@ test('character garments have live source texels and only trimmed models spend t
 });
 
 test('every sheet and strip texel matches the legacy palette swap for all variants and trims', t => {
-    assert.equal(roster.length, 46);
+    assert.equal(roster.length, 47);
     let pixels = 0, images = 0, overlap = 0;
     const lut = new AgentPaletteLutTable();
     const legacy = Object.create(Compositor.prototype);

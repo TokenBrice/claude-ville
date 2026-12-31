@@ -7,8 +7,8 @@ import anchors from '../../claudeville/assets/sprites/characters/anchors.json' w
 import { World } from '../../claudeville/src/domain/entities/World.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import {
-    COS_CROWN_GAP, COS_CROWN_ID_PREFIX, COS_UPDRAFT_ID_PREFIX, COS_WINGS_ID_PREFIX, COS_WINGS_OVERLAY_IDS,
-    GLOBAL_COS_LEVITATION_BASE_PX, clearChiefOfStaffRegaliaCache, cosCrownStamp, cosEmissiveGateFloor,
+    COS_UPDRAFT_ID_PREFIX, COS_WINGS_ID_PREFIX, COS_WINGS_OVERLAY_IDS,
+    GLOBAL_COS_LEVITATION_BASE_PX, clearChiefOfStaffRegaliaCache, cosEmissiveGateFloor,
     cosGlobalLevitationLift, cosRegaliaHoverLift, cosUpdraftFrame, cosUpdraftStamp, cosWingsOrigin,
     cosWingsOverlayId, cosWingsStamp, normalizeChiefOfStaffScope,
 } from '../../claudeville/src/presentation/character-mode/ChiefOfStaffRegalia.js';
@@ -31,6 +31,7 @@ import { getWorldScenario, listWorldScenarios } from '../../claudeville/src/pres
 import { getModelVisualIdentity } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
 
 const NEON = 'agent.gemini.neon';
+const SOVEREIGN = 'agent.gemini.neon.sovereign';
 const SCOPES = ['project', 'global'];
 const pixels = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
 const rgb = (data, i) => data[i] << 16 | data[i + 1] << 8 | data[i + 2];
@@ -50,13 +51,10 @@ function rasterTest(name, run) {
 test('scope normalization rejects unknown roles and resolves only the two authored overlays', () => {
     assert.ok(Object.isFrozen(COS_WINGS_OVERLAY_IDS));
     assert.equal(COS_WINGS_ID_PREFIX, 'cos-wings:');
-    assert.equal(COS_CROWN_ID_PREFIX, 'cos-crown:');
-    assert.equal(COS_CROWN_GAP, 2);
     for (const value of [undefined, null, '', 'team', 'constructor', {}, ['project']]) {
         assert.equal(normalizeChiefOfStaffScope(value), null);
         assert.equal(cosWingsOverlayId(value), null);
         assert.equal(cosWingsStamp(value), null);
-        assert.equal(cosCrownStamp(value), null);
         assert.equal(cosDaisStamp(value, 28), null);
         assert.equal(cosEmissiveGateFloor(value), 0);
     }
@@ -68,7 +66,7 @@ test('scope normalization rejects unknown roles and resolves only the two author
     }
 });
 
-function checkArt(canvas, maxAlpha, { hollowSpine = false, hollowLowerSpineY = null, forbidCyan = false, forbidPurple = false } = {}) {
+function checkArt(canvas, maxAlpha, { hollowSpine = false, hollowLowerSpineY = null, forbidCyan = false, allowCrystalRowRange = null, forbidPurple = false } = {}) {
     const { width, height } = canvas;
     const art = pixels(canvas);
     const glow = pixels(canvas.__cvEmissive);
@@ -85,8 +83,9 @@ function checkArt(canvas, maxAlpha, { hollowSpine = false, hollowLowerSpineY = n
             if (art[i + 3] === 255) {
                 opaque++;
                 const r = art[i], g = art[i + 1], b = art[i + 2];
-                if (forbidCyan) assert.ok(!(b > r + 15 && g >= r), `unexpected cyan pixel #${rgb(art, i).toString(16)} at ${x},${y}`);
-                if (forbidPurple) assert.ok(!(b > g + 15 && r > g + 15), `unexpected purple pixel #${rgb(art, i).toString(16)} at ${x},${y}`);
+                const inCrystals = allowCrystalRowRange && y >= allowCrystalRowRange[0] && y <= allowCrystalRowRange[1];
+                if (forbidCyan && !inCrystals) assert.ok(!(b > r + 15 && g >= r), `unexpected cyan pixel #${rgb(art, i).toString(16)} at ${x},${y}`);
+                if (forbidPurple && !inCrystals) assert.ok(!(b > g + 15 && r > g + 15), `unexpected purple pixel #${rgb(art, i).toString(16)} at ${x},${y}`);
             }
             if (hollowSpine && Math.abs(x + 0.5 - width / 2) < 3) assert.equal(art[i + 3], 0, 'hollow spine');
             if (hollowLowerSpineY != null && y >= hollowLowerSpineY && Math.abs(x + 0.5 - width / 2) < 3) {
@@ -98,7 +97,7 @@ function checkArt(canvas, maxAlpha, { hollowSpine = false, hollowLowerSpineY = n
                 assert.equal(art[i + 3], 255);
                 assert.equal(rgb(glow, i), rgb(art, i));
                 assert.notEqual(rgb(art, i), 0x060402);
-                assert.ok(glow[i + 3] >= 51 && glow[i + 3] <= Math.round(255 * maxAlpha));
+                assert.ok(glow[i + 3] >= 35 && glow[i + 3] <= Math.round(255 * maxAlpha));
             }
         }
     }
@@ -106,27 +105,24 @@ function checkArt(canvas, maxAlpha, { hollowSpine = false, hollowLowerSpineY = n
     return { ink, luminous, opaque };
 }
 
-rasterTest('fallback wings, sovereign crest and updraft stamps are symmetric, keyed, cached and emit cleanly', () => {
+rasterTest('fallback wings and updraft stamps are symmetric, keyed, cached and emit cleanly', () => {
+    let globalFallbackSource = null;
     for (const scope of SCOPES) {
         const wings = cosWingsStamp(scope);
-        assert.deepEqual([wings.width, wings.height], scope === 'project' ? [60, 44] : [76, 58]);
+        assert.deepEqual([wings.width, wings.height], scope === 'project' ? [60, 44] : [84, 64]);
         assert.equal(wings.fromAsset, false);
         assert.equal(wings.source.__cvEmissive, wings.emissive);
         assert.equal(wings.materialName, 'glass-rune');
         assert.equal(cosWingsStamp(scope).source, wings.source);
+        if (scope === 'global') globalFallbackSource = wings.source;
         const stats = checkArt(wings.source, scope === 'project' ? 0.44 : 0.52, {
             hollowSpine: scope === 'project',
-            hollowLowerSpineY: scope === 'global' ? 34 : null,
+            hollowLowerSpineY: scope === 'global' ? 26 : null,
             forbidCyan: scope === 'global',
+            allowCrystalRowRange: scope === 'global' ? [33, 36] : null,
         });
         assert.ok(stats.ink > 0);
     }
-    assert.equal(cosCrownStamp('project'), null);
-    const crest = cosCrownStamp('global');
-    assert.deepEqual([crest.width, crest.height], [17, 11]);
-    const crestStats = checkArt(crest, 0.52, { forbidCyan: true });
-    assert.ok(crestStats.ink > 0);
-    assert.equal(cosCrownStamp('GLOBAL'), crest);
 
     assert.equal(COS_UPDRAFT_ID_PREFIX, 'cos-updraft:');
     assert.equal(GLOBAL_COS_LEVITATION_BASE_PX, 7);
@@ -138,18 +134,19 @@ rasterTest('fallback wings, sovereign crest and updraft stamps are symmetric, ke
         checkArt(stamp, 0.52, { forbidCyan: true, forbidPurple: true });
     }
     clearChiefOfStaffRegaliaCache();
-    assert.notEqual(cosCrownStamp('global'), crest);
+    assert.notEqual(cosWingsStamp('global').source, globalFallbackSource);
     assert.notEqual(cosUpdraftStamp(0), updraftFrames[0]);
 });
 
-test('authored Global CoS wings + sunburst halo PNG and emissive sidecar are 76x58, symmetric and cyan-free', () => {
+test('authored Global CoS Celestial Scales + sunburst arch PNG and emissive sidecar are 84x64, symmetric and crystal-balanced', () => {
     const art = PNG.sync.read(readFileSync(new URL(
         '../../claudeville/assets/sprites/overlays/overlay.cos.neon.wings.global.png', import.meta.url)));
     const glow = PNG.sync.read(readFileSync(new URL(
         '../../claudeville/assets/sprites/overlays/overlay.cos.neon.wings.global.emissive.png', import.meta.url)));
-    assert.deepEqual([art.width, art.height], [76, 58]);
-    assert.deepEqual([glow.width, glow.height], [76, 58]);
+    assert.deepEqual([art.width, art.height], [84, 64]);
+    assert.deepEqual([glow.width, glow.height], [84, 64]);
     let luminous = 0;
+    let panCrystals = 0;
     for (let y = 0; y < art.height; y++) {
         for (let x = 0; x < art.width; x++) {
             const i = 4 * (y * art.width + x);
@@ -158,9 +155,14 @@ test('authored Global CoS wings + sunburst halo PNG and emissive sidecar are 76x
             assert.equal(art.data[i + 3], art.data[j + 3]);
             assert.ok(art.data[i + 3] === 0 || art.data[i + 3] === 255);
             if (art.data[i + 3] === 255) {
-                assert.ok(art.data[i + 2] <= art.data[i] + 10, `no cyan/cool bleed at ${x},${y}`);
+                const inPanCrystals = y >= 33 && y <= 36;
+                if (inPanCrystals && (art.data[i + 2] > art.data[i] + 15 || art.data[i + 1] > art.data[i] + 15)) {
+                    panCrystals++;
+                } else if (!inPanCrystals) {
+                    assert.ok(art.data[i + 2] <= art.data[i] + 10, `no cool bleed outside scale pans at ${x},${y}`);
+                }
             }
-            if (y >= 34 && Math.abs(x + 0.5 - art.width / 2) < 3) {
+            if (y >= 26 && Math.abs(x + 0.5 - art.width / 2) < 3) {
                 assert.equal(art.data[i + 3], 0, 'hollow lower torso spine');
             }
             if (glow.data[i + 3] > 0) {
@@ -172,6 +174,7 @@ test('authored Global CoS wings + sunburst halo PNG and emissive sidecar are 76x
         }
     }
     assert.ok(luminous > 0);
+    assert.ok(panCrystals >= 8, 'balanced multi-faction crystals sit inside both Libra pans');
 });
 
 rasterTest('decoded wing assets supersede cached fallbacks and pick up either emissive sidecar API', doc => {
@@ -194,18 +197,20 @@ rasterTest('decoded wing assets supersede cached fallbacks and pick up either em
     }
 });
 
-test('wing sockets follow both axes of every Neon head strip and facing at authored and half scale', () => {
-    const apex = anchors.models[NEON].headApex;
+test('wing sockets follow both axes of every Neon and Sovereign head strip and facing at authored and half scale', () => {
     assert.equal(DIRECTIONS.length, 8);
-    for (const dir of DIRECTIONS) {
-        const idle = apex.idle[dir][0];
-        for (const [group, facings] of Object.entries(apex)) {
-            for (const [frame, anchor] of facings[dir].entries()) {
-                const [x, y] = anchor || idle;
-                for (const scale of [1, 0.5]) {
-                    for (const scope of SCOPES) {
-                        const [w, h, shoulder] = scope === 'global' ? [76, 58, 31] : [60, 44, 33];
-                        const mark = cosWingsOrigin(10, 20, 92 * scale, NEON, w, h, scope, group, dir, frame);
+    for (const [scope, spriteId, w, h, shoulder] of [
+        ['project', NEON, 60, 44, 33],
+        ['global', SOVEREIGN, 84, 64, 31],
+    ]) {
+        const apex = anchors.models[spriteId].headApex;
+        for (const dir of DIRECTIONS) {
+            const idle = apex.idle[dir][0];
+            for (const [group, facings] of Object.entries(apex)) {
+                for (const [frame, anchor] of facings[dir].entries()) {
+                    const [x, y] = anchor || idle;
+                    for (const scale of [1, 0.5]) {
+                        const mark = cosWingsOrigin(10, 20, 92 * scale, spriteId, w, h, scope, group, dir, frame);
                         assert.equal(mark.x + w / 2, 10 + 46 * scale + Math.round((x - idle[0]) * scale));
                         assert.equal(mark.baseY + h / 2, 20 + Math.round((shoulder + y - idle[1]) * scale));
                     }
@@ -288,67 +293,72 @@ rasterTest('each dais includes the inked tips inside selection and label clearan
 });
 
 function neonSprite(doc, t, scope) {
-    const png = PNG.sync.read(readFileSync(new URL(
-        '../../claudeville/assets/sprites/characters/agent.gemini.neon/sheet.png', import.meta.url)));
-    const sheet = doc.makeSprite(png.width, png.height, data => data.set(png.data));
+    const loadSheet = id => {
+        const png = PNG.sync.read(readFileSync(new URL(
+            `../../claudeville/assets/sprites/characters/${id}/sheet.png`, import.meta.url)));
+        return doc.makeSprite(png.width, png.height, data => data.set(png.data));
+    };
+    const sheets = { [NEON]: loadSheet(NEON), [SOVEREIGN]: loadSheet(SOVEREIGN) };
     const sprite = new AgentSprite({
         id: 'cos-regular', model: 'gemini-4-neon', provider: 'antigravity',
         effort: 'xhigh', status: AgentStatus.IDLE, chiefOfStaffScope: scope,
-    }, { deferInitialTarget: true, compositor: { spriteFor: () => sheet } });
+    }, { deferInitialTarget: true, compositor: { spriteFor: id => sheets[id] || sheets[NEON] } });
     t.after(() => sprite.releaseRenderResources());
     Object.assign(sprite, { x: 80, y: 100, direction: 1, frame: 0, motionScale: 0, _onOpenFloor: true });
     return sprite;
 }
 
-rasterTest('both resident backends get full-size wings, body, updraft (global) and a single crest in depth order', (doc, t) => {
+rasterTest('both resident backends get full-size wings, body, updraft (global) and prism (project only) in depth order', (doc, t) => {
     const sprite = neonSprite(doc, t, 'project');
     const ctx = doc.makeSprite(160, 160, () => {}).getContext('2d');
     sprite.setGpuWorldEnabled(true);
     let profile = null;
-    let projectBodyY = null;
+    let projectFootY = null;
     for (const scope of SCOPES) {
         sprite.agent.chiefOfStaffScope = scope;
         sprite.draw(ctx, 1, 'budget');
         assert.notEqual(sprite._drawProfile, profile);
         profile = sprite._drawProfile;
         assert.equal(sprite._resolveDrawProfile(), profile);
+        assert.equal(sprite._spriteIdentity.spriteId, scope === 'global' ? SOVEREIGN : NEON);
         const records = sprite.getGpuWorldRecords();
         const isGlobal = scope === 'global';
-        assert.equal(records.length, isGlobal ? 4 : 3);
-        const [updraft, back, body, head] = isGlobal ? records : [null, ...records];
-        assert.deepEqual(records.map(r => r.layer), isGlobal ? [0, 1, 2, 3] : [1, 2, 3]);
+        assert.equal(records.length, 3);
+        const [updraft, back, body, head] = isGlobal ? [...records, null] : [null, ...records];
+        assert.deepEqual(records.map(r => r.layer), isGlobal ? [0, 1, 2] : [1, 2, 3]);
         assert.equal(body.frameGeometry.lod, false);
         assert.equal(body.width, 92);
+        const footY = body.y + body.frameGeometry.bounds.maxY;
         if (isGlobal) {
-            assert.equal(body.y, projectBodyY - GLOBAL_COS_LEVITATION_BASE_PX, 'Global CoS levitates statically -7px under reduced motion');
+            assert.equal(footY, projectFootY - GLOBAL_COS_LEVITATION_BASE_PX, 'Global CoS feet levitate statically -7px under reduced motion');
             assert.equal(sprite._placeY, 100, 'ground placement stays anchored on flagstones');
             assert.equal(updraft.id, 'cos-updraft:cos-regular');
             assert.equal(updraft.elevation, 0.38);
             assert.equal(updraft.writesDepth, false);
             assert.equal(updraft.emissiveSource, updraft.source.__cvEmissive);
             assert.equal(sprite._poseCell.dy, body.y, 'x-ray pose cell lifts with levitating body');
+            assert.equal(sprite._neonPrismMark, null, 'Global CoS suppresses separate floating head prism');
         } else {
-            projectBodyY = body.y;
+            projectFootY = footY;
             assert.equal(sprite._cosUpdraftMark, null);
+            assert.equal(head.id, 'neon-prism:cos-regular');
+            assert.equal(head.elevation, 0.56);
+            assert.equal(head.writesDepth, undefined);
+            assert.equal(!!sprite._neonPrismMark, true);
+            const [ax, ay] = anchors.models[NEON].headApex.idle.se[0];
+            assert.equal(head.x + (head.width >> 1), body.x + ax);
+            assert.equal(head.y + head.height + 2, body.y + ay);
         }
         assert.equal(back.id, 'cos-wings:cos-regular');
         assert.equal(back.elevation, 0.50);
         assert.equal(back.writesDepth, false);
-        assert.equal(head.id, isGlobal ? 'cos-crown:cos-regular' : 'neon-prism:cos-regular');
-        assert.equal(head.elevation, 0.56);
-        assert.equal(head.writesDepth, undefined);
-        for (const mark of [back, head]) {
+        for (const mark of head ? [back, head] : [back]) {
             assert.equal(mark.material, materialClassId('glass-rune'));
             assert.equal(mark.emissiveSource, mark.source.__cvEmissive);
             assert.equal(mark.alpha, body.alpha);
             assert.equal(mark.sourceKind, 'individual');
         }
-        assert.equal(!!sprite._neonPrismMark, !isGlobal);
-        assert.equal(!!sprite._cosCrownMark, isGlobal);
-        const [ax, ay] = anchors.models[NEON].headApex.idle.se[0];
-        assert.equal(head.x + (head.width >> 1), body.x + ax);
-        assert.equal(head.y + head.height + 2, body.y + ay);
-        assert.equal(body.contentTopY, Math.min(back.y, head.y));
+        assert.equal(body.contentTopY, head ? Math.min(back.y, head.y) : back.y);
         assert.equal(sprite._headTopY(), body.contentTopY);
         const ground = sprite.getGpuGroundRecords();
         assert.equal(ground[1].source, cosDaisStamp(scope, contactShadowWidth(sprite._stableContentWidth()) + COS_DAIS_PAD[scope]));
@@ -372,12 +382,11 @@ rasterTest('both resident backends get full-size wings, body, updraft (global) a
     sprite.draw(ctx, 2);
     assert.equal(sprite._cosUpdraftMark, null);
     assert.equal(sprite._cosWingsMark, null);
-    assert.equal(sprite._cosCrownMark, null);
     assert.ok(sprite._neonPrismMark);
     assert.deepEqual(sprite._groundMarks.map(m => m.kind), ['shadow']);
 });
 
-rasterTest('Canvas blits the same ground, updraft (global), back, body and head stamps with day and night compensation', (doc, t) => {
+rasterTest('Canvas blits the same ground, updraft (global), back, body and prism (project) stamps with day and night compensation', (doc, t) => {
     const sprite = neonSprite(doc, t, 'global');
     const ctx = doc.makeSprite(160, 160, () => {}).getContext('2d');
     const calls = [];
@@ -393,9 +402,9 @@ rasterTest('Canvas blits the same ground, updraft (global), back, body and head 
             sprite.draw(ctx, 2, 'budget');
             const updraft = sprite._cosUpdraftMark;
             const back = sprite._cosWingsMark;
-            const head = sprite._cosCrownMark || sprite._neonPrismMark;
+            const head = sprite._neonPrismMark;
             assert.equal(sprite._lowZoomImpostor, false);
-            assert.equal(calls.length, isGlobal ? 6 : 5);
+            assert.equal(calls.length, 5);
             assert.equal(calls[1].source, sprite._groundMarks[1].stamp);
             const paint = source => grade ? nightBodyCell(source, grade) : source;
             let idx = 2;
@@ -409,9 +418,14 @@ rasterTest('Canvas blits the same ground, updraft (global), back, body and head 
             idx++;
             assert.equal(calls[idx].source, grade ? nightBodyCell(sprite.spriteCanvas, grade, sprite.currentPoseCell()) : sprite.spriteCanvas);
             idx++;
-            assert.equal(calls[idx].source, paint(head.stamp));
-            assert.deepEqual(calls[idx].args, [head.x, head.y]);
-            assert.equal(sprite._headTopY(), Math.min(back.baseY, head.baseY));
+            if (!isGlobal) {
+                assert.equal(calls[idx].source, paint(head.stamp));
+                assert.deepEqual(calls[idx].args, [head.x, head.y]);
+                assert.equal(sprite._headTopY(), Math.min(back.baseY, head.baseY));
+            } else {
+                assert.equal(head, null);
+                assert.equal(sprite._headTopY(), back.baseY);
+            }
         }
     }
 });
@@ -430,21 +444,20 @@ rasterTest('overview keeps a two-pixel role pip without reusing a full-body stam
         sprite.draw(ctx, 0.5);
         assert.equal(sprite._lowZoomImpostor, true);
         assert.equal(sprite._cosWingsMark, null);
-        assert.equal(sprite._cosCrownMark, null);
         assert.deepEqual(fills.at(-1), [scope === 'project' ? '#54deff' : '#fae174', -1, -22, 2, 1]);
     }
 });
 
-rasterTest('reduced-motion crest clears an equipped hat and the wings replace provider and Claude halos', (doc, t) => {
+rasterTest('Global CoS emits no separate floating crown on Layer 3 and wings replace provider and Claude halos', (doc, t) => {
     const sprite = neonSprite(doc, t, 'global');
     const bounds = { minY: 16 };
     const hat = { key: 'cap', source: { width: 14, height: 8 }, x: 39, y: 6, opaqueTop: 8 };
     sprite._layerFrame = { hat };
     sprite._gpuFrameRecord = { id: 'agent:cos-regular', alpha: 1, frameGeometry: { dx: 10, dy: 20 } };
-    sprite._layoutCosRegaliaMarks(10, 20, 92, NEON, bounds, hat, 'idle', 1, 0);
+    sprite._layoutCosRegaliaMarks(10, 20, 92, SOVEREIGN, bounds, hat, 'idle', 1, 0);
     const heads = sprite.getGpuWorldRecords().filter(record => record.layer === 3);
-    assert.deepEqual(heads.map(r => r.id), ['agent:cos-regular-head', 'cos-crown:cos-regular']);
-    assert.equal(heads[1].y + heads[1].height + COS_CROWN_GAP, 20 + hat.opaqueTop);
+    assert.deepEqual(heads.map(r => r.id), ['agent:cos-regular-head']);
+    assert.ok(sprite._cosWingsMark);
     for (const scope of SCOPES) {
         sprite.agent.chiefOfStaffScope = scope;
         for (const [model, provider] of [['claude-sonnet-4-6', 'claude'], ['gemini-4-carbon', 'antigravity']]) {
@@ -469,14 +482,11 @@ rasterTest('low-effort Neon gains the scope floor and drops all regalia on depar
         sprite.draw(ctx, 2);
         assert.equal(sprite._gpuFrameRecord.emissiveGate, gate);
         assert.equal(sprite._neonPrismMark, null);
-        assert.equal(!!sprite._cosCrownMark, scope === 'global');
-        if (scope) assert.equal(sprite._gpuFrameRecord.contentTopY, Math.min(sprite._cosWingsMark.baseY,
-            sprite._cosCrownMark?.baseY ?? Infinity));
+        if (scope) assert.equal(sprite._gpuFrameRecord.contentTopY, sprite._cosWingsMark.baseY);
     }
     sprite.setArrivalState('pending');
     sprite.draw(ctx, 2);
     assert.equal(sprite._cosWingsMark, null);
-    assert.equal(sprite._cosCrownMark, null);
     assert.deepEqual(sprite.getGpuWorldRecords(), []);
     assert.deepEqual(sprite.getGpuGroundRecords(), []);
     sprite.setArrivalState('visible');
@@ -484,7 +494,6 @@ rasterTest('low-effort Neon gains the scope floor and drops all regalia on depar
     sprite.draw(ctx, 2);
     assert.equal(sprite._gpuFrameRecord.emissiveGate, 0);
     assert.equal(sprite._cosWingsMark, null);
-    assert.equal(sprite._cosCrownMark, null);
     assert.deepEqual(sprite._groundMarks.map(m => m.kind), ['shadow']);
 });
 
@@ -543,7 +552,12 @@ test('the simulator places six distinct Neon examples and holds the lineup throu
         const agent = world.agents.get(spec.id);
         assert.equal(agent.chiefOfStaffScope, spec.chiefOfStaffScope);
         assert.equal(agent.effort, 'xhigh');
-        assert.equal(getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id).spriteId, NEON);
+        assert.equal(
+            getModelVisualIdentity(agent.model, agent.effort, agent.provider, agent.id, {
+                chiefOfStaffScope: agent.chiefOfStaffScope,
+            }).spriteId,
+            agent.chiefOfStaffScope === 'global' ? SOVEREIGN : NEON,
+        );
         cases.add(`${agent.chiefOfStaffScope}:${agent.status}`);
         const sprite = new AgentSprite(agent, { deferInitialTarget: true });
         t.after(() => sprite.releaseRenderResources());

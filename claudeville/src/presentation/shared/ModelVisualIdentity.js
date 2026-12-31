@@ -71,11 +71,15 @@ export function defaultSpriteIdForProvider(provider) {
 }
 
 // Sprite ids selected by rendering policy rather than by a registry row:
-// currently the DeepSeek Flash effort-ladder variants. The registry completeness
+// the DeepSeek Flash effort-ladder variants and the Global Chief of Staff's
+// bespoke Sovereign of the Celestial Scales body. The registry completeness
 // test accepts these alongside registry rows and provider defaults.
-export const POLICY_SPRITE_IDS = Object.freeze(
-    Object.values(DEEPSEEK_FLASH_SPRITES_BY_EFFORT).flat(),
-);
+const GLOBAL_CHIEF_OF_STAFF_NEON_SPRITE = 'agent.gemini.neon.sovereign';
+
+export const POLICY_SPRITE_IDS = Object.freeze([
+    ...Object.values(DEEPSEEK_FLASH_SPRITES_BY_EFFORT).flat(),
+    GLOBAL_CHIEF_OF_STAFF_NEON_SPRITE,
+]);
 
 function codexEquipment(effortTier, modelClass, { suppressBakedWeapon = false } = {}) {
     const equipment = CODEX_EQUIPMENT_BY_CLASS[modelClass] || null;
@@ -165,8 +169,9 @@ export function normalizeChiefOfStaffScope(value) {
     return scope === 'project' || scope === 'global' ? scope : null;
 }
 
-// The one body a Neon Chief of Staff wears: the Prism-Arc Sovereign. Its
-// wings and crown are fitted to this sheet, so rank outweighs the id hash.
+// A Project Chief of Staff Neon wears the Prism-Arc body (whose wings are
+// fitted to it); a Global Chief of Staff Neon wears its bespoke Sovereign of
+// the Celestial Scales body. In both cases rank outweighs the id hash.
 const CHIEF_OF_STAFF_NEON_SPRITE = 'agent.gemini.neon';
 
 export function getModelVisualIdentity(model, effort, provider = '', agentId = null, options = null) {
@@ -229,7 +234,7 @@ export function getModelVisualIdentity(model, effort, provider = '', agentId = n
             : null;
         const isNeon = row.modelClass === 'neon';
         const resolvedSpriteId = isNeon && chiefOfStaffScope
-            ? CHIEF_OF_STAFF_NEON_SPRITE
+            ? (chiefOfStaffScope === 'global' ? GLOBAL_CHIEF_OF_STAFF_NEON_SPRITE : CHIEF_OF_STAFF_NEON_SPRITE)
             : ladderPair
                 ? agentBodySpriteId(ladderPair[0], ladderPair, agentId)
                 : agentBodySpriteId(row.spriteId, row.spriteVariants, agentId);

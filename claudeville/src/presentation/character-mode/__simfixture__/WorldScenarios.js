@@ -543,14 +543,15 @@ const PERF_50_AGENTS_SCENARIO = buildPerformanceScenario(50);
 // boot on any other scenario never pays for it.
 const PERF_MAX_AGENTS = 600;
 const BODY_PROBE_EFFORTS = [null, 'high', 'xhigh'];
+const BODY_PROBE_SCOPES = [null, 'global'];
 const BODY_PROBE_IDS = 64;
 let characterBodyCatalog = null;
 
 /**
- * One `{ spriteId, provider, model, effort }` per character body the model
- * registry can put in the World, in registry order (newest model first). The
- * bodies are read from the production identity resolver, so a new model or
- * body variant joins without an edit here.
+ * One `{ spriteId, provider, model, effort, chiefOfStaffScope? }` per character
+ * body the model registry can put in the World, in registry order (newest model
+ * first). The bodies are read from the production identity resolver, so a new
+ * model or body variant joins without an edit here.
  */
 export function characterBodies() {
     if (characterBodyCatalog) return characterBodyCatalog;
@@ -560,11 +561,17 @@ export function characterBodies() {
         // Rows that share a base body also share its variants.
         if (probedBases.has(row.spriteId)) continue;
         probedBases.add(row.spriteId);
-        for (const effort of BODY_PROBE_EFFORTS) {
-            for (let probe = 0; probe < BODY_PROBE_IDS; probe++) {
-                const { spriteId } = getModelVisualIdentity(row.sample, effort, row.provider, `body-probe-${probe}`);
-                if (!bodies.has(spriteId)) {
-                    bodies.set(spriteId, Object.freeze({ spriteId, provider: row.provider, model: row.sample, effort }));
+        for (const chiefOfStaffScope of BODY_PROBE_SCOPES) {
+            for (const effort of BODY_PROBE_EFFORTS) {
+                for (let probe = 0; probe < BODY_PROBE_IDS; probe++) {
+                    const options = chiefOfStaffScope ? { chiefOfStaffScope } : undefined;
+                    const { spriteId } = getModelVisualIdentity(row.sample, effort, row.provider, `body-probe-${probe}`, options);
+                    if (!bodies.has(spriteId)) {
+                        bodies.set(spriteId, Object.freeze({
+                            spriteId, provider: row.provider, model: row.sample, effort,
+                            ...(chiefOfStaffScope ? { chiefOfStaffScope } : {}),
+                        }));
+                    }
                 }
             }
         }
@@ -575,9 +582,10 @@ export function characterBodies() {
 
 /** `baseId` with the first suffix whose hash gives the agent exactly `body`. */
 export function agentIdForBody(baseId, body) {
+    const options = body.chiefOfStaffScope ? { chiefOfStaffScope: body.chiefOfStaffScope } : undefined;
     for (let salt = 0; salt < 256; salt++) {
         const id = `${baseId}-b${salt}`;
-        if (getModelVisualIdentity(body.model, body.effort, body.provider, id).spriteId === body.spriteId) return id;
+        if (getModelVisualIdentity(body.model, body.effort, body.provider, id, options).spriteId === body.spriteId) return id;
     }
     throw new Error(`no agent id resolves to ${body.spriteId} for ${body.model}`);
 }
@@ -594,7 +602,10 @@ function buildAllModelsPerformanceScenario(count) {
         agents: base.agents.map((agent, index) => {
             const body = bodies[index % bodies.length];
             const id = agentIdForBody(`perf-all-${String(index + 1).padStart(3, '0')}`, body);
-            return { ...agent, id, agentId: id, provider: body.provider, model: body.model, effort: body.effort };
+            return {
+                ...agent, id, agentId: id, provider: body.provider, model: body.model, effort: body.effort,
+                ...(body.chiefOfStaffScope ? { chiefOfStaffScope: body.chiefOfStaffScope } : {}),
+            };
         }),
         metadata: {
             ...base.metadata,

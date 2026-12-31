@@ -212,7 +212,7 @@ export class Compositor {
         for (const cb of Compositor._sharedListeners.splice(0)) cb(this);
     }
 
-    spriteFor(baseSpriteId, paletteKey, paletteVariant, runtimeAccessory, teamTrim = null, { outline = false, envoy = false, sovereign = false } = {}) {
+    spriteFor(baseSpriteId, paletteKey, paletteVariant, runtimeAccessory, teamTrim = null, { outline = false, envoy = false } = {}) {
         const baseId = baseSpriteId?.startsWith('agent.')
             ? baseSpriteId
             : defaultSpriteIdForProvider(baseSpriteId || 'claude');
@@ -221,7 +221,7 @@ export class Compositor {
         // cache independently from solo agents using the same palette variant.
         const teamHash = teamTrim ? String(teamTrim).toLowerCase() : '_';
         const variantKey = this._resolvedVariantKey(palette, paletteVariant, teamTrim, baseId);
-        const key = `${baseId}|${palette}|${variantKey}|${runtimeAccessory ?? '_'}|${teamHash}|${outline ? 'rim' : '_'}${sovereign ? '|sovereign' : envoy ? '|envoy' : ''}`;
+        const key = `${baseId}|${palette}|${variantKey}|${runtimeAccessory ?? '_'}|${teamHash}|${outline ? 'rim' : '_'}${envoy ? '|envoy' : ''}`;
         if (this.cache.has(key) && this.cache.get(key)?.width > 0 && this.cache.get(key)?.height > 0) {
             const cached = this.cache.get(key);
             this.cache.delete(key);
@@ -264,7 +264,7 @@ export class Compositor {
         ctx.imageSmoothingEnabled = false;
 
         ctx.drawImage(baseImg, 0, 0);
-        this._applyPaletteSwap(ctx, canvas.width, canvas.height, palette, paletteVariant, teamTrim, sheetSource, { envoy, sovereign });
+        this._applyPaletteSwap(ctx, canvas.width, canvas.height, palette, paletteVariant, teamTrim, sheetSource, { envoy });
         if (runtimeAccessory) this._compositeAccessory(ctx, baseId, runtimeAccessory, palette);
         if (outline) bakeSpriteOutline(ctx, canvas.width, canvas.height, dims.w / DIRECTIONS.length || DEFAULT_CELL);
         canvas.__cvSourceGeneration = `${sourceGeneration(baseImg)}|${sourceGeneration(overlayImg)}`;
@@ -290,14 +290,13 @@ export class Compositor {
         cellSize = DEFAULT_CELL,
         outline = false,
         envoy = false,
-        sovereign = false,
     } = {}) {
         if (!stripImage) return null;
         const baseId = baseSpriteId?.startsWith('agent.') ? baseSpriteId : defaultSpriteIdForProvider(baseSpriteId || 'claude');
         const palette = paletteKey || baseId.split('.')[1] || 'claude';
         const teamHash = teamTrim ? String(teamTrim).toLowerCase() : '_';
         const variantKey = this._resolvedVariantKey(palette, paletteVariant, teamTrim, baseId);
-        const key = `strip|${stripKey}|${palette}|${variantKey}|${runtimeAccessory ?? '_'}|${teamHash}|${outline ? 'rim' : '_'}${sovereign ? '|sovereign' : envoy ? '|envoy' : ''}`;
+        const key = `strip|${stripKey}|${palette}|${variantKey}|${runtimeAccessory ?? '_'}|${teamHash}|${outline ? 'rim' : '_'}${envoy ? '|envoy' : ''}`;
         if (this.cache.has(key)) {
             const cached = this.cache.get(key);
             this.cache.delete(key);
@@ -315,7 +314,7 @@ export class Compositor {
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(stripImage, 0, 0);
         const sheetSource = this.assets.getEntry?.(baseId)?.paletteSource || null;
-        this._applyPaletteSwap(ctx, width, height, palette, paletteVariant, teamTrim, sheetSource, { envoy, sovereign });
+        this._applyPaletteSwap(ctx, width, height, palette, paletteVariant, teamTrim, sheetSource, { envoy });
         if (runtimeAccessory) {
             this._compositeAccessory(ctx, baseId, runtimeAccessory, palette, {
                 dims: { w: width, h: height },
@@ -390,17 +389,16 @@ export class Compositor {
     // members stay distinguishable. Sheets that declare no source for a role
     // are left exactly as authored — there is no guessed fallback colour that
     // could catch skin or hair.
-    _applyPaletteSwap(ctx, w, h, provider, variant, teamTrim = null, sheetSource = null, { envoy = false, sovereign = false } = {}) {
-        const livery = envoy || sovereign;
+    _applyPaletteSwap(ctx, w, h, provider, variant, teamTrim = null, sheetSource = null, { envoy = false } = {}) {
         const index = variantIndex(variant);
         const paletteSource = robeShifts(index, sheetSource?.robeTurns)
             ? sheetSource
             : { trim: sheetSource?.trim };
         const explicitTrim = parseTrimColor(teamTrim);
-        const colors = paletteSwapColors(paletteSource, livery ? null : this.assets.palettes?.[provider]?.trim, index, explicitTrim ? teamTrim : null);
-        if (!livery && !colors.robe.length && !colors.trim.length) return;
+        const colors = paletteSwapColors(paletteSource, envoy ? null : this.assets.palettes?.[provider]?.trim, index, explicitTrim ? teamTrim : null);
+        if (!envoy && !colors.robe.length && !colors.trim.length) return;
         const img = ctx.getImageData(0, 0, w, h);
-        applyPaletteSwap(img.data, index, colors, { envoy, sovereign, width: w });
+        applyPaletteSwap(img.data, index, colors, { envoy });
         ctx.putImageData(img, 0, 0);
     }
 

@@ -242,6 +242,7 @@ const UNARMED_RUN_MODELS = {
     'agent.gemini.neon': ['gemini-4-neon', 'antigravity'],
     'agent.gemini.neon.b': ['gemini-4-neon', 'antigravity'],
     'agent.gemini.neon.c': ['gemini-4-neon', 'antigravity'],
+    'agent.gemini.neon.sovereign': ['gemini-4-neon', 'antigravity'],
     'agent.grok.base': ['grok-4.7', 'grok'],
     'agent.grok.base.b': ['grok-4.7', 'grok'],
     'agent.kimi.base': ['kimi-k3.1-pro', 'kimi'],

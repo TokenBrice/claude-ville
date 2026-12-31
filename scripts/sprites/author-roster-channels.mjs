@@ -85,6 +85,11 @@ const PROFILES = Object.freeze({
     'agent.gemini.neon.c': character('glass-rune', 0.16, [
         '#60dfdf', '#60bcbe',
     ]),
+    // Bespoke Global Chief of Staff Sovereign of the Celestial Scales: glowing
+    // golden solar astrolabe medallion core & visor highlight only.
+    'agent.gemini.neon.sovereign': character('glass-rune', 0.16, [
+        '#feeda6', '#fddc7e',
+    ]),
     'agent.gemini.helium': character('glass-rune', 0.18, ['#fff9d6', '#ffea6e', '#f7bd38']),
     'agent.gemini.hydrogen': character('glass-rune', 0.12, ['#c2feff', '#81f5f9', '#85d4f3', '#94e1f2']),
     'agent.gemini.hydrogen.b': character('glass-rune', 0.12, ['#aceef8', '#66d0e8', '#ade9f5', '#4bddf2']),

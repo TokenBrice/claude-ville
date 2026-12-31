@@ -126,7 +126,6 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     this._cairnMark = null;
     this._cosUpdraftMark = null;
     this._cosWingsMark = null;
-    this._cosCrownMark = null;
 
     // A pending body (materialize beat, dispatch comet, gate entry queue)
     // is hidden on both backends: no stale GPU record stands in for it.
@@ -230,7 +229,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
 function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRefs, renderMode) {
     const profile = this._resolveDrawProfile();
     let { identity, spriteId, profileKey } = profile;
-    const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim, envoy, sovereign } = profile;
+    const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim, envoy } = profile;
     // 2.4 — the signature belongs to (agent id, canonical sprite family).
     this.signature(spriteId);
 
@@ -255,7 +254,7 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
         const baseCanvas = layered ? modelSource : sharedCanvas
             || this.compositor.spriteFor(spriteId, paletteKey, variant, accessory, teamTrim, {
                 outline: cleanupKey === 'raw',
-                envoy, sovereign,
+                envoy,
             });
         const spriteCanvas = layered ? baseCanvas : this._prepareSpriteCanvas(baseCanvas, identity, profileKey);
         if (validSpriteSource(spriteCanvas)) {
@@ -274,7 +273,7 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
             }
             this._gpuBaseSpriteCanvas = baseCanvas;
             this._layerProfile = layered ? {
-                palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim, { envoy, sovereign }),
+                palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim, { envoy }),
                 paletteKey, accessory, identity, accessorySource,
                 boundsKey: [spriteId, cleanupKey, accessory, sourceGeneration(accessorySource)].join('|'),
             } : null;
@@ -618,7 +617,7 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;
     const regaliaTopY = this._providerRegaliaMark ? this._providerRegaliaMark.baseY : bodyTopY;
     const contentTopY = Math.min(bodyTopY, neonTopY, haloTopY, regaliaTopY,
-        this._cosWingsMark?.baseY ?? bodyTopY, this._cosCrownMark?.baseY ?? bodyTopY);
+        this._cosWingsMark?.baseY ?? bodyTopY);
     this._setBodyBox(drawX, drawY, dx + bounds.minX, contentTopY, dx + bounds.maxX + 1, dy + bounds.maxY + 1);
     // Plan 2.3 — one contact shadow, plus a ring only when it means
     // something. Painted before the body so the body covers the back arc.
@@ -717,9 +716,6 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
     }
     if (canvasBody && this._neonPrismMark) {
         drawEffortMark(ctx, this._neonPrismMark, this.canvasBodyNight);
-    }
-    if (canvasBody && this._cosCrownMark) {
-        drawEffortMark(ctx, this._cosCrownMark, this.canvasBodyNight);
     }
     // Frozen/darkened body tint while rate-limited — static overlay, so it
     // reads identically under reduced motion. One owner per backend: this

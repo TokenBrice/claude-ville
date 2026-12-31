@@ -453,6 +453,7 @@ const ARCHETYPE_BY_SPRITE_BASE = Object.freeze({
     'agent.codex.gpt56terra': Object.freeze({ singular: 'Terra Warden', plural: 'Terra Wardens', article: 'a' }),
     'agent.codex.default': Object.freeze({ singular: 'Guild Vanguard', plural: 'Guild Vanguards', article: 'a' }),
     'agent.gemini.neon': Object.freeze({ singular: 'Neon Alchemist', plural: 'Neon Alchemists', article: 'a' }),
+    'agent.gemini.neon.sovereign': Object.freeze({ singular: 'Celestial Arbiter', plural: 'Celestial Arbiters', article: 'a' }),
     'agent.gemini.argon': Object.freeze({ singular: 'Argon Astrolabist', plural: 'Argon Astrolabists', article: 'an' }),
     'agent.gemini.carbon': Object.freeze({ singular: 'Carbon Forgemaster', plural: 'Carbon Forgemasters', article: 'a' }),
     'agent.gemini.helium': Object.freeze({ singular: 'Helium Aeronaut', plural: 'Helium Aeronauts', article: 'a' }),

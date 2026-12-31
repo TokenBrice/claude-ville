@@ -88,8 +88,8 @@ import { materialClassId } from './MaterialRegistry.js';
 import { LANTERN_SET_DOWN, carriedLanternStamp } from './CarriedLantern.js';
 import { NEON_PRISM_GAP, NEON_PRISM_ID_PREFIX, neonEffortPrismStamp, neonPrismApex, neonPrismHoverLift } from './NeonEffortPrism.js';
 import {
-    COS_CROWN_GAP, COS_CROWN_ID_PREFIX, COS_UPDRAFT_ID_PREFIX, COS_WINGS_ID_PREFIX, GLOBAL_COS_LEVITATION_BASE_PX,
-    clearChiefOfStaffRegaliaCache, cosCrownStamp, cosRegaliaHoverLift, cosUpdraftFrame, cosUpdraftStamp,
+    COS_UPDRAFT_ID_PREFIX, COS_WINGS_ID_PREFIX, GLOBAL_COS_LEVITATION_BASE_PX,
+    clearChiefOfStaffRegaliaCache, cosRegaliaHoverLift, cosUpdraftFrame, cosUpdraftStamp,
     cosWingsOrigin, cosWingsStamp, normalizeChiefOfStaffScope,
 } from './ChiefOfStaffRegalia.js';
 import {
@@ -170,10 +170,6 @@ function agentVisualIdentity(agent) {
     });
 }
 
-function usesSovereignLivery(chiefOfStaffScope, identity) {
-    return normalizeChiefOfStaffScope(chiefOfStaffScope) === 'global' && identity?.modelClass === 'neon';
-}
-
 // The simulator's review lineup holds its authored tiles through the gate
 // queue and automatic visit routing. Live sprites keep their motion delegate.
 function holdLineupPose(particleSystem, dt) {
@@ -229,7 +225,7 @@ const LANTERN_MATERIAL = materialClassId('fire');
 const NEON_PRISM_MATERIAL = materialClassId('glass-rune');
 // Claude wizards' behind-head arcane effort halo shares glass-rune shading.
 const CLAUDE_HALO_MATERIAL = materialClassId('glass-rune');
-// The updraft rises from Layer 0 behind the wings on Layer 1. The prism and crown share Layer 3.
+// The updraft rises from Layer 0 behind the wings on Layer 1. The prism rides Layer 3.
 const EFFORT_MARK_GPU_SPECS = Object.freeze({
     cosUpdraft: Object.freeze({
         field: '_cosUpdraftGpuRecord',
@@ -245,14 +241,6 @@ const EFFORT_MARK_GPU_SPECS = Object.freeze({
         prefix: COS_WINGS_ID_PREFIX,
         elevation: 0.50,
         writesDepth: false,
-        material: NEON_PRISM_MATERIAL,
-    }),
-    cosCrown: Object.freeze({
-        field: '_cosCrownGpuRecord',
-        slot: 'cos-crown',
-        prefix: COS_CROWN_ID_PREFIX,
-        elevation: 0.56,
-        writesDepth: undefined,
         material: NEON_PRISM_MATERIAL,
     }),
     prism: Object.freeze({
@@ -838,8 +826,6 @@ export class AgentSprite {
         this._cosUpdraftGpuRecord = null;
         this._cosWingsMark = null;
         this._cosWingsGpuRecord = null;
-        this._cosCrownMark = null;
-        this._cosCrownGpuRecord = null;
         this._cellBoundsCache = new Map();
         // Accessory hysteresis state (D2). `undefined` means no accessory has
         // been committed yet, so the first one applies immediately.
@@ -887,8 +873,6 @@ export class AgentSprite {
         this._cosUpdraftGpuRecord = null;
         this._cosWingsMark = this._cosWingsMarkState = null;
         this._cosWingsGpuRecord = null;
-        this._cosCrownMark = this._cosCrownMarkState = null;
-        this._cosCrownGpuRecord = null;
         this._neonPrismMark = null;
         this._neonPrismGpuRecord = null;
         this._claudeHaloMark = null;
@@ -1248,9 +1232,8 @@ export class AgentSprite {
         const sameIdentity = cached && cached.id === id && cached.model === model && cached.effort === effort
             && cached.provider === provider && cached.chiefOfStaffScope === chiefOfStaffScope;
         const identity = sameIdentity ? cached.identity : agentVisualIdentity(this.agent);
-        const sovereign = usesSovereignLivery(chiefOfStaffScope, identity);
         const sameInputs = sameIdentity && cached.teamName === teamName && cached.agentColor === agentColor
-            && cached.envoy === envoy && cached.sovereign === sovereign
+            && cached.envoy === envoy
             && cached.compositor === compositor && cached.assets === assets && cached.compositorAssets === compositorAssets;
         const providerKey = sameInputs ? cached.providerKey : this._providerKey();
         const spriteId = sameInputs ? cached.spriteId : (identity.spriteId || defaultSpriteIdForProvider(providerKey));
@@ -1267,13 +1250,13 @@ export class AgentSprite {
             ? `clean:${String(identity.modelClass || 'codex').toLowerCase()}`
             : 'raw';
         const teamTrim = this._teamTrimAccent();
-        const profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamTrim || '_'}${envoy ? '|envoy' : ''}${sovereign ? '|sovereign' : ''}`;
+        const profileKey = `${spriteId}|${paletteKey}|${variant}|${accessory || '_'}|${equipmentKey}|${cleanupKey}|${teamTrim || '_'}${envoy ? '|envoy' : ''}`;
         const equipmentAssetId = CODEX_WEAPON_ASSETS[equipmentKey]?.id || null;
         const accessoryAssetId = accessory
             ? accessory.startsWith('overlay.') ? accessory : `overlay.accessory.${accessory}`
             : null;
         return (this._drawProfile = {
-            id, model, effort, provider, teamName, agentColor, envoy, sovereign, assets, compositor, compositorAssets, headBare, headCovered,
+            id, model, effort, provider, teamName, agentColor, envoy, assets, compositor, compositorAssets, headBare, headCovered,
             identity, spriteId, providerKey, paletteKey, variant, accessory, equipmentAssetId, chiefOfStaffScope,
             accessoryAssetId, cleanupKey, teamTrim, profileKey,
         });
@@ -1619,7 +1602,6 @@ export class AgentSprite {
 
     _layoutCosRegaliaMarks(dx, dy, cellSize, spriteId, bounds, hat, poseGroup, direction, poseFrame) {
         this._cosWingsMark = null;
-        this._cosCrownMark = null;
         const scope = normalizeChiefOfStaffScope(this.agent?.chiefOfStaffScope);
         if (!scope || !canLayoutEffortMark(this, dx, dy, bounds)) return;
         const wings = cosWingsStamp(scope, this.assets);
@@ -1634,26 +1616,10 @@ export class AgentSprite {
         back.baseY = baseY;
         back.y = baseY + hover;
         this._cosWingsMark = back;
-
-        const stamp = cosCrownStamp(scope);
-        if (!stamp) return;
-        // Like the prism, the crest clears this frame's hat and tracks the
-        // head even when a raised tool is the highest opaque pixel.
-        const [headX, headY] = neonPrismApex(spriteId, poseGroup, direction, poseFrame, cellSize, bounds, hat);
-        const crown = this._cosCrownMarkState ||= { kind: 'cos-crown' };
-        crown.stamp = stamp;
-        crown.x = Math.round(dx + headX) - (stamp.width >> 1);
-        crown.baseY = Math.round(dy + headY) - stamp.height - COS_CROWN_GAP;
-        crown.y = crown.baseY + hover;
-        this._cosCrownMark = crown;
     }
 
     _cosWingsRecord() {
         return effortMarkRecord(this, this._cosWingsMark, EFFORT_MARK_GPU_SPECS.cosWings);
-    }
-
-    _cosCrownRecord() {
-        return effortMarkRecord(this, this._cosCrownMark, EFFORT_MARK_GPU_SPECS.cosCrown);
     }
 
     // Provider-native behind-head effort regalia (DeepSeek, Gemini non-Neon,
@@ -2085,7 +2051,7 @@ export class AgentSprite {
         ].filter(Boolean);
         const weaponBack = backMarks.length > 1 ? backMarks : (backMarks[0] || null);
         const hat = layerPair(layer?.hat && layerRecord(body, layer.hat, 'head', geometry),
-            this._cosCrownRecord() || this._neonPrismRecord());
+            this._neonPrismRecord());
         const frontWeapon = weapon && weapon('front');
         const guild = geometry?.guild;
         const ritualFx = !geometry?.lod ? this._ritualDownbeatRecord(body) : null;
@@ -2257,7 +2223,6 @@ export class AgentSprite {
             if (this.gpuWorldEnabled) {
                 sheet = modelLayerSheet(this.assets, record.spriteId, pose?.strip, pose?.group, scrub, packGeometryPixels, pose?.cell || record.cell, record.lod, {
                     envoy: Boolean(profile.palette?.envoy),
-                    sovereign: Boolean(profile.palette?.sovereign),
                 });
             } else {
                 const cell = pose?.cell || record.cell;
@@ -2649,7 +2614,6 @@ export class AgentSprite {
             cellSize: Number(strip.meta.cell) || DEFAULT_CELL,
             outline: true,
             envoy: Boolean(this.agent?.isRemote),
-            sovereign: usesSovereignLivery(this.agent?.chiefOfStaffScope, identity),
         }) || strip.image;
     }
 
@@ -2773,13 +2737,12 @@ export class AgentSprite {
         const profile = this._layerProfile;
         const envoy = Boolean(this.agent?.isRemote);
         const identity = profile?.identity || agentVisualIdentity(this.agent);
-        const sovereign = usesSovereignLivery(this.agent?.chiefOfStaffScope, identity);
         let portrait = profile && avatarIdleCell(this.compositor, profile.palette.model, profile.paletteKey,
-            profile.palette.variant, profile.accessory, this._teamTrimAccent(), { envoy, sovereign });
+            profile.palette.variant, profile.accessory, this._teamTrimAccent(), { envoy });
         if (!portrait && !this.spriteCanvas && this.compositor?.accessoryImage) {
             const provider = this._providerKey();
             portrait = avatarIdleCell(this.compositor, identity.spriteId || defaultSpriteIdForProvider(provider), identity.paletteKey || provider,
-                this._hashVariant(), this._runtimeHeadAccessory(identity, this.agent), this._teamTrimAccent(), { envoy, sovereign });
+                this._hashVariant(), this._runtimeHeadAccessory(identity, this.agent), this._teamTrimAccent(), { envoy });
         }
         const source = portrait || this.spriteCanvas || (!this.compositor?.accessoryImage && this._composeBaseSheet());
         if (!source) return null;
@@ -2819,7 +2782,6 @@ export class AgentSprite {
             {
                 outline: !this._shouldScrubBakedCodexWeapon(identity),
                 envoy: Boolean(this.agent?.isRemote),
-                sovereign: usesSovereignLivery(this.agent?.chiefOfStaffScope, identity),
             },
         );
     }

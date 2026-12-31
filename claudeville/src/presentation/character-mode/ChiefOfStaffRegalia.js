@@ -1,14 +1,11 @@
 // Both resident renderers and Canvas use these same shoulder and head stamps.
 // The mirrored half-wings cover the interval before the authored pair decodes.
-import { ART_RAMPS } from '../../config/artPalette.js';
 import { fnv1aHash } from '../../domain/utils/ColorMath.js';
 import { effortHeadDelta, effortHeadOffsetX } from './ProviderEffortRegalia.js';
 
 export const COS_WINGS_ID_PREFIX = 'cos-wings:';
-export const COS_CROWN_ID_PREFIX = 'cos-crown:';
 export const COS_UPDRAFT_ID_PREFIX = 'cos-updraft:';
 export const GLOBAL_COS_LEVITATION_BASE_PX = 7;
-export const COS_CROWN_GAP = 2;
 export const COS_WINGS_OVERLAY_IDS = Object.freeze({
     project: 'overlay.cos.neon.wings.project',
     global: 'overlay.cos.neon.wings.global',
@@ -63,15 +60,19 @@ export function cosWingsOrigin(dx, dy, cellSize, spriteId, width, height, scope,
     };
 }
 
-const [L, M, B, G] = ART_RAMPS.trimGold;
 const COLORS = {
-    O: '#060402', L, M, B, G,
-    V: '#fff8e6', A: '#ffb347', H: '#ffcf7a',
+    O: '#060402', u: '#4a2c14', L: '#754920', M: '#9e682c', B: '#c88c3e', G: '#e8b34e',
+    H: '#fae174', F: '#ffefb8', V: '#fff8e6',
     S: '#9eb8cc', K: '#d0e8f8', Q: '#eef8ff',
-    D: '#208ab8', C: '#54deff', I: '#a6f4ff', W: '#f2feff',
+    D: '#1e88b8', C: '#54deff', I: '#bdf6ff', W: '#f2feff',
+    e: '#1f8a5c', E: '#52e09b', a: '#d47c24', A: '#ffbe42', p: '#7a44b8', P: '#c07eff',
 };
 // The ink, silver mounts and shadowed gold stay dark on the sidecar.
-const EMISSION = { D: 0.20, B: 0.22, G: 0.30, C: 0.34, I: 0.40, W: 0.52, V: 0.46, A: 0.26, H: 0.36 };
+const EMISSION = {
+    M: 0.14, B: 0.24, G: 0.34, H: 0.44, F: 0.48, V: 0.52,
+    D: 0.34, C: 0.48, I: 0.52, W: 0.52,
+    e: 0.34, E: 0.48, a: 0.38, A: 0.48, p: 0.36, P: 0.48,
+};
 
 const PROJECT_WING = [
     '....O.........................',
@@ -120,80 +121,72 @@ const PROJECT_WING = [
     '...................O..........',
 ];
 
-// The inner arcs frame the head and stop above the hollow torso.
+// Celestial Golden Libra Scales + Sunburst Arch & Seraphic Wing-Plumes (84x64).
 const GLOBAL_WING = [
-    '.....O................................',
-    '....OVO...............................',
-    '....OBVO..............................',
-    '....OBVGO.......O.....................',
-    '....OBVVO......OBO....................',
-    '....OMVVGO.....OGO....................',
-    '....OMGVVGO...OGVGO...................',
-    '....OMBVVVGO...OGO.......O............',
-    '....OMBVVVGO...OBO......OBO...........',
-    '.....OBGVVVGO...O.......OGBO..........',
-    '.....OMBVVVVGO...........OVGO.........',
-    '.O...OMBGVVVGO...........OBVGO........',
-    'OVO..OMBGVVVVGO.O.........OGVBO.......',
-    'OBVO..OMBGVVVVGOBO........OMVGO..OOOOO',
-    'OMVVO.OMBGVVVVGOMVOOO......OGVBOOBBBBB',
-    'OMVVVOOMBBGVVVVOLBVOBOO....OMVGBBVVVLL',
-    '.OBVVVGOMGGVVVVOLMGVOGBOO..OLGVGVLLLLL',
-    '.OBVVVGGOBGGVVVOLMGVVOGVBO.OBBVGLLGGGG',
-    '.OMGVVVGGOGGVVVVOMBGVOOGVGOOBBGLGGOOOO',
-    '.OMBVVVVGGOMMVVVOLMGGVOLGVGBVLLGOO....',
-    '..OBGVVVVGGOMMVVOLMBGVVOMGVVGLGO......',
-    '..OMBGVVVVGGOOMVOLMBGGVOOLMGGGO.......',
-    '..OMBBVVVVVVOBOGMOLMBGVVOBVLBGO.......',
-    '.O.OMBGVVVVVOMVOMOLMBGBBOBVLGO........',
-    'OVOOMMBGVVVVOLGVOOLMMGGBOBVLGO........',
-    '.OVGOOBGGVVVOLBGVOOOOOGBOBLLGO........',
-    '.OVVGGOBGGMVOLMGGVOBGGVVVVGGGO........',
-    '.OBVVVGOOGMMVOMBGVVOOOBBBVVGGO........',
-    '.OMGVVVGGOOMMOLMBGVBOMOOBVLLGO........',
-    '..OBVVVVVGGOOOLMMBGBBOMGOBVLGO........',
-    '..OMBVVVVVVGGOOLMMBGBBOBOBVLGO........',
-    '...OBGVVVVVVOBVOOOOBGBBOOBVLLGO.......',
-    '...OMBGVVVVVVOGGVVVOOOBOGOBVLGO.......',
-    '....OMBGGVVVOOMBGGVVBBOOOOBVLLGO......',
-    '.....OMBOOOOMMOMBGGGGBBBOOOBVLLGO.....',
-    '.....OOOMMMMBBOLMMBBGOOOLOOOBVLLGO....',
-    '...OOMMBBBBBBGMOLMMOOLLMOBOOBBVLO.....',
-    '..OVVGGGVVVVVVVVOOOLLMMOLBOOOOBVO.....',
-    '...OGVVVVVVVVVVVOLLMMBGOMBBOO.OO......',
-    '....OOGVVVVVVVVOLMMBBGOLMGBOO.........',
-    '......OOGGGGGGOBGGGGGVOLMGBOO.........',
-    '........OOOOOOMOOVVVVOLMBGBOGO........',
-    '...........OMMBGMOOOOOLMBGVOGO........',
-    '.........OOMMGBGVVOLLOMBGVVOGO........',
-    '........OMMBBGVVVVOLMOMGVVOVGO........',
-    '......OOMBBGVVVVVOMGOLBVOOVVGO........',
-    '.....OMBBGVVVVVVOMBGOBOOGVVVGO........',
-    '....OMBGVVVVVVVVOMBGVOMGGVVVGO........',
-    '...OVVVVVVVVVGGOMBGVVOMBVVVVO.........',
-    '....OOOOOGGGOOOMBGVVVOMGVVVGO.........',
-    '.........OOO..OBGVVVOMBGVVVO..........',
-    '....O........OMGVVVVOMBVVVGO..........',
-    '...OBO......OMGVVVVGOMGVVGO...........',
-    '...OGO......OGVVGGOOOBVVGO............',
-    '..OGVGO....OVGOOOO..OGVGO.............',
-    '...OGO......OO.....OMVGO..............',
-    '...OBO.............OVOO...............',
-    '....O...............O.................',
-];
-
-const CROWN = [
-    '........O........',
-    '.......OGO.......',
-    '..O...OGVGO...O..',
-    '.OGO..OBHBO..OGO.',
-    'OGVGOOGAVAGOOGVGO',
-    'OBHAMLGHVHGLMAHBO',
-    '.OMABOLBABLOBAMO.',
-    '.OLMBGGLMLGGBMLO.',
-    '..OGGGGVVVGGGGO..',
-    '..OLMMBBBBBMMLO..',
-    '...OOOOOOOOOOO...',
+    '..........................................',
+    '..........................................',
+    '..........................................',
+    '.........................................O',
+    '........................................OG',
+    '........................................OG',
+    '........................................OH',
+    '....................................O...OF',
+    '..............................O....OBO.OOF',
+    '.............................OBO...OGOOBBF',
+    '.............................OGBO..OBHHHGH',
+    '.............................OLGGOOGHGBMMG',
+    '.......OO.....................OMGFGGBMOOOB',
+    '......OBFO.....................OMGHMOO..OM',
+    '.......OVGO....................OGGBBO...OB',
+    '.......OVVO...................OMGMOO....OG',
+    '.......OFVFO.................OOGBO......OG',
+    '.......OFVVFO...............OGGGMOOOOO.OGG',
+    '.......OGFVVGO...............OBGOBGHHGOBGG',
+    '........OHFVVGO.......O.O....OMBGHGGGGGBBH',
+    '....O...OBFFVVGO.....OBOHOOOOBGHBBMMMBBMBB',
+    '...OBO...OGFFVVGO..OOMGOGOMBGGBMLOOOOOOLMB',
+    '...OFFOO.OMHFFVVFOOMOMBOHOGBMMBBO......OuM',
+    '...OGVVBOOOBHFFVVFBG..OG.GO..OBGO.......OM',
+    '...OBFVVFBOOBHFFVVBGG.OHGHO..OMBO.......OM',
+    '....OGVVVVFBOGHFFFFBHOG.O.GO..OLO.......OM',
+    '.....OGFFVVVFGGHHBFGGOH.G.HO...O..........',
+    '.....OLGFFVVVVFGHGFGBOG.O.GO..............',
+    '......OOBHFFVVVVGGHFOH..G..HO.............',
+    '........OBFFFFVVVHGHOG..O..GO.............',
+    '......OO.OBHFHHFHHGOH...G...HO............',
+    '....OOGBOOOLGHHHGHHOG...O...GO............',
+    '...OMFVVVFFGOGGGGBOH....G....HO...........',
+    '....OMFVVVVVVVFGGGOGOOOOOOOOOGO...........',
+    '.....OLGHFFFFFFFFGOHOIOEOAOPOHO...........',
+    '......OOMBHHHHHHHGOGCCDEeAaPpGO...........',
+    '........OOOMGGHGGGOHVHHVVHHHGHO...........',
+    '...........OOOOGGGOOBGHHHGGBMOOO..........',
+    '.........OOOOGFVVFMMOMBGGBMLOBGMO.........',
+    '........OFFFVVVFFFGLMOOOBOOOLMGGBOOO......',
+    '........OBFVFFFHHHGBMMGOOOLMMMMBGGBMO.....',
+    '.........OBBGGGOOOOFHGBBLMBGBMMMMMBBMO....',
+    '..........OOOOO.OFVVFHGGHBGBMGBMMMMMMLO...',
+    '..............OOFVFFHGFFHGBGBBMBMMLMMMO...',
+    '.............OGFFFHGBFFHGHHBGBBMMMMMMMO...',
+    '..............OGGGBOFFHGGFBGHBGMMMLMMMO...',
+    '...............OOOOOGGMOHBOGOBMOOOMMMLO...',
+    '....................OOOOOO.O.OOOLMMMMLO...',
+    '....................OOOGGBOOOOOBBMLMMO....',
+    '...................OBGHGHHGGGGGBMMMMLO....',
+    '..................OGHBMMMBBBBBMMMMMMO.....',
+    '................OOGGMMMMMMMMMMMMMMMMO.....',
+    '...............OMBMMBBBMBMGBBBMMBMOO......',
+    '..............OOGBGBBMMGBMGMBMBMGMO.......',
+    '.............OGVVHGBHMGGBBBGMBGMBO........',
+    '...........OOFVVFGBHHMGBGBGHBGGOO.........',
+    '..........OFVVVHGBFFGGBFHBFHOGO...........',
+    '.........OFVVFGOOFVFGHHFGOVGOO............',
+    '........OFFFGMOOFVFGGGVFOBFO..............',
+    '.........OOOOOOGVVGOOFGMOOO...............',
+    '.............OGVFBO..OOO..................',
+    '.............OBOOO........................',
+    '..............O...........................',
+    '..........................................',
 ];
 
 function paintStamp(rows, mirror = false) {
@@ -245,17 +238,6 @@ export function cosUpdraftStamp(frameIndex = 0) {
     canvas.__cvUpdraftKey = key;
     canvas.__anchorX = canvas.width >> 1;
     canvas.__anchorY = canvas.height - 1;
-    stampCache.set(key, canvas);
-    return canvas;
-}
-
-export function cosCrownStamp(scope) {
-    if (normalizeChiefOfStaffScope(scope) !== 'global') return null;
-    const key = `${COS_CROWN_ID_PREFIX}global:1`;
-    if (stampCache.has(key)) return stampCache.get(key);
-    if (typeof document === 'undefined') return null;
-    const canvas = paintStamp(CROWN);
-    canvas.__cvPrismKey = key;
     stampCache.set(key, canvas);
     return canvas;
 }

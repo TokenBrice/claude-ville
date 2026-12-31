@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-31-global-cos-solar-ascendant"
+  assetVersion: "2026-12-31-global-cos-celestial-scales"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -1360,6 +1360,63 @@ characters:
       strength: 0
       sources:
         - { id: emissive.agent.gemini.neon.prism-arcs, kind: rune, geometry: sidecar, strength: 0.16 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  # Bespoke Global Chief of Staff body: The Sovereign of the Celestial Scales
+  # (High Arbiter / Justiciar). Selected exclusively for Neon sessions with
+  # chiefOfStaffScope === 'global'; never enters plain Neon variant hashing.
+  - id: agent.gemini.neon.sovereign
+    tool: create_character
+    prompt: "Gemini Neon Sovereign of the Celestial Scales, High Arbiter and Justiciar, compact regal old-school 16-bit tactics RPG sovereign proportions with bold single-color black pixel outline, floor-length warm antique alabaster-ivory and deep imperial-crimson cathedral vestments with ornate burnished-gold embroidery and trim, wide sculpted burnished-gold shoulder mantles, hanging deep imperial-crimson and gold front liturgical stole over ivory robes, glowing golden solar astrolabe starburst medallion clasped at the center of the chest, flowing silver-white shoulder-length hair, sleek golden winged visor-diadem circlet covering the eyes with compact gold wing-tips at the temples, ivory-and-gold cuffs, poised symmetrical empty-handed stance with arms relaxed at sides, identical outfit and colors from every viewing angle, isolated character on transparent background, no blue, no cyan, no wings, no floating scales, no floating objects, no halo, no handheld weapon, no sword, no staff, no book, no shield, no horns, 8-direction character sprite"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.gemini.neon.sovereign/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 67, south-west: 66 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { se: [53, 47], e: [56, 48], w: [36, 48], sw: [46, 46] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { se: [56, 47], e: [54, 43], w: [38, 43], sw: [33, 44] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 67, south-west: 66 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 67, south-west: 66 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "62aadea4-5de9-4c07-b7af-bd92464eb171"
+        generationSize: 76
+        generationMode: pixminimax
+    provenance: { characterId: 62aadea4-5de9-4c07-b7af-bd92464eb171, animationMode: pixminimax, generationSize: 76, generationMode: pro, generatedAt: '2026-12-31' }
+    portrait: characters/agent.gemini.neon.sovereign/portrait.png
+    portraitAlert: characters/agent.gemini.neon.sovereign/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.neon.sovereign/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 15, w: 34, h: 32 }
+    palette_layer: gemini
+    # Sampled from sheet.png: imperial crimson stole & cape lining; warm
+    # alabaster-ivory robes, burnished gold mantles and solar medallion stay authored.
+    paletteSource: { robe: ['#963746', '#8c3344', '#5a142a'] }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.neon.sovereign.solar-medallion, kind: rune, geometry: sidecar, strength: 0.16 }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
   # Body variant of agent.gemini.neon (models.json `spriteVariants`): the hooded
@@ -3332,10 +3389,10 @@ statusOverlays:
 
   - id: overlay.cos.neon.wings.global
     tool: map_object
-    prompt: "pixel art symmetrical four-tier blazing imperial-gold and starlight-white seraphic crystal wings unified with a concentric golden sunburst halo ring behind the head and flanking golden star-sparks for Global Chief of Staff Neon, hollow lower torso spine gap, crisp 1px dark ink outline, zero cyan pixels, transparent background"
-    width: 76
-    height: 58
-    anchor: [38, 29]
+    prompt: "pixel art symmetrical Celestial Golden Libra Scales (ornate golden sunburst arch with vertical compass-spire finial, horizontal balance crossbeam, twin chained golden crescent scale pans weighing tiny glowing multi-faction cyan, emerald, amber, and violet crystals) unified with grand upper and lower burnished-gold and starlight-ivory seraphic wing-plumes for Global Chief of Staff Sovereign, hollow lower torso spine gap, crisp 1px dark ink outline, transparent background"
+    width: 84
+    height: 64
+    anchor: [42, 32]
     materialClass: glass-rune
     emissiveSidecar: true
     emissive:
