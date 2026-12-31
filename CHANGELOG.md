@@ -2,6 +2,25 @@
 
 ---
 
+## v0.86.3 — *The Sovereign Pantheon* · Dec 31, 2026
+
+Replaces the palette-shifted Global Chief of Staff with a bespoke PixelLab character model—*The Sovereign of the Celestial Scales*—and introduces three dedicated grounded Project Chief of Staff hero models for `pharos-watch`, `hobotnica`, and `claude-ville` alongside coordinated Hobotnica workdir, cold-start lineage, and `/api/portrait` routing fixes across WebGPU, WebGL2, Canvas 2D, and HTTP portraits.
+
+- **Bespoke Global Chief of Staff — *The Sovereign of the Celestial Scales* (`agent.gemini.neon.sovereign`).**
+  - Adds a natively authored 8-direction `sheet.png` (`736×920`), full 14-group `actions.png` (`736×5060`), `glass-rune` material/emissive/occluder sidecars, and 64×64 reactive portrait trio (`portrait{,.alert,.celebrate}.png`) dressed in alabaster-ivory and imperial-crimson cathedral vestments with a golden visor-diadem and solar astrolabe medallion.
+  - Upgrades `overlay.cos.neon.wings.global.png` (+ `.emissive.png`) to an `84×64` bilaterally symmetric Celestial Golden Libra Scales & Sunburst Arch weighing multi-faction agent crystals, retires the runtime Sovereign OKLab LUT plumbing (`PaletteSwap.js`, `AgentLayerRecords.js`, `Compositor.js`, `AgentSprite.js`, `AvatarCanvas.js`, `portraitRenderer.js`) and separate floating `cosCrownStamp`, and preserves physical levitation, golden updraft, and the 8-point Crimson-Gold Starburst Dais.
+- **Three bespoke Repo Project Chief of Staff models (grounded hero tier).**
+  - **`pharos-watch` → `agent.gemini.neon.pharos` (*Harbor Vigilant*):** Deep-navy and ivory naval officer's greatcoat with brass epaulettes and spyglass monocle, paired with a `60×48` wingless brass nautical helm & amber beacon overlay (`overlay.cos.neon.wings.pharos`) and navy-amber tide-compass ground dais.
+  - **`hobotnica` → `agent.gemini.neon.hobotnica` (*Kraken-Cloak Weaver*):** 2-armed abyssal-violet armored mage-robes with silver octopus chest clasp and nautilus diadem, paired with a `64×48` 4-tendril bioluminescent cyan-violet spectral tentacles overlay (`overlay.cos.neon.wings.hobotnica`) and ripple-rune ground dais.
+  - **`claude-ville` → `agent.gemini.neon.claudeville` (*Bardcore Chronicler*):** Royal-burgundy velvet doublet, emerald cavalier shoulder-cape, and warm Chronicle chest crest, paired with a `64×48` crescent halo of illuminated parchment pages & golden eighth-notes (`overlay.cos.neon.wings.claudeville`) and parchment compass ground dais.
+  - Adds a shared `chiefOfStaffRepoKey` helper in `ModelVisualIdentity.js` (keeping default `agent.gemini.neon` + cyan Prism-Wings for all other repos), registers all four bespoke models in `POLICY_SPRITE_IDS`, `ChronicleStoryCompiler.js`, `anchors.json`, `roster-palettes.json`, `author-roster-channels.mjs`, and `manifest.yaml` (`assetVersion: "2026-12-31-cos-pantheon"`), and expands `?sim=1&scenario=chief-of-staff` to showcase the full 6-hero Pantheon.
+- **Coordinated Hobotnica workdir, cold-start lineage, and `/api/portrait` bridge fixes.**
+  - Prefers authoritative Hobotnica `entry.cwd` over `read_file`-inferred `disk.project` in `claudeville/adapters/hobotnicaPush.js`, keeping `mergeWorkingSets`, `repoRoot`, and `worktree` aligned.
+  - Preserves SQLite `row.threadId` on `session.hobotnica.threadId` and schema-safely resolves `worktree_path` / `workspace_root` in `claudeville/adapters/lib/t3Lineage.js`, `t3StateDb.js`, and `claudeville/adapters/index.js` so idle cold-start roots stay pinned to their true project.
+  - Adds optional `project` (with `repoRoot` fallback) query parameter support on `/api/portrait` in `claudeville/server/portraitRoutes.js`, `claudeville/services/portraitRenderer.js`, and `docs/local-api.md` with repo-keyed LRU caching and ETags, backed by expanded tests in `chief-of-staff-{recognition,world,ui}.test.mjs` and `portrait-renderer.test.mjs`.
+
+---
+
 ## v0.86.2 — *The Solar Ascendant* · Dec 31, 2026
 
 Elevates the Global Chief of Staff from hero to unmistakable superhero across crowded cities and night scenes while keeping Project Chief of Staff's cool obsidian-and-cyan Prism-Wings intact—introducing a zero-draw-call Sovereign Alabaster-Gold livery, a unified 76×58 all-gold seraphic wing and sunburst-halo regalia, physical levitation with crisp vertical gold updraft lines, and an 8-point Imperial Crimson & Burnished-Gold Starburst Command Dais across WebGPU, WebGL2, Canvas 2D, and `/api/portrait`.
