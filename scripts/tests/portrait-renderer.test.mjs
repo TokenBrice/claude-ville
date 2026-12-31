@@ -530,9 +530,10 @@ test('normalized repo keys separate cached portraits and ETags even when the mod
   assert.equal(portraitRenderer.getPortraitCacheStats().portraits, 5);
 });
 
-test('Neon Chiefs render five distinct portraits across the Pantheon', {
-  skip: !PROJECT_CHIEFS.some(([, id]) => ROSTER_IDS.includes(id)) && 'repository bodies not in the asset roster',
-}, () => {
+test('Neon Chiefs render five distinct portraits across the Pantheon', () => {
+  for (const [, spriteId] of PROJECT_CHIEFS) {
+    assert.ok(ROSTER_IDS.includes(spriteId), `${spriteId} is in roster-palettes.json`);
+  }
   for (const size of [32, 64]) {
     const render = (project, chiefOfStaffScope = 'project') => portraitRenderer.renderAgentPortrait({
       model: 'gemini-4-neon', provider: 'antigravity', agentId: 'lead', chiefOfStaffScope, project, size,

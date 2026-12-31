@@ -1562,7 +1562,7 @@ export class AgentSprite {
     // both Canvas 2D and GPU backends so the body silhouette stays untouched.
     _layoutNeonPrismMark(identity, dx, dy, bounds, cellSize, group, direction, frame, spriteId = identity?.spriteId, hat = this._layerFrame?.hat) {
         if (identity?.modelClass !== 'neon' || normalizeChiefOfStaffScope(this.agent?.chiefOfStaffScope) === 'global'
-            || !canLayoutEffortMark(this, dx, dy, bounds)) {
+            || projectChiefRepo(this.agent) || !canLayoutEffortMark(this, dx, dy, bounds)) {
             this._neonPrismMark = null;
             return;
         }

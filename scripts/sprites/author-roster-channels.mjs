@@ -90,6 +90,16 @@ const PROFILES = Object.freeze({
     'agent.gemini.neon.sovereign': character('glass-rune', 0.16, [
         '#feeda6', '#fddc7e',
     ]),
+    // Bespoke Repo Project Chiefs of Staff: authored chest/belt/hem glows only.
+    'agent.gemini.neon.pharos': character('glass-rune', 0.16, [
+        '#fedf6f', '#fcec9f', '#307e7f',
+    ]),
+    'agent.gemini.neon.hobotnica': character('glass-rune', 0.16, [
+        '#44cfce', '#54ebe6',
+    ]),
+    'agent.gemini.neon.claudeville': character('glass-rune', 0.16, [
+        '#fde488', '#fba638',
+    ]),
     'agent.gemini.helium': character('glass-rune', 0.18, ['#fff9d6', '#ffea6e', '#f7bd38']),
     'agent.gemini.hydrogen': character('glass-rune', 0.12, ['#c2feff', '#81f5f9', '#85d4f3', '#94e1f2']),
     'agent.gemini.hydrogen.b': character('glass-rune', 0.12, ['#aceef8', '#66d0e8', '#ade9f5', '#4bddf2']),

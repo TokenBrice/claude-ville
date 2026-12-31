@@ -183,6 +183,37 @@ test('authored Global CoS Celestial Scales + sunburst arch PNG and emissive side
     assert.ok(panCrystals >= 8, 'balanced multi-faction crystals sit inside both Libra pans');
 });
 
+test('authored repo Project CoS overlay PNGs and emissive sidecars are compact, symmetric, binary-alpha and unlit on #060402 ink', () => {
+    for (const { style, width } of PROJECTS) {
+        const art = PNG.sync.read(readFileSync(new URL(
+            `../../claudeville/assets/sprites/overlays/overlay.cos.neon.wings.${style}.png`, import.meta.url)));
+        const glow = PNG.sync.read(readFileSync(new URL(
+            `../../claudeville/assets/sprites/overlays/overlay.cos.neon.wings.${style}.emissive.png`, import.meta.url)));
+        assert.deepEqual([art.width, art.height], [width, 48], style);
+        assert.deepEqual([glow.width, glow.height], [width, 48], style);
+        assert.ok(art.width < 84 && art.height < 64, `${style} stays strictly smaller than Global CoS`);
+        let ink = 0;
+        let luminous = 0;
+        for (let y = 0; y < art.height; y++) {
+            for (let x = 0; x < art.width; x++) {
+                const i = 4 * (y * art.width + x);
+                const j = 4 * (y * art.width + (art.width - 1 - x));
+                assert.equal(rgb(art.data, i), rgb(art.data, j), `${style} symmetric rgb at ${x},${y}`);
+                assert.equal(art.data[i + 3], art.data[j + 3], `${style} symmetric alpha at ${x},${y}`);
+                assert.ok(art.data[i + 3] === 0 || art.data[i + 3] === 255, `${style} binary alpha`);
+                if (art.data[i + 3] === 255 && rgb(art.data, i) === 0x060402) ink++;
+                if (glow.data[i + 3] > 0) {
+                    luminous++;
+                    assert.equal(art.data[i + 3], 255, `${style} emissive only on opaque pixels`);
+                    assert.notEqual(rgb(art.data, i), 0x060402, `${style} ink stays non-emissive`);
+                    assert.ok(glow.data[i + 3] <= Math.round(255 * 0.52), `${style} emissive alpha <= 0.52`);
+                }
+            }
+        }
+        assert.ok(ink > 100 && luminous > 100, `${style} has crisp keylines and glow`);
+    }
+});
+
 rasterTest('repo wings have distinct compact fallbacks, unlit ink and separate authored sidecars', doc => {
     const keys = new Set();
     for (const { repo, style, width } of PROJECTS) {
@@ -472,9 +503,9 @@ rasterTest('all repo Chiefs stand on the same flagstone through repository chang
         assert.equal(sprite._spriteIdentity.spriteId, `${NEON}.${style}`);
         assert.equal(sprite._cosWingsMark.overlayId, cosWingsOverlayId('project', repo));
         assert.equal(sprite._cosUpdraftMark, null);
-        assert.ok(sprite._neonPrismMark);
+        assert.equal(sprite._neonPrismMark, null, `${repo} bespoke Project CoS suppresses cyan head prism over its custom halo`);
         assert.equal(foot(), ground);
-        assert.deepEqual(sprite.getGpuWorldRecords().map(r => r.layer), [1, 2, 3]);
+        assert.deepEqual(sprite.getGpuWorldRecords().map(r => r.layer), [1, 2]);
         assert.equal(sprite.getGpuGroundRecords()[1].source,
             cosDaisStamp('project', contactShadowWidth(sprite._stableContentWidth()) + 4, repo));
     }

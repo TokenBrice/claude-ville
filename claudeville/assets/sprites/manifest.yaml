@@ -1,5 +1,5 @@
 style:
-  assetVersion: "2026-12-31-global-cos-celestial-scales"
+  assetVersion: "2026-12-31-cos-pantheon"
   anchor: "epic high-fantasy pixel art, dramatic lighting, painterly palette, crisp pixel edges, no anti-aliasing, heroic silhouettes, faint magical glow on landmarks"
 
 # Optional semantic channels. Canvas mode keeps loading the original albedo
@@ -1417,6 +1417,168 @@ characters:
       strength: 0
       sources:
         - { id: emissive.agent.gemini.neon.sovereign.solar-medallion, kind: rune, geometry: sidecar, strength: 0.16 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  # Bespoke Repo Project Chief of Staff bodies (grounded on flagstones;
+  # selected exclusively for Neon Project CoS sessions in their respective
+  # repositories — never enter plain Neon variant hashing).
+  - id: agent.gemini.neon.pharos
+    tool: create_character
+    prompt: "Gemini Neon Harbor Vigilant maritime officer, compact regal old-school 16-bit tactics RPG proportions with bold single-color black pixel outline, weathered deep-navy naval officer greatcoat over ivory-white vest and ivory trousers, polished brass-gold shoulder epaulettes and gold coat trim, glowing warm-amber beacon-lantern belt buckle at waist, subtle sea-teal tide-runes along coat hem, swept silver-white hair, small polished gold monocle eyepiece over one eye, dark sea-boots, white cuffed empty hands in poised symmetrical stance with arms relaxed at sides, identical outfit and colors from every viewing angle, isolated character on transparent background, no wings, no halo, no ship wheel, no floating objects, no hat, no handheld weapon, no sword, no spyglass in hand, no staff, 8-direction character sprite"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.gemini.neon.pharos/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 67, south-west: 66 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { se: [51, 52], e: [57, 48], w: [30, 44], sw: [28, 48] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { se: [50, 53], e: [56, 45], w: [37, 47], sw: [43, 51] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 67, south-west: 66 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 67, south-west: 66 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "acf3ebc7-a85e-44e5-8629-5a9e5c38a8e9"
+        generationSize: 76
+    provenance: { characterId: acf3ebc7-a85e-44e5-8629-5a9e5c38a8e9, generationSize: 76, generationMode: pro, generatedAt: '2026-12-31' }
+    portrait: characters/agent.gemini.neon.pharos/portrait.png
+    portraitAlert: characters/agent.gemini.neon.pharos/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.neon.pharos/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 15, w: 34, h: 32 }
+    palette_layer: gemini
+    # Sampled from sheet.png: deep-navy greatcoat; ivory vest, brass epaulettes,
+    # amber beacon buckle and sea-teal hem runes stay authored.
+    paletteSource: { robe: ['#373d4e', '#262939', '#1e202d'] }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.neon.pharos.beacon-buckle, kind: rune, geometry: sidecar, strength: 0.16 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.gemini.neon.hobotnica
+    tool: create_character
+    prompt: "Gemini Neon Kraken-Cloak Weaver abyssal archivist, compact regal old-school 16-bit tactics RPG proportions with bold single-color black pixel outline, deep abyssal-violet and obsidian-teal armored mage-robes with sculpted high mantle collar, polished silver-violet stylized octopus-crest clasp on the chest, scalloped dark-indigo mantle hems accented with tiny bioluminescent cyan dots, swept silver-white hair with sleek curved dark-silver nautilus diadem circlet, dark obsidian boots, strictly two human arms with empty hands relaxed at sides in poised symmetrical stance, identical outfit and colors from every viewing angle, isolated character on transparent background, strictly two human arms, no tentacles, no extra limbs, no wings, no halo, no floating objects, no handheld weapon, no staff, no orb, 8-direction character sprite"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.gemini.neon.hobotnica/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 64, south-west: 65 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { se: [50, 51], e: [59, 47], w: [31, 45], sw: [28, 49] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { se: [61, 48], e: [57, 49], w: [34, 47], sw: [28, 50] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 64, south-west: 64 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 64, south-west: 65 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "160c5980-c419-4b41-a499-41df2c19cde4"
+        generationSize: 76
+    provenance: { characterId: 160c5980-c419-4b41-a499-41df2c19cde4, generationSize: 76, generationMode: pro, generatedAt: '2026-12-31' }
+    portrait: characters/agent.gemini.neon.hobotnica/portrait.png
+    portraitAlert: characters/agent.gemini.neon.hobotnica/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.neon.hobotnica/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 15, w: 34, h: 32 }
+    palette_layer: gemini
+    # Sampled from sheet.png: abyssal-violet mage-robes; obsidian-teal armor,
+    # silver-violet octopus clasp, diadem and bioluminescent cyan hem dots stay authored.
+    paletteSource: { robe: ['#3e355a', '#2f284a', '#282342'] }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.neon.hobotnica.biolum-hem, kind: rune, geometry: sidecar, strength: 0.16 }
+    occluder: { mode: alpha-silhouette, strength: 1 }
+
+  - id: agent.gemini.neon.claudeville
+    tool: create_character
+    prompt: "Gemini Neon Bardcore Chronicler guild bard-lord, compact regal old-school 16-bit tactics RPG proportions with bold single-color black pixel outline, royal-burgundy velvet and illuminated parchment-cream bard-lord doublet trimmed in burnished gold embroidery, dashing forest-green and gold cavalier shoulder-cape draped over shoulders, glowing warm candle-amber Chronicle crest medallion at chest collar, burgundy breeches, dark brown leather riding boots, swept silver-white hair with gilded minstrel silver-and-gold circlet, poised symmetrical empty-handed stance with arms relaxed at sides, identical outfit and colors from every viewing angle, isolated character on transparent background, no floating pages, no floating notes, no wings, no halo, no instrument, no lute, no book, no sword, no staff, no handheld prop, 8-direction character sprite"
+    n_directions: 8
+    size: 92
+    generationSize: 76
+    generationMode: pro
+    animations: [walk, breathing-idle]
+    animationGroups: { walk: { rows: [0, 5] }, breathingIdle: { rows: [6, 9] } }
+    actionStrip:
+      path: characters/agent.gemini.neon.claudeville/actions.png
+      cell: 92
+      groups:
+        read: { rows: [0, 3], hold: 3 }
+        wait: { rows: [4, 6], hold: 6, directions: [se, e, w, sw] }
+        sit: { rows: [7, 8], hold: 8, seatLine: { south-east: 66, south-west: 65 }, directions: [se, sw] }
+        strike: { rows: [9, 14], hold: 14, contactFrame: 3, directions: [se, e, w, sw], contact: { se: [52, 51], e: [57, 48], w: [30, 44], sw: [29, 49] } }
+        tinker: { rows: [15, 20], hold: 15, contactFrame: 2, directions: [se, e, w, sw], contact: { se: [52, 51], e: [57, 47], w: [35, 47], sw: [41, 49] } }
+        gaze: { rows: [21, 24], hold: 24, directions: [se, e, w, sw] }
+        celebrate: { rows: [25, 27], hold: 27, directions: [se, e, w, sw] }
+        think: { rows: [28, 30], hold: 30, directions: [se, e, w, sw] }
+        drink: { rows: [31, 35], hold: 31, seatLine: { south-east: 66, south-west: 65 }, directions: [se, sw] }
+        run: { rows: [36, 41], hold: 36 }
+        talk: { rows: [42, 45], hold: 42 }
+        errored: { rows: [46, 48], hold: 48, directions: [n] }
+        doze: { rows: [49, 51], hold: 51, seatLine: { south-east: 66, south-west: 65 }, directions: [se, sw] }
+        plan: { rows: [52, 54], hold: 54, directions: [se, e, w, sw] }
+      grip: { hand: both, sheathe: true }
+      provenance:
+        characterId: "97ce19fc-2253-42b7-96e9-07cb33c3f257"
+        generationSize: 76
+    provenance: { characterId: 97ce19fc-2253-42b7-96e9-07cb33c3f257, generationSize: 76, generationMode: pro, generatedAt: '2026-12-31' }
+    portrait: characters/agent.gemini.neon.claudeville/portrait.png
+    portraitAlert: characters/agent.gemini.neon.claudeville/portrait.alert.png
+    portraitCelebrate: characters/agent.gemini.neon.claudeville/portrait.celebrate.png
+    portraitCrop: { x: 28, y: 15, w: 34, h: 32 }
+    palette_layer: gemini
+    # Sampled from sheet.png: forest-green cavalier shoulder-cape; burgundy doublet,
+    # parchment-cream sleeves, burnished gold trim and warm Chronicle crest stay authored.
+    paletteSource: { robe: ['#386147', '#2b4b41', '#254039'] }
+    headCovered: true
+    anchor: [46, 80]
+    materialClass: glass-rune
+    materialSidecar: true
+    emissiveSidecar: true
+    occluderSidecar: true
+    elevation: { base: 0, top: 80, unit: sprite-px }
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.agent.gemini.neon.claudeville.chronicle-crest, kind: rune, geometry: sidecar, strength: 0.16 }
     occluder: { mode: alpha-silhouette, strength: 1 }
 
   # Body variant of agent.gemini.neon (models.json `spriteVariants`): the hooded
@@ -3399,6 +3561,45 @@ statusOverlays:
       strength: 0
       sources:
         - { id: emissive.overlay.cos.neon.wings.global, kind: rune, geometry: sidecar, strength: 0.52 }
+
+  - id: overlay.cos.neon.wings.pharos
+    tool: map_object
+    prompt: "pixel art symmetrical compact wingless burnished-brass nautical ship helm wheel halo with glowing warm-amber 12-o-clock beacon lantern for Pharos-Watch Project Chief of Staff Harbor Vigilant, hollow inner ring, crisp 1px dark ink outline, transparent background"
+    width: 60
+    height: 48
+    anchor: [30, 24]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.cos.neon.wings.pharos, kind: rune, geometry: sidecar, strength: 0.50 }
+
+  - id: overlay.cos.neon.wings.hobotnica
+    tool: map_object
+    prompt: "pixel art symmetrical compact four curling bioluminescent cyan-and-violet spectral octopus tentacles fanning behind shoulders for Hobotnica Project Chief of Staff Kraken-Cloak Weaver, hollow central spine gap, crisp 1px dark ink outline, transparent background"
+    width: 64
+    height: 48
+    anchor: [32, 24]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.cos.neon.wings.hobotnica, kind: rune, geometry: sidecar, strength: 0.48 }
+
+  - id: overlay.cos.neon.wings.claudeville
+    tool: map_object
+    prompt: "pixel art symmetrical compact crescent halo of six glowing illuminated parchment manuscript pages, four golden bardcore musical notes, and warm candle-sparks for ClaudeVille Project Chief of Staff Bardcore Chronicler, hollow center oval, crisp 1px dark ink outline, transparent background"
+    width: 64
+    height: 48
+    anchor: [32, 24]
+    materialClass: glass-rune
+    emissiveSidecar: true
+    emissive:
+      strength: 0
+      sources:
+        - { id: emissive.overlay.cos.neon.wings.claudeville, kind: rune, geometry: sidecar, strength: 0.48 }
 
   # W4-Pre 4.2 — The Glass 228x228 brass rim stamp (Spec 04 §4.7).
   # Baked deterministically by scripts/sprites/bake-inspection-glass.mjs:
