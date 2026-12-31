@@ -714,6 +714,71 @@ export function portalCompassStamp(width) {
     return canvas;
 }
 
+// The Global Chief of Staff's eight-point starburst: crimson inlay under
+// burnished-gold rims. Proportions are fractions of the dais ellipse in one
+// quadrant (east ray, valley, diagonal ray, valley, south ray). Every texel
+// folds into that quadrant, so the silhouette mirrors on both axes.
+const STARBURST_DIAGONAL_REACH = 0.83;
+const STARBURST_DIAGONAL_ROW = 0.62;
+const STARBURST_FLAT_VALLEY = Object.freeze([0.42, 0.28]);
+const STARBURST_UPRIGHT_VALLEY = Object.freeze([0.2, 0.46]);
+const STARBURST_RING_REACH = 0.38;
+const STARBURST_GLINT = '#fff8e6';
+
+function paintImperialStarburst(w, h, put) {
+    const [bronze, gold, bright, gleam] = ART_RAMPS.trimGold.map(hexRgb);
+    const [crimson, crimsonLit] = ART_RAMPS.clothCrimson.map(hexRgb);
+    const glint = hexRgb(STARBURST_GLINT);
+    const cx = w >> 1;
+    const cy = h >> 1;
+    const rx = w / 2;
+    const ry = h / 2;
+    // The diagonal tip takes a whole row, then slides along it to its reach.
+    const tipY = Math.round(STARBURST_DIAGONAL_ROW * ry);
+    const tipX = Math.round(rx * Math.sqrt(STARBURST_DIAGONAL_REACH ** 2 - (tipY / ry) ** 2) - 0.5) + 0.5;
+    const flatValley = [STARBURST_FLAT_VALLEY[0] * rx, STARBURST_FLAT_VALLEY[1] * ry];
+    const uprightValley = [STARBURST_UPRIGHT_VALLEY[0] * rx, STARBURST_UPRIGHT_VALLEY[1] * ry];
+    const outline = [[cx - 0.5, 0], flatValley, [tipX, tipY], uprightValley, [0.5, cy]];
+    const inStar = (dx, dy) => {
+        const x = Math.abs(dx);
+        const y = Math.abs(dy);
+        // Two texels per diagonal tip: the plane's 2:1 step, never a loose dot.
+        if (y === tipY && x <= tipX && x >= tipX - 1) return true;
+        // The last vertex this bearing has passed picks the edge to test.
+        let i = 0;
+        while (i < 3 && outline[i + 1][0] * y > outline[i + 1][1] * x) i++;
+        const [ax, ay] = outline[i];
+        const [bx, by] = outline[i + 1];
+        return (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= -1e-6;
+    };
+    const inCore = (dx, dy) => Math.hypot(dx / rx, dy / ry) < STARBURST_RING_REACH;
+    const enclosed = (test, dx, dy) => test(dx - 1, dy) && test(dx + 1, dy)
+        && test(dx, dy - 1) && test(dx, dy + 1);
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const dx = x + 0.5 - cx;
+            const dy = y - cy;
+            // The core stays open: the contact shadow sits inside its ring.
+            if (inCore(dx, dy)) {
+                if (!enclosed(inCore, dx, dy)) put(x, y, dy > 0 ? bright : bronze);
+                continue;
+            }
+            if (!inStar(dx, dy)) continue;
+            // Each ray splits along its spine into a lit and a shaded facet.
+            const ax = Math.abs(dx);
+            const ay = Math.abs(dy);
+            const flat = ay * flatValley[0] < ax * flatValley[1];
+            const upright = ay * uprightValley[0] > ax * uprightValley[1];
+            const lit = upright ? dx < 0 : flat ? dy <= 0 : (dy < 0) === (ay * tipX > ax * tipY);
+            const reach = upright ? ay / cy : flat ? ax / (cx - 0.5) : Math.min(ax / tipX, ay / tipY);
+            if (enclosed(inStar, dx, dy)) put(x, y, lit ? crimsonLit : crimson);
+            else if (reach === 1 && (upright || flat)) put(x, y, glint);
+            else if (reach > 0.86) put(x, y, gleam);
+            else put(x, y, lit ? bright : reach < 0.7 ? bronze : gold);
+        }
+    }
+}
+
 // The nominal ring width includes the crystal tips. Only the ink extends
 // one texel past that box, keeping the entire dais inside the selection.
 export function cosDaisStamp(scope, width) {
@@ -734,8 +799,6 @@ export function cosDaisStamp(scope, width) {
     const cyan = hexRgb('#54deff');
     const ice = hexRgb('#a6f4ff');
     const silver = hexRgb('#d0e8f8');
-    const white = hexRgb('#f2feff');
-    const [shadow, bronze, gold, gleam] = ART_RAMPS.trimGold.map(hexRgb);
     const lit = new Array(stride * canvas.height);
     const put = (x, y, rgb) => {
         if (x >= 0 && x < w && y >= 0 && y < h) lit[(y + 1) * stride + x + 1] = rgb;
@@ -769,40 +832,7 @@ export function cosDaisStamp(scope, width) {
         }
         ellipse(cx - sx + 1, cy - sy + 1, ice, cyan);
     } else {
-        // Two gilt courses with a cool inner lip and four inlaid corner studs.
-        ellipse(2, 1, gold, bronze);
-        ellipse(6, 3, cyan, shadow);
-        for (const sign of [-1, 1]) {
-            const y = cy + sign * Math.round((cy - 1) * Math.SQRT1_2);
-            const dx = Math.round((cx - 2) * Math.SQRT1_2);
-            for (const x of [cx - dx - 1, cx + dx]) {
-                put(x - 1, y, gleam);
-                put(x + 1, y, gold);
-                put(x, y, cyan);
-            }
-        }
-        // Mirror across the half-texel vertical axis. North and south have
-        // two central pixels, east and west a single elongated point.
-        for (const x of [0, w - 1]) {
-            const step = x === 0 ? 1 : -1;
-            for (let i = 0; i <= 4; i++) put(x + i * step, cy, i === 2 ? white : cyan);
-            for (const y of [cy - 1, cy + 1]) {
-                put(x + step, y, gleam);
-                put(x + step * 2, y, cyan);
-                put(x + step * 3, y, bronze);
-            }
-        }
-        for (const y of [0, h - 1]) {
-            const step = y === 0 ? 1 : -1;
-            for (let x = cx - 3; x < cx + 3; x++) {
-                const d = Math.abs(x + 0.5 - cx);
-                put(x, y + step, d < 1 ? white : d < 2 ? cyan : gleam);
-                if (d < 1) {
-                    put(x, y, cyan);
-                    put(x, y + step * 2, cyan);
-                }
-            }
-        }
+        paintImperialStarburst(w, h, put);
     }
     for (let i = 0; i < lit.length; i++) {
         if (lit[i]) setPixel(image.data, i, lit[i], 255);
