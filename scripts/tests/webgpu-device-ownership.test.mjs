@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
-import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
+import { GpuWorldRendererWebGPU, prepareGpuWorldWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
 import { RECORD_INSTANCE_BYTES, RECORD_OFFSETS } from '../../claudeville/src/presentation/character-mode/gpu/GpuRecordLayout.js';
 
 function mockGlobal(t, name, value) {
@@ -61,6 +61,33 @@ test('constructor destroys a device received after disposal without compiling pi
     assert.equal(await renderer.ready, false);
     assert.equal(device.destroy.mock.callCount(), 1);
     assert.equal(device.createShaderModule.mock.callCount(), 0);
+});
+
+test('a device lost while its pipelines compile fails the start with that cause', async t => {
+    const { device } = candidateDevice(t);
+    const lost = Promise.withResolvers();
+    device.lost = lost.promise;
+    const compiling = Promise.withResolvers();
+    device.createRenderPipelineAsync = () => {
+        compiling.resolve();
+        return new Promise(() => {});
+    };
+    const preparing = prepareGpuWorldWebGPU();
+    await compiling.promise;
+    lost.resolve({ reason: 'unknown', message: 'GPU process gone' });
+    const prepared = await preparing;
+    assert.equal(prepared.available, false);
+    assert.equal(prepared.device, null);
+    assert.equal(prepared.reason, 'pipelines: device lost: GPU process gone');
+    assert.equal(device.destroy.mock.callCount(), 1);
+});
+
+test('a rejected popErrorScope never hides the compile error, and names itself alone', async t => {
+    const { device } = candidateDevice(t);
+    device.popErrorScope = async () => { throw new Error('Instance dropped'); };
+    assert.equal((await prepareGpuWorldWebGPU()).reason, 'pipelines: popErrorScope: Instance dropped');
+    device.createRenderPipelineAsync = async () => { throw new Error('bad entry point'); };
+    assert.equal((await prepareGpuWorldWebGPU()).reason, 'pipelines: bad entry point');
 });
 
 for (const reason of ['disposed', 'superseded']) {

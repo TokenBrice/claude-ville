@@ -99,7 +99,7 @@ struct ParticleTargets {
   let alpha = in.color.a;
   if ((in.shape.y & ${GPU_PARTICLE_FLAGS.graded}u) != 0u) {
     // In GL row order @builtin(position) is gl_FragCoord verbatim.
-    rgb = applyGradeVignette(applyTimeGrade(rgb, true), vec2f(in.position.x, frame.resolution.y - in.position.y), frame.resolution);
+    rgb = applyGradeVignette(applyTimeGrade(rgb, true), nativePixel(vec2f(in.position.x, frame.resolution.y - in.position.y)), frame.nativeResolution);
   }
   var emission = vec3f(0.0);
   if ((in.shape.y & ${GPU_PARTICLE_FLAGS.emits}u) != 0u) {

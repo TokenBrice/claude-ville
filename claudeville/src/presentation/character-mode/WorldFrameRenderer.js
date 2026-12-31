@@ -1,3 +1,4 @@
+import { OverlayDirtyTracker, mergeSemanticRect, paintBoundsContext, semanticRects, unionExtent } from './OverlayDirtyTracker.js';
 import { releaseCanvasBackingStore } from './CanvasBudget.js';
 import { releaseLampSilhouettes } from './LampSilhouette.js';
 import { tileWorldX, tileWorldY } from './Projection.js';
@@ -548,20 +549,87 @@ export function residentCoversBackdrop(camera) {
     return camera.worldToScreen(0, OCEAN_HORIZON_WORLD_Y + 1).y < -1;
 }
 
-function clipResidentBackdrop(renderer, { ctx, canvas }) {
-    const { camera, fxCanvas } = renderer;
+const COVERED_FRAMES_TO_HIDE = 2;
+
+// A detached 1x1 stand-in for `#worldCanvas` under a covered frame. The passes
+// still run (they advance the sky and build the agents' GPU records); the empty
+// clip drops what they draw.
+function coveredContext(renderer, canvas) {
+    const ctx = renderer._coveredCtx ||= globalThis.document?.createElement?.('canvas')?.getContext?.('2d') || null;
+    if (!ctx) return null;
+    // Setting the size also drops any state a pass that threw left behind.
+    ctx.canvas.width = ctx.canvas.height = 1;
+    // Agent placement snaps to this canvas's device scale (AgentDrawPhases).
+    ctx.canvas._claudeVilleDpr = canvas._claudeVilleDpr;
+    ctx.beginPath();
+    ctx.clip();
+    return ctx;
+}
+
+// Someone is about to read or show `#worldCanvas` itself: `renderNow` (a
+// resize, a postcard, the Dashboard hold), a suspended or lost surface's first
+// frame, or the first frame's reveal sample.
+function needsWorldCanvas(renderer, { postcard }) {
+    return Boolean(postcard || renderer._surfacesPainted === false || renderer._contextLost
+        || renderer._firstFrameReason || renderer._revealSnapshotPending);
+}
+
+// The element is the state: it outlives a renderer that hid it.
+export function showWorldCanvas(renderer) {
+    renderer._coveredBackdrop = null;
+    const style = renderer.canvas?.style;
+    if (style?.opacity === '0') style.opacity = '1';
+}
+
+// Picks where this frame's 2D passes paint. Returns `covered` when they go to
+// the stand-in, `clipped` when `frame.ctx` carries a clip to restore after them.
+function beginResidentBackdrop(renderer, frame) {
+    if (!frame.gpuWorldActive) {
+        renderer._fxPose = null;
+        if (renderer.gpuWorld?.fxView) renderer._resetFxView(frame.canvas.width, frame.canvas.height);
+        showWorldCanvas(renderer);
+        return {};
+    }
+    const { ctx, canvas } = frame;
+    const { camera, fxCanvas, gpuWorld } = renderer;
     // Latch once before the first consumer of the resident offset. In flight
     // the sea can start a fraction of a backing pixel past the 2D horizon.
     const flight = camera.latchGpuFrame?.();
+    frame.fxChanged = renderer._syncFxView?.(flight, frame.postcard);
+    if (frame.fxChanged && !gpuWorld.isActive()) return { failed: true };
+    const covers = residentCoversBackdrop(camera);
+    const last = renderer._coveredBackdrop;
+    const sameSurface = !last || (last.gpuWorld === gpuWorld && last.width === canvas.width && last.height === canvas.height);
+    const wanted = needsWorldCanvas(renderer, frame);
+    if (covers && !wanted && renderer.coveredBackdropBypass !== false && sameSurface) {
+        const coveredCtx = coveredContext(renderer, canvas);
+        if (coveredCtx) {
+            renderer._coveredBackdrop = last || { gpuWorld, width: canvas.width, height: canvas.height, frames: 0, presented: false };
+            frame.ctx = coveredCtx;
+            return { covered: true };
+        }
+    }
+    showWorldCanvas(renderer);
+    // The canvas missed the covered frames, or is about to be read: paint all of
+    // it. If the GPU held every covered frame, the picture on screen is still the
+    // sky view from before them, and a full paint would show the void below the
+    // new horizon through its transparent sky. The canvas still holds that sky,
+    // so the clipped paint below is the one that matches.
+    if (last?.presented || !sameSurface || (covers && wanted && renderer.coveredBackdropBypass !== false)) return {};
     let rows = 0;
-    if (!residentCoversBackdrop(camera)) {
+    if (!covers) {
         // Only trim a visible sky plate against a matching resident surface.
-        if (fxCanvas?.width !== canvas.width || fxCanvas.height !== canvas.height) return false;
+        const view = gpuWorld?.fxView;
+        const matches = view
+            ? view.nativeWidth === canvas.width && view.nativeHeight === canvas.height
+                && fxCanvas?.width === view.width && fxCanvas?.height === view.height
+            : fxCanvas?.width === canvas.width && fxCanvas?.height === canvas.height;
+        if (!matches) return {};
         const horizonY = camera.worldToScreen(0, OCEAN_HORIZON_WORLD_Y).y
             + (flight ? camera.renderOffsetGpuY - camera.renderOffsetY : 0);
         // Keep the entire partially covered seam pixel, with no antialiased clip.
         rows = Math.max(0, Math.ceil(horizonY * renderer._screenDpr()));
-        if (!(rows < canvas.height)) return false;
+        if (!(rows < canvas.height)) return {};
     }
     // Even with an empty clip the passes advance their clocks and caches.
     ctx.save();
@@ -571,22 +639,67 @@ function clipResidentBackdrop(renderer, { ctx, canvas }) {
         ctx.rect(0, 0, canvas.width, rows);
     }
     ctx.clip();
-    return true;
+    return { clipped: true };
+}
+
+// A held frame can still show the old horizon, whose sky is `#worldCanvas`
+// through transparent GPU pixels, so the canvas hides only once two covered
+// frames in a row were presented. Opacity keeps it the pointer target.
+function endCoveredFrame(renderer, gpuWorldRendered) {
+    const state = renderer._coveredBackdrop;
+    if (!state) return;
+    const presented = gpuWorldRendered && !renderer.gpuWorld.lastFrameHeld;
+    state.presented ||= presented;
+    state.frames = presented ? state.frames + 1 : 0;
+    const style = renderer.canvas.style;
+    if (state.frames >= COVERED_FRAMES_TO_HIDE && style && style.opacity !== '0') style.opacity = '0';
 }
 
 // Follow-up after layer extraction: move private renderer calls used here into
 // explicit layer/context methods so this module stays a frame orchestrator.
 export function renderWorldFrame(renderer, dt = 16, allowTerrainArtifactWait = false, options = null) {
+    const raw = renderer.overlayCtx;
+    const tracker = renderer._overlayDirtyTracker ||= new OverlayDirtyTracker();
+    let result;
+    try {
+        result = paintWorldFrame(renderer, dt, allowTerrainArtifactWait, options);
+    } finally {
+        // All painters including host.overlayCtx identity checks see the same
+        // context. Never leave a half-painted frame or an armed peak sink live.
+        const { installed } = tracker;
+        tracker.installed = null;
+        if (installed && renderer.overlayCtx === installed) renderer.overlayCtx = raw;
+        if (result === undefined || result === RESCUE_CANVAS) {
+            armPeakMarks(null);
+            tracker.reset();
+            renderer._routineSlotMemo = null;
+            renderer._routineThreads?.clear();
+        }
+    }
+    return result === RESCUE_CANVAS ? renderWorldFrame(renderer, 0, false, { forceCanvas: true }) : result;
+}
+
+const RESCUE_CANVAS = Symbol('rescue');
+
+function paintWorldFrame(renderer, dt, allowTerrainArtifactWait, options) {
     const frame = prepareFrame(renderer, dt, allowTerrainArtifactWait, options);
     if (frame === false) return false;
-    const backdropClipped = frame.gpuWorldActive && clipResidentBackdrop(renderer, frame);
+    const backdrop = beginResidentBackdrop(renderer, frame);
+    if (backdrop.failed) {
+        finishFrameTiming(renderer, frame.frameTimer);
+        if (frame.deferWebGpuFailureFallback && renderer.gpuWorld.failure) return true;
+        return RESCUE_CANVAS;
+    }
     renderTerrainPass(renderer, frame);
     const entities = renderEntitiesPass(renderer, frame);
-    if (backdropClipped) frame.ctx.restore();
+    if (backdrop.clipped) frame.ctx.restore();
     const composition = renderAtmospherePass(renderer, frame, entities);
-    // A deferred GPU fallback or a completed Canvas rescue ends this frame here.
-    if (typeof composition === 'boolean') return composition;
-    return renderOverlayPass(renderer, frame, entities, composition);
+    // Unwind the current overlay before any same-frame Canvas rescue.
+    if (composition === RESCUE_CANVAS || typeof composition === 'boolean') return composition;
+    if (backdrop.covered) endCoveredFrame(renderer, composition.gpuWorldRendered);
+    const result = renderOverlayPass(renderer, frame, entities, composition);
+    renderer._overlayDirtyTracker.finish();
+    return result;
 }
 
 function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
@@ -594,7 +707,7 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
     const deferWebGpuFailureFallback = options?.deferWebGpuFailureFallback === true;
     const ctx = renderer.ctx;
     const canvas = renderer.canvas;
-    const overlayCtx = renderer.overlayCtx;
+    let overlayCtx = renderer.overlayCtx;
     if (!ctx || !canvas || !overlayCtx) return false;
     if (!canvas.width || !canvas.height) return false;
     const frameTimer = beginFrameTiming(renderer);
@@ -696,7 +809,11 @@ function prepareFrame(renderer, dt, allowTerrainArtifactWait, options) {
         releaseCanvasBackingStore(renderer.fxCanvas);
     }
     renderer._resetScreenTransform(overlayCtx);
-    overlayCtx.clearRect(0, 0, viewport.width, viewport.height);
+    const tracker = renderer._overlayDirtyTracker;
+    if (forceCanvas) tracker.reset();
+    tracker.begin(overlayCtx, viewport.width, viewport.height);
+    overlayCtx = tracker.ctx;
+    renderer.overlayCtx = tracker.installed = overlayCtx;
     // EN-4 — live wetness from liquid rain only (winter snow keeps it dry).
     renderer._surfaceWetness = Math.max(wx ? liquidPrecipitation(atmosphere, wx) : 0, renderer._groundState.wetness);
     // 5.2 roofs / 6.6 / W2.3 — roof snow, wet slate, eave drips and lightning
@@ -909,7 +1026,7 @@ function renderEntitiesPass(renderer, {
     const agentLighting = atmosphere?.lighting || null;
     for (const sprite of sortedSprites) {
         sprite.setLightingState?.(agentLighting);
-        sprite.setGpuWorldEnabled?.(gpuWorldActive);
+        sprite.setGpuWorldEnabled?.(gpuWorldActive, renderer.gpuWorld?.fxView?.divisor);
         sprite._lowZoomImpostor = false;
     }
     const harborPendingRepos = renderer.harborTraffic?.getPendingRepoSummaries?.() ?? [];
@@ -995,7 +1112,7 @@ function renderEntitiesPass(renderer, {
 }
 
 function renderAtmospherePass(renderer, {
-    dt, forceCanvas, deferWebGpuFailureFallback, ctx, canvas, overlayCtx, frameTimer, renderNow,
+    dt, forceCanvas, deferWebGpuFailureFallback, fxChanged, ctx, canvas, overlayCtx, frameTimer, renderNow,
     postcard, theatreMode, viewport, sceneCategoryResolution, gpuWorldActive, postFxActive, atmosphere,
     strike,
 }, {
@@ -1104,6 +1221,9 @@ function renderAtmospherePass(renderer, {
         // the fog-bank records and the ground haze field on the GPU paths.
         const residentMist = renderer.gpuWorld.mist?.[3] > 0;
         if (residentMist) renderer._gpuHazeStrength = 0;
+        // Latched here, once `prepareFrame` has settled the display formats: the
+        // records below and the frame that draws them agree on surface depth.
+        gpuBuildContext.surfaceDepthReady = Boolean(renderer.gpuWorld.surfaceDepthReady);
         const records = insertGroundFogRecords(
             insertGroundCueRecords(
                 // 3.11 — reflect twins of bodies at the water (after the agent atlas packs).
@@ -1116,6 +1236,7 @@ function renderAtmospherePass(renderer, {
         if (residentMist) insertMistHaloRecords(records, mistHaloRecords(renderer, atmosphere, renderer._mistHaloRecords || (renderer._mistHaloRecords = [])));
         const gpuRenderContext = renderer._gpuRenderContext || (renderer._gpuRenderContext = {});
         gpuRenderContext.records = records;
+        gpuRenderContext.unslicedBuildings = renderer._gpuUnslicedBuildings === true;
         gpuRenderContext.camera = renderer.camera;
         gpuRenderContext.feed = gpuFeed;
         gpuRenderContext.sceneCommands = sceneCategoryResolution.nativeCommandBatches;
@@ -1140,7 +1261,10 @@ function renderAtmospherePass(renderer, {
                 beaconsOnly: postcard,
             })
             : null;
-        gpuRenderContext.forceFreshOutput = renderer._requiresFreshGpuOutput?.() === true;
+        // 'submit' asks for a new frame, not for an exact one: it may still
+        // stand on the 10 Hz lit-ground cache.
+        gpuRenderContext.forceFreshOutput = fxChanged === true || renderer._requiresExactGpuOutput?.() === true
+            || ((fxChanged === 'submit' || renderer._requiresFreshGpuOutput?.() === true) && 'submit');
         gpuWorldRendered = renderer.gpuWorld?.render?.(gpuRenderContext) === true;
         gpuMarksDrawn = gpuWorldRendered
             && gpuRenderContext.marks?.length > 0
@@ -1170,7 +1294,7 @@ function renderAtmospherePass(renderer, {
                     regionSize: 200 / (renderer.camera?.zoom || 1),
                     motionScale: renderer.motionScale,
                 });
-                return renderWorldFrame(renderer, 0, false, { forceCanvas: true });
+                return RESCUE_CANVAS;
             }
         }
     } else if (postFxActive) {
@@ -1375,7 +1499,7 @@ function renderOverlayPass(renderer, {
         : null;
     const labelOptions = !postcard && {
         zoom, restZoom, theatreMode, signageMode: renderer.signageMode,
-        camera: renderer.camera, hoveredType: renderer.buildingRenderer?.hovered?.type,
+        camera: renderer.camera, dpr: renderer._screenDpr(), viewport, hoveredType: renderer.buildingRenderer?.hovered?.type,
         scaleMode: 'screen-fixed',
         occupiedBoxes: captionWorldBox
             ? [...renderer._collectAgentLabelHitRects(sortedSprites), captionWorldBox]
@@ -1751,146 +1875,6 @@ export function prepareSemanticGround(renderer, viewport, snapshot, atmosphere) 
 // methods can be collected together when the renderer drops the context.
 const semanticPaintContexts = new WeakMap();
 const EMPTY_EXTENT = Object.freeze({ empty: true, x0: 0, y0: 0, x1: 0, y1: 0 });
-const MAX_SEMANTIC_DIRTY_RECTS = 16;
-const SEMANTIC_MERGE_GAP = 12;
-
-function mergeSemanticRect(extent, box) {
-    if (extent.full) return;
-    const { rects } = extent;
-    for (let i = 0; i < rects.length;) {
-        const rect = rects[i];
-        if (box.x0 > rect.x1 + SEMANTIC_MERGE_GAP || rect.x0 > box.x1 + SEMANTIC_MERGE_GAP
-            || box.y0 > rect.y1 + SEMANTIC_MERGE_GAP || rect.y0 > box.y1 + SEMANTIC_MERGE_GAP) {
-            i++;
-            continue;
-        }
-        if (box.x0 >= rect.x0 && box.x1 <= rect.x1 && box.y0 >= rect.y0 && box.y1 <= rect.y1) return;
-        box = unionExtent(box, rect);
-        rects.splice(i, 1);
-        i = 0; // The enlarged box may now bridge a previously separate cluster.
-    }
-    if (rects.length === MAX_SEMANTIC_DIRTY_RECTS) extent.full = true;
-    else rects.push(box);
-}
-
-function semanticRects(extent, width, height) {
-    const area = extent.rects.reduce((sum, r) => sum + (r.x1 - r.x0) * (r.y1 - r.y0), 0);
-    if (area >= width * height * 0.75) extent.full = true;
-    return extent.full ? [{ empty: false, x0: 0, y0: 0, x1: width, y1: height }] : extent.rects;
-}
-
-function unionExtent(a, b) {
-    if (!b || b.empty) return a;
-    if (!a || a.empty) return b;
-    return { empty: false, x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
-}
-
-// Composite modes that change pixels outside the drawn shape.
-const UNBOUNDED_COMPOSITES = new Set(['copy', 'source-in', 'source-out', 'destination-in', 'destination-atop']);
-
-// B.2 — a 2D context wrapper that forwards every call and grows `extent`
-// (device px) by the conservative bounds of each paint: path control points
-// (a curve lies in their hull), stroke width, text metrics, image and rect
-// destinations. Path2D arguments, shadows and unbounded composites mark the
-// whole canvas. Filters are not tracked: the pixel grammar admits only
-// per-pixel colour filters (never blur), which paint inside the shape.
-function paintBoundsContext(ctx) {
-    let extent, width, height;
-    let path = null;
-    const grow = (box, pad = 0) => {
-        if (!box || extent.full) return;
-        // Pad for antialiasing once, before combining backing texel bounds.
-        const x0 = Math.max(0, Math.floor(box.x0 - pad) - 2);
-        const y0 = Math.max(0, Math.floor(box.y0 - pad) - 2);
-        const x1 = Math.min(width, Math.ceil(box.x1 + pad) + 2);
-        const y1 = Math.min(height, Math.ceil(box.y1 + pad) + 2);
-        if (x1 > x0 && y1 > y0) mergeSemanticRect(extent, { empty: false, x0, y0, x1, y1 });
-    };
-    const deviceBox = (x0, y0, x1, y1) => {
-        const m = ctx.getTransform();
-        const xs = [m.a * x0 + m.c * y0 + m.e, m.a * x1 + m.c * y0 + m.e, m.a * x0 + m.c * y1 + m.e, m.a * x1 + m.c * y1 + m.e];
-        const ys = [m.b * x0 + m.d * y0 + m.f, m.b * x1 + m.d * y0 + m.f, m.b * x0 + m.d * y1 + m.f, m.b * x1 + m.d * y1 + m.f];
-        return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
-    };
-    const addToPath = (x0, y0, x1, y1) => {
-        const box = deviceBox(Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1));
-        path = path ? { x0: Math.min(path.x0, box.x0), y0: Math.min(path.y0, box.y0), x1: Math.max(path.x1, box.x1), y1: Math.max(path.y1, box.y1) } : box;
-    };
-    const addPoints = (coords) => {
-        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
-        for (let i = 0; i + 1 < coords.length; i += 2) {
-            x0 = Math.min(x0, coords[i]); x1 = Math.max(x1, coords[i]);
-            y0 = Math.min(y0, coords[i + 1]); y1 = Math.max(y1, coords[i + 1]);
-        }
-        if (x1 >= x0) addToPath(x0, y0, x1, y1);
-    };
-    const strokePad = () => {
-        const m = ctx.getTransform();
-        const scale = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
-        const join = ctx.lineJoin === 'miter' ? Math.max(1, ctx.miterLimit) : 1;
-        return (Number(ctx.lineWidth) || 1) * scale * join * 0.5 + 1;
-    };
-    const unbounded = () => UNBOUNDED_COMPOSITES.has(ctx.globalCompositeOperation)
-        || ((ctx.shadowBlur > 0 || ctx.shadowOffsetX || ctx.shadowOffsetY) && ctx.shadowColor !== 'rgba(0, 0, 0, 0)');
-    const paint = (box, pad = 0) => {
-        if (unbounded()) extent.full = true;
-        else grow(box, pad);
-    };
-    const wrap = {
-        beginPath: () => { path = null; ctx.beginPath(); },
-        moveTo: (x, y) => { addPoints([x, y]); ctx.moveTo(x, y); },
-        lineTo: (x, y) => { addPoints([x, y]); ctx.lineTo(x, y); },
-        quadraticCurveTo: (...a) => { addPoints(a); ctx.quadraticCurveTo(...a); },
-        bezierCurveTo: (...a) => { addPoints(a); ctx.bezierCurveTo(...a); },
-        arcTo: (x1, y1, x2, y2, r) => { addToPath(Math.min(x1, x2) - r, Math.min(y1, y2) - r, Math.max(x1, x2) + r, Math.max(y1, y2) + r); ctx.arcTo(x1, y1, x2, y2, r); },
-        rect: (x, y, w, h) => { addToPath(x, y, x + w, y + h); ctx.rect(x, y, w, h); },
-        roundRect: (x, y, w, h, r) => { addToPath(x, y, x + w, y + h); ctx.roundRect(x, y, w, h, r); },
-        arc: (x, y, r, ...a) => { addToPath(x - r, y - r, x + r, y + r); ctx.arc(x, y, r, ...a); },
-        ellipse: (x, y, rx, ry, ...a) => { const r = Math.max(rx, ry); addToPath(x - r, y - r, x + r, y + r); ctx.ellipse(x, y, rx, ry, ...a); },
-        fill: (...a) => { if (typeof a[0] === 'object' && a[0]) extent.full = true; else paint(path, 1); ctx.fill(...a); },
-        stroke: (...a) => { if (typeof a[0] === 'object' && a[0]) extent.full = true; else paint(path, strokePad()); ctx.stroke(...a); },
-        fillRect: (x, y, w, h) => { paint(deviceBox(Math.min(x, x + w), Math.min(y, y + h), Math.max(x, x + w), Math.max(y, y + h)), 1); ctx.fillRect(x, y, w, h); },
-        strokeRect: (x, y, w, h) => { paint(deviceBox(Math.min(x, x + w), Math.min(y, y + h), Math.max(x, x + w), Math.max(y, y + h)), strokePad()); ctx.strokeRect(x, y, w, h); },
-        clearRect: (x, y, w, h) => { grow(deviceBox(Math.min(x, x + w), Math.min(y, y + h), Math.max(x, x + w), Math.max(y, y + h)), 1); ctx.clearRect(x, y, w, h); },
-        fillText: (text, x, y, maxWidth) => { paint(textBox(text, x, y, maxWidth), 2); ctx.fillText(text, x, y, maxWidth); },
-        strokeText: (text, x, y, maxWidth) => { paint(textBox(text, x, y, maxWidth), strokePad() + 2); ctx.strokeText(text, x, y, maxWidth); },
-        drawImage: (image, ...a) => {
-            const [dx, dy, dw, dh] = a.length >= 8 ? a.slice(4, 8) : a.length >= 4 ? a : [a[0], a[1], image?.width || 0, image?.height || 0];
-            paint(deviceBox(Math.min(dx, dx + dw), Math.min(dy, dy + dh), Math.max(dx, dx + dw), Math.max(dy, dy + dh)), 1);
-            ctx.drawImage(image, ...a);
-        },
-        putImageData: (data, dx, dy, ...a) => { extent.full = true; ctx.putImageData(data, dx, dy, ...a); },
-    };
-    function textBox(text, x, y, maxWidth) {
-        const m = ctx.measureText(String(text ?? ''));
-        const w = Number.isFinite(maxWidth) ? Math.min(maxWidth, m.actualBoundingBoxLeft + m.actualBoundingBoxRight) : m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
-        return deviceBox(x - m.actualBoundingBoxLeft, y - m.actualBoundingBoxAscent, x - m.actualBoundingBoxLeft + w, y + m.actualBoundingBoxDescent);
-    }
-    const bound = new Map();
-    const proxy = new Proxy(ctx, {
-        get(target, prop) {
-            if (Object.hasOwn(wrap, prop)) return wrap[prop];
-            const value = Reflect.get(target, prop, target);
-            if (typeof value !== 'function') return value;
-            let fn = bound.get(prop);
-            if (!fn) bound.set(prop, fn = value.bind(target));
-            return fn;
-        },
-        set(target, prop, value) {
-            return Reflect.set(target, prop, value, target);
-        },
-    });
-    return {
-        ctx: proxy,
-        begin(nextExtent, nextWidth, nextHeight) {
-            extent = nextExtent;
-            width = nextWidth;
-            height = nextHeight;
-            path = null;
-            ctx.beginPath?.();
-        },
-    };
-}
 
 // 5.7 — cinematic letterbox bars while a release/incident camera cue glide
 // owns the frame. Bar height rides the glide's bell-curve weight so the bars
@@ -2250,6 +2234,13 @@ function drawGroundFog(ctx, renderer, atmosphere, viewport) {
 let fretLandFields = null;
 let fretLandCanvas = null;
 export function releaseWorldFrameCaches(renderer) {
+    renderer._overlayDirtyTracker?.reset();
+    renderer._routineSlotMemo = renderer._routineInputScratch = null;
+    renderer._routineThreads?.clear();
+    if (renderer.buildingRenderer) renderer.buildingRenderer._placementMemo = null;
+    showWorldCanvas(renderer);
+    releaseCanvasBackingStore(renderer._coveredCtx?.canvas);
+    renderer._coveredCtx = null;
     releaseLampSilhouettes();
     for (const key of ['_hazeField', '_canvasPuddleLayer', '_seaFretBanks']) {
         releaseCanvasBackingStore(renderer[key]?.canvas);
@@ -2806,8 +2797,8 @@ function recordLiveRenderStats(renderer, structural, visibleAgents, agentRenderM
         live.quality.annotationMode = annotationMode;
         stats = renderer._lastRenderStats = live;
     }
-    // The envelope closes after the paint, so its newest total is the last
-    // frame's whole update and render. A frame drawn twice counts it once.
+    // Crowd pressure is diagnostic only. The envelope closes after paint,
+    // so its newest total covers the previous update and render exactly once.
     const envelope = renderer._frameEnvelope;
     const pacing = renderer._framePacing;
     if (envelope?.sampleCount > 0 && renderer._workSampleCount !== envelope.sampleCount) {

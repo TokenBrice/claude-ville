@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { sceneFragmentSource } from '../../claudeville/src/presentation/character-mode/gpu/glsl/scene.js';
 import test from 'node:test';
 
 import { ART_RAMPS } from '../../claudeville/src/config/artPalette.js';
@@ -17,7 +18,7 @@ import {
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
 import { FRAME_UNIFORM_BYTES } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
 import { assembleScene } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/index.js';
-import { SCENE_WGSL, SURFACE_DEPTH_WGSL, sceneWgsl } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
+import { SCENE_WGSL, SURFACE_DEPTH_WGSL, sceneWgsl, surfaceDepthWgsl } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
 
 function makeTerrainRenderer(frontierEnabled) {
     const cached = {
@@ -102,7 +103,7 @@ test('WGSL ground micro-relief guards RECORD_FLAG_RELIEF, frontier bit 4, !surfV
         assert.match(code, /\(v_flags & RECORD_FLAG_RELIEF\) == 0u \|\| \(frame\.frontier\.x & 4u\) == 0u/);
         assert.match(code, /materialNear\(material, 8\.0\) > 0\.5 \|\| receiverLuma <= 0\.05/);
         assert.match(code, /if \(reliefStrength <= 0\.0 \|\| batch\.albedoPaged != 0u \|\| batch\.fatPixels != 0u \|\| terraceHit\.y == 2\.0\) \{ return empty; \}/);
-        assert.match(code, /if \(diffuse && !surfV1\.valid && !waterMaterial && reliefStrength > 0\.0\)/);
+        assert.match(code, /groundEligible = diffuse && !surfV1\.valid && !waterMaterial && reliefStrength > 0\.0/);
         assert.match(code, /let hC = dot\(textureLoad\(albedo, p, 0\)\.rgb, GRADE_LUMA\);\s*if \(hC <= 0\.05\) \{ return empty; \}/);
 
         // Exact clamped 4-tap central-difference gradient directly from albedo.
@@ -121,7 +122,7 @@ test('WGSL ground micro-relief guards RECORD_FLAG_RELIEF, frontier bit 4, !surfV
         // Directional sun relief + local-light grazing incidence coupling.
         assert.match(code, /if \(groundReliefActive && sunlit\)/);
         assert.match(code, /let slopeDot = dot\(groundRelief\.normal, sunDir\) - sunDir\.z;/);
-        assert.match(code, /else if \(groundReliefActive && !attention && !backlitRim && shape > 0\.0\)/);
+        assert.match(code, /if \(groundReliefActive && !attention && !backlitRim && shape > 0\.0\)/);
         assert.match(code, /grazing = dot\(groundRelief\.normal\.xy, normalize\(lightDir2D\)\);/);
     }
 });
@@ -180,4 +181,28 @@ test('CoastBake bank-face stonework refinement preserves coast/water/substrate i
     assert.ok(renderer._coastBake?.exposure?.length > 0, 'exposure field emitted');
     assert.ok(renderer._coastBake?.contacts?.length > 0, 'bank contacts emitted');
     assert.equal(validTerrainSubstrate({ substrateRevision: 1 }, { bake: renderer._coastBake }), true);
+});
+
+test('both shader families specialize scene work and defer unsuccessful ground probes too', () => {
+    for (const generate of [sceneFragmentSource, kind => assembleScene({ kind, cleanBed: true }) + surfaceDepthWgsl(kind)]) {
+        const terrain = generate('terrain');
+        const sprite = generate('sprite');
+        for (const helper of ['terrainHit(', 'sampleGroundMicroRelief(', 'applyCoastSwash(', 'fatTerrainSurface(', 'columnLift(']) {
+            assert.ok(terrain.includes(helper), helper);
+            assert.ok(!sprite.includes(helper), helper);
+        }
+        for (const helper of ['rimAlpha(', 'reflectOverOpenSea(', 'reflectRow', 'axisTo']) {
+            assert.ok(sprite.includes(helper), helper);
+            assert.ok(!terrain.includes(helper), helper);
+        }
+        assert.doesNotMatch(terrain, /sampleSurfaceV1\(|(?:textureLoad|texelFetch)\((?:u_)?paletteLut/);
+        assert.match(terrain, /groundAttempted = groundEligible && sunlit/);
+        assert.match(terrain, /groundEligible && !groundAttempted && !attention && !backlitRim && shape > 0\.0/);
+        assert.ok(terrain.indexOf('groundAttempted = true') > terrain.indexOf('shape *= 1.0 - blocked'));
+        assert.ok(terrain.indexOf('groundAttempted = true') < terrain.lastIndexOf('groundRelief = sampleGroundMicroRelief'));
+        assert.ok(terrain.indexOf('dot(falloffV, falloffV)') < terrain.indexOf('length(falloffV)'));
+    }
+    const sprite = assembleScene({ kind: 'sprite', cleanBed: true });
+    assert.match(sprite, /planarOwns\(v_world\)/);
+    assert.match(sprite, /let surfV1 = sampleSurfaceV1\(uv\)/);
 });

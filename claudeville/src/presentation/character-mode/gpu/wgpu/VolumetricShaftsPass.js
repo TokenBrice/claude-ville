@@ -909,6 +909,8 @@ export class VolumetricShaftsPass {
     /**
      * Encode depth-tested volumetric shafts onto either an active
      * `GPURenderPassEncoder` or a `GPUCommandEncoder` (when target views are given).
+     * Its own pass is timed through `timestamps(span)`; an inline draw belongs
+     * to the caller's span.
      */
     encode(passOrEncoder, {
         sceneState = null,
@@ -926,7 +928,7 @@ export class VolumetricShaftsPass {
         colorView = null,
         emissionView = null,
         depthView = null,
-        timestampWrites = undefined,
+        timestamps = null,
     } = {}) {
         if (!this._prepared || !passOrEncoder || !enabled) {
             this._lastShaftCount = 0;
@@ -979,7 +981,7 @@ export class VolumetricShaftsPass {
                     view: depthView,
                     depthReadOnly: true,
                 },
-                ...(timestampWrites ? { timestampWrites } : {}),
+                timestampWrites: timestamps?.('shafts'),
             });
             pass.setPipeline(pipeline);
             pass.setBindGroup(0, bindGroup);

@@ -20,8 +20,12 @@ const SYSTEM_CHROME = Object.freeze({
 const COMMON_GPU_ARGS = ['--ignore-gpu-blocklist', '--enable-gpu-rasterization'];
 
 /** Flags that give headless Chromium a hardware WebGL2/WebGPU adapter on this platform. */
-export function gpuLaunchArgs(platform = process.platform) {
+export function gpuLaunchArgs(platform = process.platform, env = process.env) {
   if (platform === 'darwin') return ['--use-angle=metal', ...COMMON_GPU_ARGS];
+  // Headed Linux/NVIDIA can disable Ganesh Vulkan while keeping ANGLE Vulkan.
+  if (platform === 'linux' && env.CLAUDEVILLE_DISABLE_GANESH_VULKAN === '1') {
+    return ['--use-angle=vulkan', '--disable-features=Vulkan', '--enable-unsafe-webgpu', ...COMMON_GPU_ARGS];
+  }
   // Without Vulkan ANGLE, Linux headless falls back to SwiftShader (the
   // Canvas world) and has no WebGPU adapter.
   if (platform === 'linux') return ['--use-angle=vulkan', '--enable-features=Vulkan', '--enable-unsafe-webgpu', ...COMMON_GPU_ARGS];

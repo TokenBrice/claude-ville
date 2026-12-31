@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { worldBackendController } from '../../claudeville/src/presentation/character-mode/WorldBackendController.js';
 import { eventBus } from '../../claudeville/src/domain/events/DomainEvent.js';
 import { VillagePhase, initialVillageState } from '../../claudeville/src/application/VillageState.js';
 import { HARBOR_FOCUS_FLEET_EVENT } from '../../claudeville/src/presentation/shared/HarborLedger.js';
@@ -263,6 +264,7 @@ test('WorldCanvasHost manages reveal, frame recovery, canvas resize/recovery, an
         querySelector: (sel) => surfaces.find(s => sel === `#${s.id}`) || null,
     };
     surfaces[0].parentElement = container;
+    Object.assign(surfaces[1].style, { left: '-1px', top: '-0.5px' });
 
     const doc = Object.assign(new EventTarget(), {
         visibilityState: 'visible',
@@ -315,9 +317,32 @@ test('WorldCanvasHost manages reveal, frame recovery, canvas resize/recovery, an
     });
     assert.equal(gpuResize.mock.callCount(), 1);
 
+    assert.deepEqual([surfaces[1].style.left, surfaces[1].style.top], ['', '']);
+
+    // A ResizeObserver delivery for an unchanged stack must not reset the
+    // padded surface, the dwell timer or either native canvas.
+    renderer.fxCanvas = surfaces[1];
+    renderer._resetFxView = worldBackendController._resetFxView;
+    renderer._fxPose = { since: 5 };
+    renderer.gpuWorld.fxView = { width: 641, height: 360 };
+    Object.assign(surfaces[1], renderer.gpuWorld.fxView);
+    Object.assign(surfaces[1].style, { left: '-1px', width: '1282px' });
+    host.resize();
+    host.resize();
+    assert.deepEqual(surfaces.map(s => s.width), [1280, 641, 1280]);
+    assert.equal(surfaces[1].style.left, '-1px');
+    assert.equal(renderer._fxPose.since, 5);
+    assert.equal(gpuResize.mock.callCount(), 1);
+
     eventBus.emit('mode:changed', 'dashboard');
     container.clientWidth = 1320;
     host.resize();
+    assert.deepEqual(surfaces.map(s => s.width), [1320, 1320, 1320]);
+    assert.equal(renderer.gpuWorld.fxView, null);
+    assert.equal(renderer._fxPose, null);
+    assert.equal(surfaces[1].style.left, '');
+    assert.equal(surfaces[1].style.width, '1320px');
+    assert.equal(gpuResize.mock.callCount(), 2);
     assert.deepEqual(resumedPoses, [{ zoom: 2 }]);
     assert.equal(reveal.consumeReturnPose(), null, 'return pose is consumed once');
 

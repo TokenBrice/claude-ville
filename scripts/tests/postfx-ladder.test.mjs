@@ -312,6 +312,23 @@ test('light admission is a declared row: the night keeps its pools at every leve
     assert.deepEqual(shedEffectsForLevel(DISABLED), shedEffectsForLevel(MINIMAL));
 });
 
+test('effect costs identify their measurement host and date when known', () => {
+    for (const { cost } of Object.values(EFFECT_BUDGET)) {
+        assert.ok(cost.host === null || typeof cost.host === 'string');
+        assert.ok(cost.measuredAt === null || /^\d{4}-\d{2}-\d{2}$/.test(cost.measuredAt));
+        assert.ok(Object.isFrozen(cost));
+    }
+    const bloom = EFFECT_BUDGET.bloom.cost;
+    assert.equal(bloom.host, 'Apple M5 Pro');
+    assert.equal(bloom.measuredAt, '2026-09-05');
+    assert.deepEqual(bloom.gpuMsBand, [1.131, 2.232]);
+    const light = EFFECT_BUDGET['light-admission'].cost;
+    assert.match(light.host, /RTX 5070 Ti/);
+    assert.equal(light.measuredAt, '2026-12-31');
+    assert.deepEqual([light.zoom, light.lights, light.backing], [1, 108, [2466, 1352]]);
+    assert.deepEqual(light.gpuMsBand, [0, 0.98]);
+});
+
 test('MINIMAL admits no optional GPU pass and no optional resident bytes', () => {
     const rows = Object.values(EFFECT_BUDGET);
 

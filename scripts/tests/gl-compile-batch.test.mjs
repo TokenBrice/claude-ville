@@ -114,7 +114,7 @@ test('initial WebGL programs compile and link as a batch before status checks or
     assert.equal(renderer.contextHealthy, true);
     assert.deepEqual(programs, [
         renderer.sceneProgram, renderer.particleProgram, renderer.rainProgram, renderer.bloomProgram,
-        renderer.compositeProgram, renderer.markProgram,
+        renderer.compositeProgram, renderer.markProgram, renderer.terrainProgram,
     ]);
     assertBatchOrdering(events, programs);
     for (const program of programs) {
@@ -124,7 +124,7 @@ test('initial WebGL programs compile and link as a batch before status checks or
     }
     assert.ok(shaders.every(shader => shader.checked));
     for (const [programKey, uniformsKey] of [
-        ['sceneProgram', 'sceneUniforms'], ['particleProgram', 'particleUniforms'], ['rainProgram', 'rainUniforms'],
+        ['sceneProgram', 'sceneUniforms'], ['terrainProgram', 'terrainUniforms'], ['particleProgram', 'particleUniforms'], ['rainProgram', 'rainUniforms'],
         ['bloomProgram', 'bloomUniforms'], ['compositeProgram', 'compositeUniforms'],
         ['markProgram', 'markUniforms'],
     ]) {
@@ -211,7 +211,7 @@ test('P3 and debug-load programs remain synchronous lazy creations', () => {
 test('a lazy P3 shader failure keeps the existing sRGB fallback', t => {
     const warn = t.mock.method(console, 'warn', () => {});
     const { gl } = fakeGl({
-        shaderFailure: (shader, programs) => programs.find(program => program.shaders.includes(shader))?.index >= 6,
+        shaderFailure: (shader, programs) => programs.find(program => program.shaders.includes(shader))?.index >= 7,
         shaderLog: 'P3 compile failure',
     });
     const renderer = rendererFor(gl);
@@ -221,4 +221,19 @@ test('a lazy P3 shader failure keeps the existing sRGB fallback', t => {
     assert.equal(renderer._p3, false);
     assert.equal(gl.drawingBufferColorSpace, 'srgb');
     assert.equal(warn.mock.calls[0].arguments[1].message, 'P3 compile failure');
+});
+
+test('a specialized scene link failure releases both programs and falls back to the generic shader', t => {
+    t.mock.method(console, 'warn', () => {});
+    for (const failed of [0, 6]) {
+        const { gl, programs } = fakeGl({ linkFailure: program => program.index === failed });
+        const renderer = rendererFor(gl);
+        assert.equal(renderer.contextHealthy, true);
+        assert.equal(renderer.terrainProgram, null);
+        assert.ok(programs[0].deleted && programs[6].deleted);
+        assert.equal(renderer.sceneProgram, programs[7]);
+        assert.match(renderer.sceneProgram.shaders[1].source, /uniform bool u_terrainBatch/);
+        renderer.dispose();
+        assert.ok(programs.every(p => p.deleted));
+    }
 });

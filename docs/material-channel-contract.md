@@ -430,9 +430,38 @@ selection as well as shader inputs.
   (`assignGpuRecordV9Fields`) for ordinary records, and the literal pool in
   `GroundCueRecords` for `prenormalized` cues.
 
-**WebGL2 sampler units** (fixed per program, never reassigned; WebGL2
-guarantees 16 fragment units). Terrain, water and sprites share one program,
-`SCENE_FRAGMENT` (`SCENE_SAMPLER_UNITS`):
+**Scene programs and sampler units.** WebGL2 and WebGPU specialize the
+scene fragment shader for `terrain:static` and for all other records.
+The generic shader remains available for attribution and WebGL2 link
+fallback. Each GL program receives its own uniform locations and the same
+fixed sampler assignments from `SCENE_SAMPLER_UNITS`.
+
+For A/B checks, set `globalThis.__cvSceneOptions` before module loading.
+The six independent switches default to true. Set `terrainMask` to false
+to run every terrain ray, `semanticRects` to false for full semantic quads,
+`receiverLights` to false for the unpacked union walk with eager ground
+relief and original distance tests, or `specialize` to false for generic
+shading. Set `unslicedBuildings` to false for 16 px building columns on every
+backend, or `batchMerge` to false for painter-order batches; these two also
+read `?unslicedBuildings=0` and `?batchMerge=0`. Reload between configurations
+so the CPU and GPU layouts agree.
+
+**Whole buildings and batch merging.** While a WebGPU frame tests per-pixel
+surface depth (`GpuWorldRendererWebGPU.surfaceDepthReady`), a landmark with a
+surface page emits one record per layer at its first sorted column. Its parts
+stay sliced, because each slice lights from its own column's foot. `render`
+returns false if such records reach a frame without surface depth. The
+drawables stay 16 px columns, so Canvas, WebGL2 and hit tests are unchanged.
+On both GPU backends a record that would open a batch may join one of the
+last 32 when their batch keys match and it clears every batch it crosses by
+2 px. Ground, blended, reflected, cue and unbounded records never move and
+stop the search.
+
+The 40×40 plane texture carries a 16×16 occupancy mask. Each bit covers
+every cell reachable from its flat anchors over the registry height range.
+Only an empty in-map bin can skip the ray loop. Outside anchors still test
+boundary walls. WebGL2 reads `u_terrainMask[2]` as two signed integer
+vectors and converts each word to unsigned before testing its bit.
 
 | Unit | Uniform | Content | Format | Reader |
 | ---: | --- | --- | --- | --- |
@@ -446,7 +475,7 @@ guarantees 16 fragment units). Terrain, water and sprites share one program,
 | 7 | `u_cycleOffset` | 3.1 water cycle offset per coast cell | R8 | water crests and the near-shore cycle |
 | 8 | `u_coastField` | 3.6 coast field: R signed distance, G `COAST_FIELD_FLAGS`; BA 3.7 mirror stops | RGBA8 | swash, reflection ripple, the open-sea shelf, 2.9 water columns; `reflect` and `groundCast` records |
 | 9 | `u_lightData` | light records, 256 x 4 (`highp sampler2D`, `texelFetch`) | RGBA32F | 2.4 light loop: admitted light i is column i; row 0 (foot x, foot y, ground radius, intensity) world px, row 1 (emitter height, face normal nx, ng, role code 0 point / 1 aperture / 2 fixture / 3 attention), row 2 (shader rgb, envelope share), row 3 (owner slot, landmark id, `LIGHT_RECORD_FLAGS` bits 0..7 + 12-bit fire-breath step in bits 8..19 when `< 1`, column reach). 16 KiB, uploaded only on change |
-| 10 | `u_lightTiles` | light tile index (`highp usampler2D`), tilesX*25 x tilesY | R16UI | 2.4 clustered walk (`light-clusters` on): per 64x64 backing-px tile (tx, ty), texel (tx*25, ty) = count (<= 24, `LIGHT_TILE_SLOTS`, NE P2.6), the next `count` texels the admitted light indices in admission order; a 1x1 zero texture when the flat walk runs. 84,700 B at 4880x1392 |
+| 10 | `u_lightTiles` | light tile index (`highp usampler2D`), tilesX*25 x tilesY | R16UI | Each 64×64 backing-pixel tile starts at (tx×25, ty). Word 0 holds the union count (up to 24). Words 1–12 pack two global indices each in admission order, low byte first. Words 13–14, 15–16 and 17–18 hold the ground, upright and water masks, low word first. Bits address union positions. Flat ground (13) and water (17) walk their mask without reading word 0. Upright and raised receivers walk the union pairs in order and reject water-only lights by flag, so no shader reads words 15–16. Words 19–24 are zero. The flat walk binds a 1×1 zero texture. 84,700 B at 4880×1392 |
 | 11 | `u_puddleMask` | 5.2 puddle site mask (GroundBake); with GW-1 / GW-2 on, the ground weather field (`GroundWeatherField.js`, its A the same puddle byte) | R8, or RGBA8 while `u_groundWeather.z` = 1 | puddle courses on the terrain batch, while C-W2 holds puddles; GW-1 wet step and sheen on the terrain, GW-2 lamp mirrors on flat ground |
 | 12 | `u_cloudTile` | cloud-course noise tile, 256² | RGBA8 (linear) | 1.4 cloud courses + 1.6 aerial haze, per record; 3.4 sunlit course on in-map open water |
 | 13 | `u_seaGust` | C-W3 sea gust field (the composite's own field, one upload per frame) | R8 (linear) | 3.4 cat's paws on in-map open water |
@@ -465,10 +494,12 @@ The other WebGL2 programs:
 
 The scene pass rebinds every unit it reads each frame. `uploadTypedTexture` restores the
 active unit's binding, so an upload never blanks a sampler a caller already
-bound. `SCENE_FRAGMENT` stays one program: the table fits one unit budget, a
-terrain/water split would need a uniform buffer to avoid uploading the grade
-twice per frame (the lights live in units 9/10 since 2.4), and sprite records
-read the coast field too (`reflect`, `groundCast`). Admission
+bound. The specialized terrain and sprite programs, and the generic
+`SCENE_FRAGMENT` behind them, share this one unit table: sprite records read
+the coast field too (`reflect`, `groundCast`). `_stageGlUniforms` resolves the
+frame uniforms once by name into a shared `GlFrameCommands`
+(`_sharedUniforms`) and uploads them to each program's own locations, so the
+split needs no uniform buffer and never evaluates the grade twice. Admission
 (`GpuWorldPolicy.binGpuLights`) bins every light's conservative reach rect
 (`lightReachRect`) into the tiles before either walk, so the clustered and the
 flat walk light the identical set of pixels.
@@ -529,7 +560,13 @@ previous painted rectangles while size and transform hold. It coalesces
 old ink, new ink and outstanding erasures from skipped submissions, joining
 rectangles within 12 px and keeping distant patches disjoint. More than
 16 rectangles or at least 75% coverage triggers a full update. Partial
-uploads carry the base revision they require.
+uploads carry the base revision they require. The scene draws only current
+painted rectangles in one contiguous batch. The first record uploads the
+full set of changes for the shared backing texture. Empty paint emits no
+record and missing bounds use a full quad. A scaled FX view (`fxView`) also
+uses the full quad: at even zooms its pixel centres can land exactly on cue
+texel edges, where a crop's interpolated UV may pick the other neighbour.
+Native centres never meet an edge.
 
 **GPU-resident sources** (B.2): `{ width, height, gpuResident: true }` resolves
 only to a live texture of the same key, revision and size
@@ -697,7 +734,7 @@ stages). Group 0 is rebound per frame, group 1 per batch:
 | 0 / 15 | `motifs` | `texture_2d<f32>` | particle motif masks, R8, or a registered RGBA8 `surface-v1` page on SurfaceDepth |
 | 0 / 16 | `linearSampler` | sampler | linear, clamp |
 | 0 / 17 | `shadeField` | `texture_2d<f32>` | SD-2 sun shade field, RGBA8 (`textureLoad`; `frame.shadeRect` / `frame.shade`), else the 1x1 stand-in |
-| 1 / 0 | `batch` | uniform buffer, dynamic offset (one 256-byte slot per batch) | `BatchUniforms` |
+| 1 / 0 | `batch` | uniform buffer, dynamic offset (one 256-byte slot per batch) | `BatchUniforms` uses 112 bytes. The eight unsigned `terrainMask` words start at byte 80. |
 | 1 / 1 | `recs` | read-only storage buffer, `array<RecordInstance>` | the frame's 72-byte records (the mark pass binds its own record buffer) |
 | 1 / 2 | `albedo` | `texture_2d<f32>` | unpaged albedo, else a 1x1 stand-in |
 | 1 / 3 | `albedoPage` | `texture_2d_array<f32>` | albedo page, else a 1x1 stand-in |

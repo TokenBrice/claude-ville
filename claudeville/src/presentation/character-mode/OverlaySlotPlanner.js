@@ -1,3 +1,4 @@
+import { sceneOptions } from './gpu/GpuSceneOptions.js';
 import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { waitAnchor } from '../../domain/services/SignalLedger.js';
@@ -226,11 +227,13 @@ function placedIdentityRect(renderer, sprite, slot = 0, out) {
 function identityWidth(renderer, sprite, plate) {
     const text = agentIdentityText(sprite);
     const ctx = renderer.overlayCtx;
+    // The overlay swaps between its context and a tracking wrapper of it.
+    const surface = ctx?.canvas || ctx;
     const cached = sprite._identityMeasure;
-    if (cached && cached.text === text && cached.plate === plate && cached.ctx === ctx
+    if (cached && cached.text === text && cached.plate === plate && cached.surface === surface
         && cached.fontRevision === labelFontRevision) return cached.width;
     const width = identityLabelWidth(text, { plate, ctx });
-    sprite._identityMeasure = { text, plate, ctx, fontRevision: labelFontRevision, width };
+    sprite._identityMeasure = { text, plate, surface, fontRevision: labelFontRevision, width };
     return width;
 }
 
@@ -272,6 +275,81 @@ function foldUrgentBodies(sprites, focusId, urgent) {
     if (urgent.length <= CANVAS_URGENT_BODY_CAP) return;
     urgent.sort(urgentBodyOrder);
     for (let i = CANVAS_URGENT_BODY_CAP; i < urgent.length; i++) urgent[i]._urgentBodyFolded = true;
+}
+
+const ROUTINE_REFRESH_MS = 100;
+
+// Called only after live T1 layout and reservations. Store values rather than
+// mutable rects or sprite snapshots. A changed obstacle always forces a solve,
+// including when a new alert appears at the edge of the screen.
+// Only a speaker in view builds its activity thread, as in the live solve.
+function routineInputs(host, sprites, viewport, zoom, restZoom, mode, read, theatre, speech, reserved, quiet) {
+    const camera = host.camera;
+    const key = host._routineInputScratch ||= [];
+    key.length = 0;
+    key.push(camera.renderOffsetX, camera.renderOffsetY, camera.zoom, zoom, restZoom,
+        viewport.width, viewport.height, host.overlayCtx?.canvas?._claudeVilleDpr,
+        labelFontRevision, host._propFootprintIndex, host.agentSprites.size,
+        mode, host._annotationMode, read, theatre, speech, sprites.length);
+    for (const list of [reserved, host.buildingRenderer?.plaqueWorldRects || THOUGHT_NO_THREAD]) {
+        key.push(list.length);
+        for (const r of list) key.push(r?.left, r?.top, r?.right, r?.bottom);
+    }
+    key.push(host._attentionWorldRects.length);
+    for (const r of host._attentionWorldRects) key.push(r.x, r.y, r.w, r.h);
+    const threads = host._routineThreads ||= new Map();
+    threads.clear();
+    for (const sp of sprites) {
+        const agent = sp.agent;
+        const box = sp._bodyBox;
+        const wants = host._spriteWantsBubble(sp) && (!hasThoughtView(host, viewport) || thoughtSpeakerOnScreen(host, sp, viewport, zoom));
+        key.push(sp, agent.id, agent.status, agent.name, agent.displayName, agent.userNamed,
+            agent.currentTool, sp._identityPriority, sp.readToolVerb, quiet.has(agent.id),
+            sp.gpuWorldEnabled, sp._occludedByWorld, sp._behindBuilding, sp.isArrivalPending?.(),
+            sp.x, sp.y, sp._visualAnchorY?.(), sp.identityLabelTopPx?.(zoom),
+            box?.left, box?.right, box?.top, box?.bottom, wants);
+        if (!wants) continue;
+        const head = sp._headTopY?.() ?? sp.y;
+        const thread = sp._activityThread?.() || THOUGHT_NO_THREAD;
+        threads.set(sp, thread);
+        key.push(head, sp._labelTopY?.(head), sp._activitySnapshot?.text, sp._dialogueDisplayUntil,
+            sp._shouldUseLongWaitClock?.(), sp.thoughtSpeakerTag?.(), sp.thoughtRepoAccent?.(),
+            sp._statusVisual?.()?.color, sp._providerTrimColor?.(), thread.length);
+        for (const row of thread) {
+            key.push(row.text, row.accent, row.confidence, row.shape, row.badge, row.count);
+        }
+    }
+    return key;
+}
+
+// When this solve may next come out differently by time alone: the refresh, or
+// the first seat hold to expire. Past its hold a speaker loses its rank to a
+// fresher one, which must not wait for the refresh.
+function routineDeadline(sprites, now) {
+    let until = now + ROUTINE_REFRESH_MS;
+    for (const sp of sprites) {
+        const expiry = sp._thoughtSeatedAt ? sp._thoughtSeatedAt + THOUGHT_MIN_SEAT_MS : 0;
+        if (expiry > now && expiry < until) until = expiry;
+    }
+    return until;
+}
+
+function hasThoughtView(host, viewport) {
+    return Boolean(viewport?.width > 0 && viewport?.height > 0 && host.camera?.worldToScreen && host.camera?.screenToWorld);
+}
+
+function settledRoutine(host, sprites) {
+    const mayFold = host._annotationMode && host._annotationMode !== 'full' && sprites.length > 5;
+    let speakers = 0;
+    for (const sp of sprites) {
+        // T2 plates, moving anchors and roof-lifted thoughts keep their live solve.
+        if (sp.selected || sp.hovered || sp.moving || sp._behindBuildingDrawable
+            || sp._bubbleBlockedSince || sp._bubbleBetterSince || (mayFold && sp._foldBuildingType)) return false;
+        // Keep the existing shortlist bound, even if hundreds of names are still.
+        if (sprites.length > THOUGHT_SHORTLIST && host._spriteWantsBubble(sp)
+            && ++speakers > THOUGHT_SHORTLIST) return false;
+    }
+    return true;
 }
 
 export const overlaySlotPlanner = {
@@ -679,8 +757,28 @@ export const overlaySlotPlanner = {
             if (rect) reserve(rect);
         }
         const restZoom = this.restZoom ?? zoom;
-        const speechPlan = resolveSpeechDisplay(restZoom, readMode, effectiveTheatre, this.getSpeechDisplay());
+        const speech = this.getSpeechDisplay();
+        const speechPlan = resolveSpeechDisplay(restZoom, readMode, effectiveTheatre, speech);
         this._speechDisplayPlan = speechPlan;
+        let inputs = null;
+        const previous = this._routineSlotMemo;
+        // Without bubbles the solve builds one speaker's thread for the caption
+        // and no geometry: cheaper than any key over the whole roster.
+        if (sceneOptions.labelMemo && speechPlan.drawBubbles && focusId == null && !this._hoveredAgentSprite && !lens
+            && !activeBanners?.length && !this._attentionLayout.tallies.length
+            && this.camera.motionState?.().settled !== false && settledRoutine(this, prioritized)) {
+            inputs = routineInputs(this, prioritized, viewport, zoom, restZoom, agentRenderMode,
+                readMode, effectiveTheatre, speech, reserved, quietlyNamed);
+            if (previous && now >= previous.at && now < previous.until
+                && inputs.length === previous.key.length && inputs.every((v, i) => v === previous.key[i])) {
+                // Column paint consumes the thread. Feed the freshly aged rows
+                // back to both the scribe and the painter, retaining only slots.
+                for (const [sp, thread] of this._routineThreads) sp._statusThread = thread;
+                this._routineThreads.clear();
+                return;
+            }
+        }
+        this._routineSlotMemo = null;
         const routineZoom = restZoom >= ROUTINE_NAME_MIN_ZOOM;
         const perRegion = restZoom >= ROUTINE_NAME_DETAIL_ZOOM ? ROUTINE_NAMES_PER_REGION_DETAIL
             : agentRenderMode === 'minimal' ? 1 : agentRenderMode === 'compact' ? 2 : ROUTINE_NAMES_PER_REGION;
@@ -814,6 +912,11 @@ export const overlaySlotPlanner = {
                 hitsPrimary,
             },
         );
+        if (inputs) {
+            this._routineThreads.clear();
+            this._routineInputScratch = previous?.key || [];
+            this._routineSlotMemo = { at: now, until: routineDeadline(prioritized, now), key: inputs };
+        }
     },
 
     _screenRectToWorld(rect) {
@@ -870,8 +973,7 @@ export const overlaySlotPlanner = {
         const candidateLimit = overviewCompact ? THOUGHT_OVERVIEW_CANDIDATE_COUNT : THOUGHT_CANDIDATE_COUNT;
         const headMaxText = overviewCompact ? THOUGHT_COMPACT_MAX_TEXT : THOUGHT_HEAD.maxText;
         const viewport = typeof this._screenViewport === 'function' ? this._screenViewport() : null;
-        const hasView = Boolean(viewport?.width > 0 && viewport?.height > 0
-            && this.camera?.worldToScreen && this.camera?.screenToWorld);
+        const hasView = hasThoughtView(this, viewport);
 
         const order = this._overlayBubbleOrder || (this._overlayBubbleOrder = []);
         order.length = 0;
@@ -927,7 +1029,7 @@ export const overlaySlotPlanner = {
                     for (let i = 0; i < order.length; i++) {
                         const sp = order[i];
                         if (sp._shouldUseLongWaitClock?.()) continue;
-                        const thread = typeof sp._activityThread === 'function' ? sp._activityThread() : THOUGHT_NO_THREAD;
+                        const thread = this._routineThreads?.get(sp) ?? sp._activityThread?.() ?? THOUGHT_NO_THREAD;
                         if (!thread?.length || !thread[0]?.text) continue;
                         sp._statusThread = thread;
                         sp._statusClock = false;
@@ -1337,7 +1439,7 @@ export const overlaySlotPlanner = {
         sprite.bubbleMergedInto = null;
         sprite._thoughtFiltered = false;
         if (!this._spriteWantsBubble(sprite)) return false;
-        const thread = typeof sprite._activityThread === 'function' ? sprite._activityThread() : THOUGHT_NO_THREAD;
+        const thread = this._routineThreads?.get(sprite) ?? sprite._activityThread?.() ?? THOUGHT_NO_THREAD;
         const clock = Boolean(sprite._shouldUseLongWaitClock?.());
         if (!thread.length && !clock) return false;
         // The painter consumes this thread, so it is built once per frame.

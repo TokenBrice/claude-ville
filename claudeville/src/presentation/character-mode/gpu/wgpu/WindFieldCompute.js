@@ -937,7 +937,8 @@ export class WindFieldCompute {
      * Encode 0..2 fixed 20 Hz compute steps of the wind/mist field (plus
      * decorative embers) onto `encoder`. Pass `embers: 'auto'` to suspend the
      * ember compute pass once all active hearths are off and the last live
-     * ember has expired and been zeroed.
+     * ember has expired and been zeroed. `timestamps(span, first, last)` returns
+     * a pass's `timestampWrites` on a timed frame.
      */
     encode(encoder, {
         dtSeconds = 0,
@@ -948,7 +949,7 @@ export class WindFieldCompute {
         enabled = true,
         fieldNeeded = true,
         embers = true,
-        timestampWrites = undefined,
+        timestamps = null,
     } = {}) {
         if (forcing && enabled) this.setWindForcing(forcing);
         const dormant = !fieldNeeded && !this.hasLiveEmbers();
@@ -980,9 +981,16 @@ export class WindFieldCompute {
             const groups = Math.ceil(this.gridSize / WIND_WORKGROUP_SIZE);
             for (let s = 0; s < steps; s++) {
                 this._writeStepUniforms();
-                const pass = encoder.beginComputePass(
-                    s === 0 && timestampWrites ? { label: 'w5d-wind-field', timestampWrites } : { label: 'w5d-wind-field' },
-                );
+                // Decided before the field pass: it closes the `wind` span only
+                // when no ember pass follows it.
+                const shouldRunEmbers = (embers === 'auto'
+                    ? (hearthActive || this._emberCooldownDispatches > 0)
+                    : Boolean(embers)) && this.emberCapacity > 0 && Boolean(this._emberPipeline);
+                const lastStep = s === steps - 1;
+                const pass = encoder.beginComputePass({
+                    label: 'w5d-wind-field',
+                    timestampWrites: timestamps?.('wind', s === 0, lastStep && !shouldRunEmbers),
+                });
                 pass.setPipeline(this._windPipeline);
                 pass.setBindGroup(0, this._windBindGroups[this._readIndex]);
                 pass.dispatchWorkgroups(groups, groups, 1);
@@ -991,12 +999,12 @@ export class WindFieldCompute {
                 this._stepCount++;
                 this._revision++;
 
-                const shouldRunEmbers = embers === 'auto'
-                    ? (hearthActive || this._emberCooldownDispatches > 0)
-                    : Boolean(embers);
-                if (shouldRunEmbers && this.emberCapacity > 0 && this._emberPipeline) {
+                if (shouldRunEmbers) {
                     const emberGroups = Math.ceil(this.emberCapacity / WIND_EMBER_WORKGROUP_SIZE);
-                    const pass = encoder.beginComputePass({ label: 'w5d-wind-embers' });
+                    const pass = encoder.beginComputePass({
+                        label: 'w5d-wind-embers',
+                        timestampWrites: timestamps?.('wind', false, lastStep),
+                    });
                     pass.setPipeline(this._emberPipeline);
                     pass.setBindGroup(0, this._emberBindGroups[this._readIndex]);
                     pass.dispatchWorkgroups(emberGroups, 1, 1);

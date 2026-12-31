@@ -351,7 +351,7 @@ let winterCtx = null;
 let cardCtx = null;
 try {
     server = await resolveServer(urlArg || process.env.CLAUDEVILLE_URL || null);
-    url = `${server.baseUrl}/?sim=1&scenario=readme-showcase&renderer=webgpu&frontier=1`;
+    url = `${server.baseUrl}/?sim=1&scenario=readme-showcase&renderer=webgpu&frontier=1&fxScale=native`;
     browser = await launchChromium({
         headless: true,
         args: ['--autoplay-policy=no-user-gesture-required', ...gpuLaunchArgs()],

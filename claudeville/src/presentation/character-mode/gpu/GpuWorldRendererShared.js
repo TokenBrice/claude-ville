@@ -5,6 +5,7 @@ import { preferAgentModelCells, releaseAgentSheetPressure } from '../AgentLayerR
 import { NEUTRAL_SOURCE_ENERGY } from '../AtmosphereState.js';
 import { createPostFxLadder, POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
 import { createGpuRainField, RAIN_DIM, RAIN_LAYERS, RAIN_LIGHT, SPLASH_FRAMES } from '../WeatherRenderer.js';
+import { sceneOptions } from './GpuSceneOptions.js';
 import { validTexturePatch, ALBEDO_PAGE_GUTTER, ALBEDO_PAGE_SIZE } from './GpuAlbedoPage.js';
 import {
     createWorldFrame, resolveWorldFrame, resolveAtmosphereCourses, resolveMist, resolveMistBurn, resolveFrameGrade,
@@ -19,7 +20,14 @@ import {
     shedEffectsForLevel,
 } from './GpuWorldPolicy.js';
 
-export const BLOOM_SCALE = 0.375;
+const BLOOM_SCALE = 0.375;
+
+// Keep the native bloom budget up to the actual scene size. The blur
+// passes continue to use the reciprocal texel size of their own inputs.
+export function bloomExtent(fxSize, nativeSize = fxSize) {
+    return Math.max(1, Math.min(fxSize, Math.floor(nativeSize * BLOOM_SCALE)));
+}
+
 export const TARGET_RETENTION_MS = 5000;
 const GPU_MEMORY_BUDGET = 160 * 1024 * 1024;
 const DESKTOP_WEBGPU_BUDGET = 256 * 1024 * 1024;
@@ -32,15 +40,22 @@ const MAX_PARTICLE_INSTANCES = 240;
 const PASS_RING_CAPACITY = 32;
 const EMA_ALPHA = 0.1;
 // Latch a GPU veto from the rolling p25. Sample every frame while pacing misses build.
-const GPU_TIMER_EVERY = 4;
+// Coprime with the 2- and 3-frame cadences, so timed frames see their on and off phases.
+const GPU_TIMER_EVERY = 5;
 const GPU_TIMER_DENSE_MISS_SHARE = 0.1;
 export const GPU_TIMER_RING = 30;
+const GPU_SPAN_RING = 32;
+const MAX_SIDECAR_KEYS = 2048;
 
 export function initializeWorldRenderer(renderer, canvas) {
     renderer.width = Math.max(1, Math.floor(canvas?.width || 1));
     renderer.height = Math.max(1, Math.floor(canvas?.height || 1));
+    renderer.fxView = null;
+    renderer._nativeCamera = { xy: [0, 0], scale: 0 };
     renderer._worldFrame = createWorldFrame();
     renderer.frames = 0;
+    // The look-back batch merge (GpuRecordContract), a field so A/B frames can flip it.
+    renderer.batchMerge = sceneOptions.batchMerge;
     renderer.records = 0;
     renderer.batches = 0;
     renderer.markRecords = 0;
@@ -214,6 +229,43 @@ export function recordFrameTimerSample(renderer, gpuMs) {
     return sorted;
 }
 
+// Rolling per-span means over the last 32 timed frames. A span the frame did not
+// encode counts as 0, so the means add up to the mean frame's covered time even
+// when a pass runs on a cadence. The window lives on the timer ring: whatever
+// resets the ladder's samples resets these too.
+export function recordTimerSpans(renderer, names, spans, frameMs) {
+    const stride = names.length + 1;
+    const window = renderer._gpuTimerRing.spanWindow ||= {
+        samples: new Float64Array(GPU_SPAN_RING * stride),
+        count: 0,
+        next: 0,
+        frameMs: null,
+        coverage: null,
+        spans: Object.fromEntries(names.map(name => [name, { meanMs: 0, lastMs: null }])),
+    };
+    const { samples } = window;
+    const row = window.next * stride;
+    samples[row] = frameMs;
+    for (let index = 0; index < names.length; index++) {
+        const ms = spans[names[index]];
+        samples[row + index + 1] = ms ?? 0;
+        window.spans[names[index]].lastMs = ms ?? null;
+    }
+    window.next = (window.next + 1) % GPU_SPAN_RING;
+    window.count = Math.min(GPU_SPAN_RING, window.count + 1);
+    const mean = column => {
+        let sum = 0;
+        for (let index = 0; index < window.count; index++) sum += samples[index * stride + column];
+        return sum / window.count;
+    };
+    window.frameMs = mean(0);
+    let covered = 0;
+    for (let index = 0; index < names.length; index++) {
+        covered += window.spans[names[index]].meanMs = mean(index + 1);
+    }
+    window.coverage = window.frameMs > 0 ? covered / window.frameMs : null;
+}
+
 // Adapter limits are capability hints, not a VRAM measurement. Missing
 // limits on a desktop WebGPU device do not imply a constrained adapter.
 export function worldMemoryBudgets(renderer) {
@@ -294,6 +346,8 @@ export function trimTextureCache(renderer, protectedFrame, destroyTexture, skipK
 
 export function worldDiagnostics(renderer) {
     const quality = renderer.qualityLadder.getState();
+    const duty = renderer.dutyState;
+    const level = Math.max(quality.effectiveLevel, duty?.dutyFloor ?? POST_FX_LEVELS.FULL);
     const budgets = worldMemoryBudgets(renderer);
     return {
         supported: renderer.supported,
@@ -302,6 +356,13 @@ export function worldDiagnostics(renderer) {
         suspended: renderer.suspended,
         width: renderer.width,
         height: renderer.height,
+        nativeWidth: renderer.fxView?.nativeWidth ?? renderer.width,
+        nativeHeight: renderer.fxView?.nativeHeight ?? renderer.height,
+        fxWidth: renderer.width,
+        fxHeight: renderer.height,
+        fxDivisor: renderer.fxView?.divisor ?? 1,
+        fxScale: renderer.fxView?.scale ?? 1,
+        fxPad: [renderer.fxView?.padX ?? 0, renderer.fxView?.padY ?? 0],
         frames: renderer.frames,
         skippedFrames: renderer.skippedFrames || 0,
         records: renderer.records,
@@ -367,9 +428,10 @@ export function worldDiagnostics(renderer) {
         // 2.2 — the footprint march length this frame (0 = off).
         footprintMarchSteps: renderer.footprintMarchSteps,
         bloomScale: BLOOM_SCALE,
-        qualityLevel: quality.effectiveLevel,
+        duty: duty ? renderer._dutyController.getState() : { active: false, reportOnly: false },
+        qualityLevel: level,
         qualityReason: quality.lastDecisionReason,
-        shedEffects: shedEffectsForLevel(quality.effectiveLevel),
+        shedEffects: shedEffectsForLevel(level),
         shedReason: quality.lastDecisionReason,
         qualityDegradationReason: quality.lastDegradationReason,
         qualityTransitionReason: quality.lastTransitionReason,
@@ -431,11 +493,18 @@ export function accountSourceTextures(renderer, isPinnedKey = null) {
 // Normalization and atlas placement may replace the original object.
 export function captureRecordWords(raw, normalized, batches, offset = 0, marks = false) {
     if (offset + raw.length > 65535) throw new RangeError('Too many records for 16-bit attribution');
-    let next = 0;
+    // Merged batches draw out of input order, and one record may fill several slots.
+    const slots = new Map();
+    for (let index = raw.length - 1; index >= 0; index--) {
+        for (const key of new Set([raw[index], normalized?.[index]])) {
+            if (!key) continue;
+            if (slots.has(key)) slots.get(key).push(index);
+            else slots.set(key, [index]);
+        }
+    }
     return Uint32Array.from(batches.flatMap(batch => batch.records.map(record => {
-        while (next < raw.length && raw[next] !== record && normalized?.[next] !== record) next++;
-        if (next === raw.length) throw new Error('Attribution batch differs from the frozen input');
-        const index = next++;
+        const index = slots.get(record)?.pop();
+        if (index === undefined) throw new Error('Attribution batch differs from the frozen input');
         const source = raw[index];
         const id = String(source.id || source.debugId || source.key || '').toLowerCase();
         const kind = String(source.kind || source.role || '').toLowerCase();
@@ -521,7 +590,8 @@ export class GpuWorldRendererShared {
         // for DISABLED (minimal-resident), which renders MINIMAL's composition
         // rather than swapping composition paths mid-scene (Canvas-only fauna
         // and water details sit beneath this surface and would blink).
-        const qualityLevel = Math.min(this.qualityLadder.getLevel(), POST_FX_LEVELS.MINIMAL);
+        const ladderLevel = Math.min(this.qualityLadder.getLevel(), POST_FX_LEVELS.MINIMAL);
+        const qualityLevel = Math.max(ladderLevel, this.dutyState?.dutyFloor ?? POST_FX_LEVELS.FULL);
         this._preparedQualityLevel = qualityLevel;
         this._preparedFeed = feed;
         // MS-1 — the low mist; WorldFrameRenderer reads it to drop the fog-bank records.
@@ -561,7 +631,7 @@ export class GpuWorldRendererShared {
     _entryFor(key, format) {
         let entry = this._textureEntries.get(key);
         if (!entry) {
-            entry = { texture: null, view: null, source: null, src: '', revision: null, width: 0, height: 0, bytes: 0, format, backing: null, lastUsedFrame: -1 };
+            entry = { texture: null, view: null, source: null, src: '', revision: null, width: 0, height: 0, bytes: 0, format, backing: null, lastUsedFrame: -1, checkedPass: 0 };
             this._textureEntries.set(key, entry);
             this._textureCacheNeedsTrim = true;
         }
@@ -617,7 +687,31 @@ export class GpuWorldRendererShared {
         this._occluderChannelSkipped = !occluderChannelEnabled;
     }
 
+    // The sidecar texture keys of one base key, built once instead of per batch and frame.
+    _sidecarKeysFor(base) {
+        const cache = this._sidecarKeys ||= new Map();
+        let keys = cache.get(base);
+        if (!keys) {
+            if (cache.size >= MAX_SIDECAR_KEYS) cache.clear();
+            cache.set(base, keys = { material: `material:${base}`, emissive: `emissive:${base}`, occluder: `occluder:${base}` });
+        }
+        return keys;
+    }
+
+    // `_textureFor`, checked once per upload pass: batches that split on anything
+    // but this texture ask again for the same key, source and revision.
+    _batchTextureFor(key, source, revision, updates) {
+        let entry = this._textureEntries.get(key);
+        if (entry?.texture && entry.checkedPass === this._uploadPass && entry.source === source
+            && entry.revision === (revision ?? null)) return this._textureHandle(entry);
+        const handle = this._textureFor(key, source, revision, updates);
+        entry = handle && this._textureEntries.get(key);
+        if (entry) entry.checkedPass = this._uploadPass;
+        return handle;
+    }
+
     _uploadBatchTextures(batches, occluderChannelEnabled = true) {
+        this._uploadPass = (this._uploadPass || 0) + 1;
         // B.1b — the page's queued slot uploads first; a paged batch binds
         // the page and has no sidecars.
         const page = this._albedoPage;
@@ -645,25 +739,25 @@ export class GpuWorldRendererShared {
                 continue;
             }
             const first = batch.records[0];
-            const sidecar = batch.sidecarKey || batch.textureKey;
-            batch.albedoTexture = this._textureFor(
+            const sidecar = this._sidecarKeysFor(batch.sidecarKey || batch.textureKey);
+            batch.albedoTexture = this._batchTextureFor(
                 batch.textureKey,
                 batch.source,
                 first?.textureRevision,
                 first?.textureUpdates,
             );
             batch.materialTexture = batch.materialSource
-                ? this._textureFor(`material:${sidecar}`, batch.materialSource,
+                ? this._batchTextureFor(sidecar.material, batch.materialSource,
                     first?.materialRevision ?? first?.sidecarRevision, first?.materialTextureUpdates)
                 : null;
             batch.emissiveTexture = batch.emissiveSource
-                ? this._textureFor(`emissive:${sidecar}`, batch.emissiveSource,
+                ? this._batchTextureFor(sidecar.emissive, batch.emissiveSource,
                     first?.emissiveRevision ?? first?.sidecarRevision, first?.emissiveTextureUpdates)
                 : null;
             if (!occluderChannelEnabled && batch.occluderSource) this.skippedOccluderUploads++;
             batch.occluderTexture = first?.terrainPlanes ? this.uploadTypedTexture('terrain:planes', first.terrainPlanes)
                 : (occluderChannelEnabled || (this._frontierMask & 4 && first?.flags & GPU_RECORD_FLAGS.surfaceCode)) && batch.occluderSource
-                ? this._textureFor(`occluder:${sidecar}`, batch.occluderSource,
+                ? this._batchTextureFor(sidecar.occluder, batch.occluderSource,
                     first?.sidecarRevision, first?.occluderTextureUpdates)
                 : null;
         }
@@ -686,6 +780,9 @@ export class GpuWorldRendererShared {
         if (this._uploadByteKinds) this._uploadByteKinds[kind] += bytes;
         this._frameUploadMs += elapsed;
         this._textureCache().recordUpload(key, bytes, elapsed, this.frames + 1);
+        // Tells an upload into the same texture from none (LitGroundCache).
+        const entry = this._textureEntries.get(key);
+        if (entry) entry.uploadGeneration = this._uploadGeneration = (this._uploadGeneration || 0) + 1;
     }
 
     _textureFor(key, source, revision = null, updates = null) {

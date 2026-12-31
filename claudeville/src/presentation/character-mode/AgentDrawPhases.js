@@ -73,6 +73,17 @@ export function bodyPlacementMoving(sprite) {
     return Boolean(sprite.moving) && !(sprite._stopLookActiveMs > 0);
 }
 
+// Attention layout runs before drawing. Both passes need this frame's foot
+// anchor, including bridge lift, even on the first frame at a new FX scale.
+export function bodyPlacement(sprite, ctx, zoom, y) {
+    const anchor = sprite._bodyAnchor || (sprite._bodyAnchor = {});
+    const moving = bodyPlacementMoving(sprite);
+    anchor.dpr = (Number(ctx?.canvas?._claudeVilleDpr) || 1) / (sprite._bodyFxDivisor || 1);
+    anchor.x = snapBodyPx(sprite.x, moving, zoom, anchor.dpr);
+    anchor.y = snapBodyPx(y, moving, zoom, anchor.dpr);
+    return anchor;
+}
+
 // A sprite can leave the viewport while still holding the last frame. Keep
 // one eviction subscription for exactly the strip that frame samples.
 function trackStrip(sprite, strip) {
@@ -125,11 +136,10 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     // (Canvas and GPU record), crowd LOD, impostors, ground marks, x-ray,
     // body box, hit test and every head or name anchor read it, so no
     // per-agent layer detaches by a sub-texel from the body.
-    const placeDpr = Number(ctx?.canvas?._claudeVilleDpr) || 1;
-    const placeMoving = bodyPlacementMoving(this);
-    this._placeDpr = placeDpr;
-    this._placeX = snapBodyPx(this.x, placeMoving, zoom, placeDpr);
-    this._placeY = snapBodyPx(this.y, placeMoving, zoom, placeDpr);
+    const anchor = bodyPlacement(this, ctx, zoom, this.y);
+    this._placeDpr = anchor.dpr;
+    this._placeX = anchor.x;
+    this._placeY = anchor.y;
 
     // Archive fade. The renderer sets `_archiveAnim = { startedAt }` on
     // agent:removed and disposes the sprite when progress >= 1; our job is

@@ -59,6 +59,8 @@ fn applyMist(color: vec3f, course: f32, fogColor: vec3f, additive: bool) -> vec3
 `;
 
 export const ATMOSPHERE_WGSL = /* wgsl */ `
+fn nativePixel(p: vec2f) -> vec2f { return p * frame.fxDivisor - frame.fxPad; }
+
 fn cloudTileByte(x: i32, y: i32) -> i32 {
     return i32(textureLoad(cloudTile, vec2i(x & 255, y & 255), 0).r * 255.0 + 0.5);
 }
@@ -137,11 +139,11 @@ fn applyCloudCourse(color: vec3f, course: f32) -> vec3f {
 fn applyAerialHaze(color0: vec3f, order: f32, cellCentreY: f32, additive: bool) -> vec3f {
     var color = color0;
     if (frame.haze.a > 0.0) {
-        let yTop = cellCentreY / max(1.0, frame.resolution.y);
+        let yTop = (cellCentreY * frame.fxDivisor - frame.fxPad.y) / max(1.0, frame.nativeResolution.y);
         let hazeStart = max(0.05, frame.hazeStart);
         let t = clamp((hazeStart - yTop) / hazeStart, 0.0, 1.0);
         let level = pow(t, 1.4) * frame.haze.a * 48.0;
-        let perTexel = 48.0 * frame.haze.a * 1.4 * pow(max(t, 1e-4), 0.4) / (hazeStart * max(1.0, frame.resolution.y)) * max(1.0, frame.cameraScale);
+        let perTexel = 48.0 * frame.haze.a * 1.4 * pow(max(t, 1e-4), 0.4) / (hazeStart * max(1.0, frame.nativeResolution.y)) * max(1.0, frame.cameraScale * frame.fxDivisor);
         let seam = clamp(2.0 * perTexel, 1e-3, 1.0);
         var k = floor(level);
         let f = level - k;
@@ -168,14 +170,14 @@ fn applyAtmosphereCourses(color0: vec3f, cell: vec2f, order: f32, cellCentreY: f
 }
 ${MIST_WGSL}`;
 
-export const ATMOSPHERE_SCENE_WGSL = /* wgsl */ `
+export const atmosphereSceneWgsl = (kind = 'generic') => /* wgsl */ `
 fn applySeaCourses(color0: vec3f, cell: vec2f, order: f32, cellCentreY: f32, additive: bool) -> vec3f {
     var squall = 0.0;
     if (seaOpenWater) { squall = squallShade(cell, cloudNoiseAt(cell), order); }
     // SEA-1 — no cloud multiply on open water (GLSL applySeaCourses).
     var seaSd: f32;
     var seaFlags: u32;
-    let oneCourse = batch.terrainBatch != 0u && coastFieldAt(cell, &seaSd, &seaFlags) && (seaFlags & 16u) != 0u;
+    let oneCourse = ${kind === 'generic' ? 'batch.terrainBatch != 0u' : kind === 'terrain'} && coastFieldAt(cell, &seaSd, &seaFlags) && (seaFlags & 16u) != 0u;
     if (squall <= 0.0 && !oneCourse) { return applyAtmosphereCourses(color0, cell, order, cellCentreY, additive); }
     var cloud = 0.0;
     if (frame.cloud.z > 0.0) { cloud = cloudCourseAt(cloudSeamField(cell, cloudNoiseAt(cell), order, 2.0)) * frame.cloud.z; }
@@ -197,3 +199,5 @@ fn fatAtmosphereCourses(color: vec3f, t: FatTaps, waterMaterial: bool) -> vec3f 
     return sum;
 }
 `;
+
+export const ATMOSPHERE_SCENE_WGSL = atmosphereSceneWgsl();

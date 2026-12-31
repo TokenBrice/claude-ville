@@ -1,4 +1,5 @@
 import { MAP_SIZE } from '../../../config/constants.js';
+import { sceneOptions } from './GpuSceneOptions.js';
 import { finite } from '../../../domain/utils/ColorMath.js';
 import { atlasSourceRect, shouldUseAtlasForCategory } from '../AssetManager.js';
 import { sourceEnergyFor } from '../AtmosphereState.js';
@@ -94,8 +95,8 @@ export function gpuMaterialNameForProvider(provider) {
 // of individual records intact for frame comparisons and capture readers.
 // Trim the tail on reuse so a crowded view cannot pin its sources forever.
 function beginScenePool(renderer) {
-    if (!renderer) return [];
-    const pools = renderer._gpuScenePools ||= [[], [], []];
+    if (!renderer) return { scene: [], agents: [] };
+    const pools = renderer._gpuScenePools ||= [{ scene: [], agents: [] }, { scene: [], agents: [] }, { scene: [], agents: [] }];
     const index = renderer._gpuScenePoolIndex ?? 0;
     renderer._gpuScenePoolIndex = (index + 1) % pools.length;
     return pools[index];
@@ -464,7 +465,30 @@ export function terrainPlaneTexture(registry) {
         data.set([128 + base / 16, 128 + du / 16, 128 + dv / 16,
             surface.kind === 'water' ? 2 : 1], 4 * surface.tile);
     }
-    const texture = { width: MAP_SIZE, height: MAP_SIZE, format: 'rgba8', revision: registry.revision, data };
+    // Work from the final texels (multiple planes can address one cell).
+    // The inclusive ray loop can reach a cell from any of these flat anchors.
+    const [minHeight, maxHeight] = registry.heightRange || [];
+    const occupancy = new Uint32Array(8);
+    if (!sceneOptions.terrainMask || MAP_SIZE !== 40 || !Number.isFinite(minHeight) || !Number.isFinite(maxHeight)
+        || minHeight < -1 || minHeight > 0 || maxHeight < 0 || maxHeight > 64) {
+        occupancy.fill(0xffffffff);
+    } else {
+        const low = Math.floor(minHeight / 32);
+        const high = Math.ceil(maxHeight / 32);
+        for (let cell = 0; cell < MAP_SIZE * MAP_SIZE; cell++) {
+            if (!data[cell * 4 + 3]) continue;
+            const i = cell % MAP_SIZE;
+            const j = Math.floor(cell / MAP_SIZE);
+            for (let y = Math.max(0, j - high); y <= Math.min(39, j - low); y++) {
+                for (let x = Math.max(0, i - high); x <= Math.min(39, i - low); x++) {
+                    const bit = Math.floor(x * 16 / 40) + 16 * Math.floor(y * 16 / 40);
+                    occupancy[bit >>> 5] |= 1 << (bit & 31);
+                }
+            }
+        }
+    }
+    const texture = { width: MAP_SIZE, height: MAP_SIZE, format: 'rgba8', revision: registry.revision,
+        data, occupancy, minHeight, maxHeight };
     terrainPlanes.set(registry, texture);
     return texture;
 }
@@ -615,9 +639,9 @@ function frameStampCast(renderer, frameCtx) {
 // RakingLight per sun bucket (longer and violet at golden hour and sunrise)
 // and shared with the Canvas fallback. `textureRevision` is the bucket key,
 // so the texture uploads only when the sun moves a bucket.
-function emitBuildingShadow(renderer, drawable, sequence, frameCtx, records) {
+function emitBuildingShadow(renderer, drawable, sequence, frameCtx, records, column = drawable?.column) {
     if (drawable?.kind === 'building-front') return;
-    if (drawable?.kind === 'building-column' && (drawable.column?.index || 0) > 0) return;
+    if (drawable?.kind === 'building-column' && (column?.index || 0) > 0) return;
     const building = drawable?.building;
     const grounding = getBuildingVisual(building?.type)?.grounding;
     const contact = grounding?.contact;
@@ -895,11 +919,22 @@ function buildingFrameContext(renderer, drawable, frameCtx) {
     return ctx;
 }
 
+// Under per-pixel surface depth the painter columns decide nothing: every layer
+// reads its height from the building's page (or stands on the shared footprint
+// foot), and none has a see-through texel off the opaque base. The building's
+// first visible column then emits each layer whole and the rest emit nothing.
+// Parts stay cut to the columns: their foot, which lights them and stands in
+// where the page has no height, is each column's own painter line.
 function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
     const bctx = buildingFrameContext(renderer, drawable, frameCtx);
     if (!bctx) return false;
     const { id, dims, ax, ay, atlasFrame, atlasAlbedo, useAtlas } = bctx;
-    const col = drawable.kind === 'building-column' ? drawable.column : null;
+    const unsliced = Boolean(frameCtx.wholeBuildings && bctx.surfaceDepth && drawable.kind === 'building-column');
+    if (unsliced) {
+        if (frameCtx.wholeBuildings.has(drawable.building)) return false;
+        frameCtx.wholeBuildings.add(drawable.building);
+    }
+    const col = drawable.kind === 'building-column' && !unsliced ? drawable.column : null;
     const split = drawable.kind === 'building-back' || drawable.kind === 'building-front';
     const horizon = split
         ? Math.max(1, Math.min(finite(drawable.horizonY, dims.h / 2), dims.h - 1))
@@ -938,7 +973,7 @@ function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
     const supportH = drawable.supportH ?? bctx.defaultSupportH;
     const spriteLeft = Math.round(drawable.wx - ax);
     const spriteTop = Math.round(drawable.wy - ay);
-    const recordId = col ? `${id}:column:${col.index}` : `${id}:${drawable.kind}`;
+    const recordId = col ? `${id}:column:${col.index}` : unsliced ? `${id}:building` : `${id}:${drawable.kind}`;
     const footY = bctx.footprintFrontY != null ? Math.round(bctx.footprintFrontY - supportH) : undefined;
     const record = opaqueRecord(frameCtx);
     record.id = recordId;
@@ -1001,7 +1036,7 @@ function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
             registerSurface(layer, id, bctx.page, offsetX, offsetY, rank, supportH);
         }
         : null;
-    emitBuildingShadow(renderer, drawable, sequence, frameCtx, records);
+    emitBuildingShadow(renderer, drawable, sequence, frameCtx, records, col);
     records.push(record);
     const glass = bctx.glassPatch
         ? glassPatchRecord(frameCtx, bctx, record, spriteLeft, col, split ? horizon : null, front)
@@ -1013,7 +1048,8 @@ function emitBuildingRecords(renderer, drawable, sequence, frameCtx, records) {
     }
     const roofEnd = records.length;
     const partsStart = roofEnd;
-    emitBuildingPartRecords(frameCtx, renderer, drawable, record, sequence, records);
+    if (unsliced) emitWholeBuildingParts(frameCtx, renderer, drawable, record, sequence, records);
+    else emitBuildingPartRecords(frameCtx, renderer, drawable, record, sequence, records);
     const partsEnd = records.length;
     const forgeOverlay = bctx.forgeWorkload && drawable.kind !== 'building-back'
         ? forgeWorkloadRecord(frameCtx, bctx.forgeWorkload, record, spriteLeft, col, split ? horizon : null, front, sequence)
@@ -1075,47 +1111,102 @@ function emitBuildingPartRecords(frameCtx, renderer, drawable, base, sequence, r
     const scratch = renderer._gpuPartDrawScratch || (renderer._gpuPartDrawScratch = []);
     const draws = buildings.partDrawsFor(drawable.entry, drawable.building, drawable.wx, drawable.wy,
         split, drawable.horizonY ?? null, scratch, col);
-    if (!draws.length) return;
     for (let index = 0; index < draws.length; index++) {
         const d = draws[index];
         const channels = buildings.partChannelsFor?.(drawable.entry, d) || null;
-        const id = `${base.id}:part:${d.name}`;
-        const rawPartGate = d.emissiveGate ?? (d.fixture ? 1 : base.emissiveGate);
-        const partDaytimeEmitter = Boolean(base.daytimeEmitter && !d.ember && rawPartGate > 0.01);
-        const part = opaqueRecord(frameCtx);
-        part.id = id;
-        part.stableKey = id;
-        part.textureKey = d.textureKey;
-        part.sidecarKey = `${d.textureKey}:channels`;
-        part.source = d.image;
-        part.materialSource = channels?.material || null;
-        part.emissiveSource = channels?.emissive || null;
-        part.occluderSource = channels?.occluder || null;
-        part.sourceWidth = d.image.width;
-        part.sourceHeight = d.image.height;
-        part.sx = d.sx;
-        part.sy = d.sy;
-        part.sw = d.sw;
-        part.sh = d.sh;
-        part.x = d.x;
-        part.y = d.y;
-        part.width = d.sw;
-        part.height = d.sh;
-        part.material = d.materialClass ? materialClassId(d.materialClass) : base.material;
-        part.elevation = base.elevation;
-        part.emissive = channels?.material ? base.emissive : 0;
-        // VQ-8 — a part with its own gate (the banked ember floor) keeps it.
-        part.emissiveGate = rawPartGate;
-        part.daytimeEmitter = partDaytimeEmitter;
-        part.paletteRamp = base.paletteRamp;
-        part.occluder = base.occluder;
-        part.landmarkId = base.landmarkId;
-        part.textureRevision = d.textureRevision || d.textureKey;
-        part.sidecarRevision = channels?.key || d.textureKey;
-        part.sequence = sequence + (index + 2) / 1000;
-        part.sourceKind = 'individual';
-        records.push(part);
+        records.push(buildingPartRecord(frameCtx, base, d, channels, `${base.id}:part:${d.name}`, sequence + (index + 2) / 1000));
     }
+}
+
+// The parts of a building whose other layers draw whole: the same slices the
+// columns would emit, foot included, but part by part, so each part's slices
+// sit together and share one batch.
+function emitWholeBuildingParts(frameCtx, renderer, drawable, base, sequence, records) {
+    const buildings = renderer?.buildingRenderer;
+    if (!buildings?.partDrawsFor || !drawable?.entry?.layers) return;
+    const scratch = renderer._gpuPartDrawScratch || (renderer._gpuPartDrawScratch = []);
+    const draws = buildings.partDrawsFor(drawable.entry, drawable.building, drawable.wx, drawable.wy, 'whole', null, scratch, null);
+    if (!draws.length) return;
+    const columns = buildingColumns(frameCtx, drawable.building);
+    const entryId = drawable.entry.id;
+    for (let index = 0; index < draws.length; index++) {
+        const d = draws[index];
+        const channels = buildings.partChannelsFor?.(drawable.entry, d) || null;
+        for (let at = 0; at < columns.length; at++) {
+            const col = (columns[at].payload || columns[at]).column;
+            const start = Math.max(0, col.sx - d.localLeft);
+            const end = Math.min(d.frameW, col.sx + col.sw - d.localLeft);
+            if (end <= start) continue;
+            const part = buildingPartRecord(frameCtx, base, d, channels,
+                `${entryId}:column:${col.index}:part:${d.name}`, sequence + (index + 2) / 1000);
+            part.sx = d.sx + start;
+            part.x = d.x + start;
+            part.sw = part.width = end - start;
+            part.footY = columns[at].sortY;
+            records.push(part);
+        }
+    }
+}
+
+// This frame's column drawables of one building, in painter order. The first
+// caller of a frame sorts every column into its building's list, so the frame
+// reads the drawables once however many buildings draw whole.
+function buildingColumns(frameCtx, building) {
+    const { columnsByBuilding: map, drawables } = frameCtx;
+    if (!frameCtx.columnsGrouped) {
+        frameCtx.columnsGrouped = true;
+        for (const [key, list] of map) {
+            // A building with no columns last frame has left the scene.
+            if (list.length) list.length = 0;
+            else map.delete(key);
+        }
+        for (let index = 0; index < drawables.length; index++) {
+            const item = drawables[index];
+            if (item?.kind !== 'building-column') continue;
+            const owner = (item.payload || item).building;
+            let list = map.get(owner);
+            if (!list) map.set(owner, list = []);
+            list.push(item);
+        }
+    }
+    return map.get(building);
+}
+
+function buildingPartRecord(frameCtx, base, d, channels, id, sequence) {
+    const rawPartGate = d.emissiveGate ?? (d.fixture ? 1 : base.emissiveGate);
+    const part = opaqueRecord(frameCtx);
+    part.id = id;
+    part.stableKey = id;
+    part.textureKey = d.textureKey;
+    part.sidecarKey = `${d.textureKey}:channels`;
+    part.source = d.image;
+    part.materialSource = channels?.material || null;
+    part.emissiveSource = channels?.emissive || null;
+    part.occluderSource = channels?.occluder || null;
+    part.sourceWidth = d.image.width;
+    part.sourceHeight = d.image.height;
+    part.sx = d.sx;
+    part.sy = d.sy;
+    part.sw = d.sw;
+    part.sh = d.sh;
+    part.x = d.x;
+    part.y = d.y;
+    part.width = d.sw;
+    part.height = d.sh;
+    part.material = d.materialClass ? materialClassId(d.materialClass) : base.material;
+    part.elevation = base.elevation;
+    part.emissive = channels?.material ? base.emissive : 0;
+    // VQ-8 — a part with its own gate (the banked ember floor) keeps it.
+    part.emissiveGate = rawPartGate;
+    part.daytimeEmitter = Boolean(base.daytimeEmitter && !d.ember && rawPartGate > 0.01);
+    part.paletteRamp = base.paletteRamp;
+    part.occluder = base.occluder;
+    part.landmarkId = base.landmarkId;
+    part.textureRevision = d.textureRevision || d.textureKey;
+    part.sidecarRevision = channels?.key || d.textureKey;
+    part.sequence = sequence;
+    part.sourceKind = 'individual';
+    return part;
 }
 
 // Forge anvil billets and result shelf tiles as a depth-sorted GPU record so
@@ -1734,7 +1825,86 @@ function emitPropRecords(renderer, drawable, sequence, frameCtx, records) {
     return true;
 }
 
-function emitAgentRecords(drawable, sequence, records) {
+// One pooled copy of a body or body-mark record. Every field its producers
+// (AgentGpuOverlayRenderer, AgentSprite, AgentLayerRecords, CodexEquipmentRenderer)
+// set, or a later stage writes (depth, atlas, palette, mirror), is assigned on
+// every use, so a slot keeps one shape and nothing of its last occupant.
+function agentRecord(frameCtx, from) {
+    const index = frameCtx.agentsUsed++;
+    const record = frameCtx.agentPool[index] ||= {};
+    record.id = from.id;
+    record.stableKey = from.stableKey;
+    record.textureKey = from.textureKey;
+    record.sidecarKey = from.sidecarKey;
+    record.sourceKind = from.sourceKind;
+    record.source = from.source;
+    record.materialSource = from.materialSource;
+    record.emissiveSource = from.emissiveSource;
+    record.occluderSource = from.occluderSource;
+    record.sourceWidth = from.sourceWidth;
+    record.sourceHeight = from.sourceHeight;
+    record.sx = from.sx;
+    record.sy = from.sy;
+    record.sw = from.sw;
+    record.sh = from.sh;
+    record.x = from.x;
+    record.y = from.y;
+    record.width = from.width;
+    record.height = from.height;
+    record.flipX = from.flipX;
+    record.alpha = from.alpha;
+    record.blend = from.blend;
+    record.material = from.material;
+    record.elevation = from.elevation;
+    record.emissive = from.emissive;
+    record.emissiveGate = from.emissiveGate;
+    record.daytimeEmitter = from.daytimeEmitter;
+    record.occluder = from.occluder;
+    record.textureRevision = from.textureRevision;
+    record.sidecarRevision = from.sidecarRevision;
+    record.materialRevision = from.materialRevision;
+    record.emissiveRevision = from.emissiveRevision;
+    record.textureUpdates = from.textureUpdates;
+    record.materialTextureUpdates = from.materialTextureUpdates;
+    record.emissiveTextureUpdates = from.emissiveTextureUpdates;
+    record.channelRect = from.channelRect;
+    record.channelRevision = from.channelRevision;
+    record.pageable = from.pageable;
+    record.packedGeometry = from.packedGeometry;
+    record.surfaceCode = from.surfaceCode;
+    record.shadeExempt = from.shadeExempt;
+    record.sunSelf = from.sunSelf;
+    record.fatOptOut = from.fatOptOut;
+    record.flags = from.flags;
+    record.depthSortY = from.depthSortY;
+    record.writesDepth = from.writesDepth;
+    record.supportH = from.supportH;
+    record.sublayerRank = from.sublayerRank;
+    record.footY = from.footY;
+    record.frontCornerX = from.frontCornerX;
+    record.frontCornerY = from.frontCornerY;
+    record.ownerSlot = from.ownerSlot;
+    record.landmarkId = from.landmarkId;
+    record.paletteRamp = from.paletteRamp;
+    record.sharedLayer = from.sharedLayer;
+    record.paletteIdentity = from.paletteIdentity;
+    record.recolorIndex = from.recolorIndex;
+    record.recolorRow = from.recolorRow;
+    record.variant = from.variant;
+    record.meta = from.meta;
+    record.mirrorSource = from.mirrorSource;
+    record.mirrorFootY = from.mirrorFootY;
+    record.layer = from.layer;
+    record.poseKey = from.poseKey;
+    record.urgentPose = from.urgentPose;
+    record.walkStrip = from.walkStrip;
+    record.contentTopY = from.contentTopY;
+    record.frameGeometry = from.frameGeometry;
+    record.sequence = from.sequence;
+    return record;
+}
+
+function emitAgentRecords(drawable, sequence, frameCtx, records) {
     const sprite = drawable?.payload || drawable;
     if (!sprite) return;
     const direct = sprite.getGpuWorldRecords?.() || sprite._gpuWorldRecords || sprite._gpuFrameRecord;
@@ -1754,26 +1924,24 @@ function emitAgentRecords(drawable, sequence, records) {
     // pixel with the Canvas fallback and painted just before the body.
     const ground = sprite.getGpuGroundRecords?.(sequence - 0.01);
     if (ground) for (let i = 0; i < ground.length; i++) records.push(ground[i]);
-    // Keep the producer's extensible record separate. Atlas packing mutates
+    // Keep the producer's own record separate. Atlas packing mutates
     // the copy and reflections clone it before either backend normalizes it.
     const count = multiple ? direct.length : 1;
     for (let index = 0; index < count; index++) {
-        const record = multiple ? direct[index] : direct;
-        records.push({
-            ...record,
-            id: record.id || `agent:${sprite.agent?.id || sequence}:${index}`,
-            stableKey: record.stableKey || sprite.agent?.id || `agent:${sequence}`,
-            textureKey: record.textureKey || `agent:${sprite._spriteProfileKey || sprite.agent?.id || sequence}`,
-            material: record.material ?? materialClassId(gpuMaterialNameForProvider(sprite.agent?.provider)),
-            elevation: record.elevation ?? 0.52,
-            occluder: record.occluder ?? 0.58,
-            supportH,
-            sublayerRank: 7,
-            footY: record.footY ?? footY,
-            frontCornerX: record.frontCornerX ?? axisX,
-            ownerSlot: record.ownerSlot ?? ownerSlot,
-            sequence: sequence + index / 100,
-        });
+        const record = agentRecord(frameCtx, multiple ? direct[index] : direct);
+        record.id ||= `agent:${sprite.agent?.id || sequence}:${index}`;
+        record.stableKey ||= sprite.agent?.id || `agent:${sequence}`;
+        record.textureKey ||= `agent:${sprite._spriteProfileKey || sprite.agent?.id || sequence}`;
+        record.material ??= materialClassId(gpuMaterialNameForProvider(sprite.agent?.provider));
+        record.elevation ??= 0.52;
+        record.occluder ??= 0.58;
+        record.supportH = supportH;
+        record.sublayerRank = 7;
+        record.footY ??= footY;
+        record.frontCornerX ??= axisX;
+        record.ownerSlot ??= ownerSlot;
+        record.sequence = sequence + index / 100;
+        records.push(record);
     }
 }
 
@@ -2124,7 +2292,9 @@ export function terrainSurfaceRecords(renderer, records = [], frontier = true) {
     return records;
 }
 
-export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
+// `surfaceDepthReady`: the frame will test per-pixel surface depth, so buildings
+// may draw whole. `renderer._gpuUnslicedBuildings` says whether any did.
+export function buildGpuWorldRecords(renderer, { drawables = [], surfaceDepthReady = false } = {}) {
     const decision = decideAtlasCategories(renderer, drawables);
     if (renderer) renderer._gpuAtlasDecision = decision;
     setAttentionLightFocus(renderer?.selectedAgent?.id);
@@ -2134,13 +2304,23 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     const buildingCache = renderer ? (renderer._gpuBuildingFrameCache ||= new Map()) : new Map();
     buildingCache.clear();
     let buildingById = null;
+    const wholeBuildings = frontier && surfaceDepthReady && sceneOptions.unslicedBuildings
+        ? (renderer._gpuWholeBuildings ||= new Set()) : null;
+    wholeBuildings?.clear();
+    const pools = beginScenePool(renderer);
     const frameCtx = {
-        pool: beginScenePool(renderer),
+        pool: pools.scene,
         used: 0,
+        agentPool: pools.agents,
+        agentsUsed: 0,
         frontier,
         hasCast: false,
         cast: null,
         buildings: buildingCache,
+        drawables: drawables || [],
+        wholeBuildings,
+        columnsByBuilding: wholeBuildings && (renderer._gpuBuildingColumns ||= new Map()),
+        columnsGrouped: false,
         getBuildingById(id) {
             if (!buildingById) {
                 buildingById = renderer ? (renderer._gpuBuildingByIdCache ||= new Map()) : new Map();
@@ -2182,38 +2362,52 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
     const cue = renderer?._semanticGroundCanvas;
     if (cue && renderer._semanticGroundActive) {
         const camera = renderer.camera;
-        records.push(finalizeSceneRecord({
-            id: 'ground:semantics',
-            stableKey: 'ground:semantics',
-            textureKey: 'ground:semantics',
-            sidecarKey: '',
-            source: cue,
-            sourceWidth: cue.width,
-            sourceHeight: cue.height,
-            sx: 0,
-            sy: 0,
-            sw: cue.width,
-            sh: cue.height,
-            x: -camera.renderOffsetX / camera.zoom,
-            y: -camera.renderOffsetY / camera.zoom,
-            width: renderer._semanticGroundViewport.width / camera.zoom,
-            height: renderer._semanticGroundViewport.height / camera.zoom,
-            alpha: 1,
-            material: materialClassId('default'),
-            elevation: 0,
-            emissive: 0,
-            emissiveGate: 1,
-            occluder: 0,
-            textureRevision: renderer._semanticGroundRevision,
-            pageable: false,
-            // 4.6 — its texels are backing pixels drawn at the rounded offset:
-            // nearest on flight frames too (V9 fatOptOut).
-            fatOptOut: true,
-            // B.2 — the redraw's dirty rect (null = full upload).
-            textureUpdates: renderer._semanticGroundUpdates || null,
-            sequence: -0.75,
-            sourceKind: 'individual',
-        }));
+        const zoom = camera.zoom;
+        const scale = renderer._semanticGroundScale || cue.width / (renderer._semanticGroundViewport?.width || cue.width);
+        // Painted bounds describe visible ink. Dirty updates also include erasures
+        // and remain attached to the full texture even on a held submission.
+        const painted = sceneOptions.semanticRects ? renderer._semanticGroundRects : null;
+        // A scaled FX view can put a pixel centre exactly on a cue texel edge
+        // (even zooms). The nearest texel then depends on the quad's own
+        // interpolation, so ink there keeps the one full quad, already small
+        // at 1 / zoom. Native centres never meet an edge and take the crops.
+        const rects = painted?.length && renderer.gpuWorld?.fxView ? null : painted;
+        for (let index = 0; index < (rects?.length ?? 1); index++) {
+            const rect = rects?.[index];
+            const sx = rect?.x0 ?? 0;
+            const sy = rect?.y0 ?? 0;
+            const sw = (rect?.x1 ?? cue.width) - sx;
+            const sh = (rect?.y1 ?? cue.height) - sy;
+            records.push(finalizeSceneRecord({
+                id: 'ground:semantics',
+                stableKey: rect ? `ground:semantics:${index}` : 'ground:semantics',
+                textureKey: 'ground:semantics',
+                sidecarKey: '',
+                source: cue,
+                sourceWidth: cue.width,
+                sourceHeight: cue.height,
+                sx, sy, sw, sh,
+                x: (sx / scale - camera.renderOffsetX) / zoom,
+                y: (sy / scale - camera.renderOffsetY) / zoom,
+                width: sw / (scale * zoom),
+                height: sh / (scale * zoom),
+                alpha: 1,
+                material: materialClassId('default'),
+                elevation: 0,
+                emissive: 0,
+                emissiveGate: 1,
+                occluder: 0,
+                textureRevision: renderer._semanticGroundRevision,
+                pageable: false,
+                // 4.6 — its texels are backing pixels drawn at the rounded offset:
+                // nearest on flight frames too (V9 fatOptOut).
+                fatOptOut: true,
+                // B.2 — the redraw's dirty rect (null = full upload).
+                textureUpdates: renderer._semanticGroundUpdates || null,
+                sequence: -0.75,
+                sourceKind: 'individual',
+            }));
+        }
     }
     // SD-1 — the sun's shade: over the haze and the ground cues, under every
     // contact stamp and villager mark, where the sun trails lay before it.
@@ -2237,7 +2431,7 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
         } else if (typeof kind === 'string' && kind.startsWith('prop')) {
             canFinalize = emitPropRecords(renderer, drawable, sequence, frameCtx, records);
         } else if (kind === 'agent') {
-            emitAgentRecords(drawable, sequence, records);
+            emitAgentRecords(drawable, sequence, frameCtx, records);
         } else if (typeof drawable.buildGpuRecord === 'function') {
             next = drawable.buildGpuRecord({ renderer, sequence });
         } else if (typeof drawable.payload?.buildGpuRecord === 'function') {
@@ -2320,6 +2514,9 @@ export function buildGpuWorldRecords(renderer, { drawables = [] } = {}) {
         sequence++;
     }
     frameCtx.pool.length = frameCtx.used;
+    frameCtx.agentPool.length = frameCtx.agentsUsed;
+    if (renderer) renderer._gpuUnslicedBuildings = Boolean(wholeBuildings?.size);
+    wholeBuildings?.clear();
     buildingCache.clear();
     if (buildingById) buildingById.clear();
     packGpuAgentFrameAtlas(renderer, records, candidates);

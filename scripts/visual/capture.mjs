@@ -985,6 +985,8 @@ function installVisualCaptureHelpers(observeStructure) {
             frozenFrame = {
                 forceFreshOutput: true,
                 records: snapshotSources(ctx.records),
+                // The replay keeps the renderer's guard: whole buildings need surface depth.
+                unslicedBuildings: ctx.unslicedBuildings === true,
                 camera: ctx.camera,
                 feed: {
                     ...ctx.feed,
@@ -1352,6 +1354,7 @@ export async function captureVisualRun(options) {
                     });
 
                     const url = new URL(`${server.baseUrl}/`);
+                    url.searchParams.set('fxScale', 'native');
                     url.searchParams.set('sim', '1');
                     if (options.disablePostFx) url.searchParams.set('postfx', '0');
                     if (options.frontier || item.frontier) url.searchParams.set('frontier', '1');

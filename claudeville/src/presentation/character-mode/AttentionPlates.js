@@ -445,10 +445,10 @@ export function layoutAttentionPlates(ctx, {
         const kind = KIND[status] || (isYourMove(sprite?.agent) ? YOUR_MOVE : null);
         if (sprite?.isArrivalPending?.() || sprite?.agent?.isDeparted || sprite?._archiveAnim) continue;
         if (!sprite?.agent || !Number.isFinite(sprite.x) || !Number.isFinite(sprite.y)) continue;
-        const headY = typeof sprite._labelTopY === 'function' && typeof sprite._headTopY === 'function'
-            ? sprite._labelTopY(sprite._headTopY())
-            : sprite.y - 64;
-        const head = camera.worldToScreen(sprite.x, headY);
+        const head = kind && sprite.attentionHead
+            ? sprite.attentionHead(ctx, camera)
+            : camera.worldToScreen(sprite.x, sprite._labelTopY && sprite._headTopY
+                ? sprite._labelTopY(sprite._headTopY()) : sprite.y - 64);
         if (!kind || kind.quiet) {
             const tally = offFrameTallyItem(sprite, head, camera, viewport, mem?.tallySides, clock);
             if (tally) silent.push(tally);

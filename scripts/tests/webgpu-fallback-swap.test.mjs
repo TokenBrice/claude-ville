@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Camera } from '../../claudeville/src/presentation/character-mode/Camera.js';
+import { GpuFrameReuse } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameReuse.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { GpuWorldRenderer } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
@@ -181,3 +183,213 @@ for (const fallback of [false, true]) {
         assert.equal(renderer.worldRendererMode, fallback ? 'canvas' : 'webgl');
     });
 }
+
+function fxHost(backend = 'webgpu') {
+    const canvas = { width: 2466, height: 1352, _claudeVilleCssWidth: 2466, _claudeVilleCssHeight: 1352, _claudeVilleDpr: 1 };
+    const fxCanvas = {
+        ...canvas, style: {}, replaceWith() {},
+        cloneNode() { return { width: this.width, height: this.height, style: { ...this.style } }; },
+    };
+    const sizes = [];
+    const gpuWorld = {
+        ...world(backend), canvas: fxCanvas, width: canvas.width, height: canvas.height,
+        resize(width, height) {
+            this._canvasGeneration = (this._canvasGeneration || 0) + 1;
+            this.width = this.canvas.width = width;
+            this.height = this.canvas.height = height;
+            sizes.push([width, height]);
+        },
+    };
+    return Object.assign(host({}), {
+        canvas, fxCanvas, gpuWorld, sizes, worldRendererMode: backend, running: true,
+        camera: { x: -2.5, y: 1.5, zoom: 2, renderOffsetGpuX: -5, renderOffsetGpuY: 3, motionState: () => ({ settled: true }) },
+        _invalidateIdleFrame() {}, _noteWorldBackend() {},
+    });
+}
+
+for (const backend of ['webgl', 'webgpu']) {
+    test(backend + ' waits for a stable pose, resizes once and restores native on motion', () => {
+        const r = fxHost(backend);
+        const gpu = r.gpuWorld;
+        gpu.lastFrameReused = true;
+        assert.equal(r._syncFxView(false, false, 0), false);
+        r.camera.x += 0.01;
+        assert.equal(r._syncFxView(false, false, 100), false);
+        assert.equal(r._syncFxView(false, false, 249), false);
+        Object.assign(r, {
+            motionScale: 0, _cameraIdleStable: () => true,
+            _hasTimedIdleTransition: () => false, _pendingIdleResourceWork: () => false,
+        });
+        assert.equal(r._canSkipIdleFrame(), false);
+        assert.equal(r._syncFxView(false, false, 250), true);
+        assert.equal(gpu.lastFrameReused, false);
+        gpu.lastFrameReused = true;
+        assert.equal(r._canSkipIdleFrame(), true);
+        assert.equal(r._syncFxView(false, false, 300), false);
+        assert.deepEqual(r.sizes, [[1234, 677]]);
+        assert.deepEqual(r.fxCanvas.style, { left: '-1px', top: '-1px', width: '2468px', height: '1354px' });
+        assert.equal(r.canvas.width, 2466);
+        assert.equal(r._syncFxView(true, false, 301), true);
+        assert.equal(gpu.fxView, null);
+        assert.equal(r.fxCanvas.style.left, '');
+        assert.equal(r.fxCanvas.style.width, '2466px');
+        assert.deepEqual(r.sizes, [[1234, 677], [2466, 1352]]);
+    });
+}
+
+test('auto-camera drift after 45 seconds changes the FX grid without resizing or restarting dwell', () => {
+    for (const backend of ['webgl', 'webgpu']) for (const zoom of [2, 3]) {
+        const r = fxHost(backend);
+        const camera = r.camera = Object.assign(Object.create(Camera.prototype), {
+            canvas: r.canvas, x: 0, y: 0, zoom, _autoMode: true, _lastInputAt: 0,
+            tierZoom: tier => tier, _clampToBounds() {},
+        });
+        const reuse = r.gpuWorld._frameReuse = new GpuFrameReuse();
+        const tick = now => r._syncFxView(camera.latchGpuFrame(), false, now);
+        tick(0);
+        assert.equal(tick(150), true);
+        const pads = new Set();
+        for (let now = 45000; now < 49000; now += 125) {
+            const before = r.gpuWorld.fxView;
+            reuse.begin().commit();
+            camera._updateIdleDrift(125, now);
+            assert.ok(camera._idleDrift);
+            assert.equal(camera.motionState().settled, false);
+            const changed = tick(now);
+            const view = r.gpuWorld.fxView;
+            assert.equal(view.divisor, zoom);
+            assert.equal(r._fxPose.x, camera.x);
+            assert.equal(r._fxPose.y, camera.y);
+            assert.equal(r._fxPose.since, 0);
+            const moved = before.padX !== view.padX || before.padY !== view.padY;
+            assert.equal(changed, moved && 'submit', 'the same backing needs a new frame, not an exact one');
+            assert.equal(reuse.begin().unchanged(), !changed);
+            assert.equal(r.fxCanvas.style.left, `${-view.padX}px`);
+            assert.equal(r.fxCanvas.style.top, `${-view.padY}px`);
+            pads.add(view.padX);
+        }
+        assert.equal(pads.size, zoom);
+        assert.equal(r.sizes.length, 1);
+        r._resetFxView(r.canvas.width, r.canvas.height);
+        tick(49000);
+        camera._updateIdleDrift(200, 49200);
+        assert.equal(tick(49200), true, 'can finish a new dwell during drift');
+    }
+});
+
+test('mobile and strip shells always keep native FX backing', t => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    t.after(() => original ? Object.defineProperty(globalThis, 'document', original) : delete globalThis.document);
+    for (const cvProfile of ['mobile', 'strip']) {
+        Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: { cvProfile } } } });
+        const r = fxHost();
+        r._syncFxView(false, false, 0);
+        assert.equal(r._syncFxView(false, false, 1000), false);
+        assert.equal(r._fxPose, null);
+        assert.deepEqual(r.sizes, []);
+    }
+});
+
+test('disposing a scaled backend clears both FX offsets and restores native CSS size', () => {
+    const r = fxHost();
+    r._syncFxView(false, false, 0);
+    r._syncFxView(false, false, 150);
+    assert.equal(r.fxCanvas.style.top, '-1px');
+    r.disposeWorldBackend();
+    assert.equal(r._fxPose, null);
+    const { left, top, width, height } = r.fxCanvas.style;
+    assert.deepEqual([left, top, width, height], ['', '', '2466px', '1352px']);
+});
+
+test('FX dwell resets on touch, fractional zoom, motion, display roles, recovery and postcards', () => {
+    for (const interrupt of [
+        r => { r.camera._touchGesture = {}; }, r => { r.camera.zoom = 2.1; },
+        r => { r.camera.motionState = () => ({ settled: false }); }, r => { r.gpuWorld._display = {}; },
+        r => { r.gpuWorld._p3 = true; }, r => { r._webGpuRecovery = { entry: {} }; },
+        r => { r.camera._idleDrift = {}; r.camera._gpuLatch = { subPixel: true }; },
+        r => { r.camera.gpuLatchHeld = true; }, r => { r._postcard = true; },
+    ]) {
+        const r = fxHost();
+        r._syncFxView(false, false, 0);
+        assert.equal(r._syncFxView(false, false, 150), true);
+        interrupt(r);
+        assert.equal(r._syncFxView(false, r._postcard, 151), true);
+        assert.equal(r.gpuWorld.fxView, null);
+        assert.equal(r._fxPose, null);
+    }
+});
+
+test('?fxScale=native disables automatic scaling at mount', t => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { search: '?renderer=canvas&postfx=0&fxScale=native' } } });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'window', previous);
+        else delete globalThis.window;
+    });
+    const r = fxHost();
+    const gpuWorld = r.gpuWorld;
+    r.canvas.getContext = () => ({});
+    r.overlayCtx = {};
+    r._resizeAuxiliaryBackingStores = () => {};
+    r.agentSprites = new Map();
+    r.initializeWorldBackend(r.canvas);
+    r.gpuWorld = gpuWorld;
+    r.worldRendererMode = 'webgpu';
+    r._syncFxView(false, false, 0);
+    assert.equal(r._syncFxView(false, false, 1000), false);
+    assert.deepEqual(r.sizes, []);
+    r.postFxFeed?.dispose?.();
+});
+
+test('promoting a scaled WebGL view allocates and mounts a native WebGPU candidate', async () => {
+    const r = fxHost('webgl');
+    r._syncFxView(false, false, 0);
+    r._syncFxView(false, false, 150);
+    let clone;
+    const next = world('webgpu');
+    await r._queueWebGpuSwitch({ promise: Promise.resolve({
+        available: true, create({ canvas }) { clone = canvas; return next; },
+    }) });
+    assert.deepEqual([clone.width, clone.height, clone.style.left, clone.style.width], [2466, 1352, '', '2466px']);
+    const swap = r._beginWorldSwap();
+    assert.deepEqual(next.resized, [2466, 1352]);
+    assert.equal(r._syncFxView(false, false, 350), false);
+    assert.equal(r.fxCanvas.width, 1234);
+    next.frames = 1;
+    swap.previous.isActive = () => false;
+    r._endWorldSwap(swap);
+    assert.equal(r.fxCanvas, clone);
+    assert.equal(clone._claudeVilleCssWidth, 2466);
+    assert.equal(clone.style.top, '');
+    assert.equal(next.fxView, null);
+});
+
+test('FX allocation errors enter WebGPU fallback and restore native CSS when WebGL is unavailable', t => {
+    t.mock.method(console, 'warn', () => {});
+    const r = fxHost();
+    r.gpuWorld.resize = () => { throw new Error('allocation failed'); };
+    r.gpuWorld._fail = GpuWorldRendererWebGPU.prototype._fail;
+    r._worldModeActive = true;
+    r._backendSelection = { webglNote: 'none' };
+    r._scheduleWebGpuReprobe = () => {};
+    r._syncFxView(false, false, 0);
+    assert.equal(r._syncFxView(false, false, 150), true);
+    assert.equal(r.gpuWorld.failure.summary, 'resize: allocation failed');
+    assert.equal(r.gpuWorld.contextHealthy, false);
+    r._fallBackFromWebGpu({ inFrame: true });
+    assert.equal(r.worldRendererMode, 'canvas');
+    assert.equal(r.gpuWorld, null);
+    assert.deepEqual([r.fxCanvas.style.left, r.fxCanvas.style.top], ['', '']);
+});
+
+test('a rebuilt backing redraws at native size and requires a new dwell', () => {
+    const r = fxHost();
+    r._syncFxView(false, false, 0);
+    r._syncFxView(false, false, 150);
+    r.gpuWorld._canvasGeneration++;
+    assert.equal(r._syncFxView(false, false, 2000), true);
+    assert.equal(r.gpuWorld.fxView, null);
+    assert.equal(r._syncFxView(false, false, 2149), false);
+    assert.equal(r._syncFxView(false, false, 2150), true);
+    assert.deepEqual(r.sizes, [[1234, 677], [2466, 1352], [1234, 677]]);
+});

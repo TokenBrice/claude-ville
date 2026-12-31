@@ -206,8 +206,8 @@ export function clampGpuLights(lights = [], limit = 16, hardLimit = limit, cache
 // (emitter height, face normal nx, ng, role code), row 2 (shader rgb,
 // envelope share), row 3 (owner slot, landmark id, LIGHT_RECORD_FLAGS,
 // column reach). The R16UI tile index (unit 10) holds, per 64x64 backing-px
-// tile (tx, ty), texel (tx * LIGHT_TILE_STRIDE, ty) = count and the next
-// `count` texels the admitted light indices in admission order.
+// tile (tx, ty), the union count, packed indices and receiver masks.
+// CPU admission retains one word per index. GpuFrameState packs the upload.
 export const MAX_LIGHT_RECORDS = 256;
 export const LIGHT_RECORD_ROWS = 4;
 export const LIGHT_TILE_PX = 64;

@@ -9,8 +9,8 @@ import { isAttentionStatus } from '../../domain/services/StatusResolver.js';
 import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { repoProfile } from '../shared/RepoColor.js';
 import { Camera } from './Camera.js';
-import { createMotionClock, SPEED_RUNGS } from './MotionClock.js';
-import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, ambientFrame } from './FramePacing.js';
+import { createMotionClock } from './MotionClock.js';
+import { AMBIENT_FRAME_PACING, FAST_VESSEL_PX_PER_FRAME, MAX_FRAME_SCALE, MAX_SIMULATION_MS, ambientFrame } from './FramePacing.js';
 import { takeLiveMoment } from './EffectStamps.js';
 import {
     createFrameEnvelope,
@@ -222,8 +222,8 @@ function nearestBuildingDoorKey(buildings, footX, footY) {
 const AGENT_SCREEN_CULL_MARGIN = 420;
 const SLOW_SYSTEMS_INTERVAL_MS = 250;
 const STATIONARY_COHORTS = 4;
-// AgentMotionController clamps frameScale to three 16 ms steps per update.
-const MAX_DWELL_STEP_MS = 3 * 16;
+// AgentMotionController advances at most MAX_FRAME_SCALE per update.
+const MAX_DWELL_STEP_MS = MAX_SIMULATION_MS;
 const STATIONARY_OVERLAP_INTERVAL_MS = 420;
 // 2.4 — affinity proximity: how often ally pairs are re-evaluated.
 const AFFINITY_PROXIMITY_INTERVAL_MS = 5000;
@@ -2167,7 +2167,11 @@ export class IsometricRenderer {
         // static scene: the last rendered frame staged exactly the inputs it
         // had already presented, so nothing this predicate cannot see was
         // still changing. Every changed input renders and re-confirms.
-        if (this.gpuWorld?.isActive?.() && this.gpuWorld.lastFrameReused !== true) return false;
+        if (this.gpuWorld?.isActive?.()) {
+            if (this.gpuWorld.lastFrameReused !== true) return false;
+            // Keep painting through the flight latch and the 150 ms dwell.
+            if (this.camera && Boolean(this.gpuWorld.fxView) !== Boolean(this._fxScaleWanted?.())) return false;
+        }
         return this.motionScale <= 0
             && !this.inspectionGlass?.isActive()
             && !this._idleFrameDirty
@@ -2189,14 +2193,17 @@ export class IsometricRenderer {
         this._idleFrameDirty = false;
     }
 
-    // FP-1b — ambient-only frames wait for the 30 fps cadence (FramePacing.js
+    // FP-1b — ambient frames wait for the focused or unfocused cadence (FramePacing.js
     // `ambientFrame`). The verdict on the last frame (walkers, comets,
     // strikes, moments, a camera that moved) holds until the next one; what
-    // can change between frames, the camera's own easing and the pointer, is
-    // read at the tick.
-    _ambientTick(tickMs) {
+    // can change between frames (camera easing, pointer input and duty
+    // pacing after a timestamp readback) is read at the tick.
+    _ambientTick(tickMs, dutyPaced = this.gpuWorld?.dutyState?.pace30 ?? false) {
         if (!AMBIENT_FRAME_PACING || !this._ambientHint) return false;
-        return ambientFrame({ cameraMoving: this._cameraEasing(), msSinceInput: tickMs - this._pointerInputAt });
+        return ambientFrame({
+            dutyPaced, fastWalker: this._fastWalker, fastVessel: this._fastVessel,
+            cameraMoving: this._cameraEasing(), msSinceInput: tickMs - this._pointerInputAt,
+        });
     }
 
     _noteAmbientFrame() {
@@ -2204,9 +2211,9 @@ export class IsometricRenderer {
         if (!AMBIENT_FRAME_PACING) return;
         try {
             const arrival = this.arrivalDeparture;
+            this._fastWalker = this._fastWalkerOnScreen();
+            this._fastVessel = this._fastVesselOnScreen();
             this._ambientHint = ambientFrame({
-                fastWalker: this._fastWalkerOnScreen(),
-                fastVessel: this._fastVesselOnScreen(),
                 cameraMoving: this._cameraMovedSinceAmbientFrame() || this._cameraEasing(),
                 cometInFlight: Boolean(arrival?.dispatches?.size || arrival?.merges?.size || arrival?.orphanReturns?.length),
                 strikeActive: this._frameStrikeActive === true,
@@ -2217,13 +2224,13 @@ export class IsometricRenderer {
         }
     }
 
-    // A body in view (the render's own visible set) walking or running above
-    // the stroll rung.
+    // Only an urgent trip with the run strip engaged needs 60 fps.
     _fastWalkerOnScreen() {
+        const now = Date.now();
         const sprites = this._visibleSortedSprites;
         for (let index = 0; index < sprites.length; index++) {
             const sprite = sprites[index];
-            if (sprite?.moving && (sprite._running || sprite._gaitSpeed > SPEED_RUNGS[0])) return true;
+            if (sprite?.moving && sprite._running && sprite._urgentRunDue?.(now)) return true;
         }
         return false;
     }
@@ -2329,9 +2336,10 @@ export class IsometricRenderer {
         const gpu = this.gpuWorld;
         const postFx = this.postFx;
         const ladder = (gpu?.qualityLadder ?? postFx?.ladder)?.getState();
+        const duty = gpu?.dutyState;
         return snapshotFrameEnvelope(this._frameEnvelope, {
             gpuMs: gpu?.gpuMs ?? (postFx?.timerExtension ? postFx.gpuMs : null),
-            qualityLevel: ladder?.effectiveLevel,
+            qualityLevel: ladder || duty ? Math.max(ladder?.effectiveLevel ?? 0, duty?.dutyFloor ?? 0) : undefined,
             qualityReason: ladder?.lastDecisionReason,
         });
     }
@@ -2952,7 +2960,7 @@ export class IsometricRenderer {
         for (const emitter of this.ambientEmitters) {
             if (spawned >= 1) break;
             const localBudget = this._ambientEmitterBudget(emitter);
-            const frameScale = Math.max(0, Math.min(3, dt / 16));
+            const frameScale = Math.max(0, Math.min(MAX_FRAME_SCALE, dt / 16));
             const chance = 1 - Math.pow(1 - Math.max(0, Math.min(1, emitter.chance * particleBudget * localBudget)), frameScale);
             if (Math.random() < chance) {
                 // 0.6 — the mote rises 18 px over its emitter's ground point.

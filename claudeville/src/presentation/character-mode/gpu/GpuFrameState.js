@@ -4,6 +4,7 @@
 // "Frame state"). A resolver that runs every frame fills a caller-owned
 // scratch (`out` / `state`) instead of allocating; the scratch factories
 // below build one per backend.
+import { sceneOptions } from './GpuSceneOptions.js';
 import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
 import {
     aerialHazeStart,
@@ -35,6 +36,9 @@ import {
     LIGHT_BREATH_SHIFT,
     LIGHT_RECORD_FLAGS,
     LIGHT_RECORD_ROWS,
+    LIGHT_TILE_PX,
+    LIGHT_TILE_STRIDE,
+    WATER_COLUMN_REACH,
     LIGHT_ROLE_CODES,
     lightLaysColumn,
     localLightPhaseForLighting,
@@ -344,19 +348,33 @@ export function resolveCamera(camera, scale = 1, out = { xy: [0, 0], scale: 0 })
     return out;
 }
 
+// The padded FX origin is translated in backing pixels. Projection adds
+// camera.xy in world units before multiplying by the effective scale.
+export function resolveFxCamera(camera, view, out) {
+    const resolved = resolveCamera(camera, view?.scale ?? 1, out);
+    if (view) {
+        const nativeScale = resolved.scale * view.divisor;
+        resolved.xy[0] += view.padX / nativeScale;
+        resolved.xy[1] += view.padY / nativeScale;
+    }
+    return resolved;
+}
+
 /**
  * 4.6 (PT-2) — a flight frame samples fat pixels: exactly when the backing
  * scale k = zoom × dpr or the camera offset (in backing px) is fractional.
  * A boolean `override` forces the gate (the byte-identity A/B).
  */
-export function resolveFatPixels(camera, override = null) {
+export function resolveFatPixels(camera, override = null, view = null) {
     if (typeof override === 'boolean') return override;
     const dpr = Math.max(0.25, finite(camera?._dpr?.(), 1));
     const zoom = Math.max(0.01, finite(camera?.zoom, 1));
     const fractional = (value) => Math.abs(value - Math.round(value)) > 1e-4;
     const offsetX = finite(camera?.renderOffsetGpuX, finite(camera?.renderOffsetX, 0)) * dpr;
     const offsetY = finite(camera?.renderOffsetGpuY, finite(camera?.renderOffsetY, 0)) * dpr;
-    return fractional(zoom * dpr) || fractional(offsetX) || fractional(offsetY);
+    const z = view?.divisor ?? 1;
+    return fractional(zoom * dpr / z) || fractional((offsetX + (view?.padX ?? 0)) / z)
+        || fractional((offsetY + (view?.padY ?? 0)) / z);
 }
 
 export function createWaterFx() {
@@ -915,6 +933,7 @@ export function createLightFrameState() {
         recordsPrev: new Float32Array(floats),
         recordsCount: -1,
         tileIndex: new Uint16Array(0),
+        packedTiles: new Uint16Array(0),
     };
 }
 
@@ -967,6 +986,64 @@ function reuseLightBins(state, ranked, view, width, height, cap, wet) {
         if (ranked[i] === admitted[slot]) inputs.slots[slot++] = i;
     }
     return false;
+}
+
+// R16UI tile: union count, 12 low-byte-first pairs, then ground, upright
+// and water masks (two words each). Bits address positions in the union,
+// never global light indices. Keep the CPU union intact for admission reuse.
+// Shaders walk the ground and water masks. Upright receivers walk the union
+// pairs instead, so the upright mask only documents and tests that set.
+export function packReceiverTiles(bins, view, wet, out) {
+    const { index, admitted, tilesX } = bins;
+    if (out?.length !== index.length) out = new Uint16Array(index.length);
+    else out.fill(0);
+    if (!sceneOptions.receiverLights) {
+        out.set(index);
+        return out;
+    }
+    const s = Math.max(1e-6, finite(view.scale, 1));
+    const [cx, cy] = view.xy;
+    // Inverse projection of the same one-world + two-backing pixel margin
+    // used by the union. Compute it once per tile, outside the slot loop.
+    for (let tile = 0, base = 0; base < index.length; tile++, base += LIGHT_TILE_STRIDE) {
+        const count = index[base];
+        if (!count) continue;
+        out[base] = count;
+        const tx = tile % tilesX;
+        const ty = Math.floor(tile / tilesX);
+        const left = (tx * LIGHT_TILE_PX - 2) / s - cx - 1;
+        const right = ((tx + 1) * LIGHT_TILE_PX + 2) / s - cx + 1;
+        const top = (ty * LIGHT_TILE_PX - 2) / s - cy - 1;
+        const bottom = ((ty + 1) * LIGHT_TILE_PX + 2) / s - cy + 1;
+        let ground = 0, upright = 0, water = 0;
+        for (let n = 0; n < count; n++) {
+            const slot = index[base + n + 1];
+            out[base + 1 + (n >>> 1)] |= slot << ((n & 1) * 8);
+            const light = admitted[slot];
+            const x = light.footX, y = light.footY;
+            const r = Math.max(1, finite(light.radiusWorld, 64));
+            const bit = 1 << n;
+            const only = light.waterOnly === true;
+            if (!only) {
+                upright |= bit;
+                if (x + r >= left && x - r < right && y - r / 2 < bottom
+                    && y + r * (wet ? 1.3 : 0.5) >= top) ground |= bit;
+            }
+            if (only || lightLaysColumn(light)) {
+                const half = 7 + Math.floor(r / 32);
+                const start = y + (only ? Math.max(0, finite(light.height)) : 0);
+                const end = start + WATER_COLUMN_REACH * r * Math.max(1, finite(light.columnReach, 1));
+                if (x + half >= left && x - half < right && start - 2 < bottom && end + 2 >= top) water |= bit;
+            }
+        }
+        out[base + 13] = ground;
+        out[base + 14] = ground >>> 16;
+        out[base + 15] = upright;
+        out[base + 16] = upright >>> 16;
+        out[base + 17] = water;
+        out[base + 18] = water >>> 16;
+    }
+    return out;
 }
 
 // 2.4 — the light records and tile index move their revision only on change.
@@ -1041,8 +1118,8 @@ export function resolveLights(feed, camera, level, {
     const ranked = daylightSuppressesLights
         ? NO_LIGHTS
         : clampGpuLights(feed.lights, candidateCap, candidateCap, state.admissionCache);
-    // The scene pass's own camera (backing px = (world + xy) x scale), so a
-    // tile holds exactly the lights that can reach its fragments.
+    // Admission uses the native projection. Both fragment shaders convert
+    // their FX position back to this grid before looking up a tile.
     const frameView = view || resolveCamera(camera);
     const reused = reuseLightBins(state, ranked, frameView, width, height, lightLimit, state.wetReflectionCount > 0);
     const bins = state.bins;
@@ -1131,7 +1208,8 @@ export function resolveLights(feed, camera, level, {
     state.tilesX = bins.tilesX;
     state.tilesY = bins.tilesY;
     if (clusters && (!reused || !state.tiles)) {
-        const index = bins.index;
+        // Receiver spans can change while the union spans stay identical.
+        const index = state.packedTiles = packReceiverTiles(bins, frameView, state.wetReflectionCount > 0, state.packedTiles);
         if (state.tileIndex.length !== index.length) {
             state.tileIndex = new Uint16Array(index.length);
             state.tilesRevision++;

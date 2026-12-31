@@ -113,6 +113,7 @@ import {
     lightFootFor, surfaceCodeAt, surfaceHeights, staticLightSources, apertureSources,
     ritualLightSources, updateNightLightGates,
 } from './BuildingLightSources.js';
+import { MAX_FRAME_SCALE } from './FramePacing.js';
 
 export { LIGHTHOUSE_COLUMN_COLOR, LIGHTHOUSE_COLUMN_FLASH_GAINS, lampsLitAt, SOURCE_HALO_RADIUS_CAP } from './BuildingLightSources.js';
 export { PHAROS_FLASH_STEP_MS, PHAROS_FLASH_PERIOD_STEPS, pharosFlashCourseAt } from './buildings/WatchtowerPainters.js';
@@ -353,7 +354,7 @@ function hashText(value) {
 }
 
 function chanceForDt(chancePerFrame, dt = 16) {
-    const frameScale = Math.max(0, Math.min(3, dt / 16));
+    const frameScale = Math.max(0, Math.min(MAX_FRAME_SCALE, dt / 16));
     return 1 - Math.pow(1 - clamp01(chancePerFrame), frameScale);
 }
 

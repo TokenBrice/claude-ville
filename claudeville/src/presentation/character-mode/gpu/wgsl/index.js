@@ -23,13 +23,13 @@ import { GRADE_WGSL } from './grade.js';
 import { COMPOSITE_MAIN_WGSL, COMPOSITE_ROLES_BINDINGS_WGSL, COMPOSITE_ROLES_MAIN_WGSL, DISPLAY_COLOR_WGSL } from './composite.js';
 import { particleWgsl } from './particle.js';
 import { FAT_TAPS_WGSL } from './fatTaps.js';
-import { ATMOSPHERE_SCENE_WGSL, ATMOSPHERE_WGSL } from './atmosphere.js';
+import { atmosphereSceneWgsl, ATMOSPHERE_WGSL } from './atmosphere.js';
 import { SEAM_WGSL } from './seam.js';
-import { WATER_SCENE_WGSL, WATER_WGSL } from './water.js';
+import { waterSceneWgsl, WATER_WGSL } from './water.js';
 import { MATERIAL_WGSL } from './material.js';
 import { CUE_RUN_WGSL } from './cueRun.js';
 import { OPEN_SEA_WGSL } from './openSea.js';
-import { MARK_SCENE_VERTEX_WGSL, SCENE_WGSL, sceneWgsl } from './scene.js';
+import { MARK_SCENE_VERTEX_WGSL, sceneWgsl } from './scene.js';
 
 export {
     BATCH_UNIFORM_LAYOUT,
@@ -76,7 +76,7 @@ const MARK_ROLES_WGSL = /* wgsl */ `
  * The scene module: record vertex stage `sceneVs`, the MRT fragment `sceneFs`
  * and the mark fragment `markFs`, over group 0 (frame) and group 1 (batch).
  */
-export function assembleScene({ cleanBed = false } = {}) {
+export function assembleScene({ cleanBed = false, kind = 'generic' } = {}) {
     return [
         'diagnostic(off, derivative_uniformity);',
         WGSL_COMMON,
@@ -85,13 +85,13 @@ export function assembleScene({ cleanBed = false } = {}) {
         GRADE_WGSL,
         FAT_TAPS_WGSL,
         ATMOSPHERE_WGSL,
-        ATMOSPHERE_SCENE_WGSL,
+        atmosphereSceneWgsl(kind),
         SEAM_WGSL,
         WATER_WGSL,
-        WATER_SCENE_WGSL,
+        waterSceneWgsl(kind),
         MATERIAL_WGSL,
         CUE_RUN_WGSL,
-        cleanBed ? sceneWgsl(false, true) : SCENE_WGSL,
+        sceneWgsl(false, cleanBed, kind),
         MARK_WGSL,
     ].join('\n');
 }

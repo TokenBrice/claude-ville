@@ -101,8 +101,8 @@ void main() {
     float alpha = v_color.a;
     if ((v_shape.y & ${GPU_PARTICLE_FLAGS.graded}u) != 0u) {
         // Matter (dust, smoke, leaves) takes the frame's C2 grade.
-        vec2 px = vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y);
-        rgb = applyGradeVignette(applyTimeGrade(rgb, true), px, u_resolution);
+        vec2 px = nativePixel(vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y));
+        rgb = applyGradeVignette(applyTimeGrade(rgb, true), px, u_nativeResolution);
     }
     // Light (embers, sparks, motes) keeps its colour and feeds bloom; its
     // emission alpha is its own coverage, so a fading spark never punches a

@@ -349,6 +349,8 @@ test('the World replays any registered overlay-safe category after resident outp
         const render = renderer.gpuWorld.render.bind(renderer.gpuWorld);
         renderer.gpuWorld.render = frame => { order.push(backend); return render(frame); };
         assert.equal(renderWorldFrame(renderer), true);
-        assert.deepEqual(order.splice(0), [backend, [overlay, 'item-1']]);
+        const tracked = renderer._overlayDirtyTracker.ctx;
+        assert.equal(tracked.canvas, overlay.canvas);
+        assert.deepEqual(order.splice(0), [backend, [tracked, 'item-1']]);
     }
 });

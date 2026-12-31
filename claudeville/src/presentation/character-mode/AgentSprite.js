@@ -67,7 +67,7 @@ import {
     routineStatusGate,
     selectionChevronClearance,
 } from './AgentGroundMarks.js';
-import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyPlacementMoving, clearBodyFrame, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
+import { DISTRESS_LIMITED, IMPOSTOR_BOX, WORK_STRIP_GROUPS, holdsWorkPose, bodyPlacement, bodyPlacementMoving, clearBodyFrame, drawAtScreenPosition, releaseXraySilhouetteCache, validSpriteSource } from './AgentDrawPhases.js';
 import { AgentBehaviorState } from './AgentBehaviorState.js';
 import { classifyTool } from '../../domain/services/ToolIdentity.js';
 import { dialogueSourceLabel } from '../../config/dialogue.js';
@@ -1277,6 +1277,12 @@ export class AgentSprite {
         return this._visualAnchorY() + (this._bodyBox || DEFAULT_BODY_BOX).top;
     }
 
+    attentionHead(ctx, camera) {
+        const anchor = bodyPlacement(this, ctx, camera.zoom, this._visualAnchorY());
+        const top = anchor.y + (this._bodyBox || DEFAULT_BODY_BOX).top;
+        return camera.worldToScreen(anchor.x, this._labelTopY(top, camera.zoom));
+    }
+
     // Contact-shadow width follows the body's idle silhouette for its current
     // facing, so the shadow does not shimmer with swinging arms mid-stride.
     _stableContentWidth() {
@@ -1887,8 +1893,8 @@ export class AgentSprite {
 
     // Top edge for head-anchored labels (bubbles, emotes, glyphs). The
     // selected agent's labels clear its chevron so nothing crosses the body.
-    _labelTopY(contentTopY) {
-        return this.selected ? contentTopY - selectionChevronClearance(this._zoom || 1) - 1 : contentTopY;
+    _labelTopY(contentTopY, zoom = this._zoom || 1) {
+        return this.selected ? contentTopY - selectionChevronClearance(zoom) - 1 : contentTopY;
     }
 
     // X-ray pass: re-blits the body cell exactly as this frame laid it out
@@ -1916,7 +1922,8 @@ export class AgentSprite {
         drawXraySilhouetteAtScreenPosition(this, ctx, mode, occluders, contextReady);
     }
 
-    setGpuWorldEnabled(enabled) {
+    setGpuWorldEnabled(enabled, divisor = 1) {
+        this._bodyFxDivisor = enabled ? divisor : 1;
         if (!enabled) this._ritualDownbeatGpuOwned = false;
         this.gpuOverlayRenderer.setEnabled(enabled);
     }
@@ -4162,8 +4169,10 @@ export class AgentSprite {
         // included), recomputed from the current position.
         const moving = bodyPlacementMoving(this);
         const zoom = this._zoom || 1;
-        const dx = screenX - snapBodyPx(this.x, moving, zoom, this._placeDpr || 1);
-        const dy = screenY - snapBodyPx(this.y - this._currentBridgeLift(), moving, zoom, this._placeDpr || 1);
+        // Use the last draw's effective DPR, including its resident FX divisor.
+        const dpr = this._placeDpr || 1;
+        const dx = screenX - snapBodyPx(this.x, moving, zoom, dpr);
+        const dy = screenY - snapBodyPx(this.y - this._currentBridgeLift(), moving, zoom, dpr);
         return dx > box.left - HIT_PAD && dx < box.right + HIT_PAD
             && dy > box.top - HIT_PAD && dy < Math.max(box.bottom, 4) + HIT_PAD;
     }

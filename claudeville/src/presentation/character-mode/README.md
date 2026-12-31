@@ -34,7 +34,7 @@ The [Three Waters art direction record](../../../../docs/three-waters.md) covers
 | `WorldInput.js` | Keyboard shortcuts, click/touch dispatch, hover resolution, and long-press `WorldHoverPlate`. |
 | `Camera.js`, `CameraCurves.js`, `CameraDirector.js`, `CameraTourPlanner.js`, `PromenadeRail.js` | Pan, zoom ladder, shot scales, glides, flight frames, spring follow, touch input, tour target planning, Ambient promenade rail, and `FREE \| AUTO \| AMBIENT` ownership ([`docs/camera.md`](docs/camera.md)). |
 | `AttentionFraming.js`, `FramingSubjects.js` | Pure world-space fit, shared subject point-cloud/box builders, and ranking for `A` attention framing and director shots ([`docs/camera.md`](docs/camera.md)). |
-| `CanvasBudget.js`, `RevealBands.js`, `FramePacing.js` | Effective DPR/backing caps, container hold-colour bands (`0.3`), and 60/30 fps frame pacing (`FP-1a`/`FP-1b`). |
+| `CanvasBudget.js`, `RevealBands.js`, `FramePacing.js` | Effective DPR/backing caps, container hold-colour bands (`0.3`), and 60/30/20 fps frame pacing (`FP-1a`/`FP-1b`: active / ambient / unfocused ambient). |
 | `Projection.js`, `SurfaceProjection.js`, `TileKey.js` | Pure 2:1 iso tile↔world projections, sculpted terrace elevations/ray-plane picking (`E2_SCULPTED_SITES`), and numeric tile key formatting. |
 | `DrawablePass.js`, `SceneCategoryRegistry.js` | Shared depth-sorted pass (`createDepthDrawable`, sorting, culling, `buildGpuRecordsFromDrawables`) and backend scene-category registry (`harbor-hulls`, harbor traffic/wildlife, landmark activity, bridge lanterns). |
 | `Postcard.js` | `P` postcard PNG export (`withPostcardFrame` suppresses and verifies 0 text calls; `Shift+P` opens `../shared/PostcardStudio.js`). |

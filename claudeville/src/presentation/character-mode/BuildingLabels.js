@@ -1,3 +1,4 @@
+import { sceneOptions } from './gpu/GpuSceneOptions.js';
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { REST_SEATS } from '../../config/townPlan.js';
 import { STATUS_VISUALS, WORLD_BODY_FONT_11 } from '../../config/theme.js';
@@ -80,6 +81,146 @@ export function wordFitLabel(value, maxChars = 12) {
     return cut > 0 ? text.slice(0, cut) : text.split(' ')[0];
 }
 
+const PLACEMENT_REFRESH_MS = 100;
+const NO_BOXES = Object.freeze([]);
+// Inputs that change on every frame make each key a wasted miss: after this
+// many in a row the solve runs bare for a stretch, then samples again.
+const PLACEMENT_MISS_LIMIT = 4;
+const PLACEMENT_COOLDOWN_FRAMES = 30;
+
+const spriteIds = new Map();
+function buildingSpriteId(type) {
+    let id = spriteIds.get(type);
+    if (!id) spriteIds.set(type, id = `building.${type}`);
+    return id;
+}
+
+// The placement's scalar inputs, written into `key` in place. The camera and
+// dpr stand for the overlay transform, and `foreignMasks` is one array until a
+// mask or its place changes. Bodies, names and beacons are left out: they move
+// every frame, and `boardsStillClear` asks of them only what the boards need.
+function writePlacementKey(key, sprite, ctx, camera, viewport, dpr, counts, options) {
+    const { canvas } = ctx;
+    let n = 0;
+    key[n++] = camera.renderOffsetX;
+    key[n++] = camera.renderOffsetY;
+    key[n++] = camera.zoom;
+    key[n++] = dpr;
+    key[n++] = viewport?.width;
+    key[n++] = viewport?.height;
+    key[n++] = canvas?.width;
+    key[n++] = canvas?.height;
+    key[n++] = canvas?._claudeVilleCssWidth;
+    key[n++] = labelFontRevision;
+    key[n++] = sprite.hovered;
+    key[n++] = sprite.harborStatus?.failedPushActive;
+    key[n++] = sprite.plaqueAttention?.count;
+    key[n++] = sprite.plaqueAttention?.bucket;
+    key[n++] = options.zoom;
+    key[n++] = options.restZoom;
+    key[n++] = options.mode;
+    key[n++] = options.scaleMode;
+    key[n++] = options.theatreMode;
+    key[n++] = options.readMode;
+    key[n++] = options.selectedType;
+    key[n++] = options.hoveredType;
+    key[n++] = options.bannerRaised;
+    key[n++] = options.foreignMasks;
+    const { reserved, ledgerRows, squadRows } = options;
+    key[n++] = reserved?.length || 0;
+    if (reserved) for (const r of reserved) {
+        key[n++] = r.left;
+        key[n++] = r.top;
+        key[n++] = r.right;
+        key[n++] = r.bottom;
+    }
+    key[n++] = ledgerRows.length;
+    for (const row of ledgerRows) {
+        key[n++] = row.label;
+        key[n++] = row.tail;
+        key[n++] = row.tailColor;
+        key[n++] = row.color;
+        key[n++] = row.profile?.key;
+        key[n++] = row.profile?.accent;
+    }
+    key[n++] = squadRows.length;
+    for (const row of squadRows) {
+        key[n++] = row.label;
+        key[n++] = row.color;
+        key[n++] = row.profile?.key;
+        key[n++] = row.profile?.accent;
+        key[n++] = row.muster?.out;
+        key[n++] = row.muster?.returned;
+    }
+    key[n++] = sprite.buildings.length;
+    for (const b of sprite.buildings) {
+        const id = buildingSpriteId(b.type);
+        const center = sprite._buildingScreenCenter(b);
+        const dims = sprite.assets.getDims(id);
+        const anchor = sprite.assets.getAnchor(id);
+        const patrons = sprite.plaquePatrons?.get(b.type);
+        key[n++] = b.type;
+        key[n++] = b.label;
+        key[n++] = b.labelPriority;
+        key[n++] = b.visible;
+        key[n++] = b.status;
+        key[n++] = b.badgeText;
+        key[n++] = center.x;
+        key[n++] = center.y;
+        key[n++] = dims?.w;
+        key[n++] = dims?.h;
+        key[n++] = anchor?.[0];
+        key[n++] = anchor?.[1];
+        key[n++] = sprite.assets.getMask?.(id);
+        key[n++] = counts.get(b.type);
+        key[n++] = patrons?.count;
+        key[n++] = patrons?.age;
+        key[n++] = patrons?.full;
+        if (!options.readMode) continue;
+        const rows = sprite._readPlaques?.get(b.type);
+        key[n++] = rows?.length || 0;
+        if (rows) for (const row of rows) key[n++] = row;
+    }
+    key.length = n;
+    return key;
+}
+
+// The live obstacles against the cached boards: a name or beacon must miss
+// each board and post by the solver's own margin, and a box that may lie under
+// a board (the caption band) must still lie as it did when the board was placed.
+function boardsStillClear(memo, nameBoxes, softBoxes) {
+    for (const { plaque, options } of memo.boards) {
+        const { x, y, labelScale, poleBottom } = options;
+        if (plaqueHitsBoxes(x, y, plaque.width * labelScale, plaque.height * labelScale, 2 * labelScale,
+            nameBoxes, poleBottom, labelScale)) return false;
+    }
+    let at = 0;
+    for (const board of memo.rects) {
+        for (const box of softBoxes) {
+            if (!boxesOverlap(board, box)) continue;
+            if (memo.under[at] !== box.left || memo.under[at + 1] !== box.top
+                || memo.under[at + 2] !== box.right || memo.under[at + 3] !== box.bottom) return false;
+            at += 4;
+        }
+    }
+    return at === memo.under.length;
+}
+
+function boxesUnder(rects, softBoxes) {
+    const under = [];
+    for (const board of rects) {
+        for (const box of softBoxes) if (boxesOverlap(board, box)) under.push(box.left, box.top, box.right, box.bottom);
+    }
+    return under;
+}
+
+function finishPlaqueFrame(sprite, drawnTypes) {
+    // Only this frame's brackets own their members. Never memoize their tally.
+    for (const type of sprite._bracketTallyTypes || []) drawnTypes.add(type);
+    sprite._bracketTallyTypes?.clear();
+    sprite.plaqueDrawnTypes = drawnTypes;
+}
+
 // T3 — carved district plaques (plan 5.3, contract C5). One square walnut
 // board per building: a lit top row, a shaded bottom row, a 1 px outline
 // and nail heads; the authored EventShapes district motif; the name in
@@ -119,6 +260,9 @@ export function wordFitLabel(value, maxChars = 12) {
 // leaving the resting pass's records untouched.
 export function drawLabels(ctx, {
     zoom = 1,
+    camera = null,
+    dpr = ctx.canvas?._claudeVilleDpr ?? globalThis.devicePixelRatio ?? 1,
+    viewport = null,
     occupiedBoxes = [],
     harborPendingRepos = [],
     squads = [],
@@ -148,23 +292,64 @@ export function drawLabels(ctx, {
         this._theatreMode = Boolean(theatreMode);
     }
     const district = isDistrictZoom(restZoom);
-    const normalizedOccupiedBoxes = normalizeBoxes(occupiedBoxes);
     const harborLedgerRows = buildHarborLedgerRows(harborPendingRepos);
     const musterRows = this._musterRows(squads);
     const plaqueCounts = this._plaqueCountsByType();
-    const view = this._plaqueWorldViewport(ctx, labelScale);
     // SM-7 — a plaque never covers a drawn identity label (T4 name or T2
     // plate) or a T1 plate: the renderer's label pass hands those rects
     // over as `identityWorldRects` just before this call. Names never
     // move; a plaque that cannot clear them in any candidate or fallback
     // is not drawn this frame.
     const nameBoxes = normalizeBoxes(this.identityWorldRects || []);
+    // The renderer passes one list as both the names and the occupied boxes.
+    const aliased = occupiedBoxes === this.identityWorldRects;
+    const normalizedOccupiedBoxes = aliased ? nameBoxes.slice() : normalizeBoxes(occupiedBoxes);
+    // Direct callers may supply attention separately from the name layer.
+    for (const box of this.attentionWorldRects || []) {
+        if (!this.identityWorldRects?.includes(box)) nameBoxes.push(...normalizeBoxes([box]));
+    }
+    const foreignMasks = this._signForeignMasks(worldAsh !== undefined ? worldAsh : worldAshFromBox(this, worldAshBox));
+    const bannerRaised = Boolean(this.attentionBanner?.count);
+    let memo;
+    if (!glassPass) {
+        const previous = this._placementMemo;
+        this._placementMemo = null;
+        if (this._placementCooldown > 0) {
+            this._placementCooldown--;
+        } else if (sceneOptions.labelMemo && camera && camera.motionState?.().settled !== false) {
+            const now = performance.now();
+            // A name never lies under a board, so an aliased list has no soft boxes.
+            const softBoxes = aliased ? NO_BOXES : normalizedOccupiedBoxes;
+            // Two arrays in turn: the memo keeps the one it was solved from.
+            const keys = this._placementKeys || (this._placementKeys = [[], []]);
+            const key = writePlacementKey(previous?.key === keys[0] ? keys[1] : keys[0], this, ctx, camera, viewport, dpr, plaqueCounts, {
+                zoom, restZoom, mode, scaleMode, theatreMode, readMode, selectedType, hoveredType, bannerRaised,
+                foreignMasks, reserved, ledgerRows: harborLedgerRows, squadRows: musterRows,
+            });
+            if (previous && now >= previous.at && now - previous.at < PLACEMENT_REFRESH_MS
+                && sameEntries(previous.key, key) && boardsStillClear(previous, nameBoxes, softBoxes)) {
+                this._placementMemo = previous;
+                this._placementMisses = 0;
+                for (const rect of previous.rects) plaqueRects.push({ ...rect });
+                for (const { plaque, options } of previous.boards) this._paintPlaque(ctx, plaque, options);
+                finishPlaqueFrame(this, new Set(previous.types));
+                return;
+            }
+            if (previous) this._placementMisses = (this._placementMisses || 0) + 1;
+            if (this._placementMisses >= PLACEMENT_MISS_LIMIT) {
+                // One more miss after the stretch starts the next one.
+                this._placementMisses = PLACEMENT_MISS_LIMIT - 1;
+                this._placementCooldown = PLACEMENT_COOLDOWN_FRAMES;
+            } else {
+                memo = { at: now, key, boards: [], softBoxes };
+            }
+        }
+    }
+    const view = this._plaqueWorldViewport(ctx, labelScale);
     // V8 — chrome over the world (the World dock) is occluded screen: a
     // plaque whose board or post would land under it flips below it (or
     // steps left of it), else that candidate is dropped.
     const chromeBoxes = this._reservedWorldBoxes(ctx, reserved);
-    const foreignMasks = this._signForeignMasks(worldAsh !== undefined ? worldAsh : worldAshFromBox(this, worldAshBox));
-    const bannerRaised = Boolean(this.attentionBanner?.count);
     // Give selection and incidents first choice of the clear roof columns.
     // Ties depend on the landmark, never insertion order.
     const priority = b => b.type === selectedType ? 4
@@ -281,7 +466,7 @@ export function drawLabels(ctx, {
                 top: board.bottom, bottom: chosen.poleBottom,
             });
         }
-        this._paintPlaque(ctx, chosen.plaque, {
+        const options = {
             x: chosen.layout.x,
             y: chosen.layout.y,
             labelScale,
@@ -291,17 +476,22 @@ export function drawLabels(ctx, {
             isLandmark,
             alert: failedPushAlert,
             accent: getBuildingLabelAccent(b.type, WALNUT.text),
-        });
+        };
+        this._paintPlaque(ctx, chosen.plaque, options);
+        memo?.boards.push({ plaque: chosen.plaque, options });
         if ((count > 0 || patronCount > 0) && plaqueShowsCounts(chosen.plaque, { count, patrons: patronCount })) {
             drawnTypes.add(b.type);
         }
     }
     if (!glassPass) {
-        // Brackets whose tally the world pass painted this frame own their
-        // members too; the set is consumed here, once per label frame.
-        for (const type of this._bracketTallyTypes || []) drawnTypes.add(type);
-        this._bracketTallyTypes?.clear();
-        this.plaqueDrawnTypes = drawnTypes;
+        if (memo) {
+            memo.rects = plaqueRects.map(rect => ({ ...rect }));
+            memo.types = [...drawnTypes];
+            memo.under = boxesUnder(memo.rects, memo.softBoxes);
+            memo.softBoxes = null;
+            this._placementMemo = memo;
+        }
+        finishPlaqueFrame(this, drawnTypes);
     }
 }
 
@@ -419,13 +609,15 @@ export function signForeignMasks(worldAsh = undefined) {
         this._foreignMaskCache = null;
     }
     let ashCache = this._foreignAshCache;
-    if (!ashCache || ashCache.ash !== ash || ashCache.mask !== ash?.mask) {
+    // The ash object may be moved in place, so its bounds are compared by value.
+    if (!ashCache || ashCache.ash !== ash || ashCache.mask !== ash?.mask || ashCache.left !== ash?.left
+        || ashCache.top !== ash?.top || ashCache.w !== ash?.w || ashCache.h !== ash?.h) {
         let entry = null;
         if (ash?.mask && ash.w > 0 && ash.h > 0) {
             const origin = Number.isFinite(ash.left) && Number.isFinite(ash.top) ? ash : worldAshOrigin();
             entry = worldMaskEntry('world-ash', ash.mask, ash.w, ash.h, origin.left, origin.top);
         }
-        ashCache = this._foreignAshCache = { ash, mask: ash?.mask || null, entry };
+        ashCache = this._foreignAshCache = { ash, mask: ash?.mask, left: ash?.left, top: ash?.top, w: ash?.w, h: ash?.h, entry };
         this._foreignMaskCache = null;
     }
     if (!this._foreignMaskCache) {

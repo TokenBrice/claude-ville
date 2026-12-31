@@ -16,7 +16,7 @@ export {
     GPU_MATERIAL_CLASSES, materialClassId, GPU_RECORD_FLAGS, GPU_DEPTH_SORT_Y_MIN, GPU_DEPTH_KEY_STEPS_PER_PX,
     GPU_DEPTH_KEY_MAX, gpuDepthKey, GPU_PARTICLE_INSTANCE_BYTES, GPU_PARTICLE_SHAPES, SMOKE_PUFF_LIT_GAIN,
     SMOKE_PUFF_SHADE_GAIN, GPU_PARTICLE_FLAGS, GPU_PARTICLE_MOTIF_SIZE, assignGpuRecordV9Fields, normalizeGpuRecord,
-    validGpuRecord, gpuRecordPageable, buildStableGpuBatches,
+    validGpuRecord, gpuRecordPageable, buildStableGpuBatches, createBatchSplitStats, batchSplitSnapshot,
 } from './GpuRecordContract.js';
 export {
     GPU_ATTENTION_LIGHT_PRIORITY, GPU_LIGHT_COLOR_ENCODING, setGpuLightColor, gpuLightColorForShader,
@@ -43,6 +43,7 @@ export function defaultFrontier(canvas, option) {
 }
 
 export const FRONTIER_SHED_ORDER = Object.freeze(['shafts', 'gi', 'mirrorCadence', 'windRippleDensity']);
+export const GPU_DUTY_SHED_ORDER = Object.freeze(['pace30', 'zoomScale', 'terrainCadence', 'effects']);
 
 /**
  * Shed one active control per window whose GPU timer p25 (the quality ladder's
@@ -211,15 +212,43 @@ export function shouldProbeWebGpu(search = '', { chromium = false, gpu = false, 
 
 // FP-9 — a browser with no WebGPU adapter (Linux Chrome without its WebGPU
 // flags) still imported the WebGPU module graph and asked for an adapter on
-// every boot. The boot that finds none stores `{ webgpu: 'no-adapter', ua,
-// at }`; a default boot of the same user agent within the recheck window
-// skips the resolution. A browser update (a new user agent) or a day later
-// probes again, so a newly enabled WebGPU is found within a day.
-export const WEBGPU_NO_ADAPTER_RECHECK_MS = 24 * 60 * 60 * 1000;
-export function webGpuOutcomeSkipsProbe(record, { userAgent = '', now = Date.now() } = {}) {
-    if (record?.webgpu !== 'no-adapter' || record.ua !== String(userAgent)) return false;
+// every boot. The boot that finds none stores `{ v: 2, webgpu: 'no-adapter',
+// ua, at }`; a default boot of the same user agent within the recheck window
+// skips the resolution. A browser update (a new user agent) or six hours later
+// probes again. A browser that presented WebGPU before (`everReady`), or whose
+// GPU process just crashed (`crashReloadAt`), can miss its adapter for a
+// moment: there the outcome neither counts nor is stored. Records before v2
+// could hold such a moment, so they are ignored.
+export const WEBGPU_NO_ADAPTER_RECHECK_MS = 6 * 60 * 60 * 1000;
+const GPU_CRASH_RECENT_MS = 10 * 60 * 1000;
+
+export function isRecentGpuCrash(crashReloadAt, now = Date.now()) {
+    const age = now - Number(crashReloadAt);
+    return Number(crashReloadAt) > 0 && age >= 0 && age < GPU_CRASH_RECENT_MS;
+}
+
+// `ua` and `userAgent` name the same thing; both normalize as the store does.
+export function webGpuOutcomeSkipsProbe(record, {
+    now = Date.now(), ua, userAgent = '', everReady = false, crashReloadAt = 0,
+} = {}) {
+    if (record?.v !== 2 || record.webgpu !== 'no-adapter' || record.ua !== String((ua ?? userAgent) || '')) return false;
+    if (everReady || isRecentGpuCrash(crashReloadAt, now)) return false;
     const age = now - Number(record.at);
     return age >= 0 && age < WEBGPU_NO_ADAPTER_RECHECK_MS;
+}
+
+// A WebGPU start failure (`prepareGpuWorldWebGPU`'s reason). 'transient': the
+// GPU process or device went away mid-start, so a fresh adapter may succeed at
+// once; a missing adapter counts only where one is expected
+// (`adapterExpected`). 'permanent': this browser or build cannot run the World
+// on WebGPU, so no later try helps. Anything else is 'unknown'.
+const WEBGPU_TRANSIENT_PATTERN = /instance dropped|poperrorscope|device (?:is |was )?lost|device-request-failed/i;
+const WEBGPU_PERMANENT_PATTERN = /fallback-adapter|no-navigator-gpu|wgsl|validation|\brecord\b|recordinstance/i;
+
+export function classifyWebGpuFailure(reason, { adapterExpected = false } = {}) {
+    const text = String(reason || '');
+    if (WEBGPU_TRANSIENT_PATTERN.test(text) || (adapterExpected && text === 'no-adapter')) return 'transient';
+    return WEBGPU_PERMANENT_PATTERN.test(text) ? 'permanent' : 'unknown';
 }
 
 // Precedence, first match wins:

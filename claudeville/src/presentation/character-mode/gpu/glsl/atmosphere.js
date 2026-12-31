@@ -90,6 +90,11 @@ vec3 applyMist(vec3 color, float course, vec3 fogColor, bool additive) {
     return misted;
 }`;
 export const ATMOSPHERE_COURSES_GLSL = `
+uniform vec2 u_nativeResolution;
+uniform vec2 u_fxPad;
+uniform float u_fxDivisor;
+vec2 nativePixel(vec2 p) { return p * u_fxDivisor - u_fxPad; }
+
 uniform sampler2D u_cloudTile;
 int cloudTileByte(int x, int y) {
     return int(texelFetch(u_cloudTile, ivec2(x & 255, y & 255), 0).r * 255.0 + 0.5);
@@ -189,11 +194,11 @@ vec3 applyCloudCourse(vec3 color, float course) {
 // the haze never lays a full-field checker over flat water.
 vec3 applyAerialHaze(vec3 color, float order, float cellCentreY, bool additive) {
     if (u_haze.a > 0.0) {
-        float yTop = cellCentreY / max(1.0, u_resolution.y);
+        float yTop = (cellCentreY * u_fxDivisor - u_fxPad.y) / max(1.0, u_nativeResolution.y);
         float hazeStart = max(0.05, u_hazeStart);
         float t = clamp((hazeStart - yTop) / hazeStart, 0.0, 1.0);
         float level = pow(t, 1.4) * u_haze.a * 48.0;
-        float perTexel = 48.0 * u_haze.a * 1.4 * pow(max(t, 1e-4), 0.4) / (hazeStart * max(1.0, u_resolution.y)) * max(1.0, u_camera.z);
+        float perTexel = 48.0 * u_haze.a * 1.4 * pow(max(t, 1e-4), 0.4) / (hazeStart * max(1.0, u_nativeResolution.y)) * max(1.0, u_camera.z * u_fxDivisor);
         float seam = clamp(2.0 * perTexel, 1e-3, 1.0);
         float k = floor(level);
         float f = level - k;
@@ -214,4 +219,4 @@ vec3 applyAtmosphereCourses(vec3 color, vec2 cell, float order, float cellCentre
     return applyAerialHaze(color, order, cellCentreY, additive);
 }
 ${MIST_GLSL}`;
-export const ATMOSPHERE_COURSE_UNIFORM_NAMES = ['u_cloudTile', 'u_cloud', 'u_cloudThresholds', 'u_haze', 'u_hazeStart', 'u_cloudLone', 'u_mist', 'u_mistBurn'];
+export const ATMOSPHERE_COURSE_UNIFORM_NAMES = ['u_nativeResolution', 'u_fxPad', 'u_fxDivisor', 'u_cloudTile', 'u_cloud', 'u_cloudThresholds', 'u_haze', 'u_hazeStart', 'u_cloudLone', 'u_mist', 'u_mistBurn'];

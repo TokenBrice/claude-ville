@@ -40,6 +40,7 @@ import {
 import { buildingWeightForHour, buildingWeightsForHour, sitScaleForHour, strollCapForHour } from './DayRoutine.js';
 import { homeDistrictFor } from './HomeDistrict.js';
 import { WIND_DOWN_GATE_FACING, WIND_DOWN_GATE_TILES } from './ArrivalDeparture.js';
+import { MAX_FRAME_SCALE } from './FramePacing.js';
 
 // One road set per terrain, shared by all sprites. Retain insertion rank
 // across bins: equidistant roads must pick the same leg as the Set scan.
@@ -2522,7 +2523,7 @@ export const AgentMotionController = {
         }
         this._departedResting = false;
         this._trackStillness();
-        const frameScale = Math.max(0, Math.min(3, dt / 16));
+        const frameScale = Math.max(0, Math.min(MAX_FRAME_SCALE, dt / 16));
         this.statusAnim += 0.05 * this.motionScale * frameScale;
         this._advanceMoodPostureMotes(particleSystem);
         this._advanceContextStrainSweat(particleSystem);

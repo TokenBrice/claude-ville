@@ -37,7 +37,7 @@ vec3 shadeOpenSea(vec2 cell) {
     int skyCourse = u_skyFar.w > 0.0 ? fresnelCourse(cell) : 3;
     // Screen terms (path width, vignette) read the texel's centre pixel, so
     // every texel stays one colour at any zoom (3.3 (c)).
-    vec2 texelPx = (cell + 0.5 + u_camera.xy) * u_camera.z;
+    vec2 texelPx = nativePixel((cell + 0.5 + u_camera.xy) * u_camera.z);
     float t = cell.y - OPEN_SEA_HORIZON_Y;
     float excess = islandExcess(cell + 0.5);
     float clock = u_waterFx.x;
@@ -60,7 +60,7 @@ vec3 shadeOpenSea(vec2 cell) {
     float near = seaNear(excess);
     bool marked = false;
     vec3 c;
-    float glint = glintDash(cell, texelPx, u_glint, u_camera.z, tick);
+    float glint = glintDash(cell, texelPx, u_glint, u_camera.z * u_fxDivisor, tick);
     if (glint > 0.5) {
         vec3 stopColor = u_glintStops[glint > 1.5 ? 0 : 1] * mix(1.0, 0.86, u_seaSunBand);
         c = applyTimeGrade(stopColor, true);
@@ -117,7 +117,7 @@ vec3 shadeOpenSea(vec2 cell) {
         float take = !whitecap && (litSlope || cap > 0.0) ? u_seaState.x : 0.0;
         if (calm && seaCalmLane(cell)) take = max(take, ${SEA_STATE.laneWeight.toFixed(2)});
         if (take > 0.0 && skyCourse == 3) {
-            vec3 sky = inSunRoad(cell, texelPx, u_glint, u_camera.z) ? u_skyFar.rgb : u_waterSky.rgb;
+            vec3 sky = inSunRoad(cell, texelPx, u_glint, u_camera.z * u_fxDivisor) ? u_skyFar.rgb : u_waterSky.rgb;
             c = capSaturation(seaSkyHue(c, sky, take), waterMaxSat());
         }
     }
@@ -152,7 +152,7 @@ vec3 shadeOpenSea(vec2 cell) {
         if (p - k > 1.0 - seam && (p - k - (1.0 - seam)) / seam > order) k += 1.0;
         c = mix(c, u_seaHaze.rgb, k < 0.5 ? 1.0 : k < 1.5 ? 0.6 : k < 2.5 ? 0.28 : 0.0);
     }
-    c = applyGradeVignette(c, texelPx, u_resolution);
+    c = applyGradeVignette(c, texelPx, u_nativeResolution);
     if (u_mist.w > 0.0) {
         // MS-1 — the low mist on open water: fair/frosty-dawn radiation mist
         // hugs the island coves and tapers offshore, while fog weather holds;
@@ -174,7 +174,7 @@ vec3 shadeOpenSea(vec2 cell) {
         }
     } else {
         // The scene pass's ground fog at elevation 0 (luma rise held at 0.06).
-        float groundFog = clamp(u_weather.y, 0.0, 1.0) * smoothstep(0.18, 0.98, 1.0 - texelPx.y / max(1.0, u_resolution.y));
+        float groundFog = clamp(u_weather.y, 0.0, 1.0) * smoothstep(0.18, 0.98, 1.0 - texelPx.y / max(1.0, u_nativeResolution.y));
         vec3 fogged = mix(c, u_fogColor, groundFog * 0.48);
         float fogRise = dot(fogged - c, GRADE_LUMA);
         if (fogRise > 0.06) fogged = mix(c, fogged, 0.06 / fogRise);

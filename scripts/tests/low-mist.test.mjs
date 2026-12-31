@@ -44,7 +44,10 @@ test('both shaders use the same ordered mist courses, including the seam and bod
         assertShaderUses(source, 'mistCourse(cell + 0.5, crestH, seaMistNear, false, waterBayer4(floor(cell * 0.5)))');
     }
     assertShaderUses(composite, 'if (u_mist.w > 0.0)');
-    assertShaderUses(scene, 'smoothstep(0.18, 0.98, gl_FragCoord.y');
+    assertShaderUses(scene, 'nativePixel(vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y))');
+    assertShaderUses(SCENE_WGSL, 'nativePixel(vec2f(glFragCoord.x, frame.resolution.y - glFragCoord.y))');
+    assertShaderUses(scene, 'smoothstep(0.18, 0.98, (u_nativeResolution.y - px.y) / max(1.0, u_nativeResolution.y))');
+    assertShaderUses(SCENE_WGSL, 'smoothstep(0.18, 0.98, (frame.nativeResolution.y - px.y) / max(1.0, frame.nativeResolution.y))');
     const feed = { mistDensity: 0.75, mistBurn: [0.25, 0.75], reducedMotion: true, atmosphere: { weather: { type: 'clear' } } };
     const camera = { zoom: 1 };
     renderer.qualityLadder.setOverride(POST_FX_LEVELS.FULL);

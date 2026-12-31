@@ -95,6 +95,40 @@ for (const [name, poison] of Object.entries(poisons)) {
     });
 }
 
+test('WebGL repaints when only the terrain occupancy mask changes', t => {
+    const f = fixture();
+    t.after(() => f.renderer.dispose());
+    const occupancy = new Uint32Array(8);
+    Object.assign(f.input.records[0], { id: 'terrain:static', surfaceOffset: [-1, 64],
+        terrainPlanes: { width: 40, height: 40, minHeight: -1, maxHeight: 64, occupancy } });
+    baseline(f);
+    for (const word of [0, 7]) {
+        const draws = f.work.draws;
+        occupancy[word] = 0x80000000;
+        assert.equal(f.renderer.render(f.input), true);
+        assert.ok(f.work.draws > draws, `mask word ${word} must repaint`);
+        assert.equal(f.renderer.render(f.input), true);
+        assert.equal(f.renderer.lastFrameReused, true);
+    }
+});
+
+test('WebGL invalidates reuse when only the pad of an odd-sized FX view changes', t => {
+    const f = fixture();
+    t.after(() => f.renderer.dispose());
+    f.input.camera.zoom = 2;
+    f.renderer.fxView = { nativeWidth: 127, nativeHeight: 127, width: 64, height: 64, scale: 0.5, divisor: 2, padX: 0, padY: 0 };
+    baseline(f);
+    for (const [pad, axis] of [['padX', 'x'], ['padY', 'y']]) {
+        const draws = f.work.draws;
+        f.renderer.fxView[pad] = 1;
+        f.input.camera[axis] = -0.5;
+        assert.equal(f.renderer.render(f.input), true);
+        assert.ok(f.work.draws > draws);
+        assert.equal(f.renderer.render(f.input), true);
+        assert.equal(f.renderer.lastFrameReused, true);
+    }
+});
+
 test('late marks cannot draw onto reused or previous-task output', async () => {
     const f = fixture();
     baseline(f);

@@ -10,7 +10,7 @@ import { releaseCouncilRingState } from './CouncilRing.js';
 import { releaseOcclusionFrame } from './DrawablePass.js';
 import { releaseEffectStamps } from './EffectStamps.js';
 import { releaseEmitterCutsBacking } from './EmitterCuts.js';
-import { admitFrame, createFramePacing, frameSleepMs, resetFramePacing } from './FramePacing.js';
+import { admitFrame, createFramePacing, frameSleepMs, resetFramePacing, simulationStepMs } from './FramePacing.js';
 import { getActiveMarkGovernor, setActiveMarkGovernor } from './MarkGovernor.js';
 import { advanceMotionClock, virtualFramesFor } from './MotionClock.js';
 import { releaseOuterOcean } from './OuterOcean.js';
@@ -45,6 +45,7 @@ export function initializeWorldLifecycle(renderer) {
     renderer.frameId = null;
     renderer._frameSleepTimer = null;
     renderer._framePacing = createFramePacing();
+    renderer.pacingMode = 'auto';
 
     renderer._worldModeActive = true;
     renderer._worldResourcesSuspended = false;
@@ -141,6 +142,12 @@ export function invalidateViewportCaches(renderer) {
 
 function documentHidden() {
     return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
+// Benchmarks can pin focus or force the interactive cadence regardless of tab focus.
+function unfocused(renderer) {
+    return renderer.pacingMode !== 'focused' && renderer.pacingMode !== 'active'
+        && typeof document !== 'undefined' && document.hasFocus?.() === false;
 }
 
 // Check both when arming the retry and when it fires. A tab can lose its
@@ -285,6 +292,8 @@ function disposeWorldScene(renderer) {
     // SeasonalAmbience holds no resources today; the optional chain keeps
     // the lifecycle hook in place if a dispose method lands.
     renderer.seasonalAmbience?.dispose?.();
+    renderer._overlayDirtyTracker?.reset();
+    renderer._routineSlotMemo = null;
     renderer.overlayCtx = null;
     renderer.overlayCanvas = null;
     renderer.fxCanvas = null;
@@ -346,7 +355,7 @@ export const worldLifecycle = {
         this._debugGlobals.clear();
     },
 
-    _startLoop() {
+    _startLoop(immediate = false) {
         if (
             !this.running
             || this._disposed
@@ -358,21 +367,23 @@ export const worldLifecycle = {
         ) return;
         if (documentHidden()) return;
         const nowMs = performance.now();
-        const sleepMs = frameSleepMs(this._framePacing, nowMs, this._ambientTick(nowMs));
+        const sleepMs = immediate ? 0 : frameSleepMs(this._framePacing, nowMs,
+            this.pacingMode !== 'active' && this._ambientTick(nowMs), unfocused(this));
         if (sleepMs > 0) {
             this.frameId = FRAME_SLEEPING;
-            this._frameSleepTimer = setTimeout(() => this._wakeLoop(), sleepMs);
+            this._frameSleepTimer = setTimeout(() => this._wakeLoop(false), sleepMs);
             return;
         }
         this.frameId = requestAnimationFrame(frameTime => this._loop(frameTime));
     },
 
-    // The sleep between frames is over, or input arrived during it.
-    _wakeLoop() {
+    // Timers recheck the next deadline. Input and focus arm rAF immediately.
+    _wakeLoop(immediate = true) {
         if (this.frameId !== FRAME_SLEEPING) return;
         clearTimeout(this._frameSleepTimer);
+        this._frameSleepTimer = null;
         this.frameId = null;
-        this._startLoop();
+        this._startLoop(immediate);
     },
 
     _stopLoop() {
@@ -383,6 +394,7 @@ export const worldLifecycle = {
             else cancelAnimationFrame(this.frameId);
             this.frameId = null;
         }
+        this._frameSleepTimer = null;
         resetFramePacing(this._framePacing);
         this._fpsFrames = 0;
         this._fpsWindowStart = null;
@@ -394,11 +406,10 @@ export const worldLifecycle = {
         this.frameId = null;
         if (!this._worldModeActive || this._contextLost) return;
         if (documentHidden()) return;
-        // FP-1a: at most 60 fps on every backend (FP-1b: 30 for an ambient-only
-        // frame). A tick the cap holds only re-arms rAF: no update, clock,
-        // envelope or FPS sample.
+        // Held ticks only re-arm the loop. They leave simulation and telemetry alone.
         const tickMs = Number.isFinite(frameTime) ? frameTime : performance.now();
-        if (!admitFrame(this._framePacing, tickMs, this._ambientTick(tickMs))) {
+        const ambient = this.pacingMode !== 'active' && this._ambientTick(tickMs);
+        if (!admitFrame(this._framePacing, tickMs, ambient, unfocused(this))) {
             this._startLoop();
             return;
         }
@@ -417,7 +428,7 @@ export const worldLifecycle = {
             updateStart = now;
             renderStart = now;
             frameGapMs = Number.isFinite(this._lastFrameTime) ? now - this._lastFrameTime : 0;
-            const dt = this._lastFrameTime ? Math.min(50, now - this._lastFrameTime) : 16;
+            const dt = simulationStepMs(this._framePacing, Number.isFinite(this._lastFrameTime) ? frameGapMs : 16);
             // Only uninterrupted rAF timestamps are display-interval samples,
             // and the ladder hears the paced interval (FP-5): never under the
             // 60 fps period, so a frame the cap held is not a missed frame.
@@ -586,9 +597,11 @@ export const worldLifecycle = {
     },
 
     pauseForVisibility() {
+        this.gpuWorld?.resetGpuDuty?.('visibility');
         this._visibilityPaused = true;
         this._worldResourceGeneration++;
         this._stopLoop();
+        this.pauseBackendRecovery?.();
         if (this._worldResourcesSuspended) this.assets?.suspend?.();
         this.trailRenderer?.pause?.();
         // Nothing costly on hand (Dashboard, or no terrain yet): no grace.
@@ -603,6 +616,7 @@ export const worldLifecycle = {
     },
 
     resumeFromVisibility({ active = true } = {}) {
+        this.gpuWorld?.resetGpuDuty?.('visibility');
         cancelHiddenRelease(this);
         this._visibilityPaused = false;
         this._worldModeActive = Boolean(active);
@@ -629,6 +643,7 @@ export const worldLifecycle = {
         this._surfacesPainted = false;
         this._worldResourceGeneration++;
         this._stopLoop();
+        this.pauseBackendRecovery?.();
         this.releaseVolatileCaches();
     },
 
@@ -940,13 +955,22 @@ export const worldLifecycle = {
 
     _requiresFreshGpuOutput() {
         return Boolean(
+            this._requiresExactGpuOutput()
+            || this._idleFrameDirty
+            || this.gpuWorld?.hasPendingGpuQueries?.()
+        );
+    },
+
+    // Someone reads or freezes this frame, or it is the first one back after a
+    // failure: no pass may come from a cache.
+    _requiresExactGpuOutput() {
+        return Boolean(
             this._forceFreshGpuOutput
+            || this._frameFailureEpisode
             || this._firstFrameReason
             || this._revealSnapshotPending
-            || this._idleFrameDirty
             || this._worldSwap
             || this._contextLost
-            || this.gpuWorld?.hasPendingGpuQueries?.()
             || this.gpuWorld?._readbackPending
         );
     },

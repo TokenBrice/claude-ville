@@ -50,7 +50,7 @@ function fixture(t) {
   write('claudeville/css/modal.css', '.modal-overlay { position: fixed }');
   write('claudeville/css/strip.css', ':root[data-cv-profile="strip"] #stripRail { position: fixed }');
   write('claudeville/css/topbar.css', '.topbar__connection-panel, .topbar__spend-panel, .topbar__sound-panel { position: fixed }');
-  for (const name of ['AtmosphereState', 'TerrainTileset', 'DebugOverlay', 'BuildingSprite', 'WorldFrameRenderer', 'GroundCueRecords']) {
+  for (const name of ['AtmosphereState', 'TerrainTileset', 'DebugOverlay', 'BuildingSprite', 'WorldFrameRenderer', 'OverlayDirtyTracker', 'GroundCueRecords']) {
     const file = `claudeville/src/presentation/character-mode/${name}.js`;
     write(file, fs.readFileSync(new URL('../../' + file, import.meta.url)));
   }

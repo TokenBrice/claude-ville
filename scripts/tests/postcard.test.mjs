@@ -9,6 +9,7 @@ import {
     postcardFrame,
     withPostcardFrame,
 } from '../../claudeville/src/presentation/character-mode/Postcard.js';
+import { worldBackendController } from '../../claudeville/src/presentation/character-mode/WorldBackendController.js';
 import { AgentSprite, drawFamiliarMotes } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
 import { BuildingSprite } from '../../claudeville/src/presentation/character-mode/BuildingSprite.js';
 
@@ -19,7 +20,7 @@ import { peakMarkSink } from '../../claudeville/src/presentation/character-mode/
 import { HarborTraffic } from '../../claudeville/src/presentation/character-mode/HarborTraffic.js';
 import { prepareSemanticGround, renderWorldFrame } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
-import { frameFixture, installFrameCanvas, RecordingContext } from './support/world-frame.mjs';
+import { frameFixture, installFrameCanvas, recordingCanvas, RecordingContext } from './support/world-frame.mjs';
 
 const textPaint = ctx => ctx.calls.filter(([kind]) => kind === 'fillText' || kind === 'strokeText');
 
@@ -62,7 +63,7 @@ const WORLD_TEXT_SITES = {
     'postcard-safe': { 'Postcard.js#composePostcard': 1 },
     helper: {
         'HarborMarkPainters.js#_fillReadableText': 2,
-        'WorldFrameRenderer.js#paintBoundsContext': 2,
+        'OverlayDirtyTracker.js#paintBoundsContext': 2,
         'WorldLabelKit.js#paintOutlinedText': 2,
     },
 };
@@ -177,6 +178,58 @@ test('a live postcard renders beacons and the scene, redraws live chrome, and ex
         assert.equal(card.canvas.width, 320);
         assert.equal(card.canvas.height, 180 + postcardBandHeight());
         assert.ok(out[0][3] >= 180, 'caption below the cropped scene');
+    }
+});
+
+test('scaled scenes paint beacons and peaks on the native overlay and capture postcards at native size', async t => {
+    installFrameCanvas(t);
+    for (const backend of ['webgl', 'webgpu']) {
+        const { renderer: r, overlay, scene } = frameFixture({ backend });
+        const gpu = r.gpuWorld;
+        const fx = r.fxCanvas = recordingCanvas();
+        fx.style = {};
+        r.overlayCanvas = overlay.canvas;
+        r.worldRendererMode = backend;
+        Object.assign(r.camera, { zoom: 2, motionState: () => ({ settled: true }), renderOffsetGpuX: 1, renderOffsetGpuY: 3 });
+        r._fxScaleEligible = worldBackendController._fxScaleEligible;
+        r._syncFxView = worldBackendController._syncFxView;
+        gpu.resize = (w, h) => { gpu.width = fx.width = w; gpu.height = fx.height = h; };
+        gpu.drawLateMarks = t.mock.fn(records => records.length);
+        r._syncFxView(false, false, performance.now() - 200);
+        r._attentionLayout = layoutAttentionPlates(overlay, {
+            camera: r.camera, viewport: r._screenViewport(),
+            sprites: [{ x: 140, y: 140, agent: { id: 'waiting', status: AgentStatus.WAITING_ON_USER } }],
+        });
+        const beacon = r._attentionLayout.beacons[0];
+        r.harborTraffic = {
+            drawFinaleEffects() {}, drawScreenSummary() {},
+            drawMoments(target) {
+                const sink = peakMarkSink(target);
+                if (sink) sink(90, 70, 2, 1);
+                else target.fillRect(90, 70, 2, 1);
+            },
+        };
+        assert.equal(renderWorldFrame(r), true);
+        assert.deepEqual([fx.width, fx.height, gpu.fxView.divisor], [161, 101, 2]);
+        assert.equal(scene[0].marks, undefined);
+        assert.equal(gpu.drawLateMarks.mock.callCount(), 0);
+        assert.ok(overlay.calls.some(([op, mode, , , x, y]) =>
+            op === 'drawImage' && mode === 'source-over' && x === beacon.left && y === beacon.top));
+        assert.ok(overlay.calls.some(([op, , , x, y, w, h]) =>
+            op === 'fillRect' && x === 90 && y === 70 && w === 2 && h === 1));
+        const frames = [];
+        r.renderNow = () => {
+            const ok = renderWorldFrame(r);
+            frames.push([postcardFrame(), r.camera.gpuLatchHeld, gpu.fxView, fx.width, fx.height]);
+            return ok;
+        };
+        const card = await strikePostcard(r, { save: false });
+        assert.equal(card.ok, true);
+        assert.deepEqual(frames, [[true, true, null, 320, 200], [false, true, null, 320, 200]]);
+        assert.equal(card.canvas.width, 320);
+        assert.equal(r.camera.gpuLatchHeld, false);
+        assert.equal(r._fxPose, null);
+        assert.equal(gpu.drawLateMarks.mock.callCount(), 1);
     }
 });
 

@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   BENCH_WEATHER,
+  benchArmArgs,
   benchLaunchArgs,
   browserRootPid,
   buildMetadata,
@@ -33,6 +34,7 @@ import {
   computeGpuDeltas,
   computeWaterDeltas,
   evaluateIncidentGates,
+  formatAdapterIdentity,
   indexBaselineReport,
   normalizeTriStateFlag,
   parseTile,
@@ -41,6 +43,8 @@ import {
   verifyEffectiveBackend,
 } from './support/incident-gate.mjs';
 import { getWorldScenario } from '../../claudeville/src/presentation/character-mode/__simfixture__/WorldScenarios.js';
+import { WGPU_TIMED_SPANS } from '../../claudeville/src/presentation/character-mode/gpu/wgpu/GpuWgpuTimestamps.js';
+import { isSoftwareRasterizer } from '../../claudeville/src/presentation/character-mode/gpu/WebglProbe.js';
 
 const DEFAULT_URL = process.env.CLAUDEVILLE_URL || '';
 const DEFAULT_COUNTS = [1, 10, 24, 50, 100];
@@ -68,7 +72,8 @@ const FIXED_DATE = '2026-05-18T12:00:00.000Z';
 const VIEWPORT = Object.freeze({ width: 1600, height: 1000 });
 const CAMERA_POSE = Object.freeze({ x: -128, y: 704, zoom: 1.72 });
 
-const MODES = Object.freeze(['matrix', 'soak', 'inject', 'dashboard', 'kslope', 'unlocked', 'idle', 'incident', 'live-parity']);
+const HALF_SCREEN_ARMS = ['webgpu', 'webgl@angle-gl', 'webgl@angle-vulkan'];
+const HALF_SCREEN_ONLY_FLAGS = new Set(['--arms', '--max-gpu-duty-pct', '--headless']);
 const MODE_DEFAULTS = Object.freeze({
   matrix: { durationSeconds: 30, warmupSeconds: 10, repetitions: 3 },
   soak: { durationSeconds: 180, warmupSeconds: 10, repetitions: 1 },
@@ -78,8 +83,10 @@ const MODE_DEFAULTS = Object.freeze({
   unlocked: { durationSeconds: 12, warmupSeconds: 4, repetitions: 3 },
   idle: { durationSeconds: 20, warmupSeconds: 4, repetitions: 1 },
   'live-parity': { durationSeconds: 8, warmupSeconds: 4, repetitions: 1 },
+  'half-screen': { durationSeconds: 12, warmupSeconds: 4, repetitions: 1 },
   incident: { durationSeconds: 30, warmupSeconds: 20, repetitions: 3 },
 });
+const MODES = Object.keys(MODE_DEFAULTS);
 // FP-11 — the idle-power arm's scene classes: an empty village is ambient
 // only; every other scenario is a walking scene (bodies on the move).
 const IDLE_DEFAULT_SCENARIOS = Object.freeze(['no-agents', 'dense-24-agents']);
@@ -99,7 +106,7 @@ const INCIDENT_ONLY_FLAGS = new Set([
   '--incident-cases', '--pacing', '--settle-seconds', '--attribution', '--baseline', '--gate',
 ]);
 const BOOLEAN_FLAGS = new Set([
-  '--headed', '--profile', '--reduced-motion', '--disable-gpu', '--attribution',
+  '--headed', '--headless', '--profile', '--reduced-motion', '--disable-gpu', '--attribution',
 ]);
 
 function usage() {
@@ -124,10 +131,16 @@ Modes:
              painted, GPU-submitted) and the launched browser's renderer and
              GPU-process CPU-seconds per hour read from /proc (Linux). With
              ambient pacing on (FramePacing.js), ambient scenes must render
-             at 31 fps or fewer and walking scenes at 59-61 fps
+             at 31 fps or fewer. Walking windows must paint the 30/60 fps mix
+             their ambient share implies, on a host reference forced active
+             on the same page
   live-parity  Clustered working agents at 00:49 in clear weather, WebGPU
              with Frontier enabled. Reports successful paint and rAF rates,
-             paint intervals, 60 Hz budget hit share and WebGPU telemetry.
+             paint intervals, 60 Hz and target budget hit shares, and WebGPU telemetry.
+  half-screen  Headed 2506x1396 at DPR 1, 24 agents, clear night, Frontier on,
+             fixed zooms 1 and 2. Measures GPU duty and WebGPU timestamp
+             coverage (minimum 90% at zoom 1 and 85% at zoom 2, with all nine
+             span classes measured).
   incident   Paired overview/close incident gate (default presets: 4-agent
              23:53 2496x1404 zoom 1/3 and 17-agent 22:47 2560x1428 zoom
              survey/3, collapsed sidebar). Records effective backend, PostFx
@@ -153,6 +166,11 @@ Common options:
                               --renderer=webgl; every run records its backend.
   --headed                    Show the Chromium window (use on the 120 Hz panel)
   --help                      Print this help
+
+Half-screen options (--mode=half-screen, 12 s per run after 4 s warmup):
+  --arms=<list>               One browser per arm (default: ${HALF_SCREEN_ARMS.join(',')})
+  --max-gpu-duty-pct=<n>      Fail if duty exceeds n% or timing is unavailable
+  --headless                  Run without a visible window
 
 Live parity options (--mode=live-parity):
   --counts=<list>             Subset of 50,100,150 (default: 100,150)
@@ -339,6 +357,7 @@ export function parseArgs(argv) {
     ...LADDER_ONLY_FLAGS,
     ...INCIDENT_ONLY_FLAGS,
     ...LIVE_ONLY_FLAGS,
+    ...HALF_SCREEN_ONLY_FLAGS,
   ]);
   for (const flag of BOOLEAN_FLAGS) allowedValueFlags.delete(flag);
 
@@ -348,8 +367,9 @@ export function parseArgs(argv) {
       usage();
       process.exit(0);
     }
-    if (arg === '--headed') {
-      options.headed = true;
+    if (arg === '--headed' || arg === '--headless') {
+      options.headed = arg === '--headed';
+      seen.add(arg);
       continue;
     }
     if (arg === '--profile') {
@@ -388,6 +408,8 @@ export function parseArgs(argv) {
     if (flag === '--warmup-seconds' || flag === '--warmup') options.warmupSeconds = Number(value);
     if (flag === '--repetitions') options.repetitions = Number(value);
     if (flag === '--out') options.out = value;
+    if (flag === '--arms') options.arms = parseList(value);
+    if (flag === '--max-gpu-duty-pct') options.maxGpuDutyPct = Number(value);
     if (flag === '--renderer') options.renderer = value;
     if (flag === '--postfx') options.postfx = normalizeTriStateFlag(value, '--postfx');
     if (flag === '--frontier') options.frontier = normalizeTriStateFlag(value, '--frontier');
@@ -423,6 +445,28 @@ export function parseArgs(argv) {
 
   if (!MODES.includes(options.mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);
   if (options.reducedMotion && options.mode !== 'idle') throw new Error('--reduced-motion applies to --mode=idle only');
+  if (options.mode === 'half-screen') {
+    if (seen.has('--headed') && seen.has('--headless')) throw new Error('Choose --headed or --headless');
+    options.headed = !seen.has('--headless');
+    options.arms ??= [...HALF_SCREEN_ARMS];
+    if (!options.arms.length || new Set(options.arms).size !== options.arms.length
+      || options.arms.some(arm => !HALF_SCREEN_ARMS.includes(arm))) {
+      throw new Error(`--arms must be a non-empty subset of ${HALF_SCREEN_ARMS.join(',')}`);
+    }
+    options.maxGpuDutyPct ??= null;
+    const limit = options.maxGpuDutyPct;
+    if (limit !== null && (!Number.isFinite(limit) || limit < 0 || limit > 100)) {
+      throw new Error('--max-gpu-duty-pct must be between 0 and 100');
+    }
+    options.counts = [24];
+    options.weather = ['clear'];
+    options.scenarios = ['perf-24-agents'];
+    options.viewports = [parseViewport('2506x1396')];
+    options.conditions = [{ hour: 0.22, weather: 'clear' }];
+    options.zooms = ['1', '2'];
+    options.frontier = 'on';
+    options.sidebar = 'collapsed';
+  }
   if (options.mode === 'live-parity') {
     if (!seen.has('--counts')) options.counts = [100, 150];
     if (options.counts.some(count => ![50, 100, 150].includes(count))) {
@@ -456,12 +500,18 @@ export function parseArgs(argv) {
     throw new Error('camera-mode must be fixed or auto');
   }
   for (const flag of seen) {
+    if (options.mode !== 'half-screen' && HALF_SCREEN_ONLY_FLAGS.has(flag)) {
+      throw new Error(`${flag} applies to --mode=half-screen only`);
+    }
+    if (options.mode === 'half-screen' && (LADDER_ONLY_FLAGS.has(flag) || flag === '--renderer')) {
+      throw new Error(`${flag} does not apply to --mode=half-screen`);
+    }
     if (options.mode === 'matrix' && (LADDER_ONLY_FLAGS.has(flag) || INCIDENT_ONLY_FLAGS.has(flag))) {
       throw new Error(`${flag} does not apply to --mode=${options.mode}`);
     }
     if (options.mode === 'live-parity' && flag === '--counts') continue;
     if ((options.mode === 'live-parity' && LADDER_ONLY_FLAGS.has(flag) && !LIVE_PARITY_FLAGS.has(flag))
-      || (options.mode !== 'live-parity' && ['--duration', '--warmup'].includes(flag))
+      || (!['live-parity', 'half-screen'].includes(options.mode) && ['--duration', '--warmup'].includes(flag))
       || (options.mode !== 'matrix' && MATRIX_ONLY_FLAGS.has(flag))) {
       throw new Error(`${flag} does not apply to --mode=${options.mode}`);
     }
@@ -477,7 +527,7 @@ export function parseArgs(argv) {
   options.warmupSeconds ??= defaults.warmupSeconds;
   options.repetitions ??= defaults.repetitions;
 
-  if (['matrix', 'soak', 'kslope', 'unlocked', 'idle', 'incident', 'live-parity'].includes(options.mode)
+  if (defaults.durationSeconds > 0
     && (!Number.isFinite(options.durationSeconds) || options.durationSeconds < 1)) {
     throw new Error('duration seconds must be at least 1');
   }
@@ -712,6 +762,7 @@ async function runCase(browser, options, count, weatherName, repetition) {
     const weather = WEATHER_PROFILES[weatherName];
     await page.evaluate(({ cameraPose, fixedDate, weatherProfile }) => {
       const renderer = window.__claudeVilleApp.renderer;
+      renderer.pacingMode = 'focused';
       renderer.cameraDirector?.setAutoMode?.(false);
       window.cameraSet(cameraPose);
       const atmosphere = renderer.atmosphereState;
@@ -910,7 +961,7 @@ const RAF_P95_PERIOD_RATIO = 1.05;
 const DASHBOARD_RETURN_BUDGET_MS = 1000;
 const INJECT_SHED_BUDGET_MS = 2000;
 
-function* ladderCases(options) {
+function* ladderCases(options, arm = null) {
   for (const [index, scenario] of options.scenarios.entries()) {
     for (const viewport of options.viewports) {
       for (const zoom of options.zooms) {
@@ -925,7 +976,8 @@ function* ladderCases(options) {
             zoom,
             hour: condition.hour,
             weather: condition.weather,
-            renderer: options.renderer,
+            renderer: arm ? arm.split('@')[0] : options.renderer,
+            arm,
             postfx: options.postfx,
             frontier: options.frontier,
             disableGpu: options.disableGpu,
@@ -950,6 +1002,7 @@ function caseFields(spec) {
     hour: spec.hour,
     weather: spec.weather,
     renderer: spec.renderer || 'default',
+    ...(spec.arm ? { arm: spec.arm } : {}),
     ...(spec.postfx && spec.postfx !== 'default' ? { postfx: spec.postfx } : {}),
     ...(spec.frontier && spec.frontier !== 'default' ? { frontier: spec.frontier } : {}),
     ...(spec.disableGpu ? { disableGpu: true } : {}),
@@ -964,6 +1017,8 @@ async function waitForWorldWarmup(page, { warmupSeconds = 0, expectFrontier = fa
   const startedAt = performance.now();
   await page.evaluate(() => {
     const renderer = window.__claudeVilleApp?.renderer;
+    // Headless pages can report no focus even while visible.
+    if (renderer) renderer.pacingMode = 'focused';
     if (renderer?.debugOverlay) renderer.debugOverlay.enabled = false;
   });
   if (initialGlideMs > 0) await sleep(initialGlideMs);
@@ -1534,6 +1589,25 @@ async function runUnlocked(browser, baseUrl, options, spec, repetition) {
   }
 }
 
+// The frames/s a walking window should admit. Ambient updates pace at 30 fps
+// and the rest at 60, both bounded by what the host sustains when forced active.
+function walkingTargetFps(ambientShare, referenceFps) {
+  const active = Math.min(60, referenceFps);
+  return 1 / (ambientShare / Math.min(30, active) + (1 - ambientShare) / active);
+}
+
+export function evaluateIdlePacing({ ambientPacing, sceneClass, ambientShare, renderedFps, paintedFps, referenceFps }) {
+  if (!ambientPacing) return { atMost61Fps: renderedFps <= 61 };
+  if (sceneClass === 'ambient') return { ambientAtMost31Fps: renderedFps <= 31 };
+  // Successful paints set the floor: admitted updates that never reach the
+  // screen are a stall. The ceiling keeps the nominal 60 fps reference, so
+  // noise in a slow host's measurement cannot fail a run for being faster.
+  return {
+    walkingKeepsPace: paintedFps > 0 && paintedFps >= walkingTargetFps(ambientShare, referenceFps) - 1.5,
+    walkingWithinTarget: renderedFps <= walkingTargetFps(ambientShare, 60) + 1,
+  };
+}
+
 // FP-11 — idle power. No input reaches the page (FP-1b holds 60 fps for 1 s
 // after pointer input). In-page counters wrap the renderer's own `_update`
 // (one call per admitted frame) and `_render` (one per painted frame); the
@@ -1550,7 +1624,7 @@ async function runIdle(browser, baseUrl, options, spec, repetition) {
     const wallStart = performance.now();
     const measured = await page.evaluate(async (windowMs) => {
       const renderer = window.__claudeVilleApp.renderer;
-      const counts = { ticks: 0, updates: 0, ambientUpdates: 0, paints: 0 };
+      const counts = { ticks: 0, updates: 0, ambientUpdates: 0, unfocusedUpdates: 0, paints: 0 };
       const paintIntervals = [];
       let lastPaintTs = null;
       const startGen = renderer.presentGeneration ?? 0;
@@ -1560,6 +1634,7 @@ async function runIdle(browser, baseUrl, options, spec, repetition) {
       renderer._update = function countedUpdate(...args) {
         counts.updates++;
         if (this._framePacing?.ambient) counts.ambientUpdates++;
+        if (this._framePacing?.targetFps === 20) counts.unfocusedUpdates++;
         return update.apply(this, args);
       };
       renderer._render = function countedRender(...args) {
@@ -1605,6 +1680,8 @@ async function runIdle(browser, baseUrl, options, spec, repetition) {
         gpuSubmits: gpuStart && gpuEnd ? gpuEnd.frames - gpuStart.frames : null,
         gpuReused: gpuStart && gpuEnd ? (gpuEnd.skippedFrames || 0) - (gpuStart.skippedFrames || 0) : null,
         ambientPacing: pacing?.AMBIENT_FRAME_PACING === true,
+        pacingMode: renderer.pacingMode,
+        hasFocus: document.hasFocus?.() ?? null,
         motionScale: renderer.motionScale ?? null,
         level: renderer.gpuWorld?.qualityLadder?.getLevel?.() ?? null,
       };
@@ -1612,8 +1689,7 @@ async function runIdle(browser, baseUrl, options, spec, repetition) {
     const wallSeconds = (performance.now() - wallStart) / 1000;
     const cpuEnd = procTreeCpuSeconds(options.rootPid);
     const atEnd = await readWorldStateSnapshot(page);
-    // A walking scene's reference: the same page with the ambient cadence
-    // forced off, so "not paced down" holds on a host that cannot reach 60.
+    // Measure the same page at the interactive target even on slower hosts.
     const referenceFps = measured.ambientPacing && !AMBIENT_SCENARIOS.has(spec.scenario) && !spec.reducedMotion
       ? await page.evaluate(async (windowMs) => {
         const renderer = window.__claudeVilleApp.renderer;
@@ -1639,7 +1715,10 @@ async function runIdle(browser, baseUrl, options, spec, repetition) {
     const perSecond = value => (Number.isFinite(value) ? roundTo(value / measured.seconds, 1) : null);
     // Under reduced motion no body walks (it cuts to its route's end).
     const sceneClass = AMBIENT_SCENARIOS.has(spec.scenario) || spec.reducedMotion ? 'ambient' : 'walking';
-    const renderedFps = perSecond(measured.counts.updates);
+    const { updates, ambientUpdates, unfocusedUpdates } = measured.counts;
+    const renderedFps = perSecond(updates);
+    const ambientShare = updates ? ambientUpdates / updates : null;
+    const share = count => updates ? roundTo(count / updates, 3) : null;
     return {
       type: 'run',
       mode: 'idle',
@@ -1671,7 +1750,14 @@ async function runIdle(browser, baseUrl, options, spec, repetition) {
       paintIntervalsMs: summarizeIntervals(measured.paintIntervals),
       gpuSubmitFps: perSecond(measured.gpuSubmits),
       gpuReusedFps: perSecond(measured.gpuReused),
-      ambientShare: measured.counts.updates ? roundTo(measured.counts.ambientUpdates / measured.counts.updates, 3) : null,
+      pacingMode: measured.pacingMode,
+      hasFocus: measured.hasFocus,
+      ambientShare: share(ambientUpdates),
+      admittedShareByFps: {
+        60: share(updates - ambientUpdates),
+        30: share(ambientUpdates - unfocusedUpdates),
+        20: share(unfocusedUpdates),
+      },
       cores,
       appCores: roundTo(appCores, 3),
       cpuSecondsPerHour: {
@@ -1680,16 +1766,10 @@ async function runIdle(browser, baseUrl, options, spec, repetition) {
         app: Math.round(appCores * 3600),
       },
       referenceFps,
-      // Walking: never paced below the 60 fps cadence's own rate, and 59-61
-      // fps wherever the host reaches 59 with the ambient cadence off.
-      acceptance: measured.ambientPacing
-        ? (sceneClass === 'ambient'
-          ? { ambientAtMost31Fps: renderedFps <= 31 }
-          : {
-            walkingNotPacedDown: renderedFps >= referenceFps - 1.5,
-            walkingAt59To61Fps: referenceFps < 59 || (renderedFps >= 59 && renderedFps <= 61),
-          })
-        : { atMost61Fps: renderedFps <= 61 },
+      acceptance: evaluateIdlePacing({
+        ambientPacing: measured.ambientPacing, sceneClass, ambientShare, renderedFps, referenceFps,
+        paintedFps: perSecond(measured.successfulPaints),
+      }),
       errors: errors.slice(0, 5),
     };
   } finally {
@@ -1722,6 +1802,7 @@ async function addLiveProfile(page, snapshot) {
 
 const LIVE_METRICS = [
   'paintedFps', 'rafFps', 'meanMs', 'p50Ms', 'p95Ms', 'maxMs', 'frameBudgetHitShare60Hz',
+  'frameBudgetHitShareTarget', 'gpuSubmitFps', 'gpuReusedFps',
   'gpuMs', 'gpuMsP25', 'evictions', 'albedoPageRepacks', 'uploadBytes', 'groupsBound',
   'totalGpuBytes', 'gpuMemoryBudgetBytes', 'longestFrameMs', 'p99FrameMs',
   'heapUsedMB', 'heapGrowthMB', 'bodies', 'paletteRows', 'paletteRowWrites',
@@ -1774,6 +1855,7 @@ export async function measureLiveParityWindow(page, durationMs, arrivals = null)
     const initial = renderer.presentGeneration;
     let generation = initial;
     let lastPaint = null;
+    let targetHits = 0;
     let now;
     let previous = start;
     do {
@@ -1782,7 +1864,13 @@ export async function measureLiveParityWindow(page, durationMs, arrivals = null)
       frames.push(now - previous);
       previous = now;
       if (renderer.presentGeneration !== generation) {
-        if (lastPaint !== null) gaps.push(now - lastPaint);
+        if (lastPaint !== null) {
+          const gap = now - lastPaint;
+          gaps.push(gap);
+          // Round the admitted target up to the next 0.1 ms rAF quantum.
+          const fps = renderer._framePacing?.targetFps ?? 60;
+          if (gap <= Math.ceil(10000 / fps) / 10 + 0.0001) targetHits++;
+        }
         generation = renderer.presentGeneration;
         lastPaint = now;
       }
@@ -1792,7 +1880,11 @@ export async function measureLiveParityWindow(page, durationMs, arrivals = null)
     return {
       populationBefore,
       populationAfter: arrivals ? window.__claudeVilleApp.world.agents.size : null,
-      seconds: (now - start) / 1000, ticks, paints: generation - initial, gaps, frames,
+      seconds: (now - start) / 1000, ticks, paints: generation - initial, gaps, frames, targetHits,
+      pacingMode: renderer.pacingMode,
+      hasFocus: globalThis.document?.hasFocus?.() ?? null,
+      gpuSubmits: end.frames - before.frames,
+      gpuReused: end.skippedFrames - before.skippedFrames,
       gpu: {
         gpuMs: end.gpuMs ?? null,
         gpuMsP25: end.gpuMsP25 ?? null,
@@ -1817,6 +1909,11 @@ export async function measureLiveParityWindow(page, durationMs, arrivals = null)
     meanMs, p50Ms, p95Ms, maxMs, longestFrameMs, p99FrameMs,
     // rAF timestamps are quantized to tenths of a millisecond.
     frameBudgetHitShare60Hz: gaps.length ? roundTo(gaps.filter(ms => ms <= 16.7001).length / gaps.length, 4) : null,
+    frameBudgetHitShareTarget: gaps.length ? roundTo(measured.targetHits / gaps.length, 4) : null,
+    pacingMode: measured.pacingMode,
+    hasFocus: measured.hasFocus,
+    gpuSubmitFps: roundTo(measured.gpuSubmits / seconds),
+    gpuReusedFps: roundTo(measured.gpuReused / seconds),
     ...measured.gpu,
   };
 }
@@ -1884,10 +1981,216 @@ async function runLiveParity(browser, baseUrl, options, spec, repetition) {
   }
 }
 
+// Sample fresh window-only timer results when available (no warmup EMA bias)
+// and count renderer loop wakeups separately from the display rAF clock. The
+// hooks go in once the window opens, and results of frames submitted before it
+// (still in the timer's slots then) are ignored.
+export async function measureHalfScreenWindow(page, durationMs) {
+  return page.evaluate(async windowMs => {
+    const renderer = window.__claudeVilleApp.renderer;
+    const gpu = renderer.gpuWorld;
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const hasTimerHook = typeof gpu._onTimerResult === 'function';
+    const timerDescriptor = Object.getOwnPropertyDescriptor(gpu, '_onTimerResult');
+    const origOnTimer = gpu._onTimerResult;
+    const hasLoopHook = typeof renderer._loop === 'function';
+    const loopDescriptor = Object.getOwnPropertyDescriptor(renderer, '_loop');
+    const origLoop = renderer._loop;
+    const restore = (target, key, descriptor) => {
+      if (descriptor) Object.defineProperty(target, key, descriptor);
+      else delete target[key];
+    };
+    let loopWakeups = 0;
+    let freshFrames = 0;
+    let freshFrameMsSum = 0;
+    let freshCoveredSum = 0;
+    let untimedGround = 0;
+    const freshSpans = {};
+    const warmupFrames = new Set();
+    const installHooks = () => {
+      if (hasTimerHook) {
+        for (const slot of gpu._timer?.state || []) if (slot) warmupFrames.add(slot.metadata);
+        gpu._onTimerResult = function (result) {
+          const out = origOnTimer.call(this, result);
+          if (result && !warmupFrames.has(result.metadata) && !(result.discardedSpans > 0)
+            && Number.isFinite(result.frameMs) && result.frameMs >= 0) {
+            freshFrames++;
+            freshFrameMsSum += result.frameMs;
+            if (!Number.isFinite(result.spans?.scene0)) untimedGround++;
+            for (const [name, ms] of Object.entries(result.spans || {})) {
+              if (!Number.isFinite(ms)) continue;
+              freshSpans[name] = (freshSpans[name] ?? 0) + ms;
+              freshCoveredSum += ms;
+            }
+          }
+          return out;
+        };
+      }
+      if (hasLoopHook) {
+        renderer._loop = function (...args) {
+          loopWakeups++;
+          return origLoop.apply(this, args);
+        };
+      }
+    };
+    try {
+      const start = await frame();
+      installHooks();
+      const initialFrames = gpu.getDiagnostics().frames;
+      const initialPaints = renderer.presentGeneration;
+      let ticks = 0;
+      let last = start;
+      let gpuTotal = 0;
+      let gpuSamples = 0;
+      let pollSpanSamples = 0;
+      let coverageTotal = 0;
+      const pollSpans = {};
+      let end;
+      do {
+        const now = await frame();
+        ticks++;
+        if (renderer.gpuWorld !== gpu || !gpu.isActive()) throw new Error('GPU backend changed during half-screen run');
+        if (now - last < 250 && now - start < windowMs) continue;
+        last = now;
+        end = gpu.getDiagnostics();
+        if (!hasTimerHook && Number.isFinite(end.gpuMs)) {
+          gpuTotal += end.gpuMs;
+          gpuSamples++;
+        }
+        if (!hasTimerHook) {
+          const timestamps = end.timestamps;
+          if (timestamps?.spans && Object.keys(timestamps.spans).length && (timestamps.spanSamples == null || timestamps.spanSamples > 0)) {
+            let sawFinite = false;
+            for (const [name, entry] of Object.entries(timestamps.spans)) {
+              const val = typeof entry === 'number' ? entry : entry?.meanMs;
+              if (!Number.isFinite(val)) continue;
+              pollSpans[name] = (pollSpans[name] ?? 0) + val;
+              sawFinite = true;
+            }
+            if (sawFinite) {
+              pollSpanSamples++;
+              coverageTotal += Number.isFinite(timestamps.coverage) ? timestamps.coverage : NaN;
+            }
+          }
+        }
+      } while (last - start < windowMs);
+      const seconds = (last - start) / 1000;
+      const submittedFps = (end.frames - initialFrames) / seconds;
+      let gpuMs = null;
+      let spanSamples = 0;
+      let coverage = null;
+      const spans = {};
+      if (hasTimerHook) {
+        if (freshFrames > 0) {
+          gpuMs = freshFrameMsSum / freshFrames;
+          spanSamples = freshFrames;
+          for (const [name, total] of Object.entries(freshSpans)) spans[name] = total / freshFrames;
+          coverage = freshFrameMsSum > 0 ? freshCoveredSum / freshFrameMsSum : null;
+        }
+      } else {
+        gpuMs = gpuSamples ? gpuTotal / gpuSamples : null;
+        spanSamples = pollSpanSamples;
+        for (const [name, total] of Object.entries(pollSpans)) spans[name] = total / pollSpanSamples;
+        coverage = pollSpanSamples && Number.isFinite(coverageTotal) ? coverageTotal / pollSpanSamples : null;
+      }
+      return {
+        seconds, submittedFps,
+        rafFps: (hasLoopHook ? loopWakeups : ticks) / seconds,
+        displayRafFps: ticks / seconds,
+        paintedFps: (renderer.presentGeneration - initialPaints) / seconds,
+        gpuMs, gpuDutyPct: gpuMs === null ? null : gpuMs * submittedFps / 10,
+        timestamps: { spans, spanSamples, coverage, untimedGround },
+      };
+    } finally {
+      if (hasTimerHook) restore(gpu, '_onTimerResult', timerDescriptor);
+      if (hasLoopHook) restore(renderer, '_loop', loopDescriptor);
+    }
+  }, durationMs);
+}
+
+// Headed RTX 5070 Ti, 2026-12-31, 8 s after 8 s warmup. Raw timestamp
+// gaps in us per timed frame, including skipped compute steps as zero:
+//                              Z1 (65)     Z2 (58)
+// wind -> ripples                0.148       0.124
+// wind -> scene0                 0.196       0.262
+// ripples -> scene0              2.435       2.627
+// scene0 -> mirror             225.748      33.213
+// mirror -> water                9.957      27.491
+// water -> overWater             1.905       2.465
+// overWater -> shafts           21.980     165.748
+// shafts -> bloom                1.118       1.117
+// bloom -> present               2.077       2.402
+// total / frame          265.564/3359.689 235.450/1984.368 (92.10% / 88.13% covered).
+// The encoder trace had no intervening render/compute pass. Mirror -> water
+// bounds the first bed copy plus transitions. Later copies are inside water.
+// Zoom 1 leaves 2% of a frame spare, so a new untimed pass over 0.08 ms fails.
+// Allow inter-pass variance at scaled Z2, but require each class in this
+// fixed Frontier night scene, including intermittent wind and ripple steps.
+const halfScreenMinCoverage = zoom => (zoom >= 2 ? 0.85 : 0.90);
+// A lit-ground refresh copies up to three attachments between two spans: inside
+// `frameMs` and the duty, but no span can hold a copy. A hit restores in a pass
+// timed as scene0, so it earns no allowance and every frame must have one.
+const REFRESH_MIN_COVERAGE = 0.85;
+
+export function evaluateHalfScreen(arm, snapshots, metrics, maxGpuDutyPct = null) {
+  const webgpu = arm === 'webgpu';
+  const backend = verifyEffectiveBackend({
+    requestedRenderer: webgpu ? 'webgpu' : 'webgl', requestedFrontier: 'on',
+    afterWarmup: snapshots[0], atEnd: snapshots[1],
+  });
+  const { gpuDutyPct, timestamps } = metrics;
+  const hasSpans = timestamps?.spanSamples > 0 && WGPU_TIMED_SPANS.every(name => {
+    const ms = timestamps.spans?.[name];
+    return Number.isFinite(ms) && ms > 0;
+  }) && !timestamps.untimedGround;
+  const refreshes = snapshots.map(s => s.gpu?.terrainCache?.refreshes ?? 0);
+  const zoomFloor = halfScreenMinCoverage(snapshots[0].camera?.zoom);
+  const minCoverage = refreshes[1] > refreshes[0] ? Math.min(zoomFloor, REFRESH_MIN_COVERAGE) : zoomFloor;
+  return {
+    backend: backend.ok && snapshots.every(s => s.gpuWorldActive),
+    hardware: snapshots.every(s => {
+      const identity = formatAdapterIdentity(s);
+      if (!identity || s.gpuAdapter?.isFallbackAdapter || isSoftwareRasterizer(identity) || /\b(warp|software)\b/i.test(identity)) return false;
+      if (webgpu) return Boolean(s.gpuAdapter);
+      return /\bANGLE\b/i.test(s.glRenderer)
+        && (arm === 'webgl@angle-gl' ? /\bOpenGL\b/i : /\bVulkan\b/i).test(s.glRenderer);
+    }),
+    submitting: metrics.submittedFps > 0,
+    coverage: !webgpu || (hasSpans && Number.isFinite(timestamps.coverage) && timestamps.coverage >= minCoverage),
+    duty: maxGpuDutyPct === null || (Number.isFinite(gpuDutyPct) && gpuDutyPct <= maxGpuDutyPct),
+  };
+}
+
+async function runHalfScreen(browser, baseUrl, options, spec, repetition) {
+  const { context, page, errors, afterWarmup } = await openPosedWorld(browser, baseUrl, spec, options.warmupSeconds);
+  try {
+    const metrics = await measureHalfScreenWindow(page, options.durationSeconds * 1000);
+    const atEnd = await readWorldStateSnapshot(page);
+    const snapshots = [afterWarmup, atEnd];
+    return {
+      type: 'run', mode: options.mode, ...caseFields(spec), repetition,
+      args: benchArmArgs(spec.arm), effectiveBackend: atEnd.backend,
+      glRenderer: atEnd.glRenderer, gpuAdapter: atEnd.gpuAdapter,
+      nativeBacking: atEnd.viewport.nativeBacking, fxBacking: atEnd.viewport.fxBacking,
+      fxDivisor: atEnd.viewport.fxDivisor ?? 1, fxPad: atEnd.viewport.fxPad ?? null,
+      batchSplitStats: atEnd.gpu.batchSplitStats, bindGroupStats: atEnd.gpu.bindGroupStats,
+      ...metrics, afterWarmup, atEnd, errors,
+      acceptance: {
+        ...evaluateHalfScreen(spec.arm, snapshots, metrics, options.maxGpuDutyPct),
+        camera: snapshots.every(s => s.camera.mode === 'fixed' && s.camera.zoom === Number(spec.zoom)),
+        atmosphere: snapshots.every(s => s.atmosphere.hour === spec.hour && s.atmosphere.weather === spec.weather),
+        population: snapshots.every(s => s.agents.total === 24),
+      },
+    };
+  } finally {
+    await context.close();
+  }
+}
+
 export function summarizeLadderRuns(mode, runs) {
   const groups = new Map();
   for (const run of runs) {
-    const key = [run.scenario, run.viewport, run.dpr, run.zoom, run.hour, run.weather, run.reducedMotion].join('|');
+    const key = [run.arm, run.scenario, run.viewport, run.dpr, run.zoom, run.hour, run.weather, run.reducedMotion].join('|');
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(run);
   }
@@ -1895,6 +2198,16 @@ export function summarizeLadderRuns(mode, runs) {
     const base = { ...caseFields(matches[0]), repetitions: matches.length };
     const passes = matches.every(run => run.errors.length === 0
       && (!run.acceptance || Object.values(run.acceptance).every(Boolean)));
+    if (mode === 'half-screen') {
+      const { effectiveBackend, glRenderer, gpuAdapter, nativeBacking, fxBacking, fxDivisor, fxPad } = matches[0];
+      return {
+        ...base, ok: passes, effectiveBackend, glRenderer, gpuAdapter, nativeBacking, fxBacking, fxDivisor, fxPad,
+        submittedFps: medianOf(matches.map(run => run.submittedFps)),
+        gpuMs: medianOf(matches.map(run => run.gpuMs)),
+        gpuDutyPct: medianOf(matches.map(run => run.gpuDutyPct)),
+        coverage: medianOf(matches.map(run => run.timestamps?.coverage)),
+      };
+    }
     if (mode === 'live-parity') {
       const finiteLongest = matches.map(run => run.longestFrameMs).filter(Number.isFinite);
       return {
@@ -1951,6 +2264,8 @@ export function summarizeLadderRuns(mode, runs) {
         paintsPerSec: roundTo(medianOf(matches.map(run => run.paintsPerSec)), 2),
         paintGapP95Ms: roundTo(medianOf(matches.map(run => run.paintIntervalsMs?.p95Ms)), 2),
         gpuSubmitFps: median('gpuSubmitFps'),
+        gpuReusedFps: median('gpuReusedFps'),
+        referenceFps: median('referenceFps'),
         ambientShare: median('ambientShare'),
         rendererCores: roundTo(medianOf(matches.map(run => run.cores.renderer)), 3),
         gpuCores: roundTo(medianOf(matches.map(run => run.cores.gpu)), 3),
@@ -1991,29 +2306,32 @@ async function runLadderMode(options) {
     unlocked: runUnlocked,
     idle: runIdle,
     'live-parity': runLiveParity,
+    'half-screen': runHalfScreen,
   }[options.mode];
   const server = await resolveServer(options.urlExplicit ? options.url : null);
   const runs = [];
-  let browser = null;
+  let browserVersion;
   try {
     const tag = options.mode === 'idle' ? `idle-${process.pid}-${Date.now()}` : null;
-    browser = await launchBenchBrowser({
-      headed: options.headed,
-      unlocked: options.mode === 'unlocked',
-      disableGpu: options.disableGpu,
-      renderer: options.renderer,
-      postfx: options.postfx,
-      tag,
-    });
-    if (tag) {
-      options.rootPid = browserRootPid(tag);
-      if (!options.rootPid) throw new Error('idle mode needs /proc to find the launched browser (Linux only)');
-    }
-    for (let repetition = 1; repetition <= options.repetitions; repetition++) {
-      for (const spec of ladderCases(options)) {
-        const run = await runner(browser, server.baseUrl, options, spec, repetition);
-        runs.push(run);
-        console.log(JSON.stringify(run));
+    // ANGLE is selected at process launch. Never leave a previous arm running
+    // while measuring the next one on the same GPU.
+    for (const arm of options.arms ?? [null]) {
+      const browser = await launchBenchBrowser({ ...options, arm, unlocked: options.mode === 'unlocked', tag });
+      try {
+        browserVersion = browser.version();
+        if (tag) {
+          options.rootPid = browserRootPid(tag);
+          if (!options.rootPid) throw new Error('idle mode needs /proc to find the launched browser (Linux only)');
+        }
+        for (let repetition = 1; repetition <= options.repetitions; repetition++) {
+          for (const spec of ladderCases(options, arm)) {
+            const run = await runner(browser, server.baseUrl, options, spec, repetition);
+            runs.push(run);
+            console.log(JSON.stringify(run));
+          }
+        }
+      } finally {
+        await browser.close();
       }
     }
     const cases = summarizeLadderRuns(options.mode, runs);
@@ -2023,9 +2341,11 @@ async function runLadderMode(options) {
       ok: cases.every(item => item.ok),
       build: buildMetadata(),
       server: server.isolated ? 'isolated' : server.baseUrl,
-      browserVersion: browser.version(),
-      backend: runs[0]?.afterWarmup?.backend ?? runs[0]?.pose?.backend ?? null,
-      glRenderer: runs[0]?.pose?.glRenderer ?? null,
+      browserVersion,
+      ...(options.arms ? {} : {
+        backend: runs[0]?.afterWarmup?.backend ?? runs[0]?.pose?.backend ?? null,
+        glRenderer: runs[0]?.pose?.glRenderer ?? null,
+      }),
       host: hostSnapshot(),
       options: {
         durationSeconds: options.durationSeconds,
@@ -2033,6 +2353,7 @@ async function runLadderMode(options) {
         repetitions: options.repetitions,
         headed: options.headed,
         scenarios: options.scenarios,
+        ...(options.arms ? { arms: options.arms, maxGpuDutyPct: options.maxGpuDutyPct } : {}),
         ...(options.mode === 'live-parity' ? { counts: options.counts } : {}),
         ...(options.models !== 'default' ? { models: options.models } : {}),
         ...(options.cpuThrottle > 1 ? { cpuThrottle: options.cpuThrottle } : {}),
@@ -2068,7 +2389,6 @@ async function runLadderMode(options) {
     if (options.out) writeFileSync(options.out, JSON.stringify({ summary, runs }, null, 2));
     if (!summary.ok) process.exitCode = 1;
   } finally {
-    await browser?.close();
     await server.stop();
   }
 }
@@ -2150,6 +2470,7 @@ export async function measureIncidentWindow(page, { durationMs, pacing, attribut
     let profileStarted = false;
 
     try {
+      patchMethod('pacingMode', 'focused');
       if (pacingMode === 'active') {
         patchMethod('_ambientTick', () => false);
       } else if (pacingMode === 'ambient') {

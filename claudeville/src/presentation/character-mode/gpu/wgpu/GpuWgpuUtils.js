@@ -21,6 +21,16 @@ export function texUsage(name, fallback) {
     return globalThis.GPUTextureUsage?.[name] ?? fallback;
 }
 
+// Stable numbers for GPU objects, so a set of them compares as primitives.
+const objectIds = new WeakMap();
+let lastObjectId = 0;
+export function objectId(object) {
+    if (!object) return 0;
+    let id = objectIds.get(object);
+    if (!id) objectIds.set(object, id = ++lastObjectId);
+    return id;
+}
+
 export async function compileWgslModule(device, code, label, kind = '', compact = false) {
     const module = device.createShaderModule({ label, code });
     const info = await module.getCompilationInfo?.();

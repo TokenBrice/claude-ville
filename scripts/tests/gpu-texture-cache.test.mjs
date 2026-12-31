@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadSpriteManifest } from '../sprites/manifest-utils.mjs';
 
+import { buildGpuWorldRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
 import { prepareSemanticGround } from '../../claudeville/src/presentation/character-mode/WorldFrameRenderer.js';
 import { createLightFrameState, resolveLights } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 import { MAX_CACHED_TEXTURE_BYTES } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererShared.js';
@@ -158,6 +159,10 @@ function makeWebGpuStub() {
         _frontierPasses: new Map(),
         _surfaceGroups: new Map(),
         _batchBindGroups: new Map(),
+        _batchVariants: new Map(),
+        _batchAdded: new Map(),
+        _batchScratch: [],
+        _markBatches: [],
         _cachedTextureBytes: 0,
         _textureCacheNeedsTrim: false,
         _lastTextureTrimFrame: 0,
@@ -338,9 +343,63 @@ test('ground pan patches clear old texels, span skipped submissions and skip emp
     assert.equal(gpu.copies.at(-1).size.width, viewport.width);
 });
 
+test('ground ink that leaves the canvas and returns patches both places, or uploads whole after eviction', t => {
+    for (const backend of ['webgl', 'webgpu']) for (const evicted of [false, true]) {
+        const name = `${backend}${evicted ? ' evicted' : ''}`;
+        const stub = backend === 'webgl' ? makeWebGlStub() : makeWebGpuStub();
+        if (stub.cleanup) t.after(stub.cleanup);
+        const { renderer } = stub;
+        renderer.frontierConfig = { enabled: false };
+        const ctx = {
+            setTransform(a, b, c, d, e, f) { this.transform = { a, b, c, d, e, f }; },
+            getTransform() { return this.transform; }, clearRect() {}, fillRect() {},
+        };
+        const viewport = { width: 200, height: 100 };
+        const canvas = { ...viewport, getContext: () => ctx };
+        const world = { _semanticGroundCanvas: canvas, gpuWorld: renderer,
+            camera: { renderOffsetX: 0, renderOffsetY: 0, zoom: 1 }, _crowdStats: { clusters: [{ id: 1 }] } };
+        const wholes = () => backend === 'webgl' ? stub.fullUploads.length : renderer._uploadByteKinds.wholeImages;
+        const patches = () => backend === 'webgl' ? stub.subUploads.map(args => args.slice(2, 6))
+            : stub.copies.filter(({ size }) => size.width < viewport.width)
+                .map(({ dst, size }) => [dst.origin.x, dst.origin.y, size.width, size.height]);
+        // As a frame does: the texture is submitted only with its records.
+        const frame = offset => {
+            world.camera.renderOffsetX = offset;
+            const ground = prepareSemanticGround(world, viewport, {}, {});
+            ground.ctx.fillRect(20, 20, 10, 5);
+            ground.finish();
+            const records = buildGpuWorldRecords(world, { drawables: [] }).filter(r => r.id === 'ground:semantics');
+            for (const r of records.slice(0, 1)) renderer._textureFor(r.textureKey, r.source, r.textureRevision, r.textureUpdates);
+            renderer.frames++;
+            return records.length;
+        };
+        assert.equal(frame(0), 1, name);
+        const resident = world._semanticGroundRevision;
+        const before = wholes();
+        for (const offset of [300, 320, 340]) assert.equal(frame(offset), 0, `${name}: no ink, no record`);
+        assert.equal(renderer._textureEntries.get('ground:semantics').revision, resident);
+        if (evicted) {
+            renderer._textureCache().detachEntry('ground:semantics', renderer._textureEntries.get('ground:semantics'), { removeEntry: true });
+            renderer._textureEntries.delete('ground:semantics');
+        }
+        assert.equal(frame(100), 1);
+        assert.deepEqual(world._semanticGroundUpdates.map(r => [r.x, r.y, r.width, r.height, r.baseRevision]).sort((a, b) => a[0] - b[0]),
+            [[17, 17, 16, 11, resident], [117, 17, 16, 11, resident]], `${name}: the old texels are still owed`);
+        if (evicted) {
+            assert.ok(wholes() > before, `${name}: a missing texture takes the whole canvas`);
+            assert.deepEqual(patches(), []);
+        } else {
+            assert.equal(wholes(), before, name);
+            assert.deepEqual(patches().sort((a, b) => a[0] - b[0]), [[17, 17, 16, 11], [117, 17, 16, 11]], name);
+        }
+        assert.ok(renderer.hasResidentTexture('ground:semantics', world._semanticGroundRevision));
+    }
+});
+
 test('distant semantic ground patches clear separately and match a full redraw across skipped submissions', t => {
     const { renderer, copies, cleanup } = makeWebGpuStub();
     t.after(cleanup);
+    renderer.frontierConfig = { enabled: false };
     const width = 1260, height = 698;
     const viewport = { width: width * 2, height: height * 2 };
     const pixels = new Uint32Array(width * height);
@@ -371,7 +430,12 @@ test('distant semantic ground patches clear separately and match a full redraw a
         ground.finish();
         assert.deepEqual(pixels, expected);
         if (submit) {
-            renderer._textureFor('ground:semantics', canvas, world._semanticGroundRevision, world._semanticGroundUpdates);
+            const ink = buildGpuWorldRecords(world, { drawables: [] }).filter(record => record.id === 'ground:semantics');
+            assert.equal(ink.length, 2);
+            const batches = buildStableGpuBatches(ink);
+            assert.equal(batches.length, 1);
+            assert.equal(batches[0].records[0].textureUpdates, world._semanticGroundUpdates);
+            renderer._uploadBatchTextures(batches);
             for (const { src, dst, size } of copies) {
                 for (let row = 0; row < size.height; row++) {
                     const start = (src.origin.y + row) * width + src.origin.x;
@@ -1425,4 +1489,25 @@ test('an unreadable WebGL patch resets row unpacking and retries with a whole im
     for (const key of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS]) assert.equal(state.get(key), 0);
     assert.ok(renderer._textureFor('atlas', source, 2, [patch]));
     assert.equal(fullUploads.length, 2);
+});
+
+test('motion inside unchanged union tiles updates only changed receiver bytes', () => {
+    const state = createLightFrameState();
+    const light = { id: 'lamp', x: 0, y: 0, footX: 50, footY: 32, radiusWorld: 8, intensity: 1 };
+    const feed = { lighting: { ambientLight: 0 }, lights: [light] };
+    const opts = { width: 192, height: 128, view: { xy: [0, 0], scale: 1 }, clusterOverride: true, state };
+    const frame = () => resolveLights(feed, {}, 0, opts);
+    frame();
+    const builds = state.bins.builds;
+    const union = state.bins.index.slice();
+    assert.equal(state.tiles[LIGHT_TILE_STRIDE + 13], 0);
+    light.footX = 54;
+    frame();
+    assert.equal(state.tiles[LIGHT_TILE_STRIDE + 13], 1);
+    assert.equal(state.tilesRevision, 2);
+    light.footX = 55;
+    frame();
+    assert.equal(state.tilesRevision, 2);
+    assert.equal(state.bins.builds, builds);
+    assert.deepEqual(state.bins.index, union);
 });

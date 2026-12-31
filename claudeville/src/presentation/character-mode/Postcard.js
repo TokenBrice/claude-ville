@@ -543,14 +543,15 @@ async function capturePostcardFrameLayers(renderer, { trace = false, restoreLive
     let layers = null;
     let textCalls = 0;
     let textSites = null;
-    // Both same-task frames redraw the presented pose: a moving GPU view
+    // Holding the latch pins both renders to native FX coverage, including
+    // the live restore after the postcard flag clears. A moving GPU view
     // keeps its latched offset instead of snapping to the rounded one.
     const camera = renderer?.camera || null;
     if (camera) camera.gpuLatchHeld = true;
     try {
         if (width && height && typeof renderer.renderNow === 'function') {
             ({ result: layers, textCalls, textSites } = withPostcardFrame(() => {
-                if (!renderer.renderNow() || renderer.gpuWorld?.lastFrameHeld) return null;
+                if (!renderer.renderNow() || renderer.gpuWorld?.lastFrameHeld || renderer.gpuWorld?.fxView) return null;
                 // The caption reads the frame just drawn, before any await: a
                 // replay tick or a session update may land before the readback.
                 const atmosphere = renderer._lastAtmosphere || null;

@@ -33,6 +33,17 @@ export const GPU_LAUNCH_ARGS = Object.freeze(gpuLaunchArgs());
 export const NO_GPU_LAUNCH_ARGS = Object.freeze(['--disable-gpu', '--disable-webgl']);
 export const UNLOCKED_LAUNCH_ARGS = Object.freeze(['--disable-gpu-vsync', '--disable-frame-rate-limit']);
 
+// These arms replace the platform defaults. ANGLE can use Vulkan independently
+// of the Chrome compositor, which stays on the same path across all three.
+export function benchArmArgs(arm) {
+  switch (arm) {
+    case 'webgpu': return ['--enable-unsafe-webgpu', '--disable-features=Vulkan'];
+    case 'webgl@angle-gl': return ['--use-angle=gl', '--disable-features=Vulkan'];
+    case 'webgl@angle-vulkan': return ['--use-angle=vulkan', '--disable-features=Vulkan'];
+    default: throw new Error(`Unknown benchmark arm: ${arm}`);
+  }
+}
+
 // A `tag` adds an inert `--cv-bench-tag=<tag>` switch (Chromium ignores
 // unknown switches) so `browserRootPid(tag)` can find the launched browser's
 // process tree in `/proc`.
@@ -41,6 +52,7 @@ export const UNLOCKED_LAUNCH_ARGS = Object.freeze(['--disable-gpu-vsync', '--dis
 // while resident GPU, hybrid PostFx, headless and `--disable-gpu` runs keep
 // their respective flags.
 export function benchLaunchArgs({
+  arm = null,
   headed = false,
   unlocked = false,
   disableGpu = false,
@@ -54,7 +66,7 @@ export function benchLaunchArgs({
     && (postfx === 'off' || postfx === '0' || postfx === false);
   const baseArgs = disableGpu
     ? NO_GPU_LAUNCH_ARGS
-    : (pureCanvasHeaded ? [] : GPU_LAUNCH_ARGS);
+    : (arm ? benchArmArgs(arm) : pureCanvasHeaded ? [] : GPU_LAUNCH_ARGS);
   return [
     ...baseArgs,
     ...(unlocked ? UNLOCKED_LAUNCH_ARGS : []),
@@ -62,16 +74,8 @@ export function benchLaunchArgs({
   ];
 }
 
-export async function launchBenchBrowser({
-  headed = false,
-  unlocked = false,
-  disableGpu = false,
-  renderer = null,
-  postfx = 'default',
-  tag = null,
-} = {}) {
-  const args = benchLaunchArgs({ headed, unlocked, disableGpu, renderer, postfx, tag });
-  return launchChromium({ headless: !headed, args });
+export async function launchBenchBrowser(options = {}) {
+  return launchChromium({ headless: !options.headed, args: benchLaunchArgs(options) });
 }
 
 /** Build URL query params for World backend, PostFx and Frontier controls. */
@@ -394,6 +398,11 @@ export function collectWorldStateSnapshot(ambientFramePacing = null) {
     viewport: {
       css: [window.innerWidth, window.innerHeight],
       canvasCss: mainCanvas ? [Math.round(mainCanvas.clientWidth), Math.round(mainCanvas.clientHeight)] : null,
+      fxBacking: gpu?.isActive?.() ? [gpu.width, gpu.height] : null,
+      fxScale: gpuDiag?.fxScale ?? 1,
+      fxDivisor: gpuDiag?.fxDivisor ?? 1,
+      fxPad: gpuDiag?.fxPad ?? [0, 0],
+      nativeBacking: mainCanvas ? [mainCanvas.width, mainCanvas.height] : null,
       backing: gpu?.isActive?.()
         ? [gpu.width, gpu.height]
         : (mainCanvas ? [mainCanvas.width, mainCanvas.height] : null),
@@ -452,6 +461,10 @@ export function collectWorldStateSnapshot(ambientFramePacing = null) {
         textureEvictions: gpuDiag.textureEvictions ?? 0,
         records: gpuDiag.records ?? null,
         batches: gpuDiag.batches ?? null,
+        batchSplitStats: gpuDiag.batchSplits ?? gpuDiag.batchSplitStats ?? null,
+        bindGroupStats: gpuDiag.bindGroups ?? gpuDiag.bindGroupStats ?? null,
+        terrainCache: gpuDiag.terrainCache ? { ...gpuDiag.terrainCache } : null,
+        duty: gpuDiag.duty ? { ...gpuDiag.duty } : null,
         lights: gpuDiag.lights ?? null,
         lightAdmission: gpuDiag.lightAdmission ? { ...gpuDiag.lightAdmission } : null,
         cachedTextures: gpuDiag.cachedTextures ?? null,
@@ -475,6 +488,10 @@ export function collectWorldStateSnapshot(ambientFramePacing = null) {
         textureEvictions: 0,
         records: null,
         batches: null,
+        batchSplitStats: null,
+        bindGroupStats: null,
+        terrainCache: null,
+        duty: null,
         lights: null,
         lightAdmission: null,
         cachedTextures: null,

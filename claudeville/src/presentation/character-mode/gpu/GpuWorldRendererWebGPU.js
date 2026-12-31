@@ -3,9 +3,12 @@ import {
     normalizeSurfaceRelief,
     surfaceReliefStrengthFor,
 } from '../../shared/DisplaySettings.js';
+import { sceneOptions, terrainMaskFor } from './GpuSceneOptions.js';
+import { objectId } from './wgpu/GpuWgpuUtils.js';
+import { LitGroundCache, TERRAIN_CACHE_MARGIN_BYTES } from './wgpu/LitGroundCache.js';
 import {
-    accountSourceTextures, BLOOM_SCALE, captureRecordWords, GPU_PASS_NAMES, GPU_TIMER_RING, GpuWorldRendererShared,
-    initializeWorldRenderer, RAIN_LAYER_TABLE, recordFrameTimerSample, recordPass, resizeWorldBacking,
+    accountSourceTextures, bloomExtent, captureRecordWords, GPU_PASS_NAMES, GPU_TIMER_RING, GpuWorldRendererShared,
+    initializeWorldRenderer, RAIN_LAYER_TABLE, recordFrameTimerSample, recordPass, recordTimerSpans, resizeWorldBacking,
     TARGET_RETENTION_MS, trimTextureCache, worldDiagnostics, worldMemoryBudgets,
 } from './GpuWorldRendererShared.js';
 import { clampBetween as clamp, finite } from '../../../domain/utils/ColorMath.js';
@@ -20,11 +23,11 @@ import { immutableSourceSignature } from './GpuTextureCache.js';
 // gpu/wgsl/ (index.js). Uploads land the bytes WebGL2 uploads (wgpu/
 // GpuWgpuTextures.js).
 import {
-    buildStableGpuBatches, CLOUD_TILE_SIZE, effectBudgetMode, EFFECT_BUDGET, GPU_PARTICLE_INSTANCE_BYTES,
-    GPU_RECORD_FLAGS, LIGHT_TILE_STRIDE, defaultFrontier, resolveFrontierPolicy,
+    batchSplitSnapshot, buildStableGpuBatches, createBatchSplitStats, CLOUD_TILE_SIZE, effectBudgetMode, EFFECT_BUDGET, GPU_PARTICLE_INSTANCE_BYTES,
+    GPU_RECORD_FLAGS, LIGHT_TILE_STRIDE, defaultFrontier, resolveFrontierPolicy, GPU_DUTY_SHED_ORDER,
 } from './GpuWorldPolicy.js';
 import {
-    cloudTile, createAtmosphereCourses, createPuddleUniforms, createSeaWeather, createWaterFx, resolveCamera,
+    cloudTile, createAtmosphereCourses, createPuddleUniforms, createSeaWeather, createWaterFx, resolveCamera, resolveFxCamera,
     resolveFatPixels, resolveFrontierFrame, resolveDiurnalFrame, resolveLights, createSeaState,
     resolveOccluderChannel, resolvePaletteLut, agentPaletteLut, resolvePuddles, resolveSeaWeather, resolveWaterFx,
 } from './GpuFrameState.js';
@@ -33,7 +36,7 @@ import { ALBEDO_PAGE_SIZE } from './GpuAlbedoPage.js';
 import { coastFieldTexels } from '../CoastBake.js';
 import { mirrorStormDrop, waterMoodFor } from '../CoastMood.js';
 import { openSeaHazeRows, openSeaSky, openSeaSquall } from '../OuterOcean.js';
-import { POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
+import { createGpuDutyController, POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
 import { particleMotifMask } from '../ParticleSystem.js';
 import { CUE_RUN_VERTICES, GROUND_CUE_TEXTURE_KEY } from '../GroundCueRecords.js';
 import {
@@ -46,7 +49,7 @@ import {
     createUniformViews,
     writeFrameUniforms,
 } from './wgsl/index.js';
-import { SCENE_WGSL, sceneWgsl } from './wgsl/scene.js';
+import { CAPTURE_SURFACE_WGSL, SCENE_WGSL, SURFACE_DEPTH_WGSL, sceneWgsl } from './wgsl/scene.js';
 import { BATCH_BINDING, COMPOSITE_BINDING, FRAME_BINDING } from './wgsl/common.js';
 import { COMPOSITE_ROLES_BINDING } from './wgsl/composite.js';
 import { HDR_HIGHLIGHT_MODES, HDR_HIGHLIGHTS_DEFAULT, hdrLampsLit, resolveDisplayColor } from '../DisplayColor.js';
@@ -91,7 +94,7 @@ import { WindFieldCompute, normalizeEmitters, WIND_WORLD_BOUNDS } from './wgpu/W
 import { baseWindX } from '../Wind.js';
 import { VolumetricShaftsPass } from './wgpu/VolumetricShaftsPass.js';
 import { harborBasin } from '../HarborPlanarMask.js';
-import { GpuWgpuTimer } from './wgpu/GpuWgpuTimestamps.js';
+import { GpuWgpuTimer, WGPU_TIMED_SPANS } from './wgpu/GpuWgpuTimestamps.js';
 import { waterMaxSaturation } from '../GradeEvaluator.js';
 import { resolveFirelight } from './Firelight.js';
 import { resolveSunShade } from './SunShade.js';
@@ -133,6 +136,15 @@ function surfacePipelineFor(surface, writeEmission, depthWriter, cue, additive, 
         table[idx] = pipeline;
     }
     return pipeline;
+}
+// How a batch takes part in the surface-depth test, for the scene pass and its
+// attribution alike. The terrain writes terrace depth while its planes are
+// resident; a sprite with a registered height page must be strictly nearer.
+function batchWritesDepth(batch) {
+    return batch.writesDepth === true || Boolean(batch.records[0]?.terrainPlanes);
+}
+function batchRegistersDepth(batch) {
+    return batch.writesDepth === true && Boolean(batch.records[0]?.flags & GPU_RECORD_FLAGS.surfacePage);
 }
 function batchHasReflect(records) {
     const flag = GPU_RECORD_FLAGS.reflect;
@@ -346,8 +358,18 @@ export const MAX_SURFACE_PAGES = 96;
 const MAX_FRAME_GROUPS = 4;
 // Both wind phases fit all pages plus the water mask and empty view.
 const MAX_SURFACE_GROUPS = 2 * (MAX_SURFACE_PAGES + 2);
-const MAX_BATCH_BIND_GROUPS = 512;
-const MAX_BATCH_VARIANTS = 8;
+// Soft caps: groups the current frame draws with are never evicted.
+const MAX_BATCH_BIND_GROUPS = 2048;
+const MAX_BATCH_VARIANTS = 16;
+const BIND_GROUP_IDLE_FRAMES = 120;
+// The cache entry a pooled batch last bound: its generation, views and group.
+const BOUND_GROUP = Symbol('boundGroup');
+
+function bindsSame(entry, recordBuffer, batchBuffer, albedo, page, material, emissive, occluder) {
+    return entry.recordBuffer === recordBuffer && entry.batchBuffer === batchBuffer
+        && entry.albedo === albedo && entry.page === page && entry.material === material
+        && entry.emissive === emissive && entry.occluder === occluder;
+}
 
 export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
     constructor(canvas, { enabled = true, device = null, adapter = null, pipelines = null, frontierEnabled } = {}) {
@@ -378,7 +400,16 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         this.timerSupported = false;
         this._timer = null;
         this._uploadByteKinds = { wholeImages: 0, imagePatches: 0, albedoPage: 0, typedFields: 0, lightRecords: 0 };
+        this._terrainCache = new LitGroundCache(sceneOptions.terrainCache);
+        // Whether the last frame could cache its ground at all, and its depth.
+        this._terrainCacheBlock = null;
+        this._terrainCacheDepth = false;
+        this._keepGroundDepth = false;
+        this._terrainCacheServed = false;
+        this._terrainCacheAdmit = false;
+        this._dutyEpoch = 0;
         this._onVisibilityChange = () => {
+            this.resetGpuDuty('visibility');
             this._frontierVisibilityReset = true;
             this.lastFrameReused = false;
             this._lastRenderAtMs = null;
@@ -423,8 +454,19 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         this._frameBindGroup = null;
         this._attributionPipelines = null;
         this._frameBindKey = '';
+        // Binding key -> entry, how many entries each albedo has, and how many
+        // it gained since the last trim.
         this._batchBindGroups = new Map();
-        this._batchGroupLru = new Set();
+        this._batchVariants = new Map();
+        this._batchAdded = new Map();
+        // Bumped when the cache is cleared, voiding every batch's memo.
+        this._batchBindGroupGeneration = 0;
+        // Diagnostics: the scene's batch splits, and the bind groups this frame used.
+        // Two sets of counters: the build writes one, the last submitted frame owns the other.
+        this._batchSplitScratch = createBatchSplitStats();
+        this._batchSplitStats = createBatchSplitStats();
+        this._bindGroupStats = { hits: 0, misses: 0, evictions: 0, distinctGroups: 0 };
+        this._bindGroupStatsEpoch = 1;
         this._batchOffsets = [];
         this.deviceLost = null;
         this.deviceRebuilds = 0;
@@ -565,6 +607,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             if (this.uncapturedErrors <= 3) console.warn('[GpuWorldRendererWebGPU] Uncaptured GPU error:', event?.error);
         };
         this._initResources();
+        this.resetGpuDuty('device-adopt');
         this.contextHealthy = true;
         this.resize(this.width, this.height);
         this._requestDisplay();
@@ -722,6 +765,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         this.lastFrameReused = false;
         this._scopeFramesRemaining = Math.max(this._scopeFramesRemaining, 1);
         this._display = variant;
+        this._releaseTerrainCache({ retry: true });
         this._compositeRolesBindGroup = null;
         if (!this._configureCanvas()) {
             this.toneMappingSupported = false;
@@ -878,6 +922,9 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
     _abandonGpuResources() {
         this._gpuTimerRing = null;
         this.gpuMsP25 = null;
+        this._terrainCache?.release({ retry: true });
+        this._terrainCacheServed = false;
+        this._keepGroundDepth = false;
         this._releaseFrontier();
         if (!this.contextHealthy || this.disposed) this._frontierPrograms = null;
         this._frameDescriptor = null;
@@ -915,6 +962,9 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         this._lightRecordsSource = null;
         this._particleMotifTexture = null;
         this._clearBatchBindGroups();
+        // The pooled batches still name the released texture views.
+        this._batchScratch.length = 0;
+        this._markBatches.length = 0;
         this._frameBindGroup = null;
         this._attributionPipelines = null;
         this._frameBindKey = '';
@@ -959,12 +1009,13 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         const now = performance.now();
         if (needsEmission) this._lastEmissionUseAt = now;
         if (needsBloom) this._lastBloomUseAt = now;
-        const bloomWidth = Math.max(1, Math.floor(this.width * BLOOM_SCALE));
-        const bloomHeight = Math.max(1, Math.floor(this.height * BLOOM_SCALE));
+        const bloomWidth = bloomExtent(this.width, this.fxView?.nativeWidth);
+        const bloomHeight = bloomExtent(this.height, this.fxView?.nativeHeight);
         const emissionFormat = this._display?.emissionFormat || SCENE_EMISSION_FORMAT;
         const depthFormat = this._frontierMask & 4 ? 'depth32float' : SCENE_DEPTH_FORMAT;
-        const splitWater = Boolean(this._frontierMask & 17);
-        const sameSize = this.sceneTarget?.splitWater === splitWater && this.sceneTarget?.depthFormat === depthFormat && this.sceneTarget?.width === this.width && this.sceneTarget?.height === this.height;
+        // Depth outlives its pass for the water split, the shafts and the cached ground.
+        const keepDepth = Boolean(this._frontierMask & 17) || this._keepGroundDepth;
+        const sameSize = this.sceneTarget?.keepDepth === keepDepth && this.sceneTarget?.depthFormat === depthFormat && this.sceneTarget?.width === this.width && this.sceneTarget?.height === this.height;
         const keepEmission = needsEmission || (sameSize && this.sceneTarget?.emission
             && now - this._lastEmissionUseAt < TARGET_RETENTION_MS);
         const keepBloom = needsBloom || (sameSize && this.bloomA
@@ -975,8 +1026,8 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         if (!sameSize) {
             for (const texture of this.sceneTarget?.textures || []) texture.destroy();
             const color = this._createTarget(this.width, this.height, SCENE_COLOR_FORMAT, { label: 'scene-color' });
-            const depth = this._createTarget(this.width, this.height, depthFormat, { transient: !splitWater, label: 'scene-depth' });
-            this.sceneTarget = { width: this.width, height: this.height, emissionFormat, depthFormat, splitWater, color, emission: null, depth, textures: [color.texture, depth.texture] };
+            const depth = this._createTarget(this.width, this.height, depthFormat, { transient: !keepDepth, label: 'scene-depth' });
+            this.sceneTarget = { width: this.width, height: this.height, emissionFormat, depthFormat, keepDepth, color, emission: null, depth, textures: [color.texture, depth.texture] };
             changed = true;
         }
         const target = this.sceneTarget;
@@ -1062,21 +1113,122 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         const bloomBytes = (this.bloomA ? this.bloomA.width * this.bloomA.height * 4 : 0)
             + (this.bloomB ? this.bloomB.width * this.bloomB.height * 4 : 0);
         this.textureBytes = sceneBytes + emissionBytes + bloomBytes + this._cachedTextureBytes
-            + (this._albedoPage?.bytes || 0);
+            + (this._albedoPage?.bytes || 0) + (this._terrainCache?.bytes || 0);
     }
 
-    resize(width, height) {
+    // Any reason the lit-ground cache cannot run, or null: also the duty
+    // controller's gate for `terrainCadence`. An existing cache answers to the
+    // same reserve as a new one: sources may have grown into it since.
+    _terrainCacheRefusal() {
+        const cache = this._terrainCache;
+        if (cache.mode === 'off') return 'disabled';
+        if (!this.isActive() || !this.sceneTarget) return 'inactive';
+        if (this._terrainCacheBlock) return this._terrainCacheBlock;
+        if (cache.failure) return 'allocation-failed';
+        const needed = this._terrainCacheLayers().reduce((sum, layer) => sum + layer.bytes, 0);
+        return this._terrainCacheFits(needed) ? null : 'vram-budget';
+    }
+
+    // Whether a cache of `bytes`, in place of the one held, leaves the margin free.
+    _terrainCacheFits(bytes) {
+        const { gpuMemoryBudgetBytes, maxCachedTextureBytes } = worldMemoryBudgets(this);
+        const accounted = this.textureBytes + this._nonTextureBytes() - this._terrainCache.bytes;
+        // Sources past their own ceiling would evict the cache again at once.
+        return accounted + bytes + TERRAIN_CACHE_MARGIN_BYTES <= gpuMemoryBudgetBytes
+            && this._cachedTextureBytes <= maxCachedTextureBytes;
+    }
+
+    get terrainCacheAvailable() { return this._terrainCacheRefusal() === null; }
+
+    _terrainCacheWanted() {
+        const { mode } = this._terrainCache;
+        return mode === 'on' || (mode === 'auto' && this.dutyState.terrainCadence);
+    }
+
+    // The scene attachments the terrain draw writes, as this frame needs them.
+    _terrainCacheLayers(emission = this._targetNeedsEmission) {
+        const { width, height } = this;
+        const layer = (name, format, texel) => ({ name, format, width, height, bytes: width * height * texel });
+        return [
+            layer('color', SCENE_COLOR_FORMAT, texelBytes(SCENE_COLOR_FORMAT)),
+            ...(emission ? [layer('emission', this.sceneTarget.emissionFormat, texelBytes(this.sceneTarget.emissionFormat))] : []),
+            ...(this._terrainCacheDepth ? [layer('depth', this.sceneTarget.depthFormat,
+                this.sceneTarget.depthFormat === 'depth32float' ? 4 : SCENE_DEPTH_BYTES_PER_PIXEL)] : []),
+        ];
+    }
+
+    _releaseTerrainCache(options) {
+        if (this._terrainCache.release(options)) this._updateTextureBytes();
+    }
+
+    // Holds the cache to its budget: gone when it may not run, else without the
+    // layers it cannot reuse or afford. True while it may run.
+    _fitTerrainCache() {
+        const cache = this._terrainCache;
+        if (this._terrainCacheRefusal() !== null) {
+            this._releaseTerrainCache();
+            return false;
+        }
+        const layers = this._terrainCacheLayers();
+        const room = this._terrainCacheFits(cache.unionBytes(layers));
+        if (cache.retain(layers, performance.now(), TARGET_RETENTION_MS, room)) this._updateTextureBytes();
+        return true;
+    }
+
+    // How this frame draws its ground: 'hit' restores the cached one, 'refresh'
+    // draws and keeps it, null draws it straight into the scene as ever.
+    _planTerrainCache(camera, feed, batch, { exact, ...frame }) {
+        const cache = this._terrainCache;
+        const settled = cache.settle(this, camera);
+        this._terrainCacheAdmit = false;
+        if (cache.bytes) this._fitTerrainCache();
+        if (!this._terrainCacheWanted() || exact || !settled) return null;
+        if (this._terrainCacheDepth && !this.sceneTarget.keepDepth) return null;
+        this._terrainCacheAdmit = true;
+        return cache.plan(this, feed, batch, frame, this._terrainCacheLayers());
+    }
+
+    // After the frame's own uploads, lazy allocations and trim, so the cache
+    // takes only what they left. A new texture serves no frame before its error
+    // scopes settle, so nothing waits for it.
+    _admitTerrainCache() {
+        const cache = this._terrainCache;
+        if (!cache.bytes && !this._terrainCacheAdmit) return;
+        if (!this._fitTerrainCache() || !this._terrainCacheAdmit) return;
+        cache.ensure(this.device, this._terrainCacheLayers(), performance.now(), () => this._updateTextureBytes());
+        this._updateTextureBytes();
+    }
+
+    // A real resize invalidates the workload. An internally scaled FX backing
+    // must keep the just-shed lever and its pending gain measurement.
+    resize(width, height, { fxChange = false } = {}) {
+        if (!fxChange && (width !== this.width || height !== this.height)) this.resetGpuDuty('resize');
         this.lastFrameReused = false;
         this._lastCanvasTexture = null;
         this._freshOutputThisTask = false;
+        const { width: oldWidth, height: oldHeight } = this;
         resizeWorldBacking(this, width, height);
+        if (this.width !== oldWidth || this.height !== oldHeight) this._releaseTerrainCache({ retry: true });
         if (this.canvas) {
             if (this.canvas.style) {
                 this.canvas.style.pointerEvents = 'none';
                 this.canvas.style.imageRendering = 'pixelated';
             }
         }
-        if (this.device && this.contextHealthy && !this.suspended) this._ensureTargets();
+        if (!this.device || !this.contextHealthy || this.suspended) return;
+        // Resize happens before render opens its frame scope. Catch async
+        // allocation failures here as well as in the first resized draw.
+        const device = this.device;
+        const scoped = this.sceneTarget && (this.sceneTarget.width !== this.width || this.sceneTarget.height !== this.height);
+        if (scoped) {
+            this._scopeFramesRemaining = Math.max(this._scopeFramesRemaining, 1);
+            this._openFrameScope(device);
+        }
+        try {
+            this._ensureTargets();
+        } finally {
+            if (scoped) this._closeFrameScope(device);
+        }
     }
 
     isActive() {
@@ -1088,6 +1240,15 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
     }
 
     get frontierEnabled() { return this.frontierConfig.enabled; }
+
+    // Whether the frame about to render will test per-pixel surface depth:
+    // `_prepareFrontier`'s own conditions for that bit. Read after `prepareFrame`,
+    // which can change the display formats the passes were built for.
+    get surfaceDepthReady() {
+        return this.isActive() && this.frontierEnabled && this.frontierConfig.surfaceDepth
+            && this._frontierFormat === (this._display?.emissionFormat || null)
+            && this._frontierPasses.get('surfaceDepth')?.ready === true;
+    }
 
     get substrateRevision() {
         return this.frontierEnabled && this.frontierConfig.mirror ? 1 : 0;
@@ -1227,7 +1388,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             if (this._frontierMask & FRONTIER_BITS.mirror) this._frontierPasses.get('mirror')?.pass?.markMirrorStale();
             mask &= ~FRONTIER_BITS.mirror;
         }
-        const ultrawide = this.width >= 3840;
+        const ultrawide = (this.fxView?.nativeWidth ?? this.width) >= 3840;
         const policyKey = tier * 4 + (feed.reducedMotion ? 2 : 0) + (ultrawide ? 1 : 0);
         const previous = policyKey === this._frontierPolicyKey && this._frontierPolicy;
         this._frontierPolicyKey = policyKey;
@@ -1282,6 +1443,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         if (this.disposed || this.suspended) return;
         this.suspended = true;
         this._releaseGpuResources();
+        this.resetGpuDuty('suspend');
         this.textureBytes = 0;
     }
 
@@ -1388,6 +1550,8 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             this._retireSurface(key);
         }
         this._flushDeferredTextureDestroys();
+        // The optional cache yields before any source does.
+        if (this._terrainCache?.bytes) this._fitTerrainCache();
         trimTextureCache(this, protectedFrame, destroySourceTexture, isFrontierTexture);
     }
 
@@ -1398,12 +1562,50 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         if (arm !== undefined && arm !== null) this._debugLoad?.samples?.[arm]?.push(gpuMs);
     }
 
-    _onTimerResult({ frameMs, passes, metadata }) {
+    resetGpuDuty(reason) {
+        const forcedLevel = this.qualityLadder.getOverride();
+        if (reason === 'device-adopt' || this._dutyTimed !== Boolean(this._timer) || this._dutyOverride !== forcedLevel) {
+            this._dutyTimed = Boolean(this._timer);
+            this._dutyOverride = forcedLevel;
+            this._dutyController = createGpuDutyController({
+                order: GPU_DUTY_SHED_ORDER, timerSupported: Boolean(this._timer), forcedLevel,
+                search: globalThis.location?.search, vendor: this.adapterInfo?.vendor,
+            });
+        }
+        this._dutyEpoch++;
+        this._dutyController.reset(reason);
+        this._dutyState = this._dutyController.getState();
+    }
+
+    get dutyState() {
+        if (this._dutyTimed !== Boolean(this._timer) || this._dutyOverride !== this.qualityLadder.getOverride()) {
+            this.resetGpuDuty('timer-or-override');
+        }
+        return this._dutyState;
+    }
+
+    _onTimerResult({ frameMs, spans, discardedSpans = 0, metadata }) {
+        // The timer already counted these in its own `errors`.
+        if (discardedSpans > 0) return;
         if (!Number.isFinite(frameMs) || frameMs < 0) {
             this.gpuTimerErrors++;
             return;
         }
         this._recordFrameTimerSample(frameMs, metadata?.arm ?? undefined);
+        recordTimerSpans(this, WGPU_TIMED_SPANS, spans, frameMs);
+        const duty = metadata?.duty;
+        if (duty && this.dutyState.active && duty.epoch === this._dutyEpoch) {
+            this._dutyController.sample({ ...duty, frameMs, spans });
+            this._dutyState = this._dutyController.getState();
+        }
+        // The four pre-span pass names, summed over the spans this frame encoded.
+        const sum = names => names.reduce((total, name) => spans[name] === undefined ? total : (total ?? 0) + spans[name], null);
+        const passes = this._gpuTimerRing.passes = {
+            scene: sum(['scene0', 'mirror', 'water', 'overWater']),
+            bloom: spans.bloom ?? null,
+            present: spans.present ?? null,
+            compute: sum(['wind', 'ripples']),
+        };
         if (!metadata?.passes) return;
         for (const [pass, sample] of Object.entries(metadata.passes)) {
             recordPass(this, { pass, draws: sample.draws, bytes: sample.bytes, cpuMs: sample.cpuMs, gpuMs: passes[pass] ?? null });
@@ -1420,11 +1622,15 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         // Keep the same shape when switching weather or quality levels.
         const frame = this._resolveWorldFrame(feed, camera, qualityLevel, batches, this._display?.hdr);
         const { grade, weather, sun, moonFill, courses } = frame;
-        const view = resolveCamera(camera, 1, this._camera);
+        const view = resolveFxCamera(camera, this.fxView, this._camera);
         this._camera = view;
         s.cameraXy = view.xy;
         s.cameraScale = view.scale;
         s.resolution = [this.width, this.height];
+        const fx = this.fxView;
+        s.nativeResolution = fx ? [fx.nativeWidth, fx.nativeHeight] : s.resolution;
+        s.fxPad = [fx?.padX ?? 0, fx?.padY ?? 0];
+        s.fxDivisor = fx?.divisor ?? 1;
         s.packedGeometry = !this._occluderChannelSkipped;
         Object.assign(s, resolveDiurnalFrame(feed, grade), resolveFrontierFrame(this._frontierMask, {
             planarRect: this._waterInputs?.planarRect, waterH: finite(feed.atmosphere?.lunarTide?.level ?? feed.waterH), basinHandle: this._frontierMask & 1,
@@ -1458,7 +1664,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         s.hazeStart = courses.hazeStart;
         // Sea weather: the sunlit ceiling and the C-W3 gust field.
         const sea = resolveSeaWeather(qualityLevel, camera, feed, {
-            courses: this._atmosphereCourses, width: this.width, height: this.height,
+            courses: this._atmosphereCourses, width: s.nativeResolution[0], height: s.nativeResolution[1],
         }, this._seaWeather);
         // The compute field's gust channel is driven by local emitters.
         const windField = (this._frontierMask & 8) && windEmitters.length
@@ -1482,7 +1688,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         s.stillWater = still;
         s.seaGustRect = windField ? [WIND_WORLD_BOUNDS.originX, WIND_WORLD_BOUNDS.originY, WIND_WORLD_BOUNDS.width / 128, WIND_WORLD_BOUNDS.height / 128] : gust ? this._seaWeather.gustState.rect : ZERO4;
         s.coreEnergy = frame.coreEnergy;
-        const water = resolveWaterFx(feed, camera, qualityLevel, grade, moonFill, this.width, this._waterFx);
+        const water = resolveWaterFx(feed, camera, qualityLevel, grade, moonFill, s.nativeResolution[0], this._waterFx);
         s.waterFx = water.fx;
         s.starlight = water.starlight;
         s.swellDrift = water.swellDrift;
@@ -1518,7 +1724,9 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         s.waterMood = [mood.night, mood.storm];
         s.waterSky = [mood.sky[0], mood.sky[1], mood.sky[2], mood.skyWeight];
         const lightFrame = resolveLights(feed, camera, qualityLevel, {
-            width: this.width, height: this.height, view: this._camera, clusterOverride: this.lightClusterOverride, state: this._lightFrame,
+            width: s.nativeResolution[0], height: s.nativeResolution[1],
+            view: fx ? resolveCamera(camera, 1, this._nativeCamera) : this._camera,
+            clusterOverride: this.lightClusterOverride, state: this._lightFrame,
         });
         s.wetness = frame.wetness;
         this.wetReflectionCount = lightFrame.wetReflectionCount;
@@ -1639,8 +1847,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         // surface substitutions hot, including across a temporary mask change.
         const cached = this._surfaceGroups.get(key);
         if (cached) {
-            this._surfaceGroups.delete(key);
-            this._surfaceGroups.set(key, cached);
+            cached.used = ++this._surfaceClock;
             this._frameBindKey = key;
             this._frameBindGroup = cached.group;
             this._frameDescriptor = cached.descriptor;
@@ -1663,14 +1870,20 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         this._frameBindKey = key;
         this._frameDescriptor = descriptor;
         if (this._surfaceGroups.size >= MAX_FRAME_GROUPS) {
-            const oldest = this._surfaceGroups.keys().next().value;
+            let oldest = null;
+            let used = Infinity;
+            for (const [candidate, frame] of this._surfaceGroups) {
+                if (frame.used < used) [oldest, used] = [candidate, frame.used];
+            }
             this._surfaceGroupCount -= this._surfaceGroups.get(oldest).views.size;
             this._surfaceGroups.delete(oldest);
         }
-        this._surfaceGroups.set(key, { group: this._frameBindGroup, descriptor, views: new Map() });
+        this._surfaceGroups.set(key, { group: this._frameBindGroup, descriptor, views: new Map(), used: ++this._surfaceClock });
     }
 
-    _surfaceGroup(record) {
+    // `frame`: a capture passes the frame it re-reads, so that it neither ages
+    // nor evicts the pages that frame drew with.
+    _surfaceGroup(record, frame = this.frames) {
         const source = (record.flags & GPU_RECORD_FLAGS.surfacePage) && record.surfaceSource;
         if (!source) return this._frameBindGroup;
         const key = 'frontier:surface:' + (record.surfaceKey || record.textureKey);
@@ -1678,14 +1891,14 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         const pages = this._surfacePages;
         if (!pages.has(key) && pages.size >= MAX_SURFACE_PAGES) {
             const [oldest, used] = pages.entries().next().value;
-            if (used === this.frames) return this._surfaceViewGroup(this.emptyMaterialView);
+            if (used === frame) return this._surfaceViewGroup(this.emptyMaterialView);
             this._retireSurface(oldest);
         }
         // Refresh insertion order once per page per frame, irrespective of
         // how many visible trees or landmark parts share the page.
-        if (pages.get(key) !== this.frames) {
+        if (pages.get(key) !== frame) {
             pages.delete(key);
-            pages.set(key, this.frames);
+            pages.set(key, frame);
         }
         const previous = this._textureEntries.get(key)?.view;
         const surface = source.data
@@ -1772,22 +1985,92 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
     }
 
     _buildSceneBatches(records) {
-        return buildStableGpuBatches(records, this._batchScratch, this._normalizedRecordScratch, this._pageRecord, true);
+        return buildStableGpuBatches(records, this._batchScratch, this._normalizedRecordScratch, this._pageRecord, true, this._batchSplitScratch, this.batchMerge);
+    }
+
+    _publishBatchSplitStats() {
+        const submitted = this._batchSplitScratch;
+        this._batchSplitScratch = this._batchSplitStats;
+        this._batchSplitStats = submitted;
     }
 
     _clearBatchBindGroups() {
         this._batchBindGroups.clear();
-        this._batchGroupLru?.clear();
+        this._batchVariants.clear();
+        this._batchAdded.clear();
+        this._batchBindGroupGeneration++;
+        // The generation voids every memo; clearing them also lets go of the groups.
+        for (const batch of this._batchScratch) batch[BOUND_GROUP] = null;
+        for (const batch of this._markBatches) batch[BOUND_GROUP] = null;
     }
 
-    _evictBatchGroup(entry) {
-        this._batchGroupLru.delete(entry);
-        const variants = this._batchBindGroups.get(entry.albedo);
-        variants.splice(variants.indexOf(entry), 1);
-        if (!variants.length) this._batchBindGroups.delete(entry.albedo);
+    _evictBatchGroup(entry, recordStats = true) {
+        if (recordStats) this._bindGroupStats.evictions++;
+        entry.generation = -1;
+        this._batchBindGroups.delete(entry.key);
+        const left = this._batchVariants.get(entry.albedo) - 1;
+        if (left) this._batchVariants.set(entry.albedo, left);
+        else this._batchVariants.delete(entry.albedo);
     }
 
-    _batchBindGroup(recordBuffer, batch) {
+    _sweepIdleBatchGroups(frame, recordStats = true) {
+        for (const entry of this._batchBindGroups.values()) {
+            if (frame - entry.lastUsedFrame > BIND_GROUP_IDLE_FRAMES) this._evictBatchGroup(entry, recordStats);
+        }
+    }
+
+    // Runs once `frame` has bound all its groups, so what it uses is known and
+    // never evicted. Each group added to an albedo past its variant bound drops
+    // that albedo's stalest one; over the cap the idle groups go, then the stalest.
+    _trimBatchGroups(frame, recordStats = true) {
+        const added = this._batchAdded;
+        if (!added.size) return;
+        const groups = this._batchBindGroups;
+        const variants = this._batchVariants;
+        let crowded = groups.size > MAX_BATCH_BIND_GROUPS;
+        if (crowded) this._sweepIdleBatchGroups(frame, recordStats);
+        for (const albedo of added.keys()) crowded ||= variants.get(albedo) > MAX_BATCH_VARIANTS;
+        if (crowded) {
+            const stale = [];
+            for (const entry of groups.values()) if (entry.lastUsedFrame < frame) stale.push(entry);
+            stale.sort((a, b) => a.lastUsedFrame - b.lastUsedFrame);
+            for (const entry of stale) {
+                const quota = added.get(entry.albedo) || 0;
+                if (quota && variants.get(entry.albedo) > MAX_BATCH_VARIANTS) added.set(entry.albedo, quota - 1);
+                else if (groups.size <= MAX_BATCH_BIND_GROUPS) continue;
+                this._evictBatchGroup(entry, recordStats);
+            }
+        }
+        added.clear();
+    }
+
+    // Counts restart with each submitted frame; its late marks still add to it.
+    _resetBindGroupStats() {
+        const stats = this._bindGroupStats;
+        stats.hits = stats.misses = stats.evictions = stats.distinctGroups = 0;
+        this._bindGroupStatsEpoch++;
+    }
+
+    // One entry stands for one binding combination and is never evicted in the
+    // frame that uses it, so entries count the distinct ones. A capture
+    // (`recordStats: false`) draws no frame: it neither counts nor stamps a use.
+    _useBatchGroup(batch, entry, recordStats, frame, counter) {
+        batch[BOUND_GROUP] = entry;
+        if (recordStats) {
+            entry.lastUsedFrame = frame;
+            const stats = this._bindGroupStats;
+            stats[counter]++;
+            if (entry.statsEpoch !== this._bindGroupStatsEpoch) {
+                entry.statsEpoch = this._bindGroupStatsEpoch;
+                stats.distinctGroups++;
+            }
+        }
+        return entry.group;
+    }
+
+    // `frame` is the one the group draws for. Work after `render` returns (late
+    // marks, captures) belongs to the completed frame, `this.frames - 1`.
+    _batchBindGroup(recordBuffer, batch, { recordStats = true, frame = this.frames } = {}) {
         const B = BATCH_BINDING;
         const empty = this.emptyMaterialView;
         const isPaged = Boolean(batch.page);
@@ -1796,37 +2079,22 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         const material = batch.materialTexture || empty;
         const emissive = batch.emissiveTexture || empty;
         const occluder = batch.occluderTexture || empty;
-        const groups = this._batchBindGroups;
-        // One global LRU across all texture combinations. Keep the short
-        // per-albedo lists for allocation-free lookups, newest variant last.
-        const lru = this._batchGroupLru;
-        let variants = groups.get(albedo);
-        if (variants) {
-            for (let i = variants.length - 1; i >= 0; i--) {
-                const entry = variants[i];
-                if (entry.recordBuffer === recordBuffer && entry.batchBuffer === this._batchBuffer
-                    && entry.page === page && entry.material === material && entry.emissive === emissive
-                    && entry.occluder === occluder) {
-                    entry.lastUsedFrame = this.frames;
-                    lru.delete(entry);
-                    lru.add(entry);
-                    if (i !== variants.length - 1) {
-                        for (; i < variants.length - 1; i++) variants[i] = variants[i + 1];
-                        variants[i] = entry;
-                    }
-                    return entry.group;
-                }
-            }
-            if (variants.length >= MAX_BATCH_VARIANTS) this._evictBatchGroup(variants[0]);
-        } else {
-            groups.set(albedo, variants = []);
+        const batchBuffer = this._batchBuffer;
+        // The pooled batch remembers its last group: a still scene binds without a lookup.
+        const memo = batch[BOUND_GROUP];
+        if (memo && memo.generation === this._batchBindGroupGeneration
+            && bindsSame(memo, recordBuffer, batchBuffer, albedo, page, material, emissive, occluder)) {
+            return this._useBatchGroup(batch, memo, recordStats, frame, 'hits');
         }
-        const cached = {
-            recordBuffer, batchBuffer: this._batchBuffer, albedo, page, material, emissive, occluder,
+        const key = `${objectId(albedo)},${objectId(page)},${objectId(material)},${objectId(emissive)},${objectId(occluder)},${objectId(recordBuffer)},${objectId(batchBuffer)}`;
+        const hit = this._batchBindGroups.get(key);
+        if (hit) return this._useBatchGroup(batch, hit, recordStats, frame, 'hits');
+        const entry = {
+            key, recordBuffer, batchBuffer, albedo, page, material, emissive, occluder,
             group: this.device.createBindGroup({
                 layout: this.pipelines.layouts.batch,
                 entries: [
-                    { binding: B.batch, resource: { buffer: this._batchBuffer, offset: 0, size: BATCH_UNIFORM_LAYOUT.size } },
+                    { binding: B.batch, resource: { buffer: batchBuffer, offset: 0, size: BATCH_UNIFORM_LAYOUT.size } },
                     { binding: B.recs, resource: { buffer: recordBuffer } },
                     { binding: B.albedo, resource: albedo },
                     { binding: B.albedoPage, resource: page },
@@ -1836,20 +2104,19 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                     { binding: B.albedoSampler, resource: this._samplers.nearest },
                 ],
             }),
-            lastUsedFrame: this.frames,
+            lastUsedFrame: frame, generation: this._batchBindGroupGeneration, statsEpoch: 0,
         };
-        variants.push(cached);
-        lru.add(cached);
-        if (lru.size > MAX_BATCH_BIND_GROUPS) this._evictBatchGroup(lru.values().next().value);
-        return cached.group;
+        this._batchBindGroups.set(key, entry);
+        this._batchVariants.set(albedo, (this._batchVariants.get(albedo) || 0) + 1);
+        this._batchAdded.set(albedo, (this._batchAdded.get(albedo) || 0) + 1);
+        return this._useBatchGroup(batch, entry, recordStats, frame, 'misses');
     }
 
+    // `buildStableGpuBatches` truncates its pool, so a shrunk scene's tail
+    // batches take their memos with them.
     _pruneBindGroups() {
-        if (this.frames % 120 !== 0) return;
-        for (const entry of this._batchGroupLru) {
-            if (this.frames - entry.lastUsedFrame <= 120) break;
-            this._evictBatchGroup(entry);
-        }
+        this._trimBatchGroups(this.frames);
+        if (this.frames % BIND_GROUP_IDLE_FRAMES === 0) this._sweepIdleBatchGroups(this.frames);
     }
 
     _writeBatchSlot(slot, batch, { mark = false } = {}) {
@@ -1881,6 +2148,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         u32[base + BATCH_U.fatPixels] = (!mark && this.fatPixelsFrame && !optOut) ? 1 : 0;
         u32[base + BATCH_U.additive] = (!mark && batch.blend === 'add') ? 1 : 0;
         u32[base + BATCH_U.terrainBatch] = terrain ? 1 : 0;
+        u32.set(terrainMaskFor(first, terrain), base + BATCH_U.terrainMask);
         u32[base + BATCH_U.puddleGround] = (this._puddleActive && terrain) ? 1 : 0;
         u32[base + BATCH_U.hasMaterialMap] = batch.materialTexture ? 1 : 0;
         u32[base + BATCH_U.hasEmissiveMap] = batch.emissiveTexture ? 1 : 0;
@@ -1989,13 +2257,14 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         return this._rainBindGroup;
     }
 
-    _encodeRipples(encoder, records, feed, motion, dtSec, basinVisible = true) {
+    _encodeRipples(encoder, records, feed, motion, dtSec, basinVisible = true, timestamps = undefined) {
+        const ripple = this._frontierPasses.get('ripples').pass;
         if (!basinVisible) {
             this._rainPhases = null;
             this._hullPositions.clear();
+            ripple.suspend();
             return null;
         }
-        const ripple = this._frontierPasses.get('ripples').pass;
         const water = this._waterInputs;
         if (water) {
             if (!water.boundaryUploaded) {
@@ -2055,7 +2324,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             } else this._rainPhases = null;
         }
         for (const impulse of feed.waterImpulses || []) ripple.queueImpulse(impulse);
-        return ripple.encode(encoder, { ...motion, dtSec });
+        return ripple.encode(encoder, { ...motion, dtSec, timestamps });
     }
 
     _stageMirror(records, feed) {
@@ -2130,7 +2399,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         return { byteLength: count * 48, admittedCount, captureMirror, mirrorBatches };
     }
 
-    _encodeFrontierWater(encoder, records, target, emission, feed, basinRect = null, stagedMirror = null) {
+    _encodeFrontierWater(encoder, records, target, emission, feed, basinRect = null, stagedMirror = null, timestamps = undefined) {
         const { bake, exposure, contact, basin, planarRect, maskView } = this._waterInputs;
         const pass = this._frontierPasses.get('mirror').pass;
         const state = this._frameState;
@@ -2181,7 +2450,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             resolveTextureBindGroup: group, reducedMotion: feed.reducedMotion, skyFar: linearSky(state.skyFar),
             skyNear: linearSky(state.skyNear), coastOrigin: [left, top, ...this._waterInputs.rippleOrigin],
             rippleSize: [RIPPLE_GRID_WIDTH, RIPPLE_GRID_HEIGHT, this._waterInputs.rippleScale, planarRect[1]],
-            revision: state.frontier[2] });
+            revision: state.frontier[2], timestamps });
     }
 
     // Under reduced motion neither compute pass steps. The frame uniforms already
@@ -2251,6 +2520,10 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         this.lastFrameReused = false;
         this.lastFrameHeld = false;
         if (!this.isActive() || !camera || !records.length) return false;
+        if (this._dutyZoom !== camera.zoom) {
+            if (this._dutyZoom !== undefined) this.resetGpuDuty('zoom');
+            this._dutyZoom = camera.zoom;
+        }
         if (!repeatOutput && !forceFreshOutput && this.inFlightSubmits >= MAX_IN_FLIGHT_SUBMITS) {
             // Hold the canvas without claiming byte reuse or fresh output,
             // while accumulating the skipped display interval so PostFxLadder
@@ -2273,6 +2546,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             return this._lastCanvasTexture !== null;
         }
         const device = this.device;
+        if (this._terrainCache.bytes && !this._terrainCacheWanted()) this._releaseTerrainCache();
         const timerWasPending = this.hasPendingGpuQueries();
         const started = performance.now();
         const frameGapMs = repeatOutput || this._lastRenderAtMs == null ? 0 : started - this._lastRenderAtMs;
@@ -2292,13 +2566,17 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         const qualityLevel = this._preparedQualityLevel;
         this._preparedFeed = null;
         this._setOccluderChannel(occluderChannelEnabled);
-        this.fatPixelsFrame = resolveFatPixels(camera, this.fatPixelsOverride);
+        this.fatPixelsFrame = resolveFatPixels(camera, this.fatPixelsOverride, this.fxView);
         const scoped = this._scopeFramesRemaining > 0 || this.passSamplingEnabled || this._debugLoad
             || this._readbackPending || (marks?.length && !this._markRecordBuffer);
+        const recovering = this._scopeFramesRemaining > 0;
         if (scoped) this._openFrameScope(device);
         if (this._scopeFramesRemaining > 0) this._scopeFramesRemaining--;
         try {
             this._prepareFrontier(records[0]?.id === 'terrain:static' ? records[0] : null, feed, qualityLevel);
+            // Whole buildings carry no painter columns: without surface depth they
+            // would cover every body beside them. Canvas draws this frame instead.
+            if (input.unslicedBuildings === true && !(this._frontierMask & FRONTIER_BITS.surfaceDepth)) return false;
             const page = this._albedoPage;
             page?.beginFrame(this.frames);
             let batches = this._buildSceneBatches(records);
@@ -2352,6 +2630,14 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             const display = this._display;
             const roles = display ? display.emissionFormat : null;
             const writeEmission = bloomOn || roles !== null;
+            const surface = this._frontierMask & 4 ? this._frontierPasses.get('surfaceDepth').pipelines : null;
+            const ground = batches[0];
+            const groundWritesDepth = surface ? batchWritesDepth(ground) : ground.writesDepth === true;
+            this._terrainCacheBlock = feed.reducedMotion ? 'reduced-motion'
+                : ground.count === 1 && ground.records[0].id === 'terrain:static' && ground.albedoTexture ? null : 'no-terrain';
+            if (this._terrainCache.bytes && this._terrainCacheBlock) this._releaseTerrainCache();
+            this._terrainCacheDepth = groundWritesDepth;
+            this._keepGroundDepth = groundWritesDepth && this._terrainCacheWanted() && this.terrainCacheAvailable;
             this._ensureTargets(writeEmission, bloomOn);
             const markBatches = this._stageMarks(marks, false);
             // Batch uniforms: scene batches then mark batches, one slot each.
@@ -2377,8 +2663,21 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             }
             const shaderTimeMs = this._frameState.timeMs;
             const clockMoved = this._stagedShaderTimeMs !== undefined && !Object.is(shaderTimeMs, this._stagedShaderTimeMs);
-            const frontierNeedsSubmit = mask && (!feed.reducedMotion || this._frontierVisibilityReset
-                || (basinVisible && (mask & FRONTIER_BITS.ripples) && feed.waterImpulses?.length));
+            const shafts = shaftScene ? this._frontierPasses.get('shafts').pass.buildShaftInstances(shaftScene) : null;
+            const mirrorPass = basinVisible ? this._frontierPasses.get('mirror').pass : null;
+            // Only a pass with something to advance forces a submit. The 20 Hz wind
+            // and 30 Hz ripples count as live between steps, so every frame reaches
+            // their accumulators; an offscreen basin or a wind field nobody samples
+            // resets its own and may reuse.
+            const liveRipple = Boolean((mask & FRONTIER_BITS.ripples) && basinVisible);
+            const liveWind = Boolean((mask & FRONTIER_BITS.wind) && (windEmitters.length || shafts?.length
+                || this._frontierPasses.get('wind').pass.hasLiveEmbers()));
+            // The half-rate mirror picks its capture frames by submit count.
+            const mirrorDue = basinVisible && (mirrorPass.needsMirrorCapture()
+                || (!feed.reducedMotion && this._frontierPolicy?.frontierFlags.mirrorCadence === false));
+            const frontierNeedsSubmit = mask && (this._frontierVisibilityReset || mirrorDue
+                || (liveRipple && feed.waterImpulses?.length)
+                || (!feed.reducedMotion && (liveWind || liveRipple)));
             const fresh = frontierNeedsSubmit || forceFreshOutput || clockMoved || timerWasPending
                 || this.hasPendingGpuQueries() || this._readbackPending || this._debugLoad || this.passSamplingEnabled;
             let reuse = null;
@@ -2426,14 +2725,25 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             if (this.rainInstances) device.queue.writeBuffer(this._rainBuffer, 0, this._rain.uniforms);
             if (this._markByteLength) device.queue.writeBuffer(this._markRecordBuffer, 0, this._markStaging.f32.buffer, 0, this._markByteLength);
             passCpu.upload = { cpuMs: performance.now() - mark, draws: 0, bytes: byteLength + this.uploadBytes - passUploadBytes };
-            // GPU timer: 1 frame in 4 (every frame while the pacing window
+            // GPU timer: 1 frame in 5 (every frame while the pacing window
             // misses), or every K-slope arm frame.
             const timeThisFrame = !repeatOutput
                 && (this._frameLoadArm !== null || this.frames % this._gpuTimerEvery === 0);
             const timer = this._timer;
-            const slot = timer && timeThisFrame
-                ? timer.begin({ arm: this._frameLoadArm, passes: this.passSamplingEnabled ? passCpu : null })
-                : -1;
+            const metadata = timer && timeThisFrame
+                ? { arm: this._frameLoadArm, passes: this.passSamplingEnabled ? passCpu : null } : null;
+            const slot = metadata ? timer.begin(metadata) : -1;
+            // A pass asks for its writes as it begins, so a skipped pass never
+            // marks its span as recorded. Undefined on an untimed frame.
+            const timestamps = slot >= 0 ? (span, first, last) => timer.writes(slot, span, first, last) : undefined;
+            this._resetBindGroupStats();
+            // A frame that could become the held output (`reuse`), or the first
+            // one back from a hidden tab, draws its own ground.
+            const cachedGround = this._planTerrainCache(camera, feed, ground, {
+                exact: forceFreshOutput === true || repeatOutput || recovering || reuse !== null
+                    || Boolean(this._readbackPending) || Boolean(this._frontierVisibilityReset),
+                mask, basinVisible, quality: qualityLevel,
+            });
             const encoder = device.createCommandEncoder({ label: 'world-frame' });
             // 10.2 / 10.3 — on an HDR or P3 screen the emission attachment is
             // always written. Mixed emitter batches write the per-texel role
@@ -2441,20 +2751,15 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             // [scene] — MRT colour + emission, painter depth, then particles.
             mark = performance.now();
             const target = this.sceneTarget;
-            const surface = mask & 4 ? this._frontierPasses.get('surfaceDepth').pipelines : null;
             const motion = { reducedMotion: feed.reducedMotion, visibilityReturned: Boolean(this._frontierVisibilityReset) };
-            const computeTime = timer && slot >= 0 && (mask & 10) ? timer.writes(slot, 'compute') : null;
-            // A timed empty pass marks the first command even on a zero-step frame.
-            if (computeTime) encoder.beginComputePass({ timestampWrites: computeTime }).end();
             const density = this._frontierPolicy?.frontierFlags.windRippleDensity === false ? 0.5 : 1;
             const dtSeconds = density * (frameGapMs + skippedPresentMs) / 1000;
-            const shafts = shaftScene ? this._frontierPasses.get('shafts').pass.buildShaftInstances(shaftScene) : null;
             const wind = mask & 8 ? this._frontierPasses.get('wind').pass.encode(encoder, { ...motion,
-                dtSeconds, forcing: { weather: feed.weather || feed.atmosphere?.weather,
+                timestamps, dtSeconds, forcing: { weather: feed.weather || feed.atmosphere?.weather,
                     emitters: windEmitters, timeSec: feed.timeMs / 1000 },
                 fieldNeeded: windEmitters.length > 0 || Boolean(shafts?.length),
                 embers: 'auto', documentHidden: globalThis.document?.hidden }) : null;
-            const ripple = mask & 2 ? this._encodeRipples(encoder, records, feed, motion, dtSeconds, basinVisible) : null;
+            const ripple = mask & 2 ? this._encodeRipples(encoder, records, feed, motion, dtSeconds, basinVisible, timestamps) : null;
             this._frontierVisibilityReset = false;
             const revision = ripple?.revision ?? wind?.revision ?? this._frontierRevision ?? 0;
             if (mask && revision !== this._frameState.frontier[2]) {
@@ -2472,20 +2777,37 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                         { view: target.emission.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
                     ] : []),
                 ],
-                depthStencilAttachment: { view: target.depth.view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: (shafts?.length || basinVisible) ? 'store' : 'discard' },
-                timestampWrites: timer?.writes(slot, 'scene'),
+                depthStencilAttachment: { view: target.depth.view, depthClearValue: 1, depthLoadOp: 'clear',
+                    depthStoreOp: shafts?.length || basinVisible || (cachedGround && groundWritesDepth) ? 'store' : 'discard' },
             };
-            let scene = encoder.beginRenderPass(sceneDescriptor);
             const frameBindGroup = this._frameBindGroup;
-            scene.setBindGroup(0, frameBindGroup);
+            // The bare ground is in the targets: resolve the harbor over it, then
+            // go on with everything else in a second pass.
+            const beginOverWater = () => {
+                if (basinVisible) this._encodeFrontierWater(encoder, records, target, writeEmission, feed, basinRect, stagedMirror, timestamps);
+                const pass = encoder.beginRenderPass({ label: 'world-over-water',
+                    colorAttachments: sceneDescriptor.colorAttachments.map(a => ({ ...a, loadOp: 'load' })),
+                    depthStencilAttachment: { ...sceneDescriptor.depthStencilAttachment,
+                        depthLoadOp: cachedGround && !groundWritesDepth ? 'clear' : 'load', depthStoreOp: shafts?.length ? 'store' : 'discard' },
+                    timestampWrites: timestamps?.('overWater') });
+                pass.setBindGroup(0, frameBindGroup);
+                return pass;
+            };
+            let scene;
+            if (cachedGround === 'hit') {
+                this._terrainCache.restore(encoder, target, timestamps?.('scene0'));
+                scene = beginOverWater();
+            } else {
+                scene = encoder.beginRenderPass({ ...sceneDescriptor, timestampWrites: timestamps?.('scene0') });
+                scene.setBindGroup(0, frameBindGroup);
+            }
             let boundGroup0 = frameBindGroup;
             let bound = null;
             let boundRole = 0;
             let draws = 0;
             const recBuf = this._recordBuffer;
-            const mirrorPass = basinVisible ? this._frontierPasses.get('mirror').pass : null;
             const bindingRecords = { albedoPage: 0, pilotAtlas: 0, agentAtlas: 0, cueAtlas: 0, other: 0 };
-            for (let index = 0; index < batches.length; index++) {
+            for (let index = cachedGround === 'hit' ? 1 : 0; index < batches.length; index++) {
                 const batch = batches[index];
                 if (!batch.albedoTexture) continue;
                 const first = batch.records[0];
@@ -2496,10 +2818,12 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                 const cleanBed = basinVisible && first?.id === 'terrain:static';
                 const planarBatch = basinVisible && (cleanBed || (!writesDepth && batchHasReflect(batch.records)));
                 const waterPass = planarBatch ? mirrorPass : null;
-                const depthWriter = writesDepth || Boolean(first?.terrainPlanes);
-                const pipeline = surface
-                    ? surfacePipelineFor(surface, writeEmission, depthWriter, cue, additive, emitterRoles,
-                        writesDepth && Boolean(first?.flags & GPU_RECORD_FLAGS.surfacePage))
+                const depthWriter = batchWritesDepth(batch);
+                const terrain = first?.id === 'terrain:static' && this.pipelines.terrain != null;
+                const pipeline = terrain
+                    ? (surface ? surface.get(`terrain,${writeEmission},${depthWriter}`) : this.pipelines.terrain(writeEmission, roles))
+                    : surface ? surfacePipelineFor(surface, writeEmission, depthWriter, cue, additive, emitterRoles,
+                        batchRegistersDepth(batch))
                     : waterPass ? (writeEmission ? waterPass.bedPipeline : waterPass.bedColorPipeline)
                     : emitterRoles ? display.emitterRoles[Number(writesDepth)]
                     : this.pipelines.scene(additive, writesDepth, writeEmission, cue, roles, writeEmission);
@@ -2515,8 +2839,9 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                     }
                 }
                 let group0 = frameBindGroup;
-                if (planarBatch) group0 = this._surfaceViewGroup(this._waterInputs.maskView);
-                else if (surface) group0 = this._surfaceGroup(first);
+                // The specialized terrain program never reads the planar mask.
+                if (planarBatch && !terrain) group0 = this._surfaceViewGroup(this._waterInputs.maskView);
+                else if (surface && !terrain) group0 = this._surfaceGroup(first);
                 if (group0 !== boundGroup0) {
                     scene.setBindGroup(0, group0);
                     boundGroup0 = group0;
@@ -2524,13 +2849,11 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                 scene.setBindGroup(1, this._batchBindGroup(recBuf, batch), this._batchOffsets[index]);
                 scene.draw(cue ? CUE_RUN_VERTICES : 4, batch.count, 0, batch.instanceOffset / RECORD_INSTANCE_BYTES);
                 draws++;
-                if (cleanBed) {
+                const keepGround = cachedGround === 'refresh' && index === 0;
+                if (cleanBed || keepGround) {
                     scene.end();
-                    this._encodeFrontierWater(encoder, records, target, writeEmission, feed, basinRect, stagedMirror);
-                    scene = encoder.beginRenderPass({ label: 'world-over-water',
-                        colorAttachments: sceneDescriptor.colorAttachments.map(a => ({ ...a, loadOp: 'load' })),
-                        depthStencilAttachment: { ...sceneDescriptor.depthStencilAttachment, depthLoadOp: 'load', depthStoreOp: shafts?.length ? 'store' : 'discard' } });
-                    scene.setBindGroup(0, frameBindGroup);
+                    if (keepGround) this._terrainCache.keep(encoder, target);
+                    scene = beginOverWater();
                     boundGroup0 = frameBindGroup;
                     bound = null;
                     boundRole = 0;
@@ -2569,7 +2892,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             scene.end();
             if (shaftScene) {
                 this._frontierPasses.get('shafts').pass.encode(encoder, { ...this._frameState,
-                    shafts,
+                    shafts, timestamps,
                     reducedMotion: feed.reducedMotion, timeSec: feed.timeMs / 1000, windFieldView: wind?.fieldView,
                     depthView: target.depth.view, sceneDepthView: target.depth.view, colorView: target.color.view,
                     emissionView: writeEmission && target.emission.view, hasEmissionAttachment: writeEmission });
@@ -2578,7 +2901,6 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             // [bloom] — runs at half strength while HDR presents (NE P1.4).
             mark = performance.now();
             if (bloomOn) {
-                const writes = timer?.writes(slot, 'bloom');
                 const passes = [
                     [this.bloomA, this._bloomBindGroups[0], this.pipelines.bloom],
                     [this.bloomB, this._bloomBindGroups[1], this.pipelines.bloom],
@@ -2587,11 +2909,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                     const pass = encoder.beginRenderPass({
                         label: `world-bloom-${index}`,
                         colorAttachments: [{ view: bloomTarget.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
-                        timestampWrites: writes && (index === 0 || index === passes.length - 1)
-                            ? (index === 0
-                                ? { querySet: writes.querySet, beginningOfPassWriteIndex: writes.beginningOfPassWriteIndex }
-                                : { querySet: writes.querySet, endOfPassWriteIndex: writes.endOfPassWriteIndex })
-                            : undefined,
+                        timestampWrites: timestamps?.('bloom', index === 0, index === passes.length - 1),
                     });
                     pass.setPipeline(pipeline);
                     pass.setBindGroup(0, group);
@@ -2607,7 +2925,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             const present = encoder.beginRenderPass({
                 label: 'world-present',
                 colorAttachments: [{ view: canvasTexture.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
-                timestampWrites: timer?.writes(slot, 'present'),
+                timestampWrites: timestamps?.('present'),
             });
             present.setPipeline(display ? display.composite : this.pipelines.composite);
             present.setBindGroup(0, this._frameBindGroup);
@@ -2625,6 +2943,8 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             passCpu.present = { cpuMs: performance.now() - mark, draws: 1, bytes: this.width * this.height * 4 };
             timer?.resolve(encoder, slot);
             this._submitFrame(device, encoder.finish());
+            if (this._terrainCacheWanted()) this._terrainCache.commit(cachedGround);
+            this._terrainCacheServed = cachedGround === 'hit';
             this._lastFrameScoped = scoped;
             if (reuse) reuse.commit();
             else this._frameReuse?.invalidate();
@@ -2632,17 +2952,34 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             this._lastRenderInput = input;
             this._freshOutputThisTask = true;
             queueMicrotask(this._expireFreshOutput ||= () => { this._freshOutputThisTask = false; });
-            timer?.collect(slot, result => this._onTimerResult(result));
+            // Only world-frame increments frames. Late marks also submit commands,
+            // but never count towards duty. Snapshot before asynchronous readback.
+            if (slot >= 0 && this.dutyState.active) {
+                metadata.duty = {
+                    epoch: this._dutyEpoch, nowMs: performance.now(), worldFrames: this.frames + 1,
+                    width: this.width, height: this.height, zoom: camera.zoom, featureMask: mask,
+                    quality: qualityLevel, records: records.length, lights: this.lightCount,
+                    fxDivisor: this.fxView?.divisor ?? 1, fxScaleEligible: this.fxScaleEligible,
+                };
+            }
+            timer?.collect(slot, result => {
+                if (this._timer !== timer || this.disposed || this.device !== device) return;
+                this._onTimerResult(result);
+            });
             if (this._sampledPass && !(slot >= 0 && this.passSamplingEnabled)) {
                 const sample = passCpu[this._sampledPass];
                 if (sample) recordPass(this, { pass: this._sampledPass, ...sample, gpuMs: null });
             }
             this._trimTextureCache();
+            this._admitTerrainCache();
+            // Only now is the frame's memory final.
+            if (metadata?.duty) metadata.duty.terrainCacheAvailable = this.terrainCacheAvailable;
             this._pruneBindGroups();
             let renderedRecords = 0;
             for (let index = 0; index < batches.length; index++) renderedRecords += batches[index].records.length;
             this.records = renderedRecords;
             this.batches = batches.length;
+            this._publishBatchSplitStats();
             this.frames++;
             if (repeatOutput) return true;
             this._recordFrameTiming(started, frameGapMs, presentIntervalMs, this.timerSupported);
@@ -2660,6 +2997,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
     // counts the records (and role-2 records) drawn into `markRecords` or,
     // for the late pass, `lateMarkRecords`.
     _drawMarkBatches(pass, markBatches, slotBase, late) {
+        const frame = late ? this.frames - 1 : this.frames;
         let drawn = 0;
         let role = 0;
         if (markBatches.length) {
@@ -2668,7 +3006,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             for (let index = 0; index < markBatches.length; index++) {
                 const batch = markBatches[index];
                 if (!batch.albedoTexture) continue;
-                pass.setBindGroup(1, this._batchBindGroup(this._markRecordBuffer, batch), this._batchOffsets[slotBase + index]);
+                pass.setBindGroup(1, this._batchBindGroup(this._markRecordBuffer, batch, { frame }), this._batchOffsets[slotBase + index]);
                 pass.draw(4, batch.count, 0, batch.instanceOffset / RECORD_INSTANCE_BYTES);
                 drawn += batch.count;
                 for (let recordIndex = 0; recordIndex < batch.count; recordIndex++) {
@@ -2726,6 +3064,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             this.lateMarkRoleRecords = 0;
             return 0;
         } finally {
+            this._trimBatchGroups(this.frames - 1);
             if (scoped) this._closeFrameScope(device);
         }
     }
@@ -2740,7 +3079,8 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
      * same task as a `render` that returned true; null when it cannot read.
      */
     readoutSurface(width, height) {
-        if (!this.ensureFreshOutput()) return null;
+        // The reader keeps these pixels: never a ground up to 100 ms old.
+        if (!this.ensureFreshOutput(this._terrainCacheServed)) return null;
         const display = this._display;
         if (!display?.hdr) return this.canvas;
         const texture = this._lastCanvasTexture;
@@ -2795,7 +3135,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
      * without any staging buffer or a full-resolution GPU copy.
      */
     snapshotReadoutSurface(width, height) {
-        if (!this.ensureFreshOutput() || !this.isActive() || !this._lastCanvasTexture) return null;
+        if (!this.ensureFreshOutput(this._terrainCacheServed) || !this.isActive() || !this._lastCanvasTexture) return null;
         const surface = this.readoutSurface(width, height);
         if (!surface) return null;
         const device = this.device;
@@ -2835,7 +3175,8 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
      * to skip all other copies, staging buffers and maps.
      */
     async debugCaptureTargets(opts = {}) {
-        if (!this.ensureFreshOutput()) {
+        // A readback never sees a ground up to 100 ms old.
+        if (!this.ensureFreshOutput(this._terrainCacheServed)) {
             return { scene: null, composite: null, emission: null, attribution: null, attributionFormat: null, formats: {}, width: this.width, height: this.height, rowOrder: 'top-left', channelOrder: 'rgba' };
         }
         this._readbackPending = (this._readbackPending || 0) + 1;
@@ -2847,21 +3188,42 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         }
     }
 
+    // `kind` is scene, cue or mark. `depth` is null on a frame drawn in painter
+    // order, else the scene draw's own depth state (`surfacePipelineFor`).
+    _attributionPipeline(kind, depth) {
+        const device = this.device;
+        const set = this._attributionPipelines ||= new Map();
+        const key = depth ? `${kind},${depth.depthCompare},${depth.depthWriteEnabled}` : kind;
+        let pipeline = set.get(key);
+        if (pipeline) return pipeline;
+        if (!set.has('module')) {
+            set.set('module', device.createShaderModule({
+                label: 'world-attribution',
+                code: assembleScene().replace(SCENE_WGSL, () => sceneWgsl(true)) + SURFACE_DEPTH_WGSL + CAPTURE_SURFACE_WGSL,
+            }));
+            set.set('layout', device.createPipelineLayout({ bindGroupLayouts: [this.pipelines.layouts.frame, this.pipelines.layouts.batch] }));
+        }
+        const module = set.get('module');
+        pipeline = device.createRenderPipeline({
+            label: 'world-attribution-' + key, layout: set.get('layout'),
+            vertex: { module, entryPoint: 'captureVs', buffers: [{ arrayStride: 4, stepMode: 'instance',
+                attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }] }] },
+            fragment: { module, targets: [{ format: 'r32uint' }],
+                entryPoint: kind === 'mark' ? 'captureMarkFs' : depth ? 'captureSurfaceFs' : 'captureFs' },
+            primitive: { topology: kind === 'cue' ? 'triangle-list' : 'triangle-strip' },
+            ...(depth ? { depthStencil: { format: 'depth32float', ...depth } } : {}),
+        });
+        set.set(key, pipeline);
+        return pipeline;
+    }
+
+    // The record that owns each pixel of the frame just rendered. A frame that
+    // tested per-pixel surface depth is attributed under the same test: a whole
+    // building sits at its rearmost column's painter place, so in painter order
+    // alone the bodies it hides would claim its walls.
     _captureAttribution(encoder, resources) {
         const device = this.device;
-        if (!this._attributionPipelines) {
-            const module = device.createShaderModule({
-                label: 'world-attribution', code: assembleScene().replace(SCENE_WGSL, () => sceneWgsl(true)),
-            });
-            const layout = device.createPipelineLayout({ bindGroupLayouts: [this.pipelines.layouts.frame, this.pipelines.layouts.batch] });
-            const vertex = { module, entryPoint: 'captureVs', buffers: [{ arrayStride: 4, stepMode: 'instance',
-                attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }] }] };
-            this._attributionPipelines = ['scene', 'cue', 'mark'].map(kind => device.createRenderPipeline({
-                label: 'world-attribution-' + kind, layout, vertex,
-                fragment: { module, entryPoint: kind === 'mark' ? 'captureMarkFs' : 'captureFs', targets: [{ format: 'r32uint' }] },
-                primitive: { topology: kind === 'cue' ? 'triangle-list' : 'triangle-strip' },
-            }));
-        }
+        const surfaceDepth = Boolean(this._frontierMask & FRONTIER_BITS.surfaceDepth);
         const { records, marks } = this._lastRenderInput;
         const scene = this._batchScratch;
         this._uploadBatchTextures(scene, !this._occluderChannelSkipped);
@@ -2881,16 +3243,32 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         device.queue.writeBuffer(this._batchBuffer, 0, this._batchViews.buffer, 0, batches.length * BATCH_UNIFORM_STRIDE);
         const target = this._createTarget(this.width, this.height, 'r32uint', { label: 'world-attribution' });
         resources.push(target.texture);
+        const depth = surfaceDepth
+            ? this._createTarget(this.width, this.height, 'depth32float', { transient: true, label: 'world-attribution-depth' }) : null;
+        if (depth) resources.push(depth.texture);
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.view, loadOp: 'clear',
-            clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' }] });
+            clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' }],
+        ...(depth ? { depthStencilAttachment: { view: depth.view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' } } : {}) });
         pass.setBindGroup(0, this._frameBindGroup);
-        for (const [i, batch] of batches.entries()) {
-            if (!batch.albedoTexture) continue;
-            const mark = i >= scene.length;
-            pass.setPipeline(this._attributionPipelines[mark ? 2 : batch.cueRuns ? 1 : 0]);
-            pass.setVertexBuffer(0, buffer, mark ? sceneWords.byteLength : 0);
-            pass.setBindGroup(1, this._batchBindGroup(mark ? this._markRecordBuffer : this._recordBuffer, batch), this._batchOffsets[i]);
-            pass.draw(batch.cueRuns ? CUE_RUN_VERTICES : 4, batch.count, 0, batch.instanceOffset / RECORD_INSTANCE_BYTES);
+        const frame = this.frames - 1;
+        try {
+            for (const [i, batch] of batches.entries()) {
+                if (!batch.albedoTexture) continue;
+                const mark = i >= scene.length;
+                let test = null;
+                if (surfaceDepth) {
+                    // Marks land on the finished frame, over everything.
+                    test = mark ? { depthCompare: 'always', depthWriteEnabled: false }
+                        : { depthCompare: batchRegistersDepth(batch) ? 'less' : 'less-equal', depthWriteEnabled: batchWritesDepth(batch) };
+                    pass.setBindGroup(0, mark ? this._frameBindGroup : this._surfaceGroup(batch.records[0], frame));
+                }
+                pass.setPipeline(this._attributionPipeline(mark ? 'mark' : batch.cueRuns ? 'cue' : 'scene', test));
+                pass.setVertexBuffer(0, buffer, mark ? sceneWords.byteLength : 0);
+                pass.setBindGroup(1, this._batchBindGroup(mark ? this._markRecordBuffer : this._recordBuffer, batch, { recordStats: false, frame }), this._batchOffsets[i]);
+                pass.draw(batch.cueRuns ? CUE_RUN_VERTICES : 4, batch.count, 0, batch.instanceOffset / RECORD_INSTANCE_BYTES);
+            }
+        } finally {
+            this._trimBatchGroups(frame, false);
         }
         pass.end();
         return { texture: target.texture, buffer };
@@ -3007,6 +3385,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
 
     getDiagnostics() {
         const renderer = this;
+        const spanWindow = this._gpuTimerRing?.spanWindow;
         return {
             frontier: this._frontierDiagnostics(),
             backend: 'webgpu',
@@ -3027,7 +3406,16 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                 samples: this._gpuTimerRing?.count ?? 0,
                 gpuMs: this.gpuMs,
                 gpuMsP25: this.gpuMsP25,
+                // Rolling means over `spanSamples` timed frames; a span a frame
+                // did not encode counts as 0 there and reads null in `lastMs`.
+                spans: spanWindow ? Object.fromEntries(Object.entries(spanWindow.spans).map(([name, span]) => [name, { ...span }])) : {},
+                spanSamples: spanWindow?.count ?? 0,
+                frameMs: spanWindow?.frameMs ?? null,
+                coverage: spanWindow?.coverage ?? null,
+                passes: this._gpuTimerRing?.passes ? { ...this._gpuTimerRing.passes } : null,
             },
+            batchSplits: batchSplitSnapshot(this._batchSplitStats),
+            bindGroups: { ...this._bindGroupStats, cached: this._batchBindGroups.size },
             ...worldDiagnostics(this),
             // 10.2 / 10.3 — the display path (Shift-D's display row).
             hdrEnabled: Boolean(this._display?.hdr),
@@ -3053,8 +3441,15 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
             uploadBytesByKind: { ...this._uploadByteKinds },
             sceneTextureBindings: this._sceneTextureBindings,
             materialAttachments: this.sceneTarget ? (this.sceneTarget.emission ? 2 : 1) : 0,
+            terrainCache: this._terrainCacheDiagnostics(),
             get resources() { return renderer.getResourceAccounting(); },
         };
+    }
+
+    _terrainCacheDiagnostics() {
+        const { mode, active, bytes, hits, refreshes, bypasses } = this._terrainCache;
+        const refusedReason = this._terrainCacheRefusal();
+        return { mode, available: refusedReason === null, active, allocatedBytes: bytes, hits, refreshes, bypasses, refusedReason };
     }
 
     getResourceAccounting() {
@@ -3068,7 +3463,8 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
         // The configured canvas (rgba16float while HDR presents).
         const presentationBytes = this.sceneTarget ? this.width * this.height * texelBytes(this.presentFormat) : 0;
         const depthBytes = this.sceneTarget ? this.width * this.height * (this.sceneTarget.depthFormat === 'depth32float' ? 4 : SCENE_DEPTH_BYTES_PER_PIXEL) : 0;
-        const attachmentBytes = colorBytes + emissionBytes + depthBytes + bloomABytes + bloomBBytes + presentationBytes;
+        const terrainCacheBytes = this._terrainCache?.bytes || 0;
+        const attachmentBytes = colorBytes + emissionBytes + depthBytes + bloomABytes + bloomBBytes + presentationBytes + terrainCacheBytes;
         const particleBytes = this._particleBuffer ? this._particleBytes.byteLength : 0;
         const lightBytes = this._lightRecordBuffer ? LIGHT_RECORD_BUFFER_BYTES : 0;
         const uniformBytes = sceneUniformBytes(this);
@@ -3094,6 +3490,7 @@ export class GpuWorldRendererWebGPU extends GpuWorldRendererShared {
                 sceneDepth: depthBytes,
                 bloomA: bloomABytes,
                 bloomB: bloomBBytes,
+                terrainCache: terrainCacheBytes,
             },
             buffers: { vertices: this._recordBufferBytes || 0, marks: this._markRecordBufferBytes || 0, particles: particleBytes, lights: lightBytes, uniforms: uniformBytes },
         };
@@ -3134,17 +3531,29 @@ export function createGpuWorldRendererWebGPU({ canvas, enabled = true, device = 
 /**
  * §4.1 — everything the synchronous `show()` needs, resolved before any canvas
  * context is taken: a hardware adapter, its device and the compiled pipelines
- * (a WGSL or validation failure lands here, so the caller keeps WebGL2).
+ * (a WGSL or validation failure lands here, so the caller keeps WebGL2). A
+ * device lost while compiling fails at once: its compile may never settle.
  * Returns `{ available, device, adapter, pipelines, info, reason, isFallbackAdapter }`.
  */
 export async function prepareGpuWorldWebGPU() {
     const probe = await probeWebGpu();
     if (!probe.available) return { ...probe, pipelines: null };
+    let lost = null;
     try {
         const format = globalThis.navigator.gpu.getPreferredCanvasFormat();
-        const pipelines = await prepareWorldPipelines(probe.device, format);
+        const candidates = [prepareWorldPipelines(probe.device, format)];
+        if (probe.device.lost) {
+            candidates.push(probe.device.lost.then((info) => {
+                lost = new Error(`device lost: ${info?.message || info?.reason || 'unknown'}`);
+                throw lost;
+            }));
+        }
+        const pipelines = await Promise.race(candidates);
         return { ...probe, pipelines, recordStride: pipelines.recordStride };
-    } catch (error) {
+    } catch (failure) {
+        // The loss can reject a compile step first; it is still the cause.
+        await Promise.resolve();
+        const error = lost || failure;
         probe.device.destroy();
         return { ...probe, available: false, device: null, pipelines: null, reason: `pipelines: ${error?.message || error}` };
     }

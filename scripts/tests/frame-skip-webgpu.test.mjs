@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
+import { prepareWorldPipelines, prepareSurfacePipelines, prepareWorldWaterBed } from '../../claudeville/src/presentation/character-mode/gpu/wgpu/GpuWgpuPipelines.js';
 import { NEUTRAL_GRADE } from '../../claudeville/src/presentation/character-mode/GradeEvaluator.js';
 import {
     buildStableGpuBatches,
@@ -10,7 +11,7 @@ import {
 import { ALBEDO_PAGE_SIZE } from '../../claudeville/src/presentation/character-mode/gpu/GpuAlbedoPage.js';
 import { captureRecordWords } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import {
-    BATCH_UNIFORM_STRIDE,
+    BATCH_UNIFORM_LAYOUT, BATCH_UNIFORM_STRIDE,
     createUniformViews,
     writeBatchUniforms,
 } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/index.js';
@@ -28,6 +29,8 @@ function fixture(t, { timers = false } = {}) {
         t.after(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
     }
     const work = { passes: 0, submits: 0, writes: 0 };
+    // Scene draws: the pass, its pipeline and the frame bind group.
+    const draws = [];
     const resource = () => ({ destroy() {}, createView() { return {}; } });
     const pendingMaps = [];
     const device = {
@@ -39,7 +42,7 @@ function fixture(t, { timers = false } = {}) {
         createTexture: ({ size }) => ({ ...resource(), width: size[0], height: size[1] }),
         createQuerySet: resource,
         createShaderModule: resource, createBindGroupLayout: resource, createPipelineLayout: resource,
-        createRenderPipelineAsync: async () => ({}), createComputePipelineAsync: async () => ({}),
+        createRenderPipelineAsync: async descriptor => ({ ...descriptor }), createComputePipelineAsync: async () => ({}),
         createBuffer({ size }) {
             return {
                 ...resource(), size,
@@ -58,9 +61,16 @@ function fixture(t, { timers = false } = {}) {
                     work.passes++;
                     return { setBindGroup() {}, setPipeline() {}, dispatchWorkgroups() {}, end() {} };
                 },
-                beginRenderPass() {
+                beginRenderPass({ label } = {}) {
                     work.passes++;
-                    return { setBindGroup() {}, setPipeline() {}, setVertexBuffer() {}, setBlendConstant() {}, setScissorRect() {}, draw() {}, end() {} };
+                    let pipeline;
+                    let group0;
+                    return {
+                        setBindGroup(index, group) { if (index === 0) group0 = group; },
+                        setPipeline(next) { pipeline = next; },
+                        draw() { draws.push({ label, pipeline, group0 }); },
+                        setVertexBuffer() {}, setBlendConstant() {}, setScissorRect() {}, end() {},
+                    };
                 },
             };
         },
@@ -79,7 +89,7 @@ function fixture(t, { timers = false } = {}) {
         camera: { x: 0, y: 0, zoom: 1 }, feed: { timeMs: 1234, motionScale: 0, reducedMotion: true },
     };
     t.after(() => renderer.dispose());
-    return { renderer, input, work, completeQueries() { pendingMaps.splice(0).forEach(resolve => resolve()); } };
+    return { renderer, input, work, draws, completeQueries() { pendingMaps.splice(0).forEach(resolve => resolve()); } };
 }
 
 function baseline(f) {
@@ -162,6 +172,89 @@ test('frozen Frontier reuses all five passes and repaints on changes outside sce
     render();
     render();
     assert.equal(work.submits, submits + 2, 'live simulation advances even at a fixed shader clock');
+});
+
+test('live Frontier reuses output only while no pass has anything to advance', async t => {
+    const { renderer, input, work, render, settle } = await frontierFixture(t);
+    const sprite = input.records[1];
+    const emitters = sprite.windEmitters;
+    input.feed.reducedMotion = false;
+    sprite.windEmitters = undefined;
+    // No sun and no lit forge: no shafts.
+    sprite.shaftReceiver = false;
+    input.feed.atmosphere.clock.minuteOfDay = 0;
+    input.camera.x = 2000;
+    settle();
+    assert.equal(renderer._frontierMask, 31, 'every pass is still on');
+    const before = { ...work };
+    for (let i = 0; i < 10; i++) render();
+    assert.deepEqual(work, before);
+
+    const submits = (name, count = 3) => {
+        const start = work.submits;
+        for (let i = 0; i < count; i++) render();
+        assert.equal(work.submits, start + count, name);
+    };
+    const wind = renderer._frontierPasses.get('wind').pass;
+    sprite.windEmitters = emitters;
+    submits('a wind emitter');
+    sprite.windEmitters = undefined;
+    // The emitter's last embers outlive it.
+    wind._emberCooldownDispatches = 2;
+    submits('live embers');
+    wind._emberCooldownDispatches = 0;
+    settle();
+    const shafts = t.mock.method(renderer._frontierPasses.get('shafts').pass, 'buildShaftInstances', () => [{}]);
+    const encode = t.mock.method(renderer._frontierPasses.get('shafts').pass, 'encode', () => {});
+    submits('live shafts');
+    assert.equal(shafts.mock.callCount(), 3, 'instances are built once a frame');
+    assert.deepEqual(encode.mock.calls.at(-1).arguments[1].shafts, [{}]);
+    shafts.mock.restore();
+    encode.mock.restore();
+    settle();
+    input.feed.waterImpulses = [{ x: 10, y: 10, strength: 1 }];
+    render();
+    assert.equal(renderer.lastFrameReused, true, 'an impulse in an offscreen basin has no ripples to feed');
+    input.feed.waterImpulses = [];
+    input.camera.x = 0;
+    submits('ripples in view');
+    // With ripples off, only the mirror's cadence needs live frames.
+    renderer.setFrontierConfig({ ripples: false });
+    render();
+    await new Promise(resolve => setImmediate(resolve));
+    settle();
+    assert.equal(renderer._frontierMask, 29);
+    renderer._frontierPolicy.frontierFlags.mirrorCadence = false;
+    submits('a half-rate mirror');
+    renderer._frontierPolicy.frontierFlags.mirrorCadence = true;
+    settle();
+    renderer._frontierPasses.get('mirror').pass.markMirrorStale();
+    submits('a stale mirror', 1);
+});
+
+test('active wind and ripples accumulate every frame between their fixed steps', async t => {
+    const { renderer, input, work, render } = await frontierFixture(t);
+    let now = performance.now();
+    t.mock.method(performance, 'now', () => now);
+    input.feed.reducedMotion = false;
+    render();
+    const wind = renderer._frontierPasses.get('wind').pass;
+    const ripple = renderer._frontierPasses.get('ripples').pass;
+    wind.resetAccumulator();
+    ripple.resetAccumulator();
+    const [windSteps, rippleSteps, submits] = [wind._stepCount, ripple._stepsExecuted, work.submits];
+    // 5 ms frames at a held shader clock: none covers a 50 ms or 33 ms step.
+    for (let i = 1; i <= 6; i++) {
+        now += 5;
+        render();
+        assert.ok(Math.abs(wind._accumulator - i * 0.005) < 1e-9);
+        assert.ok(Math.abs(ripple._accumulatorSec - i * 0.005) < 1e-9);
+    }
+    assert.deepEqual([wind._stepCount, ripple._stepsExecuted], [windSteps, rippleSteps]);
+    for (let i = 0; i < 34; i++) { now += 5; render(); }
+    assert.equal(work.submits, submits + 40);
+    assert.ok(Math.abs((wind._stepCount - windSteps) * 0.05 + wind._accumulator - 0.2) < 1e-6, '200 ms at 20 Hz');
+    assert.ok(Math.abs((ripple._stepsExecuted - rippleSteps) / 30 + ripple._accumulatorSec - 0.2) < 1e-6, '200 ms at 30 Hz');
 });
 
 test('Frontier changes and device rebuilds wake a confirmed idle frame', async t => {
@@ -320,6 +413,69 @@ test('returning to scene A after a bypassed scene B genuinely presents A before 
     assert.equal(f.renderer.lastFrameReused, true);
 });
 
+test('WebGPU repaints when only the terrain occupancy mask changes', t => {
+    const f = fixture(t);
+    const occupancy = new Uint32Array(8);
+    Object.assign(f.input.records[0], { id: 'terrain:static', surfaceOffset: [-1, 64],
+        terrainPlanes: { width: 40, height: 40, minHeight: -1, maxHeight: 64, occupancy } });
+    baseline(f);
+    for (const word of [0, 7]) {
+        const { submits } = f.work;
+        occupancy[word] = 0x80000000;
+        assert.equal(f.renderer.render(f.input), true);
+        assert.equal(f.work.submits, submits + 1, `mask word ${word} must repaint`);
+        assert.equal(f.renderer.render(f.input), true);
+        assert.equal(f.renderer.lastFrameReused, true);
+    }
+});
+
+test('specialized and generic terrain agree on SurfaceDepth writes, and only the generic one takes the planar group', async t => {
+    const { renderer, input, draws, render } = await frontierFixture(t);
+    const [terrain] = input.records;
+    const surface = renderer._frontierPasses.get('surfaceDepth').pipelines;
+    const planes = { width: 40, height: 40, minHeight: -1, maxHeight: 64, occupancy: new Uint32Array(8).fill(1) };
+    input.forceFreshOutput = true;
+    const generic = renderer.pipelines.terrain;
+    assert.equal(generic, undefined);
+    for (const specialized of [false, true]) {
+        renderer.pipelines.terrain = specialized ? () => assert.fail('SurfaceDepth owns the terrain pipeline') : generic;
+        for (const terrainPlanes of [null, planes]) {
+            terrain.terrainPlanes = terrainPlanes;
+            draws.length = 0;
+            render();
+            assert.ok(renderer._waterBed, 'the basin is visible');
+            const [draw, ...rest] = draws.filter(d => d.label === 'world-scene');
+            assert.equal(rest.length, 0, 'the clean bed ends its pass after the terrain');
+            const depth = Boolean(terrainPlanes);
+            const emission = draw.pipeline.fragment.targets.length === 2;
+            assert.equal(draw.pipeline.depthStencil.depthWriteEnabled, depth);
+            assert.equal(draw.pipeline, surface.get(specialized
+                ? `terrain,${emission},${depth}` : [emission, depth, false, false, false, false].join()));
+            assert.equal(draw.group0 === renderer._frameBindGroup, specialized);
+        }
+    }
+});
+
+test('WebGPU repaints on FX view and pad changes even at identical odd viewport extents', t => {
+    const f = fixture(t);
+    const { renderer, input, work } = f;
+    input.camera.zoom = 2;
+    baseline(f);
+    const view = { nativeWidth: 127, nativeHeight: 127, width: 64, height: 64, scale: 0.5, divisor: 2 };
+    for (const fx of [{ ...view, padX: 0, padY: 0 }, { ...view, padX: 1, padY: 0 }, { ...view, padX: 1, padY: 1 }, null]) {
+        const before = work.submits;
+        renderer.fxView = fx;
+        // Keep the padded camera origin fixed so only the FX uniforms differ.
+        input.camera.x = -(fx?.padX ?? 0) / 2;
+        input.camera.y = -(fx?.padY ?? 0) / 2;
+        assert.equal(renderer.render(input), true);
+        assert.equal(work.submits, before + 1);
+        assert.equal(renderer.lastFrameReused, false);
+        assert.equal(renderer.render(input), true);
+        assert.equal(renderer.lastFrameReused, true);
+    }
+});
+
 test('camera transition presents while moving and re-engages reuse after settling', t => {
     const f = fixture(t);
     baseline(f);
@@ -417,6 +573,7 @@ test('_writeBatchSlot writes bit-for-bit identical uniforms to writeBatchUniform
             fatPixels: !s.mark && s.fat && !optOut,
             additive: !s.mark && s.batch.blend === 'add',
             terrainBatch: terrain,
+            terrainMask: new Uint32Array(8).fill(terrain ? 0xffffffff : 0),
             puddleGround: s.puddle && terrain,
             hasMaterialMap: Boolean(s.batch.materialTexture),
             hasEmissiveMap: Boolean(s.batch.emissiveTexture),
@@ -588,9 +745,13 @@ test('Harbor dispatches a 256-ember budget and suspends the ripple solver offscr
     assert.equal(renderer._frontierPasses.get('wind').pass.emberCapacity, 256);
     render();
     assert.equal(encode.mock.callCount(), 1);
+    ripple.queueImpulse({ x: 4, y: 4, kind: 'boat', radius: 1, strength: 1 });
+    ripple._accumulatorSec = 0.03;
     input.camera.x = 2000;
     render();
     assert.equal(encode.mock.callCount(), 1);
+    const { queuedImpulses, accumulatorSec } = ripple.getDiagnostics();
+    assert.deepEqual([queuedImpulses, accumulatorSec], [0, 0], 'nothing queued in view fires on return');
     input.camera.x = 0;
     render();
     assert.equal(encode.mock.callCount(), 2);
@@ -660,4 +821,166 @@ test('Frontier validates allocations after asynchronous compilation without over
     assert.equal(entry.error, 'invalid ripple group');
     assert.equal(entry.pass.getDiagnostics().allocatedBytes, 0);
     assert.equal(depth, 0);
+});
+
+test('the terrain mask occupies the last 32 bytes of the batch block and never leaks into reused slots', t => {
+    assert.equal(BATCH_UNIFORM_LAYOUT.byName.terrainMask.offset, 80);
+    assert.equal(BATCH_UNIFORM_LAYOUT.size, 112);
+    const { renderer } = fixture(t);
+    const occupancy = Uint32Array.from([1, 2, 3, 4, 5, 6, 0xffffffff, 0x80000000]);
+    const terrainPlanes = { width: 40, height: 40, minHeight: -1, maxHeight: 64, occupancy };
+    const record = { id: 'terrain:static', terrainPlanes, surfaceOffset: [-1, 64] };
+    const read = () => {
+        renderer._writeBatchSlot(0, { records: [record] }, {});
+        return new Uint32Array(renderer._batchViews.buffer, 80, 8);
+    };
+    assert.deepEqual(read(), occupancy);
+    terrainPlanes.width = 39;
+    assert.deepEqual(read(), new Uint32Array(8).fill(0xffffffff));
+    terrainPlanes.width = 40;
+    record.surfaceOffset = [-1, 96];
+    assert.deepEqual(read(), new Uint32Array(8).fill(0xffffffff));
+    record.id = 'sprite';
+    assert.deepEqual(read(), new Uint32Array(8));
+});
+
+test('WebGPU prewarms terrain color, MRT, display roles and terrace depth while keeping clean-bed reflections on sprites', async t => {
+    const { renderer } = fixture(t);
+    const terrain = [];
+    const device = {
+        ...renderer.device,
+        createShaderModule: d => d,
+        createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+        // The boot probe reads V9 stride, loc3, loc4.zw and loc5 in words.
+        createBuffer: () => ({ mapAsync() {}, unmap() {}, destroy() {},
+            getMappedRange: () => new Uint32Array([18, 12, 15, 16]).buffer }),
+        async createRenderPipelineAsync(descriptor) {
+            if (descriptor.fragment.module.label.startsWith('scene-terrain')) terrain.push(descriptor);
+            return descriptor;
+        },
+    };
+    const pipelines = await prepareWorldPipelines(device, 'bgra8unorm');
+    assert.equal(terrain.length, 2);
+    for (const attachment of [false, true]) {
+        const p = pipelines.terrain(attachment);
+        assert.ok(terrain.includes(p));
+        assert.equal(p.fragment.targets.length, attachment ? 2 : 1);
+        assert.match(p.fragment.module.code, /fn terrainHit/);
+        assert.equal(p.depthStencil.depthWriteEnabled, false);
+    }
+    assert.doesNotMatch(pipelines.modules.scene.code, /fn terrainHit/);
+    for (const hdr of [false, true]) {
+        const display = await pipelines.displayVariant({ hdr, p3: true });
+        const p = pipelines.terrain(true, display.emissionFormat);
+        assert.equal(p.fragment.targets[1].format, display.emissionFormat);
+    }
+    assert.equal(terrain.length, 4);
+    for (const roles of [null, 'rgba8unorm', 'rgba16float']) {
+        const surface = await prepareSurfacePipelines(device, pipelines.layouts, roles);
+        for (const attachment of roles ? [true] : [false, true]) {
+            for (const depth of [false, true]) {
+                const p = surface.get(`terrain,${attachment},${depth}`);
+                assert.equal(p.fragment.entryPoint, 'surfaceFs');
+                assert.equal(p.depthStencil.depthWriteEnabled, depth);
+                assert.equal(p.depthStencil.depthCompare, 'less-equal');
+                assert.equal(p.depthStencil.format, 'depth32float');
+                assert.match(p.fragment.module.code, /let h = terraceHit.x/);
+                assert.doesNotMatch(p.fragment.module.code, /sampleSurfaceV1/);
+            }
+        }
+        if (roles) assert.ok(![...surface.keys()].some(key => key.startsWith('terrain,false')));
+    }
+    const mirror = {};
+    await prepareWorldWaterBed(device, mirror, pipelines.layouts, null);
+    for (const p of [mirror.bedPipeline, mirror.bedColorPipeline]) {
+        assert.match(p.fragment.module.code, /if \(planarOwns\(v_world\)\)/);
+        assert.doesNotMatch(p.fragment.module.code, /fn terrainHit/);
+    }
+    assert.equal(terrain.length, 12);
+});
+
+test('whole buildings are refused by a frame whose mask has no surface depth', async t => {
+    const plain = fixture(t);
+    plain.input.unslicedBuildings = true;
+    const { submits } = plain.work;
+    assert.equal(plain.renderer.surfaceDepthReady, false);
+    assert.equal(plain.renderer.render(plain.input), false);
+    assert.equal(plain.work.submits, submits, 'nothing is drawn');
+    plain.input.unslicedBuildings = false;
+    assert.equal(plain.renderer.render(plain.input), true, 'the same records sliced draw as before');
+
+    const { renderer, input, render } = await frontierFixture(t);
+    input.unslicedBuildings = true;
+    render();
+    assert.equal(renderer.surfaceDepthReady, true);
+    renderer.setFrontierConfig({ enabled: false });
+    assert.equal(renderer.render(input), false);
+});
+
+test('turning batchMerge changes the draws once, then the settled frame is reused again', t => {
+    const f = fixture(t);
+    const { renderer, input, work, draws } = f;
+    const [sprite] = input.records;
+    const at = (id, x) => ({ ...sprite, id, textureKey: id[0], x });
+    // The two `a` records merge across `b`, which neither touches.
+    input.records = [at('a1', 0), at('b1', 20), at('a2', 40)];
+    assert.equal(renderer.batchMerge, true);
+    baseline(f);
+    const sceneDraws = () => {
+        draws.length = 0;
+        const submits = work.submits;
+        assert.equal(renderer.render(input), true, renderer.failure?.message);
+        assert.equal(work.submits, submits + 1, 'the new batches are presented');
+        assert.equal(renderer.lastFrameReused, false);
+        const count = renderer._batchScratch.length;
+        const before = { ...work };
+        assert.equal(renderer.render(input), true);
+        assert.deepEqual(work, before, 'the next frame is identical');
+        assert.equal(renderer.lastFrameReused, true);
+        return count;
+    };
+    assert.equal(renderer._batchScratch.length, 2);
+    renderer.batchMerge = false;
+    assert.equal(sceneDraws(), 3);
+    assert.equal(renderer.getDiagnostics().batchSplits.merged, 0);
+    renderer.batchMerge = true;
+    assert.equal(sceneDraws(), 2);
+    assert.equal(renderer.getDiagnostics().batchSplits.merged, 1);
+});
+
+test('a batchMerge switch that merges nothing keeps reusing the presented frame', t => {
+    const f = fixture(t);
+    baseline(f);
+    const before = { ...f.work };
+    for (const merge of [false, true]) {
+        f.renderer.batchMerge = merge;
+        assert.equal(f.renderer.render(f.input), true);
+        assert.equal(f.renderer.lastFrameReused, true);
+    }
+    assert.deepEqual(f.work, before, 'the staged bytes decide, not the switch');
+});
+
+test('slicing a building repaints once; the unslicedBuildings flag alone never does', async t => {
+    const { renderer, input, work, render, settle } = await frontierFixture(t);
+    const building = input.records.pop();
+    const whole = [{ ...building, id: 'building.forge:building' }];
+    const columns = [0, 4].map(sx => ({ ...building, id: `building.forge:column:${sx / 4}`, x: sx, width: 4, sx, sw: 4 }));
+    const [terrain] = input.records;
+    const show = (records, unsliced) => {
+        input.records = [terrain, ...records];
+        input.unslicedBuildings = unsliced;
+        const { submits } = work;
+        render();
+        return work.submits - submits;
+    };
+    show(whole, true);
+    settle();
+    assert.equal(show(columns, false), 1, 'the sliced building is presented');
+    settle();
+    assert.equal(show(whole, true), 1, 'and the whole one again');
+    settle();
+    assert.equal(show(whole, false), 0, 'the same records under the other flag are the same frame');
+    assert.equal(renderer.lastFrameReused, true);
+    assert.equal(show(whole, true), 0);
+    assert.equal(renderer.lastFrameReused, true);
 });

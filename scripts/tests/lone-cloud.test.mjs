@@ -93,13 +93,16 @@ test('lone diagnostics honor the renderer ladder and retain the daily knots unde
         ambientEvents: scheduler.at(now, DAY),
         ambientLoneCloud: loneCloudPose(event, now, FAIR),
         camera: { zoom: 1 }, motionScale: 1, worldRendererMode: 'webgl',
-        gpuWorld: { qualityLadder: { getLevel: () => POST_FX_LEVELS.FULL } },
+        gpuWorld: { _compositeQualityLevel: POST_FX_LEVELS.FULL },
     };
     const snapshot = ambientDebugSnapshot(host);
     assert.deepEqual(snapshot.actors['lone cloud'], { live: 1, cap: 1, reason: null });
     assert.ok(snapshot.weatherKnots.length > 0);
     assert.deepEqual(ambientDebugSnapshot({ ...host, world: { agents: new Map([['busy', { status: 'working' }]]) } }), snapshot);
-    const minimal = ambientDebugSnapshot({ ...host, gpuWorld: { qualityLadder: { getLevel: () => POST_FX_LEVELS.MINIMAL } } });
+    const minimal = ambientDebugSnapshot({ ...host, gpuWorld: {
+        // The composed level, duty floor included, not the pacing ladder's own.
+        qualityLadder: { getLevel: () => POST_FX_LEVELS.FULL }, _compositeQualityLevel: POST_FX_LEVELS.MINIMAL,
+    } });
     assert.deepEqual(minimal.actors['lone cloud'], { live: 0, cap: 0, reason: 'minimal' });
     assert.equal(ambientDebugSnapshot({ ...host, motionScale: 0 }).actors['lone cloud'].reason, 'reduced-motion');
     const knots = [{ minute: 0, type: 'clear' }, { minute: 600, type: 'rain' }];

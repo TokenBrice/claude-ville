@@ -29,7 +29,8 @@ import { SUN_LIFT_CANDLE, SUN_LIFT_CEILING, SUN_LIFT_GRADED_CEILING, SUN_SHADE_G
 import { EFFECT_BUDGET, GPU_RECORD_FLAGS, assignGpuRecordV9Fields, effectBudgetMode } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
 import { resolveOccluderChannel } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 import { FRAME_BINDING, FRAME_BINDINGS_WGSL, FRAME_UNIFORM_LAYOUT } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
-import { SCENE_SAMPLER_UNITS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { SCENE_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
+import { SCENE_FRAGMENT, SCENE_SAMPLER_UNITS } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 import {
     SHADE_RECEIVER_CAST,
     SUN_LIFT,
@@ -255,10 +256,10 @@ test('attention loses nothing in shade: an action-needed body and a candle are n
 
 test('both scene shaders wire the step the same way: after the sun band, before the grade, never on an additive batch', () => {
     const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
-    const glsl = read('gpu/glsl/scene.js');
-    const wgsl = read('gpu/wgsl/scene.js');
-    assert.ok(glsl.includes('${SUN_SHADE_GLSL}\nvec3 applyAuthoredSunBand('));
-    assert.ok(wgsl.includes('${SUN_SHADE_WGSL}\nfn applyAuthoredSunBand('));
+    const glsl = SCENE_FRAGMENT;
+    const wgsl = SCENE_WGSL;
+    assert.ok(glsl.includes(SUN_SHADE_GLSL + '\nvec3 applyAuthoredSunBand('));
+    assert.ok(wgsl.includes(SUN_SHADE_WGSL + '\nfn applyAuthoredSunBand('));
     for (const [source, band, guard, call, grade] of [
         [glsl, 'color = applyAuthoredSunBand(color, material);', 'if (u_shadeRect.w > 0.0 && !u_additive) {',
             'shadeStep = sunShadeStep(geometry, surfaceCoded, u_hasEmissiveMap ? clamp(emissive, 0.0, 1.0) : 0.0);', 'color = applyTimeGradeFaced('],
@@ -268,7 +269,7 @@ test('both scene shaders wire the step the same way: after the sun band, before 
         const at = [band, guard, 'sunTrailHidden()', call, 'color *= shadeStep;', grade].map(text => source.indexOf(text, source.indexOf(band)));
         assert.ok(at.every(index => index >= 0), 'every line is there');
         assert.deepEqual(at, at.slice().sort((a, b) => a - b), 'in this order');
-        assert.equal(source.split('sunShadeStep(geometry').length, 2, 'one call site');
+        assert.equal(source.split('shadeStep = sunShadeStep(geometry').length, 2, 'one call site');
     }
     // The field's unit, binding and frame fields.
     assert.equal(SCENE_SAMPLER_UNITS.shadeField, 2);
@@ -431,17 +432,16 @@ test('sd3 at 0 lifts nothing; above 0 the lift follows the sun\'s height and the
 });
 
 test('both scene shaders lift after the step and before the grade, off at 0, never water', () => {
-    const read = path => readFileSync(new URL(`../../claudeville/src/presentation/character-mode/${path}`, import.meta.url), 'utf8');
     for (const [source, step, call, grade] of [
-        [read('gpu/glsl/scene.js'), 'shadeStep = sunShadeStep(geometry',
+        [SCENE_FRAGMENT, 'shadeStep = sunShadeStep(geometry',
             'if (u_shade.y > 0.0 && !waterMaterial) color = sunLift(color, u_terrainBatch && v_receiver.x < -0.5, u_shade.y,', 'color = applyTimeGradeFaced('],
-        [read('gpu/wgsl/scene.js'), 'shadeStep = sunShadeStep(geometry',
+        [SCENE_WGSL, 'shadeStep = sunShadeStep(geometry',
             'if (frame.shade.y > 0.0 && !waterMaterial) { color = sunLift(color, batch.terrainBatch != 0u && v_receiver.x < -0.5, frame.shade.y,', 'color = applyTimeGradeFaced('],
     ]) {
         const at = [step, call, grade].map(text => source.indexOf(text));
         assert.ok(at.every(index => index >= 0), 'every line is there');
         assert.deepEqual(at, at.slice().sort((a, b) => a - b), 'in this order');
-        assert.equal(source.split('sunLift(color').length, 2, 'one call site');
+        assert.equal(source.split('color = sunLift(color').length, 2, 'one call site');
     }
     for (const source of [SUN_SHADE_GLSL, SUN_SHADE_WGSL]) {
         // Ground by the ground rule; lit receivers including sunlit bodies (0.5x head-weighted).

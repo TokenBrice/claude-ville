@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
+import { layoutAttentionPlates } from '../../claudeville/src/presentation/character-mode/AttentionPlates.js';
 import { Compositor } from '../../claudeville/src/presentation/character-mode/Compositor.js';
 import { SpriteSheet } from '../../claudeville/src/presentation/character-mode/SpriteSheet.js';
 import { getModelVisualIdentity } from '../../claudeville/src/presentation/shared/ModelVisualIdentity.js';
@@ -73,6 +75,43 @@ function sprite(compositor, id = 'profile-swap') {
     result.motionScale = 0;
     return result;
 }
+
+test('moving bodies, hit boxes and pre-draw beacons share the FX grid across scale changes', t => {
+    installRaster(t);
+    const source = bodySource({ minX: 22, minY: 10, maxX: 65, maxY: 80 });
+    const s = sprite({ spriteFor: () => source });
+    t.after(() => s.releaseRenderResources());
+    const ctx = canvas(1200, 900).getContext('2d');
+    s.agent.status = AgentStatus.WAITING_ON_USER;
+    s.getBridgeLift = () => 4;
+    s.moving = true;
+    s.x = 180.42;
+    s.y = 190.59;
+    s.draw(ctx, 2);
+    const box = { ...s._bodyBox };
+    assert.ok(box.left < 0 && box.top < 0 && box.right > 0);
+    for (const dpr of [1, 2]) for (const zoom of [2, 3]) for (const divisor of [1, zoom, 1]) {
+        ctx.canvas._claudeVilleDpr = dpr;
+        s.setGpuWorldEnabled(true, divisor === 1 ? undefined : divisor);
+        s.x += 0.13;
+        s.y -= 0.17;
+        const camera = { zoom, worldToScreen: (x, y) => ({ x: x * zoom, y: y * zoom }) };
+        const layout = layoutAttentionPlates(ctx, { sprites: [s], camera, viewport: ctx.canvas, now: 1000 });
+        s.draw(ctx, zoom);
+        const k = zoom * dpr / divisor;
+        const x = Math.round(s.x * k) / k;
+        const y = Math.round((s.y - 4) * k) / k;
+        assert.deepEqual([s._bodyFxDivisor, s._placeDpr, s._placeX, s._placeY], [divisor, dpr / divisor, x, y]);
+        for (const side of ['top', 'left', 'bottom', 'right']) assert.ok(Math.abs(s._bodyBox[side] - box[side]) < 1e-6);
+        const beacon = layout.beacons[0];
+        assert.equal((beacon.left + beacon.right) / 2, Math.round(x * zoom));
+        assert.equal(beacon.bottom, Math.round((y + box.top) * zoom) - 2);
+        assert.equal(s.hitTest(x + box.left - 2.99, y), true);
+        assert.equal(s.hitTest(x + box.left - 3.01, y), false);
+        assert.equal(s.hitTest(x, y + box.top - 2.99), true);
+        assert.equal(s.hitTest(x, y + box.top - 3.01), false);
+    }
+});
 
 test('a delayed profile sheet preserves body and label geometry until the ready generation commits', t => {
     installRaster(t);

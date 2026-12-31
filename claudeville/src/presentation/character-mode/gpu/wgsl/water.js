@@ -150,8 +150,8 @@ fn deepSwellLit(p: vec2f, tick: f32, storm: f32, density: f32) -> f32 {
     return select(1.0, 2.0, storm > 0.5 && waterHash12(cell + vec2f(17.0, 31.0)) < 0.25);
 }
 fn inMoonRoad(p: vec2f) -> bool {
-    let screen = (p + 0.5 + frame.cameraXy) * frame.cameraScale;
-    if (frame.glint.z < 2.5 || abs(screen.x - frame.glint.x) >= frame.cameraScale * 0.95 * (5.0 + screen.y * frame.glint.w)) { return false; }
+    let screen = nativePixel((p + 0.5 + frame.cameraXy) * frame.cameraScale);
+    if (frame.glint.z < 2.5 || abs(screen.x - frame.glint.x) >= frame.cameraScale * frame.fxDivisor * 0.95 * (5.0 + screen.y * frame.glint.w)) { return false; }
     return true;
 }
 fn starlightAt(p: vec2f, cap: f32, strength: f32, tick: f32) -> bool {
@@ -516,7 +516,7 @@ export const WATER_WGSL = [WATER_MOOD_WGSL, SEA_SWELL_WGSL, SEA_WEATHER_WGSL, WA
  * crest frame, 3.7's storm-broken mirrors and the resident water state.
  * Reads scene.js's `var<private>` varyings v_world / v_uvClamp.
  */
-export const WATER_SCENE_WGSL = /* wgsl */ `
+export const waterSceneWgsl = (kind = 'generic') => /* wgsl */ `
 fn sameColour(a: vec3f, b: vec3f) -> bool {
     return all(abs(a - b) < vec3f(0.0019));
 }
@@ -546,7 +546,7 @@ fn cycleOffsetAt(world: vec2f) -> f32 {
     if (cell.x < 0 || cell.y < 0 || cell.x >= i32(frame.coastRect.z) || cell.y >= i32(frame.coastRect.w)) { return 255.0; }
     return floor(textureLoad(cycleOffset, cell, 0).r * 255.0 + 0.5);
 }
-fn reflectionRippleUv(uv: vec2f, uvStepX: f32) -> vec2f {
+${kind !== 'sprite' ? `fn reflectionRippleUv(uv: vec2f, uvStepX: f32) -> vec2f {
     var sd: f32;
     var flags: u32;
     if (!coastFieldAt(v_world, &sd, &flags) || (flags & 1u) == 0u) { return uv; }
@@ -616,7 +616,7 @@ fn applyCoastSwash(color: vec3f, px: vec2f) -> vec3f {
     let beach = color.r > color.b + 0.12 && color.r >= color.g && dot(color, vec3f(0.2126, 0.7152, 0.0722)) > 0.45;
     if (beach) { return select(WET_SAND, WET_SAND_DARK, darker > 1.5); }
     return color;
-}
+}` : ''}
 fn rainRingAt(p: vec2f, precipitation: f32, storm: f32, clock: f32) -> bool {
     let size = mix(vec2f(12.0, 6.0), vec2f(8.0, 4.0), storm);
     let cell = floor(p / size);
@@ -686,7 +686,7 @@ fn stillPawAt(p: vec2f) -> f32 {
 }
 fn mirrorStormColour(color: vec3f, px: vec2f, gone: ptr<function, bool>) -> vec3f {
     *gone = false;
-    if (batch.terrainBatch == 0u) { return color; }
+    if (${kind === 'generic' ? 'batch.terrainBatch == 0u' : kind !== 'terrain'}) { return color; }
     // EN-7 — the frame's one rain break (GLSL u_mirrorBreak).
     var drop = frame.mirrorBreak;
     var sd: f32;
@@ -707,7 +707,7 @@ var<private> seaOpenWater: bool = false;
 var<private> seaSkyTake: f32 = 0.0;
 // 3.7 / SEA-1 — proportional luma lift on baked mirror texels over sunlit open water.
 fn liftMirrorColour(color: vec3f, px: vec2f) -> vec3f {
-    if (batch.terrainBatch == 0u || frame.seaLift <= 0.0) { return color; }
+    if (${kind === 'generic' ? 'batch.terrainBatch == 0u' : kind !== 'terrain'} || frame.seaLift <= 0.0) { return color; }
     let mStop = mirrorBaseStop(px);
     if (mStop < 2) { return color; }
     let p = floor(px);
@@ -824,7 +824,7 @@ fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> ve
             let eddy = offset == 113.0 && glslMod(floor((contactSd * 64.0 + 128.0) / exp2(lane + 4.0 * glslMod(floor(frame.timeMs * 0.003 * frame.waterFx.x), 2.0))), 2.0) == 1.0;
             if (eddy || (offset < 113.0 && ((digit == 1.0 && (phase != 1.0 || glslMod(p.x, 4.0) != 0.0))
                 || (digit == 2.0 && phase == 2.0 && glslMod(p.x, 6.0) < 2.0)))) { return applyWaterMood(WATER_FOAM * foamNightScale()) * WATER_CAST; }
-        } else if (batch.terrainBatch != 0u && (contactFlags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.reflection | COAST_FIELD_FLAGS.lagoon}u) == 4u
+        } else if (${kind === 'generic' ? 'batch.terrainBatch != 0u' : kind === 'terrain'} && (contactFlags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.reflection | COAST_FIELD_FLAGS.lagoon}u) == 4u
             && p.x >= -712.0 && p.x < 368.0 && p.y >= 361.0 && p.y < 928.0
             && ((offset >= 16.0 && offset < ${(16 + RIVER_THREAD_AXES.length).toFixed(1)})
                 || (p.y < 401.0 && p.x < -612.0) || (p.x >= 80.0 && p.y >= 775.0))) {
@@ -839,7 +839,7 @@ fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> ve
     if (color.b < color.r + 0.02 || color.g < color.r) {
         var sd: f32;
         var flags: u32;
-        if (batch.terrainBatch != 0u && coastFieldAt(px, &sd, &flags) && (flags & 1u) != 0u) {
+        if (${kind === 'generic' ? 'batch.terrainBatch != 0u' : kind === 'terrain'} && coastFieldAt(px, &sd, &flags) && (flags & 1u) != 0u) {
             return applyWaterMood(liftMirrorColour(color, px)) * WATER_CAST;
         }
         return color;
@@ -857,11 +857,11 @@ fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> ve
     }
     // SEA-1 — with the look on, open water is flagged under any sky (GLSL).
 
-    seaOpenWater = batch.terrainBatch != 0u && (frame.squall.w > 0.0 || frame.cloud.w > 0.0) && stop >= 2
+    seaOpenWater = ${kind === 'generic' ? 'batch.terrainBatch != 0u' : kind === 'terrain'} && (frame.squall.w > 0.0 || frame.cloud.w > 0.0) && stop >= 2
         && f32(stop) >= openSeaStop(openSeaDepth(p), waterBayer4(p));
     let storm = step(0.5, frame.weather.z);
     let deepTick = floor(frame.timeMs * 0.006 * clock);
-    let glint = glintDash(p, (p + 0.5 + frame.cameraXy) * frame.cameraScale, frame.glint, frame.cameraScale, deepTick);
+    let glint = glintDash(p, nativePixel((p + 0.5 + frame.cameraXy) * frame.cameraScale), frame.glint, frame.cameraScale * frame.fxDivisor, deepTick);
     if (glint > 0.5) {
         *seaPath = true;
         return frame.glintStops[select(1, 0, glint > 1.5)].xyz;
@@ -905,7 +905,7 @@ fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> ve
                 var take = 0.0;
                 if (litSlope || cap > 0.0) { take = frame.seaState.x; }
                 if (seaCalm() && seaCalmLane(p)) { take = max(take, ${SEA_STATE.laneWeight.toFixed(2)}); }
-                if (take > 0.0 && !inSunRoad(p, (p + 0.5 + frame.cameraXy) * frame.cameraScale, frame.glint, frame.cameraScale)) { seaSkyTake = take; }
+                if (take > 0.0 && !inSunRoad(p, nativePixel((p + 0.5 + frame.cameraXy) * frame.cameraScale), frame.glint, frame.cameraScale * frame.fxDivisor)) { seaSkyTake = take; }
             }
             if (starlightAt(p, cap, frame.starlight, deepTick)) {
                 return applyWaterMood(WATER_FOAM_CREST) * WATER_CAST;
@@ -981,3 +981,5 @@ fn applyWaterState(color0: vec3f, px: vec2f, seaPath: ptr<function, bool>) -> ve
     return applyWaterMood(color) * WATER_CAST;
 }
 `;
+
+export const WATER_SCENE_WGSL = waterSceneWgsl();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { GpuWorldRendererWebGPU } from '../../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
 import { FRAME_UNIFORM_LAYOUT } from '../../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
-import { GpuWorldRenderer } from '../../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
+import { GpuWorldRenderer, SCENE_FRAGMENT } from '../../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
 
 const stripComments = source => source.replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g, '');
 export function shaderTokens(source) {
@@ -61,28 +61,88 @@ function compileScalar(body, parameters, bindings) {
     return new Function(...Object.keys(symbols), ...parameters, body).bind(null, ...Object.values(symbols));
 }
 
-export function captureWebGlPrograms() {
+// The uniforms a linker keeps: declared, and named by code reachable from
+// main(). Everything else has a null location, as in a real context.
+function activeUniforms(...sources) {
+    const active = new Set();
+    for (const source of sources) {
+        const tokens = shaderTokens(source);
+        const declared = new Set();
+        const functions = new Map();
+        const roots = [];
+        for (let i = 0; i < tokens.length; i++) {
+            if (tokens[i] === 'uniform') {
+                for (; tokens[i] !== ';'; i++) declared.add(tokens[i]);
+            } else if (tokens[i] === '{') {
+                // A body follows its parameter list; walk back to the name.
+                let open = i - 1;
+                for (let depth = 0; tokens[open] !== undefined; open--) {
+                    if (tokens[open] === ')') depth++;
+                    if (tokens[open] === '(' && --depth === 0) break;
+                }
+                const name = tokens[i - 1] === ')' ? tokens[open - 1] : null;
+                const start = i;
+                for (let depth = 0; i < tokens.length; i++) {
+                    if (tokens[i] === '{') depth++;
+                    if (tokens[i] === '}' && --depth === 0) break;
+                }
+                const body = tokens.slice(start, i);
+                if (name) functions.set(name, [...(functions.get(name) || []), ...body]);
+                else roots.push(...body);
+            } else roots.push(tokens[i]);
+        }
+        const seen = new Set();
+        const visit = body => {
+            for (const token of body) {
+                if (declared.has(token)) active.add(token);
+                if (functions.has(token) && !seen.has(token)) {
+                    seen.add(token);
+                    visit(functions.get(token));
+                }
+            }
+        };
+        // Macros and constants stay reachable; a function's own signature does not call it.
+        visit(roots.filter(token => !functions.has(token)));
+        seen.add('main');
+        visit(functions.get('main') || []);
+    }
+    return active;
+}
+
+// `specialize: false` fails the specialized links, so the renderer keeps the
+// one generic scene program (terrainProgram null), as `sceneOptions` does.
+export function captureWebGlPrograms({ specialize = true } = {}) {
     let activeProgram;
+    const draws = [];
     const gl = new Proxy({
         TEXTURE0: 33984, FRAGMENT_SHADER: 35632, VERTEX_SHADER: 35633,
         FRAMEBUFFER_COMPLETE: 36053,
         getExtension: () => null,
         getShaderParameter: () => true,
-        getProgramParameter: () => true,
+        getProgramParameter: program => specialize
+            || !program.shaders.some(shader => /const bool u_terrainBatch\b/.test(shader.source)),
+        getProgramInfoLog: () => 'specialized link refused',
+        isProgram: () => true,
         checkFramebufferStatus: () => 36053,
         isContextLost: () => false,
         createShader: type => ({ type }),
         shaderSource(shader, source) { shader.source = source; },
         createProgram: () => ({ shaders: [], uniforms: new Map() }),
         attachShader(program, shader) { program.shaders.push(shader); },
-        getUniformLocation(program, name) { return { program, name }; },
+        getUniformLocation(program, name) {
+            program.active ||= activeUniforms(...program.shaders.map(shader => shader.source));
+            return program.active.has(name.replace(/\[0\]$/, '')) ? { program, name } : null;
+        },
+        drawArraysInstanced() { draws.push(activeProgram); },
         useProgram(program) { activeProgram = program; },
     }, {
         get(target, property) {
             if (property in target) return target[property];
             if (property.startsWith('create')) return () => ({});
             if (property.startsWith('uniform')) return (location, ...values) => {
-                assert.ok(location, `missing uniform location for ${property}`);
+                // GL ignores a null location; undefined is a name never looked up.
+                assert.notEqual(location, undefined, `missing uniform location for ${property}`);
+                if (location === null) return;
                 if (activeProgram) assert.equal(location.program, activeProgram);
                 location.program.uniforms.set(location.name, values);
             };
@@ -94,8 +154,11 @@ export function captureWebGlPrograms() {
     assert.ok(renderer.contextHealthy);
     const fragment = program => program.shaders.find(shader => shader.type === gl.FRAGMENT_SHADER).source;
     return {
-        renderer, gl,
-        scene: fragment(renderer.sceneProgram),
+        renderer, gl, draws,
+        // Cross-kind probes inspect the generic capture/reference source.
+        scene: SCENE_FRAGMENT,
+        sprite: fragment(renderer.sceneProgram),
+        terrain: renderer.terrainProgram ? fragment(renderer.terrainProgram) : null,
         composite: fragment(renderer.compositeProgram),
     };
 }

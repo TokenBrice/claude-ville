@@ -9,6 +9,7 @@ import {
     createSeaWeather,
     resolveAtmosphereCourses,
     resolveCamera,
+    resolveFxCamera,
     resolveFatPixels,
     resolveFrameGrade,
     resolveLights,
@@ -19,6 +20,11 @@ import {
     resolveWeatherUniform,
     stillWaterWindShare,
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
+import { resolveFxView } from '../../claudeville/src/presentation/character-mode/CanvasBudget.js';
+import { captureWebGlPrograms } from './support/shader-probe.mjs';
+import { GpuWorldRendererWebGPU } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
+import { bloomExtent } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererShared.js';
+import { FRAME_UNIFORM_LAYOUT } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/common.js';
 import { WIND_SPEED_BY_TYPE } from '../../claudeville/src/presentation/character-mode/Wind.js';
 import { resetLookStrengths, setLookStrength } from '../../claudeville/src/presentation/character-mode/LookStrengths.js';
 
@@ -358,7 +364,17 @@ test('resolveLights at gw2 0 keeps admission, the light records, the tile index,
         assert.deepEqual(lanes, golden.lanes, key);
         assert.equal(lights.wetReflectionCount, golden.wetReflectionCount, key);
         assert.equal(lights.marchSteps, golden.marchSteps, key);
-        assert.equal(lights.tiles ? digest(lights.tiles) : null, golden.tiles, key);
+        // The golden is the original unpacked union. Decode the paired bytes
+        // independently so both admission and the GPU payload must match.
+        const union = lights.tiles && new Uint16Array(lights.tiles.length);
+        for (let base = 0; base < (union?.length ?? 0); base += 25) {
+            union[base] = lights.tiles[base];
+            for (let n = 0; n < union[base]; n++) {
+                union[base + 1 + n] = (lights.tiles[base + 1 + (n >> 1)] >> ((n & 1) * 8)) & 255;
+            }
+        }
+        if (union) assert.deepEqual(union, lights.bins.index, key);
+        assert.equal(union ? digest(union) : null, golden.tiles, key);
         assert.equal(lights.localLightPhase, golden.localLightPhase, key);
     }));
 });
@@ -415,4 +431,76 @@ test('world frame overwrites its vectors and applies the HDR bloom gain only whe
     assert.deepEqual(weather, [0, 0, 0, 0]);
     assert.equal(frame.overcast, 0);
     assert.equal(frame.bloomStrength, 0);
+});
+
+test('FX camera preserves native world projection and fat pixels see the padded phase', () => {
+    for (const dpr of [1, 2]) for (const zoom of [2, 3]) {
+        const camera = { zoom, _dpr: () => dpr, renderOffsetGpuX: -7 / dpr, renderOffsetGpuY: 5 / dpr };
+        const view = resolveFxView({ width: 1511, height: 931, dpr, zoom, eligible: true,
+            offsetX: camera.renderOffsetGpuX, offsetY: camera.renderOffsetGpuY });
+        const fx = resolveFxCamera(camera, view);
+        const native = resolveCamera(camera);
+        assert.equal(fx.scale, dpr);
+        assert.equal(resolveFatPixels(camera, null, view), false);
+        assert.equal(resolveFatPixels(camera, null, { ...view, padX: 0 }), true);
+        for (const [axis, pad] of [view.padX, view.padY].entries()) {
+            for (const world of [-60, 0, 27]) {
+                const pixel = (world + fx.xy[axis]) * fx.scale;
+                assert.ok(Math.abs(pixel * zoom - pad - (world + native.xy[axis]) * native.scale) < 1e-9);
+            }
+        }
+    }
+});
+
+test('FX uses frame padding and bloom never shrinks twice or exceeds the scene', () => {
+    assert.equal(FRAME_UNIFORM_LAYOUT.size, 928);
+    assert.deepEqual(['nativeResolution', 'fxPad', 'fxDivisor'].map(k => FRAME_UNIFORM_LAYOUT.byName[k].offset), [408, 472, 572]);
+    assert.equal(bloomExtent(2466), 924);
+    assert.equal(bloomExtent(1234, 2466), 924);
+    assert.equal(bloomExtent(822, 2466), 822);
+    assert.equal(bloomExtent(1, 2), 1);
+});
+
+test('both resident backends upload the padded camera but admit lights and place glint at native resolution', () => {
+    const { renderer: gl } = captureWebGlPrograms();
+    const gpu = new GpuWorldRendererWebGPU({ width: W, height: H }, { enabled: false });
+    gpu.uploadTypedTexture = () => null;
+    gpu._uploadLightRecords = gpu._bindFrameGroup = () => {};
+    const cam = CAMERAS.z2;
+    const fx = resolveFxView({ width: W, height: H, zoom: cam.zoom, dpr: 1, eligible: true,
+        offsetX: cam.renderOffsetGpuX, offsetY: cam.renderOffsetGpuY });
+    const feed = feeds().golden;
+    const native = resolveLights(feed, cam, 0, { width: W, height: H });
+    assert.ok(native.admission.admitted > 0);
+    for (const view of [null, fx, null]) {
+        const width = view?.width ?? W;
+        const height = view?.height ?? H;
+        for (const r of [gl, gpu]) {
+            r.fxView = view;
+            r.resize(width, height);
+            r.qualityLadder.setOverride(0);
+            r.prepareFrame(feed);
+        }
+        gl._setSceneUniforms(feed, cam, 0);
+        gpu._resolveFrame(feed, cam, 0);
+        const uniforms = gl.sceneProgram.uniforms;
+        const read = name => {
+            const field = FRAME_UNIFORM_LAYOUT.byName[name];
+            return Array.from(gpu._frameViews.f32.slice(field.offset / 4, field.offset / 4 + field.lanes));
+        };
+        assert.deepEqual(uniforms.get('u_camera'), [...read('cameraXy'), ...read('cameraScale')]);
+        for (const [name, expected] of Object.entries({
+            resolution: [width, height], nativeResolution: [W, H], fxPad: [view?.padX ?? 0, view?.padY ?? 0],
+            fxDivisor: [view?.divisor ?? 1],
+        })) {
+            assert.deepEqual(read(name), expected);
+            assert.deepEqual(uniforms.get('u_' + name), expected);
+        }
+        for (const r of [gl, gpu]) {
+            assert.deepEqual(r.lightAdmission, native.admission);
+            assert.equal(r._waterFx.glint[0], Math.fround(W * 0.2));
+            assert.equal(r.getDiagnostics().fxScale, view?.scale ?? 1);
+            assert.equal(r.getDiagnostics().nativeWidth, W);
+        }
+    }
 });

@@ -23,7 +23,7 @@ import {
     runVisualGate,
     validateVisualCase,
 } from '../visual/compare.mjs';
-import { caseVerdict } from '../smoke/webgpu-parity.mjs';
+import { caseVerdict, parseArgs as parityArgs } from '../smoke/webgpu-parity.mjs';
 import { isFiniteNumber } from '../world/validation-utils.mjs';
 
 function makePng(width, height, fill = [80, 120, 90, 255]) {
@@ -388,6 +388,25 @@ test('compare.mjs candidate mode fails closed on backing mismatch, missing attri
     writeCase(candidateDir, caseId, png, validCandMeta, { withAttribution: true });
     assert.equal(runVisualGate({ goldenDir, candidateDir }).pass, true);
     assert.ok(DEFAULT_TELEMETRY_CAPS.derivedCpuCap > 0);
+});
+
+test('scaled parity keeps DPR 2 settled and gates both native replays', () => {
+    const sizes = '--sizes=1921x1081,1512x982@2,1366x768@1.5';
+    assert.ok(parityArgs([sizes]).sizes[1].flight);
+    assert.deepEqual(parityArgs(['--scaled', sizes]).sizes.map(s => [s.dpr, s.flight]), [[1, null], [2, null]]);
+    const row = { fxView: { divisor: 2 }, targets: { composite: { status: 'pass' } } };
+    assert.equal(caseVerdict(row), 'fail');
+    const passing = { shareLe1: 0.95, staticUnlit: { shareEq0: 1 } };
+    for (const backend of ['webgl', 'webgpu']) {
+        row.nativeReplay = { webgl: passing, webgpu: passing };
+        assert.equal(caseVerdict(row), 'pass');
+        row.nativeReplay[backend] = { ...passing, shareLe1: 0.94999 };
+        assert.equal(caseVerdict(row), 'fail');
+        row.nativeReplay[backend] = { ...passing, staticUnlit: { shareEq0: 0.99999 } };
+        assert.equal(caseVerdict(row), 'fail');
+        delete row.nativeReplay[backend];
+        assert.equal(caseVerdict(row), 'fail');
+    }
 });
 
 test('webgpu-parity caseVerdict fails on webglSelfStable null/false and isFiniteNumber rejects non-number coercion', () => {

@@ -261,14 +261,16 @@ test('2.3: draw() defers plates only on the Canvas depth pass; the frame replays
     const order = [];
     renderer._drawAtmosphere = () => order.push('grade');
     renderer.wildlifeRenderer = { drawFireflies: ctx => {
-        assert.equal(ctx, frameOverlay);
+        assert.equal(ctx, renderer.overlayCtx);
+        assert.equal(ctx.canvas, frameOverlay.canvas);
         order.push('fireflies');
     } };
     renderer.harborTraffic = {
         drawFinaleEffects() {},
         drawScreenSummary() {},
         drawPostGradePlates(ctx, zoom) {
-            assert.equal(ctx, frameOverlay);
+            assert.equal(ctx, renderer.overlayCtx);
+            assert.equal(ctx.canvas, frameOverlay.canvas);
             assert.equal(zoom, 2);
             order.push('plates');
         },

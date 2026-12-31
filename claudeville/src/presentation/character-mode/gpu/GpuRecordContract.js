@@ -262,10 +262,141 @@ export function gpuRecordPageable(record, limit) {
 // can replace every batch slot without formatting any strings.
 class SceneBatch {
     records = [];
+    // What the look-back merge reads: the union of the records' world rects,
+    // and whether a record may never cross this batch.
+    minX = 0;
+    minY = 0;
+    maxX = 0;
+    maxY = 0;
+    barrier = false;
 
     get key() {
         return `${this.textureKey}|${this.sidecarKey}|${this.blend}|${this.writesDepth ? 'depth' : 'flat'}`;
     }
+}
+
+// `batchSplitField`'s answers, in the order it tests them.
+const SPLIT_FIELDS = ['page', 'textureKey', 'source', 'textureRevision', 'sidecarKey', 'materialSource', 'emissiveSource',
+    'occluderSource', 'materialRevision', 'emissiveRevision', 'occluderRevision', 'surfaceSource', 'surfaceOffset',
+    'sublayerRank', 'supportH', 'blend', 'writesDepth'];
+
+// Why `record` cannot join the open batch: the first batch-key field that
+// differs, or null when it can. Sources come before their revisions, so a
+// record that merely lacks the previous one's sidecar is not reported as a
+// revision change. `first` is the batch's first record.
+function batchSplitField(current, first, record, page) {
+    if (current.page !== page) return 'page';
+    if (!page) {
+        if (current.textureKey !== record.textureKey) return 'textureKey';
+        if (current.source !== record.source) return 'source';
+        if (first.textureRevision !== record.textureRevision) return 'textureRevision';
+    }
+    if (current.sidecarKey !== record.sidecarKey) return 'sidecarKey';
+    if (current.materialSource !== record.materialSource) return 'materialSource';
+    if (current.emissiveSource !== record.emissiveSource) return 'emissiveSource';
+    if (current.occluderSource !== record.occluderSource) return 'occluderSource';
+    if (record.materialSource && (first.materialRevision ?? first.sidecarRevision) !== (record.materialRevision ?? record.sidecarRevision)) return 'materialRevision';
+    if (record.emissiveSource && (first.emissiveRevision ?? first.sidecarRevision) !== (record.emissiveRevision ?? record.sidecarRevision)) return 'emissiveRevision';
+    if (record.occluderSource && first.sidecarRevision !== record.sidecarRevision) return 'occluderRevision';
+    if (first.surfaceSource !== record.surfaceSource) return 'surfaceSource';
+    if (record.surfaceSource && (first.surfaceOffset?.[0] !== record.surfaceOffset?.[0]
+        || first.surfaceOffset?.[1] !== record.surfaceOffset?.[1])) return 'surfaceOffset';
+    // Both missing and explicit zero write rank zero in BatchUniforms.
+    if ((first.sublayerRank ?? 0) !== (record.sublayerRank ?? 0)) return 'sublayerRank';
+    if ((first.supportH ?? 0) !== (record.supportH ?? 0)) return 'supportH';
+    if (current.blend !== record.blend) return 'blend';
+    if (current.writesDepth !== record.writesDepth) return 'writesDepth';
+    return null;
+}
+
+const SPLIT_KINDS = ['building', 'prop', 'ground', 'agent', 'terrain'];
+
+// Record ids open with their kind (`building.forge:building`, `prop:…`,
+// `ground:cue`, `agent:…`). A body record may carry its own id, but only a body
+// has an owner slot.
+function splitKind(record) {
+    const id = record.id;
+    if (typeof id === 'string') {
+        for (const kind of SPLIT_KINDS) {
+            if (id.startsWith(kind) && (id[kind.length] === ':' || id[kind.length] === '.')) return kind;
+        }
+    }
+    return record.ownerSlot > 0 ? 'agent' : 'other';
+}
+
+// Every answer `splitKind` gives.
+const SPLIT_KIND_NAMES = [...SPLIT_KINDS, 'other'];
+
+// Split counters a renderer keeps and refills on every build without
+// allocating: one cell per kind and field. `batchSplitSnapshot` names them.
+export function createBatchSplitStats() {
+    return { splits: 0, merged: 0, counts: new Uint32Array(SPLIT_KIND_NAMES.length * SPLIT_FIELDS.length) };
+}
+
+// `{ splits, merged, byKind: { [kind]: { [field]: count } } }`, nonzero cells only.
+export function batchSplitSnapshot(stats) {
+    const byKind = {};
+    for (let cell = 0; cell < stats.counts.length; cell++) {
+        if (!stats.counts[cell]) continue;
+        const fields = byKind[SPLIT_KIND_NAMES[Math.floor(cell / SPLIT_FIELDS.length)]] ||= {};
+        fields[SPLIT_FIELDS[cell % SPLIT_FIELDS.length]] = stats.counts[cell];
+    }
+    return { splits: stats.splits, merged: stats.merged || 0, byKind };
+}
+
+// The look-back merge: how many batches a record may cross, and the clear
+// world px it keeps from everything it crosses (rims and fat taps included).
+const BATCH_MERGE_LOOKBACK = 32;
+const BATCH_MERGE_MARGIN = 2;
+const MERGE_BARRIER_FLAGS = GPU_RECORD_FLAGS.reflect | GPU_RECORD_FLAGS.screenSpace
+    | GPU_RECORD_FLAGS.cueRun | GPU_RECORD_FLAGS.actionMark | GPU_RECORD_FLAGS.seaFret;
+// Per-batch draw state read from a batch's first record that is not in the
+// batch key: fat-pixel opt-out and the registered (surface depth) pipeline.
+const MERGE_STATE_FLAGS = GPU_RECORD_FLAGS.fatOptOut | GPU_RECORD_FLAGS.surfacePage;
+
+// A record that keeps its painter place, and that nothing may cross: light and
+// other blends, water twins, cues, the ground band (the terrain batch ends the
+// scene pass for the planar water), and anything without a finite world rect.
+function isMergeBarrier(record) {
+    if (record.blend !== 'normal' || (record.flags & MERGE_BARRIER_FLAGS) || record.reflect || record.terrainPlanes) return true;
+    const id = record.id;
+    if (typeof id === 'string' && (id.startsWith('ground:') || id.startsWith('terrain'))) return true;
+    return !(Number.isFinite(record.x) && Number.isFinite(record.y)
+        && Number.isFinite(record.width) && Number.isFinite(record.height));
+}
+
+// True when `record` stays clear of every record of `batch`, so drawing it
+// before or after them gives the same pixels on every backend.
+function clearOfBatch(record, batch) {
+    const left = record.x - BATCH_MERGE_MARGIN;
+    const top = record.y - BATCH_MERGE_MARGIN;
+    const right = record.x + record.width + BATCH_MERGE_MARGIN;
+    const bottom = record.y + record.height + BATCH_MERGE_MARGIN;
+    return right < batch.minX || left > batch.maxX || bottom < batch.minY || top > batch.maxY;
+}
+
+function growBatchBounds(batch, record) {
+    if (record.x < batch.minX) batch.minX = record.x;
+    if (record.y < batch.minY) batch.minY = record.y;
+    if (record.x + record.width > batch.maxX) batch.maxX = record.x + record.width;
+    if (record.y + record.height > batch.maxY) batch.maxY = record.y + record.height;
+}
+
+// The nearest earlier batch `record` may join, or null. The walk stops at the
+// first batch the record touches: it can cross nothing further back.
+function findMergeBatch(batches, batchCount, record, page) {
+    const oldest = Math.max(0, batchCount - 1 - BATCH_MERGE_LOOKBACK);
+    for (let index = batchCount - 1; index >= oldest; index--) {
+        const batch = batches[index];
+        if (batch.barrier) return null;
+        const first = batch.records[0];
+        if (index < batchCount - 1
+            && ((first.flags ^ record.flags) & MERGE_STATE_FLAGS) === 0
+            && (first.ownerSlot > 0) === (record.ownerSlot > 0)
+            && batchSplitField(batch, first, record, page) === null) return batch;
+        if (!clearOfBatch(record, batch)) return null;
+    }
+    return null;
 }
 
 // A producer that emits many small records per frame (0.2 ground cues) may
@@ -278,8 +409,22 @@ class SceneBatch {
 // record on the albedo page and returns the page, writing `pageLayer`,
 // `pageX`, `pageY` onto it, or returns null; paged records batch by page (any
 // texture on it), everything else by texture and sidecars as before.
-// Prenormalized records are never paged.
-export function buildStableGpuBatches(records = [], batches = [], normalizedRecords = [], pager = null, pageInPlace = false) {
+// Prenormalized records are never paged. `stats` (optional, from
+// `createBatchSplitStats`) is overwritten in place with this build's counts:
+// every batch after the first counts once, under the kind of the record that
+// opened it and the first key field that differed. `splits` is the batch count
+// less one.
+// `merge` (optional) lets a record that would open a batch join one of the last
+// `BATCH_MERGE_LOOKBACK` instead, when it is clear of all it crosses; it lands
+// at that batch's end, so `records` of the batches in turn is the draw order
+// and staging keeps one contiguous run per batch. `stats.merged` counts them.
+export function buildStableGpuBatches(records = [], batches = [], normalizedRecords = [], pager = null, pageInPlace = false, stats = null, merge = false) {
+    if (stats) {
+        stats.splits = 0;
+        stats.merged = 0;
+        if (stats.counts) stats.counts.fill(0);
+        else stats.counts = createBatchSplitStats().counts;
+    }
     let batchCount = 0;
     let recordCount = 0;
     let current = null;
@@ -304,24 +449,25 @@ export function buildStableGpuBatches(records = [], batches = [], normalizedReco
             record.pageLayer = -1;
             if (pager) page = pager(record);
         }
-        if (!current || current.page !== page
-            || (!page && (current.textureKey !== record.textureKey || current.source !== record.source
-                || first.textureRevision !== record.textureRevision))
-            || (record.materialSource && (first.materialRevision ?? first.sidecarRevision) !== (record.materialRevision ?? record.sidecarRevision))
-            || (record.emissiveSource && (first.emissiveRevision ?? first.sidecarRevision) !== (record.emissiveRevision ?? record.sidecarRevision))
-            || (record.occluderSource && first.sidecarRevision !== record.sidecarRevision)
-            || current.sidecarKey !== record.sidecarKey
-            || first.surfaceSource !== record.surfaceSource
-            // Both missing and explicit zero write rank zero in BatchUniforms.
-            || (first.sublayerRank ?? 0) !== (record.sublayerRank ?? 0)
-            || (first.supportH ?? 0) !== (record.supportH ?? 0)
-            || (record.surfaceSource && (first.surfaceOffset?.[0] !== record.surfaceOffset?.[0]
-                || first.surfaceOffset?.[1] !== record.surfaceOffset?.[1]))
-            || current.blend !== record.blend
-            || current.writesDepth !== record.writesDepth
-            || current.materialSource !== record.materialSource
-            || current.emissiveSource !== record.emissiveSource
-            || current.occluderSource !== record.occluderSource) {
+        const splitField = current && batchSplitField(current, first, record, page);
+        const barrier = merge && isMergeBarrier(record);
+        if (splitField && merge && !barrier) {
+            // The open batch's array may still hold last frame's tail; the walk
+            // reads only its first record.
+            const target = findMergeBatch(batches, batchCount, record, page);
+            if (target) {
+                target.records.push(record);
+                growBatchBounds(target, record);
+                if (stats) stats.merged++;
+                continue;
+            }
+        }
+        if (!current || splitField) {
+            if (stats && splitField) {
+                stats.counts[SPLIT_KIND_NAMES.indexOf(splitKind(record)) * SPLIT_FIELDS.length
+                    + SPLIT_FIELDS.indexOf(splitField)]++;
+                stats.splits++;
+            }
             if (current && current.records.length !== recordCount) current.records.length = recordCount;
             current = batches[batchCount] || (batches[batchCount] = new SceneBatch());
             recordCount = 0;
@@ -337,10 +483,17 @@ export function buildStableGpuBatches(records = [], batches = [], normalizedReco
             current.blend = record.blend;
             current.first = 0;
             current.count = 0;
+            current.barrier = false;
+            current.minX = current.minY = Infinity;
+            current.maxX = current.maxY = -Infinity;
 
             current.albedoSize = null;
             first = record;
             batchCount++;
+        }
+        if (merge) {
+            if (barrier) current.barrier = true;
+            else growBatchBounds(current, record);
         }
         // Overwrite rather than emptying the array, retaining its backing store.
         current.records[recordCount++] = record;

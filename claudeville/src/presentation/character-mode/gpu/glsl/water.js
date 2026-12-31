@@ -144,8 +144,8 @@ float deepSwellLit(vec2 p, float tick, float storm, float density) {
     return storm > 0.5 && waterHash12(cell + vec2(17.0, 31.0)) < 0.25 ? 2.0 : 1.0;
 }
 bool inMoonRoad(vec2 p) {
-    vec2 screen = (p + 0.5 + u_camera.xy) * u_camera.z;
-    if (u_glint.z < 2.5 || abs(screen.x - u_glint.x) >= u_camera.z * 0.95 * (5.0 + screen.y * u_glint.w)) { return false; }
+    vec2 screen = nativePixel((p + 0.5 + u_camera.xy) * u_camera.z);
+    if (u_glint.z < 2.5 || abs(screen.x - u_glint.x) >= u_camera.z * u_fxDivisor * 0.95 * (5.0 + screen.y * u_glint.w)) { return false; }
     return true;
 }
 bool starlightAt(vec2 p, float cap, float strength, float tick) {

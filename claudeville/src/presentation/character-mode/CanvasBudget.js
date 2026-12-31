@@ -91,6 +91,25 @@ export function effectiveCanvasDpr(cssWidth, cssHeight, requestedDpr = 1) {
     return dpr;
 }
 
+// The backing must start on a world texel boundary. Expand outwards and
+// let #worldStack clip both edges. Reserve the largest possible leading pad
+// so integer camera drift never changes the swapchain or texture dimensions.
+export function resolveFxView({ width, height, dpr, zoom, offsetX = 0, offsetY = 0, eligible }, previous = null) {
+    const divisor = eligible && Number.isInteger(zoom) && zoom >= 2
+        && Number.isInteger(dpr) && dpr >= 1 ? zoom : 1;
+    const pad = offset => divisor === 1 ? 0 : ((-Math.round(offset * dpr) % divisor) + divisor) % divisor;
+    const padX = pad(offsetX);
+    const padY = pad(offsetY);
+    if (previous?.divisor === divisor && previous.nativeWidth === width && previous.nativeHeight === height
+        && previous.padX === padX && previous.padY === padY) return previous;
+    return {
+        nativeWidth: width, nativeHeight: height,
+        width: Math.ceil((width + divisor - 1) / divisor),
+        height: Math.ceil((height + divisor - 1) / divisor),
+        divisor, scale: 1 / divisor, padX, padY,
+    };
+}
+
 export function canvasDpr(canvas) {
     return canvas?._claudeVilleDpr || 1;
 }

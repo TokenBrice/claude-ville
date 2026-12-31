@@ -174,21 +174,61 @@ test('scene batch flags write only transitions and initialize every direct or re
             renderer.suspend();
             assert.equal(renderer.resume(), true);
         }
+        const occupancy = new Uint32Array([0x80000000, 1, 2, 3, 4, 5, 6, 0xffffffff]);
+        lit.records[0].terrainPlanes = restore ? null : { width: 40, height: 40, occupancy, minHeight: -1, maxHeight: 64 };
+        lit.records[0].surfaceOffset = [-1, 64];
         renderer._directFrame = direct;
         const values = flags.map(flag => flag === 'u_fatPixels' ? [1, 0, 1] : [0, 1, 0]);
         const drawn = [];
-        renderer._drawBatch = () => {
+        renderer._drawBatch = batch => {
+            const uniforms = batch === lit ? renderer.terrainUniforms : renderer.sceneUniforms;
+            const active = calls.findLast(c => c.name === 'useProgram').args[0];
+            assert.equal(active, batch === lit ? renderer.terrainProgram : renderer.sceneProgram);
             drawn.push(flags.map(flag => calls.findLast(call => call.name === 'uniform1i'
-                && call.args[0] === renderer.sceneUniforms[flag])?.args[1]));
+                && call.args[0] === uniforms[flag])?.args[1]));
         };
         calls.length = 0;
         renderer._stageGlUniforms({}, {}, 0, batches, null, direct);
         renderer._renderScene(batches, {}, {});
         assert.deepEqual(drawn, [0, 0, 1, 1, 2].map(index => values.map(value => value[index])));
+        const masks = calls.filter(call => call.name === 'uniform4iv');
+        assert.equal(masks.length, 2);
+        for (const { args: [location, mask] } of masks) {
+            assert.equal(location, renderer.terrainUniforms['u_terrainMask[0]']);
+            assert.deepEqual(mask, restore ? new Int32Array(8).fill(-1) : new Int32Array(occupancy.buffer));
+        }
         for (const [index, flag] of flags.entries()) {
-            assert.deepEqual(calls.filter(call => call.name === 'uniform1i' && call.args[0] === renderer.sceneUniforms[flag])
+            assert.deepEqual(calls.filter(call => call.name === 'uniform1i'
+                && [renderer.sceneUniforms[flag], renderer.terrainUniforms[flag]].includes(call.args[0]))
                 .map(call => call.args[1]), values[index], flag);
         }
+    }
+});
+
+test('paged and unpaged batches keep u_albedoPaged right in both programs across switches', () => {
+    const calls = [];
+    const renderer = initializedRenderer(calls);
+    renderer._setSceneUniforms = () => {};
+    const plain = { albedoTexture: {}, records: [{}] };
+    const paged = { ...plain, page: {} };
+    const terrain = { ...plain, records: [{ id: 'terrain:static' }] };
+    // The first and last terrain draws each follow a program that left the
+    // shared bound value on the other setting.
+    const batches = [paged, terrain, plain, paged, terrain, paged, plain, terrain];
+    for (const direct of [false, true]) {
+        renderer._directFrame = direct;
+        const drawn = [];
+        renderer._drawBatch = batch => {
+            const program = calls.findLast(c => c.name === 'useProgram').args[0];
+            assert.equal(program, batch === terrain ? renderer.terrainProgram : renderer.sceneProgram);
+            const { u_albedoPaged } = batch === terrain ? renderer.terrainUniforms : renderer.sceneUniforms;
+            // A never-written GL bool uniform reads 0.
+            drawn.push(calls.findLast(c => c.name === 'uniform1i' && c.args[0] === u_albedoPaged)?.args[1] ?? 0);
+        };
+        calls.length = 0;
+        renderer._stageGlUniforms({}, {}, 0, batches, null, direct);
+        renderer._renderScene(batches, {}, {});
+        assert.deepEqual(drawn, batches.map(batch => batch.page ? 1 : 0));
     }
 });
 
@@ -301,4 +341,28 @@ test('hybrid MINIMAL omits pools, samples present intervals and relatches on DPR
     assert.equal(renderer.lightCount, 0);
     assert.equal(relatch.mock.callCount(), 1);
     assert.equal(update.mock.calls[1].arguments[0].intervalMs, null);
+});
+
+test('each scene program gets its own frame uniforms and is deleted once', () => {
+    const calls = [];
+    const renderer = initializedRenderer(calls);
+    const programs = [renderer.sceneProgram, renderer.terrainProgram];
+    assert.notEqual(programs[0], programs[1]);
+    let resolves = 0;
+    renderer._setSceneUniforms = function (_feed, _camera, _level, _batches, uniforms) {
+        resolves++;
+        this._uniformGl.uniform1f(uniforms.u_time, 100);
+    };
+    for (const direct of [true, false]) {
+        calls.length = 0;
+        renderer._stageGlUniforms({}, {}, 0, [], null, direct);
+        if (!direct) renderer._sceneCommands.replay();
+        for (const u of [renderer.sceneUniforms, renderer.terrainUniforms]) {
+            assert.ok(calls.some(c => c.name === 'uniform1f' && c.args[0] === u.u_time && c.args[1] === 100));
+            assert.ok(calls.some(c => c.name === 'uniform1i' && c.args[0] === u.u_albedo));
+        }
+    }
+    assert.equal(resolves, 2);
+    renderer.dispose();
+    for (const p of programs) assert.equal(calls.filter(c => c.name === 'deleteProgram' && c.args[0] === p).length, 1);
 });

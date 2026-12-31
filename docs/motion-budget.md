@@ -9,14 +9,31 @@ ClaudeVille's World mode uses motion to communicate state. New motion-bearing wo
 - Declare the pulse band claimed by each new animated cue.
 - Prefer alpha decay, static tint, or one-shot flashes when motion is ornamental rather than semantic.
 - Reuse the shared `getPulsePriority()` hook for visual A/B work instead of hardcoding competing priority orders in feature modules.
-- Author motion for 60 rendered frames per second at most. The World never renders faster on any backend (`FramePacing.js`, FP-1a), so faster panels hold frames to average 60 fps.
-- Ambient-only frames render at 30 fps (FP-1b; switch `AMBIENT_FRAME_PACING` in `FramePacing.js`). A frame is ambient-only when all of these hold:
-  - No body in view walks/runs above the stroll rung (`SPEED_RUNGS[0] = 0.5625` px per 16.67 ms) — under sustained dense-crowd pressure (≥ 24 visible agents after 60 work samples with smoothed work > 14 ms, clearing < 18 or ≤ 11 ms), fast walkers yield to 30 fps while camera motion, comets, lightning, C4 moments, fast vessels, and pointer input still hold 60 fps.
-  - Camera holds (no drag, momentum, glide, tour, follow spring/entry, soft-follow, snap, or wheel zoom; idle breath is ambient).
-  - No dispatch/merge/orphan comet, lightning strike, or active C4 moment phase (`momentPhase`; static residues are ambient) is running.
-  - No visible hull moves faster than `0.5625` px per 16.67 ms (`fastVessel`: offshore, force-push, inbound, `exiting`, rejected/cancelled returns, release sloop projected step).
-  - No pointer input (`pointerdown`, `pointermove`, `wheel`) arrived in the last 1 s.
-  - Every other stepped cadence in this budget is ≤ 12 Hz so each step holds ≥ 2 frames; faster or continuous motion must hold 60 fps the same way.
+- Author motion for a maximum of 60 fps on every backend. Drive travel and animation from elapsed time so a change in display cadence preserves speed.
+
+## World Frame Pacing
+
+| Visible scene | Target |
+| --- | --- |
+| Interaction, urgent runs or live cues | 60 fps whether focused or unfocused |
+| Ambient, focused | 30 fps |
+| Ambient, unfocused | 20 fps |
+
+Ordinary working and idle walks, errands, chat, stationary follow and idle camera breath stay ambient at every gait speed. Any of the following holds 60 fps.
+
+- A visible moving sprite is running and its current leg is urgent (`_urgentRunDue`).
+- A visible hull moves faster than 0.5625 screen pixels per 16.67 ms.
+- The camera drags, pans by keyboard, coasts, glides, eases, zooms or moves to follow a subject.
+- A dispatch, merge or orphan comet is in flight, lightning strikes, or a Chronicle moment is playing. Static residues stay ambient.
+- The World received pointer or wheel input in the last 1,000 ms.
+
+Hidden tabs suspend the loop. Focus, pointer input and accepted World keys wake a sleeping loop. At 20 fps the simulation still advances at most 50 ms per update. Per-frame timers and particles take that whole step (`MAX_FRAME_SCALE`). It can carry one 60 Hz step (16.67 ms plus 3.1 ms of timestamp jitter) into shorter updates and discards that surplus on a stall or cadence change. When the cadence speeds up, time left over from the slower one never admits an early frame. The quality ladder receives paced display intervals. Crowd work and overrun estimates are diagnostic only.
+
+With `AMBIENT_FRAME_PACING` enabled, `renderer.pacingMode` defaults to `auto`. Benchmarks use `focused` to make the ambient target independent of browser focus. The `active` override holds 60 fps.
+
+The idle benchmark derives a walking target from the ambient share `s` of admitted updates and a forced-active reference on the same page: with `active = min(60, reference)`, the target is `1 / (s / min(30, active) + (1 - s) / active)`. A 50% mix targets 40 fps on a 60 fps host and 36 fps on a 45 fps host; an 80% mix targets 33.3 fps. Successful paints must reach the target less 1.5 fps, and admitted updates may not exceed the 60 fps host's target by more than 1 fps. Check admitted updates, successful paints, GPU submissions and reused frames separately.
+
+Opening Chronicle moments can raise the average above 31 fps even when most updates are ambient. To measure steady walking after those cues settle, run `npm run world:benchmark-fps -- --mode=idle --scenario=perf-4-agents --renderer=webgpu --warmup-seconds=20` and check `admittedShareByFps`.
 
 ## Shared Helper Direction
 

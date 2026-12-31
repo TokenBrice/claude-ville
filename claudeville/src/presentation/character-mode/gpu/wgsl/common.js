@@ -140,10 +140,10 @@ export const FRAME_UNIFORM_LAYOUT = uniformLayout('FrameUniforms', [
     ['lightTileGrid', 'vec3i'], ['lightCount', 'i32'],
     ['footprintRect', 'vec3f'], ['marchSteps', 'i32'],
     ['footprintSize', 'vec2i'], ['puddles', 'f32'], ['hasPaletteLut', 'u32'],
-    ['seaOn', 'u32'], ['squallFall', 'f32'],
+    ['seaOn', 'u32'], ['squallFall', 'f32'], ['nativeResolution', 'vec2f'],
     ['puddleRect', 'vec4f'],
     ['puddleSky', 'array<vec4f, 2>'],
-    ['bloomStrength', 'f32'], ['hdrEnabled', 'u32'],
+    ['bloomStrength', 'f32'], ['hdrEnabled', 'u32'], ['fxPad', 'vec2f'],
     ['seaHaze', 'vec4f'],
     ['seaSky', 'vec3f'], ['hdrMode', 'u32'],
     ['squall', 'vec4f'],
@@ -153,8 +153,9 @@ export const FRAME_UNIFORM_LAYOUT = uniformLayout('FrameUniforms', [
     // W6.11 — `grassGust` (GpuFrameState.resolveSeaWeather) takes the pad
     // before `cloudLone`, so the block's size is unchanged.
     // v0.74 — `surfaceReliefStrength` (0 off, 1.0 subtle, 1.65 rich) fills the
-    // remaining pad before `cloudLone`, so the block's size is unchanged.
-    ['hdrEmitterCap', 'f32'], ['grassGust', 'f32'], ['surfaceReliefStrength', 'f32'],
+    // pad before `cloudLone`. The FX fields use the last free lanes at
+    // bytes 408, 472 and 572, keeping the frame block at 928 bytes.
+    ['hdrEmitterCap', 'f32'], ['grassGust', 'f32'], ['surfaceReliefStrength', 'f32'], ['fxDivisor', 'f32'],
     // W6.3 — the lone fair-weather cumulus (GpuFrameState courses.lone).
     ['cloudLone', 'vec4f'],
     // Night sea glints; appended so every existing frame offset stays fixed.
@@ -216,6 +217,7 @@ export const BATCH_UNIFORM_LAYOUT = uniformLayout('BatchUniforms', [
     ['additive', 'u32'], ['terrainBatch', 'u32'], ['puddleGround', 'u32'], ['hasMaterialMap', 'u32'],
     ['hasEmissiveMap', 'u32'], ['hasOccluderMap', 'u32'], ['cueRuns', 'u32'], ['writesDepth', 'u32'],
     ['trimColumn', 'i32'], ['supportH', 'f32'], ['surfaceOffset', 'vec2i'], ['sublayerRank', 'u32'],
+    ['terrainMask', 'array<vec4u, 2>'],
 ]);
 if (BATCH_UNIFORM_LAYOUT.size > BATCH_UNIFORM_STRIDE) throw new Error('BatchUniforms exceeds its dynamic-offset slot');
 

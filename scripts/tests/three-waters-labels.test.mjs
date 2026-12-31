@@ -170,3 +170,155 @@ test('the resting plaque shares a baseline and right-aligns exact ledger tails e
 test('even an explicit Glass or READ call cannot stamp building labels into a postcard', () => {
     withPostcardFrame(() => drawLabels.call({}, context(), { readMode: true, glassPass: true }));
 });
+
+test('attention refreshes every frame, while names and live speech reuse settled slots for at most 100 ms', t => {
+    let now = 500, text = 'Reading';
+    t.mock.method(performance, 'now', () => now);
+    const speaker = {
+        ...worker('smith', 120, 220), _activitySnapshot: { text },
+        _activityThread: () => [{ text }], _headTopY: () => 160,
+    };
+    const bell = worker('help', 450, 250, 'waiting_on_user');
+    const roster = [speaker, bell];
+    const host = renderer(roster);
+    const solves = t.mock.method(host, '_assignAgentBubbleSlots');
+    const names = t.mock.method(host, '_agentIdentityRect');
+    const assign = () => {
+        host._assignAgentOverlaySlots(roster, 2);
+        return solves.mock.callCount();
+    };
+    assert.equal(assign(), 1);
+    const first = host._attentionLayout;
+    assert.equal(first.beacons.length, 1);
+    assert.notEqual(speaker.bubbleSlot, null);
+    const nameCount = names.mock.callCount();
+    speaker._statusThread = null; // consumed by column paint
+    now += 99;
+    assert.equal(assign(), 1);
+    assert.notEqual(host._attentionLayout, first);
+    assert.equal(names.mock.callCount(), nameCount);
+    assert.equal(speaker._statusThread[0].text, text);
+    now++;
+    assert.equal(assign(), 2);
+    let count = 2;
+    for (const change of [
+        () => { host.camera.renderOffsetX = 1; },
+        () => { text = 'Testing'; },
+        () => { speaker.agent.name = 'A longer name'; },
+        () => { speaker.x++; },
+        () => { speaker._headTopY = () => 161; },
+        () => { speaker.hovered = true; },
+        () => { speaker.hovered = false; },
+        () => { speaker.selected = true; },
+        () => { speaker.selected = false; },
+        () => { bell.x = speaker.x; bell.y = speaker.y + 76; },
+        () => { speaker._activitySnapshot = null; },
+        () => { roster.pop(); host.agentSprites.delete('help'); },
+    ]) {
+        change();
+        assert.equal(assign(), ++count, String(change));
+    }
+    assert.equal(speaker.bubbleSlot, null);
+    assert.equal(host._attentionLayout.beacons.length, 0);
+    assert.equal(speaker.overlaySlot, 0);
+});
+
+// Counts what a frame builds per speaker: activity threads and label tops.
+function talker(id, x, y, freshness, calls) {
+    const thread = [{ text: `Reading ${id}` }];
+    return {
+        ...worker(id, x, y), _activitySnapshot: { text: thread[0].text }, _dialogueDisplayUntil: freshness,
+        _activityThread() { calls.threads++; return thread; },
+        _headTopY: () => y - 60,
+        _labelTopY(top) { calls.tops++; return top; },
+    };
+}
+
+test('a settled overview with one caption builds one thread per frame, whatever the crowd', t => {
+    let now = 500;
+    t.mock.method(performance, 'now', () => now);
+    const calls = { threads: 0, tops: 0 };
+    const roster = Array.from({ length: 24 }, (_, i) => talker(`s${i}`, 80 + 55 * i, 220, i, calls));
+    const host = renderer(roster, 1);
+    host.getSpeechDisplay = () => 'auto';
+    for (const at of [500, 516, 599, 600, 616]) {
+        now = at;
+        calls.threads = calls.tops = 0;
+        host._assignAgentOverlaySlots(roster, 1);
+        assert.equal(host._speechDisplayPlan.drawBubbles, false);
+        // The attention layout reads each speaker's head once; the caption adds one.
+        assert.ok(calls.threads <= 1 && calls.tops <= roster.length + 1, `${at}: ${calls.threads} threads, ${calls.tops} label tops`);
+        assert.equal(roster.filter(sp => sp.bubbleSlot != null).length, 1);
+        assert.equal(roster[23].bubbleSlot, 0, 'the freshest line speaks');
+        assert.equal(host._routineSlotMemo, null, 'no roster key is kept');
+    }
+});
+
+test('a settled bubble frame builds threads only for the speakers in view, on a miss and on a hit', t => {
+    let now = 500;
+    t.mock.method(performance, 'now', () => now);
+    const calls = { threads: 0, tops: 0 };
+    // The view is 1600 x 800 at zoom 2: x past 800 stands outside it.
+    const roster = Array.from({ length: 12 }, (_, i) => talker(`s${i}`, i < 4 ? 100 + 180 * i : 2000 + 100 * i, 220, i, calls));
+    const host = renderer(roster);
+    // Off-frame agents would raise an edge tally, which keeps the live solve.
+    for (const sp of roster.slice(4)) host.agentSprites.delete(sp.agent.id);
+    const solves = t.mock.method(host, '_assignAgentBubbleSlots');
+    host._assignAgentOverlaySlots(roster, 2);
+    assert.deepEqual([solves.mock.callCount(), calls.threads], [1, 4], 'the solve reuses the key\'s threads');
+    const slots = roster.map(sp => sp.bubbleSlot);
+    now += 16;
+    calls.threads = 0;
+    host._assignAgentOverlaySlots(roster, 2);
+    assert.deepEqual([solves.mock.callCount(), calls.threads], [1, 4]);
+    assert.deepEqual(roster.map(sp => sp.bubbleSlot), slots);
+    roster[11].x = 750;
+    host._assignAgentOverlaySlots(roster, 2);
+    assert.equal(solves.mock.callCount(), 2, 'a speaker that enters the view');
+});
+
+test('a cached placement ends with the first 4 s seat hold, so a fresher speaker is seated on time', t => {
+    let now = 500;
+    t.mock.method(performance, 'now', () => now);
+    const calls = { threads: 0, tops: 0 };
+    const roster = Array.from({ length: 3 }, (_, i) => talker(`s${i}`, 100 + 200 * i, 220, 10 + i, calls));
+    const host = renderer(roster);
+    const solves = t.mock.method(host, '_assignAgentBubbleSlots');
+    const assign = at => {
+        now = at;
+        host._assignAgentOverlaySlots(roster, 2, { agentRenderMode: 'minimal' });
+        return solves.mock.callCount();
+    };
+    assign(500);
+    assert.ok(roster.every(sp => sp._thoughtSeatedAt === 500), 'three seats, all held');
+    const fresh = talker('fresh', 700, 220, 99, calls);
+    roster.push(fresh);
+    host.agentSprites.set('fresh', fresh);
+    assign(600);
+    assert.equal(fresh.bubbleSlot ?? null, null, 'the budget of three is held');
+    const count = assign(4450);
+    assert.equal(host._routineSlotMemo.until, 4500, 'not 4550');
+    assert.equal(assign(4499), count);
+    assert.equal(fresh.bubbleSlot ?? null, null);
+    assert.equal(assign(4500), count + 1);
+    assert.notEqual(fresh.bubbleSlot ?? null, null, 'seated on the boundary');
+    assert.equal(roster.filter(sp => sp.bubbleSlot != null).length, 3);
+});
+
+test('an identity width measured on the overlay survives its tracking wrapper', () => {
+    const sprite = { ...worker('unmeasured until now', 200, 200), identityLabelTopPx: () => 4 };
+    const host = renderer([sprite]);
+    const canvas = {};
+    let measures = 0;
+    const surface = () => ({ ...context(), canvas, measureText(text) { measures++; return { width: text.length * 7 }; } });
+    host.overlayCtx = surface();
+    const first = host._agentIdentityRect(sprite);
+    assert.ok(measures > 0);
+    const before = measures;
+    host.overlayCtx = surface();
+    assert.deepEqual(host._agentIdentityRect(sprite), first);
+    assert.equal(measures, before, 'the same canvas');
+    host.overlayCtx = { ...surface(), canvas: {} };
+    host._agentIdentityRect(sprite);
+    assert.ok(sprite._identityMeasure.surface !== canvas, 'another canvas measures again');
+});

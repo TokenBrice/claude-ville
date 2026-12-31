@@ -153,6 +153,160 @@ test('batch groups separate view and buffer identities, prune old variants and i
     assert.equal(gpu._batchBindGroups.size, 0);
 });
 
+function countingBinds(gpu) {
+    const state = { created: 0 };
+    gpu.device.createBindGroup = descriptor => { state.created++; return { descriptor }; };
+    return state;
+}
+
+test('600 live bind groups stay cached with no thrash across frames', () => {
+    const gpu = gpuFixture(), buffer = {}, made = countingBinds(gpu);
+    const batches = Array.from({ length: 600 }, () => ({ albedoTexture: {} }));
+    const first = batches.map(batch => gpu._batchBindGroup(buffer, batch));
+    assert.equal(made.created, 600);
+    // Long enough to pass three idle sweeps. Odd frames rebuild the batch
+    // objects (no memo) and reverse the order; the groups must still hold.
+    for (let frame = 1; frame <= 400; frame++) {
+        gpu.frames = frame;
+        gpu._resetBindGroupStats();
+        for (let i = 599; i >= 0; i--) {
+            const batch = frame % 2 ? { albedoTexture: batches[i].albedoTexture } : batches[i];
+            assert.equal(gpu._batchBindGroup(buffer, batch), first[i]);
+        }
+        assert.deepEqual(gpu._bindGroupStats, { hits: 600, misses: 0, evictions: 0, distinctGroups: 600 });
+        gpu._pruneBindGroups();
+    }
+    assert.equal(made.created, 600);
+    assert.equal(gpu._batchBindGroups.size, 600);
+});
+
+test('the bind-group cap evicts the stalest groups and never one the frame uses', () => {
+    const gpu = gpuFixture(), buffer = {}, made = countingBinds(gpu);
+    const bind = batch => gpu._batchBindGroup(buffer, batch);
+    const batches = Array.from({ length: 2048 }, () => ({ albedoTexture: {} }));
+    gpu.frames = 1;
+    batches.slice(0, 48).forEach(bind);
+    gpu.frames = 2;
+    batches.slice(48).forEach(bind);
+    gpu._pruneBindGroups();
+    gpu.frames = 3;
+    bind(batches[0]);
+    gpu._resetBindGroupStats();
+    for (let i = 0; i < 10; i++) bind({ albedoTexture: {} });
+    gpu._pruneBindGroups();
+    assert.equal(gpu._bindGroupStats.evictions, 10);
+    assert.equal(gpu._batchBindGroups.size, 2048);
+    let created = made.created;
+    bind(batches[0]);
+    batches.slice(48).forEach(bind);
+    assert.equal(made.created, created, 'only groups older than the last frame were evicted');
+    // A frame that really uses more than the cap keeps them all, and so does the next.
+    const crowd = Array.from({ length: 2100 }, () => ({ albedoTexture: {} }));
+    gpu.frames = 4;
+    crowd.forEach(bind);
+    gpu._pruneBindGroups();
+    assert.equal(gpu._batchBindGroups.size, 2100);
+    created = made.created;
+    gpu.frames = 5;
+    crowd.forEach(bind);
+    assert.equal(made.created, created);
+    // The next frame with a miss trims back to the cap; idle groups leave with the sweep.
+    gpu.frames = 6;
+    bind({ albedoTexture: {} });
+    gpu._pruneBindGroups();
+    assert.equal(gpu._batchBindGroups.size, 2048);
+    gpu.frames = 240;
+    gpu._pruneBindGroups();
+    assert.equal(gpu._batchBindGroups.size, 0);
+});
+
+test('600 variants of one albedo look up directly and survive a prepend every frame', () => {
+    const gpu = gpuFixture(), buffer = {}, made = countingBinds(gpu), albedoTexture = {};
+    const variants = Array.from({ length: 600 }, () => ({ albedoTexture, emissiveTexture: {} }));
+    const groups = new Map(variants.map(batch => [batch.emissiveTexture, gpu._batchBindGroup(buffer, batch)]));
+    gpu._pruneBindGroups();
+    // A bind that walked the cache would touch one of these.
+    const cache = gpu._batchBindGroups;
+    const forbidden = ['values', 'entries', 'keys', 'forEach', Symbol.iterator];
+    const noScan = () => { throw new Error('a bind scanned the cache'); };
+    for (let frame = 1; frame <= 30; frame++) {
+        gpu.frames = frame;
+        gpu._resetBindGroupStats();
+        variants.unshift({ albedoTexture, emissiveTexture: {} });
+        for (const name of forbidden) cache[name] = noScan;
+        // Fresh batch objects: every slot moved, so no memo applies.
+        for (const { emissiveTexture } of variants) {
+            const group = gpu._batchBindGroup(buffer, { albedoTexture, emissiveTexture });
+            assert.equal(group, groups.get(emissiveTexture) ?? group);
+            groups.set(emissiveTexture, group);
+        }
+        for (const name of forbidden) delete cache[name];
+        gpu._pruneBindGroups();
+        assert.deepEqual(gpu._bindGroupStats, { hits: 599 + frame, misses: 1, evictions: 0, distinctGroups: 600 + frame });
+    }
+    assert.equal(made.created, 630);
+});
+
+test('a clear, a shrink and a suspend let go of every pooled batch group', () => {
+    const gpu = gpuFixture(), buffer = {};
+    const records = Array.from({ length: 6 }, (_, i) => ({ id: `prop:${i}`, source: image(), textureKey: `t${i}`, x: 0, y: 0, width: 32, height: 32 }));
+    const held = batches => batches.flatMap(batch => Object.getOwnPropertySymbols(batch).map(key => batch[key])).filter(Boolean);
+    const bindAll = batches => { for (const batch of batches) { batch.albedoTexture = {}; gpu._batchBindGroup(buffer, batch); } };
+    bindAll(gpu._buildSceneBatches(records));
+    buildStableGpuBatches(records.slice(0, 2), gpu._markBatches);
+    bindAll(gpu._markBatches);
+    assert.deepEqual([held(gpu._batchScratch).length, held(gpu._markBatches).length], [6, 2]);
+    gpu._clearBatchBindGroups();
+    assert.deepEqual([held(gpu._batchScratch), held(gpu._markBatches)], [[], []]);
+    bindAll(gpu._batchScratch);
+    gpu._buildSceneBatches(records.slice(0, 2));
+    gpu._pruneBindGroups();
+    assert.equal(gpu._batchScratch.length, 2, 'a shrunk scene drops its tail batches, memos included');
+    assert.equal(held(gpu._batchScratch).length, 2);
+    gpu._abandonGpuResources();
+    assert.deepEqual([gpu._batchScratch.length, gpu._markBatches.length, gpu._batchBindGroups.size], [0, 0, 0]);
+});
+
+test('a batch memo keeps its group live and dies with an eviction or a clear', () => {
+    const gpu = gpuFixture(), buffer = {}, batch = { albedoTexture: {} };
+    const first = gpu._batchBindGroup(buffer, batch);
+    gpu.frames = 100;
+    assert.equal(gpu._batchBindGroup(buffer, batch), first);
+    gpu.frames = 120;
+    gpu._pruneBindGroups();
+    assert.equal(gpu._batchBindGroups.size, 1, 'a memo hit stamps the entry');
+    gpu.frames = 360;
+    gpu._pruneBindGroups();
+    assert.equal(gpu._batchBindGroups.size, 0);
+    const second = gpu._batchBindGroup(buffer, batch);
+    assert.notEqual(second, first, 'an evicted group is never bound from a memo');
+    gpu._clearBatchBindGroups();
+    assert.notEqual(gpu._batchBindGroup(buffer, batch), second);
+});
+
+test('batches sharing a texture check it once per pass, under interned sidecar keys', t => {
+    const gpu = gpuFixture(), albedo = image(), material = image();
+    gpu._albedoPage = null;
+    gpu._uploadImage = target => { target.texture = { destroy() {} }; target.view = {}; return target.bytes; };
+    const checks = t.mock.method(gpu, '_textureFor');
+    const batch = (materialRevision = 1) => ({ textureKey: 'body', sidecarKey: 'body#side', source: albedo, materialSource: material,
+        records: [{ textureRevision: 1, materialRevision }] });
+    const pass = batches => { checks.mock.resetCalls(); gpu._uploadBatchTextures(batches); return checks.mock.callCount(); };
+    const batches = [batch(), batch(), batch()];
+    assert.equal(pass(batches), 2);
+    assert.equal(batches[2].albedoTexture, batches[0].albedoTexture);
+    assert.equal(batches[2].materialTexture, gpu._textureEntries.get('material:body#side').view);
+    const keys = gpu._sidecarKeysFor('body#side');
+    gpu.frames = 7;
+    assert.equal(pass(batches), 2, 'a new frame checks (and stamps) each texture again');
+    assert.equal(gpu._sidecarKeysFor('body#side'), keys);
+    assert.equal(gpu._textureEntries.get('body').lastUsedFrame, 8);
+    // A revision or source that moves inside the pass is not skipped.
+    assert.equal(pass([batch(1), batch(2), batch(2)]), 3);
+    const other = { ...batch(2), source: image() };
+    assert.equal(pass([batch(2), other]), 3);
+});
+
 test('both shaders cache raw neighbour alpha and leave the straight-behind level test unclamped', () => {
     for (const file of ['wgsl/scene.js', 'glsl/scene.js']) {
         const shader = readFileSync(new URL('../../claudeville/src/presentation/character-mode/gpu/' + file, import.meta.url), 'utf8')

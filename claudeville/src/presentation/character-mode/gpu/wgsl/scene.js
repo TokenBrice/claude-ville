@@ -1,3 +1,4 @@
+import { sceneOptions } from '../GpuSceneOptions.js';
 // Wave 10 (10.1 Stage A) — the WGSL twin of GpuWorldRenderer's record vertex
 // stage (`quadVertexSource`) and of SCENE_FRAGMENT's surface chain, light
 // loop and landings (contract §6 S1). Transliterated expression for
@@ -44,6 +45,7 @@ import {
     LIGHT_RECORD_FLAGS,
     LIGHT_ROLE_CODES,
     LIGHT_TILE_PX,
+    LIGHT_TILE_SLOTS,
     LIGHT_TILE_STRIDE,
     MAX_LIGHT_RECORDS,
     WATER_COLUMN_REACH,
@@ -173,7 +175,11 @@ const MARK_VERTEX_WGSL = /* wgsl */ `
 
 export const MARK_SCENE_VERTEX_WGSL = sceneVertexWgsl() + MARK_VERTEX_WGSL;
 
-export const sceneWgsl = (capture = false, cleanBed = false) => /* wgsl */ `
+export function sceneWgsl(capture = false, cleanBed = false, kind = 'generic') {
+    const withTerrain = kind !== 'sprite';
+    const withSprites = kind !== 'terrain';
+    const terrainBatch = kind === 'generic' ? 'batch.terrainBatch != 0u' : kind === 'terrain';
+    return /* wgsl */ `
 // NE P3.3b — named moon-path night lift constants (shared with openSea.js and GLSL twins).
 const MOON_PATH_UNGRADE_MIX: f32 = ${MOON_PATH_UNGRADE_MIX.toFixed(2)};
 const MOON_PATH_SILVER_TINT: vec3f = vec3f(${MOON_PATH_SILVER_TINT.map(v => v.toFixed(2)).join(', ')});
@@ -216,13 +222,13 @@ fn albedoTexture(uv: vec2f) -> vec4f {
 // Cache the raw sample only. Outer contours treat out-of-cell UVs as
 // transparent, while the level-run test deliberately reads both neighbours
 // even across a cell boundary.
-fn rimAlpha(uv: vec2f, have: ptr<function, bool>, alpha: ptr<function, f32>) -> f32 {
+${withSprites ? `fn rimAlpha(uv: vec2f, have: ptr<function, bool>, alpha: ptr<function, f32>) -> f32 {
   if (!*have) {
     *alpha = albedoTexture(uv).a;
     *have = true;
   }
   return *alpha;
-}
+}` : ''}
 fn albedoTexel(texel: vec2i) -> vec4f {
   if (batch.albedoPaged != 0u) { return textureLoad(albedoPage, texel, i32(v_layer), 0); }
   return textureLoad(albedo, texel, 0);
@@ -253,7 +259,7 @@ fn trailAlbedo(c: vec4f) -> vec4f {
 }
 fn indexedAlbedo(p: vec2i) -> vec4f {
   let raw = trailAlbedo(albedoTexel(p));
-  if (batch.hasMaterialMap == 0u || (v_flags & RECORD_FLAG_RECOLOR_INDEX) == 0u) { return raw; }
+${withSprites ? `  if (batch.hasMaterialMap == 0u || (v_flags & RECORD_FLAG_RECOLOR_INDEX) == 0u) { return raw; }
   let rgba = vec4i(raw * 255.0 + 0.5);
   let color = vec4f(rgba) / 255.0;
   let code = (i32(textureLoad(materialMap, p, 0).b * 255.0 + 0.5) >> 1u) & 63;
@@ -265,11 +271,11 @@ fn indexedAlbedo(p: vec2i) -> vec4f {
     let delta = vec3i(trim.rgb * 255.0 + 0.5) - vec3i(entry.rgb * 255.0 + 0.5);
     return vec4f(vec3f(clamp(rgba.rgb + delta, vec3i(0), vec3i(255))) / 255.0, color.a);
   }
-  return color;
+  return color;` : `  return raw;`}
 }
 fn sampleAlbedo(uv: vec2f) -> vec4f {
   if (!fatOn) {
-    if ((v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u) { return indexedAlbedo(vec2i(uv * vec2f(albedoSize()))); }
+${withSprites ? `    if ((v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u) { return indexedAlbedo(vec2i(uv * vec2f(albedoSize()))); }` : ''}
     return trailAlbedo(albedoTexture(uv));
   }
   let hi = v_texelRect.zw;
@@ -351,7 +357,7 @@ fn footprintBlocked(fromPoint: vec2f, toPoint: vec2f, fromH: f32, toH: f32, ownL
 }
 
 // GW-1 / GW-2 — the ground weather field (GroundWetShader.js).
-${GROUND_WET_WGSL}
+${GROUND_WET_WGSL.replace('batch.terrainBatch != 0u', terrainBatch)}
 
 fn applyMaterialWeather(color0: vec3f, material: f32, px: vec2f) -> vec3f {
   var color = color0;
@@ -371,7 +377,7 @@ fn applyMaterialWeather(color0: vec3f, material: f32, px: vec2f) -> vec3f {
   return color;
 }
 
-fn puddleAt(cell: vec2i) -> f32 {
+${withTerrain ? `fn puddleAt(cell: vec2i) -> f32 {
   if (cell.x < 0 || cell.y < 0 || cell.x >= i32(frame.puddleRect.z) || cell.y >= i32(frame.puddleRect.w)) { return 0.0; }
   let mask = puddleByte(cell);
   return select(0.0, 1.0, mask > 0.0 && mask >= 1.0 - frame.puddles);
@@ -403,14 +409,14 @@ fn applyPuddle(color: vec3f, world: vec2f) -> vec3f {
   let depth = puddleByte(cell) - (1.0 - frame.puddles);
   if (depth < 0.12) { return mix(body, color, 0.5); }
   return body;
-}
+}` : ''}
 
 // W6.11 — GpuWorldRenderer GRASS_GUST_GLSL: a grass ramp's hazed stop 3
 // steps to its hazed stop 4 where the gust field passes the texel's static
 // order.
 const GRASS_GUST_FROM = ${grassGustRgb(0)};
 const GRASS_GUST_TO = ${grassGustRgb(1)};
-fn applyGrassGust(color: vec3f, world: vec2f) -> vec3f {
+${withTerrain ? `fn applyGrassGust(color: vec3f, world: vec2f) -> vec3f {
   if (frame.grassGust <= 0.0 || color.g <= color.b) { return color; }
   var k = -1;
   for (var i = 0; i < ${GRASS_GUST_STOPS.length}; i++) {
@@ -516,8 +522,8 @@ fn fatTerrainSurface(centerBlock: vec4f, material: ptr<function, f32>, waterHue:
   *waterHue = anyWater && !(pre.b < pre.r + 0.02 || pre.g < pre.r);
   if (before.a > 0.0) { return applyAuthoredSunBand(surface / before.a, baseMaterial) + sandKeyed / before.a; }
   return pre;
-}
-${SUN_SHADE_WGSL}
+}` : ''}
+${kind === 'generic' ? SUN_SHADE_WGSL : SUN_SHADE_WGSL.replace('bool(batch.terrainBatch)', String(kind === 'terrain'))}
 fn applyAuthoredSunBand(color: vec3f, material: f32) -> vec3f {
   var response = 0.36;
   response = mix(response, 0.62, materialNear(material, 1.0));
@@ -545,7 +551,7 @@ fn applyAuthoredSunBand(color: vec3f, material: f32) -> vec3f {
 
 // 2.9 — one light's water column at the art cell: how many water stops the
 // texel is lifted (0 = no column texel, 1..5).
-fn columnLift(cell: vec2f, footX: f32, along: f32, reach: f32, energy: f32, halfNear: f32, tick: f32) -> f32 {
+${withTerrain ? `fn columnLift(cell: vec2f, footX: f32, along: f32, reach: f32, energy: f32, halfNear: f32, tick: f32) -> f32 {
   if (along < 0.0 || along >= reach) { return 0.0; }
   let t = along / reach;
   let row = vec2f(cell.y, floor(footX));
@@ -579,7 +585,7 @@ fn columnRampLuma(stop: i32, lift: f32) -> f32 {
     c = WATER_FOAM;
   }
   return dot(c, GRADE_LUMA);
-}
+}` : ''}
 
 // What the surface half of main() hands the light half.
 struct SurfaceSample {
@@ -623,7 +629,7 @@ fn seaFretAlpha(world: vec2f, landShare: f32) -> f32 {
 // Canvas: HarborHulls hullReflectionGate). Same expression, same constants:
 // off the coast lattice, or a cell with neither the water nor the wet-sand
 // flag past CoastBake's outer split (u or v < -0.5, or > MAP_SIZE - 0.44).
-fn reflectOverOpenSea(world: vec2f, inField: bool, flags: u32) -> bool {
+${withSprites ? `fn reflectOverOpenSea(world: vec2f, inField: bool, flags: u32) -> bool {
   if (frame.coastRect.z <= 0.0 || world.y < OPEN_SEA_HORIZON_Y) { return false; }
   if (!inField) { return true; }
   if ((flags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.wetSand}u) != 0u) { return false; }
@@ -631,20 +637,27 @@ fn reflectOverOpenSea(world: vec2f, inField: bool, flags: u32) -> bool {
   let u = c.y / ${TILE_HEIGHT.toFixed(1)} + c.x / ${TILE_WIDTH.toFixed(1)};
   let v = c.y / ${TILE_HEIGHT.toFixed(1)} - c.x / ${TILE_WIDTH.toFixed(1)};
   return min(u, v) < -0.5 || max(u, v) > ${(MAP_SIZE - 0.44).toFixed(2)};
-}
+}` : ''}
 
 // main() up to the receiver knee's floor: the sampled, weathered, water-state
 // and graded surface.
-${cleanBed ? `fn planarOwns(world: vec2f) -> bool {
+${cleanBed && withSprites ? `fn planarOwns(world: vec2f) -> bool {
   let p = vec2i(floor(world - frame.planarRect.xy));
   return (frame.frontier.x & 1u) != 0u && all(p >= vec2i(0)) && all(p < vec2i(frame.planarRect.zw)) && textureLoad(motifs, p, 0).r > 0.0;
 }` : ''}
 // x is absolute surface height. y identifies a visible wall (1) or pool (2).
 // Along an orthographic view ray both plan coordinates advance by H / 32.
 var<private> terraceHit: vec2f;
-fn terrainHit(world: vec2f) -> vec2f {
+${withTerrain ? `fn terrainHit(world: vec2f) -> vec2f {
   let uv0 = vec2f(world.y * 2.0 + world.x, world.y * 2.0 - world.x) / 64.0;
-  let lo = vec2i(floor(uv0 + 0.5 + f32(batch.surfaceOffset.x) / 32.0));
+${sceneOptions.terrainMask ? `  let q = vec2i(floor(uv0 + 0.5));
+  if (all(q >= vec2i(0)) && all(q < vec2i(40))) {
+    let c = q * 16 / 40;
+    let b = u32(c.x + 16 * c.y);
+    let word = batch.terrainMask[b >> 7u][(b >> 5u) & 3u];
+    if ((word & (1u << (b & 31u))) == 0u) { return vec2f(0.0); }
+  }
+` : ''}  let lo = vec2i(floor(uv0 + 0.5 + f32(batch.surfaceOffset.x) / 32.0));
   let hi = vec2i(floor(uv0 + 0.5 + f32(batch.surfaceOffset.y) / 32.0));
   var best = vec2f(-2048.0, 0.0);
   for (var j = lo.y; j <= hi.y; j++) {
@@ -663,7 +676,7 @@ fn terrainHit(world: vec2f) -> vec2f {
     }
   }
   return select(best, vec2f(0.0), best.x == -2048.0);
-}
+}` : ''}
 fn sceneSurface() -> SurfaceSample {
   // V9 — sample inside the record's own source rect.
   var uv = clamp(v_uv, v_uvClamp.xy, v_uvClamp.zw);
@@ -674,12 +687,12 @@ fn sceneSurface() -> SurfaceSample {
   fatWorldFw = max(fwidth(v_world), vec2f(1e-5));
   fatOn = batch.fatPixels != 0u && (v_flags & RECORD_FLAG_FAT_OPT_OUT) == 0u;
   terraceHit = vec2f(0.0);
-  if (batch.terrainBatch != 0u && batch.hasOccluderMap != 0u) {
+${withTerrain ? `  if (${terrainBatch} && batch.hasOccluderMap != 0u) {
     terraceHit = terrainHit(floor(v_world) + 0.5);
     if (terraceHit.y == 1.0) { fatOn = false; }
-  }
+  }` : ''}
   // 3.8 / 3.11 — reflect records.
-  let reflectRecord = (v_flags & RECORD_FLAG_REFLECT) != 0u;
+${withSprites ? `  let reflectRecord = (v_flags & RECORD_FLAG_REFLECT) != 0u;
   var reflectRow = 0.0;
   var reflectSd = 0.0;
   var rowKeep = 1.0;
@@ -718,30 +731,32 @@ fn sceneSurface() -> SurfaceSample {
       let castWobble = floor(1.5 * sin(castRow * 0.7 + castTick));
       uv.x = clamp(uv.x - castWobble * uvStepX, v_uvClamp.x, v_uvClamp.z);
     }
-  }
-  if (batch.terrainBatch != 0u && terraceHit.y == 0.0 && frame.waterFx.x > 0.0) { uv = reflectionRippleUv(uv, uvStepX); }
+  }` : `  let reflectRecord = false;
+  let rowKeep = 1.0;
+  let castOnWater = false;`}
+${withTerrain ? `  if (${terrainBatch} && terraceHit.y == 0.0 && frame.waterFx.x > 0.0) { uv = reflectionRippleUv(uv, uvStepX); }` : ''}
   ${capture ? 'captureCastOnWater = castOnWater;' : ''}
   var albedoRgba = sampleAlbedo(uv);
   var recordAlpha = v_alpha;
   if ((v_flags & RECORD_FLAG_SEA_FRET) != 0u) { recordAlpha = seaFretAlpha(v_world, v_alpha); }
   var alpha = albedoRgba.a * recordAlpha * rowKeep * select(1.0, ${GROUND_CAST_WATER_SHARE.toFixed(2)}, castOnWater);
   if (alpha < 0.01) { discard; }
-  if (reflectRecord) {
+${withSprites ? `  if (reflectRecord) {
     let course = clamp(floor(reflectRow / max(1.0, v_reflect.y) * 3.0 + bayer4(floor(v_world)) - 0.5), 0.0, 2.0);
     alpha *= select(select(0.16, 0.28, course < 1.5), 0.42, course < 0.5);
     let reflectCell = floor(v_world);
     var reflectStop = waterStopRgb(waterStopForSd(reflectSd));
     if (reflectOpen) { reflectStop = seaStopRgb(openSeaStop(openSeaDepth(reflectCell), waterBayer4(reflectCell))); }
     albedoRgba = vec4f(mix(albedoRgba.rgb, reflectStop, 0.38), albedoRgba.a);
-  }
+  }` : ''}
   var sidecar = vec4f(0.0);
-  let recolorRecord = (v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u;
+${withSprites ? `  let recolorRecord = (v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u;` : `  let recolorRecord = false;`}
   if (batch.hasMaterialMap != 0u && !(reflectRecord && recolorRecord)) { sidecar = textureSampleLevel(materialMap, albedoSampler, uv, 0.0); }
   let packedMap = (v_flags & RECORD_FLAG_PACKED_GEOMETRY) != 0u;
   let materialId = floor(sidecar.r * 255.0 + 0.5);
   var material = select(v_material, materialId, sidecar.a > 0.0 && !(packedMap && materialId > 254.5));
-  if (terraceHit.y == 1.0) { material = 1.0; }
-  if (terraceHit.y == 2.0) { material = 8.0; }
+${withTerrain ? `  if (terraceHit.y == 1.0) { material = 1.0; }
+  if (terraceHit.y == 2.0) { material = 8.0; }` : ''}
   var emissive = v_emissive;
   var emissionColor = albedoRgba.rgb;
   var unlitPane = false;
@@ -750,13 +765,13 @@ fn sceneSurface() -> SurfaceSample {
     // The emissive channel owns both hue (RGB) and contribution (A).
     emissionColor = authoredEmission.rgb;
     // A garment slot an authored turn moved (LUT alpha 254) glows in its new hue.
-    if (recolorRecord && batch.hasMaterialMap != 0u) {
+${withSprites ? `    if (recolorRecord && batch.hasMaterialMap != 0u) {
       let code = (i32(textureLoad(materialMap, vec2i(uv * vec2f(albedoSize())), 0).b * 255.0 + 0.5) >> 1u) & 63;
       if (code > 0 && code < 32) {
         let entry = textureLoad(paletteLut, vec2i(code, i32(v_ramp)), 0);
         if (entry.a < 0.999) { emissionColor = entry.rgb; }
       }
-    }
+    }` : ''}
     unlitPane = authoredEmission.a > 0.0 && v_gate == 0.0 && v_emissive == 0.0;
     emissive = authoredEmission.a * 2.0 * clamp(v_gate, 0.0, 1.0);
   } else if (batch.hasMaterialMap != 0u) {
@@ -771,14 +786,14 @@ fn sceneSurface() -> SurfaceSample {
   if (packedMap) {
     let strength = select(sidecar.b, f32(u32(sidecar.b * 255.0 + 0.5) & 1u), recolorRecord);
     if (frame.packedGeometry != 0u && strength > 0.0) { geometry = vec4f(sidecar.g, strength, 0.0, 1.0); }
-  } else if (batch.hasOccluderMap != 0u && batch.terrainBatch == 0u) {
+  } else if (batch.hasOccluderMap != 0u && ${kind === 'generic' ? 'batch.terrainBatch == 0u' : kind !== 'terrain'}) {
     geometry = textureSampleLevel(occluderMap, albedoSampler, uv, 0.0);
   }
   // 2.3 — a surface-coded landmark carries its true height in R.
   let surfaceCoded = geometry.a > 0.0 && (v_flags & RECORD_FLAG_SURFACE_CODE) != 0u;
   var elevation = v_elevation;
   if (geometry.a > 0.0) { elevation = select(geometry.r, min(1.0, geometry.r * 255.0 / 128.0), surfaceCoded); }
-  let px = vec2f(glFragCoord.x, frame.resolution.y - glFragCoord.y);
+  let px = nativePixel(vec2f(glFragCoord.x, frame.resolution.y - glFragCoord.y));
   var color = albedoRgba.rgb;
   if (frame.frontier.w != 0u && frame.motionScale > 0.0 && (material == 4.0 || material == 5.0)) {
     let gust = seaGustIntAt(floor(v_world));
@@ -787,20 +802,21 @@ fn sceneSurface() -> SurfaceSample {
   var waterMaterial = false;
   var seaPath = false;
   var waterHue = false;
-  if (batch.terrainBatch != 0u && fatOn && fatSeam(fatAlbedoTaps)) {
+${withTerrain ? `  if (${terrainBatch} && fatOn && fatSeam(fatAlbedoTaps)) {
     // 4.6 — a seam pixel on a flight frame runs the chain below per tap.
     color = fatTerrainSurface(sidecar, &material, &waterHue, &seaPath);
     waterMaterial = materialNear(material, 8.0) > 0.5;
-  } else {
+  } else` : ''}
+  {
     // 3.7 — a mirror texel the rain gave back to the water is water.
     var mirrorGone = false;
     color = mirrorStormColour(color, v_world, &mirrorGone);
-    // 3.6 — the swash laps the baked shore before any weather darkening.
-    if (batch.terrainBatch != 0u && terraceHit.y == 0.0 && frame.waterFx.w > 0.0) { color = applyCoastSwash(color, v_world); }
-    if (batch.terrainBatch != 0u && sidecar.g > 0.0 && wetSandColour(color)) { material = wetSandMaterial(sidecar, vec2i(v_texel)); }
+${withTerrain ? `    // 3.6 — the swash laps the baked shore before any weather darkening.
+    if (${terrainBatch} && terraceHit.y == 0.0 && frame.waterFx.w > 0.0) { color = applyCoastSwash(color, v_world); }
+    if (${terrainBatch} && sidecar.g > 0.0 && wetSandColour(color)) { material = wetSandMaterial(sidecar, vec2i(v_texel)); }` : ''}
     waterMaterial = materialNear(material, 8.0) > 0.5 || mirrorGone;
-    // W6.11 — the grass gust course steps the authored albedo first.
-    if (batch.terrainBatch != 0u && !waterMaterial) { color = applyGrassGust(color, v_world); }
+${withTerrain ? `    // W6.11 — the grass gust course steps the authored albedo first.
+    if (${terrainBatch} && !waterMaterial) { color = applyGrassGust(color, v_world); }` : ''}
     if (!waterMaterial && (frame.weather.x > 0.001 || frame.wetness > 0.001)) { color = applyMaterialWeather(color, material, v_world); }
     waterHue = waterMaterial && !(color.b < color.r + 0.02 || color.g < color.r);
     if (waterMaterial) { color = applyWaterState(color, v_world, &seaPath); }
@@ -817,7 +833,7 @@ fn sceneSurface() -> SurfaceSample {
     // SD-3 — then the sun lifts what it reaches (frame.shade.y 0 = off;
     // water is SEA-1's).
     sunBase = color;
-    if (frame.shade.y > 0.0 && !waterMaterial) { color = sunLift(color, batch.terrainBatch != 0u && v_receiver.x < -0.5, frame.shade.y, select(0.0, clamp(emissive, 0.0, 1.0), batch.hasEmissiveMap != 0u)); }
+    if (frame.shade.y > 0.0 && !waterMaterial) { color = sunLift(color, ${terrainBatch} && v_receiver.x < -0.5, frame.shade.y, select(0.0, clamp(emissive, 0.0, 1.0), batch.hasEmissiveMap != 0u)); }
   }
   // 1.2 — the pools light the ungraded surface.
   // SD-3 — the pools light the unlifted surface (the sun's lift is not lamp light).
@@ -825,17 +841,17 @@ fn sceneSurface() -> SurfaceSample {
   // 1.1 — C2 time-of-day and weather grade.
   // SD-3 — a lifted texel is held under the candle after the grade too.
   let sunLifted = any(color != sunBase);
-  // NE v0.67.1 F — unlit dry sand dims at night while lit lamp pools retain full poolAlbedo.
-  if (batch.terrainBatch != 0u && !waterMaterial && frame.waterMood.x > 0.0 && isDrySand(color, material, v_world)) {
+${withTerrain ? `  // NE v0.67.1 F — unlit dry sand dims at night while lit lamp pools retain full poolAlbedo.
+  if (${terrainBatch} && !waterMaterial && frame.waterMood.x > 0.0 && isDrySand(color, material, v_world)) {
     color *= mix(1.0, ${DRY_SAND_NIGHT_SCALE.toFixed(2)}, frame.waterMood.x);
-  }
+  }` : ''}
   let face = i32(floor(geometry.b * 255.0 / 64.0));
   // The furnace mouth emits its own light, independent of wall orientation.
   let faced = surfaceCoded && (v_flags & RECORD_FLAG_FACE_GRADE) != 0u && !reflectRecord
       && material != ${MATERIAL_CLASS_IDS.fire}.0;
   var k = NO_FACE;
   if (faced) { k = frame.faceKey[face]; }
-  else if (batch.terrainBatch != 0u && !waterMaterial && frame.shadeRect.w > 0.0) {
+  else if (${terrainBatch} && !waterMaterial && frame.shadeRect.w > 0.0) {
     k = select(frame.faceKey.x, frame.faceExtra.x, sunVerdict == 2.0);
   }
   var refN: vec3f;
@@ -845,7 +861,7 @@ fn sceneSurface() -> SurfaceSample {
     var baseRef: vec3f;
     color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, &baseRef));
   }
-  if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) { color = bodyNightHue(color, sunBase, frame.waterMood.x); }
+${withSprites ? `  if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) { color = bodyNightHue(color, sunBase, frame.waterMood.x); }
   if (faced && (v_flags & RECORD_FLAG_GOLDEN_RIM) != 0u && frame.faceExtra.z > 0.0 && (face == 1 || face == 3) && albedoRgba.a >= 0.5) {
     let delta = 1.0 / vec2f(albedoSize());
     let left = clamp(uv - vec2f(delta.x, 0.0), v_uvClamp.xy, v_uvClamp.zw);
@@ -863,12 +879,12 @@ fn sceneSurface() -> SurfaceSample {
   }
   if (faced && face == 1 && unlitPane && frame.skyNear.w > 0.0) {
     color = faceGuard(mix(color, frame.skyFar.rgb, 0.42 * frame.skyNear.w), refN);
-  }
+  }` : ''}
   // V6 — graded water stays quiet; the 3.2 path is held at HSL L <= 0.70.
   var skyCourse = 3;
   var sd: f32;
   var flags: u32;
-  if (waterMaterial && frame.skyFar.w > 0.0 && batch.terrainBatch != 0u && coastFieldAt(v_world, &sd, &flags)
+  if (waterMaterial && frame.skyFar.w > 0.0 && ${terrainBatch} && coastFieldAt(v_world, &sd, &flags)
       && (flags & ${COAST_FIELD_FLAGS.sea}u) != 0u) {
     skyCourse = fresnelCourse(floor(v_world));
   }
@@ -887,12 +903,12 @@ fn sceneSurface() -> SurfaceSample {
     }
   }
   // BI-8 — the summer surf glow over the graded crest (albedo only).
-  if (surfGlowTexel) { color = mix(color, SURF_GLOW, frame.surfGlow); }
+${withTerrain ? '  if (surfGlowTexel) { color = mix(color, SURF_GLOW, frame.surfGlow); }' : ''}
   // GW-1 — wet paving tops take one course of the graded sky.
   if (terraceHit.y != 1.0) { color = applyWetSheen(color, v_world); }
-  // 5.2 — puddles take the graded sky over the graded street.
-  if (terraceHit.y != 1.0 && batch.puddleGround != 0u && frame.puddles > 0.0) { color = applyPuddle(color, v_world); }
-  color = applyGradeVignette(color, px, frame.resolution);
+${withTerrain ? `  // 5.2 — puddles take the graded sky over the graded street.
+  if (terraceHit.y != 1.0 && batch.puddleGround != 0u && frame.puddles > 0.0) { color = applyPuddle(color, v_world); }` : ''}
+  color = applyGradeVignette(color, px, frame.nativeResolution);
   // 1.3 / NE P1.3 — emitters keep their own light, and at night lift off dark
   // slate glass albedo toward their authored emissive colour (day stays identical).
   let emitterWeight = select(0.0, clamp(emissive, 0.0, 1.0), batch.hasEmissiveMap != 0u);
@@ -930,7 +946,7 @@ fn lightRecord(i: i32, row: i32) -> vec4f {
 
 // v0.74 — shared surface-v1 oct64 normal decoder and guarded sampler used by
 // both sceneLight (local and directional relief) and SURFACE_DEPTH_WGSL (H16 depth).
-fn oct64Normal(id: u32) -> vec3f {
+${withSprites ? `fn oct64Normal(id: u32) -> vec3f {
   let p = vec2f(f32(id & 7u), f32(id >> 3u)) * (2.0 / 7.0) - 1.0;
   let z = 1.0 - abs(p.x) - abs(p.y);
   let folded = (vec2f(1.0) - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
@@ -963,12 +979,12 @@ fn sampleSurfaceV1(uv: vec2f) -> SurfaceV1Sample {
     (raw.a & 64u) != 0u,
     true
   );
-}
+}` : ''}
 
 // v0.75 Pass 1 (P1-D) — zero-VRAM analytic 2:1 ground micro-relief normal pass
 // for terrain:static (cobblestones, plaza flagstones, medallion, 3 px kerbs,
 // ashlar dais stairs, cliff/bank ledges, and earth/meadow micro-grain).
-struct GroundReliefSample {
+${withTerrain ? `struct GroundReliefSample {
   normal: vec3f,
   weight: f32,
   crevice: f32,
@@ -1012,11 +1028,11 @@ fn sampleGroundMicroRelief(uv: vec2f, material: f32, receiverLuma: f32) -> Groun
   let avg = 0.25 * (hL + hR + hU + hD);
   let crevice = clamp((avg - hC) * 3.5, 0.0, 1.0);
   return GroundReliefSample(n, matWeight, crevice, true);
-}
+}` : ''}
 
 // Baked occlusion survives shade and overcast. Fade it as lamps take
 // over at night, independently of the direct sun and convex highlights.
-fn surfaceReliefCourse(surfV1: SurfaceV1Sample, reliefStrength: f32, sunlit: bool, nightCarry: f32) -> f32 {
+${withSprites ? `fn surfaceReliefCourse(surfV1: SurfaceV1Sample, reliefStrength: f32, sunlit: bool, nightCarry: f32) -> f32 {
   let aoGain = min(0.21, 0.14 * reliefStrength);
   let concave = select(select(0.0, -0.02, surfV1.curvature == 2u), -0.04, surfV1.curvature == 3u);
   var rawCourse = (-aoGain * surfV1.ao + concave * reliefStrength) * (1.0 - nightCarry);
@@ -1027,13 +1043,14 @@ fn surfaceReliefCourse(surfV1: SurfaceV1Sample, reliefStrength: f32, sunlit: boo
     rawCourse += (0.16 * ndots + convex) * reliefStrength * frame.sun.w;
   }
   return clamp(round(rawCourse * 16.0) / 16.0, -0.375, 0.375);
-}
+}` : ''}
 
 // main() from the receiver classification on: the light loop, the column,
 // ramp, pool and rim landings, fog, emission and the atmosphere
 // courses. Returns the lit colour; the baked rim's night alpha is written
 // back into the sample.
 fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
+  let px = nativePixel(vec2f(glFragCoord.x, frame.resolution.y - glFragCoord.y));
   let uv = (*surf).uv;
   let uvStepX = (*surf).uvStepX;
   let reflectRecord = (*surf).reflectRecord;
@@ -1046,24 +1063,26 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   var color = (*surf).color;
   // v0.74 HD-2D — sample per-texel surface-v1 normals/AO/curvature once for
   // local light relief coupling (strictly skipped on protectInk or when off).
-  let surfV1 = sampleSurfaceV1(uv);
+${withSprites ? `  let surfV1 = sampleSurfaceV1(uv);` : ''}
   let reliefStrength = clamp(frame.surfaceReliefStrength, 0.0, 2.0);
   let diffuse = !fatOn && !reflectRecord && batch.additive == 0u && (*surf).emitterWeight == 0.0;
-  let surfReliefActive = diffuse && surfV1.valid && !surfV1.protectInk && reliefStrength > 0.0;
+${withSprites ? `  let surfReliefActive = diffuse && surfV1.valid && !surfV1.protectInk && reliefStrength > 0.0;` : ''}
   let sunlit = frame.sun.w > 0.0 && (frame.shadeRect.w <= 0.0 || (sunVerdict > -0.5 && sunVerdict < 1.5));
-  if (surfReliefActive) {
+${withSprites ? `  if (surfReliefActive) {
     let course = surfaceReliefCourse(surfV1, reliefStrength, sunlit, (*surf).nightCarry);
     let warmLift = mix(vec3f(1.0), vec3f(1.06, 1.01, 0.92), frame.sun.z * clamp(course * 3.0, 0.0, 1.0));
     let relieved = clamp(color * (1.0 + course) * warmLift, vec3f(0.0), vec3f(1.0));
     if (course > 0.0) { color = sunLiftGraded(relieved, color); } else { color = relieved; }
-  }
-  // v0.75 P1-D — zero-VRAM analytic micro-relief on terrain:static (strictly
+  }` : ''}
+${withTerrain ? `  // v0.75 P1-D — zero-VRAM analytic micro-relief on terrain:static (strictly
   // skipped on surface-v1 pages, water, dark ink crevices, or reliefStrength == 0).
   var groundRelief = GroundReliefSample(vec3f(0.0, 0.0, 1.0), 0.0, 0.0, false);
-  if (diffuse && !surfV1.valid && !waterMaterial && reliefStrength > 0.0) {
+  let groundEligible = diffuse && ${kind === 'terrain' ? '' : '!surfV1.valid && '}!waterMaterial && reliefStrength > 0.0;
+  var groundAttempted = groundEligible${sceneOptions.receiverLights ? ' && sunlit' : ''};
+  if (groundAttempted) {
     groundRelief = sampleGroundMicroRelief(uv, material, receiverLuma);
   }
-  let groundReliefActive = groundRelief.valid;
+  var groundReliefActive = groundRelief.valid;
   if (groundReliefActive && sunlit) {
     let sunZ = mix(0.95, 0.45, frame.sun.z);
     let sunDir = normalize(vec3f(frame.sun.xy, sunZ));
@@ -1082,13 +1101,13 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     );
     let relieved = clamp(color * (1.0 + course) * reliefTint, vec3f(0.0), vec3f(1.0));
     if (course > 0.0) { color = sunLiftGraded(relieved, color); } else { color = relieved; }
-  }
+  }` : ''}
   // 3.2 — the wet receiver is classified lazily.
   var wetReceiver = -1.0;
   let waterReceiver = materialNear(material, 8.0);
   // 3.5 — a pilot pixel collects the admitted light as one scalar.
-  let recolorRecord = (v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u;
-  var rampPixel = frame.hasPaletteLut != 0u && !recolorRecord && v_ramp > 0.5 && v_ramp < 3.5;
+${withSprites ? `  let recolorRecord = (v_flags & RECORD_FLAG_RECOLOR_INDEX) != 0u;
+  var rampPixel = frame.hasPaletteLut != 0u && !recolorRecord && v_ramp > 0.5 && v_ramp < 3.5;` : `  let rampPixel = false;`}
   var admitted = 0.0;
   var rampHue = vec3f(0.0);
   var rampSteps = 0.0;
@@ -1120,7 +1139,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   var roofFace = false;
   let ownOwner = v_identity.x;
   let ownLandmark = v_identity.y;
-  if (v_receiver.x > -0.5) {
+${withSprites ? `  if (v_receiver.x > -0.5) {
     if ((*surf).surfaceCoded) {
       let code = floor(geometry.b * 255.0 + 0.5);
       let face = floor(code / 64.0);
@@ -1190,10 +1209,10 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   // skip it, and renders at an opaque daytime floor (0.96 -> 1.0 with
   // nightCarry; relaxed 2026-11-23, operator decision).
   let bakedRim = recvClass != 0 && !reflectRecord && albedoRgba.a > 0.4 && albedoRgba.a < 0.6
-    && max(albedoRgba.r, max(albedoRgba.g, albedoRgba.b)) < 0.16;
+    && max(albedoRgba.r, max(albedoRgba.g, albedoRgba.b)) < 0.16;` : `  let bakedRim = false;`}
   ${capture ? `
   var region = (captureWord >> 16u) & 15u;
-  if (batch.terrainBatch != 0u && waterMaterial) { region = 2u; }
+  if (${terrainBatch} && waterMaterial) { region = 2u; }
   if (region == 4u && roofFace) { region = 3u; }
   var tags = 0u;
   if (reflectRecord || captureCastOnWater || (waterMaterial && frame.waterFx.x > 0.0
@@ -1205,7 +1224,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   captureWord = (captureWord & 0xff00ffffu) | (region << 16u) | (tags << 20u);
   ` : ''}
   let nightCarry = (*surf).nightCarry;
-  // 2.1 — a backlit figure wears one rim.
+${withSprites ? `  // 2.1 — a backlit figure wears one rim.
   var haveLeft = false;
   var leftAlpha = 0.0;
   var haveRight = false;
@@ -1215,33 +1234,45 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   var backReach = 0.0;
   var rimReach = 0.0;
   var rimLight = vec3f(0.0);
-  var rimSteps = 0.0;
+  var rimSteps = 0.0;` : ''}
   // 2.3 — a roof takes no local light; 2.4 — the clustered or flat walk.
   let clusteredLights = frame.lightTileGrid.z != 0;
   var lightTile = vec2i(0);
   var receiverLights = select(frame.lightCount, 0, roofFace || reflectRecord);
+${sceneOptions.receiverLights ? `  // Flat ground and water walk a sparse mask that ends the loop by itself. Upright
+  // receivers accept nearly every union light, so they walk the pairs in order.
+  let sparseLights = waterMaterial || (recvClass == 0 && recvH == 0.0);
+  var receiverMask = 0u;
+  var lightPair = 0u;
+  var lightPairWord = -1;` : ''}
   if (clusteredLights && receiverLights > 0) {
     lightTile = clamp(
-      vec2i(i32(glFragCoord.x) / ${LIGHT_TILE_PX}, i32(frame.resolution.y - glFragCoord.y) / ${LIGHT_TILE_PX}),
+      vec2i(px) / vec2i(${LIGHT_TILE_PX}),
       vec2i(0),
       frame.lightTileGrid.xy - 1
     );
-    receiverLights = i32(textureLoad(lightTiles, vec2i(lightTile.x * ${LIGHT_TILE_STRIDE}, lightTile.y), 0).r);
+${sceneOptions.receiverLights ? `    if (sparseLights) {
+      let coord = vec2i(lightTile.x * ${LIGHT_TILE_STRIDE} + select(13, 17, waterMaterial), lightTile.y);
+      receiverMask = textureLoad(lightTiles, coord, 0).r | (textureLoad(lightTiles, coord + vec2i(1, 0), 0).r << 16u);
+      receiverLights = select(0, ${LIGHT_TILE_SLOTS}, receiverMask != 0u);
+    } else {
+      receiverLights = i32(textureLoad(lightTiles, vec2i(lightTile.x * ${LIGHT_TILE_STRIDE}, lightTile.y), 0).r);
+    }` : `    receiverLights = i32(textureLoad(lightTiles, vec2i(lightTile.x * ${LIGHT_TILE_STRIDE}, lightTile.y), 0).r);`}
   }
   // 4.6 — the art cells a flight frame's seam pixel covers.
   var cellTaps = FatTaps(artCell, vec2f(0.0));
   if (fatOn) { cellTaps = fatTaps(v_world - v_originFrac, fatWorldFw); }
   let seamTaps = fatSeam(cellTaps);
   // 2.9 — only painted, uncovered terrain water takes a column.
-  var columnSd = 0.0;
+${withTerrain ? `  var columnSd = 0.0;
   var columnCoast = 0u;
-  let columnReceiver = waterMaterial && batch.terrainBatch != 0u && receiverLights > 0
+  let columnReceiver = waterMaterial && ${terrainBatch} && receiverLights > 0
     && coastFieldAt(v_world, &columnSd, &columnCoast)
     && (columnCoast & ${COAST_FIELD_FLAGS.water}u) != 0u
     && (columnCoast & ${COAST_FIELD_FLAGS.covered}u) == 0u;
   let columnTick = floor(frame.timeMs * ${WATER_COLUMN_TICK_RATE} * frame.waterFx.x);
   var columnLight = vec3f(0.0);
-  var columnTap = vec4f(0.0);
+  var columnTap = vec4f(0.0);` : `  let columnReceiver = false;`}
   // 4.6 — a flat ground receiver's pools per covered cell.
   let poolTaps = seamTaps && recvClass == 0 && recvH < 0.5 && !rampPixel && !waterMaterial && receiverLights > 0;
   var poolTapLight = array<vec3f, 4>(vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0));
@@ -1251,15 +1282,26 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   var attentionTapDepth = vec4f(0.0);
   var bodyMaxLight = vec3f(0.0);
   var bodyMaxLuma = 0.0;
-  var surfRimLight = vec3f(0.0);
-  var surfRimPeak = 0.0;
-  var groundRimLight = vec3f(0.0);
-  var groundRimPeak = 0.0;
+${withSprites ? `  var surfRimLight = vec3f(0.0);
+  var surfRimPeak = 0.0;` : ''}
+${withTerrain ? `  var groundRimLight = vec3f(0.0);
+  var groundRimPeak = 0.0;` : ''}
   for (var n = 0; n < ${MAX_LIGHT_RECORDS}; n++) {
     if (n >= receiverLights) { break; }
     var i = n;
     if (clusteredLights) {
-      i = i32(textureLoad(lightTiles, vec2i(lightTile.x * ${LIGHT_TILE_STRIDE} + 1 + n, lightTile.y), 0).r);
+${sceneOptions.receiverLights ? `      var bit = u32(n);
+      if (sparseLights) {
+        if (receiverMask == 0u) { break; }
+        bit = firstTrailingBit(receiverMask);
+        receiverMask &= receiverMask - 1u;
+      }
+      let word = i32(bit >> 1u);
+      if (word != lightPairWord) {
+        lightPairWord = word;
+        lightPair = textureLoad(lightTiles, vec2i(lightTile.x * ${LIGHT_TILE_STRIDE} + 1 + word, lightTile.y), 0).r;
+      }
+      i = i32((lightPair >> ((bit & 1u) * 8u)) & 255u);` : `      i = i32(textureLoad(lightTiles, vec2i(lightTile.x * ${LIGHT_TILE_STRIDE} + 1 + n, lightTile.y), 0).r);`}
     }
     let light = lightRecord(i, 0);
     let lightShape = lightRecord(i, 1);
@@ -1269,7 +1311,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     var backlitRim = false;
     // 2.9 — water takes no diffuse pool and no attention light: an admitted
     // aperture or fixture lays a broken column of its own hue.
-    if (waterMaterial) {
+${withTerrain ? `    if (waterMaterial) {
       if (!columnReceiver || attention) { continue; }
       let columnMeta = lightRecord(i, 3);
       let columnFlags = u32(columnMeta.z + 0.5);
@@ -1294,22 +1336,24 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       columnTap = max(columnTap, lift);
       columnLight += columnColor.rgb * columnEnergy;
       continue;
-    }
+    }` : `    if (waterMaterial) { continue; }`}
     // V5 — falloff in iso ground space; 2.4 — a facade aperture's height
     // counts at APERTURE_SPILL below it.
     let facadeAperture = role > 0.5 && role < 1.5 && dot(lightShape.yz, lightShape.yz) > 0.25;
     let spill = select(1.0, ${APERTURE_SPILL.toFixed(2)}, facadeAperture);
     let toReceiver = vec3f(recvGround.x - light.x, (recvGround.y - light.y) * 2.0, recvH - lightH);
-    let d = length(toReceiver);
     let lampBand = max(0.0, lightH - 24.0) * spill;
-    var falloffD = length(vec3f(toReceiver.xy, max(0.0, abs(recvH - lightH) - 24.0) * select(1.0, spill, recvH < lightH)));
-    var falloffReach = sqrt(light.z * light.z + lampBand * lampBand);
-    // A body takes one falloff for the whole figure.
+    var falloffV = vec3f(toReceiver.xy, max(0.0, abs(recvH - lightH) - 24.0) * select(1.0, spill, recvH < lightH));
+    let reachSquared = light.z * light.z + lampBand * lampBand;
+${withSprites ? `    // A body takes one falloff for the whole figure.
     if (recvClass == 2) {
-      falloffD = length(vec3f(v_receiver.y - light.x, (v_receiver.x - light.y) * 2.0,
-        max(0.0, abs(20.0 - lightH) - 24.0) * select(1.0, spill, lightH > 20.0)));
-      falloffReach *= 1.25;
-    }
+      falloffV = vec3f(v_receiver.y - light.x, (v_receiver.x - light.y) * 2.0,
+        max(0.0, abs(20.0 - lightH) - 24.0) * select(1.0, spill, lightH > 20.0));
+    }` : ''}
+${sceneOptions.receiverLights ? `    if (dot(falloffV, falloffV) > reachSquared * select(1.0, 1.5625, recvClass == 2) * 1.00001) { continue; }` : ''}
+    let falloffD = length(falloffV);
+    var falloffReach = sqrt(reachSquared);
+    if (recvClass == 2) { falloffReach *= 1.25; }
     if (falloffD >= falloffReach) { continue; }
     let lightMeta = lightRecord(i, 3);
     let lightFlags = u32(lightMeta.z + 0.5);
@@ -1318,6 +1362,9 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     // 2.5 — an attention light lights its owner's ground and body only.
     if (attention && recvClass != 0 && (ownOwner == 0u || ownOwner != u32(lightMeta.x + 0.5))) { continue; }
     let lightColor = lightRecord(i, 2);
+${withSprites ? `    // Facing and class-0 surface relief share one true distance.
+    var receiverDistance = 0.0;
+    if (recvClass != 0 || surfReliefActive) { receiverDistance = length(toReceiver); }` : ''}
     var falloff = 1.0 - smoothstep(0.0, falloffReach, falloffD);
     // An aperture emits into its face's half-space; R3 — a wall takes a
     // window's light only across the street.
@@ -1335,8 +1382,9 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     var response = 1.0;
     if (recvClass == 0) {
       response = select(0.0, 1.0, lightH + 12.0 >= recvH);
-    } else {
-      let facing = clamp(-dot(recvNormal, toReceiver.xy) / max(d, 1.0), -1.0, 1.0);
+    }
+${withSprites ? `    else {
+      let facing = clamp(-dot(recvNormal, toReceiver.xy) / max(receiverDistance, 1.0), -1.0, 1.0);
       if (recvClass == 2 || recvClass == 4) {
         let axisTo = vec2f(v_receiver.y - light.x, (v_receiver.x - light.y) * 2.0);
         let planar = length(axisTo);
@@ -1382,7 +1430,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
         response = clamp(select(0.15, 0.0, facadeAperture && recvClass == 1) + 0.85 * facing, 0.0, 1.0);
         if (ownJamb) { response = max(response, 0.5); }
       }
-    }
+    }` : ''}
     var shape = falloff * response;
     // 4.6 — per covered cell (poolTaps, flat ground only).
     var tapShape = vec4f(0.0);
@@ -1410,9 +1458,9 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     shape *= 1.0 - blocked * 0.92;
     tapShape *= 1.0 - blocked * 0.92;
     // v0.74 HD-2D — stepped 3D incidence, crevice AO and convex bevel rim on local lights.
-    var surfRimWeight = 0.0;
+${withSprites ? `    var surfRimWeight = 0.0;
     if (surfReliefActive && !attention && !backlitRim && shape > 0.0) {
-      let toLight3 = -toReceiver / max(d, 1.0);
+      let toLight3 = -toReceiver / max(receiverDistance, 1.0);
       let ndotl = dot(surfV1.normal, toLight3);
       let ndotlStep = floor(clamp(ndotl * 0.5 + 0.5, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
       let incidenceGain = mix(1.0, 0.70 + 0.60 * ndotlStep, clamp(0.65 * reliefStrength, 0.0, 1.0));
@@ -1429,7 +1477,13 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       if (surfV1.curvature == 1u && ndotl > 0.15) {
         surfRimWeight = step(0.15, ndotl) * (0.5 + 0.5 * step(0.50, ndotl)) * clamp(shape, 0.0, 1.0);
       }
-    } else if (groundReliefActive && !attention && !backlitRim && shape > 0.0) {
+    }` : ''}
+${withTerrain ? `${sceneOptions.receiverLights ? `    if (groundEligible && !groundAttempted && !attention && !backlitRim && shape > 0.0) {
+      groundAttempted = true;
+      groundRelief = sampleGroundMicroRelief(uv, material, receiverLuma);
+      groundReliefActive = groundRelief.valid;
+    }` : ''}
+    if (groundReliefActive && !attention && !backlitRim && shape > 0.0) {
       let lightDir2D = -toReceiver.xy;
       let lightDirLen = length(lightDir2D);
       var grazing = 0.0;
@@ -1452,14 +1506,14 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
           groundRimLight = contrib;
         }
       }
-    }
-    if (backlitRim) {
+    }` : ''}
+${withSprites ? `    if (backlitRim) {
       rimReach = falloff;
       // One course for the whole rim (no Bayer order).
       rimSteps = poolSteps(shape, 0.5);
       rimLight = lightColor.rgb * light.w * lightColor.a;
       continue;
-    }
+    }` : ''}
     if (attention) {
       // The strongest action-needed course wins instead of summing.
       let attentionSteps = poolSteps(shape, poolOrder);
@@ -1489,14 +1543,14 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     let lightHue = lightColor.rgb / max(dot(lightColor.rgb, GRADE_LUMA), 0.001);
     let rampLight = rampPixel && !(frame.firelight.y > 0.5 && ownLandmark != ${FIRELIGHT_PILOT_LANDMARK}u && clamp((lightHue.r - lightHue.b) * 1.25, 0.0, 1.0) < 0.5);
     let steps = select(ambientPoolSteps(shape, poolOrder), poolSteps(shape, poolOrder), rampLight);
-    if (surfRimWeight > 0.0 && steps > 0.5) {
+${withSprites ? `    if (surfRimWeight > 0.0 && steps > 0.5) {
       let rimContrib = lightColor.rgb * light.w * lightColor.a * surfRimWeight;
       let rimLuma = dot(rimContrib, GRADE_LUMA);
       if (rimLuma > surfRimPeak) {
         surfRimPeak = rimLuma;
         surfRimLight = rimContrib;
       }
-    }
+    }` : ''}
     if (rampLight) {
       // 3.5 / 2.1 — a ramp pixel takes the strongest light's stepped course.
       // 2.6 — course selection reads the steady unbreathed intensity so 140 ms
@@ -1562,7 +1616,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       }
     }
   }
-  // 2.9 — the columns land once, emissive-exempt, on the water ramp.
+${withTerrain ? `  // 2.9 — the columns land once, emissive-exempt, on the water ramp.
   if (max(max(columnTap.x, columnTap.y), max(columnTap.z, columnTap.w)) > 0.5) {
     let columnHue = columnLight / max(dot(columnLight, GRADE_LUMA), 0.001);
     let columnWarm = clamp((columnHue.r - columnHue.b) * 1.25, 0.0, 1.0);
@@ -1583,8 +1637,8 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       columnLanded += tapOut * w;
     }
     color = columnLanded;
-  }
-  // 3.5 — the authored ramp landing: two thresholds pick the course, and a
+  }` : ''}
+${withSprites ? `  // 3.5 — the authored ramp landing: two thresholds pick the course, and a
   // lit course lands on the strongest light's C1 stop.
   if (rampPixel && admitted > 0.0) {
     // NL-1 — inside its own low light's second pool course, the tuned ramp
@@ -1608,7 +1662,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     }
     color = rampLit;
     reflectionLight = vec3f(0.0);
-  }
+  }` : ''}
   // 1.2 / V5 — the pools land once, stepped (stepPool, grade.js).
   // LM-02 — diminishing-returns multi-light accumulation on bodies + ink-gated
   // lift in the costume's own hue (bodies only, so ground/wall pools keep full
@@ -1656,23 +1710,23 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
   // GW-2 — a lamp mirror lands over the lit ground as its own course.
   if (any(groundMirror != vec3f(0.0))) { color = applyGroundMirror(color, groundMirror); }
   // v0.74 HD-2D — stepped 1/16 convex bevel rim highlight from the strongest local light.
-  if (surfReliefActive && surfRimPeak > 0.01) {
+${withSprites ? `  if (surfReliefActive && surfRimPeak > 0.01) {
     let rimStep = floor(clamp(surfRimPeak * 0.35 * reliefStrength, 0.0, 0.25) * 16.0 + 0.5) / 16.0;
     if (rimStep > 0.0) {
       let rimHue = surfRimLight / max(surfRimPeak, 0.001);
       color = okCeiling(lumaKnee(color + rimHue * rimStep, receiverLuma), color, RECEIVER_OKL_CEILING);
     }
   }
-  // v0.75 P1-D — stepped 1/32 raking bevel highlight on lantern-lit ground masonry.
-  if (groundReliefActive && groundRimPeak > 0.01) {
+  // v0.75 P1-D — stepped 1/32 raking bevel highlight on lantern-lit ground masonry.` : ''}
+${withTerrain ? `  if (groundReliefActive && groundRimPeak > 0.01) {
     let rimStep = floor(clamp(groundRimPeak * 0.22 * reliefStrength, 0.0, 0.15625) * 32.0 + 0.5) / 32.0;
     if (rimStep > 0.0) {
       let rimHue = groundRimLight / max(groundRimPeak, 0.001);
       color = okCeiling(lumaKnee(color + rimHue * rimStep, receiverLuma), color, RECEIVER_OKL_CEILING);
     }
   }
-  // 2.1 — a lit 1-px outer contour rim texel (opaque texels only) takes the lamp's own hue at a stepped value.
-  if (rimReach > 0.0 && rimReach >= backReach - 0.001 && rimSteps > 0.5) {
+  // 2.1 — a lit 1-px outer contour rim texel (opaque texels only) takes the lamp's own hue at a stepped value.` : ''}
+${withSprites ? `  if (rimReach > 0.0 && rimReach >= backReach - 0.001 && rimSteps > 0.5) {
     let rimCourse = rimSteps;
     // NL-2 — the rim lands up to one course brighter with the strength.
     let rimY = 0.26 + 0.10 * frame.firelight.x + (0.1 + 0.02 * frame.firelight.x) * rimCourse;
@@ -1717,7 +1771,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
       if (rimY > 0.50) { moonRimColor *= 0.50 / rimY; }
       if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) { color = moonRimColor; }
     }
-  }
+  }` : ''}
 
   if (frame.mist.w > 0.0) {
     // MS-1 — the low mist (MIST_WGSL) replaces the screen-Y veil.
@@ -1737,7 +1791,7 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     }
   } else {
     let fog = clamp(frame.weather.y, 0.0, 1.0);
-    let groundFog = fog * (1.0 - (*surf).elevation * 0.72) * smoothstep(0.18, 0.98, glFragCoord.y / max(1.0, frame.resolution.y));
+    let groundFog = fog * (1.0 - (*surf).elevation * 0.72) * smoothstep(0.18, 0.98, (frame.nativeResolution.y - px.y) / max(1.0, frame.nativeResolution.y));
     // Fog veils toward the C2 haze colour but may raise luma by at most 0.06.
     var fogged = mix(color, frame.fogColor, groundFog * 0.48);
     let fogRise = dot(fogged - color, GRADE_LUMA);
@@ -1759,9 +1813,9 @@ fn sceneLight(surf: ptr<function, SurfaceSample>) -> vec3f {
     if (waterMaterial) { contourPx = seaContourRows(artCell) * frame.cameraScale; }
     color = applySeaCourses(color, artCell, poolOrder, artTopLeftPx.y + contourPx, batch.additive != 0u);
   }
-  if (bakedRim && batch.additive == 0u) {
+${withSprites ? `  if (bakedRim && batch.additive == 0u) {
     (*surf).alpha = max((*surf).alpha, v_alpha * mix(0.96, 1.0, nightCarry));
-  }
+  }` : ''}
   return color;
 }
 
@@ -1838,11 +1892,12 @@ var<private> captureCastOnWater: bool;
   return in.word;
 }` : ''}
 `;
+}
 
 export const SCENE_WGSL = sceneWgsl();
 
 // Binding 15 is the sprite's registered surface-v1 page on this pipeline.
-export const SURFACE_DEPTH_WGSL = /* wgsl */ `
+export const surfaceDepthWgsl = (kind = 'generic') => /* wgsl */ `
 struct SurfaceOut {
   @location(0) color: vec4f,
   @location(1) emission: vec4f,
@@ -1852,25 +1907,25 @@ struct SurfaceOut {
 fn surfaceFragment(in: VsOut, roles: bool) -> SurfaceOut {
   let shaded = renderScene(in, roles);
   if (shaded.color.a <= 0.0 || (batch.writesDepth != 0u && shaded.color.a < 0.5)) { discard; }
-  // Ground-layer decals (ground:shade, building/tree/agent casts, cues, haze,
+${kind !== 'terrain' ? `  // Ground-layer decals (ground:shade, building/tree/agent casts, cues, haze,
   // fog, reflections and terrain-baked cache overlays: footY == -1, no depth
   // write) draw right after terrain:static and before every standing sprite.
   // Passing them cleanly without writing depth preserves terrain's terrace
   // depths while preventing flat-ground z-fighting across zoom levels and
   // depth rejection on raised terraces.
-  if (batch.terrainBatch == 0u && batch.writesDepth == 0u && in.receiver.x < -0.5) {
+  if (${kind === 'generic' ? 'batch.terrainBatch == 0u' : kind !== 'terrain'} && batch.writesDepth == 0u && in.receiver.x < -0.5) {
     return SurfaceOut(shaded.color, shaded.emission, 0.0);
-  }
+  }` : ''}
   let color = shaded.color;
   let screenSpace = (v_flags & RECORD_FLAG_SCREEN_SPACE) != 0u;
   // Reconstruct world Y from glFragCoord and frame uniforms rather than the
   // quad-interpolated varying so quads of different sizes agree bit-for-bit at
   // every pixel and fractional zoom.
   let depthY = select((frame.resolution.y - glFragCoord.y) / max(1e-5, frame.cameraScale) - frame.cameraXy.y, in.world.y, screenSpace);
-  var h = batch.supportH + select(0.0, max(0.0, in.receiver.x - depthY), in.receiver.x > -0.5);
-  if (batch.terrainBatch != 0u) {
+${kind !== 'terrain' ? `  var h = batch.supportH + select(0.0, max(0.0, in.receiver.x - depthY), in.receiver.x > -0.5);
+${kind === 'generic' ? `  if (batch.terrainBatch != 0u) {
     h = terraceHit.x;
-  } else if ((v_flags & RECORD_FLAG_SURFACE_CODE) != 0u && batch.hasOccluderMap != 0u) {
+  } else ` : '  '}if ((v_flags & RECORD_FLAG_SURFACE_CODE) != 0u && batch.hasOccluderMap != 0u) {
     let pixel = textureSampleLevel(occluderMap, albedoSampler, clamp(in.uv, in.uvClamp.xy, in.uvClamp.zw), 0.0);
     if (pixel.a > 0.0) { h = batch.supportH + round(pixel.r * 255.0); }
   }
@@ -1878,15 +1933,30 @@ fn surfaceFragment(in: VsOut, roles: bool) -> SurfaceOut {
   let surfV1 = sampleSurfaceV1(surfUv);
   if (surfV1.valid) {
     h = batch.supportH + surfV1.heightPx;
-  }
+  }` : `  let h = terraceHit.x;`}
   let Y = 2.0 * (depthY + h);
   // Keep standing sprites strictly in front of coplanar terrain (h = 0, rank 0)
   // — including prop legs below footY and surfacePage ground aprons tested with
   // depthCompare 'less' — while keeping the rank span below one H16 step.
-  let rank = select(min(batch.sublayerRank, 7u) + 1u, 0u, batch.terrainBatch != 0u);
+  let rank = select(min(batch.sublayerRank, 7u) + 1u, 0u, ${kind === 'generic' ? 'batch.terrainBatch != 0u' : kind === 'terrain'});
   let D = Y + h / 2.0 + f32(rank) / 128.0;
   return SurfaceOut(color, shaded.emission, clamp((6144.0 - D) / 8192.0, 0.000001, 0.999999));
 }
 @fragment fn surfaceFs(in: VsOut) -> SurfaceOut { return surfaceFragment(in, false); }
 @fragment fn surfaceRolesFs(in: VsOut) -> SurfaceOut { return surfaceFragment(in, true); }
+`;
+export const SURFACE_DEPTH_WGSL = surfaceDepthWgsl();
+
+// Follows `sceneWgsl(true)` and `SURFACE_DEPTH_WGSL`: the capture word under the
+// scene pass's own discards and depth.
+export const CAPTURE_SURFACE_WGSL = /* wgsl */ `
+struct CaptureSurfaceOut {
+  @location(0) word: u32,
+  @builtin(frag_depth) depth: f32,
+}
+@fragment fn captureSurfaceFs(in: VsOut) -> CaptureSurfaceOut {
+  captureWord = in.word;
+  let surface = surfaceFragment(in, false);
+  return CaptureSurfaceOut(captureWord, surface.depth);
+}
 `;

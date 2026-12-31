@@ -1,26 +1,10 @@
 import { eventBus } from '../domain/events/DomainEvent.js';
 import { DisposerRegistry } from './shared/DisposerRegistry.js';
 import { overlayContextAttributes } from './shared/DisplaySettings.js';
+import { invalidateRefresh } from './character-mode/FramePacing.js';
 import { effectiveCanvasDpr } from './character-mode/CanvasBudget.js';
+import { claimGpuCrashReload, clearWebGpuReady, directWebGpuBootArmed } from './character-mode/gpu/WebGpuOutcomeStore.js';
 import { paintRevealBands } from './character-mode/RevealBands.js';
-
-// GPU-process crash recovery (`bindWorldCanvasHost`): the last crash reload,
-// per tab; a second crash inside the window rebuilds in place instead.
-const GPU_CRASH_RELOAD_STORAGE_KEY = 'cv-gpu-crash-reload-at';
-const GPU_CRASH_RELOAD_WINDOW_MS = 2 * 60 * 1000;
-
-// Whether this crash may reload the page (and records it when it may).
-function claimGpuCrashReload(now = Date.now()) {
-    try {
-        const last = Number(window.sessionStorage.getItem(GPU_CRASH_RELOAD_STORAGE_KEY));
-        if (Number.isFinite(last) && last > 0 && now - last < GPU_CRASH_RELOAD_WINDOW_MS) return false;
-        window.sessionStorage.setItem(GPU_CRASH_RELOAD_STORAGE_KEY, String(now));
-        return true;
-    } catch {
-        // No session storage: never risk a reload loop.
-        return false;
-    }
-}
 
 // 0.5/0.3 — the World surface never shows a black, stale-pose or pale
 // frame. The world canvases stay transparent over `#characterMode` until
@@ -182,17 +166,24 @@ export function bindWorldCanvasHost({
         const newW = Math.round(cssWidth * dpr);
         const newH = Math.round(cssHeight * dpr);
         const surfaces = canvasSurfaces();
+        const renderer = getRenderer?.();
+        const view = renderer?.gpuWorld?.fxView;
+        const fx = surfaces.find(surface => surface.id === 'worldFxCanvas');
+        if (fx && !view) {
+            fx.style.left = '';
+            fx.style.top = '';
+        }
         if (
             !force &&
             surfaces.every(surface => (
-                surface.width === newW &&
-                surface.height === newH &&
+                surface.width === (surface === fx && view ? view.width : newW) &&
+                surface.height === (surface === fx && view ? view.height : newH) &&
                 surface._claudeVilleDpr === dpr &&
                 surface._claudeVilleCssWidth === cssWidth &&
                 surface._claudeVilleCssHeight === cssHeight
             ))
         ) return;
-        const renderer = getRenderer?.();
+        invalidateRefresh(renderer?._framePacing);
         // 0.3 — the screen-centre world point before the canvases change
         // (the camera still reads the old viewport here). Opening or
         // closing the activity panel must not jump the world sideways.
@@ -200,8 +191,8 @@ export function bindWorldCanvasHost({
             ? renderer.camera.currentCenterWorld()
             : null;
         for (const surface of surfaces) {
-            surface.width = newW;
-            surface.height = newH;
+            if (force || surface.width !== newW) surface.width = newW;
+            if (force || surface.height !== newH) surface.height = newH;
             surface._claudeVilleDpr = dpr;
             surface._claudeVilleCssWidth = cssWidth;
             surface._claudeVilleCssHeight = cssHeight;
@@ -226,7 +217,8 @@ export function bindWorldCanvasHost({
             overlayCtx.webkitImageSmoothingEnabled = false;
         }
         renderer?.postFx?.resize?.(newW, newH);
-        renderer?.gpuWorld?.resize?.(newW, newH);
+        if (renderer?._resetFxView) renderer._resetFxView(newW, newH);
+        else renderer?.gpuWorld?.resize?.(newW, newH);
         if (renderer?.invalidateViewportCaches) {
             renderer.invalidateViewportCaches();
         }
@@ -272,7 +264,11 @@ export function bindWorldCanvasHost({
         disposers.add(() => resizeObserver.disconnect?.());
         resizeObserver.observe(container);
 
-        const onWindowResize = () => resize();
+        // Moving between monitors can leave the CSS and backing sizes unchanged.
+        const onWindowResize = () => {
+            invalidateRefresh(getRenderer?.()?._framePacing);
+            resize();
+        };
         const win = window;
         win.addEventListener('resize', onWindowResize);
         disposers.add(() => win?.removeEventListener?.('resize', onWindowResize));
@@ -283,7 +279,7 @@ export function bindWorldCanvasHost({
         // the browser rescales it by a fraction, which shreds pixel text.
         const onDevicePixelRatioChange = () => {
             watchDevicePixelRatio();
-            resize();
+            onWindowResize();
         };
         const watchDevicePixelRatio = () => {
             dprQuery?.removeEventListener?.('change', onDevicePixelRatioChange);
@@ -300,9 +296,10 @@ export function bindWorldCanvasHost({
         // accelerated canvas in the page, including the module-level sprite,
         // bake and avatar caches no World path rebuilds; the state is
         // server-driven, so the complete recovery is a reload. A second crash
-        // within GPU_CRASH_RELOAD_WINDOW_MS does not reload again (no reload
-        // loop): the World rebuilds in place on the Canvas world and the
-        // Shift-D backend row says so. A synthetic or GPU-world-only loss
+        // within two minutes, or one session storage cannot record, does not
+        // reload (`claimGpuCrashReload`: no reload loop): the World rebuilds
+        // in place on the Canvas world and the Shift-D backend row says so.
+        // A synthetic or GPU-world-only loss
         // keeps the in-place resume. Never cancel the 2D `contextlost`: for a
         // 2D canvas that tells the browser NOT to restore the context.
         let canvasFallback = false;
@@ -311,11 +308,15 @@ export function bindWorldCanvasHost({
             const renderer = getRenderer?.();
             if (renderer?.ctx?.isContextLost?.() === true) {
                 if (claimGpuCrashReload()) {
+                    // The unload clears a direct boot's sentinel, so drop the
+                    // marker now: the reload must not boot directly again.
+                    if (directWebGpuBootArmed()) clearWebGpuReady();
                     window.location.reload();
                     return;
                 }
                 canvasFallback = true;
             }
+            renderer?.pauseBackendRecovery?.();
             renderer?.handleContextLost?.();
         };
         const onWorldContextRestored = () => {
@@ -331,6 +332,7 @@ export function bindWorldCanvasHost({
         const onVisibilityChange = () => {
             const renderer = getRenderer?.();
             if (document.visibilityState === 'hidden') {
+                renderer?.pauseBackendRecovery?.();
                 renderer?.pauseForVisibility?.();
                 return;
             }

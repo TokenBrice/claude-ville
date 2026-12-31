@@ -28,7 +28,10 @@ import {
     assembleScene,
 } from '../wgsl/index.js';
 import { COMPOSITE_ROLES_BINDING, HDR_READOUT_WGSL } from '../wgsl/composite.js';
-import { SURFACE_DEPTH_WGSL } from '../wgsl/scene.js';
+import { surfaceDepthWgsl } from '../wgsl/scene.js';
+import { sceneOptions } from '../GpuSceneOptions.js';
+
+const spriteKind = sceneOptions.specialize ? 'sprite' : 'generic';
 import { assembleRain, RAIN_BINDING, RAIN_UNIFORM_BYTES } from '../wgsl/rain.js';
 
 export const SCENE_COLOR_FORMAT = 'rgba8unorm';
@@ -230,7 +233,7 @@ function rainDescriptor(layouts, module, { roles = null, attachment = true } = {
 
 // The clean bed draws terrain into the scene before the planar resolve samples it.
 export async function prepareWorldWaterBed(device, pass, layouts, roles) {
-    const bed = await compileWgslModule(device, assembleScene({ cleanBed: true }), 'clean-bed.wgsl');
+    const bed = await compileWgslModule(device, assembleScene({ cleanBed: true, kind: spriteKind }), 'clean-bed.wgsl');
     [pass.bedColorPipeline, pass.bedPipeline] = await Promise.all([
         device.createRenderPipelineAsync(sceneDescriptor(layouts, bed, { attachment: false })),
         device.createRenderPipelineAsync(sceneDescriptor(layouts, bed, { roles })),
@@ -271,9 +274,11 @@ export async function prepareEmberPipelines(device, layouts, roles) {
 
 // All consumers of the geometric attachment use the same art-space projection.
 export async function prepareSurfacePipelines(device, layouts, roles = null) {
-    const shader = assembleScene({ cleanBed: true });
-    const [scene, particle, rain] = await Promise.all([
-        compileWgslModule(device, shader + SURFACE_DEPTH_WGSL, 'surface-v1.wgsl'),
+    const shader = assembleScene({ cleanBed: true, kind: spriteKind });
+    const [scene, terrain, particle, rain] = await Promise.all([
+        compileWgslModule(device, shader + surfaceDepthWgsl(spriteKind), 'surface-v1.wgsl'),
+        sceneOptions.specialize && compileWgslModule(device,
+            assembleScene({ kind: 'terrain' }) + surfaceDepthWgsl('terrain'), 'scene-terrain-depth.wgsl'),
         compileWgslModule(device, assembleParticle({ surfaceDepth: true }), 'surface-particles.wgsl'),
         compileWgslModule(device, assembleRain({ terrace: true }), 'terrace-rain'),
     ]);
@@ -285,6 +290,12 @@ export async function prepareSurfacePipelines(device, layouts, roles = null) {
         tasks.push(device.createRenderPipelineAsync(descriptor).then(pipeline => variants.set(key, pipeline)));
     };
     for (const attachment of roles ? [true] : [false, true]) {
+        // Terrain writes terrace depth only while its planes are resident, as the
+        // generic path does. Both states are reachable, so neither compiles in a frame.
+        if (terrain) for (const depth of [false, true]) {
+            prepare(`terrain,${attachment},${depth}`, sceneDescriptor(layouts, terrain, { attachment, roles, depth }),
+                'less-equal', 'surfaceFs');
+        }
         for (const depth of [false, true]) for (const cue of [false, true]) for (const add of [false, true]) {
             for (const emitter of roles && !cue && !add ? [false, true] : [false]) {
                 for (const registered of depth ? [false, true] : [false]) {
@@ -316,8 +327,9 @@ export async function prepareWorldPipelines(device, canvasFormat) {
     let failure = null;
     try {
         const layouts = createWorldLayouts(device);
-        const [scene, particle, composite, bloom, debugLoad] = await Promise.all([
-            compileWgslModule(device, assembleScene(), 'scene.wgsl'),
+        const [scene, terrain, particle, composite, bloom, debugLoad] = await Promise.all([
+            compileWgslModule(device, assembleScene({ kind: spriteKind }), 'scene.wgsl'),
+            sceneOptions.specialize && compileWgslModule(device, assembleScene({ kind: 'terrain' }), 'scene-terrain.wgsl'),
             compileWgslModule(device, assembleParticle(), 'particle.wgsl'),
             compileWgslModule(device, assembleComposite(), 'composite.wgsl'),
             compileWgslModule(device, BLOOM_WGSL, 'bloom.wgsl'),
@@ -364,6 +376,11 @@ export async function prepareWorldPipelines(device, canvasFormat) {
         const rainModule = await compileWgslModule(device, assembleRain(), 'rain.wgsl');
         modules.rain = rainModule;
         const rainVariants = new Map();
+        // The clean bed uses the same terrain program. Only reflection sprites
+        // need the extra planar suppression in prepareWorldWaterBed.
+        const prepareTerrain = (attachment, roles = null) => terrain &&
+            device.createRenderPipelineAsync(sceneDescriptor(layouts, terrain, { attachment, roles }))
+                .then(pipeline => sceneVariants.set('terrain' + attachment + (roles || ''), pipeline));
         // Stage B — every reachable non-role scene and particle variant:
         // emission is always written when attached, otherwise the pass is
         // color-only. Compile asynchronously here (in parallel, off the frame)
@@ -371,6 +388,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
         // shader cache those synchronous builds held the first WebGPU frame's
         // GPU work for seconds.
         await Promise.all([
+            prepareTerrain(false), prepareTerrain(true),
             ...Array.from({ length: 7 }, (_, index) => {
                 const bits = index + 1;
                 const options = { add: (bits & 4) !== 0, depth: (bits & 2) !== 0, cue: (bits & 1) !== 0 };
@@ -437,6 +455,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
             // variants before publishing the display variant, never in render().
             const roles = hdr ? SCENE_EMISSION_HDR_FORMAT : SCENE_EMISSION_FORMAT;
             await Promise.all([
+                prepareTerrain(true, roles),
                 ...Array.from({ length: 8 }, (_, bits) => {
                     const options = { add: (bits & 4) !== 0, depth: (bits & 2) !== 0, cue: (bits & 1) !== 0, roles };
                     const key = `${options.add ? 1 : 0}${options.depth ? 1 : 0}0${options.cue ? 1 : 0}${roles}`;
@@ -469,6 +488,7 @@ export async function prepareWorldPipelines(device, canvasFormat) {
             marks: markPipeline,
             // Every lookup is a prewarmed variant, including color-only passes
             // and display-role staging. Missing preparation is a backend error.
+            terrain: terrain ? (attachment, roles) => sceneVariants.get('terrain' + attachment + (roles || '')) : null,
             scene(add, depth, emission, cue, roles = null, attachment = true) {
                 const key = `${add ? 1 : 0}${depth ? 1 : 0}${emission ? 0 : 1}${cue ? 1 : 0}${roles || ''}${attachment ? '' : ':color'}`;
                 const pipeline = sceneVariants.get(key);
@@ -505,7 +525,14 @@ export async function prepareWorldPipelines(device, canvasFormat) {
     } catch (error) {
         failure = error;
     }
-    const validation = await device.popErrorScope();
+    let validation = null;
+    try {
+        validation = await device.popErrorScope();
+    } catch (error) {
+        // A device lost while compiling rejects here too: the first error is
+        // the cause.
+        failure ||= new Error(`popErrorScope: ${error?.message || error}`);
+    }
     if (failure) throw failure;
     if (validation) throw new Error(`WebGPU pipeline validation failed: ${validation.message}`);
     // §2.4 — the stride assertion runs once per device, at pipeline build.

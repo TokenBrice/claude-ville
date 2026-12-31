@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { resolveFxView } from '../../claudeville/src/presentation/character-mode/CanvasBudget.js';
+import { resolveFxCamera } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 
@@ -1039,3 +1041,29 @@ for (const createPass of [createWaterRippleCompute, createPlanarWaterPass]) {
         assert.equal(pass.getDiagnostics().allocatedBytes, 0);
     });
 }
+
+test('padded FX basin covers every projected row once without shrinking the mirror atlas', async () => {
+    const { device, encoder } = createMockWebGpuDevice();
+    const planar = createPlanarWaterPass();
+    await planar.prepare(device);
+    const atlas = [planar.width, planar.height];
+    const basin = [150, 710, 820, 388];
+    const view = resolveFxView({ width: 2466, height: 1352, dpr: 1, zoom: 2, offsetX: -201, offsetY: -1201, eligible: true });
+    const camera = resolveFxCamera({ zoom: 2, renderOffsetGpuX: -201, renderOffsetGpuY: -1201 }, view);
+    const { x, y, w, h } = projectPlanarBasinRect(basin, camera.xy, camera.scale, view.width, view.height);
+    assert.deepEqual([x, y, w, h], [50, 179, 820, 388]);
+    const strip = selectPlanarBedStripHeight(w + 2, view.height);
+    const copies = [];
+    encoder.copyTextureToTexture = (src, dst, size) => copies.push([...src.origin.slice(0, 2), ...size.slice(0, 2)]);
+    planar.encode(encoder, {
+        planarRect: basin, basinId: 1, captureMirror: false,
+        cameraScale: camera.scale, cameraXy: camera.xy, resolution: [view.width, view.height],
+        resolveTargetView: {}, resolveTextureBindGroup: {},
+        bedCopy: { source: {}, bed: { height: strip }, origin: [x, y], size: [w, h] },
+    });
+    assert.equal(copies.length, Math.ceil(h / strip));
+    assert.deepEqual(copies, [[50, 179, 820, 256], [50, 435, 820, 132]]);
+    assert.deepEqual(device.renderPasses.flatMap(p => p.scissors), copies);
+    assert.deepEqual([planar.width, planar.height], atlas);
+    planar.release();
+});

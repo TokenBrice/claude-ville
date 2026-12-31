@@ -1,12 +1,18 @@
 // Wave 10 (contract §4.3) — `timestamp-query` spans for the 0.1 ladder. A timed
-// frame takes one slot of a small ring: every pass it encodes carries a
-// begin/end timestamp pair, the slot is resolved into its own 256-byte region
-// and copied to its own mappable buffer, and the result is read on a later
-// frame (`mapAsync` never blocks the loop). The whole-frame span (first begin
-// to last end) is the ladder's sample; per-pass spans are diagnostics only
-// (V2: isolated per-pass timestamps are not evidence on ANGLE-Metal).
-const WGPU_TIMED_PASSES = Object.freeze(['scene', 'bloom', 'present', 'compute']);
-const QUERIES_PER_SLOT = WGPU_TIMED_PASSES.length * 2;
+// frame takes one slot of a small ring: every `world-frame` pass writes into one
+// of nine named spans, the slot is resolved into its own 256-byte region and
+// copied to its own mappable buffer, and the result is read on a later frame
+// (`mapAsync` never blocks the loop). The whole-frame span (first begin to last
+// end) is the ladder's sample; per-pass spans are diagnostics only (V2:
+// isolated per-pass timestamps are not evidence on ANGLE-Metal).
+//
+// A span may cover several passes (two compute steps, thirteen water strips):
+// its first pass writes the begin query, its last the end, and the passes
+// between write nothing, so the query count never depends on the pass count.
+export const WGPU_TIMED_SPANS = Object.freeze([
+    'wind', 'ripples', 'scene0', 'mirror', 'water', 'overWater', 'shafts', 'bloom', 'present',
+]);
+const QUERIES_PER_SLOT = WGPU_TIMED_SPANS.length * 2;
 const RESOLVE_STRIDE = 256;
 
 export class GpuWgpuTimer {
@@ -28,6 +34,7 @@ export class GpuWgpuTimer {
         this.next = 0;
         this.errors = 0;
         this.dropped = 0;
+        this._destroyed = false;
     }
 
     /** A free slot for this frame (`metadata` rides to the result), or -1. */
@@ -36,20 +43,34 @@ export class GpuWgpuTimer {
             const slot = (this.next + tries) % this.slots;
             if (this.state[slot]) continue;
             this.next = (slot + 1) % this.slots;
-            this.state[slot] = { metadata, passes: [], phase: 'encoding' };
+            this.state[slot] = { metadata, begun: 0, ended: 0, phase: 'encoding' };
             return slot;
         }
         this.dropped++;
         return -1;
     }
 
-    /** `timestampWrites` for `pass` in `slot` (undefined when untimed). */
-    writes(slot, pass) {
-        if (slot < 0) return undefined;
-        const index = WGPU_TIMED_PASSES.indexOf(pass);
-        this.state[slot].passes.push(index);
+    /**
+     * `timestampWrites` for a pass of `span` in `slot`: `first` writes the
+     * span's begin, `last` its end. Undefined when the frame is untimed or the
+     * pass sits inside an open span. Call it only for a pass that really
+     * begins: it records the query as written.
+     */
+    writes(slot, span, first = true, last = true) {
+        const index = WGPU_TIMED_SPANS.indexOf(span);
+        if (slot < 0 || index < 0 || !(first || last)) return undefined;
+        const state = this.state[slot];
         const base = slot * QUERIES_PER_SLOT + index * 2;
-        return { querySet: this.querySet, beginningOfPassWriteIndex: base, endOfPassWriteIndex: base + 1 };
+        const writes = { querySet: this.querySet };
+        if (first) {
+            state.begun |= 1 << index;
+            writes.beginningOfPassWriteIndex = base;
+        }
+        if (last) {
+            state.ended |= 1 << index;
+            writes.endOfPassWriteIndex = base + 1;
+        }
+        return writes;
     }
 
     resolve(encoder, slot) {
@@ -60,34 +81,59 @@ export class GpuWgpuTimer {
 
     /**
      * After the frame's submit: maps the slot and calls `onResult({ frameMs,
-     * passes: { scene, bloom, present }, metadata })` when the GPU is done.
+     * spans, coverage, metadata })` when the GPU is done. `spans` holds the ms
+     * of each span whose begin and end were both written; `coverage` is their
+     * sum over `frameMs` (null for a zero-length frame, and above 1 where a
+     * driver overlaps passes).
      */
     collect(slot, onResult) {
-        if (slot < 0) return;
+        if (slot < 0 || this._destroyed) return;
         const state = this.state[slot];
+        if (!state) return;
         state.phase = 'mapping';
         const buffer = this.readback[slot];
         buffer.mapAsync(globalThis.GPUMapMode.READ).then(() => {
-            const times = new BigUint64Array(buffer.getMappedRange().slice(0));
-            buffer.unmap();
+            if (this._destroyed || this.state[slot] !== state) {
+                try { buffer.unmap(); } catch {}
+                return;
+            }
+            let times;
+            try {
+                times = new BigUint64Array(buffer.getMappedRange().slice(0));
+                buffer.unmap();
+            } catch {
+                this.errors++;
+                this.state[slot] = null;
+                return;
+            }
             let first = null;
             let last = null;
-            const passes = {};
-            for (const index of state.passes) {
+            let covered = 0;
+            let discardedSpans = 0;
+            const spans = {};
+            for (let index = 0; index < WGPU_TIMED_SPANS.length; index++) {
+                if (!(state.begun & state.ended & (1 << index))) continue;
                 const begin = times[index * 2];
                 const end = times[index * 2 + 1];
-                if (end < begin) continue;
-                passes[WGPU_TIMED_PASSES[index]] = Number(end - begin) / 1e6;
+                if (end < begin) {
+                    discardedSpans++;
+                    continue;
+                }
+                const ms = Number(end - begin) / 1e6;
+                spans[WGPU_TIMED_SPANS[index]] = ms;
+                covered += ms;
                 if (first === null || begin < first) first = begin;
                 if (last === null || end > last) last = end;
             }
+            if (discardedSpans > 0) this.errors += discardedSpans;
             this.state[slot] = null;
             if (first === null) return;
-            onResult({ frameMs: Number(last - first) / 1e6, passes, metadata: state.metadata });
+            const frameMs = Number(last - first) / 1e6;
+            onResult({ frameMs, spans, coverage: frameMs > 0 ? covered / frameMs : null, discardedSpans, metadata: state.metadata });
         }, () => {
             // A lost device rejects every pending map; the slot dies with it.
             this.errors++;
-            this.state[slot] = null;
+            if (this.state[slot] === state) this.state[slot] = null;
         });
     }
 
@@ -96,6 +142,8 @@ export class GpuWgpuTimer {
     }
 
     destroy() {
+        this._destroyed = true;
+        this.state.fill(null);
         this.querySet?.destroy?.();
         this.resolveBuffer?.destroy?.();
         for (const buffer of this.readback) buffer?.destroy?.();

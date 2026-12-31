@@ -181,12 +181,16 @@ export const worldInput = {
         this.camera.onTouchLongPress = (x, y) => this._showTouchInfo(x, y);
         this.camera.onTouchDismiss = () => this._dismissTouchInfo();
         this._onKeyDown = (e) => {
-            this._handleDebugShortcut(e);
+            const prevented = e.defaultPrevented;
+            const debug = this._handleDebugShortcut(e);
             this._handleWorldKeyboardCommand(e);
+            if (debug || (!prevented && e.defaultPrevented)) this._wakeLoop();
         };
         window.addEventListener('keydown', this._onKeyDown);
         this._onReadKeyUp = event => this._releaseWorldKeys(event);
         this._onReadBlur = () => this._releaseWorldKeys();
+        this._onWorldFocus = () => this._wakeLoop();
+        window.addEventListener('focus', this._onWorldFocus);
         window.addEventListener('keyup', this._onReadKeyUp);
         window.addEventListener('blur', this._onReadBlur);
     },
@@ -239,6 +243,8 @@ export const worldInput = {
         this._quotaLedgerVersion = -1;
         window.removeEventListener('keyup', this._onReadKeyUp);
         window.removeEventListener('blur', this._onReadBlur);
+        window.removeEventListener('focus', this._onWorldFocus);
+        this._onWorldFocus = null;
         this.setReadMode(false);
     },
 

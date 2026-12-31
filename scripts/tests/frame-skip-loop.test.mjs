@@ -1,6 +1,7 @@
 import { AgentStatus } from '../../claudeville/src/domain/value-objects/AgentStatus.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { bindWorldCanvasHost } from '../../claudeville/src/presentation/WorldCanvasHost.js';
 import { IsometricRenderer } from '../../claudeville/src/presentation/character-mode/IsometricRenderer.js';
 import { createMotionClock, SPEED_RUNGS } from '../../claudeville/src/presentation/character-mode/MotionClock.js';
 import { defineMoment, momentPhase } from '../../claudeville/src/presentation/character-mode/EffectStamps.js';
@@ -290,7 +291,7 @@ function renderedOver(renderer, fromMs, toMs, hz = 240) {
     return renderer.updates - before;
 }
 
-test('an ambient-only village renders at 30 fps; a walker above the stroll rung restores 60', () => {
+test('ordinary walkers and errands stay ambient at every speed, only urgent runs restore 60', () => {
     const renderer = ambientFixture();
     assert.ok(renderedOver(renderer, 0, 1000) <= 32, 'ambient-only frames pace at 30 fps');
     const walker = { moving: true, _gaitSpeed: SPEED_RUNGS[0] };
@@ -298,13 +299,26 @@ test('an ambient-only village renders at 30 fps; a walker above the stroll rung 
     assert.ok(renderedOver(renderer, 1000, 2000) <= 32, 'a stroller stays ambient');
     walker._gaitSpeed = SPEED_RUNGS[SPEED_RUNGS.length - 1];
     const walking = renderedOver(renderer, 2000, 3000);
-    assert.ok(walking >= 59 && walking <= 61, `a WORKING walker on screen renders at 60 fps (${walking})`);
+    assert.equal(walking, 30);
+    walker._running = true;
+    walker._urgentRunDue = () => false;
+    assert.equal(renderedOver(renderer, 3000, 4000), 30);
+    walker._urgentRunDue = now => Number.isFinite(now);
+    renderer._noteAmbientFrame();
+    assert.equal(renderedOver(renderer, 4000, 5000), 60);
+    walker._running = false;
+    renderer._noteAmbientFrame();
+    assert.equal(renderedOver(renderer, 5000, 6000), 30);
 });
 
 test('pointer input, camera easing, a comet, a strike and a playing moment each hold 60 fps', () => {
     const causes = {
         pointer: r => { r._pointerInputAt = 2500; },
         camera: r => { r.camera._directorGlide = {}; },
+        drag: r => { r.camera.dragging = true; },
+        pan: r => { r.camera._panKeys = new Set(['ArrowLeft']); },
+        momentum: r => { r.camera._momentum = {}; },
+        hull: r => { r._fastVesselOnScreen = () => true; },
         follow: r => { r.camera.x += 1; },
         comet: r => { r.arrivalDeparture.dispatches.set('child', {}); },
         strike: r => { r._frameStrikeActive = true; },
@@ -322,6 +336,122 @@ test('pointer input, camera easing, a comet, a strike and a playing moment each 
         const rendered = renderedOver(renderer, 2000, 3000);
         assert.ok(rendered >= 59, `${name} holds 60 fps (${rendered})`);
     }
+});
+
+function installGlobal(t, key, value) {
+    const previous = globalThis[key];
+    globalThis[key] = value;
+    t.after(() => {
+        if (previous === undefined) delete globalThis[key];
+        else globalThis[key] = previous;
+    });
+}
+
+test('visible unfocused scenes pace at 20 fps, with focused and active overrides and full hidden suspension', t => {
+    installGlobal(t, 'document', { visibilityState: 'visible', hasFocus: () => false });
+    const renderer = ambientFixture();
+    const intervals = [];
+    renderer.gpuWorld = { notePresentInterval: ms => intervals.push(ms) };
+    renderer._ambientHint = true;
+    renderer._ambientCamera = { ...renderer.camera };
+    renderer._loop(0);
+    for (const [mode, expected] of [['auto', 20], ['focused', 30], ['active', 60]]) {
+        renderer.pacingMode = mode;
+        const start = renderer._framePacing.lastRenderMs;
+        assert.equal(renderedOver(renderer, start + 1, start + 1001), expected);
+        assert.equal(renderer._framePacing.targetFps, expected);
+        assert.equal(renderer._framePacing.ambient, expected < 60);
+    }
+    assert.ok(intervals.every(ms => ms === FRAME_PACING_INTERVAL_MS));
+    renderer.pacingMode = 'auto';
+    renderer.camera.dragging = true;
+    assert.equal(renderedOver(renderer, 3001, 4001), 60);
+    document.visibilityState = 'hidden';
+    assert.equal(renderedOver(renderer, 5000, 6000), 0);
+});
+
+test('20 fps updates repay ordinary jitter under the 50 ms clamp and drop debt on stalls and focus changes', t => {
+    installGlobal(t, 'document', { hasFocus: () => false });
+    let now = 1000;
+    t.mock.method(performance, 'now', () => now);
+    const renderer = ambientFixture();
+    renderer._ambientHint = true;
+    renderer._ambientCamera = { ...renderer.camera };
+    const steps = [];
+    renderer._update = dt => steps.push(dt);
+    const tick = ms => renderer._loop(now += ms);
+    for (const gap of [0, 55, 45, 60, 500, 30, 55]) tick(gap);
+    renderer.pacingMode = 'focused';
+    tick(33);
+    assert.deepEqual(steps, [16, 50, 50, 50, 50, 30, 50, 33]);
+    assert.equal(renderer._framePacing.simulationCarryMs, 0);
+});
+
+test('focus and accepted World keys wake one sleeping frame and unbinding removes the listeners', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let focused = false;
+    let now = 1000;
+    let rafs = 0;
+    installGlobal(t, 'document', { hasFocus: () => focused });
+    installGlobal(t, 'window', new EventTarget());
+    installGlobal(t, 'requestAnimationFrame', () => ++rafs);
+    t.mock.method(performance, 'now', () => now);
+    const renderer = ambientFixture();
+    delete renderer._startLoop;
+    renderer.canvas = new EventTarget();
+    renderer.setReadMode = () => {};
+    renderer.camera.setPanKey = () => {};
+    renderer._bindWorldInput(renderer.canvas);
+    renderer._ambientHint = true;
+    renderer._ambientCamera = { ...renderer.camera };
+    Object.assign(renderer._framePacing, { lastRenderMs: now, refreshMs: VSYNC_240, refreshAtMs: now });
+    renderer.frameId = null;
+    renderer._startLoop();
+    assert.equal(renderer.frameId, -1);
+    focused = true;
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    t.mock.timers.tick(100);
+    assert.equal(rafs, 1);
+    renderer._loop(now += 33);
+    assert.equal(renderer._framePacing.targetFps, 30);
+    assert.equal(renderer.frameId, -1);
+    const press = code => window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { code }));
+    press('KeyZ');
+    assert.equal(rafs, 1);
+    press('ArrowLeft');
+    assert.equal(rafs, 2);
+    renderer._loop(now += 34);
+    assert.equal(renderer.frameId, -1);
+    renderer._unbindWorldInput();
+    window.dispatchEvent(new Event('focus'));
+    press('ArrowLeft');
+    assert.equal(rafs, 2);
+    renderer._stopLoop();
+});
+
+test('same-size resize and DPR notifications invalidate refresh without losing work history', t => {
+    const canvas = Object.assign(new EventTarget(), {
+        getContext: () => ({}), style: {},
+        parentElement: { clientWidth: 1280, clientHeight: 720, querySelector: () => null },
+    });
+    const media = new EventTarget();
+    installGlobal(t, 'window', Object.assign(new EventTarget(), { matchMedia: () => media, devicePixelRatio: 1 }));
+    installGlobal(t, 'document', Object.assign(new EventTarget(), { getElementById: () => canvas }));
+    installGlobal(t, 'ResizeObserver', class { observe() {} disconnect() {} });
+    const renderer = fixture();
+    const host = bindWorldCanvasHost({ getRenderer: () => renderer });
+    const pacing = renderer._framePacing;
+    for (const [target, event] of [[window, 'resize'], [media, 'change']]) {
+        Object.assign(pacing, { refreshMs: 4, refreshAtMs: 100, workSamples: 42, carryMs: 2 });
+        target.dispatchEvent(new Event(event));
+        assert.deepEqual([pacing.refreshMs, pacing.refreshAtMs, pacing.workSamples, pacing.carryMs], [null, null, 42, 2]);
+    }
+    host.dispose();
+    pacing.refreshMs = 4;
+    window.dispatchEvent(new Event('resize'));
+    media.dispatchEvent(new Event('change'));
+    assert.equal(pacing.refreshMs, 4);
 });
 
 test('a stopped loop forgets its cadence: the first tick after a restart renders at once', () => {

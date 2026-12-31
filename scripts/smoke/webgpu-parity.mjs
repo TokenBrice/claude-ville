@@ -4,7 +4,7 @@
 // One page, two backends, one frozen frame context: for each scenario case
 // the app boots on an isolated server with the resident WebGL2 world, is
 // pinned (Auto camera off, fixed hour and weather, scenario camera tile, tier
-// zoom; DPR != 1 sizes as a flight frame), settles, and its loop is stopped.
+// zoom; DPR != 1 sizes as a flight frame unless --scaled), settles, and its loop is stopped.
 // The last resident frame context (`renderer._gpuRenderContext`: records,
 // camera, feed, particles, marks) is frozen — canvas record sources, the
 // shade texture's bytes and particles copied — and rendered by two fresh renderers built in
@@ -54,6 +54,10 @@ import { bucketAttributionDiffs, decodeAttributionBuffer } from '../visual/attri
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GPU_BURST = path.join(ROOT, 'scripts', 'world', 'gpu-burst.mjs');
 const PASS_SHARE = 0.999;
+// Different sampling grids change sub-texel lighting and bloom, especially
+// at night. Gate the full composite separately from exact unlit geometry
+// and the stricter same-grid cross-backend comparison.
+const NATIVE_REPLAY_SHARE = 0.95;
 const STRICT_PASS_SHARE = 0.9999;
 const MAX_UNCLASSIFIED_NON_RIM_OVER1 = 10;
 const QUIET_LOAD = 4;
@@ -262,6 +266,7 @@ Options:
   --out=<dir>             Report directory (default: output/webgpu-parity/<timestamp>)
   --url=<url>             Existing ClaudeVille server (default: an isolated server)
   --look=<id:value,...>   LookStrengths overrides set in the page before posing (e.g. ms1:1)
+  --scaled                Gate settled integer FX views against native replay (including DPR 2)
   --no-device-loss        Skip the device-loss and WebGL context-loss checks
   --burst                 Also run gpu-burst FULL (level 0) per backend at 1680 and 4880
   --strict-attribution    Require attribution buffer (fail if missing/null) and enforce shareLe1 >= 0.9999 and <= 10 unclassified non-rim >1 LSB px
@@ -273,7 +278,7 @@ Writes <out>/report.json and per case <case>/{webgl,webgpu,diff-<target>}.png.
 Exit 0 = every case measured and passing; 1 = a failure; 2 = no failure but n/a present.`);
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const options = {
     scenarios: null,
     cases: [],
@@ -281,6 +286,7 @@ function parseArgs(argv) {
     settleSeconds: 4,
     out: null,
     url: null,
+    scaled: false,
     deviceLoss: true,
     burst: false,
     strictAttribution: false,
@@ -291,6 +297,7 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === '--help') { usage(); process.exit(0); }
     if (arg === '--headed') { options.headed = true; continue; }
+    if (arg === '--scaled') { options.scaled = true; continue; }
     if (arg === '--burst') { options.burst = true; continue; }
     if (arg === '--strict-attribution') { options.strictAttribution = true; continue; }
     if (arg === '--no-device-loss') { options.deviceLoss = false; continue; }
@@ -317,6 +324,12 @@ function parseArgs(argv) {
   }
   if (!(options.settleSeconds >= 0)) throw new Error('settle seconds must be zero or positive');
   options.scenarios = [...(options.scenarios || (options.cases.length ? [] : PARITY_SCENARIOS)), ...options.cases];
+  if (options.scaled) {
+    options.sizes = options.sizes.filter(size => Number.isInteger(size.dpr) && size.dpr >= 1)
+      .map(size => ({ ...size, flight: null }));
+    options.scenarios = options.scenarios.filter(item => Number.isInteger(item.zoom) && item.zoom >= 2);
+    if (!options.sizes.length || !options.scenarios.length) throw new Error('--scaled needs an integer zoom >= 2 and a positive integer DPR');
+  }
   return options;
 }
 
@@ -424,7 +437,8 @@ function installParityHelpers() {
       scenarioResolved: meta?.id || null,
       gpuWorldActive: r.gpuWorld?.isActive?.() === true,
       mode: r.worldRendererMode,
-      zoom: camera.zoom,
+      x: camera.x, y: camera.y, zoom: camera.zoom,
+      frames: r.gpuWorld?.frames ?? 0,
       dpr: window.devicePixelRatio,
       agents: r.agentSprites?.size ?? null,
       ladderLevel: r.gpuWorld?.qualityLadder?.getLevel?.() ?? null,
@@ -520,9 +534,17 @@ function installParityHelpers() {
       sceneCommands: ctx.sceneCommands,
     };
     T.sourceCopies = records.copies + (marks?.copies || 0);
+    T.fxView = r.gpuWorld.fxView ? { ...r.gpuWorld.fxView } : null;
+    if (T.fxView) {
+      const { nativeWidth, nativeHeight } = T.fxView;
+      if (marks || r.overlayCanvas.width !== nativeWidth || r.overlayCanvas.height !== nativeHeight) {
+        throw new Error('scaled frame must keep all marks on the native overlay');
+      }
+      T.overlay = r.overlayCtx.getImageData(0, 0, nativeWidth, nativeHeight).data;
+    }
     T.width = r.gpuWorld.width;
     T.height = r.gpuWorld.height;
-    return { backing: [T.width, T.height], records: T.frame.records.length, marks: T.frame.marks?.length || 0, sourceCopies: T.sourceCopies, effects };
+    return { backing: [T.width, T.height], fxView: T.fxView, records: T.frame.records.length, marks: T.frame.marks?.length || 0, sourceCopies: T.sourceCopies, effects };
   };
 
   const flipRows = (bytes, width, height) => {
@@ -577,11 +599,11 @@ function installParityHelpers() {
 
   // Render the frozen frame `passes` times and capture the last one inside
   // its own task (the WebGPU current texture expires with the task).
-  T.renderCapture = async (renderer, backend, passes = 3, { includeAttribution = false } = {}) => {
+  T.renderCapture = async (renderer, backend, passes = 3, { includeAttribution = false, frame = T.frame } = {}) => {
     let ok = false;
     for (let i = 0; i < passes; i++) {
-      renderer.prepareFrame?.(T.frame.feed);
-      ok = renderer.render(T.frame) === true;
+      renderer.prepareFrame?.(frame.feed);
+      ok = renderer.render(frame) === true;
       if (i < passes - 1 && backend === 'webgpu') await renderer.drain?.();
     }
     let capture = null;
@@ -600,7 +622,7 @@ function installParityHelpers() {
     const { DAYTIME_WORK_BLOOM_STRENGTH, effectBudgetMode } = await import(`${GPU}GpuWorldPolicy.js`);
     const level = Math.min(renderer.qualityLadder.getLevel(), 2);
     const hasDaytimeEmitter = renderer.sourceEnergy?.bucket === 'daylight'
-      && (T.frame?.records || []).some(r => r?.daytimeEmitter && r.emissiveSource && (r.emissiveGate ?? 1) > 0.01);
+      && (frame.records || []).some(r => r?.daytimeEmitter && r.emissiveSource && (r.emissiveGate ?? 1) > 0.01);
     const bloomEnergy = hasDaytimeEmitter ? DAYTIME_WORK_BLOOM_STRENGTH : (renderer.sourceEnergy?.bloom ?? 1);
     const needsBloom = effectBudgetMode('bloom', level) !== 'off'
       && (renderer.lightCount > 0 || hasDaytimeEmitter) && bloomEnergy > 0 && !renderer._display?.hdr;
@@ -618,6 +640,7 @@ function installParityHelpers() {
     canvas.width = T.width;
     canvas.height = T.height;
     const renderer = new GpuWorldRenderer(canvas, { enabled: true });
+    renderer.fxView = T.fxView;
     renderer.resize(T.width, T.height);
     renderer.qualityLadder.setOverride(0);
     return renderer;
@@ -653,6 +676,7 @@ function installParityHelpers() {
       return { reason: `createGpuWorldRendererWebGPU threw: ${String(error?.message || error).slice(0, 160)}` };
     }
     if (!renderer) return { reason: 'createGpuWorldRendererWebGPU returned null' };
+    renderer.fxView = T.fxView;
     renderer.resize?.(T.width, T.height);
     renderer.qualityLadder?.setOverride?.(0);
     if (renderer.isActive?.() === false) return { renderer, reason: 'renderer not active' };
@@ -689,11 +713,11 @@ function installParityHelpers() {
   // reflect mirrored, screen-space rects passed through), dilated by 1 px.
   T.rimMask = async () => {
     const policy = await import(`${GPU}GpuWorldPolicy.js`);
-    const { resolveCamera } = await import(`${GPU}GpuFrameState.js`);
+    const { resolveFxCamera } = await import(`${GPU}GpuFrameState.js`);
     const F = policy.GPU_RECORD_FLAGS;
     const width = T.width;
     const height = T.height;
-    const view = resolveCamera(T.frame.camera, 1);
+    const view = resolveFxCamera(T.frame.camera, T.fxView);
     const raw = new Uint8Array(width * height);
     const sources = new Map();
     const alphaOf = (source, sw, sh) => {
@@ -859,6 +883,67 @@ function installParityHelpers() {
     return result;
   };
 
+  // Nearest-neighbour expansion with the same leading crop as #worldStack.
+  const replayMetric = (native, scaled, overlay) => {
+    const { nativeWidth: width, nativeHeight: height, divisor, padX, padY } = T.fxView;
+    if (native?.length !== width * height * 4 || scaled?.length !== T.width * T.height * 4) {
+      throw new Error('native replay has missing or mismatched readback dimensions');
+    }
+    let equal = 0;
+    let withinOne = 0;
+    let maxAbsDiff = 0;
+    for (let y = 0; y < height; y++) {
+      const row = Math.floor((y + padY) / divisor) * T.width;
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const j = (row + Math.floor((x + padX) / divisor)) * 4;
+        // Both readbacks are premultiplied. The same foreground cancels
+        // under source-over, leaving the uncovered fraction of the delta.
+        const uncovered = overlay ? 1 - overlay[i + 3] / 255 : 1;
+        let d = 0;
+        for (let c = 0; c < 4; c++) d = Math.max(d, Math.round(Math.abs(native[i + c] - scaled[j + c]) * uncovered));
+        if (!d) equal++;
+        if (d <= 1) withinOne++;
+        maxAbsDiff = Math.max(maxAbsDiff, d);
+      }
+    }
+    return { shareEq0: equal / (width * height), shareLe1: withinOne / (width * height), maxAbsDiff };
+  };
+
+  T.nativeReplay = async (renderer, backend, scaled) => {
+    const { nativeWidth: width, nativeHeight: height } = T.fxView;
+    // A static, unlit world-space checker isolates projection and cropping
+    // from bloom and other shading that depends on the sampling grid.
+    const { resolveCamera } = await import(`${GPU}GpuFrameState.js`);
+    const { xy, scale } = resolveCamera(T.frame.camera);
+    const source = new OffscreenCanvas(32, 32);
+    const ctx = source.getContext('2d');
+    ctx.fillStyle = '#f0bf42';
+    ctx.fillRect(0, 0, 32, 32);
+    ctx.fillStyle = '#316486';
+    for (let y = 0; y < 32; y++) for (let x = y % 2; x < 32; x += 2) ctx.fillRect(x, y, 1, 1);
+    const frame = {
+      forceFreshOutput: true, camera: T.frame.camera, feed: { timeMs: 0, motionScale: 0, reducedMotion: true },
+      records: [{ id: 'static-unlit', source, material: 'unlit', width: 32, height: 32,
+        x: Math.round(width / (2 * scale) - xy[0]) - 16, y: Math.round(height / (2 * scale) - xy[1]) - 16 }],
+    };
+    const probe = async () => {
+      const { ok, capture } = await T.renderCapture(renderer, backend, 1, { frame });
+      const scene = capture?.scene;
+      if (!ok || !scene?.some((v, i) => i % 4 === 0 && v !== scene[0])) {
+        throw new Error(backend + ' unlit replay missing or blank');
+      }
+      return scene;
+    };
+    const small = await probe();
+    renderer.fxView = null;
+    renderer.resize(width, height);
+    const staticUnlit = replayMetric(await probe(), small, null);
+    const replay = await T.renderCapture(renderer, backend);
+    if (!replay.ok) throw new Error(backend + ' native replay unavailable');
+    return { ...replayMetric(replay.capture?.composite, scaled, T.overlay), staticUnlit };
+  };
+
   // The whole case: WebGL2 A, WebGPU, WebGL2 B; compare A vs WebGPU per
   // target and A vs B as the reference's own stability control.
   T.runCase = async ({ images }) => {
@@ -975,6 +1060,11 @@ function installParityHelpers() {
       if (a.capture?.composite) out.webglImage = await T.png(a.capture.composite, T.width, T.height);
       if (g?.capture?.composite) out.webgpuImage = await T.png(g.capture.composite, T.width, T.height);
     }
+    if (T.fxView) {
+      out.nativeReplay = {};
+      if (a.capture?.composite) out.nativeReplay.webgl = await T.nativeReplay(gl, 'webgl', a.capture.composite);
+      if (g?.capture?.composite) out.nativeReplay.webgpu = await T.nativeReplay(made.renderer, 'webgpu', g.capture.composite);
+    }
     gl.dispose?.();
     made.renderer?.dispose?.();
     window.__claudeVilleApp.renderer._startLoop?.();
@@ -987,13 +1077,26 @@ function installParityHelpers() {
   // frozen frame rendered on it equals a fresh WebGL2 renderer's render of
   // the same frame, bit for bit (the reference is self-stable, VQ-6).
   T.drawsFrozenFrame = async (world) => {
+    // A restored or replacement world starts native. Allow its own dwell to
+    // finish before comparing the live backing with the scaled reference.
+    if (T.fxView) {
+      const r = window.__claudeVilleApp.renderer;
+      const deadline = performance.now() + 3000;
+      while (!world.fxView && performance.now() < deadline) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        r.renderNow();
+      }
+      if (r.gpuWorld !== world || world.width !== T.width || world.height !== T.height
+          || world.fxView?.divisor !== T.fxView.divisor || world.fxView.padX !== T.fxView.padX
+          || world.fxView.padY !== T.fxView.padY) return { ok: false, reason: 'scaled view did not recover' };
+    }
     const got = await T.renderCapture(world, 'webgl', 1);
     const fresh = await T.makeWebgl();
     const ref = await T.renderCapture(fresh, 'webgl');
     fresh.dispose?.();
     const a = got.capture?.composite;
     const b = ref.capture?.composite;
-    if (!got.ok || !a || !b) return { ok: false, reason: got.ok ? 'no composite captured' : 'render() returned false' };
+    if (!got.ok || !a || !b || a.length !== b.length) return { ok: false, reason: got.ok ? 'no composite captured' : 'render() returned false' };
     let diffPixels = 0;
     for (let i = 0; i < a.length; i += 4) {
       if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) diffPixels++;
@@ -1174,7 +1277,7 @@ function installParityHelpers() {
 }
 
 // ---------------------------------------------------------------------------
-async function openCase(browser, baseUrl, { size, scenario, reducedMotion, renderer, date }) {
+async function openCase(browser, baseUrl, { size, scenario, reducedMotion, renderer, date, scaled = false }) {
   const context = await browser.newContext({
     viewport: { width: size.width, height: size.height },
     deviceScaleFactor: size.dpr,
@@ -1200,6 +1303,7 @@ async function openCase(browser, baseUrl, { size, scenario, reducedMotion, rende
   url.searchParams.set('sim', '1');
   url.searchParams.set('scenario', scenario);
   url.searchParams.set('renderer', renderer);
+  if (!scaled) url.searchParams.set('fxScale', 'native');
   await page.goto(url.href, { waitUntil: 'load', timeout: 60_000 });
   await page.waitForFunction(() => {
     const app = window.__claudeVilleApp;
@@ -1209,19 +1313,39 @@ async function openCase(browser, baseUrl, { size, scenario, reducedMotion, rende
   return { context, page, errors };
 }
 
-async function poseAndFreeze(page, item, size, settleSeconds) {
+async function poseAndFreeze(page, item, size, settleSeconds, scaled = false) {
   // The opening glide owns the camera for its first seconds. A scenario that
   // selects an agent opens its panel, which narrows the World: close it so the
   // backing is the gate size.
   await page.waitForTimeout(4500);
   await page.keyboard.press('Escape');
   const args = { scenario: item.scenario, hour: item.hour, weather: WEATHER[item.weather], zoom: item.zoom, flight: size.flight, looks: LOOK_OVERRIDES };
-  const pose = await page.evaluate(a => window.__webgpuParity.pose(a), args);
-  await page.waitForTimeout(settleSeconds * 1000);
   await page.evaluate(a => window.__webgpuParity.pose(a), args);
+  await page.waitForTimeout(settleSeconds * 1000);
+  const pose = await page.evaluate(a => window.__webgpuParity.pose(a), args);
+  const freezeArgs = { flight: size.flight, id: item.id, date: item.date, looks: LOOK_OVERRIDES };
+  if (scaled) {
+    // The second pose can match an old view. Force a fresh submission even
+    // under reduced motion, then stop the loop in the very same callback.
+    const handle = await page.waitForFunction(({ pose, freezeArgs }) => {
+      const r = window.__claudeVilleApp.renderer;
+      const matches = p => p?.x === pose.x && p.y === pose.y && p.zoom === pose.zoom;
+      if (!matches(r.camera) || !r.renderNow()) return false;
+      const world = r.gpuWorld;
+      if (!matches(r.camera) || !matches(r._fxPose) || r._fxPose.world !== world
+          || world?.fxView?.divisor !== pose.zoom || !(world.frames > pose.frames)
+          || world.lastFrameHeld || world.lastFrameReused || !r._gpuRenderContext?.records?.length) return false;
+      return window.__webgpuParity.freeze(freezeArgs);
+    }, { pose, freezeArgs }, { timeout: 30_000 });
+    try {
+      return { pose, frozen: await handle.jsonValue() };
+    } finally {
+      await handle.dispose();
+    }
+  }
   await page.waitForFunction(() => Boolean(window.__claudeVilleApp?.renderer?._gpuRenderContext?.records?.length), null, { timeout: 30_000 });
   await page.waitForTimeout(500);
-  const frozen = await page.evaluate(a => window.__webgpuParity.freeze(a), { flight: size.flight, id: item.id, date: item.date, looks: LOOK_OVERRIDES });
+  const frozen = await page.evaluate(a => window.__webgpuParity.freeze(a), freezeArgs);
   return { pose, frozen };
 }
 
@@ -1244,14 +1368,21 @@ export function caseVerdict(row) {
   const emission = row.targets?.emission?.status;
   const composite = row.targets?.composite;
   if (emission === 'fail' || composite?.status === 'fail') return 'fail';
+  if (row.fxView || row.nativeReplay) {
+    for (const backend of ['webgl', 'webgpu']) {
+      if (backend === 'webgpu' && composite?.status === 'n/a' && !row.webgpu?.ok) continue;
+      const replay = row.nativeReplay?.[backend];
+      if (replay?.staticUnlit?.shareEq0 !== 1 || !(replay.shareLe1 >= NATIVE_REPLAY_SHARE)) return 'fail';
+    }
+  }
   if (emission === 'P1-limited') return emission;
   if (!composite || composite.status === 'n/a') return 'n/a';
   return composite.status;
 }
 
-async function runDeviceLoss(browser, baseUrl, size, settleSeconds) {
+async function runDeviceLoss(browser, baseUrl, size, settleSeconds, scaled) {
   const item = PARITY_SCENARIOS[0];
-  const { context, page, errors } = await openCase(browser, baseUrl, { size, scenario: item.scenario, reducedMotion: false, renderer: 'webgpu' });
+  const { context, page, errors } = await openCase(browser, baseUrl, { size, scenario: item.scenario, reducedMotion: false, renderer: 'webgpu', scaled });
   try {
     // Without a hardware WebGPU adapter this page boots the Canvas world, so
     // the freeze wait below can never succeed. Detect it the way the case
@@ -1261,18 +1392,18 @@ async function runDeviceLoss(browser, baseUrl, size, settleSeconds) {
     if (!probe.available) {
       return { scenario: item.id, size: size.label, status: 'n/a', reason: probe.reason, errors: errors.slice(0, 5) };
     }
-    const { pose, frozen } = await poseAndFreeze(page, item, size, settleSeconds);
+    const { pose, frozen } = await poseAndFreeze(page, item, size, settleSeconds, scaled);
     const result = await page.evaluate(() => window.__webgpuParity.deviceLoss());
-    return { scenario: item.id, size: size.label, pose, backing: frozen.backing, ...result, errors: errors.slice(0, 5) };
+    return { scenario: item.id, size: size.label, pose, backing: frozen.backing, fxView: frozen.fxView, ...result, errors: errors.slice(0, 5) };
   } finally {
     await context.close();
   }
 }
 
 // EN-10 — WebGL2 context loss and restore on a ?renderer=webgl page.
-async function runWebglLoss(browser, baseUrl, size, settleSeconds) {
+async function runWebglLoss(browser, baseUrl, size, settleSeconds, scaled) {
   const item = PARITY_SCENARIOS[0];
-  const { context, page, errors } = await openCase(browser, baseUrl, { size, scenario: item.scenario, reducedMotion: false, renderer: 'webgl' });
+  const { context, page, errors } = await openCase(browser, baseUrl, { size, scenario: item.scenario, reducedMotion: false, renderer: 'webgl', scaled });
   try {
     // Same guard as runDeviceLoss: on a host whose WebGL2 is software the app
     // boots the Canvas world, the freeze wait can never succeed, and the
@@ -1284,9 +1415,9 @@ async function runWebglLoss(browser, baseUrl, size, settleSeconds) {
     if (resident.mode !== 'webgl') {
       return { scenario: item.id, size: size.label, status: 'n/a', reason: resident.reason || `resident world is ${resident.mode || 'not booted'}`, errors: errors.slice(0, 5) };
     }
-    const { pose, frozen } = await poseAndFreeze(page, item, size, settleSeconds);
+    const { pose, frozen } = await poseAndFreeze(page, item, size, settleSeconds, scaled);
     const result = await page.evaluate(() => window.__webgpuParity.webglLoss());
-    return { scenario: item.id, size: size.label, pose, backing: frozen.backing, ...result, errors: errors.slice(0, 5) };
+    return { scenario: item.id, size: size.label, pose, backing: frozen.backing, fxView: frozen.fxView, ...result, errors: errors.slice(0, 5) };
   } finally {
     await context.close();
   }
@@ -1350,6 +1481,7 @@ async function main() {
     browserVersion: null,
     host: { platform: os.platform(), arch: os.arch(), cpu: os.cpus()[0]?.model || null, loadAverageStart: os.loadavg() },
     passShare: PASS_SHARE,
+    nativeReplayShare: options.scaled ? NATIVE_REPLAY_SHARE : undefined,
     options: { ...options, scenarios: options.scenarios.map(s => s.id), sizes: options.sizes.map(s => s.label) },
     cases: [],
     deviceLoss: null,
@@ -1364,10 +1496,11 @@ async function main() {
       for (const item of options.scenarios) {
         const name = `${item.id}-${size.label.replace('@', 'dpr')}`;
         const row = { case: name, n: item.n, scenario: item.scenario, size: size.label, hour: item.hour, weather: item.weather, zoom: item.zoom };
-        const { context, page, errors } = await openCase(browser, server.baseUrl, { size, scenario: item.scenario, reducedMotion: item.reducedMotion, renderer: 'webgl', date: item.date });
+        const { context, page, errors } = await openCase(browser, server.baseUrl, { size, scenario: item.scenario, reducedMotion: item.reducedMotion, renderer: 'webgl', date: item.date, scaled: options.scaled });
         try {
-          const { pose, frozen } = await poseAndFreeze(page, item, size, options.settleSeconds);
+          const { pose, frozen } = await poseAndFreeze(page, item, size, options.settleSeconds, options.scaled);
           Object.assign(row, { pose, ...frozen });
+          if (options.scaled && !frozen.fxView) throw new Error('the resident view did not enter integer FX scaling');
           if (pose.scenarioResolved !== item.scenario) throw new Error(`scenario ${item.scenario} resolved to ${pose.scenarioResolved}`);
           if (!pose.gpuWorldActive) throw new Error('the resident WebGL2 world is not active');
           const result = await page.evaluate(a => window.__webgpuParity.runCase(a), { images: options.images });
@@ -1407,13 +1540,13 @@ async function main() {
     }
     if (options.deviceLoss) {
       try {
-        report.deviceLoss = await runDeviceLoss(browser, server.baseUrl, options.sizes[0], options.settleSeconds);
+        report.deviceLoss = await runDeviceLoss(browser, server.baseUrl, options.sizes[0], options.settleSeconds, options.scaled);
       } catch (error) {
         report.deviceLoss = { status: 'fail', error: String(error?.message || error).slice(0, 400) };
       }
       console.log(`[webgpu-parity] device loss: ${report.deviceLoss.status}${report.deviceLoss.reason ? ` (${report.deviceLoss.reason})` : ''}`);
       try {
-        report.webglLoss = await runWebglLoss(browser, server.baseUrl, options.sizes[0], options.settleSeconds);
+        report.webglLoss = await runWebglLoss(browser, server.baseUrl, options.sizes[0], options.settleSeconds, options.scaled);
       } catch (error) {
         report.webglLoss = { status: 'fail', error: String(error?.message || error).slice(0, 400) };
       }
@@ -1450,6 +1583,10 @@ async function main() {
       : '-',
     glStable: row.webglSelfStable ?? '-',
     appReplay: row.appReplay?.diffPixels ?? '-',
+    ...(options.scaled ? {
+      'native GL/GPU': ['webgl', 'webgpu'].map(key => pct(row.nativeReplay?.[key]?.shareLe1)).join(' / '),
+      'unlit max GL/GPU': ['webgl', 'webgpu'].map(key => row.nativeReplay?.[key]?.staticUnlit?.maxAbsDiff ?? '-').join(' / '),
+    } : {}),
     verdict: row.verdict,
   }));
   console.table(table);

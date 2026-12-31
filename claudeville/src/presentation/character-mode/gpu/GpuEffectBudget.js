@@ -3,6 +3,16 @@ import { footprintFieldRect } from '../FootprintField.js';
 const FOOTPRINT_FIELD_RECT = footprintFieldRect();
 const FOOTPRINT_FIELD_BYTES = FOOTPRINT_FIELD_RECT.width * FOOTPRINT_FIELD_RECT.height * 2;
 
+// The bands belong to the named host and measurement date. A null field
+// means the provenance is unknown or the row is an inferred ceiling.
+function effectCost(cost) {
+    return Object.freeze({ host: null, measuredAt: null, ...cost });
+}
+
+const M5_SEPT_05 = { host: 'Apple M5 Pro', measuredAt: '2026-09-05' };
+const M5_SEPT_06 = { host: 'Apple M5 Pro', measuredAt: '2026-09-06' };
+const M5_SEPT_25 = { host: 'Apple M5 Pro', measuredAt: '2026-09-25' };
+
 // EFFECT_BUDGET — the optional work the resident renderer ships and what each
 // quality level keeps. Key order is the shedding order: embellishment first,
 // depth cues and the night's light last. Every level entry states what ships
@@ -27,7 +37,7 @@ const FOOTPRINT_FIELD_BYTES = FOOTPRINT_FIELD_RECT.width * FOOTPRINT_FIELD_RECT.
 // Rows dated before 2026-09-28 predate this rule: their bands are per-pass or
 // paired timer observations on a shared host (`ANGLE Metal Renderer: Apple M5
 // Pro`), upper bounds until re-receipted, never portable entitlements. The
-// undated rows (`bloom` through `water-reflection`) are the 0.1 per-pass
+// September 5 rows (bloom, weather and water reflection) are the 0.1 per-pass
 // sampler at 1680x1026, fixed 22:00 clear, FULL, 13-24 rotating samples per
 // pass, 2026-09-05, spanning the dense-24 and dense-100 observations.
 //
@@ -74,14 +84,21 @@ export const EFFECT_BUDGET = Object.freeze({
     bloom: Object.freeze({
         id: 'bloom',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'reduced', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [1.131, 2.232], cpuMsBand: [0.003, 0.085], bytes: 8830080, scope: 'own-pass' }),
+        cost: effectCost({ ...M5_SEPT_05, gpuMsBand: [1.131, 2.232], cpuMsBand: [0.003, 0.085], bytes: 8830080, scope: 'own-pass' }),
+        // Headed WebGPU, 24 agents, clear night FULL, 8 s after 8 s warmup.
+        // Two-pass timestamp means at each FX backing, not a K8 marginal band.
+        halfScreen: effectCost({
+            host: 'NVIDIA GeForce RTX 5070 Ti', measuredAt: '2026-12-31', viewport: [2506, 1396], dpr: 1,
+            z1: { backing: [2466, 1352], samples: 65, meanMs: 0.018958 },
+            z2: { backing: [1234, 677], samples: 58, meanMs: 0.015323 },
+        }),
         staticFallback: 'authored-emission',
         canvas: 'authored-emission',
     }),
     'weather-amplitude': Object.freeze({
         id: 'weather-amplitude',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'reduced', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [1.392, 2.155], cpuMsBand: [0.100, 0.150], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ ...M5_SEPT_05, gpuMsBand: [1.392, 2.155], cpuMsBand: [0.100, 0.150], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'phase-grade',
         canvas: 'canvas-weather',
     }),
@@ -98,7 +115,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'footprint-occlusion': Object.freeze({
         id: 'footprint-occlusion',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'four-steps', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0.05, 0.17], cpuMsBand: [0, 0.01], bytes: FOOTPRINT_FIELD_BYTES, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0.05, 0.17], cpuMsBand: [0, 0.01], bytes: FOOTPRINT_FIELD_BYTES, scope: 'shared-scene-envelope' }),
         staticFallback: 'direct-light',
         canvas: 'ground-courses-only',
     }),
@@ -115,7 +132,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'cloud-courses': Object.freeze({
         id: 'cloud-courses',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.01], bytes: 262144, scope: 'shared-composite-envelope' }),
+        cost: effectCost({ ...M5_SEPT_25, gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.01], bytes: 262144, scope: 'shared-composite-envelope' }),
         staticFallback: 'frozen-offset',
         canvas: 'cached-course-tile',
     }),
@@ -137,7 +154,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'sea-weather': Object.freeze({
         id: 'sea-weather',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 16384, scope: 'shared-composite-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 16384, scope: 'shared-composite-envelope' }),
         staticFallback: 'frozen-offset',
         canvas: 'none',
     }),
@@ -153,7 +170,7 @@ export const EFFECT_BUDGET = Object.freeze({
     grassGust: Object.freeze({
         id: 'grassGust',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'off', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'baked-grass',
         canvas: 'step-overlay',
     }),
@@ -170,7 +187,7 @@ export const EFFECT_BUDGET = Object.freeze({
     stillPaws: Object.freeze({
         id: 'stillPaws',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'baked-mirror',
         canvas: 'step-overlay',
     }),
@@ -179,7 +196,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'aerial-perspective': Object.freeze({
         id: 'aerial-perspective',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-composite-envelope' }),
+        cost: effectCost({ ...M5_SEPT_25, gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-composite-envelope' }),
         staticFallback: 'none',
         canvas: 'cached-haze-stamp',
     }),
@@ -207,7 +224,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'low-mist': Object.freeze({
         id: 'low-mist',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.3], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'frozen-offset',
         canvas: 'fog-banks',
     }),
@@ -229,14 +246,14 @@ export const EFFECT_BUDGET = Object.freeze({
     'wet-ground': Object.freeze({
         id: 'wet-ground',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.3], cpuMsBand: [0, 0.01], bytes: 4915200, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.3], cpuMsBand: [0, 0.01], bytes: 4915200, scope: 'shared-scene-envelope' }),
         staticFallback: 'static',
         canvas: 'uniform-wet',
     }),
     'water-reflection': Object.freeze({
         id: 'water-reflection',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'on' }),
-        cost: Object.freeze({ gpuMsBand: [1.392, 2.155], cpuMsBand: [0.100, 0.150], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ ...M5_SEPT_05, gpuMsBand: [1.392, 2.155], cpuMsBand: [0.100, 0.150], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'authored-water',
         canvas: 'authored-water',
     }),
@@ -258,7 +275,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'exposure-envelope': Object.freeze({
         id: 'exposure-envelope',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'on' }),
-        cost: Object.freeze({ gpuMsSavedBand: [0.143, 0.679], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ ...M5_SEPT_06, gpuMsSavedBand: [0.143, 0.679], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'same-envelope',
         canvas: 'same-envelope',
     }),
@@ -275,7 +292,7 @@ export const EFFECT_BUDGET = Object.freeze({
     waterCrests: Object.freeze({
         id: 'waterCrests',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.25], cpuMsBand: [0, 0.005], bytes: 1179648, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.25], cpuMsBand: [0, 0.005], bytes: 1179648, scope: 'shared-scene-envelope' }),
         staticFallback: 'frozen-static-dashes',
         canvas: 'step-overlay',
     }),
@@ -285,7 +302,7 @@ export const EFFECT_BUDGET = Object.freeze({
     glitterPath: Object.freeze({
         id: 'glitterPath',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'static' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.08], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.08], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'static-speck-set',
         canvas: 'step-overlay',
     }),
@@ -294,7 +311,7 @@ export const EFFECT_BUDGET = Object.freeze({
     rainRings: Object.freeze({
         id: 'rainRings',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'static' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.08], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.08], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'static-ring-set',
         canvas: 'step-overlay',
     }),
@@ -304,7 +321,7 @@ export const EFFECT_BUDGET = Object.freeze({
     coastSwash: Object.freeze({
         id: 'coastSwash',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.12], cpuMsBand: [0, 0.005], bytes: 2359296, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.12], cpuMsBand: [0, 0.005], bytes: 2359296, scope: 'shared-scene-envelope' }),
         staticFallback: 'baked-foam-lace',
         canvas: 'step-overlay',
     }),
@@ -313,7 +330,7 @@ export const EFFECT_BUDGET = Object.freeze({
     shallowCaustics: Object.freeze({
         id: 'shallowCaustics',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.005], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'seabed-specks',
         canvas: 'step-overlay',
     }),
@@ -327,7 +344,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'time-grade': Object.freeze({
         id: 'time-grade',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'on' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.35], cpuMsBand: [0, 0.01], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ ...M5_SEPT_25, gpuMsBand: [0, 0.35], cpuMsBand: [0, 0.01], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'same-grade',
         canvas: 'same-grade',
     }),
@@ -339,7 +356,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'wet-reflection': Object.freeze({
         id: 'wet-reflection',
         levels: Object.freeze({ FULL: 'eight-sources', REDUCED: 'four-sources', MINIMAL: 'static-wet-darkening' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.35], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.35], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'static-wet-darkening',
         canvas: 'cached-stepped-stamps',
     }),
@@ -351,7 +368,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'palette-ramp': Object.freeze({
         id: 'palette-ramp',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.005], bytes: 132, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ ...M5_SEPT_06, gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.005], bytes: 132, scope: 'shared-scene-envelope' }),
         staticFallback: 'authored-albedo',
         canvas: 'authored-albedo',
     }),
@@ -368,14 +385,22 @@ export const EFFECT_BUDGET = Object.freeze({
     // opening at 5120x1440. NE P2.6 — LIGHT_TILE_SLOTS 16 -> 24 and
     // FIXTURE_LIGHT_RESERVE 12 -> 24 to hold the wider night pools; a fresh
     // K8 receipt at 1920x1080 and 5120x1440 is pending (`gpu-burst.mjs`).
-    // Band: the ceiling is the whole FULL - MINIMAL real-frame delta
-    // (WebPlatformGPU appburst, dense-24 22:00 z2 4880x1392, 4.02 - 1.55 ms,
-    // which also sheds bloom and occlusion) until the re-receipt lands;
-    // 60 Hz assumed.
+    // The RTX zoom-1 ceiling covers all 108 lights at 2466x1352. The older
+    // 2.47 ms FULL - MINIMAL delta at 4880x1392 also shed bloom and occlusion.
     'light-admission': Object.freeze({
         id: 'light-admission',
         levels: Object.freeze({ FULL: 128, REDUCED: 64, MINIMAL: 24 }),
-        cost: Object.freeze({ gpuMsBand: [0, 2.47], cpuMsBand: [0, 0.01], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({
+            host: 'NVIDIA GeForce RTX 5070 Ti',
+            measuredAt: '2026-12-31',
+            zoom: 1,
+            lights: 108,
+            backing: Object.freeze([2466, 1352]),
+            gpuMsBand: [0, 0.98],
+            cpuMsBand: [0, 0.01],
+            bytes: 0,
+            scope: 'shared-scene-envelope',
+        }),
         staticFallback: 'ranked-admission',
         canvas: 'feed-ranked-48',
     }),
@@ -400,7 +425,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'light-clusters': Object.freeze({
         id: 'light-clusters',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'on' }),
-        cost: Object.freeze({ gpuMsSavedBand: [1.28, 16.96], cpuMsBand: [0, 0.1], bytes: 84700, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ host: 'Apple M5 Pro', measuredAt: '2026-09-29', gpuMsSavedBand: [1.28, 16.96], cpuMsBand: [0, 0.1], bytes: 84700, scope: 'shared-scene-envelope' }),
         staticFallback: 'flat-light-walk',
         canvas: 'none',
     }),
@@ -421,7 +446,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'particle-depth': Object.freeze({
         id: 'particle-depth',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'on' }),
-        cost: Object.freeze({
+        cost: effectCost({
             gpuMsBand: [0, 0.15],
             cpuMsBand: [0, 0.03],
             bytes: 0,
@@ -445,7 +470,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'world-rain': Object.freeze({
         id: 'world-rain',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.15], cpuMsBand: [0, 0.03], bytes: 1664, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.15], cpuMsBand: [0, 0.03], bytes: 1664, scope: 'shared-scene-envelope' }),
         staticFallback: 'canvas-weather',
         canvas: 'canvas-weather',
     }),
@@ -458,7 +483,7 @@ export const EFFECT_BUDGET = Object.freeze({
     bodyReflections: Object.freeze({
         id: 'bodyReflections',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'off', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.03], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.03], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'none',
         canvas: 'none',
     }),
@@ -468,7 +493,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'carried-artifacts': Object.freeze({
         id: 'carried-artifacts',
         levels: Object.freeze({ FULL: 48, REDUCED: 24, MINIMAL: 0 }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.04], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.04], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'static-stamp',
         canvas: 'overlay-stamp',
     }),
@@ -486,7 +511,7 @@ export const EFFECT_BUDGET = Object.freeze({
         id: 'carried-lanterns',
         // NE v0.67.1 L: lifted from 12/6/0 so moving/scattered carriers keep pools at z1.
         levels: Object.freeze({ FULL: 24, REDUCED: 12, MINIMAL: 0 }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.02], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'static-stamp',
         canvas: 'frame-pool-courses',
     }),
@@ -500,7 +525,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'lamp-silhouettes': Object.freeze({
         id: 'lamp-silhouettes',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.5], bytes: 0, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.05], cpuMsBand: [0, 0.5], bytes: 0, scope: 'shared-scene-envelope' }),
         staticFallback: 'stepped-trails',
         canvas: 'stepped-trails',
     }),
@@ -527,7 +552,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'sundial-shade': Object.freeze({
         id: 'sundial-shade',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.01], bytes: 8650752, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.24], cpuMsBand: [0, 0.01], bytes: 8650752, scope: 'shared-scene-envelope' }),
         staticFallback: 'none',
         canvas: 'shade-field',
     }),
@@ -558,7 +583,7 @@ export const EFFECT_BUDGET = Object.freeze({
     'sundial-receivers': Object.freeze({
         id: 'sundial-receivers',
         levels: Object.freeze({ FULL: 'on', REDUCED: 'on', MINIMAL: 'off' }),
-        cost: Object.freeze({ gpuMsBand: [0, 0.17], cpuMsBand: [0, 0.01], bytes: 8650752, scope: 'shared-scene-envelope' }),
+        cost: effectCost({ gpuMsBand: [0, 0.17], cpuMsBand: [0, 0.01], bytes: 8650752, scope: 'shared-scene-envelope' }),
         staticFallback: 'none',
         canvas: 'ground-layer-only',
     }),

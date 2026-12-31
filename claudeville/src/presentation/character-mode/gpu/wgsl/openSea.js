@@ -23,7 +23,7 @@ fn shadeOpenSea(cell: vec2f) -> vec3f {
     let order = waterBayer4(cell);
     var skyCourse = 3;
     if (frame.skyFar.w > 0.0) { skyCourse = fresnelCourse(cell); }
-    let texelPx = (cell + 0.5 + frame.cameraXy) * frame.cameraScale;
+    let texelPx = nativePixel((cell + 0.5 + frame.cameraXy) * frame.cameraScale);
     let t = cell.y - OPEN_SEA_HORIZON_Y;
     let excess = islandExcess(cell + 0.5);
     let clock = frame.waterFx.x;
@@ -40,7 +40,7 @@ fn shadeOpenSea(cell: vec2f) -> vec3f {
     let near = seaNear(excess);
     var marked = false;
     var c: vec3f;
-    let glint = glintDash(cell, texelPx, frame.glint, frame.cameraScale, tick);
+    let glint = glintDash(cell, texelPx, frame.glint, frame.cameraScale * frame.fxDivisor, tick);
     if (glint > 0.5) {
         let stopColor = frame.glintStops[select(1, 0, glint > 1.5)].xyz * mix(1.0, 0.86, frame.seaSunBand);
         c = applyTimeGrade(stopColor, true);
@@ -92,7 +92,7 @@ fn shadeOpenSea(cell: vec2f) -> vec3f {
         if (calm && seaCalmLane(cell)) { take = max(take, ${SEA_STATE.laneWeight.toFixed(2)}); }
         if (take > 0.0 && skyCourse == 3) {
             var sky = frame.waterSky.rgb;
-            if (inSunRoad(cell, texelPx, frame.glint, frame.cameraScale)) { sky = frame.skyFar.rgb; }
+            if (inSunRoad(cell, texelPx, frame.glint, frame.cameraScale * frame.fxDivisor)) { sky = frame.skyFar.rgb; }
             c = capSaturation(seaSkyHue(c, sky, take), waterMaxSat());
         }
     }
@@ -119,7 +119,7 @@ fn shadeOpenSea(cell: vec2f) -> vec3f {
         if (k < 0.5) { hw = 1.0; } else if (k < 1.5) { hw = 0.6; } else if (k < 2.5) { hw = 0.28; }
         c = mix(c, frame.seaHaze.rgb, hw);
     }
-    c = applyGradeVignette(c, texelPx, frame.resolution);
+    c = applyGradeVignette(c, texelPx, frame.nativeResolution);
     if (frame.mist.w > 0.0) {
         // MS-1 — the low mist on open water: fair/frosty-dawn radiation mist
         // hugs the island coves and tapers offshore, while fog weather holds;
@@ -140,7 +140,7 @@ fn shadeOpenSea(cell: vec2f) -> vec3f {
             c = applyMist(c, course, crestTint, false);
         }
     } else {
-        let groundFog = clamp(frame.weather.y, 0.0, 1.0) * smoothstep(0.18, 0.98, 1.0 - texelPx.y / max(1.0, frame.resolution.y));
+        let groundFog = clamp(frame.weather.y, 0.0, 1.0) * smoothstep(0.18, 0.98, 1.0 - texelPx.y / max(1.0, frame.nativeResolution.y));
         var fogged = mix(c, frame.fogColor, groundFog * 0.48);
         let fogRise = dot(fogged - c, GRADE_LUMA);
         if (fogRise > 0.06) { fogged = mix(c, fogged, 0.06 / fogRise); }

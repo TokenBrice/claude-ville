@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { assertShaderUses, captureWebGlPrograms, scalarShaderExpression } from './support/shader-probe.mjs';
 import { GpuWorldRenderer, SEA_SWELL_GLSL } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRenderer.js';
@@ -66,8 +67,11 @@ test('both display composites preserve sky bloom at zero coverage and filter wit
     assert.match(wgsl, /bloom\.texel \* select\(0\.5, 0\.75, bloom\.blur == 0u\)/);
 });
 
-test('WebGL2 gates textured terrain relief at integer zoom without losing the selected mode', t => {
-    const { gl } = captureWebGlPrograms();
+for (const specialize of [true, false]) test(`WebGL2 gates textured terrain relief at integer zoom without losing the selected mode (${specialize ? 'specialized' : 'generic'})`, t => {
+    t.mock.method(console, 'warn', () => {});
+    const { renderer: probe, gl, draws, terrain: terrainSource } = captureWebGlPrograms({ specialize });
+    assert.equal(probe.terrainProgram !== null, specialize);
+    assert.equal(terrainSource !== null, specialize);
     const terrain = {
         id: 'terrain:static', textureKey: 'stone', source: { width: 8, height: 8 },
         materialSource: { width: 8, height: 8 }, material: 1, width: 8, height: 8, x: 0, y: 0,
@@ -86,15 +90,67 @@ test('WebGL2 gates textured terrain relief at integer zoom without losing the se
         assert.equal(renderer.groundReliefSupported, supported, search);
         for (const [mode, strength] of [['off', 0], ['subtle', 1], ['rich', 1.65]]) {
             assert.equal(renderer.setSurfaceRelief(mode), mode);
+            draws.length = 0;
             assert.equal(renderer.render({ records: [terrain], camera: { zoom: 2 }, feed: { timeMs: 1234 } }), true);
-            const uniforms = renderer.sceneProgram.uniforms;
-            assert.deepEqual(uniforms.get('u_terrainBatch'), [1]);
+            const program = specialize ? renderer.terrainProgram : renderer.sceneProgram;
+            assert.equal(draws[0], program, 'the terrain batch draws with its own program');
+            const uniforms = program.uniforms;
+            // The specialized program folds the flag into a constant.
+            assert.deepEqual(uniforms.get('u_terrainBatch'), specialize ? undefined : [1]);
             assert.deepEqual(uniforms.get('u_hasMaterialMap'), [1]);
             assert.deepEqual(uniforms.get('u_albedoPaged'), [0]);
             assert.deepEqual(uniforms.get('u_fatPixels'), [0]);
             assert.deepEqual(uniforms.get('u_surfaceReliefStrength'), [supported ? Math.fround(strength) : 0], search);
         }
         renderer.dispose();
+    }
+});
+
+test('the specialize switch boots one generic WebGL2 scene program', () => {
+    // The switch is read once per module graph, so it needs its own process.
+    const probe = new URL('./support/shader-probe.mjs', import.meta.url).href;
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        globalThis.__cvSceneOptions = { specialize: false };
+        const { captureWebGlPrograms } = await import(${JSON.stringify(probe)});
+        const { renderer, scene, sprite, terrain } = captureWebGlPrograms();
+        console.log(JSON.stringify([renderer.terrainProgram ?? null, terrain, sprite === scene,
+            renderer.sceneProgram.active.has('u_terrainBatch')]));
+    `], { encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(JSON.parse(stdout), [null, null, true, true]);
+});
+
+test('each specialized program strips the other kind\'s uniforms and shading', () => {
+    const { renderer, sprite, terrain, scene } = captureWebGlPrograms();
+    const uses = [['applyPuddle(', false, true], ['puddleAt(', false, true], ['= bodyNightHue(', true, false]];
+    const wgsl = kind => assembleScene({ kind });
+    for (const [token, inSprite, inTerrain] of uses) {
+        for (const [source, expected] of [[sprite, inSprite], [terrain, inTerrain], [scene, true],
+            [wgsl('sprite'), inSprite], [wgsl('terrain'), inTerrain], [wgsl('generic'), true]]) {
+            assert.equal(source.includes(token), expected, token);
+        }
+    }
+    const { sceneUniforms, terrainUniforms } = renderer;
+    assert.equal(sceneUniforms.u_puddleGround, null);
+    assert.ok(terrainUniforms.u_puddleGround);
+    assert.equal(sceneUniforms['u_terrainMask[0]'], null);
+    assert.ok(terrainUniforms['u_terrainMask[0]']);
+    assert.ok(sceneUniforms.u_paletteLut);
+    assert.equal(terrainUniforms.u_paletteLut, null);
+});
+
+test('both shaders walk sparse masks for ground and water, and reuse packed pairs', () => {
+    const { scene } = captureWebGlPrograms();
+    for (const source of [scene, assembleScene()]) {
+        assertShaderUses(source, 'sparseLights = waterMaterial || (recvClass == 0 && recvH == 0.0)');
+        assertShaderUses(source, 'if (word != lightPairWord) { lightPairWord = word');
+        // Word 0 is read only on the union branch.
+        const sparse = source.slice(source.indexOf('if (sparseLights)'));
+        assert.match(sparse.slice(0, sparse.indexOf('else')), /receiverMask = /);
+        assert.equal(source.split(/\(lightTile\.x \* 25, lightTile\.y\)/).length - 1, 1);
+        // Upright receivers see water-only lights again and must reject them.
+        assert.match(source, /if \(\(lightFlags & 4u\) != 0u\) (?:\{ )?continue;/);
+        assert.equal((source.match(/length\(toReceiver\)/g) || []).length, 1);
     }
 });
 

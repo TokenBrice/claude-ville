@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { packReceiverTiles } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 
 import {
     FIXTURE_LIGHT_RESERVE,
@@ -184,6 +185,51 @@ test('the clustered walk visits every admitted light wherever it can light, in a
             for (let k = 0; k < walk.length; k++) {
                 assert.ok(walk[k] < bins.admitted.length);
                 if (k > 0) assert.ok(walk[k] > walk[k - 1], `tile ${tx},${ty} out of order`);
+            }
+        }
+    }
+});
+
+test('packed receiver masks keep union order, all 24 bits, and global indices through 255', () => {
+    const admitted = Array.from({ length: 256 }, (_, n) => light(String(n), 30, 30, { role: n % 2 ? 'fixture' : 'point' }));
+    const index = Uint16Array.from([24, ...Array.from({ length: 24 }, (_, i) => 232 + i)]);
+    const before = index.slice();
+    const words = packReceiverTiles({ tilesX: 1, admitted, index }, { xy: [0, 0], scale: 1 }, false, new Uint16Array(25).fill(65535));
+    assert.deepEqual(index, before);
+    assert.equal(words[0], 24);
+    for (let i = 0; i < 24; i++) assert.equal((words[1 + (i >> 1)] >> (8 * (i & 1))) & 255, index[i + 1]);
+    assert.deepEqual([...words.slice(13)], [65535, 255, 65535, 255, 0xaaaa, 0xaa, 0, 0, 0, 0, 0, 0]);
+});
+
+test('ground, upright and water masks conservatively cover each projected reach including wet and water-only columns', () => {
+    const lights = [
+        light('attention', 181, 115, { role: 'attention' }),
+        light('lamp', 125, 124, { role: 'fixture', radius: 55, height: 77 }),
+        { ...light('beacon', 166, 107, { role: 'fixture', radius: 32, height: 81 }), waterOnly: true, columnReach: 2 },
+        light('point', 91, 218),
+    ];
+    for (const wet of [false, true]) for (const scale of [1, 1.37, 2]) {
+        const view = { ...VIEW, cap: 24, scale, cameraX: -20.25, cameraY: 6.125, wet };
+        const bins = binGpuLights(lights, view);
+        const packed = packReceiverTiles(bins, { xy: [view.cameraX, view.cameraY], scale }, wet);
+        const hit = (tx, ty, x0, y0, x1, y1) => (x0 - 1 + view.cameraX) * scale - 2 < (tx + 1) * 64
+            && (x1 + 1 + view.cameraX) * scale + 2 >= tx * 64
+            && (y0 - 1 + view.cameraY) * scale - 2 < (ty + 1) * 64
+            && (y1 + 1 + view.cameraY) * scale + 2 >= ty * 64;
+        for (let y = 0; y < bins.tilesY; y++) for (let x = 0; x < bins.tilesX; x++) {
+            const base = (y * bins.tilesX + x) * 25;
+            const union = tileWalk(bins, x * 64, y * 64);
+            assert.equal(packed[base], union.length);
+            for (const [n, slot] of union.entries()) {
+                const l = bins.admitted[slot];
+                const { footX: fx, footY: fy, radiusWorld: r, waterOnly } = l;
+                const start = fy + (waterOnly ? l.height : 0);
+                const half = 7 + Math.floor(r / 32);
+                const mask = offset => Boolean(packed[base + offset + (n >> 4)] & (1 << (n & 15)));
+                assert.equal(mask(13), !waterOnly && hit(x, y, fx - r, fy - r / 2, fx + r, fy + r * (wet ? 1.3 : 0.5)));
+                assert.equal(mask(15), !waterOnly);
+                assert.equal(mask(17), l.role === LIGHT_ROLE_CODES.fixture && hit(x, y, fx - half, start - 2,
+                    fx + half, start + 1.8 * r * (l.columnReach || 1) + 2));
             }
         }
     }

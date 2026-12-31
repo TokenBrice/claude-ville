@@ -236,6 +236,7 @@ export class TopBar {
             rateWrap: document.getElementById('statRateWrap'),
             tokensLabel: document.querySelector('#statRateWrap .topbar__stat-label'),
             fps: document.getElementById('statFps'),
+            backendNote: document.getElementById('worldBackendNote'),
         };
         this.els.center = this.els.root?.querySelector('.topbar__center') || null;
         this._initPopoverCoordination();
@@ -355,6 +356,8 @@ export class TopBar {
 
         this._onFps = (fps) => this.renderFps(fps);
         eventBus.on(EVENTS.FPS_UPDATED, this._onFps);
+        this._onWorldBackend = payload => this._renderWorldBackend(payload);
+        eventBus.on(EVENTS.WORLD_BACKEND, this._onWorldBackend);
         this._onAtmosphere = snapshot => this._renderWitnessClock(snapshot);
         eventBus.on(EVENTS.ATMOSPHERE_UPDATED, this._onAtmosphere);
 
@@ -1174,6 +1177,32 @@ export class TopBar {
             : 'World render-loop frames per second, averaged over at least 500 ms; includes reused idle frames';
     }
 
+    _renderWorldBackend(payload) {
+        const note = this.els.backendNote;
+        if (!note) return;
+        const { mode, degraded, code } = payload ?? {};
+        const backend = { webgl: 'WebGL2', canvas: 'Canvas' }[mode];
+        const next = { retrying: 'Retrying in the background.', stopped: 'Reload to try again.' }[code];
+        let tip;
+        if (degraded === true && backend && next) {
+            tip = `WebGPU is unavailable, so the World runs on ${backend}. ${next}`;
+        } else if (degraded === true && mode === 'canvas' && code === 'canvas-crash-lock') {
+            // Two crashes in two minutes, or one that could not be recorded.
+            tip = 'The GPU process crashed, so the World runs on Canvas until you reload.';
+        }
+        note.removeAttribute('title');
+        note.hidden = !tip;
+        if (!tip) {
+            setText(note, '');
+            delete note.dataset.tip;
+            note.removeAttribute('aria-label');
+            return;
+        }
+        setText(note, backend.toUpperCase());
+        note.dataset.tip = tip;
+        setAttr(note, 'aria-label', tip);
+    }
+
     _startTimer() {
         let dashboardMinute = null;
         this.timeInterval = setInterval(() => {
@@ -1236,6 +1265,8 @@ export class TopBar {
             () => eventBus.off(EVENTS.AGENT_UPDATED, this._onUpdate),
             () => eventBus.off(EVENTS.AGENT_REMOVED, this._onUpdate),
             () => eventBus.off(EVENTS.FPS_UPDATED, this._onFps),
+            () => eventBus.off(EVENTS.WORLD_BACKEND, this._onWorldBackend),
+            () => this._renderWorldBackend(null),
             () => eventBus.off(EVENTS.VILLAGE_STATE, this._onVillageState),
             () => eventBus.off(EVENTS.CHRONICLE_STATUS, this._onChronicleStatus),
             () => this.els.center?.removeEventListener('pointerenter', this._onCountsEnter),

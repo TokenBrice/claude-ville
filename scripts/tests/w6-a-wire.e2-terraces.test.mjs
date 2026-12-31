@@ -16,7 +16,7 @@ import { SceneryEngine } from '../../claudeville/src/presentation/character-mode
 import { solveOrcaVelocity } from '../../claudeville/src/presentation/character-mode/CrowdOrca.js';
 import { bakeGround } from '../../claudeville/src/presentation/character-mode/GroundBake.js';
 import { massingFacets } from '../../claudeville/src/presentation/character-mode/ShadeField.js';
-import { buildGpuWorldRecords } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
+import { buildGpuWorldRecords, terrainPlaneTexture } from '../../claudeville/src/presentation/character-mode/gpu/GpuSceneBuilder.js';
 import { hullRecords } from '../../claudeville/src/presentation/character-mode/HarborHulls.js';
 import { GpuWorldRendererWebGPU, planarMirrorFoot } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldRendererWebGPU.js';
 import { SURFACE_DEPTH_WGSL } from '../../claudeville/src/presentation/character-mode/gpu/wgsl/scene.js';
@@ -476,4 +476,35 @@ test('a blocked foothold is rescued on its own surface only', () => {
     assert.equal(paths.nearestWalkable(8, 11, 8, 999), null);
     const deck = paths.nearestWalkable(8, 11, 8, 2);
     assert.ok(pilot.getSurface(deck.tileX, deck.tileY, 2));
+});
+
+test('terrain occupancy covers the inclusive ray loop at every 1/64-tile flat anchor', () => {
+    const texture = terrainPlaneTexture(village);
+    assert.equal(texture, terrainPlaneTexture(village));
+    const { occupancy, data } = texture;
+    const [low, high] = village.heightRange;
+    assert.deepEqual([texture.width, texture.height, occupancy.length], [40, 40, 8]);
+    const seen = new Uint32Array(8);
+    let skipped = 0;
+    for (let y = 0; y < 40 * 64; y++) {
+        const j0 = Math.max(0, Math.floor(y / 64 + low / 32));
+        const j1 = Math.min(39, Math.floor(y / 64 + high / 32));
+        for (let x = 0; x < 40 * 64; x++) {
+            const i0 = Math.max(0, Math.floor(x / 64 + low / 32));
+            const i1 = Math.min(39, Math.floor(x / 64 + high / 32));
+            const bit = Math.floor((x >> 6) * 16 / 40) + 16 * Math.floor((y >> 6) * 16 / 40);
+            const occupied = occupancy[bit >>> 5] & (1 << (bit & 31));
+            if (!occupied) skipped++;
+            for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+                if (data[(j * 40 + i) * 4 + 3] === 0) continue;
+                if (!occupied) assert.fail(`missed cell ${i},${j} at ${x}/64,${y}/64`);
+                seen[bit >>> 5] |= 1 << (bit & 31);
+            }
+        }
+    }
+    assert.deepEqual(seen, occupancy);
+    assert.ok(skipped > 0.65 * 40 * 40 * 64 * 64);
+    for (const heightRange of [undefined, [0, 128], [NaN, 64], [1, -1]]) {
+        assert.deepEqual(terrainPlaneTexture({ surfaces: [], heightRange }).occupancy, new Uint32Array(8).fill(0xffffffff));
+    }
 });

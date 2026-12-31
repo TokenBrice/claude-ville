@@ -557,6 +557,7 @@ export function createPostFxLadder(options = {}) {
         invalidateTimer() {
             state = { ...state, scoreWindow: [], lastScore: 0, lastDriver: 'none', timerVeto: 'waived' };
         },
+        getOverride() { return state.override; },
         getLevel() {
             return state.override ?? state.level;
         },
@@ -630,4 +631,269 @@ export function createPostFxLadder(options = {}) {
 export function worldEffectLevel(renderer) {
     return renderer?.gpuWorld?._compositeQualityLevel
         ?? (renderer?.postFx?.isActive?.() === true ? renderer.postFx.ladder.getLevel() : 0);
+}
+
+// Independent of display pacing. Samples are timed world submissions, with
+// their submission time and cumulative world frame count (readbacks can lag).
+// Keep the shortest trailing window meeting both minima, never beyond 15 s.
+const DUTY_MIN_SAMPLES = 32;
+const DUTY_MIN_MS = 2000;
+const DUTY_MAX_MS = 15000;
+const DUTY_RECOVER_MS = 20000;
+// The projected duty a recovery may reach, and the gain assumed for a lever
+// whose own was dropped: just what a duty under the 9% floor can afford.
+const DUTY_RECOVER_MAX = 0.135;
+const DUTY_UNMEASURED_GAIN = 1.5;
+// Below this an unfocused World is pacing itself, so its duty predicts nothing
+// about full pace.
+const DUTY_PACE_MIN_FPS = 25;
+const CLOCK_SHIFT = 1.15;
+// Chrome rounds timestamps to 65.5 us: a shorter mean cannot resolve a 15% shift.
+const CLOCK_SPAN_MIN_MS = 0.25;
+// Roundoff in the sliding sums must preserve the inclusive 1.15 and 0.135 bounds.
+const DUTY_EPSILON = 1e-12;
+
+function applicableDutyLever(lever, obs, fps) {
+    switch (lever) {
+        case 'pace30': return fps > 33;
+        case 'zoomScale': return Number.isInteger(obs.zoom) && obs.zoom >= 2
+            && (obs.fxDivisor ?? 1) === 1 && obs.fxScaleEligible === true;
+        case 'terrainCadence': return obs.terrainCacheAvailable === true;
+        case 'effects': return (obs.quality ?? 0) < POST_FX_LEVELS.REDUCED;
+        default: return false;
+    }
+}
+
+function sameDutyTarget(a, b) {
+    return a && a.width === b.width && a.height === b.height && a.zoom === b.zoom
+        && a.featureMask === b.featureMask && a.quality === b.quality && a.levers === b.levers;
+}
+
+function sameDutyLoad(a, b) {
+    const near = (from, to) => Math.abs(to - from) <= Math.max(2, Math.ceil(from * 0.1));
+    return near(a.records, b.records) && near(a.lights, b.lights);
+}
+
+// The present pass costs the same per pixel whatever the scene holds, so its
+// ratio is the clock's alone. Null when either side did not time it.
+function presentRatio(reference, spans, pixels) {
+    const before = reference.spans.present / reference.pixels;
+    const after = spans.present / pixels;
+    return before > 0 && after > 0 ? after / before : null;
+}
+
+// One window's per-dispatch means against the reference (wind and ripple steps
+// can skip individual frames, especially after pacing). `scene0` is no evidence
+// where only one side served its ground from the cache. A clock drop must show
+// in the present pass and in every span long enough to resolve one.
+function compareClock(reference, spans, cached) {
+    let before = 0;
+    let after = 0;
+    let slower = spans.present > 0 && reference.spans.present > 0;
+    let changed = false;
+    for (const name of new Set([...Object.keys(reference.spans), ...Object.keys(spans)])) {
+        if (name === 'scene0' && cached !== reference.cached) continue;
+        const from = reference.spans[name] ?? 0;
+        const to = spans[name] ?? 0;
+        if (!(from > 0 && to > 0)) {
+            changed ||= Math.max(from, to) >= CLOCK_SPAN_MIN_MS;
+            continue;
+        }
+        if (name !== 'present' && from < CLOCK_SPAN_MIN_MS) continue;
+        before += from;
+        after += to;
+        if (to / from < CLOCK_SHIFT - DUTY_EPSILON) slower = false;
+    }
+    return { ratio: before > 0 ? after / before : 1, slower, changed };
+}
+
+export function createGpuDutyController({
+    order = [], reportOnly = false, backend = 'webgpu', timerSupported = true, vendor = '',
+    search = '', forcedLevel = null,
+} = {}) {
+    const params = new URLSearchParams(search);
+    const mode = params.get('gpuDuty');
+    const active = backend === 'webgpu' && timerSupported && forcedLevel == null
+        && !params.has('quality') && params.get('postfx') !== '0' && mode !== '0'
+        && (!params.has('sim') || mode === '1');
+    reportOnly = reportOnly || vendor === 'apple' || mode === 'report';
+    const nativeFx = params.get('fxScale') === 'native';
+    const samples = [];
+    let state, work, reference, rebase, pending, overSince, underSince, discardUntil, recoveredAt;
+    let frameSum, spanSum, spanCount;
+
+    function clearWindow() {
+        samples.length = 0;
+        frameSum = 0;
+        spanSum = {};
+        spanCount = {};
+        state.sampleCount = 0;
+        state.gpuDuty = state.dutyNorm = state.worldSubmittedFps = state.recommendedLever = null;
+        overSince = underSince = null;
+    }
+
+    function reset(reason = 'initial') {
+        state = {
+            active, reportOnly, resetReason: reason, clockScale: 1,
+            shedLevers: [], measuredGain: {}, recoveryWaitMs: DUTY_RECOVER_MS,
+            pace30: false, zoomScale: false, terrainCadence: false, dutyFloor: POST_FX_LEVELS.FULL,
+        };
+        work = reference = rebase = pending = null;
+        discardUntil = recoveredAt = -Infinity;
+        clearWindow();
+    }
+
+    function accumulate(obs, sign) {
+        frameSum += sign * obs.frameMs;
+        for (const [name, ms] of Object.entries(obs.spans ?? {})) {
+            if (!Number.isFinite(ms) || ms < 0) continue;
+            spanSum[name] = (spanSum[name] ?? 0) + sign * ms;
+            spanCount[name] = (spanCount[name] ?? 0) + sign;
+        }
+    }
+
+    const frameMsNorm = () => frameSum / samples.length / state.clockScale;
+
+    function step(lever, shed, now) {
+        if (shed) {
+            if (now - recoveredAt <= 30000) state.recoveryWaitMs = Math.min(320000, state.recoveryWaitMs * 2);
+            recoveredAt = -Infinity;
+            delete state.measuredGain[lever];
+            // `effects` itself drops records and lights: its load is the first
+            // one seen after the step.
+            pending = { lever, frameMs: frameMsNorm(), fps: state.worldSubmittedFps, load: lever === 'effects' ? null : work };
+            state.shedLevers.push(lever);
+        } else {
+            recoveredAt = now;
+            state.shedLevers.pop();
+            if (pending?.lever === lever) pending = null;
+        }
+        if (lever === 'effects') state.dutyFloor = shed ? POST_FX_LEVELS.REDUCED : POST_FX_LEVELS.FULL;
+        else state[lever] = shed;
+        discardUntil = now + 1000;
+        clearWindow();
+    }
+
+    // The cache is gone, so the lever saves nothing. Left on the stack it would
+    // hold back every lever shed before it.
+    function dropTerrainCadence() {
+        state.shedLevers = state.shedLevers.filter(name => name !== 'terrainCadence');
+        state.terrainCadence = false;
+        delete state.measuredGain.terrainCadence;
+        if (pending?.lever === 'terrainCadence') pending = null;
+        clearWindow();
+    }
+
+    // A new reference never inherits the old scale unchecked: the present pass
+    // says what the clock did across the change. The same target may confirm
+    // any scale; another one may only lower the scale carried into it, since
+    // its fixed cost per pixel differs.
+    function updateClock(means, key, firstMs) {
+        const pixels = key.width * key.height;
+        const next = scale => ({ spans: means, pixels, cached: state.terrainCadence, scale });
+        if (!reference) {
+            reference = next(1);
+            state.clockScale = 1;
+            return;
+        }
+        const present = presentRatio(reference, means, pixels);
+        if (rebase) {
+            const scale = present === null ? 1 : reference.scale * present;
+            state.clockScale = scale < CLOCK_SHIFT - DUTY_EPSILON ? 1 : Math.min(scale, rebase.maxScale);
+            // The window still mixes in samples of the old work.
+            if (firstMs < rebase.sinceMs) return;
+            reference = next(state.clockScale);
+            rebase = null;
+            return;
+        }
+        const { ratio, slower, changed } = compareClock(reference, means, state.terrainCadence);
+        if (ratio < 1 || changed) {
+            reference = next(Math.max(1, Math.min(state.clockScale, reference.scale * (present ?? Math.min(1, ratio)))));
+            state.clockScale = reference.scale;
+        } else state.clockScale = slower ? reference.scale * ratio : reference.scale;
+    }
+
+    function sample(obs) {
+        const { nowMs: now, frameMs } = obs;
+        if (!active || !Number.isFinite(now) || !Number.isFinite(frameMs) || frameMs < 0
+            || now < discardUntil || now <= samples.at(-1)?.nowMs) return;
+        if (state.terrainCadence && obs.terrainCacheAvailable === false) dropTerrainCadence();
+        const key = {
+            width: obs.width, height: obs.height, zoom: obs.zoom, featureMask: obs.featureMask,
+            quality: obs.quality, records: obs.records ?? 0, lights: obs.lights ?? 0,
+            // Pacing changes clock residency without changing per-frame work, and
+            // the cached ground changes one span, which `compareClock` leaves out.
+            levers: state.shedLevers.filter(name => name !== 'pace30' && name !== 'terrainCadence').join(','),
+        };
+        if (!sameDutyTarget(work, key)) {
+            work = key;
+            rebase = { sinceMs: now, maxScale: state.clockScale };
+            clearWindow();
+        } else if (!sameDutyLoad(work, key)) {
+            // The duty is still the duty: only what the clock compares restarts.
+            work = key;
+            rebase = { sinceMs: now, maxScale: rebase?.maxScale ?? Infinity };
+        }
+        // A gain measured across two loads would credit the lever with the change.
+        if (pending && pending.lever !== 'pace30') {
+            pending.load ??= key;
+            if (!sameDutyLoad(pending.load, key)) pending = null;
+        }
+        samples.push(obs);
+        accumulate(obs, 1);
+        while (now - samples[0].nowMs > DUTY_MAX_MS
+            || (samples.length > DUTY_MIN_SAMPLES && now - samples[1].nowMs >= DUTY_MIN_MS)) {
+            accumulate(samples.shift(), -1);
+        }
+        state.sampleCount = samples.length;
+        const first = samples[0];
+        const elapsed = now - first.nowMs;
+        const fps = obs.submittedFps ?? (obs.worldFrames - first.worldFrames) * 1000 / elapsed;
+        if (samples.length < DUTY_MIN_SAMPLES || elapsed < DUTY_MIN_MS || !Number.isFinite(fps) || fps < 0) {
+            state.gpuDuty = state.dutyNorm = state.worldSubmittedFps = state.recommendedLever = null;
+            overSince = underSince = null;
+            return;
+        }
+        const means = {};
+        for (const name in spanCount) if (spanCount[name]) means[name] = spanSum[name] / spanCount[name];
+        updateClock(means, key, first.nowMs);
+        state.worldSubmittedFps = fps;
+        state.gpuDuty = frameSum / samples.length * fps / 1000;
+        state.dutyNorm = state.gpuDuty / state.clockScale;
+        if (pending) {
+            // Pacing saves submissions, the other levers GPU time per frame. The
+            // World also paces itself, so neither may be credited with the other.
+            const gain = pending.lever === 'pace30' ? pending.fps / fps : pending.frameMs / frameMsNorm();
+            if (Number.isFinite(gain)) {
+                state.measuredGain[pending.lever] = gain;
+                pending = null;
+            }
+        }
+        overSince = state.dutyNorm > 0.15 + DUTY_EPSILON ? overSince ?? now : null;
+        underSince = state.dutyNorm < 0.09 - DUTY_EPSILON ? underSince ?? now : null;
+        const next = overSince === null ? null : order.find(lever => !state.shedLevers.includes(lever)
+            && applicableDutyLever(lever, obs, fps)
+            && !(lever === 'zoomScale' && nativeFx));
+        state.recommendedLever = next ?? null;
+        if (reportOnly) return;
+        const last = state.shedLevers.at(-1);
+        if (next && now - overSince >= 6000) step(next, true, now);
+        else if (last && underSince !== null && now - underSince >= state.recoveryWaitMs
+            && canRecover(last, fps)) step(last, false, now);
+    }
+
+    function canRecover(lever, fps) {
+        let gain = state.measuredGain[lever] ?? DUTY_UNMEASURED_GAIN;
+        if (lever === 'pace30') {
+            if (fps < DUTY_PACE_MIN_FPS) return false;
+            gain = Math.max(gain, 60 / fps);
+        }
+        return state.dutyNorm * gain <= DUTY_RECOVER_MAX + DUTY_EPSILON;
+    }
+
+    reset();
+    return {
+        sample, reset,
+        getState: () => ({ ...state, shedLevers: [...state.shedLevers], measuredGain: { ...state.measuredGain } }),
+    };
 }

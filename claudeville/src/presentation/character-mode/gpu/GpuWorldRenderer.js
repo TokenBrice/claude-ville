@@ -1,4 +1,5 @@
 import { finite, clampBetween as clamp } from '../../../domain/utils/ColorMath.js';
+import { sceneOptions, terrainMaskFor } from './GpuSceneOptions.js';
 import { SURFACE_RELIEF_DEFAULT, normalizeSurfaceRelief, surfaceReliefStrengthFor } from '../../shared/DisplaySettings.js';
 import { coastFieldTexels } from '../CoastBake.js';
 import { mirrorStormDrop, waterMoodFor } from '../CoastMood.js';
@@ -14,7 +15,7 @@ import { GpuAlbedoPage } from './GpuAlbedoPage.js';
 import { GpuFrameReuse, stageGpuFrameBindings } from './GpuFrameReuse.js';
 import {
     createWaterFx, createAtmosphereCourses, createSeaState, createSeaWeather, createPuddleUniforms, cloudTile,
-    resolveCamera, resolveFrameGrade, resolveWeatherUniform, resolveWaterFx, resolveDiurnalFrame, resolveLights,
+    resolveCamera, resolveFxCamera, resolveFrameGrade, resolveWeatherUniform, resolveWaterFx, resolveDiurnalFrame, resolveLights,
     resolvePaletteLut, agentPaletteLut, resolvePuddles, resolveSeaWeather, resolveOccluderChannel, resolveFatPixels,
 } from './GpuFrameState.js';
 import {
@@ -27,7 +28,7 @@ import {
     LIGHT_TILE_STRIDE, buildStableGpuBatches,
 } from './GpuWorldPolicy.js';
 import {
-    GpuWorldRendererShared, initializeWorldRenderer, TARGET_RETENTION_MS, BLOOM_SCALE, resizeWorldBacking,
+    GpuWorldRendererShared, initializeWorldRenderer, TARGET_RETENTION_MS, bloomExtent, resizeWorldBacking,
     trimTextureCache, recordPass, recordFrameTimerSample, captureRecordWords, GPU_PASS_NAMES, worldDiagnostics,
     accountSourceTextures, worldMemoryBudgets, MAX_CACHED_TEXTURE_BYTES, RAIN_SPLASH_BITS,
 } from './GpuWorldRendererShared.js';
@@ -40,7 +41,7 @@ import {
 } from './glsl/composite.js';
 import { PARTICLE_VERTEX, PARTICLE_FRAGMENT } from './glsl/particle.js';
 import { RAIN_VERTEX, RAIN_FRAGMENT } from './glsl/rain.js';
-import { QUAD_VERTEX, SCENE_FRAGMENT, quadVertexSource, captureFragmentSource } from './glsl/scene.js';
+import { QUAD_VERTEX, SCENE_FRAGMENT, sceneFragmentSource, quadVertexSource, captureFragmentSource } from './glsl/scene.js';
 import { SEA_WEATHER_UNIFORM_NAMES } from './glsl/water.js';
 import { POST_FX_LEVELS } from '../postfx/PostFxLadder.js';
 import { SCENE_SAMPLER_UNITS } from './WorldLookConstants.js';
@@ -283,15 +284,40 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         // Submit the entire cold batch before any status/location query can
         // fence the driver's shader compiler. Construction stays synchronous.
         const pendingPrograms = [];
-        this.sceneProgram = createProgram(gl, QUAD_VERTEX, SCENE_FRAGMENT, pendingPrograms);
+        this.sceneProgram = createProgram(gl, QUAD_VERTEX,
+            sceneOptions.specialize ? sceneFragmentSource('sprite') : SCENE_FRAGMENT, pendingPrograms);
         this.particleProgram = createProgram(gl, PARTICLE_VERTEX, PARTICLE_FRAGMENT, pendingPrograms);
         this.rainProgram = createProgram(gl, RAIN_VERTEX, RAIN_FRAGMENT, pendingPrograms);
         this.bloomProgram = createProgram(gl, FULLSCREEN_VERTEX, BLOOM_FRAGMENT, pendingPrograms);
         this.compositeProgram = createProgram(gl, FULLSCREEN_VERTEX, COMPOSITE_FRAGMENT, pendingPrograms);
         this.markProgram = createProgram(gl, QUAD_VERTEX, MARK_FRAGMENT, pendingPrograms);
-        validatePrograms(gl, pendingPrograms);
+        if (sceneOptions.specialize) {
+            this.terrainProgram = createProgram(gl, QUAD_VERTEX, sceneFragmentSource('terrain'), pendingPrograms);
+            // All links are in flight. Only scene errors can use the generic fallback.
+            const sprite = pendingPrograms.shift();
+            const terrain = pendingPrograms.pop();
+            try {
+                validatePrograms(gl, pendingPrograms);
+            } catch (error) {
+                for (const { program, vertex, fragment } of [sprite, terrain]) {
+                    gl.deleteShader(vertex);
+                    gl.deleteShader(fragment);
+                    gl.deleteProgram(program);
+                }
+                this.terrainProgram = this.sceneProgram = null;
+                throw error;
+            }
+            try {
+                validatePrograms(gl, [sprite, terrain]);
+            } catch (error) {
+                if (gl.isProgram(this.sceneProgram)) gl.deleteProgram(this.sceneProgram);
+                this.terrainProgram = this.sceneProgram = null;
+                this.sceneProgram = createProgram(gl, QUAD_VERTEX, SCENE_FRAGMENT);
+                console.warn('[GpuWorldRenderer] using generic scene shader:', error);
+            }
+        } else validatePrograms(gl, pendingPrograms);
         this.timerExtension = gl.getExtension?.('EXT_disjoint_timer_query_webgl2') || null;
-        this.sceneUniforms = uniformLocations(gl, this.sceneProgram, [
+        const sceneNames = [
             'u_camera', 'u_resolution', 'u_fatPixels', 'u_albedo', 'u_albedoPage', 'u_albedoPaged', 'u_materialMap', 'u_emissiveMap',
             'u_hasMaterialMap', 'u_occluderMap', 'u_hasOccluderMap', 'u_surfaceOffset', 'u_packedGeometry', 'u_hasEmissiveMap', 'u_emitterRoles',
             ...GRADE_UNIFORM_NAMES,
@@ -304,14 +330,22 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
             'u_waterMood', 'u_waterSky', 'u_seaSky', 'u_swellDrift',
             'u_cycleOffset', 'u_coastField', 'u_coastRect', 'u_mirrorRect', 'u_mirrorBreak', 'u_waterFx', 'u_glint', 'u_glintStops[0]',
             'u_starlight',
-            'u_terrainBatch', 'u_cueRuns',
+            'u_terrainBatch', 'u_terrainMask[0]', 'u_cueRuns',
             'u_wetness',
             'u_puddleMask', 'u_puddleRect', 'u_puddles', 'u_puddleSky', 'u_puddleGround', 'u_groundWeather',
             'u_paletteLut', 'u_hasPaletteLut', 'u_firelight',
             ...ATMOSPHERE_COURSE_UNIFORM_NAMES,
             ...SEA_WEATHER_UNIFORM_NAMES,
             'u_grassGust', 'u_stillWater', 'u_surfGlow',
-        ]);
+        ];
+        this.sceneUniforms = uniformLocations(gl, this.sceneProgram, sceneNames);
+        if (this.terrainProgram) {
+            this.terrainUniforms = uniformLocations(gl, this.terrainProgram, sceneNames);
+            // Record by name so uniforms optimized out of either program still
+            // reach the other one. Texture bindings are shared across programs.
+            this._sceneNames = Object.fromEntries(sceneNames.map(name => [name, name]));
+            this._sharedUniforms = new GlFrameCommands(gl);
+        }
         this.particleUniforms = uniformLocations(gl, this.particleProgram, [
             'u_camera', 'u_resolution', 'u_motifs', 'u_coreEnergy', ...GRADE_UNIFORM_NAMES,
             ...ATMOSPHERE_COURSE_UNIFORM_NAMES,
@@ -520,7 +554,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         if (this.rainVao) gl.deleteVertexArray(this.rainVao);
         if (this.markBuffer) gl.deleteBuffer(this.markBuffer);
         if (this.markVao) gl.deleteVertexArray(this.markVao);
-        for (const program of [this.sceneProgram, this.particleProgram, this.rainProgram, this.bloomProgram, this.compositeProgram, this.markProgram, this.compositeP3Program, this.markP3Program, this._attributionProgram]) {
+        for (const program of [this.sceneProgram, this.terrainProgram, this.particleProgram, this.rainProgram, this.bloomProgram, this.compositeProgram, this.markProgram, this.compositeP3Program, this.markP3Program, this._attributionProgram]) {
             if (program) gl.deleteProgram(program);
         }
         this._abandonGpuResources();
@@ -549,6 +583,10 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         this.particleBuffer = null;
         this.particleVao = null;
         this.sceneProgram = null;
+        this.terrainProgram = null;
+        this.terrainUniforms = null;
+        this._sharedUniforms = null;
+        this._batchProgram = null;
         this._attributionProgram = null;
         this.particleProgram = null;
         this.bloomProgram = null;
@@ -586,8 +624,8 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
             && now - this._lastEmissionUseAt < TARGET_RETENTION_MS);
         const keepBloom = needsBloom || (sameSize && this.bloomA
             && now - this._lastBloomUseAt < TARGET_RETENTION_MS);
-        const bloomWidth = Math.max(1, Math.floor(this.width * BLOOM_SCALE));
-        const bloomHeight = Math.max(1, Math.floor(this.height * BLOOM_SCALE));
+        const bloomWidth = bloomExtent(this.width, this.fxView?.nativeWidth);
+        const bloomHeight = bloomExtent(this.height, this.fxView?.nativeHeight);
         const emissionChanged = Boolean(this.sceneTarget?.textures[1]) !== Boolean(keepEmission);
         const bloomChanged = Boolean(this.bloomA) !== Boolean(keepBloom)
             || (this.bloomA && (this.bloomA.width !== bloomWidth || this.bloomA.height !== bloomHeight));
@@ -633,6 +671,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
     }
 
     resize(width, height) {
+        this.lastFrameReused = false;
         resizeWorldBacking(this, width, height);
         if (this.canvas) {
             this.canvas.style.pointerEvents = 'none';
@@ -947,13 +986,16 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         this._pointedInstance = offset;
     }
 
-    // 4.6 (PT-5) — the GL layer's camera (GpuFrameState.resolveCamera).
-    // `_camera` keeps the exact values uploaded for CPU consumers (2.4's
-    // light tiles).
-    _setCameraUniforms(uniforms, camera, scale = 1) {
-        const view = resolveCamera(camera, scale, this._camera);
-        this._camera = view;
-        (this._uniformGl || this.gl).uniform3f(uniforms.u_camera, view.xy[0], view.xy[1], view.scale);
+    _setCameraUniforms(uniforms, camera) {
+        const gl = this._uniformGl || this.gl;
+        const fx = this.fxView;
+        const view = this._camera = resolveFxCamera(camera, fx, this._camera);
+        gl.uniform3f(uniforms.u_camera, view.xy[0], view.xy[1], view.scale);
+        if (uniforms.u_fxDivisor != null) {
+            gl.uniform2f(uniforms.u_nativeResolution, fx?.nativeWidth ?? this.width, fx?.nativeHeight ?? this.height);
+            gl.uniform2f(uniforms.u_fxPad, fx?.padX ?? 0, fx?.padY ?? 0);
+            gl.uniform1f(uniforms.u_fxDivisor, fx?.divisor ?? 1);
+        }
     }
 
     _setBatchUniforms(uniforms, batch, flags) {
@@ -1002,6 +1044,10 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
                 gl.bindTexture(gl.TEXTURE_2D, batch.occluderTexture);
             }
         }
+        if (uniforms['u_terrainMask[0]'] && batch.records[0]?.id === 'terrain:static') {
+            const mask = terrainMaskFor(batch.records[0], true);
+            gl.uniform4iv(uniforms['u_terrainMask[0]'], new Int32Array(mask.buffer, mask.byteOffset, 8));
+        }
         if (uniforms.u_surfaceOffset) {
             const off = batch.records[0]?.surfaceOffset;
             gl.uniform2f(uniforms.u_surfaceOffset, off ? finite(off[0], 0) : 0, off ? finite(off[1], 0) : 0);
@@ -1019,6 +1065,18 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
             setBatchFlag(gl, flags, uniforms.u_fatPixels, this.fatPixelsFrame && !optOut ? 1 : 0);
         }
         setBatchFlag(gl, flags, uniforms.u_cueRuns, batch.cueRuns ? 1 : 0);
+    }
+
+    _stageSceneBatch(batch, flags) {
+        const terrain = this.terrainProgram && batch.records[0]?.id === 'terrain:static';
+        const program = terrain ? this.terrainProgram : this.sceneProgram;
+        if (this._batchProgram !== program) {
+            this._uniformGl.useProgram(program);
+            this._batchProgram = program;
+            this._albedoPagedBound = null;
+            flags.clear();
+        }
+        this._setBatchUniforms(terrain ? this.terrainUniforms : this.sceneUniforms, batch, flags);
     }
 
     _drawBatch(batch) {
@@ -1106,7 +1164,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         // B.2 — packed agent geometry follows the occluder channel toggle
         // (render() sets it before the scene pass), as its uploads did.
         gl.uniform1i(uniforms.u_packedGeometry, this._occluderChannelSkipped ? 0 : 1);
-        this._setCameraUniforms(uniforms, camera, 1);
+        this._setCameraUniforms(uniforms, camera);
         gl.uniform2f(uniforms.u_resolution, this.width, this.height);
         uploadGradeUniforms(gl, uniforms, grade);
         gl.uniform3fv(uniforms.u_fogColor, grade.fogColor);
@@ -1121,7 +1179,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         gl.uniform1f(uniforms.u_coreEnergy, frame.coreEnergy);
         gl.uniform1f(uniforms.u_moonFill, moonFill);
         gl.uniform1f(uniforms.u_surfaceReliefStrength, this.surfaceReliefStrength);
-        const water = resolveWaterFx(feed, camera, qualityLevel, grade, moonFill, this.width, this._waterFx);
+        const water = resolveWaterFx(feed, camera, qualityLevel, grade, moonFill, this.fxView?.nativeWidth ?? this.width, this._waterFx);
         gl.uniform4fv(uniforms.u_waterFx, water.fx);
         gl.uniform1f(uniforms.u_starlight, water.starlight);
         gl.uniform1f(uniforms.u_swellDrift, water.swellDrift);
@@ -1146,11 +1204,11 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         // 0.1 / 2.2 / 2.4 / 3.2 — the frame's lights (resolveLights): ranked
         // admission, the tile index, the wet-reflection slots (FULL eight,
         // REDUCED four, MINIMAL none; the static wet darkening still reads)
-        // and the footprint march, all on the scene pass's own camera.
+        // and the footprint march. Bins always span 64 native backing pixels.
         const lightFrame = resolveLights(feed, camera, qualityLevel, {
-            width: this.width,
-            height: this.height,
-            view: this._camera,
+            width: this.fxView?.nativeWidth ?? this.width,
+            height: this.fxView?.nativeHeight ?? this.height,
+            view: this.fxView ? resolveCamera(camera, 1, this._nativeCamera) : this._camera,
             clusterOverride: this.lightClusterOverride,
             state: this._lightFrame,
         });
@@ -1282,7 +1340,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
                 // PF-1 — per-batch uniforms must interleave with the draws, so
                 // a direct frame issues them here instead of replaying.
                 this._uniformGl = this._bindMirror.gl;
-                this._setBatchUniforms(this.sceneUniforms, batch, flags);
+                this._stageSceneBatch(batch, flags);
                 this._uniformGl = null;
             } else {
                 this._batchCommands[index].replay(this._bindMirror);
@@ -1304,7 +1362,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         const gl = this._uniformGl || this.gl;
         const uniforms = this.particleUniforms;
         gl.useProgram(this.particleProgram);
-        this._setCameraUniforms(uniforms, camera, 1);
+        this._setCameraUniforms(uniforms, camera);
         gl.uniform2f(uniforms.u_resolution, this.width, this.height);
         uploadGradeUniforms(gl, uniforms, this._frameGradeForComposite || NEUTRAL_GRADE);
         gl.uniform1f(uniforms.u_coreEnergy, this._frameCoreEnergy ?? clamp(finite(this.sourceEnergy?.core, 1), 0, 2));
@@ -1368,7 +1426,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         const uniforms = this.rainUniforms;
         const u = this._rain.uniforms;
         gl.useProgram(this.rainProgram);
-        this._setCameraUniforms(uniforms, camera, 1);
+        this._setCameraUniforms(uniforms, camera);
         gl.uniform2f(uniforms.u_resolution, this.width, this.height);
         gl.uniform4f(uniforms.u_rainView, u[0], u[1], u[2], u[3]);
         gl.uniform4f(uniforms.u_rainFall, u[4], u[5], u[6], u[7]);
@@ -1489,9 +1547,8 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         gl.uniform1f(uniforms.u_bloomStrength, this._frameBloomStrength);
         const flash = feed.flash;
         gl.uniform3f(uniforms.u_flash, finite(flash?.[0], 0), finite(flash?.[1], 0), finite(flash?.[2], 0));
-        // The composite's world mapping (the scene pass's camera at full
-        // backing resolution), read by the beam and the open-sea route.
-        this._setCameraUniforms(uniforms, camera, 1);
+        // The beam and open sea use the same padded projection as the scene.
+        this._setCameraUniforms(uniforms, camera);
         gl.uniform1i(uniforms.u_fatPixels, this.fatPixelsFrame ? 1 : 0);
         gl.uniform2f(uniforms.u_resolution, this.width, this.height);
         this._uploadOpenSeaUniforms(qualityLevel, camera, feed, uniforms);
@@ -1790,8 +1847,8 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
             : null;
         const sea = resolveSeaWeather(qualityLevel, camera, feed, {
             courses: this._atmosphereCourses,
-            width: this.width,
-            height: this.height,
+            width: this.fxView?.nativeWidth ?? this.width,
+            height: this.fxView?.nativeHeight ?? this.height,
         }, this._seaWeather);
         const gust = sea.gust;
         frame.sunlit = sea.sunlit;
@@ -1958,6 +2015,10 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         }
     }
 
+    _buildSceneBatches(records) {
+        return buildStableGpuBatches(records, this._batchScratch, this._normalizedRecordScratch, this._pageRecord, false, null, this.batchMerge);
+    }
+
     _stageMarkInputs(marks) {
         this._markByteLength = 0;
         const batches = this._markBatches ||= [];
@@ -1984,7 +2045,9 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
     // composite staging moves to the pass that draws it, preserving today's
     // exact command order. Fixed-timeline frames (a frozen motion clock,
     // reduced motion, a rescue repaint) keep the record/compare/replay path
-    // that FP-2's idle hold and the frame-skip tests rely on.
+    // that FP-2's idle hold and the frame-skip tests rely on. With two scene
+    // programs, both paths stage the shared frame values once by uniform
+    // name. Direct batches still bypass recording and issue at draw time.
     _stageGlUniforms(feed, camera, qualityLevel, batches, marks, direct = false) {
         const gl = this.gl;
         const scene = this._sceneCommands ||= new GlFrameCommands(gl);
@@ -2002,10 +2065,20 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         mark.begin();
         try {
             const stagingGl = direct ? this._bindMirror.gl : scene.gl;
-            this._uniformGl = stagingGl;
+            const shared = this._sharedUniforms;
+            shared?.begin();
+            this._uniformGl = shared?.gl || stagingGl;
+            const uniforms = shared ? this._sceneNames : this.sceneUniforms;
             stagingGl.useProgram(this.sceneProgram);
-            this._setSceneUniforms(feed, camera, qualityLevel, batches);
-            this._bindSceneSamplers(stagingGl, this.sceneUniforms);
+            this._setSceneUniforms(feed, camera, qualityLevel, batches, uniforms);
+            this._bindSceneSamplers(this._uniformGl, uniforms);
+            this._batchProgram = this.sceneProgram;
+            if (shared) {
+                shared.uploadScene(stagingGl, this.sceneUniforms, true);
+                stagingGl.useProgram(this.terrainProgram);
+                shared.uploadScene(stagingGl, this.terrainUniforms, false);
+                this._batchProgram = this.terrainProgram;
+            }
             this._frameBloomStrength = this.lightCount > 0 || this._daytimeWorkBloom ? this._worldFrame.bloomStrength : 0;
             const bloomEnabled = this._frameBloomStrength > 0;
             const roles = this._p3 && this._ensureP3Programs() ? this._roleBlend : null;
@@ -2025,7 +2098,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
                 const commands = batchCommands[index] ||= new GlFrameCommands(gl);
                 commands.begin();
                 this._uniformGl = commands.gl;
-                this._setBatchUniforms(this.sceneUniforms, batches[index], flags);
+                this._stageSceneBatch(batches[index], flags);
             }
             if (bloomEnabled) {
                 this._uniformGl = bloomA.gl;
@@ -2076,7 +2149,7 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
         // 4.6 — this frame's fat-pixel gate (Camera.latchGpuFrame ran first);
         // `fatPixelsOverride` (true / false; null = derived) forces it for the
         // byte-identity A/B.
-        this.fatPixelsFrame = resolveFatPixels(camera, this.fatPixelsOverride);
+        this.fatPixelsFrame = resolveFatPixels(camera, this.fatPixelsOverride, this.fxView);
         try {
             // Timer results are asynchronous. Polling only availability keeps
             // this path non-blocking; until the first clean result arrives the
@@ -2086,9 +2159,9 @@ export class GpuWorldRenderer extends GpuWorldRendererShared {
             // sources overflow it repacks once and is batched again.
             const page = this._albedoPage;
             page?.beginFrame(this.frames);
-            let batches = buildStableGpuBatches(records, this._batchScratch, this._normalizedRecordScratch, this._pageRecord);
+            let batches = this._buildSceneBatches(records);
             if (page?.repackIfOverflowed()) {
-                batches = buildStableGpuBatches(records, this._batchScratch, this._normalizedRecordScratch, this._pageRecord);
+                batches = this._buildSceneBatches(records);
                 page.endRepackPass();
                 this._updateTextureBytes();
             }
@@ -2489,6 +2562,22 @@ class GlFrameCommands {
             } else {
                 for (let arg = 1; arg < command.args.length; arg++) reuse.scalar(command.args[arg]);
             }
+        }
+    }
+
+    uploadScene(gl, locations, bindTextures) {
+        for (let index = 0; index < this._count; index++) {
+            const { name, args, spec } = this._commands[index];
+            if (!spec.uniform) {
+                if (bindTextures) gl[name].apply(gl, args);
+                continue;
+            }
+            const key = args[0];
+            const location = locations[key];
+            if (location == null) continue;
+            args[0] = location;
+            gl[name].apply(gl, args);
+            args[0] = key;
         }
     }
 

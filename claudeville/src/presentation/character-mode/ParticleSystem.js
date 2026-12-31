@@ -14,6 +14,7 @@ import {
     SMOKE_PUFF_LIT_GAIN,
     SMOKE_PUFF_SHADE_GAIN,
 } from './gpu/GpuWorldPolicy.js';
+import { MAX_FRAME_SCALE } from './FramePacing.js';
 
 const PARTICLE_GRAVITY = 0.05;
 const MAX_PARTICLES = 240;
@@ -170,7 +171,7 @@ class Particle {
     }
 
     update(dt = 16) {
-        const frameScale = Math.max(0, Math.min(3, dt / 16));
+        const frameScale = Math.max(0, Math.min(MAX_FRAME_SCALE, dt / 16));
         this.x += this.vx * frameScale;
         this.y += this.vy * frameScale;
         if (this.gravity) {
@@ -1076,7 +1077,7 @@ export class ParticleSystem {
         }
         this.particles.length = next;
         if (this.motionEnabled && this.dragonflies.length) {
-            const frameScale = Math.max(0, Math.min(3, dt / 16));
+            const frameScale = Math.max(0, Math.min(MAX_FRAME_SCALE, dt / 16));
             next = 0;
             for (let i = 0; i < this.dragonflies.length; i++) {
                 const dragonfly = this.dragonflies[i];

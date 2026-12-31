@@ -1,3 +1,4 @@
+import { sceneOptions } from '../GpuSceneOptions.js';
 import { TILE_HEIGHT, TILE_WIDTH, MAP_SIZE } from '../../../../config/constants.js';
 import { COAST_PALETTE, DEPTH_BOUNDS, COAST_FIELD_FLAGS, RIVER_THREAD_AXES } from '../../SeaContract.js';
 import { DRY_SAND_NIGHT_SCALE } from '../../CoastMood.js';
@@ -10,7 +11,7 @@ import { FIRELIGHT_PILOT_LANDMARK, FIRELIGHT_DARK_SHARE } from '../Firelight.js'
 import { DEEP_DASH_DENSITY } from '../GpuFrameState.js';
 import { RECEIVER_BIAS } from '../GpuRecordLayout.js';
 import {
-    LIGHT_ROLE_CODES, GPU_RECORD_FLAGS, GRADE_GLSL, SEA_STATE, LIGHT_TILE_PX, LIGHT_TILE_STRIDE, MAX_LIGHT_RECORDS,
+    LIGHT_ROLE_CODES, GPU_RECORD_FLAGS, GRADE_GLSL, SEA_STATE, LIGHT_TILE_PX, LIGHT_TILE_SLOTS, LIGHT_TILE_STRIDE, MAX_LIGHT_RECORDS,
     LIGHT_RECORD_FLAGS, WATER_COLUMN_REACH, LIGHT_BREATH_SHIFT, LIGHT_BREATH_MASK, LIGHT_BREATH_SCALE,
 } from '../GpuWorldPolicy.js';
 import { GROUND_WET_UNIFORMS_GLSL, GROUND_WET_GLSL, GROUND_WET_MIRROR_GLSL } from '../GroundWetShader.js';
@@ -198,7 +199,11 @@ float fatTapWeight(FatTaps t, int i) {
 `;
 
 // Match WGSL f32 sampling before palette, material and light thresholds.
-export const SCENE_FRAGMENT = `#version 300 es
+export function sceneFragmentSource(kind = 'generic') {
+    const withTerrain = kind !== 'sprite';
+    const withSprites = kind !== 'terrain';
+    const terrainBatch = kind === 'generic' ? 'u_terrainBatch' : kind === 'terrain';
+    return `#version 300 es
 precision highp float;
 precision highp sampler2D;
 precision highp int;
@@ -245,14 +250,14 @@ flat in float v_layer;
 vec4 albedoTexture(vec2 uv) {
     return u_albedoPaged ? textureLod(u_albedoPage, vec3(uv, v_layer), 0.0) : textureLod(u_albedo, uv, 0.0);
 }
-// Cache raw alpha. Only the outer contour tests use v_uvClamp.
+${withSprites ? `// Cache raw alpha. Only the outer contour tests use v_uvClamp.
 float rimAlpha(vec2 uv, inout bool have, inout float alpha) {
     if (!have) {
         alpha = albedoTexture(uv).a;
         have = true;
     }
     return alpha;
-}
+}` : ''}
 vec4 albedoTexel(ivec2 texel) {
     return u_albedoPaged ? texelFetch(u_albedoPage, ivec3(texel, int(v_layer)), 0) : texelFetch(u_albedo, texel, 0);
 }
@@ -286,7 +291,7 @@ vec4 fatTap[4];
 vec4 fatPremultiplied(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 uniform bool u_hasMaterialMap;
 uniform highp sampler2D u_materialMap;
-uniform highp sampler2D u_paletteLut;
+${withSprites ? `uniform highp sampler2D u_paletteLut;` : ''}
 // Canvas uploads can round a straight channel either way at a half-byte.
 // Recover the stored premultiplied byte before filtering or lighting.
 vec4 canvasStraight(vec4 c) {
@@ -301,7 +306,7 @@ vec4 trailAlbedo(vec4 c) {
 }
 vec4 indexedAlbedo(ivec2 p) {
     vec4 color = trailAlbedo(albedoTexel(p));
-    if (!u_hasMaterialMap || (v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) == 0u) return color;
+${withSprites ? `    if (!u_hasMaterialMap || (v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) == 0u) return color;
     // Resolve on the authored byte grid before any filtering or lighting.
     ivec4 rgba = ivec4(color * 255.0 + 0.5);
     color = vec4(rgba) / 255.0;
@@ -313,12 +318,12 @@ vec4 indexedAlbedo(ivec2 p) {
     if (target.a > 0.5) {
         ivec3 delta = ivec3(target.rgb * 255.0 + 0.5) - ivec3(entry.rgb * 255.0 + 0.5);
         color.rgb = vec3(clamp(rgba.rgb + delta, 0, 255)) / 255.0;
-    }
+    }` : ''}
     return color;
 }
 vec4 sampleAlbedo(vec2 uv) {
     if (!fatOn) {
-        if ((v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) != 0u) return indexedAlbedo(ivec2(uv * vec2(albedoSize())));
+${withSprites ? `        if ((v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) != 0u) return indexedAlbedo(ivec2(uv * vec2(albedoSize())));` : ''}
         return trailAlbedo(albedoTexture(uv));
     }
     // main() clamps uv to the record rect (edge texel centres) and moves it
@@ -368,6 +373,7 @@ vec4 sampleEmission(vec2 uv, float albedoAlpha) {
 uniform sampler2D u_occluderMap;
 uniform bool u_hasOccluderMap;
 uniform vec2 u_surfaceOffset;
+uniform highp ivec4 u_terrainMask[2];
 // B.2 — V9 flag 32 (packedGeometry): the material map also carries the
 // record's geometry (R material id, 255 = none; G height; B strength,
 // 0 = none; A presence) in place of a separate occluder companion. Gated like
@@ -454,7 +460,7 @@ uniform float u_surfGlow;
 uniform vec3 u_glintStops[2];
 // True only for the terrain-cache batch: the swash and wet band touch the
 // baked ground, never a sprite standing on it.
-uniform bool u_terrainBatch;
+${kind === 'generic' ? 'uniform bool u_terrainBatch;' : `const bool u_terrainBatch = ${kind === 'terrain'};`}
 // 3.2 — accumulated surface wetness from real precipitation history, and how
 // many admitted sources may carry a wet reflection at this ladder level.
 uniform float u_wetness;
@@ -565,7 +571,7 @@ vec3 applyMaterialWeather(vec3 color, float material, vec2 px) {
     return color;
 }
 
-float puddleAt(ivec2 cell) {
+${withTerrain ? `float puddleAt(ivec2 cell) {
     if (cell.x < 0 || cell.y < 0 || cell.x >= int(u_puddleRect.z) || cell.y >= int(u_puddleRect.w)) return 0.0;
     float mask = puddleByte(cell);
     return mask > 0.0 && mask >= 1.0 - u_puddles ? 1.0 : 0.0;
@@ -604,7 +610,7 @@ vec3 applyPuddle(vec3 color, vec2 world) {
     // dish that dries from its edge.
     float depth = puddleByte(cell) - (1.0 - u_puddles);
     return depth < 0.12 ? mix(body, color, 0.5) : body;
-}
+}` : ''}
 
 ${WATER_MOOD_GLSL}
 
@@ -617,7 +623,7 @@ ${WATER_PALETTE_GLSL}
 bool sameColour(vec3 a, vec3 b) {
     return all(lessThan(abs(a - b), vec3(0.0019)));
 }
-${GRASS_GUST_GLSL}
+${withTerrain ? GRASS_GUST_GLSL : ''}
 
 // Index of the CoastBake depth stop an UNGRADED albedo is (0 shallowest ..
 // 4 deepest), or -1: a texel cycles only by exact match, so reflections,
@@ -662,7 +668,7 @@ bool coastFieldAt(vec2 world, out float sd, out uint flags) {
 // far-edge spits and SW cliff faces) lie off every mooring and corridor
 // footprint. The cell centre (an odd world px) keeps the test exact in f32
 // and aligned with the bake's own per-cell flags, so no seam row opens.
-bool reflectOverOpenSea(vec2 world, bool inField, uint flags) {
+${withSprites ? `bool reflectOverOpenSea(vec2 world, bool inField, uint flags) {
     if (u_coastRect.z <= 0.0 || world.y < OPEN_SEA_HORIZON_Y) return false;
     if (!inField) return true;
     if ((flags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.wetSand}u) != 0u) return false;
@@ -670,7 +676,7 @@ bool reflectOverOpenSea(vec2 world, bool inField, uint flags) {
     float u = c.y / ${TILE_HEIGHT.toFixed(1)} + c.x / ${TILE_WIDTH.toFixed(1)};
     float v = c.y / ${TILE_HEIGHT.toFixed(1)} - c.x / ${TILE_WIDTH.toFixed(1)};
     return min(u, v) < -0.5 || max(u, v) > ${(MAP_SIZE - 0.44).toFixed(2)};
-}
+}` : ''}
 
 float cycleOffsetAt(vec2 world) {
     if (u_coastRect.z <= 0.0) return 255.0;
@@ -679,7 +685,7 @@ float cycleOffsetAt(vec2 world) {
     return floor(texelFetch(u_cycleOffset, cell, 0).r * 255.0 + 0.5);
 }
 
-// 3.7 — the baked static reflections ripple by whole texel rows: on the
+${withTerrain ? `// 3.7 — the baked static reflections ripple by whole texel rows: on the
 // terrain's reflection cells (3.6 G flag 1) each world row takes a one-texel
 // shift left or right on two of eight 2 Hz steps, never toward a texel that
 // is not itself a reflection cell (so land never slides onto the water). The
@@ -772,7 +778,7 @@ vec3 applyCoastSwash(vec3 color, vec2 px) {
     bool beach = color.r > color.b + 0.12 && color.r >= color.g && dot(color, vec3(0.2126, 0.7152, 0.0722)) > 0.45;
     if (beach) return darker > 1.5 ? WET_SAND_DARK : WET_SAND;
     return color;
-}
+}` : ''}
 
 // 3.9 — one rain ring pixel at world texel p: 12x6-texel cells (8x4 in a
 // storm), active per life when hash < 0.55 x precipitation, a 5-stage life
@@ -864,7 +870,7 @@ float stillPawAt(vec2 p) {
 }
 vec3 mirrorStormColour(vec3 color, vec2 px, out bool gone) {
     gone = false;
-    if (!u_terrainBatch) return color;
+    if (!${terrainBatch}) return color;
     // 3.7 — heavy rain breaks the still mirrors: \`u_mirrorBreak\` of the
     // baked mirror texels, on the Bayer order, give way to the exact water
     // stop the bake painted them over (the Canvas mood layer reads the same
@@ -907,7 +913,7 @@ float seaSkyTake = 0.0;
 // 3.7 / SEA-1 — proportional luma lift on baked mirror texels over sunlit open
 // water, using mirrorBaseStop so reflections lift with the water beside them.
 vec3 liftMirrorColour(vec3 color, vec2 px) {
-    if (!u_terrainBatch || u_seaLift <= 0.0) return color;
+    if (!${terrainBatch} || u_seaLift <= 0.0) return color;
     int mStop = mirrorBaseStop(px);
     if (mStop < 2) return color;
     vec2 p = floor(px);
@@ -1014,7 +1020,7 @@ vec3 applyWaterState(vec3 color, vec2 px, out bool seaPath) {
             bool eddy = offset == 113.0 && mod(floor((contactSd * 64.0 + 128.0) / exp2(lane + 4.0 * mod(floor(u_time * 0.003 * u_waterFx.x), 2.0))), 2.0) == 1.0;
             if (eddy || (offset < 113.0 && ((digit == 1.0 && (phase != 1.0 || mod(p.x, 4.0) != 0.0))
                 || (digit == 2.0 && phase == 2.0 && mod(p.x, 6.0) < 2.0)))) { return applyWaterMood(WATER_FOAM * foamNightScale()) * WATER_CAST; }
-        } else if (u_terrainBatch && (contactFlags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.reflection | COAST_FIELD_FLAGS.lagoon}u) == 4u
+        } else if (${terrainBatch} && (contactFlags & ${COAST_FIELD_FLAGS.water | COAST_FIELD_FLAGS.reflection | COAST_FIELD_FLAGS.lagoon}u) == 4u
             && p.x >= -712.0 && p.x < 368.0 && p.y >= 361.0 && p.y < 928.0
             && ((offset >= 16.0 && offset < ${(16 + RIVER_THREAD_AXES.length).toFixed(1)})
                 || (p.y < 401.0 && p.x < -612.0) || (p.x >= 80.0 && p.y >= 775.0))) {
@@ -1031,7 +1037,7 @@ vec3 applyWaterState(vec3 color, vec2 px, out bool seaPath) {
         // it takes the night and storm mood like the stops around it.
         float sd;
         uint flags;
-        if (u_terrainBatch && coastFieldAt(px, sd, flags) && (flags & 1u) != 0u) {
+        if (${terrainBatch} && coastFieldAt(px, sd, flags) && (flags & 1u) != 0u) {
             return applyWaterMood(liftMirrorColour(color, px)) * WATER_CAST;
         }
         return color;
@@ -1049,14 +1055,14 @@ vec3 applyWaterState(vec3 color, vec2 px, out bool seaPath) {
     // SEA-1 — with the look on, open water is flagged under any sky, so
     // applySeaCourses gives it the open sea's cloud rule (the map edge).
 
-    seaOpenWater = u_terrainBatch && (u_squall.w > 0.0 || u_cloud.w > 0.0) && stop >= 2
+    seaOpenWater = ${terrainBatch} && (u_squall.w > 0.0 || u_cloud.w > 0.0) && stop >= 2
         && float(stop) >= openSeaStop(openSeaDepth(p), waterBayer4(p));
     float storm = step(0.5, u_weather.z);
     float deepTick = floor(u_time * 0.006 * clock);
     // 3.2 — the path, on top of everything below it. Its screen terms read
     // the texel's centre pixel (as the composite does), so every dash is
     // whole texels of one tone at any zoom.
-    float glint = glintDash(p, (p + 0.5 + u_camera.xy) * u_camera.z, u_glint, u_camera.z, deepTick);
+    float glint = glintDash(p, nativePixel((p + 0.5 + u_camera.xy) * u_camera.z), u_glint, u_camera.z * u_fxDivisor, deepTick);
     if (glint > 0.5) {
         seaPath = true;
         return u_glintStops[glint > 1.5 ? 0 : 1];
@@ -1107,7 +1113,7 @@ vec3 applyWaterState(vec3 color, vec2 px, out bool seaPath) {
             if (open) {
                 float take = litSlope || cap > 0.0 ? u_seaState.x : 0.0;
                 if (seaCalm() && seaCalmLane(p)) take = max(take, ${SEA_STATE.laneWeight.toFixed(2)});
-                if (take > 0.0 && !inSunRoad(p, (p + 0.5 + u_camera.xy) * u_camera.z, u_glint, u_camera.z)) seaSkyTake = take;
+                if (take > 0.0 && !inSunRoad(p, nativePixel((p + 0.5 + u_camera.xy) * u_camera.z), u_glint, u_camera.z * u_fxDivisor)) seaSkyTake = take;
             }
             if (starlightAt(p, cap, u_starlight, deepTick)) {
                 return applyWaterMood(WATER_FOAM_CREST) * WATER_CAST;
@@ -1186,7 +1192,7 @@ vec3 applyWaterState(vec3 color, vec2 px, out bool seaPath) {
     return applyWaterMood(color) * WATER_CAST;
 }
 
-// The terrain record's local texels are world pixels from the bake origin.
+${withTerrain ? `// The terrain record's local texels are world pixels from the bake origin.
 // A wet cell may still contain a painted foam texel at the dithered edge.
 bool wetSandColour(vec3 color) { return sameColour(color, WET_SAND) || sameColour(color, WET_SAND_DARK); }
 // NE v0.67.1 F — dry beach sand on terrainBatch: warm sand-hued texels
@@ -1291,7 +1297,7 @@ struct GroundReliefSample {
 GroundReliefSample sampleGroundMicroRelief(vec2 uv, float material, float receiverLuma, float terraceKind) {
     GroundReliefSample empty = GroundReliefSample(vec3(0.0, 0.0, 1.0), 0.0, 0.0, false);
     // Terrace walls clear fatOn for nearest albedo even during flight.
-    if (!u_terrainBatch || u_albedoPaged || u_fatPixels || terraceKind == 2.0 || u_surfaceReliefStrength <= 0.0
+    if (!${terrainBatch} || u_albedoPaged || u_fatPixels || terraceKind == 2.0 || u_surfaceReliefStrength <= 0.0
         || materialNear(material, 8.0) > 0.5 || receiverLuma <= 0.05) return empty;
     if (u_puddleGround && u_puddles > 0.0 && terraceKind != 1.0) {
         vec2 local = v_world - u_puddleRect.xy;
@@ -1313,7 +1319,7 @@ GroundReliefSample sampleGroundMicroRelief(vec2 uv, float material, float receiv
     vec3 n = normalize(vec3(vec2(hL - hR, hU - hD) * (4.5 * weight), 1.0));
     float crevice = clamp((0.25 * (hL + hR + hU + hD) - hC) * 3.5, 0.0, 1.0);
     return GroundReliefSample(n, weight, crevice, true);
-}
+}` : ''}
 ${SUN_SHADE_GLSL}
 vec3 applyAuthoredSunBand(vec3 color, float material) {
     float response = 0.36;
@@ -1362,7 +1368,7 @@ vec3 applySeaCourses(vec3 color, vec2 cell, float order, float cellCentreY, bool
     // multiply (shadeOpenSea's rule): one firm edge, no contour ring.
     float seaSd;
     uint seaFlags;
-    bool oneCourse = u_terrainBatch && coastFieldAt(cell, seaSd, seaFlags) && (seaFlags & 16u) != 0u;
+    bool oneCourse = ${terrainBatch} && coastFieldAt(cell, seaSd, seaFlags) && (seaFlags & 16u) != 0u;
     if (squall <= 0.0 && !oneCourse) return applyAtmosphereCourses(color, cell, order, cellCentreY, additive);
     float cloud = u_cloud.z > 0.0 ? cloudCourseAt(cloudSeamField(cell, cloudNoiseAt(cell), order, 2.0)) * u_cloud.z : 0.0;
     if (oneCourse) cloud = 0.0;
@@ -1408,7 +1414,7 @@ vec3 fatAtmosphereCourses(vec3 color, FatTaps t, bool waterMaterial) {
 //   body and its middle texel (two on an even dash) one stop over, and a
 //   hashed GLINT share of the near half's rows lifts the body one stop more
 //   (never past 5).
-float columnLift(vec2 cell, float footX, float along, float reach, float energy, float halfNear, float tick) {
+${withTerrain ? `float columnLift(vec2 cell, float footX, float along, float reach, float energy, float halfNear, float tick) {
     if (along < 0.0 || along >= reach) return 0.0;
     float t = along / reach;
     vec2 row = vec2(cell.y, floor(footX));
@@ -1438,7 +1444,7 @@ float columnRampLuma(int stop, float lift) {
     int i = stop - int(lift + 0.5);
     vec3 c = i >= 0 ? WATER_STOPS[i] : (i == -1 ? WATER_FOAM : WATER_FOAM_CREST);
     return dot(c, GRADE_LUMA);
-}
+}` : ''}
 
 // LA-7 — sea fret: a fog-bank record (flag \`seaFret\`) carries the banks'
 // share over land as its own alpha. Over water (coast flag \`water\`: the sea,
@@ -1459,9 +1465,16 @@ float seaFretAlpha(vec2 world, float landShare) {
 
 // x is absolute surface height. y identifies a visible wall (1) or pool (2).
 // Along an orthographic view ray both plan coordinates advance by H / 32.
-vec2 terrainHit(vec2 world) {
+${withTerrain ? `vec2 terrainHit(vec2 world) {
     vec2 uv0 = vec2(world.y * 2.0 + world.x, world.y * 2.0 - world.x) / 64.0;
-    ivec2 lo = ivec2(floor(uv0 + 0.5 + u_surfaceOffset.x / 32.0));
+${sceneOptions.terrainMask ? `    ivec2 q = ivec2(floor(uv0 + 0.5));
+    if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(40)))) {
+        ivec2 c = q * 16 / 40;
+        uint b = uint(c.x + 16 * c.y);
+        uint word = uint(u_terrainMask[b >> 7u][(b >> 5u) & 3u]);
+        if ((word & (1u << (b & 31u))) == 0u) return vec2(0.0);
+    }
+` : ''}    ivec2 lo = ivec2(floor(uv0 + 0.5 + u_surfaceOffset.x / 32.0));
     ivec2 hi = ivec2(floor(uv0 + 0.5 + u_surfaceOffset.y / 32.0));
     ivec2 dims = textureSize(u_occluderMap, 0);
     vec2 best = vec2(-2048.0, 0.0);
@@ -1482,7 +1495,7 @@ vec2 terrainHit(vec2 world) {
         }
     }
     return best.x == -2048.0 ? vec2(0.0) : best;
-}
+}` : ''}
 
 void main() {
 #ifdef CAPTURE_ATTRIBUTION
@@ -1504,11 +1517,11 @@ void main() {
     fatWorldFw = max(fwidth(v_world), vec2(1e-5));
     fatOn = u_fatPixels && (v_flags & ${GPU_RECORD_FLAGS.fatOptOut}u) == 0u;
     vec2 terraceHit = vec2(0.0);
-    if (u_terrainBatch && u_hasOccluderMap) {
+${withTerrain ? `    if (${terrainBatch} && u_hasOccluderMap) {
         terraceHit = terrainHit(floor(v_world) + 0.5);
         if (terraceHit.y == 1.0) fatOn = false;
-    }
-    // 3.8 / 3.11 — reflect records (hull and body water twins): only over
+    }` : ''}
+${withSprites ? `    // 3.8 / 3.11 — reflect records (hull and body water twins): only over
     // painted water (3.6's coast field, flag 4) or, Phase 2 (2.1), the open
     // sea past the outer shelf (reflectOverOpenSea), every fifth row dropped, a
     // whole-texel row ripple on the shared palette tick (a fixed per-row
@@ -1564,26 +1577,28 @@ void main() {
             float castWobble = floor(1.5 * sin(castRow * 0.7 + castTick));
             uv.x = clamp(uv.x - castWobble * uvStepX, v_uvClamp.x, v_uvClamp.z);
         }
-    }
-    if (u_terrainBatch && terraceHit.y == 0.0 && u_waterFx.x > 0.0) uv = reflectionRippleUv(uv, uvStepX);
+    }` : `    bool reflectRecord = false;
+    float rowKeep = 1.0;
+    bool castOnWater = false;`}
+${withTerrain ? `    if (${terrainBatch} && terraceHit.y == 0.0 && u_waterFx.x > 0.0) uv = reflectionRippleUv(uv, uvStepX);` : ''}
     vec4 albedo = sampleAlbedo(uv);
     float recordAlpha = (v_flags & ${GPU_RECORD_FLAGS.seaFret}u) != 0u ? seaFretAlpha(v_world, v_alpha) : v_alpha;
     float alpha = albedo.a * recordAlpha * rowKeep * (castOnWater ? ${GROUND_CAST_WATER_SHARE.toFixed(2)} : 1.0);
     if (alpha < 0.01) discard;
-    if (reflectRecord) {
+${withSprites ? `    if (reflectRecord) {
         float course = clamp(floor(reflectRow / max(1.0, v_reflect.y) * 3.0 + bayer4(floor(v_world)) - 0.5), 0.0, 2.0);
         alpha *= course < 0.5 ? 0.42 : course < 1.5 ? 0.28 : 0.16;
         vec2 reflectCell = floor(v_world);
         vec3 reflectStop = reflectOpen ? seaStopRgb(openSeaStop(openSeaDepth(reflectCell), waterBayer4(reflectCell))) : WATER_STOPS[waterStopForSd(reflectSd)];
         albedo.rgb = mix(albedo.rgb, reflectStop, 0.38);
     }
-    bool recolorRecord = (v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) != 0u;
+    bool recolorRecord = (v_flags & ${GPU_RECORD_FLAGS.recolorIndex}u) != 0u;` : `    bool recolorRecord = false;`}
     vec4 sidecar = u_hasMaterialMap && !(reflectRecord && recolorRecord) ? textureLod(u_materialMap, uv, 0.0) : vec4(0.0);
     bool packedMap = (v_flags & ${GPU_RECORD_FLAGS.packedGeometry}u) != 0u;
     float materialId = floor(sidecar.r * 255.0 + 0.5);
     float material = sidecar.a > 0.0 && !(packedMap && materialId > 254.5) ? materialId : v_material;
-    if (terraceHit.y == 1.0) material = 1.0;
-    if (terraceHit.y == 2.0) material = 8.0;
+${withTerrain ? `    if (terraceHit.y == 1.0) material = 1.0;
+    if (terraceHit.y == 2.0) material = 8.0;` : ''}
     float emissive = v_emissive;
     vec3 emissionColor = albedo.rgb;
     bool unlitPane = false;
@@ -1593,13 +1608,13 @@ void main() {
         // not reconstruct authored emission from the albedo texture.
         emissionColor = authoredEmission.rgb;
         // A garment slot an authored turn moved (LUT alpha 254) glows in its new hue.
-        if (recolorRecord && u_hasMaterialMap) {
+${withSprites ? `        if (recolorRecord && u_hasMaterialMap) {
             int code = (int(texelFetch(u_materialMap, ivec2(uv * vec2(albedoSize())), 0).b * 255.0 + 0.5) >> 1) & 63;
             if (code > 0 && code < 32) {
                 vec4 entry = texelFetch(u_paletteLut, ivec2(code, int(v_ramp)), 0);
                 if (entry.a < 0.999) emissionColor = entry.rgb;
             }
-        }
+        }` : ''}
         unlitPane = authoredEmission.a > 0.0 && v_gate == 0.0 && v_emissive == 0.0;
         emissive = authoredEmission.a * 2.0 * clamp(v_gate, 0.0, 1.0);
     } else if (u_hasMaterialMap) {
@@ -1616,7 +1631,7 @@ void main() {
     float strength = recolorRecord ? float(int(sidecar.b * 255.0 + 0.5) & 1) : sidecar.b;
     vec4 geometry = packedMap
         ? (u_packedGeometry && strength > 0.0 ? vec4(sidecar.g, strength, 0.0, 1.0) : vec4(0.0))
-        : (u_hasOccluderMap && !u_terrainBatch) ? textureLod(u_occluderMap, uv, 0.0) : vec4(0.0);
+        : (u_hasOccluderMap && !${terrainBatch}) ? textureLod(u_occluderMap, uv, 0.0) : vec4(0.0);
     // 2.3 — a surface-coded landmark (V9 flag 16) carries the true height
     // above ground / 255 in R and its face and height code in B; its fog lift
     // runs over 128 world px (the old R was a row ramp reaching 1 at the
@@ -1625,7 +1640,7 @@ void main() {
     float elevation = geometry.a > 0.0
         ? (surfaceCoded ? min(1.0, geometry.r * 255.0 / 128.0) : geometry.r)
         : v_elevation;
-    vec2 px = vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y);
+    vec2 px = nativePixel(vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y));
     vec3 color = albedo.rgb;
     // Clear weather is the overwhelmingly common case. Avoid the ordered
     // glint/material classification work when every weather contribution is
@@ -1639,20 +1654,21 @@ void main() {
     // keep their colour: only water-hued texels (applyWaterState's own gate)
     // are capped.
     bool waterHue = false;
-    if (u_terrainBatch && fatOn && fatSeam(fatAlbedoTaps)) {
+${withTerrain ? `    if (${terrainBatch} && fatOn && fatSeam(fatAlbedoTaps)) {
         // 4.6 — a seam pixel on a flight frame runs the chain below per tap.
         color = fatTerrainSurface(sidecar, material, waterHue, seaPath);
         waterMaterial = materialNear(material, 8.0) > 0.5;
-    } else {
+    } else` : ''}
+    {
         // 3.7 — a mirror texel the rain gave back to the water is water.
         bool mirrorGone;
         color = mirrorStormColour(color, v_world, mirrorGone);
-        // 3.6 — the swash laps the baked shore before any weather darkening.
-        if (u_terrainBatch && terraceHit.y == 0.0 && u_waterFx.w > 0.0) color = applyCoastSwash(color, v_world);
-        if (u_terrainBatch && sidecar.g > 0.0 && wetSandColour(color)) material = wetSandMaterial(sidecar, ivec2(v_texel));
+${withTerrain ? `        // 3.6 — the swash laps the baked shore before any weather darkening.
+        if (${terrainBatch} && terraceHit.y == 0.0 && u_waterFx.w > 0.0) color = applyCoastSwash(color, v_world);
+        if (${terrainBatch} && sidecar.g > 0.0 && wetSandColour(color)) material = wetSandMaterial(sidecar, ivec2(v_texel));` : ''}
         waterMaterial = materialNear(material, 8.0) > 0.5 || mirrorGone;
-        // W6.11 — the grass gust course steps the authored albedo first.
-        if (u_terrainBatch && !waterMaterial) color = applyGrassGust(color, v_world);
+${withTerrain ? `        // W6.11 — the grass gust course steps the authored albedo first.
+        if (${terrainBatch} && !waterMaterial) color = applyGrassGust(color, v_world);` : ''}
         if (!waterMaterial && (u_weather.x > 0.001 || u_wetness > 0.001)) color = applyMaterialWeather(color, material, v_world);
         waterHue = waterMaterial && !(color.b < color.r + 0.02 || color.g < color.r);
         if (waterMaterial) color = applyWaterState(color, v_world, seaPath);
@@ -1670,7 +1686,7 @@ void main() {
         // SD-3 — then the sun lifts what it reaches (u_shade.y 0 = off;
         // water is SEA-1's).
         sunBase = color;
-        if (u_shade.y > 0.0 && !waterMaterial) color = sunLift(color, u_terrainBatch && v_receiver.x < -0.5, u_shade.y, u_hasEmissiveMap ? clamp(emissive, 0.0, 1.0) : 0.0);
+        if (u_shade.y > 0.0 && !waterMaterial) color = sunLift(color, ${terrainBatch} && v_receiver.x < -0.5, u_shade.y, u_hasEmissiveMap ? clamp(emissive, 0.0, 1.0) : 0.0);
     }
     // 1.2 — the pools light the ungraded surface, so warm light shows the real
     // cobble, grass and wall texture instead of a desaturated night albedo.
@@ -1680,10 +1696,10 @@ void main() {
     // authored emission.
     // SD-3 — a lifted texel is held under the candle after the grade too.
     bool sunLifted = color != sunBase;
-    // NE v0.67.1 F — unlit dry sand dims at night while lit lamp pools retain full poolAlbedo.
-    if (u_terrainBatch && !waterMaterial && u_waterMood.x > 0.0 && isDrySand(color, material, v_world)) {
+${withTerrain ? `    // NE v0.67.1 F — unlit dry sand dims at night while lit lamp pools retain full poolAlbedo.
+    if (${terrainBatch} && !waterMaterial && u_waterMood.x > 0.0 && isDrySand(color, material, v_world)) {
         color *= mix(1.0, ${DRY_SAND_NIGHT_SCALE.toFixed(2)}, u_waterMood.x);
-    }
+    }` : ''}
     int face = int(floor(geometry.b * 255.0 / 64.0));
     // Fire has its own light. Keep the orange core out of the wall's
     // directional tint and saturation guard, including under the banked mask.
@@ -1691,7 +1707,7 @@ void main() {
         && material != ${MATERIAL_CLASS_IDS.fire}.0;
     float k = NO_FACE;
     if (faced) { k = u_faceKey[face]; }
-    else if (u_terrainBatch && !waterMaterial && u_shadeRect.w > 0.0) {
+    else if (${terrainBatch} && !waterMaterial && u_shadeRect.w > 0.0) {
       k = sunVerdict == 2.0 ? u_faceExtra.x : u_faceKey.x;
     }
     vec3 refN;
@@ -1701,7 +1717,7 @@ void main() {
         vec3 baseRef;
         color = sunLiftGraded(color, applyTimeGradeFaced(sunBase, true, k, snow, baseRef));
     }
-    if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) color = bodyNightHue(color, sunBase, u_waterMood.x);
+${withSprites ? `    if (v_identity.x != 0u && v_receiver.x > -0.5 && !reflectRecord) color = bodyNightHue(color, sunBase, u_waterMood.x);
     if (faced && (v_flags & ${GPU_RECORD_FLAGS.goldenRim}u) != 0u && u_faceExtra.z > 0.0 && (face == 1 || face == 3) && albedo.a >= 0.5) {
       vec2 delta = 1.0 / vec2(albedoSize());
       vec2 left = clamp(uv - vec2(delta.x, 0.0), v_uvClamp.xy, v_uvClamp.zw);
@@ -1719,7 +1735,7 @@ void main() {
     }
     if (faced && face == 1 && unlitPane && u_skyNear.w > 0.0) {
       color = faceGuard(mix(color, u_skyFar.rgb, 0.42 * u_skyNear.w), refN);
-    }
+    }` : ''}
     // V6 — graded water stays quiet at every hour (CoastBake's outer ocean
     // takes the same cap, so the two still meet without a seam). The 3.2
     // path is the one exception (M7): its seaPath stop keeps its colour and
@@ -1727,7 +1743,7 @@ void main() {
     int skyCourse = 3;
     float sd;
     uint flags;
-    if (waterMaterial && u_skyFar.w > 0.0 && u_terrainBatch && coastFieldAt(v_world, sd, flags)
+    if (waterMaterial && u_skyFar.w > 0.0 && ${terrainBatch} && coastFieldAt(v_world, sd, flags)
         && (flags & ${COAST_FIELD_FLAGS.sea}u) != 0u) {
         skyCourse = fresnelCourse(floor(v_world));
     }
@@ -1748,12 +1764,12 @@ void main() {
     // BI-8 — the summer surf glow: a glowing crest front takes its own light
     // over the graded crest (albedo only: no emission, no bloom, no light
     // record, so it lays no pool and stays far below the lamps).
-    if (surfGlowTexel) color = mix(color, SURF_GLOW, u_surfGlow);
+${withTerrain ? '    if (surfGlowTexel) color = mix(color, SURF_GLOW, u_surfGlow);' : ''}
     // GW-1 — wet paving tops take one course of the graded sky.
     if (terraceHit.y != 1.0) color = applyWetSheen(color, v_world);
-    // 5.2 — puddles take the graded sky over the graded street.
-    if (terraceHit.y != 1.0 && u_puddleGround && u_puddles > 0.0) color = applyPuddle(color, v_world);
-    color = applyGradeVignette(color, px, u_resolution);
+${withTerrain ? `    // 5.2 — puddles take the graded sky over the graded street.
+    if (terraceHit.y != 1.0 && u_puddleGround && u_puddles > 0.0) color = applyPuddle(color, v_world);` : ''}
+    color = applyGradeVignette(color, px, u_nativeResolution);
     // 1.3 / NE P1.3 — emitters keep their own light: a lit authored-emitter
     // pixel skips the grade in proportion to its lit contribution (emissive
     // already carries the occupancy gate and the core energy), and at night
@@ -1766,13 +1782,15 @@ void main() {
     // V5 — the receiver knee's floor: the graded value before any local light.
     float receiverLuma = dot(color, GRADE_LUMA);
     float reliefStrength = clamp(u_surfaceReliefStrength, 0.0, 2.0);
+${withTerrain ? `    bool sunlit = u_sun.w > 0.0 && (u_shadeRect.w <= 0.0 || (sunVerdict > -0.5 && sunVerdict < 1.5));
     GroundReliefSample groundRelief = GroundReliefSample(vec3(0.0, 0.0, 1.0), 0.0, 0.0, false);
-    if (u_terrainBatch && !waterMaterial && !reflectRecord && !u_additive && emitterWeight == 0.0) {
+    bool groundEligible = ${terrainBatch} && !waterMaterial && !reflectRecord && !u_additive && emitterWeight == 0.0;
+    bool groundAttempted = groundEligible${sceneOptions.receiverLights ? ' && sunlit' : ''};
+    if (groundAttempted) {
         groundRelief = sampleGroundMicroRelief(uv, material, receiverLuma, terraceHit.y);
     }
     float groundRimPeak = 0.0;
     vec3 groundRimLight = vec3(0.0);
-    bool sunlit = u_sun.w > 0.0 && (u_shadeRect.w <= 0.0 || (sunVerdict > -0.5 && sunVerdict < 1.5));
     if (groundRelief.valid && sunlit) {
         vec3 sunDir = normalize(vec3(u_sun.xy, mix(0.95, 0.45, u_sun.z)));
         float slopeDot = dot(groundRelief.normal, sunDir) - sunDir.z;
@@ -1785,7 +1803,7 @@ void main() {
             : mix(vec3(1.0), vec3(0.94, 0.96, 1.05), clamp(-course * 3.0, 0.0, 1.0) * mix(0.45, 0.90, u_sun.z));
         vec3 relieved = clamp(color * (1.0 + course) * reliefTint, vec3(0.0), vec3(1.0));
         color = course > 0.0 ? sunLiftGraded(relieved, color) : relieved;
-    }
+    }` : ''}
 
     // 3.2 — the approved wet receiver is classified lazily: only a fragment
     // that a reflecting source actually reaches pays for the classification,
@@ -1796,7 +1814,7 @@ void main() {
     // 3.5 — a pilot pixel collects the admitted light as one scalar instead of
     // adding it toward white; the authored ramp then decides what that much
     // light does to this material.
-    bool rampPixel = u_hasPaletteLut && !recolorRecord && v_ramp > 0.5 && v_ramp < 3.5;
+${withSprites ? `    bool rampPixel = u_hasPaletteLut && !recolorRecord && v_ramp > 0.5 && v_ramp < 3.5;` : `    bool rampPixel = false;`}
     float admitted = 0.0;
     // The strongest ramp light's own colour and pool course (3.5 landing).
     vec3 rampHue = vec3(0.0);
@@ -1854,7 +1872,7 @@ void main() {
     bool roofFace = false;
     uint ownOwner = v_identity.x;
     uint ownLandmark = v_identity.y;
-    if (v_receiver.x > -0.5) {
+${withSprites ? `    if (v_receiver.x > -0.5) {
         if (surfaceCoded) {
             float code = floor(geometry.b * 255.0 + 0.5);
             float face = floor(code / 64.0);
@@ -1951,7 +1969,7 @@ void main() {
     float backReach = 0.0;
     float rimReach = 0.0;
     vec3 rimLight = vec3(0.0);
-    float rimSteps = 0.0;
+    float rimSteps = 0.0;` : `    bool bakedRim = false;`}
     // 2.3 — a roof (face 3) takes no local light at all: every lamp in the
     // village stands below or beside the roofs, so any course there would
     // be the old disc on the slates. A 3.11 reflection twin keeps its own
@@ -1961,13 +1979,26 @@ void main() {
     bool clusteredLights = u_lightTileGrid.z != 0;
     ivec2 lightTile = ivec2(0);
     int receiverLights = roofFace || reflectRecord ? 0 : u_lightCount;
+${sceneOptions.receiverLights ? `    // Flat ground and water walk a sparse mask that ends the loop by itself.
+    // Upright receivers accept nearly every union light, so they walk the
+    // pairs in order.
+    bool sparseLights = waterMaterial || (recvClass == 0 && recvH == 0.0);
+    uint receiverMask = 0u;
+    uint lightPair = 0u;
+    int lightPairWord = -1;` : ''}
     if (clusteredLights && receiverLights > 0) {
         lightTile = clamp(
-            ivec2(int(gl_FragCoord.x) / ${LIGHT_TILE_PX}, int(u_resolution.y - gl_FragCoord.y) / ${LIGHT_TILE_PX}),
+            ivec2(px) / ${LIGHT_TILE_PX},
             ivec2(0),
             u_lightTileGrid.xy - 1
         );
-        receiverLights = int(texelFetch(u_lightTiles, ivec2(lightTile.x * ${LIGHT_TILE_STRIDE}, lightTile.y), 0).r);
+${sceneOptions.receiverLights ? `        if (sparseLights) {
+            ivec2 coord = ivec2(lightTile.x * ${LIGHT_TILE_STRIDE} + (waterMaterial ? 17 : 13), lightTile.y);
+            receiverMask = texelFetch(u_lightTiles, coord, 0).r | (texelFetch(u_lightTiles, coord + ivec2(1, 0), 0).r << 16u);
+            receiverLights = receiverMask != 0u ? ${LIGHT_TILE_SLOTS} : 0;
+        } else {
+            receiverLights = int(texelFetch(u_lightTiles, ivec2(lightTile.x * ${LIGHT_TILE_STRIDE}, lightTile.y), 0).r);
+        }` : `        receiverLights = int(texelFetch(u_lightTiles, ivec2(lightTile.x * ${LIGHT_TILE_STRIDE}, lightTile.y), 0).r);`}
     }
     // 4.6 — the art cells a flight frame's seam pixel covers (elsewhere one
     // cell at weight 1): the water columns, the flat-ground pools and the
@@ -1982,15 +2013,15 @@ void main() {
     // never a dock, deck, bridge span or foundation the terrain bake laid
     // over the water. The ripple step freezes under reduced motion; the
     // columns' summed hue and each covered cell's lift land after the loop.
-    float columnSd = 0.0;
+${withTerrain ? `    float columnSd = 0.0;
     uint columnCoast = 0u;
-    bool columnReceiver = waterMaterial && u_terrainBatch && receiverLights > 0
+    bool columnReceiver = waterMaterial && ${terrainBatch} && receiverLights > 0
         && coastFieldAt(v_world, columnSd, columnCoast)
         && (columnCoast & ${COAST_FIELD_FLAGS.water}u) != 0u
         && (columnCoast & ${COAST_FIELD_FLAGS.covered}u) == 0u;
     float columnTick = floor(u_time * ${WATER_COLUMN_TICK_RATE} * u_waterFx.x);
     vec3 columnLight = vec3(0.0);
-    vec4 columnTap = vec4(0.0);
+    vec4 columnTap = vec4(0.0);` : `    bool columnReceiver = false;`}
     // 4.6 — a flat ground receiver's ambient and action-needed pools per
     // covered cell (a wall, deck, body or ramp keeps the fragment's course).
     bool poolTaps = seamTaps && recvClass == 0 && recvH < 0.5 && !rampPixel && !waterMaterial && receiverLights > 0;
@@ -2003,9 +2034,24 @@ void main() {
     float bodyMaxLuma = 0.0;
     for (int n = 0; n < ${MAX_LIGHT_RECORDS}; n++) {
         if (n >= receiverLights) break;
-        int i = clusteredLights
+${sceneOptions.receiverLights ? `        int i = n;
+        if (clusteredLights) {
+            int bit = n;
+            if (sparseLights) {
+                if (receiverMask == 0u) break;
+                // The isolated bit is exactly representable as a power of two.
+                bit = int(floatBitsToUint(float(receiverMask & (0u - receiverMask))) >> 23u) - 127;
+                receiverMask &= receiverMask - 1u;
+            }
+            int word = bit >> 1;
+            if (word != lightPairWord) {
+                lightPairWord = word;
+                lightPair = texelFetch(u_lightTiles, ivec2(lightTile.x * ${LIGHT_TILE_STRIDE} + 1 + word, lightTile.y), 0).r;
+            }
+            i = int((lightPair >> ((bit & 1) * 8)) & 255u);
+        }` : `        int i = clusteredLights
             ? int(texelFetch(u_lightTiles, ivec2(lightTile.x * ${LIGHT_TILE_STRIDE} + 1 + n, lightTile.y), 0).r)
-            : n;
+            : n;`}
         vec4 light = texelFetch(u_lightData, ivec2(i, 0), 0);
         vec4 lightShape = texelFetch(u_lightData, ivec2(i, 1), 0);
         float lightH = lightShape.x;
@@ -2023,7 +2069,7 @@ void main() {
         // texel (one more per 32 px of radius), and the footprint march clips
         // it so it never crosses a building. Each covered cell keeps its
         // strongest lift; the hue sums by the lights' energy.
-        if (waterMaterial) {
+${withTerrain ? `        if (waterMaterial) {
             if (!columnReceiver || attention) continue;
             vec4 columnMeta = texelFetch(u_lightData, ivec2(i, 3), 0);
             uint columnFlags = uint(columnMeta.z + 0.5);
@@ -2048,7 +2094,7 @@ void main() {
             columnTap = max(columnTap, lift);
             columnLight += columnColor.rgb * columnEnergy;
             continue;
-        }
+        }` : `        if (waterMaterial) continue;`}
         // V5 — falloff between the receiver's ground point and the light's
         // foot in iso ground space (y doubled). Height counts only beyond a
         // 24 world px band around the lamp: a lantern, brazier or door light
@@ -2064,19 +2110,21 @@ void main() {
         bool facadeAperture = role > 0.5 && role < 1.5 && dot(lightShape.yz, lightShape.yz) > 0.25;
         float spill = facadeAperture ? ${APERTURE_SPILL.toFixed(2)} : 1.0;
         vec3 toReceiver = vec3(recvGround.x - light.x, (recvGround.y - light.y) * 2.0, recvH - lightH);
-        float d = length(toReceiver);
         float lampBand = max(0.0, lightH - 24.0) * spill;
-        float falloffD = length(vec3(toReceiver.xy, max(0.0, abs(recvH - lightH) - 24.0) * (recvH < lightH ? spill : 1.0)));
-        float falloffReach = sqrt(light.z * light.z + lampBand * lampBand);
-        // A body takes one falloff for the whole figure, from its foot on its
+        vec3 falloffV = vec3(toReceiver.xy, max(0.0, abs(recvH - lightH) - 24.0) * (recvH < lightH ? spill : 1.0));
+        float reachSquared = light.z * light.z + lampBand * lampBand;
+${withSprites ? `        // A body takes one falloff for the whole figure, from its foot on its
         // axis at mid-body height (only its facing varies across the
         // silhouette), and as a small upright cylinder it still catches a lamp
         // a little past the edge of the pool the lamp throws on the ground.
         if (recvClass == 2) {
-            falloffD = length(vec3(v_receiver.y - light.x, (v_receiver.x - light.y) * 2.0,
-                max(0.0, abs(20.0 - lightH) - 24.0) * (lightH > 20.0 ? spill : 1.0)));
-            falloffReach *= 1.25;
-        }
+            falloffV = vec3(v_receiver.y - light.x, (v_receiver.x - light.y) * 2.0,
+                max(0.0, abs(20.0 - lightH) - 24.0) * (lightH > 20.0 ? spill : 1.0));
+        }` : ''}
+${sceneOptions.receiverLights ? `        if (dot(falloffV, falloffV) > reachSquared * (recvClass == 2 ? 1.5625 : 1.0) * 1.00001) continue;` : ''}
+        float falloffD = length(falloffV);
+        float falloffReach = sqrt(reachSquared);
+        if (recvClass == 2) falloffReach *= 1.25;
         if (falloffD >= falloffReach) continue;
         vec4 lightMeta = texelFetch(u_lightData, ivec2(i, 3), 0);
         uint lightFlags = uint(lightMeta.z + 0.5);
@@ -2134,7 +2182,9 @@ void main() {
         float response = 1.0;
         if (recvClass == 0) {
             response = lightH + 12.0 >= recvH ? 1.0 : 0.0;
-        } else {
+        }
+${withSprites ? `        else {
+            float d = length(toReceiver);
             float facing = clamp(-dot(recvNormal, toReceiver.xy) / max(d, 1.0), -1.0, 1.0);
             if (recvClass == 2 || recvClass == 4) {
                 vec2 axisTo = vec2(v_receiver.y - light.x, (v_receiver.x - light.y) * 2.0);
@@ -2186,7 +2236,7 @@ void main() {
                 response = clamp((facadeAperture && recvClass == 1 ? 0.0 : 0.15) + 0.85 * facing, 0.0, 1.0);
                 if (ownJamb) response = max(response, 0.5);
             }
-        }
+        }` : ''}
         float shape = falloff * response;
         // 4.6 — per covered cell (poolTaps, flat ground only): the falloff
         // above at each covered cell's own ground point (its offset from this
@@ -2215,6 +2265,10 @@ void main() {
         }
         shape *= 1.0 - blocked * 0.92;
         tapShape *= 1.0 - blocked * 0.92;
+${withTerrain ? `${sceneOptions.receiverLights ? `        if (groundEligible && !groundAttempted && !attention && !backlitRim && shape > 0.0) {
+            groundAttempted = true;
+            groundRelief = sampleGroundMicroRelief(uv, material, receiverLuma, terraceHit.y);
+        }` : ''}
         if (groundRelief.valid && !attention && !backlitRim && shape > 0.0) {
             vec2 lightDir2D = -toReceiver.xy;
             float grazing = length(lightDir2D) > 0.5 ? dot(groundRelief.normal.xy, normalize(lightDir2D)) : 0.0;
@@ -2232,15 +2286,15 @@ void main() {
                     groundRimLight = contrib;
                 }
             }
-        }
-        if (backlitRim) {
+        }` : ''}
+${withSprites ? `        if (backlitRim) {
             rimReach = falloff;
             // One course for the whole rim (no Bayer order): dithered along
             // a one-texel line it would read as a stitched dotted outline.
             rimSteps = poolSteps(shape, 0.5);
             rimLight = lightColor.rgb * light.w * lightColor.a;
             continue;
-        }
+        }` : ''}
         if (attention) {
             // Outside the exposure budget (colour alpha is 1), inside the
             // courses; no water or wet reflection streak.
@@ -2361,7 +2415,7 @@ void main() {
     // light, never one flat emissive stop. Held under the receiver okL
     // ceiling (the value ladder). A seam pixel blends its covered cells'
     // landings by coverage (4.6).
-    if (max(max(columnTap.x, columnTap.y), max(columnTap.z, columnTap.w)) > 0.5) {
+${withTerrain ? `    if (max(max(columnTap.x, columnTap.y), max(columnTap.z, columnTap.w)) > 0.5) {
         vec3 columnHue = columnLight / max(dot(columnLight, GRADE_LUMA), 0.001);
         float columnWarm = clamp((columnHue.r - columnHue.b) * 1.25, 0.0, 1.0);
         vec3 columnCool = mix(vec3(1.0), columnHue, 0.7);
@@ -2381,8 +2435,8 @@ void main() {
             columnLanded += tapOut * w;
         }
         color = columnLanded;
-    }
-    // 3.5 — two reviewed thresholds pick the dark / mid / light course. The
+    }` : ''}
+${withSprites ? `    // 3.5 — two reviewed thresholds pick the dark / mid / light course. The
     // ramp multiplies the authored albedo and adds one authored lift, so slate
     // stays slate and gold reaches its own highlight instead of bleaching. The
     // ramp light and the pilot's reflections land through the receiver knee.
@@ -2416,7 +2470,7 @@ void main() {
         }
         color = rampLit;
         reflectionLight = vec3(0.0);
-    }
+    }` : ''}
     // 1.2 / V5 — the pools land once, stepped, multiplying the ungraded
     // albedo: ambient pools and reflections under the receiver knee, the
     // strongest action-needed course added outside it.
@@ -2464,14 +2518,14 @@ void main() {
     }
     // GW-2 — a lamp mirror lands over the lit ground as its own course.
     if (groundMirror != vec3(0.0)) color = applyGroundMirror(color, groundMirror);
-    if (groundRimPeak > 0.01) {
+${withTerrain ? `    if (groundRimPeak > 0.01) {
         float rimStep = floor(clamp(groundRimPeak * 0.22 * reliefStrength, 0.0, 0.15625) * 32.0 + 0.5) / 32.0;
         if (rimStep > 0.0) {
             vec3 rimHue = groundRimLight / max(groundRimPeak, 0.001);
             color = okCeiling(lumaKnee(color + rimHue * rimStep, receiverLuma), color, RECEIVER_OKL_CEILING);
         }
-    }
-    // 2.1 — a lit rim texel is the silhouette's 1-px outer contour on the
+    }` : ''}
+${withSprites ? `    // 2.1 — a lit rim texel is the silhouette's 1-px outer contour on the
     // lamp's side (true opaque texels only, never the half-alpha bakedRim halo):
     // a multiply would leave the dark outline dark, so the rim takes the
     // lamp's own hue at a stepped value (one step per course), the pixel art
@@ -2523,7 +2577,7 @@ void main() {
             if (rimY > 0.50) moonRimColor *= 0.50 / rimY;
             if (dot(moonRimColor, GRADE_LUMA) > dot(color, GRADE_LUMA)) color = moonRimColor;
         }
-    }
+    }` : ''}
 
     if (u_mist.w > 0.0) {
         // MS-1 — the low mist (MIST_GLSL) replaces the screen-Y veil: the
@@ -2547,7 +2601,7 @@ void main() {
         }
     } else {
         float fog = clamp(u_weather.y, 0.0, 1.0);
-        float groundFog = fog * (1.0 - elevation * 0.72) * smoothstep(0.18, 0.98, gl_FragCoord.y / max(1.0, u_resolution.y));
+        float groundFog = fog * (1.0 - elevation * 0.72) * smoothstep(0.18, 0.98, (u_nativeResolution.y - px.y) / max(1.0, u_nativeResolution.y));
         // Fog veils toward the C2 haze colour but may raise a pixel's luma by at
         // most 0.06: storm fog no longer lifts the blacks.
         vec3 fogged = mix(color, u_fogColor, groundFog * 0.48);
@@ -2570,14 +2624,14 @@ void main() {
         ? fatAtmosphereCourses(color, cellTaps, waterMaterial)
         : applySeaCourses(color, artCell, poolOrder,
             artTopLeftPx.y + (waterMaterial ? seaContourRows(artCell) * u_camera.z : 0.0), u_additive);
-    if (bakedRim && !u_additive) alpha = max(alpha, v_alpha * mix(0.96, 1.0, nightCarry));
+${withSprites ? `    if (bakedRim && !u_additive) alpha = max(alpha, v_alpha * mix(0.96, 1.0, nightCarry));` : ''}
     // SD-3 — every lifted texel stays under the waiting candle (SUN_LIFT_CANDLE).
     color = sunLiftFinal(color);
     if (skyCourse < 3) color = seaReceiver(color);
 #ifdef CAPTURE_ATTRIBUTION
     uint word = v_captureWord;
     uint region = (word >> 16u) & 15u;
-    if (u_terrainBatch && waterMaterial) region = 2u;
+    if (${terrainBatch} && waterMaterial) region = 2u;
     if (region == 4u && roofFace) region = 3u;
     uint tags = 0u;
     if (reflectRecord || castOnWater || (waterMaterial && u_waterFx.x > 0.0
@@ -2593,6 +2647,9 @@ void main() {
     outEmission = vec4(emission * alpha, writeRole ? 1.0 : 0.0);
 #endif
 }`;
+}
+
+export const SCENE_FRAGMENT = sceneFragmentSource();
 
 export function captureFragmentSource() {
     return SCENE_FRAGMENT.replace('#version 300 es', '#version 300 es\n#define CAPTURE_ATTRIBUTION');

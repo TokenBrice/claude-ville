@@ -364,11 +364,25 @@ test('FP-9: a recent no-adapter outcome on the same browser skips the default We
   assert.equal(shouldProbeWebGpu('?renderer=webgpu', { ...chrome, knownNoAdapter: true }), true);
   assert.equal(shouldProbeWebGpu('', { ...chrome, knownNoAdapter: false }), true);
   const now = 1_000_000_000_000;
-  const record = { webgpu: 'no-adapter', ua: 'Chrome/153', at: now - 1000 };
-  assert.equal(webGpuOutcomeSkipsProbe(record, { userAgent: 'Chrome/153', now }), true);
-  assert.equal(webGpuOutcomeSkipsProbe(record, { userAgent: 'Chrome/154', now }), false, 'a browser update probes again');
-  assert.equal(webGpuOutcomeSkipsProbe({ ...record, at: now - WEBGPU_NO_ADAPTER_RECHECK_MS }, { userAgent: 'Chrome/153', now }), false, 'a day later probes again');
-  assert.equal(webGpuOutcomeSkipsProbe({ ...record, at: now + 5000 }, { userAgent: 'Chrome/153', now }), false, 'a clock step back probes again');
-  assert.equal(webGpuOutcomeSkipsProbe({ ...record, webgpu: 'ready' }, { userAgent: 'Chrome/153', now }), false);
-  assert.equal(webGpuOutcomeSkipsProbe(null, { userAgent: 'Chrome/153', now }), false);
+  const record = { v: 2, webgpu: 'no-adapter', ua: 'Chrome/153', at: now - 1000 };
+  assert.equal(webGpuOutcomeSkipsProbe(record, { ua: 'Chrome/153', now }), true);
+  assert.equal(webGpuOutcomeSkipsProbe(record, { ua: 'Chrome/154', now }), false, 'a browser update probes again');
+  assert.equal(webGpuOutcomeSkipsProbe({ ...record, at: now - WEBGPU_NO_ADAPTER_RECHECK_MS }, { ua: 'Chrome/153', now }), false, 'six hours later probes again');
+  assert.equal(webGpuOutcomeSkipsProbe({ ...record, at: now + 5000 }, { ua: 'Chrome/153', now }), false, 'a clock step back probes again');
+  assert.equal(webGpuOutcomeSkipsProbe({ ...record, webgpu: 'ready' }, { ua: 'Chrome/153', now }), false);
+  assert.equal(webGpuOutcomeSkipsProbe(null, { ua: 'Chrome/153', now }), false);
+  assert.equal(webGpuOutcomeSkipsProbe(record, { userAgent: 'Chrome/153', now }), true, 'userAgent names the same input');
+  assert.equal(webGpuOutcomeSkipsProbe(record, { userAgent: 'Chrome/154', now }), false);
+  assert.equal(webGpuOutcomeSkipsProbe(record, { ua: 'Chrome/154', userAgent: 'Chrome/153', now }), false, 'ua wins');
+  for (const options of [{}, { ua: null }, { userAgent: null }, { userAgent: undefined }]) {
+    assert.equal(webGpuOutcomeSkipsProbe({ ...record, ua: '' }, { ...options, now }), true, 'a missing agent is the empty string the store writes');
+    assert.equal(webGpuOutcomeSkipsProbe({ ...record, ua: 'null' }, { ...options, now }), false);
+  }
+  assert.equal(WEBGPU_NO_ADAPTER_RECHECK_MS, 6 * 60 * 60 * 1000);
+  const { v: _version, ...legacy } = record;
+  assert.equal(webGpuOutcomeSkipsProbe(legacy, { ua: 'Chrome/153', now }), false, 'a record from before v2 is ignored');
+  assert.equal(webGpuOutcomeSkipsProbe(record, { ua: 'Chrome/153', now, everReady: true }), false, 'WebGPU presented here before');
+  const minutes = 60 * 1000;
+  assert.equal(webGpuOutcomeSkipsProbe(record, { ua: 'Chrome/153', now, crashReloadAt: now - 9 * minutes }), false, 'the GPU process just crashed');
+  assert.equal(webGpuOutcomeSkipsProbe(record, { ua: 'Chrome/153', now, crashReloadAt: now - 10 * minutes }), true, 'an old crash explains nothing');
 });

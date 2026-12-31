@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
     CANVAS_BUDGET,
     effectiveCanvasDpr,
+    resolveFxView,
     gpuResourceAccounting,
     unifiedRendererResourceAccounting,
 } from '../../claudeville/src/presentation/character-mode/CanvasBudget.js';
@@ -281,4 +282,29 @@ test('occlusion scratch is released only by its current renderer', () => {
     assert.equal(frame.sprites, null);
     assert.equal(frame.propDrawables, null);
     assert.equal(frame.consumed, true);
+});
+
+test('FX coverage stays constant and phase aligned for signed offsets and odd sizes', () => {
+    const input = { width: 2466, height: 1352, dpr: 1, zoom: 2, eligible: true };
+    assert.deepEqual(resolveFxView(input), {
+        nativeWidth: 2466, nativeHeight: 1352, width: 1234, height: 677, divisor: 2, scale: 0.5, padX: 0, padY: 0,
+    });
+    for (const zoom of [2, 3, 4]) for (const dpr of [1, 2, 3]) for (let o = -17; o <= 17; o++) {
+        const view = resolveFxView({ ...input, height: 1351, zoom, dpr, offsetX: o / dpr, offsetY: -o / dpr });
+        for (const [pad, size, native, offset] of [[view.padX, view.width, 2466, o], [view.padY, view.height, 1351, -o]]) {
+            assert.ok(pad >= 0 && pad < zoom);
+            assert.ok(Number.isInteger((offset + pad) / zoom));
+            assert.equal(size, Math.ceil((native + zoom - 1) / zoom));
+            assert.ok(size * zoom - pad >= native);
+        }
+    }
+});
+
+test('FX stays native on fractional DPR or zoom and outside eligible resident frames', () => {
+    const input = { width: 1217, height: 811, zoom: 2, dpr: 1, offsetX: -3, offsetY: 5, eligible: true };
+    for (const options of [{ dpr: 1.25 }, { dpr: 0.5 }, { dpr: 0 }, { zoom: 1 }, { zoom: 2.5 }, { eligible: false }]) {
+        assert.deepEqual(resolveFxView({ ...input, ...options }), {
+            nativeWidth: 1217, nativeHeight: 811, width: 1217, height: 811, divisor: 1, scale: 1, padX: 0, padY: 0,
+        });
+    }
 });

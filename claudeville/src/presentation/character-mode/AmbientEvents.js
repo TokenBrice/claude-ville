@@ -29,6 +29,7 @@
 import { hashString, localDateKey, buildWeatherTimeline } from './AtmosphereState.js';
 import { squallApproach, distantShowerFront, RAIN_START_PRECIPITATION } from './CoastBake.js';
 import { cloudCoveredShare, effectBudgetMode } from './gpu/GpuWorldPolicy.js';
+import { worldEffectLevel } from './postfx/PostFxLadder.js';
 import { ornamentPlan, readCalmGateOverride, sampleFramePressure, PRESSURE_LEVELS } from './MarkGovernor.js';
 import { seasonTokenForAtmosphere, seasonalDriftCap, monthIndexForAtmosphere } from './SeasonalAmbience.js';
 import { songbirdBudget, fireflyBudget, ashMoteBudget, dragonflyBudget, livestockBudget } from './WildlifeRenderer.js';
@@ -514,7 +515,7 @@ export function ambientDebugSnapshot(renderer) {
     const knots = atmosphere.timeline?.knots || weather.timeline
         || (date instanceof Date ? buildWeatherTimeline(date, atmosphere.timeline?.seedOverride).knots : []);
     const loneKind = AMBIENT_EVENT_KINDS.find(kind => kind.id === 'lone-cloud');
-    const cloudLevel = renderer?.worldRendererMode === 'canvas' ? 0 : renderer?.gpuWorld?.qualityLadder?.getLevel?.() || 0;
+    const cloudLevel = renderer?.worldRendererMode === 'canvas' ? 0 : worldEffectLevel(renderer);
     const loneGate = !(motionScale > 0) ? 'reduced-motion'
         : !loneKind?.eligible(gates) ? 'weather/phase'
             : effectBudgetMode('cloud-courses', cloudLevel) === 'off' ? 'minimal'

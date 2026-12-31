@@ -58,7 +58,8 @@ export const PLANAR_BED_MAX_STRIP_HEIGHT = 256;
 
 /**
  * Projects a world-space `planarRect = [left, top, width, height]` into
- * GL-row backing-pixel coordinates clipped to `[0, viewportWidth) x [0, viewportHeight)`.
+ * GL-row FX pixels using the padded camera and FX target dimensions.
+ * The mirror atlas and ripple lattice stay in world units. Clip to `[0, viewportWidth) x [0, viewportHeight)`.
  * When `visible` is false (`w <= 0 || h <= 0`), the basin cannot affect any
  * viewport pixel, so callers can skip both the render-pass split and mirror capture.
  */
@@ -1228,6 +1229,10 @@ export class PlanarWaterPass {
      * With the mirror feature bit clear or an empty basin the resolve shader
      * discards every pixel, so that off state encodes and uploads nothing and
      * leaves the mirror stale for the first frame back.
+     *
+     * `timestamps(span, first, last)` returns a pass's `timestampWrites` on a
+     * timed frame. The descriptors are reused, so every pass assigns the field,
+     * `undefined` included: a stale one would write into another frame's slot.
      */
     encode(encoder, {
         planarRect = [0, 0, 0, 0],
@@ -1253,6 +1258,7 @@ export class PlanarWaterPass {
         reducedMotion = false,
         featureMask = 1,
         revision = this._revision + 1,
+        timestamps = null,
     } = {}) {
         if (!this.ready || !this.device || !encoder) return { encoded: false, admitted: 0, rejected: 0 };
 
@@ -1296,6 +1302,7 @@ export class PlanarWaterPass {
             });
             this._mirrorDescriptor.colorAttachments[0].view = this.colorView;
             this._mirrorDescriptor.depthStencilAttachment.view = this.depthView;
+            this._mirrorDescriptor.timestampWrites = timestamps?.('mirror');
             const mirrorPass = encoder.beginRenderPass(this._mirrorDescriptor);
             this._mirrorClearCount++;
             this._mirrorStale = false;
@@ -1354,6 +1361,7 @@ export class PlanarWaterPass {
                 target.texture = bedCopy.bed;
                 size[0] = width;
             }
+            // The projected FX height alone determines the number of copies.
             for (let dy = 0; dy < height; dy += strip) {
                 const rows = Math.min(strip, height - dy);
                 if (bedCopy) {
@@ -1361,6 +1369,7 @@ export class PlanarWaterPass {
                     size[1] = rows;
                     encoder.copyTextureToTexture(source, target, size);
                 }
+                descriptor.timestampWrites = timestamps?.('water', dy === 0, dy + strip >= height);
                 const resolvePass = encoder.beginRenderPass(descriptor);
                 resolvePass.setPipeline(pipeline);
                 resolvePass.setBindGroup(0, this.resolveParamsBindGroup);

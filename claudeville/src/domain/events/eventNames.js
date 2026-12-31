@@ -80,6 +80,7 @@ export const EVENTS = Object.freeze({
     VILLAGE_SCENE: 'village:scene',
     VILLAGE_STATE: 'village:state',
     WATCHER_STATE: 'watcher:state',
+    WORLD_BACKEND: 'world:backend',
     WORLD_FIRST_FRAME: 'world:first-frame',
     WORLD_FRAME_ERROR: 'world:frame-error',
     WORLD_FRAME_RECOVERED: 'world:frame-recovered',

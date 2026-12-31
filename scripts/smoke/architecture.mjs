@@ -228,7 +228,7 @@ const exceptions = {
     'ctx.ellipse(contact.x, contact.y, contact.width / 2, contact.depth / 2, 0, 0, Math.PI * 2);',
   ],
   // Semantic extent instrumentation forwards a caller's path to its context.
-  'WorldFrameRenderer.js': ['ctx.arc(x, y, r, ...a);', 'ctx.ellipse(x, y, rx, ry, ...a);'],
+  'OverlayDirtyTracker.js': ['ctx.arc(x, y, r, ...a);', 'ctx.ellipse(x, y, rx, ry, ...a);'],
   // Record builder delegates to its own geometry method, not Canvas.
   'GroundCueRecords.js': ['this.ellipse(x, y, radius, radius, 0, start, end, counterclockwise);'],
 };

@@ -9,6 +9,8 @@ import {
     normalizeGpuRecord,
     validGpuRecord,
 } from '../../claudeville/src/presentation/character-mode/gpu/GpuWorldPolicy.js';
+import { resolveFxView } from '../../claudeville/src/presentation/character-mode/CanvasBudget.js';
+import { resolveFxCamera } from '../../claudeville/src/presentation/character-mode/gpu/GpuFrameState.js';
 
 function fakeImage(width, height, tag) {
     return { width, height, tag };
@@ -503,4 +505,100 @@ test('cached prop hits still compose live seat relation, surface registration, a
     assert.deepEqual(r2[0].surfaceOffset, [140, 170], 'updated surfaceCrop updates surfaceOffset on hit');
     assert.equal(r2[0].mirrorSource, true, 'harbor apron mirrorSource composes live on hit');
     assert.notEqual(r2[0].depthKey, r1[0].depthKey, 'updated sortY updates depthKey on hit');
+});
+
+test('scaled FX draws semantic ink as one full quad because even zooms sample exact texel edges', () => {
+    const f32 = Math.fround;
+    // Nearest texel of FX or native pixel p through one record's own
+    // interpolation, in the float32 steps a rasterizer takes.
+    const sample = (record, view, p) => {
+        const left = f32(f32(f32(record.x) + f32(view.xy[0])) * f32(view.scale));
+        const right = f32(f32(f32(f32(record.x) + f32(record.width)) + f32(view.xy[0])) * f32(view.scale));
+        if (p + 0.5 < left || p + 0.5 >= right) return null;
+        const u0 = f32(record.sx / record.sourceWidth);
+        const u1 = f32((record.sx + record.sw) / record.sourceWidth);
+        const t = f32(f32(p + 0.5 - left) / f32(right - left));
+        return Math.floor(f32(f32(u0 + f32(f32(u1 - u0) * t)) * record.sourceWidth));
+    };
+    for (const { width, scale, zoom, pad, tie } of [
+        { width: 1921, scale: 0.5, zoom: 2, pad: 0, tie: false },
+        { width: 1921, scale: 0.5, zoom: 2, pad: 1, tie: true },
+        { width: 1001, scale: 1, zoom: 2, pad: 0, tie: true },
+        { width: 1001, scale: 1, zoom: 2, pad: 1, tie: true },
+        { width: 1001, scale: 1, zoom: 3, pad: 1, tie: false },
+    ]) {
+        const name = JSON.stringify({ width, scale, zoom, pad });
+        const height = 600;
+        const texWidth = Math.ceil(width * scale);
+        const cue = fakeImage(texWidth, height * scale, 'ink');
+        const camera = { renderOffsetX: -(400 * zoom + pad), renderOffsetY: 0, zoom };
+        const painted = Array.from({ length: 12 }, (_, i) => ({ x0: 7 + i * 37, y0: 3, x1: 24 + i * 37, y1: 40 }));
+        const renderer = createMockRenderer(createMockAssets(), {
+            camera, _semanticGroundCanvas: cue, _semanticGroundActive: true, _semanticGroundRevision: 1,
+            _semanticGroundScale: scale, _semanticGroundRects: painted, gpuWorld: {},
+        });
+        const draw = () => buildGpuWorldRecords(renderer, { drawables: [] }).filter(r => r.id === 'ground:semantics')
+            .map(r => ({ ...r }));
+        const fx = resolveFxView({ width, height, dpr: 1, zoom, offsetX: camera.renderOffsetX, offsetY: 0, eligible: true });
+        assert.equal(fx.padX, pad, name);
+        const crops = draw();
+        assert.equal(crops.length, painted.length);
+        renderer._semanticGroundRects = null;
+        const [full] = draw();
+        renderer._semanticGroundRects = painted;
+        // Exact arithmetic: which centres meet a texel edge.
+        const edge = Array.from({ length: fx.width }, (_, p) => ((p + 0.5) * zoom - pad) * scale).some(Number.isInteger);
+        assert.equal(edge, tie, name);
+        assert.ok(!Array.from({ length: width }, (_, p) => (p + 0.5) * scale).some(Number.isInteger), 'native centres never tie');
+        const mismatches = (view, pixels) => {
+            let count = 0;
+            for (const crop of crops) for (let p = 0; p < pixels; p++) {
+                const texel = sample(crop, view, p);
+                if (texel !== null && texel !== sample(full, view, p)) count++;
+            }
+            return count;
+        };
+        assert.equal(mismatches(resolveFxCamera(camera, null), width), 0, `${name} native crops match the full quad`);
+        assert.equal(mismatches(resolveFxCamera(camera, fx), fx.width) > 0, tie, `${name} scaled crops`);
+        // So the builder never crops there; empty ink still draws nothing.
+        renderer.gpuWorld.fxView = fx;
+        assert.deepEqual(draw(), [full], name);
+        renderer._semanticGroundRects = [];
+        assert.deepEqual(draw(), []);
+    }
+});
+
+test('semantic ink keeps a single backing texture and batch across disjoint world quads', () => {
+    const cue = fakeImage(667, 458, 'ink');
+    const camera = { renderOffsetX: -27.31, renderOffsetY: 19.125, zoom: 1.37 };
+    const updates = [{ x: 1, y: 2, width: 30, height: 40, source: cue }];
+    const renderer = createMockRenderer(createMockAssets(), {
+        camera, _semanticGroundCanvas: cue, _semanticGroundActive: true, _semanticGroundRevision: 21,
+        _semanticGroundScale: 0.5, _semanticGroundViewport: { width: 1334, height: 916 }, _semanticGroundUpdates: updates,
+    });
+    const draw = () => buildGpuWorldRecords(renderer, { drawables: [] }).filter(record => record.id === 'ground:semantics');
+    const [full] = draw();
+    assert.deepEqual([full.sx, full.sy, full.sw, full.sh], [0, 0, 667, 458]);
+    renderer._semanticGroundRects = [];
+    assert.deepEqual(draw(), []);
+    const bounds = renderer._semanticGroundRects = [{ x0: 1, y0: 2, x1: 31, y1: 42 }, { x0: 611, y0: 401, x1: 667, y1: 458 }];
+    const records = draw();
+    assert.equal(records.length, 2);
+    assert.notEqual(records[0].stableKey, records[1].stableKey);
+    for (const [n, record] of records.entries()) {
+        const { x0, y0, x1, y1 } = bounds[n];
+        assert.match(record.stableKey, /^ground:/);
+        assert.deepEqual([record.sx, record.sy, record.sw, record.sh], [x0, y0, x1 - x0, y1 - y0]);
+        assert.deepEqual([record.x, record.y, record.width, record.height], [
+            (x0 * 2 - camera.renderOffsetX) / camera.zoom, (y0 * 2 - camera.renderOffsetY) / camera.zoom,
+            (x1 - x0) * 2 / camera.zoom, (y1 - y0) * 2 / camera.zoom,
+        ]);
+        assert.equal(record.source, cue);
+        assert.deepEqual([record.sourceWidth, record.sourceHeight, record.textureKey, record.textureRevision,
+            record.pageable, record.fatOptOut], [667, 458, 'ground:semantics', 21, false, true]);
+        assert.equal(record.textureUpdates, updates);
+    }
+    const batches = buildStableGpuBatches(records);
+    assert.equal(batches.length, 1);
+    assert.deepEqual(batches[0].records, records);
 });

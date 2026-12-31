@@ -26,13 +26,14 @@
 }
 
 /* ── Top bar: the instrument, minus what a phone cannot use ──
-   The token ledger, version, uptime and village clock fold away: they are
+   The ledger, version, uptime, backend badge and clock fold away. They are
    the first things a 412px bar cannot hold. Desktop alerts go too, because
    Android Chrome cannot construct a `Notification` without a service
    worker. Brand, connection, FPS, the fleet counts, Chronicle, sound,
    settings and the mode well stay. */
 :root[data-cv-profile="mobile"] .topbar__ledger,
 :root[data-cv-profile="mobile"] .topbar__version,
+:root[data-cv-profile="mobile"] .topbar__backend,
 :root[data-cv-profile="mobile"] .topbar__uptime,
 :root[data-cv-profile="mobile"] .topbar__clock,
 :root[data-cv-profile="mobile"] #topbarAlertsToggle {

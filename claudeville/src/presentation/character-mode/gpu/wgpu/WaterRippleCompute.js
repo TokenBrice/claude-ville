@@ -557,6 +557,12 @@ export class WaterRippleCompute {
         this._visibilityResets++;
     }
 
+    /** Out of view: drop queued impulses and part-steps, so nothing stale fires on return. */
+    suspend() {
+        this._impulses.length = 0;
+        this._accumulatorSec = 0;
+    }
+
     onVisibilityChange(hidden) {
         if (!hidden) this.resetAccumulator();
     }
@@ -605,6 +611,8 @@ export class WaterRippleCompute {
     /**
      * Encodes 0..2 fixed 30 Hz compute ripple steps on `encoder`.
      * Under `reducedMotion`, dispatches 0 steps and freezes displacement.
+     * `timestamps(span, first, last)` returns a pass's `timestampWrites` on a
+     * timed frame.
      */
     encode(encoder, {
         dtSec = 0,
@@ -613,6 +621,7 @@ export class WaterRippleCompute {
         courant = this.courant,
         damping = this.damping,
         flowScale = this.flowScale,
+        timestamps = null,
     } = {}) {
         const steps = this.stepAccumulator(dtSec, { reducedMotion, visibilityReturned });
         if (reducedMotion) {
@@ -670,7 +679,10 @@ export class WaterRippleCompute {
             });
             this.device.queue.writeBuffer(this.paramsBuffer, step * this.paramStride, this._paramsViews.buffer);
 
-            const pass = encoder.beginComputePass({ label: `water-ripple-step-${step}` });
+            const pass = encoder.beginComputePass({
+                label: `water-ripple-step-${step}`,
+                timestampWrites: timestamps?.('ripples', step === 0, step === steps - 1),
+            });
             pass.setPipeline(this.pipeline);
             pass.setBindGroup(0, this.bindGroups[this._readIndex], [step * this.paramStride]);
             pass.dispatchWorkgroups(groupsX, groupsY, 1);

@@ -5,12 +5,18 @@ import {
     AMBIENT_FRAME_PACING_FPS,
     AMBIENT_INPUT_HOLD_MS,
     FRAME_PACING_INTERVAL_MS,
+    MAX_FRAME_SCALE,
     admitFrame,
     ambientFrame,
     createFramePacing,
     frameSleepMs,
+    invalidateRefresh,
+    recordWorkMs,
     resetFramePacing,
+    simulationStepMs,
 } from '../../claudeville/src/presentation/character-mode/FramePacing.js';
+import { AgentSprite } from '../../claudeville/src/presentation/character-mode/AgentSprite.js';
+import { ParticleSystem } from '../../claudeville/src/presentation/character-mode/ParticleSystem.js';
 import { createPostFxLadder, POST_FX_LEVELS } from '../../claudeville/src/presentation/character-mode/postfx/PostFxLadder.js';
 
 // A seeded stream of rAF tick timestamps on a `hz` panel, with per-tick
@@ -194,7 +200,7 @@ test('a frame that stops being ambient renders at the next 60 fps tick', () => {
 
 test('ambientFrame holds 60 fps for every listed cause and for pointer input inside a second', () => {
     assert.equal(ambientFrame({}), true);
-    for (const cause of ['fastWalker', 'cameraMoving', 'cometInFlight', 'strikeActive', 'momentPlaying']) {
+    for (const cause of ['fastWalker', 'fastVessel', 'cameraMoving', 'cometInFlight', 'strikeActive', 'momentPlaying']) {
         assert.equal(ambientFrame({ [cause]: true }), false, cause);
     }
     assert.equal(ambientFrame({ msSinceInput: AMBIENT_INPUT_HOLD_MS - 1 }), false);
@@ -213,7 +219,7 @@ test('a reset forgets the ambient cadence', () => {
 // The loop on a `hz` panel. A rAF armed from idle answers at once with the
 // last vsync's time (`missed`, Chrome) or waits for the next vsync; a sleep
 // ends up to `lateMs` late, and an admitted frame works for `busyMs`.
-function sleepLoop(hz, seconds, { sleeps = true, missed = true, ambientAt = () => false, lateMs = 1, busyMs = 5 } = {}) {
+function sleepLoop(hz, seconds, { sleeps = true, missed = true, ambientAt = () => false, unfocused = false, lateMs = 1, busyMs = 5 } = {}) {
     const vsync = 1000 / hz;
     const pacing = createFramePacing();
     const renderedAt = [];
@@ -224,7 +230,7 @@ function sleepLoop(hz, seconds, { sleeps = true, missed = true, ambientAt = () =
     let now = 0;
     let idle = false;
     while (now < seconds * 1000) {
-        const sleepMs = sleeps ? frameSleepMs(pacing, now, ambientAt(now)) : 0;
+        const sleepMs = sleeps ? frameSleepMs(pacing, now, ambientAt(now), unfocused) : 0;
         if (sleepMs > 0) {
             now += sleepMs + random() * lateMs;
             idle = true;
@@ -235,7 +241,7 @@ function sleepLoop(hz, seconds, { sleeps = true, missed = true, ambientAt = () =
         idle = false;
         ticks++;
         now = Math.max(now, tick) + 0.05;
-        if (!admitFrame(pacing, tick, ambientAt(tick))) continue;
+        if (!admitFrame(pacing, tick, ambientAt(tick), unfocused)) continue;
         renderedAt.push(tick);
         if (pacing.intervalMs !== null) intervals.push(pacing.intervalMs);
         now += busyMs;
@@ -266,16 +272,234 @@ test('a sleep never costs a frame at any refresh rate, and a 60 Hz panel at 60 f
     }
 });
 
-test('timers that wake too late to leave a held tick stop the sleeping until the panel is measured again', () => {
+function measured240() {
     const pacing = createFramePacing();
     for (const tick of [0, 1, 2, 3, 4]) admitFrame(pacing, tick * 1000 / 240);
-    assert.ok(frameSleepMs(pacing, 17, false) > 0);
-    admitFrame(pacing, 8 * 1000 / 240);
-    assert.equal(frameSleepMs(pacing, 34, false), 0);
+    assert.ok(Math.abs(pacing.refreshMs - 1000 / 240) < 1e-6);
+    assert.equal(pacing.refreshAtMs, 4000 / 240);
+    return pacing;
+}
+
+test('direct 240 Hz admissions keep sleeping without refreshing the sample age', () => {
+    const pacing = measured240();
+    const measuredAt = pacing.refreshAtMs;
+    for (let i = 2; i <= 480; i++) {
+        assert.ok(frameSleepMs(pacing, Math.ceil(pacing.lastRenderMs)) > 0);
+        assert.equal(admitFrame(pacing, i * 1000 / 60), true);
+        assert.equal(pacing.refreshAtMs, measuredAt);
+        assert.equal(pacing.intervalMs, FRAME_PACING_INTERVAL_MS);
+    }
+});
+
+test('a wake more than 25 ms past the planned wake requires a new refresh sample', () => {
+    const pacing = measured240();
+    assert.ok(frameSleepMs(pacing, 17) > 0);
+    const late = pacing.lastTickMs + 26;
+    assert.equal(admitFrame(pacing, late), true);
+    assert.equal(pacing.intervalMs, 26);
+    assert.equal(pacing.refreshMs, null);
+    assert.equal(pacing.refreshAtMs, null);
+    assert.equal(frameSleepMs(pacing, late), 0);
+    admitFrame(pacing, late + 4);
+    admitFrame(pacing, late + 8);
+    assert.equal(pacing.refreshMs, 4);
+});
+
+test('an 8 s old refresh expires before sleeping again without resetting phase or work', () => {
+    const pacing = measured240();
+    recordWorkMs(pacing, 7);
+    const now = pacing.refreshAtMs + 8000;
+    admitFrame(pacing, now);
+    const carry = pacing.carryMs;
+    assert.ok(frameSleepMs(pacing, now) > 0);
+    assert.equal(frameSleepMs(pacing, now + 1), 0);
+    assert.equal(pacing.refreshMs, null);
+    assert.equal(pacing.refreshAtMs, null);
+    assert.equal(pacing.slept, false);
+    assert.equal(pacing.lastRenderMs, now);
+    assert.equal(pacing.carryMs, carry);
+    assert.equal(pacing.workEmaMs, 7);
+});
+
+test('only consecutive ticks after a hold measure refresh, and clock reversal invalidates it', () => {
+    const pacing = measured240();
+    admitFrame(pacing, 20);
+    invalidateRefresh(pacing);
+    admitFrame(pacing, 24);
+    assert.equal(pacing.refreshMs, null);
+    admitFrame(pacing, 24);
+    assert.equal(pacing.refreshMs, null);
+    admitFrame(pacing, 75);
+    assert.equal(pacing.refreshMs, null);
+    admitFrame(pacing, 79);
+    admitFrame(pacing, 83);
+    assert.equal(pacing.refreshMs, 4);
+    admitFrame(pacing, 1);
+    assert.equal(pacing.refreshMs, null);
+    assert.equal(pacing.intervalMs, null);
+});
+
+test('a display change during sleep preserves phase if the last vsync precedes the planned wake', () => {
+    const pacing = measured240();
+    assert.ok(frameSleepMs(pacing, 17) > 0);
+    invalidateRefresh(pacing);
+    assert.equal(admitFrame(pacing, 7000 / 240), false);
+    assert.equal(admitFrame(pacing, 8000 / 240), true);
+    assert.ok(Math.abs(pacing.refreshMs - 1000 / 240) < 1e-6);
+});
+
+test('unfocused sleep checks both faster slots and preserves 20 fps on high-refresh panels', () => {
+    const pacing = measured240();
+    let now = 17;
+    for (const slot of [2, 3, 4]) {
+        now += frameSleepMs(pacing, now, true, true);
+        assert.equal(now, Math.ceil(slot * FRAME_PACING_INTERVAL_MS - pacing.refreshMs / 2));
+    }
+    assert.equal(frameSleepMs(pacing, now, true, true), 0);
+    for (const hz of [60, 75, 90, 100, 120, 144, 165, 240, 360]) {
+        for (const missed of [true, false]) {
+            const result = sleepLoop(hz, 10, { missed, ambientAt: () => true, unfocused: true });
+            assert.equal(result.rendered, 200, `${hz} Hz, missed=${missed}`);
+        }
+    }
+});
+
+test('crowd pressure remains diagnostic even during urgent runs', () => {
+    const pacing = createFramePacing();
+    for (let i = 0; i < 60; i++) recordWorkMs(pacing, 16, 24);
+    assert.equal(pacing.crowdOverrun, true);
+    assert.equal(ambientFrame({ fastWalker: true }), false);
+    assert.equal(ambientFrame({ fastWalker: true, crowdOverrun: true }), false);
+    assert.equal(ambientFrame(), true);
 });
 
 test('an ambient sleep still sees a flight or an input at the 60 fps slot', () => {
     const { renderedAt } = sleepLoop(240, 2, { ambientAt: now => now < 1000 });
     const first = renderedAt.find(tick => tick >= 1000);
     assert.ok(first - 1000 <= FRAME_PACING_INTERVAL_MS, `first 60 fps frame after ${first - 1000} ms`);
+});
+
+function unfocusedPacing() {
+    const pacing = createFramePacing();
+    admitFrame(pacing, 0, true, true);
+    assert.equal(pacing.targetFps, 20);
+    return pacing;
+}
+
+test('20 fps simulation keeps real time over alternating 66.7 / 33.3 ms gaps', () => {
+    for (const [late, early] of [[200 / 3, 100 / 3], [66.7, 33.3], [66.6, 33.4], [69.6, 30.4]]) {
+        const pacing = unfocusedPacing();
+        let simulated = 0;
+        for (let i = 0; i < 100; i++) {
+            for (const gap of [late, early]) {
+                const step = simulationStepMs(pacing, gap);
+                assert.ok(step <= 50, `${step} ms step`);
+                simulated += step;
+            }
+        }
+        assert.ok(Math.abs(simulated - 10_000) < 1e-6, `${late}/${early}: ${simulated} of 10000 ms`);
+    }
+});
+
+test('a simulation stall is dropped, never repaid, and clears earlier debt', () => {
+    const pacing = unfocusedPacing();
+    assert.equal(simulationStepMs(pacing, 66.7), 50);
+    assert.ok(pacing.simulationCarryMs > 16);
+    assert.equal(simulationStepMs(pacing, 84), 50);
+    assert.equal(pacing.simulationCarryMs, 0);
+    assert.equal(simulationStepMs(pacing, 33.3), 33.3);
+    // A run of late frames owes at most one step.
+    for (let i = 0; i < 10; i++) assert.equal(simulationStepMs(pacing, 66.7), 50);
+    assert.ok(pacing.simulationCarryMs <= FRAME_PACING_INTERVAL_MS + 3.1);
+    const focused = createFramePacing();
+    admitFrame(focused, 0, true);
+    assert.equal(simulationStepMs(focused, 66.7), 50);
+    assert.equal(focused.simulationCarryMs, 0, 'only the 20 fps cadence carries');
+});
+
+test('a negative or invalid gap simulates nothing, and a reset or cadence change drops the debt', () => {
+    for (const gap of [-5, NaN, undefined]) {
+        const pacing = unfocusedPacing();
+        simulationStepMs(pacing, 66.7);
+        assert.equal(simulationStepMs(pacing, gap), 0, String(gap));
+        assert.equal(pacing.simulationCarryMs, 0, String(gap));
+    }
+    const pacing = unfocusedPacing();
+    simulationStepMs(pacing, 66.7);
+    admitFrame(pacing, 66.7, true);
+    assert.equal(pacing.simulationCarryMs, 0);
+    admitFrame(pacing, 120, true, true);
+    simulationStepMs(pacing, 66.7);
+    resetFramePacing(pacing);
+    assert.equal(pacing.simulationCarryMs, 0);
+});
+
+const CADENCES = { 20: [true, true], 30: [true, false], 60: [false, false] };
+
+test('a cadence speedup never renders two frames closer than the faster cadence', () => {
+    for (const hz of [120, 144, 240]) {
+        const vsync = 1000 / hz;
+        for (const [from, to] of [[30, 60], [20, 60], [20, 30]]) {
+            // Every phase of the switch inside the slow interval, with and
+            // without a stall that ends on the switch or one tick before it
+            // (the slow cadence then still carries its lateness).
+            for (const stallTicks of [0, 9, 14]) for (const rest of [0, 1]) for (let phase = 0; phase < hz / from; phase++) {
+                const pacing = createFramePacing();
+                const switchAt = 9 * hz / from + phase;
+                const rendered = [];
+                for (let tick = 0; tick < switchAt + hz; tick++) {
+                    if (tick >= switchAt - rest - stallTicks && tick < switchAt - rest) continue;
+                    if (admitFrame(pacing, tick * vsync, ...CADENCES[tick < switchAt ? from : to])) rendered.push(tick * vsync);
+                }
+                const first = rendered.findIndex(at => at >= switchAt * vsync);
+                const gap = rendered[first + 1] - rendered[first];
+                const name = `${from}->${to} at ${hz} Hz, phase ${phase}, stall ${stallTicks}: ${gap} ms`;
+                assert.ok(gap >= 1000 / to - 3.1 - 1e-6, name);
+                assert.ok(rendered[first] - rendered[first - 1] >= 1000 / to - 3.1 - 1e-6, name);
+            }
+        }
+    }
+});
+
+test('an early wake from a paced sleep admits an interaction frame once, then holds 60 fps', () => {
+    for (const unfocused of [false, true]) {
+        const vsync = 1000 / 240;
+        const pacing = createFramePacing();
+        let tick = 0;
+        while (pacing.refreshMs === null) admitFrame(pacing, tick++ * vsync, true, unfocused);
+        while (!admitFrame(pacing, tick * vsync, true, unfocused)) tick++;
+        const last = tick;
+        const slept = frameSleepMs(pacing, last * vsync, true, unfocused);
+        assert.ok(slept > 0);
+        // Pointer input cuts the sleep short on the next vsync: too soon to render.
+        assert.equal(admitFrame(pacing, (last + 1) * vsync, false, false), false);
+        const rendered = [];
+        for (tick = last + 2; tick < last + 240; tick++) if (admitFrame(pacing, tick * vsync, false, false)) rendered.push(tick - last);
+        assert.deepEqual(rendered.slice(0, 4), [4, 8, 12, 16], `unfocused=${unfocused}`);
+        // Woken late in the ambient interval, the switch renders at once.
+        const late = createFramePacing();
+        admitFrame(late, 0, true, unfocused);
+        assert.equal(admitFrame(late, 7 * vsync, false, false), true);
+        assert.equal(admitFrame(late, 8 * vsync, false, false), false, 'no second frame 4.17 ms later');
+        assert.equal(admitFrame(late, 11 * vsync, false, false), true);
+    }
+});
+
+test('20 updates of 50 ms advance per-frame timers and particles by a full second', () => {
+    assert.equal(MAX_FRAME_SCALE * 16, 50);
+    const particles = new ParticleSystem();
+    particles.spawn('sparkle', 0, 0, 1);
+    const [particle] = particles.particles;
+    Object.assign(particle, { life: 100, vx: 1, gravity: 0 });
+    const sprite = new AgentSprite({ id: 'timer', position: { tileX: 20, tileY: 20 } });
+    sprite.waitTimer = 100;
+    sprite.moving = false;
+    const { x } = particle;
+    for (let i = 0; i < 20; i++) {
+        particles.update(50);
+        sprite.update(null, 50);
+    }
+    assert.equal((100 - particle.life) * 16, 1000);
+    assert.ok(Math.abs((particle.x - x) * 16 - 1000) < 1e-9);
+    assert.equal((100 - sprite.waitTimer) * 16, 1000);
 });
