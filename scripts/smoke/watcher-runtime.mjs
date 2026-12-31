@@ -211,7 +211,11 @@ try {
 
   const idleBaseline = await poll(async () => {
     const perf = await requestJson(runtimePort, '/api/perf');
-    return perf.dirty.providerDataDirty === false ? perf : null;
+    return perf.dirty.providerDataDirty === false
+      && perf.gitEnrichment.workerActiveJobs === 0
+      && perf.gitEnrichment.workerQueueDepth === 0
+      ? perf
+      : null;
   }, { timeoutMs: 5000, intervalMs: 50 });
   await new Promise((resolve) => setTimeout(resolve, 2200));
   const beforeAppend = await requestJson(runtimePort, '/api/perf');
