@@ -2,6 +2,23 @@
 
 ---
 
+## v0.86.2 — *The Solar Ascendant* · Dec 31, 2026
+
+Elevates the Global Chief of Staff from hero to unmistakable superhero across crowded cities and night scenes while keeping Project Chief of Staff's cool obsidian-and-cyan Prism-Wings intact—introducing a zero-draw-call Sovereign Alabaster-Gold livery, a unified 76×58 all-gold seraphic wing and sunburst-halo regalia, physical levitation with crisp vertical gold updraft lines, and an 8-point Imperial Crimson & Burnished-Gold Starburst Command Dais across WebGPU, WebGL2, Canvas 2D, and `/api/portrait`.
+
+- **Sovereign Alabaster-Gold livery & zero-cyan portrait parity.**
+  - Adds `shiftSovereignLiveryRgb`, `applySovereignLivery`, `shiftSovereignEmissiveRgb`, and `applySovereignEmissive` in `PaletteSwap.js`, wired through `AgentLayerRecords.js`, `Compositor.js`, `AgentSprite.js`, `AvatarCanvas.js`, and `portraitRenderer.js` (`{ sovereign }`) to dress Global Chief of Staff Neon in radiant alabaster-ivory and burnished imperial gold with deep-azure inner cape shadows while preserving dark ink outlines, skin, eyes, and silver-white hair and remapping both albedo and `.emissive.png` channels from cyan to warm solar gold.
+  - Updates Global CoS portrait accents (`chiefOfStaffPortraitAccent`) and the selected signature clasp to pure imperial gold and starlight-ivory so zero cyan pixels remain across World, Dashboard, Sidebar, Activity Panel, and `/api/portrait`.
+- **All-gold seraphic wings, sunburst halo, and pure-gold sovereign crown.**
+  - Replaces `overlay.cos.neon.wings.global.png` and its `.emissive.png` sidecar with a pixel-locked, bilaterally symmetric `76×58` 4-tier imperial-gold and starlight-white seraphic wing pair integrated with a concentric golden sunburst halo and flanking star-sparks (`11` colors, non-emissive `#060402` keyline, zero new art-budget allowlist entries) and bumps `style.assetVersion` in `manifest.yaml` to `"2026-12-31-global-cos-solar-ascendant"`.
+  - Updates `ChiefOfStaffRegalia.js` (`GLOBAL_WING` fallback and 17×11 3-gem Sovereign Crown Crest) to pure burnished gold and starlight-ivory while keeping `overlay.cos.neon.wings.project` untouched.
+- **Physical levitation, golden updraft bridge, and 8-point Crimson-Gold Starburst Dais.**
+  - Physically lifts Global CoS `7 px` above the flagstones in `AgentDrawPhases.js` and `AgentSprite.js` (`+1 px` seeded slow-band float, static `7 px` under reduced motion, dropping cleanly to `0` when seated, ground-sitting in distress, or departed) while keeping contact shadows, ground marks, rings, and nameplates planted and elevating `contentTopY`, hit boxes, x-ray silhouettes, and head anchors together.
+  - Adds a crisp 3-frame stepped vertical warm-gold and starlight updraft bridge (`cosUpdraftStamp`, with `__cvEmissive` companion and static reduced-motion frame) connecting the grounded dais to the hovering boots across WebGPU, WebGL2, and Canvas 2D.
+  - Replaces Global CoS's floor mark (`cosDaisStamp('global')` in `AgentGroundMarks.js`) with an 8-point Imperial Crimson (`clothCrimson`) and Burnished-Gold (`trimGold`) Starburst Command Dais nested strictly inside Tier-A urgent status and selection rings with full nameplate clearance, paired with a warm Imperial Gold V5 dusk/night ground light pool (`WorldLightSources.js`) and expanded tests in `chief-of-staff-{world,ui}.test.mjs`.
+
+---
+
 ## v0.86.1 — *The Winged Sovereign* · Dec 31, 2026
 
 Brings dedicated hero-unit visuals and dual-path Hobotnica recognition for Project and Global Chief of Staff Neon agents—distinguishing command threads at a glance across World mode (WebGPU, WebGL2, and Canvas 2D), Dashboard, Sidebar, Activity Panel, Search, and `/api/portrait` with unfurled crystalline Prism-Wings, a floating Sovereign Crown Crest, underfoot Runic Command Daises, and subtle night command glow.
