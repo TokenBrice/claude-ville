@@ -85,6 +85,12 @@ function normalizeAgentHost(value) {
     };
 }
 
+/** Hobotnica's Chief of Staff tier: `'project'`, `'global'`, or null. */
+export function normalizeChiefOfStaffScope(value) {
+    const scope = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return scope === 'project' || scope === 'global' ? scope : null;
+}
+
 export class Agent {
     constructor({
         id,
@@ -131,6 +137,7 @@ export class Agent {
         crewCost,
         waveId,
         hobotnica,
+        chiefOfStaffScope,
         supersedes,
         compactions,
         compactionCount,
@@ -188,6 +195,7 @@ export class Agent {
         this.seenChildren = new Map();
         this.waveId = waveId || null;
         this.hobotnica = hobotnica && typeof hobotnica === 'object' ? { ...hobotnica } : null;
+        this.chiefOfStaffScope = normalizeChiefOfStaffScope(chiefOfStaffScope);
         this.supersedes = supersedes || null;
         this._setCompactions(compactions, compactionCount);
         // isAdvisor (below) keys off the raw '__advisor' agentName; the
@@ -304,6 +312,18 @@ export class Agent {
 
     get isRemote() {
         return this.host?.remote === true;
+    }
+
+    get isChiefOfStaff() {
+        return this.chiefOfStaffScope !== null;
+    }
+
+    get isProjectChiefOfStaff() {
+        return this.chiefOfStaffScope === 'project';
+    }
+
+    get isGlobalChiefOfStaff() {
+        return this.chiefOfStaffScope === 'global';
     }
 
     get statusSince() {
@@ -450,6 +470,9 @@ export class Agent {
         }
         if (Object.prototype.hasOwnProperty.call(updates, 'host')) {
             updates.host = normalizeAgentHost(updates.host);
+        }
+        if (Object.hasOwn(updates, 'chiefOfStaffScope')) {
+            updates.chiefOfStaffScope = normalizeChiefOfStaffScope(updates.chiefOfStaffScope);
         }
         if (Object.prototype.hasOwnProperty.call(updates, 'name') && !updates.name) {
             // Keep the name already assigned (possibly a collision-probed one)

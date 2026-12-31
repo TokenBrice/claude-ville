@@ -1,5 +1,6 @@
 const { T3_PARENT_PREFIXES: T3_PARENT_PREFIX } = require('../shared');
 const { toEpochMs } = require('../turnState');
+const { normalizeChiefOfStaffScope } = require('../hobotnicaPush');
 const { t3ProviderAliases } = require('./providerIdentity');
 const { cachedStateQuery, hobotnicaStateDbPath, resolveSourceDbPaths } = require('./t3StateDb');
 
@@ -474,6 +475,7 @@ function readT3ActiveDelegates({ source = 'all' } = {}) {
 /**
  * Return per-nativeId `{ settledAt, archivedAt, deletedAt, isSubagent, activeRun }`
  * from `orchestration_v2_projection_threads` + `orchestration_v2_projection_runs`.
+ * A Chief of Staff thread also carries `chiefOfStaffScope`.
  */
 function readT3RootThreadState(provider, nativeIds, options) {
   return readT3RootThreadStates(provider, nativeIds, options).states;
@@ -506,6 +508,9 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
       const deletedExpr = threadCols.has('deleted_at')
         ? "COALESCE(t.deleted_at, json_extract(t.payload_json, '$.deletedAt'))"
         : "json_extract(t.payload_json, '$.deletedAt')";
+      const chiefOfStaffExpr = threadCols.has('chief_of_staff_scope')
+        ? "COALESCE(t.chief_of_staff_scope, json_extract(t.payload_json, '$.chiefOfStaffScope'))"
+        : "json_extract(t.payload_json, '$.chiefOfStaffScope')";
       const updatedOrder = threadCols.has('updated_at') ? 'ORDER BY t.updated_at ASC' : '';
       const activeRunExpr = activeRunCte
         ? `EXISTS (
@@ -524,6 +529,7 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
              json_extract(t.payload_json, '$.settledOverride') AS settledOverride,
              ${archivedExpr} AS archivedAt,
              ${deletedExpr} AS deletedAt,
+             ${chiefOfStaffExpr} AS chief_of_staff_scope,
              json_extract(t.payload_json, '$.lineage.parentThreadId') AS parentThreadId,
              json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationshipToParent,
              ${activeRunExpr} AS activeRun
@@ -548,12 +554,14 @@ function readT3RootThreadStates(provider, nativeIds, { source = 'all' } = {}) {
           parentThreadId: row.parentThreadId,
           relationshipToParent: row.relationshipToParent,
         });
+        const chiefOfStaffScope = normalizeChiefOfStaffScope(row.chief_of_staff_scope);
         states.set(row.native, {
           settledAt,
           archivedAt,
           deletedAt,
           isSubagent,
           activeRun: Boolean(row.activeRun),
+          ...(chiefOfStaffScope ? { chiefOfStaffScope } : {}),
         });
       }
       return states;

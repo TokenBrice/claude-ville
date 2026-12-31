@@ -67,6 +67,12 @@ function boundStr(value, maxLen = 256) {
   return trimmed.length <= maxLen ? trimmed : trimmed.slice(0, maxLen);
 }
 
+/** Hobotnica's Chief of Staff tier: `'project'`, `'global'`, or null. */
+function normalizeChiefOfStaffScope(value) {
+  const scope = safeStr(value).trim().toLowerCase();
+  return scope === 'project' || scope === 'global' ? scope : null;
+}
+
 function safeFiniteNumber(value) {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value : null;
@@ -589,6 +595,7 @@ function sanitizeAgentEntry(raw, instanceId, now) {
     waveId: boundStr(raw.waveId, 128),
     teamName: boundStr(safeStr(raw.teamName).replace(/[\p{Cc}\p{Bidi_Control}]/gu, ''), 64),
     mood: normalizePortraitMood(raw.mood),
+    chiefOfStaffScope: normalizeChiefOfStaffScope(raw.chiefOfStaffScope ?? raw.cosScope),
     supersedes: boundStr(raw.supersedes, 256),
     role: boundStr(raw.role, 120),
     title: boundStr(raw.title, 256),
@@ -1204,7 +1211,7 @@ class HobotnicaPushStore {
     return prefixSessionId(entry.provider, entry.nativeSessionId);
   }
 
-  _buildHobotnicaMeta(entry, { pushOnly = false } = {}) {
+  _buildHobotnicaMeta(entry, { pushOnly = false, chiefOfStaffScope = entry.chiefOfStaffScope } = {}) {
     const isRoot = entry.origin === 'root';
     return {
       instanceId: entry.instanceId,
@@ -1214,6 +1221,7 @@ class HobotnicaPushStore {
       parentThreadId: entry.parentThreadId || null,
       waveId: entry.waveId || null,
       pushOnly: Boolean(pushOnly),
+      ...(chiefOfStaffScope ? { chiefOfStaffScope } : {}),
     };
   }
 
@@ -1352,6 +1360,8 @@ class HobotnicaPushStore {
           const resolvedName = disk.userNamed
             ? (pushRenamedTitle || disk.name || disk.agentName)
             : (pushRenamedTitle || disk.name || disk.agentName || entry.title || entry.role || null);
+          // A frame that names no tier keeps the one the state database gave.
+          const chiefOfStaffScope = entry.chiefOfStaffScope || disk.chiefOfStaffScope || null;
           const overlaid = {
             ...overlayPushTurn(disk, entry),
             project: resolvedProject,
@@ -1371,7 +1381,8 @@ class HobotnicaPushStore {
             teamName: entry.teamName,
             mood: entry.mood,
             waveId: entry.waveId || null,
-            hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: false }),
+            chiefOfStaffScope,
+            hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: false, chiefOfStaffScope }),
           };
           out[matchedIdx] = overlaid;
           touchedRecords.push({ instanceId, entry, canonicalId, outIndex: matchedIdx, isSynthetic: false });
@@ -1411,6 +1422,7 @@ class HobotnicaPushStore {
           teamName: entry.teamName,
           mood: entry.mood,
           waveId: entry.waveId || null,
+          chiefOfStaffScope: entry.chiefOfStaffScope || null,
           hobotnica: this._buildHobotnicaMeta(entry, { pushOnly: true }),
           lastActivity,
           lastTool: entry.pendingTool || entry.activeToolName || null,
@@ -1717,6 +1729,7 @@ module.exports = {
   hobotnicaPush,
   foldHobotnicaPush,
   getHobotnicaDetail,
+  normalizeChiefOfStaffScope,
   normalizeProvider,
   isSyntheticPushProvider,
   isSyntheticPushSessionId,
