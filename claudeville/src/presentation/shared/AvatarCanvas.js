@@ -2,10 +2,11 @@ import { avatarIdleCell } from '../character-mode/AgentLayerRecords.js';
 /**
  * Shared character portrait canvas for Dashboard, Sidebar, Activity Panel, and Chronicle.
  */
-import { getModelVisualIdentity, providerPaletteKey } from './ModelVisualIdentity.js';
+import { getModelVisualIdentity, normalizeChiefOfStaffScope, providerPaletteKey } from './ModelVisualIdentity.js';
 import { agentTrimAccent } from './TeamColor.js';
 import { applyPaletteSwap, paletteSwapColors, parseTrimColor, robeShifts, variantIndex } from '../../domain/utils/PaletteSwap.js';
 import { Compositor, agentPaletteVariant, resolveHeadAccessory } from '../character-mode/Compositor.js';
+import { ART_RAMPS } from '../../config/artPalette.js';
 
 let SPRITE_METADATA_PROMISE = null;
 let SPRITE_ASSET_VERSION = '2026-04-26-visual-revamp'; // overwritten asynchronously on first load
@@ -49,6 +50,109 @@ export function resolveBustFaceWindow(bustWidth, bustHeight, boxWidth, boxHeight
     const sx = Math.max(0, Math.floor((bw - sw) / 2));
     const sy = Math.max(0, Math.min(bh - sh, Math.floor((bh - sh) * 0.42)));
     return { sx, sy, sw, sh };
+}
+
+// Chief of Staff portrait accent: a folded winglet in both top corners (three
+// feathers under a leading edge: silver and electric cyan for a project,
+// gold with cyan tips for global) and, for global, a three-gem crown pip on
+// the top edge. One art pixel per symbol, 'o' is the ink keyline, '.' stays
+// clear. A winglet keeps to the triangle the effort crest leaves free.
+const COS_ACCENT_COLORS = Object.freeze({
+    o: '#060402',
+    S: '#d0e8f8',
+    W: '#f2feff',
+    C: '#54deff',
+    D: '#208ab8',
+    B: ART_RAMPS.trimGold[0],
+    G: ART_RAMPS.trimGold[2],
+    H: ART_RAMPS.trimGold[3],
+});
+const COS_ACCENT_STAMPS = Object.freeze({
+    project: Object.freeze({
+        corner: Object.freeze([
+            'WSSSSSSo',
+            'SoSoSoo.',
+            'CoCoCo..',
+            'CoCoDo..',
+            'CoCoo...',
+            'CoDo....',
+            'Doo.....',
+            'o.......',
+        ]),
+        cornerCompact: Object.freeze([
+            'WSSSo',
+            'SoSo.',
+            'CoDo.',
+            'Coo..',
+            'Do...',
+            'o....',
+        ]),
+    }),
+    global: Object.freeze({
+        corner: Object.freeze([
+            'WHHHGGBo',
+            'HoHoGoo.',
+            'GoGoBo..',
+            'GoGoBo..',
+            'CoCoo...',
+            'CoDo....',
+            'Doo.....',
+            'o.......',
+        ]),
+        cornerCompact: Object.freeze([
+            'WHHGo',
+            'HoGo.',
+            'GoBo.',
+            'Coo..',
+            'Do...',
+            'o....',
+        ]),
+        crown: Object.freeze([
+            '.o...o...o.',
+            'oCo.oWo.oCo',
+            'oGGoHCHoGGo',
+            'oHGGGHGGGBo',
+            'oBGWGCGWGBo',
+            '.ooooooooo.',
+        ]),
+        crownCompact: Object.freeze([
+            '.o.o.o.',
+            'oCoWoCo',
+            'oHGHGBo',
+            '.ooooo.',
+        ]),
+    }),
+});
+const COS_ACCENT_CACHE = new Map();
+
+/**
+ * The accent for a `width` x `height` portrait box as `[x, y, '#rrggbb']` art
+ * pixels, whole and opaque; empty for any other scope. `portraitRenderer.js`
+ * paints the same list, so Hobotnica and the village show one crest.
+ */
+export function chiefOfStaffPortraitAccent(scope, width, height) {
+    const stamps = COS_ACCENT_STAMPS[normalizeChiefOfStaffScope(scope)];
+    if (!stamps) return [];
+    const key = `${scope}|${width}x${height}`;
+    const cached = COS_ACCENT_CACHE.get(key);
+    if (cached) return cached;
+    const compact = Math.min(width, height) < 48;
+    const pixels = [];
+    const stamp = (rows, left, mirrored = false) => {
+        rows.forEach((row, y) => {
+            for (let x = 0; x < row.length; x++) {
+                const color = COS_ACCENT_COLORS[row[x]];
+                if (color) pixels.push([left + (mirrored ? row.length - 1 - x : x), y, color]);
+            }
+        });
+    };
+    const corner = compact ? stamps.cornerCompact : stamps.corner;
+    stamp(corner, 0);
+    stamp(corner, width - corner[0].length, true);
+    const crown = compact ? stamps.crownCompact : stamps.crown;
+    if (crown) stamp(crown, Math.floor((width - crown[0].length) / 2));
+    COS_ACCENT_CACHE.set(key, pixels);
+    return pixels;
 }
 
 function normalizeCrop(raw) {
@@ -269,9 +373,10 @@ export async function resolvePortraitBustCanvas({
     teamName = null,
     expression = 'default',
     isRemote = false,
+    chiefOfStaffScope = null,
 } = {}) {
     if (typeof Image !== 'function' || typeof document === 'undefined') return null;
-    const identity = getModelVisualIdentity(model, effort, provider, id || null);
+    const identity = getModelVisualIdentity(model, effort, provider, id || null, { chiefOfStaffScope });
     const spriteId = identity?.spriteId;
     if (!spriteId) return null;
     await loadSpriteMetadata();
@@ -422,12 +527,16 @@ const AVATAR_SIZES = Object.freeze({
     // 7.4 — Activity Panel character-sheet portrait: a 32x32 top-anchored
     // window of the authored crop drawn at exactly 2x (64x64), crisp.
     sheet: { w: 64, h: 64, bodyW: 64, bodyH: 64, portraitW: 64, portraitH: 64, crisp: true, cropScale: 2 },
+    // The Sidebar's bust: the same 64x64 sheet, shown at 32 CSS px. Its Chief
+    // of Staff accent is drawn 2x so no pixel of it is lost at DPR 1.
+    roster: { w: 64, h: 64, bodyW: 64, bodyH: 64, portraitW: 64, portraitH: 64, crisp: true, cropScale: 2, accentScale: 2 },
 });
 
 export class AvatarCanvas {
     // size: 'niche' (44x40 Dashboard row) | 'nicheRoomy' (64x64 roomy
     // Dashboard row) | 'chip' (26x26 child strip) | 'hero' (96x96 Dashboard
-    // call card / selected detail) | 'sheet' (64x64 Activity Panel).
+    // call card / selected detail) | 'sheet' (64x64 Activity Panel) |
+    // 'roster' (64x64 Sidebar row, shown at half size).
     constructor(agent, size = 'niche') {
         this.agent = agent;
         this.size = AVATAR_SIZES[size] ? size : 'niche';
@@ -492,6 +601,7 @@ export class AvatarCanvas {
             this.agent?.effort,
             this.agent?.provider,
             this.agent?.id,
+            { chiefOfStaffScope: this.agent?.chiefOfStaffScope },
         );
         const accent = identity.accent?.[0] || app.skin;
 
@@ -502,11 +612,19 @@ export class AvatarCanvas {
         ctx.clearRect(0, 0, w, h);
         ctx.imageSmoothingEnabled = false;
 
-        if (this._drawGeneratedSprite(ctx, identity, accent)) {
-            return;
+        if (!this._drawGeneratedSprite(ctx, identity, accent)) {
+            this._drawFallbackSilhouette(ctx, identity, app);
         }
+        this._drawChiefOfStaffAccent(ctx, identity.chiefOfStaffScope);
+    }
 
-        this._drawFallbackSilhouette(ctx, identity, app);
+    _drawChiefOfStaffAccent(ctx, scope) {
+        if (!scope) return;
+        const px = AVATAR_SIZES[this.size].accentScale || 1;
+        for (const [x, y, color] of chiefOfStaffPortraitAccent(scope, this.canvas.width / px, this.canvas.height / px)) {
+            ctx.fillStyle = color;
+            ctx.fillRect(x * px, y * px, px, px);
+        }
     }
 
     _drawFallbackSilhouette(ctx, identity, app) {
@@ -818,6 +936,7 @@ export class AvatarCanvas {
             identity.effortTier || '',
             identity.effortAccessory || '',
             identity.modelClass || '',
+            identity.chiefOfStaffScope || '',
             this._paletteVariant(providerPaletteKey(this.agent)),
             this._teamTrimAccent() || '',
             this.agent?.isRemote ? 'envoy' : '',
@@ -943,6 +1062,8 @@ export class AvatarCanvas {
             this.agent?.model,
             this.agent?.effort,
             this.agent?.provider,
+            null,
+            { chiefOfStaffScope: this.agent?.chiefOfStaffScope },
         );
         const accent = identity.accent || [];
         const byTier = { minimal: 0, low: 0, medium: 0, high: 1, xhigh: 2, max: 2, ultra: 2 };

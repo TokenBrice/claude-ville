@@ -1,3 +1,5 @@
+import { chiefOfStaffPresentation } from './AgentPresentation.js';
+
 const FIELD_PRIORITY = Object.freeze({
     name: 500,
     model: 450,
@@ -87,6 +89,11 @@ function liveFields(agent, modelLabel) {
         agent?.host?.label, agent?.host?.id, agent?.isRemote ? 'remote' : '',
     ]) {
         addField(fields, 'identity', value);
+    }
+    // The bare forms make `cos` an exact hit, above a path that contains it.
+    const chief = chiefOfStaffPresentation(agent);
+    if (chief) {
+        for (const value of [chief.title, chief.tag, 'Chief of Staff', 'CoS']) addField(fields, 'identity', value);
     }
 
     for (const tool of [agent?.currentTool, agent?.lastTool, agent?.pendingTool]) {

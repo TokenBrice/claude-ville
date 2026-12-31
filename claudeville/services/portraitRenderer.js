@@ -9,14 +9,16 @@ const zlib = require('zlib');
 
 const { isContainedPath } = require('../server/httpStatic');
 const {
-  getModelVisualIdentity, providerPaletteKey,
+  getModelVisualIdentity, normalizeChiefOfStaffScope, providerPaletteKey,
 } = require('../src/presentation/shared/ModelVisualIdentity.js');
 const { agentTrimAccent, harnessAccent } = require('../src/presentation/shared/TeamColor.js');
 const {
   agentPaletteVariant, applyPaletteSwap, nearPaletteColor, parseTrimColor, robeHueTurn, robeShifts, robeVariant,
   shiftRobeColor, shiftTrimColor, trimIndex, variantIndex,
 } = require('../src/domain/utils/PaletteSwap.js');
-const { resolveBustFaceWindow, restoreBustTrimSource, portraitExpressionForAgent } = require('../src/presentation/shared/AvatarCanvas.js');
+const {
+  chiefOfStaffPortraitAccent, resolveBustFaceWindow, restoreBustTrimSource, portraitExpressionForAgent,
+} = require('../src/presentation/shared/AvatarCanvas.js');
 const { normalizePortraitMood } = require('../src/config/portraitMood.cjs');
 
 const realpathSync = fs.realpathSync.native || fs.realpathSync;
@@ -660,6 +662,13 @@ function blitNearest(src, srcW, srcH, sx, sy, sw, sh, dst, dstW, dstH, dx, dy, s
   }
 }
 
+// The dashboard's Chief of Staff accent, one opaque pixel per art pixel.
+function paintChiefOfStaffAccent(output, targetSize, scope) {
+  for (const [x, y, color] of chiefOfStaffPortraitAccent(scope, targetSize, targetSize)) {
+    output.set([...parseTrimColor(color), 255], (y * targetSize + x) * 4);
+  }
+}
+
 // ─── Metadata, Idle-Cell, and Encoded PNG LRU Caches ────────────────────────
 
 let metadataCache = null;
@@ -842,6 +851,7 @@ function renderSpritePortrait({
   teamTrim = null,
   teamName = null,
   agentColor = null,
+  chiefOfStaffScope = null,
   mood = null,
   size = 64,
   ...expressionFields
@@ -857,13 +867,14 @@ function renderSpritePortrait({
     ? `#${teamTrim.trim().replace('#', '').toLowerCase()}`
     : agentTrimAccent({ agentColor, teamName });
   const resolvedMood = normalizePortraitMood(mood);
+  const resolvedCosScope = normalizeChiefOfStaffScope(chiefOfStaffScope);
   const expression = portraitExpressionForAgent({
     status: resolvedMood === 'blocked' ? 'waiting_on_user' : resolvedMood === 'done' ? 'completed' : null,
     ...expressionFields,
     mood,
   });
 
-  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}|${expression}`;
+  const cacheKey = `${assetVersion}|${spriteId}|${resolvedPaletteKey}|${resolvedVariant}|${resolvedTeamTrim || ''}|${targetSize}|${resolvedMood || ''}|${expression}|${resolvedCosScope || ''}`;
   const cached = portraitLruCache.get(cacheKey);
   if (cached) {
     portraitLruCache.delete(cacheKey);
@@ -956,6 +967,8 @@ function renderSpritePortrait({
       }
     }
   }
+  // After the mood tint, so the crest keeps its exact palette.
+  paintChiefOfStaffAccent(output, targetSize, resolvedCosScope);
   const png = encodePngRgba(output, targetSize, targetSize);
   const hash = crypto.createHash('sha256').update(png);
   if (resolvedTeamTrim) {
@@ -971,6 +984,7 @@ function renderSpritePortrait({
     assetVersion,
     variant: resolvedVariant,
     trimAccent: resolvedTeamTrim,
+    chiefOfStaffScope: resolvedCosScope,
   };
 
   while (portraitLruCache.size >= MAX_PORTRAIT_CACHE_ENTRIES) {
@@ -990,11 +1004,12 @@ function renderAgentPortrait({
   teamName = null,
   agentColor = null,
   teamTrim = null,
+  chiefOfStaffScope = null,
   mood = null,
   size = 64,
   ...expressionFields
 } = {}) {
-  const identity = getModelVisualIdentity(model, effort, provider, agentId);
+  const identity = getModelVisualIdentity(model, effort, provider, agentId, { chiefOfStaffScope });
   if (!identity.spriteId) return null;
   const providerKey = providerPaletteKey({ model, provider });
   const paletteKey = identity.paletteKey || (providerKey !== 'default' ? providerKey : null);
@@ -1007,6 +1022,7 @@ function renderAgentPortrait({
     teamTrim,
     teamName,
     agentColor,
+    chiefOfStaffScope: identity.chiefOfStaffScope,
     mood,
     size,
   });

@@ -3,7 +3,7 @@ import { BUILDING_ACCENTS, BUILDING_ACCENTS_RGB, PROVIDER_HUES, STATUS_VISUALS }
 import { buildingForTool, placedBuildingForTool, toolCategory } from '../../domain/services/ToolIdentity.js';
 import { shortToolName, toolActionLabel, toolIcon } from '../../domain/services/ToolCatalog.js';
 import { isWaitingOnCrew, isWatchingOnPoll, normalizeSignalSource, TurnState } from '../../domain/services/StatusResolver.js';
-import { formatModelLabel, getModelVisualIdentity } from './ModelVisualIdentity.js';
+import { formatModelLabel, getModelVisualIdentity, normalizeChiefOfStaffScope } from './ModelVisualIdentity.js';
 import { repoProfile } from './RepoColor.js';
 import { el } from './DomSafe.js';
 import { formatToolDetail, hashRows, formatRelative, formatElapsed, formatWaitAge, normalizeStatus } from './Formatters.js';
@@ -189,8 +189,22 @@ export function statusPresentation(status) {
     };
 }
 
+// A Chief of Staff's rank as each surface prints it: the pixel badge on a row
+// or card, the short tag on a hover line, the full title in the inspector.
+const CHIEF_OF_STAFF_WORDS = Object.freeze({
+    project: Object.freeze({ scope: 'project', badge: 'PROJECT CoS', tag: 'Project CoS', title: 'Project Chief of Staff' }),
+    global: Object.freeze({ scope: 'global', badge: 'GLOBAL CoS', tag: 'Global CoS', title: 'Global Chief of Staff' }),
+});
+
+/** The rank words for a Chief of Staff agent, or null for every other villager. */
+export function chiefOfStaffPresentation(agent) {
+    return CHIEF_OF_STAFF_WORDS[normalizeChiefOfStaffScope(agent?.chiefOfStaffScope)] || null;
+}
+
 export function modelPresentation(agent) {
-    const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider);
+    const identity = getModelVisualIdentity(agent?.model, agent?.effort, agent?.provider, null, {
+        chiefOfStaffScope: agent?.chiefOfStaffScope,
+    });
     return {
         identity,
         label: agent?.model ? formatModelLabel(agent.model, agent.effort, agent.provider) : '',
@@ -316,6 +330,7 @@ export function agentPortraitSignature(agent, { trimAccent = '', expression = ''
         agent?.effort,
         agent?.provider,
         agent?.teamName,
+        normalizeChiefOfStaffScope(agent?.chiefOfStaffScope),
         trimAccent,
         expression,
     ]

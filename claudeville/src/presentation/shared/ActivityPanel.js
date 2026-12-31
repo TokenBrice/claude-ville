@@ -28,6 +28,7 @@ import { ATTENTION_PARTS } from './TopBar.js';
 import { Toast } from './Toast.js';
 import {
     agentStatusWord,
+    chiefOfStaffPresentation,
     DEPARTED_WORD,
     inspectableText,
     replaceDetailRows,
@@ -951,6 +952,22 @@ export class ActivityPanel {
         this._openHobotnicaBtn.style.display = visible ? '' : 'none';
     }
 
+    // A Chief of Staff's rank, spelled out between its name and status. No
+    // other villager's header gains a node.
+    _updateChiefOfStaffBadge(agent) {
+        const chief = chiefOfStaffPresentation(agent);
+        if (!chief) {
+            this._cosBadgeEl?.remove();
+            return;
+        }
+        const nameRow = this.dom.panelAgentName?.parentElement;
+        if (!nameRow) return;
+        this._cosBadgeEl ||= el('div', { className: ['cv-cos-badge', 'activity-panel__cos-badge'] });
+        this._cosBadgeEl.dataset.cosScope = chief.scope;
+        this._cosBadgeEl.textContent = chief.title;
+        if (this._cosBadgeEl.parentElement !== nameRow.parentElement) nameRow.after(this._cosBadgeEl);
+    }
+
     // U-P8 — the agent's repo and current branch under the provenance line:
     // `claude-ville · feat/harbor-cards · worktree agent-a1b2c3`, the swatch in the
     // repo colour every other surface uses.
@@ -1285,6 +1302,7 @@ export class ActivityPanel {
         this._hideAgentSections();
         this._updatePinToggle(null);
         this._updateOpenExternalBtn(null);
+        this._updateChiefOfStaffBadge(null);
         this._updateHost(null);
         this._updateWorkingDirectory(null);
         this._renderClosedTurn(null);
@@ -1332,6 +1350,7 @@ export class ActivityPanel {
             this._updateCallCard(null);
             this._updatePinToggle(retainedAgent);
             this._updateOpenExternalBtn(retainedAgent);
+            this._updateChiefOfStaffBadge(retainedAgent);
             this._updateHost(retainedAgent);
             this._updateWorkingDirectory(retainedAgent);
             if (wasBuilding) teardownBuildingView(this);
@@ -1404,6 +1423,7 @@ export class ActivityPanel {
         const statusInfo = statusPresentation(agent.status);
         this._refreshHeroPortrait(agent);
         this.dom.panelAgentName.textContent = agent.name;
+        this._updateChiefOfStaffBadge(agent);
         const statusEl = this.dom.panelAgentStatus;
         // When the adapter knows why an agent is blocked, that is the headline.
         const reason = waitReasonLabel(agent);

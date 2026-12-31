@@ -17,7 +17,7 @@
 
 import { BUILDING_DEFS } from '../../config/buildings.js';
 import { formatElapsed } from './Formatters.js';
-import { currentToolPresentation } from './AgentPresentation.js';
+import { chiefOfStaffPresentation, currentToolPresentation } from './AgentPresentation.js';
 
 const HOVER_PLATE_DELAY_MS = 250;
 const WARM_WINDOW_MS = 300;
@@ -59,13 +59,15 @@ function isStripProfile(root = globalThis.document?.documentElement) {
 }
 
 // A villager's line, from fields the sidebar and panel already show:
-// `name · [host · ]building · tool · age`. Never speech. Absent fields drop out.
+// `name · [Chief of Staff rank · ][host · ]building · tool · age`. Never speech.
+// Absent fields drop out.
 export function villagerHoverLine(agent, { buildingType = null, now = Date.now() } = {}) {
     if (!agent) return '';
     const since = Number(agent.statusSince);
     const hostLabel = agent.isRemote ? (agent.host?.label || agent.host?.id || 'Remote') : '';
     const parts = [
         agent.name || '',
+        chiefOfStaffPresentation(agent)?.tag || '',
         hostLabel,
         BUILDING_NAMES.get(buildingType) || '',
         currentToolPresentation(agent)?.name || '',

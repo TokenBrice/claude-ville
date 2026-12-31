@@ -31,6 +31,7 @@ import {
     agentStatusWord,
     attentionReason,
     bucketWord,
+    chiefOfStaffPresentation,
     crewProgressText,
     currentToolPresentation,
     DEPARTED_WORD,
@@ -94,6 +95,7 @@ export function sidebarListRowKey(agent, extras = {}) {
         agent.isRemote ? 1 : 0,
         agent.host?.id,
         agent.host?.label,
+        chiefOfStaffPresentation(agent)?.scope,
         agent.projectPath,
         agent.repoRoot,
         worktreeLabel(agent),
@@ -1641,6 +1643,7 @@ export class Sidebar {
             agent.isRemote ? 1 : 0,
             agent.host?.id,
             agent.host?.label,
+            chiefOfStaffPresentation(agent)?.scope,
             agent.teamName,
             agent.agentColor,
             agent.workflowName,
@@ -1664,7 +1667,9 @@ export class Sidebar {
     // 7.5, 9.3 — one 44px row: `32px bust | name / state · Model | age`, the
     // status as an 8px pip on the bust's corner. Provider and team left the
     // row; both stay in the row title. A subagent's parent link sits on the
-    // second line under the age, so every age keeps the same right edge.
+    // second line under the age, so every age keeps the same right edge. A
+    // Chief of Staff row adds a third line for its rank badge: a 216px column
+    // has no room for it beside the name.
     _createAgentRow(agentId) {
         const nameText = document.createTextNode('');
         const workflow = el('span', { className: 'sidebar__workflow-icon', text: 'W' });
@@ -1681,6 +1686,7 @@ export class Sidebar {
         const match = el('span', {
             className: ['sidebar__agent-model', 'sidebar__agent-match'],
         });
+        const chief = el('span', { className: ['cv-cos-badge', 'sidebar__agent-cos'] });
         const info = el('span', { className: 'sidebar__agent-info' }, [name, model]);
         const dot = el('span', { className: 'sidebar__agent-dot' });
         const bust = el('span', { className: 'sidebar__bust' }, [dot]);
@@ -1700,7 +1706,7 @@ export class Sidebar {
         }, [select]);
         row._sidebarRefs = {
             nameText, workflow, host, name, modelText, state, silent, age, model,
-            match, info, dot, bust, select, parent,
+            match, chief, info, dot, bust, select, parent,
             avatar: null, bustAgent: null, bustKey: '', bustObserved: false,
         };
         const refreshTip = () => this._patchAgeTip(row, this.world.agents.get(agentId), Date.now());
@@ -1796,6 +1802,14 @@ export class Sidebar {
         this._setNodeText(refs.modelText, [jobLabel, model.label, worktree].filter(Boolean).map(label => ` · ${label}`).join(''));
         this._setText(refs.state, stateText);
         this._setText(refs.age, shortStatusAge(agent));
+        const chief = chiefOfStaffPresentation(agent);
+        if (chief) row.dataset.cosScope = chief.scope;
+        else if (row.dataset?.cosScope) delete row.dataset.cosScope;
+        this._toggleOptional(refs.info, refs.chief, Boolean(chief));
+        if (chief) {
+            this._setText(refs.chief, chief.badge);
+            this._setAttribute(refs.chief, 'data-tip', chief.title);
+        }
         this._toggleOptional(refs.info, refs.match, Boolean(extras.searchContext));
         if (extras.searchContext) {
             this._setText(refs.match, extras.searchContext);
@@ -1823,6 +1837,7 @@ export class Sidebar {
         this._syncBust(row, agent);
         refs.tip = [
             agent.name || agent.id,
+            chief?.title,
             hostLabel ? `Host ${hostLabel}` : '',
             [provider.badge.label, model.label].filter(Boolean).join(' '),
             stateText !== statusLabel || !formatStatusElapsed(agent) ? stateText : '',
@@ -1834,6 +1849,7 @@ export class Sidebar {
             'aria-label',
             [
                 `Select ${agent.name || agent.id}`,
+                chief?.title,
                 hostLabel ? `on ${hostLabel}` : '',
                 statusLabel, stateText !== statusLabel ? stateText : '',
                 jobLabel, model.label, worktree, extras.searchContext,
@@ -1846,7 +1862,7 @@ export class Sidebar {
         );
     }
 
-    // 9.3 — the row's bust is the Activity Panel's 'sheet' portrait (the
+    // 9.3 — the row's bust ('roster') is the Activity Panel's portrait (the
     // authored 32px window drawn 2x on a 64px canvas) shown at 32 CSS px:
     // the authored 1x at DPR 1, native at DPR 2, nearest-neighbour either
     // way. The canvas is created when the row first comes near the list's
@@ -1886,7 +1902,7 @@ export class Sidebar {
     _mountBust(row) {
         const refs = row._sidebarRefs;
         if (this._destroyed || refs.avatar || !refs.bustAgent) return;
-        const avatar = new AvatarCanvas(refs.bustAgent, 'sheet');
+        const avatar = new AvatarCanvas(refs.bustAgent, 'roster');
         // The stylesheet sizes it: 32 CSS px, pixelated.
         avatar.canvas.removeAttribute('style');
         refs.avatar = avatar;
