@@ -2,6 +2,24 @@
 
 ---
 
+## v0.86.1 — *The Winged Sovereign* · Dec 31, 2026
+
+Brings dedicated hero-unit visuals and dual-path Hobotnica recognition for Project and Global Chief of Staff Neon agents—distinguishing command threads at a glance across World mode (WebGPU, WebGL2, and Canvas 2D), Dashboard, Sidebar, Activity Panel, Search, and `/api/portrait` with unfurled crystalline Prism-Wings, a floating Sovereign Crown Crest, underfoot Runic Command Daises, and subtle night command glow.
+
+- **Dual-path Hobotnica Chief of Staff recognition (`chiefOfStaffScope`).**
+  - Ingests and normalizes `chiefOfStaffScope` (`'project' | 'global' | null`, also accepting `cosScope`) across `hobotnica-telemetry.v1` snapshots, deltas, disk overlays, and synthetic sessions in `claudeville/adapters/hobotnicaPush.js`.
+  - Adds schema-safe SQLite cold-start extraction in `claudeville/adapters/lib/t3Lineage.js` (`orchestration_v2_projection_threads`, checking both `chief_of_staff_scope` and `payload_json`) and lead-state enrichment in `claudeville/adapters/index.js` with live-push precedence, locked-DB scope retention, and clean propagation across WebSocket snapshots, v2 deltas, remote peer sync, `AgentManager.js`, and `Agent.js` (`isChiefOfStaff`, `isProjectChiefOfStaff`, `isGlobalChiefOfStaff`).
+  - Documents optional `chiefOfStaffScope` telemetry and portrait query hints in `docs/local-api.md` and `claudeville/adapters/README.md`.
+- **Option 4 World visuals: Unfurled Prism-Wings, Sovereign Crown Crest, and Runic Command Dais.**
+  - Authors pixel-locked `overlay.cos.neon.wings.project.png` (`60×44`, silver-mounted electric-cyan crystalline wings) and `overlay.cos.neon.wings.global.png` (`68×50`, multi-tiered burnished-gold & electric-cyan seraphic wings) with non-emissive `#060402` keylines and `.emissive.png` sidecars under `statusOverlays` in `manifest.yaml`, bumping `assetVersion` to `"2026-12-31-cos-prism-wings"` with zero new art-budget allowlist entries.
+  - Adds `ChiefOfStaffRegalia.js` and wires full WebGPU, WebGL2, and Canvas 2D parity across `AgentSprite.js`, `AgentDrawPhases.js`, and `AgentGpuOverlayRenderer.js`: Layer 1 shoulder-tracked Prism-Wings (`anchors.json` head-lean tracking across all 8 directions and 14 action strips), Layer 3 3-gem burnished-gold & cyan Sovereign Crown Crest for Global CoS (cleanly replacing `NeonEffortPrism` while Project CoS keeps its prism centered in the upper wing notch), seeded 1-texel hover with static reduced-motion fallback, 1:1 crowd-LOD preservation, overview impostor role pips, and elevated Neon `emissiveGate` floors.
+  - Adds cached pixel-crisp `cosDaisStamp` ground marks in `AgentGroundMarks.js` (cyan geometric diamond-circle rune for Project CoS; twin-ring burnished-gold & cyan cardinal-crystal dais for Global CoS) nested cleanly inside Tier-A attention and selection rings with full nameplate clearance, plus static V5 dusk/night hero light pools in `WorldLightSources.js`.
+- **Neon body pinning, UI chrome, portraits, and simulation showcase.**
+  - Pins CoS Neon sessions to `agent.gemini.neon` (Prism-Arc Sovereign) in `ModelVisualIdentity.js` and adds Chief of Staff badges, hero accents, and search terms across `WorldHoverPlate.js`, `Sidebar.js`, `DashboardRenderer.js`, `ActivityPanel.js`, `SearchIndex.js`, `AvatarCanvas.js`, `portraitRoutes.js`, and `portraitRenderer.js`.
+  - Adds the `?sim=1&scenario=chief-of-staff` Command Plaza lineup scenario in `WorldScenarios.js` alongside 40 new tests in `chief-of-staff-{recognition,world,ui}.test.mjs`.
+
+---
+
 ## v0.86.0 — *The Quiet Hearth* · Dec 31, 2026
 
 A deep GPU efficiency, frame-pacing, and WebGPU reliability overhaul engineered for large desktop viewports—cutting half-screen (`2506×1396`, 24 agents, night, Frontier on) WebGPU GPU duty from 26.1% to 13.3% at Zoom 1 and from 35.6% to 8.0% at Zoom 2 (and slashing WebGL2 ANGLE-GL fallback frame times 3.3–3.5×) while eliminating silent 24-hour WebGPU lockouts, fixing 240 Hz `rAF` sleep-reset spins, collapsing draw batches by 60%, and adding 9-span WebGPU telemetry, a P-state-aware GPU-duty controller, and a budget-gated 10 Hz lit-ground cache.
