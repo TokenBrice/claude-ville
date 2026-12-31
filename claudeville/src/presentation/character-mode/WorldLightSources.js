@@ -66,7 +66,7 @@ const ATTENTION_LIGHT_HEIGHT = 4;
 
 const COS_LIGHT_STYLES = Object.freeze({
     project: Object.freeze({ color: '#54deff', radius: 24, intensity: 0.22 }),
-    global: Object.freeze({ color: '#ffe5a6', radius: 30, intensity: 0.30 }),
+    global: Object.freeze({ color: '#ffcf7a', radius: 32, intensity: 0.32 }),
 });
 
 // Street fixture pools (world px). The village keeps fewer lamp posts with a
