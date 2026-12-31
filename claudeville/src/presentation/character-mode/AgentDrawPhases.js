@@ -2,7 +2,7 @@ import { AgentStatus } from '../../domain/value-objects/AgentStatus.js';
 import { nightBodyCell, paletteIdentity } from './AgentLayerRecords.js';
 import { drawGroundMarks } from './AgentGroundMarks.js';
 import { departedTableau } from './AgentGpuOverlayRenderer.js';
-import { normalizeChiefOfStaffScope } from './ChiefOfStaffRegalia.js';
+import { cosGlobalLevitationLift, normalizeChiefOfStaffScope } from './ChiefOfStaffRegalia.js';
 import { releaseCanvasBackingStore, releaseCanvasMap } from './CanvasBudget.js';
 import { sourceGeneration } from './Compositor.js';
 import { snapBodyPx } from './MotionClock.js';
@@ -124,6 +124,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
     this._artifactMark = null;
     this._ribbonMark = null;
     this._cairnMark = null;
+    this._cosUpdraftMark = null;
     this._cosWingsMark = null;
     this._cosCrownMark = null;
 
@@ -229,7 +230,7 @@ export function drawAtScreenPosition(ctx, zoom, renderMode, activeProfileRefs) {
 function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRefs, renderMode) {
     const profile = this._resolveDrawProfile();
     let { identity, spriteId, profileKey } = profile;
-    const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim, envoy } = profile;
+    const { paletteKey, variant, accessory, equipmentAssetId, accessoryAssetId, cleanupKey, teamTrim, envoy, sovereign } = profile;
     // 2.4 — the signature belongs to (agent id, canonical sprite family).
     this.signature(spriteId);
 
@@ -254,7 +255,7 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
         const baseCanvas = layered ? modelSource : sharedCanvas
             || this.compositor.spriteFor(spriteId, paletteKey, variant, accessory, teamTrim, {
                 outline: cleanupKey === 'raw',
-                envoy,
+                envoy, sovereign,
             });
         const spriteCanvas = layered ? baseCanvas : this._prepareSpriteCanvas(baseCanvas, identity, profileKey);
         if (validSpriteSource(spriteCanvas)) {
@@ -273,7 +274,7 @@ function drawWithProfile(ctx, zoom, budgetMode, archiveProgress, activeProfileRe
             }
             this._gpuBaseSpriteCanvas = baseCanvas;
             this._layerProfile = layered ? {
-                palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim, { envoy }),
+                palette: paletteIdentity(spriteId, variant, teamTrim, this.assets.palettes?.[paletteKey]?.trim, { envoy, sovereign }),
                 paletteKey, accessory, identity, accessorySource,
                 boundsKey: [spriteId, cleanupKey, accessory, sourceGeneration(accessorySource)].join('|'),
             } : null;
@@ -572,11 +573,14 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     // reads as strain. Reduced motion (motionScale 0) skips the shiver.
     const trembleX = seat || distress ? 0 : this._contextStrainTremble();
     const dx = drawX - Math.round(anchor.cx2 / 2) + trembleX;
+    // Raise the whole pose, leaving its ground marks and label on the walk plane.
+    const levitationPx = this.agent?.isGlobalChiefOfStaff && !seat && !distress && !departedTableau(this)
+        ? cosGlobalLevitationLift(this.agent.id, this._motionNowMs(), this.motionScale > 0) : 0;
     const dy = seat
         ? this._seatedBodyY(seat, pose, anchor, drawY) + (this._patronWaitTier() >= PATRON_SLUMP_TIER ? PATRON_SLUMP_TEXELS : 0)
         : distress === DISTRESS_LIMITED
             ? this._groundSitBodyY(pose, anchor, drawY)
-            : drawY - anchor.maxY + 2 + bobY + ackBobY;
+            : drawY - anchor.maxY + 2 + bobY + ackBobY - levitationPx;
     // AG-6 — the ground sitter's lowered fallback body is clipped at the
     // ground line; the sit strip keeps its legs, stretched forward, except
     // on the armoured sheets (VQ-11).
@@ -606,6 +610,7 @@ function drawFullBody(ctx, zoom, identity, spriteId, profileKey, archiveProgress
     this._layoutClaudeHaloMark(identity, spriteId, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame);
     this._layoutProviderRegaliaMark(identity, spriteId, dx, dy, bounds, cellSize, headGroup, this.direction, headFrame);
     this._layoutCosRegaliaMarks(dx, dy, cellSize, spriteId, bounds, hat, headGroup, this.direction, headFrame);
+    this._layoutCosUpdraftMark(drawX, drawY, levitationPx);
     const bodyTopY = dy + bounds.minY;
     const neonTopY = this._neonPrismMark ? this._neonPrismMark.baseY : bodyTopY;
     const haloTopY = this._claudeHaloMark ? this._claudeHaloMark.baseY : bodyTopY;
@@ -684,6 +689,7 @@ function drawBodyLayers(ctx, zoom, identity, frameGeometry, pose, poseGripFrame,
     if (canvasBody) {
         // 7.1 — a stone seat's top face under the sitter, before the body.
         if (seatStones) ctx.drawImage(seatStones.back.canvas, this._placeX + seatStones.back.x, this._placeY + seatStones.back.y);
+        if (this._cosUpdraftMark) drawEffortMark(ctx, this._cosUpdraftMark, this.canvasBodyNight);
         if (!sheathed) this._drawCodexEquipment(ctx, identity, frameGeometry, 'back');
         if (this._claudeHaloMark) {
             drawEffortMark(ctx, this._claudeHaloMark, this.canvasBodyNight);
